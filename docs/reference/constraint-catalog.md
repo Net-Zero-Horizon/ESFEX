@@ -412,9 +412,10 @@ The dispatch builds no fuel infrastructure. The master's build limits are `fuel_
 |---------------|--------|-------------|
 | `pp_max_supply_{f}_{n}_{p}` | PE-1 | Supply <= annual availability prorated to the period × disruption factor + excess slack |
 | `pp_transport_cap_{f}_r{r}_{p}` | PE-2 | Transport capacity × the period's mean `fuel_route` outage availability |
+| `pp_transport_steps_{f}_r{r}_{p}` | PE-3b | The period's steps' shipments `hr_transport_{f}_r{r}[t]` add up to its shipment `T[r, p]` |
 | `pp_ne_max_{f}_{s}_{n}_{p}`, `pp_ne_satisfy_{f}_{s}_{n}_{p}` | PE-6 | Non-electric demand |
 
-A period's shipment `T[r, p]` leaves its origin evenly over the period's steps and reaches the destination tank `τ` steps later, times `(1 − losses_fraction * distance_km / 100)` (PE-3, PE-3b); these arrivals and departures enter the tank balance below. In rolling-horizon dispatch, fuel shipped in a window's committed steps that arrives after them is a fixed arrival of the next window (`scheduled_arrivals`). There are no periodic storage levels.
+Each step's shipment `hr_transport_{f}_r{r}[t]` leaves its origin in that step and reaches the destination tank `τ` steps later, times `(1 − losses_fraction * distance_km / 100)` (PE-3, PE-3b); these arrivals and departures enter the tank balance below. In rolling-horizon dispatch, fuel shipped in a window's committed steps that arrives after them is a fixed arrival of the next window (`scheduled_arrivals`). There are no periodic storage levels. In a dispatch window a fuel's rows exist only at the nodes that need them: its balance where the fuel reaches (a tank, a route end, a user, fuel in transit), its level limits where it is held, its coverage where a unit or a non-electric demand burns it; the fuel's variables elsewhere are all 0.
 
 ### Tanks and Hourly Use
 
