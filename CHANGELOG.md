@@ -16,7 +16,7 @@ Per-release notes are also published on the
   and then *Apply*. The split by spatial demand now runs as soon as the
   forecast finishes, so only *Apply* is left. A footprint database, which
   downloads the buildings first, keeps its button and progress bar under
-  its options.
+  its options. The apply button reads *Apply*.
 
 - **Demand forecast: a cell is shared among the nodes whose people live in
   it.** The density model predicts demand per 0.25° cell, about 27 km wide,

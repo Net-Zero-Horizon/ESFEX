@@ -3450,7 +3450,7 @@
     "fetch_distribute": "Récupérer et répartir",
     "distribute_by_spatial_demand": "Répartir la demande",
     "assign_each_0_25_demand_density": "Affecte chaque cellule de densité de demande de 0,25° issue de la prévision à son\njeu de barres le plus proche et répartit la demande de chaque nœud selon la demande des cellules.\nUtilise la demande spatiale réelle du modèle plutôt que les emprises\ndu bâti. Nécessite d'exécuter d'abord la prévision par moteur de densité.",
-    "apply_demand_fractions": "Appliquer la demande et les fractions",
+    "apply_demand_fractions": "Appliquer",
     "apply_progress_start": "Application de la demande…",
     "apply_progress_demand": "Écriture de la demande des nœuds : {done} sur {total}…",
     "apply_done_both": "Demande appliquée à {nodes} nœud(s) et fractions à {buses} jeu(x) de barres.",
