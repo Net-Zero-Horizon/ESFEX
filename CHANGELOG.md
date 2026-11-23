@@ -57,6 +57,16 @@ Per-release notes are also published on the
   the lines of a 60 Hz system (all 187 base lines of the Dominican Republic
   and 190 of Puerto Rico). The model does not use a line's frequency, so
   results do not change; the SLD and the grouping of parallel lines did.
+- **A fossil plant listed under two fuels is built once.** The Grid
+  Builder kept a GEM or WRI plant next to the OSM one when the sources
+  disagreed on the fuel, as they do for plants converted to gas: GEM lists
+  Puerto Rico's Costa Sur as four natural-gas units (85 + 85 + 410 + 410
+  MW) 100 m from OSM's 990 MW fuel-oil plant. An OSM fossil plant (gas,
+  oil, coal) now also covers another source's fossil plant of another of
+  these fuels within 500 m. On the Caribbean data this drops 38 duplicate
+  records (5,400 MW, 4,214 of them in Puerto Rico) and keeps the distinct
+  plants of other fuels farther away (the Sultana del Este barge, 529 m
+  from San Pedro Vapor). Renewables still need the same fuel.
 
 ## [0.4.0] — 2026-11-20
 
