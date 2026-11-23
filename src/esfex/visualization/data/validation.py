@@ -5525,6 +5525,8 @@ def reduce_to_node_mesh(state: GuiSystemState) -> int:
             capacity_mw=cap, voltage_kv=v_eq, num_circuits=circuits,
             reactance_pu=xeq, resistance_pu=req, susceptance_pu=beq,
             length_km=length,
+            # The reduced buses' frequency, not the 50 Hz default
+            frequency_hz=bi.frequency_hz, current_type=bi.current_type,
             from_endpoint=EndpointRef("bus", grp_bus_id[gi]),
             to_endpoint=EndpointRef("bus", grp_bus_id[gj]),
             waypoints=[GeoPoint(bi.latitude, bi.longitude),

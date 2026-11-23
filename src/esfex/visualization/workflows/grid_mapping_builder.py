@@ -1879,6 +1879,7 @@ def _reconnect_isolated_bounded(
                        GeoPoint(tb.latitude, tb.longitude)],
             from_endpoint=EndpointRef("bus", from_bus),
             to_endpoint=EndpointRef("bus", to_bus),
+            frequency_hz=fb.frequency_hz, current_type=fb.current_type,
         ))
 
     for _round in range(30):
