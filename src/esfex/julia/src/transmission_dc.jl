@@ -460,18 +460,29 @@ end
 """
     retry_worthy(model) -> Bool
 
-The solve ended `NUMERICAL_ERROR`, or `LOCALLY_SOLVED`: on an LP, Gurobi's
+The solve ended `NUMERICAL_ERROR`; or `LOCALLY_SOLVED`: on an LP, Gurobi's
 `SUBOPTIMAL` (the barrier stalled short of its tolerances and returned its
-best iterate, neither optimal nor proven so). Another solve with other
-parameters (`NUMERICAL_RETRY_PARAMS`) may finish either.
+best iterate, neither optimal nor proven so); or `OTHER_ERROR` with a
+feasible point: HiGHS's barrier stopped with "no progress" and, with
+crossover off, returned its last iterate (model status Unknown). Another
+solve with other parameters (`NUMERICAL_RETRY_PARAMS`) may finish them.
 """
-retry_worthy(model) = termination_status(model) in (MOI.NUMERICAL_ERROR, MOI.LOCALLY_SOLVED)
+function retry_worthy(model)
+    st = termination_status(model)
+    st in (MOI.NUMERICAL_ERROR, MOI.LOCALLY_SOLVED) && return true
+    return st == MOI.OTHER_ERROR && primal_status(model) == MOI.FEASIBLE_POINT
+end
 
 # Per solver: the parameters of a second attempt at a solve that ended
-# NUMERICAL_ERROR or SUBOPTIMAL (Gurobi's own advice: "Consider using the
-# homogeneous algorithm (through parameter 'BarHomogeneous')")
+# `retry_worthy`. Gurobi: its own advice, "Consider using the homogeneous
+# algorithm (through parameter 'BarHomogeneous')". HiGHS: its IPX barrier
+# without crossover. On the Cuba 2027 master (representative days, 0.9 M
+# rows) HiPO stopped with "no progress" at 1.5 % above the optimum, IPX
+# alone reached it in 24 min, and every variant with crossover or simplex
+# failed after 68-112 min (the dual simplex broke down numerically).
 const NUMERICAL_RETRY_PARAMS = Dict{String, Vector{Pair{String, Any}}}(
     "Gurobi" => ["BarHomogeneous" => 1],
+    "HiGHS" => ["solver" => "ipx", "run_crossover" => "off"],
 )
 
 # The model's solver's retry parameters (`nothing` without any)
@@ -485,7 +496,8 @@ parameters (`name => value` pairs), set them, run `again()` with a warning
 that starts with `label` (the model solved: "Master problem", a dispatch
 window), and set them back on the backend afterwards (through JuMP the
 change would mark the solution just found as out of date). With no `retry`
-(`nothing` or empty) the first solve stands.
+(`nothing` or empty), or when the solve already ran with those values, the
+first solve stands.
 """
 function solve_retrying!(solve!, model, retry; again = solve!,
                          label = get(model.ext, :solve_label, "Master problem"))
@@ -493,9 +505,10 @@ function solve_retrying!(solve!, model, retry; again = solve!,
     (retry !== nothing && !isempty(retry) && retry_worthy(model)) || return
     first = termination_status(model)
     detail = try raw_status(model) catch; "" end
-    previous = Pair{String, Any}[]
+    previous = Pair{String, Any}[name => get_attribute(model, name) for (name, _) in retry]
+    # The same parameters would give the same solve
+    all(p.second == v for (p, (_, v)) in zip(previous, retry)) && return
     for (name, val) in retry
-        push!(previous, name => get_attribute(model, name))
         set_attribute(model, name, val)
     end
     @warn "$(label): the solve ended $(first)" *

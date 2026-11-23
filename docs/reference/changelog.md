@@ -4,6 +4,16 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
 
 ## [Unreleased]
 
+### Fixed
+
+- **A HiGHS master that stops with "no progress" is solved again with
+  IPX.** HiGHS's barrier can stop short of its tolerances on a large master
+  and, with crossover off, return its last iterate (`OTHER_ERROR` with a
+  feasible point); the myopic run then stopped. Such a master or dispatch
+  window is now solved once more with IPX alone and crossover off. On
+  Cuba's 2027 master HiPO stopped 1.5 % above the optimum after 12 min and
+  IPX reached it in 24 min; crossover and simplex failed after 68-112 min.
+
 ## [0.4.0] — 2026-11-20
 
 ### Highlights

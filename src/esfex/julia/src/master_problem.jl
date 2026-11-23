@@ -40,10 +40,12 @@ capacity_value(x) = (v = value(x); abs(v) <= CAPACITY_TOL ? 0.0 : v)
 """
     optimize_master!(model; retry = NUMERICAL_RETRY_PARAMS[solver])
 
-Solve a master problem. When a solve ends `NUMERICAL_ERROR` or
+Solve a master problem. When a solve ends `NUMERICAL_ERROR`,
 `LOCALLY_SOLVED` (Gurobi's `SUBOPTIMAL`: the barrier stalled and returned an
-iterate short of its tolerances) and the solver has `retry` parameters
-(`NUMERICAL_RETRY_PARAMS`: Gurobi's homogeneous barrier), it is solved once
+iterate short of its tolerances) or `OTHER_ERROR` with a feasible point
+(HiGHS's barrier stopped with "no progress" and returned its last iterate),
+and the solver has `retry` parameters (`NUMERICAL_RETRY_PARAMS`: Gurobi's
+homogeneous barrier, HiGHS's IPX without crossover), it is solved once
 more with them, with a warning, and they are set back afterwards
 (`solve_retrying!`). With line losses, that holds for each solve of the loss
 repair (`optimize_exact_losses!`), which also keeps the last optimal round
