@@ -5,7 +5,7 @@ Hourly demand forecast per node and spatial distribution of each node's demand a
 - **Grid Builder, Step 3 "Demand"** (see [Grid Builder](grid-auto-mapping.md)): works on every node of the active system.
 - **Node attributes panel > Forecast**: opens the same panel in a dialog ("Demand forecast — *node*") scoped to that one node. The study region is the bounding box of the node's load buses (padded to at least about 0.3°), or a 0.5° box around the node centroid if it has no buses. The Bus Distribution section is shown only if the node has at least two load buses.
 
-The panel has four sections: Demand Forecast, Forecast Results, Validate against observed demand (optional) and Bus Distribution. **Apply Demand & Fractions** writes the forecast to the nodes and the fractions to the buses; no other elements are created or removed.
+The panel has four sections: Demand Forecast, Forecast Results, Validate against observed demand (optional) and Bus Distribution. **Apply** writes the forecast to the nodes and the fractions to the buses; no other elements are created or removed.
 
 
 ---
@@ -61,7 +61,7 @@ Compare the forecast with your own measured demand:
 
 Splits each node's demand among its buses by setting each bus's `demand_fraction`. Only nodes with two or more buses need a split. The eligible buses are the node's `load`/`mixed` buses; if a node has fewer than two of those, all of its buses are used. Of these, only the node's delivery level takes demand: the lowest voltage among the buses that carry lines or host no generation (a generator terminal behind its step-up transformer is not a delivery point). A 230 kV line that only crosses the node, or the node's transmission yard, gets a share of 0, and so do the node's other buses.
 
-Select the method in the **Method** combo. **Spatial demand** splits by itself as soon as the forecast finishes (and again when you switch back to it); a footprint database has its own **Distribute demand** button and progress bar, under its options, because it downloads the buildings first. Review the shares in the table, then **Apply Demand & Fractions**:
+Select the method in the **Method** combo. **Spatial demand** splits by itself as soon as the forecast finishes (and again when you switch back to it); a footprint database has its own **Distribute demand** button and progress bar, under its options, because it downloads the buildings first. Review the shares in the table, then **Apply**:
 
 **Spatial demand (default)**
 
@@ -116,7 +116,7 @@ Weights are relative: scaling all of them by the same factor does not change the
 
 The results table lists **Node**, **Bus**, **Buildings** (building count for the footprint method, MWh/yr served for spatial demand), **Old Fraction** and **New Fraction**.
 
-**Apply Demand & Fractions**:
+**Apply**:
 
 - writes each node's forecast hourly series (all forecast years) to `demand_<system>_<node>.csv` under the project's `demand/` folder (the folder the project was loaded from; `./demand/` when the project has no file yet) and attaches it to the node, so it is exported as the system's demand path. The file name carries the system because the systems of a project share the folder: without it, two systems with a node of the same name (`Node 18`) wrote the same file and both kept the demand of the one forecast last. Earlier versions also wrote to the directory the Studio was started from, whatever project was open. The forecast is in each node's local civil time; the files are converted to the [model clock](../user-guide/configuration.md#model-clock), from each node's own time zone with its daylight saving time. When the clock is still `auto`, it becomes the standard time of the zone with the most forecast demand and is recorded in the project's global settings; the chart under **View Demand…** shows the forecast in local time;
 - sets each bus's `demand_fraction`. A bus with role `connection` that receives a non-zero share is promoted to `load`; a `connection` bus with a zero share is left unchanged.

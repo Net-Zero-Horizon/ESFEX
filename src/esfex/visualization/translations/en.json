@@ -3450,7 +3450,7 @@
     "fetch_distribute": "Fetch & Distribute",
     "distribute_by_spatial_demand": "Distribute demand",
     "assign_each_0_25_demand_density": "Assign each 0.25° demand-density cell from the forecast to its\nnearest bus and split each node's demand by the cells' demand.\nUses the model's actual spatial demand instead of building\nfootprints. Requires the density-engine forecast to be run first.",
-    "apply_demand_fractions": "Apply Demand & Fractions",
+    "apply_demand_fractions": "Apply",
     "apply_progress_start": "Applying the demand…",
     "apply_progress_demand": "Writing node demand: {done} of {total}…",
     "apply_done_both": "Applied demand to {nodes} node(s) and fractions to {buses} bus(es).",
