@@ -16,6 +16,7 @@ from esfex.config.schema import (
     ESFEXConfig,
     RiskConfig,
     SystemConfig,
+    file_value,
     normalize_scenario_multipliers,
 )
 from esfex.visualization.data.gui_model import (
@@ -725,9 +726,10 @@ def _system_to_gui_state(sys: SystemConfig,
                 cascade_downstream=getattr(gen, 'cascade_downstream', '') or '',
                 cascade_delay_hours=int(getattr(gen, 'cascade_delay_hours', 0) or 0),
             )
-            # Copy scalar values from per-node arrays
+            # Copy scalar values from per-node arrays (the file's costs, not
+            # the ones the loader derived for the run)
             for f in _GEN_SCALAR_FIELDS:
-                arr = getattr(gen, f, None)
+                arr = file_value(gen, f)
                 if arr is not None and node_idx < len(arr):
                     setattr(inst, f, arr[node_idx])
             # A single num_units holds for every node
@@ -2526,6 +2528,14 @@ def gui_state_to_yaml(
     the top-level GUI-only ``_last_results`` key, relative to the output folder
     when the file lies under it, absolute otherwise."""
     config_dict = base_config.model_dump(mode="python", by_alias=True)
+    # A technology's fuel_cost the loader derived from the fuels block is
+    # saved as the file had it, so the project keeps following the fuels
+    for _sys_name, _sys in base_config.systems.items():
+        _techs = config_dict["systems"][_sys_name].get("technologies") or {}
+        for _tid, _tech in (_sys.technologies or {}).items():
+            if _tid in _techs:
+                for _f, _v in _tech._file_values.items():
+                    _techs[_tid][_f] = list(_v)
 
     # Update meta_network.systems — use selected systems if available,
     # otherwise include all GUI systems
