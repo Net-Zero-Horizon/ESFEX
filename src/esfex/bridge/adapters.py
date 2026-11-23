@@ -5340,22 +5340,35 @@ class PrimaryEnergyAdapter:
 
         return jl_input
 
-    def create_variables(self, model: Any):
+    def create_variables(self, model: Any,
+                         power_system: Optional[PowerSystemAdapter] = None):
         """
         Create primary energy variables in the model.
 
         Args:
             model: JuMP model to add variables to
+            power_system: The built dispatch model this one is coupled to.
+                Given, each fuel is modelled only at the nodes it reaches
+                (its tanks, routes, units and non-electric demand): elsewhere
+                its variables are all 0 at the optimum.
         """
         ESFEX = get_esfex_module()
 
         self._jl_model = model
         self._jl_input = self._create_julia_input()
 
+        # The nodes of each dispatch unit, as the coupling places them
+        generator_nodes = None
+        if (power_system is not None and power_system._jl_vars is not None
+                and power_system._jl_input is not None):
+            generator_nodes = ESFEX.pe_generator_nodes(
+                power_system._jl_vars, power_system._jl_input.network.bus_to_node)
+
         # Create model components
         self._jl_vars, self._jl_temporal, self._adjusted_prices = \
             ESFEX.create_primary_energy_model(
-                model, self._jl_input, outage_masks=self._outage_masks())
+                model, self._jl_input, outage_masks=self._outage_masks(),
+                generator_nodes=generator_nodes)
 
         logger.debug("PrimaryEnergy variables created")
 
@@ -5638,28 +5651,9 @@ class PrimaryEnergyAdapter:
         Returns:
             Dictionary with {fuel_id: {node_idx: level}}
         """
-        jl = get_julia()
-
-        final_levels = {}
-        # Tank levels (the model's only fuel storage)
-        for fuel_name_jl in self._jl_vars.fuel_storage_level_hourly:
-            fuel_name = str(fuel_name_jl)
-            mat = self._jl_vars.fuel_storage_level_hourly[fuel_name_jl]
-            n_nodes = self.num_nodes
-            # hourly storage has hours+1 timesteps (0..hours)
-            last_t = (self.hours if step is None else min(step, self.hours)) + 1
-            final_levels[fuel_name] = {}
-            for n in range(n_nodes):
-                try:
-                    val = float(jl.seval("JuMP.value")(mat[n + 1, last_t]))
-                    final_levels[fuel_name][n] = val
-                except Exception:
-                    # Fallback to the window-end level of the results
-                    try:
-                        results = self.get_results()
-                        levels = results['final_storage_levels'].get(fuel_name, [])
-                        final_levels[fuel_name][n] = float(levels[n]) if n < len(levels) else 0.0
-                    except Exception:
-                        final_levels[fuel_name][n] = 0.0
-
-        return final_levels
+        ESFEX = get_esfex_module()
+        k = self.hours if step is None else min(int(step), self.hours)
+        # One call for all tanks (one per tank took 1.5 s a window on Cuba)
+        jl_levels = ESFEX.final_storage_levels(self._jl_vars, k)
+        return {str(fuel): {n: float(v) for n, v in enumerate(np.asarray(levels, dtype=float))}
+                for fuel, levels in jl_levels.items()}

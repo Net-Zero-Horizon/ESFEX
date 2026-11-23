@@ -3644,6 +3644,118 @@ import Ipopt
             @test short_day1[2:end] ≈ zeros(3) atol = 1e-6
         end
 
+        @testset "primary energy: each fuel only at the nodes it reaches" begin
+            # Node 1 has the unit and the supply, node 2 a non-electric demand
+            # served by a route from node 1, node 3 only a supply: the fuel can
+            # be neither stored, shipped nor used there. With the units' nodes
+            # given, node 3's variables, and the levels of the nodes without a
+            # tank, are the one stand-in fixed at 0, and the optimum is the same.
+            H = 4
+            function solve_pe(generator_nodes)
+                gen = mkgen("GasCC", "Non-renewable", "Gas", [100.0], [0.0],
+                            ones(H, 1); nb = 1, H = H)
+                bus = BusData(1, 1, 220.0, 50.0, "AC", "slack", "mixed", 1.0)
+                net = NetworkConfig(1, 1, [bus], [1], zeros(1, 1), zeros(1, 1),
+                                    100.0, 0.4, 220.0, 0.5, 1, [0.0], [0.0],
+                                    TransmissionLineData[], TransformerData[],
+                                    ACDCConverterData[], FrequencyConverterData[], 0.1)
+                input = PowerSystemInput(
+                    name = "pe", year = 2025, network = net, generators = [gen],
+                    batteries = BatteryConfig[], demand = fill(50.0, H, 1),
+                    temporal = TemporalConfig(H, 1, H, 0, H, H, 1, 1, 1),
+                    loss_of_load_penalty = 1.0e6,
+                    mode = "economic_dispatch", solver_name = "highs", verbose = false)
+                model, vars = create_power_system(input)
+                fuel = FuelConfig("Gas", 10.0, 0.0, 10.0, 0.0, [87600.0, 0.0, 87600.0],
+                                  [0.0, 0.0, 0.0], [0.0, 0.0, 0.0], 0.0, [0.0, 0.0, 0.0],
+                                  0.0, 0.0, 0.0)
+                route = TransportRoute("r", 1, 2, 100.0,
+                    Dict("Gas" => FuelRouteParams(50.0, 0.0, 0.0)))
+                ne = NonElectricDemandConfig("Industrial", "Gas", [0.0, 3650.0, 0.0], 0.0, ones(12))
+                pe_in = PrimaryEnergyInput(2025, 2025, 3, H, [fuel],
+                    Dict{String, FuelInfrastructureConfig}(), [ne], [route],
+                    Dict(1 => ("Gas", 5.0, 10.0, 0.5)), 24, H, 0.05, 1000.0,
+                    "economic_dispatch", Dict{String, Any}(), nothing,
+                    Dict(1 => [100.0, 0.0, 0.0]), 300.0, 1, 0)
+                gn = generator_nodes === :from_model ?
+                     ESFEX.pe_generator_nodes(vars, input.network.bus_to_node) : generator_nodes
+                pe_vars, temporal, prices = ESFEX.create_primary_energy_model(model, pe_in;
+                    generator_nodes = gn)
+                ESFEX.couple_primary_energy_to_power_system!(model, pe_vars, vars, pe_in;
+                    bus_to_node = input.network.bus_to_node, generators = input.generators)
+                terms = ESFEX.get_primary_energy_objective_terms(pe_vars, pe_in, temporal, prices)
+                ESFEX.@objective(model, Min, objective_function(model) + sum(values(terms)))
+                optimize!(model)
+                @test string(termination_status(model)) == "OPTIMAL"
+                return objective_value(model), length(all_variables(model)), pe_vars, pe_in, temporal
+            end
+            obj_all, nvar_all, all_vars, _, _ = solve_pe(nothing)
+            obj, nvar, pv, pe_in, temporal = solve_pe(:from_model)
+            @test all_vars.unused === nothing
+            @test pv.nodes.reach["Gas"] == [true, true, false]
+            @test pv.nodes.uses["Gas"] == [true, true, false]   # the unit, the demand
+            @test pv.nodes.holds["Gas"] == [false, false, false]  # no tank anywhere
+            @test pv.fuel_storage_level_hourly["Gas"][1, 1] === pv.unused
+            @test pv.fuel_loss_of_supply_hourly["Gas"][3, 1] === pv.unused
+            @test pv.fuel_loss_of_supply_hourly["Gas"][2, 1] !== pv.unused
+            @test pv.fuel_for_power_hourly[1][2, 1] === pv.unused    # the unit is at node 1
+            @test nvar < nvar_all
+            @test obj ≈ obj_all rtol = 1e-9
+            # 200 MWh at 5 MWh per unit: node 1 buys 40 units for the unit
+            # (plus what it ships to node 2), none missing
+            @test sum(value.(pv.fuel_supply_periodic["Gas"][1, :])) ≥ 40.0 - 1e-6
+            @test sum(value.(pv.fuel_loss_of_supply_hourly["Gas"][1, :])) ≈ 0.0 atol = 1e-6
+            @test ESFEX.final_storage_levels(pv, H)["Gas"] ≈ [0.0, 0.0, 0.0] atol = 1e-9
+            hourly = ESFEX.extract_hourly_results(pv, pe_in, temporal)
+            @test all(iszero, hourly["fuel_for_power_hourly"][1][2:3, :])
+            # Units placed at the wrong node: the coupling refuses
+            @test_throws ErrorException solve_pe(Dict(1 => [2]))
+        end
+
+        @testset "primary energy: a route ships what each step needs" begin
+            # The unit at node 1 (no tank, no supply) burns fuel shipped from
+            # node 2 without transit delay; the load is 50 MW in the first of
+            # 4 hours only, 10 units of fuel at 5 MWh per unit. A period's
+            # flow used to leave evenly over its steps: 40 units were bought
+            # and shipped to deliver the first hour's 10.
+            H = 4
+            gen = mkgen("GasCC", "Non-renewable", "Gas", [100.0], [0.0],
+                        ones(H, 1); nb = 1, H = H)
+            bus = BusData(1, 1, 220.0, 50.0, "AC", "slack", "mixed", 1.0)
+            net = NetworkConfig(1, 1, [bus], [1], zeros(1, 1), zeros(1, 1),
+                                100.0, 0.4, 220.0, 0.5, 1, [0.0], [0.0],
+                                TransmissionLineData[], TransformerData[],
+                                ACDCConverterData[], FrequencyConverterData[], 0.1)
+            input = PowerSystemInput(
+                name = "pe", year = 2025, network = net, generators = [gen],
+                batteries = BatteryConfig[], demand = reshape([50.0, 0.0, 0.0, 0.0], H, 1),
+                temporal = TemporalConfig(H, 1, H, 0, H, H, 1, 1, 1),
+                loss_of_load_penalty = 1.0e6,
+                mode = "economic_dispatch", solver_name = "highs", verbose = false)
+            model, vars = create_power_system(input)
+            fuel = FuelConfig("Gas", 10.0, 0.0, 10.0, 0.0, [0.0, 87600.0], [0.0, 0.0],
+                              [0.0, 0.0], 0.0, [0.0, 0.0], 0.0, 0.0, 0.0)
+            route = TransportRoute("r", 2, 1, 10.0, Dict("Gas" => FuelRouteParams(1000.0, 0.0, 0.0)))
+            pe_in = PrimaryEnergyInput(2025, 2025, 2, H, [fuel],
+                Dict{String, FuelInfrastructureConfig}(), NonElectricDemandConfig[], [route],
+                Dict(1 => ("Gas", 5.0, 10.0, 0.5)), 24, H, 0.05, 1000.0,
+                "economic_dispatch", Dict{String, Any}(), nothing,
+                Dict(1 => [100.0, 0.0]), 300.0, 1, 0)
+            pe_vars, temporal, prices = ESFEX.create_primary_energy_model(model, pe_in;
+                generator_nodes = ESFEX.pe_generator_nodes(vars, input.network.bus_to_node))
+            ESFEX.couple_primary_energy_to_power_system!(model, pe_vars, vars, pe_in;
+                bus_to_node = input.network.bus_to_node, generators = input.generators)
+            terms = ESFEX.get_primary_energy_objective_terms(pe_vars, pe_in, temporal, prices)
+            ESFEX.@objective(model, Min, objective_function(model) + sum(values(terms)))
+            optimize!(model)
+            @test string(termination_status(model)) == "OPTIMAL"
+            @test sum(value.(pe_vars.fuel_supply_periodic["Gas"])) ≈ 10.0 atol = 1e-6
+            ship = value.(pe_vars.fuel_transport_step["Gas"][1])
+            @test ship ≈ [10.0, 0.0, 0.0, 0.0] atol = 1e-6
+            @test value(pe_vars.fuel_transport_periodic["Gas"][1, 1]) ≈ sum(ship) atol = 1e-6
+            @test sum(value.(pe_vars.fuel_loss_of_supply_hourly["Gas"][1, :])) ≈ 0.0 atol = 1e-6
+        end
+
         @testset "primary energy: a unit's fuel covers all its buses at a node" begin
             # One unit at two buses of one node, 100 MWh of load at 5 MWh per
             # unit of fuel: 20 units. One constraint per bus against the same
