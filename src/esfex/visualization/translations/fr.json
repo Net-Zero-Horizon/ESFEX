@@ -3444,7 +3444,7 @@
     "apply_month_hour_correction": "Appliquer la correction mois×heure",
     "scale_the_forecast_so_the_base": "Met la prévision à l'échelle pour que l'année de base corresponde à votre série observée dans chaque tranche (mois, heure) ; le même facteur est appliqué à toutes les années afin de préserver la croissance.",
     "3_bus_distribution_spatial_demand_or": "3. Répartition entre jeux de barres",
-    "distribute_each_node_s_forecast_demand": "Répartissez la demande prévue de chaque nœud entre ses jeux de barres. Préférez « Répartir par demande spatiale » (utilise directement la demande par cellule du modèle) ; les emprises du bâti restent une alternative. Seuls les nœuds comptant ≥ 2 jeux de barres nécessitent une répartition.",
+    "distribute_each_node_s_forecast_demand": "La demande prévue de chaque nœud est répartie entre ses jeux de barres. Avec « Demande spatiale » (recommandé), la répartition est faite à partir de la demande par cellule du modèle dès la fin de la prévision : vérifiez les fractions ci-dessous puis appliquez-les. Les emprises du bâti restent une alternative. Seuls les nœuds comptant ≥ 2 jeux de barres nécessitent une répartition.",
     "add_rule": "Ajouter une règle",
     "remove_rule": "Supprimer la règle",
     "fetch_distribute": "Récupérer et répartir",

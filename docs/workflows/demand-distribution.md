@@ -61,7 +61,7 @@ Compare the forecast with your own measured demand:
 
 Splits each node's demand among its buses by setting each bus's `demand_fraction`. Only nodes with two or more buses need a split. The eligible buses are the node's `load`/`mixed` buses; if a node has fewer than two of those, all of its buses are used. Of these, only the node's delivery level takes demand: the lowest voltage among the buses that carry lines or host no generation (a generator terminal behind its step-up transformer is not a delivery point). A 230 kV line that only crosses the node, or the node's transmission yard, gets a share of 0, and so do the node's other buses.
 
-Select the method in the **Method** combo and click **Distribute demand**:
+Select the method in the **Method** combo. **Spatial demand** splits by itself as soon as the forecast finishes (and again when you switch back to it); a footprint database has its own **Distribute demand** button and progress bar, under its options, because it downloads the buildings first. Review the shares in the table, then **Apply Demand & Fractions**:
 
 **Spatial demand (default)**
 

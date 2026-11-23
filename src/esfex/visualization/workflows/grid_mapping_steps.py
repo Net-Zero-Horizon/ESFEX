@@ -4256,10 +4256,9 @@ class GridMappingDemandStep(QWidget):
         fallback_row.addStretch()
         _fo.addLayout(fallback_row)
 
-        self._footprint_opts.setVisible(False)  # spatial is the default method
-        dg.addWidget(self._footprint_opts)
-
-        # A single button runs whichever method the combo selects.
+        # Spatial demand runs by itself once the forecast is done (it takes
+        # about a second); only a footprint database, which downloads the
+        # buildings first, has a button and a progress bar of its own.
         dist_btn_row = QHBoxLayout()
         self._btn_fetch_bld = QPushButton(
             tr("grid_builder.distribute_by_spatial_demand"))
@@ -4272,7 +4271,10 @@ class GridMappingDemandStep(QWidget):
         self._bld_progress = QProgressBar()
         self._bld_progress.setRange(0, 100)
         dist_btn_row.addWidget(self._bld_progress, 1)
-        dg.addLayout(dist_btn_row)
+        _fo.addLayout(dist_btn_row)
+
+        self._footprint_opts.setVisible(False)  # spatial is the default method
+        dg.addWidget(self._footprint_opts)
 
         self._lbl_bld_status = QLabel("")
         self._lbl_bld_status.setWordWrap(True)
@@ -4874,9 +4876,12 @@ class GridMappingDemandStep(QWidget):
         self._refresh_validation()
 
         # Enable bus distribution for the selected method now that a forecast
-        # exists (spatial becomes runnable; a footprint proxy already was).
+        # exists (spatial becomes runnable; a footprint proxy already was), and
+        # split by spatial demand right away: the user only reviews and applies.
         self._update_distribute_enabled()
         self._btn_apply.setEnabled(True)
+        if self._combo_bld_source.currentData() == "spatial":
+            self._distribute_by_spatial_demand()
 
     @staticmethod
     def _system_total_text(result) -> str:
@@ -5200,6 +5205,8 @@ class GridMappingDemandStep(QWidget):
             return
         self._footprint_opts.setVisible(data != "spatial")
         self._update_distribute_enabled()
+        if data == "spatial" and self._forecast_result is not None:
+            self._distribute_by_spatial_demand()
 
     def _on_distribute(self):
         """Run the distribution method selected in the combo."""
@@ -5413,8 +5420,8 @@ class GridMappingDemandStep(QWidget):
         A substation does not only carry the demand of its own cell: it serves a
         distribution territory whose size is bounded by its capacity. So per node
         we solve a min-cost flow — cells (sources, weighted by their forecast
-        demand) → load buses (sinks, capacity = transformer MVA, with a
-        voltage-scaled fallback) — minimising total feeder distance subject to
+        demand) → load buses (sinks, capacity = transformer MVA, the mean of
+        those for a bus without one) — minimising total feeder distance subject to
         every cell being served and no bus exceeding its capacity. Demand spills
         to the next substation once the nearest one saturates, which a hard
         Voronoi split cannot represent. Produces the same ``self._assignments``
