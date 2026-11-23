@@ -227,3 +227,63 @@ def test_island_local_demand_survives_roundtrip(tmp_path):
     assert len(surplus) == 0, (
         "island lost its local demand on save/load and became surplus"
     )
+
+
+def _two_voltage_model():
+    """Two nodes, each with a 138 kV bus first (the node's default bus) and
+    a 69 kV bus."""
+    from esfex.visualization.data.gui_model import GuiModel
+
+    m = GuiModel()
+    m.state.name = "TwoKV"
+    for n in range(2):
+        m.add_node(f"N{n}")
+    for n in range(2):
+        m.add_bus(parent_node=n, bus_id=f"hv{n}", voltage_kv=138.0, latitude=0.0, longitude=n)
+        m.add_bus(parent_node=n, bus_id=f"mv{n}", voltage_kv=69.0, latitude=0.01, longitude=n)
+    return m
+
+
+@pytest.mark.parametrize("how", ["bus_ids", "endpoints"])
+def test_a_line_added_between_buses_reloads_on_them(tmp_path, qapp, how):
+    # Finding 20 of the Caribbean case: add_line(from_bus=..., to_bus=...)
+    # kept node endpoints; the save wrote the bus indices, but the loader
+    # wired the line to each node's default bus (138 kV instead of 69 kV)
+    from esfex.config.loader import load_config
+
+    m = _two_voltage_model()
+    if how == "bus_ids":
+        lid = m.add_line(from_bus="mv0", to_bus="mv1", capacity_mw=50.0)
+    else:
+        lid = m.add_line(from_endpoint=EndpointRef("bus", "mv0"),
+                         to_endpoint=EndpointRef("bus", "mv1"), capacity_mw=50.0)
+    out = tmp_path / "p.yaml"
+    cfg = _default_config("TwoKV")
+    cfg.systems["TwoKV"].nodes = NodeConfig(num_nodes=2, nodes_connections=[0.0] * 4)
+    cfg.systems["TwoKV"].fuel_transport_distances = [[0.0, 0.0], [0.0, 0.0]]
+    gui_state_to_yaml({"TwoKV": m.state}, base_config=cfg, output_path=out)
+    st = config_to_gui_states(load_config(out), base_dir=str(tmp_path))["TwoKV"]
+    ln = next(l for l in st.transmission_lines if l.line_id == lid)
+    assert (ln.from_bus, ln.to_bus) == ("mv0", "mv1")
+
+
+def test_a_saved_bus_index_wins_over_a_node_endpoint(tmp_path, qapp):
+    # A file written before the fix: node endpoints plus the right bus
+    # indices. The loader follows the indices.
+    from esfex.config.loader import load_config
+    import yaml
+
+    m = _two_voltage_model()
+    lid = m.add_line(from_bus="mv0", to_bus="mv1", capacity_mw=50.0)
+    ln = next(l for l in m.state.transmission_lines if l.line_id == lid)
+    ln.from_endpoint, ln.to_endpoint = EndpointRef("node", "0"), EndpointRef("node", "1")
+    out = tmp_path / "p.yaml"
+    cfg = _default_config("TwoKV")
+    cfg.systems["TwoKV"].nodes = NodeConfig(num_nodes=2, nodes_connections=[0.0] * 4)
+    cfg.systems["TwoKV"].fuel_transport_distances = [[0.0, 0.0], [0.0, 0.0]]
+    gui_state_to_yaml({"TwoKV": m.state}, base_config=cfg, output_path=out)
+    geo = yaml.safe_load(out.read_text())["systems"]["TwoKV"]["transmission_lines_geo"]
+    assert geo[0]["from_endpoint_type"] == "node"
+    st = config_to_gui_states(load_config(out), base_dir=str(tmp_path))["TwoKV"]
+    ln = next(l for l in st.transmission_lines if l.line_id == lid)
+    assert (ln.from_bus, ln.to_bus) == ("mv0", "mv1")

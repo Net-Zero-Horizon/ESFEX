@@ -566,11 +566,16 @@ def _system_to_gui_state(sys: SystemConfig,
     line_counter = 0
     has_new_format = any(lg.line_id for lg in sys.transmission_lines_geo)
 
+    # Saved bus indices of each line ((from, to), see TransmissionLineGeo):
+    # they place a line whose endpoints are nodes on the right bus of a
+    # node with several buses
+    _line_bus_index: dict[str, tuple] = {}
     if has_new_format:
         # New format: one geo entry per line, with unique line_id
         for lg in sys.transmission_lines_geo:
             lid = lg.line_id or f"line_{line_counter}"
             line_counter += 1
+            _line_bus_index[lid] = (lg.from_bus, lg.to_bus)
             # Use per-line capacity from geo entry (NOT adjacency matrix which sums parallel lines)
             cap = getattr(lg, 'capacity_mw', 0) or 0
             if cap <= 0:
@@ -1723,6 +1728,9 @@ def _system_to_gui_state(sys: SystemConfig,
     def _resolve_endpoint(side: str, ln, endpoint, node_idx):
         """Pick the bus to wire `endpoint` to and log silent remaps.
 
+        A node endpoint (or none) takes the line's saved bus index when it
+        names a bus of that node, and the node's default bus otherwise.
+
         Returns the bus_id to use, or None if nothing usable was found.
         Previously, when an endpoint pointed at a bus_id that didn't
         exist in `buses`, the loader silently substituted the node's
@@ -1742,6 +1750,10 @@ def _system_to_gui_state(sys: SystemConfig,
                     side, endpoint.element_id, node_idx, fallback,
                 )
             return fallback
+        saved = _line_bus_index.get(ln.line_id, (None, None))[0 if side == "from" else 1]
+        if (saved is not None and 0 <= saved < len(_bus_id_by_index)
+                and buses[_bus_id_by_index[saved]].parent_node == node_idx):
+            return _bus_id_by_index[saved]
         return _node_to_bus.get(node_idx)
 
     for ln in lines:
