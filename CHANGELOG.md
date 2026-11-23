@@ -45,6 +45,13 @@ Per-release notes are also published on the
   project when it was exported. They are now written under the folder the
   project was loaded from (the working directory only for a project with no
   file yet).
+- **Undo no longer copies the demand series.** Every edit of the Studio's
+  model took an undo snapshot holding a copy of every node's hourly demand.
+  On the Dominican Republic system (88 nodes, 19.3 M values) 30 edits took
+  17.7 s and 3.2 GB, and a scripted rebuild of a few hundred edits reached
+  9.5 GB. The snapshots now share the series, which the state only ever
+  replaces whole: the same 30 edits take 0.3 s and no extra memory, and an
+  undo 0.04 s instead of 2 s.
 
 ## [0.4.0] — 2026-11-20
 
