@@ -1317,12 +1317,35 @@ import Ipopt
             @test termination_status(m) == ESFEX.MOI.OPTIMAL
             @test during[] == 1
             @test ESFEX.JuMP.get_attribute(m, "P") == 0
-            # No retry parameters (HiGHS, or none given): the status stands
+            # HiGHS's "no progress": OTHER_ERROR with its last iterate as a
+            # feasible point (Cuba 2027 master: 1.5 % above the optimum) is
+            # retried too; an OTHER_ERROR without a point is not
+            noprog(mk) = MOIU.mock_optimize!(mk, ESFEX.MOI.OTHER_ERROR,
+                                             (ESFEX.MOI.FEASIBLE_POINT, [1.0]))
+            during[] = nothing
+            MOIU.set_mock_optimize!(mock, noprog, ok)
+            ESFEX.optimize_master!(m; retry = ["P" => 1])
+            @test termination_status(m) == ESFEX.MOI.OPTIMAL
+            @test during[] == 1
+            @test ESFEX.JuMP.get_attribute(m, "P") == 0
+            broken(mk) = MOIU.mock_optimize!(mk, ESFEX.MOI.OTHER_ERROR)
+            MOIU.set_mock_optimize!(mock, broken)
+            ESFEX.optimize_master!(m; retry = ["P" => 1])
+            @test termination_status(m) == ESFEX.MOI.OTHER_ERROR
+            # A solve that already ran with the retry parameters is not
+            # repeated (HiGHS configured with IPX and crossover off)
+            ESFEX.JuMP.set_attribute(m, "P", 1)
+            MOIU.set_mock_optimize!(mock, noprog)
+            ESFEX.optimize_master!(m; retry = ["P" => 1])
+            @test termination_status(m) == ESFEX.MOI.OTHER_ERROR
+            ESFEX.JuMP.set_attribute(m, "P", 0)
+            # No retry parameters (none given): the status stands
             MOIU.set_mock_optimize!(mock, fail)
             ESFEX.optimize_master!(m; retry = nothing)
             @test termination_status(m) == ESFEX.MOI.NUMERICAL_ERROR
             @test ESFEX.NUMERICAL_RETRY_PARAMS["Gurobi"] == ["BarHomogeneous" => 1]
-            @test !haskey(ESFEX.NUMERICAL_RETRY_PARAMS, "HiGHS")
+            @test ESFEX.NUMERICAL_RETRY_PARAMS["HiGHS"] ==
+                  ["solver" => "ipx", "run_crossover" => "off"]
         end
 
         @testset "master: representative days chosen once for every year" begin
