@@ -49,6 +49,21 @@ class BuildParams:
     data_dir: str | None = None
 
 
+def _lineless_buses(state) -> dict[str, str]:
+    """``{bus_id: name}`` of the buses no line, transformer or converter
+    touches and that carry no generator or battery: substations the data
+    gives no line to."""
+    touched: set = set()
+    for br in (list(state.transmission_lines) + list(state.transformers)
+               + list(getattr(state, "acdc_converters", None) or [])
+               + list(getattr(state, "freq_converters", None) or [])):
+        if not getattr(br, "decorative", False):
+            touched.update((getattr(br, "from_bus", None), getattr(br, "to_bus", None)))
+    touched.update(getattr(u, "bus", None) for u in state.generators.values())
+    touched.update(getattr(u, "bus", None) for u in state.batteries.values())
+    return {bid: (b.name or bid) for bid, b in state.buses.items() if bid not in touched}
+
+
 class GridBuildWorker(QThread):
     """Run the Grid Builder build pipeline off the GUI thread."""
 
@@ -138,6 +153,10 @@ class GridBuildWorker(QThread):
             out["build_summary"] = result.summary()
             if self._cancelled:
                 return out
+            # Substations the data gives no line: the clean-ups below drop
+            # them (orphan buses, isolated components); the report names them
+            lineless = {bid: name for bid, name in _lineless_buses(model.state).items()
+                        if bid in result.substation_bus_ids}
 
             # ── Parameter inference ──
             self.progress.emit(tr("grid_builder.progress_inferring"))
@@ -174,6 +193,15 @@ class GridBuildWorker(QThread):
                                   lambda: drop_isolated_components(
                                       model.state, min_buses=p.min_component,
                                       keep_largest=True))
+            # The build cannot connect them and does not invent lines: name
+            # them for a correction
+            gone = sorted(name for bid, name in lineless.items()
+                          if bid not in model.state.buses)
+            if gone:
+                island_lines.append(tr(
+                    "grid_builder.report_substations_without_lines",
+                    count=len(gone), names=", ".join(gone[:20])
+                    + (" …" if len(gone) > 20 else "")))
             n_total = counts.get("_components_total", 0)
             n_dropped = counts.get("_components_dropped", 0)
             island_lines.append(tr(

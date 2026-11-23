@@ -3673,6 +3673,7 @@
     "report_components": "Componentes: {total} en total (el mayor = {largest} barras, tamaños principales: {sizes})",
     "report_component_threshold": "Umbral: se descartan los componentes con < {min} barra(s), conservando el mayor",
     "report_components_dropped": "Se descartaron {count} componente(s): {buses} barra(s), {lines} línea(s), {transformers} transformador(es), {converters} convertidor(es), {generators} generador(es), {batteries} batería(s)",
+    "report_substations_without_lines": "Subestaciones sin líneas en los datos ({count}), descartadas: {names}. Agregue sus líneas en una corrección.",
     "report_nodes_pruned": "Se eliminaron {count} nodo(s) que el descarte de componentes dejó sin barra (un nodo sin barra no tiene presencia eléctrica); quedan {remaining} nodo(s).",
     "report_dangling_removed": "La limpieza de referencias colgantes eliminó: {lines} línea(s), {transformers} transformador(es), {converters} convertidor(es), {generators} generador(es) y {batteries} batería(s) con referencias rotas.",
     "report_wires_rebuilt": "Se reconstruyeron {count} conexión(es) visual(es).",

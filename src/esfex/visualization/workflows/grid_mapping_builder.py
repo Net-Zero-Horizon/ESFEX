@@ -567,6 +567,7 @@ def build_grid_from_features(
             )
             if sub.osm_id:
                 substation_buses[sub.osm_id] = buses_created
+            result.substation_bus_ids.update(buses_created)
         except Exception as exc:
             result.warnings.append(_tr("grid_builder.report_error_substation",
                                        name=sub.name, error=exc))

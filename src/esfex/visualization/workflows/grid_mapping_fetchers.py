@@ -2252,12 +2252,14 @@ class OSMGridFetcher(QThread):
             if f.feature_type in ("substation", "line", "transformer"):
                 if f.voltage_kv > 0 and f.voltage_kv < self.min_voltage_kv:
                     continue
-                # A substation declared distribution is below any HV floor even
-                # when it carries no voltage tag.
+                # A substation without a voltage tag is kept even when OSM
+                # calls it "distribution": that tag is no voltage (Jamaica: 11
+                # JPS 69 and 138 kV substations carry it). The build gives it
+                # the voltage of its lines and drops it below the floor. A
+                # "minor_distribution" one is a pole-mounted transformer.
                 if (f.feature_type == "substation" and f.voltage_kv <= 0
                         and self.min_voltage_kv > _MV_CEILING_KV
-                        and (f.raw_tags or {}).get("substation") in (
-                            "distribution", "minor_distribution")):
+                        and (f.raw_tags or {}).get("substation") == "minor_distribution"):
                     continue
             # Capacity filter + rooftop-PV drop: applies to generators
             if f.feature_type == "generator":

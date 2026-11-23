@@ -2438,7 +2438,11 @@ class TestVoltagesFromTheData:
                                 lat=0.5, lng=0.5, osm_id="node/3")
         assert cv.voltage_kv == 0.0
 
-    def test_untagged_distribution_substation_dropped_under_hv_floor(self):
+    def test_untagged_distribution_substation_is_left_to_its_lines(self):
+        # "distribution" is no voltage: Jamaica's JPS 69 and 138 kV
+        # substations carry it (finding 8 of the Caribbean case). The build
+        # gives such a substation its lines' voltage; only a pole-mounted
+        # "minor_distribution" one is dropped under an HV floor.
         f = self._fetcher(min_voltage_kv=66.0)
         dist = f._process_element(
             tags={"power": "substation", "substation": "distribution"},
@@ -2446,7 +2450,27 @@ class TestVoltagesFromTheData:
         trans = f._process_element(
             tags={"power": "substation", "substation": "transmission"},
             lat=0.5, lng=0.6, osm_id="way/5")
-        assert f._apply_filters([dist, trans]) == [trans]
+        minor = f._process_element(
+            tags={"power": "substation", "substation": "minor_distribution"},
+            lat=0.5, lng=0.7, osm_id="node/6")
+        assert f._apply_filters([dist, trans, minor]) == [dist, trans]
+
+    def test_substations_without_lines_are_named(self):
+        from esfex.visualization.workflows.grid_mapping_build_worker import (
+            _lineless_buses,
+        )
+        from esfex.visualization.data.gui_model import GuiTransmissionLine
+        state = _make_state(buses={
+            "a": GuiBus(bus_id="a", name="Rose Hall", parent_node=0, voltage_kv=69.0),
+            "b": GuiBus(bus_id="b", name="Other", parent_node=0, voltage_kv=69.0),
+            "c": GuiBus(bus_id="c", name="May Pen", parent_node=0),
+            "d": GuiBus(bus_id="d", name="Plant yard", parent_node=0),
+        })
+        state.transmission_lines = [GuiTransmissionLine(line_id="l", from_bus="a", to_bus="b")]
+        state.generators = {"g": GuiGeneratorInstance(
+            instance_id="g", unit_key="g", name="g", gen_type="Non-renewable",
+            fuel="Diesel", bus="d")}
+        assert _lineless_buses(state) == {"c": "May Pen"}
 
     def test_country_mv_level_is_the_most_tagged(self):
         feats = [_feat("substation", voltage_kv=34.5,

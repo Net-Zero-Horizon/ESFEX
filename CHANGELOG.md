@@ -92,6 +92,17 @@ Per-release notes are also published on the
   takes demand now; its other buses get 0, and a bus without transformers
   counts as the mean of those with them. Systems built before keep their
   shares until the demand step is applied again.
+- **Grid Builder: a substation tagged "distribution" gets the voltage of
+  its lines.** Above a 60 kV floor the fetch dropped every
+  `substation=distribution` without a voltage tag, taking 11 of Jamaica's
+  JPS 69 and 138 kV substations, Duhaney (138/69 kV) among them. The tag is
+  no voltage: such a substation is now built, and takes the voltage of its
+  lines (Rose Hall comes in at 69 kV); only a pole-mounted
+  `minor_distribution` one is still dropped. A substation with no line in
+  the data cannot be connected, and the build does not invent lines: the
+  report now names the substations it dropped for that reason (eleven in
+  Jamaica, five of which were dropped silently before), for a correction to
+  add their lines.
 
 ## [0.4.0] — 2026-11-20
 
