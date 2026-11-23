@@ -47,6 +47,11 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
   bus (20 of 30 new lines in a Jamaica rebuild). The line now takes the
   buses as its endpoints, and the loader follows a line's saved bus index
   when its end is a node.
+- **Equivalent lines run at their buses' frequency.** The Grid Builder's
+  node-mesh reduction and its reconnecting lines left the 50 Hz default on
+  the lines of a 60 Hz system (all 187 base lines of the Dominican Republic
+  and 190 of Puerto Rico). The model does not use a line's frequency, so
+  results do not change; the SLD and the grouping of parallel lines did.
 
 ## [0.4.0] — 2026-11-20
 
