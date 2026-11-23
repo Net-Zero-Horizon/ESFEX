@@ -1116,10 +1116,12 @@ class GridMappingBuildStep(QWidget):
         man_lay.addWidget(self._node_table)
         man_btns = QHBoxLayout()
         self._btn_add_node_map = QPushButton(tr("grid_builder.add_node_click_map"))
+        self._btn_add_node_map.setToolTip(tr("grid_builder.add_node_click_map_tip"))
         self._btn_add_node_map.clicked.connect(self._add_node_by_map)
         self._btn_add_node_map.setEnabled(self._map_widget is not None)
         man_btns.addWidget(self._btn_add_node_map)
         self._btn_add_node_row = QPushButton(tr("grid_builder.add_node_row"))
+        self._btn_add_node_row.setToolTip(tr("grid_builder.add_node_row_tip"))
         self._btn_add_node_row.clicked.connect(self._add_node_by_row)
         man_btns.addWidget(self._btn_add_node_row)
         self._btn_del_node = QPushButton(tr("grid_builder.delete_selected"))
@@ -4075,6 +4077,7 @@ class GridMappingDemandStep(QWidget):
         # One button: fetch World Bank + ERA5 inputs, then run the forecast.
         btn_row = QHBoxLayout()
         self._btn_fetch_forecast = QPushButton(tr("grid_builder.fetch_and_forecast"))
+        self._btn_fetch_forecast.setToolTip(tr("grid_builder.fetch_and_forecast_tip"))
         self._btn_fetch_forecast.setStyleSheet(
             scale_qss_fonts("font-size: 11px; font-weight: bold; padding: 4px 12px;")
         )
@@ -4135,6 +4138,7 @@ class GridMappingDemandStep(QWidget):
         self._combo_obs_node = QComboBox()
         imp_row.addWidget(self._combo_obs_node, 1)
         self._btn_load_observed = QPushButton(tr("grid_builder.load_observed_csv"))
+        self._btn_load_observed.setToolTip(tr("grid_builder.load_observed_csv_tip"))
         self._btn_load_observed.clicked.connect(self._load_observed_csv)
         self._btn_load_observed.setEnabled(False)
         imp_row.addWidget(self._btn_load_observed)

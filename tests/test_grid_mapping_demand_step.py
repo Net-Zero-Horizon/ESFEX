@@ -154,7 +154,7 @@ def ready_step(step):
 
 
 def test_single_fetch_and_forecast_button(step):
-    assert step._btn_fetch_forecast.text() == "Fetch and Forecast"
+    assert step._btn_fetch_forecast.text() == "Forecast"
     assert step._btn_fetch_forecast.isEnabled()
     assert not hasattr(step, "_btn_fetch_data")
     assert not hasattr(step, "_btn_forecast")
