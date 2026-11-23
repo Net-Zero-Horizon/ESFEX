@@ -456,7 +456,8 @@ def _link_technology_fuel_costs(technologies: dict, fuels: dict) -> None:
     ran the built units at no fuel cost. The non-fuel O&M adder is not
     applied: it includes capital, which a technology pays through its
     ``invest_cost``. A non-renewable technology that still has no fuel cost
-    (and no offer curve) is named in a warning.
+    (and no offer curve) is named in a warning. The file's ``fuel_cost`` is
+    kept in ``_file_values`` for the Studio's save.
     """
     linked: list[str] = []
     free: list[str] = []
@@ -472,6 +473,7 @@ def _link_technology_fuel_costs(technologies: dict, fuels: dict) -> None:
             new_fc = _fuel_cost_from_fuel(
                 fuel, effs, n, float(effs[0]) if len(effs) == 1 else 0.0)
             if new_fc is not None:
+                tech._file_values.setdefault("fuel_cost", fc)
                 tech.fuel_cost = new_fc
                 fc = new_fc
                 linked.append(key)
@@ -679,6 +681,8 @@ def _convert_system(system_data: dict[str, Any]) -> SystemConfig:
     # dispatches investment renewables that have a nonzero marginal cost. Compute
     # fuel_cost = price_base / energy_content / efficiency from the fuels block
     # (same formula already in runner._fuel_based_cost, applied post-hoc for LCOE).
+    # The file's values are kept on the unit (``_file_values``): the Studio
+    # shows and saves those, so a saved project keeps following the fuels.
     _fuels_dict = system_data.get("fuels", {})
     _techs_dict = system_data.get("technologies", {})
 
@@ -728,6 +732,7 @@ def _convert_system(system_data: dict[str, Any]) -> SystemConfig:
                     _fuel, list(getattr(_g, "eff_at_rated", None) or []), _n, _tech_eff)
                 if _new_fc is not None:
                     try:
+                        _g._file_values.setdefault("fuel_cost", _fc_existing)
                         _g.fuel_cost = _new_fc
                         _linked_fuel += 1
                     except Exception as _exc:
@@ -755,6 +760,7 @@ def _convert_system(system_data: dict[str, Any]) -> SystemConfig:
                 _has_fuel = (_i < len(_fc_now) and _fc_now[_i] > 0)
                 _new_maint.append(_e + (_adder if _has_fuel else 0.0))
             try:
+                _g._file_values.setdefault("maintenance_cost", _existing_maint)
                 _g.maintenance_cost = _new_maint
                 _linked_maint += 1
                 log.info(

@@ -321,6 +321,8 @@ Existing units go under `generators`, keyed by a unit id. Every list has one ent
 
 In the example above, with `Diesel: {energy_content: 10.0, price_base: 800.0}`, node 1 gets `fuel_cost` ≈ 228.6 $/MWh and `maintenance_cost` 5 + 60 = 65 $/MWh. To keep your own O&M figures, give the unit a `fixed_cost` or set `maintenance_cost` to at least half the adder (30 $/MWh for diesel). Each unit that receives the adder is named in the run log (INFO level, so in the log file and in the `verbose` console). A non-renewable unit whose fuel is missing from `fuels` and whose fuel cost is zero is reported in a warning, because it would be dispatched for free with zero emissions.
 
+These derived values are for the run only. The Studio shows and saves the file's values, so a project opened and saved there keeps following the `fuels` block when a fuel price changes.
+
 **Optional fields.** Other generator schema fields, such as `fuel_cost_curve`, `droop`, `governor_time_const`, `q_max_mvar`, `q_min_mvar`, `power_factor` and `risk_coefficient`, are read when present and take their schema defaults otherwise.
 
 #### Age, lifetime and retirement
