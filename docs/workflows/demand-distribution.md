@@ -59,7 +59,7 @@ Compare the forecast with your own measured demand:
 
 ### 4. Bus Distribution
 
-Splits each node's demand among its buses by setting each bus's `demand_fraction`. Only nodes with two or more buses need a split. The eligible buses are the node's `load`/`mixed` buses; if a node has fewer than two of those, all of its buses are used.
+Splits each node's demand among its buses by setting each bus's `demand_fraction`. Only nodes with two or more buses need a split. The eligible buses are the node's `load`/`mixed` buses; if a node has fewer than two of those, all of its buses are used. Of these, only the node's delivery level takes demand: the lowest voltage among the buses that carry lines or host no generation (a generator terminal behind its step-up transformer is not a delivery point). A 230 kV line that only crosses the node, or the node's transmission yard, gets a share of 0, and so do the node's other buses.
 
 Select the method in the **Method** combo and click **Distribute demand**:
 
@@ -68,7 +68,7 @@ Select the method in the **Method** combo and click **Distribute demand**:
 Uses the forecast's own per-cell demand, so it needs a completed forecast.
 
 1. The forecast hands over the demand of each node's part of each cell, placed at the centre of that part's population; each part stays with its node, which keeps the per-node totals of the forecast.
-2. Within a node with several buses, the parts' annual demand is allocated to the buses by a capacitated minimum-cost transport problem: minimize the total cell-to-bus distance, serve every cell, and keep each bus below its capacity. A bus's capacity is the sum of the MVA ratings of its transformers; buses without transformers get a capacity proportional to their voltage. Demand spills to the next bus once the nearest one is full.
+2. Within a node with several buses, the parts' annual demand is allocated to the buses by a capacitated minimum-cost transport problem: minimize the total cell-to-bus distance, serve every cell, and keep each bus below its capacity. A bus's capacity is the sum of the MVA ratings of its transformers; buses without transformers get the mean capacity of those with them (earlier versions made it proportional to the voltage, so a 230 kV bus took six times the share of a 38 kV one). Demand spills to the next bus once the nearest one is full.
 3. Single-bus nodes, which is every node after a level-2+ simplification in the Grid Builder, get fraction 1.0.
 
 **Building footprint proxy**

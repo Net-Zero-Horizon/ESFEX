@@ -117,3 +117,54 @@ class TestSpatialDistributionSingleBusNodes:
         assert {a["bus_id"] for a in stub._assignments} == {"node_0", "node_1"}
         # Apply is enabled so the per-node forecast demand is actually written.
         assert flags["apply_enabled"] is True
+
+
+class TestDemandAtTheDeliveryLevel:
+    """Finding 23 of the Caribbean case: a 230 kV line that only crosses a
+    node left a bus there, and the split, weighting buses by voltage, gave it
+    up to 62 % of the node's demand."""
+
+    @staticmethod
+    def _bus(bid, kv, lat, lon=-66.0):
+        return NS(bus_id=bid, name=bid, parent_node=0, role="load",
+                  latitude=lat, longitude=lon, voltage_kv=kv, demand_fraction=0.0)
+
+    def _state(self):
+        buses = [self._bus("t230", 230.0, 18.40),      # line passing through
+                 self._bus("d38a", 38.0, 18.41),
+                 self._bus("d38b", 38.0, 18.43),
+                 self._bus("g13", 13.8, 18.42)]        # generator terminal
+        lines = [NS(line_id="l1", from_bus="t230", to_bus="x1"),
+                 NS(line_id="l2", from_bus="d38a", to_bus="d38b")]
+        gens = {"g": NS(bus="g13")}
+        return NS(buses={b.bus_id: b for b in buses}, transformers=[],
+                  transmission_lines=lines, generators=gens, batteries={})
+
+    def test_only_the_lowest_level_with_lines_or_load_takes_demand(self):
+        from esfex.visualization.workflows.grid_mapping_quality import delivery_buses
+        st = self._state()
+        got = delivery_buses(st, list(st.buses.values()))
+        assert sorted(b.bus_id for b in got) == ["d38a", "d38b"]
+
+    def test_the_split_gives_the_other_buses_nothing(self, _demand_step_cls):
+        cls = _demand_step_cls
+        st = self._state()
+        st.buses["t230"].demand_fraction = 0.6    # a split made before
+        stub = NS(
+            _forecast_result=NS(cell_lats=[18.40, 18.43], cell_lons=[-66.0, -66.0],
+                                cell_annual_mwh=[100.0, 100.0], cell_nodes=[0, 0]),
+            _model=NS(state=st),
+            _nodes_in_scope=lambda: [NS(index=0, name="N0", centroid_lat=18.42,
+                                        centroid_lng=-66.0)],
+            _distribution_buses=cls._distribution_buses,
+            _assignments=[],
+            _render_assignments_table=lambda: None,
+            _lbl_bld_status=NS(setText=lambda *a, **k: None),
+            _progress=NS(setValue=lambda *a, **k: None),
+            _btn_apply=NS(setEnabled=lambda v: None),
+        )
+        cls._distribute_by_spatial_demand(stub)
+        share = {a["bus_id"]: a["new_fraction"] for a in stub._assignments}
+        assert share["t230"] == 0.0 and share["g13"] == 0.0
+        assert share["d38a"] + share["d38b"] == pytest.approx(1.0)
+        assert share["d38a"] > 0 and share["d38b"] > 0

@@ -5470,26 +5470,36 @@ class GridMappingDemandStep(QWidget):
             for bid in (trafo.from_bus, trafo.to_bus):
                 if bid:
                     mva[bid] = mva.get(bid, 0.0) + m
-        load_buses_all = [b for b in state.buses.values()
-                          if b.role in ("load", "mixed")]
-        have = [b for b in load_buses_all if mva.get(b.bus_id, 0.0) > 0]
-        if have:
-            mean_v = float(np.mean([max(float(b.voltage_kv), 1.0) for b in have]))
-            sc = (sum(mva[b.bus_id] for b in have) / len(have)) / max(mean_v, 1.0)
-        else:
-            sc = 1.0
+        # A bus without transformers counts as the mean of those with them:
+        # its voltage is no measure of the load it serves (a 230 kV bus
+        # weighed six times a 38 kV one)
+        have = [m for m in mva.values() if m > 0]
+        mean_mva = float(np.mean(have)) if have else 1.0
 
         def cap_of(b):
             m = mva.get(b.bus_id, 0.0)
-            return m if m > 0 else max(float(b.voltage_kv), 1.0) * sc
+            return m if m > 0 else mean_mva
 
         self._assignments = []
         n_nodes = 0       # multi-bus nodes split by capacitated transport
         n_single = 0      # single-bus nodes (all demand on the sole load bus)
+        from esfex.visualization.workflows.grid_mapping_quality import delivery_buses
+
         for ni, nd in enumerate(nodes):
-            bs = self._distribution_buses(state, nd.index)
-            if not bs:
+            cand = self._distribution_buses(state, nd.index)
+            if not cand:
                 continue
+            # Only the node's delivery level takes demand; the node's other
+            # buses are set to 0 so the node's shares still sum to 1
+            bs = delivery_buses(state, cand)
+            keep = {b.bus_id for b in bs}
+            for b in state.buses.values():
+                if b.parent_node == nd.index and b.bus_id not in keep:
+                    self._assignments.append({
+                        "node_name": nd.name, "bus_id": b.bus_id, "bus_name": b.name,
+                        "building_count": 0,
+                        "old_fraction": b.demand_fraction, "new_fraction": 0.0,
+                    })
             sel = np.where(cell_node == ni)[0]
             if len(bs) < 2:
                 # Single-busbar node — the norm after the PyPSA-style node-mesh
@@ -5667,7 +5677,7 @@ class GridMappingDemandStep(QWidget):
                     # role-repair leaves as 'connection'). Promote it to 'load'
                     # so the model honours the demand rather than dropping it.
                     roles[bus_id] = "load"
-                else:
+                elif not target_bus.demand_fraction:
                     # Zero-share busbar: keep it demand-free.
                     skipped_connection += 1
                     continue

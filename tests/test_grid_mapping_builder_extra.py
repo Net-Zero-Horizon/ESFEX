@@ -2054,6 +2054,44 @@ class TestVoltageConsistency:
         assert gmb._connect_colocated_voltage_levels(state, result, 1.0) == 0
         assert len(state.transformers) == 0
 
+    @staticmethod
+    def _two_sites(lines):
+        """A 230 kV yard and a 138 kV substation 620 m apart in one node
+        (San Pedro de Macorís, finding 24 of the Caribbean case), each with
+        a far bus of its level that ``lines`` may tie it to."""
+        from esfex.visualization.data.gui_model import GuiTransmissionLine
+        buses = {
+            "y230": GuiBus(bus_id="y230", parent_node=0, voltage_kv=230.0,
+                           latitude=18.4937, longitude=-69.3496),
+            "s138": GuiBus(bus_id="s138", parent_node=0, voltage_kv=138.0,
+                           latitude=18.4933, longitude=-69.3437),
+            "f230": GuiBus(bus_id="f230", parent_node=1, voltage_kv=230.0,
+                           latitude=18.9, longitude=-70.0),
+            "f138": GuiBus(bus_id="f138", parent_node=1, voltage_kv=138.0,
+                           latitude=18.9, longitude=-70.0002),
+        }
+        state = _make_state(buses=buses)
+        state.transmission_lines = [
+            GuiTransmissionLine(line_id=f"l{i}", from_bus=u, to_bus=v)
+            for i, (u, v) in enumerate(lines)]
+        return state
+
+    def test_separate_sites_already_connected_get_no_transformer(self):
+        # Each level reaches the grid on its own lines, and the far node
+        # ties them: a transformer at San Pedro would invent a path
+        state = self._two_sites([("y230", "f230"), ("s138", "f138")])
+        added = gmb._connect_colocated_voltage_levels(state, ParseResult(), 1.0)
+        assert added == 1                      # the far node's own site, 22 m
+        assert {(t.from_bus, t.to_bus) for t in state.transformers} == {("f230", "f138")}
+
+    def test_separate_sites_get_one_when_a_level_would_be_an_island(self):
+        # The 138 kV substation has no other way to the grid
+        state = self._two_sites([("y230", "f230")])
+        state.buses.pop("f138")
+        added = gmb._connect_colocated_voltage_levels(state, ParseResult(), 1.0)
+        assert added == 1
+        assert {(t.from_bus, t.to_bus) for t in state.transformers} == {("y230", "s138")}
+
     def test_three_levels_chain_not_mesh(self):
         # 220/132/110 co-located → adjacent-level chain (2 TR), not a mesh (3).
         state = _make_state(buses={

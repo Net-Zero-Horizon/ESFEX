@@ -850,6 +850,34 @@ def repair_fuel_consistency(state) -> dict[str, int]:
     return counts
 
 
+def delivery_buses(state, buses: list) -> list:
+    """The buses of one node that take its demand.
+
+    Demand is delivered at the node's lowest voltage level: the lowest
+    voltage among its buses that carry lines or host no generation (a
+    generator terminal behind its step-up transformer is not a delivery
+    point). A 230 kV line that only crosses a node leaves a bus there, but no
+    load is connected to it (finding 23 of the Caribbean case: Puerto Rico
+    had up to 62 % of a node's demand on such a bus). Returns ``buses``
+    itself when none qualifies.
+    """
+    from esfex.visualization.workflows.grid_mapping_fetchers import _normalize_voltage_kv
+
+    ids = {b.bus_id for b in buses}
+    on_lines = {bid for ln in (getattr(state, "transmission_lines", None) or [])
+                if not getattr(ln, "decorative", False)
+                for bid in (ln.from_bus, ln.to_bus) if bid in ids}
+    supply = {getattr(u, "bus", None)
+              for name in ("generators", "batteries", "electrolyzers")
+              for u in (getattr(state, name, None) or {}).values()}
+    eligible = [b for b in buses if (b.voltage_kv or 0) > 0
+                and (b.bus_id in on_lines or b.bus_id not in supply)]
+    if not eligible:
+        return list(buses)
+    v_min = min(_normalize_voltage_kv(b.voltage_kv) for b in eligible)
+    return [b for b in eligible if _normalize_voltage_kv(b.voltage_kv) == v_min]
+
+
 def repair_bus_roles_and_demand(state) -> dict[str, int]:
     """Assign bus roles + demand_fraction based on physical topology.
 
@@ -1088,7 +1116,14 @@ def repair_bus_roles_and_demand(state) -> dict[str, int]:
         # Otherwise, repair: equal split as a last-resort prior when
         # the Grid Builder hasn't supplied feeder weights.  Real
         # consumer-population weights would require population/GIS
-        # data unavailable at planning resolution.
+        # data unavailable at planning resolution. Only the node's
+        # delivery level takes it (delivery_buses).
+        deliver = {b.bus_id for b in delivery_buses(state, loads)}
+        for b in loads:
+            if b.bus_id not in deliver and b.demand_fraction != 0.0:
+                b.demand_fraction = 0.0
+                counts["buses_demand_changed"] += 1
+        loads = [b for b in loads if b.bus_id in deliver]
         equal_share = 1.0 / len(loads)
         for b in loads:
             if abs(b.demand_fraction - equal_share) > 1e-9:
