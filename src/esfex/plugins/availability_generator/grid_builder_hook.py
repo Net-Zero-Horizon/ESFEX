@@ -255,7 +255,6 @@ def generate_for_grid_build(
                     use_weather_data=use_weather_data,
                     weather_year=weather_year,
                     weather_source=weather_source,
-                    seed=idx,
                 )
             except Exception as exc:
                 logger.warning(
@@ -529,7 +528,6 @@ def _compute_cf(
     use_weather_data: bool,
     weather_year: int,
     weather_source: str,
-    seed: int,
 ) -> np.ndarray:
     if kind == "solar":
         if use_weather_data:
@@ -561,6 +559,4 @@ def _compute_cf(
         return compute_constant_cf(0.32)
 
     # Synthetic family
-    return compute_synthetic_cf(
-        canonical_fuel, lat=gen.latitude, seed=seed,
-    )
+    return compute_synthetic_cf(canonical_fuel, lat=gen.latitude)

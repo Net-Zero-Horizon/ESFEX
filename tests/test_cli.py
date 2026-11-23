@@ -74,7 +74,7 @@ def minimal_config_path(tmp_path):
         "systems": {
             "test_system": {
                 "name": "test_system",
-                "demand_path": None,
+                "demand_path": "demand.csv",
                 "demand_scale": 1.0,
                 "nodes": {
                     "nodes_connections": [0, 100, 100, 0],
@@ -116,6 +116,7 @@ def minimal_config_path(tmp_path):
     }
     config_path = tmp_path / "test_config.yaml"
     config_path.write_text(yaml.dump(config, default_flow_style=False))
+    np.savetxt(tmp_path / "demand.csv", np.full((8760, 2), 50.0), delimiter=",")
     return config_path
 
 
@@ -138,6 +139,8 @@ def mock_esfex_config():
 
     sys_cfg = MagicMock()
     sys_cfg.num_nodes = 2
+    sys_cfg.demand_paths = None
+    sys_cfg.demand_path = "demand.csv"
     sys_cfg.generators = {"gen_0": MagicMock()}
     sys_cfg.batteries = {}
     cfg.systems = {"test_system": sys_cfg}
