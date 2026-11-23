@@ -691,7 +691,13 @@ def _drop_plant_aggregates(gens, cluster_km=1.0, tol=0.15):
     return [g for g in gens if id(g) not in drop_ids]
 
 
-def _generator_gap_fill(gens, gap_km, same_fuel=True):
+# Fossil fuels (as _norm_fuel names them) one plant may burn in turn: a
+# source that lists a plant converted to gas, or a dual-fuel one, by another
+# of them than OSM does is still listing the same plant
+_FOSSIL_NORM_FUELS = frozenset({"gas", "oil", "coal"})
+
+
+def _generator_gap_fill(gens, gap_km, same_fuel=True, cross_fuel_km=0.5):
     """OSM-authoritative generator merge. OSM generators are the source of
     truth and are ALL kept (never merged among themselves, so a real 5×100 MW
     multi-unit plant survives intact). A generator from another source is kept
@@ -707,7 +713,14 @@ def _generator_gap_fill(gens, gap_km, same_fuel=True):
     (e.g. Genkai nuclear at 1 MW while GEM has its true 2×1180 MW); such a
     marker is authoritative on location but not on size, so the capacitated
     GEM/WRI entry is kept instead of being dropped and then filtered out for
-    having no MW."""
+    having no MW.
+
+    With ``same_fuel``, an OSM fossil plant (gas, oil, coal) also covers
+    another source's fossil plant of another of these fuels within
+    ``cross_fuel_km``: GEM lists the units of Puerto Rico's Costa Sur as
+    natural gas (85 + 85 + 410 + 410 MW) 100 m from OSM's 990 MW fuel-oil
+    plant. Distinct plants of different fuels stand farther apart (the
+    Sultana del Este barge, 529 m from San Pedro Vapor)."""
     osm = [g for g in gens if g.source == "osm"]
     if not osm:
         return list(gens)
@@ -729,11 +742,15 @@ def _generator_gap_fill(gens, gap_km, same_fuel=True):
             for dj in (-1, 0, 1):
                 for j in buckets.get((ci + di, cj + dj), ()):
                     o = osm[j]
+                    reach = gap_km
                     if same_fuel and _norm_fuel(o.fuel) != _norm_fuel(g.fuel):
-                        continue
+                        if not (_norm_fuel(o.fuel) in _FOSSIL_NORM_FUELS
+                                and _norm_fuel(g.fuel) in _FOSSIL_NORM_FUELS):
+                            continue
+                        reach = min(cross_fuel_km, gap_km)
                     if (o.capacity_mw or 0.0) < cap_floor:
                         continue
-                    if _haversine_km(g.latitude, g.longitude, o.latitude, o.longitude) <= gap_km:
+                    if _haversine_km(g.latitude, g.longitude, o.latitude, o.longitude) <= reach:
                         covered = True
                         break
                 if covered:
