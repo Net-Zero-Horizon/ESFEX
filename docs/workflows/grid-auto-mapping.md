@@ -134,7 +134,7 @@ Repeated names get a numeric suffix ("Springfield", "Springfield 2").
 
 **Manual nodes:**
 
-With auto-creation unchecked, a node editor appears: a table (Name, Lat, Lng) with **Add node (click map)**, **Add node (row)** and **Delete selected**. Each node's Voronoi territory, clipped to the domain, is drawn live on the map. Buses are assigned to the nearest node centroid, so the territories show where elements will land. At least one node must exist before building.
+With auto-creation unchecked, a node editor appears: a table (Name, Lat, Lng) with **Add node** (click the map to place it), **Add row** (type its coordinates) and **Delete selected**. Each node's Voronoi territory, clipped to the domain, is drawn live on the map. Buses are assigned to the nearest node centroid, so the territories show where elements will land. At least one node must exist before building.
 
 **Build options:**
 
@@ -246,7 +246,7 @@ With **Generate availability profiles** checked, the build writes `<system>_<ins
 
 Forecast hourly demand for each node and split it among the node's buses. The same panel is available for a single node from the node attributes panel (**Forecast** button). It has four parts:
 
-1. **Demand Forecast**: country (with **Auto-detect**), base year, horizon, ML engine, national demand, GDP scenario (SSP1--SSP5), elasticity and efficiency, then **Fetch and Forecast**.
+1. **Demand Forecast**: country (with **Auto-detect**), base year, horizon, ML engine, national demand, GDP scenario (SSP1--SSP5), elasticity and efficiency, then **Forecast**.
 2. **Forecast Results**: Node, Peak (MW), Annual (GWh) and Load Factor per node.
 3. **Validate against observed demand** (optional): import an observed hourly CSV per node, compare, and optionally apply a month-hour correction.
 4. **Bus Distribution**: each node's demand is split among its buses as soon as the forecast finishes (spatial demand, the default; a building-footprint proxy has its own button), then **Apply**, which writes `demand_<system>_<node>.csv` files under the project's `demand/` folder.

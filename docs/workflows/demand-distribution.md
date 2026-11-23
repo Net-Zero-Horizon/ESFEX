@@ -24,7 +24,7 @@ The panel has four sections: Demand Forecast, Forecast Results, Validate against
 | Elasticity | 0.80 | Demand-GDP elasticity (0 -- 2). |
 | Efficiency | 0.005 /yr | Annual efficiency improvement (0 -- 0.05). |
 
-Click **Fetch and Forecast**. The button:
+Click **Forecast**. The button:
 
 1. Fetches World Bank indicators (GDP per capita, population, urbanization, electricity access, electricity consumption per capita) and the hourly temperature of the year before the base year at the domain centre (ERA5, from the Open-Meteo archive). The fetch is skipped when data for the same country, domain and weather year is already loaded, so changing forecast parameters and running again does not hit the network.
 2. Runs the forecast on a background thread. The XGBoost engine predicts hourly demand density (MW per km² of land) in every 0.25° cell from the cell's population and GDP density, its long-run climate and how electricity is used there, the hour's temperature and the calendar, multiplies it by the cell's land in the domain, and adds to each node its share of every cell, so each node gets its own spatially resolved profile. A cell is about 27 km wide, often more than the distance between two nodes, so a cell is shared: it is cut into its 30-arc-second population pixels (GPW v4, about 1 km), each pixel goes to its nearest node, and a node takes the fraction of the cell's people that fall to it (pixels outside the domain do not count; a cell with no population raster is shared by area). A node that has no bus takes no share, because its demand could not be served: its people go to the nearest node that has one. Earlier versions gave each cell whole to the node nearest to its centre, which left the other nodes of the cell with no demand at all. Every cell that overlaps the domain is used, not only those whose centre is inside it: a cell the domain boundary crosses counts with the share of its land inside the domain, so a coastal cell centred at sea still counts its land whole, and a cell on a land border is split between the countries on either side. The model and how its inputs are built are described in [Demand Density Model](../contributing/demand-density-model.md).
@@ -49,7 +49,7 @@ A table with one row per node: **Node**, **Peak (MW)**, **Annual (GWh)** and **L
 
 Compare the forecast with your own measured demand:
 
-1. Select a node and click **Load observed CSV…**. The file (CSV or Excel, no header) holds one hourly series in its first column.
+1. Select a node and click **Load CSV…**. The file (CSV or Excel, no header) holds one hourly series in its first column.
 2. The metrics table compares the series with the base-year forecast of that node: **MAPE %**, **RMSE (MW)**, **Peak err %**, **Energy err %** and **Corr** (correlation).
 3. **Overlay** plots the observed series on the forecast chart.
 4. **Apply month×hour correction** scales the forecast so that the base year matches the observation in each (month, hour) bin. The same factors are applied to every year, so the growth trajectory is kept. Unchecking it restores the raw forecast.

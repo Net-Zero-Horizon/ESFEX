@@ -11,7 +11,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
   and then *Apply*. The split by spatial demand now runs as soon as the
   forecast finishes, so only *Apply* is left. A footprint database, which
   downloads the buildings first, keeps its button and progress bar under
-  its options. The apply button reads *Apply*.
+  its options. Buttons of the Grid Builder are one or two words, with the
+  detail in their tooltips: *Apply*, *Forecast*, *Add node*, *Add row*,
+  *Load CSV…*.
 
 - **Demand forecast: a cell is shared among the nodes whose people live in
   it.** The density model predicts demand per 0.25° cell, about 27 km wide,
