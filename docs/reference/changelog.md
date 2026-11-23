@@ -40,6 +40,13 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
   project when it was exported. They are now written under the folder the
   project was loaded from (the working directory only for a project with no
   file yet).
+- **A line added between two buses reloads on them.** `GuiModel.add_line`
+  given bus ids kept node endpoints. The save wrote the right bus indices,
+  but on reload the Studio wired each end to the node's default bus, so in
+  a node with several voltage levels a 69 kV line came back on the 138 kV
+  bus (20 of 30 new lines in a Jamaica rebuild). The line now takes the
+  buses as its endpoints, and the loader follows a line's saved bus index
+  when its end is a node.
 
 ## [0.4.0] — 2026-11-20
 

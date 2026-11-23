@@ -1760,6 +1760,12 @@ class GuiModel(QObject):
         if line_id is None:
             line_id = f"line_{self.state._next_line_id}"
             self.state._next_line_id += 1
+        # A bus given by id is the line's endpoint: a node endpoint would put
+        # the line back on the node's default bus when the project reloads
+        if from_endpoint is None and from_bus is not None:
+            from_endpoint = EndpointRef("bus", from_bus)
+        if to_endpoint is None and to_bus is not None:
+            to_endpoint = EndpointRef("bus", to_bus)
         # Resolve buses from endpoint refs first (exact bus), then fallback
         self.checkpoint()
         if from_bus is None and from_endpoint is not None:
