@@ -62,6 +62,22 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
   records (5,400 MW, 4,214 of them in Puerto Rico) and keeps the distinct
   plants of other fuels farther away (the Sultana del Este barge, 529 m
   from San Pedro Vapor). Renewables still need the same fuel.
+- **Grid Builder: no transformer between two separate substations.** The
+  build tied every two buses of different voltage within 1 km (chained)
+  with an auto-transformer. Two separate substations then got one that does
+  not exist: a 230/138 kV 800 MVA unit at San Pedro de Macorís gave the
+  450 MW of the Quisqueya plants a path to the 138 kV network. A transformer
+  is now inferred between buses within 300 m of each other (one
+  substation), or within the merge radius when the network does not connect
+  the two levels any other way. On the Dominican Republic 19 of 21 remain.
+- **Demand goes to a node's delivery level.** The demand split shared a
+  node's demand among all its buses and weighed a bus without transformers
+  by its voltage, so a 230 kV line crossing a node took up to 62 % of its
+  demand (Puerto Rico) and 345 kV buses 25-62 % (Dominican Republic). Only
+  the node's lowest voltage level that carries lines or hosts no generation
+  takes demand now; its other buses get 0, and a bus without transformers
+  counts as the mean of those with them. Systems built before keep their
+  shares until the demand step is applied again.
 
 ## [0.4.0] — 2026-11-20
 

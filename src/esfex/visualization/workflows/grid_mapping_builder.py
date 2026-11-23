@@ -2102,93 +2102,140 @@ def _absorb_dysfunctional_islands(
     return counts
 
 
+# Two buses of different voltage this close are one substation: the
+# transformer between their levels is inferred. Two substations farther apart
+# are separate sites (San Pedro de Macorís: the 230 kV Quisqueya yard and a
+# 138 kV substation 620 m away have no transformer between them).
+_SAME_SITE_KM = 0.3
+
+
 def _connect_colocated_voltage_levels(
     state: GuiSystemState, result: ParseResult, radius_km: float,
+    same_site_km: float = _SAME_SITE_KM,
 ) -> int:
-    """Tie co-located different-voltage buses with an auto-transformer.
+    """Tie the voltage levels of one substation with an auto-transformer.
 
     Voltage-aware line endpoints (#18) can leave a substation with a separate
-    bus per voltage level — correct, but electrically disconnected. For each
-    cluster of buses that sit at the same place (same node, within
-    ``radius_km``), connect *adjacent* voltage levels (sorted high→low) with a
-    transformer, unless one already bridges those two levels. This avoids both
-    a full mesh and duplicates.
+    bus per voltage level — correct, but electrically disconnected. Adjacent
+    levels (sorted high→low) of buses in the same node get a transformer,
+    unless one already bridges them there, in two cases:
 
-    An auto-transformer between two voltage buses that share a substation is a
-    real, physically-present asset (not fabricated connectivity), and without
-    it a substation's e.g. 66/220 kV buses stay electrically separate,
-    fragmenting the real OSM grid by voltage level.
+    * **Same site.** The two buses lie within ``same_site_km`` of each other:
+      they are one substation, and its transformer physically exists.
+    * **Needed.** The two buses lie within ``radius_km`` (chained) and their
+      levels are not connected at all through the rest of the network: without
+      the transformer one of them would be an island.
+
+    Two different-voltage substations farther apart than ``same_site_km``
+    whose levels the network already connects elsewhere are separate sites
+    and get none: a transformer there would open a path the real grid does
+    not have.
     """
     if not state.buses:
         return 0
+
+    # Network connectivity over every branch, kept up to date as
+    # transformers are added
+    net = {bid: bid for bid in state.buses}
+
+    def _root(x):
+        while net[x] != x:
+            net[x] = net[net[x]]
+            x = net[x]
+        return x
+
+    def _join(u, v):
+        if u in net and v in net:
+            net[_root(u)] = _root(v)
+
+    for br in (list(state.transmission_lines) + list(state.transformers)
+               + list(getattr(state, "acdc_converters", None) or [])
+               + list(getattr(state, "freq_converters", None) or [])):
+        if not getattr(br, "decorative", False):
+            _join(getattr(br, "from_bus", None), getattr(br, "to_bus", None))
 
     by_node: dict[int, list[str]] = {}
     for bid, b in state.buses.items():
         if (b.voltage_kv or 0) > 0:
             by_node.setdefault(int(b.parent_node), []).append(bid)
 
-    added = 0
-    for node, bids in by_node.items():
-        # Union-find: cluster buses that are co-located (≤ radius_km apart).
+    def _dist(a, b):
+        ba, bb = state.buses[a], state.buses[b]
+        return _haversine_km(ba.latitude, ba.longitude, bb.latitude, bb.longitude)
+
+    def _clusters(bids, km):
         parent = {bid: bid for bid in bids}
 
-        def _find(x, parent=parent):
+        def _find(x):
             while parent[x] != x:
                 parent[x] = parent[parent[x]]
                 x = parent[x]
             return x
 
         for i in range(len(bids)):
-            ba = state.buses[bids[i]]
             for j in range(i + 1, len(bids)):
-                bb = state.buses[bids[j]]
-                if _haversine_km(ba.latitude, ba.longitude,
-                                 bb.latitude, bb.longitude) <= radius_km:
+                if _dist(bids[i], bids[j]) <= km:
                     parent[_find(bids[i])] = _find(bids[j])
-
-        clusters: dict[str, list[str]] = {}
+        out: dict[str, list[str]] = {}
         for bid in bids:
-            clusters.setdefault(_find(bid), []).append(bid)
+            out.setdefault(_find(bid), []).append(bid)
+        return list(out.values())
 
-        for members in clusters.values():
-            # One representative bus per distinct (normalized) voltage.
-            by_v: dict[float, str] = {}
-            for bid in members:
-                v = _normalize_voltage_kv(state.buses[bid].voltage_kv)
-                by_v.setdefault(v, bid)
-            if len(by_v) < 2:
-                continue
-            mset = set(members)
-            # Voltage-level pairs already bridged by a transformer in-cluster.
-            bridged: set[frozenset] = set()
-            for tr in state.transformers:
-                if tr.from_bus in mset and tr.to_bus in mset:
-                    bridged.add(frozenset((
+    added = 0
+
+    def _add(node, bus_hi, bus_lo, v_hi, v_lo):
+        nonlocal added
+        auto_mva = estimate_transformer_mva(v_hi)
+        ratio = v_hi / v_lo if v_lo > 0 else 2.0
+        bh = state.buses[bus_hi]
+        state.transformers.append(GuiTransformer(
+            name=f"Auto TR {v_hi:.0f}/{v_lo:.0f}kV",
+            from_bus=bus_hi, to_bus=bus_lo,
+            from_node=node, to_node=node,
+            from_voltage_kv=v_hi, to_voltage_kv=v_lo,
+            rated_power_mva=auto_mva,
+            impedance_pu=estimate_transformer_impedance_pu(
+                auto_mva, ratio, system_base_mva(state)),
+            losses_fraction=estimate_transformer_losses_fraction(auto_mva),
+            latitude=bh.latitude, longitude=bh.longitude,
+        ))
+        _join(bus_hi, bus_lo)
+        added += 1
+
+    def _level_pairs(members):
+        """Adjacent voltage levels of ``members`` and, for each, the closest
+        pair of buses at those levels: ``[(v_hi, v_lo, bus_hi, bus_lo, km)]``."""
+        by_v: dict[float, list[str]] = {}
+        for bid in members:
+            by_v.setdefault(_normalize_voltage_kv(state.buses[bid].voltage_kv), []).append(bid)
+        volts = sorted(by_v, reverse=True)
+        out = []
+        for k in range(len(volts) - 1):
+            v_hi, v_lo = volts[k], volts[k + 1]
+            d, bh, bl = min((_dist(h, l), h, l) for h in by_v[v_hi] for l in by_v[v_lo])
+            out.append((v_hi, v_lo, bh, bl, d))
+        return out
+
+    # Every site's own transformers first: whether two levels are connected
+    # elsewhere depends on them
+    for rule_km in (same_site_km, radius_km):
+        for node, bids in by_node.items():
+            for members in _clusters(bids, rule_km):
+                mset = set(members)
+                bridged = {
+                    frozenset((
                         _normalize_voltage_kv(state.buses[tr.from_bus].voltage_kv),
-                        _normalize_voltage_kv(state.buses[tr.to_bus].voltage_kv),
-                    )))
-            volts = sorted(by_v.keys(), reverse=True)
-            for k in range(len(volts) - 1):
-                v_hi, v_lo = volts[k], volts[k + 1]
-                if frozenset((v_hi, v_lo)) in bridged:
-                    continue
-                bus_hi, bus_lo = by_v[v_hi], by_v[v_lo]
-                auto_mva = estimate_transformer_mva(v_hi)
-                ratio = v_hi / v_lo if v_lo > 0 else 2.0
-                bh = state.buses[bus_hi]
-                state.transformers.append(GuiTransformer(
-                    name=f"Auto TR {v_hi:.0f}/{v_lo:.0f}kV",
-                    from_bus=bus_hi, to_bus=bus_lo,
-                    from_node=node, to_node=node,
-                    from_voltage_kv=v_hi, to_voltage_kv=v_lo,
-                    rated_power_mva=auto_mva,
-                    impedance_pu=estimate_transformer_impedance_pu(
-                        auto_mva, ratio, system_base_mva(state)),
-                    losses_fraction=estimate_transformer_losses_fraction(auto_mva),
-                    latitude=bh.latitude, longitude=bh.longitude,
-                ))
-                bridged.add(frozenset((v_hi, v_lo)))
-                added += 1
+                        _normalize_voltage_kv(state.buses[tr.to_bus].voltage_kv)))
+                    for tr in state.transformers
+                    if tr.from_bus in mset and tr.to_bus in mset}
+                for v_hi, v_lo, bh, bl, d in _level_pairs(members):
+                    if frozenset((v_hi, v_lo)) in bridged:
+                        continue
+                    same_site = rule_km == same_site_km and d <= same_site_km
+                    needed = rule_km == radius_km and _root(bh) != _root(bl)
+                    if same_site or needed:
+                        _add(node, bh, bl, v_hi, v_lo)
+                        bridged.add(frozenset((v_hi, v_lo)))
 
     if added:
         result.transformers_added += added
