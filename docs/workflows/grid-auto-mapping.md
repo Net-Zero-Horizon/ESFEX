@@ -249,7 +249,7 @@ Forecast hourly demand for each node and split it among the node's buses. The sa
 1. **Demand Forecast**: country (with **Auto-detect**), base year, horizon, ML engine, national demand, GDP scenario (SSP1--SSP5), elasticity and efficiency, then **Fetch and Forecast**.
 2. **Forecast Results**: Node, Peak (MW), Annual (GWh) and Load Factor per node.
 3. **Validate against observed demand** (optional): import an observed hourly CSV per node, compare, and optionally apply a month-hour correction.
-4. **Bus Distribution**: split each node's demand among its buses (spatial demand by default, or a building-footprint proxy), then **Apply Demand & Fractions**, which writes `demand_<system>_<node>.csv` files under the project's `demand/` folder.
+4. **Bus Distribution**: each node's demand is split among its buses as soon as the forecast finishes (spatial demand, the default; a building-footprint proxy has its own button), then **Apply Demand & Fractions** which writes `demand_<system>_<node>.csv` files under the project's `demand/` folder.
 
 See [Demand Forecast & Bus Distribution](demand-distribution.md) for the parameters and methods.
 

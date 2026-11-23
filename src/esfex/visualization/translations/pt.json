@@ -3444,7 +3444,7 @@
     "apply_month_hour_correction": "Aplicar correção mês×hora",
     "scale_the_forecast_so_the_base": "Escalar a previsão para que o ano base corresponda à sua série observada em cada intervalo (mês, hora); o mesmo fator é aplicado a todos os anos, preservando o crescimento.",
     "3_bus_distribution_spatial_demand_or": "3. Distribuição por barramento",
-    "distribute_each_node_s_forecast_demand": "Distribua a procura prevista de cada nó entre os seus barramentos. Prefira \"Distribuir por procura espacial\" (usa diretamente a procura por célula do modelo); as áreas de edifícios permanecem como alternativa. Apenas nós com ≥ 2 barramentos necessitam de distribuição.",
+    "distribute_each_node_s_forecast_demand": "A procura prevista de cada nó é repartida entre os seus barramentos. Com \"Procura espacial\" (recomendado), a repartição é feita com a procura por célula do modelo assim que a previsão termina: verifique as frações abaixo e aplique-as. As áreas de edifícios permanecem como alternativa. Apenas nós com ≥ 2 barramentos necessitam de repartição.",
     "add_rule": "Adicionar regra",
     "remove_rule": "Remover regra",
     "fetch_distribute": "Obter e distribuir",

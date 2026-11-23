@@ -3444,7 +3444,7 @@
     "apply_month_hour_correction": "Aplicar corrección mes×hora",
     "scale_the_forecast_so_the_base": "Escalar el pronóstico para que el año base coincida con su serie observada en cada intervalo (mes, hora); el mismo factor se aplica a todos los años para preservar el crecimiento.",
     "3_bus_distribution_spatial_demand_or": "3. Distribución por barras",
-    "distribute_each_node_s_forecast_demand": "Distribuya la demanda pronosticada de cada nodo entre sus barras. Prefiera \"Distribuir por demanda espacial\" (usa directamente la demanda por celda del modelo); las huellas de edificaciones quedan como alternativa. Solo los nodos con ≥ 2 barras necesitan distribución.",
+    "distribute_each_node_s_forecast_demand": "La demanda pronosticada de cada nodo se reparte entre sus barras. Con \"Demanda espacial\" (recomendado) el reparto se hace con la demanda por celda del modelo en cuanto termina el pronóstico: revise las fracciones abajo y aplíquelas. Las huellas de edificaciones quedan como alternativa. Solo los nodos con ≥ 2 barras necesitan reparto.",
     "add_rule": "Agregar regla",
     "remove_rule": "Eliminar regla",
     "fetch_distribute": "Obtener y distribuir",

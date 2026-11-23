@@ -3444,7 +3444,7 @@
     "apply_month_hour_correction": "Apply month×hour correction",
     "scale_the_forecast_so_the_base": "Scale the forecast so the base year matches your observed series in each (month, hour) bin; the same factor is applied to all years so growth is preserved.",
     "3_bus_distribution_spatial_demand_or": "3. Bus Distribution",
-    "distribute_each_node_s_forecast_demand": "Distribute each node’s forecast demand among its busbars. Prefer “Distribute by spatial demand” (uses the model’s per-cell demand directly); building footprints remain as an alternative. Only nodes with ≥ 2 buses need distribution.",
+    "distribute_each_node_s_forecast_demand": "Each node's forecast demand is split among its busbars. With “Spatial demand” (recommended) the split is made from the model's per-cell demand as soon as the forecast finishes: check the shares below and apply them. Building footprints remain as an alternative. Only nodes with ≥ 2 buses need a split.",
     "add_rule": "Add Rule",
     "remove_rule": "Remove Rule",
     "fetch_distribute": "Fetch & Distribute",
