@@ -27,6 +27,11 @@ Per-release notes are also published on the
   retried, the master's with IPX as before and a dispatch window's with the
   dual simplex, which solved each of six such windows in 10-16 s.
 
+- **Dispatch windows are numbered from 1 in every message.** The progress
+  bar counted from 1, while "not optimal", "solved", the solver's warnings
+  and the exported `window_infeasible_y<year>_w<window>.lp` counted from 0,
+  so one failed window read as two.
+
 - **A HiGHS master that stops with "no progress" is solved again with
   IPX.** HiGHS's barrier can stop short of its tolerances on a large master
   and, with crossover off, return its last iterate (`OTHER_ERROR` with a

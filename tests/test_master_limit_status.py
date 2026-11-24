@@ -117,7 +117,9 @@ def test_accept_limit_incumbent_rules(caplog):
 # stalled loss-repair round undone); a window still LOCALLY_SOLVED keeps its
 # feasible point with a warning that names it.
 
-def _window(window=4):
+def _window(window=3):
+    # The runner's window index counts from 0; the label numbers it from 1,
+    # as the progress bar does
     from esfex.bridge.adapters import PowerSystemAdapter
 
     ps = PowerSystemAdapter.__new__(PowerSystemAdapter)
@@ -166,7 +168,7 @@ def test_dispatch_locally_solved_rules(caplog):
 
 
 def test_dispatch_solves_through_optimize_dispatch():
-    ps = _window(7)
+    ps = _window(6)
     ps._jl_model = object()
     ps._jl_vars = None
     jl = FakeDispatchJulia("OPTIMAL", "FEASIBLE_POINT")
