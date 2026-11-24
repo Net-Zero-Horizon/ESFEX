@@ -1319,7 +1319,8 @@ import Ipopt
             @test ESFEX.JuMP.get_attribute(m, "P") == 0
             # HiGHS's "no progress": OTHER_ERROR with its last iterate as a
             # feasible point (Cuba 2027 master: 1.5 % above the optimum) is
-            # retried too; an OTHER_ERROR without a point is not
+            # retried too, and so is one whose last iterate is infeasible
+            # (a Cuba dispatch window, which left its year without dispatch)
             noprog(mk) = MOIU.mock_optimize!(mk, ESFEX.MOI.OTHER_ERROR,
                                              (ESFEX.MOI.FEASIBLE_POINT, [1.0]))
             during[] = nothing
@@ -1328,10 +1329,19 @@ import Ipopt
             @test termination_status(m) == ESFEX.MOI.OPTIMAL
             @test during[] == 1
             @test ESFEX.JuMP.get_attribute(m, "P") == 0
+            off(mk) = MOIU.mock_optimize!(mk, ESFEX.MOI.OTHER_ERROR,
+                                          (ESFEX.MOI.INFEASIBLE_POINT, [-1.0]))
+            during[] = nothing
+            MOIU.set_mock_optimize!(mock, off, ok)
+            ESFEX.optimize_master!(m; retry = ["P" => 1])
+            @test termination_status(m) == ESFEX.MOI.OPTIMAL
+            @test during[] == 1
+            # A second solve that fails again leaves its status
             broken(mk) = MOIU.mock_optimize!(mk, ESFEX.MOI.OTHER_ERROR)
-            MOIU.set_mock_optimize!(mock, broken)
+            MOIU.set_mock_optimize!(mock, broken, broken)
             ESFEX.optimize_master!(m; retry = ["P" => 1])
             @test termination_status(m) == ESFEX.MOI.OTHER_ERROR
+            @test ESFEX.JuMP.get_attribute(m, "P") == 0
             # A solve that already ran with the retry parameters is not
             # repeated (HiGHS configured with IPX and crossover off)
             ESFEX.JuMP.set_attribute(m, "P", 1)
@@ -1346,6 +1356,14 @@ import Ipopt
             @test ESFEX.NUMERICAL_RETRY_PARAMS["Gurobi"] == ["BarHomogeneous" => 1]
             @test ESFEX.NUMERICAL_RETRY_PARAMS["HiGHS"] ==
                   ["solver" => "ipx", "run_crossover" => "off"]
+            # A dispatch window retries with its own parameters: HiGHS's
+            # dual simplex
+            @test ESFEX.DISPATCH_RETRY_PARAMS["Gurobi"] == ["BarHomogeneous" => 1]
+            @test ESFEX.DISPATCH_RETRY_PARAMS["HiGHS"] ==
+                  ["solver" => "simplex", "simplex_strategy" => 1]
+            h = ESFEX.JuMP.Model(ESFEX.HiGHS.Optimizer)
+            @test ESFEX.dispatch_retry_params(h) == ESFEX.DISPATCH_RETRY_PARAMS["HiGHS"]
+            @test ESFEX.numerical_retry_params(h) == ESFEX.NUMERICAL_RETRY_PARAMS["HiGHS"]
         end
 
         @testset "master: representative days chosen once for every year" begin

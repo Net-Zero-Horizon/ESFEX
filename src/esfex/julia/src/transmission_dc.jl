@@ -462,31 +462,43 @@ end
 
 The solve ended `NUMERICAL_ERROR`; or `LOCALLY_SOLVED`: on an LP, Gurobi's
 `SUBOPTIMAL` (the barrier stalled short of its tolerances and returned its
-best iterate, neither optimal nor proven so); or `OTHER_ERROR` with a
-feasible point: HiGHS's barrier stopped with "no progress" and, with
-crossover off, returned its last iterate (model status Unknown). Another
-solve with other parameters (`NUMERICAL_RETRY_PARAMS`) may finish them.
+best iterate, neither optimal nor proven so); or `OTHER_ERROR`: HiGHS's
+barrier stopped with "no progress" and, with crossover off, returned its
+last iterate (model status Unknown), feasible or not. Another solve with
+other parameters (`NUMERICAL_RETRY_PARAMS`, `DISPATCH_RETRY_PARAMS`) may
+finish them.
 """
 function retry_worthy(model)
-    st = termination_status(model)
-    st in (MOI.NUMERICAL_ERROR, MOI.LOCALLY_SOLVED) && return true
-    return st == MOI.OTHER_ERROR && primal_status(model) == MOI.FEASIBLE_POINT
+    return termination_status(model) in
+           (MOI.NUMERICAL_ERROR, MOI.LOCALLY_SOLVED, MOI.OTHER_ERROR)
 end
 
-# Per solver: the parameters of a second attempt at a solve that ended
-# `retry_worthy`. Gurobi: its own advice, "Consider using the homogeneous
-# algorithm (through parameter 'BarHomogeneous')". HiGHS: its IPX barrier
-# without crossover. On the Cuba 2027 master (representative days, 0.9 M
-# rows) HiPO stopped with "no progress" at 1.5 % above the optimum, IPX
-# alone reached it in 24 min, and every variant with crossover or simplex
-# failed after 68-112 min (the dual simplex broke down numerically).
+# Per solver: the parameters of a second attempt at a master solve that
+# ended `retry_worthy`. Gurobi: its own advice, "Consider using the
+# homogeneous algorithm (through parameter 'BarHomogeneous')". HiGHS: its
+# IPX barrier without crossover. On the Cuba 2027 master (representative
+# days, 0.9 M rows) HiPO stopped with "no progress" at 1.5 % above the
+# optimum, IPX alone reached it in 24 min, and every variant with crossover
+# or simplex failed after 68-112 min (the dual simplex broke down
+# numerically).
 const NUMERICAL_RETRY_PARAMS = Dict{String, Vector{Pair{String, Any}}}(
     "Gurobi" => ["BarHomogeneous" => 1],
     "HiGHS" => ["solver" => "ipx", "run_crossover" => "off"],
 )
 
+# The same for a dispatch window. HiGHS: the dual simplex. On Cuba's
+# dispatch windows (48 h, 0.2 M rows) IPX without crossover stalled again in
+# each of the 59 windows it retried, while the dual simplex solved in
+# 10-16 s each of six windows where HiPO had stopped short, two of them with
+# an infeasible last iterate (which leaves the year without dispatch).
+const DISPATCH_RETRY_PARAMS = Dict{String, Vector{Pair{String, Any}}}(
+    "Gurobi" => ["BarHomogeneous" => 1],
+    "HiGHS" => ["solver" => "simplex", "simplex_strategy" => 1],
+)
+
 # The model's solver's retry parameters (`nothing` without any)
 numerical_retry_params(model) = get(NUMERICAL_RETRY_PARAMS, JuMP.solver_name(model), nothing)
+dispatch_retry_params(model) = get(DISPATCH_RETRY_PARAMS, JuMP.solver_name(model), nothing)
 
 """
     solve_retrying!(solve!, model, retry; again = solve!, label)
@@ -695,8 +707,8 @@ allowed relaxes it), the final objective (a feasible point of it, up to the
 repair rounds, the line-steps linearised at the end and the releases.
 
 Under `optimize_master!` or `optimize_dispatch!` (`optimize_retrying!`,
-which sets `model.ext[:solve_retry]`), each solve that ends `NUMERICAL_ERROR`
-or `LOCALLY_SOLVED` is solved once more with the solver's retry parameters
+which sets `model.ext[:solve_retry]`), each solve that ends `NUMERICAL_ERROR`,
+`LOCALLY_SOLVED` or `OTHER_ERROR` is solved once more with the retry parameters
 (`solve_retrying!`), and a repair round whose re-solve is still not
 `OPTIMAL` is undone (`undo_loss_round!`): the model of the round before is
 solved again and kept, with a warning. The master takes only an optimal
