@@ -1,6 +1,6 @@
 # Using ESFEX from Scripts and Agents
 
-Everything a study needs can be done from the command line, without the Studio or opening the HDF5 file by hand: check a case, run it, and read what it decided. For a script, a CI job or an AI agent, four commands print one JSON object instead of text:
+Everything a study needs can be done from the command line, without the Studio or opening the HDF5 file by hand: build a system from open data, check a case, run it, and read what it decided. For a script, a CI job or an AI agent, these commands print one JSON object instead of text:
 
 | Command | Schema | What it gives |
 |---------|--------|---------------|
@@ -8,6 +8,7 @@ Everything a study needs can be done from the command line, without the Studio o
 | `esfex run -c CASE --json` | `esfex.run/1` | Status, results file, wall time, the run's warnings, the KPIs of the last year |
 | `esfex summary RESULTS.h5 --json` | `esfex.summary/1` | Per-year costs, RE share, shedding, curtailment, emissions, builds, capacity, storage, losses; the run's warnings; the master's binding constraints |
 | `esfex info --json` | `esfex.info/1` | ESFEX, Python and Julia versions, solvers installed and licensed, data assets, paths |
+| `esfex grid <step> --json` | `esfex.grid-<step>/1` | A system built from open grid data: the fetch, the network, the demand forecast, the availability profiles (see [below](#building-a-system-esfex-grid)) |
 
 The same functions are available from Python in `esfex.api` (no Qt; importing it does not start Julia):
 
@@ -159,6 +160,29 @@ esfex info --json --probe
 Lists `esfex` (version, package path), `python`, `platform`, `julia` (whether `juliacall` is installed, the `julia` on `PATH`, the project and sysimage), `solvers` and `data` (data root, the GDP rasters and population tiles present out of those published, the demand dataset and model). Each solver has `installed` (its Julia package is in ESFEX's project or in the optional-solvers environment), `licensed` and `kind` (`bundled` or `optional`). Open solvers are always licensed; for Gurobi, `licensed` says whether a licence file is where Gurobi looks for one (`GRB_LICENSE_FILE`, the home directory, the default install paths), for Xpress whether `XPAUTH_PATH` or `XPRESSDIR` holds one. The licence files are never read or printed.
 
 By default nothing is started (a fraction of a second). `--probe` starts Julia and loads each installed solver package, filling `julia.starts`, `julia.version` and each solver's `loads` and `version`; it takes as long as a Julia start.
+
+## Building a System: `esfex grid`
+
+The Grid Builder's steps run from the command line on a project folder ([CLI reference](cli.md#esfex-grid)): `fetch` a region, `build` its network, forecast its `demand`, and `validate` and `run` the project's `config.yaml` as any case. Each step's document has the envelope and its own fields:
+
+| Schema | Fields |
+|--------|--------|
+| `esfex.grid-fetch/1` | `system`, `region` (`name`, `source`, `bounds`, `rings`, `vertices`), `features_file`, `features`, `by_type`, `by_source`, `min_voltage_kv`, `min_capacity_mw`; a source that failed is an entry of `errors` with code `fetch_failed` while `ok` stays true |
+| `esfex.grid-build/1` | `system`, `nodes`, `buses`, `lines`, `transformers`, `generators`, `batteries`, `generation_mw`, `criterion`, `report` (the build report's sections as text) |
+| `esfex.grid-demand/1` | `system`, `country`, `settings`, `world_bank`, `weather_year`, `total_peak_mw`, `total_annual_gwh`, `load_factor`, `source`, `nodes` (`name`, `peak_mw`, `annual_gwh` of the base year), `nodes_with_demand`, `bus_shares`, `multi_bus_nodes`, `single_bus_nodes`, `split`, `missing_data` (what the forecast lacked, or `null`), `model_clock`, `warnings` |
+| `esfex.grid-availability/1` | `system`, `written`, `skipped`, `folder`, `model_clock` |
+| `esfex.grid-export/1` | `dest`, `bundled`, `missing` |
+
+Their error codes: `bad_region`, `unknown_country`, `missing_file`, `unknown_system`, `missing` (a step before this one has not run: the `fix` names it), `exists` (a network to build again: `--replace`), `several_countries`, `bad_option`, `build_failed`, `failed`.
+
+```bash
+esfex grid fetch -p island -s Island --bbox 35.78,14.18,36.09,14.58 --json > fetch.json
+esfex grid build -p island -s Island --max-nodes 5 --json > build.json
+esfex grid demand -p island -s Island --json > demand.json
+esfex validate -c island/config.yaml --json
+```
+
+From Python, `esfex.api.grid` has the same steps (`open_project`, `fetch`, `build`, `demand`, `availability`, `export`, and `resolve_region` with `region_from_country`, `region_from_geojson`, `region_from_bbox`); each returns the dict the command prints and raises `GridError` (its `error` is the `errors` entry). They use the Studio's data model, so PySide6 must be installed, but no display, Qt application or event loop: unlike the rest of `esfex.api`, this module imports Qt.
 
 ## The Run's Warnings
 

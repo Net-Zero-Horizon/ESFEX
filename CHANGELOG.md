@@ -9,6 +9,22 @@ Per-release notes are also published on the
 
 ## [Unreleased]
 
+### Added
+
+- **The Grid Builder without the Studio: `esfex grid`.** The wizard's
+  steps run from the command line and from Python on a project folder
+  (the `config.yaml` the Studio saves): `esfex grid fetch` downloads the
+  grid of a region given as a country code (Natural Earth 1:10m, downloaded
+  once), a GeoJSON file or a box; `build` places the nodes and builds the
+  network; `demand` forecasts each node's demand and splits it among its
+  buses; `availability` writes the generators' profiles; `export` packs
+  the project into an `.esfexp`. Each takes `--json` (schemas
+  `esfex.grid-<step>/1`) and reports what to do when a step cannot run.
+  `esfex.api.grid` has the same steps for scripts and agents. The demand
+  step's logic moved out of its widget into `grid_demand`, which the
+  wizard now calls too; it needed a widget and a running event loop
+  before.
+
 ### Changed
 
 - **Grid Builder, demand step: the spatial split runs by itself.** After

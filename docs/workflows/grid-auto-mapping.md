@@ -12,7 +12,7 @@ The wizard has three steps:
 
 The build always imports the real topology ("faithful import"). It does not fabricate connectivity: there is no automatic bridging of isolated components, no node star-coupling and no generator step-up chains, so island subsystems are kept as islands.
 
-The spatial computations live in the `esfex.visualization.workflows.grid_mapping_fetchers`, `grid_mapping_clustering` and `grid_mapping_builder` modules, which can also be called from scripts. See [Scripting](#scripting).
+The same steps run without the Studio as the `esfex grid` commands and the `esfex.api.grid` functions; the spatial computations live in the `esfex.visualization.workflows.grid_mapping_fetchers`, `grid_mapping_clustering`, `grid_mapping_builder` and `grid_demand` modules. See [Scripting](#scripting).
 
 
 ---
@@ -511,7 +511,27 @@ After clustering, centroids are back-projected to geographic coordinates by divi
 
 ## Scripting
 
-The grid mapping modules can be used without the GUI for batch processing:
+The wizard's three steps run without the Studio as the [`esfex grid`](../user-guide/cli.md#esfex-grid) commands, on a project folder:
+
+```bash
+esfex grid fetch  -p island -s Island --country MT     # or --region area.geojson, --bbox S,W,N,E
+esfex grid build  -p island -s Island --max-nodes 5
+esfex grid demand -p island -s Island
+```
+
+and from Python as `esfex.api.grid`, which runs the same code as the wizard (the demand step's logic is in `esfex.visualization.workflows.grid_demand`) and returns what the commands print:
+
+```python
+from esfex.api import grid
+
+project = grid.open_project("island", create=True)
+grid.fetch(project, "Island", grid.region_from_country("MT"))
+report = grid.build(project, "Island", max_nodes=5)
+print(report["buses"], report["generation_mw"])
+grid.demand(project, "Island")
+```
+
+The lower-level modules can also be called one by one:
 
 ```python
 from esfex.visualization.workflows.grid_mapping_fetchers import (
