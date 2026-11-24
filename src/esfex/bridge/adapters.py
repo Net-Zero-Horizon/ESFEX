@@ -2369,11 +2369,12 @@ class PowerSystemAdapter:
                     and self.run_mode in n1.apply_to_modes)
 
     def _window_label(self) -> str:
-        """This dispatch window in log messages: its number (when the runner
-        gives one), year and first hour."""
+        """This dispatch window in log messages: its number counted from 1,
+        as the runner's progress shows it (when the runner gives its index,
+        ``window``, counted from 0), year and first hour."""
         window = self.kwargs.get("window")
         where = f"{self.year}, from hour {self.start_hour}"
-        return (f"Dispatch window {window} ({where})" if window is not None
+        return (f"Dispatch window {window + 1} ({where})" if window is not None
                 else f"Dispatch ({where})")
 
     def _map_termination_status(self, jl) -> int:
