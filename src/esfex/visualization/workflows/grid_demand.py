@@ -57,14 +57,14 @@ class DemandSettings:
 # ── Country ────────────────────────────────────────────────────────────
 
 
-def detect_country(bounds, points=None) -> list[dict]:
+def detect_country(bounds, points=None, online: bool = True) -> list[dict]:
     """The countries of a region, as ``{"iso2", "iso3", "name"}`` dicts.
 
     Tests *points* (the nodes' centroids; a sample of *bounds* without them)
     against the bundled country polygons, so a region spanning several
     countries gives all of them and a territory (Puerto Rico) is not folded
     into its sovereign state. Nominatim is asked about the centre of *bounds*
-    only when the offline lookup finds nothing.
+    only when the offline lookup finds nothing, and *online*.
     """
     from esfex.visualization.workflows.country_detection import (
         _iso2_to_iso3,
@@ -74,7 +74,7 @@ def detect_country(bounds, points=None) -> list[dict]:
 
     pts = [p for p in (points or []) if p[0] or p[1]] or sample_bbox(bounds, n=8)
     countries = detect_countries(pts)
-    if countries:
+    if countries or not online:
         return countries
     import requests
     south, west, north, east = bounds
