@@ -3674,6 +3674,8 @@
     "report_component_threshold": "Threshold: drop components with < {min} bus(es), keeping the largest",
     "report_components_dropped": "Dropped {count} component(s): {buses} bus(es), {lines} line(s), {transformers} transformer(s), {converters} converter(s), {generators} generator(s), {batteries} battery(ies)",
     "report_substations_without_lines": "Substations with no line in the data ({count}), dropped: {names}. Add their lines in a correction.",
+    "report_substations_joined": "Substations with no line in the data ({count}), joined to the nearest substation with lines: {names}. Add their lines in a correction to keep them apart.",
+    "report_substations_joined_error": "Substations without lines: {error}",
     "report_nodes_pruned": "Pruned {count} node(s) left with no bus by the component drop (a node without a bus has no electrical presence); {remaining} node(s) remain.",
     "report_dangling_removed": "Dangling-reference sweep removed: {lines} line(s), {transformers} transformer(s), {converters} converter(s), {generators} generator(s), {batteries} battery(ies) with broken refs.",
     "report_wires_rebuilt": "Rebuilt {count} visual wire-line(s).",

@@ -53,15 +53,8 @@ def _lineless_buses(state) -> dict[str, str]:
     """``{bus_id: name}`` of the buses no line, transformer or converter
     touches and that carry no generator or battery: substations the data
     gives no line to."""
-    touched: set = set()
-    for br in (list(state.transmission_lines) + list(state.transformers)
-               + list(getattr(state, "acdc_converters", None) or [])
-               + list(getattr(state, "freq_converters", None) or [])):
-        if not getattr(br, "decorative", False):
-            touched.update((getattr(br, "from_bus", None), getattr(br, "to_bus", None)))
-    touched.update(getattr(u, "bus", None) for u in state.generators.values())
-    touched.update(getattr(u, "bus", None) for u in state.batteries.values())
-    return {bid: (b.name or bid) for bid, b in state.buses.items() if bid not in touched}
+    from esfex.visualization.workflows.grid_mapping_builder import _unused_buses
+    return {bid: (state.buses[bid].name or bid) for bid in _unused_buses(state)}
 
 
 class GridBuildWorker(QThread):

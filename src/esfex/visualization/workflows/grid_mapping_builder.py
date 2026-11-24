@@ -558,15 +558,24 @@ def build_grid_from_features(
     # ── Phase 1: Substations → Buses ──────────────────────────────
     # Maps osm_id → list of bus_ids created for that substation
     substation_buses: dict[str, list[str]] = {}
+    # (name, bus ids) of every substation, for Phase 8.3
+    substation_groups: list[tuple[str, list[str]]] = []
 
+    # A substation joins an existing bus only at the same station (within
+    # station_radius_km): with the general snap (5 km) distinct substations of
+    # one voltage merged, and the lines of the one absorbed lost their end (an
+    # untagged line between two 69 kV substations 4 km apart then took the
+    # default medium voltage, with a transformer at the other end).
+    substation_snap_km = min(snap_threshold_km, station_radius_km)
     for sub in substations:
         try:
             buses_created = _create_buses_from_substation(
-                state, sub, bus_strategy, snap_threshold_km,
+                state, sub, bus_strategy, substation_snap_km,
                 result, centroids, target_node,
             )
             if sub.osm_id:
                 substation_buses[sub.osm_id] = buses_created
+            substation_groups.append((sub.name or "", buses_created))
             result.substation_bus_ids.update(buses_created)
         except Exception as exc:
             result.warnings.append(_tr("grid_builder.report_error_substation",
@@ -708,6 +717,11 @@ def build_grid_from_features(
             result.warnings.append(_tr("grid_builder.report_error_fuel_storage",
                                        name=fs.name, error=exc))
 
+    # Substations without a voltage tag, which Phase 8.3 may join to a bus
+    # of any voltage (propagation gives them one first)
+    untagged_subs = {bid for bid in result.substation_bus_ids
+                     if bid in state.buses and (state.buses[bid].voltage_kv or 0) <= 0}
+
     # ── Phase 8.4: Propagate voltage to untagged buses/lines ──────────────
     # Must run BEFORE the voltage floor: an untagged bus that inherits its real
     # (e.g. 66 kV) level from its neighbours is then correctly dropped by the
@@ -783,6 +797,37 @@ def build_grid_from_features(
         result.warnings.append(_tr(
             "grid_builder.report_bus_clustering_error", error=exc))
 
+    # Substations the data gives no line. A substation shares a bus only
+    # within the station radius (Phase 1), and lines reach it through the
+    # clustering above, so one whose lines OSM does not map would stay an
+    # island and be dropped with its generation. It joins the nearest substation with lines within the general
+    # snap, as every substation did before, and the report names it.
+    try:
+        joined = _join_lineless_substations(
+            state, result, substation_groups, snap_threshold_km, untagged_subs)
+        if joined:
+            result.warnings.append(_tr(
+                "grid_builder.report_substations_joined", count=len(joined),
+                names=", ".join(joined[:20]) + (" …" if len(joined) > 20 else "")))
+    except Exception as exc:
+        result.warnings.append(_tr(
+            "grid_builder.report_substations_joined_error", error=exc))
+
+    # A line end whose lines all ran inside its station (busbar or gantry
+    # spans mapped as lines) is left with nothing once the station's buses are
+    # one bus. Dropped here, it gets no transformer from the next step and no
+    # share of demand.
+    try:
+        stray = _unused_buses(model.state) - result.substation_bus_ids
+        for bid in stray:
+            model.state.buses.pop(bid, None)
+        if stray:
+            logger.info("Grid build: dropped %d line-end bus(es) left without "
+                        "a line inside their station", len(stray))
+    except Exception as exc:
+        result.warnings.append(_tr(
+            "grid_builder.report_bus_clustering_error", error=exc))
+
     # Tie co-located voltage levels with a transformer. This is NOT the
     # star-coupling fabrication (which reaches across a whole node): it only
     # connects buses of DIFFERENT voltage that sit at the SAME station
@@ -854,6 +899,91 @@ def build_grid_from_features(
             "grid_builder.report_frequency_error", error=exc))
 
     return result
+
+
+def _join_lineless_substations(state, result, groups, snap_km: float,
+                               untagged: set = frozenset()) -> list[str]:
+    """Join each substation that no line, converter or transformer to another
+    bus reaches to the nearest substation bus a line reaches, within
+    ``snap_km``: of its voltage (within 10 %), or of any voltage when the
+    data gives it none (``untagged``). Its generators, batteries and
+    transformers move to that bus, and a transformer left inside the bus is
+    dropped. Returns one "name → bus (km)" entry per substation joined.
+    """
+    from esfex.visualization.data.geo_asset_parser import _haversine_km
+
+    buses = state.buses
+    reached: set = set()
+    for br in (list(state.transmission_lines)
+               + list(getattr(state, "acdc_converters", None) or [])
+               + list(getattr(state, "freq_converters", None) or [])):
+        if not getattr(br, "decorative", False):
+            reached.update((getattr(br, "from_bus", None), getattr(br, "to_bus", None)))
+    targets = [bid for bid in result.substation_bus_ids
+               if bid in reached and bid in buses]
+    if not targets:
+        return []
+    remap: dict[str, str] = {}
+    joined: list[str] = []
+    for name, bids in groups:
+        own = [b for b in dict.fromkeys(bids) if b in buses]
+        if not own or any(b in reached or b in remap for b in own):
+            continue
+        # A transformer to a bus outside the substation connects it too
+        mine = set(own)
+        if any((tr.from_bus in mine) != (tr.to_bus in mine)
+               for tr in state.transformers):
+            continue
+        hits = []
+        for bid in own:
+            b = buses[bid]
+            best = None
+            for tid in targets:
+                t = buses[tid]
+                if bid not in untagged and b.voltage_kv > 0 and t.voltage_kv > 0 and not (
+                        0.9 <= t.voltage_kv / b.voltage_kv <= 1.1):
+                    continue
+                d = _haversine_km(b.latitude, b.longitude, t.latitude, t.longitude)
+                if d <= snap_km and (best is None or d < best[0]):
+                    best = (d, tid)
+            if best is not None:
+                remap[bid] = best[1]
+                hits.append(best)
+        if hits:
+            d, tid = min(hits)
+            joined.append(f"{name or own[0]} → {buses[tid].name or tid} ({d:.1f} km)")
+    if not remap:
+        return []
+    for tr in state.transformers:
+        tr.from_bus = remap.get(tr.from_bus, tr.from_bus)
+        tr.to_bus = remap.get(tr.to_bus, tr.to_bus)
+        tr.from_node = buses[tr.from_bus].parent_node
+        tr.to_node = buses[tr.to_bus].parent_node
+    state.transformers = [tr for tr in state.transformers if tr.from_bus != tr.to_bus]
+    for coll in ("generators", "batteries", "electrolyzers"):
+        for obj in (getattr(state, coll, None) or {}).values():
+            if getattr(obj, "bus", None) in remap:
+                obj.bus = remap[obj.bus]
+                if hasattr(obj, "node"):
+                    obj.node = buses[obj.bus].parent_node
+    for old in remap:
+        buses.pop(old, None)
+    return joined
+
+
+def _unused_buses(state) -> set:
+    """The buses no line, transformer or converter touches and that carry no
+    generator, battery or electrolyzer."""
+    touched: set = set()
+    for br in (list(state.transmission_lines) + list(state.transformers)
+               + list(getattr(state, "acdc_converters", None) or [])
+               + list(getattr(state, "freq_converters", None) or [])):
+        if not getattr(br, "decorative", False):
+            touched.update((getattr(br, "from_bus", None), getattr(br, "to_bus", None)))
+    for coll in ("generators", "batteries", "electrolyzers"):
+        touched.update(getattr(u, "bus", None)
+                       for u in (getattr(state, coll, None) or {}).values())
+    return {bid for bid in state.buses if bid not in touched}
 
 
 def _repair_frequency_consistency(state) -> int:

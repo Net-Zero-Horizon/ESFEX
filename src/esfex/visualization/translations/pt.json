@@ -3674,6 +3674,8 @@
     "report_component_threshold": "Limiar: descartar componentes com < {min} barramento(s), mantendo o maior",
     "report_components_dropped": "Descartados {count} componente(s): {buses} barramento(s), {lines} linha(s), {transformers} transformador(es), {converters} conversor(es), {generators} gerador(es), {batteries} bateria(s)",
     "report_substations_without_lines": "Subestações sem linhas nos dados ({count}), descartadas: {names}. Adicione as suas linhas numa correção.",
+    "report_substations_joined": "Subestações sem linhas nos dados ({count}), unidas à subestação com linhas mais próxima: {names}. Adicione as suas linhas numa correção para as manter separadas.",
+    "report_substations_joined_error": "Subestações sem linhas: {error}",
     "report_nodes_pruned": "Removidos {count} nó(s) que o descarte de componentes deixou sem barramento (um nó sem barramento não tem presença elétrica); restam {remaining} nó(s).",
     "report_dangling_removed": "A limpeza de referências pendentes removeu: {lines} linha(s), {transformers} transformador(es), {converters} conversor(es), {generators} gerador(es) e {batteries} bateria(s) com referências inválidas.",
     "report_wires_rebuilt": "Reconstruídas {count} ligação(ões) visual(is).",
