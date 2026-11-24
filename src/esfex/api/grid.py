@@ -561,8 +561,10 @@ def demand(project: GridProject, system: str, settings=None, *,
     if not nodes or not model.state.transmission_lines:
         raise GridError("missing", f"System {system!r} has no network.",
                         "Run `esfex grid build` for it first.")
+    # A given country needs no online lookup (only its name is looked up)
     countries = gd.detect_country(region.bounds,
-                                  [(n.centroid_lat, n.centroid_lng) for n in nodes])
+                                  [(n.centroid_lat, n.centroid_lng) for n in nodes],
+                                  online=not country)
     if country:
         want = country.strip().upper()
         pick = [c for c in countries if want in (c.get("iso2", "").upper(),
