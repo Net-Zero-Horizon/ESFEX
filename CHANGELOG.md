@@ -53,6 +53,14 @@ Per-release notes are also published on the
 
 ### Fixed
 
+- **Grid Builder: a plant whose connection is not in the data stays in the
+  network.** A plant that no line reaches (its connection line is not
+  mapped) sat on a bus of its own, and the isolated-component clean-up
+  dropped it with its generation. Its units now move to the nearest bus of
+  the network within 10 km, without adding a line, and the build report
+  names each with its MW and the distance; a plant farther away is left
+  out and named too.
+
 - **A saved project keeps relative paths to its own files.** A demand or
   availability file inside the project's folder was saved with its
   absolute path (the Grid Builder writes them so), and the project could
