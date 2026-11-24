@@ -284,9 +284,11 @@ def test_the_master_reads_the_rescaled_profiles(tmp_path):
         assert _weighted_ratio(tech, starts0, weights, rows,
                                np.column_stack([wind_two, wind_two])) == pytest.approx(
             [1.0, 1.0], abs=1e-6)
+    # As the models get a profile: below AVAILABILITY_FLOOR it is 0
+    from esfex.bridge.converters import availability_for_julia as floor
     crit_rows = slice(crit, crit + DAY)
-    assert np.array_equal(solar[crit_rows, 0], pv[crit_rows])
-    assert np.array_equal(tech[crit_rows, 0], wind[crit_rows])
+    assert np.array_equal(solar[crit_rows, 0], floor(pv[crit_rows]))
+    assert np.array_equal(tech[crit_rows, 0], floor(wind[crit_rows]))
     assert np.array_equal(tech[HOURS_STD_YEAR + crit:HOURS_STD_YEAR + crit + DAY, 0],
-                          0.6 * wind[crit_rows])
+                          floor(0.6 * wind[crit_rows]))
     assert np.array_equal(gas, orch._availability_cache["test_sys__gas"])

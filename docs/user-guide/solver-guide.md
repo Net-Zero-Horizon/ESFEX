@@ -452,6 +452,8 @@ A barrier run without crossover can lose its way on a large master although the 
 
 The master itself avoids the causes found on Cuba's myopic runs: a line's loss segments are bounded unless its corridor can be expanded without limit (unbounded segments let the barrier iterates run to 10⁶ MW, see [DC power flow](../formulation/dc-power-flow.md)); the renewable ratio that links one year's growth cap to the next is not a row with the year's demand (MWh, ~10⁷) as a coefficient; and capacities of at most 10⁻³ MW or MWh that a solve reports are read as 0, so a myopic year does not carry them as existing units into the next year's model (see [Master Problem](master-problem.md)).
 
+An availability below 0.001 (a solar plant at dawn, 1.4·10⁻⁴) reaches the master and the dispatch as 0 (`AVAILABILITY_FLOOR` in `esfex.bridge.converters`). Each such value is the coefficient of a row `output ≤ availability × capacity`, far below the model's others. On a representative-day master of 0.9 M rows, 272 of them made HiPO stall at a 4 % gap in every one of five solves (three then reached the optimum through the restart with IPX, in about 690 s); with them at 0, HiPO converged in each of five solves, in about 290 s, to the same objective. The energy given up is under 0.1 % of capacity in those steps.
+
 
 ---
 

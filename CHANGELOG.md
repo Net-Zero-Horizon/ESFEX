@@ -11,6 +11,14 @@ Per-release notes are also published on the
 
 ### Fixed
 
+- **Interior-point solves no longer stall on tiny availabilities.** An
+  availability below 0.001 (a solar plant at dawn) was the coefficient of a
+  capacity row far below the model's others; on a representative-day master
+  of 0.9 M rows, 272 such values made HiGHS's barrier (HiPO) stall at a 4 %
+  gap in every solve. Availability below 0.001 now reaches the master and
+  the dispatch as 0: HiPO converged in each of five solves of that master,
+  in about 290 s instead of 690 s, to the same objective.
+
 - **A HiGHS master that stops with "no progress" is solved again with
   IPX.** HiGHS's barrier can stop short of its tolerances on a large master
   and, with crossover off, return its last iterate (`OTHER_ERROR` with a
