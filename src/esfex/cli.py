@@ -1278,6 +1278,254 @@ def _show_config_summary(cfg):
     console.print(table)
 
 
+# ── Grid Builder sub-commands ─────────────────────────────────────────
+
+grid_app = typer.Typer(
+    name="grid",
+    help="Build a system from open grid data without the Studio (the Grid "
+         "Builder's steps on a project folder).",
+)
+app.add_typer(grid_app, name="grid")
+
+_PROJECT_OPT = typer.Option(..., "--project", "-p",
+                            help="Project folder (or its config.yaml)")
+_SYSTEM_OPT = typer.Option(..., "--system", "-s", help="System of the project")
+_JSON_OPT = typer.Option(False, "--json",
+                         help="Print one JSON object on stdout instead of text")
+
+
+def _csv_list(value: Optional[str]) -> Optional[list[str]]:
+    if value is None:
+        return None
+    return [v.strip() for v in value.split(",") if v.strip()]
+
+
+def _grid_step(name: str, json_out: bool, fn, show) -> None:
+    """Run one ``esfex grid`` step: its report as JSON (schema
+    ``esfex.grid-<name>/1``) or as text, exit 1 when it fails."""
+    from esfex.api import ApiError, envelope
+    from esfex.api.grid import GridError
+
+    def progress(text: str) -> None:
+        if not json_out:
+            console.print(f"  {text}", markup=False, highlight=False)
+
+    try:
+        if json_out:
+            with _StdoutToStderr():
+                report = fn(progress)
+        else:
+            report = fn(progress)
+    except GridError as exc:
+        if json_out:
+            _write_json(envelope(f"grid-{name}", False, errors=[exc.error]))
+        else:
+            console.print(f"[red]{exc.error.message}[/red]")
+            if exc.error.fix:
+                console.print(f"  {exc.error.fix}", markup=False)
+        raise typer.Exit(code=1)
+    except Exception as exc:
+        err = ApiError("failed", f"{type(exc).__name__}: {exc}")
+        if json_out:
+            _write_json(envelope(f"grid-{name}", False, errors=[err]))
+        else:
+            console.print(f"[red]{err.message}[/red]")
+        raise typer.Exit(code=1)
+    errors = report.pop("errors", []) if isinstance(report, dict) else []
+    if json_out:
+        _write_json(envelope(f"grid-{name}", True, errors=errors, **report))
+    else:
+        show(report)
+        for e in errors:
+            console.print(f"[yellow]{e['message']}[/yellow]", highlight=False)
+
+
+@grid_app.command("fetch")
+def grid_fetch(
+    project: Path = _PROJECT_OPT,
+    system: str = _SYSTEM_OPT,
+    country: Optional[str] = typer.Option(
+        None, "--country", help="Region of a country or territory: ISO code (JM, JAM) "
+        "or English name (Natural Earth 1:10m, downloaded once)"),
+    region: Optional[Path] = typer.Option(
+        None, "--region", help="Region of a GeoJSON file (its polygons are dissolved)"),
+    bbox: Optional[str] = typer.Option(None, "--bbox", help="Region of a box: S,W,N,E"),
+    sources: Optional[str] = typer.Option(
+        None, "--sources", help="Comma-separated: osm, wri, gem, gridfinder (default all)"),
+    min_kv: float = typer.Option(66.0, "--min-kv", help="Minimum voltage (kV)"),
+    min_mw: Optional[float] = typer.Option(
+        None, "--min-mw", help="Minimum generator capacity (MW); default 0.3 MW per kV of --min-kv"),
+    fuel_infrastructure: bool = typer.Option(
+        False, "--fuel-infrastructure", help="Also fetch fuel entry points and storage"),
+    json_out: bool = _JSON_OPT,
+):
+    """Download the grid of a region for a system (step 1).
+
+    Creates the project and the system when they do not exist. The fetched
+    grid is kept in the project's grid/ folder and the region in the project.
+    """
+    from esfex.api import grid as G
+
+    def run(progress):
+        box = None
+        if bbox:
+            try:
+                box = tuple(float(v) for v in bbox.split(","))
+                assert len(box) == 4
+            except (ValueError, AssertionError):
+                raise G.GridError("bad_region", f"--bbox {bbox!r} is not S,W,N,E.")
+        reg = G.resolve_region(country=country, geojson=region, bbox=box)
+        proj = G.open_project(project, create=True)
+        return G.fetch(proj, system, reg, sources=_csv_list(sources) or G.SOURCES,
+                       min_voltage_kv=min_kv, min_capacity_mw=min_mw,
+                       element_types=(G.ALL_ELEMENT_TYPES if fuel_infrastructure
+                                      else G.DEFAULT_ELEMENT_TYPES),
+                       progress=progress)
+
+    def show(r):
+        console.print(f"[green]{r['features']} features[/green] for {r['system']} "
+                      f"({r['region']['name']}): "
+                      + ", ".join(f"{v} {k}" for k, v in sorted(r["by_type"].items())),
+                      highlight=False)
+        console.print(f"  saved to {r['features_file']}", markup=False, highlight=False)
+
+    _grid_step("fetch", json_out, run, show)
+
+
+@grid_app.command("build")
+def grid_build(
+    project: Path = _PROJECT_OPT,
+    system: str = _SYSTEM_OPT,
+    min_nodes: int = typer.Option(2, "--min-nodes", help="Fewest nodes to place"),
+    max_nodes: int = typer.Option(20, "--max-nodes", help="Most nodes to place"),
+    criteria: str = typer.Option(
+        "infrastructure", "--criteria",
+        help="Comma-separated node criteria: infrastructure, demand, regional"),
+    station_radius: float = typer.Option(
+        1.0, "--station-radius", help="Station merge radius (km)"),
+    simplify: int = typer.Option(0, "--simplify", min=0, max=2,
+                                 help="Simplification level (0-2)"),
+    min_component: int = typer.Option(
+        2, "--min-component", help="Drop isolated components with fewer buses"),
+    no_availability: bool = typer.Option(
+        False, "--no-availability", help="Do not write availability profiles"),
+    replace: bool = typer.Option(
+        False, "--replace", help="Build a system that already has a network again"),
+    json_out: bool = _JSON_OPT,
+):
+    """Place the nodes and build the network of a system (step 2)."""
+    from esfex.api import grid as G
+
+    def run(progress):
+        proj = G.open_project(project)
+        return G.build(proj, system, min_nodes=min_nodes, max_nodes=max_nodes,
+                       criteria=_csv_list(criteria), station_radius_km=station_radius,
+                       simplify_level=simplify, min_component=min_component,
+                       availability=not no_availability, replace=replace,
+                       progress=progress)
+
+    def show(r):
+        console.print(f"[green]{r['system']}[/green]: {r['nodes']} nodes, {r['buses']} buses, "
+                      f"{r['lines']} lines, {r['transformers']} transformers, "
+                      f"{r['generators']} generators ({r['generation_mw']:,.0f} MW)",
+                      highlight=False)
+        for key in ("build_summary", "island_summary"):
+            text = r["report"].get(key)
+            if text:
+                console.print(text, markup=False, highlight=False)
+
+    _grid_step("build", json_out, run, show)
+
+
+@grid_app.command("demand")
+def grid_demand(
+    project: Path = _PROJECT_OPT,
+    system: str = _SYSTEM_OPT,
+    country: Optional[str] = typer.Option(
+        None, "--country", help="ISO code; default the country the nodes lie in"),
+    base_year: int = typer.Option(2025, "--base-year"),
+    horizon: int = typer.Option(25, "--horizon", help="Years forecast"),
+    national_gwh: float = typer.Option(
+        0.0, "--national-gwh", help="Base-year national energy (GWh); 0 = estimated"),
+    elasticity: float = typer.Option(0.80, "--elasticity", help="Demand-GDP elasticity"),
+    efficiency: float = typer.Option(0.005, "--efficiency", help="Efficiency gain per year"),
+    engine: str = typer.Option("auto", "--engine", help="auto, xgboost or archetype"),
+    ssp: str = typer.Option("SSP2", "--ssp", help="GDP scenario: SSP1 to SSP5"),
+    json_out: bool = _JSON_OPT,
+):
+    """Forecast each node's demand and split it among its buses (step 3)."""
+    from esfex.api import grid as G
+    from esfex.visualization.workflows.grid_demand import DemandSettings
+
+    def run(progress):
+        if engine not in ("auto", "xgboost", "archetype"):
+            raise G.GridError("bad_option", f"Unknown engine {engine!r}.",
+                              "Use auto, xgboost or archetype.")
+        if ssp not in ("SSP1", "SSP2", "SSP3", "SSP4", "SSP5"):
+            raise G.GridError("bad_option", f"Unknown scenario {ssp!r}.", "Use SSP1 to SSP5.")
+        proj = G.open_project(project)
+        settings = DemandSettings(base_year=base_year, horizon=horizon,
+                                  national_gwh=national_gwh, elasticity=elasticity,
+                                  efficiency=efficiency, engine=engine, ssp=ssp)
+        return G.demand(proj, system, settings, country=country, progress=progress)
+
+    def show(r):
+        console.print(f"[green]{r['system']}[/green] ({r['country']['name']}): peak "
+                      f"{r['total_peak_mw']:,.0f} MW, {r['total_annual_gwh']:,.0f} GWh in "
+                      f"{r['settings']['base_year']} ({r['source']}), "
+                      f"{r['nodes_with_demand']} nodes, {r['bus_shares']} bus shares",
+                      highlight=False)
+        if r.get("missing_data"):
+            console.print(f"[yellow]Forecast without {r['missing_data']['kind']}: "
+                          f"{r['missing_data']['detail']}[/yellow]", highlight=False)
+
+    _grid_step("demand", json_out, run, show)
+
+
+@grid_app.command("availability")
+def grid_availability(
+    project: Path = _PROJECT_OPT,
+    system: str = _SYSTEM_OPT,
+    no_weather: bool = typer.Option(
+        False, "--no-weather", help="Synthetic profiles only (no weather download)"),
+    json_out: bool = _JSON_OPT,
+):
+    """Write each generator's availability profile (step 2, on its own)."""
+    from esfex.api import grid as G
+
+    def run(progress):
+        return G.availability(G.open_project(project), system,
+                              use_weather=not no_weather, progress=progress)
+
+    def show(r):
+        console.print(f"[green]{r['written']}[/green] profiles written to {r['folder']}"
+                      + (f", {r['skipped']} skipped" if r["skipped"] else ""),
+                      highlight=False)
+
+    _grid_step("availability", json_out, run, show)
+
+
+@grid_app.command("export")
+def grid_export(
+    project: Path = _PROJECT_OPT,
+    out: Path = typer.Option(..., "--out", "-o", help="The .esfexp file to write"),
+    json_out: bool = _JSON_OPT,
+):
+    """Pack the project into an .esfexp bundle."""
+    from esfex.api import grid as G
+
+    def run(progress):
+        rep = G.export(G.open_project(project), out)
+        return {"dest": rep.dest, "bundled": len(rep.bundled), "missing": rep.missing}
+
+    def show(r):
+        console.print(f"[green]{r['dest']}[/green]: {r['bundled']} files"
+                      + (f", {len(r['missing'])} missing" if r["missing"] else ""),
+                      highlight=False)
+
+    _grid_step("export", json_out, run, show)
+
+
 def _register_plugin_cli(args: Optional[list[str]] = None) -> None:
     """Load the enabled, trusted plugins and mount their CLI sub-commands.
 
