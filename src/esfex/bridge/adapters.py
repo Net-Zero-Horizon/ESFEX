@@ -2294,11 +2294,11 @@ class PowerSystemAdapter:
         jl.seval("global _ps_model")
         jl._ps_model = self._jl_model
 
-        # Solve as the master is solved: a Gurobi solve that ends
-        # NUMERICAL_ERROR or SUBOPTIMAL is solved once more with the
-        # homogeneous barrier, and a loss-repair round still short of optimal
-        # is undone (ESFEX.optimize_dispatch!). No fallback to another
-        # solver or method.
+        # Solve as the master is solved: a solve that ends NUMERICAL_ERROR,
+        # SUBOPTIMAL or OTHER_ERROR is solved once more with the solver's
+        # dispatch retry parameters (Gurobi's homogeneous barrier, HiGHS's
+        # dual simplex), and a loss-repair round still short of optimal is
+        # undone (ESFEX.optimize_dispatch!). No fallback to another solver.
         jl.seval("using JuMP")
         t0 = _time.perf_counter()
         jl.seval("(m, label) -> ESFEX.optimize_dispatch!(m; label = label)")(

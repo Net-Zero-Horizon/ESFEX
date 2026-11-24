@@ -19,6 +19,14 @@ Per-release notes are also published on the
   the dispatch as 0: HiPO converged in each of five solves of that master,
   in about 290 s instead of 690 s, to the same objective.
 
+- **A HiGHS dispatch window that stops short is solved again with the
+  dual simplex.** A window whose barrier stopped with "no progress" was
+  solved once more with IPX, which stalled again in each of 59 windows of
+  Cuba's run, and a window whose last iterate was infeasible was not
+  retried at all: its year had no dispatch. Every `OTHER_ERROR` is now
+  retried, the master's with IPX as before and a dispatch window's with the
+  dual simplex, which solved each of six such windows in 10-16 s.
+
 - **A HiGHS master that stops with "no progress" is solved again with
   IPX.** HiGHS's barrier can stop short of its tolerances on a large master
   and, with crossover off, return its last iterate (`OTHER_ERROR` with a

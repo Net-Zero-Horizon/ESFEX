@@ -42,8 +42,8 @@ capacity_value(x) = (v = value(x); abs(v) <= CAPACITY_TOL ? 0.0 : v)
 
 Solve a master problem. When a solve ends `NUMERICAL_ERROR`,
 `LOCALLY_SOLVED` (Gurobi's `SUBOPTIMAL`: the barrier stalled and returned an
-iterate short of its tolerances) or `OTHER_ERROR` with a feasible point
-(HiGHS's barrier stopped with "no progress" and returned its last iterate),
+iterate short of its tolerances) or `OTHER_ERROR` (HiGHS's barrier stopped
+with "no progress" and returned its last iterate, feasible or not),
 and the solver has `retry` parameters (`NUMERICAL_RETRY_PARAMS`: Gurobi's
 homogeneous barrier, HiGHS's IPX without crossover), it is solved once
 more with them, with a warning, and they are set back afterwards
@@ -54,7 +54,8 @@ on a large master (Cuba myopic TSAM 2027: `NUMERICAL_ERROR` after 228
 iterations, solved by the homogeneous barrier in 112; Cuba myopic 2037: the
 third repair round ended `SUBOPTIMAL`), and a myopic run stops at the first
 year without an optimal plan. Solvers without retry parameters keep the
-status of the solve. The dispatch solves the same way (`optimize_dispatch!`).
+status of the solve. The dispatch solves the same way, with its own retry
+parameters (`optimize_dispatch!`).
 A solved master that curtails above its annual curtailment limit gets a
 warning per system and year (`warn_curtailment_excess`).
 """
