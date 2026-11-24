@@ -2766,3 +2766,58 @@ class TestSubstationsKeepTheirBus:
         assert st.buses[gen.bus].name == "D"
         assert not any(b.name == "C" for b in st.buses.values())
         assert any("C → D (2.5 km)" in w for w in result.warnings)
+
+
+class TestGenerationIslands:
+    """A plant no line reaches joins the nearest bus of the network within
+    _GENERATION_ISLAND_REACH_KM instead of being dropped with its generation;
+    a farther one is left out and named; an island with its own lines is
+    not touched."""
+
+    # Two 69 kV substations 20 km apart joined by a line, at latitude 18
+    A, B = (18.0, -77.0), (18.0, -76.811)
+
+    def _build(self, extra):
+        st = GuiSystemState(name="S")
+        st.nodes = [GuiNode(index=0, name="N0", centroid_lat=18.0, centroid_lng=-76.9)]
+        feats = [
+            _feat("substation", "A", *self.A, voltage_kv=69.0, frequency_hz=50.0),
+            _feat("substation", "B", *self.B, voltage_kv=69.0, frequency_hz=50.0),
+            _feat("line", "A-B", voltage_kv=69.0, line_coords=[self.A, self.B]),
+            *extra,
+        ]
+        result = gmb.build_grid_from_features(MockGuiModel(st), feats,
+                                              snap_threshold_km=5.0,
+                                              station_radius_km=1.0)
+        return st, result
+
+    @staticmethod
+    def _plant(name, lat, lng, mw=50.0):
+        return _feat("generator", name, lat, lng, capacity_mw=mw, fuel="sun",
+                     gen_type="Renewable", frequency_hz=50.0)
+
+    def test_a_plant_7_km_away_joins_the_nearest_substation(self):
+        st, result = self._build([self._plant("Farm", 18.063, -77.0)])
+        g = next(g for g in st.generators.values() if g.name == "Farm")
+        assert st.buses[g.bus].name == "A"
+        assert g.node == st.buses[g.bus].parent_node
+        assert any("Farm (50.0 MW) → A (7.0 km)" in w for w in result.warnings)
+        assert not any(b.name.startswith("Farm") for b in st.buses.values())
+
+    def test_a_plant_farther_than_the_reach_is_left_and_named(self):
+        st, result = self._build([self._plant("Remote", 18.2, -77.0)])
+        g = next(g for g in st.generators.values() if g.name == "Remote")
+        assert st.buses[g.bus].name not in ("A", "B")
+        assert any("Remote (50.0 MW) → A (22.2 km)" in w and "10 km" in w
+                   for w in result.warnings)
+
+    def test_an_island_with_its_own_line_is_kept(self):
+        c, d = (18.06, -77.0), (18.06, -76.98)
+        st, _ = self._build([
+            _feat("substation", "C", *c, voltage_kv=69.0, frequency_hz=50.0),
+            _feat("substation", "D", *d, voltage_kv=69.0, frequency_hz=50.0),
+            _feat("line", "C-D", voltage_kv=69.0, line_coords=[c, d]),
+            self._plant("Island plant", 18.0601, -77.0001),
+        ])
+        g = next(g for g in st.generators.values() if g.name == "Island plant")
+        assert st.buses[g.bus].name == "C"

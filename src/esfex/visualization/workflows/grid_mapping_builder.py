@@ -879,6 +879,29 @@ def build_grid_from_features(
             result.warnings.append(_tr(
                 "grid_builder.report_island_absorption_error", error=exc))
 
+    # ── Generation islands ────────────────────────────────────────────────
+    # A plant whose connection line OSM does not map stays on a bus of its
+    # own (or on a substation without lines) that no line reaches, and the
+    # isolated-component clean-up drops it with its generation. Within
+    # _GENERATION_ISLAND_REACH_KM of the network its units join the nearest
+    # bus of a component with lines, as a substation without lines does
+    # (Phase 8.3); the report names each.
+    try:
+        joined, far = _join_generation_islands(model.state)
+        if joined:
+            result.warnings.append(_tr(
+                "grid_builder.report_generation_islands_joined", count=len(joined),
+                km=f"{_GENERATION_ISLAND_REACH_KM:g}",
+                names="; ".join(joined[:20]) + (" …" if len(joined) > 20 else "")))
+        if far:
+            result.warnings.append(_tr(
+                "grid_builder.report_generation_islands_far", count=len(far),
+                km=f"{_GENERATION_ISLAND_REACH_KM:g}",
+                names="; ".join(far[:20]) + (" …" if len(far) > 20 else "")))
+    except Exception as exc:
+        result.warnings.append(_tr(
+            "grid_builder.report_generation_islands_error", error=exc))
+
     # ── Frequency consistency ─────────────────────────────────────────────
     # Every bus must carry a valid mains frequency. OSM tags it on only a
     # fraction of elements (~23% in Japan), and line-endpoint / junction buses
@@ -969,6 +992,122 @@ def _join_lineless_substations(state, result, groups, snap_km: float,
     for old in remap:
         buses.pop(old, None)
     return joined
+
+
+# How far a plant that no line reaches may be from the network to join it
+# (_join_generation_islands). Plants whose connection OSM does not map sit a
+# few km from the nearest substation with lines; one farther away is more
+# likely misplaced by its source, or across the sea.
+_GENERATION_ISLAND_REACH_KM = 10.0
+
+
+def _join_generation_islands(state, reach_km: float = None):
+    """Move the units of each generation island to the network.
+
+    A generation island is a connected component (lines, transformers,
+    converters) with no transmission line whose buses carry only generators,
+    batteries or electrolyzers. Its units go to the nearest bus of a
+    component with lines when that bus is within *reach_km*
+    (``_GENERATION_ISLAND_REACH_KM``), and its buses and transformers are
+    removed; no line is added. Returns ``(joined, far)``: one text per island,
+    ``"name (MW) → bus (km)"``, for those joined and those out of reach.
+    """
+    from collections import defaultdict
+
+    from esfex.visualization.data.geo_asset_parser import _haversine_km
+
+    reach_km = _GENERATION_ISLAND_REACH_KM if reach_km is None else reach_km
+    buses = state.buses
+    adj: dict = defaultdict(set)
+    line_buses: set = set()
+    for ln in state.transmission_lines:
+        if getattr(ln, "decorative", False):
+            continue
+        line_buses.update((ln.from_bus, ln.to_bus))
+    for br in (list(state.transmission_lines) + list(state.transformers)
+               + list(getattr(state, "acdc_converters", None) or [])
+               + list(getattr(state, "freq_converters", None) or [])):
+        if getattr(br, "decorative", False):
+            continue
+        u, v = br.from_bus, br.to_bus
+        if u in buses and v in buses and u != v:
+            adj[u].add(v)
+            adj[v].add(u)
+    comp_of: dict = {}
+    comps: list = []
+    for b in buses:
+        if b in comp_of:
+            continue
+        stack, members = [b], []
+        while stack:
+            x = stack.pop()
+            if x in comp_of:
+                continue
+            comp_of[x] = len(comps)
+            members.append(x)
+            stack.extend(adj[x])
+        comps.append(members)
+    grid_comps = {comp_of[x] for x in line_buses if x in comp_of}
+    grid = [b for b in buses if comp_of[b] in grid_comps]
+    if not grid:
+        return [], []
+
+    units = [(coll, u) for coll in ("generators", "batteries", "electrolyzers")
+             for u in (getattr(state, coll, None) or {}).values()]
+    on_bus: dict = defaultdict(list)
+    for coll, u in units:
+        if getattr(u, "bus", None) in buses:
+            on_bus[u.bus].append((coll, u))
+    converters = {b for c in (list(getattr(state, "acdc_converters", None) or [])
+                              + list(getattr(state, "freq_converters", None) or []))
+                  for b in (c.from_bus, c.to_bus)}
+
+    def mw(u):
+        return float(getattr(u, "rated_power", 0) or 0) * int(getattr(u, "num_units", 1) or 1)
+
+    joined, far = [], []
+    remove: set = set()
+    for members in comps:
+        mem = set(members)
+        if mem & line_buses or mem & converters:
+            continue
+        here = [cu for b in members for cu in on_bus.get(b, [])]
+        if not here:
+            continue
+        best = None
+        for bid in members:
+            b = buses[bid]
+            for tid in grid:
+                t = buses[tid]
+                d = _haversine_km(b.latitude, b.longitude, t.latitude, t.longitude)
+                if best is None or d < best[0]:
+                    best = (d, tid)
+        gens = [u for coll, u in here if coll == "generators"]
+        first = (gens or [u for _, u in here])[0]
+        label = getattr(first, "name", "") or getattr(first, "instance_id", "")
+        if len(here) > 1:
+            label += f" and {len(here) - 1} more"
+        total = sum(mw(u) for _, u in here)
+        dist, tid = best
+        text = f"{label} ({total:,.1f} MW) → {buses[tid].name or tid} ({dist:.1f} km)"
+        if dist > reach_km:
+            far.append(text)
+            continue
+        joined.append(text)
+        target = buses[tid]
+        for _, u in here:
+            u.bus = tid
+            if hasattr(u, "node"):
+                u.node = target.parent_node
+        remove |= mem
+    if remove:
+        state.transformers = [t for t in state.transformers
+                              if t.from_bus not in remove and t.to_bus not in remove]
+        state.transmission_lines = [ln for ln in state.transmission_lines
+                                    if ln.from_bus not in remove and ln.to_bus not in remove]
+        for bid in remove:
+            buses.pop(bid, None)
+    return joined, far
 
 
 def _unused_buses(state) -> set:
