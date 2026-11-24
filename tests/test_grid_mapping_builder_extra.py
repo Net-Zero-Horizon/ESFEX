@@ -2695,3 +2695,74 @@ class TestUntaggedBusOfSeveralVoltages:
         assert added == 2
         assert {frozenset((st.buses[t.from_bus].voltage_kv, st.buses[t.to_bus].voltage_kv))
                 for t in st.transformers} == {frozenset((220.0, 110.0))}
+
+
+class TestSubstationsKeepTheirBus:
+    """A substation joins an existing bus only at its own station: with the
+    general 5 km snap, substation B (69 kV) merged into substation A's 69 kV
+    bus, 4.2 km away, and the untagged line between them went to medium
+    voltage with a transformer at A."""
+
+    STATION_A = (17.9006, -77.1069)
+    STATION_B = (17.9371, -77.1189)
+
+    def _build(self, extra_lines=()):
+        st = GuiSystemState(name="S")
+        st.nodes = [GuiNode(index=0, name="N0", centroid_lat=17.92,
+                            centroid_lng=-77.11)]
+        model = MockGuiModel(st)
+        a = _feat("substation", "A", *self.STATION_A,
+                   voltage_kv=138.0, voltage_kv_secondary=69.0, frequency_hz=50.0)
+        b = _feat("substation", "B", *self.STATION_B,
+                   voltage_kv=69.0, frequency_hz=50.0)
+        # Untagged line: it leaves A 300 m from the substation's point and
+        # ends at B
+        line = _feat("line", "A-B", line_coords=[
+            (17.9002, -77.1097), (17.92, -77.115), (17.9372, -77.1188)])
+        result = gmb.build_grid_from_features(
+            model, [a, b, line, *extra_lines], snap_threshold_km=5.0,
+            station_radius_km=1.0)
+        return st, result
+
+    def test_both_substations_have_a_bus(self):
+        st, _ = self._build()
+        names = {b.name for b in st.buses.values()}
+        assert {"A 138kV", "A 69kV", "B"} <= names
+
+    def test_the_untagged_line_runs_at_their_voltage(self):
+        st, _ = self._build()
+        B = st.buses
+        lines = [ln for ln in st.transmission_lines if not getattr(ln, "decorative", False)]
+        assert len(lines) == 1
+        ln = lines[0]
+        assert ln.voltage_kv == 69.0
+        assert {B[ln.from_bus].name, B[ln.to_bus].name} == {"A 69kV", "B"}
+        assert all(b.voltage_kv > 60 for b in B.values())
+        assert len(st.transformers) == 1   # A's 138/69 kV
+
+    def test_a_span_inside_the_station_leaves_no_bus(self):
+        # An untagged 100 m span 200-300 m from the substation's point: its
+        # two ends become one bus at the station, with no line left on it
+        inner = _feat("line", "busbar", line_coords=[(17.9024, -77.1069),
+                                                    (17.9033, -77.1069)])
+        st, _ = self._build([inner])
+        assert all(b.voltage_kv > 60 for b in st.buses.values())
+        assert len(st.transformers) == 1
+
+    def test_a_substation_without_lines_joins_the_nearest_with_lines(self):
+        # No line in the data reaches C, and a plant sits next to it; C joins
+        # the nearest substation with lines, D, 2.5 km away
+        c = _feat("substation", "C", 17.9700, -76.8100, frequency_hz=50.0)
+        d = _feat("substation", "D", 17.9780, -76.7880,
+                   voltage_kv=69.0, frequency_hz=50.0)
+        e = _feat("substation", "E", 18.0, -76.70,
+                    voltage_kv=69.0, frequency_hz=50.0)
+        line = _feat("line", "D-E", voltage_kv=69.0,
+                     line_coords=[(17.9780, -76.7880), (18.0, -76.70)])
+        plant = _feat("generator", "Plant", 17.9712, -76.8102,
+                      capacity_mw=171.0, fuel="oil", frequency_hz=50.0)
+        st, result = self._build([c, d, e, line, plant])
+        gen = next(g for g in st.generators.values() if g.name == "Plant")
+        assert st.buses[gen.bus].name == "D"
+        assert not any(b.name == "C" for b in st.buses.values())
+        assert any("C → D (2.5 km)" in w for w in result.warnings)

@@ -32,6 +32,19 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
 
 ### Fixed
 
+- **Grid Builder: a substation keeps its own bus.** Each substation shared
+  an existing bus of its voltage within the general 5 km snap, so two
+  substations of one voltage less than 5 km apart became one bus, and the
+  lines of the one absorbed ended at a point with no bus. An untagged line
+  between two such substations then took the default medium voltage, with a
+  transformer at the other end. A substation now shares a bus only within
+  the station merge radius (1 km by default). A substation the data gives
+  no line still joins the nearest substation with lines within 5 km, so its
+  generation stays in the network, and the build report names each one with
+  the distance. A bus at a line end whose lines all ran inside the station
+  (their two ends merged into one) is removed instead of getting a
+  transformer and a share of the node's demand.
+
 - **Grid Builder: the systems of a project no longer replace each other's
   demand and availability files.** The demand step wrote
   `demand_<node>.csv` and the build `<generator id>_availability.csv` into
