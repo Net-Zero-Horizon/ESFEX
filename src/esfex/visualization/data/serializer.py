@@ -2617,6 +2617,7 @@ def gui_state_to_yaml(
     output_path = Path(output_path)
     if data_base_dir is not None:
         _rebase_data_paths(config_dict, Path(data_base_dir), output_path.parent)
+    _relative_project_paths(config_dict, output_path.parent)
     if geo_assets:
         config_dict["_geo_assets"] = {
             aid: {
@@ -2664,6 +2665,29 @@ def _rebase_data_paths(config_dict: dict, src_dir: Path, dest_dir: Path) -> None
             return str(target)
 
     map_data_paths(config_dict, _rebase)
+
+
+def _relative_project_paths(config_dict: dict, project_dir: Path) -> None:
+    """Write an absolute data path that lies under ``project_dir`` relative to
+    it: the Grid Builder writes demand and availability files into the
+    project's folder by absolute path, and a project saved with them could
+    not be moved or opened on another machine until it was exported."""
+    import os
+
+    from esfex.visualization.data.project_bundle import map_data_paths
+
+    root = Path(os.path.abspath(project_dir))
+
+    def _rel(raw: str, _kind: str):
+        p = Path(raw)
+        if not p.is_absolute():
+            return None
+        try:
+            return Path(os.path.normpath(p)).relative_to(root).as_posix()
+        except ValueError:
+            return None
+
+    map_data_paths(config_dict, _rel)
 
 
 def _to_native(obj):

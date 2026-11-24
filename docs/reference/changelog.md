@@ -32,6 +32,12 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
 
 ### Fixed
 
+- **A saved project keeps relative paths to its own files.** A demand or
+  availability file inside the project's folder was saved with its
+  absolute path (the Grid Builder writes them so), and the project could
+  not be moved to another folder or machine until it was exported. Paths
+  under the project's folder are now saved relative to it.
+
 - **Grid Builder: a substation keeps its own bus.** Each substation shared
   an existing bus of its voltage within the general 5 km snap, so two
   substations of one voltage less than 5 km apart became one bus, and the
