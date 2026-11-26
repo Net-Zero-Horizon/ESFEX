@@ -20,7 +20,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
   Cuba's run, and a window whose last iterate was infeasible was not
   retried at all: its year had no dispatch. Every `OTHER_ERROR` is now
   retried, the master's with IPX as before and a dispatch window's with the
-  dual simplex, which solved each of six such windows in 10-16 s.
+  dual simplex, which solved each of six such windows in 10-16 s. The retry
+  starts cold: HiPO leaves a basis behind, from which the dual simplex
+  skipped presolve and took 90-565 s per window (5-12 s cold, 16 windows),
+  which doubled the 5-year run.
 
 - **Dispatch windows are numbered from 1 in every message.** The progress
   bar counted from 1, while "not optimal", "solved", the solver's warnings

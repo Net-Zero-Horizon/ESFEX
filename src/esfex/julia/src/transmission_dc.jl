@@ -501,15 +501,31 @@ numerical_retry_params(model) = get(NUMERICAL_RETRY_PARAMS, JuMP.solver_name(mod
 dispatch_retry_params(model) = get(DISPATCH_RETRY_PARAMS, JuMP.solver_name(model), nothing)
 
 """
+    clear_solver_state!(model)
+
+Make the model's next solve start cold: HiGHS forgets its last solution and
+basis. HiPO that stops short leaves a basis, and with it HiGHS starts the
+dual simplex of the retry from there without presolve: on Cuba's dispatch
+windows (0.19 M rows, 0.02 M after presolve) that retry took 90-565 s,
+against 5-12 s from cold (16 windows), and made the 5-year run take twice as
+long. Other solvers: nothing to do.
+"""
+function clear_solver_state!(model)
+    JuMP.solver_name(model) == "HiGHS" || return
+    HiGHS.Highs_clearSolver(JuMP.unsafe_backend(model))
+    return
+end
+
+"""
     solve_retrying!(solve!, model, retry; again = solve!, label)
 
 Run `solve!()`. When it ends `retry_worthy` and `retry` holds solver
 parameters (`name => value` pairs), set them, run `again()` with a warning
 that starts with `label` (the model solved: "Master problem", a dispatch
 window), and set them back on the backend afterwards (through JuMP the
-change would mark the solution just found as out of date). With no `retry`
-(`nothing` or empty), or when the solve already ran with those values, the
-first solve stands.
+change would mark the solution just found as out of date). The second solve
+starts cold (`clear_solver_state!`). With no `retry` (`nothing` or empty),
+or when the solve already ran with those values, the first solve stands.
 """
 function solve_retrying!(solve!, model, retry; again = solve!,
                          label = get(model.ext, :solve_label, "Master problem"))
@@ -526,6 +542,7 @@ function solve_retrying!(solve!, model, retry; again = solve!,
     @warn "$(label): the solve ended $(first)" *
           (isempty(detail) ? "" : " ($(detail))") * "; solving again with " *
           join(("$k = $v" for (k, v) in retry), ", ")
+    clear_solver_state!(model)
     try
         again()
     finally
