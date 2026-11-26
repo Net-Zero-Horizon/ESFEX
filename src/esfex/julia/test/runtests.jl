@@ -1364,6 +1364,28 @@ import Ipopt
             h = ESFEX.JuMP.Model(ESFEX.HiGHS.Optimizer)
             @test ESFEX.dispatch_retry_params(h) == ESFEX.DISPATCH_RETRY_PARAMS["HiGHS"]
             @test ESFEX.numerical_retry_params(h) == ESFEX.NUMERICAL_RETRY_PARAMS["HiGHS"]
+            # The retry starts cold: the basis HiPO leaves when it stops
+            # short made the dual simplex skip presolve (Cuba dispatch
+            # windows: 90-565 s against 5-12 s)
+            y = ESFEX.JuMP.@variable(h, 0 <= y <= 2)
+            ESFEX.JuMP.@constraint(h, y >= 1)
+            ESFEX.JuMP.@objective(h, Min, y)
+            ESFEX.set_silent(h)
+            ESFEX.JuMP.set_attribute(h, "solver", "simplex")
+            optimize!(h)
+            # With its solution and basis gone HiGHS's model status is
+            # "Notset" (0) and its info (the basis validity) is not valid
+            hp = ESFEX.JuMP.unsafe_backend(h)
+            validity = Ref{Cint}(-1)
+            @test ESFEX.HiGHS.Highs_getIntInfoValue(hp, "basis_validity", validity) == 0
+            @test validity[] == 1
+            ESFEX.clear_solver_state!(h)
+            @test ESFEX.HiGHS.Highs_getModelStatus(hp) == 0
+            @test ESFEX.HiGHS.Highs_getIntInfoValue(hp, "basis_validity", validity) != 0
+            optimize!(h)
+            @test value(y) ≈ 1.0
+            # Another solver (here the mock): nothing to clear
+            @test ESFEX.clear_solver_state!(m) === nothing
         end
 
         @testset "master: representative days chosen once for every year" begin
