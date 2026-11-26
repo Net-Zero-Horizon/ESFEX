@@ -845,6 +845,23 @@ def build_grid_from_features(
         result.warnings.append(_tr(
             "grid_builder.report_voltage_coupling_error", error=exc))
 
+    # Distribution lines OSM does not tag form a level of their own that no
+    # transformer in the data joins to the grid of its node; the node's
+    # demand then went to that level and could not be fed (Dominican
+    # Republic: 31 % of demand unserved). A transformer joins them per node.
+    try:
+        tied = _tie_fragments_to_grid(
+            model.state, result,
+            {d["id"] for d in result.voltage_decisions
+             if d.get("rule") == "unreached_mv"})
+        if tied:
+            result.warnings.append(_tr(
+                "grid_builder.report_fragments_tied", count=len(tied),
+                names=", ".join(tied[:20]) + (" …" if len(tied) > 20 else "")))
+    except Exception as exc:
+        result.warnings.append(_tr(
+            "grid_builder.report_voltage_coupling_error", error=exc))
+
     # Bounded reconnection of isolated components (opt-in). A substation
     # within reconnect_max_km of the backbone is physically tied to it — the
     # OSM data just lacks the final span — so connect it instead of leaving
@@ -1432,6 +1449,28 @@ def _reconcile_station_voltages(stations, lines, station_radius_km: float,
     return out
 
 
+# A component of buses that knows no voltage is an isolated system (an
+# island's grid, kept below the voltage floor) only this far from every bus
+# of known voltage. Nearer, it is distribution under the grid whose lines OSM
+# does not tag: Caribbean builds from 13 kV had 128 (Dominican Republic) to
+# 381 (Cuba) such components, none of them on the mainland farther than
+# 30 km from the tagged grid, while Isla de la Juventud lies 79-102 km off.
+_ISOLATED_SYSTEM_KM = 50.0
+
+
+def _near_any(buses, others, km: float) -> bool:
+    """Whether a bus of ``buses`` lies within ``km`` of a bus of ``others``."""
+    # A degree of latitude is 111 km: pairs farther apart in latitude are
+    # skipped without the haversine
+    dlat = km / 111.0
+    for a in buses:
+        for o in others:
+            if (abs(a.latitude - o.latitude) <= dlat and _haversine_km(
+                    a.latitude, a.longitude, o.latitude, o.longitude) <= km):
+                return True
+    return False
+
+
 def _propagate_voltage(state, mv_level_kv: float = 0.0,
                        decisions: list | None = None) -> int:
     """Infer voltage for buses/lines OSM left untagged, from their tagged
@@ -1454,8 +1493,13 @@ def _propagate_voltage(state, mv_level_kv: float = 0.0,
     OSM tags nearly every transmission line (94 % in Cuba), so what stays
     untagged and unreached is distribution, or an insular grid such as an
     island's. Where its whole component (lines, transformers, converters)
-    knows no voltage at all, it is an isolated system; those buses are
-    recorded with rule ``isolated_mv`` so the voltage floor keeps them.
+    knows no voltage at all and lies farther than ``_ISOLATED_SYSTEM_KM``
+    from every bus of known voltage, it is an isolated system; those buses
+    are recorded with rule ``isolated_mv`` so the voltage floor keeps them.
+    A component that knows no voltage nearer the grid is distribution under
+    it whose lines OSM does not tag (``unreached_mv``): the floor decides
+    whether it stays, and ``_tie_fragments_to_grid`` joins what stays to
+    the grid of its nodes.
 
     ``decisions`` collects one dict per bus whose voltage was assigned.
     Returns the number of buses + lines whose voltage was assigned.
@@ -1528,6 +1572,8 @@ def _propagate_voltage(state, mv_level_kv: float = 0.0,
             if u in buses and v in buses and u != v:
                 adj[u].add(v)
                 adj[v].add(u)
+        # Buses of known voltage, for the distance of a component to the grid
+        known = [b for b in buses.values() if (b.voltage_kv or 0) > 0]
         seen: set = set()
         for start in unknown:
             if start in seen:
@@ -1540,7 +1586,11 @@ def _propagate_voltage(state, mv_level_kv: float = 0.0,
                 seen.add(x)
                 comp.append(x)
                 stack.extend(adj[x] - seen)
-            isolated = all((buses[x].voltage_kv or 0) <= 0 for x in comp)
+            # A bus with no line (a plant whose connection is not mapped)
+            # stays isolated: the generation-island step places it
+            isolated = (all((buses[x].voltage_kv or 0) <= 0 for x in comp)
+                        and not (any(inc.get(x) for x in comp) and _near_any(
+                            [buses[x] for x in comp], known, _ISOLATED_SYSTEM_KM)))
             for x in comp:
                 b = buses[x]
                 if (b.voltage_kv or 0) > 0:
@@ -2510,6 +2560,85 @@ def _connect_colocated_voltage_levels(
     if added:
         result.transformers_added += added
     return added
+
+
+def _tie_fragments_to_grid(state: GuiSystemState, result: ParseResult,
+                           fragment: set) -> list[str]:
+    """Join each node's level of untagged distribution to the node's grid.
+
+    ``fragment`` holds the buses given medium voltage because no line of
+    known voltage reaches them although the grid is near (rule
+    ``unreached_mv`` of ``_propagate_voltage``). Such a level reaches the
+    grid, if at all, at a few places, and an equivalent network keeps it as a
+    level of its own in every node it crosses. In each node that also holds
+    buses of known voltage and where no transformer of the data joins the
+    two, a transformer joins the fragment bus and the node's bus of the
+    nearest level that are closest to each other: distribution is fed from
+    the grid of its area, so the node's demand on that level can be served.
+    Only buses on lines count: a plant whose connection is not mapped is
+    the generation-island step's. It stands for every substation of the
+    node that feeds that level, so it
+    is rated at least at the lines that reach the node's grid buses: a
+    standard bank (150 MVA at 69 kV) left 322 of the 544 MW of a node of
+    Santo Domingo unserved. A node with fragment buses only gets none.
+    Returns the names of the nodes that got one.
+    """
+    B = state.buses
+    frag = {bid for bid in fragment if bid in B}
+    if not frag:
+        return []
+    on_lines = {bid for ln in state.transmission_lines
+                if not getattr(ln, "decorative", False)
+                for bid in (ln.from_bus, ln.to_bus)}
+    by_node: dict[int, tuple[list, list]] = {}
+    for bid, b in B.items():
+        if (b.voltage_kv or 0) <= 0:
+            continue
+        f, g = by_node.setdefault(int(b.parent_node), ([], []))
+        if bid not in frag:
+            g.append(bid)
+        elif bid in on_lines:
+            f.append(bid)
+    joined = {frozenset((tr.from_bus, tr.to_bus)) for tr in state.transformers}
+    nodes = getattr(state, "nodes", None) or []
+    tied: list[str] = []
+    for node, (f, g) in sorted(by_node.items()):
+        if not f or not g:
+            continue
+        if any(frozenset((x, y)) in joined for x in f for y in g):
+            continue
+        v_lo = _normalize_voltage_kv(B[f[0]].voltage_kv)
+        grid = [y for y in g if y in on_lines] or g
+        # The grid level nearest the fragment's, the lower one on a tie
+        v_hi = min({_normalize_voltage_kv(B[y].voltage_kv) for y in grid},
+                   key=lambda v: (abs(v - v_lo), v))
+        if v_hi == v_lo:
+            continue
+        d, bh, bl = min(
+            (_haversine_km(B[y].latitude, B[y].longitude,
+                           B[x].latitude, B[x].longitude), y, x)
+            for y in grid if _normalize_voltage_kv(B[y].voltage_kv) == v_hi
+            for x in f)
+        hi, lo = (bh, bl) if v_hi > v_lo else (bl, bh)
+        v_a, v_b = max(v_hi, v_lo), min(v_hi, v_lo)
+        gset = set(g)
+        reach = sum(float(ln.capacity_mw or 0) for ln in state.transmission_lines
+                    if not getattr(ln, "decorative", False)
+                    and (ln.from_bus in gset or ln.to_bus in gset))
+        mva = max(estimate_transformer_mva(v_a), reach)
+        state.transformers.append(GuiTransformer(
+            name=f"Auto TR {v_a:.0f}/{v_b:.0f}kV",
+            from_bus=hi, to_bus=lo, from_node=node, to_node=node,
+            from_voltage_kv=v_a, to_voltage_kv=v_b,
+            rated_power_mva=mva,
+            impedance_pu=estimate_transformer_impedance_pu(
+                mva, v_a / v_b if v_b > 0 else 2.0, system_base_mva(state)),
+            losses_fraction=estimate_transformer_losses_fraction(mva),
+            latitude=B[hi].latitude, longitude=B[hi].longitude,
+        ))
+        result.transformers_added += 1
+        tied.append(nodes[node].name if 0 <= node < len(nodes) else str(node))
+    return tied
 
 
 # ── Phase 5: Transformer ────────────────────────────────────────────

@@ -48,6 +48,25 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
 
 ### Fixed
 
+- **Grid Builder: untagged distribution lines are fed from the grid of
+  their node.** Lines without a voltage tag that no tagged line reaches
+  formed components that the build took for isolated systems (an island's
+  grid): they took medium voltage, the voltage floor kept them, and the
+  equivalent network kept them as a level of their own in each node they
+  crossed, joined to the grid at a few places. With the demand at a node's
+  lowest level, the node's demand then sat on a bus nothing fed: a
+  Dominican Republic build from 13 kV had 46 of 88 nodes so, and a test run
+  left 31 % of the demand unserved. Such a component is now an isolated
+  system only more than 50 km from every bus of known voltage (none on the
+  Caribbean mainlands was farther than 30 km; Isla de la Juventud lies
+  79-102 km off), so the voltage floor applies to the others, and in each
+  node that also holds the grid a transformer, rated at least at the lines
+  reaching the node's grid, joins the two. On the builds from 13 kV the
+  node peak above what feeds its bus fell from 20.0 to 2.2 % (Dominican
+  Republic), 11.9 to 2.8 % (Puerto Rico), 22.0 to 12.5 % (Haiti) and 8.3
+  to 0 % (Cuba); Jamaica stays at 0. A plant whose connection is not
+  mapped is placed as before.
+
 - **Grid Builder: a plant whose connection is not in the data stays in the
   network.** A plant that no line reaches (its connection line is not
   mapped) sat on a bus of its own, and the isolated-component clean-up

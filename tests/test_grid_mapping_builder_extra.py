@@ -2629,6 +2629,65 @@ class TestVoltagesFromTheData:
         assert "Voltage decisions" in text and "isolated grid" in text
         assert "Isle: 2 bus(es) at 34.5 kV" in text
 
+    def _fragment_build(self, floor):
+        # Node "Main": two 110 kV stations on a tagged line and, 10 km away,
+        # two stations joined by an untagged line (distribution OSM does not
+        # tag). Node "Town", 25 km off: untagged stations only. Caribbean
+        # builds from 13 kV had hundreds of such components, and the node's
+        # demand went to their level, which nothing fed (finding 43).
+        from esfex.visualization.data.gui_model import GuiModel
+        m = GuiModel()
+        m._undo_suspended = True
+        while m.state.nodes:
+            m.remove_node(len(m.state.nodes) - 1)
+        for name, la, lo in [("Main", 22.55, -82.0), ("Town", 22.55, -82.25)]:
+            m.update_node(m.add_node(name), centroid_lat=la, centroid_lng=lo)
+        feats = [
+            _feat("substation", name="S1", lat=22.5, lng=-82.0,
+                  voltage_kv=110.0, raw_tags={"voltage": "110000"}, osm_id="s1"),
+            _feat("substation", name="S2", lat=22.6, lng=-82.0,
+                  voltage_kv=110.0, raw_tags={"voltage": "110000"}, osm_id="s2"),
+            self._line("L12", (22.5, -82.0), (22.6, -82.0), 110.0),
+            _feat("substation", name="D1", lat=22.6, lng=-82.1,
+                  voltage_kv=0.0, osm_id="d1"),
+            _feat("substation", name="D2", lat=22.55, lng=-82.1,
+                  voltage_kv=0.0, osm_id="d2"),
+            self._line("Ld", (22.6, -82.1), (22.55, -82.1), 0.0),
+            _feat("substation", name="T1", lat=22.55, lng=-82.25,
+                  voltage_kv=0.0, osm_id="t1"),
+            _feat("substation", name="T2", lat=22.5, lng=-82.25,
+                  voltage_kv=0.0, osm_id="t2"),
+            self._line("Lt", (22.55, -82.25), (22.5, -82.25), 0.0),
+        ]
+        res = gmb.build_grid_from_features(m, feats, station_radius_km=1.0,
+                                           min_voltage_kv=floor)
+        return m.state, res
+
+    def test_untagged_component_near_the_grid_is_not_an_isolated_system(self):
+        st, res = self._fragment_build(66.0)
+        rules = {d["rule"] for d in res.voltage_decisions}
+        assert "unreached_mv" in rules and "isolated_mv" not in rules
+        # Not exempt: the floor leaves it out
+        assert {b.voltage_kv for b in st.buses.values()} == {110.0}
+
+    def test_untagged_level_is_tied_to_the_grid_of_its_node(self):
+        st, res = self._fragment_build(13.0)
+        B = st.buses
+        node = {n.name: n.index for n in st.nodes}
+        mv = [b for b in B.values() if b.voltage_kv < 60]
+        assert mv
+        (tr,) = [t for t in st.transformers
+                 if {B[t.from_bus].voltage_kv, B[t.to_bus].voltage_kv} ==
+                 {110.0, B[mv[0].bus_id].voltage_kv}]
+        # In "Main", from its 110 kV grid to the fragment bus nearest it
+        assert B[tr.from_bus].voltage_kv == 110.0
+        assert B[tr.from_bus].parent_node == B[tr.to_bus].parent_node == node["Main"]
+        assert abs(B[tr.to_bus].latitude - 22.6) < 0.01
+        # "Town" holds untagged buses only: nothing to tie them to there
+        assert not any(B[t.to_bus].parent_node == node["Town"]
+                       for t in st.transformers)
+        assert "joined to the grid of each node by a transformer: Main" in res.summary()
+
 
 class TestUntaggedBusOfSeveralVoltages:
     """An untagged bus whose lines run at several voltages gets a bus per
