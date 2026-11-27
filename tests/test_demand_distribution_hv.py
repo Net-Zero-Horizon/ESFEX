@@ -146,6 +146,22 @@ class TestDemandAtTheDeliveryLevel:
         got = delivery_buses(st, list(st.buses.values()))
         assert sorted(b.bus_id for b in got) == ["d38a", "d38b"]
 
+    def test_a_feeder_end_beside_a_substation_takes_no_demand(self):
+        # Caguas, Puerto Rico: a 13.2 kV distribution line ends in the node
+        # away from its substation, whose lowest level is 38 kV behind a
+        # 115/38 kV transformer; the node's demand is the substation's
+        from esfex.visualization.workflows.grid_mapping_quality import delivery_buses
+        buses = [self._bus("s115", 115.0, 18.40), self._bus("s38", 38.0, 18.40),
+                 self._bus("f13", 13.2, 18.45)]
+        lines = [NS(line_id="l1", from_bus="s115", to_bus="x1"),
+                 NS(line_id="l2", from_bus="s38", to_bus="x2"),
+                 NS(line_id="f1", from_bus="f13", to_bus="x3")]
+        st = NS(buses={b.bus_id: b for b in buses}, transmission_lines=lines,
+                transformers=[NS(from_bus="s115", to_bus="s38")],
+                generators={}, batteries={})
+        got = delivery_buses(st, list(st.buses.values()))
+        assert [b.bus_id for b in got] == ["s38"]
+
     def test_the_split_gives_the_other_buses_nothing(self, _demand_step_cls):
         cls = _demand_step_cls
         st = self._state()
