@@ -3397,7 +3397,7 @@
     "gem_power_plants": "GEM 発電所:",
     "gridfinder_predicted_lines": "GridFinder（予測線路）",
     "gridfinder": "GridFinder",
-    "gridfinder_tooltip": "衛星の夜間光からMLで予測した線路ルート。ジオメトリのみ（電圧/容量は接続先の系統から導出）。OSMに送電線がない箇所を補完します。",
+    "gridfinder_tooltip": "衛星の夜間光から予測した中電圧線路ルート。ジオメトリのみ：中電圧として取り込み、終端の変電所とはその変圧器で接続します。OSMの送電線が届かない地域や発電所に届きます。",
     "fetching": "取得中...",
     "processing_results": "結果を処理中…",
     "re_fetch_data": "データを再取得",
