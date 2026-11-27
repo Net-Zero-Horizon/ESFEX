@@ -180,11 +180,14 @@ _LINE_ENDPOINT_SNAP_CAP_KM = 0.5
 # Everything else becomes its own bus and is merged later by clustering.
 _FAITHFUL_JUNCTION_SNAP_KM = 0.05
 
-# GridFinder (ML-predicted) lines are only KEPT where OSM has no line (the
-# source dedup drops overlaps), so they exist purely to bridge gaps OSM left.
-# Unlike OSM lines — which must snap tightly to stay geometrically faithful —
-# a predicted bridge is only useful if it actually attaches to the real buses
-# near its endpoints, so it gets a deliberately generous endpoint snap. This
+# GridFinder lines are only KEPT where OSM has no line (the source dedup drops
+# overlaps). GridFinder predicts the medium-voltage network from night-time
+# lights, so they are distribution, not gaps of the transmission grid: on the
+# Greater Antilles they were 95 % of the untagged lines (Jamaica: 2,541 km
+# against 650 km of OSM transmission). They are medium voltage and reach the
+# transmission grid through the transformer of the substation they end at
+# (see _propagate_voltage). A predicted line is only useful if it attaches to
+# the real buses near its endpoints, so it gets a generous endpoint snap. This
 # never loosens OSM snapping; it applies only to `source == "gridfinder"` lines.
 _GRIDFINDER_SNAP_KM = 2.0
 
@@ -659,12 +662,16 @@ def build_grid_from_features(
     # magic "reach" distance entirely — connectivity comes from coincidence,
     # not from how far a line is allowed to reach for a bus.
     line_snap_km = _FAITHFUL_JUNCTION_SNAP_KM
+    # Lines GridFinder predicted: medium voltage (_propagate_voltage)
+    predicted: set = set()
     for line in lines:
         try:
-            _create_line(
+            lid = _create_line(
                 state, line, line_snap_km,
                 result, centroids, target_node,
             )
+            if lid and line.source == "gridfinder":
+                predicted.add(lid)
         except Exception as exc:
             result.warnings.append(_tr("grid_builder.report_error_line",
                                        name=line.name, error=exc))
@@ -729,7 +736,7 @@ def build_grid_from_features(
     # network's capacity/impedance.
     try:
         vc = _propagate_voltage(model.state, mv_level_kv,
-                                result.voltage_decisions)
+                                result.voltage_decisions, predicted)
         if vc:
             result.warnings.append(_tr(
                 "grid_builder.report_voltage_inference_assigned", count=vc))
@@ -1433,7 +1440,8 @@ def _reconcile_station_voltages(stations, lines, station_radius_km: float,
 
 
 def _propagate_voltage(state, mv_level_kv: float = 0.0,
-                       decisions: list | None = None) -> int:
+                       decisions: list | None = None,
+                       predicted: set | frozenset = frozenset()) -> int:
     """Infer voltage for buses/lines OSM left untagged, from their tagged
     neighbours — instead of defaulting every unknown to 220 kV.
 
@@ -1456,6 +1464,14 @@ def _propagate_voltage(state, mv_level_kv: float = 0.0,
     island's. Where its whole component (lines, transformers, converters)
     knows no voltage at all, it is an isolated system; those buses are
     recorded with rule ``isolated_mv`` so the voltage floor keeps them.
+
+    The lines in ``predicted`` (GridFinder's, by id) are medium voltage and
+    carry no voltage from their neighbours: GridFinder predicts the
+    distribution network, and taking the level of the substation at one end
+    flooded its feeders with transmission voltage (Cuba: 10,300 circuit-km
+    at 110 kV against 4,560 published, 4,400 tagged in OSM). Where such a line
+    ends at a bus of another voltage, the bus is split, so the substation's
+    transformer joins the two levels.
 
     ``decisions`` collects one dict per bus whose voltage was assigned.
     Returns the number of buses + lines whose voltage was assigned.
@@ -1500,6 +1516,8 @@ def _propagate_voltage(state, mv_level_kv: float = 0.0,
                 continue
             nv = []
             for ln in inc.get(bid, ()):
+                if ln.line_id in predicted:
+                    continue
                 other = ln.to_bus if ln.from_bus == bid else ln.from_bus
                 v = (ln.voltage_kv or 0) or (
                     buses[other].voltage_kv if other in buses else 0)
@@ -1559,8 +1577,9 @@ def _propagate_voltage(state, mv_level_kv: float = 0.0,
             continue
         ev = [buses[e].voltage_kv for e in (ln.from_bus, ln.to_bus)
               if e in buses and (buses[e].voltage_kv or 0) > 0]
-        v = max(ev) if ev else (mv_level_kv or mv_default_kv(
-            getattr(ln, "frequency_hz", 50) or 50))
+        v = (max(ev) if ev and ln.line_id not in predicted
+             else (mv_level_kv or mv_default_kv(
+                 getattr(ln, "frequency_hz", 50) or 50)))
         ln.voltage_kv = v
         ln.capacity_mw = estimate_line_capacity_mw(
             v, getattr(ln, "num_circuits", 1) or 1)
@@ -1570,7 +1589,13 @@ def _propagate_voltage(state, mv_level_kv: float = 0.0,
                 system_base_mva(state))
         changed += 1
 
-    changed += _split_buses_by_line_voltage(state, inc, inferred, _note)
+    # A predicted line's end on a bus of another voltage (a substation) is
+    # split too.
+    ends_predicted = {e for ln in state.transmission_lines
+                      if ln.line_id in predicted
+                      for e in (ln.from_bus, ln.to_bus) if e in buses}
+    changed += _split_buses_by_line_voltage(state, inc,
+                                            inferred | ends_predicted, _note)
 
     # Transformer and converter ratings follow the buses they now sit on.
     for tr in state.transformers:
@@ -1590,7 +1615,8 @@ def _propagate_voltage(state, mv_level_kv: float = 0.0,
 
 
 def _split_buses_by_line_voltage(state, inc, inferred, note) -> int:
-    """Give each voltage of the lines on an untagged bus a bus of its own.
+    """Give each voltage of the lines on an untagged bus, or on a bus a
+    GridFinder line ends at, a bus of its own.
 
     A line endpoint snaps to a bus of its own voltage or to one OSM left
     untagged, so an untagged substation (Boca de Jaruco) collects its 220 kV
@@ -1957,12 +1983,13 @@ def _create_line(
     result: ParseResult,
     centroids: dict,
     force_node: int | None,
-) -> None:
-    """Create a transmission line from a GridFeature."""
+) -> str | None:
+    """Create a transmission line from a GridFeature; returns its id, or
+    ``None`` when no line was created."""
     if not line.line_coords or len(line.line_coords) < 2:
         result.warnings.append(_tr("grid_builder.report_line_no_geometry",
                                    name=line.name))
-        return
+        return None
 
     lat1, lng1 = line.line_coords[0]
     lat2, lng2 = line.line_coords[-1]
@@ -1975,14 +2002,16 @@ def _create_line(
     # transformer) — and snap BOTH ends to it. This applies the same-voltage
     # rule to voltage-less lines too, instead of letting them span e.g. 110 kV
     # to 220 kV (which used to attach a line straight across both levels). (#18)
-    # A GridFinder bridge only helps if its endpoints reach the real buses near
-    # them, so it uses a generous dedicated snap; OSM lines keep the tight snap.
+    # A GridFinder line takes no voltage from the buses near its ends: it is
+    # medium voltage (_propagate_voltage). It only helps if its endpoints reach
+    # the real buses near them, so it uses a generous dedicated snap; OSM lines
+    # keep the tight snap.
     endpoint_snap = (_GRIDFINDER_SNAP_KM
                      if getattr(line, "source", "") == "gridfinder"
                      else snap_km)
 
     v_line = float(line.voltage_kv) if (line.voltage_kv and line.voltage_kv > 0) else 0.0
-    if v_line <= 0:
+    if v_line <= 0 and getattr(line, "source", "") != "gridfinder":
         from esfex.visualization.data.geo_asset_parser import _find_nearest_bus
         ends: list[float] = []
         for la, lo in ((lat1, lng1), (lat2, lng2)):
@@ -1990,10 +2019,7 @@ def _create_line(
             if nb is not None and nd < endpoint_snap and (state.buses[nb].voltage_kv or 0) > 0:
                 ends.append(float(state.buses[nb].voltage_kv))
         if ends:
-            # A predicted bridge operates at the LOWER connected level (the step
-            # up/down is a transformer, not the line); take the min so it doesn't
-            # inherit an inflated transmission rating from a higher-voltage end.
-            v_line = min(ends) if getattr(line, "source", "") == "gridfinder" else max(ends)
+            v_line = max(ends)
 
     line_props: dict = {
         "frequency_hz": line.frequency_hz,
@@ -2015,7 +2041,7 @@ def _create_line(
     if from_bus == to_bus:
         result.warnings.append(_tr("grid_builder.report_line_same_bus",
                                    name=line.name, bus=from_bus))
-        return
+        return None
 
     # Intermediate waypoints (skip first and last, those are endpoints)
     waypoints = []
@@ -2074,6 +2100,7 @@ def _create_line(
         susceptance_pu=b_pu,
     ))
     result.lines_added += 1
+    return lid
 
 
 def _reconnect_isolated_bounded(

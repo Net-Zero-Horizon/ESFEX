@@ -53,6 +53,21 @@ Per-release notes are also published on the
 
 ### Fixed
 
+- **Grid Builder: GridFinder lines are medium voltage.** A GridFinder line
+  took the voltage of the substation at its end, and voltage propagation
+  carried it along the predicted feeders, so the distribution network
+  GridFinder predicts became transmission. On the Greater Antilles the
+  transmission levels came out at about twice their published length
+  (circuit-km, Cuba 110 kV: 10,323 against 4,560; Dominican Republic
+  138 kV: 5,877 against 3,230; Jamaica 138 kV: 830 against 382), and the
+  rest of the predicted lines formed a 33/34.5 kV level with no
+  transformer to the grid. GridFinder lines now enter at the medium
+  voltage, pass no voltage on, and join the substation they end at through
+  its transformer: those levels come back near what OSM tags (4,410, 3,405
+  and 385 circuit-km), Jamaica's 138/69 kV transformation from 1,800 to
+  900 MVA (798 published), and every node keeps its bus. With a voltage
+  floor above the medium voltage, GridFinder lines are left out.
+
 - **Grid Builder: a plant whose connection is not in the data stays in the
   network.** A plant that no line reaches (its connection line is not
   mapped) sat on a bus of its own, and the isolated-component clean-up

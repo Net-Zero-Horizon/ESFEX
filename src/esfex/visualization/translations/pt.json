@@ -3397,7 +3397,7 @@
     "gem_power_plants": "Centrais elétricas GEM:",
     "gridfinder_predicted_lines": "GridFinder (linhas previstas)",
     "gridfinder": "GridFinder",
-    "gridfinder_tooltip": "Rotas de linhas previstas por ML a partir de luzes noturnas de satélite. Apenas geometria — tensão/capacidade derivadas da rede conectada. Preenche lacunas onde o OSM não tem linhas.",
+    "gridfinder_tooltip": "Rotas de linhas de média tensão previstas a partir de luzes noturnas de satélite. Apenas geometria: entram em média tensão, ligadas à subestação onde terminam pelo seu transformador. Alcançam locais e usinas que as linhas de transmissão do OSM não alcançam.",
     "fetching": "A obter...",
     "processing_results": "A processar resultados…",
     "re_fetch_data": "Obter dados novamente",

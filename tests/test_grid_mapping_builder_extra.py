@@ -2334,6 +2334,62 @@ class TestFrequencyConsistency:
         assert {g.frequency_hz for g in s.generators.values()} == {60.0}
 
 
+class TestGridFinderMediumVoltage:
+    """GridFinder predicts the distribution network. Its lines took the
+    voltage of the substation at their end and propagation carried it along
+    the predicted feeders: Cuba's 110 kV level came out at 10,323 circuit-km
+    against 4,560 published. They are medium voltage now, and join the
+    substation through its transformer."""
+
+    @staticmethod
+    def _build(source, **kw):
+        from esfex.visualization.workflows.grid_mapping_fetchers import (
+            GridFeature,
+        )
+        model = MockGuiModel(_make_state(buses={}))
+        feats = [
+            GridFeature(source="osm", feature_type="substation", name="A",
+                        latitude=22.0, longitude=-80.0, voltage_kv=110.0,
+                        frequency_hz=60.0),
+            GridFeature(source="osm", feature_type="substation", name="B",
+                        latitude=22.0, longitude=-79.0, voltage_kv=110.0,
+                        frequency_hz=60.0),
+            GridFeature(source="osm", feature_type="line", name="AB",
+                        latitude=22.0, longitude=-79.5, voltage_kv=110.0,
+                        frequency_hz=60.0,
+                        line_coords=[(22.0, -80.0), (22.0, -79.0)]),
+            GridFeature(source=source, feature_type="line", name="F1",
+                        latitude=22.15, longitude=-80.0,
+                        line_coords=[(22.0, -80.0), (22.3, -80.0)]),
+            GridFeature(source=source, feature_type="line", name="F2",
+                        latitude=22.45, longitude=-80.0,
+                        line_coords=[(22.3, -80.0), (22.6, -80.0)]),
+        ]
+        gmb.build_grid_from_features(model, feats, **kw)
+        return model.state
+
+    def test_gridfinder_lines_are_medium_voltage_behind_a_transformer(self):
+        s = self._build("gridfinder")
+        # F1 and F2 are merged into one line of 0.6 degrees
+        kv = sorted(float(ln.voltage_kv) for ln in s.transmission_lines)
+        assert kv == [34.5, 110.0]
+        assert sorted(b.voltage_kv for b in s.buses.values()) == [
+            34.5, 34.5, 110.0, 110.0]
+        assert [sorted((s.buses[t.from_bus].voltage_kv,
+                        s.buses[t.to_bus].voltage_kv))
+                for t in s.transformers] == [[34.5, 110.0]]
+
+    def test_untagged_osm_lines_still_take_the_voltage_of_their_grid(self):
+        s = self._build("osm")
+        assert {float(ln.voltage_kv) for ln in s.transmission_lines} == {110.0}
+        assert not s.transformers
+
+    def test_a_floor_above_medium_voltage_leaves_gridfinder_out(self):
+        s = self._build("gridfinder", min_voltage_kv=66.0)
+        assert [float(ln.voltage_kv) for ln in s.transmission_lines] == [110.0]
+        assert sorted(b.voltage_kv for b in s.buses.values()) == [110.0, 110.0]
+
+
 class TestVoltagePropagation:
     """Untagged buses/lines inherit their real voltage from tagged neighbours
     before the voltage floor runs. Regression for the OSM 220 kV default that

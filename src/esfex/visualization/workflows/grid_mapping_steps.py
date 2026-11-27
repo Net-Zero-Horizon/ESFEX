@@ -175,12 +175,10 @@ class GridMappingSourceFetchStep(QWidget):
         )
         src_lay.addWidget(self._chk_gem, 1, 0)
 
-        # GridFinder — ML-predicted transmission/distribution line routes. It
-        # carries geometry only (no voltage/capacity); the builder derives those
-        # from the buses each line connects and the route length, exactly as for
-        # voltage-less OSM lines. It fills the gaps where OSM lacks lines,
-        # reconnecting generators that plant databases (WRI/GEM) place with no
-        # interconnection in OSM.
+        # GridFinder — predicted medium-voltage line routes. It carries geometry
+        # only; the builder makes its lines medium voltage, joined to the
+        # substation they end at by its transformer. They reach places and
+        # plants (WRI/GEM) that OSM's transmission lines do not.
         self._chk_gridfinder = QCheckBox(tr("grid_builder.gridfinder_predicted_lines"))
         self._chk_gridfinder.setChecked(True)
         self._chk_gridfinder.setToolTip(

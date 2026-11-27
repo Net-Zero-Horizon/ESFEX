@@ -3397,7 +3397,7 @@
     "gem_power_plants": "GEM Power Plants:",
     "gridfinder_predicted_lines": "GridFinder (predicted lines)",
     "gridfinder": "GridFinder",
-    "gridfinder_tooltip": "ML-predicted line routes from satellite night-lights. Geometry only — voltage/capacity are derived from the network each line connects. Fills gaps where OSM lacks transmission lines.",
+    "gridfinder_tooltip": "Medium-voltage line routes predicted from satellite night-lights. Geometry only: they enter at the medium voltage, joined to the substation they end at by its transformer. They reach places and plants that OSM's transmission lines do not.",
     "fetching": "Fetching...",
     "processing_results": "Processing results…",
     "re_fetch_data": "Re-fetch Data",
