@@ -3675,7 +3675,6 @@
     "report_components_dropped": "Se descartaron {count} componente(s): {buses} barra(s), {lines} línea(s), {transformers} transformador(es), {converters} convertidor(es), {generators} generador(es), {batteries} batería(s)",
     "report_substations_without_lines": "Subestaciones sin líneas en los datos ({count}), descartadas: {names}. Agregue sus líneas en una corrección.",
     "report_substations_joined": "Subestaciones sin líneas en los datos ({count}), unidas a la subestación con líneas más cercana: {names}. Agregue sus líneas en una corrección para mantenerlas separadas.",
-    "report_fragments_tied": "Líneas sin etiqueta de tensión, bajo la red pero sin llegar a ella ({count} nodo(s)): su nivel se une a la red de cada nodo con un transformador: {names}. Etiquete su tensión en una corrección, o suba el piso de tensión para dejarlas fuera.",
     "report_generation_islands_joined": "Plantas sin línea que las alcance ({count}), unidas a la barra más cercana de la red a menos de {km} km (sin agregar líneas): {names}. Agregue su conexión en una corrección para modelarla.",
     "report_generation_islands_far": "Plantas sin línea que las alcance, a más de {km} km de la red ({count}), fuera de ella: {names}. Agregue su conexión en una corrección.",
     "report_generation_islands_error": "Plantas sin línea que las alcance: {error}",

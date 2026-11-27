@@ -3675,7 +3675,6 @@
     "report_components_dropped": "{count} composante(s) supprimée(s) : {buses} jeu(x) de barres, {lines} ligne(s), {transformers} transformateur(s), {converters} convertisseur(s), {generators} générateur(s), {batteries} batterie(s)",
     "report_substations_without_lines": "Postes sans ligne dans les données ({count}), écartés : {names}. Ajoutez leurs lignes dans une correction.",
     "report_substations_joined": "Postes sans ligne dans les données ({count}), rattachés au poste avec lignes le plus proche : {names}. Ajoutez leurs lignes dans une correction pour les garder séparés.",
-    "report_fragments_tied": "Lignes sans tension étiquetée, sous le réseau mais sans l'atteindre ({count} nœud(s)) : leur niveau est relié au réseau de chaque nœud par un transformateur : {names}. Étiquetez leur tension dans une correction, ou relevez le seuil de tension pour les exclure.",
     "report_generation_islands_joined": "Centrales qu'aucune ligne n'atteint ({count}), rattachées au jeu de barres du réseau le plus proche à moins de {km} km (sans ajouter de ligne) : {names}. Ajoutez leur raccordement dans une correction pour le modéliser.",
     "report_generation_islands_far": "Centrales qu'aucune ligne n'atteint, à plus de {km} km du réseau ({count}), laissées hors du réseau : {names}. Ajoutez leur raccordement dans une correction.",
     "report_generation_islands_error": "Centrales qu'aucune ligne n'atteint : {error}",
