@@ -68,6 +68,20 @@ Per-release notes are also published on the
   900 MVA (798 published), and every node keeps its bus. With a voltage
   floor above the medium voltage, GridFinder lines are left out.
 
+- **Grid Builder: a node's demand is delivered at its substation.** The
+  demand split gave a node's demand to its lowest-voltage buses, and a
+  distribution line that ends in the node away from its substation leaves
+  a bus at the bottom voltage: Puerto Rico's Caguas had its 127 MW peak on
+  a 13.2 kV bus fed by two 9 MW lines, beside its 38 kV bus behind a
+  900 MVA 115/38 kV transformer. Demand now goes to the lowest level of
+  the node's substations (its buses that end a transformer), and to the
+  lowest-voltage buses only in a node without one. In Puerto Rico the peak
+  demand its buses' lines and transformers cannot carry falls from 9.6 %
+  to 3.7 %, and in the first 48 h of a unit commitment the load shed from
+  13.6 % to 4.8 %; the lines no longer lose energy the shed demand would
+  have used (losses 6.3 % to 2.2 % of supply), and their loss repair
+  settles in one round where it ran into the 600 s time limit.
+
 - **Grid Builder: a plant whose connection is not in the data stays in the
   network.** A plant that no line reaches (its connection line is not
   mapped) sat on a bus of its own, and the isolated-component clean-up

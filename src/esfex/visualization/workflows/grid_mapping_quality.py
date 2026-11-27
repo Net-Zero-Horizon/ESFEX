@@ -853,13 +853,19 @@ def repair_fuel_consistency(state) -> dict[str, int]:
 def delivery_buses(state, buses: list) -> list:
     """The buses of one node that take its demand.
 
-    Demand is delivered at the node's lowest voltage level: the lowest
-    voltage among its buses that carry lines or host no generation (a
-    generator terminal behind its step-up transformer is not a delivery
-    point). A 230 kV line that only crosses a node leaves a bus there, but no
-    load is connected to it (finding 23 of the Caribbean case: Puerto Rico
-    had up to 62 % of a node's demand on such a bus). Returns ``buses``
-    itself when none qualifies.
+    Demand is delivered at the lowest voltage level of the node's
+    substations: the lowest voltage among its buses that carry lines or host
+    no generation (a generator terminal behind its step-up transformer is
+    not a delivery point) and end a transformer. A 230 kV line that only
+    crosses a node leaves a bus there, but no load is connected to it
+    (finding 23 of the Caribbean case: Puerto Rico had up to 62 % of a
+    node's demand on such a bus). A distribution line that ends in the node
+    away from its substations leaves a bus at the bottom voltage, but it
+    is one feeder, not the node's supply: Puerto Rico's Caguas had its
+    127 MW peak on a 13.2 kV bus fed by two 9 MW lines, beside its 38 kV
+    bus behind a 900 MVA 115/38 kV transformer. A node without a transformer
+    delivers at the lowest voltage of those buses. Returns ``buses`` itself
+    when none qualifies.
     """
     from esfex.visualization.workflows.grid_mapping_fetchers import _normalize_voltage_kv
 
@@ -874,6 +880,9 @@ def delivery_buses(state, buses: list) -> list:
                 and (b.bus_id in on_lines or b.bus_id not in supply)]
     if not eligible:
         return list(buses)
+    stations = {bid for tr in (getattr(state, "transformers", None) or [])
+                for bid in (tr.from_bus, tr.to_bus) if bid in ids}
+    eligible = [b for b in eligible if b.bus_id in stations] or eligible
     v_min = min(_normalize_voltage_kv(b.voltage_kv) for b in eligible)
     return [b for b in eligible if _normalize_voltage_kv(b.voltage_kv) == v_min]
 
