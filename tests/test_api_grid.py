@@ -154,6 +154,16 @@ def test_fetch_keeps_the_sources_that_answer(tmp_path, monkeypatch):
     assert "Island" in again.states and again.region("Island") is not None
 
 
+def test_fetch_has_three_sources(tmp_path):
+    """GridFinder is no longer one: its routes carry no voltage and the
+    network is built from the lines whose voltage the data states."""
+    assert G.SOURCES == ("osm", "wri", "gem")
+    proj = G.open_project(tmp_path / "p", create=True)
+    with pytest.raises(G.GridError) as e:
+        G.fetch(proj, "Island", _region(), sources=("osm", "gridfinder"))
+    assert e.value.error.code == "bad_option"
+
+
 def test_fetch_reports_what_the_voltage_floor_leaves_out(tmp_path, monkeypatch):
     """The floor differs between systems: the report gives, per level, what
     it keeps and leaves out, and points out a level left out that weighs at

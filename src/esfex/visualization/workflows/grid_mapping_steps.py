@@ -148,9 +148,9 @@ class GridMappingSourceFetchStep(QWidget):
 
         # ── Data Sources ──
         # Two columns (a single row overflowed the wizard in longer
-        # languages): all four are enabled by default because combining them
-        # (authoritative OSM topology + plant databases + GridFinder
-        # gap-filling) gives the most complete network in general.
+        # languages): all three are enabled by default because combining them
+        # (OSM topology + plant databases) gives the most complete network
+        # in general.
         src_group = QGroupBox(tr("grid_builder.data_sources"))
         src_lay = QGridLayout(src_group)
 
@@ -174,17 +174,6 @@ class GridMappingSourceFetchStep(QWidget):
             tr("grid_builder.global_energy_monitor_power_plant_database")
         )
         src_lay.addWidget(self._chk_gem, 1, 0)
-
-        # GridFinder — predicted medium-voltage line routes. It carries geometry
-        # only; the builder makes its lines medium voltage, joined to the
-        # substation they end at by its transformer. They reach places and
-        # plants (WRI/GEM) that OSM's transmission lines do not.
-        self._chk_gridfinder = QCheckBox(tr("grid_builder.gridfinder_predicted_lines"))
-        self._chk_gridfinder.setChecked(True)
-        self._chk_gridfinder.setToolTip(
-            tr("grid_builder.gridfinder_tooltip")
-        )
-        src_lay.addWidget(self._chk_gridfinder, 1, 1)
 
         layout.addWidget(src_group)
 
@@ -355,15 +344,6 @@ class GridMappingSourceFetchStep(QWidget):
         self._progress_layout.addWidget(self._bar_gem)
         self._progress_layout.addWidget(self._status_gem)
 
-        # GridFinder
-        self._lbl_gridfinder = QLabel(tr("grid_builder.gridfinder"))
-        self._bar_gridfinder = QProgressBar()
-        self._bar_gridfinder.setRange(0, 100)
-        self._status_gridfinder = QLabel("")
-        self._progress_layout.addWidget(self._lbl_gridfinder)
-        self._progress_layout.addWidget(self._bar_gridfinder)
-        self._progress_layout.addWidget(self._status_gridfinder)
-
         layout.addWidget(self._progress_group)
 
         # ── Summary ──
@@ -443,7 +423,6 @@ class GridMappingSourceFetchStep(QWidget):
                 "osm": self._chk_osm.isChecked(),
                 "wri": self._chk_wri.isChecked(),
                 "gem": self._chk_gem.isChecked(),
-                "gridfinder": self._chk_gridfinder.isChecked(),
             },
             "min_voltage_kv": self._spin_min_voltage.value(),
             "min_capacity_mw": self._spin_min_capacity.value(),
@@ -509,7 +488,6 @@ class GridMappingSourceFetchStep(QWidget):
     def _start_fetch(self, bounds, config, polygon):
         from esfex.visualization.workflows.grid_mapping_fetchers import (
             GEMGridFetcher,
-            GridFinderFetcher,
             WRIGridFetcher,
         )
 
@@ -528,7 +506,6 @@ class GridMappingSourceFetchStep(QWidget):
         osm_on = sources.get("osm", False)
         wri_on = sources.get("wri", False)
         gem_on = sources.get("gem", False)
-        gf_on = sources.get("gridfinder", False)
 
         self._lbl_osm.setVisible(osm_on)
         self._bar_osm.setVisible(osm_on)
@@ -541,10 +518,6 @@ class GridMappingSourceFetchStep(QWidget):
         self._lbl_gem.setVisible(gem_on)
         self._bar_gem.setVisible(gem_on)
         self._status_gem.setVisible(gem_on)
-
-        self._lbl_gridfinder.setVisible(gf_on)
-        self._bar_gridfinder.setVisible(gf_on)
-        self._status_gridfinder.setVisible(gf_on)
 
         if osm_on:
             self._pending += 1
@@ -604,21 +577,6 @@ class GridMappingSourceFetchStep(QWidget):
             self._fetchers.append(fetcher)
             fetcher.start()
 
-        if gf_on:
-            self._pending += 1
-            fetcher = GridFinderFetcher(bounds)
-            fetcher.progress.connect(
-                lambda pct, msg: self._on_progress("gridfinder", pct, msg)
-            )
-            fetcher.finished.connect(
-                lambda feats: self._on_finished("gridfinder", feats)
-            )
-            fetcher.error.connect(
-                lambda err: self._on_error("gridfinder", err)
-            )
-            self._fetchers.append(fetcher)
-            fetcher.start()
-
         if self._pending == 0:
             self._summary_label.setText(tr("grid_builder.no_sources_selected"))
             self.fetchFinished.emit()
@@ -654,8 +612,6 @@ class GridMappingSourceFetchStep(QWidget):
             return self._bar_wri, self._status_wri
         if source == "gem":
             return self._bar_gem, self._status_gem
-        if source == "gridfinder":
-            return self._bar_gridfinder, self._status_gridfinder
         return None, None
 
     def _finalize(self):

@@ -424,7 +424,7 @@ Downloads the grid of a region from the sources of the Studio's fetch step and k
 | `--country` | | A country or territory by ISO code (`JM`, `JAM`) or English name, from Natural Earth's 1:10m countries (public domain; downloaded once under the ESFEX data folder) |
 | `--region` | | A GeoJSON file; its polygons are dissolved into one boundary, as for a GeoAsset |
 | `--bbox` | | A box `S,W,N,E` |
-| `--sources` | all | Comma-separated: `osm`, `wri`, `gem`, `gridfinder` |
+| `--sources` | all | Comma-separated: `osm`, `wri`, `gem` |
 | `--min-kv` | 30 | Minimum voltage (kV). The report lists what it leaves out per level (`voltage_levels`), and the levels left out that weigh at least a tenth of those kept (`floor_notices`) |
 | `--min-mw` | 0.3 MW per kV of `--min-kv` | Minimum generator capacity (MW) |
 | `--fuel-infrastructure` | off | Also fetch fuel entry points and fuel storage |

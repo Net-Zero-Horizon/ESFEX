@@ -4,8 +4,8 @@ The four steps of the Studio's Grid Builder on a project folder (the
 ``config.yaml`` the Studio saves, with its ``demand/`` and ``availability/``
 folders), for scripts, the ``esfex grid`` commands and agents:
 
-- :func:`fetch`: download the grid of a region (OpenStreetMap, WRI, GEM,
-  GridFinder) and keep it next to the project;
+- :func:`fetch`: download the grid of a region (OpenStreetMap, WRI, GEM)
+  and keep it next to the project;
 - :func:`build`: place the nodes and build the network of a system;
 - :func:`demand`: forecast each node's demand and split it among its buses;
 - :func:`availability`: write each generator's availability profile.
@@ -39,7 +39,7 @@ Progress = Optional[Callable[[str], None]]
 DEFAULT_ELEMENT_TYPES = ("substation", "generator", "line", "transformer",
                          "storage", "converter")
 ALL_ELEMENT_TYPES = DEFAULT_ELEMENT_TYPES + ("fuel_entry", "fuel_storage")
-SOURCES = ("osm", "wri", "gem", "gridfinder")
+SOURCES = ("osm", "wri", "gem")
 CRITERIA = ("infrastructure", "demand", "regional")
 
 # Natural Earth 1:10m countries (public domain), for --country
@@ -406,7 +406,6 @@ def fetch(project: GridProject, system: str, region: Region, *,
 
     from esfex.visualization.workflows.grid_mapping_fetchers import (
         GEMGridFetcher,
-        GridFinderFetcher,
         WRIGridFetcher,
         deduplicate_features,
         filter_features_by_polygon,
@@ -428,7 +427,6 @@ def fetch(project: GridProject, system: str, region: Region, *,
                                         element_types=etypes, polygon=region.rings),
         "wri": lambda: WRIGridFetcher(bounds, min_capacity_mw=min_capacity_mw),
         "gem": lambda: GEMGridFetcher(bounds, min_capacity_mw=min_capacity_mw),
-        "gridfinder": lambda: GridFinderFetcher(bounds),
     }
     raw: list = []
     by_source: dict = {}

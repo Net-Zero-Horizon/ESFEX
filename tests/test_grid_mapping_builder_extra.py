@@ -2297,15 +2297,15 @@ class TestFrequencyConsistency:
 
 class TestLinesWithoutVoltage:
     """The network is built from the lines whose voltage the data states.
-    GridFinder's predicted routes and OSM ways without a voltage tag took one
-    by inference: at the level of the substation at their end they doubled
-    the transmission grid (Cuba's 110 kV level at 10,323 circuit-km against
-    4,560 published), and at medium voltage they made a mesh in parallel
-    with it (9,950 circuit-km at 33 kV). They are left out, as PyPSA-Eur and
-    PyPSA-Earth leave them, and the report gives their count and length."""
+    Lines without one took it by inference: at the level of the substation
+    at their end they doubled the transmission grid (Cuba's 110 kV level at
+    10,323 circuit-km against 4,560 published), and at medium voltage they
+    made a mesh in parallel with it (9,950 circuit-km at 33 kV). They are
+    left out, as PyPSA-Eur and PyPSA-Earth leave them, and the report gives
+    their count and length."""
 
     @staticmethod
-    def _build(source, **kw):
+    def _build(source="osm", **kw):
         from esfex.visualization.workflows.grid_mapping_fetchers import (
             GridFeature,
         )
@@ -2331,9 +2331,8 @@ class TestLinesWithoutVoltage:
         result = gmb.build_grid_from_features(model, feats, **kw)
         return model.state, result
 
-    @pytest.mark.parametrize("source", ["gridfinder", "osm"])
-    def test_they_are_left_out_of_the_network(self, source):
-        s, _ = self._build(source)
+    def test_they_are_left_out_of_the_network(self):
+        s, _ = self._build()
         assert [float(ln.voltage_kv) for ln in s.transmission_lines] == [110.0]
         assert sorted(b.voltage_kv for b in s.buses.values()) == [110.0, 110.0]
         assert not s.transformers

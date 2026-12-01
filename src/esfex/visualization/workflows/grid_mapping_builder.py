@@ -529,11 +529,10 @@ def build_grid_from_features(
     lines = [f for f in active if f.feature_type == "line"]
     # The network is built from the lines whose voltage the data states. A
     # line without one is left out, as PyPSA-Eur and PyPSA-Earth do: it has no
-    # level to be built at. That covers the OSM ways without a voltage tag,
-    # mostly distribution, and the routes GridFinder predicts from night
-    # lights, which its authors do not offer for power-flow modelling. Given a
-    # voltage by inference they became a medium-voltage mesh in parallel with
-    # the transmission grid (Cuba: 9,950 circuit-km at 33 kV).
+    # level to be built at. These are the OSM ways without a voltage tag,
+    # mostly distribution. Given a voltage by inference, lines without one
+    # became a medium-voltage mesh in parallel with the transmission grid
+    # (Cuba: 9,950 circuit-km at 33 kV).
     unstated = [f for f in lines if not (f.voltage_kv and f.voltage_kv > 0)]
     if unstated:
         lines = [f for f in lines if f.voltage_kv and f.voltage_kv > 0]
