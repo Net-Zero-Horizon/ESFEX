@@ -3634,6 +3634,7 @@
     "report_error_converter": "Conversor '{name}': {error}",
     "report_error_fuel_entry": "Entrada de combustível '{name}': {error}",
     "report_error_fuel_storage": "Armazenamento de combustível '{name}': {error}",
+    "report_lines_without_voltage": "Linhas sem tensão declarada: {count} ficam fora da rede ({km} km). A rede é construída com as linhas cuja tensão consta nos dados.",
     "report_topology_merged": "Topologia: {segments} segmentos fundidos → {lines} linhas contínuas.",
     "report_topology_split": "Topologia: divididas as linhas que passam sobre subestações ({before} → {after} segmentos).",
     "report_voltage_inference_assigned": "Inferência de tensão: atribuídas {count} tensão(ões) a barramentos/linhas sem etiqueta (ver Decisões de tensão).",

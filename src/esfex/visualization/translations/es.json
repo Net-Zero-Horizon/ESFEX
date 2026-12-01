@@ -3634,6 +3634,7 @@
     "report_error_converter": "Convertidor '{name}': {error}",
     "report_error_fuel_entry": "Entrada de combustible '{name}': {error}",
     "report_error_fuel_storage": "Almacenamiento de combustible '{name}': {error}",
+    "report_lines_without_voltage": "Líneas sin tensión declarada: {count} quedan fuera de la red ({km} km). La red se construye con las líneas cuya tensión consta en los datos.",
     "report_topology_merged": "Topología: {segments} segmentos fusionados → {lines} líneas continuas.",
     "report_topology_split": "Topología: se dividieron las líneas que pasan sobre subestaciones ({before} → {after} segmentos).",
     "report_voltage_inference_assigned": "Inferencia de tensión: se asignaron {count} tensión(es) a barras/líneas sin etiquetar (véase Decisiones de tensión).",

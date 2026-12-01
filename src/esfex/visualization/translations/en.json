@@ -3634,6 +3634,7 @@
     "report_error_converter": "Converter '{name}': {error}",
     "report_error_fuel_entry": "Fuel Entry '{name}': {error}",
     "report_error_fuel_storage": "Fuel Storage '{name}': {error}",
+    "report_lines_without_voltage": "Lines without a stated voltage: {count} left out of the network ({km} km). The network is built from the lines whose voltage the data gives.",
     "report_topology_merged": "Topology: merged {segments} segments → {lines} contiguous lines.",
     "report_topology_split": "Topology: split overpassing lines ({before} → {after} segments).",
     "report_voltage_inference_assigned": "Voltage inference: assigned {count} untagged bus/line voltage(s) (see Voltage decisions).",
