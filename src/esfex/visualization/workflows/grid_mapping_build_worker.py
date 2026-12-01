@@ -161,6 +161,9 @@ class GridBuildWorker(QThread):
                 return out
 
             # ── Simplification ──
+            # A new network: the delivery points of an earlier reduction go
+            for nd in model.state.nodes:
+                nd.delivery_points = []
             self.progress.emit(tr("grid_builder.progress_simplifying",
                                   level=p.simplify_level))
             simp_log, _issues = self._timed(

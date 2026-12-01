@@ -14,7 +14,6 @@ import pytest
 
 from esfex.models.demand_density_ml import (
     DemandDensityModel,
-    allocate_demand_capacitated,
     build_density_features,
     _ssp_gdp_total_nearest,
     _normalize_ssp,
@@ -44,82 +43,6 @@ _FEATURE_ORDER = [
     "latitude", "longitude", "t_mean", "t_range", "hh_elec_share", "bld_share_elec",
     "lhour_sin", "lhour_cos", "smonth_sin", "smonth_cos",
 ]
-
-
-class TestCapacitatedAllocation:
-    """Capacity-constrained demand→bus transport (substation territories)."""
-
-    def test_conserves_total_demand(self):
-        served = allocate_demand_capacitated(
-            cell_lats=[0.0, 0.1, 0.2], cell_lons=[0.0, 0.1, 0.2],
-            cell_demand=[10.0, 20.0, 30.0],
-            bus_lats=[0.0, 0.2], bus_lons=[0.0, 0.2],
-            bus_cap=[100.0, 100.0])
-        assert served.sum() == pytest.approx(60.0)
-
-    def test_single_bus_gets_all(self):
-        served = allocate_demand_capacitated(
-            [0.0, 1.0], [0.0, 1.0], [5.0, 7.0],
-            [0.5], [0.5], [1000.0])
-        assert served.tolist() == pytest.approx([12.0])
-
-    def test_proximity_when_uncapacitated(self):
-        # Two far-apart clusters, ample capacity → each bus serves its own.
-        served = allocate_demand_capacitated(
-            cell_lats=[0.0, 0.0, 10.0, 10.0],
-            cell_lons=[0.0, 0.1, 0.0, 0.1],
-            cell_demand=[10.0, 10.0, 10.0, 10.0],
-            bus_lats=[0.0, 10.0], bus_lons=[0.05, 0.05],
-            bus_cap=[1000.0, 1000.0])
-        assert served[0] == pytest.approx(20.0, abs=1e-6)
-        assert served[1] == pytest.approx(20.0, abs=1e-6)
-
-    def test_spillover_when_nearest_saturates(self):
-        # All demand sits next to bus 0, but bus 0 cannot hold it all → the
-        # excess must spill to the farther bus 1 (Voronoi could never do this).
-        served = allocate_demand_capacitated(
-            cell_lats=[0.0, 0.0, 0.0], cell_lons=[0.0, 0.01, 0.02],
-            cell_demand=[40.0, 40.0, 40.0],
-            bus_lats=[0.0, 5.0], bus_lons=[0.0, 0.0],
-            bus_cap=[50.0, 1000.0], headroom=1.0)
-        assert served[0] == pytest.approx(50.0, abs=1e-6)
-        assert served[1] == pytest.approx(70.0, abs=1e-6)
-        assert served.sum() == pytest.approx(120.0)
-
-    def test_empty_buses(self):
-        served = allocate_demand_capacitated(
-            [0.0], [0.0], [10.0], [], [], [])
-        assert served.size == 0
-
-    def test_no_cells(self):
-        served = allocate_demand_capacitated(
-            [], [], [], [0.0, 1.0], [0.0, 1.0], [10.0, 10.0])
-        assert served.tolist() == [0.0, 0.0]
-
-    def test_nan_cell_demand_scrubbed(self):
-        # A degraded forecast (e.g. CMIP6 rate-limited) can produce NaN per-cell
-        # demand. It must not poison the solve / fractions — bad cells count as 0.
-        served = allocate_demand_capacitated(
-            cell_lats=[0.0, 0.1], cell_lons=[0.0, 0.1],
-            cell_demand=[np.nan, 5.0],
-            bus_lats=[0.0, 0.2], bus_lons=[0.0, 0.2], bus_cap=[100.0, 100.0])
-        assert np.isfinite(served).all()
-        assert served.sum() == pytest.approx(5.0)
-
-    def test_inf_and_negative_cell_demand_scrubbed(self):
-        served = allocate_demand_capacitated(
-            cell_lats=[0.0, 0.1, 0.2], cell_lons=[0.0, 0.1, 0.2],
-            cell_demand=[np.inf, -3.0, 7.0],
-            bus_lats=[0.0, 0.2], bus_lons=[0.0, 0.2], bus_cap=[100.0, 100.0])
-        assert np.isfinite(served).all()
-        assert served.sum() == pytest.approx(7.0)
-
-    def test_all_nan_cell_demand_yields_zeros(self):
-        served = allocate_demand_capacitated(
-            [0.0, 0.1], [0.0, 0.1], [np.nan, np.nan],
-            [0.0, 0.2], [0.0, 0.2], [100.0, 100.0])
-        assert np.isfinite(served).all()
-        assert served.sum() == pytest.approx(0.0)
 
 
 class TestCellGrid:

@@ -5100,18 +5100,10 @@ class GridMappingDemandStep(QWidget):
 
     def _distribute_by_spatial_demand(self):
         """Distribute each node's demand among its buses using the density
-        model's per-cell spatial demand, solved as a *capacitated transport*
-        problem rather than a nearest/Voronoi assignment.
-
-        A substation does not only carry the demand of its own cell: it serves a
-        distribution territory whose size is bounded by its capacity. So per node
-        we solve a min-cost flow — cells (sources, weighted by their forecast
-        demand) → load buses (sinks, capacity = transformer MVA, the mean of
-        those for a bus without one) — minimising total feeder distance subject to
-        every cell being served and no bus exceeding its capacity. Demand spills
-        to the next substation once the nearest one saturates, which a hard
-        Voronoi split cannot represent. Produces the same ``self._assignments``
-        the Apply step consumes."""
+        model's spatial demand: each part of a cell goes to the nearest
+        delivery bus of its node (``grid_demand.spatial_assignments``), the
+        rule the forecast gave the node its demand by. Produces the same
+        ``self._assignments`` the Apply step consumes."""
         from esfex.visualization.workflows.grid_demand import spatial_assignments
         res = getattr(self, "_forecast_result", None)
         if res is None or not getattr(res, "cell_annual_mwh", None):
