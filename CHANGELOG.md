@@ -53,6 +53,21 @@ Per-release notes are also published on the
 
 ### Fixed
 
+- **Grid Builder: merging the segments of a line adds no circuits.** OSM
+  maps a line as many short ways, which the builder joins into whole lines.
+  The joined line took the highest circuit count of its segments, so a
+  double-circuit stretch made the whole chain double-circuit: the circuit
+  length of the built network exceeded that of its own data by 19 % in
+  Japan, 15 % in Cuba, 11 % in Puerto Rico and 28 % in Haiti (Japan 500 kV
+  at 121 % of the published length with the data at 104 %; Cuba 220 kV at
+  122 % with the data at 104 %). Two segments now join only where exactly
+  two lines of that voltage meet and both carry the same number of
+  circuits, the condition PyPSA-Eur applies; where the count changes the
+  point stays a bus and each line keeps the circuits its tags give it. The
+  built circuit length is that of the data again. Levels the excess had
+  made look complete show their real coverage (Haiti 115 kV 56 % of the
+  published length, Japan 66-77 kV 55 %).
+
 - **Grid Builder: GridFinder lines are medium voltage.** A GridFinder line
   took the voltage of the substation at its end, and voltage propagation
   carried it along the predicted feeders, so the distribution network

@@ -21,7 +21,7 @@ from __future__ import annotations
 import dataclasses
 import logging
 import math
-from collections import Counter, defaultdict
+from collections import defaultdict
 from typing import Iterable
 
 from esfex.visualization.workflows.grid_mapping_fetchers import GridFeature
@@ -44,16 +44,23 @@ def _voltage_compatible(v_line: float, v_bus: float, tol: float = 0.1) -> bool:
 def merge_contiguous_line_segments(
     lines: list[GridFeature],
 ) -> list[GridFeature]:
-    """Merge contiguous same-voltage line segments into whole lines.
+    """Merge contiguous segments of one line into whole lines.
 
     OSM splits a transmission line into many short ``way`` segments that share
     exact end nodes. Evaluated individually, a segment shorter than the bus-snap
     distance has BOTH endpoints snap to the same nearby bus and is dropped as a
-    self-loop — silently deleting the line and fragmenting the grid. Merging the
-    segments first (shapely ``linemerge``, the step ESFEX was missing vs
-    PyPSA/GridKit) yields whole lines with two distinct, well-separated
-    endpoints that no longer collapse. Real geometry is preserved (segments are
-    only concatenated); junctions where 3+ lines meet stay as breaks.
+    self-loop, silently deleting the line and fragmenting the grid.
+
+    Two segments merge over a shared end point only when exactly two lines of
+    that voltage meet there and both carry the same number of circuits (the
+    condition of PyPSA-Eur's ``_create_merge_mapping``: lines "with the same
+    electric parameters" that "unambiguously can be merged"). A point where
+    three or more lines meet, or where the circuit count changes, stays a
+    break, and each line keeps the circuits its own tags give it. Giving the
+    whole chain the highest count of its segments overstated the circuit
+    length of the network (by 19 % in Japan and 15 % in Cuba).
+
+    Real geometry is preserved: segments are only concatenated.
     """
     try:
         from shapely.geometry import LineString
@@ -71,54 +78,58 @@ def merge_contiguous_line_segments(
     for ln in mergeable:
         groups[round(ln.voltage_kv, 1)].append(ln)  # only merge same-voltage
 
+    def _point(pt: tuple[float, float]) -> tuple[float, float]:
+        return (round(pt[0], 7), round(pt[1], 7))
+
+    def _circuits(ln: GridFeature) -> int:
+        return getattr(ln, "num_circuits", 1) or 1
+
     out: list[GridFeature] = list(rest)
     n_in, n_out = 0, 0
-    for _v, group in groups.items():
+    for group in groups.values():
         n_in += len(group)
-        if len(group) == 1:
-            out.append(group[0])
-            n_out += 1
-            continue
-        geoms = [LineString([(lo, la) for (la, lo) in ln.line_coords])
-                 for ln in group]
-        merged = linemerge(geoms)
-        parts = (list(merged.geoms)
-                 if merged.geom_type == "MultiLineString" else [merged])
-        if len(parts) >= len(group):
-            # nothing shared an endpoint → no merge; keep originals
-            out.extend(group)
-            n_out += len(group)
-            continue
-        # Property carry-over: each merged part inherits the originating segment
-        # that contributes the most vertices (preserves name/voltage/circuits).
-        coord_to_seg: dict[tuple[float, float], int] = {}
+        # The segments that end at each point
+        ends: dict[tuple[float, float], list[int]] = defaultdict(list)
         for i, ln in enumerate(group):
-            for (la, lo) in ln.line_coords:
-                coord_to_seg.setdefault((round(la, 6), round(lo, 6)), i)
-        for part in parts:
-            coords_ll = [(la, lo) for (lo, la) in part.coords]
-            if len(coords_ll) < 2:
+            ends[_point(ln.line_coords[0])].append(i)
+            ends[_point(ln.line_coords[-1])].append(i)
+
+        chain = list(range(len(group)))
+
+        def _root(i: int) -> int:
+            while chain[i] != i:
+                chain[i] = chain[chain[i]]
+                i = chain[i]
+            return i
+
+        for idx in ends.values():
+            if len(idx) != 2 or idx[0] == idx[1]:
                 continue
-            votes: Counter = Counter()
-            for (la, lo) in coords_ll:
-                seg = coord_to_seg.get((round(la, 6), round(lo, 6)))
-                if seg is not None:
-                    votes[seg] += 1
-            rep = group[votes.most_common(1)[0][0]] if votes else group[0]
-            # A physical line's true circuit count / rating is the MAX its
-            # segments report: OSM tags a double-circuit trunk inconsistently
-            # (some segments cables=6 → 2 circuits, others cables=3 → 1), and
-            # inheriting only the representative segment silently halved the
-            # backbone capacity. Take the max over the segments that compose
-            # this merged part.
-            segs = [group[i] for i in votes] if votes else [rep]
-            max_circuits = max((getattr(s, "num_circuits", 1) or 1) for s in segs)
-            max_cap = max((getattr(s, "capacity_mw", 0.0) or 0.0) for s in segs)
+            i, j = idx
+            if _circuits(group[i]) == _circuits(group[j]):
+                chain[_root(i)] = _root(j)
+
+        chains: dict[int, list[int]] = defaultdict(list)
+        for i in range(len(group)):
+            chains[_root(i)].append(i)
+        for members in chains.values():
+            segs = [group[i] for i in members]
+            merged = None
+            if len(segs) > 1:
+                merged = linemerge([
+                    LineString([(lo, la) for (la, lo) in s.line_coords])
+                    for s in segs])
+            if merged is None or merged.geom_type != "LineString":
+                # A single segment, or a closed ring: kept as mapped
+                out.extend(segs)
+                n_out += len(segs)
+                continue
+            coords_ll = [(la, lo) for (lo, la) in merged.coords]
+            # Name and tags of the segment with the most vertices
+            rep = max(segs, key=lambda s: len(s.line_coords))
             out.append(dataclasses.replace(
                 rep, line_coords=coords_ll,
-                latitude=coords_ll[0][0], longitude=coords_ll[0][1],
-                num_circuits=max_circuits,
-                capacity_mw=max_cap if max_cap > 0 else rep.capacity_mw))
+                latitude=coords_ll[0][0], longitude=coords_ll[0][1]))
             n_out += 1
 
     if n_out < n_in:
