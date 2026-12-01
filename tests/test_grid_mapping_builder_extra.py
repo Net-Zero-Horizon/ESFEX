@@ -690,7 +690,7 @@ class TestCreateLine:
                            latitude=21.0, longitude=-82.0),
         })
         result = ParseResult()
-        line = _feat("line", name="L",
+        line = _feat("line", name="L", voltage_kv=110.0,
                      line_coords=[(21.0, -82.0), (21.0001, -82.0001)])
         gmb._create_line(state, line, 1000.0, result, {}, force_node=0)
         assert result.lines_added == 0
@@ -709,48 +709,19 @@ class TestCreateLine:
         assert gl.resistance_pu is not None
         assert gl.num_circuits == 2
 
-    def test_no_voltage_leaves_impedance_none(self):
+    def test_no_voltage_is_not_built(self):
+        """A line whose voltage the data does not state has no level to be
+        built at (see build_grid_from_features)."""
         state = _make_state(buses={})
         result = ParseResult()
         line = _feat("line", name="L", voltage_kv=0.0,
                      line_coords=[(21.0, -82.0), (22.0, -83.0)])
-        gmb._create_line(state, line, 5.0, result, {}, None)
-        gl = state.transmission_lines[-1]
-        assert gl.voltage_kv is None
-        # The length is measured anyway, so the impedance can be derived
-        # once _propagate_voltage infers the voltage.
-        assert gl.length_km == pytest.approx(151.9, abs=0.5)
-        assert gl.resistance_pu is None and gl.reactance_pu is None
-
-    def test_untagged_line_gets_impedance_from_inferred_voltage(self):
-        """Regression: an OSM line without a voltage tag kept no length, so
-        _propagate_voltage gave it a voltage but no impedance, and the
-        node-level reduction then wrote 0.01 p.u. for it whatever its
-        length."""
-        from esfex.visualization.workflows.grid_mapping_quality import (
-            estimate_line_pu_params,
-        )
-        state = _make_state(buses={})
-        result = ParseResult()
-        line = _feat("line", name="L", voltage_kv=0.0, num_circuits=2,
-                     line_coords=[(21.0, -82.0), (21.5, -82.5)])
-        gmb._create_line(state, line, 5.0, result, {}, None)
-        gl = state.transmission_lines[-1]
-        assert gl.reactance_pu is None
-        # One end turns out to be a 110 kV substation (tagged neighbour)
-        state.buses[gl.from_bus].voltage_kv = 110.0
-
-        gmb._propagate_voltage(state)
-        assert gl.voltage_kv == 110.0
-        r, x, b = estimate_line_pu_params(110.0, gl.length_km)
-        # Two circuits in parallel, as for a tagged line
-        assert gl.reactance_pu == pytest.approx(x / 2)
-        assert gl.resistance_pu == pytest.approx(r / 2)
-        assert gl.susceptance_pu == pytest.approx(b * 2)
+        assert gmb._create_line(state, line, 5.0, result, {}, None) is None
+        assert not state.transmission_lines and not state.buses
 
     def test_impedance_on_system_base(self):
         """Line impedances are on ac_power_flow.base_mva, not a fixed
-        100 MVA (tagged lines and voltages inferred later alike)."""
+        100 MVA."""
         from esfex.visualization.workflows.grid_mapping_quality import (
             estimate_line_pu_params,
         )
@@ -765,15 +736,6 @@ class TestCreateLine:
         assert gl.reactance_pu == pytest.approx(x)
         assert gl.resistance_pu == pytest.approx(r)
         assert gl.susceptance_pu == pytest.approx(b)
-
-        untagged = _feat("line", name="U", voltage_kv=0.0,
-                         line_coords=[(23.0, -80.0), (23.5, -80.5)])
-        gmb._create_line(state, untagged, 5.0, result, {}, None)
-        ul = state.transmission_lines[-1]
-        state.buses[ul.from_bus].voltage_kv = 110.0
-        gmb._propagate_voltage(state)
-        r, x, b = estimate_line_pu_params(110.0, ul.length_km, 250.0)
-        assert ul.reactance_pu == pytest.approx(x)
 
     def test_explicit_capacity_scaled_by_circuits(self):
         state = _make_state(buses={})
@@ -1054,7 +1016,7 @@ class TestBuildGridFromFeatures:
         monkeypatch.setattr(
             gmb, "_create_line",
             lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("boom-line")))
-        feats = [_feat("line", name="BadLine",
+        feats = [_feat("line", name="BadLine", voltage_kv=110.0,
                        line_coords=[(21.0, -82.0), (22.0, -83.0)])]
         result = gmb.build_grid_from_features(model, feats)
         assert any("BadLine" in w for w in result.warnings)
@@ -2109,10 +2071,11 @@ class TestVoltageConsistency:
                  for t in state.transformers}
         assert pairs == {frozenset((220.0, 132.0)), frozenset((132.0, 110.0))}
 
-    def test_voltage_less_line_does_not_span_levels(self):
-        # An OSM line with NO voltage between a 220 kV and a 110 kV substation
-        # must not become a 220↔110 mismatch line: infer one voltage (the
-        # higher) for both ends and step down with an auto-transformer. (#18)
+    def test_voltage_less_line_is_not_built(self):
+        # An OSM line with NO voltage between a 220 kV and a 110 kV
+        # substation: it has no level to be built at, so it is left out and
+        # the report says so. Inferring one (the higher end) used to give it
+        # 220 kV and an invented 220/110 kV transformer.
         state = _make_state(buses={})
         model = MockGuiModel(state)
         feats = [
@@ -2123,14 +2086,12 @@ class TestVoltageConsistency:
             _feat("line", name="L", voltage_kv=0.0,
                   line_coords=[(21.0, -82.0), (21.5, -82.5)]),
         ]
-        gmb.build_grid_from_features(model, feats, bus_strategy="per_voltage",
-                                     snap_threshold_km=5.0)
-        assert _mismatch_lines(state) == []
-        # the voltage-less line took a single inferred voltage (the higher end)
-        assert state.transmission_lines[0].voltage_kv == 220.0
-        # a 220/110 step-down transformer ties the 110 kV substation in
-        assert any({t.from_voltage_kv, t.to_voltage_kv} == {220.0, 110.0}
-                   for t in state.transformers)
+        result = gmb.build_grid_from_features(
+            model, feats, bus_strategy="per_voltage", snap_threshold_km=5.0)
+        assert state.transmission_lines == []
+        assert state.transformers == []
+        assert any("without a stated voltage: 1" in w and "76 km" in w
+                   for w in result.warnings)
 
 
 # ---------------------------------------------------------------------------
@@ -2300,10 +2261,10 @@ class TestFrequencyConsistency:
         # So do the AC lines of the area.
         assert {ln.frequency_hz for ln in st.transmission_lines} == {50.0}
 
-    def test_gridfinder_lines_do_not_turn_a_60hz_grid_to_50hz(self):
-        """Cuba is a 60 Hz grid. GridFinder lines and WRI/GEM plants carry no
-        frequency; they used to carry the GridFeature default of 50 Hz, their
-        endpoint buses outvoted the 60 Hz substations, and the whole build
+    def test_sources_without_frequency_do_not_turn_a_60hz_grid_to_50hz(self):
+        """Cuba is a 60 Hz grid. WRI/GEM plants and lines without tags carry
+        no frequency; they used to carry the GridFeature default of 50 Hz,
+        their buses outvoted the 60 Hz substations, and the whole build
         (buses, lines, generators) ended up at 50 Hz."""
         from esfex.visualization.workflows.grid_mapping_fetchers import (
             GridFeature,
@@ -2316,14 +2277,14 @@ class TestFrequencyConsistency:
             GridFeature(source="wri", feature_type="generator", name="G",
                         latitude=22.0, longitude=-80.0, capacity_mw=100.0,
                         fuel="Gas"),
-            GridFeature(source="gridfinder", feature_type="line", name="GF1",
-                        latitude=22.0, longitude=-79.7,
+            GridFeature(source="osm", feature_type="line", name="L1",
+                        latitude=22.0, longitude=-79.7, voltage_kv=220.0,
                         line_coords=[(22.0, -80.0), (22.0, -79.5)]),
-            GridFeature(source="gridfinder", feature_type="line", name="GF2",
-                        latitude=22.0, longitude=-79.2,
+            GridFeature(source="osm", feature_type="line", name="L2",
+                        latitude=22.0, longitude=-79.2, voltage_kv=220.0,
                         line_coords=[(22.0, -79.5), (22.0, -79.0)]),
-            GridFeature(source="gridfinder", feature_type="line", name="GF3",
-                        latitude=22.2, longitude=-79.5,
+            GridFeature(source="osm", feature_type="line", name="L3",
+                        latitude=22.2, longitude=-79.5, voltage_kv=220.0,
                         line_coords=[(22.0, -79.5), (22.5, -79.5)]),
         ]
         gmb.build_grid_from_features(model, feats)
@@ -2334,12 +2295,14 @@ class TestFrequencyConsistency:
         assert {g.frequency_hz for g in s.generators.values()} == {60.0}
 
 
-class TestGridFinderMediumVoltage:
-    """GridFinder predicts the distribution network. Its lines took the
-    voltage of the substation at their end and propagation carried it along
-    the predicted feeders: Cuba's 110 kV level came out at 10,323 circuit-km
-    against 4,560 published. They are medium voltage now, and join the
-    substation through its transformer."""
+class TestLinesWithoutVoltage:
+    """The network is built from the lines whose voltage the data states.
+    GridFinder's predicted routes and OSM ways without a voltage tag took one
+    by inference: at the level of the substation at their end they doubled
+    the transmission grid (Cuba's 110 kV level at 10,323 circuit-km against
+    4,560 published), and at medium voltage they made a mesh in parallel
+    with it (9,950 circuit-km at 33 kV). They are left out, as PyPSA-Eur and
+    PyPSA-Earth leave them, and the report gives their count and length."""
 
     @staticmethod
     def _build(source, **kw):
@@ -2365,42 +2328,29 @@ class TestGridFinderMediumVoltage:
                         latitude=22.45, longitude=-80.0,
                         line_coords=[(22.3, -80.0), (22.6, -80.0)]),
         ]
-        gmb.build_grid_from_features(model, feats, **kw)
-        return model.state
+        result = gmb.build_grid_from_features(model, feats, **kw)
+        return model.state, result
 
-    def test_gridfinder_lines_are_medium_voltage_behind_a_transformer(self):
-        s = self._build("gridfinder")
-        # F1 and F2 are merged into one line of 0.6 degrees
-        kv = sorted(float(ln.voltage_kv) for ln in s.transmission_lines)
-        assert kv == [34.5, 110.0]
-        assert sorted(b.voltage_kv for b in s.buses.values()) == [
-            34.5, 34.5, 110.0, 110.0]
-        assert [sorted((s.buses[t.from_bus].voltage_kv,
-                        s.buses[t.to_bus].voltage_kv))
-                for t in s.transformers] == [[34.5, 110.0]]
-
-    def test_untagged_osm_lines_still_take_the_voltage_of_their_grid(self):
-        s = self._build("osm")
-        assert {float(ln.voltage_kv) for ln in s.transmission_lines} == {110.0}
-        assert not s.transformers
-
-    def test_a_floor_above_medium_voltage_leaves_gridfinder_out(self):
-        s = self._build("gridfinder", min_voltage_kv=66.0)
+    @pytest.mark.parametrize("source", ["gridfinder", "osm"])
+    def test_they_are_left_out_of_the_network(self, source):
+        s, _ = self._build(source)
         assert [float(ln.voltage_kv) for ln in s.transmission_lines] == [110.0]
         assert sorted(b.voltage_kv for b in s.buses.values()) == [110.0, 110.0]
+        assert not s.transformers
+
+    def test_the_report_gives_their_count_and_length(self):
+        _, result = self._build("osm")
+        assert any("without a stated voltage: 2" in w and "67 km" in w
+                   for w in result.warnings)
 
 
 class TestVoltagePropagation:
-    """Untagged buses/lines inherit their real voltage from tagged neighbours
-    before the voltage floor runs. Regression for the OSM 220 kV default that
-    flooded Kanto with a voltage TEPCO does not use and corrupted the derived
-    line capacity/impedance (~76% spurious shed)."""
+    """Untagged buses take the voltage of the lines on them before the
+    voltage floor runs. Regression for the OSM 220 kV default that flooded
+    Kanto with a voltage TEPCO does not use."""
 
-    def test_propagates_and_recomputes_capacity(self):
+    def test_untagged_buses_take_the_voltage_of_their_lines(self):
         from esfex.visualization.data.gui_model import GuiTransmissionLine
-        from esfex.visualization.workflows.grid_mapping_quality import (
-            estimate_line_capacity_mw,
-        )
         st = GuiSystemState(name="S")
         st.nodes = [GuiNode(index=0, name="N0")]
         st.buses = {
@@ -2411,31 +2361,22 @@ class TestVoltagePropagation:
         }
         st.transmission_lines = [
             GuiTransmissionLine(line_id="AB", from_bus="A", to_bus="B",
-                                voltage_kv=0.0, num_circuits=2, length_km=10),
+                                voltage_kv=275.0, num_circuits=2, length_km=10),
             GuiTransmissionLine(line_id="BC", from_bus="B", to_bus="C",
-                                voltage_kv=0.0, num_circuits=2, length_km=10),
+                                voltage_kv=275.0, num_circuits=2, length_km=10),
         ]
         st.transformers = []
         st.generators = {}
         st.batteries = {}
 
         changed = gmb._propagate_voltage(st)
-        assert changed >= 4
+        assert changed == 3
 
-        # Voltage flows A → B → C along the untagged chain.
         assert st.buses["B"].voltage_kv == 275.0
         assert st.buses["C"].voltage_kv == 275.0
-        # An isolated untagged bus is medium voltage (33 kV at 50 Hz), not a
+        # A bus no line reaches is medium voltage (33 kV at 50 Hz), not a
         # fixed 220 kV.
         assert st.buses["X"].voltage_kv == 33.0
-
-        # Untagged lines take the endpoint voltage and their capacity/impedance
-        # are recomputed from it (not left at the spurious default).
-        exp = estimate_line_capacity_mw(275.0, 2)
-        for ln in st.transmission_lines:
-            assert ln.voltage_kv == 275.0
-            assert abs(ln.capacity_mw - exp) < 1.0
-            assert ln.reactance_pu > 0.0
 
 
 class TestVoltagesFromTheData:
@@ -2643,8 +2584,8 @@ class TestVoltagesFromTheData:
 
     def test_isolated_island_gets_mv_and_survives_the_floor(self):
         # Mainland: two 110 kV stations on a tagged line. Island: an untagged
-        # "transmission" station, an untagged line and a plant; the data tags
-        # 34.5 kV somewhere. Floor 66 kV.
+        # "transmission" station, a line without voltage (left out of the
+        # network) and a plant; the data tags 34.5 kV somewhere. Floor 66 kV.
         from esfex.visualization.data.gui_model import GuiModel
         m = GuiModel()
         m._undo_suspended = True
@@ -2675,8 +2616,7 @@ class TestVoltagesFromTheData:
         st = m.state
         isle = [b for b in st.buses.values() if b.latitude < 22.0]
         assert isle and {b.voltage_kv for b in isle} == {34.5}
-        (ln,) = [l for l in st.transmission_lines if l.voltage_kv < 60]
-        assert ln.capacity_mw < 60.0                 # MV rating, not 220 kV
+        assert [l.voltage_kv for l in st.transmission_lines] == [110.0]
         (g,) = st.generators.values()
         assert st.buses[g.bus].latitude < 22.0       # not moved to the mainland
         rules = {d["rule"] for d in res.voltage_decisions}
@@ -2690,8 +2630,7 @@ class TestUntaggedBusOfSeveralVoltages:
     """An untagged bus whose lines run at several voltages gets a bus per
     voltage, and the substation's transformer joins them. Rebuilding Cuba
     left Boca de Jaruco (an untagged substation with 220 and 110 kV lines)
-    and TE Nuevitas (a chain of untagged buses between a 220 and a 110 kV
-    line) with 110 kV lines on a 220 kV bus and no transformer."""
+    with 110 kV lines on a 220 kV bus and no transformer."""
 
     @staticmethod
     def _state():
@@ -2705,11 +2644,6 @@ class TestUntaggedBusOfSeveralVoltages:
                          latitude=22.0, longitude=-79.5),
             "sub": GuiBus(bus_id="sub", name="Boca", parent_node=0, voltage_kv=0.0,
                           latitude=22.2, longitude=-79.7),
-            # Untagged chain: t1 (220 kV line) -- t2 (110 kV line)
-            "t1": GuiBus(bus_id="t1", parent_node=0, voltage_kv=0.0,
-                         latitude=22.4, longitude=-79.7),
-            "t2": GuiBus(bus_id="t2", parent_node=0, voltage_kv=0.0,
-                         latitude=22.401, longitude=-79.7),
         }
         st.transmission_lines = [
             GuiTransmissionLine(line_id="a", from_bus="hv", to_bus="sub", voltage_kv=220.0,
@@ -2718,12 +2652,6 @@ class TestUntaggedBusOfSeveralVoltages:
             GuiTransmissionLine(line_id="b", from_bus="sub", to_bus="lv", voltage_kv=110.0,
                                 length_km=25, from_endpoint=EndpointRef("bus", "sub"),
                                 to_endpoint=EndpointRef("bus", "lv")),
-            GuiTransmissionLine(line_id="c", from_bus="hv", to_bus="t1", voltage_kv=220.0,
-                                length_km=45),
-            GuiTransmissionLine(line_id="d", from_bus="t1", to_bus="t2", voltage_kv=0.0,
-                                length_km=0.1),
-            GuiTransmissionLine(line_id="e", from_bus="t2", to_bus="lv", voltage_kv=110.0,
-                                length_km=45),
         ]
         st.transformers, st.generators, st.batteries = [], {}, {}
         return st
@@ -2742,13 +2670,13 @@ class TestUntaggedBusOfSeveralVoltages:
         assert b.from_bus != "sub" and buses[b.from_bus].voltage_kv == 110.0
         assert (buses[b.from_bus].latitude, buses[b.from_bus].longitude) == (22.2, -79.7)
         assert buses[b.from_bus].name == "Boca 110 kV"
-        assert sum(1 for d in decisions if d["rule"] == "split_by_line_voltage") == 2
+        assert sum(1 for d in decisions if d["rule"] == "split_by_line_voltage") == 1
 
     def test_the_levels_get_their_transformer(self):
         st = self._state()
         gmb._propagate_voltage(st)
         added = gmb._connect_colocated_voltage_levels(st, ParseResult(), 1.0)
-        assert added == 2
+        assert added == 1
         assert {frozenset((st.buses[t.from_bus].voltage_kv, st.buses[t.to_bus].voltage_kv))
                 for t in st.transformers} == {frozenset((220.0, 110.0))}
 
@@ -2756,8 +2684,7 @@ class TestUntaggedBusOfSeveralVoltages:
 class TestSubstationsKeepTheirBus:
     """A substation joins an existing bus only at its own station: with the
     general 5 km snap, substation B (69 kV) merged into substation A's 69 kV
-    bus, 4.2 km away, and the untagged line between them went to medium
-    voltage with a transformer at A."""
+    bus, 4.2 km away, and the line between them lost its end."""
 
     STATION_A = (17.9006, -77.1069)
     STATION_B = (17.9371, -77.1189)
@@ -2771,9 +2698,8 @@ class TestSubstationsKeepTheirBus:
                    voltage_kv=138.0, voltage_kv_secondary=69.0, frequency_hz=50.0)
         b = _feat("substation", "B", *self.STATION_B,
                    voltage_kv=69.0, frequency_hz=50.0)
-        # Untagged line: it leaves A 300 m from the substation's point and
-        # ends at B
-        line = _feat("line", "A-B", line_coords=[
+        # The line leaves A 300 m from the substation's point and ends at B
+        line = _feat("line", "A-B", voltage_kv=69.0, line_coords=[
             (17.9002, -77.1097), (17.92, -77.115), (17.9372, -77.1188)])
         result = gmb.build_grid_from_features(
             model, [a, b, line, *extra_lines], snap_threshold_km=5.0,
@@ -2785,7 +2711,7 @@ class TestSubstationsKeepTheirBus:
         names = {b.name for b in st.buses.values()}
         assert {"A 138kV", "A 69kV", "B"} <= names
 
-    def test_the_untagged_line_runs_at_their_voltage(self):
+    def test_the_line_runs_between_them(self):
         st, _ = self._build()
         B = st.buses
         lines = [ln for ln in st.transmission_lines if not getattr(ln, "decorative", False)]
@@ -2797,10 +2723,11 @@ class TestSubstationsKeepTheirBus:
         assert len(st.transformers) == 1   # A's 138/69 kV
 
     def test_a_span_inside_the_station_leaves_no_bus(self):
-        # An untagged 100 m span 200-300 m from the substation's point: its
-        # two ends become one bus at the station, with no line left on it
-        inner = _feat("line", "busbar", line_coords=[(17.9024, -77.1069),
-                                                    (17.9033, -77.1069)])
+        # A 100 m span 200-300 m from the substation's point: its two ends
+        # become one bus at the station, with no line left on it
+        inner = _feat("line", "busbar", voltage_kv=69.0,
+                      line_coords=[(17.9024, -77.1069),
+                                   (17.9033, -77.1069)])
         st, _ = self._build([inner])
         assert all(b.voltage_kv > 60 for b in st.buses.values())
         assert len(st.transformers) == 1

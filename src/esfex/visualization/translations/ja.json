@@ -3634,6 +3634,7 @@
     "report_error_converter": "変換器「{name}」: {error}",
     "report_error_fuel_entry": "燃料供給地点「{name}」: {error}",
     "report_error_fuel_storage": "燃料貯蔵「{name}」: {error}",
+    "report_lines_without_voltage": "電圧の記載がない線路: {count} 本をネットワークから除外しました（{km} km）。ネットワークはデータに電圧が記載された線路から構築されます。",
     "report_topology_merged": "トポロジー: {segments} 区間を統合 → 連続した送電線 {lines} 本。",
     "report_topology_split": "トポロジー: 変電所上を通過する送電線を分割しました（{before} → {after} 区間）。",
     "report_voltage_inference_assigned": "電圧推定: タグのない母線/送電線に {count} 件の電圧を割り当てました（電圧の判定を参照）。",

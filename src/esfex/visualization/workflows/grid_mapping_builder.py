@@ -180,17 +180,6 @@ _LINE_ENDPOINT_SNAP_CAP_KM = 0.5
 # Everything else becomes its own bus and is merged later by clustering.
 _FAITHFUL_JUNCTION_SNAP_KM = 0.05
 
-# GridFinder lines are only KEPT where OSM has no line (the source dedup drops
-# overlaps). GridFinder predicts the medium-voltage network from night-time
-# lights, so they are distribution, not gaps of the transmission grid: on the
-# Greater Antilles they were 95 % of the untagged lines (Jamaica: 2,541 km
-# against 650 km of OSM transmission). They are medium voltage and reach the
-# transmission grid through the transformer of the substation they end at
-# (see _propagate_voltage). A predicted line is only useful if it attaches to
-# the real buses near its endpoints, so it gets a generous endpoint snap. This
-# never loosens OSM snapping; it applies only to `source == "gridfinder"` lines.
-_GRIDFINDER_SNAP_KM = 2.0
-
 # Faithful mode: buses within this distance and at the same voltage are the
 # same physical station and are clustered into one. A "same station" radius,
 # not a reach distance — exposed in the GUI with this sensible default so the
@@ -398,13 +387,11 @@ def _enforce_min_voltage(state, min_voltage_kv: float, result,
     the voltage floor.
 
     The fetch-time voltage filter only drops features whose voltage is *known*
-    and below the floor; features that arrive with unknown voltage (very
-    common for OSM ways / GridFinder segments) pass through and are then
-    assigned a low voltage during the build, so distribution buses (e.g.
-    6.6 / 22 / 33 kV) leak in below a 66 kV floor. Left in place, demand and
-    generation sit on those distribution buses and bulk power is forced
-    through sparse, OSM-under-represented distribution traces — mixing two
-    fundamentally different network models and producing phantom congestion.
+    and below the floor. A substation tagged with its secondary voltage, or
+    an untagged bus that takes a low voltage during the build, still gives
+    buses below it (e.g. the 13.8 kV side of a 110/13.8 kV substation). Left
+    in place, demand and generation sit on those distribution buses, which
+    the model has no network for.
 
     For every bus below the floor this:
 
@@ -540,6 +527,19 @@ def build_grid_from_features(
                 "grid_builder.report_min_gen_dropped", count=n_dropped,
                 mw=f"{min_capacity_mw:g}"))
     lines = [f for f in active if f.feature_type == "line"]
+    # The network is built from the lines whose voltage the data states. A
+    # line without one is left out, as PyPSA-Eur and PyPSA-Earth do: it has no
+    # level to be built at. That covers the OSM ways without a voltage tag,
+    # mostly distribution, and the routes GridFinder predicts from night
+    # lights, which its authors do not offer for power-flow modelling. Given a
+    # voltage by inference they became a medium-voltage mesh in parallel with
+    # the transmission grid (Cuba: 9,950 circuit-km at 33 kV).
+    unstated = [f for f in lines if not (f.voltage_kv and f.voltage_kv > 0)]
+    if unstated:
+        lines = [f for f in lines if f.voltage_kv and f.voltage_kv > 0]
+        result.warnings.append(_tr(
+            "grid_builder.report_lines_without_voltage", count=len(unstated),
+            km=f"{sum(_feature_length_km(f) for f in unstated):,.0f}"))
     transformers = [f for f in active if f.feature_type == "transformer"]
     converters = [f for f in active if f.feature_type == "converter"]
     fuel_entries = [f for f in active if f.feature_type == "fuel_entry"]
@@ -662,16 +662,12 @@ def build_grid_from_features(
     # magic "reach" distance entirely — connectivity comes from coincidence,
     # not from how far a line is allowed to reach for a bus.
     line_snap_km = _FAITHFUL_JUNCTION_SNAP_KM
-    # Lines GridFinder predicted: medium voltage (_propagate_voltage)
-    predicted: set = set()
     for line in lines:
         try:
-            lid = _create_line(
+            _create_line(
                 state, line, line_snap_km,
                 result, centroids, target_node,
             )
-            if lid and line.source == "gridfinder":
-                predicted.add(lid)
         except Exception as exc:
             result.warnings.append(_tr("grid_builder.report_error_line",
                                        name=line.name, error=exc))
@@ -729,14 +725,14 @@ def build_grid_from_features(
     untagged_subs = {bid for bid in result.substation_bus_ids
                      if bid in state.buses and (state.buses[bid].voltage_kv or 0) <= 0}
 
-    # ── Phase 8.4: Propagate voltage to untagged buses/lines ──────────────
+    # ── Phase 8.4: Propagate voltage to untagged buses ────────────────────
     # Must run BEFORE the voltage floor: an untagged bus that inherits its real
     # (e.g. 66 kV) level from its neighbours is then correctly dropped by the
     # floor, whereas the old 220 kV default survived it and corrupted the
     # network's capacity/impedance.
     try:
         vc = _propagate_voltage(model.state, mv_level_kv,
-                                result.voltage_decisions, predicted)
+                                result.voltage_decisions)
         if vc:
             result.warnings.append(_tr(
                 "grid_builder.report_voltage_inference_assigned", count=vc))
@@ -1214,6 +1210,14 @@ def _repair_frequency_consistency(state) -> int:
     return changed
 
 
+def _feature_length_km(feature: GridFeature) -> float:
+    """Length of a line feature along its geometry, in km."""
+    coords = feature.line_coords or []
+    return sum(_haversine_km(coords[i][0], coords[i][1],
+                             coords[i + 1][0], coords[i + 1][1])
+               for i in range(len(coords) - 1))
+
+
 def _line_pu_params(voltage_kv: float, length_km: float,
                     num_circuits: int = 1,
                     base_mva: float = 100.0) -> tuple[float, float, float]:
@@ -1440,47 +1444,28 @@ def _reconcile_station_voltages(stations, lines, station_radius_km: float,
 
 
 def _propagate_voltage(state, mv_level_kv: float = 0.0,
-                       decisions: list | None = None,
-                       predicted: set | frozenset = frozenset()) -> int:
-    """Infer voltage for buses/lines OSM left untagged, from their tagged
-    neighbours — instead of defaulting every unknown to 220 kV.
+                       decisions: list | None = None) -> int:
+    """Infer the voltage of the buses OSM left untagged from the lines on
+    them, instead of defaulting every unknown to 220 kV.
 
-    OSM carries a ``voltage`` tag on only ~half of the lines in a dense region
-    (54 % of the Tokyo fetch had none) and on a minority of substation
-    polygons. Defaulting the rest to a mid value floods the transmission model
-    with spurious 220 kV buses — a level TEPCO does not even use — whose
-    capacity AND impedance (both derived from voltage) are wrong, so the
-    network can carry only a fraction of its load. A line runs at a single
-    voltage and terminates on same-voltage buses, so an untagged bus takes the
-    voltage of the lines on it; the value then flows along untagged lines to
-    the next bus (a fixed-point relaxation). Every line whose voltage is
-    resolved has its rating and impedance recomputed to match.
+    OSM carries a ``voltage`` tag on a minority of substation polygons, and
+    a bus made for a plant or a transformer side has none. Every line the
+    builder creates states its voltage (one without is not built), runs at
+    that voltage and ends on buses of it, so an untagged bus takes the
+    voltage of the lines on it.
 
-    A bus no tagged line reaches gets medium voltage (``mv_level_kv``, the
+    A bus no line reaches gets medium voltage (``mv_level_kv``, the
     country's most common standard MV level, else the standard default for
-    its frequency: 33 kV at 50 Hz, 34.5 kV at 60 Hz):
-    OSM tags nearly every transmission line (94 % in Cuba), so what stays
-    untagged and unreached is distribution, or an insular grid such as an
-    island's. Where its whole component (lines, transformers, converters)
-    knows no voltage at all, it is an isolated system; those buses are
-    recorded with rule ``isolated_mv`` so the voltage floor keeps them.
-
-    The lines in ``predicted`` (GridFinder's, by id) are medium voltage and
-    carry no voltage from their neighbours: GridFinder predicts the
-    distribution network, and taking the level of the substation at one end
-    flooded its feeders with transmission voltage (Cuba: 10,300 circuit-km
-    at 110 kV against 4,560 published, 4,400 tagged in OSM). Where such a line
-    ends at a bus of another voltage, the bus is split, so the substation's
-    transformer joins the two levels.
+    its frequency: 33 kV at 50 Hz, 34.5 kV at 60 Hz). Where its whole
+    component (transformers, converters) knows no voltage at all, those
+    buses are recorded with rule ``isolated_mv`` so the voltage floor keeps
+    them.
 
     ``decisions`` collects one dict per bus whose voltage was assigned.
-    Returns the number of buses + lines whose voltage was assigned.
+    Returns the number of buses whose voltage was assigned.
     """
     from collections import defaultdict
 
-    from esfex.visualization.workflows.grid_mapping_quality import (
-        estimate_line_capacity_mw,
-    )
     from esfex.visualization.workflows.voltage_standards import mv_default_kv
 
     buses = state.buses
@@ -1505,8 +1490,7 @@ def _propagate_voltage(state, mv_level_kv: float = 0.0,
                       "node": node, "lat": b.latitude, "lng": b.longitude,
                       "kv": kv, "was": 0.0, "rule": rule, "detail": detail})
 
-    # Fixed-point relaxation: an untagged bus takes the highest voltage among
-    # the elements it touches (line's own voltage, else the neighbour bus).
+    # An untagged bus takes the highest voltage among the lines on it.
     changed = 0
     inferred: set = set()
     for _ in range(len(buses) + 1):
@@ -1514,15 +1498,8 @@ def _propagate_voltage(state, mv_level_kv: float = 0.0,
         for bid, b in buses.items():
             if (b.voltage_kv or 0) > 0:
                 continue
-            nv = []
-            for ln in inc.get(bid, ()):
-                if ln.line_id in predicted:
-                    continue
-                other = ln.to_bus if ln.from_bus == bid else ln.from_bus
-                v = (ln.voltage_kv or 0) or (
-                    buses[other].voltage_kv if other in buses else 0)
-                if v and v > 0:
-                    nv.append(v)
+            nv = [ln.voltage_kv for ln in inc.get(bid, ())
+                  if (ln.voltage_kv or 0) > 0]
             if nv:
                 b.voltage_kv = max(nv)
                 inferred.add(bid)
@@ -1532,7 +1509,7 @@ def _propagate_voltage(state, mv_level_kv: float = 0.0,
         if not progressed:
             break
 
-    # Buses no tagged line reaches → medium voltage. Components over every
+    # Buses no line reaches → medium voltage. Components over every
     # branch kind tell an isolated system from distribution under a known grid.
     unknown = [bid for bid, b in buses.items() if (b.voltage_kv or 0) <= 0]
     if unknown:
@@ -1570,32 +1547,8 @@ def _propagate_voltage(state, mv_level_kv: float = 0.0,
                           count=len(comp)))
                 changed += 1
 
-    # Resolve untagged line voltages from their endpoints and recompute the
-    # rating + impedance from the now-known level.
-    for ln in state.transmission_lines:
-        if getattr(ln, "decorative", False) or (ln.voltage_kv or 0) > 0:
-            continue
-        ev = [buses[e].voltage_kv for e in (ln.from_bus, ln.to_bus)
-              if e in buses and (buses[e].voltage_kv or 0) > 0]
-        v = (max(ev) if ev and ln.line_id not in predicted
-             else (mv_level_kv or mv_default_kv(
-                 getattr(ln, "frequency_hz", 50) or 50)))
-        ln.voltage_kv = v
-        ln.capacity_mw = estimate_line_capacity_mw(
-            v, getattr(ln, "num_circuits", 1) or 1)
-        if getattr(ln, "length_km", None):
-            ln.resistance_pu, ln.reactance_pu, ln.susceptance_pu = _line_pu_params(
-                v, ln.length_km, getattr(ln, "num_circuits", 1),
-                system_base_mva(state))
-        changed += 1
-
-    # A predicted line's end on a bus of another voltage (a substation) is
-    # split too.
-    ends_predicted = {e for ln in state.transmission_lines
-                      if ln.line_id in predicted
-                      for e in (ln.from_bus, ln.to_bus) if e in buses}
-    changed += _split_buses_by_line_voltage(state, inc,
-                                            inferred | ends_predicted, _note)
+    # An untagged bus whose lines run at several voltages gets a bus per level
+    changed += _split_buses_by_line_voltage(state, inc, inferred, _note)
 
     # Transformer and converter ratings follow the buses they now sit on.
     for tr in state.transformers:
@@ -1615,8 +1568,7 @@ def _propagate_voltage(state, mv_level_kv: float = 0.0,
 
 
 def _split_buses_by_line_voltage(state, inc, inferred, note) -> int:
-    """Give each voltage of the lines on an untagged bus, or on a bus a
-    GridFinder line ends at, a bus of its own.
+    """Give each voltage of the lines on an untagged bus a bus of its own.
 
     A line endpoint snaps to a bus of its own voltage or to one OSM left
     untagged, so an untagged substation (Boca de Jaruco) collects its 220 kV
@@ -1994,47 +1946,27 @@ def _create_line(
     lat1, lng1 = line.line_coords[0]
     lat2, lng2 = line.line_coords[-1]
 
-    # The line's voltage. A bus has a SINGLE voltage, so a line must terminate
-    # on a bus of its OWN voltage (different voltages require a transformer).
-    # OSM frequently omits the line voltage; a line still has one, so for a
-    # voltage-less line infer ONE voltage from its endpoints — the higher of the
-    # two nearest substation voltages (the lower end steps down through a
-    # transformer) — and snap BOTH ends to it. This applies the same-voltage
-    # rule to voltage-less lines too, instead of letting them span e.g. 110 kV
-    # to 220 kV (which used to attach a line straight across both levels). (#18)
-    # A GridFinder line takes no voltage from the buses near its ends: it is
-    # medium voltage (_propagate_voltage). It only helps if its endpoints reach
-    # the real buses near them, so it uses a generous dedicated snap; OSM lines
-    # keep the tight snap.
-    endpoint_snap = (_GRIDFINDER_SNAP_KM
-                     if getattr(line, "source", "") == "gridfinder"
-                     else snap_km)
-
-    v_line = float(line.voltage_kv) if (line.voltage_kv and line.voltage_kv > 0) else 0.0
-    if v_line <= 0 and getattr(line, "source", "") != "gridfinder":
-        from esfex.visualization.data.geo_asset_parser import _find_nearest_bus
-        ends: list[float] = []
-        for la, lo in ((lat1, lng1), (lat2, lng2)):
-            nb, nd = _find_nearest_bus(la, lo, state, _snap_km=endpoint_snap, voltage_kv=0.0)
-            if nb is not None and nd < endpoint_snap and (state.buses[nb].voltage_kv or 0) > 0:
-                ends.append(float(state.buses[nb].voltage_kv))
-        if ends:
-            v_line = max(ends)
+    # A bus has a single voltage, so a line ends on buses of its own voltage
+    # (different voltages need a transformer). The voltage is the one the
+    # data states; a line without one is not built
+    # (see build_grid_from_features).
+    if not (line.voltage_kv and line.voltage_kv > 0):
+        return None
+    v_line = float(line.voltage_kv)
 
     line_props: dict = {
         "frequency_hz": line.frequency_hz,
         "current_type": line.current_type,
+        "voltage_kv": v_line,
     }
-    if v_line > 0:
-        line_props["voltage_kv"] = v_line
     from_idx, from_bus = _ensure_bus_at(
         state, lat1, lng1, f"{line.name} Start",
-        endpoint_snap, result, props=line_props,
+        snap_km, result, props=line_props,
         centroids=centroids, force_node=force_node,
     )
     to_idx, to_bus = _ensure_bus_at(
         state, lat2, lng2, f"{line.name} End",
-        endpoint_snap, result, props=line_props,
+        snap_km, result, props=line_props,
         centroids=centroids, force_node=force_node,
     )
 
@@ -2052,8 +1984,6 @@ def _create_line(
     lid = f"line_{state._next_line_id}"
     state._next_line_id += 1
 
-    v = v_line if v_line > 0 else None
-
     # Effective capacity: explicit OSM rating if present, else the thermal
     # rating of the nearest standard line type (consistent with the impedance
     # derived from the same type, with the N-1 security derate applied).
@@ -2063,18 +1993,11 @@ def _create_line(
         effective_cap = estimate_line_capacity_mw(
             v_line, line.num_circuits)
 
-    # Geometric length always; impedance/susceptance once the voltage is
-    # known. A line without one gets them when _propagate_voltage infers its
-    # voltage from its neighbours (it needs the length for that).
-    coords = line.line_coords
-    length_km: float | None = sum(
-        _haversine_km(coords[i][0], coords[i][1],
-                      coords[i + 1][0], coords[i + 1][1])
-        for i in range(len(coords) - 1)
-    ) or None
-    if v and v > 0 and length_km:
-        r_pu, x_pu, b_pu = _line_pu_params(v, length_km, line.num_circuits,
-                                           system_base_mva(state))
+    # Geometric length, and impedance and susceptance from the voltage
+    length_km: float | None = _feature_length_km(line) or None
+    if length_km:
+        r_pu, x_pu, b_pu = _line_pu_params(
+            v_line, length_km, line.num_circuits, system_base_mva(state))
     else:
         r_pu = x_pu = b_pu = None  # type: ignore[assignment]
 
@@ -2085,12 +2008,12 @@ def _create_line(
         from_node=from_idx,
         to_node=to_idx,
         capacity_mw=effective_cap,
-        voltage_kv=v,
+        voltage_kv=v_line,
         waypoints=waypoints,
         from_endpoint=EndpointRef("bus", from_bus),
         to_endpoint=EndpointRef("bus", to_bus),
         num_circuits=line.num_circuits,
-        # An untagged line runs at the frequency of the bus it starts at.
+        # Without a frequency tag, that of the bus the line starts at.
         frequency_hz=(line.frequency_hz if line.frequency_hz > 0
                       else state.buses[from_bus].frequency_hz),
         current_type=line.current_type,

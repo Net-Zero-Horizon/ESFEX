@@ -48,6 +48,25 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
 
 ### Fixed
 
+- **Grid Builder: the network is built from the lines whose voltage the
+  data states.** An OSM way without a `voltage` tag and a route GridFinder
+  predicts from night lights have no voltage. The builder inferred one,
+  and the result was a medium-voltage network that does not exist: 9,950
+  circuit-km at 33 kV in Cuba, 4,740 at 34.5 kV in the Dominican Republic,
+  2,160 at 33 kV in Jamaica, nearly all of it GridFinder. Reduced to one
+  bus per node and level, its short segments became low-impedance ties in
+  parallel with the transmission grid; 22 of the 24 lines that saturated
+  in the dispatch of Cuba, the Dominican Republic and Puerto Rico were
+  GridFinder's, and the solver burnt energy in them. These lines are now left out
+  of the network, as PyPSA-Eur and PyPSA-Earth leave them, and the build
+  report gives their count and length. The transmission levels do not
+  change. Buses: Cuba 256 to 124, Dominican Republic 157 to 63, Jamaica 54
+  to 21, Puerto Rico 204 to 129, Haiti 36 to 10. A node whose only lines had
+  no voltage is left without a bus (Cuba 28 nodes with 9.6 % of the peak,
+  Haiti 22 with 48 %): where OSM maps no transmission the model has none,
+  and the gap is one of data. An island whose lines carry no voltage tag
+  keeps its substations and plants and has no lines.
+
 - **Grid Builder: merging the segments of a line adds no circuits.** OSM
   maps a line as many short ways, which the builder joins into whole lines.
   The joined line took the highest circuit count of its segments, so a
