@@ -4,6 +4,8 @@ substations (issue #16)."""
 
 from __future__ import annotations
 
+import dataclasses
+
 import pytest
 
 from esfex.visualization.workflows.grid_mapping_fetchers import GridFeature
@@ -141,6 +143,35 @@ class TestMergeContiguousLineSegments:
         ]
         out = merge_contiguous_line_segments(segs)
         assert len(out) >= 2  # the junction is preserved as a break
+
+    def test_circuit_change_stays_a_break(self):
+        # A double-circuit line that continues as single circuit: the point
+        # where the count changes stays a break and each line keeps its own
+        # count (PyPSA-Eur merges only lines of equal voltage and circuits).
+        a = dataclasses.replace(
+            _line("A", [(21.0, -82.0), (21.0, -81.7)]), num_circuits=2)
+        b = dataclasses.replace(
+            _line("B", [(21.0, -81.7), (21.0, -81.4)]), num_circuits=1)
+        out = merge_contiguous_line_segments([a, b])
+        assert sorted(ln.num_circuits for ln in out) == [1, 2]
+
+    def test_merge_adds_no_circuit_length(self):
+        # Two double-circuit segments, then a single-circuit one: the merge
+        # joins the first two and the circuit length stays that of the data.
+        def km(ln):
+            return abs(ln.line_coords[-1][1] - ln.line_coords[0][1])
+        segs = [
+            dataclasses.replace(
+                _line("A", [(21.0, -82.0), (21.0, -81.7)]), num_circuits=2),
+            dataclasses.replace(
+                _line("A", [(21.0, -81.7), (21.0, -81.4)]), num_circuits=2),
+            dataclasses.replace(
+                _line("B", [(21.0, -81.4), (21.0, -81.0)]), num_circuits=1),
+        ]
+        before = sum(km(ln) * ln.num_circuits for ln in segs)
+        out = merge_contiguous_line_segments(segs)
+        assert len(out) == 2
+        assert sum(km(ln) * ln.num_circuits for ln in out) == pytest.approx(before)
 
     def test_merge_prevents_collapse_end_to_end(self):
         # Three short segments (each <5 km) of one 110 kV line near a single
