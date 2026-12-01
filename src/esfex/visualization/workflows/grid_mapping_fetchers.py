@@ -80,6 +80,57 @@ class GridFeature:
     include: bool = True
 
 
+# ── Voltage floor report ─────────────────────────────────────────────
+
+# A level below the floor is pointed out when it holds at least this share
+# of the line length, or of the substations, of the levels kept.
+FLOOR_NOTICE_SHARE = 0.10
+
+
+def voltage_level_summary(features, min_voltage_kv: float) -> list[dict]:
+    """What the voltage floor keeps and leaves out, per stated voltage.
+
+    One row per voltage the lines and substations of *features* state
+    (a substation counts at its primary, highest, voltage), highest first:
+    ``kv``, ``lines``, ``line_km`` (route length), ``substations``, ``kept``
+    (at or above the floor) and ``notice`` (left out, and at least
+    :data:`FLOOR_NOTICE_SHARE` of the line length or of the substations of
+    the levels kept). The floor differs between systems: a level that is
+    distribution in one is the grid of another, so the report shows what a
+    floor leaves out before the network is built without it.
+    """
+    rows: dict[float, dict] = {}
+    for f in features:
+        if f.feature_type not in ("line", "substation"):
+            continue
+        kv = round(float(f.voltage_kv or 0.0), 1)
+        if kv <= 0:
+            continue
+        row = rows.setdefault(kv, {"kv": kv, "lines": 0, "line_km": 0.0,
+                                   "substations": 0})
+        if f.feature_type == "substation":
+            row["substations"] += 1
+            continue
+        row["lines"] += 1
+        coords = f.line_coords or []
+        for (la1, lo1), (la2, lo2) in zip(coords, coords[1:]):
+            p1, p2 = math.radians(la1), math.radians(la2)
+            h = (math.sin((p2 - p1) / 2) ** 2 + math.cos(p1) * math.cos(p2)
+                 * math.sin(math.radians(lo2 - lo1) / 2) ** 2)
+            row["line_km"] += 12742.0 * math.asin(math.sqrt(h))
+    out = sorted(rows.values(), key=lambda r: -r["kv"])
+    for row in out:
+        row["kept"] = row["kv"] >= min_voltage_kv
+        row["line_km"] = round(row["line_km"], 1)
+    kept_km = sum(r["line_km"] for r in out if r["kept"])
+    kept_subs = sum(r["substations"] for r in out if r["kept"])
+    for row in out:
+        row["notice"] = (not row["kept"]) and (
+            row["line_km"] >= FLOOR_NOTICE_SHARE * kept_km > 0
+            or row["substations"] >= FLOOR_NOTICE_SHARE * kept_subs > 0)
+    return out
+
+
 # ── Voltage / tag helpers ────────────────────────────────────────────
 
 
@@ -2245,7 +2296,12 @@ class OSMGridFetcher(QThread):
         return not (f.capacity_mw and f.capacity_mw > 0)
 
     def _apply_filters(self, features: list[GridFeature]) -> list[GridFeature]:
-        """Apply voltage/capacity filters, drop rooftop PV, and cap the total."""
+        """Apply voltage/capacity filters, drop rooftop PV, and cap the total.
+
+        ``voltage_levels`` keeps what the voltage floor leaves out, per level
+        (:func:`voltage_level_summary`).
+        """
+        self.voltage_levels = voltage_level_summary(features, self.min_voltage_kv)
         filtered: list[GridFeature] = []
         for f in features:
             # Voltage filter: applies to substations, lines, transformers

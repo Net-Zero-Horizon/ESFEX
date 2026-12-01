@@ -1352,7 +1352,8 @@ def grid_fetch(
     bbox: Optional[str] = typer.Option(None, "--bbox", help="Region of a box: S,W,N,E"),
     sources: Optional[str] = typer.Option(
         None, "--sources", help="Comma-separated: osm, wri, gem, gridfinder (default all)"),
-    min_kv: float = typer.Option(66.0, "--min-kv", help="Minimum voltage (kV)"),
+    min_kv: float = typer.Option(
+        30.0, "--min-kv", help="Minimum voltage (kV); the report lists what it leaves out"),
     min_mw: Optional[float] = typer.Option(
         None, "--min-mw", help="Minimum generator capacity (MW); default 0.3 MW per kV of --min-kv"),
     fuel_infrastructure: bool = typer.Option(
@@ -1388,6 +1389,18 @@ def grid_fetch(
                       + ", ".join(f"{v} {k}" for k, v in sorted(r["by_type"].items())),
                       highlight=False)
         console.print(f"  saved to {r['features_file']}", markup=False, highlight=False)
+        out = [x for x in r.get("voltage_levels", []) if not x["kept"]]
+        if out:
+            console.print(
+                f"  below {r['min_voltage_kv']:g} kV, left out: " + "; ".join(
+                    f"{x['kv']:g} kV ({x['line_km']:,.0f} km of lines, "
+                    f"{x['substations']} substations)" for x in out),
+                markup=False, highlight=False)
+        for x in r.get("floor_notices", []):
+            console.print(
+                f"[yellow]  {x['kv']:g} kV is at least a tenth of the grid kept: "
+                f"lower --min-kv if it is part of this system's network.[/yellow]",
+                highlight=False)
 
     _grid_step("fetch", json_out, run, show)
 
