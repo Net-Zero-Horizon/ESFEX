@@ -27,6 +27,20 @@ Per-release notes are also published on the
 
 ### Changed
 
+- **Grid Builder: the voltage floor defaults to 30 kV and reports what it
+  leaves out.** The floor differs between systems: a level that is
+  distribution in one is the grid of another (Puerto Rico's 38 kV, Japan's
+  33 kV). The default was 66 kV, which removes those. It is 30 kV now, in
+  the wizard, in `esfex grid fetch --min-kv` and in `esfex.api.grid.fetch`,
+  and the default minimum generator capacity, 0.3 MW per kV, follows it
+  (20 MW to 9 MW). The fetch reports, per voltage level of the OSM data,
+  the lines, their length and the substations the floor keeps and leaves
+  out (`voltage_levels`), and points out a level left out that weighs at
+  least a tenth of those kept (`floor_notices`; a line under the fetch
+  summary in the wizard). A substation counts at its primary voltage: a
+  110/13.8 kV substation is kept at 110 kV and its 13.8 kV side is not
+  modelled.
+
 - **Grid Builder, demand step: the spatial split runs by itself.** After
   the forecast the user had to press *Distribute demand* (about a second)
   and then *Apply*. The split by spatial demand now runs as soon as the

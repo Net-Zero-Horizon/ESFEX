@@ -154,6 +154,58 @@ def test_fetch_keeps_the_sources_that_answer(tmp_path, monkeypatch):
     assert "Island" in again.states and again.region("Island") is not None
 
 
+def test_fetch_reports_what_the_voltage_floor_leaves_out(tmp_path, monkeypatch):
+    """The floor differs between systems: the report gives, per level, what
+    it keeps and leaves out, and points out a level left out that weighs at
+    least a tenth of those kept."""
+    from esfex.visualization.workflows.grid_mapping_fetchers import (
+        voltage_level_summary,
+    )
+
+    def line(kv, lng0, lng1):
+        return GridFeature(source="osm", feature_type="line", name="L",
+                           latitude=18.0, longitude=lng0, voltage_kv=kv,
+                           line_coords=[(18.0, lng0), (18.0, lng1)])
+
+    def sub(kv):
+        return GridFeature(source="osm", feature_type="substation", name="S",
+                           latitude=18.0, longitude=-66.0, voltage_kv=kv)
+
+    raw = [line(115.0, -66.0, -65.0), sub(115.0), sub(115.0),
+           line(38.0, -66.0, -65.5), sub(38.0),      # half the length kept
+           line(13.2, -66.0, -65.99), sub(13.2),     # 1 % of it
+           line(0.0, -66.0, -65.0)]                  # no voltage: no level
+    levels = voltage_level_summary(raw, 66.0)
+    assert [(r["kv"], r["kept"], r["notice"]) for r in levels] == [
+        (115.0, True, False), (38.0, False, True), (13.2, False, True)]
+    assert levels[0]["line_km"] == pytest.approx(105.8, abs=0.5)
+    assert (levels[1]["lines"], levels[1]["substations"]) == (1, 1)
+    # At 30 kV the 38 kV level is kept and the 13.2 kV one is a third of the
+    # substations kept
+    assert [(r["kv"], r["kept"], r["notice"])
+            for r in voltage_level_summary(raw, 30.0)] == [
+        (115.0, True, False), (38.0, True, False), (13.2, False, True)]
+    # A level with a short line and no substation is listed, not pointed out
+    few = [line(115.0, -66.0, -65.0), sub(115.0), line(13.2, -66.0, -65.99)]
+    assert [r["notice"] for r in voltage_level_summary(few, 30.0)] == [False, False]
+
+    class Osm:
+        def __init__(self):
+            from unittest.mock import MagicMock
+            self.progress = MagicMock()
+            self.voltage_levels = levels
+
+        def _fetch(self):
+            return _features()
+
+    import esfex.visualization.workflows.grid_mapping_geofabrik as GF
+    monkeypatch.setattr(GF, "make_osm_fetcher", lambda *a, **k: Osm())
+    proj = G.open_project(tmp_path / "p", create=True)
+    rep = G.fetch(proj, "Island", _region(), sources=("osm",), min_voltage_kv=66.0)
+    assert [r["kv"] for r in rep["voltage_levels"]] == [115.0, 38.0, 13.2]
+    assert [r["kv"] for r in rep["floor_notices"]] == [38.0, 13.2]
+
+
 # ── Build, demand, availability ────────────────────────────────────────
 
 

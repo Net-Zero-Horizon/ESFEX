@@ -212,11 +212,11 @@ class GridMappingSourceFetchStep(QWidget):
         self._spin_min_voltage = QDoubleSpinBox()
         self._spin_min_voltage.setRange(10.0, 750.0)
         self._spin_min_voltage.setDecimals(1)
-        # 66 kV keeps the subtransmission that holds regional grids together.
-        # Higher levels drop it: e.g. Japan's Hokkaido cohesion lives at 66 kV,
-        # so a >100 kV filter shatters it into disconnected islands. Users who
-        # deliberately raise this accept that reduced connectivity.
-        self._spin_min_voltage.setValue(66.0)
+        # The floor differs between systems: 30 kV keeps the subtransmission
+        # that is the grid of small systems (Puerto Rico's 38 kV, Japan's
+        # 33 kV) and leaves distribution out. The fetch summary lists what the
+        # floor leaves out, per level, so a raised floor shows its cost.
+        self._spin_min_voltage.setValue(30.0)
         self._spin_min_voltage.setSuffix(" kV")
         self._spin_min_voltage.setToolTip(
             tr("grid_builder.minimum_voltage_for_substations_and_lines")
@@ -557,6 +557,7 @@ class GridMappingSourceFetchStep(QWidget):
                 bounds, min_voltage_kv=min_v, min_capacity_mw=min_cap,
                 element_types=etypes, polygon=polygon,
             )
+            self._osm_fetcher = fetcher
             fetcher.progress.connect(
                 lambda pct, msg: self._on_progress("osm", pct, msg)
             )
@@ -698,10 +699,25 @@ class GridMappingSourceFetchStep(QWidget):
             timings.get("polygon_filter", 0.0), timings.get("deduplicate", 0.0))
 
         if parts:
-            self._summary_label.setText(
-                tr("grid_builder.features_found", count=len(self._features),
-                   parts=", ".join(parts), seconds=f"{elapsed:.0f}")
-            )
+            text = tr("grid_builder.features_found", count=len(self._features),
+                      parts=", ".join(parts), seconds=f"{elapsed:.0f}")
+            # What the voltage floor left out, per level
+            levels = getattr(getattr(self, "_osm_fetcher", None),
+                             "voltage_levels", None) or []
+            below = [r for r in levels if not r["kept"]]
+            if below:
+                text += "\n" + tr(
+                    "grid_builder.floor_left_out",
+                    kv=f"{self._spin_min_voltage.value():g}",
+                    levels="; ".join(
+                        tr("grid_builder.floor_level", kv=f"{r['kv']:g}",
+                           km=f"{r['line_km']:,.0f}", subs=r["substations"])
+                        for r in below))
+            for r in below:
+                if r["notice"]:
+                    text += "\n" + tr("grid_builder.floor_notice",
+                                       kv=f"{r['kv']:g}")
+            self._summary_label.setText(text)
         else:
             self._summary_label.setText(
                 tr("grid_builder.no_features_found_in_the_selected")

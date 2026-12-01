@@ -43,8 +43,8 @@ All four sources are enabled by default. The network itself is built from OSM: i
 
 | Parameter | Range | Default | Description |
 |-----------|-------|---------|-------------|
-| Min voltage | 10 -- 750 kV, in steps of 0.1 kV | 66 kV | Substations and lines with a known voltage below this value are excluded at fetch time, as are pole-mounted substations (`substation=minor_distribution`) without a voltage when the floor is above 60 kV. A `substation=distribution` without a voltage is kept: the tag is no voltage (Jamaica's JPS tags its 69 and 138 kV substations so), and the build gives it the voltage of its lines. A substation the data gives no line at all joins the nearest substation with lines within 5 km, and the build report names it (*Substations with no line in the data ..., joined*); one with none in reach is dropped and named too. A correction that adds its lines keeps it apart. After the build, buses that ended up below the floor are collapsed into the nearest bus at or above it (see [Build pipeline](#build-pipeline)). The 66 kV default keeps the sub-transmission layer that holds regional grids together; a higher floor can split a regional grid into disconnected islands. |
-| Min gen capacity | 0 -- 10,000 MW | 0.3 MW per kV of Min voltage (20 MW at 66 kV) | Generator capacity floor. The default follows Min voltage (0.3 MW/kV, rounded) until you edit the value by hand, which pins it. When the value is above 0, the build drops every generator below it, **including generators with unknown capacity** (0 MW in the source). Set it to 0 to include every generator. |
+| Min voltage | 10 -- 750 kV, in steps of 0.1 kV | 30 kV | The voltage floor of the network. It differs between systems: a level that is distribution in one is the grid of another (Puerto Rico's 38 kV, Japan's 33 kV), so the default is low, and the fetch summary lists what the floor leaves out per level (lines, their length and substations), pointing out a level that weighs at least a tenth of those kept. A substation counts at its primary (highest) voltage: a 110/13.8 kV substation is kept at 110 kV, and its 13.8 kV side is not modelled. Substations and lines with a known voltage below this value are excluded at fetch time, as are pole-mounted substations (`substation=minor_distribution`) without a voltage when the floor is above 60 kV. A `substation=distribution` without a voltage is kept: the tag is no voltage (Jamaica's JPS tags its 69 and 138 kV substations so), and the build gives it the voltage of its lines. A substation the data gives no line at all joins the nearest substation with lines within 5 km, and the build report names it (*Substations with no line in the data ..., joined*); one with none in reach is dropped and named too. A correction that adds its lines keeps it apart. After the build, buses that ended up below the floor are collapsed into the nearest bus at or above it (see [Build pipeline](#build-pipeline)). The 66 kV default keeps the sub-transmission layer that holds regional grids together; a higher floor can split a regional grid into disconnected islands. |
+| Min gen capacity | 0 -- 10,000 MW | 0.3 MW per kV of Min voltage (9 MW at 30 kV) | Generator capacity floor. The default follows Min voltage (0.3 MW/kV, rounded) until you edit the value by hand, which pins it. When the value is above 0, the build drops every generator below it, **including generators with unknown capacity** (0 MW in the source). Set it to 0 to include every generator. |
 
 **Element types to import:**
 
@@ -561,7 +561,7 @@ polygon = [
 # Fetch features (outside Qt, call _fetch() directly).
 # make_osm_fetcher picks Geofabrik or Overpass like the GUI does.
 osm = make_osm_fetcher(
-    bounds, min_voltage_kv=66, min_capacity_mw=20.0,
+    bounds, min_voltage_kv=30, min_capacity_mw=9.0,
     element_types=None, polygon=polygon,
 )
 features = osm._fetch()
@@ -614,8 +614,8 @@ result = build_grid_from_features(
     features=features,
     bus_strategy="per_voltage",
     station_radius_km=1.0,
-    min_capacity_mw=20.0,
-    min_voltage_kv=66.0,
+    min_capacity_mw=9.0,
+    min_voltage_kv=30.0,
 )
 print(result.summary())
 ```

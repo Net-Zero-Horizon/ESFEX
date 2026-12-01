@@ -386,7 +386,7 @@ def load_features(path: Path) -> list:
 
 
 def fetch(project: GridProject, system: str, region: Region, *,
-          sources=SOURCES, min_voltage_kv: float = 66.0,
+          sources=SOURCES, min_voltage_kv: float = 30.0,
           min_capacity_mw: Optional[float] = None,
           element_types=DEFAULT_ELEMENT_TYPES, progress: Progress = None) -> dict:
     """Download the grid of *region* for *system* and keep it in the
@@ -395,6 +395,12 @@ def fetch(project: GridProject, system: str, region: Region, *,
     The sources run as in the Studio's fetch step; one that fails does not
     stop the others and is reported in ``errors``. *min_capacity_mw*
     defaults to the step's suggestion for *min_voltage_kv*.
+
+    ``voltage_levels`` of the report says what the voltage floor keeps and
+    leaves out, per level of the OSM data (lines, their length and
+    substations), and ``floor_notices`` the levels left out that weigh at
+    least a tenth of those kept: the floor differs between systems, and one
+    that is right for a country removes the grid of another.
     """
     from collections import Counter
 
@@ -427,6 +433,7 @@ def fetch(project: GridProject, system: str, region: Region, *,
     raw: list = []
     by_source: dict = {}
     errors: list = []
+    levels: list = []
     for name in sources:
         _say(progress, f"Fetching {name}…")
         try:
@@ -434,6 +441,7 @@ def fetch(project: GridProject, system: str, region: Region, *,
             if progress is not None:
                 fetcher.progress.connect(lambda pct, msg, n=name: progress(f"{n}: {msg}"))
             feats = fetcher._fetch() or []
+            levels = getattr(fetcher, "voltage_levels", None) or levels
         except Exception as exc:
             errors.append(ApiError("fetch_failed", f"{name}: {exc}", key=name,
                                    fix="Run the fetch again; the other sources are kept."))
@@ -452,6 +460,8 @@ def fetch(project: GridProject, system: str, region: Region, *,
             "features": len(feats),
             "by_type": dict(Counter(f.feature_type for f in feats)),
             "by_source": by_source, "min_voltage_kv": min_voltage_kv,
+            "voltage_levels": levels,
+            "floor_notices": [r for r in levels if r.get("notice")],
             "min_capacity_mw": min_capacity_mw,
             "errors": [e.to_dict() for e in errors]}
 
