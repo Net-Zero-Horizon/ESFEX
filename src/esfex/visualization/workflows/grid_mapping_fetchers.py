@@ -497,17 +497,28 @@ def filter_features_by_polygon(
     ``[[(lat, lng), ...], ...]`` (an archipelago such as Japan). A feature is
     kept when it falls inside **any** ring — otherwise disjoint islands would be
     clipped away. For point features (substations, generators, etc.) the
-    centroid must lie inside; for line features, at least one vertex must.
+    centroid must lie inside. A power line is kept when both of its ends lie
+    in the domain (:func:`~esfex.visualization.workflows.geo_domain.line_ends_in`,
+    the rule of PyPSA-Earth), whatever its course in between; a road, when at
+    least one vertex does.
     """
-    from esfex.visualization.workflows.geo_domain import as_rings
+    from esfex.visualization.workflows.geo_domain import (
+        as_rings,
+        line_domain,
+        line_ends_in,
+    )
 
     rings = as_rings(polygon)
     if not rings:
         return features  # no polygon → keep all
+    lines_in = line_domain(rings)
 
     filtered: list[GridFeature] = []
     for f in features:
-        if f.feature_type in ("line", "road") and f.line_coords:
+        if f.feature_type == "line" and f.line_coords:
+            if line_ends_in(f.line_coords, lines_in):
+                filtered.append(f)
+        elif f.feature_type == "road" and f.line_coords:
             if any(_line_intersects_polygon(f.line_coords, r) for r in rings):
                 filtered.append(f)
         else:
