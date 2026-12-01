@@ -4,7 +4,7 @@ Three data sources:
   1. OpenStreetMap (Overpass API) — substations, generators, lines, transformers,
      converters, storage
   2. WRI Global Power Plant Database — power plants with capacity / fuel
-  3. GridFinder — predicted transmission / distribution line routes
+  3. GEM Global Integrated Power — power plants with capacity / fuel
 
 Each fetcher is a QThread with progress / finished / error signals and returns
 a list of :class:`GridFeature` in a normalized intermediate format.
@@ -47,7 +47,7 @@ _RENEWABLE_SOURCES = frozenset({
 class GridFeature:
     """A single grid element normalized from any source."""
 
-    source: str                     # "osm", "wri", "gem", "gridfinder"
+    source: str                     # "osm", "wri", "gem"
     feature_type: str               # "substation", "generator", "line",
                                     # "transformer", "battery", "converter"
     name: str
@@ -57,7 +57,7 @@ class GridFeature:
     voltage_kv: float = 0.0
     voltage_kv_secondary: float = 0.0   # multi-voltage substations
     capacity_mw: float = 0.0
-    # 0 = unknown (GridFinder lines, WRI/GEM plants): the builder takes the
+    # 0 = unknown (WRI/GEM plants, untagged OSM elements): the builder takes the
     # mains frequency of the location (infer_frequency_hz) instead
     frequency_hz: float = 0.0
     current_type: str = "AC"             # "AC" or "DC"
@@ -567,27 +567,6 @@ def _merge_attrs(primary: GridFeature, secondary: GridFeature) -> None:
             primary.raw_tags[k] = v
 
 
-def _line_endpoints_match(
-    a: GridFeature, b: GridFeature, proximity_km: float,
-) -> bool:
-    """True if line endpoints of *a* and *b* coincide (either direction)."""
-    if not a.line_coords or not b.line_coords:
-        return False
-    a_s = a.line_coords[0]
-    a_e = a.line_coords[-1] if len(a.line_coords) > 1 else a_s
-    b_s = b.line_coords[0]
-    b_e = b.line_coords[-1] if len(b.line_coords) > 1 else b_s
-    fwd = (
-        _haversine_km(a_s[0], a_s[1], b_s[0], b_s[1]) < proximity_km
-        and _haversine_km(a_e[0], a_e[1], b_e[0], b_e[1]) < proximity_km
-    )
-    rev = (
-        _haversine_km(a_s[0], a_s[1], b_e[0], b_e[1]) < proximity_km
-        and _haversine_km(a_e[0], a_e[1], b_s[0], b_s[1]) < proximity_km
-    )
-    return fwd or rev
-
-
 def _norm_fuel(fuel: str) -> str:
     """Normalise a fuel label for cross-source comparison."""
     s = (fuel or "").strip().lower().replace("_", " ")
@@ -860,17 +839,14 @@ def deduplicate_features(
     Rules:
       - Generators: match by proximity + similar capacity (±tolerance).
         Keep highest-priority source; **fill empty fields from losers**.
-      - Lines: prefer OSM (real geometry); GridFinder lines only kept
-        where no OSM line covers the same route. Surviving OSM line
-        absorbs voltage/capacity/operator from any matching GridFinder
-        ghost.
+      - Lines: only OSM gives them; all are kept.
       - Substations & transformers: cross-source proximity merge so a
         substation seen in two fetchers (rare today, but the API is
         ready) gets unified attributes.
       - Other types: returned as-is.
     """
     # Source priority: osm (best location) > gem (newest) > wri (oldest)
-    _SRC_PRIO = {"osm": 0, "gem": 1, "wri": 2, "gridfinder": 3}
+    _SRC_PRIO = {"osm": 0, "gem": 1, "wri": 2}
 
     def _proximity_dedup(
         items: list[GridFeature],
@@ -976,27 +952,9 @@ def deduplicate_features(
         transformers, proximity_km * 0.5, capacity_check=False,
     )
 
-    # --- Line dedup with cross-source enrichment ---
-    _emit(lines, tr("grid_builder.progress_matching_lines", count=len(lines)))
-    osm_lines = [l for l in lines if l.source == "osm"]
-    gf_lines = [l for l in lines if l.source == "gridfinder"]
-    kept_lines: list[GridFeature] = list(osm_lines)
-
-    # Whichever GridFinder line shares endpoints with an OSM line is
-    # treated as the same physical asset; its non-empty attrs are
-    # merged into the OSM record (e.g. voltage when OSM lacks it).
-    for gf in gf_lines:
-        merged = False
-        for osm_l in osm_lines:
-            if _line_endpoints_match(osm_l, gf, proximity_km):
-                _merge_attrs(osm_l, gf)
-                merged = True
-                break
-        if not merged:
-            kept_lines.append(gf)
-
+    # Lines come from OSM alone: there is no second source to match them with
     return (
-        others + kept_gens + kept_bats + kept_subs + kept_trs + kept_lines
+        others + kept_gens + kept_bats + kept_subs + kept_trs + lines
     )
 
 
@@ -2817,218 +2775,3 @@ class GEMGridFetcher(QThread):
                           count=len(features))
         self.progress.emit(100, done_msg)
         return features
-
-
-# =====================================================================
-# GridFinder Fetcher
-# =====================================================================
-
-
-class GridFinderFetcher(QThread):
-    """Fetch predicted grid line routes from the GridFinder dataset.
-
-    Downloads GeoJSON from Zenodo and clips to bounding box.
-    """
-
-    progress = Signal(int, str)
-    finished = Signal(object)      # list[GridFeature]
-    error = Signal(str)
-
-    # GridFinder as an ArcGIS Feature Service (ESMAP / energydata.info) — lets us
-    # query by bounding box instead of downloading the 724 MB global grid.gpkg.
-    # The layer has only `source` metadata (openstreetmap | gridfinder); we keep
-    # only the ML-predicted ("gridfinder") lines, since OSM lines already come
-    # from our own Overpass fetch. Voltage/capacity are derived downstream by the
-    # builder's Phase-4 metadata inference (voltage from the buses each line
-    # connects, capacity + impedance from that voltage and the route length).
-    _FEATURE_SERVER = (
-        "https://services.arcgis.com/iQ1dY19aHwbSDYIF/arcgis/rest/services/"
-        "grid_data/FeatureServer/0/query"
-    )
-    _PAGE = 2000
-
-    def __init__(
-        self,
-        bounds: tuple[float, float, float, float],
-        parent=None,
-    ):
-        super().__init__(parent)
-        self.south, self.west, self.north, self.east = bounds
-        self._cancelled = False
-
-    def cancel(self):
-        self._cancelled = True
-
-    def run(self):
-        try:
-            features = self._fetch()
-            if self._cancelled:
-                return
-            self.finished.emit(features)
-        except Exception as exc:
-            logger.exception("GridFinderFetcher error")
-            self.error.emit(str(exc))
-
-    def _fetch(self) -> list[GridFeature]:
-        """Query the GridFinder Feature Service for the ML-predicted lines that
-        intersect the bounding box (paginated), returning them as line
-        ``GridFeature``s with geometry only — the builder derives their
-        electrical metadata from the network they connect."""
-        self.progress.emit(5, tr("grid_builder.progress_gridfinder_query"))
-
-        base = {
-            "where": "source='gridfinder'",   # predicted only; OSM copies dropped
-            "geometry": f"{self.west},{self.south},{self.east},{self.north}",
-            "geometryType": "esriGeometryEnvelope",
-            "inSR": "4326", "outSR": "4326",
-            "spatialRel": "esriSpatialRelIntersects",
-            "outFields": "source", "returnGeometry": "true",
-            "f": "geojson", "resultRecordCount": self._PAGE,
-        }
-        features: list[GridFeature] = []
-        offset = 0
-        while True:
-            if self._cancelled:
-                return []
-            resp = _http_get_with_retry(
-                self._FEATURE_SERVER, timeout=90,
-                params={**base, "resultOffset": offset},
-                cancelled_cb=lambda: self._cancelled,
-            )
-            try:
-                gj = resp.json()
-            except ValueError:
-                logger.warning("GridFinder: non-JSON response from Feature Service")
-                break
-            page = gj.get("features", [])
-            if not page:
-                break
-            features.extend(self._parse_geojson(gj))
-            offset += len(page)
-            self.progress.emit(
-                min(90, 10 + offset // 100),
-                tr("grid_builder.progress_gridfinder_page",
-                   count=len(features)))
-            # Last page: fewer than a full page AND server didn't flag more.
-            if (len(page) < self._PAGE
-                    and not gj.get("properties", {}).get("exceededTransferLimit")):
-                break
-
-        self.progress.emit(
-            100, tr("grid_builder.progress_gridfinder_done",
-                    count=len(features)))
-        return features
-
-    def _parse_geojson(self, geojson: dict) -> list[GridFeature]:
-        """Parse GeoJSON FeatureCollection of LineStrings."""
-        features: list[GridFeature] = []
-        raw_features = geojson.get("features", [])
-
-        for i, feat in enumerate(raw_features):
-            if self._cancelled:
-                return []
-            geom = feat.get("geometry", {})
-            gtype = geom.get("type", "")
-            coords_raw = geom.get("coordinates", [])
-
-            if gtype == "MultiLineString":
-                # Process each segment
-                for segment in coords_raw:
-                    gf = self._line_from_coords(segment, i, feat)
-                    if gf:
-                        features.append(gf)
-            elif gtype == "LineString":
-                gf = self._line_from_coords(coords_raw, i, feat)
-                if gf:
-                    features.append(gf)
-
-        return features
-
-    def _parse_gpkg(self, raw_bytes: bytes) -> list[GridFeature]:
-        """Parse GeoPackage using geopandas (if available)."""
-        try:
-            import tempfile
-
-            import geopandas as gpd
-            from shapely.geometry import box
-
-            with tempfile.NamedTemporaryFile(suffix=".gpkg", delete=False) as tmp:
-                tmp.write(raw_bytes)
-                tmp_path = tmp.name
-
-            gdf = gpd.read_file(tmp_path)
-
-            # Clip to bbox
-            bbox = box(self.west, self.south, self.east, self.north)
-            gdf = gdf[gdf.intersects(bbox)]
-
-            features: list[GridFeature] = []
-            for idx, row in gdf.iterrows():
-                if self._cancelled:
-                    return []
-                geom = row.geometry
-                if geom is None:
-                    continue
-                if geom.geom_type == "LineString":
-                    coords = [(c[1], c[0]) for c in geom.coords]
-                    if self._in_bbox(coords):
-                        lat = sum(c[0] for c in coords) / len(coords)
-                        lng = sum(c[1] for c in coords) / len(coords)
-                        features.append(GridFeature(
-                            source="gridfinder",
-                            feature_type="line",
-                            name=f"GridFinder Line {idx}",
-                            latitude=lat, longitude=lng,
-                            line_coords=coords,
-                        ))
-                elif geom.geom_type == "MultiLineString":
-                    for line in geom.geoms:
-                        coords = [(c[1], c[0]) for c in line.coords]
-                        if self._in_bbox(coords):
-                            lat = sum(c[0] for c in coords) / len(coords)
-                            lng = sum(c[1] for c in coords) / len(coords)
-                            features.append(GridFeature(
-                                source="gridfinder",
-                                feature_type="line",
-                                name=f"GridFinder Line {idx}",
-                                latitude=lat, longitude=lng,
-                                line_coords=coords,
-                            ))
-
-            return features
-
-        except ImportError:
-            logger.warning("geopandas not available — cannot parse GPKG")
-            return []
-        except Exception as exc:
-            logger.warning("GridFinder GPKG parse error: %s", exc)
-            return []
-
-    def _line_from_coords(
-        self, coords_raw: list, index: int, feat: dict,
-    ) -> GridFeature | None:
-        """Create a GridFeature line from GeoJSON coordinate array."""
-        if len(coords_raw) < 2:
-            return None
-        # GeoJSON is [lng, lat]
-        coords = [(c[1], c[0]) for c in coords_raw]
-        if not self._in_bbox(coords):
-            return None
-        lat = sum(c[0] for c in coords) / len(coords)
-        lng = sum(c[1] for c in coords) / len(coords)
-        return GridFeature(
-            source="gridfinder",
-            feature_type="line",
-            name=f"GridFinder Line {index}",
-            latitude=lat, longitude=lng,
-            line_coords=coords,
-            raw_tags=feat.get("properties", {}),
-        )
-
-    def _in_bbox(self, coords: list[tuple[float, float]]) -> bool:
-        """Check if any coordinate in the list falls within the bounding box."""
-        for lat, lng in coords:
-            if (self.south <= lat <= self.north
-                    and self.west <= lng <= self.east):
-                return True
-        return False

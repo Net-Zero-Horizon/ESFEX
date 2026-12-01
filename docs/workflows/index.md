@@ -21,7 +21,7 @@ Resource computations are powered by standalone Python libraries that can also b
 
 | Workflow (menu entry) | Steps | Description | Library |
 |----------|-------|-------------|---------|
-| [Grid Builder](grid-auto-mapping.md) (**Grid Builder...**) | 3 | Power grid construction from open geospatial databases (OpenStreetMap, WRI, GEM, GridFinder) with node placement by clustering, network simplification and per-node demand forecast | — |
+| [Grid Builder](grid-auto-mapping.md) (**Grid Builder...**) | 3 | Power grid construction from open geospatial databases (OpenStreetMap, WRI, GEM) with node placement by clustering, network simplification and per-node demand forecast | — |
 | [Rooftop Solar](rooftop-solar.md) (**Solar Rooftop Analysis...**) | 4 | Distributed rooftop PV potential from building footprints, adoption curve modeling (logistic, techno-economic, Bass, agent-based), and scenario-based grid integration | rooftex |
 | [OTEC Studio](otec.md) (**OTEC Studio**) | 7 tabs | Ocean Thermal Energy Conversion site assessment with thermodynamic cycle modeling, design optimization, off-design operation, economics, uncertainty and sensitivity analysis, and regional assessment | otex |
 | [Wind Assessment](wind.md) (**Wind Resource Assessment...**) | 4 | Wind resource assessment with Weibull fitting, MCDA site ranking, financial analysis, Jensen/Park wake modeling, and hourly availability profile generation | windrex |

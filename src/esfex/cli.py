@@ -1351,7 +1351,7 @@ def grid_fetch(
         None, "--region", help="Region of a GeoJSON file (its polygons are dissolved)"),
     bbox: Optional[str] = typer.Option(None, "--bbox", help="Region of a box: S,W,N,E"),
     sources: Optional[str] = typer.Option(
-        None, "--sources", help="Comma-separated: osm, wri, gem, gridfinder (default all)"),
+        None, "--sources", help="Comma-separated: osm, wri, gem (default all)"),
     min_kv: float = typer.Option(
         30.0, "--min-kv", help="Minimum voltage (kV); the report lists what it leaves out"),
     min_mw: Optional[float] = typer.Option(

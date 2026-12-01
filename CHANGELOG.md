@@ -65,12 +65,28 @@ Per-release notes are also published on the
   distribution receives each node's part of each cell, placed at the centre
   of its population, instead of whole cells.
 
+### Removed
+
+- **Grid Builder: GridFinder is no longer a data source.** Its routes are
+  predicted from night lights and carry no voltage, and the network is
+  built from the lines whose voltage the data states (see Fixed), so the
+  builder used none of them. The source is gone from the wizard, from
+  `esfex grid fetch --sources` and from `esfex.api.grid.SOURCES`, which
+  are now `osm`, `wri` and `gem`; asking for `gridfinder` is an unknown
+  source. A fetch no longer queries the GridFinder service (44,870 routes
+  for Japan).
+
 ### Fixed
 
 - **Grid Builder: the network is built from the lines whose voltage the
   data states.** An OSM way without a `voltage` tag and a route GridFinder
-  predicts from night lights have no voltage. The builder inferred one,
-  and the result was a medium-voltage network that does not exist: 9,950
+  predicts from night lights have no voltage. The builder inferred one.
+  Lines that took the voltage of the substation at their end, which voltage
+  propagation carried along the predicted feeders, doubled the transmission
+  levels of the Greater Antilles against their published length
+  (circuit-km, Cuba 110 kV: 10,323 against 4,560; Dominican Republic
+  138 kV: 5,877 against 3,230; Jamaica 138 kV: 830 against 382). Given the
+  medium voltage instead, they made a network that does not exist: 9,950
   circuit-km at 33 kV in Cuba, 4,740 at 34.5 kV in the Dominican Republic,
   2,160 at 33 kV in Jamaica, nearly all of it GridFinder. Reduced to one
   bus per node and level, its short segments became low-impedance ties in
@@ -78,13 +94,15 @@ Per-release notes are also published on the
   in the dispatch of Cuba, the Dominican Republic and Puerto Rico were
   GridFinder's, and the solver burnt energy in them. These lines are now left out
   of the network, as PyPSA-Eur and PyPSA-Earth leave them, and the build
-  report gives their count and length. The transmission levels do not
-  change. Buses: Cuba 256 to 124, Dominican Republic 157 to 63, Jamaica 54
-  to 21, Puerto Rico 204 to 129, Haiti 36 to 10. A node whose only lines had
-  no voltage is left without a bus (Cuba 28 nodes with 9.6 % of the peak,
-  Haiti 22 with 48 %): where OSM maps no transmission the model has none,
-  and the gap is one of data. An island whose lines carry no voltage tag
-  keeps its substations and plants and has no lines.
+  report gives their count and length. The transmission levels are those
+  of the tagged lines again (circuit-km, with the fix below: Cuba 110 kV
+  3,974, Dominican Republic 138 kV 3,053, Jamaica 138 kV 385). Buses: Cuba
+  256 to 124, Dominican Republic 157 to 63, Jamaica 54 to 21, Puerto Rico
+  204 to 129, Haiti 36 to 10. A node whose only lines had no voltage is
+  left without a bus (Cuba 28 nodes with 9.6 % of the peak, Haiti 22 with
+  48 %): where OSM maps no transmission the model has none, and the gap is
+  one of data. An island whose lines carry no voltage tag keeps its
+  substations and plants and has no lines.
 
 - **Grid Builder: merging the segments of a line adds no circuits.** OSM
   maps a line as many short ways, which the builder joins into whole lines.
@@ -100,21 +118,6 @@ Per-release notes are also published on the
   built circuit length is that of the data again. Levels the excess had
   made look complete show their real coverage (Haiti 115 kV 56 % of the
   published length, Japan 66-77 kV 55 %).
-
-- **Grid Builder: GridFinder lines are medium voltage.** A GridFinder line
-  took the voltage of the substation at its end, and voltage propagation
-  carried it along the predicted feeders, so the distribution network
-  GridFinder predicts became transmission. On the Greater Antilles the
-  transmission levels came out at about twice their published length
-  (circuit-km, Cuba 110 kV: 10,323 against 4,560; Dominican Republic
-  138 kV: 5,877 against 3,230; Jamaica 138 kV: 830 against 382), and the
-  rest of the predicted lines formed a 33/34.5 kV level with no
-  transformer to the grid. GridFinder lines now enter at the medium
-  voltage, pass no voltage on, and join the substation they end at through
-  its transformer: those levels come back near what OSM tags (4,410, 3,405
-  and 385 circuit-km), Jamaica's 138/69 kV transformation from 1,800 to
-  900 MVA (798 published), and every node keeps its bus. With a voltage
-  floor above the medium voltage, GridFinder lines are left out.
 
 - **Grid Builder: a node's demand is delivered at its substation.** The
   demand split gave a node's demand to its lowest-voltage buses, and a

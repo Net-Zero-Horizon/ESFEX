@@ -30,14 +30,13 @@ The fetchers query by bounding box. After download, a point-in-polygon test (ray
 
 **Data sources:**
 
-All four sources are enabled by default. The network itself is built from OSM: its substations and the lines whose voltage it states. WRI and GEM add plants.
+All three sources are enabled by default. The network itself is built from OSM: its substations and the lines whose voltage it states. WRI and GEM add plants.
 
 | Source | Default | Description |
 |--------|---------|-------------|
 | **OpenStreetMap** | Enabled | Crowd-sourced geographic data. Provides substations, generators, transmission lines, transformers, AC/DC converters, energy storage, fuel entry points and fuel storage. The authoritative source for network topology. Fetched from the Overpass API or from a local Geofabrik extract (see [Country-scale OSM (Geofabrik)](#country-scale-osm-geofabrik)). |
 | **WRI Global Power Plant Database** | Enabled | World Resources Institute database (~30,000 plants worldwide) with capacity and fuel type. |
 | **GEM Global Power Plants (2025)** | Enabled | Global Energy Monitor database (February 2025 update): capacity, fuel, commissioning year, owner and technology sub-type. Only units with status "operating" (or a blank status) are kept. |
-| **GridFinder (predicted lines)** | Enabled | Medium-voltage line routes predicted from satellite night-lights (Zenodo dataset). Geometry only, with no voltage: the builder leaves them out of the network, as it leaves every line without a stated voltage (see [Voltages](#voltages)). |
 
 **Filters:**
 
@@ -197,7 +196,7 @@ Levels 3 and 4 of earlier versions ran the same reduction as level 2 and are no 
 | Station clustering | All buses | Same-voltage buses within the station merge radius are merged; internal self-loops are dropped. A substation that no line reaches then joins the nearest substation with lines within 5 km (of its voltage, or of any when it has no voltage tag), with its generators, and the build report names it with the distance; without one in reach it stays and is dropped with the isolated components. A line-end bus left with nothing on it (a span mapped inside the station, whose two ends merged) is removed, so it gets no transformer and no demand. |
 | Co-located voltage levels | Buses of different voltage at one station | A transformer is inserted between adjacent voltage levels of one node whose buses lie within 300 m of each other (one substation), or within the station merge radius when the network does not connect the two levels any other way. Two substations of different voltage farther apart than 300 m whose levels meet elsewhere get none: a transformer there would open a path the real grid lacks (the 230 kV Quisqueya yard and a 138 kV substation 620 m apart at San Pedro de Macorís). |
 | Generation islands | Plants no line reaches | A plant whose connection line is not in the data sits on a bus of its own, or on a substation without lines, in a component with no line. Within 10 km of the network its units move to the nearest bus of a component with lines (no line is added) and the build report names each with its MW and the distance; a farther one stays out and is named too. An island with lines of its own is not touched. |
-| Frequency consistency | All buses | Missing frequencies are filled from the location (50/60 Hz: coarse outlines of the 60 Hz countries, which follow the borders with their 50 Hz neighbours, e.g. Brazil/Peru 60 Hz but Bolivia, Paraguay, Argentina, Uruguay and Chile 50 Hz, Saudi Arabia 60 Hz but the other Gulf states 50 Hz, Jamaica and most of the Lesser Antilles 50 Hz, Japan split at the Fossa Magna), each AC-connected area gets one frequency, and equipment and AC lines are aligned with their bus. Features without a frequency tag (GridFinder lines, WRI/GEM plants, untagged OSM elements) take the frequency of their location; earlier versions gave GridFinder lines 50 Hz, so on a sparsely mapped 60 Hz grid such as Cuba their buses outvoted the substations and the whole network was built at 50 Hz. On save, the system's `frequency_nominal` becomes the frequency its AC buses run at (see [Frequency Stability](../formulation/frequency-stability.md)). |
+| Frequency consistency | All buses | Missing frequencies are filled from the location (50/60 Hz: coarse outlines of the 60 Hz countries, which follow the borders with their 50 Hz neighbours, e.g. Brazil/Peru 60 Hz but Bolivia, Paraguay, Argentina, Uruguay and Chile 50 Hz, Saudi Arabia 60 Hz but the other Gulf states 50 Hz, Jamaica and most of the Lesser Antilles 50 Hz, Japan split at the Fossa Magna), each AC-connected area gets one frequency, and equipment and AC lines are aligned with their bus. Features without a frequency tag (WRI/GEM plants, untagged OSM elements) take the frequency of their location. On save, the system's `frequency_nominal` becomes the frequency its AC buses run at (see [Frequency Stability](../formulation/frequency-stability.md)). |
 
 #### Voltages
 
@@ -205,7 +204,7 @@ The builder takes voltages from the data and never fills a gap with a fixed numb
 
 1. **From the lines.** Every line of the network states its voltage; a line without one is not built (rule 3). A bus takes the voltage of the lines on it (phase 8.4). A line end snaps to a bus of its own voltage or to an untagged one, so an untagged bus can collect lines of several voltages: an untagged substation with its 220 and 110 kV lines. The bus takes the highest voltage, and each other voltage of its lines gets a bus of its own at the same place, in the same node, with those lines moved onto it; the co-located voltage levels step then joins them with the substation's transformer. The build report lists these buses. Earlier versions left the other lines on the higher-voltage bus, joining two voltages with no transformer (Boca de Jaruco, Cuba).
 2. **Medium voltage.** A bus no line reaches gets the standard medium-voltage level (10 to 60 kV) that the fetched data tags most often, or, when it tags none, the standard default of its frequency: 33 kV at 50 Hz (IEC practice), 34.5 kV at 60 Hz (ANSI practice). Where a bus's whole component (over transformers and converters) knows no voltage, the voltage floor keeps it: an island has no HV grid to fold into. Earlier versions set these buses to 220 kV, so Isla de la Juventud, a 34.5 kV system, became a 220 kV one.
-3. **Lines without a stated voltage.** The network is built from the lines whose voltage the data gives. An OSM way without a `voltage` tag and a route GridFinder predicts have no level to be built at, and are left out, as PyPSA-Eur and PyPSA-Earth leave them; the build report gives their count and length. GridFinder's authors state that the dataset "does not attempt to replicate actual network configurations" as power-flow modelling needs. Earlier versions inferred a voltage for these lines. At the level of the substation at their end they doubled the transmission grid: on the Greater Antilles, where GridFinder lines were 95 % of the lines without a voltage, the transmission levels came out at about twice their published length (circuit-km, Cuba 110 kV: 10,323 against 4,560 published and 4,400 tagged in OSM). At medium voltage they formed a mesh in parallel with the transmission grid (Cuba: 9,950 circuit-km at 33 kV, Dominican Republic 4,740 at 34.5 kV), whose short ties between nodes saturated in the dispatch. An island whose lines carry no voltage tag in OSM (Isla de la Juventud) keeps its substations and plants and has no lines.
+3. **Lines without a stated voltage.** The network is built from the lines whose voltage the data gives. An OSM way without a `voltage` tag has no level to be built at, and is left out, as PyPSA-Eur and PyPSA-Earth leave it; the build report gives their count and length. Earlier versions inferred a voltage for these lines, and added to them the routes GridFinder predicts from night lights, a dataset whose authors state that it "does not attempt to replicate actual network configurations" as power-flow modelling needs; GridFinder is no longer a source. At the level of the substation at their end these lines doubled the transmission grid: on the Greater Antilles, where GridFinder lines were 95 % of the lines without a voltage, the transmission levels came out at about twice their published length (circuit-km, Cuba 110 kV: 10,323 against 4,560 published and 4,400 tagged in OSM). At medium voltage they formed a mesh in parallel with the transmission grid (Cuba: 9,950 circuit-km at 33 kV, Dominican Republic 4,740 at 34.5 kV), whose short ties between nodes saturated in the dispatch. An island whose lines carry no voltage tag in OSM (Isla de la Juventud) keeps its substations and plants and has no lines.
 
 Before any bus is created, station tags that the lines contradict are corrected, at high voltage (60 kV and above) only:
 
@@ -268,7 +267,7 @@ All fetchers normalize raw source data into a common `GridFeature` dataclass bef
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `source` | str | Origin database: `"osm"`, `"wri"`, `"gem"` or `"gridfinder"` |
+| `source` | str | Origin database: `"osm"`, `"wri"` or `"gem"` |
 | `feature_type` | str | Element category: `"substation"`, `"generator"`, `"line"`, `"transformer"`, `"battery"`, `"converter"`, `"fuel_entry"`, `"fuel_storage"`, `"road"` |
 | `name` | str | Feature name from the source database |
 | `latitude` | float | WGS-84 latitude (decimal degrees) |
@@ -371,9 +370,9 @@ When several sources report the same asset, `deduplicate_features` keeps one rec
 
 The GEM fetcher returns units with status "operating" and units with a blank status; units with any other status (construction, mothballed, retired, ...) are skipped and counted in the progress message.
 
-**Other point features:** batteries are merged by proximity (1 km) and capacity (±20%); substations by proximity (1 km); transformers by proximity (0.5 km). The higher-priority source (OSM > GEM > WRI > GridFinder) is kept and its empty fields are filled from the duplicate.
+**Other point features:** batteries are merged by proximity (1 km) and capacity (±20%); substations by proximity (1 km); transformers by proximity (0.5 km). The higher-priority source (OSM > GEM > WRI) is kept and its empty fields are filled from the duplicate.
 
-**Lines:** OSM lines are always kept. A GridFinder line whose endpoints both match an OSM line's endpoints (within 1 km, either direction) is merged into the OSM line; the others stay in the fetched features and are not built (see [Voltages](#voltages)).
+**Lines:** only OSM gives lines, and all of them are kept.
 
 
 ### Line Capacity Estimation
