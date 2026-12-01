@@ -5211,6 +5211,19 @@ def reduce_to_node_mesh(state: GuiSystemState) -> int:
 
     node_of = {bid: b.parent_node for bid, b in B.items()}
 
+    # Where each node delivers demand, before its substations become one bus:
+    # the demand forecast gives each place to the nearest of these points, so
+    # the node keeps the area of the substations it absorbs (PyPSA dissolves
+    # the regions of the buses a cluster takes in the same way). A node that
+    # was reduced before keeps the points of its first reduction.
+    from esfex.visualization.workflows.grid_mapping_quality import (
+        node_delivery_points,
+    )
+    points = node_delivery_points(state)
+    for nd in nodes:
+        if not getattr(nd, "delivery_points", None):
+            nd.delivery_points = list(points.get(nd.index, ()))
+
     buses_of_node: dict[int, list] = defaultdict(list)
     for b in B.values():
         buses_of_node[b.parent_node].append(b)

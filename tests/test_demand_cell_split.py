@@ -12,6 +12,7 @@ import pytest
 from esfex.models.demand_density_ml import (
     DemandDensityModel,
     _ssp_gdp_total_nearest,
+    split_cells_among_anchors,
     split_cells_among_nodes,
 )
 
@@ -113,18 +114,57 @@ def test_forecast_gives_demand_to_two_nodes_of_the_same_cell():
         assert part == pytest.approx(gwh[nd], rel=1e-3)
 
 
-def test_a_node_without_a_bus_takes_no_share():
-    # Three nodes in one cell; the middle one has no bus. Its people go to the
-    # nearer of the other two instead of staying with a node that cannot serve them.
-    args = ([18.125], [-77.125], [18.125, 18.125, 18.125], [-77.20, -77.125, -77.05])
-    every, _, _, _ = split_cells_among_nodes(*args, pixels_fn=_pixels(lambda la, lo: 1.0))
-    barred, _, _, _ = split_cells_among_nodes(*args, pixels_fn=_pixels(lambda la, lo: 1.0),
-                                              eligible=[True, False, True])
+def test_people_go_to_the_nearest_delivery_point():
+    """The order of PyPSA: demand goes to the substation it is nearest to,
+    and a node takes what its substations take, wherever its centre is."""
+    # One cell; node 0 has its centre in the west and a substation in the east
+    # too, node 1 has one substation in the middle. Uniform population.
+    cell = ([18.125], [-77.125])
+    anchors = ([18.125, 18.125, 18.125], [-77.225, -77.125, -77.025], [0, 1, 0])
+    share, plat, plon, _ = split_cells_among_anchors(
+        *cell, *anchors, 2, pixels_fn=_pixels(lambda la, lo: 1.0))
+    assert share[0].sum() == pytest.approx(1.0)
+    node = np.bincount(anchors[2], weights=share[0], minlength=2)
+    # Node 0 takes both ends of the cell, node 1 the strip around its substation
+    assert node[0] == pytest.approx(0.6) and node[1] == pytest.approx(0.4)
+    # Each part sits at the centre of its people: west, middle, east
+    assert plon[0, 0] < plon[0, 1] < plon[0, 2]
+    # By node centres alone (west and middle) node 1 would take the east too
+    by_centre, _, _, _ = split_cells_among_nodes(
+        *cell, [18.125, 18.125], [-77.225, -77.125],
+        pixels_fn=_pixels(lambda la, lo: 1.0))
+    assert by_centre[0, 1] == pytest.approx(0.7)
+
+
+def test_a_node_without_a_delivery_point_takes_no_share():
+    # Three nodes in one cell; the middle one has no bus, so no delivery point.
+    # Its people go to the nearest substation instead of staying with a node
+    # that cannot serve them.
+    cell = ([18.125], [-77.125])
+    every, _, _, _ = split_cells_among_nodes(
+        *cell, [18.125, 18.125, 18.125], [-77.20, -77.125, -77.05],
+        pixels_fn=_pixels(lambda la, lo: 1.0))
     assert every[0, 1] > 0.2
-    assert barred[0, 1] == 0.0
-    assert barred[0].sum() == pytest.approx(1.0)
-    assert barred[0, 0] == pytest.approx(0.5) and barred[0, 2] == pytest.approx(0.5)
-    # No flag set for any node: all take part.
-    none, _, _, _ = split_cells_among_nodes(*args, pixels_fn=_pixels(lambda la, lo: 1.0),
-                                            eligible=[False, False, False])
-    assert none[0] == pytest.approx(every[0])
+    share, _, _, _ = split_cells_among_anchors(
+        *cell, [18.125, 18.125], [-77.20, -77.05], [0, 2], 3,
+        pixels_fn=_pixels(lambda la, lo: 1.0))
+    node = np.bincount([0, 2], weights=share[0], minlength=3)
+    assert node[1] == 0.0
+    assert node[0] == pytest.approx(0.5) and node[2] == pytest.approx(0.5)
+
+
+def test_a_node_with_a_sliver_of_a_cell_is_dropped_with_all_its_points():
+    # The two points of node 1 take 0.2 % of the cell each: the node is below
+    # the threshold (0.5 %) and leaves the cell
+    few = _pixels(lambda la, lo: 1.0 if lo < -77.1 else 0.006)
+    share, _, _, _ = split_cells_among_anchors(
+        [18.125], [-77.125], [18.2, 18.05, 18.2, 18.05],
+        [-77.2, -77.2, -77.0, -77.0], [0, 0, 1, 1], 2, pixels_fn=few)
+    assert share[0, 2] == 0.0 and share[0, 3] == 0.0
+    assert share[0, :2].sum() == pytest.approx(1.0)
+    # With the threshold off each takes its 0.2 %
+    raw, _, _, _ = split_cells_among_anchors(
+        [18.125], [-77.125], [18.2, 18.05, 18.2, 18.05],
+        [-77.2, -77.2, -77.0, -77.0], [0, 0, 1, 1], 2, pixels_fn=few,
+        min_share=0.0)
+    assert raw[0, 2] == pytest.approx(0.002, abs=2e-4)

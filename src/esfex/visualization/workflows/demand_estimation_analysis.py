@@ -142,9 +142,13 @@ class ProxyData:
     node_lats: list[float] = field(default_factory=list)
     node_lons: list[float] = field(default_factory=list)
     node_names: list[str] = field(default_factory=list)
-    # Whether each node can carry demand (it has a bus). Empty: all can. The
-    # density forecast gives a node that cannot no share of any cell.
-    node_eligible: list[bool] = field(default_factory=list)
+    # Where the network delivers demand: the position of each delivery point
+    # and the node (position in ``node_lats``) it belongs to. The density
+    # forecast gives every population pixel to its nearest one. Empty: no
+    # network yet, each node's centre is its delivery point.
+    anchor_lats: list[float] = field(default_factory=list)
+    anchor_lons: list[float] = field(default_factory=list)
+    anchor_nodes: list[int] = field(default_factory=list)
 
     # Study region (for per-node area / Voronoi partition in the density model).
     # area_polygon: drawn domain ring as [(lat, lon), …]; bounds: (S, W, N, E).
@@ -975,7 +979,7 @@ class DemandProfileBuilder:
             place_predictors,
             predict_region_cell_demand,
             region_cells_025,
-            split_cells_among_nodes,
+            split_cells_among_anchors,
         )
         from esfex.utils.model_clock import (
             node_time_zones,
@@ -1010,20 +1014,24 @@ class DemandProfileBuilder:
             raise ValueError("No 0.25° cells in the study region for density inference.")
 
         # ── Share of each cell that belongs to each node ─────────────
-        # A cell is about 27 km wide and nodes are often closer than that: the
-        # cell's people are split among the nodes nearest to them (30″
-        # population pixels), not given whole to the node nearest to the
-        # cell's centre, which left the other nodes without demand.
+        # Each population pixel (30″) goes to the nearest point where the
+        # network delivers demand, and a node takes what its delivery points
+        # take: the order of PyPSA-Eur and PyPSA-Earth (demand to the
+        # substation it is nearest to, then to the node the substation is
+        # in). Without a network each node's centre is its delivery point.
         emit(15, "Splitting cells among nodes by population…")
-        cell_share, part_lat, part_lon, n_by_area = split_cells_among_nodes(
-            clats, clons, list(proxy.node_lats)[:num_nodes],
-            list(proxy.node_lons)[:num_nodes], polygon_latlon=poly,
-            eligible=list(proxy.node_eligible)[:num_nodes] or None)
-        if cell_share.shape[1] < num_nodes:              # nodes without coordinates
-            pad = num_nodes - cell_share.shape[1]
-            cell_share = np.pad(cell_share, ((0, 0), (0, pad)))
-            part_lat = np.pad(part_lat, ((0, 0), (0, pad)), constant_values=np.nan)
-            part_lon = np.pad(part_lon, ((0, 0), (0, pad)), constant_values=np.nan)
+        anc = [(float(la), float(lo), int(nd)) for la, lo, nd in zip(
+            proxy.anchor_lats, proxy.anchor_lons, proxy.anchor_nodes)
+            if 0 <= int(nd) < num_nodes]
+        if not anc:
+            anc = [(float(la), float(lo), nd) for nd, (la, lo) in enumerate(zip(
+                list(proxy.node_lats)[:num_nodes], list(proxy.node_lons)[:num_nodes]))]
+        anc_node = np.array([a[2] for a in anc], dtype=np.int64)
+        anc_share, anc_lat, anc_lon, n_by_area = split_cells_among_anchors(
+            clats, clons, [a[0] for a in anc], [a[1] for a in anc], anc_node,
+            num_nodes, polygon_latlon=poly)
+        cell_share = np.zeros((len(clats), num_nodes), dtype=np.float64)
+        np.add.at(cell_share, (slice(None), anc_node), anc_share)
         if n_by_area:
             logger.info("Density: %d of %d cells have no population pixels and "
                         "are split among nodes by area.", n_by_area, len(clats))
@@ -1232,21 +1240,26 @@ class DemandProfileBuilder:
         result.level0_annual_mwh_by_year = [
             float(hourly_all[y].sum()) for y in range(years)
         ]
-        # Spatial demand per part of a cell (the share one node takes of it,
-        # at the centre of that share's people) → the bus-level distribution
-        # splits each node's parts among its buses instead of using a
-        # building-footprint proxy.
-        a_plat = part_lat[idx]
-        a_plon = part_lon[idx]
+        # Spatial demand per part of a cell (the share one delivery point
+        # takes of it, at the centre of that share's people) → the bus-level
+        # distribution gives each part to the nearest bus of its node.
+        a_anc = anc_share[idx]
+        a_plat = anc_lat[idx]
+        a_plon = anc_lon[idx]
         result.cell_lats, result.cell_lons = [], []
         result.cell_nodes, result.cell_annual_mwh = [], []
         for nd in range(num_nodes):
             a = cells_by_node[nd]
+            mine = np.where(anc_node == nd)[0]
             for k, c in enumerate(a):
-                result.cell_lats.append(float(a_plat[c, nd]))
-                result.cell_lons.append(float(a_plon[c, nd]))
-                result.cell_nodes.append(int(nd))
-                result.cell_annual_mwh.append(float(part_annual[nd][k]))
+                for j in mine:
+                    if a_anc[c, j] <= 0:
+                        continue
+                    result.cell_lats.append(float(a_plat[c, j]))
+                    result.cell_lons.append(float(a_plon[c, j]))
+                    result.cell_nodes.append(int(nd))
+                    result.cell_annual_mwh.append(
+                        float(part_annual[nd][k] * a_anc[c, j] / a_share[c, nd]))
 
         if self._cfg.resolution_hours != 1.0:
             result.demand = _resample_array(result.demand, self._cfg.resolution_hours)

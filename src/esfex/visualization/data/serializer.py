@@ -1454,6 +1454,12 @@ def _system_to_gui_state(sys: SystemConfig,
         for bus_id in gui_layout.get("user_set_bus_roles", []) or []:
             if bus_id in buses:
                 buses[bus_id].role_user_set = True
+        # Delivery points of the nodes of a reduced network.
+        for idx_str, pts in (gui_layout.get("delivery_points", {}) or {}).items():
+            idx = int(idx_str)
+            if 0 <= idx < len(nodes):
+                nodes[idx].delivery_points = [
+                    (float(p[0]), float(p[1])) for p in pts or [] if len(p) == 2]
         # For buses not in gui_layout, inherit parent node coordinates
         for bus_id, bus in buses.items():
             if bus_id not in gui_layout.get("buses", {}):
@@ -3878,6 +3884,11 @@ def _apply_gui_state_to_dict(state: GuiSystemState, sys_dict: dict):
         bid for bid, bus in state.buses.items() if bus.role_user_set)
     if user_roles:
         layout["user_set_bus_roles"] = user_roles
+    points = {str(i): [[float(la), float(lo)] for la, lo in nd.delivery_points]
+              for i, nd in enumerate(state.nodes)
+              if getattr(nd, "delivery_points", None)}
+    if points:
+        layout["delivery_points"] = points
     if layout:
         sys_dict["_gui_layout"] = layout
 

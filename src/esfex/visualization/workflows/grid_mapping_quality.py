@@ -887,6 +887,42 @@ def delivery_buses(state, buses: list) -> list:
     return [b for b in eligible if _normalize_voltage_kv(b.voltage_kv) == v_min]
 
 
+def node_delivery_points(state) -> dict[int, list[tuple[float, float]]]:
+    """Per node index, where its network delivers demand: the positions of
+    its delivery buses (:func:`delivery_buses`), one per site."""
+    by_node: dict[int, list] = {}
+    for b in (getattr(state, "buses", None) or {}).values():
+        by_node.setdefault(b.parent_node, []).append(b)
+    out: dict[int, list[tuple[float, float]]] = {}
+    for ni, buses in by_node.items():
+        out[ni] = sorted({(float(b.latitude), float(b.longitude))
+                          for b in delivery_buses(state, buses)
+                          if b.latitude or b.longitude})
+    return out
+
+
+def demand_anchors(state) -> list[tuple[float, float, int]]:
+    """Where the network delivers demand: ``(lat, lng, node index)`` of each
+    delivery point.
+
+    Demand goes to the substation it is nearest to and a node takes what its
+    substations take, the order of PyPSA-Eur and PyPSA-Earth. The points of
+    a node are those its reduction kept (``GuiNode.delivery_points``), or
+    else the positions of its delivery buses (:func:`node_delivery_points`).
+    A node without a bus has none: the dispatch could not serve its demand.
+    """
+    live = node_delivery_points(state)
+    out: list[tuple[float, float, int]] = []
+    for nd in (getattr(state, "nodes", None) or []):
+        if nd.index not in live:
+            continue
+        pts = (list(getattr(nd, "delivery_points", None) or [])
+               or live[nd.index]
+               or [(nd.centroid_lat, nd.centroid_lng)])
+        out.extend((float(la), float(lo), nd.index) for la, lo in pts)
+    return out
+
+
 def repair_bus_roles_and_demand(state) -> dict[str, int]:
     """Assign bus roles + demand_fraction based on physical topology.
 

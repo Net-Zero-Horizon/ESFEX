@@ -176,8 +176,16 @@ def forecast_inputs(state, nodes, bounds, polygon, country: dict, wb: dict,
         # GDP trajectory follows the gridded SSP rasters (not a fixed rate)
         ssp_scenario=settings.ssp,
     )
-    with_bus = set() if single_node else {
-        b.parent_node for b in (getattr(state, "buses", None) or {}).values()}
+    # Demand goes to the nearest point where the network delivers it, and a
+    # node takes what its delivery points take: a node without a bus takes
+    # nothing (it would stay unserved). Before the network is built, and for
+    # a single node, each node's centre is its delivery point.
+    position = {getattr(nd, "index", i): i for i, nd in enumerate(nodes)}
+    anchors = []
+    if not single_node:
+        from esfex.visualization.workflows.grid_mapping_quality import demand_anchors
+        anchors = [(la, lo, position[ni]) for la, lo, ni in demand_anchors(state)
+                   if ni in position]
     proxy = ProxyData(
         building_weights=[1.0 / n] * n,
         population_weights=[1.0 / n] * n,
@@ -191,10 +199,9 @@ def forecast_inputs(state, nodes, bounds, polygon, country: dict, wb: dict,
         node_names=[nd.name for nd in nodes],
         bounds=bounds,
         area_polygon=polygon or [],
-        # A node without a bus cannot carry demand (it would stay unserved):
-        # its people go to the nearest node that has one. Before the network
-        # is built no node has a bus and all count.
-        node_eligible=[nd.index in with_bus for nd in nodes] if with_bus else [],
+        anchor_lats=[a[0] for a in anchors],
+        anchor_lons=[a[1] for a in anchors],
+        anchor_nodes=[a[2] for a in anchors],
     )
     macro = MacroData(
         country_iso=iso3,
@@ -282,16 +289,15 @@ def spatial_assignments(state, nodes, result):
     demand: ``(assignments, multi_bus_nodes, single_bus_nodes)``, or ``None``
     when the forecast has no spatial cells (no density model).
 
-    Per node, a capacitated transport: the node's demand points (its parts of
-    the forecast's cells, weighted by their demand) are served by its delivery
-    buses (capacity = the MVA of the transformers on the bus, the mean of
-    those for a bus without one) at least feeder distance, so demand spills
-    to the next substation once the nearest one saturates. The node's other
-    buses get a zero share, so its shares still sum to 1. An assignment is
+    Each of the node's demand points (its parts of the forecast's cells,
+    at the centre of their people) goes to the nearest delivery bus of the
+    node (``delivery_buses``). It is the rule the forecast gave the node its
+    demand by, so on a network that was not reduced each substation takes
+    the demand of the places nearest to it. The node's other buses get a
+    zero share, so its shares still sum to 1. An assignment is
     ``{"node_name", "bus_id", "bus_name", "building_count" (MWh/yr served),
     "old_fraction", "new_fraction"}``.
     """
-    from esfex.models.demand_density_ml import allocate_demand_capacitated
     from esfex.visualization.workflows.grid_mapping_quality import delivery_buses
 
     cells = getattr(result, "cell_annual_mwh", None) if result is not None else None
@@ -319,21 +325,6 @@ def spatial_assignments(state, nodes, result):
         cell_node = np.array([int(np.argmin((nx - cx[i]) ** 2 + (ny - cy[i]) ** 2))
                               for i in range(len(clat))])
 
-    mva: dict[str, float] = {}
-    for trafo in state.transformers:
-        m = float(getattr(trafo, "rated_power_mva", 0.0) or 0.0)
-        for bid in (trafo.from_bus, trafo.to_bus):
-            if bid:
-                mva[bid] = mva.get(bid, 0.0) + m
-    # A bus without transformers counts as the mean of those with them: its
-    # voltage is no measure of the load it serves
-    have = [m for m in mva.values() if m > 0]
-    mean_mva = float(np.mean(have)) if have else 1.0
-
-    def cap_of(b):
-        m = mva.get(b.bus_id, 0.0)
-        return m if m > 0 else mean_mva
-
     out: list[dict] = []
     n_multi = n_single = 0
     for ni, nd in enumerate(nodes):
@@ -360,10 +351,25 @@ def spatial_assignments(state, nodes, result):
             continue
         n_multi += 1
         if sel.size:
-            served = allocate_demand_capacitated(
-                clat[sel], clon[sel], cann[sel],
-                [b.latitude for b in bs], [b.longitude for b in bs],
-                [cap_of(b) for b in bs])
+            mlng = math.cos(math.radians(float(np.mean(clat[sel]))))
+            blat = np.array([b.latitude for b in bs], dtype=float)
+            blon = np.array([b.longitude for b in bs], dtype=float)
+            d2 = ((clon[sel][:, None] - blon[None, :]) * mlng) ** 2 \
+                + (clat[sel][:, None] - blat[None, :]) ** 2
+            served = np.bincount(np.argmin(d2, axis=1), weights=cann[sel],
+                                 minlength=len(bs))
+            # Buses at one position (the sides of a converter in a reduced
+            # node) cannot be told apart by distance: they share what the
+            # position takes as they shared the node's demand before
+            sites: dict[tuple[float, float], list[int]] = {}
+            for j, b in enumerate(bs):
+                sites.setdefault((b.latitude, b.longitude), []).append(j)
+            for js in sites.values():
+                if len(js) > 1:
+                    prior = np.array([float(bs[j].demand_fraction or 0.0) for j in js])
+                    prior = prior / prior.sum() if prior.sum() > 0 \
+                        else np.full(len(js), 1.0 / len(js))
+                    served[js] = served[js].sum() * prior
             tot = float(np.sum(served))
         else:
             served, tot = None, 0.0

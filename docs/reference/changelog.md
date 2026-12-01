@@ -50,15 +50,39 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
   and each cell went whole to the node nearest to its centre. Nodes closer
   together than a cell were left with no demand at all, and the node that
   took the cell carried the demand of its neighbours. Each cell is now cut
-  into its 30-arc-second population pixels (GPW v4); a pixel goes to its
-  nearest node and a node takes the fraction of the cell's people that fall
-  to it (`split_cells_among_nodes`; a cell without a population raster is
-  shared by area). A node without a bus takes no share, since the dispatch
-  could not serve its demand: its people go to the nearest node that has a
-  bus. The system total does not change; the demand of each
-  node does, so a forecast run again gives different node files. The bus
-  distribution receives each node's part of each cell, placed at the centre
-  of its population, instead of whole cells.
+  into its 30-arc-second population pixels (GPW v4) and a node takes the
+  fraction of the cell's people that fall to it (a cell without a
+  population raster is shared by area); the next entry says which node a
+  pixel goes to. The system total does not change; the demand of each node
+  does, so a forecast run again gives different node files. The bus
+  distribution receives the parts of each cell, placed at the centre of
+  their population, instead of whole cells.
+
+- **Demand forecast: demand goes to the nearest substation.** PyPSA-Eur
+  and PyPSA-Earth give each substation the area nearer to it than to any
+  other, and each node the areas of the substations it takes in. The Grid
+  Builder places the nodes first, and a population pixel went to the
+  nearest node centre, so a node took people that a substation of another
+  node was nearer to. A pixel now goes to the nearest delivery point of the
+  network, and a node takes what its delivery points take
+  (`split_cells_among_anchors`, `demand_anchors`). A delivery point is a
+  delivery bus of a node (its buses at the lowest level of its
+  substations). A network reduced to one bus per node keeps for each node
+  the positions of the delivery buses it had (`GuiNode.delivery_points`,
+  saved as `_gui_layout.delivery_points`; a new build replaces them), so
+  the split is by the substations as they stood. A node without a bus has
+  no delivery point and takes no demand, and before a network exists each
+  node's centre is its delivery point. Between nodes this moves 11 % of
+  the demand in Cuba, 10 % in Puerto Rico, 9 % in Jamaica and the Dominican
+  Republic and 5 % in Haiti (Kingston 32 % to 38 % of Jamaica's); the
+  system totals do not change. In Puerto Rico the peak demand that the
+  lines and transformers of its buses cannot carry falls from 2.5 % to
+  0.7 %. Within a node with several substations each part of a cell goes
+  to the nearest delivery bus. The capacitated transport that split a
+  node's demand by transformer MVA is gone, with
+  `allocate_demand_capacitated`: neither PyPSA-Eur nor PyPSA-Earth limits
+  a substation's area by its capacity. A project keeps its node demand
+  until the forecast is run again.
 
 ### Removed
 
