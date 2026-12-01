@@ -22,7 +22,7 @@ from pathlib import Path
 
 from esfex.visualization.i18n import tr
 
-from .geo_domain import as_rings
+from .geo_domain import as_rings, line_domain, line_ends_in
 from .grid_mapping_fetchers import (
     GridFeature,
     OSMGridFetcher,
@@ -323,6 +323,8 @@ class GeofabrikGridFetcher(OSMGridFetcher):
         from shapely.prepared import prep
 
         prepared = prep(domain) if domain is not None else None
+        # A power line is kept by its two ends (see line_ends_in)
+        lines_in = line_domain(domain) if domain is not None else None
 
         def in_domain(lat, lng):
             return prepared is None or prepared.contains(Point(lng, lat))
@@ -374,10 +376,14 @@ class GeofabrikGridFetcher(OSMGridFetcher):
                         clat = sum(c[0] for c in coords) / len(coords)
                         clng = sum(c[1] for c in coords) / len(coords)
                         geom_coords = [(clat, clng)]
-                    clat = sum(c[0] for c in geom_coords) / len(geom_coords)
-                    clng = sum(c[1] for c in geom_coords) / len(geom_coords)
-                    if not in_domain(clat, clng):
-                        continue
+                    if power in ("line", "cable"):
+                        if not line_ends_in(geom_coords, lines_in):
+                            continue
+                    else:
+                        clat = sum(c[0] for c in geom_coords) / len(geom_coords)
+                        clng = sum(c[1] for c in geom_coords) / len(geom_coords)
+                        if not in_domain(clat, clng):
+                            continue
                     tags = self._tagdict(t)
                     f = self._build_feature(tags, geom_coords, f"way/{obj.id}")
                 else:

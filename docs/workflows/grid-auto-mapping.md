@@ -26,7 +26,7 @@ Define the study area, configure the data sources and filters, then click **Fetc
 
 The study area is set with the shared domain selector (see [Study area selector](index.md#study-area-selector)): either **Draw domain** (click vertices on the map and close the polygon) or **Use imported area as domain** > **Apply as domain** with an imported GeoAsset. Multi-ring domains (for example an archipelago) are kept. The status line shows the vertex count and an approximate area computed from the polygon's bounding box (see [GM-4](#gm-4-bounding-box-area)).
 
-The fetchers query by bounding box. After download, a point-in-polygon test (ray casting) clips the results to the actual domain: point features must lie inside a ring, and lines must have at least one vertex inside. Irregular shapes such as coastlines or administrative borders therefore work as expected.
+The fetchers query by bounding box. After download, a point-in-polygon test (ray casting) clips the results to the actual domain: point features must lie inside a ring. A power line is kept when both of its ends lie in the domain, widened by 0.02° (about 2 km) so that a line ending at the shore is inside; this is the rule of PyPSA-Earth. The line is kept whole or left out, whatever its course in between: a sea or bay crossing between two points of the domain is kept (the cables between two islands of an archipelago, a line across a bay), and a line that leaves the domain is left out with its far end. The domain has no sea area of its own, so a line that ends at sea, more than 2 km from the polygon, is left out; draw the domain around it to keep it. Irregular shapes such as coastlines or administrative borders therefore work as expected.
 
 **Data sources:**
 

@@ -78,6 +78,27 @@ Per-release notes are also published on the
 
 ### Fixed
 
+- **Grid Builder: a line belongs to the domain when both of its ends lie
+  in it.** The Geofabrik reader kept a line by the mean of its vertices,
+  which for a sea crossing falls in the water, and the clip that follows
+  kept any line with one vertex inside, a line that leaves the domain
+  included. A line is now kept whole when both of its ends lie in the
+  domain, widened by 0.02° so that an end at the shore is inside, and left
+  out otherwise: the rule of PyPSA-Earth. Japan gains 530 lines the reader
+  had dropped (950 km of route): the 172 km Dōnan 275 kV and the 164 km
+  Hakodate 187 kV lines of southern Hokkaido, the Hokkaido-Honshu 250 kV
+  direct-current link (155 km in four ways, cables and a 97 km overhead
+  section) and the 46 km cable of the 500 kV Anan-Kihoku link across the
+  Kii Channel; it loses one 66 kV line of 18 km that ends 3 km outside
+  the domain polygon. Puerto Rico gets the 38 kV submarine
+  cables from the main island to Vieques and on to Culebra (35 km): the
+  network is one electrical island instead of two and the nodes without a
+  bus go from 7 to 5 (9.6 % to 5.3 % of the peak). Cuba gains 36 short
+  lines near the coast (18 km), the Dominican Republic 13 (7 km); Jamaica
+  and Haiti do not change, and none of the five loses a line. The domain
+  has no sea area of its own: a line that ends at sea, more than 2 km from
+  the polygon, is left out.
+
 - **Grid Builder: the network is built from the lines whose voltage the
   data states.** An OSM way without a `voltage` tag and a route GridFinder
   predicts from night lights have no voltage. The builder inferred one.
