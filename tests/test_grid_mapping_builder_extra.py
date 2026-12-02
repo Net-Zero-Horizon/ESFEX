@@ -814,46 +814,6 @@ class TestCreateTransformer:
 
 
 # ======================================================================
-# _create_converter
-# ======================================================================
-
-
-class TestCreateConverter:
-    def test_creates_converter(self):
-        state = _make_state(buses={})
-        result = ParseResult()
-        conv = _feat("converter", name="C", voltage_kv=400.0,
-                     capacity_mw=500.0)
-        # snap_km small enough that the ~33 m DC offset does not collapse
-        # onto the AC bus.
-        gmb._create_converter(state, conv, 0.01, result, {}, None)
-        assert result.acdc_converters_added == 1
-        gc = state.acdc_converters[-1]
-        assert gc.rated_power_mva == 500.0
-
-    def test_default_voltage_and_capacity(self):
-        state = _make_state(buses={})
-        result = ParseResult()
-        conv = _feat("converter", name="C", voltage_kv=0.0, capacity_mw=0.0)
-        gmb._create_converter(state, conv, 0.01, result, {}, None)
-        gc = state.acdc_converters[-1]
-        assert gc.from_voltage_kv == 0.0      # unknown until propagation
-        assert gc.rated_power_mva == 100.0
-
-    def test_self_loop_skipped(self):
-        state = _make_state(buses={
-            "bus0": GuiBus(bus_id="bus0", parent_node=0, voltage_kv=220.0,
-                           current_type="AC",
-                           latitude=21.0, longitude=-82.0),
-        })
-        result = ParseResult()
-        conv = _feat("converter", name="C", voltage_kv=220.0)
-        gmb._create_converter(state, conv, 1000.0, result, {}, force_node=0)
-        assert result.acdc_converters_added == 0
-        assert any("self-loop" in w for w in result.warnings)
-
-
-# ======================================================================
 # _create_fuel_entry / _create_fuel_storage
 # ======================================================================
 
@@ -1029,15 +989,6 @@ class TestBuildGridFromFeatures:
         feats = [_feat("transformer", name="BadTR", voltage_kv=220.0)]
         result = gmb.build_grid_from_features(model, feats)
         assert any("BadTR" in w for w in result.warnings)
-
-    def test_converter_exception_captured(self, monkeypatch):
-        model = MockGuiModel(_make_state(buses={}))
-        monkeypatch.setattr(
-            gmb, "_create_converter",
-            lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("boom-cv")))
-        feats = [_feat("converter", name="BadCV", voltage_kv=220.0)]
-        result = gmb.build_grid_from_features(model, feats)
-        assert any("BadCV" in w for w in result.warnings)
 
     def test_fuel_entry_exception_captured(self, monkeypatch):
         model = MockGuiModel(_make_state(buses={}))

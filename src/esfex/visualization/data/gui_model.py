@@ -140,6 +140,11 @@ class GuiBus:
     role_user_set: bool = False
 
 
+def is_dc(element) -> bool:
+    """Whether a bus, a line or a line feature is direct current."""
+    return str(getattr(element, "current_type", "") or "").upper() == "DC"
+
+
 def majority_ac_frequency(buses) -> Optional[float]:
     """The most common frequency of the AC *buses* (first seen wins a tie),
     or ``None`` when none has a frequency."""

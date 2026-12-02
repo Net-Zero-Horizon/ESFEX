@@ -199,6 +199,36 @@ Per-release notes are also published on the
   the moves under `"_moved"`, and `ParseResult.emptied_nodes` holds the
   nodes a build left without a bus.
 
+- **Grid Builder: a direct-current link is built as direct current.** OSM
+  tags a DC line or cable `frequency=0`, and the builder read direct
+  current from `line=dc` only. Japan's four DC links (Hokkaido–Honshu,
+  Hokuto–Imabetsu, Kii Channel, Hida–Shinano) were therefore AC lines:
+  they ended on AC buses of a near voltage (a 250 kV DC line on a 275 kV
+  bus), five transformers were inferred at their ends and cable landings
+  (250/66, 275/250 and 500/200 kV, 7,200 MVA), the level-2 reduction
+  merged them into the AC network, and Hokkaido and Honshu were one
+  synchronous area. Direct current is now read as PyPSA-Earth and
+  PyPSA-Eur read it (a `frequency` within 0.1 Hz of zero, two conductors
+  per circuit) and built as PyPSA-Earth builds it. A DC line ends on DC
+  buses, apart from the AC buses of the station: no AC line, substation,
+  transformer, plant or demand uses them. Each end of a link takes a
+  converter to the AC bus of the closest voltage within the station merge
+  radius; a DC bus two lines meet at (a cable landing) takes none. The
+  converter is rated as the DC lines it serves unless a `power=converter`
+  feature of the station gives a `rating`, and it follows a station
+  without lines to the bus where its lines arrive. The level-2 reduction
+  keeps a DC bus apart from the AC buses of its node and folds each chain
+  of DC lines into one DC line between its end points (PyPSA's
+  `simplify_links`), with the smallest capacity of its parts over their
+  summed length. A `power=converter` feature that no DC line reaches (a
+  back-to-back station) has no DC side in the data: it is left out and
+  named in the build report, and a converter without a `rating` no longer
+  carries 100 MW. Japan now has its four DC links with a converter at each
+  of their eight ends, and Hokkaido (170 buses) is a synchronous area of
+  its own, joined to Honshu by two of them; the five Caribbean systems of
+  the accuracy bench, which have no DC line, build the same network as
+  before. The capacity of a DC line without a `rating` is still the
+  estimate of an AC line of its voltage.
 - **A saved project keeps relative paths to its own files.** A demand or
   availability file inside the project's folder was saved with its
   absolute path (the Grid Builder writes them so), and the project could
