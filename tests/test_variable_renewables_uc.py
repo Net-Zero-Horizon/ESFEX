@@ -55,9 +55,14 @@ def test_variable_renewable_rule(unit_type, fuel, res, variable):
 def test_committed_anywhere():
     assert not is_committed_unit("Renewable", "Sun")
     assert is_committed_unit("Renewable", "Biomass", [0.0, 0.0])
-    # Hydro with a reservoir at one of its nodes is committed there
-    assert is_committed_unit("Renewable", "Water", [0.0, 50.0])
     assert not is_committed_unit("Renewable", "Water", [0.0, 0.0])
+    # Reservoir hydro is dispatchable, with no on/off decision (as in GenX
+    # and PyPSA-Eur): its status was a costless tie that kept the branch
+    # and bound open
+    assert not is_variable_renewable("Renewable", "Water", 50.0)
+    for fuel in ("Water", "Hydro", "hydro", "Run-of-river"):
+        assert not is_committed_unit("Renewable", fuel, [0.0, 50.0])
+        assert not is_committed_unit("Non-renewable", fuel, [50.0])
 
 
 @pytest.mark.julia
@@ -69,6 +74,8 @@ def test_same_rule_as_the_model():
         unit = jl.seval("(t, f, r) -> (type = t, fuel = f, reservoir_capacity = [r])")(
             unit_type, fuel, float(res))
         assert bool(ESFEX.is_variable_renewable(unit, 1)) is variable, (unit_type, fuel, res)
+        assert bool(ESFEX.is_committed(unit, 1)) is is_committed_unit(
+            unit_type, fuel, [res]), (unit_type, fuel, res)
 
 
 def test_export_has_no_commitment_for_variable_renewables(tmp_path):

@@ -236,6 +236,23 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
   still wins, and the converters at the ends of a link follow its lines.
   The Kii Channel link stays above its 1,400 MW because OpenStreetMap
   tags it at the 500 kV it was designed for, not the 250 kV it runs at.
+- **Hydro is not committed in unit commitment.** A reservoir hydro unit
+  was committed like a thermal one: an on/off status, start-ups, a minimum
+  stable output (`min_power`, 0.1 by the Grid Builder's default) and
+  minimum up and down times. A hydro unit starts and stops in minutes and
+  its water has no marginal cost, so that status was a tie without cost
+  that the branch and bound could not close: a 48-hour dispatch of the
+  Dominican Republic went from 37 s (root node) to 590 s (1,155 nodes)
+  when nine more hydro units entered it, and to 6 s with their minimum
+  output at zero, for the same cost and load shed. Hydro now has no
+  status, as in GenX (a minimum flow, no commitment) and PyPSA-Eur
+  (commitment of OCGT, CCGT, coal, lignite and nuclear only): it is
+  dispatchable, holds reserve and counts in the generation N-1 with all
+  its available power, as a unit that is always online, and its
+  `min_power`, `start_up_cost`, `min_up` and `min_down` are not applied.
+  The flow a reservoir must release at least is `reservoir_min_release`,
+  met by generating or spilling. The results file holds no `gen_status`
+  or `gen_startup` dataset for a hydro unit.
 - **A saved project keeps relative paths to its own files.** A demand or
   availability file inside the project's folder was saved with its
   absolute path (the Grid Builder writes them so), and the project could

@@ -549,14 +549,14 @@ Existing generating units, under `generators: {<key>: {...}}` or as legacy `unit
 | `type` | `Renewable` \| `Non-renewable` \| `Storage` \| `Electrolyzer` | required | `Renewable`, `Non-renewable` or `Electrolyzer` (case-insensitive; translated Studio labels accepted). Any other value is logged and treated as `Non-renewable` |
 | `fuel` | str | required | Fuel name; links to `fuels` for cost and emissions (`Sun`, `Wind`, `Water` for renewables) |
 | `technology` | str \| null | `null` | Key of a `technologies` entry; its `eff_at_rated` is the fallback efficiency for fuel-cost linking |
-| `reservable` | bool | `true` | Can provide reserves. A variable renewable (`Renewable` with fuel `Sun`, `Wind`, an ocean resource, none, or `Water` without a reservoir) never does; a dispatchable renewable (biomass, geothermal, reservoir hydro) does, and is committed in unit commitment like a thermal unit |
+| `reservable` | bool | `true` | Can provide reserves. A variable renewable (`Renewable` with fuel `Sun`, `Wind`, an ocean resource, none, or `Water` without a reservoir) never does; a dispatchable renewable (biomass, geothermal, reservoir hydro) does. All of them but hydro are committed in unit commitment like a thermal unit; hydro holds reserve as a unit that is always online |
 | `life_time` | list[int] | required | Lifetime per node (years) |
 | `initial_age` | list[int] | required | Age at the start of the horizon per node (years) |
 | `degradation_rate` | list[float] | required | Capacity degradation per node (fraction/year, `0.01` = 1 %) |
 | `decommissioning_cost` | list[float] | required | Decommissioning cost per node ($/MW) |
 | `rated_power` | list[float] | required | Installed capacity per node (MW) |
 | `num_units` | list[int] (≥ 1) | `[1]` | Identical units the capacity at each node is made of. Unit commitment commits a whole number of them, each of `rated_power / num_units` MW with its own minimum output, start-ups and min up/down times; the availability is the share of units available ([GEN-6](../formulation/operational-dispatch.md#gen-6-plants-of-several-units-clustered-unit-commitment)). `1` = one on/off unit. Ignored by economic dispatch and the master problem |
-| `min_power` | list[float] | required | Minimum stable output per node, fraction of rated power, of each unit's rating when `num_units` > 1 (applied with unit commitment). Outside 0–1 the loader clamps it with a warning |
+| `min_power` | list[float] | required | Minimum stable output per node, fraction of rated power, of each unit's rating when `num_units` > 1 (applied with unit commitment, to committed units: not to a variable renewable or to hydro, whose minimum flow is `reservoir_min_release`). Outside 0–1 the loader clamps it with a warning |
 | `min_up` | list[int] | required | Minimum up time per node (hours, unit commitment; rounded up to whole time steps) |
 | `min_down` | list[int] | required | Minimum down time per node (hours, unit commitment; rounded up to whole time steps) |
 | `ramp_up` | list[float] | required | Ramp-up limit per node, fraction of capacity per hour (scaled to `resolution_hours`). `0` = no limit; a negative value is clamped to 0 with a warning |
@@ -564,7 +564,7 @@ Existing generating units, under `generators: {<key>: {...}}` or as legacy `unit
 | `eff_at_rated` | list[float] | required | Efficiency at rated output per node (0–1) |
 | `eff_at_min` | list[float] | required | Efficiency at minimum output per node (0–1) |
 | `inertia` | list[float] | required | Inertia constant H per node (s) |
-| `start_up_cost` | list[float] | required | Start-up cost per node ($ per start of the node's whole capacity); one of `num_units` units costs `start_up_cost / num_units` per start |
+| `start_up_cost` | list[float] | required | Start-up cost per node ($ per start of the node's whole capacity); one of `num_units` units costs `start_up_cost / num_units` per start. Paid by committed units only (not by a variable renewable or by hydro) |
 | `fuel_cost` | list[float] | required | Fuel cost per node ($/MWh). Required key; if all zero and `fuel` is in `fuels` (any type, a `Renewable` biomass unit too), the loader computes it (see [Loader](../api/config-loader.md#fuel-cost-linking-and-non-fuel-om-adder)) |
 | `fixed_cost` | list[float] | required | Fixed O&M per node ($ per MW of power in service per year), charged whether or not the unit runs: degraded rated power while within `life_time`, prorated to each dispatch window; the master charges it per year on the same MW (life-extended MW after `life_time`) |
 | `maintenance_cost` | list[float] | required | Variable O&M per node ($/MWh). The loader may add a non-fuel adder for thermal fuels (see [Loader](../api/config-loader.md#fuel-cost-linking-and-non-fuel-om-adder)) |

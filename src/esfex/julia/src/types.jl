@@ -573,13 +573,14 @@ A variable renewable is not committed (no on/off status or start-ups in
 unit commitment), holds no reserve, is not counted in generation N-1
 and is what curtailment measures. Every other unit, renewable or not
 (biomass, biogas, geothermal, reservoir hydro, thermal), is dispatchable:
-committed in unit commitment and holding reserve when `reservable`. The
-renewable-energy share still counts every `"Renewable"` unit.
+it holds reserve when `reservable`, and it is committed in unit commitment
+unless it is hydro (see [`is_committed`](@ref)). The renewable-energy
+share still counts every `"Renewable"` unit.
 Mirrored in Python by `esfex.config.schema.is_variable_renewable`.
 """
 function is_variable_renewable(unit, b::Int)
     unit.type == "Renewable" || return false
-    fuel = replace(lowercase(strip(unit.fuel)), r"[\s_\-]" => "")
+    fuel = fuel_key(unit)
     fuel in VARIABLE_RENEWABLE_FUELS && return true
     fuel in HYDRO_FUELS || return false
     hasproperty(unit, :reservoir_capacity) || return true
@@ -588,13 +589,41 @@ function is_variable_renewable(unit, b::Int)
 end
 
 """
+    fuel_key(unit) -> String
+
+The fuel of `unit` as the fuel sets above spell it: lower case, without
+spaces, `_` or `-`.
+"""
+fuel_key(unit) = replace(lowercase(strip(unit.fuel)), r"[\s_\-]" => "")
+
+"""
+    is_committed(unit, b) -> Bool
+
+Whether generator `unit` is committed in unit commitment at bus `b`: it has
+an on/off status (`gen_status`), start-ups, a minimum stable output
+(`min_power`) and minimum up and down times. Every dispatchable unit is
+([`is_variable_renewable`](@ref) is false), but hydro.
+
+Reservoir hydro is dispatchable: it holds reserve and counts in generation
+N-1, as a unit that is always online. It has no on/off decision, as in
+GenX and PyPSA-Eur, which commit thermal units only: a hydro unit starts
+and stops in minutes and its water has no marginal cost, so its status
+was a tie the branch and bound could not close (a 48-hour dispatch of the
+Dominican Republic went from 37 s to 590 s with nine such units). The
+flow it must release at least is the reservoir's `reservoir_min_release`,
+met by generating or spilling (GenX's minimum flow), not `min_power`.
+Mirrored in Python by `esfex.config.schema.is_committed_unit`.
+"""
+is_committed(unit, b::Int) =
+    !is_variable_renewable(unit, b) && !(fuel_key(unit) in HYDRO_FUELS)
+
+"""
     committed_buses(gen, buses) -> Vector{Int}
 
 The buses of `buses` where generator `gen` is committed in unit commitment
-(has `gen_status` / `gen_startup`): those where it is not a variable
-renewable ([`is_variable_renewable`](@ref)).
+(has `gen_status` / `gen_startup`), see [`is_committed`](@ref).
 """
-committed_buses(gen, buses) = [b for b in buses if !is_variable_renewable(gen, b)]
+committed_buses(gen, buses) = [b for b in buses if is_committed(gen, b)]
 
 """
     BatteryConfig
