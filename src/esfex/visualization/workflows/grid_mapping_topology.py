@@ -24,6 +24,7 @@ import math
 from collections import defaultdict
 from typing import Iterable
 
+from esfex.visualization.data.gui_model import is_dc
 from esfex.visualization.workflows.grid_mapping_fetchers import GridFeature
 
 logger = logging.getLogger(__name__)
@@ -52,7 +53,8 @@ def merge_contiguous_line_segments(
     self-loop, silently deleting the line and fragmenting the grid.
 
     Two segments merge over a shared end point only when exactly two lines of
-    that voltage meet there and both carry the same number of circuits (the
+    that voltage and current type (alternating or direct) meet there and both
+    carry the same number of circuits (the
     condition of PyPSA-Eur's ``_create_merge_mapping``: lines "with the same
     electric parameters" that "unambiguously can be merged"). A point where
     three or more lines meet, or where the circuit count changes, stays a
@@ -74,9 +76,10 @@ def merge_contiguous_line_segments(
     rest = [ln for ln in lines
             if not (ln.line_coords and len(ln.line_coords) >= 2)]
 
-    groups: dict[float, list[GridFeature]] = defaultdict(list)
+    groups: dict[tuple[float, bool], list[GridFeature]] = defaultdict(list)
     for ln in mergeable:
-        groups[round(ln.voltage_kv, 1)].append(ln)  # only merge same-voltage
+        # only lines of one voltage and current type merge
+        groups[(round(ln.voltage_kv, 1), is_dc(ln))].append(ln)
 
     def _point(pt: tuple[float, float]) -> tuple[float, float]:
         return (round(pt[0], 7), round(pt[1], 7))
@@ -146,8 +149,10 @@ def cluster_nearby_buses(state, tol_m: float = 500.0) -> dict:
 
     The faithful import creates a bus at every line endpoint; coincident
     junctions and a line endpoint sitting on a substation should be the SAME
-    bus. This pass merges all same-voltage buses within ``tol_m`` of each other
-    into a single bus, re-pointing every reference. ``tol_m`` is a "these points
+    bus. This pass merges all buses of one voltage and current type within
+    ``tol_m`` of each other into a single bus, re-pointing every reference (an
+    AC and a DC bus of one station stay two buses, as in PyPSA-Earth, where
+    a converter joins them). ``tol_m`` is a "these points
     are the same station" tolerance — NOT a reach distance the user must tune —
     so connectivity comes from real coincidence, not from snapping to a far bus.
 
@@ -160,11 +165,11 @@ def cluster_nearby_buses(state, tol_m: float = 500.0) -> dict:
         return {"merged": 0, "selfloops_dropped": 0}
     from esfex.visualization.data.gui_model import EndpointRef
 
-    by_voltage: dict[float, list[str]] = defaultdict(list)
+    by_voltage: dict[tuple[float, bool], list[str]] = defaultdict(list)
     for bid, b in state.buses.items():
         if b.latitude == 0.0 and b.longitude == 0.0:
             continue
-        by_voltage[round(b.voltage_kv, 1)].append(bid)
+        by_voltage[(round(b.voltage_kv, 1), is_dc(b))].append(bid)
 
     remap: dict[str, str] = {}
     for _v, bids in by_voltage.items():
@@ -261,6 +266,9 @@ def split_lines_at_substations(
 ) -> list[GridFeature]:
     """Split each line where a same-voltage bus overpasses it.
 
+    A direct-current line is never split: the buses given are those of AC
+    substations, which a DC line meets only through a converter at its ends.
+
     Parameters
     ----------
     lines : list[GridFeature]
@@ -292,6 +300,8 @@ def split_lines_at_substations(
     ]
     if not bus_list or not lines:
         return list(lines)
+    direct = [ln for ln in lines if is_dc(ln)]
+    lines = [ln for ln in lines if not is_dc(ln)]
 
     # Coarse candidate gather: an STRtree of bus points in (lng, lat) degrees.
     # A generous degree radius (using the most-compressed longitude scale) over-
@@ -300,7 +310,7 @@ def split_lines_at_substations(
     tree = STRtree(bus_pts)
     tol_deg = tol_m / (_M_PER_DEG_LNG_EQ * math.cos(math.radians(60.0)))
 
-    out: list[GridFeature] = []
+    out: list[GridFeature] = list(direct)
     n_split = 0
     for ln in lines:
         coords = ln.line_coords

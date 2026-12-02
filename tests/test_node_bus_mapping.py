@@ -329,7 +329,7 @@ def test_pruning_keeps_branch_node_indices_consistent():
 
 def _reduction_fixture():
     """One node holding a back-to-back frequency converter: a 50 Hz side and a
-    60 Hz side, ~33 m apart (exactly how ``_create_converter`` builds one),
+    60 Hz side, ~33 m apart,
     plus a neighbouring node on each side."""
     from esfex.visualization.data.gui_model import (
         EndpointRef, GuiBus, GuiFrequencyConverter, GuiModel, GuiNode,

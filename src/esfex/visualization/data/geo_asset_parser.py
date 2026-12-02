@@ -27,6 +27,7 @@ from esfex.visualization.data.gui_model import (
     GuiTransformer,
     GuiTransmissionLine,
     VisualStyle,
+    is_dc,
 )
 from esfex.visualization.panels.parse_geo_asset_dialog import ParseAssignment
 
@@ -346,6 +347,7 @@ def _find_nearest_bus(
     _snap_km: float = 50.0,
     voltage_kv: float | None = None,
     voltage_tolerance: float = 0.1,
+    dc: bool | None = None,
 ) -> tuple[Optional[str], float]:
     """Find nearest existing bus by geographic distance. Returns (bus_id, dist_km).
 
@@ -354,14 +356,17 @@ def _find_nearest_bus(
 
     When *voltage_kv* is given, only buses whose voltage is within
     *voltage_tolerance* (relative) of the requested voltage are considered.
-    This prevents snapping a 110 kV bus to a nearby 220 kV bus.
+    This prevents snapping a 110 kV bus to a nearby 220 kV bus. When *dc* is
+    given, only buses of that current type are considered (``True`` direct
+    current, ``False`` alternating): an AC and a DC bus of one voltage are
+    two buses, joined by a converter.
     """
     best_id: Optional[str] = None
     best_dist = float("inf")
     deg_thresh = _snap_deg_thresh(lat, _snap_km)
     for bid in _bus_candidates(state, lat, lng, deg_thresh):
         bus = state.buses.get(bid)
-        if bus is None:
+        if bus is None or (dc is not None and is_dc(bus) != dc):
             continue
         # Voltage filter: skip buses with incompatible voltage
         if voltage_kv is not None and voltage_kv > 0 and bus.voltage_kv > 0:
@@ -476,11 +481,15 @@ def _ensure_bus_at(
     props: dict | None = None,
     centroids: dict[int, tuple[float, float]] | None = None,
     force_node: int | None = None,
+    dc: bool | None = None,
 ) -> tuple[int, str]:
     """Find existing bus or create bus at nearest node.
 
     Returns (node_index, bus_id).
     Extracts voltage_kv, frequency_hz, current_type from *props* if available.
+    With *dc* given, only an existing bus of that current type is taken
+    (see :func:`_find_nearest_bus`); the Grid Builder passes it so that an
+    AC element never lands on a DC bus, or a DC line on an AC one.
 
     When *force_node* is given, the bus is attached to that node regardless
     of geographic proximity.  Otherwise the nearest node (by bus centroid)
@@ -490,9 +499,9 @@ def _ensure_bus_at(
     p = props or {}
     req_voltage = _prop_float(p, "voltage_kv", default=0.0)
 
-    # 1. Check existing buses by proximity (voltage-aware)
+    # 1. Check existing buses by proximity (voltage- and current-aware)
     best_bus, bus_dist = _find_nearest_bus(
-        lat, lng, state, _snap_km=snap_km, voltage_kv=req_voltage,
+        lat, lng, state, _snap_km=snap_km, voltage_kv=req_voltage, dc=dc,
     )
     if best_bus is not None and bus_dist < snap_km:
         bus = state.buses[best_bus]
@@ -509,7 +518,8 @@ def _ensure_bus_at(
     # Only nearby buses (via the grid) are inspected, not every bus.
     for bid in _bus_candidates(state, lat, lng, _snap_deg_thresh(lat, snap_km)):
         bus = state.buses.get(bid)
-        if bus is None or bus.parent_node != node_idx:
+        if (bus is None or bus.parent_node != node_idx
+                or (dc is not None and is_dc(bus) != dc)):
             continue
         # Skip buses with incompatible voltage
         if req_voltage > 0 and bus.voltage_kv > 0:

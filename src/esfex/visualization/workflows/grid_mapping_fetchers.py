@@ -1946,7 +1946,9 @@ class OSMGridFetcher(QThread):
             voltages = _parse_voltage_tag(tags.get("voltage", ""))
             v = voltages[0] if voltages else 0.0
             freq = _parse_frequency(tags.get("frequency", ""), lat, lng)
-            current_type = "DC" if "dc" in tags.get("line", "").lower() else "AC"
+            current_type = "DC" if (
+                _is_dc_frequency(tags.get("frequency", ""))
+                or "dc" in tags.get("line", "").lower()) else "AC"
             # Number of circuits. Prefer OSM's explicit ``circuits`` tag.
             # Otherwise derive it from ``cables`` (physical conductors): a
             # 3-phase AC circuit uses 3 cables, a DC bipole 2 — so cables=3→1
@@ -2031,7 +2033,9 @@ class OSMGridFetcher(QThread):
                 name=name or (f"{operator} Converter" if operator else f"Converter {osm_id}"),
                 latitude=lat, longitude=lng,
                 voltage_kv=v,
-                capacity_mw=capacity if capacity > 0 else 100.0,
+                # 0: no rating in the data (the builder rates the
+                # converter as its DC lines, see _connect_dc_terminals)
+                capacity_mw=capacity,
                 current_type="AC_DC",
                 operator=operator,
                 raw_tags=dict(tags),
@@ -2312,6 +2316,19 @@ class OSMGridFetcher(QThread):
             len(features), len(kept), len(features) - len(kept),
         )
         return kept
+
+
+def _is_dc_frequency(raw: str) -> bool:
+    """Whether an OSM ``frequency`` tag marks direct current.
+
+    OSM tags a DC line or cable ``frequency=0``; PyPSA-Earth and PyPSA-Eur
+    read it the same way (within 0.1 Hz of zero). The first value counts, as
+    for the voltage.
+    """
+    try:
+        return bool(raw) and abs(float(raw.split(";")[0].strip())) <= 0.1
+    except ValueError:
+        return False
 
 
 def _parse_frequency(raw: str, lat: float = 0.0, lng: float = 0.0) -> float:

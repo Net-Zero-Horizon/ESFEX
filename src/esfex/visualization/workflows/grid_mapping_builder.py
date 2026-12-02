@@ -43,6 +43,7 @@ from esfex.visualization.data.gui_model import (
     GuiTransformer,
     GuiTransmissionLine,
     VisualStyle,
+    is_dc,
 )
 from esfex.visualization.i18n import tr as _tr  # ``tr`` names transformers here
 from esfex.visualization.workflows.grid_mapping_fetchers import GridFeature
@@ -684,16 +685,27 @@ def build_grid_from_features(
                                        name=tr.name, error=exc))
 
     # ── Phase 6: Converters → GuiACDCConverter ─────────────────────
+    # A converter joins the DC bus of a station to its AC bus, so it is
+    # placed with the DC lines (see _connect_dc_terminals, once the buses of
+    # each station are one): a converter station where a DC line ends gives
+    # that converter its name and its rating. One no DC line reaches (a
+    # back-to-back station, for instance) has no DC side in the data and is
+    # left out, as PyPSA-Earth builds converters from the lines alone.
 
+    dc_station_converters: list[GridFeature] = []
+    lone_converters: list[str] = []
     for conv in converters:
-        try:
-            _create_converter(
-                state, conv, snap_threshold_km,
-                result, centroids, target_node,
-            )
-        except Exception as exc:
-            result.warnings.append(_tr("grid_builder.report_error_converter",
-                                       name=conv.name, error=exc))
+        if any(is_dc(b) and _haversine_km(
+                conv.latitude, conv.longitude, b.latitude, b.longitude)
+                <= station_radius_km for b in state.buses.values()):
+            dc_station_converters.append(conv)
+        else:
+            lone_converters.append(conv.name)
+    if lone_converters:
+        result.warnings.append(_tr(
+            "grid_builder.report_converters_without_dc_line",
+            count=len(lone_converters), names="; ".join(lone_converters[:20])
+            + (" …" if len(lone_converters) > 20 else "")))
 
     # ── Phase 7: Fuel Entries → GuiFuelEntryPoint ─────────────────
 
@@ -798,6 +810,27 @@ def build_grid_from_features(
     except Exception as exc:
         result.warnings.append(_tr(
             "grid_builder.report_bus_clustering_error", error=exc))
+
+    # The ends of each direct-current link reach the AC network through a
+    # converter: without it the link carries nothing. Done before the
+    # substations without lines are joined, so that the converter follows the
+    # AC bus of its station to where the lines are.
+    try:
+        connected, loose = _connect_dc_terminals(
+            model.state, result, station_radius_km, dc_station_converters)
+        if connected:
+            result.warnings.append(_tr(
+                "grid_builder.report_dc_terminals_connected",
+                count=len(connected), names="; ".join(connected[:20])
+                + (" …" if len(connected) > 20 else "")))
+        if loose:
+            result.warnings.append(_tr(
+                "grid_builder.report_dc_terminals_loose", count=len(loose),
+                km=f"{station_radius_km:g}", names="; ".join(loose[:20])
+                + (" …" if len(loose) > 20 else "")))
+    except Exception as exc:
+        result.warnings.append(_tr(
+            "grid_builder.report_dc_terminals_error", error=exc))
 
     # Substations the data gives no line. A substation shares a bus only
     # within the station radius (Phase 1), and lines reach it through the
@@ -922,22 +955,126 @@ def build_grid_from_features(
     return result
 
 
+def _converter_rating_mw(feature) -> float:
+    """The rating the data states for a converter feature, 0 when none.
+
+    An OSM feature is read from its ``rating`` tag: a fetch stored by an
+    earlier version carries 100 MW for a converter without one.
+    """
+    if feature is None:
+        return 0.0
+    tags = getattr(feature, "raw_tags", None) or {}
+    if "power" in tags:
+        from esfex.visualization.workflows.grid_mapping_fetchers import (
+            _parse_capacity_tag,
+        )
+        return float(_parse_capacity_tag(str(tags.get("rating", ""))) or 0.0)
+    return float(getattr(feature, "capacity_mw", 0.0) or 0.0)
+
+
+def _connect_dc_terminals(state, result, station_radius_km: float,
+                          stations: list = ()) -> tuple[list[str], list[str]]:
+    """Join each end of a direct-current link to the AC network with a
+    converter.
+
+    A DC line or cable runs between two converter stations. PyPSA-Earth adds
+    a converter between the DC bus of a station and the AC bus of the
+    closest voltage there (``get_converters``), and keeps each chain of DC
+    lines as one link between its end points (``simplify_links``). The same
+    here: a DC bus that DC lines reach from one side only is an end of the
+    link, and takes a converter to the AC bus of the closest voltage within
+    ``station_radius_km`` (the nearest on a tie). A DC bus two lines meet at
+    is a point the link passes, a cable landing for instance, and takes
+    none, whatever AC substation lies beside it.
+
+    The converter is rated as the DC lines it serves, so that the link is
+    limited by its lines alone, unless a converter of the data (``stations``,
+    the ``power=converter`` features at DC line ends) within the station
+    radius states a rating; that feature also names it. An end with a
+    converter already is left alone.
+
+    Returns ``(connected, loose)``: one text per converter added, and one per
+    end without an AC bus in its station, which stays unconnected.
+    """
+    from collections import defaultdict
+
+    buses = state.buses
+    neighbours: dict = defaultdict(set)
+    line_mw: dict = defaultdict(float)
+    for ln in state.transmission_lines:
+        if getattr(ln, "decorative", False):
+            continue
+        a, b = buses.get(ln.from_bus), buses.get(ln.to_bus)
+        if a is None or b is None or a is b or not (is_dc(a) and is_dc(b)):
+            continue
+        neighbours[ln.from_bus].add(ln.to_bus)
+        neighbours[ln.to_bus].add(ln.from_bus)
+        for bid in (ln.from_bus, ln.to_bus):
+            line_mw[bid] += float(ln.capacity_mw or 0.0)
+    served = {bid for c in state.acdc_converters for bid in (c.from_bus, c.to_bus)}
+    ac = [(bid, b) for bid, b in buses.items()
+          if not is_dc(b) and (b.voltage_kv or 0) > 0]
+
+    connected: list[str] = []
+    loose: list[str] = []
+    for bid in sorted(neighbours):
+        if len(neighbours[bid]) != 1 or bid in served:
+            continue
+        b = buses[bid]
+        best = None
+        for oid, o in ac:
+            d = _haversine_km(b.latitude, b.longitude, o.latitude, o.longitude)
+            if d <= station_radius_km:
+                key = (abs(float(o.voltage_kv) - float(b.voltage_kv or 0)), d, oid)
+                if best is None or key < best:
+                    best = key
+        label = f"{b.name or bid} ({float(b.voltage_kv or 0):g} kV)"
+        if best is None:
+            loose.append(label)
+            continue
+        _, dist, oid = best
+        o = buses[oid]
+        feature = min(
+            (f for f in stations if _haversine_km(
+                b.latitude, b.longitude, f.latitude, f.longitude)
+             <= station_radius_km),
+            key=lambda f: _haversine_km(
+                b.latitude, b.longitude, f.latitude, f.longitude),
+            default=None)
+        rated = _converter_rating_mw(feature) or line_mw[bid]
+        state.acdc_converters.append(GuiACDCConverter(
+            name=(getattr(feature, "name", "") or f"Converter {b.name or bid}"),
+            from_bus=oid, to_bus=bid,
+            from_node=o.parent_node, to_node=b.parent_node,
+            from_voltage_kv=float(o.voltage_kv),
+            dc_voltage_kv=float(b.voltage_kv or 0.0),
+            rated_power_mva=rated,
+            latitude=b.latitude, longitude=b.longitude,
+        ))
+        result.acdc_converters_added += 1
+        connected.append(
+            f"{label} → {o.name or oid} ({float(o.voltage_kv):g} kV, "
+            f"{rated:,.0f} MW)")
+    return connected, loose
+
+
 def _join_lineless_substations(state, result, groups, snap_km: float,
                                untagged: set = frozenset()) -> list[str]:
-    """Join each substation that no line, converter or transformer to another
-    bus reaches to the nearest substation bus a line reaches, within
+    """Join each substation that no line or transformer to another bus
+    reaches to the nearest substation bus a line reaches, within
     ``snap_km``: of its voltage (within 10 %), or of any voltage when the
-    data gives it none (``untagged``). Its generators, batteries and
-    transformers move to that bus, and a transformer left inside the bus is
-    dropped. Returns one "name → bus (km)" entry per substation joined.
+    data gives it none (``untagged``). Its generators, batteries,
+    transformers and converters move to that bus, and a transformer left
+    inside the bus is dropped. A converter station whose AC lines the data
+    does not join to the rest (Imabetsu, Japan: the station's own busbars
+    only) takes its DC link with it to the bus where the lines arrive.
+    Returns one "name → bus (km)" entry per substation joined.
     """
     from esfex.visualization.data.geo_asset_parser import _haversine_km
 
     buses = state.buses
     reached: set = set()
-    for br in (list(state.transmission_lines)
-               + list(getattr(state, "acdc_converters", None) or [])
-               + list(getattr(state, "freq_converters", None) or [])):
+    for br in state.transmission_lines:
         if not getattr(br, "decorative", False):
             reached.update((getattr(br, "from_bus", None), getattr(br, "to_bus", None)))
     targets = [bid for bid in result.substation_bus_ids
@@ -981,6 +1118,13 @@ def _join_lineless_substations(state, result, groups, snap_km: float,
         tr.from_node = buses[tr.from_bus].parent_node
         tr.to_node = buses[tr.to_bus].parent_node
     state.transformers = [tr for tr in state.transformers if tr.from_bus != tr.to_bus]
+    for name in ("acdc_converters", "freq_converters"):
+        convs = getattr(state, name, None) or []
+        for c in convs:
+            c.from_bus = remap.get(c.from_bus, c.from_bus)
+            c.to_bus = remap.get(c.to_bus, c.to_bus)
+        if convs:
+            setattr(state, name, [c for c in convs if c.from_bus != c.to_bus])
     for coll in ("generators", "batteries", "electrolyzers"):
         for obj in (getattr(state, coll, None) or {}).values():
             if getattr(obj, "bus", None) in remap:
@@ -1039,7 +1183,8 @@ def _join_generation_islands(state) -> list[str]:
             stack.extend(adj[x])
         comps.append(members)
     grid_comps = {comp_of[x] for x in line_buses if x in comp_of}
-    grid = [b for b in buses if comp_of[b] in grid_comps]
+    # A unit connects to an AC bus: a DC bus is a point of a link
+    grid = [b for b in buses if comp_of[b] in grid_comps and not is_dc(buses[b])]
     if not grid:
         return []
 
@@ -1633,7 +1778,7 @@ def _create_buses_from_substation(
             state, sub.latitude, sub.longitude,
             f"{sub.name} {v_high:.0f}kV",
             snap_km, result, props=props_hv,
-            centroids=centroids, force_node=force_node,
+            centroids=centroids, force_node=force_node, dc=False,
         )
         bus_ids.append(bus_hv)
 
@@ -1648,7 +1793,7 @@ def _create_buses_from_substation(
             state, sub.latitude + offset, sub.longitude + offset,
             f"{sub.name} {v_low:.0f}kV",
             snap_km * 0.5, result, props=props_lv,
-            centroids=centroids, force_node=force_node,
+            centroids=centroids, force_node=force_node, dc=False,
         )
         bus_ids.append(bus_lv)
 
@@ -1693,7 +1838,7 @@ def _create_buses_from_substation(
             state, sub.latitude, sub.longitude,
             sub.name or "Substation",
             snap_km, result, props=props,
-            centroids=centroids, force_node=force_node,
+            centroids=centroids, force_node=force_node, dc=False,
         )
         bus_ids.append(bus_id)
 
@@ -1790,7 +1935,7 @@ def _create_generator(
         state, gen.latitude, gen.longitude,
         f"{gen.name} Bus",
         snap_km, result,
-        centroids=centroids, force_node=force_node,
+        centroids=centroids, force_node=force_node, dc=False,
     )
     # NOTE: the generator step-up to the transmission backbone is created
     # in Phase 11 (`repair_generator_backbone_connectivity`), NOT here —
@@ -1883,7 +2028,7 @@ def _create_battery(
         state, bat.latitude, bat.longitude,
         f"{bat.name} Bus",
         snap_km, result,
-        centroids=centroids, force_node=force_node,
+        centroids=centroids, force_node=force_node, dc=False,
     )
 
     unit_key = _unique_unit_key("bat_mapped", node_idx, state.batteries)
@@ -1947,12 +2092,12 @@ def _create_line(
     from_idx, from_bus = _ensure_bus_at(
         state, lat1, lng1, f"{line.name} Start",
         snap_km, result, props=line_props,
-        centroids=centroids, force_node=force_node,
+        centroids=centroids, force_node=force_node, dc=is_dc(line),
     )
     to_idx, to_bus = _ensure_bus_at(
         state, lat2, lng2, f"{line.name} End",
         snap_km, result, props=line_props,
-        centroids=centroids, force_node=force_node,
+        centroids=centroids, force_node=force_node, dc=is_dc(line),
     )
 
     if from_bus == to_bus:
@@ -2322,8 +2467,10 @@ def _connect_colocated_voltage_levels(
 
     Voltage-aware line endpoints (#18) can leave a substation with a separate
     bus per voltage level — correct, but electrically disconnected. Adjacent
-    levels (sorted high→low) of buses in the same node get a transformer,
-    unless one already bridges them there, in two cases:
+    levels (sorted high→low) of AC buses in the same node get a transformer,
+    unless one already bridges them there, in two cases (a DC bus takes
+    none: a converter joins it to the AC side, see
+    :func:`_connect_dc_terminals`):
 
     * **Same site.** The two buses lie within ``same_site_km`` of each other:
       they are one substation, and its transformer physically exists.
@@ -2361,7 +2508,7 @@ def _connect_colocated_voltage_levels(
 
     by_node: dict[int, list[str]] = {}
     for bid, b in state.buses.items():
-        if (b.voltage_kv or 0) > 0:
+        if (b.voltage_kv or 0) > 0 and not is_dc(b):
             by_node.setdefault(int(b.parent_node), []).append(bid)
 
     def _dist(a, b):
@@ -2469,7 +2616,7 @@ def _create_transformer(
         state, tr.latitude, tr.longitude,
         f"{tr.name} HV",
         snap_km, result, props=props_hv,
-        centroids=centroids, force_node=force_node,
+        centroids=centroids, force_node=force_node, dc=False,
     )
 
     # LV side bus (slight offset)
@@ -2479,7 +2626,7 @@ def _create_transformer(
         state, tr.latitude + offset, tr.longitude + offset,
         f"{tr.name} LV",
         snap_km * 0.5, result, props=props_lv,
-        centroids=centroids, force_node=force_node,
+        centroids=centroids, force_node=force_node, dc=False,
     )
 
     if from_bus == to_bus:
@@ -2511,59 +2658,6 @@ def _create_transformer(
         longitude=tr.longitude,
     ))
     result.transformers_added += 1
-
-
-# ── Phase 6: Converter ──────────────────────────────────────────────
-
-
-def _create_converter(
-    state: GuiSystemState,
-    conv: GridFeature,
-    snap_km: float,
-    result: ParseResult,
-    centroids: dict,
-    force_node: int | None,
-) -> None:
-    """Create an AC/DC converter from a GridFeature."""
-    v = conv.voltage_kv if conv.voltage_kv > 0 else 0.0   # 0: inferred later
-
-    # AC side bus
-    props_ac = {"voltage_kv": v, "current_type": "AC"}
-    node_idx, ac_bus = _ensure_bus_at(
-        state, conv.latitude, conv.longitude,
-        f"{conv.name} AC",
-        snap_km, result, props=props_ac,
-        centroids=centroids, force_node=force_node,
-    )
-
-    # DC side bus (slight offset)
-    offset = 0.0003
-    props_dc = {"voltage_kv": v, "current_type": "DC"}
-    _, dc_bus = _ensure_bus_at(
-        state, conv.latitude + offset, conv.longitude + offset,
-        f"{conv.name} DC",
-        snap_km * 0.5, result, props=props_dc,
-        centroids=centroids, force_node=force_node,
-    )
-
-    if ac_bus == dc_bus:
-        result.warnings.append(_tr("grid_builder.report_converter_selfloop",
-                                   name=conv.name, bus=ac_bus))
-        return
-
-    cap = conv.capacity_mw if conv.capacity_mw > 0 else 100.0
-
-    state.acdc_converters.append(GuiACDCConverter(
-        name=conv.name,
-        from_bus=ac_bus,
-        to_bus=dc_bus,
-        from_voltage_kv=v,
-        dc_voltage_kv=v,
-        rated_power_mva=cap,
-        latitude=conv.latitude,
-        longitude=conv.longitude,
-    ))
-    result.acdc_converters_added += 1
 
 
 # ── Phase 7: Fuel Entry ────────────────────────────────────────────

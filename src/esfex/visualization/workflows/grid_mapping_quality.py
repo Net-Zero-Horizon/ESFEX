@@ -864,10 +864,14 @@ def delivery_buses(state, buses: list) -> list:
     is one feeder, not the node's supply: Puerto Rico's Caguas had its
     127 MW peak on a 13.2 kV bus fed by two 9 MW lines, beside its 38 kV
     bus behind a 900 MVA 115/38 kV transformer. A node without a transformer
-    delivers at the lowest voltage of those buses. Returns ``buses`` itself
-    when none qualifies.
+    delivers at the lowest voltage of those buses. A DC bus is a point of a
+    link and takes no demand while the node has an AC bus. Returns ``buses``
+    itself when none qualifies.
     """
+    from esfex.visualization.data.gui_model import is_dc
     from esfex.visualization.workflows.grid_mapping_fetchers import _normalize_voltage_kv
+
+    buses = [b for b in buses if not is_dc(b)] or list(buses)
 
     ids = {b.bus_id for b in buses}
     on_lines = {bid for ln in (getattr(state, "transmission_lines", None) or [])
