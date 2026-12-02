@@ -2929,6 +2929,47 @@ def apply_topology_suggestion(
     return changed
 
 
+def _unit_mw(unit) -> float:
+    """Rated power of a generator, battery or electrolyzer, in MW."""
+    return float(getattr(unit, "rated_power", 0.0) or 0.0)
+
+
+def _nearest_kept_bus_finder(state, drop_buses: set):
+    """A function giving, for a unit on a dropped bus, the nearest bus that
+    stays and its distance in km (``None`` when no bus stays).
+
+    The distance runs from the unit's own position, or from its bus when the
+    unit has none. Kept buses at the same distance (to the metre) are the
+    levels of one place: the voltage nearest the unit's bus wins, the higher
+    on a tie.
+    """
+    import numpy as np
+
+    kept = [(bid, b) for bid, b in state.buses.items() if bid not in drop_buses]
+    if not kept:
+        return lambda unit: None
+    lat = np.radians([float(b.latitude or 0.0) for _, b in kept])
+    lng = np.radians([float(b.longitude or 0.0) for _, b in kept])
+    kv = np.array([float(b.voltage_kv or 0.0) for _, b in kept])
+
+    def nearest(unit):
+        own = state.buses.get(getattr(unit, "bus", None))
+        u_lat = float(getattr(unit, "latitude", 0.0) or 0.0)
+        u_lng = float(getattr(unit, "longitude", 0.0) or 0.0)
+        if not (u_lat or u_lng) and own is not None:
+            u_lat, u_lng = float(own.latitude or 0.0), float(own.longitude or 0.0)
+        u_kv = float(own.voltage_kv or 0.0) if own is not None else 0.0
+        p1, l1 = np.radians(u_lat), np.radians(u_lng)
+        a = (np.sin((lat - p1) / 2) ** 2
+             + np.cos(p1) * np.cos(lat) * np.sin((lng - l1) / 2) ** 2)
+        km = 2 * 6371.0 * np.arcsin(np.sqrt(np.clip(a, 0.0, 1.0)))
+        here = np.flatnonzero(np.round(km, 3) == np.round(km.min(), 3))
+        best = min(here, key=lambda i: (abs(kv[i] - u_kv), -kv[i]))
+        return kept[best][0], float(km[best])
+
+    return nearest
+
+
 def drop_isolated_components(
     state,
     min_buses: int = 2,
@@ -2947,18 +2988,29 @@ def drop_isolated_components(
         island grid (e.g. an actual physical island) isn't deleted by
         accident if the whole network is small.
       * Components with fewer than ``min_buses`` buses are dropped in
-        full. Equipment anchored at dropped buses is removed too.
+        full.
+      * The generators, batteries and electrolyzers of a dropped component
+        move to the nearest bus the network keeps, at any distance: the
+        plant exists, the data lacks its connection. PyPSA-Eur and
+        PyPSA-Earth likewise give every plant to the nearest bus of the
+        network they keep. Among kept buses at one place (the levels of a
+        reduced node) the unit takes the voltage nearest its own, the higher
+        on a tie, as a level off the network does in
+        :func:`reduce_to_node_mesh`. Units are removed only when no bus is
+        kept.
       * ``min_buses=1`` drops only zero-edge orphans; ``2`` drops
         single-bus islands; raise to be more aggressive.
 
     Returns a dict with counts: ``{"buses", "lines", "transformers",
-    "converters", "generators", "batteries", "electrolyzers"}``.
+    "converters", "generators", "batteries", "electrolyzers"}`` (units
+    removed), and ``"_moved"``: one text per unit moved,
+    ``"name (MW) → bus (km)"``.
     """
     counts = {
         "buses": 0, "lines": 0, "transformers": 0, "converters": 0,
         "generators": 0, "batteries": 0, "electrolyzers": 0,
         "_components_total": 0, "_components_dropped": 0,
-        "_largest_size": 0, "_top_sizes": [],
+        "_largest_size": 0, "_top_sizes": [], "_moved": [],
     }
     if not state.buses:
         return counts
@@ -2992,27 +3044,32 @@ def drop_isolated_components(
     if not drop_buses:
         return counts
 
-    # Equipment first (so the bus removal helper doesn't try to
-    # re-anchor them onto a sibling that's also being deleted).
-    for gid in [
-        g for g, gen in state.generators.items()
-        if gen.bus in drop_buses
-    ]:
-        state.generators.pop(gid, None)
-        counts["generators"] += 1
-    for bid_eq in [
-        b for b, bat in state.batteries.items()
-        if bat.bus in drop_buses
-    ]:
-        state.batteries.pop(bid_eq, None)
-        counts["batteries"] += 1
-    if hasattr(state, "electrolyzers"):
-        for eid in [
-            e for e, el in state.electrolyzers.items()
-            if getattr(el, "bus", None) in drop_buses
-        ]:
-            state.electrolyzers.pop(eid, None)
-            counts["electrolyzers"] += 1
+    # Equipment first: it moves to the network that stays (see the
+    # docstring), before the buses it stands on go.
+    nearest_kept = _nearest_kept_bus_finder(state, drop_buses)
+    for key, units in (("generators", state.generators),
+                       ("batteries", state.batteries),
+                       ("electrolyzers", getattr(state, "electrolyzers", None))):
+        if not units:
+            continue
+        for uid in [u for u, unit in units.items()
+                    if getattr(unit, "bus", None) in drop_buses]:
+            unit = units[uid]
+            target = nearest_kept(unit)
+            if target is None:
+                units.pop(uid, None)
+                counts[key] += 1
+                continue
+            bid, km = target
+            bus = state.buses[bid]
+            unit.bus = bid
+            if hasattr(unit, "node"):
+                unit.node = bus.parent_node
+            if hasattr(unit, "frequency_hz") and bus.frequency_hz:
+                unit.frequency_hz = bus.frequency_hz
+            label = getattr(unit, "name", "") or uid
+            counts["_moved"].append(
+                f"{label} ({_unit_mw(unit):,.1f} MW) → {bus.name or bid} ({km:.1f} km)")
 
     # Lines touching the dropped subgraph
     n_lines_before = len(state.transmission_lines)

@@ -884,22 +884,18 @@ def build_grid_from_features(
     # ── Generation islands ────────────────────────────────────────────────
     # A plant whose connection line OSM does not map stays on a bus of its
     # own (or on a substation without lines) that no line reaches, and the
-    # isolated-component clean-up drops it with its generation. Within
-    # _GENERATION_ISLAND_REACH_KM of the network its units join the nearest
-    # bus of a component with lines, as a substation without lines does
-    # (Phase 8.3); the report names each.
+    # isolated-component clean-up would take it away. Its units join the
+    # nearest bus of a component with lines, as a substation without lines
+    # does (Phase 8.3); the report names each with the distance.
     try:
-        joined, far = _join_generation_islands(model.state)
+        with_bus = {b.parent_node for b in model.state.buses.values()}
+        joined = _join_generation_islands(model.state)
+        result.emptied_nodes |= with_bus - {
+            b.parent_node for b in model.state.buses.values()}
         if joined:
             result.warnings.append(_tr(
                 "grid_builder.report_generation_islands_joined", count=len(joined),
-                km=f"{_GENERATION_ISLAND_REACH_KM:g}",
                 names="; ".join(joined[:20]) + (" …" if len(joined) > 20 else "")))
-        if far:
-            result.warnings.append(_tr(
-                "grid_builder.report_generation_islands_far", count=len(far),
-                km=f"{_GENERATION_ISLAND_REACH_KM:g}",
-                names="; ".join(far[:20]) + (" …" if len(far) > 20 else "")))
     except Exception as exc:
         result.warnings.append(_tr(
             "grid_builder.report_generation_islands_error", error=exc))
@@ -996,29 +992,22 @@ def _join_lineless_substations(state, result, groups, snap_km: float,
     return joined
 
 
-# How far a plant that no line reaches may be from the network to join it
-# (_join_generation_islands). Plants whose connection OSM does not map sit a
-# few km from the nearest substation with lines; one farther away is more
-# likely misplaced by its source, or across the sea.
-_GENERATION_ISLAND_REACH_KM = 10.0
-
-
-def _join_generation_islands(state, reach_km: float = None):
+def _join_generation_islands(state) -> list[str]:
     """Move the units of each generation island to the network.
 
     A generation island is a connected component (lines, transformers,
     converters) with no transmission line whose buses carry only generators,
     batteries or electrolyzers. Its units go to the nearest bus of a
-    component with lines when that bus is within *reach_km*
-    (``_GENERATION_ISLAND_REACH_KM``), and its buses and transformers are
-    removed; no line is added. Returns ``(joined, far)``: one text per island,
-    ``"name (MW) → bus (km)"``, for those joined and those out of reach.
+    component with lines, at any distance, and its buses and transformers
+    are removed; no line is added. The plant exists and the data lacks its
+    connection: PyPSA-Eur and PyPSA-Earth likewise give every plant to the
+    nearest bus of the network, with no distance bound inside the country.
+    Returns one text per island, ``"name (MW) → bus (km)"``.
     """
     from collections import defaultdict
 
     from esfex.visualization.data.geo_asset_parser import _haversine_km
 
-    reach_km = _GENERATION_ISLAND_REACH_KM if reach_km is None else reach_km
     buses = state.buses
     adj: dict = defaultdict(set)
     line_buses: set = set()
@@ -1052,7 +1041,7 @@ def _join_generation_islands(state, reach_km: float = None):
     grid_comps = {comp_of[x] for x in line_buses if x in comp_of}
     grid = [b for b in buses if comp_of[b] in grid_comps]
     if not grid:
-        return [], []
+        return []
 
     units = [(coll, u) for coll in ("generators", "batteries", "electrolyzers")
              for u in (getattr(state, coll, None) or {}).values()]
@@ -1067,7 +1056,7 @@ def _join_generation_islands(state, reach_km: float = None):
     def mw(u):
         return float(getattr(u, "rated_power", 0) or 0) * int(getattr(u, "num_units", 1) or 1)
 
-    joined, far = [], []
+    joined: list[str] = []
     remove: set = set()
     for members in comps:
         mem = set(members)
@@ -1091,11 +1080,8 @@ def _join_generation_islands(state, reach_km: float = None):
             label += f" and {len(here) - 1} more"
         total = sum(mw(u) for _, u in here)
         dist, tid = best
-        text = f"{label} ({total:,.1f} MW) → {buses[tid].name or tid} ({dist:.1f} km)"
-        if dist > reach_km:
-            far.append(text)
-            continue
-        joined.append(text)
+        joined.append(
+            f"{label} ({total:,.1f} MW) → {buses[tid].name or tid} ({dist:.1f} km)")
         target = buses[tid]
         for _, u in here:
             u.bus = tid
@@ -1109,7 +1095,7 @@ def _join_generation_islands(state, reach_km: float = None):
                                     if ln.from_bus not in remove and ln.to_bus not in remove]
         for bid in remove:
             buses.pop(bid, None)
-    return joined, far
+    return joined
 
 
 def _unused_buses(state) -> set:

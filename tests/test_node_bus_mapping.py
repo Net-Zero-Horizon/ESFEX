@@ -418,3 +418,57 @@ def test_split_node_shares_its_demand_between_the_two_sides():
     for node, share in per_node.items():
         assert share == pytest.approx(1.0), (
             f"node {node} carries {share} of its own demand")
+
+
+def test_a_build_keeps_the_plants_of_what_it_drops():
+    """The reduced build keeps every plant: one alone in a node goes to the
+    nearest bus and its node is pruned; one on a 69 kV piece that lies inside
+    a single node (and so becomes a bus without lines) goes to the nearest bus
+    the network keeps."""
+    pytest.importorskip("PySide6")
+    from esfex.visualization.data.gui_model import GuiModel
+    from esfex.visualization.workflows.grid_mapping_build_worker import (
+        BuildParams,
+        GridBuildWorker,
+    )
+    from esfex.visualization.workflows.grid_mapping_fetchers import GridFeature
+
+    def feat(ftype, name, lat=0.0, lng=0.0, **kw):
+        return GridFeature(source="osm", feature_type=ftype, name=name,
+                           latitude=lat, longitude=lng, **kw)
+
+    a, b = (18.0, -77.0), (18.0, -76.5)          # the network: A-B at 138 kV
+    c, d = (18.30, -76.02), (18.30, -75.98)      # a 69 kV piece inside node East
+    feats = [
+        feat("substation", "A", *a, voltage_kv=138.0, frequency_hz=50.0),
+        feat("substation", "B", *b, voltage_kv=138.0, frequency_hz=50.0),
+        feat("line", "A-B", voltage_kv=138.0, line_coords=[a, b]),
+        feat("substation", "C", *c, voltage_kv=69.0, frequency_hz=50.0),
+        feat("substation", "D", *d, voltage_kv=69.0, frequency_hz=50.0),
+        feat("line", "C-D", voltage_kv=69.0, line_coords=[c, d]),
+        feat("generator", "Bay", c[0] + 0.0001, c[1], capacity_mw=300.0,
+             fuel="oil", frequency_hz=50.0),
+        feat("generator", "Hill", 18.6, -77.0, capacity_mw=90.0, fuel="hydro",
+             gen_type="Renewable", frequency_hz=50.0),
+    ]
+    model = GuiModel()
+    params = BuildParams(
+        node_positions=[(a[0], a[1], "West"), (b[0], b[1], "Mid"),
+                        (18.30, -76.0, "East"), (18.6, -77.0, "North")],
+        n_clusters=4, criterion_used="test", features=feats,
+        config={"bus_strategy": "per_voltage", "snap_threshold_km": 5.0},
+        station_radius_km=1.0, simplify_level=2, min_component=2,
+        gen_availability=False, use_weather=False, cfg_path=None,
+    )
+    model.blockSignals(True)
+    out = GridBuildWorker(model, params)._run()
+    model.blockSignals(False)
+
+    st = model.state
+    assert [n.name for n in st.nodes] == ["West", "Mid"]
+    by_name = {g.name: g for g in st.generators.values()}
+    assert sum(g.rated_power for g in by_name.values()) == pytest.approx(390.0)
+    assert st.nodes[st.buses[by_name["Bay"].bus].parent_node].name == "Mid"
+    assert st.nodes[st.buses[by_name["Hill"].bus].parent_node].name == "West"
+    assert all(g.node == st.buses[g.bus].parent_node for g in by_name.values())
+    assert "Bay (300.0 MW)" in out["island_summary"]

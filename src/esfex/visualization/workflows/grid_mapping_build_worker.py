@@ -178,13 +178,14 @@ class GridBuildWorker(QThread):
 
             # ── Drop isolated debris components ──
             self.progress.emit(tr("grid_builder.progress_dropping_isolated"))
-            # Which nodes have an electrical presence BEFORE the drop. Only
-            # nodes the drop *empties* may be pruned below; a node that never
+            # Which nodes have an electrical presence BEFORE the drop, or had
+            # one until the build moved their plants to the network. Only
+            # nodes the build *empties* may be pruned below; a node that never
             # had a bus is user scaffolding (e.g. a build with no features)
             # and must survive.
             nodes_with_bus_before = {
                 b.parent_node for b in model.state.buses.values()
-            }
+            } | set(getattr(result, "emptied_nodes", ()))
             counts = self._timed(tr("grid_builder.report_phase_drop_isolated"),
                                   lambda: drop_isolated_components(
                                       model.state, min_buses=p.min_component,
@@ -214,6 +215,13 @@ class GridBuildWorker(QThread):
                     converters=counts["converters"],
                     generators=counts["generators"],
                     batteries=counts["batteries"]))
+            # Their plants stay in the model, on the nearest bus that is kept
+            moved = counts.get("_moved") or []
+            if moved:
+                island_lines.append("→ " + tr(
+                    "grid_builder.report_units_moved", count=len(moved),
+                    names="; ".join(moved[:20])
+                    + (" …" if len(moved) > 20 else "")))
 
             # ── Restore the "every node has a bus" invariant ──
             # A node is a geographic aggregation; a bus is its electrical
@@ -228,7 +236,7 @@ class GridBuildWorker(QThread):
             # 70 % of generation capacity onto the wrong bus and shed 34 % of
             # the load). Prune those nodes so the two stay consistent.
             #
-            # Only nodes the drop EMPTIED are pruned. A node that never had a
+            # Only nodes the build EMPTIED are pruned. A node that never had a
             # bus is not debris — it is the user's own scaffolding (nodes are
             # created before any equipment is placed on them), and deleting it
             # would silently undo their work.
