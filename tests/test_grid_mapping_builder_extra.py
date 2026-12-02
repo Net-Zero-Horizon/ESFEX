@@ -2617,7 +2617,10 @@ class TestVoltagesFromTheData:
         assert isle and {b.voltage_kv for b in isle} == {34.5}
         assert [l.voltage_kv for l in st.transmission_lines] == [110.0]
         (g,) = st.generators.values()
-        assert st.buses[g.bus].latitude < 22.0       # not moved to the mainland
+        # The island has no line with a voltage, so no network of its own:
+        # its plant joins the nearest bus of the network, on the mainland
+        assert st.buses[g.bus].name == "S1"
+        assert any("Plant (40.0 MW) → S1" in w for w in res.warnings)
         rules = {d["rule"] for d in res.voltage_decisions}
         assert "isolated_mv" in rules
         text = res.summary()
@@ -2751,10 +2754,10 @@ class TestSubstationsKeepTheirBus:
 
 
 class TestGenerationIslands:
-    """A plant no line reaches joins the nearest bus of the network within
-    _GENERATION_ISLAND_REACH_KM instead of being dropped with its generation;
-    a farther one is left out and named; an island with its own lines is
-    not touched."""
+    """A plant no line reaches joins the nearest bus of the network, at any
+    distance, instead of being dropped with its generation, and the report
+    names it; a node it leaves without a bus is reported; an island with its
+    own lines is not touched."""
 
     # Two 69 kV substations 20 km apart joined by a line, at latitude 18
     A, B = (18.0, -77.0), (18.0, -76.811)
@@ -2786,12 +2789,29 @@ class TestGenerationIslands:
         assert any("Farm (50.0 MW) → A (7.0 km)" in w for w in result.warnings)
         assert not any(b.name.startswith("Farm") for b in st.buses.values())
 
-    def test_a_plant_farther_than_the_reach_is_left_and_named(self):
+    def test_a_plant_22_km_away_joins_too(self):
         st, result = self._build([self._plant("Remote", 18.2, -77.0)])
         g = next(g for g in st.generators.values() if g.name == "Remote")
-        assert st.buses[g.bus].name not in ("A", "B")
-        assert any("Remote (50.0 MW) → A (22.2 km)" in w and "10 km" in w
-                   for w in result.warnings)
+        assert st.buses[g.bus].name == "A"
+        assert any("Remote (50.0 MW) → A (22.2 km)" in w for w in result.warnings)
+        assert not any(b.name.startswith("Remote") for b in st.buses.values())
+
+    def test_the_node_a_plant_leaves_without_a_bus_is_reported(self):
+        st = GuiSystemState(name="S")
+        st.nodes = [GuiNode(index=0, name="N0", centroid_lat=18.0, centroid_lng=-76.9),
+                    GuiNode(index=1, name="N1", centroid_lat=18.5, centroid_lng=-77.0)]
+        feats = [
+            _feat("substation", "A", *self.A, voltage_kv=69.0, frequency_hz=50.0),
+            _feat("substation", "B", *self.B, voltage_kv=69.0, frequency_hz=50.0),
+            _feat("line", "A-B", voltage_kv=69.0, line_coords=[self.A, self.B]),
+            self._plant("Remote", 18.5, -77.0),
+        ]
+        result = gmb.build_grid_from_features(MockGuiModel(st), feats,
+                                              snap_threshold_km=5.0,
+                                              station_radius_km=1.0)
+        g = next(g for g in st.generators.values() if g.name == "Remote")
+        assert st.buses[g.bus].parent_node == 0 and g.node == 0
+        assert result.emptied_nodes == {1}
 
     def test_an_island_with_its_own_line_is_kept(self):
         c, d = (18.06, -77.0), (18.06, -76.98)

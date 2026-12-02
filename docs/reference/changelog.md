@@ -176,10 +176,23 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
 - **Grid Builder: a plant whose connection is not in the data stays in the
   network.** A plant that no line reaches (its connection line is not
   mapped) sat on a bus of its own, and the isolated-component clean-up
-  dropped it with its generation. Its units now move to the nearest bus of
-  the network within 10 km, without adding a line, and the build report
-  names each with its MW and the distance; a plant farther away is left
-  out and named too.
+  dropped it with its generation. So did a plant on a piece of network the
+  clean-up drops: a 69 kV piece that lies inside one node becomes a bus
+  without lines when the network is reduced. PyPSA-Eur and PyPSA-Earth
+  give every plant to the nearest bus of the network they keep, with no
+  distance bound inside the country, and the Grid Builder now does the
+  same. The units of a plant no line reaches move to the nearest bus of a
+  component with lines, and the generators, batteries and electrolyzers of
+  a dropped component move to the nearest bus that is kept (among the
+  voltage levels of a reduced node, the level nearest their own). No line
+  is added, the build report names each unit with its MW and the distance,
+  and a node the move leaves without a bus is pruned like one the clean-up
+  empties. From the plants in the data, the build of the Dominican
+  Republic kept 5,253 of 6,281 MW and Jamaica's 797 of 1,098 MW (Hunts
+  Bay, 296.5 MW, 8 km from the network that is kept), Cuba's 6,391 of
+  6,459 MW; each now keeps all of it. `drop_isolated_components` returns
+  the moves under `"_moved"`, and `ParseResult.emptied_nodes` holds the
+  nodes a build left without a bus.
 
 - **A saved project keeps relative paths to its own files.** A demand or
   availability file inside the project's folder was saved with its
