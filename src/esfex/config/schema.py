@@ -640,6 +640,12 @@ VARIABLE_RENEWABLE_FUELS = frozenset({
 HYDRO_FUELS = frozenset({"water", "hydro", "runofriver"})
 
 
+def _fuel_key(fuel) -> str:
+    """A fuel as the sets above spell it: lower case, without spaces,
+    ``_`` or ``-``."""
+    return "".join(str(fuel or "").lower().split()).replace("_", "").replace("-", "")
+
+
 def is_variable_renewable(unit_type, fuel, reservoir_capacity: float = 0.0) -> bool:
     """Whether a unit is a variable renewable at a node: type ``Renewable``
     and a fuel-less resource whose output follows its availability profile
@@ -653,16 +659,22 @@ def is_variable_renewable(unit_type, fuel, reservoir_capacity: float = 0.0) -> b
     """
     if canonical_unit_type(unit_type) != "Renewable":
         return False
-    key = "".join(str(fuel or "").lower().split()).replace("_", "").replace("-", "")
+    key = _fuel_key(fuel)
     if key in VARIABLE_RENEWABLE_FUELS:
         return True
     return key in HYDRO_FUELS and not (reservoir_capacity or 0.0) > 0
 
 
 def is_committed_unit(unit_type, fuel, reservoir_capacity=None) -> bool:
-    """Whether a generator is committed in unit commitment at any node:
-    it is not a variable renewable at one of them at least
-    (``reservoir_capacity`` per node, or none)."""
+    """Whether a generator is committed in unit commitment at any node
+    (on/off status, start-ups, minimum stable output, minimum up and down
+    times): it is not a variable renewable at one of them at least
+    (``reservoir_capacity`` per node, or none) and it is not hydro.
+    Reservoir hydro is dispatchable and holds reserve, with no on/off
+    decision, as in GenX and PyPSA-Eur. Mirrors ``is_committed`` in the
+    Julia model."""
+    if _fuel_key(fuel) in HYDRO_FUELS:
+        return False
     res = list(reservoir_capacity or []) or [0.0]
     return any(not is_variable_renewable(unit_type, fuel, r) for r in res)
 

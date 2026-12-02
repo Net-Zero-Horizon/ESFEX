@@ -2778,6 +2778,67 @@ import Ipopt
             end
         end
 
+        @testset "reservoir hydro is dispatchable with no on/off decision" begin
+            # 40 MW of hydro with 5 MW of inflow and a 10 MWh reservoir, half
+            # full: it never has the water for its 50 % minimum (20 MW). As a
+            # committed unit it could only stay off and spill its 20 MWh
+            # (a status that costs nothing was also a tie the branch and
+            # bound did not close: 590 s instead of 6 s for the Dominican
+            # Republic). It has no status: it generates what its water
+            # gives and holds reserve as a unit that is online.
+            @test !ESFEX.is_committed(ESFEX.with_fields(
+                mkgen("U", "Renewable", "Water", [10.0], [0.0], ones(1, 1); nb = 1, H = 1);
+                reservoir_capacity = [100.0]), 1)
+            @test ESFEX.is_committed(
+                mkgen("U", "Renewable", "Biomass", [10.0], [0.0], ones(1, 1); nb = 1, H = 1), 1)
+            bus = BusData(1, 1, 220.0, 50.0, "AC", "slack", "mixed", 1.0)
+            net = NetworkConfig(1, 1, [bus], [1], zeros(1, 1), zeros(1, 1),
+                                100.0, 0.4, 220.0, 0.5, 1, [0.0], [0.0],
+                                TransmissionLineData[], TransformerData[],
+                                ACDCConverterData[], FrequencyConverterData[], 0.1)
+            H = 4
+            hydro = ESFEX.with_fields(
+                mkgen("Hydro", "Renewable", "Water", [40.0], [0.0], ones(H, 1); nb = 1, H = H);
+                min_power = [0.5], start_up_cost = [1.0], reservable = true,
+                reservoir_capacity = [10.0], reservoir_initial_level = [0.5],
+                reservoir_min_level = [0.0], reservoir_max_level = [1.0],
+                reservoir_inflow = fill(5.0, H, 1), reservoir_turbine_efficiency = [1.0],
+                reservoir_evaporation_rate = [0.0], reservoir_pump_capacity = [0.0],
+                reservoir_pump_efficiency = [1.0], reservoir_spillage_allowed = true)
+            gas = ESFEX.with_fields(
+                mkgen("Gas", "Non-renewable", "Gas", [100.0], [5.0e-5], ones(H, 1);
+                      nb = 1, H = H);
+                min_power = [0.0], start_up_cost = [0.0], reservable = false)
+            input = PowerSystemInput(
+                name = "hydro", year = 2025, network = net, generators = [hydro, gas],
+                batteries = BatteryConfig[], demand = fill(30.0, H, 1),
+                temporal = TemporalConfig(H, 1, H, 0, H, H, 1, 1, 1),
+                reserve_static_requirement = Dict(1 => 10.0),
+                reserve_static_default_ratio = 0.0, loss_of_reserve_static = 1.0,
+                loss_of_load_penalty = 100.0, curtailment_cost = 1.0e-6,
+                mode = "unit_commitment", solver_name = "highs", verbose = false)
+            model, vars = create_power_system(input)
+            optimize!(model)
+            @test string(termination_status(model)) == "OPTIMAL"
+            res = extract_solution(model, vars, input)
+            # Only gas has a status and start-ups
+            @test count(v -> startswith(name(v), "gen_status"), all_variables(model)) == H
+            @test count(v -> startswith(name(v), "gen_startup"), all_variables(model)) == H
+            @test all(iszero, res.gen_status[1, 1, :]) && all(iszero, res.gen_startup[1, 1, :])
+            # All its water is generated, below the minimum of a committed
+            # unit: the 20 MWh of inflow and the 5 % the level may end below
+            # its start (soc_end_tolerance, 0.25 MWh)
+            out = res.gen_output[1, 1, :]
+            @test sum(out) ≈ 20.0 + 5.0 * input.soc_end_tolerance atol = 1e-6
+            @test input.soc_end_tolerance < 0.5
+            @test maximum(out) < 20.0 - 1e-6
+            @test sum(value.(vars.reservoir_spillage[1, 1, :])) ≈ 0.0 atol = 1e-6
+            # Its headroom covers the reserve (gas is not reservable), and
+            # its start-up cost is never paid
+            @test sum(value.(vars.reserve_static_loss)) ≈ 0.0 atol = 1e-6
+            @test res.cost_breakdown.startup_cost ≈ 0.0 atol = 1e-9
+        end
+
         @testset "min up/down times are hours, not steps" begin
             # 4 h minimum at 2-h steps spans 2 steps: at t=4 only τ = 3, 4.
             H = 4
