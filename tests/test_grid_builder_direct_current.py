@@ -34,6 +34,7 @@ from esfex.visualization.workflows.grid_mapping_fetchers import (  # noqa: E402
 )
 from esfex.visualization.workflows.grid_mapping_quality import (  # noqa: E402
     delivery_buses,
+    estimate_dc_line_capacity_mw,
     estimate_line_capacity_mw,
 )
 
@@ -181,9 +182,35 @@ class TestDirectCurrentLink:
 
     def test_the_converter_is_rated_as_the_lines_it_serves(self):
         st, _ = _built_link()
-        one = estimate_line_capacity_mw(250.0, 1)
+        one = estimate_dc_line_capacity_mw(250.0, 1)
         assert [c.rated_power_mva for c in st.acdc_converters] == [
             pytest.approx(one)] * 2
+
+    def test_a_dc_line_without_a_rating_takes_the_dc_estimate(self):
+        # V × 1.638 kA per circuit (PyPSA-Earth's DC line type), not the
+        # estimate of an AC line of its voltage, three times as much
+        assert estimate_dc_line_capacity_mw(250.0, 1) == pytest.approx(409.5)
+        assert estimate_dc_line_capacity_mw(250.0, 2) == pytest.approx(819.0)
+        assert estimate_dc_line_capacity_mw(500.0, 2) == pytest.approx(1638.0)
+        assert estimate_dc_line_capacity_mw(0.0, 2) == 0.0
+        assert estimate_line_capacity_mw(250.0, 1) > 1.8 * 409.5
+        st, _ = _built_link()
+        for ln in st.transmission_lines:
+            if is_dc(ln):
+                assert ln.capacity_mw == pytest.approx(
+                    409.5 * ln.num_circuits)
+
+    def test_a_rated_dc_line_keeps_its_rating(self):
+        m = _model([("North", 41.93, 140.66), ("Mid", 41.45, 140.90),
+                    ("South", 40.80, 141.20)])
+        feats = _link_features()
+        for f in feats:
+            if f.feature_type == "line" and f.current_type == "DC":
+                f.capacity_mw = 300.0
+        gmb.build_grid_from_features(m, feats, station_radius_km=1.0)
+        dc = [ln for ln in m.state.transmission_lines if is_dc(ln)]
+        assert dc and all(
+            ln.capacity_mw == pytest.approx(300.0 * ln.num_circuits) for ln in dc)
 
     def test_a_rating_in_the_data_wins(self):
         m = _model([("North", 41.93, 140.66), ("Mid", 41.45, 140.90),
@@ -266,7 +293,7 @@ class TestDirectCurrentReduction:
         assert is_dc(a) and is_dc(b)
         assert {node[a.parent_node], node[b.parent_node]} == {"North", "South"}
         # the smallest capacity and circuit count of its parts, their length
-        assert link.capacity_mw == pytest.approx(estimate_line_capacity_mw(250.0, 1))
+        assert link.capacity_mw == pytest.approx(estimate_dc_line_capacity_mw(250.0, 1))
         assert link.num_circuits == 1
         assert link.length_km == pytest.approx(full)
         assert len(link.waypoints) == 4          # the landings stay on the map

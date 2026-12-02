@@ -222,8 +222,20 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
   of their eight ends, and Hokkaido (170 buses) is a synchronous area of
   its own, joined to Honshu by two of them; the five Caribbean systems of
   the accuracy bench, which have no DC line, build the same network as
-  before. The capacity of a DC line without a `rating` is still the
-  estimate of an AC line of its voltage.
+  before.
+- **Grid Builder: a DC line without a rating takes a DC estimate.** A DC
+  line whose data give no `rating` took the thermal estimate of an AC line
+  of its voltage (√3 × V × I of the AC line type × 0.9 per circuit), about
+  three times what a link of that voltage carries: Japan's four links,
+  none of which has a `rating` in OpenStreetMap, added up to 10,288 MW for
+  the 3,200 MW they are built for (Hokkaido–Honshu 600, Hokuto–Imabetsu
+  300, Kii Channel 1,400, Hida–Shinano 900). It now takes V × 1.638 kA per
+  circuit, which is how PyPSA-Earth rates a DC line in its line mode
+  (`i_nom × v_nom × num_parallel` of PyPSA's "HVDC XLPE 1000" type):
+  819, 410, 1,638 and 655 MW, 3,522 MW in all. A `rating` in the data
+  still wins, and the converters at the ends of a link follow its lines.
+  The Kii Channel link stays above its 1,400 MW because OpenStreetMap
+  tags it at the 500 kV it was designed for, not the 250 kV it runs at.
 - **A saved project keeps relative paths to its own files.** A demand or
   availability file inside the project's folder was saved with its
   absolute path (the Grid Builder writes them so), and the project could

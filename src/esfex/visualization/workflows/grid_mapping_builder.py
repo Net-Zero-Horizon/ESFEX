@@ -49,6 +49,7 @@ from esfex.visualization.i18n import tr as _tr  # ``tr`` names transformers here
 from esfex.visualization.workflows.grid_mapping_fetchers import GridFeature
 from esfex.visualization.workflows.grid_mapping_quality import (
     estimate_battery_efficiencies,
+    estimate_dc_line_capacity_mw,
     estimate_generator_defaults,
     estimate_line_capacity_mw,
     estimate_line_pu_params,
@@ -2116,9 +2117,13 @@ def _create_line(
 
     # Effective capacity: explicit OSM rating if present, else the thermal
     # rating of the nearest standard line type (consistent with the impedance
-    # derived from the same type, with the N-1 security derate applied).
+    # derived from the same type, with the N-1 security derate applied). A
+    # direct-current line has its own estimate: the AC one tripled it.
     if line.capacity_mw > 0:
         effective_cap = line.capacity_mw * max(1, line.num_circuits)
+    elif is_dc(line):
+        effective_cap = estimate_dc_line_capacity_mw(
+            v_line, line.num_circuits)
     else:
         effective_cap = estimate_line_capacity_mw(
             v_line, line.num_circuits)
