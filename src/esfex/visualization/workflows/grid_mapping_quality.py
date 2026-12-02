@@ -173,6 +173,30 @@ def estimate_line_capacity_mw(
     return s_per_circuit * _LINE_SECURITY_FACTOR * max(1, num_circuits)
 
 
+# Current rating (kA) of a direct-current circuit: that of PyPSA's
+# "HVDC XLPE 1000" line type, the one PyPSA-Earth gives every DC line.
+_DC_LINE_I_NOM_KA = 1.638
+
+
+def estimate_dc_line_capacity_mw(
+    voltage_kv: float,
+    num_circuits: int = 1,
+) -> float:
+    """Capacity (MW) of a direct-current line without a rating in the data.
+
+    ``V × I_nom`` per circuit, times the circuits: how PyPSA-Earth rates a
+    DC line (``_set_lines_s_nom_from_linetypes``: ``i_nom × v_nom ×
+    num_parallel``, with no factor of √3), with the current of the only DC
+    line type it uses. The estimate of an AC line of the same voltage gave
+    Japan's four links 10,288 MW for the 3,200 MW they are built for; this
+    one gives 3,522 MW.
+    """
+    v = float(voltage_kv or 0.0)
+    if v <= 0:
+        return 0.0
+    return v * _DC_LINE_I_NOM_KA * max(1, num_circuits)
+
+
 def system_base_mva(state) -> float:
     """The system's per-unit power base ``ac_power_flow.base_mva`` (100 MVA
     when unset), on which every estimated line and transformer impedance is
