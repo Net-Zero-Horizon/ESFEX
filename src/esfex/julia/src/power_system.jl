@@ -198,9 +198,11 @@ function create_power_system(input::PowerSystemInput; custom_constraints=nothing
         else
             # DCOPF path (default): "dcopf" or "dcopf_ac_verify"
             t_tb = time()
-            # Loss model: pwl_loss_segments > 0 → PWL, -1 → linear, 0 → lossless
+            # Loss model: pwl_loss_segments > 0 → PWL (by pwl_loss_tolerance_mw
+            # when > 0), -1 → linear, 0 → lossless
             transmission = with_loss_model(TransmissionDC(input.network),
-                input.pwl_loss_segments, input.network.s_base)
+                input.pwl_loss_segments, input.network.s_base;
+                tolerance_mw = input.pwl_loss_tolerance_mw)
             t_transmission_build = time() - t_tb
             # Add converter variables/constraints BEFORE DC constraints
             # so KCL can reference converter flow variables

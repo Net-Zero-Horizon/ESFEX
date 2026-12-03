@@ -612,21 +612,33 @@ def _py_nested_list_to_julia_vec_vec(jl: Any, nested: List[List], elem_type: str
     return outer
 
 
+# Most PWL loss segments of a line in the dispatch, whose segments are placed
+# by error tolerance (PyPSA's ``max_segments``)
+PWL_LOSS_MAX_SEGMENTS = 20
+
+
 def _pwl_segments_from_config(dc_config) -> int:
     """Map loss_model config to Julia pwl_loss_segments integer.
 
     Returns:
-        N > 0: PWL with N segments
+        N > 0: PWL, at most N segments per line, placed by
+            ``pwl_loss_tolerance_mw`` (``_pwl_tolerance_from_config``)
         -1: legacy linear loss model
         0: lossless (no losses)
     """
     model = getattr(dc_config, 'loss_model', 'pwl')
     if model == 'pwl':
-        return int(getattr(dc_config, 'pwl_loss_segments', 3))
+        return PWL_LOSS_MAX_SEGMENTS
     elif model == 'linear':
         return -1
     else:  # "none"
         return 0
+
+
+def _pwl_tolerance_from_config(dc_config) -> float:
+    """Error tolerance (MW) of the dispatch's PWL loss segments
+    (``pwl_loss_tolerance_mw``, 0.01 by default)."""
+    return float(getattr(dc_config, 'pwl_loss_tolerance_mw', 0.01))
 
 
 def _build_gen_q_limits(sys) -> "Any":
@@ -2211,6 +2223,7 @@ class PowerSystemAdapter:
             dynamic_reserve_contribution=float(getattr(sys, 'dynamic_reserve_contribution', 0.5)),
             # PWL transmission loss model
             pwl_loss_segments=_pwl_segments_from_config(sys.dc_power_flow),
+            pwl_loss_tolerance_mw=_pwl_tolerance_from_config(sys.dc_power_flow),
             # Rooftop solar generation (hours × nodes matrix, or nothing)
             rooftop_generation=py_to_julia_matrix(self.rooftop_generation) if self.rooftop_generation is not None else jl.seval("nothing"),
             # Bidding/offer curves (PWL cost decomposition)

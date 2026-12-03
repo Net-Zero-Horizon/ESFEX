@@ -43,7 +43,7 @@ def test_line_losses_reach_the_results_and_hdf5(tmp_path):
         "transmission_lines_geo": [TransmissionLineGeo(
             line_id="L", from_node=0, to_node=1, from_bus=0, to_bus=1, capacity_mw=200.0,
             reactance_pu=0.2, resistance_pu=0.1)],
-        "dc_power_flow": DCPowerFlowConfig(loss_model="pwl", pwl_loss_segments=8),
+        "dc_power_flow": DCPowerFlowConfig(loss_model="pwl"),
         "penalties": PenaltiesConfig(loss_of_load=10000.0)})
     cfg = _make_esfex_config(
         sysc, simulation_mode="economic_dispatch",
@@ -105,7 +105,7 @@ def _surplus_pv_config(tmp_path, mode):
         "transmission_lines_geo": [TransmissionLineGeo(
             line_id="L", from_node=0, to_node=1, from_bus=0, to_bus=1, capacity_mw=200.0,
             reactance_pu=0.2, resistance_pu=0.1)],
-        "dc_power_flow": DCPowerFlowConfig(loss_model="pwl", pwl_loss_segments=3),
+        "dc_power_flow": DCPowerFlowConfig(loss_model="pwl"),
         "penalties": PenaltiesConfig(loss_of_load=10000.0, curtailment_cost=20.0)})
     return _make_esfex_config(
         sysc, simulation_mode=mode,

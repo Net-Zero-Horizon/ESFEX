@@ -1931,6 +1931,79 @@ import Ipopt
             @test ESFEX.with_loss_model(t, 0, 100.0).pwl_losses === nothing
         end
 
+        @testset "loss segments placed by error tolerance" begin
+            # r p² with r = 1e-3 /MW (R = 0.1 p.u. on 100 MVA), 200 MW line:
+            # at 0.01 MW the first secant ends at 2√(0.01/1e-3) = 6.32 MW and
+            # each secant lies within the tolerance of the curve (equal widths)
+            # or within 10 % of it (widths growing with the flow)
+            r, fmax, tol = 1.0e-3, 200.0, 0.01
+            bp = ESFEX.loss_breakpoints(r, fmax, tol, 20)
+            @test bp[1] == 0.0 && bp[end] == fmax && issorted(bp)
+            @test bp[2] ≈ 2 * sqrt(tol / r)
+            @test bp[3] ≈ 2 * bp[2]                     # still at the absolute tolerance
+            curve(p) = r * p^2
+            for k in 1:length(bp) - 1
+                a, b = bp[k], bp[k + 1]
+                worst = r * (b - a)^2 / 4               # secant error at the middle
+                @test worst <= max(tol, 0.1 * curve((a + b) / 2)) * (1 + 1e-9) ||
+                      k == length(bp) - 1               # the last one stops at fmax
+            end
+            @test length(bp) - 1 == 7
+            # A line below the first breakpoint has one segment; the cap holds
+            @test ESFEX.loss_breakpoints(r, 5.0, tol, 20) == [0.0, 5.0]
+            capped = ESFEX.loss_breakpoints(r, fmax, tol, 3)
+            @test length(capped) == 4 && capped[end] == fmax
+
+            t = TransmissionDC(NetworkConfig(2, 2,
+                [BusData(1, 1, 220.0, 50.0, "AC", "slack", "mixed", 1.0),
+                 BusData(2, 2, 220.0, 50.0, "AC", "PQ", "load", 1.0)], [1, 2],
+                zeros(2, 2), zeros(2, 2), 100.0, 0.4, 220.0, 0.6, 1, [0.0, 0.0], [0.0, 0.0],
+                [TransmissionLineData("L12", 1, 2, 200.0, 0.2, 0.1, 0.0, 100.0, 220.0, 1, 50.0, "AC")],
+                TransformerData[], ACDCConverterData[], FrequencyConverterData[], 0.1))
+            pwl = ESFEX.with_loss_model(t, 20, 100.0; tolerance_mw = tol).pwl_losses
+            @test pwl.segment_widths[1] ≈ diff(bp)
+            @test issorted(pwl.slopes[1])
+            # Secants: exact at every breakpoint, the capacity included
+            @test sum(pwl.slopes[1] .* pwl.segment_widths[1]) ≈ curve(fmax)
+            @test pwl.num_segments == 7
+            # Without a tolerance: equal segments, as before (the master)
+            eq = ESFEX.with_loss_model(t, 3, 100.0).pwl_losses
+            @test eq.segment_widths[1] ≈ fill(fmax / 3, 3)
+
+            # 40 MW of load behind the line, the gas at the other end: the
+            # line loses r F² of its flow within 10 %
+            H = 2
+            gas = mkgen("Gas", "Non-renewable", "Gas", [300.0, 0.0], [3.0e-5, 0.0],
+                        ones(H, 2); nb = 2, H = H)
+            net = NetworkConfig(2, 2,
+                [BusData(1, 1, 220.0, 50.0, "AC", "slack", "mixed", 1.0),
+                 BusData(2, 2, 220.0, 50.0, "AC", "PQ", "load", 1.0)], [1, 2],
+                [0.0 200.0; 200.0 0.0], [0.0 100.0; 100.0 0.0],
+                100.0, 0.4, 220.0, 0.6, 1, [0.0, 0.0], [0.0, 0.0],
+                [TransmissionLineData("L12", 1, 2, 200.0, 0.2, 0.1, 0.0, 100.0, 220.0, 1, 50.0, "AC")],
+                TransformerData[], ACDCConverterData[], FrequencyConverterData[], 0.1)
+            function lost(tolerance, segments)
+                input = PowerSystemInput(
+                    name = "tol", year = 2025, network = net, generators = [gas],
+                    batteries = BatteryConfig[], demand = repeat([0.0 40.0], H, 1),
+                    temporal = TemporalConfig(H, 1, H, 0, H, H, 1, 1, 1),
+                    mode = "economic_dispatch", solver_name = "highs", verbose = false,
+                    pwl_loss_segments = segments, pwl_loss_tolerance_mw = tolerance)
+                model, vars = create_power_system(input)
+                optimize!(model)
+                @test string(termination_status(model)) == "OPTIMAL"
+                F = abs(value(vars.power_flow_by_line[1][1]))
+                return value(vars.line_losses[1][1]), F
+            end
+            loss, F = lost(tol, 20)
+            @test curve(F) - 1e-6 <= loss <= 1.1 * curve(F)
+            # Three equal segments of 66.7 MW: the first one's slope r·66.7
+            # loses r·66.7·F, 1.6 times r F² at about 41 MW
+            loss3, F3 = lost(0.0, 3)
+            @test loss3 ≈ r * (fmax / 3) * F3 rtol = 1e-6
+            @test loss3 > 1.5 * curve(F3)
+        end
+
         @testset "lines lose no more than the PWL loss of their flow" begin
             # 130 MW of PV at bus 1, 100 MW of load at bus 2, curtailment at
             # $20/MWh. The LP ran both flow directions (and the steep segments)

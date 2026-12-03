@@ -530,7 +530,7 @@ There is no `initial_re_penetration` key: the starting RE share is always comput
       voltage_level_kv: 220.0            # kV, for lines without voltage_kv
       slack_bus: 0                       # unless a bus has bus_type: slack
       loss_model: pwl                    # none | linear | pwl
-      pwl_loss_segments: 3
+      pwl_loss_tolerance_mw: 0.01        # MW, error of the dispatch's loss segments
       pwl_loss_segments_master: 2
 ```
 

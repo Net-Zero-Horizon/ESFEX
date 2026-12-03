@@ -31,14 +31,16 @@ hours_in_year(year::Int) = HOURS_STD_YEAR
 
 Pre-computed piecewise linear loss segments for transmission lines.
 
-Approximates quadratic losses P_loss(f) = g_l × f² using N linear segments.
+Approximates quadratic losses P_loss(f) = g_l × f² using linear segments (secants).
 For each line l and segment k, the marginal loss slope is m_k = g_l × (f_k + f_{k-1}).
-Convexity guarantees correct LP behavior without binary variables.
+Convexity guarantees correct LP behavior without binary variables. The lines
+may have different numbers of segments (breakpoints by error tolerance, see
+`compute_pwl_loss_segments`).
 """
 struct PWLLossSegments
-    num_segments::Int                       # N segments per line
-    segment_widths::Vector{Vector{Float64}} # [line][k] = Δf_k = f_max/N
-    slopes::Vector{Vector{Float64}}         # [line][k] = m_k = g_l × (2k-1) × Δf
+    num_segments::Int                       # most segments of a line
+    segment_widths::Vector{Vector{Float64}} # [line][k] = Δf_k = f_k - f_{k-1}
+    slopes::Vector{Vector{Float64}}         # [line][k] = m_k = g_l × (f_k + f_{k-1})
     conductances::Vector{Float64}           # [line] = g_l = R/(R²+X²)
 end
 
@@ -1323,7 +1325,10 @@ struct PowerSystemInput
     hours_per_year::Int
 
     # PWL loss model: 0=no losses, -1=linear legacy, N>0=PWL with N segments
+    # (equal, or at most N placed by pwl_loss_tolerance_mw when it is > 0)
     pwl_loss_segments::Int
+    # Error tolerance (MW) of the PWL loss segments; 0 = equal segments
+    pwl_loss_tolerance_mw::Float64
 
     # Bidding/offer cost curves: gen_index => Dict{bus_index => Vector{CostSegment}}
     # Only populated for generators whose curve changes their price (several
@@ -1448,6 +1453,9 @@ function PowerSystemInput(;
     hours_per_year::Int = hours_in_year(year),
     # PWL loss model: 0=no losses, -1=linear legacy, N>0=PWL with N segments
     pwl_loss_segments::Int = 3,
+    # Error tolerance (MW) of the PWL loss segments (the dispatch's
+    # `pwl_loss_tolerance_mw`); 0 = `pwl_loss_segments` equal segments
+    pwl_loss_tolerance_mw::Float64 = 0.0,
     # Bidding/offer cost curves (empty = all generators use flat fuel_cost)
     gen_cost_curves::Dict{Int, Dict{Int, Vector{CostSegment}}} = Dict{Int, Dict{Int, Vector{CostSegment}}}(),
     bat_cost_curves::Dict{Int, Dict{Int, Vector{CostSegment}}} = Dict{Int, Dict{Int, Vector{CostSegment}}}(),
@@ -1523,6 +1531,7 @@ function PowerSystemInput(;
         dynamic_reserve_contribution,
         hours_per_year,
         pwl_loss_segments,
+        pwl_loss_tolerance_mw,
         gen_cost_curves,
         bat_cost_curves,
         power_flow_mode,
