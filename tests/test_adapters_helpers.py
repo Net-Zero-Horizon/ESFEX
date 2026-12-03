@@ -3,7 +3,7 @@ Tests for helper functions in esfex.bridge.adapters that do NOT require Julia.
 
 Covers:
 - _haversine_km: haversine distance calculation
-- _pwl_segments_from_config: loss model mapping for operational problems
+- _pwl_segments_from_config / _pwl_tolerance_from_config: loss model mapping for operational problems
 - _pwl_segments_from_config_master: loss model mapping for master problem
 - _RENEWABLE_FUELS: renewable fuel type set
 """
@@ -15,10 +15,13 @@ import pytest
 
 from esfex.bridge.adapters import (
     _RENEWABLE_FUELS,
+    PWL_LOSS_MAX_SEGMENTS,
     _haversine_km,
     _pwl_segments_from_config,
     _pwl_segments_from_config_master,
+    _pwl_tolerance_from_config,
 )
+from esfex.config.schema import DCPowerFlowConfig
 
 
 # ──────────────────────────────────────────────────────────────────────
@@ -112,24 +115,18 @@ class TestHaversineKm:
 
 
 class TestPwlSegmentsFromConfig:
-    """Tests for _pwl_segments_from_config(dc_config)."""
+    """Tests for _pwl_segments_from_config(dc_config): the dispatch's PWL
+    segments are placed by error tolerance, at most PWL_LOSS_MAX_SEGMENTS
+    per line."""
 
-    def test_pwl_mode_default_segments(self):
-        """PWL mode with no pwl_loss_segments returns default 3."""
+    def test_pwl_mode_is_capped_by_tolerance_segments(self):
         cfg = types.SimpleNamespace(loss_model="pwl")
-        assert _pwl_segments_from_config(cfg) == 3
+        assert _pwl_segments_from_config(cfg) == PWL_LOSS_MAX_SEGMENTS == 20
 
-    def test_pwl_mode_custom_segments(self):
-        """PWL mode with explicit pwl_loss_segments returns that value."""
+    def test_an_old_segment_count_is_ignored(self):
+        """``pwl_loss_segments`` was removed: the segments follow the tolerance."""
         cfg = types.SimpleNamespace(loss_model="pwl", pwl_loss_segments=5)
-        assert _pwl_segments_from_config(cfg) == 5
-
-    def test_pwl_mode_segments_as_float(self):
-        """PWL segments specified as float are converted to int."""
-        cfg = types.SimpleNamespace(loss_model="pwl", pwl_loss_segments=4.0)
-        result = _pwl_segments_from_config(cfg)
-        assert result == 4
-        assert isinstance(result, int)
+        assert _pwl_segments_from_config(cfg) == PWL_LOSS_MAX_SEGMENTS
 
     def test_linear_mode(self):
         """Linear loss model returns -1."""
@@ -142,29 +139,27 @@ class TestPwlSegmentsFromConfig:
         assert _pwl_segments_from_config(cfg) == 0
 
     def test_missing_loss_model_defaults_to_pwl(self):
-        """Missing loss_model attribute defaults to 'pwl' (returns 3)."""
         cfg = types.SimpleNamespace()
-        assert _pwl_segments_from_config(cfg) == 3
-
-    def test_missing_both_attrs_defaults(self):
-        """Missing both loss_model and pwl_loss_segments returns default 3."""
-        cfg = object()  # no attributes at all
-        assert _pwl_segments_from_config(cfg) == 3
+        assert _pwl_segments_from_config(cfg) == PWL_LOSS_MAX_SEGMENTS
+        assert _pwl_segments_from_config(object()) == PWL_LOSS_MAX_SEGMENTS
 
     def test_unknown_mode_returns_zero(self):
         """Any unrecognized loss_model string falls to else branch (0)."""
         cfg = types.SimpleNamespace(loss_model="quadratic")
         assert _pwl_segments_from_config(cfg) == 0
 
-    def test_pwl_mode_segments_one(self):
-        """Single segment PWL."""
-        cfg = types.SimpleNamespace(loss_model="pwl", pwl_loss_segments=1)
-        assert _pwl_segments_from_config(cfg) == 1
 
-    def test_pwl_mode_segments_ten(self):
-        """Ten segment PWL."""
-        cfg = types.SimpleNamespace(loss_model="pwl", pwl_loss_segments=10)
-        assert _pwl_segments_from_config(cfg) == 10
+class TestPwlToleranceFromConfig:
+    def test_default_and_explicit(self):
+        assert _pwl_tolerance_from_config(types.SimpleNamespace()) == 0.01
+        assert _pwl_tolerance_from_config(DCPowerFlowConfig()) == 0.01
+        cfg = types.SimpleNamespace(pwl_loss_tolerance_mw=0.5)
+        assert _pwl_tolerance_from_config(cfg) == 0.5
+        assert isinstance(_pwl_tolerance_from_config(cfg), float)
+
+    def test_the_tolerance_must_be_positive(self):
+        with pytest.raises(ValueError):
+            DCPowerFlowConfig(pwl_loss_tolerance_mw=0.0)
 
 
 # ──────────────────────────────────────────────────────────────────────
@@ -200,12 +195,10 @@ class TestPwlSegmentsFromConfigMaster:
         cfg = types.SimpleNamespace()
         assert _pwl_segments_from_config_master(cfg) == 2
 
-    def test_master_default_differs_from_operational(self):
-        """Master default (2) differs from operational default (3)."""
+    def test_master_keeps_equal_segments(self):
+        """The master keeps its 2 equal segments (no tolerance is passed)."""
         cfg = types.SimpleNamespace(loss_model="pwl")
-        assert _pwl_segments_from_config_master(cfg) != _pwl_segments_from_config(cfg)
         assert _pwl_segments_from_config_master(cfg) == 2
-        assert _pwl_segments_from_config(cfg) == 3
 
     def test_unknown_mode_returns_zero_master(self):
         """Unrecognized loss_model returns 0 for master too."""

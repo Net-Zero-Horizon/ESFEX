@@ -197,7 +197,7 @@ class TestConvertDCPowerFlowExtra:
                 "max_angle_diff_deg": 45.0,
                 "slack_bus": 3,
                 "loss_model": "linear",
-                "pwl_loss_segments": 5,
+                "pwl_loss_tolerance_mw": 0.5,
                 "pwl_loss_segments_master": 4,
             },
             "dc_reactance_per_km": 0.2,  # should be ignored
@@ -206,7 +206,7 @@ class TestConvertDCPowerFlowExtra:
         assert result.reactance_per_km == 0.7
         assert result.slack_bus == 3
         assert result.loss_model == "linear"
-        assert result.pwl_loss_segments == 5
+        assert result.pwl_loss_tolerance_mw == 0.5
         assert result.pwl_loss_segments_master == 4
 
     def test_non_dict_nested_falls_back_to_flat(self):
@@ -218,7 +218,7 @@ class TestConvertDCPowerFlowExtra:
     def test_loss_model_defaults(self):
         result = _convert_dc_power_flow({})
         assert result.loss_model == "pwl"
-        assert result.pwl_loss_segments == 3
+        assert result.pwl_loss_tolerance_mw == 0.01
         assert result.pwl_loss_segments_master == 2
 
 

@@ -94,6 +94,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
   are now `osm`, `wri` and `gem`; asking for `gridfinder` is an unknown
   source. A fetch no longer queries the GridFinder service (44,870 routes
   for Japan).
+- **`dc_power_flow.pwl_loss_segments`.** The dispatch's loss segments are
+  placed by `pwl_loss_tolerance_mw` (see Fixed); a configuration that
+  still sets `pwl_loss_segments` is read with a warning and the key is
+  ignored.
 
 ### Fixed
 
@@ -253,6 +257,30 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
   The flow a reservoir must release at least is `reservoir_min_release`,
   met by generating or spilling. The results file holds no `gen_status`
   or `gen_startup` dataset for a hydro unit.
+- **The dispatch's line losses follow r·F² at low flow.** The quadratic
+  loss of a line was approximated by three equal segments of its rating
+  (`pwl_loss_segments: 3`): the first one loses `r × rating / 3` per MW,
+  in proportion to the flow, not to its square, and most island lines
+  carry less than a third of their rating. On the 48-hour unit-commitment
+  windows of the Caribbean systems the losses were 38 % (Jamaica), 71 %
+  (Cuba) and 126 % (Dominican Republic) above `r·F²` of the lines' own
+  flows, and Cuba, short of generation, shed 1,029 MWh (1 % of its demand)
+  more than it needs to. The segments are now placed by error tolerance,
+  as PyPSA places its loss secants: each one stays within
+  `pwl_loss_tolerance_mw` (0.01 MW by default) of the curve, or within
+  10 % of it once that is wider, so a line has as many segments as its
+  rating and resistance need (at most 20; about 7 on a 200 MW line with
+  R = 0.1 p.u., one on a short, lightly loaded line). The losses are now
+  6 % to 9 % above `r·F²`, for 4 % to 17 % more columns in the five
+  windows and the same solve times. The formulation is otherwise unchanged: the flow split
+  in two directions, the half-loss split at the ends and the loss repair.
+  PyPSA's own formulation (one loss variable on the signed flow, its
+  default 1 MW tolerance) was measured on the same windows and not
+  adopted: at 1 MW the first secant is wider than the capacity of half of
+  these lines or more and the cap PyPSA puts on the loss cuts their flow
+  (the Dominican Republic shed 13,150 MWh instead of 602), and at 0.01 MW
+  it was no faster and shed 47 % more there. The master problem and
+  Benders keep their `pwl_loss_segments_master` equal segments.
 - **A saved project keeps relative paths to its own files.** A demand or
   availability file inside the project's folder was saved with its
   absolute path (the Grid Builder writes them so), and the project could

@@ -206,11 +206,11 @@ Constraints from `custom_constraints` and plugins (`user_constraints.jl`) carry 
 |---------------|--------|-------------|
 | `pf == fpos - fneg` | LOSS-1 | Flow direction decomposition (`fpos_{ℓ}_{t}`, `fneg_{ℓ}_{t}`) |
 | `fpos == sum_k(dp_k)`, `fneg == sum_k(dn_k)` | LOSS-2 | Segment sums |
-| `0 <= dp_k, dn_k <= delta_f` | LOSS-3 | Segment widths, `delta_f = base capacity / N`; on a line the master can expand the last segment also spans the most MW the corridor can gain by that year (unbounded only when its investment has no limit, and on Benders' expandable lines) |
-| `ploss == sum_k(m_k * (dp_k + dn_k))` | LOSS-4 | PWL loss, `m_k = min(R_pu, 50)·(2k−1)·delta_f / S_base` |
+| `0 <= dp_k, dn_k <= f_k - f_{k-1}` | LOSS-3 | Segment widths: breakpoints by error tolerance in the dispatch (`pwl_loss_tolerance_mw`, LOSS-BP), `k × base capacity / N` in the master and Benders; on a line the master can expand the last segment also spans the most MW the corridor can gain by that year (unbounded only when its investment has no limit, and on Benders' expandable lines) |
+| `ploss == sum_k(m_k * (dp_k + dn_k))` | LOSS-4 | PWL loss, `m_k = min(R_pu, 50)·(f_{k-1} + f_k) / S_base` (the secant) |
 | `net_inj == sum_l(K * pf + 0.5 * abs(K) * ploss)` | LOSS-5 | KCL with half-loss split: each end supplies half the loss |
 
-Dispatch, master and Benders all use these rows, with `pwl_loss_segments` (dispatch) or `pwl_loss_segments_master` segments. `loss_model: linear` is the same with one segment of slope `m_1 = clamp(R_pu, 0, 1)`; `none` drops them.
+Dispatch, master and Benders all use these rows: the dispatch with segments placed by `pwl_loss_tolerance_mw` (a different number per line, at most 20), the master and Benders with `pwl_loss_segments_master` equal segments. `loss_model: linear` is the same with one segment of slope `m_1 = clamp(R_pu, 0, 1)`; `none` drops them.
 
 ### Flow–Angle Coupling
 
