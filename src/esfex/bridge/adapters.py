@@ -612,8 +612,8 @@ def _py_nested_list_to_julia_vec_vec(jl: Any, nested: List[List], elem_type: str
     return outer
 
 
-# Most PWL loss segments of a line in the dispatch, whose segments are placed
-# by error tolerance (PyPSA's ``max_segments``)
+# Most PWL loss segments of a line (dispatch, master and Benders), whose
+# segments are placed by error tolerance (PyPSA's ``max_segments``)
 PWL_LOSS_MAX_SEGMENTS = 20
 
 
@@ -636,8 +636,8 @@ def _pwl_segments_from_config(dc_config) -> int:
 
 
 def _pwl_tolerance_from_config(dc_config) -> float:
-    """Error tolerance (MW) of the dispatch's PWL loss segments
-    (``pwl_loss_tolerance_mw``, 0.01 by default)."""
+    """Error tolerance (MW) of the PWL loss segments of the dispatch, the
+    master and Benders (``pwl_loss_tolerance_mw``, 0.01 by default)."""
     return float(getattr(dc_config, 'pwl_loss_tolerance_mw', 0.01))
 
 
@@ -710,17 +710,6 @@ def _build_reserve_requirement_dict(reserve_list) -> "Any":
     if not pairs:
         return jl.seval("Dict{Int64, Float64}()")
     return jl.seval(f"Dict{{Int64, Float64}}({', '.join(pairs)})")
-
-
-def _pwl_segments_from_config_master(dc_config) -> int:
-    """Map loss_model config to Julia transmission_loss_segments for master problem."""
-    model = getattr(dc_config, 'loss_model', 'pwl')
-    if model == 'pwl':
-        return int(getattr(dc_config, 'pwl_loss_segments_master', 2))
-    elif model == 'linear':
-        return -1
-    else:  # "none"
-        return 0
 
 
 # Per-bus fields of a virtual unit that hold capacity: summed when buses merge
@@ -3469,7 +3458,8 @@ class MasterProblemAdapter:
             transmission_capacities=py_to_julia_vector(self.transmission_capacities) if self.transmission_capacities else jl.seval("Float64[]"),
             # PWL transmission loss model
             transmission_resistances=py_to_julia_vector(self.transmission_resistances) if self.transmission_resistances else jl.seval("Float64[]"),
-            transmission_loss_segments=_pwl_segments_from_config_master(self.system_config.dc_power_flow),
+            transmission_loss_segments=_pwl_segments_from_config(self.system_config.dc_power_flow),
+            transmission_loss_tolerance_mw=_pwl_tolerance_from_config(self.system_config.dc_power_flow),
             # Bidding/offer curves (PWL cost decomposition)
             gen_cost_curves=jl_gen_cost_curves,
             bat_cost_curves=jl_bat_cost_curves,

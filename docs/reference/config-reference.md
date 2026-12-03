@@ -512,8 +512,7 @@ Nested under `dc_power_flow`. There is no `enabled` switch; the network formulat
 | `max_angle_diff_deg` | float (0–90) | `30` | Maximum angle difference (degrees). Used by the AC-OPF formulations only |
 | `slack_bus` | int (≥ 0) | `0` | Reference bus index (0-based), unless a bus has `bus_type: slack` |
 | `loss_model` | `none` \| `linear` \| `pwl` | `"pwl"` | `none`, `linear` or `pwl` (piecewise-linear quadratic losses) |
-| `pwl_loss_tolerance_mw` | float (> 0) | `0.01` | Error tolerance (MW) of the PWL loss segments in the operational dispatch: each line's segments keep its losses within this many MW of `R·F²/S_base`, or within 10 % once that is wider, at most 20 segments per line ([LOSS-BP](../formulation/dc-power-flow.md#pwl-approximation)). Replaces `pwl_loss_segments` (equal segments), which is ignored with a warning |
-| `pwl_loss_segments_master` | int (1–5) | `2` | Equal PWL loss segments in the master problem and Benders |
+| `pwl_loss_tolerance_mw` | float (> 0) | `0.01` | Error tolerance (MW) of the PWL loss segments in the dispatch, the master problem and Benders: each line's segments keep its losses within this many MW of `R·F²/S_base`, or within 10 % once that is wider, at most 20 segments per line ([LOSS-BP](../formulation/dc-power-flow.md#pwl-approximation)). Replaces `pwl_loss_segments` and `pwl_loss_segments_master` (equal segments), which are ignored with a warning |
 
 ---
 

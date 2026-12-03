@@ -3978,6 +3978,7 @@ function add_day_operational_constraints!(
         min_cycling_ratio = 0.0,
         min_cycling_period_days = 1.0,
         pwl_loss_segments = input.transmission_loss_segments,
+        pwl_loss_tolerance_mw = input.transmission_loss_tolerance_mw,
         gen_cost_curves = input.gen_cost_curves,
         bat_cost_curves = input.bat_cost_curves,
         # Rolling-horizon seam slots are not applicable inside the master's
@@ -4064,7 +4065,8 @@ function add_day_operational_constraints!(
     line_flow_cost = AffExpr(0.0)
     if n_buses > 1 && n_lines > 0
         transmission = with_loss_model(TransmissionDC(input.network),
-            input.transmission_loss_segments, input.network.s_base)
+            input.transmission_loss_segments, input.network.s_base;
+            tolerance_mw = input.transmission_loss_tolerance_mw)
         # Line capacity: base plus the MW built on its corridor so far
         # (transmission.lines includes transformers)
         line_cap_override = Dict{Int, Any}()

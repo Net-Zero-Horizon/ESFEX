@@ -99,10 +99,10 @@ Per-release notes are also published on the
   are now `osm`, `wri` and `gem`; asking for `gridfinder` is an unknown
   source. A fetch no longer queries the GridFinder service (44,870 routes
   for Japan).
-- **`dc_power_flow.pwl_loss_segments`.** The dispatch's loss segments are
-  placed by `pwl_loss_tolerance_mw` (see Fixed); a configuration that
-  still sets `pwl_loss_segments` is read with a warning and the key is
-  ignored.
+- **`dc_power_flow.pwl_loss_segments` and `pwl_loss_segments_master`.**
+  The loss segments of the dispatch, the master and Benders are placed by
+  `pwl_loss_tolerance_mw` (see Fixed); a configuration that still sets
+  either key is read with a warning and the key is ignored.
 
 ### Fixed
 
@@ -262,9 +262,10 @@ Per-release notes are also published on the
   The flow a reservoir must release at least is `reservoir_min_release`,
   met by generating or spilling. The results file holds no `gen_status`
   or `gen_startup` dataset for a hydro unit.
-- **The dispatch's line losses follow r·F² at low flow.** The quadratic
-  loss of a line was approximated by three equal segments of its rating
-  (`pwl_loss_segments: 3`): the first one loses `r × rating / 3` per MW,
+- **Line losses follow r·F² at low flow.** The quadratic loss of a line
+  was approximated by three equal segments of its rating in the dispatch
+  (`pwl_loss_segments: 3`) and two in the master problem and Benders
+  (`pwl_loss_segments_master: 2`): the first one loses `r × rating / 3` per MW,
   in proportion to the flow, not to its square, and most island lines
   carry less than a third of their rating. On the 48-hour unit-commitment
   windows of the Caribbean systems the losses were 38 % (Jamaica), 71 %
@@ -285,7 +286,16 @@ Per-release notes are also published on the
   these lines or more and the cap PyPSA puts on the loss cuts their flow
   (the Dominican Republic shed 13,150 MWh instead of 602), and at 0.01 MW
   it was no faster and shed 47 % more there. The master problem and
-  Benders keep their `pwl_loss_segments_master` equal segments.
+  Benders place their segments the same way. With two equal segments,
+  one-year masters of Jamaica, the Dominican Republic and Cuba (with
+  candidate PV, wind, engines and batteries) overstated the losses by
+  80 %, 271 % and 930 %, and Cuba's five-year master by 1,002 %; now by
+  8 % to 36 %, the larger figures on Cuba's lightly loaded lines. The
+  Dominican Republic's master builds 3 % less PV, Cuba's five-year master
+  2 % less PV, 6 % more wind and 5 % less battery power. Each barrier
+  solve of Cuba's five-year master took about as long (2,946 s against
+  3,194 s for the first), but the loss repair took one more round:
+  7,941 s against 5,713 s in all.
 - **A saved project keeps relative paths to its own files.** A demand or
   availability file inside the project's folder was saved with its
   absolute path (the Grid Builder writes them so), and the project could

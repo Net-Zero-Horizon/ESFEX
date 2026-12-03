@@ -2158,6 +2158,26 @@ import Ipopt
             # barrier iterates and the solve ended NUMERICAL_ERROR (round 36)
             @test all(b -> !b.open_last &&
                            all(ESFEX.JuMP.has_upper_bound, vcat(b.dp, b.dn)), reg.blocks)
+            # With `pwl_loss_tolerance_mw` (what ESFEX passes), the master
+            # places its breakpoints by error tolerance, as the dispatch does
+            tinp = ESFEX.with_fields(inp; transmission_loss_segments = 20,
+                                     transmission_loss_tolerance_mw = 0.01)
+            tpwl = ESFEX.with_loss_model(ESFEX.TransmissionDC(net), 20, 100.0;
+                                         tolerance_mw = 0.01).pwl_losses
+            tm, _, _ = create_master_problem(tinp; use_representative_days = true)
+            tb = tm.ext[:pwl_loss_repair].blocks
+            @test length(tb) == 24
+            @test all(b -> b.widths ≈ tpwl.segment_widths[1], tb)
+            @test length(tpwl.segment_widths[1]) > 2
+            optimize!(tm)
+            @test string(termination_status(tm)) == "OPTIMAL"
+            r = tpwl.conductances[1] / 100.0
+            for b in tb
+                f = abs(value(b.pf))
+                exact = ESFEX.pwl_loss_value(b, f)
+                @test value(b.ploss) ≈ exact rtol = 0.02 atol = 1e-3
+                @test r * f^2 - 1e-9 <= exact <= 1.1 * r * f^2 + 0.01 + 1e-9
+            end
             w = ESFEX.with_loss_model(ESFEX.TransmissionDC(net), 2, 100.0).pwl_losses.segment_widths[1]
             xinp = ESFEX.with_fields(inp; network = ESFEX.with_fields(net;
                 transference_invest_max = [50.0, 50.0]))

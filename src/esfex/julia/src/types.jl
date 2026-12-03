@@ -1453,8 +1453,8 @@ function PowerSystemInput(;
     hours_per_year::Int = hours_in_year(year),
     # PWL loss model: 0=no losses, -1=linear legacy, N>0=PWL with N segments
     pwl_loss_segments::Int = 3,
-    # Error tolerance (MW) of the PWL loss segments (the dispatch's
-    # `pwl_loss_tolerance_mw`); 0 = `pwl_loss_segments` equal segments
+    # Error tolerance (MW) of the PWL loss segments (`pwl_loss_tolerance_mw`);
+    # 0 = `pwl_loss_segments` equal segments
     pwl_loss_tolerance_mw::Float64 = 0.0,
     # Bidding/offer cost curves (empty = all generators use flat fuel_cost)
     gen_cost_curves::Dict{Int, Dict{Int, Vector{CostSegment}}} = Dict{Int, Dict{Int, Vector{CostSegment}}}(),
@@ -2590,7 +2590,8 @@ struct MasterProblemInput
     transmission_reactances::Vector{Float64}        # Per-line reactance (pu)
     transmission_capacities::Vector{Float64}        # Per-line MW capacity
     transmission_resistances::Vector{Float64}       # Per-line resistance (pu) for PWL losses
-    transmission_loss_segments::Int                  # PWL segments (0=no losses, -1=linear, N>0=PWL)
+    transmission_loss_segments::Int                  # PWL segments (0=no losses, -1=linear, N>0=PWL, at most N per line)
+    transmission_loss_tolerance_mw::Float64          # PWL breakpoints by this error tolerance (MW); 0 = N equal segments
 
     # Solver
     solver_name::String
@@ -2709,6 +2710,9 @@ function MasterProblemInput(;
     transmission_capacities::Vector{Float64} = Float64[],
     transmission_resistances::Vector{Float64} = Float64[],
     transmission_loss_segments::Int = 2,
+    # > 0: segments placed by error tolerance (`pwl_loss_tolerance_mw`),
+    # at most `transmission_loss_segments` per line; 0 = equal segments
+    transmission_loss_tolerance_mw::Float64 = 0.0,
     solver_name::String = "highs",
     threads::Int = 4,
     time_limit::Float64 = 3600.0,
@@ -2762,6 +2766,7 @@ function MasterProblemInput(;
         fuel_co2, co2_cost,
         transmission_lines, transmission_reactances, transmission_capacities,
         transmission_resistances, transmission_loss_segments,
+        transmission_loss_tolerance_mw,
         solver_name, threads, time_limit, gap, verbose, solver_options,
         gen_cost_curves, tech_cost_curves, bat_cost_curves,
         re_target_override,
