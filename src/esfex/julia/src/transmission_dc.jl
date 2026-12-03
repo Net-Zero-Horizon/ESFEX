@@ -225,14 +225,16 @@ segments first without binary variables.
 
 For each line `l` with loss coefficient `g_l` (its R in p.u.) and capacity
 `f_max` (MW), the segment from breakpoint `a` to `b` has slope `r (a + b)`:
-- `tolerance_mw > 0` (the dispatch, `pwl_loss_tolerance_mw`): breakpoints by
-  error tolerance (`loss_breakpoints`), at most `num_segments` of them, so
-  many on a heavily rated line and one on a short or lightly rated one. Most
-  island lines run below a third of their rating, where equal thirds lost
-  in proportion to the flow, not to its square (+38 % to +126 % on the
-  Caribbean systems' 48-hour dispatches; within +10 % at 0.01 MW).
-- `tolerance_mw = 0` (the master and Benders): `num_segments` equal segments,
-  breakpoints `f_k = k × f_max / N`, slopes `g_l × (2k - 1) × Δf / S_base`.
+- `tolerance_mw > 0` (`pwl_loss_tolerance_mw`: the dispatch, the master and
+  Benders): breakpoints by error tolerance (`loss_breakpoints`), at most
+  `num_segments` of them, so many on a heavily rated line and one on a short
+  or lightly rated one. Most island lines run below a third of their rating,
+  where equal segments lose in proportion to the flow, not to its square
+  (+38 % to +126 % with 3 segments on the Caribbean systems' 48-hour
+  dispatches, +80 % to +1,000 % with 2 in their masters; +6 % to +36 % at
+  0.01 MW, the larger figures on lines that carry almost nothing).
+- `tolerance_mw = 0`: `num_segments` equal segments, breakpoints
+  `f_k = k × f_max / N`, slopes `g_l × (2k - 1) × Δf / S_base`.
 
 Lines with zero resistance or zero capacity get zero slopes (lossless).
 `num_segments` of the result is the most segments of a line.

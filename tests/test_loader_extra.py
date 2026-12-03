@@ -198,7 +198,6 @@ class TestConvertDCPowerFlowExtra:
                 "slack_bus": 3,
                 "loss_model": "linear",
                 "pwl_loss_tolerance_mw": 0.5,
-                "pwl_loss_segments_master": 4,
             },
             "dc_reactance_per_km": 0.2,  # should be ignored
         }
@@ -207,7 +206,6 @@ class TestConvertDCPowerFlowExtra:
         assert result.slack_bus == 3
         assert result.loss_model == "linear"
         assert result.pwl_loss_tolerance_mw == 0.5
-        assert result.pwl_loss_segments_master == 4
 
     def test_non_dict_nested_falls_back_to_flat(self):
         # nested is not a dict -> reset to {} then fall back to flat keys
@@ -219,7 +217,6 @@ class TestConvertDCPowerFlowExtra:
         result = _convert_dc_power_flow({})
         assert result.loss_model == "pwl"
         assert result.pwl_loss_tolerance_mw == 0.01
-        assert result.pwl_loss_segments_master == 2
 
 
 # ---------------------------------------------------------------------------

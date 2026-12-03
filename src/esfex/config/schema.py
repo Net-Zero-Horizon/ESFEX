@@ -447,15 +447,11 @@ class DCPowerFlowConfig(BaseModel):
     pwl_loss_tolerance_mw: float = Field(
         default=0.01, gt=0,
         description=(
-            "Error tolerance (MW) of the PWL loss segments in the operational "
-            "dispatch: each line's segments are placed so that its losses stay "
-            "within this many MW of r·F² (or within 10 % once that is wider), "
-            "as PyPSA places them; a smaller value adds segments"
+            "Error tolerance (MW) of the PWL loss segments in the dispatch, the "
+            "master problem and Benders: each line's segments are placed so that "
+            "its losses stay within this many MW of r·F² (or within 10 % once "
+            "that is wider), as PyPSA places them; a smaller value adds segments"
         ),
-    )
-    pwl_loss_segments_master: int = Field(
-        default=2, ge=1, le=5,
-        description="Number of PWL segments for master problem (fewer for performance)",
     )
 
 
