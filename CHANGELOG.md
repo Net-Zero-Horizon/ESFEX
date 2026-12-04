@@ -27,6 +27,15 @@ Per-release notes are also published on the
 
 ### Changed
 
+- **Master: the initial renewable share is year 0 of the target path.** The
+  path to `target_re_penetration` started at the initial share in year 1,
+  while the minimum-increment floor and the growth cap counted that share as
+  year 0. Year 1's target asked for no growth while the floor asked for
+  `min_annual_increment`, and whenever the minimum step bound the path the
+  floor stayed one step ahead of it. Year 1 is now one step along the path
+  (`initial + (y/Y)·(target − initial)`), in perfect foresight, in myopic
+  planning and in the console table. A 25-year run from 15 % to 80 % asks for
+  17.6 % in year 1, no longer 15 %.
 - **Grid Builder: the voltage floor defaults to 30 kV and reports what it
   leaves out.** The floor differs between systems: a level that is
   distribution in one is the grid of another (Puerto Rico's 38 kV, Japan's

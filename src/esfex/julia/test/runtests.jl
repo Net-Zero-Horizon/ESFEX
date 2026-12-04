@@ -255,15 +255,17 @@ import Ipopt
 
     @testset "_compute_year_target" begin
         f = ESFEX._compute_year_target
-        # First year always returns the initial penetration.
-        @test f(1, 5, 0.2, 0.8, 0.0, 1.0, 0.0) == 0.2
-        # Single-year horizon (reached only when y_idx != 1) jumps to target.
-        @test f(2, 1, 0.2, 0.8, 0.0, 1.0, 0.0) == 0.8
-        # Unconstrained linear interpolation: midpoint of 0.2 -> 0.8 over 5y.
-        @test f(3, 5, 0.2, 0.8, 0.0, 1.0, 0.35) ≈ 0.5
-        # Minimum-increment floor binds (raw step 0.05 < min 0.2).
+        # The initial share is year 0: year 1 is one step along the path
+        # (it used to be the initial share itself, while the RE-3 floor and
+        # growth cap already counted the initial share as year 0)
+        @test f(1, 5, 0.2, 0.8, 0.0, 1.0, 0.2) ≈ 0.32
+        # A one-year horizon reaches the target
+        @test f(1, 1, 0.2, 0.8, 0.0, 1.0, 0.2) ≈ 0.8
+        # Unconstrained linear interpolation: year 3 of 5 from 0.2 to 0.8
+        @test f(3, 5, 0.2, 0.8, 0.0, 1.0, 0.44) ≈ 0.56
+        # Minimum-increment floor binds (raw step 0.11 < min 0.2).
         @test f(3, 5, 0.2, 0.8, 0.2, 1.0, 0.45) ≈ 0.65
-        # Maximum-increment cap binds (raw step 0.5 > max 0.1).
+        # Maximum-increment cap binds (raw step 0.56 > max 0.1).
         @test f(3, 5, 0.2, 0.8, 0.0, 0.1, 0.0) ≈ 0.1
     end
 
@@ -740,13 +742,14 @@ import Ipopt
             @test sum(value.(byname("op_y1_d1_lol_B["))) ≈ 0.0 atol = 1e-6
 
             # A myopic year's target comes from the horizon trajectory: the
-            # override replaces RE-1 (which gives year 1 its initial share).
+            # override replaces RE-1 (which takes a one-year horizon to its
+            # target).
             mk(ov) = MasterProblemInput(
                 years = [2025], network = net, generators = [gas],
                 batteries = BatteryConfig[], base_demand = fill(100.0, H, 1),
                 target_re_penetration = 0.8, initial_re_penetration = 0.1,
                 re_target_override = ov)
-            @test calculate_target_ratios(mk(Dict{Tuple{Int,Int},Float64}()))[(1, 1)] ≈ 0.1
+            @test calculate_target_ratios(mk(Dict{Tuple{Int,Int},Float64}()))[(1, 1)] ≈ 0.8
             @test calculate_target_ratios(mk(Dict((1, 1) => 0.42)))[(1, 1)] ≈ 0.42
         end
 
@@ -772,7 +775,7 @@ import Ipopt
                     target_re_penetration = 0.0, initial_re_penetration = init,
                     min_re_increment = lo, max_re_increment = hi,
                     representative_days_per_year = 1, min_day_separation = 1,
-                    # RE-1 off (its year 1 is the initial share): the floor alone
+                    # RE-1 off: the floor alone
                     re_target_override = Dict((1, y) => 0.0 for y in eachindex(years)),
                     loss_of_load_penalty = 10.0, verbose = false)
                 model, mvars, _ = create_master_problem(inp; use_representative_days = true)
@@ -799,13 +802,14 @@ import Ipopt
             @test ESFEX.re_increment_floor(0.8, 0.15, 1) ≈ 0.95
             @test ESFEX.re_increment_floor(0.8, 0.15, 2) == 1.0
             @test ESFEX.re_increment_floor(1.2, 0.01, 0) == 1.0
-            # The RE-1 path never asks for more than 100 %
+            # The RE-1 path never asks for more than 100 % (year 0 is the
+            # initial 0.6; the minimum step 0.3 takes year 1 to 0.9)
             mk2(init) = MasterProblemInput(
                 years = [2025, 2026, 2027], network = net, generators = [gas],
                 batteries = BatteryConfig[], base_demand = fill(100.0, H, 1),
                 target_re_penetration = 1.0, initial_re_penetration = init,
                 min_re_increment = 0.3, max_re_increment = 1.0)
-            @test [calculate_target_ratios(mk2(0.6))[(1, y)] for y in 1:3] ≈ [0.6, 0.9, 1.0]
+            @test [calculate_target_ratios(mk2(0.6))[(1, y)] for y in 1:3] ≈ [0.9, 1.0, 1.0]
 
             # A Benders master that fails (a candidate whose build limit is
             # below 0) writes its LP only into debug_lp_dir; it used to go to
