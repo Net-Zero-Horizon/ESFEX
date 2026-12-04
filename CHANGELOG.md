@@ -397,6 +397,15 @@ Per-release notes are also published on the
   (the Studio runs it with `--verbose`), and a configuration with `debug`
   opens with High selected.
 
+- **Grid Builder: the opt-in reconnection keeps AC and DC apart, and
+  50 Hz apart from 60 Hz.** With `reconnect_max_km` above 0, an island
+  could be linked by an AC line to a DC bus of its voltage or tapped onto
+  a DC line, or linked to a bus of the other frequency, and an absorbed
+  island's units and demand could go to a DC bus. Only AC buses and lines
+  of the island's frequency are tapped or linked now, and units and
+  demand go to the nearest AC bus. The Studio and `esfex grid build`
+  pass 0, so the networks they build do not change.
+
 ## [0.4.0] — 2026-11-20
 
 ### Highlights

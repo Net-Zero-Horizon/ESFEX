@@ -203,3 +203,104 @@ def test_reconnect_line_impedance_on_system_base():
     assert ln.reactance_pu == pytest.approx(x)
     assert ln.resistance_pu == pytest.approx(r)
     assert ln.susceptance_pu == pytest.approx(b)
+
+
+def _dc(bus):
+    bus.current_type = "DC"
+    bus.frequency_hz = 0.0
+    return bus
+
+
+def test_reconnect_never_ends_an_ac_line_on_dc():
+    """An island next to a DC link of the main network is neither linked to
+    a DC bus nor tapped onto a DC line: the only AC bus of its voltage is
+    beyond max_km, so it stays isolated."""
+    from esfex.visualization.data.gui_model import GuiACDCConverter
+    d1 = _km_to_deg(1.0)
+    state = GuiSystemState(
+        name="R",
+        buses={
+            "bus_0": _bus("bus_0", 0.0, 0.0),
+            "bus_1": _bus("bus_1", 0.0, 0.2),
+            # DC link of the main network, along the island
+            "dc_0": _dc(_bus("dc_0", 0.0, 0.2)),
+            "dc_1": _dc(_bus("dc_1", 0.0, 0.6)),
+            # island 1 km from the DC line and from dc_1, 22 km from bus_1
+            "bus_2": _bus("bus_2", d1, 0.6),
+            "bus_3": _bus("bus_3", d1, 0.65),
+        },
+        transmission_lines=[_line("l0", "bus_0", "bus_1"),
+                            _line("l1", "bus_2", "bus_3")],
+        acdc_converters=[GuiACDCConverter(name="c0", from_bus="bus_1",
+                                          to_bus="dc_0")],
+    )
+    dc_line = _line("dc_l", "dc_0", "dc_1")
+    dc_line.current_type = "DC"
+    state.transmission_lines.append(dc_line)
+
+    counts = _reconnect_isolated_bounded(
+        state, ParseResult(), max_km=8.0, snap_km=2.0)
+
+    assert counts == {"tapped": 0, "linked": 0}
+    assert {ln.line_id for ln in state.transmission_lines} == {"l0", "l1", "dc_l"}
+
+
+def test_reconnect_never_joins_two_frequencies():
+    """A 60 Hz island 2 km from a 50 Hz network of its voltage stays apart."""
+    d2 = _km_to_deg(2.0)
+    island = [_bus("bus_2", d2, 0.2), _bus("bus_3", d2, 0.25)]
+    for b in island:
+        b.frequency_hz = 60.0
+    state = GuiSystemState(
+        name="R",
+        buses={"bus_0": _bus("bus_0", 0.0, 0.0), "bus_1": _bus("bus_1", 0.0, 0.2),
+               "bus_2": island[0], "bus_3": island[1]},
+        transmission_lines=[_line("l0", "bus_0", "bus_1"),
+                            _line("l1", "bus_2", "bus_3")],
+    )
+
+    counts = _reconnect_isolated_bounded(
+        state, ParseResult(), max_km=8.0, snap_km=0.5)
+
+    assert counts == {"tapped": 0, "linked": 0}
+
+
+def test_absorb_moves_demand_to_an_ac_bus_not_a_dc_one():
+    """The kept bus nearest to an island with demand only is a DC bus: the
+    demand goes to the nearest AC bus instead."""
+    from esfex.visualization.data.gui_model import (
+        GuiACDCConverter, GuiGeneratorInstance,
+    )
+    from esfex.visualization.workflows.grid_mapping_builder import (
+        _absorb_dysfunctional_islands,
+    )
+    d5 = _km_to_deg(5.0)
+    main_load = _bus("bus_0", 0.0, 0.0)
+    main_load.role, main_load.demand_fraction = "load", 0.5
+    island = _bus("bus_2", d5, 0.4)
+    island.role, island.demand_fraction = "load", 0.2
+    state = GuiSystemState(
+        name="A",
+        buses={"bus_0": main_load, "bus_1": _bus("bus_1", 0.0, 0.1),
+               "dc_0": _dc(_bus("dc_0", 0.0, 0.1)),
+               "dc_1": _dc(_bus("dc_1", d5, 0.39)),
+               "bus_2": island, "bus_3": _bus("bus_3", d5, 0.45)},
+        generators={
+            "g_main": GuiGeneratorInstance(
+                instance_id="g_main", unit_key="m", name="M", fuel="Gas",
+                gen_type="Non-renewable", node=0, rated_power=100.0, bus="bus_1",
+                latitude=0.0, longitude=0.1)},
+        transmission_lines=[_line("l0", "bus_0", "bus_1"),
+                            _line("l2", "bus_2", "bus_3")],
+        acdc_converters=[GuiACDCConverter(name="c0", from_bus="bus_1",
+                                          to_bus="dc_0")],
+    )
+    dc_line = _line("dc_l", "dc_0", "dc_1")
+    dc_line.current_type = "DC"
+    state.transmission_lines.append(dc_line)
+
+    counts = _absorb_dysfunctional_islands(state, ParseResult())
+
+    assert counts["islands_absorbed"] == 1
+    assert state.buses["dc_1"].demand_fraction in (0.0, None)
+    assert state.buses["bus_1"].demand_fraction == pytest.approx(0.2)
