@@ -89,6 +89,14 @@ Per-release notes are also published on the
   a substation's area by its capacity. A project keeps its node demand
   until the forecast is run again.
 
+- **`solver.verbose` decides whether the solver log is printed.** `esfex
+  run` overrode it with `logging.console_level`: `basic`, the default,
+  turned the log off and `debug` turned it on, so `verbose: true` did
+  nothing unless the console level was `verbose`. The console level now
+  only sets how many of ESFEX's own messages are shown, as GenX and
+  linopy pass the solver's settings through unchanged; `esfex run -v`
+  still turns the log on.
+
 ### Removed
 
 - **Grid Builder: GridFinder is no longer a data source.** Its routes are
