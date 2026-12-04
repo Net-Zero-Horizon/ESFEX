@@ -2141,9 +2141,10 @@ def config_to_global_settings(
     g.date_start = getattr(config, 'date_start', '01/01/2025 00:00')
     g.enable_primary_energy = getattr(config, 'enable_primary_energy', True)
 
-    # GUI-only: console verbose level (stored in raw YAML, not in Pydantic schema)
+    # Console level: the GUI's "high" is logging.console_level "debug"
     raw = raw_dict or {}
-    g.console_log_level = raw.get("logging", {}).get("console_level", "basic")
+    level = raw.get("logging", {}).get("console_level", "basic")
+    g.console_log_level = "high" if level == "debug" else level
 
     if hasattr(config, 'temporal') and config.temporal:
         t = config.temporal
@@ -2314,9 +2315,11 @@ def global_settings_to_config_dict(
     config_dict["date_start"] = g.date_start
     config_dict["enable_primary_energy"] = g.enable_primary_energy
 
-    # GUI-only: console verbose level
+    # Console level: the GUI's "high" (a run with --verbose) is "debug",
+    # one of the values logging.console_level accepts
     config_dict.setdefault("logging", {})
-    config_dict["logging"]["console_level"] = g.console_log_level
+    config_dict["logging"]["console_level"] = (
+        "debug" if g.console_log_level == "high" else g.console_log_level)
 
     config_dict.setdefault("temporal", {})
     config_dict["temporal"]["resolution_hours"] = g.resolution_hours
