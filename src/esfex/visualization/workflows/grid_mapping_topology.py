@@ -24,8 +24,12 @@ import math
 from collections import defaultdict
 from typing import Iterable
 
+from esfex.visualization.data.geo_asset_parser import frequencies_differ
 from esfex.visualization.data.gui_model import is_dc
-from esfex.visualization.workflows.grid_mapping_fetchers import GridFeature
+from esfex.visualization.workflows.grid_mapping_fetchers import (
+    GridFeature,
+    stated_frequency_hz,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -98,6 +102,9 @@ def merge_contiguous_line_segments(
             ends[_point(ln.line_coords[-1])].append(i)
 
         chain = list(range(len(group)))
+        # Frequency the data states for each chain (0 = none): segments of
+        # two different frequencies are two lines
+        hz = [stated_frequency_hz(ln) for ln in group]
 
         def _root(i: int) -> int:
             while chain[i] != i:
@@ -109,13 +116,16 @@ def merge_contiguous_line_segments(
             if len(idx) != 2 or idx[0] == idx[1]:
                 continue
             i, j = idx
-            if _circuits(group[i]) == _circuits(group[j]):
-                chain[_root(i)] = _root(j)
+            ri, rj = _root(i), _root(j)
+            if (ri != rj and _circuits(group[i]) == _circuits(group[j])
+                    and not frequencies_differ(hz[ri], hz[rj])):
+                chain[ri] = rj
+                hz[rj] = hz[rj] or hz[ri]
 
         chains: dict[int, list[int]] = defaultdict(list)
         for i in range(len(group)):
             chains[_root(i)].append(i)
-        for members in chains.values():
+        for root, members in chains.items():
             segs = [group[i] for i in members]
             merged = None
             if len(segs) > 1:
@@ -128,11 +138,17 @@ def merge_contiguous_line_segments(
                 n_out += len(segs)
                 continue
             coords_ll = [(la, lo) for (lo, la) in merged.coords]
-            # Name and tags of the segment with the most vertices
+            # Name and tags of the segment with the most vertices, and the
+            # frequency any segment states
             rep = max(segs, key=lambda s: len(s.line_coords))
+            extra = {}
+            if hz[root] > 0 and not stated_frequency_hz(rep):
+                extra = {"frequency_hz": hz[root],
+                         "raw_tags": dict(rep.raw_tags or {},
+                                          frequency=f"{hz[root]:g}")}
             out.append(dataclasses.replace(
                 rep, line_coords=coords_ll,
-                latitude=coords_ll[0][0], longitude=coords_ll[0][1]))
+                latitude=coords_ll[0][0], longitude=coords_ll[0][1], **extra))
             n_out += 1
 
     if n_out < n_in:
@@ -196,17 +212,27 @@ def cluster_nearby_buses(state, tol_m: float = 500.0) -> dict:
                 x = parent[x]
             return x
 
-        for i, j in pairs:
+        # Nearest pairs first. Two buses of different known frequencies are
+        # never one station bus (the two sides of a frequency converter); a
+        # bus whose frequency is unknown joins its nearest station.
+        hz = [float(state.buses[bid].frequency_hz or 0.0) for bid in bids]
+        for i, j in sorted(pairs, key=lambda ij: float(np.hypot(
+                *(pts[ij[0]] - pts[ij[1]])))):
             ri, rj = find(i), find(j)
-            if ri != rj:
-                parent[max(ri, rj)] = min(ri, rj)  # keep lowest index survivor
+            if ri == rj or frequencies_differ(hz[ri], hz[rj]):
+                continue
+            keep, gone = min(ri, rj), max(ri, rj)  # lowest index survives
+            parent[gone] = keep
+            hz[keep] = hz[keep] or hz[gone]
         clusters: dict[int, list[int]] = defaultdict(list)
         for i in range(len(bids)):
             clusters[find(i)].append(i)
-        for _root, members in clusters.items():
+        for root, members in clusters.items():
             if len(members) < 2:
                 continue
             survivor = bids[members[0]]
+            if hz[root] > 0:
+                state.buses[survivor].frequency_hz = hz[root]
             for m in members[1:]:
                 remap[bids[m]] = survivor
 
@@ -235,7 +261,8 @@ def cluster_nearby_buses(state, tol_m: float = 500.0) -> dict:
         tr.to_bus = resolve(tr.to_bus)
         tr.from_endpoint = fix_ep(getattr(tr, "from_endpoint", None))
         tr.to_endpoint = fix_ep(getattr(tr, "to_endpoint", None))
-    for c in state.acdc_converters:
+    for c in (list(state.acdc_converters)
+              + list(getattr(state, "freq_converters", None) or [])):
         c.from_bus = resolve(c.from_bus)
         c.to_bus = resolve(c.to_bus)
     for coll in ("generators", "batteries", "electrolyzers"):
@@ -261,20 +288,22 @@ def cluster_nearby_buses(state, tol_m: float = 500.0) -> dict:
 
 def split_lines_at_substations(
     lines: list[GridFeature],
-    buses: Iterable[tuple[str, float, float, float]],
+    buses: Iterable[tuple],
     tol_m: float = 150.0,
 ) -> list[GridFeature]:
     """Split each line where a same-voltage bus overpasses it.
 
     A direct-current line is never split: the buses given are those of AC
     substations, which a DC line meets only through a converter at its ends.
+    Nor is a line split at a bus of another known frequency.
 
     Parameters
     ----------
     lines : list[GridFeature]
         Line features (``feature_type == 'line'``) with ``line_coords`` set.
-    buses : iterable of (bus_id, lat, lng, voltage_kv)
-        Existing buses (substations, etc.) that lines may physically reach.
+    buses : iterable of (bus_id, lat, lng, voltage_kv[, frequency_hz])
+        Existing buses (substations, etc.) that lines may physically reach;
+        a frequency of 0, or none, is unknown.
     tol_m : float
         A bus within this many metres of a line's interior (and not at an
         endpoint) is treated as a connection point: the line is split there.
@@ -294,8 +323,8 @@ def split_lines_at_substations(
         return list(lines)
 
     bus_list = [
-        (bid, float(lat), float(lng), float(v))
-        for (bid, lat, lng, v) in buses
+        (bid, float(lat), float(lng), float(v), float((rest or [0.0])[0] or 0.0))
+        for (bid, lat, lng, v, *rest) in buses
         if not (lat == 0.0 and lng == 0.0)
     ]
     if not bus_list or not lines:
@@ -306,7 +335,7 @@ def split_lines_at_substations(
     # Coarse candidate gather: an STRtree of bus points in (lng, lat) degrees.
     # A generous degree radius (using the most-compressed longitude scale) over-
     # selects; the exact metric distance is checked per candidate afterwards.
-    bus_pts = [Point(lng, lat) for (_, lat, lng, _) in bus_list]
+    bus_pts = [Point(lng, lat) for (_, lat, lng, _, _) in bus_list]
     tree = STRtree(bus_pts)
     tol_deg = tol_m / (_M_PER_DEG_LNG_EQ * math.cos(math.radians(60.0)))
 
@@ -340,9 +369,11 @@ def split_lines_at_substations(
             continue
 
         cuts: list[float] = []
+        ln_hz = stated_frequency_hz(ln)
         for i in cand:
-            _bid, blat, blng, bv = bus_list[int(i)]
-            if not _voltage_compatible(ln.voltage_kv, bv):
+            _bid, blat, blng, bv, bf = bus_list[int(i)]
+            if (not _voltage_compatible(ln.voltage_kv, bv)
+                    or frequencies_differ(ln_hz, bf)):
                 continue
             p = Point(to_xy(blat, blng))
             if line_xy.distance(p) > tol_m:

@@ -10,6 +10,7 @@ Reuses helpers from :mod:`esfex.visualization.data.geo_asset_parser`.
 
 from __future__ import annotations
 
+import dataclasses
 import datetime
 import logging
 import math
@@ -30,6 +31,7 @@ from esfex.visualization.data.geo_asset_parser import (
     _make_instance_id,
     _normalize_voltage_kv,
     _unique_unit_key,
+    frequencies_differ,
 )
 from esfex.visualization.data.gui_model import (
     EndpointRef,
@@ -45,7 +47,11 @@ from esfex.visualization.data.gui_model import (
     is_dc,
 )
 from esfex.visualization.i18n import tr as _tr  # ``tr`` names transformers here
-from esfex.visualization.workflows.grid_mapping_fetchers import GridFeature
+from esfex.visualization.workflows.grid_mapping_fetchers import (
+    GridFeature,
+    stated_frequencies_hz,
+    stated_frequency_hz,
+)
 from esfex.visualization.workflows.grid_mapping_quality import (
     estimate_battery_efficiencies,
     estimate_dc_line_capacity_mw,
@@ -55,6 +61,7 @@ from esfex.visualization.workflows.grid_mapping_quality import (
     estimate_transformer_impedance_pu,
     estimate_transformer_losses_fraction,
     estimate_transformer_mva,
+    infer_frequency_hz,
     system_base_mva,
 )
 
@@ -569,12 +576,25 @@ def build_grid_from_features(
     # untagged line between two 69 kV substations 4 km apart then took the
     # default medium voltage, with a transformer at the other end).
     substation_snap_km = min(snap_threshold_km, station_radius_km)
+    # A substation's bus carries the frequency its data states, or none
+    # (0): the network it joins gives it one later. A station whose data
+    # states two (the two sides of a frequency converter, or a railway
+    # converter beside the public grid) has its buses at each.
+    two_frequency_stations: list[str] = []
     for sub in substations:
         try:
-            buses_created = _create_buses_from_substation(
-                state, sub, bus_strategy, substation_snap_km,
-                result, centroids, target_node,
-            )
+            freqs = stated_frequencies_hz(sub) or [0.0]
+            if len(freqs) > 1:
+                two_frequency_stations.append(
+                    f"{sub.name or sub.osm_id} ("
+                    + "/".join(f"{f:g}" for f in freqs) + " Hz)")
+            buses_created = []
+            for f in freqs:
+                buses_created += [b for b in _create_buses_from_substation(
+                    state, dataclasses.replace(sub, frequency_hz=f),
+                    bus_strategy, substation_snap_km,
+                    result, centroids, target_node,
+                ) if b not in buses_created]
             if sub.osm_id:
                 substation_buses[sub.osm_id] = buses_created
             substation_groups.append((sub.name or "", buses_created))
@@ -635,7 +655,7 @@ def build_grid_from_features(
                 lines=len(lines)))
         # 2) Split the merged lines where a substation sits on them.
         sub_buses = [
-            (bid, b.latitude, b.longitude, b.voltage_kv)
+            (bid, b.latitude, b.longitude, b.voltage_kv, b.frequency_hz or 0.0)
             for bid, b in state.buses.items()
         ]
         n_before_split = len(lines)
@@ -862,6 +882,14 @@ def build_grid_from_features(
         result.warnings.append(_tr(
             "grid_builder.report_bus_clustering_error", error=exc))
 
+    # The buses without a stated frequency take that of their network now,
+    # so that the transformers below join buses of one frequency only
+    try:
+        _propagate_stated_frequency(model.state)
+    except Exception as exc:
+        result.warnings.append(_tr(
+            "grid_builder.report_frequency_error", error=exc))
+
     # Tie co-located voltage levels with a transformer. This is NOT the
     # star-coupling fabrication (which reaches across a whole node): it only
     # connects buses of DIFFERENT voltage that sit at the SAME station
@@ -899,20 +927,26 @@ def build_grid_from_features(
             "grid_builder.report_generation_islands_error", error=exc))
 
     # ── Frequency consistency ─────────────────────────────────────────────
-    # Every bus must carry a valid mains frequency. OSM tags it on only a
-    # fraction of elements (~23% in Japan), and line-endpoint / junction buses
-    # are created without one, so much of the network relies on the geographic
-    # 50/60 Hz inference. A stray None/0 Hz bus — or a bus left on the wrong
-    # frequency — forms its own synchronous island the DC-OPF cannot feed
-    # across, stranding generation from demand (the root cause of Japan's ~76 %
-    # spurious load shed: Kanto is 50 Hz but untagged buses were inferred at
-    # 60 Hz). Backfill from location, then align each generator/battery to the
-    # bus it physically connects to.
+    # Every bus must carry a mains frequency. OSM states it on a part of the
+    # elements; the rest take that of their network, and the 50/60 Hz map's
+    # only where the data states none. What the data states is kept: a branch
+    # joining two frequencies is named, not resolved by overwriting one side.
     try:
-        n_freq = _repair_frequency_consistency(model.state)
-        if n_freq:
+        from_map, conflicts = _repair_frequency_consistency(model.state)
+        if from_map:
             result.warnings.append(_tr(
-                "grid_builder.report_frequency_unified", count=n_freq))
+                "grid_builder.report_frequency_from_map", count=from_map))
+        if conflicts:
+            result.warnings.append(_tr(
+                "grid_builder.report_frequency_conflicts", count=len(conflicts),
+                names="; ".join(conflicts[:20])
+                + (" …" if len(conflicts) > 20 else "")))
+        if two_frequency_stations:
+            result.warnings.append(_tr(
+                "grid_builder.report_two_frequency_stations",
+                count=len(two_frequency_stations),
+                names="; ".join(two_frequency_stations[:20])
+                + (" …" if len(two_frequency_stations) > 20 else "")))
     except Exception as exc:
         result.warnings.append(_tr(
             "grid_builder.report_frequency_error", error=exc))
@@ -1028,7 +1062,8 @@ def _join_lineless_substations(state, result, groups, snap_km: float,
     """Join each substation that no line or transformer to another bus
     reaches to the nearest substation bus a line reaches, within
     ``snap_km``: of its voltage (within 10 %), or of any voltage when the
-    data gives it none (``untagged``). Its generators, batteries,
+    data gives it none (``untagged``), and never of another known
+    frequency. Its generators, batteries,
     transformers and converters move to that bus, and a transformer left
     inside the bus is dropped. A converter station whose AC lines the data
     does not join to the rest (Imabetsu, Japan: the station's own busbars
@@ -1065,6 +1100,8 @@ def _join_lineless_substations(state, result, groups, snap_km: float,
                 t = buses[tid]
                 if bid not in untagged and b.voltage_kv > 0 and t.voltage_kv > 0 and not (
                         0.9 <= t.voltage_kv / b.voltage_kv <= 1.1):
+                    continue
+                if frequencies_differ(b.frequency_hz, t.frequency_hz):
                     continue
                 d = _haversine_km(b.latitude, b.longitude, t.latitude, t.longitude)
                 if d <= snap_km and (best is None or d < best[0]):
@@ -1223,76 +1260,116 @@ def _unused_buses(state) -> set:
     return {bid for bid in state.buses if bid not in touched}
 
 
-def _repair_frequency_consistency(state) -> int:
-    """Give every bus a valid mains frequency, uniform per AC-connected area.
-
-    A synchronous (AC-connected) area runs at a single frequency; the 50 Hz
-    and 60 Hz halves of a country are joined only through frequency/HVDC
-    converters. OSM tags ``frequency`` on a minority of elements and
-    line-endpoint buses are created without one, so raw values are a patchwork
-    of OSM tags, geographic inference, and ``None``. Left alone, a stray bus on
-    the wrong frequency is its own island the DC-OPF cannot feed across.
-
-    This backfills missing values from location, then sets every bus in an
-    AC-connected component (lines + transformers, NOT converters — those
-    legitimately bridge frequencies) to that component's majority frequency,
-    and aligns each generator/battery to its bus. Returns the number of buses
-    whose frequency was changed.
-    """
-    from collections import Counter, defaultdict
-
-    from esfex.visualization.workflows.grid_mapping_quality import (
-        infer_frequency_hz,
-    )
+def _ac_branches(state):
+    """Adjacency of the AC buses through lines and transformers (converters
+    are not branches: they join the networks of two frequencies), and the
+    branches as ``(bus_a, bus_b, branch)``."""
+    from collections import defaultdict
 
     buses = state.buses
-    # 1. Backfill missing/invalid frequencies from geography.
-    for bus in buses.values():
-        if not bus.frequency_hz or bus.frequency_hz <= 0:
-            bus.frequency_hz = infer_frequency_hz(bus.latitude, bus.longitude)
-
-    # 2. AC adjacency (lines + transformers; converters intentionally excluded).
     adj: dict[str, set[str]] = defaultdict(set)
-    for ln in state.transmission_lines:
-        if getattr(ln, "decorative", False):
+    edges = []
+    for br in list(state.transmission_lines) + list(state.transformers):
+        if getattr(br, "decorative", False):
             continue
-        a, b = ln.from_bus, ln.to_bus
-        if a in buses and b in buses and a != b:
+        a, b = br.from_bus, br.to_bus
+        if (a in buses and b in buses and a != b
+                and not is_dc(buses[a]) and not is_dc(buses[b])):
             adj[a].add(b)
             adj[b].add(a)
-    for tr in state.transformers:
-        a, b = tr.from_bus, tr.to_bus
-        if a in buses and b in buses and a != b:
-            adj[a].add(b)
-            adj[b].add(a)
+            edges.append((a, b, br))
+    return adj, edges
 
-    # 3. Per AC-connected component, unify to the majority frequency.
+
+def _propagate_stated_frequency(state) -> int:
+    """Give each AC bus whose frequency is unknown (0) that of the nearest
+    bus, in branches, whose frequency is known. Returns the number given."""
+    from collections import deque
+
+    buses = state.buses
+    adj, _ = _ac_branches(state)
+    queue = deque(bid for bid, b in buses.items()
+                  if (b.frequency_hz or 0) > 0 and not is_dc(b))
+    given = 0
+    while queue:
+        x = queue.popleft()
+        for y in adj[x]:
+            if not (buses[y].frequency_hz or 0) > 0:
+                buses[y].frequency_hz = buses[x].frequency_hz
+                queue.append(y)
+                given += 1
+    return given
+
+
+def _repair_frequency_consistency(state) -> tuple[int, list[str]]:
+    """Give every bus a mains frequency, keeping the one its data states.
+
+    A synchronous area runs at one frequency; the 50 Hz and 60 Hz sides of a
+    country meet only through converters. OSM states ``frequency`` on a part
+    of the elements (about a third of Japan's buses). A bus whose frequency
+    the data does not state takes that of the nearest bus, in branches,
+    whose frequency it does, through AC lines and transformers. An area
+    where the data states none takes the frequency of the 50/60 Hz map at
+    most of its buses (a bus on its own, that at its place).
+
+    A frequency the data states is never overwritten. Setting each area to
+    its majority frequency turned Japan's west to 50 Hz, overwriting 1,914
+    buses tagged 60 Hz, because a few branches join the two sides. A line or
+    transformer between buses of two frequencies (an OSM tag error, or a
+    converter the data does not show) is kept as the data gives it and
+    named in the report.
+
+    Generators, batteries and lines take the frequency of their bus.
+    Returns ``(from_map, conflicts)``: the number of buses whose frequency
+    came from the map, and one entry per branch joining two frequencies.
+    """
+    from collections import Counter
+
+    buses = state.buses
+    _propagate_stated_frequency(state)
+    adj, edges = _ac_branches(state)
+
+    # An AC area without any stated frequency: the map's, by majority
+    from_map = 0
     seen: set[str] = set()
-    changed = 0
-    for seed in buses:
-        if seed in seen:
+    for seed, bus in buses.items():
+        if seed in seen or is_dc(bus) or (bus.frequency_hz or 0) > 0:
             continue
-        comp = []
-        stack = [seed]
+        comp, stack = [], [seed]
         while stack:
             x = stack.pop()
             if x in seen:
                 continue
             seen.add(x)
             comp.append(x)
-            stack.extend(n for n in adj[x] if n not in seen)
-        freq = Counter(buses[b].frequency_hz for b in comp).most_common(1)[0][0]
+            stack.extend(adj[x] - seen)
+        freq = Counter(
+            infer_frequency_hz(buses[b].latitude, buses[b].longitude)
+            for b in comp).most_common(1)[0][0]
         for b in comp:
-            if buses[b].frequency_hz != freq:
-                buses[b].frequency_hz = freq
-                changed += 1
+            buses[b].frequency_hz = freq
+        from_map += len(comp)
+    # A direct-current bus carries the frequency of its place
+    for bus in buses.values():
+        if not (bus.frequency_hz or 0) > 0:
+            bus.frequency_hz = infer_frequency_hz(bus.latitude, bus.longitude)
 
-    # 4. Equipment runs at the frequency of the bus it connects to, and an AC
-    #    line at the frequency of its area.
+    conflicts = []
+    for a, b, br in edges:
+        fa, fb = buses[a].frequency_hz, buses[b].frequency_hz
+        if frequencies_differ(fa, fb):
+            label = getattr(br, "name", "") or getattr(br, "line_id", "")
+            conflicts.append(
+                f"{label} ({buses[a].name or a} {fa:g} Hz – "
+                f"{buses[b].name or b} {fb:g} Hz)")
+
+    # Equipment runs at the frequency of the bus it connects to, and a line
+    # at that of its first bus
     for ln in state.transmission_lines:
         b = buses.get(ln.from_bus) or buses.get(ln.to_bus)
-        if (b is not None and b.frequency_hz
-                and getattr(ln, "current_type", "AC") != "DC"):
+        if b is not None and b.frequency_hz and (
+                getattr(ln, "current_type", "AC") != "DC"
+                or not (ln.frequency_hz or 0) > 0):
             ln.frequency_hz = b.frequency_hz
     for gen in state.generators.values():
         b = buses.get(gen.bus)
@@ -1302,7 +1379,7 @@ def _repair_frequency_consistency(state) -> int:
         b = buses.get(bat.bus)
         if b is not None and b.frequency_hz:
             bat.frequency_hz = b.frequency_hz
-    return changed
+    return from_map, conflicts
 
 
 def _feature_length_km(feature: GridFeature) -> float:
@@ -1635,7 +1712,10 @@ def _propagate_voltage(state, mv_level_kv: float = 0.0,
                 b = buses[x]
                 if (b.voltage_kv or 0) > 0:
                     continue
-                kv = mv_level_kv or mv_default_kv(b.frequency_hz)
+                # The frequency picks the medium-voltage default; a bus whose
+                # frequency is not known yet takes the map's
+                kv = mv_level_kv or mv_default_kv(
+                    b.frequency_hz or infer_frequency_hz(b.latitude, b.longitude))
                 b.voltage_kv = kv
                 _note(x, kv, "isolated_mv" if isolated else "unreached_mv",
                       _tr("grid_builder.voltage_detail_component",
@@ -1743,7 +1823,7 @@ def _create_buses_from_substation(
             state, sub.latitude, sub.longitude,
             f"{sub.name} {v_high:.0f}kV",
             snap_km, result, props=props_hv,
-            centroids=centroids, force_node=force_node, dc=False,
+            centroids=centroids, force_node=force_node, infer_frequency=False, dc=False,
         )
         bus_ids.append(bus_hv)
 
@@ -1758,7 +1838,7 @@ def _create_buses_from_substation(
             state, sub.latitude + offset, sub.longitude + offset,
             f"{sub.name} {v_low:.0f}kV",
             snap_km * 0.5, result, props=props_lv,
-            centroids=centroids, force_node=force_node, dc=False,
+            centroids=centroids, force_node=force_node, infer_frequency=False, dc=False,
         )
         bus_ids.append(bus_lv)
 
@@ -1803,7 +1883,7 @@ def _create_buses_from_substation(
             state, sub.latitude, sub.longitude,
             sub.name or "Substation",
             snap_km, result, props=props,
-            centroids=centroids, force_node=force_node, dc=False,
+            centroids=centroids, force_node=force_node, infer_frequency=False, dc=False,
         )
         bus_ids.append(bus_id)
 
@@ -1828,7 +1908,7 @@ def _create_generator(
         state, gen.latitude, gen.longitude,
         f"{gen.name} Bus",
         snap_km, result,
-        centroids=centroids, force_node=force_node, dc=False,
+        centroids=centroids, force_node=force_node, infer_frequency=False, dc=False,
     )
 
     # Map fuel to canonical fuel_id and resolve the classified technology.
@@ -1917,7 +1997,7 @@ def _create_battery(
         state, bat.latitude, bat.longitude,
         f"{bat.name} Bus",
         snap_km, result,
-        centroids=centroids, force_node=force_node, dc=False,
+        centroids=centroids, force_node=force_node, infer_frequency=False, dc=False,
     )
 
     unit_key = _unique_unit_key("bat_mapped", node_idx, state.batteries)
@@ -1973,20 +2053,22 @@ def _create_line(
         return None
     v_line = float(line.voltage_kv)
 
+    # The frequency the data states (0 = unknown, and for direct current)
+    line_hz = 0.0 if is_dc(line) else stated_frequency_hz(line)
     line_props: dict = {
-        "frequency_hz": line.frequency_hz,
+        "frequency_hz": line_hz,
         "current_type": line.current_type,
         "voltage_kv": v_line,
     }
     from_idx, from_bus = _ensure_bus_at(
         state, lat1, lng1, f"{line.name} Start",
         snap_km, result, props=line_props,
-        centroids=centroids, force_node=force_node, dc=is_dc(line),
+        centroids=centroids, force_node=force_node, infer_frequency=False, dc=is_dc(line),
     )
     to_idx, to_bus = _ensure_bus_at(
         state, lat2, lng2, f"{line.name} End",
         snap_km, result, props=line_props,
-        centroids=centroids, force_node=force_node, dc=is_dc(line),
+        centroids=centroids, force_node=force_node, infer_frequency=False, dc=is_dc(line),
     )
 
     if from_bus == to_bus:
@@ -2036,8 +2118,9 @@ def _create_line(
         from_endpoint=EndpointRef("bus", from_bus),
         to_endpoint=EndpointRef("bus", to_bus),
         num_circuits=line.num_circuits,
-        # Without a frequency tag, that of the bus the line starts at.
-        frequency_hz=(line.frequency_hz if line.frequency_hz > 0
+        # Without a frequency tag, that of the bus the line starts at (or
+        # of its network, given in _repair_frequency_consistency).
+        frequency_hz=(line_hz if line_hz > 0
                       else state.buses[from_bus].frequency_hz),
         current_type=line.current_type,
         length_km=length_km,
@@ -2103,10 +2186,22 @@ def _connect_colocated_voltage_levels(
         if not getattr(br, "decorative", False):
             _join(getattr(br, "from_bus", None), getattr(br, "to_bus", None))
 
-    by_node: dict[int, list[str]] = {}
+    per_node: dict[int, list[str]] = {}
     for bid, b in state.buses.items():
         if (b.voltage_kv or 0) > 0 and not is_dc(b):
-            by_node.setdefault(int(b.parent_node), []).append(bid)
+            per_node.setdefault(int(b.parent_node), []).append(bid)
+    # A transformer joins buses of one frequency: a node holding two (the
+    # sides of a frequency converter) is two groups, and its buses of
+    # unknown frequency a third
+    by_node: dict = {}
+    for node, bids in per_node.items():
+        freqs = {float(state.buses[b].frequency_hz or 0.0) for b in bids}
+        if len(freqs - {0.0}) <= 1:
+            by_node[node] = bids
+            continue
+        for f in freqs:
+            by_node[(node, f)] = [
+                b for b in bids if float(state.buses[b].frequency_hz or 0.0) == f]
 
     def _dist(a, b):
         ba, bb = state.buses[a], state.buses[b]
@@ -2134,6 +2229,7 @@ def _connect_colocated_voltage_levels(
 
     def _add(node, bus_hi, bus_lo, v_hi, v_lo):
         nonlocal added
+        node = int(state.buses[bus_hi].parent_node)
         auto_mva = estimate_transformer_mva(v_hi)
         ratio = v_hi / v_lo if v_lo > 0 else 2.0
         bh = state.buses[bus_hi]
@@ -2213,7 +2309,7 @@ def _create_transformer(
         state, tr.latitude, tr.longitude,
         f"{tr.name} HV",
         snap_km, result, props=props_hv,
-        centroids=centroids, force_node=force_node, dc=False,
+        centroids=centroids, force_node=force_node, infer_frequency=False, dc=False,
     )
 
     # LV side bus (slight offset)
@@ -2223,7 +2319,7 @@ def _create_transformer(
         state, tr.latitude + offset, tr.longitude + offset,
         f"{tr.name} LV",
         snap_km * 0.5, result, props=props_lv,
-        centroids=centroids, force_node=force_node, dc=False,
+        centroids=centroids, force_node=force_node, infer_frequency=False, dc=False,
     )
 
     if from_bus == to_bus:
