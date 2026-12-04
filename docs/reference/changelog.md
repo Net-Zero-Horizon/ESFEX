@@ -106,6 +106,16 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
   The loss segments of the dispatch, the master and Benders are placed by
   `pwl_loss_tolerance_mw` (see Fixed); a configuration that still sets
   either key is read with a warning and the key is ignored.
+- **Grid Builder: the opt-in reconnection of islands and the old
+  auto-connect.** `build_grid_from_features` and `BuildParams` no longer
+  take `reconnect_max_km`: the reconnection it turned on linked islands to
+  the network with lines the data does not have, up to that distance, and
+  moved the units and demand of the islands left to the nearest kept bus.
+  The Studio and `esfex grid build` always passed 0, so the networks they
+  build do not change; a script that passes the argument stops with a
+  `TypeError` and has to drop it. `iterative_auto_connect` and
+  `fuel_auto_route`, which nothing called, go too, with the helpers only
+  they used (about 2,300 lines with the reconnection).
 
 ### Fixed
 
@@ -391,15 +401,6 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
   `invalid_config`. High is written as `debug`, which it already meant
   (the Studio runs it with `--verbose`), and a configuration with `debug`
   opens with High selected.
-
-- **Grid Builder: the opt-in reconnection keeps AC and DC apart, and
-  50 Hz apart from 60 Hz.** With `reconnect_max_km` above 0, an island
-  could be linked by an AC line to a DC bus of its voltage or tapped onto
-  a DC line, or linked to a bus of the other frequency, and an absorbed
-  island's units and demand could go to a DC bus. Only AC buses and lines
-  of the island's frequency are tapped or linked now, and units and
-  demand go to the nearest AC bus. The Studio and `esfex grid build`
-  pass 0, so the networks they build do not change.
 
 ## [0.4.0] — 2026-11-20
 
