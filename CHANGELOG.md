@@ -390,6 +390,13 @@ Per-release notes are also published on the
   Jamaica, five of which were dropped silently before), for a correction to
   add their lines.
 
+- **Studio: a run with Console Verbose set to High starts.** The project
+  was written with `logging.console_level: high`, a value the
+  configuration does not accept, so the run stopped at once with
+  `invalid_config`. High is written as `debug`, which it already meant
+  (the Studio runs it with `--verbose`), and a configuration with `debug`
+  opens with High selected.
+
 ## [0.4.0] — 2026-11-20
 
 ### Highlights

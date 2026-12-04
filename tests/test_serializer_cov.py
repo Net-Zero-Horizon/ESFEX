@@ -23,6 +23,7 @@ from esfex.config.schema import (
     CostCurveConfig,
     ESFEXConfig,
     FuelConfig,
+    LoggingConfig,
     MetaNetworkConfig,
     NodeConfig,
     SystemConfig,
@@ -560,6 +561,17 @@ def test_global_settings_setdefault_preserves_existing_logging():
     assert cd["logging"]["console_level"] == "basic"
 
 
+def test_global_settings_high_console_level_is_written_as_debug():
+    # "high" is not a console_level the schema accepts: the run would stop
+    # with invalid_config before it started
+    g = GuiGlobalSettings()
+    g.console_log_level = "high"
+    cd = {}
+    S.global_settings_to_config_dict(g, cd)
+    assert cd["logging"]["console_level"] == "debug"
+    LoggingConfig(**cd["logging"])
+
+
 # ---------------------------------------------------------------------------
 # config_to_global_settings
 # ---------------------------------------------------------------------------
@@ -595,6 +607,13 @@ def test_config_to_global_settings_console_level_from_raw():
     raw = {"logging": {"console_level": "trace"}}
     g = S.config_to_global_settings(cfg, raw_dict=raw)
     assert g.console_log_level == "trace"
+
+
+def test_config_to_global_settings_debug_console_level_shows_as_high():
+    cfg = _minimal_config()
+    g = S.config_to_global_settings(
+        cfg, raw_dict={"logging": {"console_level": "debug"}})
+    assert g.console_log_level == "high"
 
 
 def test_config_to_global_settings_console_level_default_basic():
