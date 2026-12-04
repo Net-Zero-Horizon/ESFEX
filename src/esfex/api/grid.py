@@ -519,7 +519,7 @@ def build(project: GridProject, system: str, *, min_nodes: int = 2,
                 "min_capacity_mw": 0.0, "min_voltage_kv": 0.0},
         station_radius_km=station_radius_km, simplify_level=simplify_level,
         min_component=min_component, gen_availability=availability,
-        use_weather=True, data_dir=str(project.folder), reconnect_max_km=0.0)
+        use_weather=True, data_dir=str(project.folder))
     done: dict = {}
     worker = GridBuildWorker(model, params)
     if progress is not None:

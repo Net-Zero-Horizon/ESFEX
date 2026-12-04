@@ -42,7 +42,6 @@ class BuildParams:
     gen_availability: bool
     use_weather: bool
     cfg_path: str | None = None
-    reconnect_max_km: float = 0.0
     # Folder of the project (``project_data_dir``): the availability profiles
     # go to its ``availability/``. Without it, the folder of ``cfg_path``, else
     # the working directory.
@@ -141,7 +140,6 @@ class GridBuildWorker(QThread):
                 station_radius_km=p.station_radius_km,
                 min_capacity_mw=p.config.get("min_capacity_mw", 0.0),
                 min_voltage_kv=p.config.get("min_voltage_kv", 0.0),
-                reconnect_max_km=p.reconnect_max_km,
             ))
             out["build_summary"] = result.summary()
             if self._cancelled:
