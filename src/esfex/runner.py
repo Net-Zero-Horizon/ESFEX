@@ -794,6 +794,60 @@ def master_year_builds(year_data: dict) -> dict[str, float]:
             if value > MIN_BUILD}
 
 
+def corridor_builds(investments: dict[str, float]) -> dict[tuple[int, int], float]:
+    """MW per transmission corridor ``(i, j)``, ``i < j`` (0-based master
+    buses), of one year's ``transfer_investment_{i}_{j}`` keys. The master
+    holds a corridor's two directions equal and its line capacity counts one
+    of them, so the corridor's value is the larger of the two."""
+    corridors: dict[tuple[int, int], float] = {}
+    for key, value in investments.items():
+        if not key.startswith("transfer_investment_"):
+            continue
+        parts = key.split("_")
+        if len(parts) < 4:
+            continue
+        i, j = int(parts[2]), int(parts[3])
+        pair = (min(i, j), max(i, j))
+        corridors[pair] = max(corridors.get(pair, 0.0), float(value))
+    return corridors
+
+
+def add_corridor_builds(system, corridors: dict[tuple[int, int], float]) -> None:
+    """Add the MW built on each corridor ``(i, j)`` (the master's buses,
+    which are *system*'s buses, or its nodes when it has none) to *system*
+    as existing capacity: to the node adjacency matrix, and to the lines
+    joining the two buses, in proportion to their capacity (equally when
+    they have none), as the dispatch receives the master's builds."""
+    if not corridors:
+        return
+    from collections import defaultdict
+    buses = system.buses or []
+    n = system.num_nodes
+
+    def node(idx: int) -> int:
+        return buses[idx].parent_node if idx < len(buses) else idx
+
+    flat = list(system.nodes.nodes_connections or [])
+    conn = np.array(flat, dtype=float).reshape(n, n) if len(flat) == n * n else None
+    lines: dict[tuple[int, int], list] = defaultdict(list)
+    for ln in system.transmission_lines_geo or []:
+        fb, tb = ln.from_bus, ln.to_bus
+        if fb is not None and tb is not None and fb != tb:
+            lines[(min(fb, tb), max(fb, tb))].append(ln)
+    for (i, j), mw in corridors.items():
+        ni, nj = node(i), node(j)
+        if conn is not None and 0 <= ni < n and 0 <= nj < n and ni != nj:
+            conn[ni, nj] += mw
+            conn[nj, ni] += mw
+        group = lines.get((min(i, j), max(i, j)), [])
+        total = sum(float(getattr(ln, "capacity_mw", 0.0) or 0.0) for ln in group)
+        for ln in group:
+            cap = float(getattr(ln, "capacity_mw", 0.0) or 0.0)
+            ln.capacity_mw = cap + (mw * cap / total if total > 0 else mw / len(group))
+    if conn is not None:
+        system.nodes.nodes_connections = conn.flatten().tolist()
+
+
 def units_of_capacity(power_mw: float, unit_size_mw: float) -> int:
     """Units of *unit_size_mw* MW that *power_mw* MW of a built technology
     reaches unit commitment as: ``ceil(power / unit_size)`` (no unit larger
@@ -3274,8 +3328,8 @@ class Orchestrator:
         """``system_config`` with ``added`` ({electrolyzer key: MW per node})
         added to the electrolyzers' ``rated_power`` and ``used`` (same
         shape) taken off their ``invest_max_power`` (a myopic year: the
-        builds still in service, and everything built so far, retired or
-        not, since the build limit counts every build)."""
+        builds still in service, both times, since the build limit is on
+        the capacity in service and a retired build frees its room)."""
         def _nz(d):
             return {k: v for k, v in (d or {}).items() if any(x > 1e-9 for x in v)}
         added, used = _nz(added), _nz(used)
@@ -4256,13 +4310,14 @@ class Orchestrator:
                 # Fuel storage, routes and electrolyzers earlier years built
                 # (#89): existing capacity now, less room to build. Storage
                 # and routes never retire; an electrolyzer build retires
-                # after its life_time, as in perfect foresight.
+                # after its life_time and frees its room, as in perfect
+                # foresight.
                 fuel_carried = ((getattr(self, "_master_fuel_by_year", None) or {})
                                 .get(years_range[y_idx - 1]) if y_idx > 0 else None)
-                elz_live, elz_used = self._myopic_electrolyzers(elz_builds, year_system, y_idx)
+                elz_live, _ = self._myopic_electrolyzers(elz_builds, year_system, y_idx)
                 if fuel_carried:
                     fuel_carried = dict(fuel_carried, electrolyzer=elz_live)
-                year_system = self._system_with_electrolyzers(year_system, elz_live, elz_used)
+                year_system = self._system_with_electrolyzers(year_system, elz_live, elz_live)
                 # Built units read their technology's profile
                 year_avail_cache = dict(self._availability_cache or {})
                 for unit_key, tech_key in built_gens:
@@ -4336,6 +4391,8 @@ class Orchestrator:
                     system_node_ranges=year_sys_ranges,
                     re_target_override=year_targets,
                     re_share_anchor=share_anchor,
+                    # Room left on each corridor after earlier years' lines
+                    transfer_built=built.get("transfer", {}),
                     # Fuel prices grow from the run's first year, not this one
                     fuel_price_base_year=self._fuel_price_base_year(years_range[0]),
                     temporal_resolution_hours=resolution_hours,
@@ -4867,8 +4924,12 @@ class Orchestrator:
           or development zones) each bus with capacity gets its own unit,
           pinned to that bus (``bus_id_per_node``); the adapter would place a
           node-level unit at the node's first bus;
-        * each technology's ``invest_max`` is reduced by what was built (the
-          limit holds for the whole horizon, as in perfect foresight).
+        * each technology's ``invest_max`` is reduced by what was built and
+          is still in service (a build that retires frees its room, as in
+          perfect foresight);
+        * transmission built so far is existing capacity on its corridor's
+          lines (:func:`add_corridor_builds`); the master takes it off the
+          corridor's ``transference_invest_max`` (``transfer_built``).
 
         Returns:
             ``(system, built_gens, built_bats)``: the year's system and the
@@ -4926,10 +4987,11 @@ class Orchestrator:
             tech = base.technologies.get(tech_key)
             if tech is None:
                 continue
-            used[tech_key] = used.get(tech_key, np.zeros(n)) + per_node(power)
             age = y_idx - build_y
             if age >= tech.lifetime or not np.any(power > 0):
                 continue
+            # Only builds in service hold room under the limit
+            used[tech_key] = used.get(tech_key, np.zeros(n)) + per_node(power)
             for suffix, bus_ids, (node_power,) in pieces(power):
                 unit_key = f"{tech_key}__built_y{build_y + 1}{suffix}"
                 fields = technology_unit_fields(tech, rep)
@@ -4963,11 +5025,11 @@ class Orchestrator:
             n_master = len(buses) or n
             power = built["bat_tech_power"].get((bt_key, build_y), np.zeros(n_master))
             energy = built["bat_tech_capacity"].get((bt_key, build_y), np.zeros(n_master))
-            used_pow[bt_key] = used_pow.get(bt_key, np.zeros(n)) + per_node(power)
-            used_cap[bt_key] = used_cap.get(bt_key, np.zeros(n)) + per_node(energy)
             age = y_idx - build_y
             if age >= bat_tech.lifetime or not (np.any(power > 0) or np.any(energy > 0)):
                 continue
+            used_pow[bt_key] = used_pow.get(bt_key, np.zeros(n)) + per_node(power)
+            used_cap[bt_key] = used_cap.get(bt_key, np.zeros(n)) + per_node(energy)
             for suffix, bus_ids, (node_power, node_energy) in pieces(power, energy):
                 unit_key = f"{bt_key}__built_y{build_y + 1}{suffix}"
                 fields = battery_technology_unit_fields(bat_tech, rep)
@@ -5018,6 +5080,11 @@ class Orchestrator:
                 cap[node] += mwh
                 lim[node] = remaining_limit(lim[node], mwh)
                 gen.reservoir_capacity, gen.reservoir_invest_max = cap, lim
+
+        # Transmission built so far, likewise: existing capacity on its
+        # corridor's lines (lines do not retire); the master takes it off
+        # the corridor's transference_invest_max (``transfer_built``)
+        add_corridor_builds(sys, built.get("transfer", {}))
 
         return sys, built_gens, built_bats
 
@@ -5109,6 +5176,10 @@ class Orchestrator:
             ("bat_tech_investment_power_", "bat_tech_power", list(sys.battery_technologies)),
             ("bat_tech_investment_capacity_", "bat_tech_capacity", list(sys.battery_technologies)),
         )
+        # Transmission: MW per corridor, both directions counted once
+        for pair, mw in corridor_builds(year_inv).items():
+            tr = built.setdefault("transfer", {})
+            tr[pair] = tr.get(pair, 0.0) + mw
         for inv_key, capacity in year_inv.items():
             conv_kind, conv_idx = _converter_investment_key(inv_key)
             if conv_kind is not None:
@@ -8257,15 +8328,7 @@ class Orchestrator:
 
         # One value per corridor: when both i→j and j→i exist the master
         # holds them equal and its line capacity counts one of them.
-        corridors: dict[tuple[int, int], float] = {}
-        for key, value in investments.items():
-            if not key.startswith("transfer_investment_"):
-                continue
-            parts = key.split("_")
-            if len(parts) >= 4:
-                i_bus, j_bus = int(parts[2]), int(parts[3])
-                pair = (min(i_bus, j_bus), max(i_bus, j_bus))
-                corridors[pair] = max(corridors.get(pair, 0.0), float(value))
+        corridors = corridor_builds(investments)
 
         applied = 0
         scaled_bus_lines = 0

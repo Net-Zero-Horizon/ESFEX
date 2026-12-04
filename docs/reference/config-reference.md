@@ -351,7 +351,7 @@ Units may also be written as top-level system keys named `unit_<n>` or `bat_<n>`
 | `reserve_duration` | list[int] | `[]` | Reserve duration per node (hours). Empty → ones |
 | `losses` | list[float] | `[]` | Loss fraction per node. Empty → zeros |
 | `transference_invest_cost` | list[float] | `[]` | Transmission investment cost per node ($/MW). A corridor between two buses costs the higher of its two ends' values, charged once per MW. Empty → zeros |
-| `transference_invest_max` | list[float] | `[]` | Maximum transmission investment per node (MW). Empty → zeros |
+| `transference_invest_max` | list[float] | `[]` | Maximum transmission investment per node (MW), over the whole horizon: a corridor gains at most the smaller value of its two end nodes. Empty → zeros |
 | `node_coordinates` | list[[GeoCoordinate](#geocoordinate)] \| null | `null` | One `{latitude, longitude}` per node |
 | `node_names` | list[str] \| null | `null` | Node labels |
 
@@ -464,7 +464,7 @@ A line enters the operational model only if both bus indices are known: `from_bu
 | `invest_cost` | float (≥ 0) | `0` | $/MW |
 | `fixed_cost` | float (≥ 0) | `0` | $/MW/year |
 | `variable_cost` | float (≥ 0) | `0` | $/MWh |
-| `invest_max_power` | float (≥ 0) | `0` | Max investment (MW) |
+| `invest_max_power` | float (≥ 0) | `0` | Max investment over the horizon (MW) |
 | `life_time` | int (≥ 1) | `30` | Lifetime (years) |
 | `initial_age` | int (≥ 0) | `0` | Age at start (years) |
 | `degradation_rate` | float (≥ 0) | `0.005` | Degradation (fraction/year) |
@@ -494,7 +494,7 @@ A line enters the operational model only if both bus indices are known: `from_bu
 | `invest_cost` | float (≥ 0) | `0` | $/MW |
 | `fixed_cost` | float (≥ 0) | `0` | $/MW/year |
 | `variable_cost` | float (≥ 0) | `0` | $/MWh |
-| `invest_max_power` | float (≥ 0) | `0` | Max investment (MW) |
+| `invest_max_power` | float (≥ 0) | `0` | Max investment over the horizon (MW) |
 | `life_time` | int (≥ 1) | `30` | Lifetime (years) |
 | `initial_age` | int (≥ 0) | `0` | Age at start (years) |
 | `degradation_rate` | float (≥ 0) | `0.005` | Degradation (fraction/year) |
@@ -735,7 +735,7 @@ Candidate generation technology for the master problem, under `technologies: {<k
 | `type` | `Renewable` \| `Non-renewable` | required | `Renewable` or `Non-renewable` (case-insensitive; translated Studio labels accepted). Other values are a validation error |
 | `fuel` | str | required | Fuel name (links to `fuels` and to availability) |
 | `invest_cost` | list[float] | required | Investment cost per node ($/MW) |
-| `invest_max_power` | list[float] | required | Maximum investment per node (MW) |
+| `invest_max_power` | list[float] | required | Maximum capacity built and in service per node (MW); a build that retires frees its room |
 | `Availability` | str \| null | `null` | YAML key `Availability` (or `availability_file`): availability profile |
 | `eff_at_rated` | list[float] | required | Efficiency at rated output per node |
 | `degradation_rate` | list[float] | required | Degradation per node (fraction/year) |
@@ -773,8 +773,8 @@ Candidate storage technology, under `battery_technologies: {<key>: {...}}`. Ever
 | `name` | str | required by schema; loader default: technology key | Display name. Defaults to the technology key |
 | `invest_cost_power` | list[float] | required | Power investment cost per node ($/MW) |
 | `invest_cost_energy` | list[float] | required | Energy investment cost per node ($/MWh) |
-| `invest_max_power` | list[float] | required | Max power investment per node (MW) |
-| `invest_max_capacity` | list[float] | required | Max capacity investment per node (MWh) |
+| `invest_max_power` | list[float] | required | Max power built and in service per node (MW); a build that retires frees its room |
+| `invest_max_capacity` | list[float] | required | Max energy built and in service per node (MWh) |
 | `min_duration_hours` | float (≥ 0) | `1` | Min energy-to-power ratio (hours) |
 | `max_duration_hours` | float (≥ 0) | `24` | Max energy-to-power ratio (hours) |
 | `efficiency_charge` | list[float] | required | Charge efficiency per node (0-1) |
@@ -817,7 +817,7 @@ Candidate storage technology, under `battery_technologies: {<key>: {...}}`. Ever
 | `variable_cost` | list[float] | required | Variable cost per node |
 | `water_cost` | float | `0.001` | Water cost ($/kg H₂) |
 | `invest_cost` | list[float] | required | Investment cost per node ($/MW) |
-| `invest_max_power` | list[float] | required | Maximum investment per node (MW) |
+| `invest_max_power` | list[float] | required | Maximum power built and in service per node (MW); a build that retires frees its room |
 
 ---
 

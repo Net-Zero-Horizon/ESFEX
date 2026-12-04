@@ -346,16 +346,18 @@ The LP and its optimum are the same as with the sums written out. Only the size 
 
 **Julia function**: `add_investment_constraints!(model, vars, input)`
 
-**TECH-1: Cumulative technology investment limit** (`cumul_tech_t*_b*`):
+**TECH-1: Technology investment limit** (`cumul_tech_t*_b*`). The MW built and still in service is at most the limit; a build retires at age \(\tau_{k,n}\) (CUM-1b) and frees its room, as GenX's `Max_Cap_MW` and PyPSA-Eur's `p_nom_max`:
 
 \[
-\sum_{y \in \mathcal{Y}^{inv}} I^{tech}_{y,k,n} \leq \bar{I}_{k,n} \qquad \forall\, k,\; n : \bar{I}_{k,n} > 0 \tag{TECH-1}
+\sum_{\substack{y' \in \mathcal{Y}^{inv},\, y' \leq y \\ y - y' < \tau_{k,n}}} I^{tech}_{y',k,n} \leq \bar{I}_{k,n} \qquad \forall\, y \in \mathcal{Y}^{inv},\; k,\; n : \bar{I}_{k,n} > 0 \tag{TECH-1}
 \]
 
-**TECH-2: Cumulative battery-technology limits** (`cumul_bat_tech_pow_*`, `cumul_bat_tech_cap_*`):
+A row whose builds all lie in the next row's is left out (`in_service_build_sets`, `add_in_service_limit!`), so without a retirement in the horizon there is one row, over every build; the rows of earlier years are named `…_y{y}`. Earlier versions summed every build of the horizon, retired or not, so a site whose build retired could not be built again.
+
+**TECH-2: Battery-technology limits** (`cumul_bat_tech_pow_*`, `cumul_bat_tech_cap_*`), on the power and the energy in service in the same way, with the battery technology's lifetime:
 
 \[
-\sum_{y \in \mathcal{Y}^{inv}} I^{bat,P}_{y,k,n} \leq \bar{I}^{P}_{k,n}, \qquad \sum_{y \in \mathcal{Y}^{inv}} I^{bat,E}_{y,k,n} \leq \bar{I}^{E}_{k,n} \tag{TECH-2}
+\sum_{\substack{y' \leq y \\ y - y' < \tau_{k,n}}} I^{bat,P}_{y',k,n} \leq \bar{I}^{P}_{k,n}, \qquad \sum_{\substack{y' \leq y \\ y - y' < \tau_{k,n}}} I^{bat,E}_{y',k,n} \leq \bar{I}^{E}_{k,n} \qquad \forall\, y \in \mathcal{Y}^{inv} \tag{TECH-2}
 \]
 
 **TECH-3: Battery-technology duration**, applied to each period's investment (`bat_tech_min_dur_*`, `bat_tech_max_dur_*`):
@@ -364,7 +366,15 @@ The LP and its optimum are the same as with the sums written out. Only the size 
 h^{min}_{k} \, I^{bat,P}_{y,k,n} \leq I^{bat,E}_{y,k,n} \leq h^{max}_{k} \, I^{bat,P}_{y,k,n} \qquad \forall\, y \in \mathcal{Y}^{inv},\, k,\, n \tag{TECH-3}
 \]
 
-**TECH-4: Node-aggregate limits.** Per-node `invest_max` values are copied to every bus of the node, so on nodes with several buses the sum over the node's buses is capped at the node value (`cumul_node_tech_*`, `cumul_node_bat_tech_pow_*`, `cumul_node_bat_tech_cap_*`). Reservoir investment has a cumulative cap per bus (`cumul_res_g*_b*`).
+**TECH-4: Node-aggregate limits.** Per-node `invest_max` values are copied to every bus of the node, so on nodes with several buses the sum over the node's buses is capped at the node value, on the capacity in service as TECH-1 (`cumul_node_tech_*`, `cumul_node_bat_tech_pow_*`, `cumul_node_bat_tech_cap_*`). Reservoirs and converters do not retire: each has a cap on the sum of its builds (TECH-5: `cumul_res_g*_b*`; `cumul_conv_*`).
+
+**TECH-6: Transmission limit** (`cumul_trans_{i}_{j}`). Lines do not retire, so what a corridor gains over the horizon is at most `transference_invest_max` of its bus \(i\) (the two directions are held equal, so the smaller end binds), less \(B_{ij}\), what earlier years of a myopic run built on it (`transfer_built`, `transfer_invest_room`):
+
+\[
+\sum_{y \in \mathcal{Y}^{inv}} I^{tr}_{y,(i,j)} \leq \max\left(\bar{I}^{tr}_i - B_{ij},\, 0\right) \tag{TECH-6}
+\]
+
+Each period's variable keeps the same bound. Earlier versions bounded only each period's investment, so a corridor could gain the limit in every year of the horizon.
 
 ### 7.2 Budget Constraint (BUD)
 
@@ -758,7 +768,7 @@ Supply limits and disruption windows use the day's absolute horizon hours, as in
 
 **Electrolyzers.** Each electrolyzer draws power at its bus (`op_y*_d*_elz`), a load in the power balance, capped at its existing plus built power and ramp-limited as in the dispatch. Its hydrogen fills the node's `Hydrogen` tank. Without a `Hydrogen` fuel it is only a load. Without primary energy the master has no electrolyzers.
 
-**Investments** (per investment-period start year \(y\)): fuel storage \(I^{stor}_{f,n,y}\) (`fuel_storage_inv_y{y}_{fuel}`), route capacity \(I^{trans}_{f,r,y}\) (`fuel_transport_inv_y{y}_{fuel}`) and electrolyzer power \(I^{elz}_{e,b,y}\) (`elz_inv_y{y}_e{e}`), within the expansion limits of [PE-5d](primary-energy.md) and `invest_max_power` over the horizon. Fuel capacity stays in service for the rest of the horizon. An electrolyzer build retires after its `life_time`. Costs:
+**Investments** (per investment-period start year \(y\)): fuel storage \(I^{stor}_{f,n,y}\) (`fuel_storage_inv_y{y}_{fuel}`), route capacity \(I^{trans}_{f,r,y}\) (`fuel_transport_inv_y{y}_{fuel}`) and electrolyzer power \(I^{elz}_{e,b,y}\) (`elz_inv_y{y}_e{e}`), within the expansion limits of [PE-5d](primary-energy.md) and `invest_max_power` on the power in service (a retired build frees its room, as TECH-1). Fuel capacity stays in service for the rest of the horizon. An electrolyzer build retires after its `life_time`. Costs:
 
 | Cost | Charged as | Where |
 |---|---|---|
@@ -1141,7 +1151,7 @@ If the model solves successfully but with non-zero slack, the diagnostics report
 create_master_problem(input)
   |-- calculate_target_ratios(input)             # RE-1
   |-- build_master_variables!(model, input)       # All variables (Sec. 3)
-  |-- add_investment_constraints!()               # TECH-1 to TECH-4
+  |-- add_investment_constraints!()               # TECH-1 to TECH-6
   |-- add_budget_constraints!()                   # BUD-1 (BUD-2 after the days with budget_scope: total)
   |-- add_retirement_cascade_constraints!()       # RET-2
   |-- add_capacity_adequacy_constraints!()        # CAP-1, CAP-3

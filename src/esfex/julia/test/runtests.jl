@@ -4897,6 +4897,65 @@ import Ipopt
             @test res.total_investment_by_year[1] ≈ 40.0 * 2.0e-4 rtol = 1e-6
         end
 
+        @testset "a corridor gains at most transference_invest_max over the horizon" begin
+            # The load bus wants 40 MW more than its 10 MW line. The limit
+            # (30 MW) bounded each year's build, not their sum, so the
+            # corridor could gain 30 MW every year.
+            buses = [BusData(1, 1, 220.0, 50.0, "AC", "slack", "mixed", 1.0),
+                     BusData(2, 2, 220.0, 50.0, "AC", "PQ", "mixed", 1.0)]
+            line = TransmissionLineData("l1", 1, 2, 10.0, 0.1, 0.0, 0.0, 100.0, 220.0,
+                                        1, 50.0, "AC")
+            net = NetworkConfig(2, 2, buses, [1, 2], [0 10.0; 10.0 0], zeros(2, 2),
+                100.0, 0.4, 220.0, 0.6, 1, [1.0e-4, 2.0e-4], [30.0, 30.0],
+                [line], TransformerData[], ACDCConverterData[], FrequencyConverterData[], 0.1)
+            gas = mkgen("Gas", "Non-renewable", "Gas", [100.0, 100.0], [1.0e-5, 1.0e-3],
+                        ones(H24, 2); nb = 2, H = H24)
+            mk(; years = [2025, 2026, 2027], kw...) = MasterProblemInput(;
+                years = years, network = net, generators = [gas],
+                batteries = BatteryConfig[],
+                base_demand = repeat(hcat(zeros(H24), fill(50.0, H24)), length(years), 1),
+                hours_per_year = fill(24, length(years)),
+                target_re_penetration = 0.0, initial_re_penetration = 0.0,
+                representative_days_per_year = 1, min_day_separation = 1,
+                transmission_loss_segments = 0, verbose = false, kw...)
+            m, v = master1(mk())
+            @test sum(value(v.transfer_investment[y][(1, 2)]) for y in 1:3) ≈ 30.0 rtol = 1e-6
+            @test constraint_by_name(m, "cumul_trans_1_2") !== nothing
+            # A myopic year after earlier years built 25 MW: 5 MW of room left
+            m1, v1 = master1(mk(years = [2027], transfer_built = Dict((1, 2) => 25.0)))
+            @test value(v1.transfer_investment[1][(1, 2)]) ≈ 5.0 rtol = 1e-6
+            @test ESFEX.transfer_invest_room(mk(transfer_built = Dict((2, 1) => 40.0)), 1, 2) == 0.0
+        end
+
+        @testset "build limits hold on the capacity in service" begin
+            # Sets of builds in service together (a build retires at age
+            # life_time); a set within the next one adds no row
+            @test ESFEX.in_service_build_sets([1, 2, 3, 4], 2) == [[1, 2], [2, 3], [3, 4]]
+            @test ESFEX.in_service_build_sets([1, 2, 3, 4], 10) == [[1, 2, 3, 4]]
+            @test ESFEX.in_service_build_sets([1, 3], 0) == [[1, 3]]
+            # A cheap technology of 2-year life, at most 30 MW, against dear
+            # gas: the year-1 build retires in year 3 and frees its room, so
+            # year 3 builds 30 MW again. The limit counted every build of the
+            # horizon, retired or not (GenX and PyPSA-Eur free the room).
+            gas = mkgen("Gas", "Non-renewable", "Gas", [100.0], [1.0e-3], ones(H24, 1);
+                        nb = 1, H = H24)
+            o = [0.0]
+            cheap = TechnologyConfig("Cheap", "Non-renewable", "Gas", [1.0e-4], [30.0],
+                ones(H24, 1), [1.0], [1.0], [1.0], [1.0], o, o, o, [1.0e-6], o, o, o, o,
+                [2.0], o, o, 50.0, "AC", false, [1.0])
+            inp = MasterProblemInput(years = collect(2025:2028), network = net1,
+                generators = [gas], batteries = BatteryConfig[], technologies = [cheap],
+                base_demand = fill(30.0, H24 * 4, 1), hours_per_year = fill(24, 4),
+                target_re_penetration = 0.0, initial_re_penetration = 0.0,
+                representative_days_per_year = 1, min_day_separation = 1,
+                reserve_margin = 0.0, reserve_static_default_ratio = 0.0, verbose = false)
+            m, v = master1(inp)
+            @test value(v.tech_investment[1][1][1]) ≈ 30.0 rtol = 1e-6
+            @test value(v.tech_investment[3][1][1]) ≈ 30.0 rtol = 1e-6
+            @test constraint_by_name(m, "cumul_tech_t1_b1_y2") !== nothing
+            @test constraint_by_name(m, "cumul_tech_t1_b1") !== nothing
+        end
+
         @testset "invest_cost_conventional and converter_invest_cost scale their own builds" begin
             # converter_invest_cost overwrote invest_cost_conventional, so
             # conventional technologies were priced with the converter one.
