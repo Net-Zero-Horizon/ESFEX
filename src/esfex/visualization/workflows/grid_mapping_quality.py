@@ -67,32 +67,6 @@ def is_feature_complete(f: "GridFeature") -> bool:
     return True
 
 
-def reason_incomplete(f: "GridFeature") -> str:
-    """Human-readable explanation of why *f* fails ``is_feature_complete``.
-
-    Returns "" when the feature is complete.
-    """
-    t = f.feature_type
-    if t == "generator":
-        if f.capacity_mw <= 0:
-            return "no capacity"
-        if not (f.fuel or f.gen_type):
-            return "no fuel/type"
-    elif t == "battery":
-        if f.capacity_mw <= 0 and f.energy_mwh <= 0:
-            return "no power or energy capacity"
-    elif t == "line":
-        # Topology: only missing GEOMETRY is disqualifying; voltage is inferred.
-        if len(f.line_coords) < 2:
-            return "no geometry"
-    elif t in ("fuel_entry", "fuel_storage"):
-        if not f.name:
-            return "no name"
-    # transformer / converter / substation are never incomplete (kept as
-    # topology; voltage inferred during the build).
-    return ""
-
-
 # ── Physical defaults ────────────────────────────────────────────────
 
 
