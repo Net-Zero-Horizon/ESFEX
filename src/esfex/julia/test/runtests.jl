@@ -5427,6 +5427,33 @@ import Ipopt
             @test r.cumulative_bat_capacity[1][1][1] ≈ 100.0 * f
         end
 
+        @testset "master keeps the SOC within max_DoD, as the dispatch" begin
+            # soc_min = 1 − max_DoD. The master let a battery use its whole
+            # energy, from 0 to 100 %, while the dispatch keeps it above
+            # soc_min, so the master counted on energy the dispatch lacks.
+            # 30 MWh starting half full with soc_min 0.5: only the top
+            # 15 MWh can be used, 14.25 MW at the spike after losses.
+            half = ESFEX.with_fields(mkbat(cap = 30.0); soc_min = [0.5])
+            m, _ = master1(bat_master([half], spike; reserve_static_default_ratio = 0.0))
+            @test minimum(mvals(m, "op_y1_d1_bat_soc")) >= 15.0 - 1e-6
+            dch = only(v for v in all_variables(m) if name(v) == "op_y1_d1_bat_dch[1,1,13]")
+            @test value(dch) ≈ 15.0 * 0.95 rtol = 1e-6
+            _, dv, _ = bat_dispatch([half], spike; reserve_static_default_ratio = 0.0)
+            @test value(dv.bat_discharge[1, 1, 13]) ≈ 15.0 * 0.95 rtol = 1e-6
+
+            # A battery technology built for the 20 MW of the spike: with
+            # soc_min 0.5 it needs twice the energy, 2 × 20 / 0.95 MWh
+            o = [0.0]
+            li(smin) = BatteryTechnologyConfig("LiNew", [1.0e-4], [1.0e-5], [50.0], [200.0],
+                1.0, 8.0, [0.95], [0.95], o, [15.0], [0.5], [smin], [1.0], o, o, [1.0e-7],
+                false, "AC", o, [1.0], o, o, o, true, zeros(0, 1))
+            for (smin, energy) in ((0.0, 20.0 / 0.95), (0.5, 2 * 20.0 / 0.95))
+                bm, bv = master1(bat_master(BatteryConfig[], spike; btechs = [li(smin)],
+                                            reserve_static_default_ratio = 0.0))
+                @test value(bv.bat_tech_capacity_investment[1][1][1]) ≈ energy rtol = 1e-5
+            end
+        end
+
         # A battery technology at d/yr, 1 h minimum (round 44)
         function li_deg(d; fixed = 0.0)
             o = [0.0]

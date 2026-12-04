@@ -648,22 +648,22 @@ where \(t' = \text{mod1}(\text{start\_hour} + t - 1,\; T_{avail})\) maps the rep
 For existing batteries (via `add_battery_constraints!` with capacity overrides):
 
 \[
-P^{dis,day}_{b,n,t} \leq \bar{P}^{bat,cum}_{y,b,n} \, a^{bat}_{b,n,t'}, \qquad P^{ch,day}_{b,n,t} \leq \frac{\bar{P}^{ch}_{b,n}}{\bar{P}^{bat}_{b,n}} \, \bar{P}^{bat,cum}_{y,b,n} \, a^{bat}_{b,n,t'}, \qquad E^{day}_{b,n,t} \leq \bar{E}^{cum}_{y,b,n} \tag{BAT-1}
+P^{dis,day}_{b,n,t} \leq \bar{P}^{bat,cum}_{y,b,n} \, a^{bat}_{b,n,t'}, \qquad P^{ch,day}_{b,n,t} \leq \frac{\bar{P}^{ch}_{b,n}}{\bar{P}^{bat}_{b,n}} \, \bar{P}^{bat,cum}_{y,b,n} \, a^{bat}_{b,n,t'}, \qquad \underline{e}_{b,n} \bar{E}^{cum}_{y,b,n} \leq E^{day}_{b,n,t} \leq \bar{e}_{b,n} \bar{E}^{cum}_{y,b,n} \tag{BAT-1}
 \]
 
-with \(a^{bat}\) the battery's availability profile at the day's step \(t'\) (1 without one) and \(\bar{P}^{ch}_{b,n}\) its `MaxChargePower`. The charge power is the discharge power in service (CUM-2: degraded, or life-extended) times the battery's own charge-to-discharge ratio (`battery_charge_ratio`), as the dispatch degrades both ratings alike and the life extension scales `MaxChargePower` with the MW kept. Earlier versions bounded the charge by the discharge power, so a battery that charges slower than it discharges recharged faster in the master than in the dispatch. Charge and discharge follow the dispatch's ramp limits (BAT-9) within the day, each on its own rating, and only `reservable` batteries hold reserve, up to \(\bar{P}^{bat,cum}_{y,b,n} \, a^{bat}_{b,n,t'}\) (§8.3.4).
+with \(a^{bat}\) the battery's availability profile at the day's step \(t'\) (1 without one), \(\bar{P}^{ch}_{b,n}\) its `MaxChargePower`, and \(\underline{e}_{b,n} = 1 -\) `max_DoD` and \(\bar{e}_{b,n}\) (1) its SOC bounds as fractions of the energy, the dispatch's. Earlier versions let the master use the whole energy, from 0 to 100 %, which with the default `max_DoD` of 0.9 is 11 % more than the dispatch can use, so the master built less battery energy than the dispatch needed. The charge power is the discharge power in service (CUM-2: degraded, or life-extended) times the battery's own charge-to-discharge ratio (`battery_charge_ratio`), as the dispatch degrades both ratings alike and the life extension scales `MaxChargePower` with the MW kept. Earlier versions bounded the charge by the discharge power, so a battery that charges slower than it discharges recharged faster in the master than in the dispatch. Charge and discharge follow the dispatch's ramp limits (BAT-9) within the day, each on its own rating, and only `reservable` batteries hold reserve, up to \(\bar{P}^{bat,cum}_{y,b,n} \, a^{bat}_{b,n,t'}\) (§8.3.4).
 
 \[
 E^{day}_{b,n,t+1} = E^{day}_{b,n,t} + \left( \eta^{ch}_{b,n} P^{ch,day}_{b,n,t} - \frac{P^{dis,day}_{b,n,t}}{\eta^{dis}_{b,n}} \right) \Delta t \tag{BAT-2}
 \]
 
 \[
-E^{day}_{b,n,1} = E^{day}_{b,n,H+1} = \max(E^0_{b,n}, \underline{E}_{b,n}) \cdot \bar{E}^{cum}_{y,b,n} \tag{BAT-3}
+E^{day}_{b,n,1} = E^{day}_{b,n,H+1} = \min(\max(E^0_{b,n}, \underline{e}_{b,n}), \bar{e}_{b,n}) \cdot \bar{E}^{cum}_{y,b,n} \tag{BAT-3}
 \]
 
-The day starts and ends at the initial SOC (`bat_soc_initial_*`, `bat_soc_cyclic_*`); with TSAM inter-period linking the period starts at a free level and ends at that level plus its intra-period change instead (`bat_soc_link_*`, §8.5.3). There is no self-discharge, spillage, SOC minimum or charge/discharge exclusivity in the master.
+The day starts and ends at the initial SOC (`bat_soc_initial_*`, `bat_soc_cyclic_*`); with TSAM inter-period linking the period starts at a free level and ends at that level plus its intra-period change instead (`bat_soc_link_*`, §8.5.3). There is no self-discharge, spillage or charge/discharge exclusivity in the master.
 
-Battery technologies have the same structure (`add_battery_tech_day!`: `bt_dis_cap_*`, `bt_ch_cap_*`, `bt_soc_cap_*`, `bt_soc_init_*`, `bt_soc_dyn_*`, `bt_soc_cyc_*`), with power bounded by \(\bar{P}^{bt}\) × the technology's availability, the technology's ramp limits on charge and discharge (BAT-9 with \(\bar{P}^{bt}\)), SOC by \(\bar{E}^{bt}\), and cyclic SOC at `soc_initial` × \(\bar{E}^{bt}\); their SOC dynamics are multiplied by \(\Delta t\) as in BAT-2. A `reservable` battery technology holds reserve as the battery it becomes in the dispatch (§8.3.4).
+Battery technologies have the same structure (`add_battery_tech_day!`: `bt_dis_cap_*`, `bt_ch_cap_*`, `bt_soc_cap_*`, `bt_soc_init_*`, `bt_soc_dyn_*`, `bt_soc_cyc_*`), with power bounded by \(\bar{P}^{bt}\) × the technology's availability, the technology's ramp limits on charge and discharge (BAT-9 with \(\bar{P}^{bt}\)), SOC between \(\underline{e}\,\bar{E}^{bt}\) and \(\bar{e}\,\bar{E}^{bt}\) (`bt_soc_cap_*`, `bt_soc_min_*`; \(\underline{e} = 1 -\) `max_DoD` of the technology), and cyclic SOC at `soc_initial` × \(\bar{E}^{bt}\), within those bounds; their SOC dynamics are multiplied by \(\Delta t\) as in BAT-2. A `reservable` battery technology holds reserve as the battery it becomes in the dispatch (§8.3.4).
 
 #### 8.3.4 Transmission Constraints Linked to Investment
 
@@ -864,7 +864,7 @@ S_{d+1} = \rho_{k(d)} \, S_d + \Delta_{k(d)}, \qquad S_{365} \equiv S_0 \tag{TSA
 S_d + u_{k(d)} \le \overline{E}, \qquad \rho_{k(d)} \, S_d + l_{k(d)} \ge \underline{E} \tag{TSAM-CAP}
 \]
 
-so the level within each day, \(S_d\) plus the period's swing, stays within the storage's range: \([0, \bar{E}^{cum}_{y,b,n}]\) for a battery (its energy in service that year, CUM-2, the period's own SOC bound BAT-1: the rated energy within its lifetime, afterwards the life-extended energy, `battery_energy_in_service`), \([\underline{\ell}, \overline{\ell}] \times\) the in-service reservoir capacity (existing + built, `reservoir_in_service`) for a reservoir. With evaporation the two rows are sufficient conditions (the decay of \(S_d\) within the day lies between 1 and \(\rho\)); without, they are exact. Summing TSAM-CHAIN over the year (no losses):
+so the level within each day, \(S_d\) plus the period's swing, stays within the storage's range: \([\underline{e}_{b,n}, \bar{e}_{b,n}] \times \bar{E}^{cum}_{y,b,n}\) for a battery (its SOC bounds of BAT-1 × its energy in service that year, CUM-2, the period's own SOC bound BAT-1: the rated energy within its lifetime, afterwards the life-extended energy, `battery_energy_in_service`), \([\underline{\ell}, \overline{\ell}] \times\) the in-service reservoir capacity (existing + built, `reservoir_in_service`) for a reservoir. With evaporation the two rows are sufficient conditions (the decay of \(S_d\) within the day lies between 1 and \(\rho\)); without, they are exact. Summing TSAM-CHAIN over the year (no losses):
 
 \[
 \sum_{d} \Delta_{k(d)} = \sum_{p} w_p \, \Delta_p = 0

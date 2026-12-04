@@ -3710,10 +3710,11 @@ end
 The candidate battery technologies' operation on one representative day or
 TSAM period, as the dispatch runs the batteries they build: charge and
 discharge within the power built × availability, ramp limits (BatteryConfig),
-SOC within the energy built, cyclic at `soc_initial`. `pow_cap(bt, b)` and
+SOC between `soc_min` and `soc_max` of the energy built (`max_DoD`), cyclic
+at `soc_initial`. `pow_cap(bt, b)` and
 `en_cap(bt, b)` give the capacity built: an expression of the investment
 variables in the master, a number in a Benders subproblem. With `store`,
-each constraint whose right-hand side holds the power (energy: the SOC limit
+each constraint whose right-hand side holds the power (energy: the SOC limits
 and the initial and cyclic SOC) is recorded in `store["bt_pow"]`
 (`store["bt_cap"]`) as `(constraint, coefficient, bt, b)`, for the cut. Constraint names end in `suffix`, variable names in `var_suffix`.
 """
@@ -3748,10 +3749,19 @@ function add_battery_tech_day!(model::Model, input::MasterProblemInput,
                 base_name = "bt_ch_cap_bt$(bt)_b$(b)_ts$(ts)$(suffix)")
             rec("bt_pow", c, avail, bt, b)
         end
+        # SOC between soc_min and soc_max of the energy built, as the
+        # dispatch runs the batteries it builds (max_DoD)
+        lo_frac = btech.soc_min[b]
+        hi_frac = max(btech.soc_max[b], lo_frac)
         for ts in 0:hours
-            c = @constraint(model, soc[bt, b, ts] <= E,
+            c = @constraint(model, soc[bt, b, ts] <= hi_frac * E,
                 base_name = "bt_soc_cap_bt$(bt)_b$(b)_ts$(ts)$(suffix)")
-            rec("bt_cap", c, 1.0, bt, b)
+            rec("bt_cap", c, hi_frac, bt, b)
+            if lo_frac > 0
+                c = @constraint(model, soc[bt, b, ts] >= lo_frac * E,
+                    base_name = "bt_soc_min_bt$(bt)_b$(b)_ts$(ts)$(suffix)")
+                rec("bt_cap", c, lo_frac, bt, b)
+            end
         end
         for flow in (ch, dis)
             for (c, coef) in add_storage_ramp_constraints!(model, ts -> flow[bt, b, ts],
@@ -3761,8 +3771,8 @@ function add_battery_tech_day!(model::Model, input::MasterProblemInput,
         end
         ch_eff = btech.charge_efficiency[b]
         dis_eff = btech.discharge_efficiency[b]
-        # Clamp to soc_min to avoid initial/end SOC vs soc_min conflict
-        initial_soc_frac = max(btech.soc_initial[b], btech.soc_min[b])
+        # Clamp to the SOC bounds above, so the start and the cyclic end fit
+        initial_soc_frac = clamp(btech.soc_initial[b], lo_frac, hi_frac)
         # Skip SOC dynamics if efficiency is zero (tech not at this node)
         if dis_eff <= 0.0 || ch_eff <= 0.0
             for ts in 0:hours
@@ -5231,8 +5241,14 @@ function add_tsam_periods_validation!(
             vars.inter_period_soc[y_idx] = Dict{Tuple{Int,Int,Int}, VariableRef}()
             for (b, n) in bat_keys
                 st = bat_intra[(b, n)]
+                # Between soc_min and soc_max of the energy in service, as
+                # each period's own SOC (max_DoD)
+                bat = input.batteries[b]
+                lo_frac = bat.soc_min[n]
+                hi_frac = max(n <= length(bat.soc_max) ? bat.soc_max[n] : 1.0, lo_frac)
                 S = add_inter_day_state!(model, day_period, st.Δ, st.u, st.l, st.ρ,
-                    0.0, bat_caps[(b, n)], "soc_inter$(stag)_y$(y_idx)_b$(b)_n$(n)")
+                    lo_frac * bat_caps[(b, n)], hi_frac * bat_caps[(b, n)],
+                    "soc_inter$(stag)_y$(y_idx)_b$(b)_n$(n)")
                 for (d, v) in enumerate(S)
                     vars.inter_period_soc[y_idx][(b, n, d - 1)] = v
                 end
