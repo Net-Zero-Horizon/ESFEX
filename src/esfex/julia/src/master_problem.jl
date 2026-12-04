@@ -70,10 +70,11 @@ end
 """
     calculate_target_ratios(input::MasterProblemInput)
 
-Calculate progressive RE penetration targets for each year.
-Linear interpolation from initial to target penetration, each step clamped
-to the min/max increments, never above 1.
-Entries of `input.re_target_override` replace the computed targets.
+Calculate progressive RE penetration targets for each year
+(`_compute_year_target`): a linear path from the initial share in year 0 to
+the target in the last year, each step clamped to the min/max increments,
+never above 1. Entries of `input.re_target_override` replace the computed
+targets.
 """
 function calculate_target_ratios(input::MasterProblemInput)::Dict{Tuple{Int,Int}, Float64}
     num_years = length(input.years)
@@ -87,7 +88,7 @@ function calculate_target_ratios(input::MasterProblemInput)::Dict{Tuple{Int,Int}
                 y_idx, num_years, input.initial_re_penetration,
                 input.target_re_penetration, input.min_re_increment,
                 input.max_re_increment,
-                y_idx > 1 ? targets[(1, y_idx - 1)] : 0.0
+                y_idx > 1 ? targets[(1, y_idx - 1)] : input.initial_re_penetration
             )
         end
     else
@@ -99,7 +100,7 @@ function calculate_target_ratios(input::MasterProblemInput)::Dict{Tuple{Int,Int}
                     y_idx, num_years, sys_initial,
                     input.target_re_penetration, input.min_re_increment,
                     input.max_re_increment,
-                    y_idx > 1 ? targets[(s_idx, y_idx - 1)] : 0.0
+                    y_idx > 1 ? targets[(s_idx, y_idx - 1)] : sys_initial
                 )
             end
         end
@@ -109,28 +110,32 @@ function calculate_target_ratios(input::MasterProblemInput)::Dict{Tuple{Int,Int}
     return targets
 end
 
+"""
+    _compute_year_target(y_idx, num_years, initial_re, target_re, min_inc,
+                         max_inc, prev_target) -> Float64
+
+RE-1 target of year `y_idx`: on the line from `initial_re` in year 0 (the
+share before the first year's builds, as RE-3's floor and growth cap count
+it) to `target_re` in year `num_years`, the step from `prev_target` (the
+previous year's target, `initial_re` for year 1) clamped to
+`[min_inc, max_inc]`, at most 1.
+"""
 function _compute_year_target(
     y_idx::Int, num_years::Int, initial_re::Float64,
     target_re::Float64, min_inc::Float64, max_inc::Float64,
     prev_target::Float64
 )::Float64
-    if y_idx == 1
-        return initial_re
-    elseif num_years == 1
-        return target_re
-    else
-        progress = (y_idx - 1) / (num_years - 1)
-        target = initial_re + progress * (target_re - initial_re)
-        increment = target - prev_target
-        if increment < min_inc
-            target = prev_target + min_inc
-        elseif increment > max_inc
-            target = prev_target + max_inc
-        end
-        # A share above 100 % cannot be met (the minimum step may push the
-        # path past it)
-        return min(target, 1.0)
+    progress = y_idx / max(num_years, 1)
+    target = initial_re + progress * (target_re - initial_re)
+    increment = target - prev_target
+    if increment < min_inc
+        target = prev_target + min_inc
+    elseif increment > max_inc
+        target = prev_target + max_inc
     end
+    # A share above 100 % cannot be met (the minimum step may push the
+    # path past it)
+    return min(target, 1.0)
 end
 
 # =============================================================================

@@ -469,13 +469,13 @@ The **RE share** is one quantity everywhere in ESFEX (these targets and bounds, 
 
 with renewable meaning a generator or technology of type `Renewable` (`is_renewable_unit`) and \(G_{\sigma,y}\) the output of all of them. Battery discharge is neither (a battery may charge from fossil units). 100 % means no fossil generation; total generation includes the energy later lost in lines and storage, so a 100 % target asks for no fossil generation at all. Earlier versions measured the master's share on demand (renewable energy used over demand), which passed 100 % while fossil units still ran (Cuba: 102–105 %), and the dispatch's annual share was the unweighted mean of its windows' shares.
 
-**RE-1: Target trajectory.** The first year's target is the system's initial penetration; later years interpolate linearly to the final target:
+**RE-1: Target trajectory.** The system's initial penetration is year 0, the share before the first year's builds, as the floor and the growth cap of RE-3 count it; the years interpolate linearly from it to the final target in year \(Y\):
 
 \[
-\rho^{target}_{\sigma,1} = \rho^{init}_\sigma, \qquad \rho^{target}_{\sigma,y} = \rho^{init}_\sigma + \frac{y - 1}{Y - 1} \left( \rho^{target} - \rho^{init}_\sigma \right) \quad (y \geq 2) \tag{RE-1}
+\rho^{target}_{\sigma,0} = \rho^{init}_\sigma, \qquad \rho^{target}_{\sigma,y} = \rho^{init}_\sigma + \frac{y}{Y} \left( \rho^{target} - \rho^{init}_\sigma \right) \quad (1 \leq y \leq Y) \tag{RE-1}
 \]
 
-with the step from the previous year's target clamped to \([\Delta\rho^{min}, \Delta\rho^{max}]\), and the target never above 1 (the minimum step can otherwise push the path past 100 %). In myopic planning each one-year master takes its year's \(\rho^{target}_{\sigma,y}\) from this trajectory over the whole horizon (`re_target_override`), and RE-3 its bounds (below).
+with the step from the previous year's target (year 0's for year 1) clamped to \([\Delta\rho^{min}, \Delta\rho^{max}]\), and the target never above 1 (the minimum step can otherwise push the path past 100 %). In myopic planning each one-year master takes its year's \(\rho^{target}_{\sigma,y}\) from this trajectory over the whole horizon (`re_target_override`), and RE-3 its bounds (below). Earlier versions put \(\rho^{init}_\sigma\) in year 1, one step behind RE-3's floor \(\rho^{init}_\sigma + y\,\Delta\rho^{min}\): year 1's target asked for no growth while the floor asked for \(\Delta\rho^{min}\), and whenever the minimum step bound the path, the floor stayed one step ahead of it every year.
 
 **RE-2: RE target** (annual, soft, `re_target_s{σ}_y{y}`). The renewable generation of system \(\sigma\) over the year, from its representative days (or TSAM periods) scaled to the year as their cost is, plus the energy missing, covers the required share of its total generation scaled the same way: the RE-1 target or, with a minimum increment, the floor \(F_{\sigma,y}\) of RE-3, whichever is higher:
 

@@ -628,21 +628,21 @@ class YearResults:
 def re_target_trajectory(initial: float, target: float, num_years: int,
                          min_inc: float, max_inc: float) -> list[float]:
     """Yearly RE targets of the planning horizon (RE-1, as the Julia
-    ``calculate_target_ratios``): the initial share in year 1, then a
-    linear path to ``target`` whose yearly step is clamped to
+    ``calculate_target_ratios``): a linear path from ``initial``, the share
+    before the first year's builds (year 0, as RE-3's floor and growth cap
+    count it), to ``target`` in the last year, each yearly step clamped to
     ``[min_inc, max_inc]``, never above 1 (100 %)."""
     path: list[float] = []
-    for y in range(num_years):
-        if y == 0:
-            path.append(initial)
-            continue
-        tau = initial + y / (num_years - 1) * (target - initial)
-        step = tau - path[-1]
+    prev = initial
+    for y in range(1, num_years + 1):
+        tau = initial + y / num_years * (target - initial)
+        step = tau - prev
         if step < min_inc:
-            tau = path[-1] + min_inc
+            tau = prev + min_inc
         elif step > max_inc:
-            tau = path[-1] + max_inc
-        path.append(min(tau, 1.0))
+            tau = prev + max_inc
+        prev = min(tau, 1.0)
+        path.append(prev)
     return path
 
 
@@ -6288,6 +6288,11 @@ class Orchestrator:
         demand_table.add_column("RE Target (%)", justify="right")
 
         num_years = len(years_range)
+        # The RE-1 path the master follows (steps clamped to the increments)
+        re_path = re_target_trajectory(
+            re_target_initial, re_target_final, num_years,
+            getattr(self.primary_system, 'min_annual_increment', 0.01),
+            getattr(self.primary_system, 'max_annual_increment', 0.10))
         for y_idx, year in enumerate(years_range):
             # Extract actual demand for this year from stored arrays
             start_h = y_idx * hours_per_year
@@ -6308,11 +6313,7 @@ class Orchestrator:
 
             total_dem_gwh = base_dem_gwh + ev_dem_gwh
 
-            # Interpolate RE target
-            if num_years > 1:
-                re_target = re_target_initial + (re_target_final - re_target_initial) * (y_idx / (num_years - 1))
-            else:
-                re_target = re_target_final
+            re_target = re_path[y_idx]
 
             demand_table.add_row(
                 str(year),

@@ -278,11 +278,11 @@ The starting share \(\rho^{init}\) is always computed from the existing renewabl
 In `perfect_foresight` mode, the yearly target path is:
 
 \[
-\tau_1 = \rho^{init}, \qquad
-\tau_y = \rho^{init} + \frac{y-1}{Y-1}\left(\rho^{target} - \rho^{init}\right)
+\tau_0 = \rho^{init}, \qquad
+\tau_y = \rho^{init} + \frac{y}{Y}\left(\rho^{target} - \rho^{init}\right) \quad (y = 1 \ldots Y)
 \]
 
-The step \(\tau_y - \tau_{y-1}\) is then clamped to `[MIN_ANNUAL_INCREMENT, MAX_ANNUAL_INCREMENT]` (defaults 0.01 and 0.10). Because of the clamp, the path can end **below** `TARGET_RE_PENETRATION` (large gap, small maximum step) or **above** it (small gap, larger minimum step), but never above 100 %.
+The starting share counts as year 0, the share before the first year's builds, as the minimum-increment floor and the growth cap below count it: year 1 already asks for one step. (Earlier versions put \(\rho^{init}\) in year 1, one step behind the floor, so year 1's target asked for no growth while the floor asked for `MIN_ANNUAL_INCREMENT`.) The step \(\tau_y - \tau_{y-1}\) is then clamped to `[MIN_ANNUAL_INCREMENT, MAX_ANNUAL_INCREMENT]` (defaults 0.01 and 0.10). Because of the clamp, the path can end **below** `TARGET_RE_PENETRATION` (large gap, small maximum step) or **above** it (small gap, larger minimum step), but never above 100 %.
 
 The path enters the model in three ways:
 

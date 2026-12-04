@@ -260,8 +260,8 @@ class TestMasterProblemTargets:
 
         # targets is keyed by (system_idx, year_idx); single-system → s=1.
         assert len(targets) == 5
-        # First year should be initial
-        assert abs(targets[(1, 1)] - 0.2) < 0.01
+        # The initial share is year 0: year 1 is one step of five along the path
+        assert abs(targets[(1, 1)] - (0.2 + 0.6 / 5)) < 0.01
         # Last year should be target
         assert abs(targets[(1, 5)] - 0.8) < 0.01
         # Middle years should be interpolated

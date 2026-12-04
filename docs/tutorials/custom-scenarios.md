@@ -131,15 +131,15 @@ Alternatively, use the stochastic framework with the `invest_cost_renewables` an
     MAX_ANNUAL_INCREMENT: 0.10        # and at most 10 %
 ```
 
-The starting RE share is computed from the existing renewable generators and the first year of demand; there is no key for it. In `perfect_foresight` planning the master problem builds a linear path from that share to `TARGET_RE_PENETRATION` in the last year, with each yearly step clamped to `[MIN_ANNUAL_INCREMENT, MAX_ANNUAL_INCREMENT]`. For a 25-year run starting at 15 % RE (step 2.7 %/year):
+The starting RE share is computed from the existing renewable generators and the first year of demand; there is no key for it. It is the share before the first year's builds (year 0). In `perfect_foresight` planning the master problem builds a linear path from that share to `TARGET_RE_PENETRATION` in the last year, with each yearly step clamped to `[MIN_ANNUAL_INCREMENT, MAX_ANNUAL_INCREMENT]`. For a 25-year run starting at 15 % RE (step 2.6 %/year):
 
 | Year | Target RE |
 |------|-----------|
-| 1 | 15% |
-| 5 | ~26% |
-| 10 | ~39% |
-| 15 | ~53% |
-| 20 | ~66% |
+| 1 | 17.6% |
+| 5 | 28% |
+| 10 | 41% |
+| 15 | 54% |
+| 20 | 67% |
 | 25 | 80% |
 
 `MIN_ANNUAL_INCREMENT` forces steady progress; `MAX_ANNUAL_INCREMENT` prevents unrealistic construction rates. Because of the clamp, the path can end below or above the target. Shortfalls are paid at `penalties.fre_penetration_loss` per MWh. See [Master Problem](../user-guide/master-problem.md#re-penetration-trajectory) for the details and for `myopic` planning.
