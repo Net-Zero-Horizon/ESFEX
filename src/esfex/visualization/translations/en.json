@@ -3671,7 +3671,7 @@
     "report_phase_availability": "Availability profiles",
     "report_components": "Components: {total} total (largest = {largest} buses, top sizes: {sizes})",
     "report_component_threshold": "Threshold: drop components with < {min} bus(es), keeping the largest",
-    "report_components_dropped": "Dropped {count} component(s): {buses} bus(es), {lines} line(s), {transformers} transformer(s), {converters} converter(s), {generators} generator(s), {batteries} battery(ies)",
+    "report_components_dropped": "Dropped {count} component(s): {buses} bus(es), {lines} line(s), {transformers} transformer(s), {converters} converter(s)",
     "report_substations_without_lines": "Substations with no line in the data ({count}), dropped: {names}. Add their lines in a correction.",
     "report_substations_joined": "Substations with no line in the data ({count}), joined to the nearest substation with lines: {names}. Add their lines in a correction to keep them apart.",
     "report_generation_islands_joined": "Plants no line reaches ({count}), joined to the nearest bus of the network (no line is added): {names}. Add their connection in a correction to model it.",

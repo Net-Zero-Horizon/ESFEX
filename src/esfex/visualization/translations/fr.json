@@ -3671,7 +3671,7 @@
     "report_phase_availability": "Profils de disponibilité",
     "report_components": "Composantes : {total} au total (la plus grande = {largest} jeux de barres, tailles principales : {sizes})",
     "report_component_threshold": "Seuil : suppression des composantes de < {min} jeu(x) de barres, la plus grande étant conservée",
-    "report_components_dropped": "{count} composante(s) supprimée(s) : {buses} jeu(x) de barres, {lines} ligne(s), {transformers} transformateur(s), {converters} convertisseur(s), {generators} générateur(s), {batteries} batterie(s)",
+    "report_components_dropped": "{count} composante(s) supprimée(s) : {buses} jeu(x) de barres, {lines} ligne(s), {transformers} transformateur(s), {converters} convertisseur(s)",
     "report_substations_without_lines": "Postes sans ligne dans les données ({count}), écartés : {names}. Ajoutez leurs lignes dans une correction.",
     "report_substations_joined": "Postes sans ligne dans les données ({count}), rattachés au poste avec lignes le plus proche : {names}. Ajoutez leurs lignes dans une correction pour les garder séparés.",
     "report_generation_islands_joined": "Centrales qu'aucune ligne n'atteint ({count}), rattachées au jeu de barres du réseau le plus proche (sans ajouter de ligne) : {names}. Ajoutez leur raccordement dans une correction pour le modéliser.",

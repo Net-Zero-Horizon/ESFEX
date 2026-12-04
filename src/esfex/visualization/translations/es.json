@@ -3671,7 +3671,7 @@
     "report_phase_availability": "Perfiles de disponibilidad",
     "report_components": "Componentes: {total} en total (el mayor = {largest} barras, tamaños principales: {sizes})",
     "report_component_threshold": "Umbral: se descartan los componentes con < {min} barra(s), conservando el mayor",
-    "report_components_dropped": "Se descartaron {count} componente(s): {buses} barra(s), {lines} línea(s), {transformers} transformador(es), {converters} convertidor(es), {generators} generador(es), {batteries} batería(s)",
+    "report_components_dropped": "Se descartaron {count} componente(s): {buses} barra(s), {lines} línea(s), {transformers} transformador(es), {converters} convertidor(es)",
     "report_substations_without_lines": "Subestaciones sin líneas en los datos ({count}), descartadas: {names}. Agregue sus líneas en una corrección.",
     "report_substations_joined": "Subestaciones sin líneas en los datos ({count}), unidas a la subestación con líneas más cercana: {names}. Agregue sus líneas en una corrección para mantenerlas separadas.",
     "report_generation_islands_joined": "Plantas sin línea que las alcance ({count}), unidas a la barra más cercana de la red (sin agregar líneas): {names}. Agregue su conexión en una corrección para modelarla.",

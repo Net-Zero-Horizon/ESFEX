@@ -210,9 +210,7 @@ class GridBuildWorker(QThread):
                     "grid_builder.report_components_dropped", count=n_dropped,
                     buses=counts["buses"], lines=counts["lines"],
                     transformers=counts["transformers"],
-                    converters=counts["converters"],
-                    generators=counts["generators"],
-                    batteries=counts["batteries"]))
+                    converters=counts["converters"]))
             # Their plants stay in the model, on the nearest bus that is kept
             moved = counts.get("_moved") or []
             if moved:

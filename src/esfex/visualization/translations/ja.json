@@ -3671,7 +3671,7 @@
     "report_phase_availability": "利用可能率プロファイル",
     "report_components": "コンポーネント: 合計 {total} 件（最大 = 母線 {largest} 件、上位サイズ: {sizes}）",
     "report_component_threshold": "しきい値: 母線 {min} 件未満のコンポーネントを除去（最大のものは保持）",
-    "report_components_dropped": "コンポーネント {count} 件を除去: 母線 {buses} 件、送電線 {lines} 本、変圧器 {transformers} 台、変換器 {converters} 台、発電機 {generators} 台、蓄電池 {batteries} 基",
+    "report_components_dropped": "コンポーネント {count} 件を除去: 母線 {buses} 件、送電線 {lines} 本、変圧器 {transformers} 台、変換器 {converters} 台",
     "report_substations_without_lines": "データに送電線のない変電所（{count} か所）を除外しました: {names}。補正で送電線を追加してください。",
     "report_substations_joined": "データに送電線のない変電所（{count} か所）を、送電線のある最寄りの変電所に統合しました: {names}。分けて扱うには補正で送電線を追加してください。",
     "report_generation_islands_joined": "送電線が届かない発電所（{count} か所）を、最寄りの系統母線に統合しました（送電線は追加していません）: {names}。接続をモデル化するには補正で追加してください。",
