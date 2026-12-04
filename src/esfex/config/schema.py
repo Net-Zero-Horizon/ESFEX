@@ -270,7 +270,7 @@ class ACDCConverterConfig(BaseModel):
     invest_cost: float = Field(default=0.0, ge=0, description="$/MW")
     fixed_cost: float = Field(default=0.0, ge=0, description="$/MW/year")
     variable_cost: float = Field(default=0.0, ge=0, description="$/MWh")
-    invest_max_power: float = Field(default=0.0, ge=0, description="Max investment (MW)")
+    invest_max_power: float = Field(default=0.0, ge=0, description="Max investment over the horizon (MW)")
     life_time: int = Field(default=30, ge=1)
     initial_age: int = Field(default=0, ge=0)
     degradation_rate: float = Field(default=0.005, ge=0)
@@ -298,7 +298,7 @@ class FrequencyConverterConfig(BaseModel):
     invest_cost: float = Field(default=0.0, ge=0, description="$/MW")
     fixed_cost: float = Field(default=0.0, ge=0, description="$/MW/year")
     variable_cost: float = Field(default=0.0, ge=0, description="$/MWh")
-    invest_max_power: float = Field(default=0.0, ge=0, description="Max investment (MW)")
+    invest_max_power: float = Field(default=0.0, ge=0, description="Max investment over the horizon (MW)")
     life_time: int = Field(default=30, ge=1)
     initial_age: int = Field(default=0, ge=0)
     degradation_rate: float = Field(default=0.005, ge=0)
@@ -388,7 +388,7 @@ class NodeConfig(BaseModel):
     reserve_duration: list[int] = Field(default_factory=list, description="Reserve duration per node (hours)")
     losses: list[float] = Field(default_factory=list, description="Transmission losses per node (fraction)")
     transference_invest_cost: list[float] = Field(default_factory=list, description="Transmission investment cost per node ($/MW); a corridor costs the higher of its two ends")
-    transference_invest_max: list[float] = Field(default_factory=list, description="Max transmission investment (MW)")
+    transference_invest_max: list[float] = Field(default_factory=list, description="Max transmission investment over the horizon (MW)")
 
     # GIS metadata (optional, backward-compatible)
     node_coordinates: Optional[list[GeoCoordinate]] = Field(
@@ -909,7 +909,7 @@ class TechnologyConfig(BaseModel):
         return v
 
     invest_cost: list[float] = Field(description="Investment cost per node ($/MW)")
-    invest_max_power: list[float] = Field(description="Max investment per node (MW)")
+    invest_max_power: list[float] = Field(description="Max capacity built and in service per node (MW)")
     availability_file: Optional[str] = Field(None, alias="Availability")
     eff_at_rated: list[float] = Field(description="Efficiency at rated power per node")
     degradation_rate: list[float] = Field(description="Degradation rate per node (fraction per year, 0.005 = 0.5 %/yr)")
@@ -957,8 +957,8 @@ class BatteryTechnologyConfig(BaseModel):
     name: str
     invest_cost_power: list[float] = Field(description="Power investment cost per node ($/MW)")
     invest_cost_energy: list[float] = Field(description="Energy investment cost per node ($/MWh)")
-    invest_max_power: list[float] = Field(description="Max power investment per node (MW)")
-    invest_max_capacity: list[float] = Field(description="Max capacity investment per node (MWh)")
+    invest_max_power: list[float] = Field(description="Max power built and in service per node (MW)")
+    invest_max_capacity: list[float] = Field(description="Max energy built and in service per node (MWh)")
     min_duration_hours: float = Field(default=1.0, ge=0, description="Min energy-to-power ratio (hours)")
     max_duration_hours: float = Field(default=24.0, ge=0, description="Max energy-to-power ratio (hours)")
     efficiency_charge: list[float] = Field(description="Charge efficiency per node (0-1)")

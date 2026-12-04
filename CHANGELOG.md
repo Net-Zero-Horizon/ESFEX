@@ -36,6 +36,17 @@ Per-release notes are also published on the
   (`initial + (y/Y)·(target − initial)`), in perfect foresight, in myopic
   planning and in the console table. A 25-year run from 15 % to 80 % asks for
   17.6 % in year 1, no longer 15 %.
+- **Master: technology build limits hold on the capacity in service.**
+  `invest_max_power` and `invest_max_capacity` of technologies, battery
+  technologies and electrolyzers capped the sum of every build over the
+  horizon, retired or not, so a site whose build retired could not be built
+  again. They cap now what is built and still in service in each year, as
+  GenX's `Max_Cap_MW` and PyPSA-Eur's `p_nom_max`: a build frees its room
+  when it retires. Without a retirement within the horizon nothing changes.
+  Myopic planning counts only the builds still in service in the same way.
+  Converters, reservoirs, fuel infrastructure and lines do not retire and
+  keep a cap on the sum of their builds.
+
 - **Grid Builder: the voltage floor defaults to 30 kV and reports what it
   leaves out.** The floor differs between systems: a level that is
   distribution in one is the grid of another (Puerto Rico's 38 kV, Japan's
@@ -140,6 +151,17 @@ Per-release notes are also published on the
   the master counted 11 % more usable energy than the dispatch could use,
   so it could plan too little storage. The master now keeps the same bounds
   as the dispatch, and its starting state of charge within them.
+- **Master: a corridor gains at most `transference_invest_max` over the
+  horizon.** The limit bounded each year's build, not their sum, so a
+  perfect-foresight master could add the limit in every year. The sum is
+  capped now (`cumul_trans_*`, reported with the other build limits).
+- **Myopic planning: later years see the lines earlier years built.** The
+  lines a myopic year built were added to the network only for the
+  dispatch. Every later year's master started from the original lines, so
+  it could build, and pay for, the same corridor again, and the dispatch
+  then added both builds. The builds are existing capacity in the later
+  masters now, which may add only what is left of the corridor's limit.
+
 - **Grid Builder: a bus keeps the frequency the data states.** The builder
   took frequencies from a 50/60 Hz map and then gave each AC-connected area
   its majority frequency. Japan's east and west, joined by a few branches

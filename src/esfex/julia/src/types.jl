@@ -2413,6 +2413,12 @@ Input configuration for the Master Problem (capacity expansion planning).
 - `fuel_price_base_year::Int`: the year the fuel prices are given for, the
   run's first planning year (a myopic year's master keeps the run's)
 
+## Transmission built earlier
+- `transfer_built::Dict{Tuple{Int,Int},Float64}`: MW each corridor `(i, j)`
+  (master buses, either order) gained in earlier years of a myopic run; the
+  year's master may add at most `transference_invest_max` minus it
+  (`transfer_invest_room`). Empty in perfect foresight.
+
 ## Penalties
 - `loss_of_load_penalty::Float64`: VOLL (cost per MWh not served); also prices
   the capacity adequacy slack (`adequacy_slack_penalty`) and the renewable
@@ -2652,6 +2658,9 @@ struct MasterProblemInput
     # Fuel price growth of the fuels block (year_master_input)
     fuel_price_growth::Dict{String, Float64}
     fuel_price_base_year::Int
+    # MW each transmission corridor (bus pair) gained in earlier years of a
+    # myopic run, taken off its transference_invest_max (transfer_invest_room)
+    transfer_built::Dict{Tuple{Int,Int}, Float64}
 end
 
 # Constructor with defaults
@@ -2736,7 +2745,8 @@ function MasterProblemInput(;
     gen_outage_factors::Dict{Tuple{Int,Int}, Vector{Float64}} = Dict{Tuple{Int,Int}, Vector{Float64}}(),
     bat_outage_factors::Dict{Tuple{Int,Int}, Vector{Float64}} = Dict{Tuple{Int,Int}, Vector{Float64}}(),
     fuel_price_growth::Dict{String, Float64} = Dict{String, Float64}(),
-    fuel_price_base_year::Int = years[1]
+    fuel_price_base_year::Int = years[1],
+    transfer_built::Dict{Tuple{Int,Int}, Float64} = Dict{Tuple{Int,Int}, Float64}()
 )
     return MasterProblemInput(
         years, base_year,
@@ -2774,7 +2784,7 @@ function MasterProblemInput(;
         primary_energy, npv_retired_units, re_share_anchor, rep_day_offsets,
         critical_days, critical_day_offsets, rep_day_weights, storage_firm_hours,
         gen_outage_factors, bat_outage_factors,
-        fuel_price_growth, fuel_price_base_year
+        fuel_price_growth, fuel_price_base_year, transfer_built
     )
 end
 

@@ -124,10 +124,12 @@ function build_master_fuel_variables!(model::Model, input::MasterProblemInput, y
                     base_name = "fuel_$(kind)_inv_total_$(f.name)_$(i)")
             end
         end
+        # An electrolyzer build retires after its life_time and frees its
+        # room (add_in_service_limit!); storage and routes never retire
         for (e, ec) in enumerate(mf.electrolyzers), b in eachindex(ec.invest_max_power)
-            @constraint(model, sum(electrolyzer[y][e][b] for y in inv_years) <=
-                               max(0.0, ec.invest_max_power[b]),
-                base_name = "elz_inv_total_e$(e)_b$(b)")
+            add_in_service_limit!(model, inv_years, _elz_value(ec.life_time, b),
+                max(0.0, ec.invest_max_power[b]), y -> electrolyzer[y][e][b],
+                "elz_inv_total_e$(e)_b$(b)")
         end
     end
     return MasterFuelVariables(storage, transport, electrolyzer)

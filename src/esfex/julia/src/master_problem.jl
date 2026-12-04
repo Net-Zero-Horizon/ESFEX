@@ -951,8 +951,9 @@ function build_master_variables!(
                 for j in 1:n_buses
                     if i != j && (i, j) in corridors &&
                        (input.network.connections[i, j] > 0 || input.network.transference_invest_max[i] > 0)
-                        # Upper bound from transference_invest_max (use bus i as reference)
-                        max_inv = input.network.transference_invest_max[i]
+                        # What the corridor may still gain (transfer_invest_room),
+                        # also the bound on its sum over the horizon
+                        max_inv = transfer_invest_room(input, i, j)
                         transfer_investment[y_idx][(i, j)] = @variable(model,
                             lower_bound = 0,
                             upper_bound = max_inv,
@@ -1211,21 +1212,37 @@ end
     transfer_expansion_max(vars, from, to, year_idx) -> Float64
 
 The most MW the corridor between buses `from` and `to` can have gained by
-year `year_idx`: the upper bounds of its investment variables at the
-investment-period starts (`Inf` if one has none, 0 without any). It bounds
-the last loss segment of the corridor's lines (`add_dc_constraints!`).
+year `year_idx`: the largest upper bound of its investment variables at the
+investment-period starts, each the corridor's whole room, which also bounds
+their sum (`transfer_invest_room`, `add_investment_constraints!`); `Inf` if
+one has none, 0 without any. It bounds the last loss segment of the
+corridor's lines (`add_dc_constraints!`).
 """
 function transfer_expansion_max(vars::MasterProblemVariables, from::Int, to::Int,
                                 year_idx::Int)::Float64
-    total = 0.0
+    room = 0.0
     for y in 1:vars.years_per_inv_period:year_idx
         inv = get(vars.transfer_investment, y, nothing)
         inv === nothing && continue
         v = get(inv, (from, to), get(inv, (to, from), nothing))
         v === nothing && continue
-        total += has_upper_bound(v) ? max(upper_bound(v), 0.0) : Inf
+        room = max(room, has_upper_bound(v) ? max(upper_bound(v), 0.0) : Inf)
     end
-    return total
+    return room
+end
+
+"""
+    transfer_invest_room(input, i, j) -> Float64
+
+MW the corridor from bus `i` to bus `j` may gain over the master's horizon:
+`transference_invest_max` of bus `i` (the two directions of a corridor are
+held equal, so the smaller of its two ends binds), less what it gained in
+earlier years of a myopic run (`transfer_built`), at least 0. Lines do not
+retire, so this bounds the sum of its investments (`cumul_trans_*`).
+"""
+function transfer_invest_room(input::MasterProblemInput, i::Int, j::Int)::Float64
+    built = get(input.transfer_built, (i, j), get(input.transfer_built, (j, i), 0.0))
+    return max(input.network.transference_invest_max[i] - built, 0.0)
 end
 
 """
@@ -1439,9 +1456,53 @@ end
 # =============================================================================
 
 """
+    in_service_build_sets(starts, life) -> Vector{Vector{Int}}
+
+The investment-period starts whose builds are in service together: for
+each start `y`, the starts `y′ ≤ y` with `y − y′ < life` (a build is age 0
+in its build year and retires at age `life`, as CUM-1b; `life ≤ 0` never
+retires). A limit on the capacity in service holds on each set. A set within
+the next one is left out, since the next one's row implies it, so without a
+retirement in the horizon this is the one set of every start.
+"""
+function in_service_build_sets(starts::AbstractVector{Int}, life::Real)
+    L = life > 0 ? Float64(life) : Inf
+    sets = [Int[s for s in starts if s <= y && y - s < L] for y in starts]
+    kept = Vector{Vector{Int}}()
+    for k in eachindex(sets)
+        isempty(sets[k]) && continue
+        k < length(sets) && issubset(sets[k], sets[k + 1]) && continue
+        push!(kept, sets[k])
+    end
+    return kept
+end
+
+"""
+    add_in_service_limit!(model, starts, life, limit, built, name)
+
+`Σ built(y) ≤ limit` over each set of `in_service_build_sets(starts, life)`:
+the capacity built and still in service is at most `limit`, and a build
+that retires frees its room (as GenX's `Max_Cap_MW` and PyPSA-Eur's
+`p_nom_max`). The row of the last set is named `name`, the others
+`name_y{y}` with `y` the year they hold in.
+"""
+function add_in_service_limit!(model::Model, starts::AbstractVector{Int}, life::Real,
+                               limit::Real, built::Function, name::String)
+    sets = in_service_build_sets(starts, life)
+    for (k, S) in enumerate(sets)
+        @constraint(model, sum(built(y) for y in S) <= limit,
+            base_name = k == length(sets) ? name : "$(name)_y$(maximum(S))")
+    end
+    return nothing
+end
+
+"""
     add_investment_constraints!(model, vars, input)
 
-Add cumulative investment limit constraints.
+Add the investment limits: technologies and battery technologies on the
+capacity built and in service (`add_in_service_limit!`), reservoirs,
+converters and transmission corridors (which do not retire) on the sum of
+their builds.
 """
 function add_investment_constraints!(
     model::Model,
@@ -1454,47 +1515,33 @@ function add_investment_constraints!(
     n_gen = length(input.generators)
     n_bat = length(input.batteries)
 
-    # Technology cumulative investment limits per bus
+    # Technology investment limits per bus, on the MW built and in service
     n_tech = length(input.technologies)
     n_bat_tech = length(input.battery_technologies)
     ypp = vars.years_per_inv_period  # shorthand
+    starts = collect(1:ypp:num_years)
     for t in 1:n_tech
         tech = input.technologies[t]
         for b in 1:n_buses
             max_total = tech.invest_max[b]
-            if max_total > 0
-                cumulative = sum(vars.tech_investment[y][t][b] for y in 1:ypp:num_years)
-                @constraint(model,
-                    cumulative <= max_total,
-                    base_name = "cumul_tech_t$(t)_b$(b)"
-                )
-            end
+            max_total > 0 || continue
+            add_in_service_limit!(model, starts, tech.life_time[b], max_total,
+                y -> vars.tech_investment[y][t][b], "cumul_tech_t$(t)_b$(b)")
         end
     end
 
-    # Battery technology cumulative investment limits per bus
+    # Battery technology investment limits per bus (power and energy), on
+    # what is built and in service
     for bt in 1:n_bat_tech
         btech = input.battery_technologies[bt]
         for b in 1:n_buses
-            # Power limit
+            life = btech.life_time[b]
             max_power = btech.invest_max_power[b]
-            if max_power > 0
-                cumulative_power = sum(vars.bat_tech_power_investment[y][bt][b] for y in 1:ypp:num_years)
-                @constraint(model,
-                    cumulative_power <= max_power,
-                    base_name = "cumul_bat_tech_pow_bt$(bt)_b$(b)"
-                )
-            end
-
-            # Capacity limit
+            max_power > 0 && add_in_service_limit!(model, starts, life, max_power,
+                y -> vars.bat_tech_power_investment[y][bt][b], "cumul_bat_tech_pow_bt$(bt)_b$(b)")
             max_cap = btech.invest_max_capacity[b]
-            if max_cap > 0
-                cumulative_cap = sum(vars.bat_tech_capacity_investment[y][bt][b] for y in 1:ypp:num_years)
-                @constraint(model,
-                    cumulative_cap <= max_cap,
-                    base_name = "cumul_bat_tech_cap_bt$(bt)_b$(b)"
-                )
-            end
+            max_cap > 0 && add_in_service_limit!(model, starts, life, max_cap,
+                y -> vars.bat_tech_capacity_investment[y][bt][b], "cumul_bat_tech_cap_bt$(bt)_b$(b)")
         end
     end
 
@@ -1538,6 +1585,21 @@ function add_investment_constraints!(
         end
     end
 
+    # Transmission cumulative investment limit per corridor: lines do not
+    # retire, so what a corridor gains over the horizon stays within its
+    # room (transfer_invest_room), the bound of each period's variable
+    trans_keys = Set{Tuple{Int,Int}}()
+    for y in 1:ypp:num_years
+        union!(trans_keys, keys(get(vars.transfer_investment, y, Dict{Tuple{Int,Int}, VariableRef}())))
+    end
+    for (i, j) in sort!(collect(trans_keys))
+        inv = [vars.transfer_investment[y][(i, j)] for y in 1:ypp:num_years
+               if haskey(get(vars.transfer_investment, y, Dict{Tuple{Int,Int}, VariableRef}()), (i, j))]
+        length(inv) > 1 || continue
+        @constraint(model, sum(inv) <= transfer_invest_room(input, i, j),
+            base_name = "cumul_trans_$(i)_$(j)")
+    end
+
     # Converter cumulative investment limit
     for (key, conv) in master_converters(input.network)
         conv.invest_max_power > 0 || continue
@@ -1560,27 +1622,24 @@ function add_investment_constraints!(
             length(buses_at_node) <= 1 && continue
             max_inv = tech.invest_max[buses_at_node[1]]
             max_inv > 0 || continue
-            @constraint(model,
-                sum(vars.tech_investment[y][t][b] for y in 1:ypp:num_years, b in buses_at_node) <= max_inv,
-                base_name = "cumul_node_tech_t$(t)_n$(ni)")
+            add_in_service_limit!(model, starts, tech.life_time[buses_at_node[1]], max_inv,
+                y -> sum(vars.tech_investment[y][t][b] for b in buses_at_node),
+                "cumul_node_tech_t$(t)_n$(ni)")
         end
     end
     for bt in 1:n_bat_tech
         btech = input.battery_technologies[bt]
         for (ni, buses_at_node) in node_to_buses_inv
             length(buses_at_node) <= 1 && continue
+            life = btech.life_time[buses_at_node[1]]
             max_pow = btech.invest_max_power[buses_at_node[1]]
             max_cap = btech.invest_max_capacity[buses_at_node[1]]
-            if max_pow > 0
-                @constraint(model,
-                    sum(vars.bat_tech_power_investment[y][bt][b] for y in 1:ypp:num_years, b in buses_at_node) <= max_pow,
-                    base_name = "cumul_node_bat_tech_pow_bt$(bt)_n$(ni)")
-            end
-            if max_cap > 0
-                @constraint(model,
-                    sum(vars.bat_tech_capacity_investment[y][bt][b] for y in 1:ypp:num_years, b in buses_at_node) <= max_cap,
-                    base_name = "cumul_node_bat_tech_cap_bt$(bt)_n$(ni)")
-            end
+            max_pow > 0 && add_in_service_limit!(model, starts, life, max_pow,
+                y -> sum(vars.bat_tech_power_investment[y][bt][b] for b in buses_at_node),
+                "cumul_node_bat_tech_pow_bt$(bt)_n$(ni)")
+            max_cap > 0 && add_in_service_limit!(model, starts, life, max_cap,
+                y -> sum(vars.bat_tech_capacity_investment[y][bt][b] for b in buses_at_node),
+                "cumul_node_bat_tech_cap_bt$(bt)_n$(ni)")
         end
     end
 end

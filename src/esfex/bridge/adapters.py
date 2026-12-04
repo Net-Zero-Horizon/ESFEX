@@ -2812,6 +2812,9 @@ class MasterProblemAdapter:
         # Year the fuels block's prices are given for (the run's first
         # planning year; a myopic year's master has a later base_year)
         fuel_price_base_year: Optional[int] = None,
+        # MW each transmission corridor {(i, j): MW} (0-based master buses)
+        # gained in earlier myopic years, off its transference_invest_max
+        transfer_built: Optional[dict] = None,
         # Config path for resolving relative file paths (availability, inflow)
         config_path: Optional[str] = None,
         # Pre-loaded availability cache (includes zone-extended profiles)
@@ -2866,6 +2869,10 @@ class MasterProblemAdapter:
             fuel_price_base_year: year the ``fuels`` prices are given for,
                 from which ``price_growth_rate`` grows them (default
                 ``base_year``)
+            transfer_built: MW each transmission corridor ``{(i, j): MW}``
+                (0-based master buses) gained in earlier years of a myopic
+                run; the master may add at most ``transference_invest_max``
+                less it. None in perfect foresight
             life_extension_cost_factor: Cost factor for life extension
                 (default: the system's life_extension_cost_factor)
             decommissioning_cost_factor: Cost factor for decommissioning
@@ -2958,6 +2965,8 @@ class MasterProblemAdapter:
         self.re_share_anchor = [float(a) for a in (re_share_anchor or [])]
         self.fuel_price_base_year = int(fuel_price_base_year if fuel_price_base_year is not None
                                         else base_year)
+        self.transfer_built = {(int(i), int(j)): float(v)
+                               for (i, j), v in (transfer_built or {}).items()}
         self.life_extension_cost_factor = life_extension_cost_factor
         self.decommissioning_cost_factor = decommissioning_cost_factor
 
@@ -3481,6 +3490,10 @@ class MasterProblemAdapter:
             # units burning it per year (year_master_input), as the dispatch
             fuel_price_growth=_fuel_price_growth(sys),
             fuel_price_base_year=self.fuel_price_base_year,
+            transfer_built=jl.seval(
+                "Dict{Tuple{Int,Int}, Float64}(" + ", ".join(
+                    f"({i + 1}, {j + 1}) => {v!r}"
+                    for (i, j), v in self.transfer_built.items()) + ")"),
         )
 
         return jl_input
