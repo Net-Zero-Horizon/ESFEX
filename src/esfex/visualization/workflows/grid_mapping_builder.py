@@ -2107,6 +2107,8 @@ def _reconnect_isolated_bounded(
     Components whose closest connection exceeds ``max_km`` are left isolated —
     genuine islands / real OSM gaps — and remain flagged by the topology audit.
     Iterates so a component that reconnects can carry others into the backbone.
+    Only AC buses and lines of the same frequency take part: an AC line never
+    ends on a DC bus, and none joins two asynchronous areas (50/60 Hz).
     Returns counts of tapped / linked connections.
     """
     from collections import defaultdict
@@ -2170,20 +2172,23 @@ def _reconnect_isolated_bounded(
         line_ids = {ln.line_id for ln in state.transmission_lines}
         bus_ids = set(state.buses)
 
-        # Per-voltage nearest-bus index over the current main component.
-        by_v: dict[int, list[str]] = defaultdict(list)
+        # Nearest-bus index over the current main component's AC buses, per
+        # voltage and frequency.
+        by_v: dict[tuple, list[str]] = defaultdict(list)
         for b in main:
             bb = state.buses.get(b)
-            if bb and (bb.latitude or bb.longitude):
-                by_v[round(bb.voltage_kv)].append(b)
+            if bb and not is_dc(bb) and (bb.latitude or bb.longitude):
+                by_v[(round(bb.voltage_kv), bb.frequency_hz)].append(b)
         nn_by_v = {v: _BusNN(state, ids) for v, ids in by_v.items()}
-        # Main-component line segments per voltage, for tapping.
-        segs_by_v: dict[int, list] = defaultdict(list)
+        # Main-component AC line segments per voltage and frequency, for tapping.
+        segs_by_v: dict[tuple, list] = defaultdict(list)
         for ln in state.transmission_lines:
             if ln.from_bus in main and ln.to_bus in main and ln.from_bus != ln.to_bus:
                 a, b = state.buses.get(ln.from_bus), state.buses.get(ln.to_bus)
-                if a and b and (a.latitude or a.longitude) and (b.latitude or b.longitude):
-                    segs_by_v[round((ln.voltage_kv or a.voltage_kv) or 0)].append((ln, a, b))
+                if (a and b and not (is_dc(ln) or is_dc(a) or is_dc(b))
+                        and (a.latitude or a.longitude) and (b.latitude or b.longitude)):
+                    segs_by_v[(round((ln.voltage_kv or a.voltage_kv) or 0),
+                               a.frequency_hz)].append((ln, a, b))
 
         made = 0
         for comp in comps:
@@ -2194,9 +2199,9 @@ def _reconnect_isolated_bounded(
             best_tap = None    # (dist_m, pid, ln, qlat, qlng, v)
             for pid in comp:
                 p = state.buses.get(pid)
-                if not p or (p.latitude == 0.0 and p.longitude == 0.0):
+                if not p or is_dc(p) or (p.latitude == 0.0 and p.longitude == 0.0):
                     continue
-                pv = round(p.voltage_kv)
+                pv = (round(p.voltage_kv), p.frequency_hz)
                 nn = nn_by_v.get(pv)
                 if nn is not None:
                     tid, dkm = nn.nearest(p.latitude, p.longitude)
@@ -2312,10 +2317,12 @@ def _absorb_dysfunctional_islands(
             kept |= comp
         else:
             dysfunctional.append(comp)
-    if not dysfunctional or not kept:
+    # Units and demand go to AC buses only: a DC bus takes neither
+    kept_ac = {b for b in kept if not is_dc(state.buses[b])}
+    if not dysfunctional or not kept_ac:
         return counts
 
-    nn = _BusNN(state, kept)
+    nn = _BusNN(state, kept_ac)
 
     def _nearest_kept(bid):
         b = state.buses.get(bid)
