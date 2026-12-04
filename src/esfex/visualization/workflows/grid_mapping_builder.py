@@ -1849,78 +1849,6 @@ def _create_buses_from_substation(
 # ── Phase 2: Generator ───────────────────────────────────────────────
 
 
-def _ensure_generator_stepup(
-    state: GuiSystemState,
-    gen: GridFeature,
-    node_idx: int,
-    gen_bus_id: str,
-    result: ParseResult,
-) -> None:
-    """Ensure a generator step-up (GSU) transformer to the node's HV backbone.
-
-    A real power plant connects at generator/MV voltage and steps up to the
-    transmission backbone through ONE dedicated transformer.  Without it the
-    generator is electrically stranded on whatever bus it snapped to, with
-    only a long zig-zag path (or none) to the transmission lines that carry
-    inter-node power — the operational DC-OPF then cannot dispatch the plant
-    and the node sheds at VOLL despite having generation.
-
-    This finds the node's highest-voltage bus nearest the plant (the
-    transmission backbone connection point) and, if the generator snapped to
-    a strictly lower-voltage bus with no transformer already bridging the
-    two, creates the missing GSU transformer (1 hop).
-    """
-    gen_bus = state.buses.get(gen_bus_id)
-    if gen_bus is None:
-        return
-    gen_v = gen_bus.voltage_kv or 0.0
-
-    # Highest-voltage bus in this node, nearest to the plant.
-    hv_bus_id = None
-    hv_v = gen_v
-    hv_d = float("inf")
-    for bid, bus in state.buses.items():
-        if bus.parent_node != node_idx or bid == gen_bus_id:
-            continue
-        bv = bus.voltage_kv or 0.0
-        if bv <= gen_v:
-            continue  # not a step-up target
-        d = _haversine_km(gen.latitude, gen.longitude,
-                           bus.latitude, bus.longitude)
-        # Prefer the highest voltage; break ties by proximity.
-        if bv > hv_v or (bv == hv_v and d < hv_d):
-            hv_v, hv_d, hv_bus_id = bv, d, bid
-
-    if hv_bus_id is None:
-        return  # generator already on the node's top voltage level
-
-    # Skip if a transformer already bridges these two buses.
-    for tr in state.transformers:
-        if {tr.from_bus, tr.to_bus} == {gen_bus_id, hv_bus_id}:
-            return
-
-    mva = max(float(gen.capacity_mw or 0.0), 100.0)
-    v_lo = gen_v if gen_v > 0 else 34.5
-    v_hi = hv_v
-    ratio = (v_hi / v_lo) if v_lo > 0 else 2.0
-    state.transformers.append(GuiTransformer(
-        name=f"{gen.name} GSU {v_hi:.0f}/{v_lo:.0f}kV",
-        from_bus=hv_bus_id,
-        to_bus=gen_bus_id,
-        from_node=node_idx,
-        to_node=node_idx,
-        from_voltage_kv=v_hi,
-        to_voltage_kv=v_lo,
-        rated_power_mva=mva,
-        impedance_pu=estimate_transformer_impedance_pu(
-            mva, ratio, system_base_mva(state)),
-        losses_fraction=estimate_transformer_losses_fraction(mva),
-        latitude=gen.latitude,
-        longitude=gen.longitude,
-    ))
-    result.transformers_added += 1
-
-
 def _create_generator(
     state: GuiSystemState,
     gen: GridFeature,
@@ -1938,10 +1866,6 @@ def _create_generator(
         snap_km, result,
         centroids=centroids, force_node=force_node, dc=False,
     )
-    # NOTE: the generator step-up to the transmission backbone is created
-    # in Phase 11 (`repair_generator_backbone_connectivity`), NOT here —
-    # Phase 2 runs before lines (Phase 4) exist, so the true backbone
-    # (inter-node line endpoints) is unknown at this point.
 
     # Map fuel to canonical fuel_id and resolve the classified technology.
     # A generator with no detected fuel is routed through the catalog "Other"
