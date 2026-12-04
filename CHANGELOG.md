@@ -124,6 +124,13 @@ Per-release notes are also published on the
 
 ### Fixed
 
+- **Master: batteries keep their minimum state of charge.** The dispatch
+  holds a battery's state of charge at or above `1 − max_DoD` of its
+  energy; the master let it run down to zero, for existing batteries, for
+  battery technologies and in the TSAM inter-day state. With `max_DoD` 0.9
+  the master counted 11 % more usable energy than the dispatch could use,
+  so it could plan too little storage. The master now keeps the same bounds
+  as the dispatch, and its starting state of charge within them.
 - **Grid Builder: a bus keeps the frequency the data states.** The builder
   took frequencies from a 50/60 Hz map and then gave each AC-connected area
   its majority frequency. Japan's east and west, joined by a few branches

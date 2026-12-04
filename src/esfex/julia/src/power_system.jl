@@ -1755,7 +1755,9 @@ function add_battery_constraints!(model, vars::PowerSystemVariables, input;
 
         for b in vars.buses_of_bat[bi]
             # When capacity overrides provided (master problem), use precomputed capacity
-            # and skip degradation, investment logic, SOC bounds, spillage, mutex, min cycling.
+            # and skip degradation, investment logic, spillage, mutex, min cycling.
+            # The SOC stays between soc_min and soc_max of the energy in
+            # service, as in the dispatch (max_DoD).
             # The override is the discharge power; the charge power goes with
             # it at the battery's own MaxChargePower / MaxDischargePower
             if has_override && haskey(capacity_override_power, (bi, b))
@@ -1783,11 +1785,11 @@ function add_battery_constraints!(model, vars::PowerSystemVariables, input;
                     @debug "Battery $bi bus $b: soc_initial not specified, defaulting to 0.5"
                     0.5
                 end
-                # Clamp to soc_min to avoid end-of-horizon vs soc_min conflict
+                # Clamp to [soc_min, soc_max] to avoid a start outside the
+                # SOC bounds below
                 soc_min_b = bat.soc_min[b]
-                if soc_init_fraction < soc_min_b
-                    soc_init_fraction = soc_min_b
-                end
+                soc_max_b = max(b <= length(bat.soc_max) ? bat.soc_max[b] : 1.0, soc_min_b)
+                soc_init_fraction = clamp(soc_init_fraction, soc_min_b, soc_max_b)
                 soc_init = effective_capacity * soc_init_fraction
                 if initial_soc_overrides !== nothing && haskey(initial_soc_overrides, (bi, b))
                     soc_init = initial_soc_overrides[(bi, b)]
@@ -1800,7 +1802,9 @@ function add_battery_constraints!(model, vars::PowerSystemVariables, input;
                     avail = storage_availability(bat.availability, t, b)
                     @constraint(model, vars.bat_charge[bi, b, t] <= effective_max_charge * avail)
                     @constraint(model, vars.bat_discharge[bi, b, t] <= effective_max_discharge * avail)
-                    @constraint(model, vars.bat_soc[bi, b, t+1] <= effective_capacity)
+                    @constraint(model, vars.bat_soc[bi, b, t+1] <= soc_max_b * effective_capacity)
+                    soc_min_b > 0 && @constraint(model,
+                        vars.bat_soc[bi, b, t+1] >= soc_min_b * effective_capacity)
 
                     # SOC dynamics (simplified: no self-discharge, no spillage in master LP)
                     # bat_charge/bat_discharge are in MW; multiply by tres to get MWh per timestep
