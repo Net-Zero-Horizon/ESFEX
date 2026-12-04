@@ -136,12 +136,18 @@ class TestRunVerbose:
             )
         assert result.exit_code == 0
         assert orch.run.called
+        # --verbose turns the solver's log on
+        assert cfg.solver.verbose is True
 
-    def test_debug_console_level_forces_solver_verbose(self, tmp_path):
+    @pytest.mark.parametrize("console_level", ["basic", "verbose", "debug"])
+    @pytest.mark.parametrize("solver_verbose", [True, False])
+    def test_solver_verbose_is_the_configs_at_any_console_level(
+            self, tmp_path, console_level, solver_verbose):
         cfg_path = tmp_path / "c.yaml"
         cfg_path.write_text("simulation_mode: development\n")
         cfg = _make_cfg()
-        cfg.logging.console_level = "debug"
+        cfg.logging.console_level = console_level
+        cfg.solver.verbose = solver_verbose
         orch = MagicMock()
         orch.run.return_value = {}
         with patch("esfex.config.loader.load_config", return_value=cfg), \
@@ -149,8 +155,7 @@ class TestRunVerbose:
              patch("esfex.logging_config.setup_console_logging"):
             result = runner.invoke(app, ["run", "--config", str(cfg_path)])
         assert result.exit_code == 0
-        # debug branch flips solver.verbose True
-        assert cfg.solver.verbose is True
+        assert cfg.solver.verbose is solver_verbose
 
     def test_blocking_io_error_on_run(self, tmp_path):
         cfg_path = tmp_path / "c.yaml"

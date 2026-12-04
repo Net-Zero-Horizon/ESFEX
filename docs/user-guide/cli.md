@@ -89,13 +89,13 @@ Everything is written into the output directory (`./results` by default):
 
 How much appears on the console is set by `logging.console_level` in the configuration:
 
-| `console_level` | Console output | Solver log |
-|-----------------|----------------|------------|
-| `basic` (default) | Progress milestones only; warnings are suppressed | Off, even if `solver.verbose: true` |
-| `verbose` | All INFO messages | As set by `solver.verbose` |
-| `debug` | Everything, including DEBUG | On |
+| `console_level` | Console output |
+|-----------------|----------------|
+| `basic` (default) | Progress milestones only; warnings are suppressed |
+| `verbose` | All INFO messages |
+| `debug` | Everything, including DEBUG |
 
-`--verbose` forces `debug` regardless of the configuration.
+The solver log is shown when `solver.verbose` is `true`, whatever the `console_level`. `--verbose` forces `debug` and turns the solver log on, regardless of the configuration.
 
 Messages from the Julia models (logger `esfex.julia`) follow the same rules: Benders iterations (lower and upper bound, gap) are milestones and also show in `basic`, other Julia INFO lines from `verbose` on, Julia warnings as warnings.
 

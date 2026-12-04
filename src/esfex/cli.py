@@ -404,25 +404,8 @@ def _run_command(state: dict, config: Path, mode: Optional[str], solver: Optiona
     # so the user can override what the yaml says without editing it.
     if not verbose:
         setup_console_logging(level=cfg.logging.console_level)
-
-    # Align the solver's own verbosity with the console mode the user
-    # picked.  Without this, a yaml shipped with ``solver.verbose: true``
-    # would still flood a "basic" console with Gurobi simplex
-    # iterations — defeating the whole point of choosing basic.
-    #
-    # Policy:
-    #   basic   → force solver silent (no Gurobi log)
-    #   debug   → force solver verbose (gives the developer full
-    #             diagnostic output that pairs with debug logging)
-    #   verbose → leave whatever the yaml said; the user is explicitly
-    #             asking for an in-between mode and the per-yaml flag
-    #             is the natural escape hatch
-    if not verbose:
-        _cl = cfg.logging.console_level
-        if _cl == "basic":
-            cfg.solver.verbose = False
-        elif _cl == "debug":
-            cfg.solver.verbose = True
+    # The solver's own log follows solver.verbose (or --verbose), whatever
+    # the console level: console_level is about ESFEX's messages only.
 
     # Show configuration summary (only in verbose mode)
     if verbose:
