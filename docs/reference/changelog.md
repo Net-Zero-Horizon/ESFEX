@@ -402,6 +402,11 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
   (the Studio runs it with `--verbose`), and a configuration with `debug`
   opens with High selected.
 
+- **Grid Builder: the report of dropped components lists what it drops.**
+  It also counted generators and batteries, always 0: the units of a
+  dropped component move to the nearest bus the network keeps and are
+  listed apart.
+
 ## [0.4.0] — 2026-11-20
 
 ### Highlights
