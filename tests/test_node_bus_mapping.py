@@ -389,13 +389,17 @@ def test_reduction_preserves_a_back_to_back_converter():
 
 
 def test_reduction_keeps_one_bus_per_node_without_converters():
-    """Nodes with no internal converter still collapse to a single bus, and
-    each node's demand share still sums to 1."""
+    """Nodes with no internal converter and one frequency still collapse to a
+    single bus, and each node's demand share still sums to 1. (A node holding
+    two frequencies keeps a bus for each, see
+    test_node_mesh_voltage_levels.)"""
     pytest.importorskip("PySide6")
     from esfex.visualization.data.validation import reduce_to_node_mesh
 
     m, st = _reduction_fixture()
     st.freq_converters = []                      # no converter anywhere
+    for bid in ("fc_w", "west"):                 # one frequency everywhere
+        st.buses[bid].frequency_hz = 50.0
     reduce_to_node_mesh(st)
 
     assert len(st.buses) == 3, "one bus per node expected without converters"

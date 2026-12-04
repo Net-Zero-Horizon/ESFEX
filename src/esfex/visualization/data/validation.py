@@ -5327,16 +5327,29 @@ def reduce_to_node_mesh(state: GuiSystemState) -> int:
         # a converter to a DC bus separates nothing on the AC side
         and c.from_bus not in dc_ids and c.to_bus not in dc_ids
     }
+    # A node holding AC buses of two frequencies is split as well: its 50 Hz
+    # and 60 Hz buses are two networks (a converter station the data gives
+    # without its converter, or two systems meeting in one cluster), and
+    # one bus for both joined them.
+    def _hz(b) -> float:
+        return float(getattr(b, "frequency_hz", 0.0) or 0.0)
+
+    for i, nb in buses_of_node.items():
+        if len({_hz(b) for b in nb} - {0.0}) > 1:
+            split_nodes.add(i)
 
     # AC adjacency inside each node (lines and transformers; converters are
-    # deliberately not edges, they are the separators being preserved).
+    # deliberately not edges, they are the separators being preserved), and
+    # only between buses of one frequency.
     adj_in: dict[str, set] = {bid: set() for bid in B}
     for br in list(state.transmission_lines) + list(state.transformers):
         if getattr(br, "decorative", False):
             continue
         u, v = getattr(br, "from_bus", None), getattr(br, "to_bus", None)
         if (u in B and v in B and u != v and node_of[u] == node_of[v]
-                and u not in dc_ids and v not in dc_ids):
+                and u not in dc_ids and v not in dc_ids
+                and not (_hz(B[u]) > 0 and _hz(B[v]) > 0
+                         and abs(_hz(B[u]) - _hz(B[v])) > 0.5)):
             adj_in[u].add(v)
             adj_in[v].add(u)
 

@@ -2061,50 +2061,67 @@ class TestGeneratorCapacityGuard:
 
 
 class TestFrequencyConsistency:
-    """Every bus gets a valid mains frequency, uniform per AC-connected area,
-    and equipment is aligned to its bus. Regression for the Japan 50/60 Hz
-    fragmentation that stranded generation from demand (~76% spurious shed)."""
+    """Every bus gets a mains frequency, and what the data states is kept.
+    A majority vote per AC area turned Japan's west to 50 Hz, overwriting
+    1,914 buses tagged 60 Hz, because a few branches join the two sides."""
 
-    def test_unifies_backfills_and_isolates_by_component(self):
+    @staticmethod
+    def _state():
         from esfex.visualization.data.gui_model import GuiTransmissionLine
         st = GuiSystemState(name="S")
         st.nodes = [GuiNode(index=0, name="N0")]
         st.buses = {
-            # A-B-C are AC-linked (Kanto): 50, 60 (boundary noise), None.
-            "A": GuiBus(bus_id="A", parent_node=0, frequency_hz=50.0,
+            # A-B-C are AC-linked: the data states 50 at A and 60 at B (a tag
+            # error, or a converter it does not show), nothing at C.
+            "A": GuiBus(bus_id="A", name="A", parent_node=0, frequency_hz=50.0,
                         latitude=35.7, longitude=139.7),
-            "B": GuiBus(bus_id="B", parent_node=0, frequency_hz=60.0,
+            "B": GuiBus(bus_id="B", name="B", parent_node=0, frequency_hz=60.0,
                         latitude=35.7, longitude=139.8),
-            "C": GuiBus(bus_id="C", parent_node=0, frequency_hz=None,
+            "C": GuiBus(bus_id="C", name="C", parent_node=0, frequency_hz=None,
                         latitude=35.7, longitude=139.9),
-            # D is a separate component in west Japan → must stay 60 Hz.
-            "D": GuiBus(bus_id="D", parent_node=0, frequency_hz=60.0,
+            # D stands alone in west Japan, stated 60 Hz.
+            "D": GuiBus(bus_id="D", name="D", parent_node=0, frequency_hz=60.0,
                         latitude=34.7, longitude=135.5),
+            # E-F: an area near Tokyo where the data states nothing.
+            "E": GuiBus(bus_id="E", name="E", parent_node=0, frequency_hz=0.0,
+                        latitude=35.6, longitude=139.6),
+            "F": GuiBus(bus_id="F", name="F", parent_node=0, frequency_hz=0.0,
+                        latitude=35.6, longitude=139.5),
         }
         st.transmission_lines = [
             GuiTransmissionLine(line_id="L1", from_bus="A", to_bus="B"),
             GuiTransmissionLine(line_id="L2", from_bus="B", to_bus="C"),
+            GuiTransmissionLine(line_id="L3", from_bus="E", to_bus="F"),
         ]
         st.transformers = []
         st.generators = {
             "g": GuiGeneratorInstance(
                 instance_id="g", unit_key="u", name="g", gen_type="Thermal",
-                fuel="Gas", bus="B", node=0, frequency_hz=60.0),
+                fuel="Gas", bus="C", node=0, frequency_hz=50.0),
         }
         st.batteries = {}
+        return st
 
-        gmb._repair_frequency_consistency(st)
+    def test_stated_frequencies_are_kept_and_the_rest_follow_their_network(self):
+        st = self._state()
+        from_map, conflicts = gmb._repair_frequency_consistency(st)
 
-        # A-B-C component: majority 50 (A=50, C backfilled→50, B=60) → all 50.
+        # Stated values stay, whatever the majority
         assert st.buses["A"].frequency_hz == 50.0
-        assert st.buses["B"].frequency_hz == 50.0
-        assert st.buses["C"].frequency_hz == 50.0
-        # D stands alone in west Japan → keeps 60 Hz (converters bridge, not us).
+        assert st.buses["B"].frequency_hz == 60.0
         assert st.buses["D"].frequency_hz == 60.0
-        # Generator runs at the frequency of the bus it connects to.
-        assert st.generators["g"].frequency_hz == 50.0
-        # So do the AC lines of the area.
-        assert {ln.frequency_hz for ln in st.transmission_lines} == {50.0}
+        # C states none: it takes that of its nearest stated bus, B
+        assert st.buses["C"].frequency_hz == 60.0
+        # E-F state none in their whole area: the map's (Kanto, 50 Hz)
+        assert st.buses["E"].frequency_hz == 50.0
+        assert st.buses["F"].frequency_hz == 50.0
+        assert from_map == 2
+        # The branch joining two stated frequencies is named, not resolved
+        assert len(conflicts) == 1 and "L1" in conflicts[0]
+        # Equipment and lines take the frequency of their bus
+        assert st.generators["g"].frequency_hz == 60.0
+        lines = {ln.line_id: ln.frequency_hz for ln in st.transmission_lines}
+        assert lines["L2"] == 60.0 and lines["L3"] == 50.0
 
     def test_sources_without_frequency_do_not_turn_a_60hz_grid_to_50hz(self):
         """Cuba is a 60 Hz grid. WRI/GEM plants and lines without tags carry
@@ -2138,6 +2155,75 @@ class TestFrequencyConsistency:
         assert {b.frequency_hz for b in s.buses.values()} == {60.0}
         assert {ln.frequency_hz for ln in s.transmission_lines} == {60.0}
         assert {g.frequency_hz for g in s.generators.values()} == {60.0}
+
+
+class TestStatedFrequency:
+    """Only the frequency the data states counts as known. An OSM element
+    without a tag took the 50/60 Hz map's value when parsed, and it then
+    outweighed what the data said (the map puts Nagano, a 60 Hz prefecture,
+    at 50 Hz)."""
+
+    def test_an_untagged_element_has_no_frequency(self):
+        from esfex.visualization.workflows.grid_mapping_fetchers import (
+            _parse_frequency,
+        )
+        assert _parse_frequency("", 36.6, 138.2) == 0.0
+        assert _parse_frequency("60") == 60.0
+        assert _parse_frequency("50;60") == 50.0
+        assert _parse_frequency("0") == 0.0
+
+    def test_osm_features_are_read_from_their_tag(self):
+        from esfex.visualization.workflows.grid_mapping_fetchers import (
+            GridFeature,
+            stated_frequencies_hz,
+        )
+        # A fetch stored by an earlier version: the map's value, no tag
+        old = GridFeature(source="osm", feature_type="line", name="L",
+                          latitude=36.6, longitude=138.2, frequency_hz=50.0,
+                          raw_tags={"power": "line", "voltage": "77000"})
+        assert stated_frequencies_hz(old) == []
+        fc = GridFeature(source="osm", feature_type="substation", name="FC",
+                         latitude=35.0, longitude=137.8, frequency_hz=50.0,
+                         raw_tags={"power": "substation", "frequency": "50;60"})
+        assert stated_frequencies_hz(fc) == [50.0, 60.0]
+        gem = GridFeature(source="gem", feature_type="generator", name="G",
+                          latitude=35.0, longitude=137.8, frequency_hz=60.0)
+        assert stated_frequencies_hz(gem) == [60.0]
+
+    def test_a_station_stating_two_frequencies_has_a_bus_at_each(self):
+        from esfex.visualization.workflows.grid_mapping_fetchers import (
+            GridFeature,
+        )
+        model = MockGuiModel(_make_state(buses={}))
+        feats = [
+            GridFeature(source="osm", feature_type="substation", name="FC",
+                        latitude=35.0, longitude=138.0, voltage_kv=275.0,
+                        raw_tags={"power": "substation", "frequency": "50;60",
+                                  "voltage": "275000"}),
+            GridFeature(source="osm", feature_type="line", name="L50",
+                        latitude=35.0, longitude=137.75, voltage_kv=275.0,
+                        line_coords=[(35.0, 137.5), (35.0, 138.0)],
+                        raw_tags={"power": "line", "frequency": "50"}),
+            GridFeature(source="osm", feature_type="line", name="L60",
+                        latitude=35.0, longitude=138.25, voltage_kv=275.0,
+                        line_coords=[(35.0, 138.0), (35.0, 138.5)],
+                        raw_tags={"power": "line", "frequency": "60"}),
+        ]
+        result = gmb.build_grid_from_features(model, feats)
+        s = model.state
+        hz = {ln.name if hasattr(ln, "name") else ln.line_id: ln.frequency_hz
+              for ln in s.transmission_lines}
+        assert sorted(hz.values()) == [50.0, 60.0]
+        # The two lines do not meet on one bus
+        ends = [{ln.from_bus, ln.to_bus} for ln in s.transmission_lines]
+        assert not (ends[0] & ends[1])
+        at_station = {b.frequency_hz for b in s.buses.values()
+                      if abs(b.longitude - 138.0) < 0.01}
+        assert at_station == {50.0, 60.0}
+        assert any("FC (50/60 Hz)" in w for w in result.warnings)
+        # Nothing joins them, so nothing is reported in conflict
+        assert not any("Frequency:" in w and "join" in w
+                       for w in result.warnings)
 
 
 class TestLinesWithoutVoltage:

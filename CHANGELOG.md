@@ -124,6 +124,25 @@ Per-release notes are also published on the
 
 ### Fixed
 
+- **Grid Builder: a bus keeps the frequency the data states.** The builder
+  took frequencies from a 50/60 Hz map and then gave each AC-connected area
+  its majority frequency. Japan's east and west, joined by a few branches
+  whose tags disagree, became one area: 1,564 buses ended at 50 Hz and 66
+  at 60 Hz, western Japan included. The frequency the data states (the OSM
+  `frequency` tag, `frequency_hz` of other sources) is now part of a bus's
+  identity, as direct current is. Station clustering, line merging, line
+  splitting at substations and the reduction to the node mesh never join
+  buses of different stated frequencies. A bus without one takes the
+  frequency of the nearest stated bus in its network, and the map only
+  fills areas where nothing is stated. A station that states two
+  frequencies gets buses at each. Japan now has 823 buses at 50 Hz and 832
+  at 60 Hz, and Hokkaido is an area of its own; the five Caribbean systems
+  do not change. The report names the lines and transformers that join two
+  stated frequencies (8 in Japan: a tag is wrong or a converter is missing)
+  and the stations with two frequencies (6 in Japan). These stations have
+  no frequency converter yet; converters and their ratings come with the
+  infrastructure database.
+
 - **Grid Builder: a line belongs to the domain when both of its ends lie
   in it.** The Geofabrik reader kept a line by the mean of its vertices,
   which for a sea crossing falls in the water, and the clip that follows

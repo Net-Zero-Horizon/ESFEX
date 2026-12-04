@@ -57,8 +57,10 @@ class GridFeature:
     voltage_kv: float = 0.0
     voltage_kv_secondary: float = 0.0   # multi-voltage substations
     capacity_mw: float = 0.0
-    # 0 = unknown (WRI/GEM plants, untagged OSM elements): the builder takes the
-    # mains frequency of the location (infer_frequency_hz) instead
+    # 0 = unknown (WRI/GEM plants, untagged OSM elements): the builder gives
+    # it the frequency of its network, or of its location (infer_frequency_hz)
+    # where the data states none. For OSM features the ``frequency`` tag
+    # decides (stated_frequencies_hz)
     frequency_hz: float = 0.0
     current_type: str = "AC"             # "AC" or "DC"
     # Generator-specific
@@ -2334,26 +2336,51 @@ def _is_dc_frequency(raw: str) -> bool:
 def _parse_frequency(raw: str, lat: float = 0.0, lng: float = 0.0) -> float:
     """Parse OSM frequency tag.
 
-    Returns Hz from the OSM tag if present and valid; otherwise infers
-    from the (lat, lng) using the global 50/60 Hz map. Hard fallback
-    is 50 Hz (the world default).
+    Returns Hz from the OSM tag if present and valid, else 0 (unknown). The
+    builder gives an element without one the frequency of the network it
+    joins, and the 50/60 Hz map's only where the data states none
+    (``_repair_frequency_consistency``): read off the map here, the value
+    counted as stated and outweighed what the data says. ``lat`` and ``lng``
+    are no longer used.
     """
-    def _from_geography() -> float:
-        try:
-            from esfex.visualization.workflows.grid_mapping_quality import (
-                infer_frequency_hz,
-            )
-            return infer_frequency_hz(lat, lng)
-        except Exception:
-            return 50.0
+    vals = _frequency_values(raw)
+    return vals[0] if vals else 0.0
 
-    if not raw:
-        return _from_geography()
-    try:
-        v = float(raw.split(";")[0].strip())
-        return v if v > 0 else _from_geography()
-    except ValueError:
-        return _from_geography()
+
+def _frequency_values(raw) -> list[float]:
+    """The AC frequencies an OSM ``frequency`` tag gives, in its order and
+    without repeats (0, direct current, is not one)."""
+    out: list[float] = []
+    for part in str(raw or "").split(";"):
+        try:
+            v = float(part.strip())
+        except ValueError:
+            continue
+        if v > 0.1 and all(abs(v - o) > 0.5 for o in out):
+            out.append(v)
+    return out
+
+
+def stated_frequencies_hz(feature) -> list[float]:
+    """The AC mains frequencies the data states for *feature*.
+
+    An OSM feature is read from its ``frequency`` tag: a fetch stored by an
+    earlier version carries the 50/60 Hz map's value for an element without
+    one. A station whose tag gives two (``50;60``, a frequency converter)
+    returns both. Any other source states the feature's ``frequency_hz``
+    when it is above 0.
+    """
+    tags = getattr(feature, "raw_tags", None) or {}
+    if "power" in tags:
+        return _frequency_values(tags.get("frequency", ""))
+    f = float(getattr(feature, "frequency_hz", 0.0) or 0.0)
+    return [f] if f > 0.1 else []
+
+
+def stated_frequency_hz(feature) -> float:
+    """The first AC frequency the data states for *feature*, 0 when none."""
+    vals = stated_frequencies_hz(feature)
+    return vals[0] if vals else 0.0
 
 
 def _http_get_with_retry(
