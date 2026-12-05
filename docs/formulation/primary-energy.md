@@ -138,14 +138,15 @@ A plant runs from a local tank (its node storage), which the generator draws dow
 \tag{PE-3b}
 \]
 
-where \(\Delta t\) is the step length in hours. A period's shipment leaves its origin evenly over the period's \(|p|\) steps and reaches the destination \(\tau_{f,r}\) steps later, net of losses:
+where \(\Delta t\) is the step length in hours. Each step \(t\) ships its own quantity \(s_{f,r,t} \ge 0\) on a route; a period's steps add up to the period's shipment, which carries the route's capacity (PE-2) and cost. A step's shipment leaves its origin in that step and reaches the destination \(\tau_{f,r}\) steps later, net of losses:
 
 \[
-\text{dep}_{f,n,t} = \sum_{r:\,from(r)=n} \frac{T_{f,r,p(t)}}{|p(t)|}, \qquad
-\text{arr}_{f,n,t} = \sum_{r:\,to(r)=n,\; t-\tau_{f,r} \ge 1} (1 - \lambda^{trans}_f d_r / 100) \, \frac{T_{f,r,p(t-\tau_{f,r})}}{|p(t-\tau_{f,r})|}
+\sum_{t \in p} s_{f,r,t} = T_{f,r,p}, \qquad
+\text{dep}_{f,n,t} = \sum_{r:\,from(r)=n} s_{f,r,t}, \qquad
+\text{arr}_{f,n,t} = \sum_{r:\,to(r)=n,\; t-\tau_{f,r} \ge 1} (1 - \lambda^{trans}_f d_r / 100) \, s_{f,r,t-\tau_{f,r}}
 \]
 
-where \(p(t)\) is the period of step \(t\). In rolling-horizon dispatch, fuel that left in a window's committed steps and arrives after them (`in_transit_arrivals`) is carried to the next window with the tank levels: it arrives there in its scheduled step as a fixed term \(\text{arr}^{sched}_{f,n,t}\) added to \(\text{arr}_{f,n,t}\) (already net of losses, paid in the window that shipped it). Fuel shipped in a window's uncommitted look-ahead steps is decided again by the next window; fuel still in transit at the end of the year's last window arrives in the next year's first window. With \(\delta_f = 0\) the fuel arrives in the step it leaves (the default). Combined with a source disruption and a finite tank, a lead time reproduces real supply stress: a cut drains the tank while the next shipment is still in transit, and if the tank empties the penalised fuel shortfall curtails generation.
+A period's shipments can so follow the hours of use (before 0.5 they left evenly over the period's steps, which delivered fuel at a flat rate even to a node without a tank, where what the hour did not burn was lost). In rolling-horizon dispatch, fuel that left in a window's committed steps and arrives after them (`in_transit_arrivals`) is carried to the next window with the tank levels: it arrives there in its scheduled step as a fixed term \(\text{arr}^{sched}_{f,n,t}\) added to \(\text{arr}_{f,n,t}\) (already net of losses, paid in the window that shipped it). Fuel shipped in a window's uncommitted look-ahead steps is decided again by the next window; fuel still in transit at the end of the year's last window arrives in the next year's first window. With \(\delta_f = 0\) the fuel arrives in the step it leaves (the default). Combined with a source disruption and a finite tank, a lead time reproduces real supply stress: a cut drains the tank while the next shipment is still in transit, and if the tank empties the penalised fuel shortfall curtails generation.
 
 ### Storage
 
