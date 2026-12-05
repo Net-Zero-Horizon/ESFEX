@@ -62,7 +62,8 @@ function solve_dcopf(;
     n_line = length(line_from)
 
     # ── Model ────────────────────────────────────────────────────────────
-    model = solver_model(create_optimizer(solver_name="highs", verbose=false))
+    model = solver_model(create_optimizer(solver_name="highs", verbose=false);
+                         add_bridges = needs_bridges("highs"))
 
     # ── Variables ────────────────────────────────────────────────────────
     @variable(model, pg[1:n_gen])             # generator output (MW)

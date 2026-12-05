@@ -5404,7 +5404,7 @@ function create_master_problem(
         gap=input.gap,
         verbose=input.verbose,
         solver_options=input.solver_options
-    ))
+    ); add_bridges = needs_bridges(input.solver_name))
 
     # Calculate RE targets
     targets = calculate_target_ratios(input)

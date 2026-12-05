@@ -126,7 +126,8 @@ function create_power_system(input::PowerSystemInput; custom_constraints=nothing
         verbose=input.verbose,
         solver_options=input.solver_options
     )
-    model = solver_model(optimizer)
+    model = solver_model(optimizer;
+                         add_bridges = needs_bridges(input.solver_name, input.power_flow_mode))
     t_optimizer = time() - t0
 
     # Build variables
@@ -3711,7 +3712,8 @@ function _copy_with_optimizer(model, input::PowerSystemInput, what::String)
         @warn "$(what): create_optimizer failed" exception=e
         return nothing
     end
-    set_optimizer(new_model, optimizer)
+    set_optimizer(new_model, optimizer;
+                  add_bridges = needs_bridges(input.solver_name, input.power_flow_mode))
     set_optimize_hook(new_model, optimize_synced!)
     return new_model, reference_map
 end
