@@ -10,6 +10,8 @@ The reservoir hydropower model gives hydroelectric generators an explicit water-
 
 A generator becomes a reservoir unit when `reservoir_capacity` is non-zero at one or more nodes. Its energy is then tracked as a stored "bucket" (MWh-equivalent): generation draws the reservoir down, inflow and pumping fill it, and spillage and evaporation are losses. Reservoir hydro is therefore **energy-limited**, not firm — a key correction over treating must-run renewables as always-available capacity.
 
+In unit commitment a hydro unit is dispatchable and holds reserve, but it is **not committed**: it has no on/off status, and its `min_power`, start-up cost and minimum up/down times are not applied (see [GEN-1](operational-dispatch.md#gen-1-generator-capacity-limits)). The minimum it must respect is the release `reservoir_min_release` below, which generation or spillage can meet.
+
 The model supports five behaviours, each independently optional:
 
 1. **Water-energy budget** — the core balance, always active for a reservoir unit.

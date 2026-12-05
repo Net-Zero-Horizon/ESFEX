@@ -31,14 +31,16 @@ hours_in_year(year::Int) = HOURS_STD_YEAR
 
 Pre-computed piecewise linear loss segments for transmission lines.
 
-Approximates quadratic losses P_loss(f) = g_l × f² using N linear segments.
+Approximates quadratic losses P_loss(f) = g_l × f² using linear segments (secants).
 For each line l and segment k, the marginal loss slope is m_k = g_l × (f_k + f_{k-1}).
-Convexity guarantees correct LP behavior without binary variables.
+Convexity guarantees correct LP behavior without binary variables. The lines
+may have different numbers of segments (breakpoints by error tolerance, see
+`compute_pwl_loss_segments`).
 """
 struct PWLLossSegments
-    num_segments::Int                       # N segments per line
-    segment_widths::Vector{Vector{Float64}} # [line][k] = Δf_k = f_max/N
-    slopes::Vector{Vector{Float64}}         # [line][k] = m_k = g_l × (2k-1) × Δf
+    num_segments::Int                       # most segments of a line
+    segment_widths::Vector{Vector{Float64}} # [line][k] = Δf_k = f_k - f_{k-1}
+    slopes::Vector{Vector{Float64}}         # [line][k] = m_k = g_l × (f_k + f_{k-1})
     conductances::Vector{Float64}           # [line] = g_l = R/(R²+X²)
 end
 
@@ -573,13 +575,14 @@ A variable renewable is not committed (no on/off status or start-ups in
 unit commitment), holds no reserve, is not counted in generation N-1
 and is what curtailment measures. Every other unit, renewable or not
 (biomass, biogas, geothermal, reservoir hydro, thermal), is dispatchable:
-committed in unit commitment and holding reserve when `reservable`. The
-renewable-energy share still counts every `"Renewable"` unit.
+it holds reserve when `reservable`, and it is committed in unit commitment
+unless it is hydro (see [`is_committed`](@ref)). The renewable-energy
+share still counts every `"Renewable"` unit.
 Mirrored in Python by `esfex.config.schema.is_variable_renewable`.
 """
 function is_variable_renewable(unit, b::Int)
     unit.type == "Renewable" || return false
-    fuel = replace(lowercase(strip(unit.fuel)), r"[\s_\-]" => "")
+    fuel = fuel_key(unit)
     fuel in VARIABLE_RENEWABLE_FUELS && return true
     fuel in HYDRO_FUELS || return false
     hasproperty(unit, :reservoir_capacity) || return true
@@ -588,13 +591,41 @@ function is_variable_renewable(unit, b::Int)
 end
 
 """
+    fuel_key(unit) -> String
+
+The fuel of `unit` as the fuel sets above spell it: lower case, without
+spaces, `_` or `-`.
+"""
+fuel_key(unit) = replace(lowercase(strip(unit.fuel)), r"[\s_\-]" => "")
+
+"""
+    is_committed(unit, b) -> Bool
+
+Whether generator `unit` is committed in unit commitment at bus `b`: it has
+an on/off status (`gen_status`), start-ups, a minimum stable output
+(`min_power`) and minimum up and down times. Every dispatchable unit is
+([`is_variable_renewable`](@ref) is false), but hydro.
+
+Reservoir hydro is dispatchable: it holds reserve and counts in generation
+N-1, as a unit that is always online. It has no on/off decision, as in
+GenX and PyPSA-Eur, which commit thermal units only: a hydro unit starts
+and stops in minutes and its water has no marginal cost, so its status
+was a tie the branch and bound could not close (a 48-hour dispatch of the
+Dominican Republic went from 37 s to 590 s with nine such units). The
+flow it must release at least is the reservoir's `reservoir_min_release`,
+met by generating or spilling (GenX's minimum flow), not `min_power`.
+Mirrored in Python by `esfex.config.schema.is_committed_unit`.
+"""
+is_committed(unit, b::Int) =
+    !is_variable_renewable(unit, b) && !(fuel_key(unit) in HYDRO_FUELS)
+
+"""
     committed_buses(gen, buses) -> Vector{Int}
 
 The buses of `buses` where generator `gen` is committed in unit commitment
-(has `gen_status` / `gen_startup`): those where it is not a variable
-renewable ([`is_variable_renewable`](@ref)).
+(has `gen_status` / `gen_startup`), see [`is_committed`](@ref).
 """
-committed_buses(gen, buses) = [b for b in buses if !is_variable_renewable(gen, b)]
+committed_buses(gen, buses) = [b for b in buses if is_committed(gen, b)]
 
 """
     BatteryConfig
@@ -1294,7 +1325,10 @@ struct PowerSystemInput
     hours_per_year::Int
 
     # PWL loss model: 0=no losses, -1=linear legacy, N>0=PWL with N segments
+    # (equal, or at most N placed by pwl_loss_tolerance_mw when it is > 0)
     pwl_loss_segments::Int
+    # Error tolerance (MW) of the PWL loss segments; 0 = equal segments
+    pwl_loss_tolerance_mw::Float64
 
     # Bidding/offer cost curves: gen_index => Dict{bus_index => Vector{CostSegment}}
     # Only populated for generators whose curve changes their price (several
@@ -1419,6 +1453,9 @@ function PowerSystemInput(;
     hours_per_year::Int = hours_in_year(year),
     # PWL loss model: 0=no losses, -1=linear legacy, N>0=PWL with N segments
     pwl_loss_segments::Int = 3,
+    # Error tolerance (MW) of the PWL loss segments (`pwl_loss_tolerance_mw`);
+    # 0 = `pwl_loss_segments` equal segments
+    pwl_loss_tolerance_mw::Float64 = 0.0,
     # Bidding/offer cost curves (empty = all generators use flat fuel_cost)
     gen_cost_curves::Dict{Int, Dict{Int, Vector{CostSegment}}} = Dict{Int, Dict{Int, Vector{CostSegment}}}(),
     bat_cost_curves::Dict{Int, Dict{Int, Vector{CostSegment}}} = Dict{Int, Dict{Int, Vector{CostSegment}}}(),
@@ -1494,6 +1531,7 @@ function PowerSystemInput(;
         dynamic_reserve_contribution,
         hours_per_year,
         pwl_loss_segments,
+        pwl_loss_tolerance_mw,
         gen_cost_curves,
         bat_cost_curves,
         power_flow_mode,
@@ -2375,6 +2413,12 @@ Input configuration for the Master Problem (capacity expansion planning).
 - `fuel_price_base_year::Int`: the year the fuel prices are given for, the
   run's first planning year (a myopic year's master keeps the run's)
 
+## Transmission built earlier
+- `transfer_built::Dict{Tuple{Int,Int},Float64}`: MW each corridor `(i, j)`
+  (master buses, either order) gained in earlier years of a myopic run; the
+  year's master may add at most `transference_invest_max` minus it
+  (`transfer_invest_room`). Empty in perfect foresight.
+
 ## Penalties
 - `loss_of_load_penalty::Float64`: VOLL (cost per MWh not served); also prices
   the capacity adequacy slack (`adequacy_slack_penalty`) and the renewable
@@ -2552,7 +2596,8 @@ struct MasterProblemInput
     transmission_reactances::Vector{Float64}        # Per-line reactance (pu)
     transmission_capacities::Vector{Float64}        # Per-line MW capacity
     transmission_resistances::Vector{Float64}       # Per-line resistance (pu) for PWL losses
-    transmission_loss_segments::Int                  # PWL segments (0=no losses, -1=linear, N>0=PWL)
+    transmission_loss_segments::Int                  # PWL segments (0=no losses, -1=linear, N>0=PWL, at most N per line)
+    transmission_loss_tolerance_mw::Float64          # PWL breakpoints by this error tolerance (MW); 0 = N equal segments
 
     # Solver
     solver_name::String
@@ -2613,6 +2658,9 @@ struct MasterProblemInput
     # Fuel price growth of the fuels block (year_master_input)
     fuel_price_growth::Dict{String, Float64}
     fuel_price_base_year::Int
+    # MW each transmission corridor (bus pair) gained in earlier years of a
+    # myopic run, taken off its transference_invest_max (transfer_invest_room)
+    transfer_built::Dict{Tuple{Int,Int}, Float64}
 end
 
 # Constructor with defaults
@@ -2671,6 +2719,9 @@ function MasterProblemInput(;
     transmission_capacities::Vector{Float64} = Float64[],
     transmission_resistances::Vector{Float64} = Float64[],
     transmission_loss_segments::Int = 2,
+    # > 0: segments placed by error tolerance (`pwl_loss_tolerance_mw`),
+    # at most `transmission_loss_segments` per line; 0 = equal segments
+    transmission_loss_tolerance_mw::Float64 = 0.0,
     solver_name::String = "highs",
     threads::Int = 4,
     time_limit::Float64 = 3600.0,
@@ -2694,7 +2745,8 @@ function MasterProblemInput(;
     gen_outage_factors::Dict{Tuple{Int,Int}, Vector{Float64}} = Dict{Tuple{Int,Int}, Vector{Float64}}(),
     bat_outage_factors::Dict{Tuple{Int,Int}, Vector{Float64}} = Dict{Tuple{Int,Int}, Vector{Float64}}(),
     fuel_price_growth::Dict{String, Float64} = Dict{String, Float64}(),
-    fuel_price_base_year::Int = years[1]
+    fuel_price_base_year::Int = years[1],
+    transfer_built::Dict{Tuple{Int,Int}, Float64} = Dict{Tuple{Int,Int}, Float64}()
 )
     return MasterProblemInput(
         years, base_year,
@@ -2724,6 +2776,7 @@ function MasterProblemInput(;
         fuel_co2, co2_cost,
         transmission_lines, transmission_reactances, transmission_capacities,
         transmission_resistances, transmission_loss_segments,
+        transmission_loss_tolerance_mw,
         solver_name, threads, time_limit, gap, verbose, solver_options,
         gen_cost_curves, tech_cost_curves, bat_cost_curves,
         re_target_override,
@@ -2731,7 +2784,7 @@ function MasterProblemInput(;
         primary_energy, npv_retired_units, re_share_anchor, rep_day_offsets,
         critical_days, critical_day_offsets, rep_day_weights, storage_firm_hours,
         gen_outage_factors, bat_outage_factors,
-        fuel_price_growth, fuel_price_base_year
+        fuel_price_growth, fuel_price_base_year, transfer_built
     )
 end
 

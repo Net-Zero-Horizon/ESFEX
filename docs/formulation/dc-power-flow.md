@@ -187,7 +187,7 @@ ESFEX supports three transmission loss models, selected via `dc_power_flow.loss_
 
 The loss coefficient of a branch is its per-unit series resistance \(R_l\): `resistance_pu` for lines (0 when not given, i.e. lossless) and the transformer resistance above for transformers.
 
-The master problem's representative days and the Benders subproblems use the same `loss_model`, with `pwl_loss_segments_master` segments for `pwl`. Their network has one link per connected node pair (from `nodes_connections`). The link's reactance and resistance are those of the bus-level lines joining the two nodes in parallel, the resistance weighted by how the flow splits between them:
+The master problem's representative days and the Benders subproblems use the same `loss_model` and, for `pwl`, the same breakpoints (LOSS-BP, `pwl_loss_tolerance_mw`). Their network has one link per connected node pair (from `nodes_connections`). The link's reactance and resistance are those of the bus-level lines joining the two nodes in parallel, the resistance weighted by how the flow splits between them:
 
 \[
 X^{link}_{ij} = \Big(\sum_k 1/X_k\Big)^{-1}, \qquad R^{link}_{ij} = \sum_{k} R_k \, s_k^2, \qquad s_k = \frac{1/X_k}{\sum_{m} 1/X_m}
@@ -217,19 +217,25 @@ with \(f_l\) in MW and \(R_l\) in p.u. The coefficient is clamped at \(R_l \leq 
 
 ### PWL Approximation
 
-The quadratic loss curve is approximated by \(N\) linear segments (`pwl_loss_segments`). The flow range \([0, F^{base}_l]\) is divided into \(N\) equal segments with breakpoints:
+The quadratic loss curve is approximated by \(N_l\) linear segments over the flow range \([0, F^{base}_l]\), with breakpoints \(0 = f_0 < f_1 < \cdots < f_{N_l} = F^{base}_l\). The slope of the \(k\)-th segment (\(k = 1, \ldots, N_l\)) is the secant of the quadratic between breakpoints \(f_{k-1}\) and \(f_k\):
 
 \[
-f_k = k \cdot \Delta f, \qquad \Delta f = \frac{F^{base}_l}{N}, \qquad k = 0, 1, \ldots, N
+m_k = \frac{R_l \cdot (f_{k-1} + f_k)}{S_{base}} \tag{LOSS-SLOPE}
 \]
 
-The slope of the \(k\)-th segment (\(k = 1, \ldots, N\)) is the secant of the quadratic between breakpoints \(f_{k-1}\) and \(f_k\):
+so the PWL loss is exact at every breakpoint and above the curve between them, by at most \(r_l (f_k - f_{k-1})^2 / 4\) in the middle of a segment (\(r_l = R_l / S_{base}\), in 1/MW).
+
+**Breakpoints by error tolerance** (`pwl_loss_tolerance_mw`, default 0.01 MW), in the dispatch, the master problem and Benders. The breakpoints are placed as PyPSA places its loss secants (`define_secant_loss_constraints`): each segment stays within the tolerance \(\varepsilon\) of the curve, or within 10 % of it once that is wider:
 
 \[
-m_k = \frac{R_l \cdot (2k - 1) \cdot \Delta f}{S_{base}} \tag{LOSS-SLOPE}
+f_1 = 2 \sqrt{\varepsilon / r_l}, \qquad f_k = f_{k-1} \cdot \max\!\left(\frac{k}{k-1},\; 1 + 2\left(0.1 + \sqrt{0.1 + 0.1^2}\right)\right) \tag{LOSS-BP}
 \]
 
-Since \(m_1 < m_2 < \cdots < m_N\), the PWL approximation is **convex**: while energy has a positive value, a cost-minimizing LP fills lower-slope segments first and runs one direction only, so no binary variables are needed. When energy is worth less than nothing at some bus (surplus renewables whose curtailment has a cost, a binding curtailment limit or RE target), it does not: see [Exact losses](#exact-losses). Branches with \(R_l = 0\), or with a capacity below 0.1 MW that investment cannot expand, are lossless (`ploss_{l}_{t}` fixed to 0). A PWL branch with zero base capacity is lossless too, since its segments have zero width; with the linear model it loses \(\lambda_l\) of its flow like any other branch.
+that is, segments of equal width \(f_1\) at low flow and widths growing by a factor of 1.86 at high flow, until \(F^{base}_l\), which ends the last segment. A line has at most 20 segments (the last one then reaches \(F^{base}_l\), wider than the tolerance); a line whose capacity is below \(f_1\) has one. The number of segments therefore differs between lines: about 7 per direction on a 200 MW line with \(R = 0.1\) p.u., 1 on a short, lightly loaded one. With \(N\) equal segments instead, the first one runs from 0 to \(F^{base}_l / N\) and loses \(r_l F^{base}_l / N\) per MW: most island lines carry less than a third of their rating, where that is proportional to the flow, not to its square. On the 48-hour unit-commitment windows of the Caribbean systems, three equal segments (the previous default `pwl_loss_segments: 3`) overstated the line losses by 38 % (Jamaica) to 126 % (Dominican Republic) against \(r_l f^2\) of their own flows, and Cuba, short of generation, shed 1,029 MWh (1 % of its demand) more than with breakpoints at 0.01 MW (within 6 % of \(r_l f^2\), for 17 % more columns and the same solve time). PyPSA's default tolerance of 1 MW is too coarse for these networks: \(f_1\) then exceeds the capacity of half of their lines or more, and on such a line PyPSA's single secant overstates the loss beyond the cap it puts on it (\(r_l (F^{base}_l)^2\), the loss at full flow), so the flow is cut back: a 50 MW line (\(r = 10^{-4}\)/MW) carried 12.6 MW of a 40 MW load in PyPSA 1.1.2 itself.
+
+The master problem and Benders used two equal segments (`pwl_loss_segments_master: 2`), with the same defect, larger: in one-year masters of Jamaica, the Dominican Republic and Cuba with candidate PV, wind, engines and batteries, they overstated the line losses by 80 %, 271 % and 930 % against \(r_l f^2\) of their own flows, and by 1,002 % in Cuba's five-year master. With breakpoints at 0.01 MW the excess is 8 % to 36 %, the larger figures in Cuba, whose master's lines carry little: 0.01 to 0.015 MW of loss per line and step on average, of which 0.004 to 0.005 MW too much. The Dominican Republic's master built 30 MW (3 %) less PV; Cuba's five-year master 78 MW less PV, 39 MW more wind and 21 MW less battery power. Its barrier took about as long per solve (2,946 s against 3,194 s for the first one), but the loss repair took one more round, 7,941 s against 5,713 s in all.
+
+Since \(m_1 < m_2 < \cdots < m_{N_l}\), the PWL approximation is **convex**: while energy has a positive value, a cost-minimizing LP fills lower-slope segments first and runs one direction only, so no binary variables are needed. When energy is worth less than nothing at some bus (surplus renewables whose curtailment has a cost, a binding curtailment limit or RE target), it does not: see [Exact losses](#exact-losses). Branches with \(R_l = 0\), or with a capacity below 0.1 MW that investment cannot expand, are lossless (`ploss_{l}_{t}` fixed to 0). A PWL branch with zero base capacity is lossless too, since its segments have zero width; with the linear model it loses \(\lambda_l\) of its flow like any other branch.
 
 ### Flow Decomposition
 
@@ -239,26 +245,26 @@ Because losses depend on the magnitude of flow (not its direction), each line fl
 f_{l,t} = f^{+}_{l,t} - f^{-}_{l,t}, \qquad f^{+}_{l,t}, f^{-}_{l,t} \geq 0 \tag{LOSS-1}
 \]
 
-Each direction is further decomposed into \(N\) segment variables (`dp_{l}_{k}_{t}`, `dn_{l}_{k}_{t}`):
+Each direction is further decomposed into \(N_l\) segment variables (`dp_{l}_{k}_{t}`, `dn_{l}_{k}_{t}`):
 
 \[
-f^{+}_{l,t} = \sum_{k=1}^{N} \delta^{+}_{l,k,t}, \qquad f^{-}_{l,t} = \sum_{k=1}^{N} \delta^{-}_{l,k,t} \tag{LOSS-2}
+f^{+}_{l,t} = \sum_{k=1}^{N_l} \delta^{+}_{l,k,t}, \qquad f^{-}_{l,t} = \sum_{k=1}^{N_l} \delta^{-}_{l,k,t} \tag{LOSS-2}
 \]
 
 with segment width bounds:
 
 \[
-0 \leq \delta^{+}_{l,k,t} \leq \Delta f, \qquad 0 \leq \delta^{-}_{l,k,t} \leq \Delta f \tag{LOSS-3}
+0 \leq \delta^{+}_{l,k,t} \leq f_k - f_{k-1}, \qquad 0 \leq \delta^{-}_{l,k,t} \leq f_k - f_{k-1} \tag{LOSS-3}
 \]
 
-The segments span the base capacity \(F^{base}_l\). On a line that investment can expand (master problem and Benders), the last segment also spans the most capacity the corridor can gain by that year (the upper bounds of its investment variables; in the master only when that is above 0), so flow can use the built capacity at the last slope \(m_N\); it has no upper bound only when the investment has none (and, in Benders, on every corridor with an investment variable). The master used to leave the last segment open on every line with a corridor variable, even one whose `transference_invest_max` is 0: \(f^+\) and \(f^-\) could then grow together, and on Cuba's masters (no line may be built) the barrier iterates ran to \(10^6\) MW and the solve ended `NUMERICAL_ERROR`.
+The segments span the base capacity \(F^{base}_l\). On a line that investment can expand (master problem and Benders), the last segment also spans the most capacity the corridor can gain by that year (the upper bounds of its investment variables; in the master only when that is above 0), so flow can use the built capacity at the last slope \(m_{N_l}\); it has no upper bound only when the investment has none (and, in Benders, on every corridor with an investment variable). The master used to leave the last segment open on every line with a corridor variable, even one whose `transference_invest_max` is 0: \(f^+\) and \(f^-\) could then grow together, and on Cuba's masters (no line may be built) the barrier iterates ran to \(10^6\) MW and the solve ended `NUMERICAL_ERROR`.
 
 ### PWL Loss Computation
 
 The total loss on each line is the sum of segment contributions from both directions:
 
 \[
-P^{loss}_{l,t} = \sum_{k=1}^{N} m_k \cdot \left( \delta^{+}_{l,k,t} + \delta^{-}_{l,k,t} \right) \tag{LOSS-4}
+P^{loss}_{l,t} = \sum_{k=1}^{N_l} m_k \cdot \left( \delta^{+}_{l,k,t} + \delta^{-}_{l,k,t} \right) \tag{LOSS-4}
 \]
 
 ### Half-Loss Split KCL
@@ -299,10 +305,9 @@ The dispatch's losses are in the results: per node and step (`line_losses`, half
 | Parameter | Default | Description |
 |-----------|---------|-------------|
 | `loss_model` | `"pwl"` | Loss model selection: `"none"`, `"linear"`, or `"pwl"` |
-| `pwl_loss_segments` | 3 | Number of PWL segments for operational dispatch |
-| `pwl_loss_segments_master` | 2 | Number of PWL segments for the master problem and Benders subproblems |
+| `pwl_loss_tolerance_mw` | 0.01 | Error tolerance (MW) of the PWL segments (LOSS-BP) of the dispatch, the master problem and the Benders subproblems; at most 20 segments per line |
 
-Increasing the number of segments improves accuracy but adds variables and constraints.
+A smaller tolerance improves accuracy but adds variables and constraints. On the Caribbean 48-hour windows, 0.1 MW kept the losses within 17–30 % of \(r_l f^2\) and 0.01 MW within 6–9 %; in Cuba's one-year master, 0.1 MW still overstated them by 194 %. That master solved in 22 s with 0.1 MW or two equal segments and in 53 s with 0.01 MW, whose barrier factor was five times larger there; in the five-year master and those of Jamaica and the Dominican Republic it was not. `pwl_loss_segments` and `pwl_loss_segments_master` (equal segments in the dispatch and in the master) were removed: a configuration that still sets them is read with a warning and the keys are ignored.
 
 ## Power Balance: Single Bus vs. Multi-Bus
 

@@ -198,9 +198,11 @@ function create_power_system(input::PowerSystemInput; custom_constraints=nothing
         else
             # DCOPF path (default): "dcopf" or "dcopf_ac_verify"
             t_tb = time()
-            # Loss model: pwl_loss_segments > 0 → PWL, -1 → linear, 0 → lossless
+            # Loss model: pwl_loss_segments > 0 → PWL (by pwl_loss_tolerance_mw
+            # when > 0), -1 → linear, 0 → lossless
             transmission = with_loss_model(TransmissionDC(input.network),
-                input.pwl_loss_segments, input.network.s_base)
+                input.pwl_loss_segments, input.network.s_base;
+                tolerance_mw = input.pwl_loss_tolerance_mw)
             t_transmission_build = time() - t_tb
             # Add converter variables/constraints BEFORE DC constraints
             # so KCL can reference converter flow variables
@@ -312,8 +314,8 @@ function build_variables!(model, input::PowerSystemInput)
 
     if is_uc
         # Unit commitment mode: gen_status is Binary, gen_startup is Continuous [0,1].
-        # Only committed units have them: a variable renewable has no
-        # on/off decision (left free, its status and start-ups were arbitrary).
+        # Only committed units have them (is_committed): a variable
+        # renewable or a hydro unit has no on/off decision.
         committed = [committed_buses(input.generators[g], buses_of_gen[g]) for g in 1:n_gen]
         gen_status = @variable(model, [g=1:n_gen, b=committed[g], t=1:hours], Bin, base_name="gen_status")
         gen_startup = @variable(model, [g=1:n_gen, b=committed[g], t=1:hours], lower_bound=0, upper_bound=1, base_name="gen_startup")
@@ -1295,8 +1297,8 @@ end
 Add generator operational constraints: capacity, ramps, min up/down times.
 
 - Every generator: gen_output <= rated * availability
-- Unit commitment, every unit but a variable renewable
-  ([`is_variable_renewable`](@ref)): gen_output <= M * gen_status,
+- Unit commitment, every committed unit ([`is_committed`](@ref): not a
+  variable renewable, not hydro): gen_output <= M * gen_status,
   gen_output >= min_power * rated * gen_status, start-ups, min up/down
 - Curtailment is NOT part of generator capacity constraints (it's per-node, defined separately)
 
@@ -1335,10 +1337,11 @@ function add_generator_constraints!(model, vars::PowerSystemVariables, input;
 
         for b in vars.buses_of_gen[g]
             rated = gen.rated_power[b]
-            # Committed in this unit-commitment dispatch: every unit but a
-            # variable renewable (its output only follows its availability)
+            # Committed in this unit-commitment dispatch (is_committed): not
+            # a variable renewable, whose output only follows its
+            # availability, and not hydro
             committed = capacity_override === nothing && is_uc &&
-                        !is_variable_renewable(gen, b)
+                        is_committed(gen, b)
 
             # When capacity_override provided (master problem), use precomputed capacity
             # and skip degradation
@@ -1561,11 +1564,14 @@ Power generator `g` at bus `b` can give in step `t` with the units it has
 online (unit commitment), `p_gb` being its power in service:
 `p_gb × availability × status` for a single unit; for `N > 1` units the
 lesser of `p_gb / N × units online` and `p_gb × availability`, a variable
-(made once per step and kept in `model.ext`) bounded by both.
+(made once per step and kept in `model.ext`) bounded by both. A unit that
+is not committed (hydro, see [`is_committed`](@ref)) is always online:
+`p_gb × availability`.
 """
 function online_capacity(model, vars, input, g::Int, b::Int, t::Int, p_gb)
     gen = input.generators[g]
     cap_t = p_gb * gen.availability[t, b]
+    is_committed(gen, b) || return cap_t
     N = units_of(gen, b)
     N == 1 && return cap_t * vars.gen_status[g, b, t]
     cache = get!(model.ext, :gen_online_capacity) do
@@ -1749,7 +1755,9 @@ function add_battery_constraints!(model, vars::PowerSystemVariables, input;
 
         for b in vars.buses_of_bat[bi]
             # When capacity overrides provided (master problem), use precomputed capacity
-            # and skip degradation, investment logic, SOC bounds, spillage, mutex, min cycling.
+            # and skip degradation, investment logic, spillage, mutex, min cycling.
+            # The SOC stays between soc_min and soc_max of the energy in
+            # service, as in the dispatch (max_DoD).
             # The override is the discharge power; the charge power goes with
             # it at the battery's own MaxChargePower / MaxDischargePower
             if has_override && haskey(capacity_override_power, (bi, b))
@@ -1777,11 +1785,11 @@ function add_battery_constraints!(model, vars::PowerSystemVariables, input;
                     @debug "Battery $bi bus $b: soc_initial not specified, defaulting to 0.5"
                     0.5
                 end
-                # Clamp to soc_min to avoid end-of-horizon vs soc_min conflict
+                # Clamp to [soc_min, soc_max] to avoid a start outside the
+                # SOC bounds below
                 soc_min_b = bat.soc_min[b]
-                if soc_init_fraction < soc_min_b
-                    soc_init_fraction = soc_min_b
-                end
+                soc_max_b = max(b <= length(bat.soc_max) ? bat.soc_max[b] : 1.0, soc_min_b)
+                soc_init_fraction = clamp(soc_init_fraction, soc_min_b, soc_max_b)
                 soc_init = effective_capacity * soc_init_fraction
                 if initial_soc_overrides !== nothing && haskey(initial_soc_overrides, (bi, b))
                     soc_init = initial_soc_overrides[(bi, b)]
@@ -1794,7 +1802,9 @@ function add_battery_constraints!(model, vars::PowerSystemVariables, input;
                     avail = storage_availability(bat.availability, t, b)
                     @constraint(model, vars.bat_charge[bi, b, t] <= effective_max_charge * avail)
                     @constraint(model, vars.bat_discharge[bi, b, t] <= effective_max_discharge * avail)
-                    @constraint(model, vars.bat_soc[bi, b, t+1] <= effective_capacity)
+                    @constraint(model, vars.bat_soc[bi, b, t+1] <= soc_max_b * effective_capacity)
+                    soc_min_b > 0 && @constraint(model,
+                        vars.bat_soc[bi, b, t+1] >= soc_min_b * effective_capacity)
 
                     # SOC dynamics (simplified: no self-discharge, no spillage in master LP)
                     # bat_charge/bat_discharge are in MW; multiply by tres to get MWh per timestep
@@ -2450,7 +2460,7 @@ function add_reserve_constraints!(model, vars::PowerSystemVariables, input;
                             add_to_expression!(available_dynamic,
                                 capacity_override[(g, b)], input.dynamic_reserve_contribution)
                         elseif (p_gb = generator_power_in_service(gen, b, input)) > 0
-                            if spinning
+                            if spinning && is_committed(gen, b)
                                 # each online unit responds with its share
                                 add_to_expression!(available_dynamic,
                                     input.dynamic_reserve_contribution * p_gb / units_of(gen, b),

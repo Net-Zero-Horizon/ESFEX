@@ -2093,7 +2093,9 @@ class TestForecastDemandSerialization:
 
         dp = data["systems"]["TestSystem"].get("demand_paths")
         assert dp is not None and len(dp) == n
-        assert all(p.endswith(".csv") and Path(p).exists() for p in dp)
+        # Saved relative to the config's folder, where the files are
+        assert all(p.endswith(".csv") and not Path(p).is_absolute()
+                   and (out.parent / p).exists() for p in dp)
 
 
 class TestDeletedSystemPruning:

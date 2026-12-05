@@ -445,6 +445,31 @@ class TestEnsureBusAt:
         )
         assert s.buses[bus_id].frequency_hz == 60.0
 
+    def test_a_stated_frequency_never_joins_a_bus_of_another(self):
+        # The 50 Hz and 60 Hz sides of a frequency converter are two buses
+        s = _state_with_node(0)
+        r = ParseResult()
+        _, b50 = _ensure_bus_at(s, 23.0, -82.0, "A", 5.0, r,
+                                props={"frequency_hz": 50.0})
+        _, b60 = _ensure_bus_at(s, 23.0, -82.0, "B", 5.0, r,
+                                props={"frequency_hz": 60.0})
+        assert b50 != b60
+        assert s.buses[b60].frequency_hz == 60.0
+
+    def test_an_unknown_frequency_joins_and_a_stated_one_is_taken(self):
+        s = _state_with_node(0)
+        r = ParseResult()
+        _, b = _ensure_bus_at(s, 23.0, -82.0, "A", 5.0, r,
+                              infer_frequency=False)
+        assert s.buses[b].frequency_hz == 0.0
+        _, b2 = _ensure_bus_at(s, 23.0, -82.0, "B", 5.0, r,
+                               props={"frequency_hz": 60.0},
+                               infer_frequency=False)
+        assert b2 == b and s.buses[b].frequency_hz == 60.0
+        _, b3 = _ensure_bus_at(s, 23.0, -82.0, "C", 5.0, r,
+                               infer_frequency=False)
+        assert b3 == b and s.buses[b].frequency_hz == 60.0
+
     def test_bus_name_from_station_property(self):
         s = _state_with_node(0)
         r = ParseResult()

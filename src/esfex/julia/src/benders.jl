@@ -451,7 +451,8 @@ function benders_power_sink(vars::MasterProblemVariables, input::MasterProblemIn
         s === nothing || (sink[s] += BENDERS_BATTERY_FLOOR)
     end
     if net.num_buses > 1 && !isempty(net.transmission_lines)
-        t = with_loss_model(TransmissionDC(net), input.transmission_loss_segments, net.s_base)
+        t = with_loss_model(TransmissionDC(net), input.transmission_loss_segments, net.s_base;
+                            tolerance_mw = input.transmission_loss_tolerance_mw)
         pwl = t.pwl_losses
         inv_years = [y for y in 1:vars.years_per_inv_period:length(input.years)
                      if haskey(vars.transfer_investment, y)]
@@ -1222,6 +1223,7 @@ function create_benders_subproblem(
         min_cycling_ratio = 0.0,
         min_cycling_period_days = 1.0,
         pwl_loss_segments = input.transmission_loss_segments,
+        pwl_loss_tolerance_mw = input.transmission_loss_tolerance_mw,
         gen_cost_curves = input.gen_cost_curves,
         bat_cost_curves = input.bat_cost_curves,
         # Rolling-horizon seam slots: not applicable inside a representative-day
@@ -1309,7 +1311,8 @@ function create_benders_subproblem(
     line_flow_cost = AffExpr(0.0)
     if n_buses > 1 && n_lines > 0
         transmission = with_loss_model(TransmissionDC(input.network),
-            input.transmission_loss_segments, input.network.s_base)
+            input.transmission_loss_segments, input.network.s_base;
+            tolerance_mw = input.transmission_loss_tolerance_mw)
 
         # Line capacity: base plus a copy of the MW the master built on the
         # line's corridor. As in the master, a line is expandable when its

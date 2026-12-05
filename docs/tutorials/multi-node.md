@@ -259,7 +259,7 @@ Wind energy from Coast can reach Capital directly (100 MW limit) or Interior (50
 
 ### Transmission Expansion
 
-`transference_invest_cost` and `transference_invest_max` are per-node lists. The master problem can expand only corridors that exist as a line (here Capital-Coast and Coast-Interior). An expansion adds the same MW in both directions and is charged once, at the higher of the two end nodes' costs: $500,000/MW for Capital-Coast and $600,000/MW for Coast-Interior. The expansion of a corridor is limited by the smaller `transference_invest_max` of its two end nodes.
+`transference_invest_cost` and `transference_invest_max` are per-node lists. The master problem can expand only corridors that exist as a line (here Capital-Coast and Coast-Interior). An expansion adds the same MW in both directions and is charged once, at the higher of the two end nodes' costs: $500,000/MW for Capital-Coast and $600,000/MW for Coast-Interior. What a corridor gains over the whole horizon is limited by the smaller `transference_invest_max` of its two end nodes (lines do not retire).
 
 ### DC Power Flow Parameters
 

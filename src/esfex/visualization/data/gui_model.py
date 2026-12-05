@@ -86,6 +86,13 @@ class GuiNode:
     style: VisualStyle = field(default_factory=VisualStyle)
     demand: GuiNodeDemand = field(default_factory=GuiNodeDemand)
     technologies: list[NodeTechnology] = field(default_factory=list)
+    # Where the node's substations delivered demand before the network was
+    # reduced to one bus per node and level: ``(lat, lng)`` of the delivery
+    # bus of each. The demand forecast gives each place to the nearest
+    # delivery point, so the node keeps the area of the substations it
+    # absorbed. Empty on a network that was not reduced: its buses are the
+    # delivery points. Saved as ``_gui_layout.delivery_points``.
+    delivery_points: list[tuple[float, float]] = field(default_factory=list)
 
 
 @dataclass
@@ -133,6 +140,11 @@ class GuiBus:
     role_user_set: bool = False
 
 
+def is_dc(element) -> bool:
+    """Whether a bus, a line or a line feature is direct current."""
+    return str(getattr(element, "current_type", "") or "").upper() == "DC"
+
+
 def majority_ac_frequency(buses) -> Optional[float]:
     """The most common frequency of the AC *buses* (first seen wins a tie),
     or ``None`` when none has a frequency."""
@@ -162,7 +174,7 @@ class GuiGeneratorInstance:
     reservable: bool = True
     technology_id: Optional[str] = None  # references GuiTechnology.tech_id
     availability_file: Optional[str] = None
-    # Provenance of the source feature: "osm" | "wri" | "gem" | "gridfinder"
+    # Provenance of the source feature: "osm" | "wri" | "gem"
     # (post source-merge). Empty for hand-added units. Lets us tell a real
     # Grid-Builder connectivity bug from a plant-DB unit that simply has no
     # transmission interconnection in the OSM data.
@@ -1760,6 +1772,12 @@ class GuiModel(QObject):
         if line_id is None:
             line_id = f"line_{self.state._next_line_id}"
             self.state._next_line_id += 1
+        # A bus given by id is the line's endpoint: a node endpoint would put
+        # the line back on the node's default bus when the project reloads
+        if from_endpoint is None and from_bus is not None:
+            from_endpoint = EndpointRef("bus", from_bus)
+        if to_endpoint is None and to_bus is not None:
+            to_endpoint = EndpointRef("bus", to_bus)
         # Resolve buses from endpoint refs first (exact bus), then fallback
         self.checkpoint()
         if from_bus is None and from_endpoint is not None:

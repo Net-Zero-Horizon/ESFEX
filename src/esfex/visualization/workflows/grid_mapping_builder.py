@@ -10,6 +10,7 @@ Reuses helpers from :mod:`esfex.visualization.data.geo_asset_parser`.
 
 from __future__ import annotations
 
+import dataclasses
 import datetime
 import logging
 import math
@@ -30,30 +31,37 @@ from esfex.visualization.data.geo_asset_parser import (
     _make_instance_id,
     _normalize_voltage_kv,
     _unique_unit_key,
+    frequencies_differ,
 )
 from esfex.visualization.data.gui_model import (
     EndpointRef,
     GeoPoint,
     GuiACDCConverter,
     GuiBatteryInstance,
-    GuiBus,
     GuiFuel,
     GuiGeneratorInstance,
     GuiTechnology,
     GuiTransformer,
     GuiTransmissionLine,
     VisualStyle,
+    is_dc,
 )
 from esfex.visualization.i18n import tr as _tr  # ``tr`` names transformers here
-from esfex.visualization.workflows.grid_mapping_fetchers import GridFeature
+from esfex.visualization.workflows.grid_mapping_fetchers import (
+    GridFeature,
+    stated_frequencies_hz,
+    stated_frequency_hz,
+)
 from esfex.visualization.workflows.grid_mapping_quality import (
     estimate_battery_efficiencies,
+    estimate_dc_line_capacity_mw,
     estimate_generator_defaults,
     estimate_line_capacity_mw,
     estimate_line_pu_params,
     estimate_transformer_impedance_pu,
     estimate_transformer_losses_fraction,
     estimate_transformer_mva,
+    infer_frequency_hz,
     system_base_mva,
 )
 
@@ -179,14 +187,6 @@ _LINE_ENDPOINT_SNAP_CAP_KM = 0.5
 # node (coincident within this tiny tolerance, ~OSM coordinate precision).
 # Everything else becomes its own bus and is merged later by clustering.
 _FAITHFUL_JUNCTION_SNAP_KM = 0.05
-
-# GridFinder (ML-predicted) lines are only KEPT where OSM has no line (the
-# source dedup drops overlaps), so they exist purely to bridge gaps OSM left.
-# Unlike OSM lines — which must snap tightly to stay geometrically faithful —
-# a predicted bridge is only useful if it actually attaches to the real buses
-# near its endpoints, so it gets a deliberately generous endpoint snap. This
-# never loosens OSM snapping; it applies only to `source == "gridfinder"` lines.
-_GRIDFINDER_SNAP_KM = 2.0
 
 # Faithful mode: buses within this distance and at the same voltage are the
 # same physical station and are clustered into one. A "same station" radius,
@@ -395,13 +395,11 @@ def _enforce_min_voltage(state, min_voltage_kv: float, result,
     the voltage floor.
 
     The fetch-time voltage filter only drops features whose voltage is *known*
-    and below the floor; features that arrive with unknown voltage (very
-    common for OSM ways / GridFinder segments) pass through and are then
-    assigned a low voltage during the build, so distribution buses (e.g.
-    6.6 / 22 / 33 kV) leak in below a 66 kV floor. Left in place, demand and
-    generation sit on those distribution buses and bulk power is forced
-    through sparse, OSM-under-represented distribution traces — mixing two
-    fundamentally different network models and producing phantom congestion.
+    and below the floor. A substation tagged with its secondary voltage, or
+    an untagged bus that takes a low voltage during the build, still gives
+    buses below it (e.g. the 13.8 kV side of a 110/13.8 kV substation). Left
+    in place, demand and generation sit on those distribution buses, which
+    the model has no network for.
 
     For every bus below the floor this:
 
@@ -484,7 +482,6 @@ def build_grid_from_features(
     station_radius_km: float = _FAITHFUL_STATION_CLUSTER_KM,
     min_capacity_mw: float = 0.0,
     min_voltage_kv: float = 0.0,
-    reconnect_max_km: float = 0.0,
 ) -> ParseResult:
     """Create GUI elements from fetched grid features.
 
@@ -537,6 +534,18 @@ def build_grid_from_features(
                 "grid_builder.report_min_gen_dropped", count=n_dropped,
                 mw=f"{min_capacity_mw:g}"))
     lines = [f for f in active if f.feature_type == "line"]
+    # The network is built from the lines whose voltage the data states. A
+    # line without one is left out, as PyPSA-Eur and PyPSA-Earth do: it has no
+    # level to be built at. These are the OSM ways without a voltage tag,
+    # mostly distribution. Given a voltage by inference, lines without one
+    # became a medium-voltage mesh in parallel with the transmission grid
+    # (Cuba: 9,950 circuit-km at 33 kV).
+    unstated = [f for f in lines if not (f.voltage_kv and f.voltage_kv > 0)]
+    if unstated:
+        lines = [f for f in lines if f.voltage_kv and f.voltage_kv > 0]
+        result.warnings.append(_tr(
+            "grid_builder.report_lines_without_voltage", count=len(unstated),
+            km=f"{sum(_feature_length_km(f) for f in unstated):,.0f}"))
     transformers = [f for f in active if f.feature_type == "transformer"]
     converters = [f for f in active if f.feature_type == "converter"]
     fuel_entries = [f for f in active if f.feature_type == "fuel_entry"]
@@ -558,15 +567,38 @@ def build_grid_from_features(
     # ── Phase 1: Substations → Buses ──────────────────────────────
     # Maps osm_id → list of bus_ids created for that substation
     substation_buses: dict[str, list[str]] = {}
+    # (name, bus ids) of every substation, for Phase 8.3
+    substation_groups: list[tuple[str, list[str]]] = []
 
+    # A substation joins an existing bus only at the same station (within
+    # station_radius_km): with the general snap (5 km) distinct substations of
+    # one voltage merged, and the lines of the one absorbed lost their end (an
+    # untagged line between two 69 kV substations 4 km apart then took the
+    # default medium voltage, with a transformer at the other end).
+    substation_snap_km = min(snap_threshold_km, station_radius_km)
+    # A substation's bus carries the frequency its data states, or none
+    # (0): the network it joins gives it one later. A station whose data
+    # states two (the two sides of a frequency converter, or a railway
+    # converter beside the public grid) has its buses at each.
+    two_frequency_stations: list[str] = []
     for sub in substations:
         try:
-            buses_created = _create_buses_from_substation(
-                state, sub, bus_strategy, snap_threshold_km,
-                result, centroids, target_node,
-            )
+            freqs = stated_frequencies_hz(sub) or [0.0]
+            if len(freqs) > 1:
+                two_frequency_stations.append(
+                    f"{sub.name or sub.osm_id} ("
+                    + "/".join(f"{f:g}" for f in freqs) + " Hz)")
+            buses_created = []
+            for f in freqs:
+                buses_created += [b for b in _create_buses_from_substation(
+                    state, dataclasses.replace(sub, frequency_hz=f),
+                    bus_strategy, substation_snap_km,
+                    result, centroids, target_node,
+                ) if b not in buses_created]
             if sub.osm_id:
                 substation_buses[sub.osm_id] = buses_created
+            substation_groups.append((sub.name or "", buses_created))
+            result.substation_bus_ids.update(buses_created)
         except Exception as exc:
             result.warnings.append(_tr("grid_builder.report_error_substation",
                                        name=sub.name, error=exc))
@@ -623,7 +655,7 @@ def build_grid_from_features(
                 lines=len(lines)))
         # 2) Split the merged lines where a substation sits on them.
         sub_buses = [
-            (bid, b.latitude, b.longitude, b.voltage_kv)
+            (bid, b.latitude, b.longitude, b.voltage_kv, b.frequency_hz or 0.0)
             for bid, b in state.buses.items()
         ]
         n_before_split = len(lines)
@@ -672,16 +704,27 @@ def build_grid_from_features(
                                        name=tr.name, error=exc))
 
     # ── Phase 6: Converters → GuiACDCConverter ─────────────────────
+    # A converter joins the DC bus of a station to its AC bus, so it is
+    # placed with the DC lines (see _connect_dc_terminals, once the buses of
+    # each station are one): a converter station where a DC line ends gives
+    # that converter its name and its rating. One no DC line reaches (a
+    # back-to-back station, for instance) has no DC side in the data and is
+    # left out, as PyPSA-Earth builds converters from the lines alone.
 
+    dc_station_converters: list[GridFeature] = []
+    lone_converters: list[str] = []
     for conv in converters:
-        try:
-            _create_converter(
-                state, conv, snap_threshold_km,
-                result, centroids, target_node,
-            )
-        except Exception as exc:
-            result.warnings.append(_tr("grid_builder.report_error_converter",
-                                       name=conv.name, error=exc))
+        if any(is_dc(b) and _haversine_km(
+                conv.latitude, conv.longitude, b.latitude, b.longitude)
+                <= station_radius_km for b in state.buses.values()):
+            dc_station_converters.append(conv)
+        else:
+            lone_converters.append(conv.name)
+    if lone_converters:
+        result.warnings.append(_tr(
+            "grid_builder.report_converters_without_dc_line",
+            count=len(lone_converters), names="; ".join(lone_converters[:20])
+            + (" …" if len(lone_converters) > 20 else "")))
 
     # ── Phase 7: Fuel Entries → GuiFuelEntryPoint ─────────────────
 
@@ -707,7 +750,12 @@ def build_grid_from_features(
             result.warnings.append(_tr("grid_builder.report_error_fuel_storage",
                                        name=fs.name, error=exc))
 
-    # ── Phase 8.4: Propagate voltage to untagged buses/lines ──────────────
+    # Substations without a voltage tag, which Phase 8.3 may join to a bus
+    # of any voltage (propagation gives them one first)
+    untagged_subs = {bid for bid in result.substation_bus_ids
+                     if bid in state.buses and (state.buses[bid].voltage_kv or 0) <= 0}
+
+    # ── Phase 8.4: Propagate voltage to untagged buses ────────────────────
     # Must run BEFORE the voltage floor: an untagged bus that inherits its real
     # (e.g. 66 kV) level from its neighbours is then correctly dropped by the
     # floor, whereas the old 220 kV default survived it and corrupted the
@@ -782,6 +830,66 @@ def build_grid_from_features(
         result.warnings.append(_tr(
             "grid_builder.report_bus_clustering_error", error=exc))
 
+    # The ends of each direct-current link reach the AC network through a
+    # converter: without it the link carries nothing. Done before the
+    # substations without lines are joined, so that the converter follows the
+    # AC bus of its station to where the lines are.
+    try:
+        connected, loose = _connect_dc_terminals(
+            model.state, result, station_radius_km, dc_station_converters)
+        if connected:
+            result.warnings.append(_tr(
+                "grid_builder.report_dc_terminals_connected",
+                count=len(connected), names="; ".join(connected[:20])
+                + (" …" if len(connected) > 20 else "")))
+        if loose:
+            result.warnings.append(_tr(
+                "grid_builder.report_dc_terminals_loose", count=len(loose),
+                km=f"{station_radius_km:g}", names="; ".join(loose[:20])
+                + (" …" if len(loose) > 20 else "")))
+    except Exception as exc:
+        result.warnings.append(_tr(
+            "grid_builder.report_dc_terminals_error", error=exc))
+
+    # Substations the data gives no line. A substation shares a bus only
+    # within the station radius (Phase 1), and lines reach it through the
+    # clustering above, so one whose lines OSM does not map would stay an
+    # island and be dropped with its generation. It joins the nearest substation with lines within the general
+    # snap, as every substation did before, and the report names it.
+    try:
+        joined = _join_lineless_substations(
+            state, result, substation_groups, snap_threshold_km, untagged_subs)
+        if joined:
+            result.warnings.append(_tr(
+                "grid_builder.report_substations_joined", count=len(joined),
+                names=", ".join(joined[:20]) + (" …" if len(joined) > 20 else "")))
+    except Exception as exc:
+        result.warnings.append(_tr(
+            "grid_builder.report_substations_joined_error", error=exc))
+
+    # A line end whose lines all ran inside its station (busbar or gantry
+    # spans mapped as lines) is left with nothing once the station's buses are
+    # one bus. Dropped here, it gets no transformer from the next step and no
+    # share of demand.
+    try:
+        stray = _unused_buses(model.state) - result.substation_bus_ids
+        for bid in stray:
+            model.state.buses.pop(bid, None)
+        if stray:
+            logger.info("Grid build: dropped %d line-end bus(es) left without "
+                        "a line inside their station", len(stray))
+    except Exception as exc:
+        result.warnings.append(_tr(
+            "grid_builder.report_bus_clustering_error", error=exc))
+
+    # The buses without a stated frequency take that of their network now,
+    # so that the transformers below join buses of one frequency only
+    try:
+        _propagate_stated_frequency(model.state)
+    except Exception as exc:
+        result.warnings.append(_tr(
+            "grid_builder.report_frequency_error", error=exc))
+
     # Tie co-located voltage levels with a transformer. This is NOT the
     # star-coupling fabrication (which reaches across a whole node): it only
     # connects buses of DIFFERENT voltage that sit at the SAME station
@@ -799,55 +907,46 @@ def build_grid_from_features(
         result.warnings.append(_tr(
             "grid_builder.report_voltage_coupling_error", error=exc))
 
-    # Bounded reconnection of isolated components (opt-in). A substation
-    # within reconnect_max_km of the backbone is physically tied to it — the
-    # OSM data just lacks the final span — so connect it instead of leaving
-    # the demand behind it unservable. Remote components stay isolated.
-    if reconnect_max_km and reconnect_max_km > 0:
-        try:
-            rc = _reconnect_isolated_bounded(
-                model.state, result,
-                max_km=reconnect_max_km,
-                snap_km=station_radius_km,
-            )
-            if rc.get("tapped") or rc.get("linked"):
-                result.warnings.append(_tr(
-                    "grid_builder.report_reconnected",
-                    km=f"{reconnect_max_km:.0f}", tapped=rc["tapped"],
-                    linked=rc["linked"]))
-        except Exception as exc:
+    # ── Generation islands ────────────────────────────────────────────────
+    # A plant whose connection line OSM does not map stays on a bus of its
+    # own (or on a substation without lines) that no line reaches, and the
+    # isolated-component clean-up would take it away. Its units join the
+    # nearest bus of a component with lines, as a substation without lines
+    # does (Phase 8.3); the report names each with the distance.
+    try:
+        with_bus = {b.parent_node for b in model.state.buses.values()}
+        joined = _join_generation_islands(model.state)
+        result.emptied_nodes |= with_bus - {
+            b.parent_node for b in model.state.buses.values()}
+        if joined:
             result.warnings.append(_tr(
-                "grid_builder.report_reconnection_error", error=exc))
-
-        # Absorb whatever remains dysfunctional (gen XOR demand) into the
-        # connected grid: move its gen/demand to the nearest kept bus and
-        # delete the dead island. Functional islands (gen+demand) are kept.
-        try:
-            ab = _absorb_dysfunctional_islands(model.state, result)
-            if ab.get("islands_absorbed"):
-                result.warnings.append(_tr(
-                    "grid_builder.report_islands_absorbed",
-                    islands=ab["islands_absorbed"], generators=ab["gens_moved"],
-                    demand=ab["demand_moved"], buses=ab["buses_removed"]))
-        except Exception as exc:
-            result.warnings.append(_tr(
-                "grid_builder.report_island_absorption_error", error=exc))
+                "grid_builder.report_generation_islands_joined", count=len(joined),
+                names="; ".join(joined[:20]) + (" …" if len(joined) > 20 else "")))
+    except Exception as exc:
+        result.warnings.append(_tr(
+            "grid_builder.report_generation_islands_error", error=exc))
 
     # ── Frequency consistency ─────────────────────────────────────────────
-    # Every bus must carry a valid mains frequency. OSM tags it on only a
-    # fraction of elements (~23% in Japan), and line-endpoint / junction buses
-    # are created without one, so much of the network relies on the geographic
-    # 50/60 Hz inference. A stray None/0 Hz bus — or a bus left on the wrong
-    # frequency — forms its own synchronous island the DC-OPF cannot feed
-    # across, stranding generation from demand (the root cause of Japan's ~76 %
-    # spurious load shed: Kanto is 50 Hz but untagged buses were inferred at
-    # 60 Hz). Backfill from location, then align each generator/battery to the
-    # bus it physically connects to.
+    # Every bus must carry a mains frequency. OSM states it on a part of the
+    # elements; the rest take that of their network, and the 50/60 Hz map's
+    # only where the data states none. What the data states is kept: a branch
+    # joining two frequencies is named, not resolved by overwriting one side.
     try:
-        n_freq = _repair_frequency_consistency(model.state)
-        if n_freq:
+        from_map, conflicts = _repair_frequency_consistency(model.state)
+        if from_map:
             result.warnings.append(_tr(
-                "grid_builder.report_frequency_unified", count=n_freq))
+                "grid_builder.report_frequency_from_map", count=from_map))
+        if conflicts:
+            result.warnings.append(_tr(
+                "grid_builder.report_frequency_conflicts", count=len(conflicts),
+                names="; ".join(conflicts[:20])
+                + (" …" if len(conflicts) > 20 else "")))
+        if two_frequency_stations:
+            result.warnings.append(_tr(
+                "grid_builder.report_two_frequency_stations",
+                count=len(two_frequency_stations),
+                names="; ".join(two_frequency_stations[:20])
+                + (" …" if len(two_frequency_stations) > 20 else "")))
     except Exception as exc:
         result.warnings.append(_tr(
             "grid_builder.report_frequency_error", error=exc))
@@ -855,76 +954,422 @@ def build_grid_from_features(
     return result
 
 
-def _repair_frequency_consistency(state) -> int:
-    """Give every bus a valid mains frequency, uniform per AC-connected area.
+def _converter_rating_mw(feature) -> float:
+    """The rating the data states for a converter feature, 0 when none.
 
-    A synchronous (AC-connected) area runs at a single frequency; the 50 Hz
-    and 60 Hz halves of a country are joined only through frequency/HVDC
-    converters. OSM tags ``frequency`` on a minority of elements and
-    line-endpoint buses are created without one, so raw values are a patchwork
-    of OSM tags, geographic inference, and ``None``. Left alone, a stray bus on
-    the wrong frequency is its own island the DC-OPF cannot feed across.
-
-    This backfills missing values from location, then sets every bus in an
-    AC-connected component (lines + transformers, NOT converters — those
-    legitimately bridge frequencies) to that component's majority frequency,
-    and aligns each generator/battery to its bus. Returns the number of buses
-    whose frequency was changed.
+    An OSM feature is read from its ``rating`` tag: a fetch stored by an
+    earlier version carries 100 MW for a converter without one.
     """
-    from collections import Counter, defaultdict
+    if feature is None:
+        return 0.0
+    tags = getattr(feature, "raw_tags", None) or {}
+    if "power" in tags:
+        from esfex.visualization.workflows.grid_mapping_fetchers import (
+            _parse_capacity_tag,
+        )
+        return float(_parse_capacity_tag(str(tags.get("rating", ""))) or 0.0)
+    return float(getattr(feature, "capacity_mw", 0.0) or 0.0)
 
-    from esfex.visualization.workflows.grid_mapping_quality import (
-        infer_frequency_hz,
-    )
+
+def _connect_dc_terminals(state, result, station_radius_km: float,
+                          stations: list = ()) -> tuple[list[str], list[str]]:
+    """Join each end of a direct-current link to the AC network with a
+    converter.
+
+    A DC line or cable runs between two converter stations. PyPSA-Earth adds
+    a converter between the DC bus of a station and the AC bus of the
+    closest voltage there (``get_converters``), and keeps each chain of DC
+    lines as one link between its end points (``simplify_links``). The same
+    here: a DC bus that DC lines reach from one side only is an end of the
+    link, and takes a converter to the AC bus of the closest voltage within
+    ``station_radius_km`` (the nearest on a tie). A DC bus two lines meet at
+    is a point the link passes, a cable landing for instance, and takes
+    none, whatever AC substation lies beside it.
+
+    The converter is rated as the DC lines it serves, so that the link is
+    limited by its lines alone, unless a converter of the data (``stations``,
+    the ``power=converter`` features at DC line ends) within the station
+    radius states a rating; that feature also names it. An end with a
+    converter already is left alone.
+
+    Returns ``(connected, loose)``: one text per converter added, and one per
+    end without an AC bus in its station, which stays unconnected.
+    """
+    from collections import defaultdict
 
     buses = state.buses
-    # 1. Backfill missing/invalid frequencies from geography.
-    for bus in buses.values():
-        if not bus.frequency_hz or bus.frequency_hz <= 0:
-            bus.frequency_hz = infer_frequency_hz(bus.latitude, bus.longitude)
-
-    # 2. AC adjacency (lines + transformers; converters intentionally excluded).
-    adj: dict[str, set[str]] = defaultdict(set)
+    neighbours: dict = defaultdict(set)
+    line_mw: dict = defaultdict(float)
     for ln in state.transmission_lines:
         if getattr(ln, "decorative", False):
             continue
-        a, b = ln.from_bus, ln.to_bus
-        if a in buses and b in buses and a != b:
-            adj[a].add(b)
-            adj[b].add(a)
-    for tr in state.transformers:
-        a, b = tr.from_bus, tr.to_bus
-        if a in buses and b in buses and a != b:
-            adj[a].add(b)
-            adj[b].add(a)
-
-    # 3. Per AC-connected component, unify to the majority frequency.
-    seen: set[str] = set()
-    changed = 0
-    for seed in buses:
-        if seed in seen:
+        a, b = buses.get(ln.from_bus), buses.get(ln.to_bus)
+        if a is None or b is None or a is b or not (is_dc(a) and is_dc(b)):
             continue
-        comp = []
-        stack = [seed]
+        neighbours[ln.from_bus].add(ln.to_bus)
+        neighbours[ln.to_bus].add(ln.from_bus)
+        for bid in (ln.from_bus, ln.to_bus):
+            line_mw[bid] += float(ln.capacity_mw or 0.0)
+    served = {bid for c in state.acdc_converters for bid in (c.from_bus, c.to_bus)}
+    ac = [(bid, b) for bid, b in buses.items()
+          if not is_dc(b) and (b.voltage_kv or 0) > 0]
+
+    connected: list[str] = []
+    loose: list[str] = []
+    for bid in sorted(neighbours):
+        if len(neighbours[bid]) != 1 or bid in served:
+            continue
+        b = buses[bid]
+        best = None
+        for oid, o in ac:
+            d = _haversine_km(b.latitude, b.longitude, o.latitude, o.longitude)
+            if d <= station_radius_km:
+                key = (abs(float(o.voltage_kv) - float(b.voltage_kv or 0)), d, oid)
+                if best is None or key < best:
+                    best = key
+        label = f"{b.name or bid} ({float(b.voltage_kv or 0):g} kV)"
+        if best is None:
+            loose.append(label)
+            continue
+        _, dist, oid = best
+        o = buses[oid]
+        feature = min(
+            (f for f in stations if _haversine_km(
+                b.latitude, b.longitude, f.latitude, f.longitude)
+             <= station_radius_km),
+            key=lambda f: _haversine_km(
+                b.latitude, b.longitude, f.latitude, f.longitude),
+            default=None)
+        rated = _converter_rating_mw(feature) or line_mw[bid]
+        state.acdc_converters.append(GuiACDCConverter(
+            name=(getattr(feature, "name", "") or f"Converter {b.name or bid}"),
+            from_bus=oid, to_bus=bid,
+            from_node=o.parent_node, to_node=b.parent_node,
+            from_voltage_kv=float(o.voltage_kv),
+            dc_voltage_kv=float(b.voltage_kv or 0.0),
+            rated_power_mva=rated,
+            latitude=b.latitude, longitude=b.longitude,
+        ))
+        result.acdc_converters_added += 1
+        connected.append(
+            f"{label} → {o.name or oid} ({float(o.voltage_kv):g} kV, "
+            f"{rated:,.0f} MW)")
+    return connected, loose
+
+
+def _join_lineless_substations(state, result, groups, snap_km: float,
+                               untagged: set = frozenset()) -> list[str]:
+    """Join each substation that no line or transformer to another bus
+    reaches to the nearest substation bus a line reaches, within
+    ``snap_km``: of its voltage (within 10 %), or of any voltage when the
+    data gives it none (``untagged``), and never of another known
+    frequency. Its generators, batteries,
+    transformers and converters move to that bus, and a transformer left
+    inside the bus is dropped. A converter station whose AC lines the data
+    does not join to the rest (Imabetsu, Japan: the station's own busbars
+    only) takes its DC link with it to the bus where the lines arrive.
+    Returns one "name → bus (km)" entry per substation joined.
+    """
+    from esfex.visualization.data.geo_asset_parser import _haversine_km
+
+    buses = state.buses
+    reached: set = set()
+    for br in state.transmission_lines:
+        if not getattr(br, "decorative", False):
+            reached.update((getattr(br, "from_bus", None), getattr(br, "to_bus", None)))
+    targets = [bid for bid in result.substation_bus_ids
+               if bid in reached and bid in buses]
+    if not targets:
+        return []
+    remap: dict[str, str] = {}
+    joined: list[str] = []
+    for name, bids in groups:
+        own = [b for b in dict.fromkeys(bids) if b in buses]
+        if not own or any(b in reached or b in remap for b in own):
+            continue
+        # A transformer to a bus outside the substation connects it too
+        mine = set(own)
+        if any((tr.from_bus in mine) != (tr.to_bus in mine)
+               for tr in state.transformers):
+            continue
+        hits = []
+        for bid in own:
+            b = buses[bid]
+            best = None
+            for tid in targets:
+                t = buses[tid]
+                if bid not in untagged and b.voltage_kv > 0 and t.voltage_kv > 0 and not (
+                        0.9 <= t.voltage_kv / b.voltage_kv <= 1.1):
+                    continue
+                if frequencies_differ(b.frequency_hz, t.frequency_hz):
+                    continue
+                d = _haversine_km(b.latitude, b.longitude, t.latitude, t.longitude)
+                if d <= snap_km and (best is None or d < best[0]):
+                    best = (d, tid)
+            if best is not None:
+                remap[bid] = best[1]
+                hits.append(best)
+        if hits:
+            d, tid = min(hits)
+            joined.append(f"{name or own[0]} → {buses[tid].name or tid} ({d:.1f} km)")
+    if not remap:
+        return []
+    for tr in state.transformers:
+        tr.from_bus = remap.get(tr.from_bus, tr.from_bus)
+        tr.to_bus = remap.get(tr.to_bus, tr.to_bus)
+        tr.from_node = buses[tr.from_bus].parent_node
+        tr.to_node = buses[tr.to_bus].parent_node
+    state.transformers = [tr for tr in state.transformers if tr.from_bus != tr.to_bus]
+    for name in ("acdc_converters", "freq_converters"):
+        convs = getattr(state, name, None) or []
+        for c in convs:
+            c.from_bus = remap.get(c.from_bus, c.from_bus)
+            c.to_bus = remap.get(c.to_bus, c.to_bus)
+        if convs:
+            setattr(state, name, [c for c in convs if c.from_bus != c.to_bus])
+    for coll in ("generators", "batteries", "electrolyzers"):
+        for obj in (getattr(state, coll, None) or {}).values():
+            if getattr(obj, "bus", None) in remap:
+                obj.bus = remap[obj.bus]
+                if hasattr(obj, "node"):
+                    obj.node = buses[obj.bus].parent_node
+    for old in remap:
+        buses.pop(old, None)
+    return joined
+
+
+def _join_generation_islands(state) -> list[str]:
+    """Move the units of each generation island to the network.
+
+    A generation island is a connected component (lines, transformers,
+    converters) with no transmission line whose buses carry only generators,
+    batteries or electrolyzers. Its units go to the nearest bus of a
+    component with lines, at any distance, and its buses and transformers
+    are removed; no line is added. The plant exists and the data lacks its
+    connection: PyPSA-Eur and PyPSA-Earth likewise give every plant to the
+    nearest bus of the network, with no distance bound inside the country.
+    Returns one text per island, ``"name (MW) → bus (km)"``.
+    """
+    from collections import defaultdict
+
+    from esfex.visualization.data.geo_asset_parser import _haversine_km
+
+    buses = state.buses
+    adj: dict = defaultdict(set)
+    line_buses: set = set()
+    for ln in state.transmission_lines:
+        if getattr(ln, "decorative", False):
+            continue
+        line_buses.update((ln.from_bus, ln.to_bus))
+    for br in (list(state.transmission_lines) + list(state.transformers)
+               + list(getattr(state, "acdc_converters", None) or [])
+               + list(getattr(state, "freq_converters", None) or [])):
+        if getattr(br, "decorative", False):
+            continue
+        u, v = br.from_bus, br.to_bus
+        if u in buses and v in buses and u != v:
+            adj[u].add(v)
+            adj[v].add(u)
+    comp_of: dict = {}
+    comps: list = []
+    for b in buses:
+        if b in comp_of:
+            continue
+        stack, members = [b], []
+        while stack:
+            x = stack.pop()
+            if x in comp_of:
+                continue
+            comp_of[x] = len(comps)
+            members.append(x)
+            stack.extend(adj[x])
+        comps.append(members)
+    grid_comps = {comp_of[x] for x in line_buses if x in comp_of}
+    # A unit connects to an AC bus: a DC bus is a point of a link
+    grid = [b for b in buses if comp_of[b] in grid_comps and not is_dc(buses[b])]
+    if not grid:
+        return []
+
+    units = [(coll, u) for coll in ("generators", "batteries", "electrolyzers")
+             for u in (getattr(state, coll, None) or {}).values()]
+    on_bus: dict = defaultdict(list)
+    for coll, u in units:
+        if getattr(u, "bus", None) in buses:
+            on_bus[u.bus].append((coll, u))
+    converters = {b for c in (list(getattr(state, "acdc_converters", None) or [])
+                              + list(getattr(state, "freq_converters", None) or []))
+                  for b in (c.from_bus, c.to_bus)}
+
+    def mw(u):
+        return float(getattr(u, "rated_power", 0) or 0) * int(getattr(u, "num_units", 1) or 1)
+
+    joined: list[str] = []
+    remove: set = set()
+    for members in comps:
+        mem = set(members)
+        if mem & line_buses or mem & converters:
+            continue
+        here = [cu for b in members for cu in on_bus.get(b, [])]
+        if not here:
+            continue
+        best = None
+        for bid in members:
+            b = buses[bid]
+            for tid in grid:
+                t = buses[tid]
+                d = _haversine_km(b.latitude, b.longitude, t.latitude, t.longitude)
+                if best is None or d < best[0]:
+                    best = (d, tid)
+        gens = [u for coll, u in here if coll == "generators"]
+        first = (gens or [u for _, u in here])[0]
+        label = getattr(first, "name", "") or getattr(first, "instance_id", "")
+        if len(here) > 1:
+            label += f" and {len(here) - 1} more"
+        total = sum(mw(u) for _, u in here)
+        dist, tid = best
+        joined.append(
+            f"{label} ({total:,.1f} MW) → {buses[tid].name or tid} ({dist:.1f} km)")
+        target = buses[tid]
+        for _, u in here:
+            u.bus = tid
+            if hasattr(u, "node"):
+                u.node = target.parent_node
+        remove |= mem
+    if remove:
+        state.transformers = [t for t in state.transformers
+                              if t.from_bus not in remove and t.to_bus not in remove]
+        state.transmission_lines = [ln for ln in state.transmission_lines
+                                    if ln.from_bus not in remove and ln.to_bus not in remove]
+        for bid in remove:
+            buses.pop(bid, None)
+    return joined
+
+
+def _unused_buses(state) -> set:
+    """The buses no line, transformer or converter touches and that carry no
+    generator, battery or electrolyzer."""
+    touched: set = set()
+    for br in (list(state.transmission_lines) + list(state.transformers)
+               + list(getattr(state, "acdc_converters", None) or [])
+               + list(getattr(state, "freq_converters", None) or [])):
+        if not getattr(br, "decorative", False):
+            touched.update((getattr(br, "from_bus", None), getattr(br, "to_bus", None)))
+    for coll in ("generators", "batteries", "electrolyzers"):
+        touched.update(getattr(u, "bus", None)
+                       for u in (getattr(state, coll, None) or {}).values())
+    return {bid for bid in state.buses if bid not in touched}
+
+
+def _ac_branches(state):
+    """Adjacency of the AC buses through lines and transformers (converters
+    are not branches: they join the networks of two frequencies), and the
+    branches as ``(bus_a, bus_b, branch)``."""
+    from collections import defaultdict
+
+    buses = state.buses
+    adj: dict[str, set[str]] = defaultdict(set)
+    edges = []
+    for br in list(state.transmission_lines) + list(state.transformers):
+        if getattr(br, "decorative", False):
+            continue
+        a, b = br.from_bus, br.to_bus
+        if (a in buses and b in buses and a != b
+                and not is_dc(buses[a]) and not is_dc(buses[b])):
+            adj[a].add(b)
+            adj[b].add(a)
+            edges.append((a, b, br))
+    return adj, edges
+
+
+def _propagate_stated_frequency(state) -> int:
+    """Give each AC bus whose frequency is unknown (0) that of the nearest
+    bus, in branches, whose frequency is known. Returns the number given."""
+    from collections import deque
+
+    buses = state.buses
+    adj, _ = _ac_branches(state)
+    queue = deque(bid for bid, b in buses.items()
+                  if (b.frequency_hz or 0) > 0 and not is_dc(b))
+    given = 0
+    while queue:
+        x = queue.popleft()
+        for y in adj[x]:
+            if not (buses[y].frequency_hz or 0) > 0:
+                buses[y].frequency_hz = buses[x].frequency_hz
+                queue.append(y)
+                given += 1
+    return given
+
+
+def _repair_frequency_consistency(state) -> tuple[int, list[str]]:
+    """Give every bus a mains frequency, keeping the one its data states.
+
+    A synchronous area runs at one frequency; the 50 Hz and 60 Hz sides of a
+    country meet only through converters. OSM states ``frequency`` on a part
+    of the elements (about a third of Japan's buses). A bus whose frequency
+    the data does not state takes that of the nearest bus, in branches,
+    whose frequency it does, through AC lines and transformers. An area
+    where the data states none takes the frequency of the 50/60 Hz map at
+    most of its buses (a bus on its own, that at its place).
+
+    A frequency the data states is never overwritten. Setting each area to
+    its majority frequency turned Japan's west to 50 Hz, overwriting 1,914
+    buses tagged 60 Hz, because a few branches join the two sides. A line or
+    transformer between buses of two frequencies (an OSM tag error, or a
+    converter the data does not show) is kept as the data gives it and
+    named in the report.
+
+    Generators, batteries and lines take the frequency of their bus.
+    Returns ``(from_map, conflicts)``: the number of buses whose frequency
+    came from the map, and one entry per branch joining two frequencies.
+    """
+    from collections import Counter
+
+    buses = state.buses
+    _propagate_stated_frequency(state)
+    adj, edges = _ac_branches(state)
+
+    # An AC area without any stated frequency: the map's, by majority
+    from_map = 0
+    seen: set[str] = set()
+    for seed, bus in buses.items():
+        if seed in seen or is_dc(bus) or (bus.frequency_hz or 0) > 0:
+            continue
+        comp, stack = [], [seed]
         while stack:
             x = stack.pop()
             if x in seen:
                 continue
             seen.add(x)
             comp.append(x)
-            stack.extend(n for n in adj[x] if n not in seen)
-        freq = Counter(buses[b].frequency_hz for b in comp).most_common(1)[0][0]
+            stack.extend(adj[x] - seen)
+        freq = Counter(
+            infer_frequency_hz(buses[b].latitude, buses[b].longitude)
+            for b in comp).most_common(1)[0][0]
         for b in comp:
-            if buses[b].frequency_hz != freq:
-                buses[b].frequency_hz = freq
-                changed += 1
+            buses[b].frequency_hz = freq
+        from_map += len(comp)
+    # A direct-current bus carries the frequency of its place
+    for bus in buses.values():
+        if not (bus.frequency_hz or 0) > 0:
+            bus.frequency_hz = infer_frequency_hz(bus.latitude, bus.longitude)
 
-    # 4. Equipment runs at the frequency of the bus it connects to, and an AC
-    #    line at the frequency of its area.
+    conflicts = []
+    for a, b, br in edges:
+        fa, fb = buses[a].frequency_hz, buses[b].frequency_hz
+        if frequencies_differ(fa, fb):
+            label = getattr(br, "name", "") or getattr(br, "line_id", "")
+            conflicts.append(
+                f"{label} ({buses[a].name or a} {fa:g} Hz – "
+                f"{buses[b].name or b} {fb:g} Hz)")
+
+    # Equipment runs at the frequency of the bus it connects to, and a line
+    # at that of its first bus
     for ln in state.transmission_lines:
         b = buses.get(ln.from_bus) or buses.get(ln.to_bus)
-        if (b is not None and b.frequency_hz
-                and getattr(ln, "current_type", "AC") != "DC"):
+        if b is not None and b.frequency_hz and (
+                getattr(ln, "current_type", "AC") != "DC"
+                or not (ln.frequency_hz or 0) > 0):
             ln.frequency_hz = b.frequency_hz
     for gen in state.generators.values():
         b = buses.get(gen.bus)
@@ -934,7 +1379,15 @@ def _repair_frequency_consistency(state) -> int:
         b = buses.get(bat.bus)
         if b is not None and b.frequency_hz:
             bat.frequency_hz = b.frequency_hz
-    return changed
+    return from_map, conflicts
+
+
+def _feature_length_km(feature: GridFeature) -> float:
+    """Length of a line feature along its geometry, in km."""
+    coords = feature.line_coords or []
+    return sum(_haversine_km(coords[i][0], coords[i][1],
+                             coords[i + 1][0], coords[i + 1][1])
+               for i in range(len(coords) - 1))
 
 
 def _line_pu_params(voltage_kv: float, length_km: float,
@@ -1164,37 +1617,27 @@ def _reconcile_station_voltages(stations, lines, station_radius_km: float,
 
 def _propagate_voltage(state, mv_level_kv: float = 0.0,
                        decisions: list | None = None) -> int:
-    """Infer voltage for buses/lines OSM left untagged, from their tagged
-    neighbours — instead of defaulting every unknown to 220 kV.
+    """Infer the voltage of the buses OSM left untagged from the lines on
+    them, instead of defaulting every unknown to 220 kV.
 
-    OSM carries a ``voltage`` tag on only ~half of the lines in a dense region
-    (54 % of the Tokyo fetch had none) and on a minority of substation
-    polygons. Defaulting the rest to a mid value floods the transmission model
-    with spurious 220 kV buses — a level TEPCO does not even use — whose
-    capacity AND impedance (both derived from voltage) are wrong, so the
-    network can carry only a fraction of its load. A line runs at a single
-    voltage and terminates on same-voltage buses, so an untagged bus takes the
-    voltage of the lines on it; the value then flows along untagged lines to
-    the next bus (a fixed-point relaxation). Every line whose voltage is
-    resolved has its rating and impedance recomputed to match.
+    OSM carries a ``voltage`` tag on a minority of substation polygons, and
+    a bus made for a plant or a transformer side has none. Every line the
+    builder creates states its voltage (one without is not built), runs at
+    that voltage and ends on buses of it, so an untagged bus takes the
+    voltage of the lines on it.
 
-    A bus no tagged line reaches gets medium voltage (``mv_level_kv``, the
+    A bus no line reaches gets medium voltage (``mv_level_kv``, the
     country's most common standard MV level, else the standard default for
-    its frequency: 33 kV at 50 Hz, 34.5 kV at 60 Hz):
-    OSM tags nearly every transmission line (94 % in Cuba), so what stays
-    untagged and unreached is distribution, or an insular grid such as an
-    island's. Where its whole component (lines, transformers, converters)
-    knows no voltage at all, it is an isolated system; those buses are
-    recorded with rule ``isolated_mv`` so the voltage floor keeps them.
+    its frequency: 33 kV at 50 Hz, 34.5 kV at 60 Hz). Where its whole
+    component (transformers, converters) knows no voltage at all, those
+    buses are recorded with rule ``isolated_mv`` so the voltage floor keeps
+    them.
 
     ``decisions`` collects one dict per bus whose voltage was assigned.
-    Returns the number of buses + lines whose voltage was assigned.
+    Returns the number of buses whose voltage was assigned.
     """
     from collections import defaultdict
 
-    from esfex.visualization.workflows.grid_mapping_quality import (
-        estimate_line_capacity_mw,
-    )
     from esfex.visualization.workflows.voltage_standards import mv_default_kv
 
     buses = state.buses
@@ -1219,8 +1662,7 @@ def _propagate_voltage(state, mv_level_kv: float = 0.0,
                       "node": node, "lat": b.latitude, "lng": b.longitude,
                       "kv": kv, "was": 0.0, "rule": rule, "detail": detail})
 
-    # Fixed-point relaxation: an untagged bus takes the highest voltage among
-    # the elements it touches (line's own voltage, else the neighbour bus).
+    # An untagged bus takes the highest voltage among the lines on it.
     changed = 0
     inferred: set = set()
     for _ in range(len(buses) + 1):
@@ -1228,13 +1670,8 @@ def _propagate_voltage(state, mv_level_kv: float = 0.0,
         for bid, b in buses.items():
             if (b.voltage_kv or 0) > 0:
                 continue
-            nv = []
-            for ln in inc.get(bid, ()):
-                other = ln.to_bus if ln.from_bus == bid else ln.from_bus
-                v = (ln.voltage_kv or 0) or (
-                    buses[other].voltage_kv if other in buses else 0)
-                if v and v > 0:
-                    nv.append(v)
+            nv = [ln.voltage_kv for ln in inc.get(bid, ())
+                  if (ln.voltage_kv or 0) > 0]
             if nv:
                 b.voltage_kv = max(nv)
                 inferred.add(bid)
@@ -1244,7 +1681,7 @@ def _propagate_voltage(state, mv_level_kv: float = 0.0,
         if not progressed:
             break
 
-    # Buses no tagged line reaches → medium voltage. Components over every
+    # Buses no line reaches → medium voltage. Components over every
     # branch kind tell an isolated system from distribution under a known grid.
     unknown = [bid for bid, b in buses.items() if (b.voltage_kv or 0) <= 0]
     if unknown:
@@ -1275,31 +1712,17 @@ def _propagate_voltage(state, mv_level_kv: float = 0.0,
                 b = buses[x]
                 if (b.voltage_kv or 0) > 0:
                     continue
-                kv = mv_level_kv or mv_default_kv(b.frequency_hz)
+                # The frequency picks the medium-voltage default; a bus whose
+                # frequency is not known yet takes the map's
+                kv = mv_level_kv or mv_default_kv(
+                    b.frequency_hz or infer_frequency_hz(b.latitude, b.longitude))
                 b.voltage_kv = kv
                 _note(x, kv, "isolated_mv" if isolated else "unreached_mv",
                       _tr("grid_builder.voltage_detail_component",
                           count=len(comp)))
                 changed += 1
 
-    # Resolve untagged line voltages from their endpoints and recompute the
-    # rating + impedance from the now-known level.
-    for ln in state.transmission_lines:
-        if getattr(ln, "decorative", False) or (ln.voltage_kv or 0) > 0:
-            continue
-        ev = [buses[e].voltage_kv for e in (ln.from_bus, ln.to_bus)
-              if e in buses and (buses[e].voltage_kv or 0) > 0]
-        v = max(ev) if ev else (mv_level_kv or mv_default_kv(
-            getattr(ln, "frequency_hz", 50) or 50))
-        ln.voltage_kv = v
-        ln.capacity_mw = estimate_line_capacity_mw(
-            v, getattr(ln, "num_circuits", 1) or 1)
-        if getattr(ln, "length_km", None):
-            ln.resistance_pu, ln.reactance_pu, ln.susceptance_pu = _line_pu_params(
-                v, ln.length_km, getattr(ln, "num_circuits", 1),
-                system_base_mva(state))
-        changed += 1
-
+    # An untagged bus whose lines run at several voltages gets a bus per level
     changed += _split_buses_by_line_voltage(state, inc, inferred, _note)
 
     # Transformer and converter ratings follow the buses they now sit on.
@@ -1400,7 +1823,7 @@ def _create_buses_from_substation(
             state, sub.latitude, sub.longitude,
             f"{sub.name} {v_high:.0f}kV",
             snap_km, result, props=props_hv,
-            centroids=centroids, force_node=force_node,
+            centroids=centroids, force_node=force_node, infer_frequency=False, dc=False,
         )
         bus_ids.append(bus_hv)
 
@@ -1415,7 +1838,7 @@ def _create_buses_from_substation(
             state, sub.latitude + offset, sub.longitude + offset,
             f"{sub.name} {v_low:.0f}kV",
             snap_km * 0.5, result, props=props_lv,
-            centroids=centroids, force_node=force_node,
+            centroids=centroids, force_node=force_node, infer_frequency=False, dc=False,
         )
         bus_ids.append(bus_lv)
 
@@ -1460,7 +1883,7 @@ def _create_buses_from_substation(
             state, sub.latitude, sub.longitude,
             sub.name or "Substation",
             snap_km, result, props=props,
-            centroids=centroids, force_node=force_node,
+            centroids=centroids, force_node=force_node, infer_frequency=False, dc=False,
         )
         bus_ids.append(bus_id)
 
@@ -1468,78 +1891,6 @@ def _create_buses_from_substation(
 
 
 # ── Phase 2: Generator ───────────────────────────────────────────────
-
-
-def _ensure_generator_stepup(
-    state: GuiSystemState,
-    gen: GridFeature,
-    node_idx: int,
-    gen_bus_id: str,
-    result: ParseResult,
-) -> None:
-    """Ensure a generator step-up (GSU) transformer to the node's HV backbone.
-
-    A real power plant connects at generator/MV voltage and steps up to the
-    transmission backbone through ONE dedicated transformer.  Without it the
-    generator is electrically stranded on whatever bus it snapped to, with
-    only a long zig-zag path (or none) to the transmission lines that carry
-    inter-node power — the operational DC-OPF then cannot dispatch the plant
-    and the node sheds at VOLL despite having generation.
-
-    This finds the node's highest-voltage bus nearest the plant (the
-    transmission backbone connection point) and, if the generator snapped to
-    a strictly lower-voltage bus with no transformer already bridging the
-    two, creates the missing GSU transformer (1 hop).
-    """
-    gen_bus = state.buses.get(gen_bus_id)
-    if gen_bus is None:
-        return
-    gen_v = gen_bus.voltage_kv or 0.0
-
-    # Highest-voltage bus in this node, nearest to the plant.
-    hv_bus_id = None
-    hv_v = gen_v
-    hv_d = float("inf")
-    for bid, bus in state.buses.items():
-        if bus.parent_node != node_idx or bid == gen_bus_id:
-            continue
-        bv = bus.voltage_kv or 0.0
-        if bv <= gen_v:
-            continue  # not a step-up target
-        d = _haversine_km(gen.latitude, gen.longitude,
-                           bus.latitude, bus.longitude)
-        # Prefer the highest voltage; break ties by proximity.
-        if bv > hv_v or (bv == hv_v and d < hv_d):
-            hv_v, hv_d, hv_bus_id = bv, d, bid
-
-    if hv_bus_id is None:
-        return  # generator already on the node's top voltage level
-
-    # Skip if a transformer already bridges these two buses.
-    for tr in state.transformers:
-        if {tr.from_bus, tr.to_bus} == {gen_bus_id, hv_bus_id}:
-            return
-
-    mva = max(float(gen.capacity_mw or 0.0), 100.0)
-    v_lo = gen_v if gen_v > 0 else 34.5
-    v_hi = hv_v
-    ratio = (v_hi / v_lo) if v_lo > 0 else 2.0
-    state.transformers.append(GuiTransformer(
-        name=f"{gen.name} GSU {v_hi:.0f}/{v_lo:.0f}kV",
-        from_bus=hv_bus_id,
-        to_bus=gen_bus_id,
-        from_node=node_idx,
-        to_node=node_idx,
-        from_voltage_kv=v_hi,
-        to_voltage_kv=v_lo,
-        rated_power_mva=mva,
-        impedance_pu=estimate_transformer_impedance_pu(
-            mva, ratio, system_base_mva(state)),
-        losses_fraction=estimate_transformer_losses_fraction(mva),
-        latitude=gen.latitude,
-        longitude=gen.longitude,
-    ))
-    result.transformers_added += 1
 
 
 def _create_generator(
@@ -1557,12 +1908,8 @@ def _create_generator(
         state, gen.latitude, gen.longitude,
         f"{gen.name} Bus",
         snap_km, result,
-        centroids=centroids, force_node=force_node,
+        centroids=centroids, force_node=force_node, infer_frequency=False, dc=False,
     )
-    # NOTE: the generator step-up to the transmission backbone is created
-    # in Phase 11 (`repair_generator_backbone_connectivity`), NOT here —
-    # Phase 2 runs before lines (Phase 4) exist, so the true backbone
-    # (inter-node line endpoints) is unknown at this point.
 
     # Map fuel to canonical fuel_id and resolve the classified technology.
     # A generator with no detected fuel is routed through the catalog "Other"
@@ -1650,7 +1997,7 @@ def _create_battery(
         state, bat.latitude, bat.longitude,
         f"{bat.name} Bus",
         snap_km, result,
-        centroids=centroids, force_node=force_node,
+        centroids=centroids, force_node=force_node, infer_frequency=False, dc=False,
     )
 
     unit_key = _unique_unit_key("bat_mapped", node_idx, state.batteries)
@@ -1687,65 +2034,47 @@ def _create_line(
     result: ParseResult,
     centroids: dict,
     force_node: int | None,
-) -> None:
-    """Create a transmission line from a GridFeature."""
+) -> str | None:
+    """Create a transmission line from a GridFeature; returns its id, or
+    ``None`` when no line was created."""
     if not line.line_coords or len(line.line_coords) < 2:
         result.warnings.append(_tr("grid_builder.report_line_no_geometry",
                                    name=line.name))
-        return
+        return None
 
     lat1, lng1 = line.line_coords[0]
     lat2, lng2 = line.line_coords[-1]
 
-    # The line's voltage. A bus has a SINGLE voltage, so a line must terminate
-    # on a bus of its OWN voltage (different voltages require a transformer).
-    # OSM frequently omits the line voltage; a line still has one, so for a
-    # voltage-less line infer ONE voltage from its endpoints — the higher of the
-    # two nearest substation voltages (the lower end steps down through a
-    # transformer) — and snap BOTH ends to it. This applies the same-voltage
-    # rule to voltage-less lines too, instead of letting them span e.g. 110 kV
-    # to 220 kV (which used to attach a line straight across both levels). (#18)
-    # A GridFinder bridge only helps if its endpoints reach the real buses near
-    # them, so it uses a generous dedicated snap; OSM lines keep the tight snap.
-    endpoint_snap = (_GRIDFINDER_SNAP_KM
-                     if getattr(line, "source", "") == "gridfinder"
-                     else snap_km)
+    # A bus has a single voltage, so a line ends on buses of its own voltage
+    # (different voltages need a transformer). The voltage is the one the
+    # data states; a line without one is not built
+    # (see build_grid_from_features).
+    if not (line.voltage_kv and line.voltage_kv > 0):
+        return None
+    v_line = float(line.voltage_kv)
 
-    v_line = float(line.voltage_kv) if (line.voltage_kv and line.voltage_kv > 0) else 0.0
-    if v_line <= 0:
-        from esfex.visualization.data.geo_asset_parser import _find_nearest_bus
-        ends: list[float] = []
-        for la, lo in ((lat1, lng1), (lat2, lng2)):
-            nb, nd = _find_nearest_bus(la, lo, state, _snap_km=endpoint_snap, voltage_kv=0.0)
-            if nb is not None and nd < endpoint_snap and (state.buses[nb].voltage_kv or 0) > 0:
-                ends.append(float(state.buses[nb].voltage_kv))
-        if ends:
-            # A predicted bridge operates at the LOWER connected level (the step
-            # up/down is a transformer, not the line); take the min so it doesn't
-            # inherit an inflated transmission rating from a higher-voltage end.
-            v_line = min(ends) if getattr(line, "source", "") == "gridfinder" else max(ends)
-
+    # The frequency the data states (0 = unknown, and for direct current)
+    line_hz = 0.0 if is_dc(line) else stated_frequency_hz(line)
     line_props: dict = {
-        "frequency_hz": line.frequency_hz,
+        "frequency_hz": line_hz,
         "current_type": line.current_type,
+        "voltage_kv": v_line,
     }
-    if v_line > 0:
-        line_props["voltage_kv"] = v_line
     from_idx, from_bus = _ensure_bus_at(
         state, lat1, lng1, f"{line.name} Start",
-        endpoint_snap, result, props=line_props,
-        centroids=centroids, force_node=force_node,
+        snap_km, result, props=line_props,
+        centroids=centroids, force_node=force_node, infer_frequency=False, dc=is_dc(line),
     )
     to_idx, to_bus = _ensure_bus_at(
         state, lat2, lng2, f"{line.name} End",
-        endpoint_snap, result, props=line_props,
-        centroids=centroids, force_node=force_node,
+        snap_km, result, props=line_props,
+        centroids=centroids, force_node=force_node, infer_frequency=False, dc=is_dc(line),
     )
 
     if from_bus == to_bus:
         result.warnings.append(_tr("grid_builder.report_line_same_bus",
                                    name=line.name, bus=from_bus))
-        return
+        return None
 
     # Intermediate waypoints (skip first and last, those are endpoints)
     waypoints = []
@@ -1756,29 +2085,24 @@ def _create_line(
     lid = f"line_{state._next_line_id}"
     state._next_line_id += 1
 
-    v = v_line if v_line > 0 else None
-
     # Effective capacity: explicit OSM rating if present, else the thermal
     # rating of the nearest standard line type (consistent with the impedance
-    # derived from the same type, with the N-1 security derate applied).
+    # derived from the same type, with the N-1 security derate applied). A
+    # direct-current line has its own estimate: the AC one tripled it.
     if line.capacity_mw > 0:
         effective_cap = line.capacity_mw * max(1, line.num_circuits)
+    elif is_dc(line):
+        effective_cap = estimate_dc_line_capacity_mw(
+            v_line, line.num_circuits)
     else:
         effective_cap = estimate_line_capacity_mw(
             v_line, line.num_circuits)
 
-    # Geometric length always; impedance/susceptance once the voltage is
-    # known. A line without one gets them when _propagate_voltage infers its
-    # voltage from its neighbours (it needs the length for that).
-    coords = line.line_coords
-    length_km: float | None = sum(
-        _haversine_km(coords[i][0], coords[i][1],
-                      coords[i + 1][0], coords[i + 1][1])
-        for i in range(len(coords) - 1)
-    ) or None
-    if v and v > 0 and length_km:
-        r_pu, x_pu, b_pu = _line_pu_params(v, length_km, line.num_circuits,
-                                           system_base_mva(state))
+    # Geometric length, and impedance and susceptance from the voltage
+    length_km: float | None = _feature_length_km(line) or None
+    if length_km:
+        r_pu, x_pu, b_pu = _line_pu_params(
+            v_line, length_km, line.num_circuits, system_base_mva(state))
     else:
         r_pu = x_pu = b_pu = None  # type: ignore[assignment]
 
@@ -1789,13 +2113,14 @@ def _create_line(
         from_node=from_idx,
         to_node=to_idx,
         capacity_mw=effective_cap,
-        voltage_kv=v,
+        voltage_kv=v_line,
         waypoints=waypoints,
         from_endpoint=EndpointRef("bus", from_bus),
         to_endpoint=EndpointRef("bus", to_bus),
         num_circuits=line.num_circuits,
-        # An untagged line runs at the frequency of the bus it starts at.
-        frequency_hz=(line.frequency_hz if line.frequency_hz > 0
+        # Without a frequency tag, that of the bus the line starts at (or
+        # of its network, given in _repair_frequency_consistency).
+        frequency_hz=(line_hz if line_hz > 0
                       else state.buses[from_bus].frequency_hz),
         current_type=line.current_type,
         length_km=length_km,
@@ -1804,390 +2129,158 @@ def _create_line(
         susceptance_pu=b_pu,
     ))
     result.lines_added += 1
+    return lid
 
 
-def _reconnect_isolated_bounded(
-    state: GuiSystemState, result: ParseResult,
-    max_km: float, snap_km: float,
-) -> dict[str, int]:
-    """Bounded reconnection of electrically isolated components.
-
-    A substation within ``max_km`` of the backbone is physically tied to it —
-    OSM merely lacks the final span — so this connects it rather than leaving
-    the demand behind it unservable. Two strategies per isolated component,
-    tightest connection first:
-
-    * **tap (C)** — a same-voltage main LINE passes within ``snap_km`` of an
-      island bus: split that line at the projection point and connect there.
-      The substation genuinely sits on the line; the build just failed to split
-      it. No fabricated geometry.
-    * **link (B)** — otherwise connect the island's nearest bus to the nearest
-      same-voltage main bus with a real-length line (length/impedance/capacity
-      derived from the geometry and voltage).
-
-    Components whose closest connection exceeds ``max_km`` are left isolated —
-    genuine islands / real OSM gaps — and remain flagged by the topology audit.
-    Iterates so a component that reconnects can carry others into the backbone.
-    Returns counts of tapped / linked connections.
-    """
-    from collections import defaultdict
-
-    from esfex.visualization.data.gui_model import (
-        EndpointRef, GuiTransmissionLine,
-    )
-    from esfex.visualization.workflows.grid_mapping_quality import (
-        estimate_line_capacity_mw, estimate_line_pu_params,
-    )
-    from esfex.visualization.workflows.grid_mapping_steps import (
-        _BusNN, _build_bus_adjacency, _find_connected_components, _haversine_km,
-    )
-
-    counts = {"tapped": 0, "linked": 0}
-    _V_TOL = 0.10  # buses within 10 % kV are the "same" voltage level
-
-    def _new_id(prefix: str, existing: set) -> str:
-        n = 0
-        while f"{prefix}{n}" in existing:
-            n += 1
-        return f"{prefix}{n}"
-
-    def _seg_proj(plat, plng, alat, alng, blat, blng):
-        """Great-circle-ish projection of P onto segment A-B in local metres;
-        returns (dist_m, qlat, qlng)."""
-        kx = 111_000.0 * math.cos(math.radians(plat))
-        ax, ay = (alng - plng) * kx, (alat - plat) * 111_000.0
-        bx, by = (blng - plng) * kx, (blat - plat) * 111_000.0
-        dx, dy = bx - ax, by - ay
-        denom = dx * dx + dy * dy
-        t = 0.0 if denom < 1e-9 else max(0.0, min(1.0, -(ax * dx + ay * dy) / denom))
-        qx, qy = ax + t * dx, ay + t * dy
-        dist = math.hypot(qx, qy)
-        return dist, plat + qy / 111_000.0, plng + qx / kx
-
-    def _add_line(from_bus, to_bus, v, length_km, existing_ids, tag):
-        r_pu, x_pu, b_pu = estimate_line_pu_params(
-            v, length_km, system_base_mva(state))
-        fb, tb = state.buses[from_bus], state.buses[to_bus]
-        lid = _new_id("reconnect_", existing_ids)
-        existing_ids.add(lid)
-        state.transmission_lines.append(GuiTransmissionLine(
-            line_id=lid, from_bus=from_bus, to_bus=to_bus,
-            capacity_mw=estimate_line_capacity_mw(v),
-            voltage_kv=v, length_km=length_km,
-            reactance_pu=x_pu, resistance_pu=r_pu, susceptance_pu=b_pu,
-            waypoints=[GeoPoint(fb.latitude, fb.longitude),
-                       GeoPoint(tb.latitude, tb.longitude)],
-            from_endpoint=EndpointRef("bus", from_bus),
-            to_endpoint=EndpointRef("bus", to_bus),
-        ))
-
-    for _round in range(30):
-        adj = _build_bus_adjacency(state)
-        comps = _find_connected_components(adj)
-        if len(comps) <= 1:
-            break
-        main = max(comps, key=len)
-        line_ids = {ln.line_id for ln in state.transmission_lines}
-        bus_ids = set(state.buses)
-
-        # Per-voltage nearest-bus index over the current main component.
-        by_v: dict[int, list[str]] = defaultdict(list)
-        for b in main:
-            bb = state.buses.get(b)
-            if bb and (bb.latitude or bb.longitude):
-                by_v[round(bb.voltage_kv)].append(b)
-        nn_by_v = {v: _BusNN(state, ids) for v, ids in by_v.items()}
-        # Main-component line segments per voltage, for tapping.
-        segs_by_v: dict[int, list] = defaultdict(list)
-        for ln in state.transmission_lines:
-            if ln.from_bus in main and ln.to_bus in main and ln.from_bus != ln.to_bus:
-                a, b = state.buses.get(ln.from_bus), state.buses.get(ln.to_bus)
-                if a and b and (a.latitude or a.longitude) and (b.latitude or b.longitude):
-                    segs_by_v[round((ln.voltage_kv or a.voltage_kv) or 0)].append((ln, a, b))
-
-        made = 0
-        for comp in comps:
-            if comp is main:
-                continue
-            # Best link (B) and best tap (C) for this component.
-            best_link = None   # (dist_km, pid, tid, v)
-            best_tap = None    # (dist_m, pid, ln, qlat, qlng, v)
-            for pid in comp:
-                p = state.buses.get(pid)
-                if not p or (p.latitude == 0.0 and p.longitude == 0.0):
-                    continue
-                pv = round(p.voltage_kv)
-                nn = nn_by_v.get(pv)
-                if nn is not None:
-                    tid, dkm = nn.nearest(p.latitude, p.longitude)
-                    if tid and dkm <= max_km and (best_link is None or dkm < best_link[0]):
-                        best_link = (dkm, pid, tid, p.voltage_kv)
-                for ln, a, b in segs_by_v.get(pv, ()):  # tap candidates
-                    dist_m, qlat, qlng = _seg_proj(
-                        p.latitude, p.longitude,
-                        a.latitude, a.longitude, b.latitude, b.longitude)
-                    if dist_m <= snap_km * 1000 and (best_tap is None or dist_m < best_tap[0]):
-                        best_tap = (dist_m, pid, ln, qlat, qlng, p.voltage_kv)
-
-            # Prefer a tap when a line is closer than the best bus link.
-            if best_tap is not None and (
-                best_link is None or best_tap[0] / 1000.0 <= best_link[0]):
-                dist_m, pid, ln, qlat, qlng, v = best_tap
-                # Split ``ln`` at the projection Q: new junction bus J,
-                # ln → (from..J), new line (J..to), and pid → J.
-                jid = _new_id("junction_", bus_ids)
-                bus_ids.add(jid)
-                state.buses[jid] = GuiBus(
-                    bus_id=jid, name=jid.replace("_", " ").title(),
-                    parent_node=state.buses[ln.from_bus].parent_node,
-                    voltage_kv=v, latitude=qlat, longitude=qlng, role="connection",
-                    frequency_hz=state.buses[ln.from_bus].frequency_hz)
-                orig_to = ln.to_bus
-                half = (ln.length_km or _haversine_km(
-                    state.buses[ln.from_bus].latitude, state.buses[ln.from_bus].longitude,
-                    state.buses[orig_to].latitude, state.buses[orig_to].longitude)) / 2.0
-                ln.to_bus = jid
-                ln.to_endpoint = EndpointRef("bus", jid)
-                _add_line(jid, orig_to, v, half, line_ids, "tap-half")
-                _add_line(pid, jid, v, max(dist_m / 1000.0, 0.02), line_ids, "tap-stub")
-                counts["tapped"] += 1
-                made += 1
-            elif best_link is not None:
-                dkm, pid, tid, v = best_link
-                _add_line(pid, tid, v, max(dkm, 0.02), line_ids, "link")
-                counts["linked"] += 1
-                made += 1
-
-        if made == 0:
-            break
-
-    return counts
-
-
-def _absorb_dysfunctional_islands(
-    state: GuiSystemState, result: ParseResult,
-) -> dict[str, int]:
-    """Absorb dysfunctional isolated islands into the connected grid (PyPSA-style).
-
-    After bounded reconnection, the components that remain isolated split into:
-
-    * **functional** — contain BOTH generation and demand: a self-sufficient
-      subsystem (e.g. an isolated island grid). Kept as-is.
-    * **dysfunctional** — contain generation XOR demand (or neither): a data
-      artefact (remote OSM fragment). Its generation can never dispatch and its
-      demand can never be served, yet both are real quantities — a ≥20 MW plant
-      and the summed demand of many such fragments move the regional balance.
-
-    So, rather than drop them, this **moves** each dysfunctional island's
-    generators / batteries / electrolyzers and its demand_fraction to the
-    nearest bus of a KEPT component (main + functional islands), then deletes the
-    island's now-empty buses and lines. Energy and capacity are preserved; the
-    dead topology is removed. Mirrors PyPSA's assign-to-nearest-retained-bus.
-    """
-    from esfex.visualization.workflows.grid_mapping_steps import (
-        _BusNN, _build_bus_adjacency, _find_connected_components,
-    )
-
-    counts = {"gens_moved": 0, "demand_moved": 0,
-              "buses_removed": 0, "islands_absorbed": 0}
-
-    # Demand is assigned in a LATER Grid Builder step (demand distribution),
-    # not during the build. Before that, every bus reads demand_fraction == 0,
-    # so the "gen XOR demand" test below would condemn EVERY real islanded
-    # subsystem — Hokkaido, Shikoku, Okinawa (each a genuine synchronous area
-    # tied to Honshu only by HVDC, which is excluded from AC adjacency) — as a
-    # dead OSM fragment and delete it, relocating its generation to the mainland.
-    # The next step then assigns demand to those now-empty island nodes, which
-    # can neither import nor self-generate → they shed at VOLL (Japan's ~25 %
-    # spurious load shed). Absorption is only meaningful once demand exists, so
-    # skip it entirely while the model is still demand-less: keep the faithful
-    # topology; the islands stay as isolated subsystems that balance locally.
-    has_demand = any(
-        (b.demand_fraction or 0.0) > 0.0 and b.role in ("load", "mixed")
-        for b in state.buses.values()
-    )
-    if not has_demand:
-        return counts
-
-    adj = _build_bus_adjacency(state)
-    comps = _find_connected_components(adj)
-    if len(comps) <= 1:
-        return counts
-    main = max(comps, key=len)
-
-    def _has_gen(comp):
-        return any(g.bus in comp for g in state.generators.values())
-
-    def _has_demand(comp):
-        return any(
-            (state.buses[b].demand_fraction or 0.0) > 0.0
-            and state.buses[b].role in ("load", "mixed")
-            for b in comp
-        )
-
-    kept: set[str] = set()
-    dysfunctional: list[set] = []
-    for comp in comps:
-        if comp is main or (_has_gen(comp) and _has_demand(comp)):
-            kept |= comp
-        else:
-            dysfunctional.append(comp)
-    if not dysfunctional or not kept:
-        return counts
-
-    nn = _BusNN(state, kept)
-
-    def _nearest_kept(bid):
-        b = state.buses.get(bid)
-        if not b or (b.latitude == 0.0 and b.longitude == 0.0):
-            return None
-        tid, _ = nn.nearest(b.latitude, b.longitude)
-        return tid
-
-    remove: set[str] = set()
-    for comp in dysfunctional:
-        remove |= comp
-        counts["islands_absorbed"] += 1
-        # Move supply equipment to the nearest kept bus.
-        for g in state.generators.values():
-            if g.bus in comp:
-                tgt = _nearest_kept(g.bus)
-                if tgt:
-                    g.bus = tgt
-                    counts["gens_moved"] += 1
-        for bat in state.batteries.values():
-            if bat.bus in comp:
-                tgt = _nearest_kept(bat.bus)
-                if tgt:
-                    bat.bus = tgt
-        for el in state.electrolyzers.values():
-            if getattr(el, "bus", None) in comp:
-                tgt = _nearest_kept(el.bus)
-                if tgt:
-                    el.bus = tgt
-        # Move demand to the nearest kept bus (make it a load bus if needed).
-        for bid in comp:
-            bus = state.buses.get(bid)
-            if bus and (bus.demand_fraction or 0.0) > 0.0:
-                tgt = _nearest_kept(bid)
-                if tgt:
-                    tb = state.buses[tgt]
-                    if tb.role not in ("load", "mixed"):
-                        tb.role = "load"
-                    tb.demand_fraction = (tb.demand_fraction or 0.0) + bus.demand_fraction
-                    counts["demand_moved"] += 1
-
-    # Delete the absorbed islands' buses and any element referencing them.
-    state.transmission_lines[:] = [
-        ln for ln in state.transmission_lines
-        if ln.from_bus not in remove and ln.to_bus not in remove
-    ]
-    state.transformers[:] = [
-        t for t in state.transformers
-        if t.from_bus not in remove and t.to_bus not in remove
-    ]
-    state.acdc_converters[:] = [
-        c for c in state.acdc_converters
-        if c.from_bus not in remove and c.to_bus not in remove
-    ]
-    if hasattr(state, "freq_converters"):
-        state.freq_converters[:] = [
-            c for c in state.freq_converters
-            if c.from_bus not in remove and c.to_bus not in remove
-        ]
-    for bid in remove:
-        state.buses.pop(bid, None)
-    counts["buses_removed"] = len(remove)
-    return counts
+# Two buses of different voltage this close are one substation: the
+# transformer between their levels is inferred. Two substations farther apart
+# are separate sites (San Pedro de Macorís: the 230 kV Quisqueya yard and a
+# 138 kV substation 620 m away have no transformer between them).
+_SAME_SITE_KM = 0.3
 
 
 def _connect_colocated_voltage_levels(
     state: GuiSystemState, result: ParseResult, radius_km: float,
+    same_site_km: float = _SAME_SITE_KM,
 ) -> int:
-    """Tie co-located different-voltage buses with an auto-transformer.
+    """Tie the voltage levels of one substation with an auto-transformer.
 
     Voltage-aware line endpoints (#18) can leave a substation with a separate
-    bus per voltage level — correct, but electrically disconnected. For each
-    cluster of buses that sit at the same place (same node, within
-    ``radius_km``), connect *adjacent* voltage levels (sorted high→low) with a
-    transformer, unless one already bridges those two levels. This avoids both
-    a full mesh and duplicates.
+    bus per voltage level — correct, but electrically disconnected. Adjacent
+    levels (sorted high→low) of AC buses in the same node get a transformer,
+    unless one already bridges them there, in two cases (a DC bus takes
+    none: a converter joins it to the AC side, see
+    :func:`_connect_dc_terminals`):
 
-    An auto-transformer between two voltage buses that share a substation is a
-    real, physically-present asset (not fabricated connectivity), and without
-    it a substation's e.g. 66/220 kV buses stay electrically separate,
-    fragmenting the real OSM grid by voltage level.
+    * **Same site.** The two buses lie within ``same_site_km`` of each other:
+      they are one substation, and its transformer physically exists.
+    * **Needed.** The two buses lie within ``radius_km`` (chained) and their
+      levels are not connected at all through the rest of the network: without
+      the transformer one of them would be an island.
+
+    Two different-voltage substations farther apart than ``same_site_km``
+    whose levels the network already connects elsewhere are separate sites
+    and get none: a transformer there would open a path the real grid does
+    not have.
     """
     if not state.buses:
         return 0
 
-    by_node: dict[int, list[str]] = {}
-    for bid, b in state.buses.items():
-        if (b.voltage_kv or 0) > 0:
-            by_node.setdefault(int(b.parent_node), []).append(bid)
+    # Network connectivity over every branch, kept up to date as
+    # transformers are added
+    net = {bid: bid for bid in state.buses}
 
-    added = 0
-    for node, bids in by_node.items():
-        # Union-find: cluster buses that are co-located (≤ radius_km apart).
+    def _root(x):
+        while net[x] != x:
+            net[x] = net[net[x]]
+            x = net[x]
+        return x
+
+    def _join(u, v):
+        if u in net and v in net:
+            net[_root(u)] = _root(v)
+
+    for br in (list(state.transmission_lines) + list(state.transformers)
+               + list(getattr(state, "acdc_converters", None) or [])
+               + list(getattr(state, "freq_converters", None) or [])):
+        if not getattr(br, "decorative", False):
+            _join(getattr(br, "from_bus", None), getattr(br, "to_bus", None))
+
+    per_node: dict[int, list[str]] = {}
+    for bid, b in state.buses.items():
+        if (b.voltage_kv or 0) > 0 and not is_dc(b):
+            per_node.setdefault(int(b.parent_node), []).append(bid)
+    # A transformer joins buses of one frequency: a node holding two (the
+    # sides of a frequency converter) is two groups, and its buses of
+    # unknown frequency a third
+    by_node: dict = {}
+    for node, bids in per_node.items():
+        freqs = {float(state.buses[b].frequency_hz or 0.0) for b in bids}
+        if len(freqs - {0.0}) <= 1:
+            by_node[node] = bids
+            continue
+        for f in freqs:
+            by_node[(node, f)] = [
+                b for b in bids if float(state.buses[b].frequency_hz or 0.0) == f]
+
+    def _dist(a, b):
+        ba, bb = state.buses[a], state.buses[b]
+        return _haversine_km(ba.latitude, ba.longitude, bb.latitude, bb.longitude)
+
+    def _clusters(bids, km):
         parent = {bid: bid for bid in bids}
 
-        def _find(x, parent=parent):
+        def _find(x):
             while parent[x] != x:
                 parent[x] = parent[parent[x]]
                 x = parent[x]
             return x
 
         for i in range(len(bids)):
-            ba = state.buses[bids[i]]
             for j in range(i + 1, len(bids)):
-                bb = state.buses[bids[j]]
-                if _haversine_km(ba.latitude, ba.longitude,
-                                 bb.latitude, bb.longitude) <= radius_km:
+                if _dist(bids[i], bids[j]) <= km:
                     parent[_find(bids[i])] = _find(bids[j])
-
-        clusters: dict[str, list[str]] = {}
+        out: dict[str, list[str]] = {}
         for bid in bids:
-            clusters.setdefault(_find(bid), []).append(bid)
+            out.setdefault(_find(bid), []).append(bid)
+        return list(out.values())
 
-        for members in clusters.values():
-            # One representative bus per distinct (normalized) voltage.
-            by_v: dict[float, str] = {}
-            for bid in members:
-                v = _normalize_voltage_kv(state.buses[bid].voltage_kv)
-                by_v.setdefault(v, bid)
-            if len(by_v) < 2:
-                continue
-            mset = set(members)
-            # Voltage-level pairs already bridged by a transformer in-cluster.
-            bridged: set[frozenset] = set()
-            for tr in state.transformers:
-                if tr.from_bus in mset and tr.to_bus in mset:
-                    bridged.add(frozenset((
+    added = 0
+
+    def _add(node, bus_hi, bus_lo, v_hi, v_lo):
+        nonlocal added
+        node = int(state.buses[bus_hi].parent_node)
+        auto_mva = estimate_transformer_mva(v_hi)
+        ratio = v_hi / v_lo if v_lo > 0 else 2.0
+        bh = state.buses[bus_hi]
+        state.transformers.append(GuiTransformer(
+            name=f"Auto TR {v_hi:.0f}/{v_lo:.0f}kV",
+            from_bus=bus_hi, to_bus=bus_lo,
+            from_node=node, to_node=node,
+            from_voltage_kv=v_hi, to_voltage_kv=v_lo,
+            rated_power_mva=auto_mva,
+            impedance_pu=estimate_transformer_impedance_pu(
+                auto_mva, ratio, system_base_mva(state)),
+            losses_fraction=estimate_transformer_losses_fraction(auto_mva),
+            latitude=bh.latitude, longitude=bh.longitude,
+        ))
+        _join(bus_hi, bus_lo)
+        added += 1
+
+    def _level_pairs(members):
+        """Adjacent voltage levels of ``members`` and, for each, the closest
+        pair of buses at those levels: ``[(v_hi, v_lo, bus_hi, bus_lo, km)]``."""
+        by_v: dict[float, list[str]] = {}
+        for bid in members:
+            by_v.setdefault(_normalize_voltage_kv(state.buses[bid].voltage_kv), []).append(bid)
+        volts = sorted(by_v, reverse=True)
+        out = []
+        for k in range(len(volts) - 1):
+            v_hi, v_lo = volts[k], volts[k + 1]
+            d, bh, bl = min((_dist(h, l), h, l) for h in by_v[v_hi] for l in by_v[v_lo])
+            out.append((v_hi, v_lo, bh, bl, d))
+        return out
+
+    # Every site's own transformers first: whether two levels are connected
+    # elsewhere depends on them
+    for rule_km in (same_site_km, radius_km):
+        for node, bids in by_node.items():
+            for members in _clusters(bids, rule_km):
+                mset = set(members)
+                bridged = {
+                    frozenset((
                         _normalize_voltage_kv(state.buses[tr.from_bus].voltage_kv),
-                        _normalize_voltage_kv(state.buses[tr.to_bus].voltage_kv),
-                    )))
-            volts = sorted(by_v.keys(), reverse=True)
-            for k in range(len(volts) - 1):
-                v_hi, v_lo = volts[k], volts[k + 1]
-                if frozenset((v_hi, v_lo)) in bridged:
-                    continue
-                bus_hi, bus_lo = by_v[v_hi], by_v[v_lo]
-                auto_mva = estimate_transformer_mva(v_hi)
-                ratio = v_hi / v_lo if v_lo > 0 else 2.0
-                bh = state.buses[bus_hi]
-                state.transformers.append(GuiTransformer(
-                    name=f"Auto TR {v_hi:.0f}/{v_lo:.0f}kV",
-                    from_bus=bus_hi, to_bus=bus_lo,
-                    from_node=node, to_node=node,
-                    from_voltage_kv=v_hi, to_voltage_kv=v_lo,
-                    rated_power_mva=auto_mva,
-                    impedance_pu=estimate_transformer_impedance_pu(
-                        auto_mva, ratio, system_base_mva(state)),
-                    losses_fraction=estimate_transformer_losses_fraction(auto_mva),
-                    latitude=bh.latitude, longitude=bh.longitude,
-                ))
-                bridged.add(frozenset((v_hi, v_lo)))
-                added += 1
+                        _normalize_voltage_kv(state.buses[tr.to_bus].voltage_kv)))
+                    for tr in state.transformers
+                    if tr.from_bus in mset and tr.to_bus in mset}
+                for v_hi, v_lo, bh, bl, d in _level_pairs(members):
+                    if frozenset((v_hi, v_lo)) in bridged:
+                        continue
+                    same_site = rule_km == same_site_km and d <= same_site_km
+                    needed = rule_km == radius_km and _root(bh) != _root(bl)
+                    if same_site or needed:
+                        _add(node, bh, bl, v_hi, v_lo)
+                        bridged.add(frozenset((v_hi, v_lo)))
 
     if added:
         result.transformers_added += added
@@ -2216,7 +2309,7 @@ def _create_transformer(
         state, tr.latitude, tr.longitude,
         f"{tr.name} HV",
         snap_km, result, props=props_hv,
-        centroids=centroids, force_node=force_node,
+        centroids=centroids, force_node=force_node, infer_frequency=False, dc=False,
     )
 
     # LV side bus (slight offset)
@@ -2226,7 +2319,7 @@ def _create_transformer(
         state, tr.latitude + offset, tr.longitude + offset,
         f"{tr.name} LV",
         snap_km * 0.5, result, props=props_lv,
-        centroids=centroids, force_node=force_node,
+        centroids=centroids, force_node=force_node, infer_frequency=False, dc=False,
     )
 
     if from_bus == to_bus:
@@ -2258,59 +2351,6 @@ def _create_transformer(
         longitude=tr.longitude,
     ))
     result.transformers_added += 1
-
-
-# ── Phase 6: Converter ──────────────────────────────────────────────
-
-
-def _create_converter(
-    state: GuiSystemState,
-    conv: GridFeature,
-    snap_km: float,
-    result: ParseResult,
-    centroids: dict,
-    force_node: int | None,
-) -> None:
-    """Create an AC/DC converter from a GridFeature."""
-    v = conv.voltage_kv if conv.voltage_kv > 0 else 0.0   # 0: inferred later
-
-    # AC side bus
-    props_ac = {"voltage_kv": v, "current_type": "AC"}
-    node_idx, ac_bus = _ensure_bus_at(
-        state, conv.latitude, conv.longitude,
-        f"{conv.name} AC",
-        snap_km, result, props=props_ac,
-        centroids=centroids, force_node=force_node,
-    )
-
-    # DC side bus (slight offset)
-    offset = 0.0003
-    props_dc = {"voltage_kv": v, "current_type": "DC"}
-    _, dc_bus = _ensure_bus_at(
-        state, conv.latitude + offset, conv.longitude + offset,
-        f"{conv.name} DC",
-        snap_km * 0.5, result, props=props_dc,
-        centroids=centroids, force_node=force_node,
-    )
-
-    if ac_bus == dc_bus:
-        result.warnings.append(_tr("grid_builder.report_converter_selfloop",
-                                   name=conv.name, bus=ac_bus))
-        return
-
-    cap = conv.capacity_mw if conv.capacity_mw > 0 else 100.0
-
-    state.acdc_converters.append(GuiACDCConverter(
-        name=conv.name,
-        from_bus=ac_bus,
-        to_bus=dc_bus,
-        from_voltage_kv=v,
-        dc_voltage_kv=v,
-        rated_power_mva=cap,
-        latitude=conv.latitude,
-        longitude=conv.longitude,
-    ))
-    result.acdc_converters_added += 1
 
 
 # ── Phase 7: Fuel Entry ────────────────────────────────────────────

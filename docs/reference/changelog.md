@@ -4,6 +4,409 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
 
 ## [Unreleased]
 
+### Added
+
+- **The Grid Builder without the Studio: `esfex grid`.** The wizard's
+  steps run from the command line and from Python on a project folder
+  (the `config.yaml` the Studio saves): `esfex grid fetch` downloads the
+  grid of a region given as a country code (Natural Earth 1:10m, downloaded
+  once), a GeoJSON file or a box; `build` places the nodes and builds the
+  network; `demand` forecasts each node's demand and splits it among its
+  buses; `availability` writes the generators' profiles; `export` packs
+  the project into an `.esfexp`. Each takes `--json` (schemas
+  `esfex.grid-<step>/1`) and reports what to do when a step cannot run.
+  `esfex.api.grid` has the same steps for scripts and agents. The demand
+  step's logic moved out of its widget into `grid_demand`, which the
+  wizard now calls too; it needed a widget and a running event loop
+  before.
+
+### Changed
+
+- **Grid Builder: the voltage floor defaults to 30 kV and reports what it
+  leaves out.** The floor differs between systems: a level that is
+  distribution in one is the grid of another (Puerto Rico's 38 kV, Japan's
+  33 kV). The default was 66 kV, which removes those. It is 30 kV now, in
+  the wizard, in `esfex grid fetch --min-kv` and in `esfex.api.grid.fetch`,
+  and the default minimum generator capacity, 0.3 MW per kV, follows it
+  (20 MW to 9 MW). The fetch reports, per voltage level of the OSM data,
+  the lines, their length and the substations the floor keeps and leaves
+  out (`voltage_levels`), and points out a level left out that weighs at
+  least a tenth of those kept (`floor_notices`; a line under the fetch
+  summary in the wizard). A substation counts at its primary voltage: a
+  110/13.8 kV substation is kept at 110 kV and its 13.8 kV side is not
+  modelled.
+
+- **Grid Builder, demand step: the spatial split runs by itself.** After
+  the forecast the user had to press *Distribute demand* (about a second)
+  and then *Apply*. The split by spatial demand now runs as soon as the
+  forecast finishes, so only *Apply* is left. A footprint database, which
+  downloads the buildings first, keeps its button and progress bar under
+  its options. Buttons of the Grid Builder are one or two words, with the
+  detail in their tooltips: *Apply*, *Forecast*, *Add node*, *Add row*,
+  *Load CSV…*.
+
+- **Demand forecast: a cell is shared among the nodes whose people live in
+  it.** The density model predicts demand per 0.25° cell, about 27 km wide,
+  and each cell went whole to the node nearest to its centre. Nodes closer
+  together than a cell were left with no demand at all, and the node that
+  took the cell carried the demand of its neighbours. Each cell is now cut
+  into its 30-arc-second population pixels (GPW v4) and a node takes the
+  fraction of the cell's people that fall to it (a cell without a
+  population raster is shared by area); the next entry says which node a
+  pixel goes to. The system total does not change; the demand of each node
+  does, so a forecast run again gives different node files. The bus
+  distribution receives the parts of each cell, placed at the centre of
+  their population, instead of whole cells.
+
+- **Demand forecast: demand goes to the nearest substation.** PyPSA-Eur
+  and PyPSA-Earth give each substation the area nearer to it than to any
+  other, and each node the areas of the substations it takes in. The Grid
+  Builder places the nodes first, and a population pixel went to the
+  nearest node centre, so a node took people that a substation of another
+  node was nearer to. A pixel now goes to the nearest delivery point of the
+  network, and a node takes what its delivery points take
+  (`split_cells_among_anchors`, `demand_anchors`). A delivery point is a
+  delivery bus of a node (its buses at the lowest level of its
+  substations). A network reduced to one bus per node keeps for each node
+  the positions of the delivery buses it had (`GuiNode.delivery_points`,
+  saved as `_gui_layout.delivery_points`; a new build replaces them), so
+  the split is by the substations as they stood. A node without a bus has
+  no delivery point and takes no demand, and before a network exists each
+  node's centre is its delivery point. Between nodes this moves 11 % of
+  the demand in Cuba, 10 % in Puerto Rico, 9 % in Jamaica and the Dominican
+  Republic and 5 % in Haiti (Kingston 32 % to 38 % of Jamaica's); the
+  system totals do not change. In Puerto Rico the peak demand that the
+  lines and transformers of its buses cannot carry falls from 2.5 % to
+  0.7 %. Within a node with several substations each part of a cell goes
+  to the nearest delivery bus. The capacitated transport that split a
+  node's demand by transformer MVA is gone, with
+  `allocate_demand_capacitated`: neither PyPSA-Eur nor PyPSA-Earth limits
+  a substation's area by its capacity. A project keeps its node demand
+  until the forecast is run again.
+
+- **`solver.verbose` decides whether the solver log is printed.** `esfex
+  run` overrode it with `logging.console_level`: `basic`, the default,
+  turned the log off and `debug` turned it on, so `verbose: true` did
+  nothing unless the console level was `verbose`. The console level now
+  only sets how many of ESFEX's own messages are shown, as GenX and
+  linopy pass the solver's settings through unchanged; `esfex run -v`
+  still turns the log on.
+
+### Removed
+
+- **Grid Builder: GridFinder is no longer a data source.** Its routes are
+  predicted from night lights and carry no voltage, and the network is
+  built from the lines whose voltage the data states (see Fixed), so the
+  builder used none of them. The source is gone from the wizard, from
+  `esfex grid fetch --sources` and from `esfex.api.grid.SOURCES`, which
+  are now `osm`, `wri` and `gem`; asking for `gridfinder` is an unknown
+  source. A fetch no longer queries the GridFinder service (44,870 routes
+  for Japan).
+- **`dc_power_flow.pwl_loss_segments` and `pwl_loss_segments_master`.**
+  The loss segments of the dispatch, the master and Benders are placed by
+  `pwl_loss_tolerance_mw` (see Fixed); a configuration that still sets
+  either key is read with a warning and the key is ignored.
+- **Grid Builder: the opt-in reconnection of islands and the old
+  auto-connect.** `build_grid_from_features` and `BuildParams` no longer
+  take `reconnect_max_km`: the reconnection it turned on linked islands to
+  the network with lines the data does not have, up to that distance, and
+  moved the units and demand of the islands left to the nearest kept bus.
+  The Studio and `esfex grid build` always passed 0, so the networks they
+  build do not change; a script that passes the argument stops with a
+  `TypeError` and has to drop it. `iterative_auto_connect` and
+  `fuel_auto_route`, which nothing called, go too, with the helpers only
+  they used (about 2,300 lines with the reconnection).
+
+### Fixed
+
+- **Grid Builder: a line belongs to the domain when both of its ends lie
+  in it.** The Geofabrik reader kept a line by the mean of its vertices,
+  which for a sea crossing falls in the water, and the clip that follows
+  kept any line with one vertex inside, a line that leaves the domain
+  included. A line is now kept whole when both of its ends lie in the
+  domain, widened by 0.02° so that an end at the shore is inside, and left
+  out otherwise: the rule of PyPSA-Earth. Japan gains 530 lines the reader
+  had dropped (950 km of route): the 172 km Dōnan 275 kV and the 164 km
+  Hakodate 187 kV lines of southern Hokkaido, the Hokkaido-Honshu 250 kV
+  direct-current link (155 km in four ways, cables and a 97 km overhead
+  section) and the 46 km cable of the 500 kV Anan-Kihoku link across the
+  Kii Channel; it loses one 66 kV line of 18 km that ends 3 km outside
+  the domain polygon. Puerto Rico gets the 38 kV submarine
+  cables from the main island to Vieques and on to Culebra (35 km): the
+  network is one electrical island instead of two and the nodes without a
+  bus go from 7 to 5 (9.6 % to 5.3 % of the peak). Cuba gains 36 short
+  lines near the coast (18 km), the Dominican Republic 13 (7 km); Jamaica
+  and Haiti do not change, and none of the five loses a line. The domain
+  has no sea area of its own: a line that ends at sea, more than 2 km from
+  the polygon, is left out.
+
+- **Grid Builder: the network is built from the lines whose voltage the
+  data states.** An OSM way without a `voltage` tag and a route GridFinder
+  predicts from night lights have no voltage. The builder inferred one.
+  Lines that took the voltage of the substation at their end, which voltage
+  propagation carried along the predicted feeders, doubled the transmission
+  levels of the Greater Antilles against their published length
+  (circuit-km, Cuba 110 kV: 10,323 against 4,560; Dominican Republic
+  138 kV: 5,877 against 3,230; Jamaica 138 kV: 830 against 382). Given the
+  medium voltage instead, they made a network that does not exist: 9,950
+  circuit-km at 33 kV in Cuba, 4,740 at 34.5 kV in the Dominican Republic,
+  2,160 at 33 kV in Jamaica, nearly all of it GridFinder. Reduced to one
+  bus per node and level, its short segments became low-impedance ties in
+  parallel with the transmission grid; 22 of the 24 lines that saturated
+  in the dispatch of Cuba, the Dominican Republic and Puerto Rico were
+  GridFinder's, and the solver burnt energy in them. These lines are now left out
+  of the network, as PyPSA-Eur and PyPSA-Earth leave them, and the build
+  report gives their count and length. The transmission levels are those
+  of the tagged lines again (circuit-km, with the fix below: Cuba 110 kV
+  3,974, Dominican Republic 138 kV 3,053, Jamaica 138 kV 385). Buses: Cuba
+  256 to 124, Dominican Republic 157 to 63, Jamaica 54 to 21, Puerto Rico
+  204 to 129, Haiti 36 to 10. A node whose only lines had no voltage is
+  left without a bus (Cuba 28 nodes with 9.6 % of the peak, Haiti 22 with
+  48 %): where OSM maps no transmission the model has none, and the gap is
+  one of data. An island whose lines carry no voltage tag keeps its
+  substations and plants and has no lines.
+
+- **Grid Builder: merging the segments of a line adds no circuits.** OSM
+  maps a line as many short ways, which the builder joins into whole lines.
+  The joined line took the highest circuit count of its segments, so a
+  double-circuit stretch made the whole chain double-circuit: the circuit
+  length of the built network exceeded that of its own data by 19 % in
+  Japan, 15 % in Cuba, 11 % in Puerto Rico and 28 % in Haiti (Japan 500 kV
+  at 121 % of the published length with the data at 104 %; Cuba 220 kV at
+  122 % with the data at 104 %). Two segments now join only where exactly
+  two lines of that voltage meet and both carry the same number of
+  circuits, the condition PyPSA-Eur applies; where the count changes the
+  point stays a bus and each line keeps the circuits its tags give it. The
+  built circuit length is that of the data again. Levels the excess had
+  made look complete show their real coverage (Haiti 115 kV 56 % of the
+  published length, Japan 66-77 kV 55 %).
+
+- **Grid Builder: a node's demand is delivered at its substation.** The
+  demand split gave a node's demand to its lowest-voltage buses, and a
+  distribution line that ends in the node away from its substation leaves
+  a bus at the bottom voltage: Puerto Rico's Caguas had its 127 MW peak on
+  a 13.2 kV bus fed by two 9 MW lines, beside its 38 kV bus behind a
+  900 MVA 115/38 kV transformer. Demand now goes to the lowest level of
+  the node's substations (its buses that end a transformer), and to the
+  lowest-voltage buses only in a node without one. In Puerto Rico the peak
+  demand its buses' lines and transformers cannot carry falls from 9.6 %
+  to 3.7 %, and in the first 48 h of a unit commitment the load shed from
+  13.6 % to 4.8 %; the lines no longer lose energy the shed demand would
+  have used (losses 6.3 % to 2.2 % of supply), and their loss repair
+  settles in one round where it ran into the 600 s time limit.
+
+- **Grid Builder: a plant whose connection is not in the data stays in the
+  network.** A plant that no line reaches (its connection line is not
+  mapped) sat on a bus of its own, and the isolated-component clean-up
+  dropped it with its generation. So did a plant on a piece of network the
+  clean-up drops: a 69 kV piece that lies inside one node becomes a bus
+  without lines when the network is reduced. PyPSA-Eur and PyPSA-Earth
+  give every plant to the nearest bus of the network they keep, with no
+  distance bound inside the country, and the Grid Builder now does the
+  same. The units of a plant no line reaches move to the nearest bus of a
+  component with lines, and the generators, batteries and electrolyzers of
+  a dropped component move to the nearest bus that is kept (among the
+  voltage levels of a reduced node, the level nearest their own). No line
+  is added, the build report names each unit with its MW and the distance,
+  and a node the move leaves without a bus is pruned like one the clean-up
+  empties. From the plants in the data, the build of the Dominican
+  Republic kept 5,253 of 6,281 MW and Jamaica's 797 of 1,098 MW (Hunts
+  Bay, 296.5 MW, 8 km from the network that is kept), Cuba's 6,391 of
+  6,459 MW; each now keeps all of it. `drop_isolated_components` returns
+  the moves under `"_moved"`, and `ParseResult.emptied_nodes` holds the
+  nodes a build left without a bus.
+
+- **Grid Builder: a direct-current link is built as direct current.** OSM
+  tags a DC line or cable `frequency=0`, and the builder read direct
+  current from `line=dc` only. Japan's four DC links (Hokkaido–Honshu,
+  Hokuto–Imabetsu, Kii Channel, Hida–Shinano) were therefore AC lines:
+  they ended on AC buses of a near voltage (a 250 kV DC line on a 275 kV
+  bus), five transformers were inferred at their ends and cable landings
+  (250/66, 275/250 and 500/200 kV, 7,200 MVA), the level-2 reduction
+  merged them into the AC network, and Hokkaido and Honshu were one
+  synchronous area. Direct current is now read as PyPSA-Earth and
+  PyPSA-Eur read it (a `frequency` within 0.1 Hz of zero, two conductors
+  per circuit) and built as PyPSA-Earth builds it. A DC line ends on DC
+  buses, apart from the AC buses of the station: no AC line, substation,
+  transformer, plant or demand uses them. Each end of a link takes a
+  converter to the AC bus of the closest voltage within the station merge
+  radius; a DC bus two lines meet at (a cable landing) takes none. The
+  converter is rated as the DC lines it serves unless a `power=converter`
+  feature of the station gives a `rating`, and it follows a station
+  without lines to the bus where its lines arrive. The level-2 reduction
+  keeps a DC bus apart from the AC buses of its node and folds each chain
+  of DC lines into one DC line between its end points (PyPSA's
+  `simplify_links`), with the smallest capacity of its parts over their
+  summed length. A `power=converter` feature that no DC line reaches (a
+  back-to-back station) has no DC side in the data: it is left out and
+  named in the build report, and a converter without a `rating` no longer
+  carries 100 MW. Japan now has its four DC links with a converter at each
+  of their eight ends, and Hokkaido (170 buses) is a synchronous area of
+  its own, joined to Honshu by two of them; the five Caribbean systems of
+  the accuracy bench, which have no DC line, build the same network as
+  before.
+- **Grid Builder: a DC line without a rating takes a DC estimate.** A DC
+  line whose data give no `rating` took the thermal estimate of an AC line
+  of its voltage (√3 × V × I of the AC line type × 0.9 per circuit), about
+  three times what a link of that voltage carries: Japan's four links,
+  none of which has a `rating` in OpenStreetMap, added up to 10,288 MW for
+  the 3,200 MW they are built for (Hokkaido–Honshu 600, Hokuto–Imabetsu
+  300, Kii Channel 1,400, Hida–Shinano 900). It now takes V × 1.638 kA per
+  circuit, which is how PyPSA-Earth rates a DC line in its line mode
+  (`i_nom × v_nom × num_parallel` of PyPSA's "HVDC XLPE 1000" type):
+  819, 410, 1,638 and 655 MW, 3,522 MW in all. A `rating` in the data
+  still wins, and the converters at the ends of a link follow its lines.
+  The Kii Channel link stays above its 1,400 MW because OpenStreetMap
+  tags it at the 500 kV it was designed for, not the 250 kV it runs at.
+- **Hydro is not committed in unit commitment.** A reservoir hydro unit
+  was committed like a thermal one: an on/off status, start-ups, a minimum
+  stable output (`min_power`, 0.1 by the Grid Builder's default) and
+  minimum up and down times. A hydro unit starts and stops in minutes and
+  its water has no marginal cost, so that status was a tie without cost
+  that the branch and bound could not close: a 48-hour dispatch of the
+  Dominican Republic went from 37 s (root node) to 590 s (1,155 nodes)
+  when nine more hydro units entered it, and to 6 s with their minimum
+  output at zero, for the same cost and load shed. Hydro now has no
+  status, as in GenX (a minimum flow, no commitment) and PyPSA-Eur
+  (commitment of OCGT, CCGT, coal, lignite and nuclear only): it is
+  dispatchable, holds reserve and counts in the generation N-1 with all
+  its available power, as a unit that is always online, and its
+  `min_power`, `start_up_cost`, `min_up` and `min_down` are not applied.
+  The flow a reservoir must release at least is `reservoir_min_release`,
+  met by generating or spilling. The results file holds no `gen_status`
+  or `gen_startup` dataset for a hydro unit.
+- **Line losses follow r·F² at low flow.** The quadratic loss of a line
+  was approximated by three equal segments of its rating in the dispatch
+  (`pwl_loss_segments: 3`) and two in the master problem and Benders
+  (`pwl_loss_segments_master: 2`): the first one loses `r × rating / 3` per MW,
+  in proportion to the flow, not to its square, and most island lines
+  carry less than a third of their rating. On the 48-hour unit-commitment
+  windows of the Caribbean systems the losses were 38 % (Jamaica), 71 %
+  (Cuba) and 126 % (Dominican Republic) above `r·F²` of the lines' own
+  flows, and Cuba, short of generation, shed 1,029 MWh (1 % of its demand)
+  more than it needs to. The segments are now placed by error tolerance,
+  as PyPSA places its loss secants: each one stays within
+  `pwl_loss_tolerance_mw` (0.01 MW by default) of the curve, or within
+  10 % of it once that is wider, so a line has as many segments as its
+  rating and resistance need (at most 20; about 7 on a 200 MW line with
+  R = 0.1 p.u., one on a short, lightly loaded line). The losses are now
+  6 % to 9 % above `r·F²`, for 4 % to 17 % more columns in the five
+  windows and the same solve times. The formulation is otherwise unchanged: the flow split
+  in two directions, the half-loss split at the ends and the loss repair.
+  PyPSA's own formulation (one loss variable on the signed flow, its
+  default 1 MW tolerance) was measured on the same windows and not
+  adopted: at 1 MW the first secant is wider than the capacity of half of
+  these lines or more and the cap PyPSA puts on the loss cuts their flow
+  (the Dominican Republic shed 13,150 MWh instead of 602), and at 0.01 MW
+  it was no faster and shed 47 % more there. The master problem and
+  Benders place their segments the same way. With two equal segments,
+  one-year masters of Jamaica, the Dominican Republic and Cuba (with
+  candidate PV, wind, engines and batteries) overstated the losses by
+  80 %, 271 % and 930 %, and Cuba's five-year master by 1,002 %; now by
+  8 % to 36 %, the larger figures on Cuba's lightly loaded lines. The
+  Dominican Republic's master builds 3 % less PV, Cuba's five-year master
+  2 % less PV, 6 % more wind and 5 % less battery power. Each barrier
+  solve of Cuba's five-year master took about as long (2,946 s against
+  3,194 s for the first), but the loss repair took one more round:
+  7,941 s against 5,713 s in all.
+- **A saved project keeps relative paths to its own files.** A demand or
+  availability file inside the project's folder was saved with its
+  absolute path (the Grid Builder writes them so), and the project could
+  not be moved to another folder or machine until it was exported. Paths
+  under the project's folder are now saved relative to it.
+
+- **Grid Builder: a substation keeps its own bus.** Each substation shared
+  an existing bus of its voltage within the general 5 km snap, so two
+  substations of one voltage less than 5 km apart became one bus, and the
+  lines of the one absorbed ended at a point with no bus. An untagged line
+  between two such substations then took the default medium voltage, with a
+  transformer at the other end. A substation now shares a bus only within
+  the station merge radius (1 km by default). A substation the data gives
+  no line still joins the nearest substation with lines within 5 km, so its
+  generation stays in the network, and the build report names each one with
+  the distance. A bus at a line end whose lines all ran inside the station
+  (their two ends merged into one) is removed instead of getting a
+  transformer and a share of the node's demand.
+
+- **Grid Builder: the systems of a project no longer replace each other's
+  demand and availability files.** The demand step wrote
+  `demand_<node>.csv` and the build `<generator id>_availability.csv` into
+  folders every system of the project shares, so two systems with a node of
+  the same name kept one file, and both had the demand of whichever was
+  forecast last. The nodes the naming leaves as `Node 17`, `Node 18`, ...
+  repeat in every system built in a project. The file names now carry the
+  system (`demand_<system>_<node>.csv`,
+  `<system>_<generator id>_availability.csv`). A system built before keeps its
+  files as they are; forecast its demand again to separate them.
+- **Grid Builder: demand and availability files go to the project's folder.**
+  The wizard looked for the project's path on its own window, which has none,
+  so every file went to `demand/` and `availability/` under the directory the
+  Studio was started from, whatever project was open, and only reached the
+  project when it was exported. They are now written under the folder the
+  project was loaded from (the working directory only for a project with no
+  file yet).
+- **A line added between two buses reloads on them.** `GuiModel.add_line`
+  given bus ids kept node endpoints. The save wrote the right bus indices,
+  but on reload the Studio wired each end to the node's default bus, so in
+  a node with several voltage levels a 69 kV line came back on the 138 kV
+  bus (20 of 30 new lines in a Jamaica rebuild). The line now takes the
+  buses as its endpoints, and the loader follows a line's saved bus index
+  when its end is a node.
+- **Equivalent lines run at their buses' frequency.** The Grid Builder's
+  node-mesh reduction and its reconnecting lines left the 50 Hz default on
+  the lines of a 60 Hz system (all 187 base lines of the Dominican Republic
+  and 190 of Puerto Rico). The model does not use a line's frequency, so
+  results do not change; the SLD and the grouping of parallel lines did.
+- **A fossil plant listed under two fuels is built once.** The Grid
+  Builder kept a GEM or WRI plant next to the OSM one when the sources
+  disagreed on the fuel, as they do for plants converted to gas: GEM lists
+  Puerto Rico's Costa Sur as four natural-gas units (85 + 85 + 410 + 410
+  MW) 100 m from OSM's 990 MW fuel-oil plant. An OSM fossil plant (gas,
+  oil, coal) now also covers another source's fossil plant of another of
+  these fuels within 500 m. On the Caribbean data this drops 38 duplicate
+  records (5,400 MW, 4,214 of them in Puerto Rico) and keeps the distinct
+  plants of other fuels farther away (the Sultana del Este barge, 529 m
+  from San Pedro Vapor). Renewables still need the same fuel.
+- **Grid Builder: no transformer between two separate substations.** The
+  build tied every two buses of different voltage within 1 km (chained)
+  with an auto-transformer. Two separate substations then got one that does
+  not exist: a 230/138 kV 800 MVA unit at San Pedro de Macorís gave the
+  450 MW of the Quisqueya plants a path to the 138 kV network. A transformer
+  is now inferred between buses within 300 m of each other (one
+  substation), or within the merge radius when the network does not connect
+  the two levels any other way. On the Dominican Republic 19 of 21 remain.
+- **Demand goes to a node's delivery level.** The demand split shared a
+  node's demand among all its buses and weighed a bus without transformers
+  by its voltage, so a 230 kV line crossing a node took up to 62 % of its
+  demand (Puerto Rico) and 345 kV buses 25-62 % (Dominican Republic). Only
+  the node's lowest voltage level that carries lines or hosts no generation
+  takes demand now; its other buses get 0, and a bus without transformers
+  counts as the mean of those with them. Systems built before keep their
+  shares until the demand step is applied again.
+- **Grid Builder: a substation tagged "distribution" gets the voltage of
+  its lines.** Above a 60 kV floor the fetch dropped every
+  `substation=distribution` without a voltage tag, taking 11 of Jamaica's
+  JPS 69 and 138 kV substations, Duhaney (138/69 kV) among them. The tag is
+  no voltage: such a substation is now built, and takes the voltage of its
+  lines (Rose Hall comes in at 69 kV); only a pole-mounted
+  `minor_distribution` one is still dropped. A substation with no line in
+  the data cannot be connected, and the build does not invent lines: the
+  report now names the substations it dropped for that reason (eleven in
+  Jamaica, five of which were dropped silently before), for a correction to
+  add their lines.
+
+- **Studio: a run with Console Verbose set to High starts.** The project
+  was written with `logging.console_level: high`, a value the
+  configuration does not accept, so the run stopped at once with
+  `invalid_config`. High is written as `debug`, which it already meant
+  (the Studio runs it with `--verbose`), and a configuration with `debug`
+  opens with High selected.
+
+- **Grid Builder: the report of dropped components lists what it drops.**
+  It also counted generators and batteries, always 0: the units of a
+  dropped component move to the nearest bus the network keeps and are
+  listed apart.
+
 ## [0.4.0] — 2026-11-20
 
 ### Highlights

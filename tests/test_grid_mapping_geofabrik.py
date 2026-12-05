@@ -107,6 +107,31 @@ class TestGeofabrikStreaming:
         assert all(ft.osm_id != "way/400" for ft in feats)
         assert any(ft.osm_id == "node/1" for ft in feats)
 
+    def test_a_line_is_kept_by_its_two_ends(self, tmp_path):
+        """A sea crossing between two parts of the domain is kept, although
+        the mean of its vertices falls in the water; a line that leaves the
+        domain is left out, although most of it is inside."""
+        import osmium
+        from osmium.osm import mutable
+        from shapely.geometry import MultiPolygon
+
+        pbf = tmp_path / "strait.osm.pbf"
+        w = osmium.SimpleWriter(str(pbf))
+        for nid, lon in [(1, 139.9), (2, 140.5), (3, 141.1),
+                         (4, 139.5), (5, 139.8), (6, 140.5)]:
+            w.add_node(mutable.Node(id=nid, location=(lon, 35.5)))
+        w.add_way(mutable.Way(id=10, nodes=[1, 2, 3],
+                  tags={"power": "cable", "voltage": "250000"}))
+        w.add_way(mutable.Way(id=11, nodes=[4, 5, 6],
+                  tags={"power": "line", "voltage": "275000"}))
+        w.close()
+        f = _silence(GeofabrikGridFetcher((35.0, 139.0, 36.0, 142.0),
+                                          element_types=_ALL))
+        dom = MultiPolygon([box(139.0, 35.0, 140.0, 36.0),
+                            box(141.0, 35.0, 142.0, 36.0)])
+        ids = {ft.osm_id for ft in f._stream_pbf(pbf, dom)}
+        assert ids == {"way/10"}
+
     def test_relevance_filter_respects_element_types(self):
         # A fetcher that only wants substations must ignore generators/roads.
         f = GeofabrikGridFetcher((34.0, 138.0, 37.0, 141.5),

@@ -95,6 +95,8 @@ const CONSTRAINT_FAMILIES = sort!([
     CF("cumul_res", "reservoir_build_limit", "TECH-5", "Reservoir build limit", "\$/MWh",
        "build_limit"),
     CF("cumul_conv", "converter_build_limit", "", "Converter build limit", "\$/MW", "build_limit"),
+    CF("cumul_trans", "transmission_build_limit", "TECH-6", "Transmission build limit", "\$/MW",
+       "build_limit"),
     CF("elz_inv_total", "electrolyzer_build_limit", "", "Electrolyzer build limit", "\$/MW",
        "build_limit"),
     CF("fuel_storage_inv_total", "fuel_storage_build_limit", "", "Fuel storage build limit",

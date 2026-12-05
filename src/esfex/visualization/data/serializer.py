@@ -566,11 +566,16 @@ def _system_to_gui_state(sys: SystemConfig,
     line_counter = 0
     has_new_format = any(lg.line_id for lg in sys.transmission_lines_geo)
 
+    # Saved bus indices of each line ((from, to), see TransmissionLineGeo):
+    # they place a line whose endpoints are nodes on the right bus of a
+    # node with several buses
+    _line_bus_index: dict[str, tuple] = {}
     if has_new_format:
         # New format: one geo entry per line, with unique line_id
         for lg in sys.transmission_lines_geo:
             lid = lg.line_id or f"line_{line_counter}"
             line_counter += 1
+            _line_bus_index[lid] = (lg.from_bus, lg.to_bus)
             # Use per-line capacity from geo entry (NOT adjacency matrix which sums parallel lines)
             cap = getattr(lg, 'capacity_mw', 0) or 0
             if cap <= 0:
@@ -1449,6 +1454,12 @@ def _system_to_gui_state(sys: SystemConfig,
         for bus_id in gui_layout.get("user_set_bus_roles", []) or []:
             if bus_id in buses:
                 buses[bus_id].role_user_set = True
+        # Delivery points of the nodes of a reduced network.
+        for idx_str, pts in (gui_layout.get("delivery_points", {}) or {}).items():
+            idx = int(idx_str)
+            if 0 <= idx < len(nodes):
+                nodes[idx].delivery_points = [
+                    (float(p[0]), float(p[1])) for p in pts or [] if len(p) == 2]
         # For buses not in gui_layout, inherit parent node coordinates
         for bus_id, bus in buses.items():
             if bus_id not in gui_layout.get("buses", {}):
@@ -1723,6 +1734,9 @@ def _system_to_gui_state(sys: SystemConfig,
     def _resolve_endpoint(side: str, ln, endpoint, node_idx):
         """Pick the bus to wire `endpoint` to and log silent remaps.
 
+        A node endpoint (or none) takes the line's saved bus index when it
+        names a bus of that node, and the node's default bus otherwise.
+
         Returns the bus_id to use, or None if nothing usable was found.
         Previously, when an endpoint pointed at a bus_id that didn't
         exist in `buses`, the loader silently substituted the node's
@@ -1742,6 +1756,10 @@ def _system_to_gui_state(sys: SystemConfig,
                     side, endpoint.element_id, node_idx, fallback,
                 )
             return fallback
+        saved = _line_bus_index.get(ln.line_id, (None, None))[0 if side == "from" else 1]
+        if (saved is not None and 0 <= saved < len(_bus_id_by_index)
+                and buses[_bus_id_by_index[saved]].parent_node == node_idx):
+            return _bus_id_by_index[saved]
         return _node_to_bus.get(node_idx)
 
     for ln in lines:
@@ -2123,9 +2141,10 @@ def config_to_global_settings(
     g.date_start = getattr(config, 'date_start', '01/01/2025 00:00')
     g.enable_primary_energy = getattr(config, 'enable_primary_energy', True)
 
-    # GUI-only: console verbose level (stored in raw YAML, not in Pydantic schema)
+    # Console level: the GUI's "high" is logging.console_level "debug"
     raw = raw_dict or {}
-    g.console_log_level = raw.get("logging", {}).get("console_level", "basic")
+    level = raw.get("logging", {}).get("console_level", "basic")
+    g.console_log_level = "high" if level == "debug" else level
 
     if hasattr(config, 'temporal') and config.temporal:
         t = config.temporal
@@ -2296,9 +2315,11 @@ def global_settings_to_config_dict(
     config_dict["date_start"] = g.date_start
     config_dict["enable_primary_energy"] = g.enable_primary_energy
 
-    # GUI-only: console verbose level
+    # Console level: the GUI's "high" (a run with --verbose) is "debug",
+    # one of the values logging.console_level accepts
     config_dict.setdefault("logging", {})
-    config_dict["logging"]["console_level"] = g.console_log_level
+    config_dict["logging"]["console_level"] = (
+        "debug" if g.console_log_level == "high" else g.console_log_level)
 
     config_dict.setdefault("temporal", {})
     config_dict["temporal"]["resolution_hours"] = g.resolution_hours
@@ -2605,6 +2626,7 @@ def gui_state_to_yaml(
     output_path = Path(output_path)
     if data_base_dir is not None:
         _rebase_data_paths(config_dict, Path(data_base_dir), output_path.parent)
+    _relative_project_paths(config_dict, output_path.parent)
     if geo_assets:
         config_dict["_geo_assets"] = {
             aid: {
@@ -2652,6 +2674,29 @@ def _rebase_data_paths(config_dict: dict, src_dir: Path, dest_dir: Path) -> None
             return str(target)
 
     map_data_paths(config_dict, _rebase)
+
+
+def _relative_project_paths(config_dict: dict, project_dir: Path) -> None:
+    """Write an absolute data path that lies under ``project_dir`` relative to
+    it: the Grid Builder writes demand and availability files into the
+    project's folder by absolute path, and a project saved with them could
+    not be moved or opened on another machine until it was exported."""
+    import os
+
+    from esfex.visualization.data.project_bundle import map_data_paths
+
+    root = Path(os.path.abspath(project_dir))
+
+    def _rel(raw: str, _kind: str):
+        p = Path(raw)
+        if not p.is_absolute():
+            return None
+        try:
+            return Path(os.path.normpath(p)).relative_to(root).as_posix()
+        except ValueError:
+            return None
+
+    map_data_paths(config_dict, _rel)
 
 
 def _to_native(obj):
@@ -3842,6 +3887,11 @@ def _apply_gui_state_to_dict(state: GuiSystemState, sys_dict: dict):
         bid for bid, bus in state.buses.items() if bus.role_user_set)
     if user_roles:
         layout["user_set_bus_roles"] = user_roles
+    points = {str(i): [[float(la), float(lo)] for la, lo in nd.delivery_points]
+              for i, nd in enumerate(state.nodes)
+              if getattr(nd, "delivery_points", None)}
+    if points:
+        layout["delivery_points"] = points
     if layout:
         sys_dict["_gui_layout"] = layout
 

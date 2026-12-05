@@ -11,6 +11,7 @@ All commands are accessed through the `esfex` entry point, built with [Typer](ht
 | `esfex summary` | Summarise a results file: per-year costs, RE share, shedding, builds, warnings |
 | `esfex export` | Export an HDF5 results file to CSV, Excel or JSON |
 | `esfex studio` | Launch the GIS-based Studio |
+| `esfex grid` | Build a system from open grid data without the Studio (fetch, build, demand, availability, export) |
 | `esfex precompile` | Build a Julia sysimage for faster startup |
 | `esfex info` | Show version, Julia and sysimage status, solvers and data |
 | `esfex add-solver` | Install an optional solver (Gurobi, CPLEX, CBC, SCIP, Xpress) |
@@ -20,7 +21,7 @@ All commands are accessed through the `esfex` entry point, built with [Typer](ht
 | `esfex train-demand-model` | Train the demand-estimation ML model |
 | `esfex build-demand-dataset` | Download and consolidate hourly demand data |
 
-`run`, `validate`, `summary` and `info` take `--json` to print one JSON object for scripts and agents instead of text; see [Using ESFEX from Scripts and Agents](scripts-and-agents.md).
+`run`, `validate`, `summary`, `info` and the `grid` commands take `--json` to print one JSON object for scripts and agents instead of text; see [Using ESFEX from Scripts and Agents](scripts-and-agents.md).
 
 `pip install esfex` also creates `esfex-studio`, a launcher equivalent to `esfex studio` with no options. On Windows it opens the Studio without a console window.
 
@@ -88,13 +89,13 @@ Everything is written into the output directory (`./results` by default):
 
 How much appears on the console is set by `logging.console_level` in the configuration:
 
-| `console_level` | Console output | Solver log |
-|-----------------|----------------|------------|
-| `basic` (default) | Progress milestones only; warnings are suppressed | Off, even if `solver.verbose: true` |
-| `verbose` | All INFO messages | As set by `solver.verbose` |
-| `debug` | Everything, including DEBUG | On |
+| `console_level` | Console output |
+|-----------------|----------------|
+| `basic` (default) | Progress milestones only; warnings are suppressed |
+| `verbose` | All INFO messages |
+| `debug` | Everything, including DEBUG |
 
-`--verbose` forces `debug` regardless of the configuration.
+The solver log is shown when `solver.verbose` is `true`, whatever the `console_level`. `--verbose` forces `debug` and turns the solver log on, regardless of the configuration.
 
 Messages from the Julia models (logger `esfex.julia`) follow the same rules: Benders iterations (lower and upper bound, gap) are milestones and also show in `basic`, other Julia INFO lines from `verbose` on, Julia warnings as warnings.
 
@@ -394,6 +395,87 @@ It reads attributes and two small datasets per year, never the generation time s
 
 ```bash
 esfex summary results/island_19112026_1030.h5 --year 2030 --section costs,re
+```
+
+
+---
+
+
+## `esfex grid`
+
+The steps of the Studio's [Grid Builder](../workflows/grid-auto-mapping.md) without the Studio: the same code, on a project folder (the `config.yaml` the Studio's *Save* writes, with its `demand/` and `availability/` folders), with no display. Each command reads the project, changes one system and saves the project, so the Studio opens the result as it opens any project.
+
+```bash
+esfex grid fetch        -p PROJECT -s SYSTEM (--country CODE | --region FILE.geojson | --bbox S,W,N,E) [options]
+esfex grid build        -p PROJECT -s SYSTEM [options]
+esfex grid demand       -p PROJECT -s SYSTEM [options]
+esfex grid availability -p PROJECT -s SYSTEM [--no-weather]
+esfex grid export       -p PROJECT -o PROJECT.esfexp
+```
+
+`-p/--project` is the project folder or its `config.yaml`; `-s/--system` the system. Every command takes `--json` (one JSON object, schema `esfex.grid-<command>/1`; see [Using ESFEX from Scripts and Agents](scripts-and-agents.md#building-a-system-esfex-grid)). Exit code 0 when the step ran, 1 when it could not (the message says what to do), 2 for a usage error.
+
+### `esfex grid fetch`
+
+Downloads the grid of a region from the sources of the Studio's fetch step and keeps it in the project (`grid/<system>_features.json`), with the region (a domain GeoAsset, as the Studio keeps one). It creates the project and the system when they do not exist. A source that fails does not stop the others; it is reported.
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `--country` | | A country or territory by ISO code (`JM`, `JAM`) or English name, from Natural Earth's 1:10m countries (public domain; downloaded once under the ESFEX data folder) |
+| `--region` | | A GeoJSON file; its polygons are dissolved into one boundary, as for a GeoAsset |
+| `--bbox` | | A box `S,W,N,E` |
+| `--sources` | all | Comma-separated: `osm`, `wri`, `gem` |
+| `--min-kv` | 30 | Minimum voltage (kV). The report lists what it leaves out per level (`voltage_levels`), and the levels left out that weigh at least a tenth of those kept (`floor_notices`) |
+| `--min-mw` | 0.3 MW per kV of `--min-kv` | Minimum generator capacity (MW) |
+| `--fuel-infrastructure` | off | Also fetch fuel entry points and fuel storage |
+
+One of `--country`, `--region` and `--bbox` is required.
+
+### `esfex grid build`
+
+Places the nodes and builds the network from the fetched grid, as the build step does with automatic nodes; with availability profiles unless `--no-availability`. A system that already has a network is built again only with `--replace`, which starts it from an empty system.
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `--min-nodes`, `--max-nodes` | 2, 20 | Range of the number of nodes |
+| `--criteria` | `infrastructure` | Comma-separated node criteria: `infrastructure`, `demand`, `regional` |
+| `--station-radius` | 1.0 | Station merge radius (km) |
+| `--simplify` | 0 | Simplification level, 0 to 2 |
+| `--min-component` | 2 | Drop isolated components with fewer buses |
+| `--no-availability` | off | Do not write availability profiles |
+| `--replace` | off | Build a system that already has a network again |
+
+### `esfex grid demand`
+
+Forecasts each node's demand, splits it among the node's buses by spatial demand and applies it, as the demand step does: the World Bank indicators and the ERA5 temperature are downloaded, the node files go to `demand/` on the model clock. The country is the one the nodes lie in; give `--country` when the region spans several.
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `--country` | detected | ISO code |
+| `--base-year` | 2025 | First year of the forecast |
+| `--horizon` | 25 | Years forecast |
+| `--national-gwh` | 0 (estimated) | National energy of the base year (GWh) |
+| `--elasticity` | 0.80 | Demand-GDP elasticity |
+| `--efficiency` | 0.005 | Efficiency gain per year |
+| `--engine` | `auto` | `auto`, `xgboost` or `archetype` |
+| `--ssp` | `SSP2` | GDP scenario, `SSP1` to `SSP5` |
+
+### `esfex grid availability`
+
+Writes the availability profile of every generator under `availability/`, weather-based for wind and solar (`--no-weather`: synthetic profiles only), as `build` does unless `--no-availability`.
+
+### `esfex grid export`
+
+Packs the project into an `.esfexp` bundle, as the Studio's *Export Project* does.
+
+### Example
+
+```bash
+esfex grid fetch  -p malta -s Malta --country MT
+esfex grid build  -p malta -s Malta --max-nodes 5
+esfex grid demand -p malta -s Malta
+esfex validate -c malta/config.yaml
+esfex run -c malta/config.yaml -y 5
 ```
 
 

@@ -346,16 +346,18 @@ The LP and its optimum are the same as with the sums written out. Only the size 
 
 **Julia function**: `add_investment_constraints!(model, vars, input)`
 
-**TECH-1: Cumulative technology investment limit** (`cumul_tech_t*_b*`):
+**TECH-1: Technology investment limit** (`cumul_tech_t*_b*`). The MW built and still in service is at most the limit; a build retires at age \(\tau_{k,n}\) (CUM-1b) and frees its room, as GenX's `Max_Cap_MW` and PyPSA-Eur's `p_nom_max`:
 
 \[
-\sum_{y \in \mathcal{Y}^{inv}} I^{tech}_{y,k,n} \leq \bar{I}_{k,n} \qquad \forall\, k,\; n : \bar{I}_{k,n} > 0 \tag{TECH-1}
+\sum_{\substack{y' \in \mathcal{Y}^{inv},\, y' \leq y \\ y - y' < \tau_{k,n}}} I^{tech}_{y',k,n} \leq \bar{I}_{k,n} \qquad \forall\, y \in \mathcal{Y}^{inv},\; k,\; n : \bar{I}_{k,n} > 0 \tag{TECH-1}
 \]
 
-**TECH-2: Cumulative battery-technology limits** (`cumul_bat_tech_pow_*`, `cumul_bat_tech_cap_*`):
+A row whose builds all lie in the next row's is left out (`in_service_build_sets`, `add_in_service_limit!`), so without a retirement in the horizon there is one row, over every build; the rows of earlier years are named `…_y{y}`. Earlier versions summed every build of the horizon, retired or not, so a site whose build retired could not be built again.
+
+**TECH-2: Battery-technology limits** (`cumul_bat_tech_pow_*`, `cumul_bat_tech_cap_*`), on the power and the energy in service in the same way, with the battery technology's lifetime:
 
 \[
-\sum_{y \in \mathcal{Y}^{inv}} I^{bat,P}_{y,k,n} \leq \bar{I}^{P}_{k,n}, \qquad \sum_{y \in \mathcal{Y}^{inv}} I^{bat,E}_{y,k,n} \leq \bar{I}^{E}_{k,n} \tag{TECH-2}
+\sum_{\substack{y' \leq y \\ y - y' < \tau_{k,n}}} I^{bat,P}_{y',k,n} \leq \bar{I}^{P}_{k,n}, \qquad \sum_{\substack{y' \leq y \\ y - y' < \tau_{k,n}}} I^{bat,E}_{y',k,n} \leq \bar{I}^{E}_{k,n} \qquad \forall\, y \in \mathcal{Y}^{inv} \tag{TECH-2}
 \]
 
 **TECH-3: Battery-technology duration**, applied to each period's investment (`bat_tech_min_dur_*`, `bat_tech_max_dur_*`):
@@ -364,7 +366,15 @@ The LP and its optimum are the same as with the sums written out. Only the size 
 h^{min}_{k} \, I^{bat,P}_{y,k,n} \leq I^{bat,E}_{y,k,n} \leq h^{max}_{k} \, I^{bat,P}_{y,k,n} \qquad \forall\, y \in \mathcal{Y}^{inv},\, k,\, n \tag{TECH-3}
 \]
 
-**TECH-4: Node-aggregate limits.** Per-node `invest_max` values are copied to every bus of the node, so on nodes with several buses the sum over the node's buses is capped at the node value (`cumul_node_tech_*`, `cumul_node_bat_tech_pow_*`, `cumul_node_bat_tech_cap_*`). Reservoir investment has a cumulative cap per bus (`cumul_res_g*_b*`).
+**TECH-4: Node-aggregate limits.** Per-node `invest_max` values are copied to every bus of the node, so on nodes with several buses the sum over the node's buses is capped at the node value, on the capacity in service as TECH-1 (`cumul_node_tech_*`, `cumul_node_bat_tech_pow_*`, `cumul_node_bat_tech_cap_*`). Reservoirs and converters do not retire: each has a cap on the sum of its builds (TECH-5: `cumul_res_g*_b*`; `cumul_conv_*`).
+
+**TECH-6: Transmission limit** (`cumul_trans_{i}_{j}`). Lines do not retire, so what a corridor gains over the horizon is at most `transference_invest_max` of its bus \(i\) (the two directions are held equal, so the smaller end binds), less \(B_{ij}\), what earlier years of a myopic run built on it (`transfer_built`, `transfer_invest_room`):
+
+\[
+\sum_{y \in \mathcal{Y}^{inv}} I^{tr}_{y,(i,j)} \leq \max\left(\bar{I}^{tr}_i - B_{ij},\, 0\right) \tag{TECH-6}
+\]
+
+Each period's variable keeps the same bound. Earlier versions bounded only each period's investment, so a corridor could gain the limit in every year of the horizon.
 
 ### 7.2 Budget Constraint (BUD)
 
@@ -469,13 +479,13 @@ The **RE share** is one quantity everywhere in ESFEX (these targets and bounds, 
 
 with renewable meaning a generator or technology of type `Renewable` (`is_renewable_unit`) and \(G_{\sigma,y}\) the output of all of them. Battery discharge is neither (a battery may charge from fossil units). 100 % means no fossil generation; total generation includes the energy later lost in lines and storage, so a 100 % target asks for no fossil generation at all. Earlier versions measured the master's share on demand (renewable energy used over demand), which passed 100 % while fossil units still ran (Cuba: 102–105 %), and the dispatch's annual share was the unweighted mean of its windows' shares.
 
-**RE-1: Target trajectory.** The first year's target is the system's initial penetration; later years interpolate linearly to the final target:
+**RE-1: Target trajectory.** The system's initial penetration is year 0, the share before the first year's builds, as the floor and the growth cap of RE-3 count it; the years interpolate linearly from it to the final target in year \(Y\):
 
 \[
-\rho^{target}_{\sigma,1} = \rho^{init}_\sigma, \qquad \rho^{target}_{\sigma,y} = \rho^{init}_\sigma + \frac{y - 1}{Y - 1} \left( \rho^{target} - \rho^{init}_\sigma \right) \quad (y \geq 2) \tag{RE-1}
+\rho^{target}_{\sigma,0} = \rho^{init}_\sigma, \qquad \rho^{target}_{\sigma,y} = \rho^{init}_\sigma + \frac{y}{Y} \left( \rho^{target} - \rho^{init}_\sigma \right) \quad (1 \leq y \leq Y) \tag{RE-1}
 \]
 
-with the step from the previous year's target clamped to \([\Delta\rho^{min}, \Delta\rho^{max}]\), and the target never above 1 (the minimum step can otherwise push the path past 100 %). In myopic planning each one-year master takes its year's \(\rho^{target}_{\sigma,y}\) from this trajectory over the whole horizon (`re_target_override`), and RE-3 its bounds (below).
+with the step from the previous year's target (year 0's for year 1) clamped to \([\Delta\rho^{min}, \Delta\rho^{max}]\), and the target never above 1 (the minimum step can otherwise push the path past 100 %). In myopic planning each one-year master takes its year's \(\rho^{target}_{\sigma,y}\) from this trajectory over the whole horizon (`re_target_override`), and RE-3 its bounds (below). Earlier versions put \(\rho^{init}_\sigma\) in year 1, one step behind RE-3's floor \(\rho^{init}_\sigma + y\,\Delta\rho^{min}\): year 1's target asked for no growth while the floor asked for \(\Delta\rho^{min}\), and whenever the minimum step bound the path, the floor stayed one step ahead of it every year.
 
 **RE-2: RE target** (annual, soft, `re_target_s{σ}_y{y}`). The renewable generation of system \(\sigma\) over the year, from its representative days (or TSAM periods) scaled to the year as their cost is, plus the energy missing, covers the required share of its total generation scaled the same way: the RE-1 target or, with a minimum increment, the floor \(F_{\sigma,y}\) of RE-3, whichever is higher:
 
@@ -648,22 +658,22 @@ where \(t' = \text{mod1}(\text{start\_hour} + t - 1,\; T_{avail})\) maps the rep
 For existing batteries (via `add_battery_constraints!` with capacity overrides):
 
 \[
-P^{dis,day}_{b,n,t} \leq \bar{P}^{bat,cum}_{y,b,n} \, a^{bat}_{b,n,t'}, \qquad P^{ch,day}_{b,n,t} \leq \frac{\bar{P}^{ch}_{b,n}}{\bar{P}^{bat}_{b,n}} \, \bar{P}^{bat,cum}_{y,b,n} \, a^{bat}_{b,n,t'}, \qquad E^{day}_{b,n,t} \leq \bar{E}^{cum}_{y,b,n} \tag{BAT-1}
+P^{dis,day}_{b,n,t} \leq \bar{P}^{bat,cum}_{y,b,n} \, a^{bat}_{b,n,t'}, \qquad P^{ch,day}_{b,n,t} \leq \frac{\bar{P}^{ch}_{b,n}}{\bar{P}^{bat}_{b,n}} \, \bar{P}^{bat,cum}_{y,b,n} \, a^{bat}_{b,n,t'}, \qquad \underline{e}_{b,n} \bar{E}^{cum}_{y,b,n} \leq E^{day}_{b,n,t} \leq \bar{e}_{b,n} \bar{E}^{cum}_{y,b,n} \tag{BAT-1}
 \]
 
-with \(a^{bat}\) the battery's availability profile at the day's step \(t'\) (1 without one) and \(\bar{P}^{ch}_{b,n}\) its `MaxChargePower`. The charge power is the discharge power in service (CUM-2: degraded, or life-extended) times the battery's own charge-to-discharge ratio (`battery_charge_ratio`), as the dispatch degrades both ratings alike and the life extension scales `MaxChargePower` with the MW kept. Earlier versions bounded the charge by the discharge power, so a battery that charges slower than it discharges recharged faster in the master than in the dispatch. Charge and discharge follow the dispatch's ramp limits (BAT-9) within the day, each on its own rating, and only `reservable` batteries hold reserve, up to \(\bar{P}^{bat,cum}_{y,b,n} \, a^{bat}_{b,n,t'}\) (§8.3.4).
+with \(a^{bat}\) the battery's availability profile at the day's step \(t'\) (1 without one), \(\bar{P}^{ch}_{b,n}\) its `MaxChargePower`, and \(\underline{e}_{b,n} = 1 -\) `max_DoD` and \(\bar{e}_{b,n}\) (1) its SOC bounds as fractions of the energy, the dispatch's. Earlier versions let the master use the whole energy, from 0 to 100 %, which with the default `max_DoD` of 0.9 is 11 % more than the dispatch can use, so the master built less battery energy than the dispatch needed. The charge power is the discharge power in service (CUM-2: degraded, or life-extended) times the battery's own charge-to-discharge ratio (`battery_charge_ratio`), as the dispatch degrades both ratings alike and the life extension scales `MaxChargePower` with the MW kept. Earlier versions bounded the charge by the discharge power, so a battery that charges slower than it discharges recharged faster in the master than in the dispatch. Charge and discharge follow the dispatch's ramp limits (BAT-9) within the day, each on its own rating, and only `reservable` batteries hold reserve, up to \(\bar{P}^{bat,cum}_{y,b,n} \, a^{bat}_{b,n,t'}\) (§8.3.4).
 
 \[
 E^{day}_{b,n,t+1} = E^{day}_{b,n,t} + \left( \eta^{ch}_{b,n} P^{ch,day}_{b,n,t} - \frac{P^{dis,day}_{b,n,t}}{\eta^{dis}_{b,n}} \right) \Delta t \tag{BAT-2}
 \]
 
 \[
-E^{day}_{b,n,1} = E^{day}_{b,n,H+1} = \max(E^0_{b,n}, \underline{E}_{b,n}) \cdot \bar{E}^{cum}_{y,b,n} \tag{BAT-3}
+E^{day}_{b,n,1} = E^{day}_{b,n,H+1} = \min(\max(E^0_{b,n}, \underline{e}_{b,n}), \bar{e}_{b,n}) \cdot \bar{E}^{cum}_{y,b,n} \tag{BAT-3}
 \]
 
-The day starts and ends at the initial SOC (`bat_soc_initial_*`, `bat_soc_cyclic_*`); with TSAM inter-period linking the period starts at a free level and ends at that level plus its intra-period change instead (`bat_soc_link_*`, §8.5.3). There is no self-discharge, spillage, SOC minimum or charge/discharge exclusivity in the master.
+The day starts and ends at the initial SOC (`bat_soc_initial_*`, `bat_soc_cyclic_*`); with TSAM inter-period linking the period starts at a free level and ends at that level plus its intra-period change instead (`bat_soc_link_*`, §8.5.3). There is no self-discharge, spillage or charge/discharge exclusivity in the master.
 
-Battery technologies have the same structure (`add_battery_tech_day!`: `bt_dis_cap_*`, `bt_ch_cap_*`, `bt_soc_cap_*`, `bt_soc_init_*`, `bt_soc_dyn_*`, `bt_soc_cyc_*`), with power bounded by \(\bar{P}^{bt}\) × the technology's availability, the technology's ramp limits on charge and discharge (BAT-9 with \(\bar{P}^{bt}\)), SOC by \(\bar{E}^{bt}\), and cyclic SOC at `soc_initial` × \(\bar{E}^{bt}\); their SOC dynamics are multiplied by \(\Delta t\) as in BAT-2. A `reservable` battery technology holds reserve as the battery it becomes in the dispatch (§8.3.4).
+Battery technologies have the same structure (`add_battery_tech_day!`: `bt_dis_cap_*`, `bt_ch_cap_*`, `bt_soc_cap_*`, `bt_soc_init_*`, `bt_soc_dyn_*`, `bt_soc_cyc_*`), with power bounded by \(\bar{P}^{bt}\) × the technology's availability, the technology's ramp limits on charge and discharge (BAT-9 with \(\bar{P}^{bt}\)), SOC between \(\underline{e}\,\bar{E}^{bt}\) and \(\bar{e}\,\bar{E}^{bt}\) (`bt_soc_cap_*`, `bt_soc_min_*`; \(\underline{e} = 1 -\) `max_DoD` of the technology), and cyclic SOC at `soc_initial` × \(\bar{E}^{bt}\), within those bounds; their SOC dynamics are multiplied by \(\Delta t\) as in BAT-2. A `reservable` battery technology holds reserve as the battery it becomes in the dispatch (§8.3.4).
 
 #### 8.3.4 Transmission Constraints Linked to Investment
 
@@ -674,7 +684,7 @@ Battery technologies have the same structure (`add_battery_tech_day!`: `bt_dis_c
 The flows follow the DC power flow of the dispatch (flow–angle coupling DC-2). A candidate line of 0 MW is not fixed to zero flow when it can be expanded.
 
 !!! note "Transmission losses in the Master Problem"
-    The master uses `loss_model` like the dispatch, with `pwl_loss_segments_master` segments for `pwl`. Each node link carries the capacity and the equivalent reactance and resistance of the bus-level lines and transformers between its two nodes (a transformer with the R and X the dispatch gives it), so the master's flow split and losses follow the grid. Earlier versions counted the lines only, so two nodes joined by a transformer and a line got the line's capacity alone. As in the dispatch, a line never loses more than the PWL loss of its net flow, so surplus renewable energy is curtailed (and counts toward `max_curtailment_ratio`) rather than lost on the lines. See [DC Power Flow -- Transmission Losses](dc-power-flow.md#transmission-losses) and [Exact losses](dc-power-flow.md#exact-losses).
+    The master uses `loss_model` like the dispatch, with the same PWL breakpoints for `pwl` (`pwl_loss_tolerance_mw`). Each node link carries the capacity and the equivalent reactance and resistance of the bus-level lines and transformers between its two nodes (a transformer with the R and X the dispatch gives it), so the master's flow split and losses follow the grid. Earlier versions counted the lines only, so two nodes joined by a transformer and a line got the line's capacity alone. As in the dispatch, a line never loses more than the PWL loss of its net flow, so surplus renewable energy is curtailed (and counts toward `max_curtailment_ratio`) rather than lost on the lines. See [DC Power Flow -- Transmission Losses](dc-power-flow.md#transmission-losses) and [Exact losses](dc-power-flow.md#exact-losses).
 
 #### 8.3.5 Renewable Energy of the Day
 
@@ -758,7 +768,7 @@ Supply limits and disruption windows use the day's absolute horizon hours, as in
 
 **Electrolyzers.** Each electrolyzer draws power at its bus (`op_y*_d*_elz`), a load in the power balance, capped at its existing plus built power and ramp-limited as in the dispatch. Its hydrogen fills the node's `Hydrogen` tank. Without a `Hydrogen` fuel it is only a load. Without primary energy the master has no electrolyzers.
 
-**Investments** (per investment-period start year \(y\)): fuel storage \(I^{stor}_{f,n,y}\) (`fuel_storage_inv_y{y}_{fuel}`), route capacity \(I^{trans}_{f,r,y}\) (`fuel_transport_inv_y{y}_{fuel}`) and electrolyzer power \(I^{elz}_{e,b,y}\) (`elz_inv_y{y}_e{e}`), within the expansion limits of [PE-5d](primary-energy.md) and `invest_max_power` over the horizon. Fuel capacity stays in service for the rest of the horizon. An electrolyzer build retires after its `life_time`. Costs:
+**Investments** (per investment-period start year \(y\)): fuel storage \(I^{stor}_{f,n,y}\) (`fuel_storage_inv_y{y}_{fuel}`), route capacity \(I^{trans}_{f,r,y}\) (`fuel_transport_inv_y{y}_{fuel}`) and electrolyzer power \(I^{elz}_{e,b,y}\) (`elz_inv_y{y}_e{e}`), within the expansion limits of [PE-5d](primary-energy.md) and `invest_max_power` on the power in service (a retired build frees its room, as TECH-1). Fuel capacity stays in service for the rest of the horizon. An electrolyzer build retires after its `life_time`. Costs:
 
 | Cost | Charged as | Where |
 |---|---|---|
@@ -864,7 +874,7 @@ S_{d+1} = \rho_{k(d)} \, S_d + \Delta_{k(d)}, \qquad S_{365} \equiv S_0 \tag{TSA
 S_d + u_{k(d)} \le \overline{E}, \qquad \rho_{k(d)} \, S_d + l_{k(d)} \ge \underline{E} \tag{TSAM-CAP}
 \]
 
-so the level within each day, \(S_d\) plus the period's swing, stays within the storage's range: \([0, \bar{E}^{cum}_{y,b,n}]\) for a battery (its energy in service that year, CUM-2, the period's own SOC bound BAT-1: the rated energy within its lifetime, afterwards the life-extended energy, `battery_energy_in_service`), \([\underline{\ell}, \overline{\ell}] \times\) the in-service reservoir capacity (existing + built, `reservoir_in_service`) for a reservoir. With evaporation the two rows are sufficient conditions (the decay of \(S_d\) within the day lies between 1 and \(\rho\)); without, they are exact. Summing TSAM-CHAIN over the year (no losses):
+so the level within each day, \(S_d\) plus the period's swing, stays within the storage's range: \([\underline{e}_{b,n}, \bar{e}_{b,n}] \times \bar{E}^{cum}_{y,b,n}\) for a battery (its SOC bounds of BAT-1 × its energy in service that year, CUM-2, the period's own SOC bound BAT-1: the rated energy within its lifetime, afterwards the life-extended energy, `battery_energy_in_service`), \([\underline{\ell}, \overline{\ell}] \times\) the in-service reservoir capacity (existing + built, `reservoir_in_service`) for a reservoir. With evaporation the two rows are sufficient conditions (the decay of \(S_d\) within the day lies between 1 and \(\rho\)); without, they are exact. Summing TSAM-CHAIN over the year (no losses):
 
 \[
 \sum_{d} \Delta_{k(d)} = \sum_{p} w_p \, \Delta_p = 0
@@ -1141,7 +1151,7 @@ If the model solves successfully but with non-zero slack, the diagnostics report
 create_master_problem(input)
   |-- calculate_target_ratios(input)             # RE-1
   |-- build_master_variables!(model, input)       # All variables (Sec. 3)
-  |-- add_investment_constraints!()               # TECH-1 to TECH-4
+  |-- add_investment_constraints!()               # TECH-1 to TECH-6
   |-- add_budget_constraints!()                   # BUD-1 (BUD-2 after the days with budget_scope: total)
   |-- add_retirement_cascade_constraints!()       # RET-2
   |-- add_capacity_adequacy_constraints!()        # CAP-1, CAP-3

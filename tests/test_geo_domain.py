@@ -150,3 +150,69 @@ def test_multiring_domain_keeps_disjoint_island_features():
     assert on_honshu in kept
     assert on_hokkaido in kept      # would be dropped before the fix
     assert offshore not in kept
+
+
+class TestLineEndsInDomain:
+    """A power line belongs to the domain when both of its ends lie in it,
+    the rule of PyPSA-Earth. The earlier rules looked at the vertices in
+    between: the Geofabrik reader kept a line by the mean of its vertices,
+    which for a sea crossing falls in the water (Japan lost the three
+    Hokkaido-Honshu and Kii Channel cables and a 97 km overhead section
+    whose mean falls in a bay), and the clip kept any line with one vertex
+    inside, a line that leaves the domain included."""
+
+    # Two islands 2 degrees apart, as (lat, lng) rings
+    WEST = [(0.0, 0.0), (0.0, 1.0), (1.0, 1.0), (1.0, 0.0)]
+    EAST = [(0.0, 3.0), (0.0, 4.0), (1.0, 4.0), (1.0, 3.0)]
+
+    @staticmethod
+    def _line(coords, name="l"):
+        from esfex.visualization.workflows.grid_mapping_fetchers import (
+            GridFeature,
+        )
+        lat = sum(c[0] for c in coords) / len(coords)
+        lng = sum(c[1] for c in coords) / len(coords)
+        return GridFeature(source="osm", feature_type="line", name=name,
+                           latitude=lat, longitude=lng, voltage_kv=220.0,
+                           line_coords=coords)
+
+    def _kept(self, coords, domain=None):
+        from esfex.visualization.workflows.grid_mapping_fetchers import (
+            filter_features_by_polygon,
+        )
+        line = self._line(coords)
+        return line in filter_features_by_polygon(
+            [line], domain or [self.WEST, self.EAST])
+
+    def test_a_sea_crossing_between_two_islands_is_kept(self):
+        assert self._kept([(0.5, 0.9), (0.5, 2.0), (0.5, 3.1)])
+
+    def test_a_line_that_leaves_the_domain_is_left_out(self):
+        # One vertex inside was enough before
+        assert not self._kept([(0.5, 0.5), (0.5, 0.9), (0.5, 2.0)])
+
+    def test_a_line_that_only_passes_through_is_left_out(self):
+        assert not self._kept([(0.5, -1.0), (0.5, 0.5), (0.5, 2.0)])
+
+    def test_an_end_at_the_shore_is_inside(self):
+        # 0.015 degrees beyond the polygon: a coast the polygon simplifies
+        assert self._kept([(0.5, 0.5), (0.5, 1.015)])
+        assert not self._kept([(0.5, 0.5), (0.5, 1.05)])
+
+    def test_without_a_domain_every_line_is_kept(self):
+        from esfex.visualization.workflows.geo_domain import (
+            line_domain,
+            line_ends_in,
+        )
+        assert line_domain([]) is None
+        assert line_ends_in([(50.0, 50.0), (60.0, 60.0)], None)
+
+    def test_a_road_is_kept_by_any_vertex(self):
+        from esfex.visualization.workflows.grid_mapping_fetchers import (
+            GridFeature,
+            filter_features_by_polygon,
+        )
+        road = GridFeature(source="osm", feature_type="road", name="r",
+                           latitude=0.5, longitude=1.2,
+                           line_coords=[(0.5, 0.5), (0.5, 2.0)])
+        assert road in filter_features_by_polygon([road], [self.WEST])

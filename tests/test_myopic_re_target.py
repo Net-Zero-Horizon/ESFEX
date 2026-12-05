@@ -20,15 +20,26 @@ from esfex.utils.temporal import HOURS_STD_YEAR  # noqa: E402
 
 
 def test_trajectory_is_linear_with_clamped_steps():
+    # The initial share is year 0, as the minimum-increment floor and the
+    # growth cap count it: year 1 is already one step along the path
     assert re_target_trajectory(0.1, 0.5, 5, 0.0, 1.0) == pytest.approx(
-        [0.1, 0.2, 0.3, 0.4, 0.5])
-    # Steps of 0.2 clamped to 0.05: the path ends below the target
+        [0.18, 0.26, 0.34, 0.42, 0.5])
+    # Steps of 0.15 clamped to 0.05: the path ends below the target
     assert re_target_trajectory(0.0, 0.6, 4, 0.01, 0.05) == pytest.approx(
-        [0.0, 0.05, 0.10, 0.15])
+        [0.05, 0.10, 0.15, 0.20])
     # A step below the minimum is raised to it
     assert re_target_trajectory(0.4, 0.42, 3, 0.05, 1.0) == pytest.approx(
-        [0.4, 0.45, 0.50])
-    assert re_target_trajectory(0.3, 0.8, 1, 0.0, 1.0) == [0.3]
+        [0.45, 0.50, 0.55])
+    assert re_target_trajectory(0.3, 0.8, 1, 0.0, 1.0) == pytest.approx([0.8])
+
+
+def test_year_one_target_is_not_below_the_increment_floor():
+    """The floor of RE-3 asks year y for initial + y × minimum increment.
+    The path started at the initial share in year 1, one step behind the
+    floor, so year 1's target asked for no growth while the floor did."""
+    path = re_target_trajectory(0.05, 0.8, 25, 0.01, 0.10)
+    assert all(p >= 0.05 + (y + 1) * 0.01 - 1e-12 for y, p in enumerate(path))
+    assert path[-1] == pytest.approx(0.8)
 
 
 @pytest.mark.julia
@@ -39,7 +50,7 @@ def test_trajectory_matches_the_julia_master():
     for init, target, years, lo, hi in [(0.1, 0.9, 6, 0.01, 0.10),
                                         (0.0, 0.3, 4, 0.12, 1.0),
                                         (0.2, 0.5, 3, 0.0, 1.0)]:
-        jl, prev = [], 0.0
+        jl, prev = [], init
         for y in range(1, years + 1):
             prev = float(ESFEX._compute_year_target(y, years, init, target, lo, hi, prev))
             jl.append(prev)
@@ -76,9 +87,9 @@ def test_each_myopic_year_gets_its_trajectory_target(tmp_path):
         orch._solve_master_problem_myopic(
             years_range=[2025, 2026, 2027, 2028], demand=demand[:HOURS_STD_YEAR],
             hours=HOURS_STD_YEAR, num_nodes=2, total_demand=demand)
-    # No renewables: initial share 0, linear to 0.6 over four years
+    # No renewables: initial share 0 (year 0), linear to 0.6 over four years
     assert [c["re_target_override"] for c in captured] == [
-        {(1, 1): pytest.approx(v)} for v in (0.0, 0.2, 0.4, 0.6)]
+        {(1, 1): pytest.approx(v)} for v in (0.15, 0.30, 0.45, 0.6)]
     # Each one-year master reads its own year's block of multi-year profiles
     assert [c["profile_start_hour"] for c in captured] == [
         k * HOURS_STD_YEAR for k in range(4)]
@@ -86,7 +97,7 @@ def test_each_myopic_year_gets_its_trajectory_target(tmp_path):
 
 def test_trajectory_never_asks_for_more_than_100_percent():
     # The minimum step pushes the path past the target and past 100 %
-    assert re_target_trajectory(0.6, 1.0, 3, 0.3, 1.0) == pytest.approx([0.6, 0.9, 1.0])
+    assert re_target_trajectory(0.6, 1.0, 3, 0.3, 1.0) == pytest.approx([0.9, 1.0, 1.0])
 
 
 def _gas_only_myopic(tmp_path, solve_status, re_achieved=1.0748):

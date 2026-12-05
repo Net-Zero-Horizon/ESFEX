@@ -33,7 +33,7 @@ _WORD = re.compile(r"[A-Za-z]{2,}")
 # Proper names and symbols shown as they are in every language.
 UNTRANSLATED_OK = {
     "XGBoost", "Microsoft ML", "Overture Maps", "Google Open Buildings",
-    "ESFEX", "ESFEX Studio", "OTEC Studio", "OpenStreetMap", "GridFinder",
+    "ESFEX", "ESFEX Studio", "OTEC Studio", "OpenStreetMap",
     "ERA5", "NASA POWER", "PyPSA", "HDF5", "CSV", "SVG", "PNG", "JSON", "YAML",
     "LCOE", "NPV", "IRR", "MW", "MWh", "GWh", "kV", "Hz", "AC", "DC",
     "IM", "LHS",

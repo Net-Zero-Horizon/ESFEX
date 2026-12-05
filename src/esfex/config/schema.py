@@ -270,7 +270,7 @@ class ACDCConverterConfig(BaseModel):
     invest_cost: float = Field(default=0.0, ge=0, description="$/MW")
     fixed_cost: float = Field(default=0.0, ge=0, description="$/MW/year")
     variable_cost: float = Field(default=0.0, ge=0, description="$/MWh")
-    invest_max_power: float = Field(default=0.0, ge=0, description="Max investment (MW)")
+    invest_max_power: float = Field(default=0.0, ge=0, description="Max investment over the horizon (MW)")
     life_time: int = Field(default=30, ge=1)
     initial_age: int = Field(default=0, ge=0)
     degradation_rate: float = Field(default=0.005, ge=0)
@@ -298,7 +298,7 @@ class FrequencyConverterConfig(BaseModel):
     invest_cost: float = Field(default=0.0, ge=0, description="$/MW")
     fixed_cost: float = Field(default=0.0, ge=0, description="$/MW/year")
     variable_cost: float = Field(default=0.0, ge=0, description="$/MWh")
-    invest_max_power: float = Field(default=0.0, ge=0, description="Max investment (MW)")
+    invest_max_power: float = Field(default=0.0, ge=0, description="Max investment over the horizon (MW)")
     life_time: int = Field(default=30, ge=1)
     initial_age: int = Field(default=0, ge=0)
     degradation_rate: float = Field(default=0.005, ge=0)
@@ -388,7 +388,7 @@ class NodeConfig(BaseModel):
     reserve_duration: list[int] = Field(default_factory=list, description="Reserve duration per node (hours)")
     losses: list[float] = Field(default_factory=list, description="Transmission losses per node (fraction)")
     transference_invest_cost: list[float] = Field(default_factory=list, description="Transmission investment cost per node ($/MW); a corridor costs the higher of its two ends")
-    transference_invest_max: list[float] = Field(default_factory=list, description="Max transmission investment (MW)")
+    transference_invest_max: list[float] = Field(default_factory=list, description="Max transmission investment over the horizon (MW)")
 
     # GIS metadata (optional, backward-compatible)
     node_coordinates: Optional[list[GeoCoordinate]] = Field(
@@ -444,13 +444,14 @@ class DCPowerFlowConfig(BaseModel):
         default="pwl",
         description="Loss model: none=lossless, linear=constant factor, pwl=piecewise linear quadratic",
     )
-    pwl_loss_segments: int = Field(
-        default=3, ge=1, le=10,
-        description="Number of PWL segments for operational dispatch",
-    )
-    pwl_loss_segments_master: int = Field(
-        default=2, ge=1, le=5,
-        description="Number of PWL segments for master problem (fewer for performance)",
+    pwl_loss_tolerance_mw: float = Field(
+        default=0.01, gt=0,
+        description=(
+            "Error tolerance (MW) of the PWL loss segments in the dispatch, the "
+            "master problem and Benders: each line's segments are placed so that "
+            "its losses stay within this many MW of r·F² (or within 10 % once "
+            "that is wider), as PyPSA places them; a smaller value adds segments"
+        ),
     )
 
 
@@ -640,6 +641,12 @@ VARIABLE_RENEWABLE_FUELS = frozenset({
 HYDRO_FUELS = frozenset({"water", "hydro", "runofriver"})
 
 
+def _fuel_key(fuel) -> str:
+    """A fuel as the sets above spell it: lower case, without spaces,
+    ``_`` or ``-``."""
+    return "".join(str(fuel or "").lower().split()).replace("_", "").replace("-", "")
+
+
 def is_variable_renewable(unit_type, fuel, reservoir_capacity: float = 0.0) -> bool:
     """Whether a unit is a variable renewable at a node: type ``Renewable``
     and a fuel-less resource whose output follows its availability profile
@@ -653,16 +660,22 @@ def is_variable_renewable(unit_type, fuel, reservoir_capacity: float = 0.0) -> b
     """
     if canonical_unit_type(unit_type) != "Renewable":
         return False
-    key = "".join(str(fuel or "").lower().split()).replace("_", "").replace("-", "")
+    key = _fuel_key(fuel)
     if key in VARIABLE_RENEWABLE_FUELS:
         return True
     return key in HYDRO_FUELS and not (reservoir_capacity or 0.0) > 0
 
 
 def is_committed_unit(unit_type, fuel, reservoir_capacity=None) -> bool:
-    """Whether a generator is committed in unit commitment at any node:
-    it is not a variable renewable at one of them at least
-    (``reservoir_capacity`` per node, or none)."""
+    """Whether a generator is committed in unit commitment at any node
+    (on/off status, start-ups, minimum stable output, minimum up and down
+    times): it is not a variable renewable at one of them at least
+    (``reservoir_capacity`` per node, or none) and it is not hydro.
+    Reservoir hydro is dispatchable and holds reserve, with no on/off
+    decision, as in GenX and PyPSA-Eur. Mirrors ``is_committed`` in the
+    Julia model."""
+    if _fuel_key(fuel) in HYDRO_FUELS:
+        return False
     res = list(reservoir_capacity or []) or [0.0]
     return any(not is_variable_renewable(unit_type, fuel, r) for r in res)
 
@@ -896,7 +909,7 @@ class TechnologyConfig(BaseModel):
         return v
 
     invest_cost: list[float] = Field(description="Investment cost per node ($/MW)")
-    invest_max_power: list[float] = Field(description="Max investment per node (MW)")
+    invest_max_power: list[float] = Field(description="Max capacity built and in service per node (MW)")
     availability_file: Optional[str] = Field(None, alias="Availability")
     eff_at_rated: list[float] = Field(description="Efficiency at rated power per node")
     degradation_rate: list[float] = Field(description="Degradation rate per node (fraction per year, 0.005 = 0.5 %/yr)")
@@ -944,8 +957,8 @@ class BatteryTechnologyConfig(BaseModel):
     name: str
     invest_cost_power: list[float] = Field(description="Power investment cost per node ($/MW)")
     invest_cost_energy: list[float] = Field(description="Energy investment cost per node ($/MWh)")
-    invest_max_power: list[float] = Field(description="Max power investment per node (MW)")
-    invest_max_capacity: list[float] = Field(description="Max capacity investment per node (MWh)")
+    invest_max_power: list[float] = Field(description="Max power built and in service per node (MW)")
+    invest_max_capacity: list[float] = Field(description="Max energy built and in service per node (MWh)")
     min_duration_hours: float = Field(default=1.0, ge=0, description="Min energy-to-power ratio (hours)")
     max_duration_hours: float = Field(default=24.0, ge=0, description="Max energy-to-power ratio (hours)")
     efficiency_charge: list[float] = Field(description="Charge efficiency per node (0-1)")

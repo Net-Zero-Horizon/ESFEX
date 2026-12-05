@@ -177,8 +177,8 @@ class GridMappingWizard(QDialog):
             self._step_build.set_inputs(features, config, bounds, polygon)
 
         elif self._current_step == 1:
-            # Build & Connect → Demand. Build step also runs auto-connect
-            # + simplification before redraw.
+            # Build & Connect → Demand. Build step also runs simplification
+            # before redraw.
             bounds = self._step_source_fetch.get_bounds()
             self._step_demand.set_inputs(
                 bounds, self._model, self._all_states,

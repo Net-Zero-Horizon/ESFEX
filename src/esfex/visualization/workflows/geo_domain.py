@@ -16,6 +16,12 @@ logger = logging.getLogger(__name__)
 
 LatLng = tuple[float, float]
 
+# Margin, in degrees (about 2 km), by which the domain is widened when a line
+# is tested against it. PyPSA-Earth widens its country shapes by the same
+# amount (``build_shapes.country_cover``): a line that ends at the shore, on a
+# coast the polygon simplifies, ends inside.
+LINE_DOMAIN_MARGIN_DEG = 0.02
+
 
 def _polygon_geoms(geojson: dict) -> list:
     """Collect every Polygon/MultiPolygon as a shapely geometry.
@@ -148,3 +154,55 @@ def domain_shapely(polygon):
     if not polys:
         return Polygon()
     return polys[0] if len(polys) == 1 else MultiPolygon(polys)
+
+
+def line_domain(polygon, margin_deg: float = LINE_DOMAIN_MARGIN_DEG):
+    """The area a line must end in: the domain widened by *margin_deg*.
+
+    *polygon* is a single ring, a multi-ring or a shapely geometry in
+    ``(lng, lat)``. Returns a prepared shapely geometry for
+    :func:`line_ends_in`, or ``None`` when there is no domain (every line is
+    then kept).
+    """
+    from shapely.geometry import Polygon
+    from shapely.geometry.base import BaseGeometry
+    from shapely.ops import unary_union
+    from shapely.prepared import prep
+
+    if isinstance(polygon, BaseGeometry):
+        geom = polygon
+    else:
+        polys = []
+        for ring in as_rings(polygon):
+            poly = Polygon([(lng, lat) for lat, lng in ring])
+            if not poly.is_valid:
+                poly = poly.buffer(0)
+            if not poly.is_empty:
+                polys.append(poly)
+        if not polys:
+            return None
+        geom = unary_union(polys)
+    if geom.is_empty:
+        return None
+    return prep(geom.buffer(margin_deg))
+
+
+def line_ends_in(coords, domain) -> bool:
+    """Whether a line belongs to the domain: both of its ends lie in it.
+
+    The rule of PyPSA-Earth (``clean_osm_data``:
+    ``geometry.boundary.within(extended_country_shape)``). A line is kept
+    whole or left out, whatever its course in between: a sea or bay crossing
+    between two points of the domain is kept, and a line that leaves the
+    domain is left out with its far end. *coords* are ``(lat, lng)`` and
+    *domain* comes from :func:`line_domain`; ``None`` keeps every line.
+    """
+    from shapely.geometry import Point
+
+    if domain is None:
+        return True
+    if not coords:
+        return False
+    (lat0, lng0), (lat1, lng1) = coords[0], coords[-1]
+    return (domain.contains(Point(lng0, lat0))
+            and domain.contains(Point(lng1, lat1)))

@@ -238,3 +238,33 @@ def test_a_stray_fragment_does_not_anchor_the_node():
     assert sorted(b.voltage_kv for b in st.buses.values() if b.parent_node == 0) == [77.0, 275.0]
     assert all(st.buses[ln.from_bus].voltage_kv == st.buses[ln.to_bus].voltage_kv
                for ln in _lines(st).values())
+
+
+def test_equivalent_lines_run_at_the_buses_frequency():
+    # Finding 21 of the Caribbean case: every equivalent line of a 60 Hz
+    # system (Dominican Republic, Puerto Rico) kept the 50 Hz default
+    st = _two_level_case()
+    validation.reduce_to_node_mesh(st)
+    eq = list(_lines(st).values())
+    assert eq and {ln.frequency_hz for ln in eq} == {60.0}
+    assert {ln.current_type for ln in eq} == {"AC"}
+
+
+def test_a_node_holding_two_frequencies_keeps_a_bus_for_each():
+    # A frequency converter station whose converter the data does not show
+    # (or two systems meeting in one cluster) falls in one node: one bus for
+    # both joined the 50 Hz and 60 Hz networks (Japan: east and west Honshu
+    # through 18 equivalent lines)
+    a50, a60 = _bus("a50", 0, 275.0), _bus("a60", 0, 275.0)
+    b50, b60 = _bus("b50", 1, 275.0, lat=21.5), _bus("b60", 1, 275.0, lat=21.5)
+    for b in (a50, b50):
+        b.frequency_hz = 50.0
+    st = _state([a50, a60, b50, b60],
+                [_line("L50", "a50", "b50", 275.0),
+                 _line("L60", "a60", "b60", 275.0)], [])
+    validation.reduce_to_node_mesh(st)
+    assert sorted(b.frequency_hz for b in st.buses.values()) == [
+        50.0, 50.0, 60.0, 60.0]
+    hz = {bid: b.frequency_hz for bid, b in st.buses.items()}
+    for ln in _lines(st).values():
+        assert hz[ln.from_bus] == hz[ln.to_bus] == ln.frequency_hz
