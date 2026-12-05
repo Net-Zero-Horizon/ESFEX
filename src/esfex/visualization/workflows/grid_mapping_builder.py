@@ -49,6 +49,7 @@ from esfex.visualization.data.gui_model import (
 from esfex.visualization.i18n import tr as _tr  # ``tr`` names transformers here
 from esfex.visualization.workflows.grid_mapping_fetchers import (
     GridFeature,
+    split_multi_voltage_lines,
     stated_frequencies_hz,
     stated_frequency_hz,
 )
@@ -534,6 +535,19 @@ def build_grid_from_features(
                 "grid_builder.report_min_gen_dropped", count=n_dropped,
                 mw=f"{min_capacity_mw:g}"))
     lines = [f for f in active if f.feature_type == "line"]
+    # A way tagged with several voltages carries a circuit set at each (Puerto
+    # Rico: 18 ways of 115 and 230 kV): one line per voltage, with its share
+    # of the circuits, as PyPSA-Eur's OSM cleaning splits them. It used to be
+    # one line at the highest voltage, and the other level lost its circuits.
+    n_ways = len(lines)
+    lines = split_multi_voltage_lines(lines, min_voltage_kv)
+    n_split = sum(1 for f in active if f.feature_type == "line"
+                  and f.source == "osm"
+                  and ";" in str((f.raw_tags or {}).get("voltage", "")))
+    if n_split:
+        result.warnings.append(_tr(
+            "grid_builder.report_lines_multi_voltage", count=n_split,
+            lines=len(lines) - n_ways + n_split))
     # The network is built from the lines whose voltage the data states. A
     # line without one is left out, as PyPSA-Eur and PyPSA-Earth do: it has no
     # level to be built at. These are the OSM ways without a voltage tag,
