@@ -417,6 +417,19 @@ class TestSensitivityEngineInit:
         assert prob["bounds"] == []
 
 
+def _salib_sample(mock_sobol_sample):
+    """``sys.modules`` entries that stand in for ``SALib.sample.sobol``.
+
+    The engine does ``from SALib.sample import sobol``. Once another test has
+    imported the real submodule, that reads the ``sobol`` attribute of the real
+    ``SALib.sample`` package and skips ``sys.modules["SALib.sample.sobol"]``, so
+    the package is replaced too (as the ``SALib.analyze`` mocks do).
+    """
+    parent = MagicMock()
+    parent.sobol = mock_sobol_sample
+    return {"SALib.sample": parent, "SALib.sample.sobol": mock_sobol_sample}
+
+
 # ---------------------------------------------------------------------------
 # SensitivityEngine.generate_samples
 # ---------------------------------------------------------------------------
@@ -436,7 +449,7 @@ class TestGenerateSamples:
         mock_sobol_sample = MagicMock()
         mock_sobol_sample.sample.return_value = mock_array
 
-        with patch.dict("sys.modules", {"SALib.sample.sobol": mock_sobol_sample}):
+        with patch.dict("sys.modules", _salib_sample(mock_sobol_sample)):
             result = engine.generate_samples()
 
         mock_sobol_sample.sample.assert_called_once()
@@ -456,7 +469,7 @@ class TestGenerateSamples:
         mock_sobol_sample = MagicMock()
         mock_sobol_sample.sample.return_value = mock_array
 
-        with patch.dict("sys.modules", {"SALib.sample.sobol": mock_sobol_sample}):
+        with patch.dict("sys.modules", _salib_sample(mock_sobol_sample)):
             result = engine.generate_samples()
 
         assert result.shape == (n_eval, 3)
@@ -1431,7 +1444,7 @@ class TestRunLpAnalysis:
         mock_lp_parser.perturb_and_solve.return_value = {"cost": 100.0}
 
         with patch.dict("sys.modules", {
-            "SALib.sample.sobol": mock_sobol_sample,
+            **_salib_sample(mock_sobol_sample),
             "SALib.analyze": mock_salib_analyze,
             "SALib.analyze.sobol": mock_sobol,
             "esfex.sensitivity.lp_parser": mock_lp_parser,
@@ -1495,7 +1508,7 @@ class TestRunConfigAnalysis:
 
         # Return the unmodified base_config to avoid numpy float serialization issues
         with patch.dict("sys.modules", {
-                 "SALib.sample.sobol": mock_sobol_sample,
+                 **_salib_sample(mock_sobol_sample),
                  "SALib.analyze": mock_salib_analyze,
                  "SALib.analyze.sobol": mock_sobol,
              }), \
@@ -1537,7 +1550,7 @@ class TestRunConfigAnalysis:
             self._setup_mocks(1, 4, mock_si)
 
         with patch.dict("sys.modules", {
-                 "SALib.sample.sobol": mock_sobol_sample,
+                 **_salib_sample(mock_sobol_sample),
                  "SALib.analyze": mock_salib_analyze,
                  "SALib.analyze.sobol": mock_sobol,
              }), \
