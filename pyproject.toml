@@ -9,7 +9,7 @@ description = "ESFEX: Energy System Flexibility — Power System Optimization"
 readme = "README.md"
 # ESFEX code is Apache-2.0; the package also ships third-party JavaScript
 # libraries and data files under their own licences (REUSE.toml, DATA_SOURCES.md).
-license = "Apache-2.0 AND MIT AND BSD-2-Clause AND BSD-3-Clause AND ISC AND EPL-2.0 AND CC-BY-4.0 AND CC0-1.0 AND LicenseRef-NaturalEarth-PublicDomain AND LicenseRef-UNdata AND LicenseRef-StatCan-Open-Licence AND LicenseRef-US-Government-Public-Domain"
+license = "Apache-2.0 AND MIT AND BSD-2-Clause AND BSD-3-Clause AND ISC AND EPL-2.0 AND CC-BY-4.0 AND CC0-1.0 AND ODbL-1.0 AND LicenseRef-NaturalEarth-PublicDomain AND LicenseRef-UNdata AND LicenseRef-StatCan-Open-Licence AND LicenseRef-US-Government-Public-Domain"
 # Shipped in the sdist and in the wheel's metadata next to LICENSE: the
 # third-party licence texts (LICENSES/) and the data attributions.
 license-files = ["LICENSE", "LICENSES/*.txt", "DATA_SOURCES.md"]
