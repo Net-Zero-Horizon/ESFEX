@@ -121,6 +121,16 @@ Write the file as you go (append each finished asset), so work is not lost.
   is not recorded.
   The first extraction (2026-12) used one kind `cable` for both cable kinds;
   check 3 (`scripts/infrastructure_db/README.md`) gives those facts their kind.
+- `status` holds on the date of its source, in `valid_from` (the source's
+  publication date when the source gives no other). `under_construction`
+  only when the source says that works on site have begun (site
+  preparation, foundations, cable laying, installation). Before that the
+  asset is `planned`: announced, in permitting, approved, or with its
+  contracts awarded or a framework agreement signed. This is the line Global
+  Energy Monitor (pre-construction against construction) and the ENTSO-E
+  TYNDP draw. An asset's current status is the one of its latest source.
+  The first extraction counted contract awards as under construction;
+  `compare.py` applies this rule to them.
 
 At the end of the file add one line `{"unsourced": [...]}` listing the assets
 or values you found only on secondary sources, each as

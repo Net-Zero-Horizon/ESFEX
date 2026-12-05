@@ -34,9 +34,11 @@ the repository gives the attribution and the status of the quotes.
   472, Japan 24 and 276.
 - Check 1 verified 4,211 facts (89 %).
 - Check 2 read 3,478 facts blind: the 495 that check 1 did not verify, a
-  random sample of 200 that it did, and the other 2,783 that will ship. 3,303
-  agree with their source (95 %); 84 are ambiguous, 62 disagree, 23 are not
-  in their source and 6 sources could not be read. Not read blind: 740
+  random sample of 200 that it did, and the other 2,783 that will ship. 3,334
+  agree with their source (96 %), 34 of them only once the status rule of
+  `SPEC.md` counts a contract award as planned; 84 are ambiguous, 31
+  disagree, 23 are not in their source and 6 sources could not be read.
+  Not read blind: 740
   station facts that repeat their link's fact from the same source (the
   station takes the link's) and 488 operators and manufacturers (not in the
   first release).

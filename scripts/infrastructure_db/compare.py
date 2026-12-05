@@ -125,14 +125,40 @@ def verdict(f, b):
     return "agree" if same_company(v, w) or same_company(f.get("value_as_reported"), w) else "disagree"
 
 
+# Status rule (SPEC.md): under_construction only once works on site have
+# begun; a contract award, a permit or a framework agreement is planned (as
+# Global Energy Monitor and the ENTSO-E TYNDP count them). The extraction
+# stored awards as under_construction. These read the same source alike but
+# for the rule: the reader's planned stands. Facts where both said
+# under_construction although the source states only an award, read by a
+# reviewer in the reader's note:
+AWARD_ONLY = {
+    "europe:de-balwin1-wehrendorf:1": "source dated the day of the contract award; no works",
+    "rest_of_world:sa-saudi-egypt:9": "EPC contract award only, future tense",
+    "europe:nl-ijmuiden-ver-alpha:2": "contract award only; nothing on construction",
+}
+
+
+def status_rule(fid, f, b, vd):
+    """(verdict, value that ships) after the status rule."""
+    if f["parameter"] != "status":
+        return vd, f["value"]
+    if vd == "disagree" and f["value"] == "under_construction" and norm((b or {}).get("value")) == "planned":
+        return "agree_by_rule", "planned"
+    if vd == "agree" and f["value"] == "under_construction" and fid in AWARD_ONLY:
+        return "agree_by_rule", "planned"
+    return vd, f["value"]
+
+
 out = []
 for i, t in tasks.items():
     f, s1 = stored[i], step1[i]
     b = blind.get(i)
     vd = verdict(f, b) if b else "no_answer"
+    vd, ships = status_rule(i, f, b, vd)
     group = "sample" if i in sample else "step1_failed" if not step1[i]["auto_verified"] else "full_check"
     out.append({"id": i, "region": i.split(":")[0], "group": group, "parameter": f["parameter"],
-                "verdict": vd, "stored": f["value"], "blind": (b or {}).get("value"),
+                "verdict": vd, "stored": f["value"], "ships": ships, "blind": (b or {}).get("value"),
                 "blind_status": (b or {}).get("status"), "step1_quote": s1["quote_status"],
                 "step1_value": s1["value_status"], "url": t["url"],
                 "stored_quote": f.get("quote"), "blind_quote": (b or {}).get("quote"),
