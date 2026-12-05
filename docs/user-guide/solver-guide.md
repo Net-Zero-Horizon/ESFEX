@@ -66,7 +66,7 @@ solver:
 | `threads` | int | `4` | Threads for the solver. Ignored by GLPK, Clarabel, SCS and Ipopt; for SCIP it only affects concurrent mode. |
 | `time_limit` | int | `10800` | Maximum solve time per model, in seconds; `0` = no limit (every solver, every model: dispatch windows and master problems). Ignored by SCS. Benders also keeps its own caps with `0`: 300 s per subproblem day, and 600 s per master solve until a master reaches them without a plan (that master and the later ones then get `time_limit`). |
 | `gap` | float | `0.01` | MIP relative optimality gap (0.01 = 1%). Ignored for pure LP. Not passed to GLPK (set `mip_gap` in `options`). For Ipopt, the value is passed as its convergence tolerance `tol`. |
-| `verbose` | bool | `false` | Print the solver log. Overridden by `logging.console_level` (`basic` turns it off, `debug` turns it on) and by `esfex run -v`. |
+| `verbose` | bool | `false` | Print the solver log, at any `logging.console_level`. `esfex run -v` turns it on. |
 | `options` | dict | `{}` | Solver-specific options (see [Advanced Solver Options](#advanced-solver-options)) |
 
 ### CLI Override
@@ -442,7 +442,7 @@ solver:
 
 4. **Use appropriate tolerances**: The default tolerances (1e-7 for primal/dual, 1e-8 for barrier) are suitable for most models. Only tighten them if you observe solution quality issues.
 
-5. **Monitor solver output**: Enable `verbose: true` together with `logging.console_level: verbose` (or run with `esfex run -v`) for solver diagnostics. With the default `console_level: basic` the solver log is suppressed.
+5. **Monitor solver output**: Enable `verbose: true` (or run with `esfex run -v`) for solver diagnostics.
 
 ### Numerical Trouble in a Master Problem
 
@@ -557,8 +557,6 @@ Approximate memory requirements:
 ```yaml
 solver:
   verbose: true
-logging:
-  console_level: verbose   # with the default "basic" the solver log is suppressed
 ```
 
 Or run with `esfex run -c config.yaml -v`.

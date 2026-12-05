@@ -87,6 +87,35 @@ def test_switching_method_reevaluates_button(step):
     assert not step._btn_fetch_bld.isEnabled()
 
 
+def test_spatial_demand_has_no_button_of_its_own(step):
+    # Spatial demand runs by itself: the button and its bar belong to the
+    # footprint databases, inside their options
+    assert step._footprint_opts.isAncestorOf(step._btn_fetch_bld)
+    assert step._footprint_opts.isAncestorOf(step._bld_progress)
+
+
+def test_a_finished_forecast_splits_by_spatial_demand(step, monkeypatch):
+    import types
+    calls = []
+    monkeypatch.setattr(step, "_distribute_by_spatial_demand", lambda: calls.append(1))
+    _select(step, "spatial")
+    node = types.SimpleNamespace(name="N1", centroid_lat=0.0, centroid_lng=0.0)
+    result = types.SimpleNamespace(
+        peak_mw=[10.0], annual_gwh=[50.0], load_factor=[0.57],
+        total_peak_mw=10.0, total_annual_gwh=50.0, total_load_factor=0.57,
+        demand_source="ml_density", warnings=[], demand_multi_year=None,
+        cell_annual_mwh=[1.0], cell_lats=[0.0], cell_lons=[0.0])
+    step._populate_forecast_results(result, [node], 1)
+    assert calls == [1]
+    # A footprint database waits for its button
+    _select(step, "microsoft")
+    step._populate_forecast_results(result, [node], 1)
+    assert calls == [1]
+    # Back to spatial with a forecast: split again
+    _select(step, "spatial")
+    assert calls == [1, 1]
+
+
 # ── Unified 'Fetch and Forecast' button ─────────────────────────────────
 # The former 'Fetch WB + ERA5' and 'Forecast Demand' buttons were merged:
 # one click fetches the inputs and, once they arrive, runs the forecast.
@@ -125,7 +154,7 @@ def ready_step(step):
 
 
 def test_single_fetch_and_forecast_button(step):
-    assert step._btn_fetch_forecast.text() == "Fetch and Forecast"
+    assert step._btn_fetch_forecast.text() == "Forecast"
     assert step._btn_fetch_forecast.isEnabled()
     assert not hasattr(step, "_btn_fetch_data")
     assert not hasattr(step, "_btn_forecast")

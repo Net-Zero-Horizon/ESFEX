@@ -112,12 +112,21 @@ def test_year_system_holds_aged_units_builds_and_reduced_limits(tmp_path):
     assert bt.invest_max_capacity == [0.0, 760.0]
 
 
-def test_retired_builds_leave_the_fleet_but_still_count_against_the_limit(tmp_path):
+def test_retired_builds_leave_the_fleet_and_free_their_room(tmp_path):
+    """The limit is on the capacity in service, as GenX's Max_Cap_MW and
+    PyPSA-Eur's p_nom_max: a retired build no longer holds room under it
+    (it used to count for the whole horizon)."""
     orch = _two_systems(tmp_path)
     built = {"tech": {("A__gas_new", 0): np.array([20.0, 0.0])},
-             "bat_tech_power": {}, "bat_tech_capacity": {}}
-    year_sys, built_gens, _ = orch._prepare_system_for_myopic_year(25, built)   # lifetime 25
-    assert built_gens == []
+             "bat_tech_power": {("B__li", 0): np.array([0.0, 10.0])},
+             "bat_tech_capacity": {("B__li", 0): np.array([0.0, 40.0])}}
+    year_sys, built_gens, built_bats = orch._prepare_system_for_myopic_year(25, built)
+    assert built_gens == [] and built_bats == []      # lifetimes 25 and 15
+    assert year_sys.technologies["A__gas_new"].invest_max_power == [500.0, 0.0]
+    bt = year_sys.battery_technologies["B__li"]
+    assert bt.invest_max_power == [0.0, 200.0] and bt.invest_max_capacity == [0.0, 800.0]
+    # Still in service (age 24 < 25): it holds its room
+    year_sys, _, _ = orch._prepare_system_for_myopic_year(24, built)
     assert year_sys.technologies["A__gas_new"].invest_max_power == [480.0, 0.0]
 
 
@@ -132,6 +141,28 @@ def test_investments_accumulate_per_technology_node_and_build_year(tmp_path):
         ("B__gas_new", 0): [0.0, 30.0], ("B__gas_new", 1): [0.0, 5.0]}
     assert list(built["bat_tech_power"][("B__li", 0)]) == [0.0, 10.0]
     assert list(built["bat_tech_capacity"][("B__li", 0)]) == [0.0, 40.0]
+    assert built["transfer"] == {(0, 1): 5.0}
+
+
+def test_corridor_builds_count_each_corridor_once_and_scale_its_lines():
+    from types import SimpleNamespace
+
+    from esfex.runner import add_corridor_builds, corridor_builds
+
+    # Both directions of a corridor hold the same MW: counted once
+    assert corridor_builds({"transfer_investment_2_0": 4.0, "transfer_investment_0_2": 4.0,
+                            "transfer_investment_1_2": 1.0,
+                            "tech_investment_power_0_0": 9.0}) == {(0, 2): 4.0, (1, 2): 1.0}
+    lines = [SimpleNamespace(from_bus=0, to_bus=2, capacity_mw=30.0),
+             SimpleNamespace(from_bus=2, to_bus=0, capacity_mw=10.0),
+             SimpleNamespace(from_bus=1, to_bus=2, capacity_mw=0.0)]
+    sysc = SimpleNamespace(buses=[], num_nodes=3, transmission_lines_geo=lines,
+                           nodes=SimpleNamespace(nodes_connections=[0.0] * 9))
+    add_corridor_builds(sysc, {(0, 2): 4.0, (1, 2): 1.0})
+    # In proportion to the lines' capacity; equally when they have none
+    assert [ln.capacity_mw for ln in lines] == pytest.approx([33.0, 11.0, 1.0])
+    conn = np.array(sysc.nodes.nodes_connections).reshape(3, 3)
+    assert conn[0, 2] == conn[2, 0] == 4.0 and conn[1, 2] == conn[2, 1] == 1.0
 
 
 def test_next_year_master_gets_the_built_fleet_and_the_dispatch_its_capacity(tmp_path):
@@ -180,6 +211,52 @@ def test_next_year_master_gets_the_built_fleet_and_the_dispatch_its_capacity(tmp
     assert list(caps[2025]["tech"][2]) == [0.0, 30.0]
     assert list(caps[2026]["tech"][2]) == pytest.approx([0.0, 29.85])
     assert set(caps[2026]["gen"]) == {1, 2}
+
+
+def test_next_year_master_has_the_lines_earlier_years_built(tmp_path):
+    """Lines a myopic year builds are existing capacity for the later years'
+    masters, which may add only what is left of the corridor's
+    transference_invest_max. The runner added them to the network only for
+    the dispatch, so every later master started from the original lines and
+    could build, and pay for, the same corridor again."""
+    orch = _two_systems(tmp_path)
+    base_conn = list(orch.master_system.nodes.nodes_connections)
+    captured = []
+
+    class FakeMaster:
+        def __init__(self, **kwargs):
+            captured.append(kwargs)
+
+        def build_model(self, **_):
+            pass
+
+        def solve(self):
+            return 1
+
+        def get_solution_values(self):
+            year = captured[-1]["years"][0]
+            first = len(captured) == 1
+            gens = {g + 1: np.zeros(2) for g in range(len(captured[-1]["system_config"].generators))}
+            return {
+                "solution": {year: {"transfer_investment": (
+                    {"transfer_investment_0_1": 5.0, "transfer_investment_1_0": 5.0}
+                    if first else {})}},
+                "cumulative_gen_capacity": {1: gens},
+                "re_penetration_by_year": [0.0],
+            }
+
+    demand = np.full((2 * HOURS_STD_YEAR, 2), 10.0)
+    with patch("esfex.bridge.adapters.MasterProblemAdapter", FakeMaster):
+        orch._solve_master_problem_myopic(
+            years_range=[2025, 2026], demand=demand[:HOURS_STD_YEAR],
+            hours=HOURS_STD_YEAR, num_nodes=2, total_demand=demand)
+
+    assert captured[0]["transfer_built"] == {}
+    assert captured[1]["transfer_built"] == {(0, 1): 5.0}
+    conn = captured[1]["system_config"].nodes.nodes_connections
+    assert conn[1] == base_conn[1] + 5.0 and conn[2] == base_conn[2] + 5.0
+    # The runner's own network gets the builds only for the dispatch
+    assert orch.master_system.nodes.nodes_connections == base_conn
 
 
 @pytest.mark.julia

@@ -962,12 +962,77 @@ def test_drop_isolated_components_drops_island():
         "x": _bus("x"),
     }
     lines = [_line("L1", "a", "b"), _line("L2", "b", "c")]
-    gens = {"g": _gen("g", bus="x")}
-    st = _state(buses=buses, transmission_lines=lines, generators=gens)
+    st = _state(buses=buses, transmission_lines=lines)
     counts = V.drop_isolated_components(st, min_buses=2, keep_largest=True)
     assert "x" not in st.buses
     assert counts["buses"] == 1
-    assert counts["generators"] == 1
+    assert counts["generators"] == 0 and counts["_moved"] == []
+
+
+class TestUnitsOfDroppedComponents:
+    """The plants and storage of a dropped component go to the nearest bus
+    the network keeps, at any distance; they are removed only when no bus is
+    kept."""
+
+    # a-b joined by a line (kept); x alone, 0.5 degrees north of b
+    def _st(self, **kw):
+        buses = {
+            "a": _bus("a", node=0, lat=18.0, lng=-77.0),
+            "b": _bus("b", node=1, lat=18.0, lng=-76.0),
+            "x": _bus("x", node=2, lat=18.5, lng=-76.0),
+        }
+        return _state(buses=buses, transmission_lines=[_line("L1", "a", "b")], **kw)
+
+    def test_a_plant_moves_to_the_nearest_kept_bus(self):
+        st = self._st(generators={"g": _gen("g", bus="x", node=2, rated=50.0)})
+        counts = V.drop_isolated_components(st, min_buses=2, keep_largest=True)
+        assert "x" not in st.buses
+        assert st.generators["g"].bus == "b" and st.generators["g"].node == 1
+        assert counts["generators"] == 0
+        assert counts["_moved"] == ["g (50.0 MW) → b (55.6 km)"]
+
+    def test_the_distance_runs_from_the_plant_when_it_has_a_position(self):
+        gen = _gen("g", bus="x", node=2, latitude=18.4, longitude=-76.9)
+        st = self._st(generators={"g": gen})
+        V.drop_isolated_components(st, min_buses=2, keep_largest=True)
+        assert st.generators["g"].bus == "a"
+
+    def test_storage_and_electrolyzers_move_too(self):
+        st = self._st(batteries={"s": _bat("s", bus="x", node=2)})
+        counts = V.drop_isolated_components(st, min_buses=2, keep_largest=True)
+        assert st.batteries["s"].bus == "b" and st.batteries["s"].node == 1
+        assert counts["batteries"] == 0 and len(counts["_moved"]) == 1
+
+    def test_a_unit_takes_the_frequency_of_its_new_bus(self):
+        st = self._st(generators={"g": _gen("g", bus="x", node=2, frequency_hz=50.0)})
+        st.buses["b"].frequency_hz = 60.0
+        V.drop_isolated_components(st, min_buses=2, keep_largest=True)
+        assert st.generators["g"].frequency_hz == 60.0
+
+    def test_among_the_levels_of_one_place_the_nearest_voltage_wins(self):
+        # b is a reduced node with 230 and 69 kV at one position
+        st = self._st(generators={"g": _gen("g", bus="x", node=2)})
+        st.buses["b"].voltage_kv = 230.0
+        st.buses["b69"] = _bus("b69", node=1, voltage=69.0, lat=18.0, lng=-76.0)
+        st.transformers = [_tr("T", "b", "b69")]
+        st.buses["x"].voltage_kv = 69.0
+        V.drop_isolated_components(st, min_buses=2, keep_largest=True)
+        assert st.generators["g"].bus == "b69"
+
+    def test_a_tie_between_two_levels_goes_to_the_higher(self):
+        st = self._st(generators={"g": _gen("g", bus="x", node=2)})
+        st.buses["b"].voltage_kv = 230.0
+        st.buses["b69"] = _bus("b69", node=1, voltage=69.0, lat=18.0, lng=-76.0)
+        st.transformers = [_tr("T", "b", "b69")]
+        st.buses["x"].voltage_kv = 149.5
+        V.drop_isolated_components(st, min_buses=2, keep_largest=True)
+        assert st.generators["g"].bus == "b"
+
+    def test_units_are_removed_when_no_bus_is_kept(self):
+        st = _state(buses={"x": _bus("x")}, generators={"g": _gen("g", bus="x")})
+        counts = V.drop_isolated_components(st, min_buses=2, keep_largest=False)
+        assert not st.buses and not st.generators
+        assert counts["generators"] == 1 and counts["_moved"] == []
 
 
 def test_drop_isolated_components_keep_largest_no_drop():

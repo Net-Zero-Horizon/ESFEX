@@ -255,15 +255,17 @@ import Ipopt
 
     @testset "_compute_year_target" begin
         f = ESFEX._compute_year_target
-        # First year always returns the initial penetration.
-        @test f(1, 5, 0.2, 0.8, 0.0, 1.0, 0.0) == 0.2
-        # Single-year horizon (reached only when y_idx != 1) jumps to target.
-        @test f(2, 1, 0.2, 0.8, 0.0, 1.0, 0.0) == 0.8
-        # Unconstrained linear interpolation: midpoint of 0.2 -> 0.8 over 5y.
-        @test f(3, 5, 0.2, 0.8, 0.0, 1.0, 0.35) ≈ 0.5
-        # Minimum-increment floor binds (raw step 0.05 < min 0.2).
+        # The initial share is year 0: year 1 is one step along the path
+        # (it used to be the initial share itself, while the RE-3 floor and
+        # growth cap already counted the initial share as year 0)
+        @test f(1, 5, 0.2, 0.8, 0.0, 1.0, 0.2) ≈ 0.32
+        # A one-year horizon reaches the target
+        @test f(1, 1, 0.2, 0.8, 0.0, 1.0, 0.2) ≈ 0.8
+        # Unconstrained linear interpolation: year 3 of 5 from 0.2 to 0.8
+        @test f(3, 5, 0.2, 0.8, 0.0, 1.0, 0.44) ≈ 0.56
+        # Minimum-increment floor binds (raw step 0.11 < min 0.2).
         @test f(3, 5, 0.2, 0.8, 0.2, 1.0, 0.45) ≈ 0.65
-        # Maximum-increment cap binds (raw step 0.5 > max 0.1).
+        # Maximum-increment cap binds (raw step 0.56 > max 0.1).
         @test f(3, 5, 0.2, 0.8, 0.0, 0.1, 0.0) ≈ 0.1
     end
 
@@ -740,13 +742,14 @@ import Ipopt
             @test sum(value.(byname("op_y1_d1_lol_B["))) ≈ 0.0 atol = 1e-6
 
             # A myopic year's target comes from the horizon trajectory: the
-            # override replaces RE-1 (which gives year 1 its initial share).
+            # override replaces RE-1 (which takes a one-year horizon to its
+            # target).
             mk(ov) = MasterProblemInput(
                 years = [2025], network = net, generators = [gas],
                 batteries = BatteryConfig[], base_demand = fill(100.0, H, 1),
                 target_re_penetration = 0.8, initial_re_penetration = 0.1,
                 re_target_override = ov)
-            @test calculate_target_ratios(mk(Dict{Tuple{Int,Int},Float64}()))[(1, 1)] ≈ 0.1
+            @test calculate_target_ratios(mk(Dict{Tuple{Int,Int},Float64}()))[(1, 1)] ≈ 0.8
             @test calculate_target_ratios(mk(Dict((1, 1) => 0.42)))[(1, 1)] ≈ 0.42
         end
 
@@ -772,7 +775,7 @@ import Ipopt
                     target_re_penetration = 0.0, initial_re_penetration = init,
                     min_re_increment = lo, max_re_increment = hi,
                     representative_days_per_year = 1, min_day_separation = 1,
-                    # RE-1 off (its year 1 is the initial share): the floor alone
+                    # RE-1 off: the floor alone
                     re_target_override = Dict((1, y) => 0.0 for y in eachindex(years)),
                     loss_of_load_penalty = 10.0, verbose = false)
                 model, mvars, _ = create_master_problem(inp; use_representative_days = true)
@@ -799,13 +802,14 @@ import Ipopt
             @test ESFEX.re_increment_floor(0.8, 0.15, 1) ≈ 0.95
             @test ESFEX.re_increment_floor(0.8, 0.15, 2) == 1.0
             @test ESFEX.re_increment_floor(1.2, 0.01, 0) == 1.0
-            # The RE-1 path never asks for more than 100 %
+            # The RE-1 path never asks for more than 100 % (year 0 is the
+            # initial 0.6; the minimum step 0.3 takes year 1 to 0.9)
             mk2(init) = MasterProblemInput(
                 years = [2025, 2026, 2027], network = net, generators = [gas],
                 batteries = BatteryConfig[], base_demand = fill(100.0, H, 1),
                 target_re_penetration = 1.0, initial_re_penetration = init,
                 min_re_increment = 0.3, max_re_increment = 1.0)
-            @test [calculate_target_ratios(mk2(0.6))[(1, y)] for y in 1:3] ≈ [0.6, 0.9, 1.0]
+            @test [calculate_target_ratios(mk2(0.6))[(1, y)] for y in 1:3] ≈ [0.9, 1.0, 1.0]
 
             # A Benders master that fails (a candidate whose build limit is
             # below 0) writes its LP only into debug_lp_dir; it used to go to
@@ -1931,6 +1935,79 @@ import Ipopt
             @test ESFEX.with_loss_model(t, 0, 100.0).pwl_losses === nothing
         end
 
+        @testset "loss segments placed by error tolerance" begin
+            # r p² with r = 1e-3 /MW (R = 0.1 p.u. on 100 MVA), 200 MW line:
+            # at 0.01 MW the first secant ends at 2√(0.01/1e-3) = 6.32 MW and
+            # each secant lies within the tolerance of the curve (equal widths)
+            # or within 10 % of it (widths growing with the flow)
+            r, fmax, tol = 1.0e-3, 200.0, 0.01
+            bp = ESFEX.loss_breakpoints(r, fmax, tol, 20)
+            @test bp[1] == 0.0 && bp[end] == fmax && issorted(bp)
+            @test bp[2] ≈ 2 * sqrt(tol / r)
+            @test bp[3] ≈ 2 * bp[2]                     # still at the absolute tolerance
+            curve(p) = r * p^2
+            for k in 1:length(bp) - 1
+                a, b = bp[k], bp[k + 1]
+                worst = r * (b - a)^2 / 4               # secant error at the middle
+                @test worst <= max(tol, 0.1 * curve((a + b) / 2)) * (1 + 1e-9) ||
+                      k == length(bp) - 1               # the last one stops at fmax
+            end
+            @test length(bp) - 1 == 7
+            # A line below the first breakpoint has one segment; the cap holds
+            @test ESFEX.loss_breakpoints(r, 5.0, tol, 20) == [0.0, 5.0]
+            capped = ESFEX.loss_breakpoints(r, fmax, tol, 3)
+            @test length(capped) == 4 && capped[end] == fmax
+
+            t = TransmissionDC(NetworkConfig(2, 2,
+                [BusData(1, 1, 220.0, 50.0, "AC", "slack", "mixed", 1.0),
+                 BusData(2, 2, 220.0, 50.0, "AC", "PQ", "load", 1.0)], [1, 2],
+                zeros(2, 2), zeros(2, 2), 100.0, 0.4, 220.0, 0.6, 1, [0.0, 0.0], [0.0, 0.0],
+                [TransmissionLineData("L12", 1, 2, 200.0, 0.2, 0.1, 0.0, 100.0, 220.0, 1, 50.0, "AC")],
+                TransformerData[], ACDCConverterData[], FrequencyConverterData[], 0.1))
+            pwl = ESFEX.with_loss_model(t, 20, 100.0; tolerance_mw = tol).pwl_losses
+            @test pwl.segment_widths[1] ≈ diff(bp)
+            @test issorted(pwl.slopes[1])
+            # Secants: exact at every breakpoint, the capacity included
+            @test sum(pwl.slopes[1] .* pwl.segment_widths[1]) ≈ curve(fmax)
+            @test pwl.num_segments == 7
+            # Without a tolerance: equal segments, as before (the master)
+            eq = ESFEX.with_loss_model(t, 3, 100.0).pwl_losses
+            @test eq.segment_widths[1] ≈ fill(fmax / 3, 3)
+
+            # 40 MW of load behind the line, the gas at the other end: the
+            # line loses r F² of its flow within 10 %
+            H = 2
+            gas = mkgen("Gas", "Non-renewable", "Gas", [300.0, 0.0], [3.0e-5, 0.0],
+                        ones(H, 2); nb = 2, H = H)
+            net = NetworkConfig(2, 2,
+                [BusData(1, 1, 220.0, 50.0, "AC", "slack", "mixed", 1.0),
+                 BusData(2, 2, 220.0, 50.0, "AC", "PQ", "load", 1.0)], [1, 2],
+                [0.0 200.0; 200.0 0.0], [0.0 100.0; 100.0 0.0],
+                100.0, 0.4, 220.0, 0.6, 1, [0.0, 0.0], [0.0, 0.0],
+                [TransmissionLineData("L12", 1, 2, 200.0, 0.2, 0.1, 0.0, 100.0, 220.0, 1, 50.0, "AC")],
+                TransformerData[], ACDCConverterData[], FrequencyConverterData[], 0.1)
+            function lost(tolerance, segments)
+                input = PowerSystemInput(
+                    name = "tol", year = 2025, network = net, generators = [gas],
+                    batteries = BatteryConfig[], demand = repeat([0.0 40.0], H, 1),
+                    temporal = TemporalConfig(H, 1, H, 0, H, H, 1, 1, 1),
+                    mode = "economic_dispatch", solver_name = "highs", verbose = false,
+                    pwl_loss_segments = segments, pwl_loss_tolerance_mw = tolerance)
+                model, vars = create_power_system(input)
+                optimize!(model)
+                @test string(termination_status(model)) == "OPTIMAL"
+                F = abs(value(vars.power_flow_by_line[1][1]))
+                return value(vars.line_losses[1][1]), F
+            end
+            loss, F = lost(tol, 20)
+            @test curve(F) - 1e-6 <= loss <= 1.1 * curve(F)
+            # Three equal segments of 66.7 MW: the first one's slope r·66.7
+            # loses r·66.7·F, 1.6 times r F² at about 41 MW
+            loss3, F3 = lost(0.0, 3)
+            @test loss3 ≈ r * (fmax / 3) * F3 rtol = 1e-6
+            @test loss3 > 1.5 * curve(F3)
+        end
+
         @testset "lines lose no more than the PWL loss of their flow" begin
             # 130 MW of PV at bus 1, 100 MW of load at bus 2, curtailment at
             # $20/MWh. The LP ran both flow directions (and the steep segments)
@@ -2085,6 +2162,26 @@ import Ipopt
             # barrier iterates and the solve ended NUMERICAL_ERROR (round 36)
             @test all(b -> !b.open_last &&
                            all(ESFEX.JuMP.has_upper_bound, vcat(b.dp, b.dn)), reg.blocks)
+            # With `pwl_loss_tolerance_mw` (what ESFEX passes), the master
+            # places its breakpoints by error tolerance, as the dispatch does
+            tinp = ESFEX.with_fields(inp; transmission_loss_segments = 20,
+                                     transmission_loss_tolerance_mw = 0.01)
+            tpwl = ESFEX.with_loss_model(ESFEX.TransmissionDC(net), 20, 100.0;
+                                         tolerance_mw = 0.01).pwl_losses
+            tm, _, _ = create_master_problem(tinp; use_representative_days = true)
+            tb = tm.ext[:pwl_loss_repair].blocks
+            @test length(tb) == 24
+            @test all(b -> b.widths ≈ tpwl.segment_widths[1], tb)
+            @test length(tpwl.segment_widths[1]) > 2
+            optimize!(tm)
+            @test string(termination_status(tm)) == "OPTIMAL"
+            r = tpwl.conductances[1] / 100.0
+            for b in tb
+                f = abs(value(b.pf))
+                exact = ESFEX.pwl_loss_value(b, f)
+                @test value(b.ploss) ≈ exact rtol = 0.02 atol = 1e-3
+                @test r * f^2 - 1e-9 <= exact <= 1.1 * r * f^2 + 0.01 + 1e-9
+            end
             w = ESFEX.with_loss_model(ESFEX.TransmissionDC(net), 2, 100.0).pwl_losses.segment_widths[1]
             xinp = ESFEX.with_fields(inp; network = ESFEX.with_fields(net;
                 transference_invest_max = [50.0, 50.0]))
@@ -2776,6 +2873,67 @@ import Ipopt
                 pv_spill = [50.0 * pv.availability[t, 1] - res.gen_output[1, 1, t] for t in 1:H]
                 @test value.(vars.curtailment[1, :]) ≈ pv_spill atol = 1e-6
             end
+        end
+
+        @testset "reservoir hydro is dispatchable with no on/off decision" begin
+            # 40 MW of hydro with 5 MW of inflow and a 10 MWh reservoir, half
+            # full: it never has the water for its 50 % minimum (20 MW). As a
+            # committed unit it could only stay off and spill its 20 MWh
+            # (a status that costs nothing was also a tie the branch and
+            # bound did not close: 590 s instead of 6 s for the Dominican
+            # Republic). It has no status: it generates what its water
+            # gives and holds reserve as a unit that is online.
+            @test !ESFEX.is_committed(ESFEX.with_fields(
+                mkgen("U", "Renewable", "Water", [10.0], [0.0], ones(1, 1); nb = 1, H = 1);
+                reservoir_capacity = [100.0]), 1)
+            @test ESFEX.is_committed(
+                mkgen("U", "Renewable", "Biomass", [10.0], [0.0], ones(1, 1); nb = 1, H = 1), 1)
+            bus = BusData(1, 1, 220.0, 50.0, "AC", "slack", "mixed", 1.0)
+            net = NetworkConfig(1, 1, [bus], [1], zeros(1, 1), zeros(1, 1),
+                                100.0, 0.4, 220.0, 0.5, 1, [0.0], [0.0],
+                                TransmissionLineData[], TransformerData[],
+                                ACDCConverterData[], FrequencyConverterData[], 0.1)
+            H = 4
+            hydro = ESFEX.with_fields(
+                mkgen("Hydro", "Renewable", "Water", [40.0], [0.0], ones(H, 1); nb = 1, H = H);
+                min_power = [0.5], start_up_cost = [1.0], reservable = true,
+                reservoir_capacity = [10.0], reservoir_initial_level = [0.5],
+                reservoir_min_level = [0.0], reservoir_max_level = [1.0],
+                reservoir_inflow = fill(5.0, H, 1), reservoir_turbine_efficiency = [1.0],
+                reservoir_evaporation_rate = [0.0], reservoir_pump_capacity = [0.0],
+                reservoir_pump_efficiency = [1.0], reservoir_spillage_allowed = true)
+            gas = ESFEX.with_fields(
+                mkgen("Gas", "Non-renewable", "Gas", [100.0], [5.0e-5], ones(H, 1);
+                      nb = 1, H = H);
+                min_power = [0.0], start_up_cost = [0.0], reservable = false)
+            input = PowerSystemInput(
+                name = "hydro", year = 2025, network = net, generators = [hydro, gas],
+                batteries = BatteryConfig[], demand = fill(30.0, H, 1),
+                temporal = TemporalConfig(H, 1, H, 0, H, H, 1, 1, 1),
+                reserve_static_requirement = Dict(1 => 10.0),
+                reserve_static_default_ratio = 0.0, loss_of_reserve_static = 1.0,
+                loss_of_load_penalty = 100.0, curtailment_cost = 1.0e-6,
+                mode = "unit_commitment", solver_name = "highs", verbose = false)
+            model, vars = create_power_system(input)
+            optimize!(model)
+            @test string(termination_status(model)) == "OPTIMAL"
+            res = extract_solution(model, vars, input)
+            # Only gas has a status and start-ups
+            @test count(v -> startswith(name(v), "gen_status"), all_variables(model)) == H
+            @test count(v -> startswith(name(v), "gen_startup"), all_variables(model)) == H
+            @test all(iszero, res.gen_status[1, 1, :]) && all(iszero, res.gen_startup[1, 1, :])
+            # All its water is generated, below the minimum of a committed
+            # unit: the 20 MWh of inflow and the 5 % the level may end below
+            # its start (soc_end_tolerance, 0.25 MWh)
+            out = res.gen_output[1, 1, :]
+            @test sum(out) ≈ 20.0 + 5.0 * input.soc_end_tolerance atol = 1e-6
+            @test input.soc_end_tolerance < 0.5
+            @test maximum(out) < 20.0 - 1e-6
+            @test sum(value.(vars.reservoir_spillage[1, 1, :])) ≈ 0.0 atol = 1e-6
+            # Its headroom covers the reserve (gas is not reservable), and
+            # its start-up cost is never paid
+            @test sum(value.(vars.reserve_static_loss)) ≈ 0.0 atol = 1e-6
+            @test res.cost_breakdown.startup_cost ≈ 0.0 atol = 1e-9
         end
 
         @testset "min up/down times are hours, not steps" begin
@@ -4739,6 +4897,65 @@ import Ipopt
             @test res.total_investment_by_year[1] ≈ 40.0 * 2.0e-4 rtol = 1e-6
         end
 
+        @testset "a corridor gains at most transference_invest_max over the horizon" begin
+            # The load bus wants 40 MW more than its 10 MW line. The limit
+            # (30 MW) bounded each year's build, not their sum, so the
+            # corridor could gain 30 MW every year.
+            buses = [BusData(1, 1, 220.0, 50.0, "AC", "slack", "mixed", 1.0),
+                     BusData(2, 2, 220.0, 50.0, "AC", "PQ", "mixed", 1.0)]
+            line = TransmissionLineData("l1", 1, 2, 10.0, 0.1, 0.0, 0.0, 100.0, 220.0,
+                                        1, 50.0, "AC")
+            net = NetworkConfig(2, 2, buses, [1, 2], [0 10.0; 10.0 0], zeros(2, 2),
+                100.0, 0.4, 220.0, 0.6, 1, [1.0e-4, 2.0e-4], [30.0, 30.0],
+                [line], TransformerData[], ACDCConverterData[], FrequencyConverterData[], 0.1)
+            gas = mkgen("Gas", "Non-renewable", "Gas", [100.0, 100.0], [1.0e-5, 1.0e-3],
+                        ones(H24, 2); nb = 2, H = H24)
+            mk(; years = [2025, 2026, 2027], kw...) = MasterProblemInput(;
+                years = years, network = net, generators = [gas],
+                batteries = BatteryConfig[],
+                base_demand = repeat(hcat(zeros(H24), fill(50.0, H24)), length(years), 1),
+                hours_per_year = fill(24, length(years)),
+                target_re_penetration = 0.0, initial_re_penetration = 0.0,
+                representative_days_per_year = 1, min_day_separation = 1,
+                transmission_loss_segments = 0, verbose = false, kw...)
+            m, v = master1(mk())
+            @test sum(value(v.transfer_investment[y][(1, 2)]) for y in 1:3) ≈ 30.0 rtol = 1e-6
+            @test constraint_by_name(m, "cumul_trans_1_2") !== nothing
+            # A myopic year after earlier years built 25 MW: 5 MW of room left
+            m1, v1 = master1(mk(years = [2027], transfer_built = Dict((1, 2) => 25.0)))
+            @test value(v1.transfer_investment[1][(1, 2)]) ≈ 5.0 rtol = 1e-6
+            @test ESFEX.transfer_invest_room(mk(transfer_built = Dict((2, 1) => 40.0)), 1, 2) == 0.0
+        end
+
+        @testset "build limits hold on the capacity in service" begin
+            # Sets of builds in service together (a build retires at age
+            # life_time); a set within the next one adds no row
+            @test ESFEX.in_service_build_sets([1, 2, 3, 4], 2) == [[1, 2], [2, 3], [3, 4]]
+            @test ESFEX.in_service_build_sets([1, 2, 3, 4], 10) == [[1, 2, 3, 4]]
+            @test ESFEX.in_service_build_sets([1, 3], 0) == [[1, 3]]
+            # A cheap technology of 2-year life, at most 30 MW, against dear
+            # gas: the year-1 build retires in year 3 and frees its room, so
+            # year 3 builds 30 MW again. The limit counted every build of the
+            # horizon, retired or not (GenX and PyPSA-Eur free the room).
+            gas = mkgen("Gas", "Non-renewable", "Gas", [100.0], [1.0e-3], ones(H24, 1);
+                        nb = 1, H = H24)
+            o = [0.0]
+            cheap = TechnologyConfig("Cheap", "Non-renewable", "Gas", [1.0e-4], [30.0],
+                ones(H24, 1), [1.0], [1.0], [1.0], [1.0], o, o, o, [1.0e-6], o, o, o, o,
+                [2.0], o, o, 50.0, "AC", false, [1.0])
+            inp = MasterProblemInput(years = collect(2025:2028), network = net1,
+                generators = [gas], batteries = BatteryConfig[], technologies = [cheap],
+                base_demand = fill(30.0, H24 * 4, 1), hours_per_year = fill(24, 4),
+                target_re_penetration = 0.0, initial_re_penetration = 0.0,
+                representative_days_per_year = 1, min_day_separation = 1,
+                reserve_margin = 0.0, reserve_static_default_ratio = 0.0, verbose = false)
+            m, v = master1(inp)
+            @test value(v.tech_investment[1][1][1]) ≈ 30.0 rtol = 1e-6
+            @test value(v.tech_investment[3][1][1]) ≈ 30.0 rtol = 1e-6
+            @test constraint_by_name(m, "cumul_tech_t1_b1_y2") !== nothing
+            @test constraint_by_name(m, "cumul_tech_t1_b1") !== nothing
+        end
+
         @testset "invest_cost_conventional and converter_invest_cost scale their own builds" begin
             # converter_invest_cost overwrote invest_cost_conventional, so
             # conventional technologies were priced with the converter one.
@@ -5271,6 +5488,33 @@ import Ipopt
             r = ESFEX.extract_master_solution(rm, rvars, bat_master([aged], spike))
             @test r.cumulative_bat_power[1][1][1] ≈ 20.0 * f
             @test r.cumulative_bat_capacity[1][1][1] ≈ 100.0 * f
+        end
+
+        @testset "master keeps the SOC within max_DoD, as the dispatch" begin
+            # soc_min = 1 − max_DoD. The master let a battery use its whole
+            # energy, from 0 to 100 %, while the dispatch keeps it above
+            # soc_min, so the master counted on energy the dispatch lacks.
+            # 30 MWh starting half full with soc_min 0.5: only the top
+            # 15 MWh can be used, 14.25 MW at the spike after losses.
+            half = ESFEX.with_fields(mkbat(cap = 30.0); soc_min = [0.5])
+            m, _ = master1(bat_master([half], spike; reserve_static_default_ratio = 0.0))
+            @test minimum(mvals(m, "op_y1_d1_bat_soc")) >= 15.0 - 1e-6
+            dch = only(v for v in all_variables(m) if name(v) == "op_y1_d1_bat_dch[1,1,13]")
+            @test value(dch) ≈ 15.0 * 0.95 rtol = 1e-6
+            _, dv, _ = bat_dispatch([half], spike; reserve_static_default_ratio = 0.0)
+            @test value(dv.bat_discharge[1, 1, 13]) ≈ 15.0 * 0.95 rtol = 1e-6
+
+            # A battery technology built for the 20 MW of the spike: with
+            # soc_min 0.5 it needs twice the energy, 2 × 20 / 0.95 MWh
+            o = [0.0]
+            li(smin) = BatteryTechnologyConfig("LiNew", [1.0e-4], [1.0e-5], [50.0], [200.0],
+                1.0, 8.0, [0.95], [0.95], o, [15.0], [0.5], [smin], [1.0], o, o, [1.0e-7],
+                false, "AC", o, [1.0], o, o, o, true, zeros(0, 1))
+            for (smin, energy) in ((0.0, 20.0 / 0.95), (0.5, 2 * 20.0 / 0.95))
+                bm, bv = master1(bat_master(BatteryConfig[], spike; btechs = [li(smin)],
+                                            reserve_static_default_ratio = 0.0))
+                @test value(bv.bat_tech_capacity_investment[1][1][1]) ≈ energy rtol = 1e-5
+            end
         end
 
         # A battery technology at d/yr, 1 h minimum (round 44)

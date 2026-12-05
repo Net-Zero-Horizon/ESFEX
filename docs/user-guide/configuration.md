@@ -530,8 +530,7 @@ There is no `initial_re_penetration` key: the starting RE share is always comput
       voltage_level_kv: 220.0            # kV, for lines without voltage_kv
       slack_bus: 0                       # unless a bus has bus_type: slack
       loss_model: pwl                    # none | linear | pwl
-      pwl_loss_segments: 3
-      pwl_loss_segments_master: 2
+      pwl_loss_tolerance_mw: 0.01        # MW, error of the loss segments (dispatch and master)
 ```
 
 `power_flow_mode` selects the network formulation; there is no `dc_power_flow.enabled` switch and no transport model. In DC-OPF, flows follow `P_ij = (θ_i − θ_j) / x_ij` on the bus network. `max_angle_diff_deg` applies to the AC-OPF formulations only. `ac_power_flow` holds the AC check and AC-OPF parameters ([ACPowerFlowConfig](../reference/config-reference.md#acpowerflowconfig)). See [DC Power Flow](../formulation/dc-power-flow.md) and [AC Power Flow](../formulation/ac-power-flow.md).

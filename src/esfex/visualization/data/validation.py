@@ -13,6 +13,7 @@ from esfex.visualization.data.gui_model import (
     GuiInterSystemLink,
     GuiSystemState,
     RENEWABLE_FUELS,
+    is_dc,
 )
 from esfex.visualization.i18n import tr
 
@@ -2929,6 +2930,48 @@ def apply_topology_suggestion(
     return changed
 
 
+def _unit_mw(unit) -> float:
+    """Rated power of a generator, battery or electrolyzer, in MW."""
+    return float(getattr(unit, "rated_power", 0.0) or 0.0)
+
+
+def _nearest_kept_bus_finder(state, drop_buses: set):
+    """A function giving, for a unit on a dropped bus, the nearest bus that
+    stays and its distance in km (``None`` when no bus stays).
+
+    The distance runs from the unit's own position, or from its bus when the
+    unit has none. Kept buses at the same distance (to the metre) are the
+    levels of one place: the voltage nearest the unit's bus wins, the higher
+    on a tie. A unit goes to an AC bus: a DC bus is a point of a link.
+    """
+    import numpy as np
+
+    kept = [(bid, b) for bid, b in state.buses.items()
+            if bid not in drop_buses and not is_dc(b)]
+    if not kept:
+        return lambda unit: None
+    lat = np.radians([float(b.latitude or 0.0) for _, b in kept])
+    lng = np.radians([float(b.longitude or 0.0) for _, b in kept])
+    kv = np.array([float(b.voltage_kv or 0.0) for _, b in kept])
+
+    def nearest(unit):
+        own = state.buses.get(getattr(unit, "bus", None))
+        u_lat = float(getattr(unit, "latitude", 0.0) or 0.0)
+        u_lng = float(getattr(unit, "longitude", 0.0) or 0.0)
+        if not (u_lat or u_lng) and own is not None:
+            u_lat, u_lng = float(own.latitude or 0.0), float(own.longitude or 0.0)
+        u_kv = float(own.voltage_kv or 0.0) if own is not None else 0.0
+        p1, l1 = np.radians(u_lat), np.radians(u_lng)
+        a = (np.sin((lat - p1) / 2) ** 2
+             + np.cos(p1) * np.cos(lat) * np.sin((lng - l1) / 2) ** 2)
+        km = 2 * 6371.0 * np.arcsin(np.sqrt(np.clip(a, 0.0, 1.0)))
+        here = np.flatnonzero(np.round(km, 3) == np.round(km.min(), 3))
+        best = min(here, key=lambda i: (abs(kv[i] - u_kv), -kv[i]))
+        return kept[best][0], float(km[best])
+
+    return nearest
+
+
 def drop_isolated_components(
     state,
     min_buses: int = 2,
@@ -2947,18 +2990,29 @@ def drop_isolated_components(
         island grid (e.g. an actual physical island) isn't deleted by
         accident if the whole network is small.
       * Components with fewer than ``min_buses`` buses are dropped in
-        full. Equipment anchored at dropped buses is removed too.
+        full.
+      * The generators, batteries and electrolyzers of a dropped component
+        move to the nearest bus the network keeps, at any distance: the
+        plant exists, the data lacks its connection. PyPSA-Eur and
+        PyPSA-Earth likewise give every plant to the nearest bus of the
+        network they keep. Among kept buses at one place (the levels of a
+        reduced node) the unit takes the voltage nearest its own, the higher
+        on a tie, as a level off the network does in
+        :func:`reduce_to_node_mesh`. Units are removed only when no bus is
+        kept.
       * ``min_buses=1`` drops only zero-edge orphans; ``2`` drops
         single-bus islands; raise to be more aggressive.
 
     Returns a dict with counts: ``{"buses", "lines", "transformers",
-    "converters", "generators", "batteries", "electrolyzers"}``.
+    "converters", "generators", "batteries", "electrolyzers"}`` (units
+    removed), and ``"_moved"``: one text per unit moved,
+    ``"name (MW) → bus (km)"``.
     """
     counts = {
         "buses": 0, "lines": 0, "transformers": 0, "converters": 0,
         "generators": 0, "batteries": 0, "electrolyzers": 0,
         "_components_total": 0, "_components_dropped": 0,
-        "_largest_size": 0, "_top_sizes": [],
+        "_largest_size": 0, "_top_sizes": [], "_moved": [],
     }
     if not state.buses:
         return counts
@@ -2992,27 +3046,32 @@ def drop_isolated_components(
     if not drop_buses:
         return counts
 
-    # Equipment first (so the bus removal helper doesn't try to
-    # re-anchor them onto a sibling that's also being deleted).
-    for gid in [
-        g for g, gen in state.generators.items()
-        if gen.bus in drop_buses
-    ]:
-        state.generators.pop(gid, None)
-        counts["generators"] += 1
-    for bid_eq in [
-        b for b, bat in state.batteries.items()
-        if bat.bus in drop_buses
-    ]:
-        state.batteries.pop(bid_eq, None)
-        counts["batteries"] += 1
-    if hasattr(state, "electrolyzers"):
-        for eid in [
-            e for e, el in state.electrolyzers.items()
-            if getattr(el, "bus", None) in drop_buses
-        ]:
-            state.electrolyzers.pop(eid, None)
-            counts["electrolyzers"] += 1
+    # Equipment first: it moves to the network that stays (see the
+    # docstring), before the buses it stands on go.
+    nearest_kept = _nearest_kept_bus_finder(state, drop_buses)
+    for key, units in (("generators", state.generators),
+                       ("batteries", state.batteries),
+                       ("electrolyzers", getattr(state, "electrolyzers", None))):
+        if not units:
+            continue
+        for uid in [u for u, unit in units.items()
+                    if getattr(unit, "bus", None) in drop_buses]:
+            unit = units[uid]
+            target = nearest_kept(unit)
+            if target is None:
+                units.pop(uid, None)
+                counts[key] += 1
+                continue
+            bid, km = target
+            bus = state.buses[bid]
+            unit.bus = bid
+            if hasattr(unit, "node"):
+                unit.node = bus.parent_node
+            if hasattr(unit, "frequency_hz") and bus.frequency_hz:
+                unit.frequency_hz = bus.frequency_hz
+            label = getattr(unit, "name", "") or uid
+            counts["_moved"].append(
+                f"{label} ({_unit_mw(unit):,.1f} MW) → {bus.name or bid} ({km:.1f} km)")
 
     # Lines touching the dropped subgraph
     n_lines_before = len(state.transmission_lines)
@@ -5195,6 +5254,14 @@ def reduce_to_node_mesh(state: GuiSystemState) -> int:
     result is a genuine mesh (not a hub-and-spoke star) and preserves the
     network's transfer capability by construction.
 
+    Direct current stays apart from the AC side: a DC bus stays a bus, which
+    no transformer and no AC line reaches, and the converters keep joining
+    the two sides. A chain of DC lines becomes one line between its end
+    points, as PyPSA's ``simplify_links`` folds a multi-node link: a DC bus
+    without a converter that two DC lines meet at (a cable landing) is taken
+    out, and the line through it carries the smallest capacity of its parts
+    over their summed length and impedance.
+
     Mutates ``state`` in place; returns the reduced-bus count.
     """
     from collections import defaultdict
@@ -5211,14 +5278,31 @@ def reduce_to_node_mesh(state: GuiSystemState) -> int:
 
     node_of = {bid: b.parent_node for bid, b in B.items()}
 
+    # Where each node delivers demand, before its substations become one bus:
+    # the demand forecast gives each place to the nearest of these points, so
+    # the node keeps the area of the substations it absorbs (PyPSA dissolves
+    # the regions of the buses a cluster takes in the same way). A node that
+    # was reduced before keeps the points of its first reduction.
+    from esfex.visualization.workflows.grid_mapping_quality import (
+        node_delivery_points,
+    )
+    points = node_delivery_points(state)
+    for nd in nodes:
+        if not getattr(nd, "delivery_points", None):
+            nd.delivery_points = list(points.get(nd.index, ()))
+
+    # AC and DC buses are reduced apart (the bus states the current type)
+    dc_ids = {bid for bid, b in B.items() if is_dc(b)}
     buses_of_node: dict[int, list] = defaultdict(list)
+    dc_of_node: dict[int, list] = defaultdict(list)
     for b in B.values():
-        buses_of_node[b.parent_node].append(b)
+        (dc_of_node if b.bus_id in dc_ids else buses_of_node)[
+            b.parent_node].append(b)
 
     # ── What the reduction collapses together ─────────────────────────
     # One bus per node is the rule, EXCEPT where a converter sits *inside* a
     # node. A back-to-back converter (frequency or AC/DC) is co-located by
-    # construction — ``_create_converter`` places its two ends ~33 m apart —
+    # construction — its two ends are drawn a few metres apart —
     # so both ends always fall in the same cluster. Collapsing the node to a
     # single bus therefore turned every such converter into a self-loop and
     # deleted it, taking with it the electrical boundary it represents:
@@ -5240,16 +5324,32 @@ def reduce_to_node_mesh(state: GuiSystemState) -> int:
         if getattr(c, "from_bus", None) in node_of
         and getattr(c, "to_bus", None) in node_of
         and node_of[c.from_bus] == node_of[c.to_bus]
+        # a converter to a DC bus separates nothing on the AC side
+        and c.from_bus not in dc_ids and c.to_bus not in dc_ids
     }
+    # A node holding AC buses of two frequencies is split as well: its 50 Hz
+    # and 60 Hz buses are two networks (a converter station the data gives
+    # without its converter, or two systems meeting in one cluster), and
+    # one bus for both joined them.
+    def _hz(b) -> float:
+        return float(getattr(b, "frequency_hz", 0.0) or 0.0)
+
+    for i, nb in buses_of_node.items():
+        if len({_hz(b) for b in nb} - {0.0}) > 1:
+            split_nodes.add(i)
 
     # AC adjacency inside each node (lines and transformers; converters are
-    # deliberately not edges, they are the separators being preserved).
+    # deliberately not edges, they are the separators being preserved), and
+    # only between buses of one frequency.
     adj_in: dict[str, set] = {bid: set() for bid in B}
     for br in list(state.transmission_lines) + list(state.transformers):
         if getattr(br, "decorative", False):
             continue
         u, v = getattr(br, "from_bus", None), getattr(br, "to_bus", None)
-        if u in B and v in B and u != v and node_of[u] == node_of[v]:
+        if (u in B and v in B and u != v and node_of[u] == node_of[v]
+                and u not in dc_ids and v not in dc_ids
+                and not (_hz(B[u]) > 0 and _hz(B[v]) > 0
+                         and abs(_hz(B[u]) - _hz(B[v])) > 0.5)):
             adj_in[u].add(v)
             adj_in[v].add(u)
 
@@ -5279,7 +5379,8 @@ def reduce_to_node_mesh(state: GuiSystemState) -> int:
             continue
         a, b = B.get(ln.from_bus), B.get(ln.to_bus)
         if (a is not None and b is not None and (a.voltage_kv or 0) > 0
-                and float(a.voltage_kv) == float(b.voltage_kv or 0)):
+                and float(a.voltage_kv) == float(b.voltage_kv or 0)
+                and a.bus_id not in dc_ids and b.bus_id not in dc_ids):
             line_kv.add(float(a.voltage_kv))
 
     def _kept(b) -> Optional[float]:
@@ -5388,12 +5489,24 @@ def reduce_to_node_mesh(state: GuiSystemState) -> int:
             grp_freq.append(freq)
             for b in members:
                 group_of[b.bus_id] = g
+    # Direct current: each DC bus stays a bus of its own (the chains they
+    # form are folded below). They take no part in the levels above.
+    grp_dc: list[bool] = [False] * len(group_members)
+    for i in range(NN):
+        for b in dc_of_node.get(i, ()):
+            group_of[b.bus_id] = len(group_members)
+            group_members.append([b])
+            group_node.append(i)
+            grp_v.append(float(b.voltage_kv or 0.0))
+            grp_freq.append(getattr(b, "frequency_hz", 50.0) or 50.0)
+            grp_dc.append(True)
     NG = len(group_members)
 
     # Cross-boundary lines and transformers per reduced-bus pair; combined in
     # parallel once the reduced buses (and the distance between them) exist.
     crossing: dict[tuple[int, int], list] = defaultdict(list)
     tr_crossing: dict[tuple[int, int], list] = defaultdict(list)
+    dc_crossing: dict[tuple[int, int], list] = defaultdict(list)
     for is_line, brs in ((True, state.transmission_lines),
                          (False, state.transformers)):
         for br in brs:
@@ -5402,18 +5515,62 @@ def reduce_to_node_mesh(state: GuiSystemState) -> int:
             gi, gj = group_of.get(br.from_bus), group_of.get(br.to_bus)
             if gi is None or gj is None or gi == gj:
                 continue
+            # Only a converter joins the AC and the DC side; a DC line
+            # between two DC buses is folded with its chain below.
+            if grp_dc[gi] or grp_dc[gj]:
+                if is_line and grp_dc[gi] and grp_dc[gj]:
+                    dc_crossing[(min(gi, gj), max(gi, gj))].append(br)
+                continue
             # Between two voltage levels a transformer stays a transformer.
             if not is_line and grp_v[gi] != grp_v[gj]:
                 tr_crossing[(min(gi, gj), max(gi, gj))].append(br)
             else:
                 crossing[(min(gi, gj), max(gi, gj))].append((is_line, br))
 
+    # Each chain of DC lines is one line between its end points: a DC bus
+    # with no converter and no unit that exactly two DC lines meet at is
+    # folded into the line that passes it. ``dc_paths`` gives, per pair of
+    # end points, the DC buses the line runs through, ends included.
+    stays = {group_of[bid]
+             for c in _all_converters()
+             for bid in (getattr(c, "from_bus", None), getattr(c, "to_bus", None))
+             if bid in group_of}
+    stays |= {group_of[u.bus]
+              for coll in ("generators", "batteries", "electrolyzers")
+              for u in (getattr(state, coll, None) or {}).values()
+              if getattr(u, "bus", None) in group_of}
+    dc_paths: dict[tuple[int, int], list[int]] = {
+        pair: list(pair) for pair in dc_crossing}
+    folded: set[int] = set()
+    changed = True
+    while changed:
+        changed = False
+        for m in range(NG):
+            if not grp_dc[m] or m in stays or m in folded:
+                continue
+            through = [pair for pair in dc_paths if m in pair]
+            if len(through) != 2:
+                continue
+            first, second = (dc_paths[pair] for pair in through)
+            first = first if first[-1] == m else first[::-1]
+            second = second if second[0] == m else second[::-1]
+            a, b = first[0], second[-1]
+            if a == b or (min(a, b), max(a, b)) in dc_paths:
+                continue
+            for pair in through:
+                del dc_paths[pair]
+            path = first + second[1:]
+            dc_paths[(min(a, b), max(a, b))] = path if a < b else path[::-1]
+            folded.add(m)
+            changed = True
+
     # One reduced bus per group. The node's demand is shared between its
     # groups in proportion to the demand its member buses already carried, so
     # a split node does not duplicate or lose load.
     groups_of_node: dict[int, list[int]] = defaultdict(list)
     for g, i in enumerate(group_node):
-        groups_of_node[i].append(g)
+        if g not in folded:
+            groups_of_node[i].append(g)
     grp_bus_id: list[str] = [""] * NG
     for i, gs in groups_of_node.items():
         for k, g in enumerate(gs):
@@ -5424,41 +5581,50 @@ def reduce_to_node_mesh(state: GuiSystemState) -> int:
     # at its first group's position, so the node reads as one substation (the
     # single-line diagram groups buses by site) with its transformers inside.
     grp_pos: list[tuple[float, float]] = [(0.0, 0.0)] * NG
-    for i, gs in groups_of_node.items():
+    for g, i in enumerate(group_node):
         nd = nodes[i]
-        for g in gs:
-            pts = [(b.latitude, b.longitude) for b in group_members[g]
-                   if b.latitude or b.longitude]
-            grp_pos[g] = ((sum(p[0] for p in pts) / len(pts),
-                           sum(p[1] for p in pts) / len(pts)) if pts
-                          else (nd.centroid_lat, nd.centroid_lng))
+        pts = [(b.latitude, b.longitude) for b in group_members[g]
+               if b.latitude or b.longitude]
+        grp_pos[g] = ((sum(p[0] for p in pts) / len(pts),
+                       sum(p[1] for p in pts) / len(pts)) if pts
+                      else (nd.centroid_lat, nd.centroid_lng))
 
     new_buses: dict[str, GuiBus] = {}
     for i, gs in groups_of_node.items():
         nd = nodes[i]
+        # Demand is on the AC side
         weights = [
+            0.0 if grp_dc[g] else
             sum(float(getattr(b, "demand_fraction", 0.0) or 0.0)
                 for b in group_members[g]) for g in gs
         ]
         total_w = sum(weights)
         if total_w <= 0:                       # no load anywhere → largest group
+            pool = ([k for k, g in enumerate(gs) if not grp_dc[g]]
+                    or list(range(len(gs))))
             weights = [0.0] * len(gs)
-            weights[max(range(len(gs)), key=lambda k: len(group_members[gs[k]]))] = 1.0
+            weights[max(pool, key=lambda k: len(group_members[gs[k]]))] = 1.0
             total_w = 1.0
         lat, lng = grp_pos[gs[0]]
         for k, g in enumerate(gs):
             share = weights[k] / total_w
             base = nd.name or f"node_{i}"
             tags = []
-            if len({grp_v[x] for x in gs}) > 1:
-                tags.append(f"{grp_v[g]:g} kV")
-            if grp_freq[g] != grp_freq[gs[0]]:
-                tags.append(f"{grp_freq[g]:.0f} Hz")
+            if grp_dc[g]:
+                same = [x for x in gs if grp_dc[x] and grp_v[x] == grp_v[g]]
+                tags.append(f"{grp_v[g]:g} kV DC" + (
+                    f" {same.index(g) + 1}" if len(same) > 1 else ""))
+            else:
+                if len({grp_v[x] for x in gs if not grp_dc[x]}) > 1:
+                    tags.append(f"{grp_v[g]:g} kV")
+                if grp_freq[g] != grp_freq[gs[0]]:
+                    tags.append(f"{grp_freq[g]:.0f} Hz")
             new_buses[grp_bus_id[g]] = GuiBus(
                 bus_id=grp_bus_id[g],
                 name=(nd.name or grp_bus_id[g]) if k == 0
                 else f"{base} ({', '.join(tags) or f'{grp_freq[g]:.0f} Hz'})",
                 parent_node=i, voltage_kv=grp_v[g], frequency_hz=grp_freq[g],
+                current_type="DC" if grp_dc[g] else "AC",
                 role="load" if share > 0 else "connection",
                 demand_fraction=share,
                 latitude=lat, longitude=lng)
@@ -5525,10 +5691,48 @@ def reduce_to_node_mesh(state: GuiSystemState) -> int:
             capacity_mw=cap, voltage_kv=v_eq, num_circuits=circuits,
             reactance_pu=xeq, resistance_pu=req, susceptance_pu=beq,
             length_km=length,
+            # The reduced buses' frequency, not the 50 Hz default
+            frequency_hz=bi.frequency_hz, current_type=bi.current_type,
             from_endpoint=EndpointRef("bus", grp_bus_id[gi]),
             to_endpoint=EndpointRef("bus", grp_bus_id[gj]),
             waypoints=[GeoPoint(bi.latitude, bi.longitude),
                        GeoPoint(bj.latitude, bj.longitude)]))
+
+    # Each chain of DC lines as one DC line between its end points: its
+    # parts in series (R, X and B summed, the smallest capacity and circuit
+    # count), each part being the parallel of the lines between two DC buses.
+    for (gi, gj), path in sorted(dc_paths.items()):
+        bi, bj = new_buses[grp_bus_id[gi]], new_buses[grp_bus_id[gj]]
+        req = xeq = beq = length = 0.0
+        caps, counts = [], []
+        for ga, gb in zip(path, path[1:]):
+            lines = dc_crossing[(min(ga, gb), max(ga, gb))]
+            dist = _haversine_km(*grp_pos[ga], *grp_pos[gb])
+            parts = [_branch_pu(True, br, dist, max(grp_v[ga], grp_v[gb]))
+                     for br in lines]
+            r, x, b = _parallel_equivalent([(r, x, b) for r, x, b, _, _ in parts])
+            # Its own length, where the lines state one
+            own = [float(br.length_km) for br in lines
+                   if float(getattr(br, "length_km", 0.0) or 0.0) > 0]
+            req, xeq, beq = req + r, xeq + x, beq + b
+            length += sum(own) / len(own) if own else dist
+            caps.append(sum(max(float(br.capacity_mw or 0.0), 0.0) for br in lines))
+            counts.append(max(1, sum(n for _, _, _, _, n in parts)))
+        new_lines.append(GuiTransmissionLine(
+            line_id=(f"eq_{grp_bus_id[gi].removeprefix('node_')}"
+                     f"_{grp_bus_id[gj].removeprefix('node_')}"),
+            from_bus=grp_bus_id[gi], to_bus=grp_bus_id[gj],
+            from_node=group_node[gi], to_node=group_node[gj],
+            capacity_mw=min(caps), voltage_kv=max(grp_v[gi], grp_v[gj]),
+            num_circuits=min(counts),
+            reactance_pu=xeq, resistance_pu=req, susceptance_pu=beq,
+            length_km=length,
+            frequency_hz=bi.frequency_hz, current_type="DC",
+            from_endpoint=EndpointRef("bus", grp_bus_id[gi]),
+            to_endpoint=EndpointRef("bus", grp_bus_id[gj]),
+            waypoints=([GeoPoint(bi.latitude, bi.longitude)]
+                       + [GeoPoint(*grp_pos[g]) for g in path[1:-1]]
+                       + [GeoPoint(bj.latitude, bj.longitude)])))
 
     # Move generation / storage onto the reduced bus of the group they sat in
     # (co-located with that group's demand → no stranding, and a unit behind a

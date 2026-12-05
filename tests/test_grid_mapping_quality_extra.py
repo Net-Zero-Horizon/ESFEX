@@ -88,44 +88,6 @@ def test_unknown_type_not_filtered():
     assert Q.is_feature_complete(feat("mystery"))
 
 
-# ── reason_incomplete ────────────────────────────────────────────────
-
-
-def test_reason_generator():
-    assert Q.reason_incomplete(feat("generator")) == "no capacity"
-    assert Q.reason_incomplete(feat("generator", capacity_mw=5)) == "no fuel/type"
-    assert Q.reason_incomplete(
-        feat("generator", capacity_mw=5, fuel="coal")) == ""
-
-
-def test_reason_battery():
-    assert Q.reason_incomplete(feat("battery")) == "no power or energy capacity"
-    assert Q.reason_incomplete(feat("battery", capacity_mw=1)) == ""
-
-
-def test_reason_line():
-    assert Q.reason_incomplete(feat("line")) == "no geometry"
-    coords = [(0.0, 0.0), (1.0, 1.0)]
-    # geometry present (even without voltage) → complete, no reason
-    assert Q.reason_incomplete(feat("line", line_coords=coords)) == ""
-    assert Q.reason_incomplete(
-        feat("line", line_coords=coords, voltage_kv=110)) == ""
-
-
-def test_reason_topology_never_incomplete():
-    # topology kept regardless of voltage → no reason string
-    assert Q.reason_incomplete(feat("transformer")) == ""
-    assert Q.reason_incomplete(feat("substation")) == ""
-    assert Q.reason_incomplete(feat("converter")) == ""
-
-
-def test_reason_fuel_entry_and_unknown():
-    assert Q.reason_incomplete(feat("fuel_entry")) == "no name"
-    assert Q.reason_incomplete(feat("fuel_storage", name="x")) == ""
-    # unknown type returns "" (falls through)
-    assert Q.reason_incomplete(feat("whatever")) == ""
-
-
 # ── estimate_line_rxb_per_km ─────────────────────────────────────────
 
 

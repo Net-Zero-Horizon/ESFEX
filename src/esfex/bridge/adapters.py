@@ -612,21 +612,33 @@ def _py_nested_list_to_julia_vec_vec(jl: Any, nested: List[List], elem_type: str
     return outer
 
 
+# Most PWL loss segments of a line (dispatch, master and Benders), whose
+# segments are placed by error tolerance (PyPSA's ``max_segments``)
+PWL_LOSS_MAX_SEGMENTS = 20
+
+
 def _pwl_segments_from_config(dc_config) -> int:
     """Map loss_model config to Julia pwl_loss_segments integer.
 
     Returns:
-        N > 0: PWL with N segments
+        N > 0: PWL, at most N segments per line, placed by
+            ``pwl_loss_tolerance_mw`` (``_pwl_tolerance_from_config``)
         -1: legacy linear loss model
         0: lossless (no losses)
     """
     model = getattr(dc_config, 'loss_model', 'pwl')
     if model == 'pwl':
-        return int(getattr(dc_config, 'pwl_loss_segments', 3))
+        return PWL_LOSS_MAX_SEGMENTS
     elif model == 'linear':
         return -1
     else:  # "none"
         return 0
+
+
+def _pwl_tolerance_from_config(dc_config) -> float:
+    """Error tolerance (MW) of the PWL loss segments of the dispatch, the
+    master and Benders (``pwl_loss_tolerance_mw``, 0.01 by default)."""
+    return float(getattr(dc_config, 'pwl_loss_tolerance_mw', 0.01))
 
 
 def _build_gen_q_limits(sys) -> "Any":
@@ -698,17 +710,6 @@ def _build_reserve_requirement_dict(reserve_list) -> "Any":
     if not pairs:
         return jl.seval("Dict{Int64, Float64}()")
     return jl.seval(f"Dict{{Int64, Float64}}({', '.join(pairs)})")
-
-
-def _pwl_segments_from_config_master(dc_config) -> int:
-    """Map loss_model config to Julia transmission_loss_segments for master problem."""
-    model = getattr(dc_config, 'loss_model', 'pwl')
-    if model == 'pwl':
-        return int(getattr(dc_config, 'pwl_loss_segments_master', 2))
-    elif model == 'linear':
-        return -1
-    else:  # "none"
-        return 0
 
 
 # Per-bus fields of a virtual unit that hold capacity: summed when buses merge
@@ -2211,6 +2212,7 @@ class PowerSystemAdapter:
             dynamic_reserve_contribution=float(getattr(sys, 'dynamic_reserve_contribution', 0.5)),
             # PWL transmission loss model
             pwl_loss_segments=_pwl_segments_from_config(sys.dc_power_flow),
+            pwl_loss_tolerance_mw=_pwl_tolerance_from_config(sys.dc_power_flow),
             # Rooftop solar generation (hours × nodes matrix, or nothing)
             rooftop_generation=py_to_julia_matrix(self.rooftop_generation) if self.rooftop_generation is not None else jl.seval("nothing"),
             # Bidding/offer curves (PWL cost decomposition)
@@ -2810,6 +2812,9 @@ class MasterProblemAdapter:
         # Year the fuels block's prices are given for (the run's first
         # planning year; a myopic year's master has a later base_year)
         fuel_price_base_year: Optional[int] = None,
+        # MW each transmission corridor {(i, j): MW} (0-based master buses)
+        # gained in earlier myopic years, off its transference_invest_max
+        transfer_built: Optional[dict] = None,
         # Config path for resolving relative file paths (availability, inflow)
         config_path: Optional[str] = None,
         # Pre-loaded availability cache (includes zone-extended profiles)
@@ -2864,6 +2869,10 @@ class MasterProblemAdapter:
             fuel_price_base_year: year the ``fuels`` prices are given for,
                 from which ``price_growth_rate`` grows them (default
                 ``base_year``)
+            transfer_built: MW each transmission corridor ``{(i, j): MW}``
+                (0-based master buses) gained in earlier years of a myopic
+                run; the master may add at most ``transference_invest_max``
+                less it. None in perfect foresight
             life_extension_cost_factor: Cost factor for life extension
                 (default: the system's life_extension_cost_factor)
             decommissioning_cost_factor: Cost factor for decommissioning
@@ -2956,6 +2965,8 @@ class MasterProblemAdapter:
         self.re_share_anchor = [float(a) for a in (re_share_anchor or [])]
         self.fuel_price_base_year = int(fuel_price_base_year if fuel_price_base_year is not None
                                         else base_year)
+        self.transfer_built = {(int(i), int(j)): float(v)
+                               for (i, j), v in (transfer_built or {}).items()}
         self.life_extension_cost_factor = life_extension_cost_factor
         self.decommissioning_cost_factor = decommissioning_cost_factor
 
@@ -3456,7 +3467,8 @@ class MasterProblemAdapter:
             transmission_capacities=py_to_julia_vector(self.transmission_capacities) if self.transmission_capacities else jl.seval("Float64[]"),
             # PWL transmission loss model
             transmission_resistances=py_to_julia_vector(self.transmission_resistances) if self.transmission_resistances else jl.seval("Float64[]"),
-            transmission_loss_segments=_pwl_segments_from_config_master(self.system_config.dc_power_flow),
+            transmission_loss_segments=_pwl_segments_from_config(self.system_config.dc_power_flow),
+            transmission_loss_tolerance_mw=_pwl_tolerance_from_config(self.system_config.dc_power_flow),
             # Bidding/offer curves (PWL cost decomposition)
             gen_cost_curves=jl_gen_cost_curves,
             bat_cost_curves=jl_bat_cost_curves,
@@ -3478,6 +3490,10 @@ class MasterProblemAdapter:
             # units burning it per year (year_master_input), as the dispatch
             fuel_price_growth=_fuel_price_growth(sys),
             fuel_price_base_year=self.fuel_price_base_year,
+            transfer_built=jl.seval(
+                "Dict{Tuple{Int,Int}, Float64}(" + ", ".join(
+                    f"({i + 1}, {j + 1}) => {v!r}"
+                    for (i, j), v in self.transfer_built.items()) + ")"),
         )
 
         return jl_input

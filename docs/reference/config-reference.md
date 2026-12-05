@@ -351,7 +351,7 @@ Units may also be written as top-level system keys named `unit_<n>` or `bat_<n>`
 | `reserve_duration` | list[int] | `[]` | Reserve duration per node (hours). Empty → ones |
 | `losses` | list[float] | `[]` | Loss fraction per node. Empty → zeros |
 | `transference_invest_cost` | list[float] | `[]` | Transmission investment cost per node ($/MW). A corridor between two buses costs the higher of its two ends' values, charged once per MW. Empty → zeros |
-| `transference_invest_max` | list[float] | `[]` | Maximum transmission investment per node (MW). Empty → zeros |
+| `transference_invest_max` | list[float] | `[]` | Maximum transmission investment per node (MW), over the whole horizon: a corridor gains at most the smaller value of its two end nodes. Empty → zeros |
 | `node_coordinates` | list[[GeoCoordinate](#geocoordinate)] \| null | `null` | One `{latitude, longitude}` per node |
 | `node_names` | list[str] \| null | `null` | Node labels |
 
@@ -464,7 +464,7 @@ A line enters the operational model only if both bus indices are known: `from_bu
 | `invest_cost` | float (≥ 0) | `0` | $/MW |
 | `fixed_cost` | float (≥ 0) | `0` | $/MW/year |
 | `variable_cost` | float (≥ 0) | `0` | $/MWh |
-| `invest_max_power` | float (≥ 0) | `0` | Max investment (MW) |
+| `invest_max_power` | float (≥ 0) | `0` | Max investment over the horizon (MW) |
 | `life_time` | int (≥ 1) | `30` | Lifetime (years) |
 | `initial_age` | int (≥ 0) | `0` | Age at start (years) |
 | `degradation_rate` | float (≥ 0) | `0.005` | Degradation (fraction/year) |
@@ -494,7 +494,7 @@ A line enters the operational model only if both bus indices are known: `from_bu
 | `invest_cost` | float (≥ 0) | `0` | $/MW |
 | `fixed_cost` | float (≥ 0) | `0` | $/MW/year |
 | `variable_cost` | float (≥ 0) | `0` | $/MWh |
-| `invest_max_power` | float (≥ 0) | `0` | Max investment (MW) |
+| `invest_max_power` | float (≥ 0) | `0` | Max investment over the horizon (MW) |
 | `life_time` | int (≥ 1) | `30` | Lifetime (years) |
 | `initial_age` | int (≥ 0) | `0` | Age at start (years) |
 | `degradation_rate` | float (≥ 0) | `0.005` | Degradation (fraction/year) |
@@ -512,8 +512,7 @@ Nested under `dc_power_flow`. There is no `enabled` switch; the network formulat
 | `max_angle_diff_deg` | float (0–90) | `30` | Maximum angle difference (degrees). Used by the AC-OPF formulations only |
 | `slack_bus` | int (≥ 0) | `0` | Reference bus index (0-based), unless a bus has `bus_type: slack` |
 | `loss_model` | `none` \| `linear` \| `pwl` | `"pwl"` | `none`, `linear` or `pwl` (piecewise-linear quadratic losses) |
-| `pwl_loss_segments` | int (1–10) | `3` | PWL loss segments in operational dispatch |
-| `pwl_loss_segments_master` | int (1–5) | `2` | PWL loss segments in the master problem |
+| `pwl_loss_tolerance_mw` | float (> 0) | `0.01` | Error tolerance (MW) of the PWL loss segments in the dispatch, the master problem and Benders: each line's segments keep its losses within this many MW of `R·F²/S_base`, or within 10 % once that is wider, at most 20 segments per line ([LOSS-BP](../formulation/dc-power-flow.md#pwl-approximation)). Replaces `pwl_loss_segments` and `pwl_loss_segments_master` (equal segments), which are ignored with a warning |
 
 ---
 
@@ -549,14 +548,14 @@ Existing generating units, under `generators: {<key>: {...}}` or as legacy `unit
 | `type` | `Renewable` \| `Non-renewable` \| `Storage` \| `Electrolyzer` | required | `Renewable`, `Non-renewable` or `Electrolyzer` (case-insensitive; translated Studio labels accepted). Any other value is logged and treated as `Non-renewable` |
 | `fuel` | str | required | Fuel name; links to `fuels` for cost and emissions (`Sun`, `Wind`, `Water` for renewables) |
 | `technology` | str \| null | `null` | Key of a `technologies` entry; its `eff_at_rated` is the fallback efficiency for fuel-cost linking |
-| `reservable` | bool | `true` | Can provide reserves. A variable renewable (`Renewable` with fuel `Sun`, `Wind`, an ocean resource, none, or `Water` without a reservoir) never does; a dispatchable renewable (biomass, geothermal, reservoir hydro) does, and is committed in unit commitment like a thermal unit |
+| `reservable` | bool | `true` | Can provide reserves. A variable renewable (`Renewable` with fuel `Sun`, `Wind`, an ocean resource, none, or `Water` without a reservoir) never does; a dispatchable renewable (biomass, geothermal, reservoir hydro) does. All of them but hydro are committed in unit commitment like a thermal unit; hydro holds reserve as a unit that is always online |
 | `life_time` | list[int] | required | Lifetime per node (years) |
 | `initial_age` | list[int] | required | Age at the start of the horizon per node (years) |
 | `degradation_rate` | list[float] | required | Capacity degradation per node (fraction/year, `0.01` = 1 %) |
 | `decommissioning_cost` | list[float] | required | Decommissioning cost per node ($/MW) |
 | `rated_power` | list[float] | required | Installed capacity per node (MW) |
 | `num_units` | list[int] (≥ 1) | `[1]` | Identical units the capacity at each node is made of. Unit commitment commits a whole number of them, each of `rated_power / num_units` MW with its own minimum output, start-ups and min up/down times; the availability is the share of units available ([GEN-6](../formulation/operational-dispatch.md#gen-6-plants-of-several-units-clustered-unit-commitment)). `1` = one on/off unit. Ignored by economic dispatch and the master problem |
-| `min_power` | list[float] | required | Minimum stable output per node, fraction of rated power, of each unit's rating when `num_units` > 1 (applied with unit commitment). Outside 0–1 the loader clamps it with a warning |
+| `min_power` | list[float] | required | Minimum stable output per node, fraction of rated power, of each unit's rating when `num_units` > 1 (applied with unit commitment, to committed units: not to a variable renewable or to hydro, whose minimum flow is `reservoir_min_release`). Outside 0–1 the loader clamps it with a warning |
 | `min_up` | list[int] | required | Minimum up time per node (hours, unit commitment; rounded up to whole time steps) |
 | `min_down` | list[int] | required | Minimum down time per node (hours, unit commitment; rounded up to whole time steps) |
 | `ramp_up` | list[float] | required | Ramp-up limit per node, fraction of capacity per hour (scaled to `resolution_hours`). `0` = no limit; a negative value is clamped to 0 with a warning |
@@ -564,7 +563,7 @@ Existing generating units, under `generators: {<key>: {...}}` or as legacy `unit
 | `eff_at_rated` | list[float] | required | Efficiency at rated output per node (0–1) |
 | `eff_at_min` | list[float] | required | Efficiency at minimum output per node (0–1) |
 | `inertia` | list[float] | required | Inertia constant H per node (s) |
-| `start_up_cost` | list[float] | required | Start-up cost per node ($ per start of the node's whole capacity); one of `num_units` units costs `start_up_cost / num_units` per start |
+| `start_up_cost` | list[float] | required | Start-up cost per node ($ per start of the node's whole capacity); one of `num_units` units costs `start_up_cost / num_units` per start. Paid by committed units only (not by a variable renewable or by hydro) |
 | `fuel_cost` | list[float] | required | Fuel cost per node ($/MWh). Required key; if all zero and `fuel` is in `fuels` (any type, a `Renewable` biomass unit too), the loader computes it (see [Loader](../api/config-loader.md#fuel-cost-linking-and-non-fuel-om-adder)) |
 | `fixed_cost` | list[float] | required | Fixed O&M per node ($ per MW of power in service per year), charged whether or not the unit runs: degraded rated power while within `life_time`, prorated to each dispatch window; the master charges it per year on the same MW (life-extended MW after `life_time`) |
 | `maintenance_cost` | list[float] | required | Variable O&M per node ($/MWh). The loader may add a non-fuel adder for thermal fuels (see [Loader](../api/config-loader.md#fuel-cost-linking-and-non-fuel-om-adder)) |
@@ -736,7 +735,7 @@ Candidate generation technology for the master problem, under `technologies: {<k
 | `type` | `Renewable` \| `Non-renewable` | required | `Renewable` or `Non-renewable` (case-insensitive; translated Studio labels accepted). Other values are a validation error |
 | `fuel` | str | required | Fuel name (links to `fuels` and to availability) |
 | `invest_cost` | list[float] | required | Investment cost per node ($/MW) |
-| `invest_max_power` | list[float] | required | Maximum investment per node (MW) |
+| `invest_max_power` | list[float] | required | Maximum capacity built and in service per node (MW); a build that retires frees its room |
 | `Availability` | str \| null | `null` | YAML key `Availability` (or `availability_file`): availability profile |
 | `eff_at_rated` | list[float] | required | Efficiency at rated output per node |
 | `degradation_rate` | list[float] | required | Degradation per node (fraction/year) |
@@ -774,8 +773,8 @@ Candidate storage technology, under `battery_technologies: {<key>: {...}}`. Ever
 | `name` | str | required by schema; loader default: technology key | Display name. Defaults to the technology key |
 | `invest_cost_power` | list[float] | required | Power investment cost per node ($/MW) |
 | `invest_cost_energy` | list[float] | required | Energy investment cost per node ($/MWh) |
-| `invest_max_power` | list[float] | required | Max power investment per node (MW) |
-| `invest_max_capacity` | list[float] | required | Max capacity investment per node (MWh) |
+| `invest_max_power` | list[float] | required | Max power built and in service per node (MW); a build that retires frees its room |
+| `invest_max_capacity` | list[float] | required | Max energy built and in service per node (MWh) |
 | `min_duration_hours` | float (≥ 0) | `1` | Min energy-to-power ratio (hours) |
 | `max_duration_hours` | float (≥ 0) | `24` | Max energy-to-power ratio (hours) |
 | `efficiency_charge` | list[float] | required | Charge efficiency per node (0-1) |
@@ -818,7 +817,7 @@ Candidate storage technology, under `battery_technologies: {<key>: {...}}`. Ever
 | `variable_cost` | list[float] | required | Variable cost per node |
 | `water_cost` | float | `0.001` | Water cost ($/kg H₂) |
 | `invest_cost` | list[float] | required | Investment cost per node ($/MW) |
-| `invest_max_power` | list[float] | required | Maximum investment per node (MW) |
+| `invest_max_power` | list[float] | required | Maximum power built and in service per node (MW); a build that retires frees its room |
 
 ---
 

@@ -67,32 +67,6 @@ def is_feature_complete(f: "GridFeature") -> bool:
     return True
 
 
-def reason_incomplete(f: "GridFeature") -> str:
-    """Human-readable explanation of why *f* fails ``is_feature_complete``.
-
-    Returns "" when the feature is complete.
-    """
-    t = f.feature_type
-    if t == "generator":
-        if f.capacity_mw <= 0:
-            return "no capacity"
-        if not (f.fuel or f.gen_type):
-            return "no fuel/type"
-    elif t == "battery":
-        if f.capacity_mw <= 0 and f.energy_mwh <= 0:
-            return "no power or energy capacity"
-    elif t == "line":
-        # Topology: only missing GEOMETRY is disqualifying; voltage is inferred.
-        if len(f.line_coords) < 2:
-            return "no geometry"
-    elif t in ("fuel_entry", "fuel_storage"):
-        if not f.name:
-            return "no name"
-    # transformer / converter / substation are never incomplete (kept as
-    # topology; voltage inferred during the build).
-    return ""
-
-
 # ── Physical defaults ────────────────────────────────────────────────
 
 
@@ -171,6 +145,30 @@ def estimate_line_capacity_mw(
     v = voltage_kv if voltage_kv and voltage_kv > 0 else v_nom
     s_per_circuit = (3.0 ** 0.5) * v * i_nom  # MVA (MW at unity power factor)
     return s_per_circuit * _LINE_SECURITY_FACTOR * max(1, num_circuits)
+
+
+# Current rating (kA) of a direct-current circuit: that of PyPSA's
+# "HVDC XLPE 1000" line type, the one PyPSA-Earth gives every DC line.
+_DC_LINE_I_NOM_KA = 1.638
+
+
+def estimate_dc_line_capacity_mw(
+    voltage_kv: float,
+    num_circuits: int = 1,
+) -> float:
+    """Capacity (MW) of a direct-current line without a rating in the data.
+
+    ``V × I_nom`` per circuit, times the circuits: how PyPSA-Earth rates a
+    DC line (``_set_lines_s_nom_from_linetypes``: ``i_nom × v_nom ×
+    num_parallel``, with no factor of √3), with the current of the only DC
+    line type it uses. The estimate of an AC line of the same voltage gave
+    Japan's four links 10,288 MW for the 3,200 MW they are built for; this
+    one gives 3,522 MW.
+    """
+    v = float(voltage_kv or 0.0)
+    if v <= 0:
+        return 0.0
+    return v * _DC_LINE_I_NOM_KA * max(1, num_circuits)
 
 
 def system_base_mva(state) -> float:
@@ -850,6 +848,83 @@ def repair_fuel_consistency(state) -> dict[str, int]:
     return counts
 
 
+def delivery_buses(state, buses: list) -> list:
+    """The buses of one node that take its demand.
+
+    Demand is delivered at the lowest voltage level of the node's
+    substations: the lowest voltage among its buses that carry lines or host
+    no generation (a generator terminal behind its step-up transformer is
+    not a delivery point) and end a transformer. A 230 kV line that only
+    crosses a node leaves a bus there, but no load is connected to it
+    (finding 23 of the Caribbean case: Puerto Rico had up to 62 % of a
+    node's demand on such a bus). A distribution line that ends in the node
+    away from its substations leaves a bus at the bottom voltage, but it
+    is one feeder, not the node's supply: Puerto Rico's Caguas had its
+    127 MW peak on a 13.2 kV bus fed by two 9 MW lines, beside its 38 kV
+    bus behind a 900 MVA 115/38 kV transformer. A node without a transformer
+    delivers at the lowest voltage of those buses. A DC bus is a point of a
+    link and takes no demand while the node has an AC bus. Returns ``buses``
+    itself when none qualifies.
+    """
+    from esfex.visualization.data.gui_model import is_dc
+    from esfex.visualization.workflows.grid_mapping_fetchers import _normalize_voltage_kv
+
+    buses = [b for b in buses if not is_dc(b)] or list(buses)
+
+    ids = {b.bus_id for b in buses}
+    on_lines = {bid for ln in (getattr(state, "transmission_lines", None) or [])
+                if not getattr(ln, "decorative", False)
+                for bid in (ln.from_bus, ln.to_bus) if bid in ids}
+    supply = {getattr(u, "bus", None)
+              for name in ("generators", "batteries", "electrolyzers")
+              for u in (getattr(state, name, None) or {}).values()}
+    eligible = [b for b in buses if (b.voltage_kv or 0) > 0
+                and (b.bus_id in on_lines or b.bus_id not in supply)]
+    if not eligible:
+        return list(buses)
+    stations = {bid for tr in (getattr(state, "transformers", None) or [])
+                for bid in (tr.from_bus, tr.to_bus) if bid in ids}
+    eligible = [b for b in eligible if b.bus_id in stations] or eligible
+    v_min = min(_normalize_voltage_kv(b.voltage_kv) for b in eligible)
+    return [b for b in eligible if _normalize_voltage_kv(b.voltage_kv) == v_min]
+
+
+def node_delivery_points(state) -> dict[int, list[tuple[float, float]]]:
+    """Per node index, where its network delivers demand: the positions of
+    its delivery buses (:func:`delivery_buses`), one per site."""
+    by_node: dict[int, list] = {}
+    for b in (getattr(state, "buses", None) or {}).values():
+        by_node.setdefault(b.parent_node, []).append(b)
+    out: dict[int, list[tuple[float, float]]] = {}
+    for ni, buses in by_node.items():
+        out[ni] = sorted({(float(b.latitude), float(b.longitude))
+                          for b in delivery_buses(state, buses)
+                          if b.latitude or b.longitude})
+    return out
+
+
+def demand_anchors(state) -> list[tuple[float, float, int]]:
+    """Where the network delivers demand: ``(lat, lng, node index)`` of each
+    delivery point.
+
+    Demand goes to the substation it is nearest to and a node takes what its
+    substations take, the order of PyPSA-Eur and PyPSA-Earth. The points of
+    a node are those its reduction kept (``GuiNode.delivery_points``), or
+    else the positions of its delivery buses (:func:`node_delivery_points`).
+    A node without a bus has none: the dispatch could not serve its demand.
+    """
+    live = node_delivery_points(state)
+    out: list[tuple[float, float, int]] = []
+    for nd in (getattr(state, "nodes", None) or []):
+        if nd.index not in live:
+            continue
+        pts = (list(getattr(nd, "delivery_points", None) or [])
+               or live[nd.index]
+               or [(nd.centroid_lat, nd.centroid_lng)])
+        out.extend((float(la), float(lo), nd.index) for la, lo in pts)
+    return out
+
+
 def repair_bus_roles_and_demand(state) -> dict[str, int]:
     """Assign bus roles + demand_fraction based on physical topology.
 
@@ -1088,7 +1163,14 @@ def repair_bus_roles_and_demand(state) -> dict[str, int]:
         # Otherwise, repair: equal split as a last-resort prior when
         # the Grid Builder hasn't supplied feeder weights.  Real
         # consumer-population weights would require population/GIS
-        # data unavailable at planning resolution.
+        # data unavailable at planning resolution. Only the node's
+        # delivery level takes it (delivery_buses).
+        deliver = {b.bus_id for b in delivery_buses(state, loads)}
+        for b in loads:
+            if b.bus_id not in deliver and b.demand_fraction != 0.0:
+                b.demand_fraction = 0.0
+                counts["buses_demand_changed"] += 1
+        loads = [b for b in loads if b.bus_id in deliver]
         equal_share = 1.0 / len(loads)
         for b in loads:
             if abs(b.demand_fraction - equal_share) > 1e-9:

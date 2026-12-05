@@ -25,7 +25,7 @@ One checkbox per system. Only the checked systems are validated and run. If none
 | Enable UC | Off | Shown only in `Development` mode. Runs each dispatch window with binary commitment instead of an LP (`master_problem.use_uc_in_dispatch`). |
 | Start Date | 01/01/2025 00:00 | Simulation start date (`DD/MM/YYYY HH:MM`). The first planning year starts on this date. |
 | Primary Energy | On (YAML), Off (new project) | Include the fuel supply chain (fuel sources, storage, routes, electrolyzers) in the optimization, in the dispatch and in the master problem. The master then builds fuel storage, route capacity and electrolyzers, and charges fuel-coupled units the fuel price instead of their fuel cost. When off, fuel is available at each generator at its fuel cost and nothing of the fuel chain is built. |
-| Console Verbose | Basic | `High` adds `--verbose` to the run command, so the **Run Output** tab shows debug-level log output. |
+| Console Verbose | Basic | `High` adds `--verbose` to the run command, so the **Run Output** tab shows debug-level log output and the solver log. It is saved as `logging.console_level: debug`. |
 
 **Tips:**
 - Start with `Development` mode. Unit commitment MIPs take much longer to solve.

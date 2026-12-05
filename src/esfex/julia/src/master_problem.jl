@@ -70,10 +70,11 @@ end
 """
     calculate_target_ratios(input::MasterProblemInput)
 
-Calculate progressive RE penetration targets for each year.
-Linear interpolation from initial to target penetration, each step clamped
-to the min/max increments, never above 1.
-Entries of `input.re_target_override` replace the computed targets.
+Calculate progressive RE penetration targets for each year
+(`_compute_year_target`): a linear path from the initial share in year 0 to
+the target in the last year, each step clamped to the min/max increments,
+never above 1. Entries of `input.re_target_override` replace the computed
+targets.
 """
 function calculate_target_ratios(input::MasterProblemInput)::Dict{Tuple{Int,Int}, Float64}
     num_years = length(input.years)
@@ -87,7 +88,7 @@ function calculate_target_ratios(input::MasterProblemInput)::Dict{Tuple{Int,Int}
                 y_idx, num_years, input.initial_re_penetration,
                 input.target_re_penetration, input.min_re_increment,
                 input.max_re_increment,
-                y_idx > 1 ? targets[(1, y_idx - 1)] : 0.0
+                y_idx > 1 ? targets[(1, y_idx - 1)] : input.initial_re_penetration
             )
         end
     else
@@ -99,7 +100,7 @@ function calculate_target_ratios(input::MasterProblemInput)::Dict{Tuple{Int,Int}
                     y_idx, num_years, sys_initial,
                     input.target_re_penetration, input.min_re_increment,
                     input.max_re_increment,
-                    y_idx > 1 ? targets[(s_idx, y_idx - 1)] : 0.0
+                    y_idx > 1 ? targets[(s_idx, y_idx - 1)] : sys_initial
                 )
             end
         end
@@ -109,28 +110,32 @@ function calculate_target_ratios(input::MasterProblemInput)::Dict{Tuple{Int,Int}
     return targets
 end
 
+"""
+    _compute_year_target(y_idx, num_years, initial_re, target_re, min_inc,
+                         max_inc, prev_target) -> Float64
+
+RE-1 target of year `y_idx`: on the line from `initial_re` in year 0 (the
+share before the first year's builds, as RE-3's floor and growth cap count
+it) to `target_re` in year `num_years`, the step from `prev_target` (the
+previous year's target, `initial_re` for year 1) clamped to
+`[min_inc, max_inc]`, at most 1.
+"""
 function _compute_year_target(
     y_idx::Int, num_years::Int, initial_re::Float64,
     target_re::Float64, min_inc::Float64, max_inc::Float64,
     prev_target::Float64
 )::Float64
-    if y_idx == 1
-        return initial_re
-    elseif num_years == 1
-        return target_re
-    else
-        progress = (y_idx - 1) / (num_years - 1)
-        target = initial_re + progress * (target_re - initial_re)
-        increment = target - prev_target
-        if increment < min_inc
-            target = prev_target + min_inc
-        elseif increment > max_inc
-            target = prev_target + max_inc
-        end
-        # A share above 100 % cannot be met (the minimum step may push the
-        # path past it)
-        return min(target, 1.0)
+    progress = y_idx / max(num_years, 1)
+    target = initial_re + progress * (target_re - initial_re)
+    increment = target - prev_target
+    if increment < min_inc
+        target = prev_target + min_inc
+    elseif increment > max_inc
+        target = prev_target + max_inc
     end
+    # A share above 100 % cannot be met (the minimum step may push the
+    # path past it)
+    return min(target, 1.0)
 end
 
 # =============================================================================
@@ -946,8 +951,9 @@ function build_master_variables!(
                 for j in 1:n_buses
                     if i != j && (i, j) in corridors &&
                        (input.network.connections[i, j] > 0 || input.network.transference_invest_max[i] > 0)
-                        # Upper bound from transference_invest_max (use bus i as reference)
-                        max_inv = input.network.transference_invest_max[i]
+                        # What the corridor may still gain (transfer_invest_room),
+                        # also the bound on its sum over the horizon
+                        max_inv = transfer_invest_room(input, i, j)
                         transfer_investment[y_idx][(i, j)] = @variable(model,
                             lower_bound = 0,
                             upper_bound = max_inv,
@@ -1206,21 +1212,37 @@ end
     transfer_expansion_max(vars, from, to, year_idx) -> Float64
 
 The most MW the corridor between buses `from` and `to` can have gained by
-year `year_idx`: the upper bounds of its investment variables at the
-investment-period starts (`Inf` if one has none, 0 without any). It bounds
-the last loss segment of the corridor's lines (`add_dc_constraints!`).
+year `year_idx`: the largest upper bound of its investment variables at the
+investment-period starts, each the corridor's whole room, which also bounds
+their sum (`transfer_invest_room`, `add_investment_constraints!`); `Inf` if
+one has none, 0 without any. It bounds the last loss segment of the
+corridor's lines (`add_dc_constraints!`).
 """
 function transfer_expansion_max(vars::MasterProblemVariables, from::Int, to::Int,
                                 year_idx::Int)::Float64
-    total = 0.0
+    room = 0.0
     for y in 1:vars.years_per_inv_period:year_idx
         inv = get(vars.transfer_investment, y, nothing)
         inv === nothing && continue
         v = get(inv, (from, to), get(inv, (to, from), nothing))
         v === nothing && continue
-        total += has_upper_bound(v) ? max(upper_bound(v), 0.0) : Inf
+        room = max(room, has_upper_bound(v) ? max(upper_bound(v), 0.0) : Inf)
     end
-    return total
+    return room
+end
+
+"""
+    transfer_invest_room(input, i, j) -> Float64
+
+MW the corridor from bus `i` to bus `j` may gain over the master's horizon:
+`transference_invest_max` of bus `i` (the two directions of a corridor are
+held equal, so the smaller of its two ends binds), less what it gained in
+earlier years of a myopic run (`transfer_built`), at least 0. Lines do not
+retire, so this bounds the sum of its investments (`cumul_trans_*`).
+"""
+function transfer_invest_room(input::MasterProblemInput, i::Int, j::Int)::Float64
+    built = get(input.transfer_built, (i, j), get(input.transfer_built, (j, i), 0.0))
+    return max(input.network.transference_invest_max[i] - built, 0.0)
 end
 
 """
@@ -1434,9 +1456,53 @@ end
 # =============================================================================
 
 """
+    in_service_build_sets(starts, life) -> Vector{Vector{Int}}
+
+The investment-period starts whose builds are in service together: for
+each start `y`, the starts `y′ ≤ y` with `y − y′ < life` (a build is age 0
+in its build year and retires at age `life`, as CUM-1b; `life ≤ 0` never
+retires). A limit on the capacity in service holds on each set. A set within
+the next one is left out, since the next one's row implies it, so without a
+retirement in the horizon this is the one set of every start.
+"""
+function in_service_build_sets(starts::AbstractVector{Int}, life::Real)
+    L = life > 0 ? Float64(life) : Inf
+    sets = [Int[s for s in starts if s <= y && y - s < L] for y in starts]
+    kept = Vector{Vector{Int}}()
+    for k in eachindex(sets)
+        isempty(sets[k]) && continue
+        k < length(sets) && issubset(sets[k], sets[k + 1]) && continue
+        push!(kept, sets[k])
+    end
+    return kept
+end
+
+"""
+    add_in_service_limit!(model, starts, life, limit, built, name)
+
+`Σ built(y) ≤ limit` over each set of `in_service_build_sets(starts, life)`:
+the capacity built and still in service is at most `limit`, and a build
+that retires frees its room (as GenX's `Max_Cap_MW` and PyPSA-Eur's
+`p_nom_max`). The row of the last set is named `name`, the others
+`name_y{y}` with `y` the year they hold in.
+"""
+function add_in_service_limit!(model::Model, starts::AbstractVector{Int}, life::Real,
+                               limit::Real, built::Function, name::String)
+    sets = in_service_build_sets(starts, life)
+    for (k, S) in enumerate(sets)
+        @constraint(model, sum(built(y) for y in S) <= limit,
+            base_name = k == length(sets) ? name : "$(name)_y$(maximum(S))")
+    end
+    return nothing
+end
+
+"""
     add_investment_constraints!(model, vars, input)
 
-Add cumulative investment limit constraints.
+Add the investment limits: technologies and battery technologies on the
+capacity built and in service (`add_in_service_limit!`), reservoirs,
+converters and transmission corridors (which do not retire) on the sum of
+their builds.
 """
 function add_investment_constraints!(
     model::Model,
@@ -1449,47 +1515,33 @@ function add_investment_constraints!(
     n_gen = length(input.generators)
     n_bat = length(input.batteries)
 
-    # Technology cumulative investment limits per bus
+    # Technology investment limits per bus, on the MW built and in service
     n_tech = length(input.technologies)
     n_bat_tech = length(input.battery_technologies)
     ypp = vars.years_per_inv_period  # shorthand
+    starts = collect(1:ypp:num_years)
     for t in 1:n_tech
         tech = input.technologies[t]
         for b in 1:n_buses
             max_total = tech.invest_max[b]
-            if max_total > 0
-                cumulative = sum(vars.tech_investment[y][t][b] for y in 1:ypp:num_years)
-                @constraint(model,
-                    cumulative <= max_total,
-                    base_name = "cumul_tech_t$(t)_b$(b)"
-                )
-            end
+            max_total > 0 || continue
+            add_in_service_limit!(model, starts, tech.life_time[b], max_total,
+                y -> vars.tech_investment[y][t][b], "cumul_tech_t$(t)_b$(b)")
         end
     end
 
-    # Battery technology cumulative investment limits per bus
+    # Battery technology investment limits per bus (power and energy), on
+    # what is built and in service
     for bt in 1:n_bat_tech
         btech = input.battery_technologies[bt]
         for b in 1:n_buses
-            # Power limit
+            life = btech.life_time[b]
             max_power = btech.invest_max_power[b]
-            if max_power > 0
-                cumulative_power = sum(vars.bat_tech_power_investment[y][bt][b] for y in 1:ypp:num_years)
-                @constraint(model,
-                    cumulative_power <= max_power,
-                    base_name = "cumul_bat_tech_pow_bt$(bt)_b$(b)"
-                )
-            end
-
-            # Capacity limit
+            max_power > 0 && add_in_service_limit!(model, starts, life, max_power,
+                y -> vars.bat_tech_power_investment[y][bt][b], "cumul_bat_tech_pow_bt$(bt)_b$(b)")
             max_cap = btech.invest_max_capacity[b]
-            if max_cap > 0
-                cumulative_cap = sum(vars.bat_tech_capacity_investment[y][bt][b] for y in 1:ypp:num_years)
-                @constraint(model,
-                    cumulative_cap <= max_cap,
-                    base_name = "cumul_bat_tech_cap_bt$(bt)_b$(b)"
-                )
-            end
+            max_cap > 0 && add_in_service_limit!(model, starts, life, max_cap,
+                y -> vars.bat_tech_capacity_investment[y][bt][b], "cumul_bat_tech_cap_bt$(bt)_b$(b)")
         end
     end
 
@@ -1533,6 +1585,21 @@ function add_investment_constraints!(
         end
     end
 
+    # Transmission cumulative investment limit per corridor: lines do not
+    # retire, so what a corridor gains over the horizon stays within its
+    # room (transfer_invest_room), the bound of each period's variable
+    trans_keys = Set{Tuple{Int,Int}}()
+    for y in 1:ypp:num_years
+        union!(trans_keys, keys(get(vars.transfer_investment, y, Dict{Tuple{Int,Int}, VariableRef}())))
+    end
+    for (i, j) in sort!(collect(trans_keys))
+        inv = [vars.transfer_investment[y][(i, j)] for y in 1:ypp:num_years
+               if haskey(get(vars.transfer_investment, y, Dict{Tuple{Int,Int}, VariableRef}()), (i, j))]
+        length(inv) > 1 || continue
+        @constraint(model, sum(inv) <= transfer_invest_room(input, i, j),
+            base_name = "cumul_trans_$(i)_$(j)")
+    end
+
     # Converter cumulative investment limit
     for (key, conv) in master_converters(input.network)
         conv.invest_max_power > 0 || continue
@@ -1555,27 +1622,24 @@ function add_investment_constraints!(
             length(buses_at_node) <= 1 && continue
             max_inv = tech.invest_max[buses_at_node[1]]
             max_inv > 0 || continue
-            @constraint(model,
-                sum(vars.tech_investment[y][t][b] for y in 1:ypp:num_years, b in buses_at_node) <= max_inv,
-                base_name = "cumul_node_tech_t$(t)_n$(ni)")
+            add_in_service_limit!(model, starts, tech.life_time[buses_at_node[1]], max_inv,
+                y -> sum(vars.tech_investment[y][t][b] for b in buses_at_node),
+                "cumul_node_tech_t$(t)_n$(ni)")
         end
     end
     for bt in 1:n_bat_tech
         btech = input.battery_technologies[bt]
         for (ni, buses_at_node) in node_to_buses_inv
             length(buses_at_node) <= 1 && continue
+            life = btech.life_time[buses_at_node[1]]
             max_pow = btech.invest_max_power[buses_at_node[1]]
             max_cap = btech.invest_max_capacity[buses_at_node[1]]
-            if max_pow > 0
-                @constraint(model,
-                    sum(vars.bat_tech_power_investment[y][bt][b] for y in 1:ypp:num_years, b in buses_at_node) <= max_pow,
-                    base_name = "cumul_node_bat_tech_pow_bt$(bt)_n$(ni)")
-            end
-            if max_cap > 0
-                @constraint(model,
-                    sum(vars.bat_tech_capacity_investment[y][bt][b] for y in 1:ypp:num_years, b in buses_at_node) <= max_cap,
-                    base_name = "cumul_node_bat_tech_cap_bt$(bt)_n$(ni)")
-            end
+            max_pow > 0 && add_in_service_limit!(model, starts, life, max_pow,
+                y -> sum(vars.bat_tech_power_investment[y][bt][b] for b in buses_at_node),
+                "cumul_node_bat_tech_pow_bt$(bt)_n$(ni)")
+            max_cap > 0 && add_in_service_limit!(model, starts, life, max_cap,
+                y -> sum(vars.bat_tech_capacity_investment[y][bt][b] for b in buses_at_node),
+                "cumul_node_bat_tech_cap_bt$(bt)_n$(ni)")
         end
     end
 end
@@ -3710,10 +3774,11 @@ end
 The candidate battery technologies' operation on one representative day or
 TSAM period, as the dispatch runs the batteries they build: charge and
 discharge within the power built × availability, ramp limits (BatteryConfig),
-SOC within the energy built, cyclic at `soc_initial`. `pow_cap(bt, b)` and
+SOC between `soc_min` and `soc_max` of the energy built (`max_DoD`), cyclic
+at `soc_initial`. `pow_cap(bt, b)` and
 `en_cap(bt, b)` give the capacity built: an expression of the investment
 variables in the master, a number in a Benders subproblem. With `store`,
-each constraint whose right-hand side holds the power (energy: the SOC limit
+each constraint whose right-hand side holds the power (energy: the SOC limits
 and the initial and cyclic SOC) is recorded in `store["bt_pow"]`
 (`store["bt_cap"]`) as `(constraint, coefficient, bt, b)`, for the cut. Constraint names end in `suffix`, variable names in `var_suffix`.
 """
@@ -3748,10 +3813,19 @@ function add_battery_tech_day!(model::Model, input::MasterProblemInput,
                 base_name = "bt_ch_cap_bt$(bt)_b$(b)_ts$(ts)$(suffix)")
             rec("bt_pow", c, avail, bt, b)
         end
+        # SOC between soc_min and soc_max of the energy built, as the
+        # dispatch runs the batteries it builds (max_DoD)
+        lo_frac = btech.soc_min[b]
+        hi_frac = max(btech.soc_max[b], lo_frac)
         for ts in 0:hours
-            c = @constraint(model, soc[bt, b, ts] <= E,
+            c = @constraint(model, soc[bt, b, ts] <= hi_frac * E,
                 base_name = "bt_soc_cap_bt$(bt)_b$(b)_ts$(ts)$(suffix)")
-            rec("bt_cap", c, 1.0, bt, b)
+            rec("bt_cap", c, hi_frac, bt, b)
+            if lo_frac > 0
+                c = @constraint(model, soc[bt, b, ts] >= lo_frac * E,
+                    base_name = "bt_soc_min_bt$(bt)_b$(b)_ts$(ts)$(suffix)")
+                rec("bt_cap", c, lo_frac, bt, b)
+            end
         end
         for flow in (ch, dis)
             for (c, coef) in add_storage_ramp_constraints!(model, ts -> flow[bt, b, ts],
@@ -3761,8 +3835,8 @@ function add_battery_tech_day!(model::Model, input::MasterProblemInput,
         end
         ch_eff = btech.charge_efficiency[b]
         dis_eff = btech.discharge_efficiency[b]
-        # Clamp to soc_min to avoid initial/end SOC vs soc_min conflict
-        initial_soc_frac = max(btech.soc_initial[b], btech.soc_min[b])
+        # Clamp to the SOC bounds above, so the start and the cyclic end fit
+        initial_soc_frac = clamp(btech.soc_initial[b], lo_frac, hi_frac)
         # Skip SOC dynamics if efficiency is zero (tech not at this node)
         if dis_eff <= 0.0 || ch_eff <= 0.0
             for ts in 0:hours
@@ -3978,6 +4052,7 @@ function add_day_operational_constraints!(
         min_cycling_ratio = 0.0,
         min_cycling_period_days = 1.0,
         pwl_loss_segments = input.transmission_loss_segments,
+        pwl_loss_tolerance_mw = input.transmission_loss_tolerance_mw,
         gen_cost_curves = input.gen_cost_curves,
         bat_cost_curves = input.bat_cost_curves,
         # Rolling-horizon seam slots are not applicable inside the master's
@@ -4064,7 +4139,8 @@ function add_day_operational_constraints!(
     line_flow_cost = AffExpr(0.0)
     if n_buses > 1 && n_lines > 0
         transmission = with_loss_model(TransmissionDC(input.network),
-            input.transmission_loss_segments, input.network.s_base)
+            input.transmission_loss_segments, input.network.s_base;
+            tolerance_mw = input.transmission_loss_tolerance_mw)
         # Line capacity: base plus the MW built on its corridor so far
         # (transmission.lines includes transformers)
         line_cap_override = Dict{Int, Any}()
@@ -5229,8 +5305,14 @@ function add_tsam_periods_validation!(
             vars.inter_period_soc[y_idx] = Dict{Tuple{Int,Int,Int}, VariableRef}()
             for (b, n) in bat_keys
                 st = bat_intra[(b, n)]
+                # Between soc_min and soc_max of the energy in service, as
+                # each period's own SOC (max_DoD)
+                bat = input.batteries[b]
+                lo_frac = bat.soc_min[n]
+                hi_frac = max(n <= length(bat.soc_max) ? bat.soc_max[n] : 1.0, lo_frac)
                 S = add_inter_day_state!(model, day_period, st.Δ, st.u, st.l, st.ρ,
-                    0.0, bat_caps[(b, n)], "soc_inter$(stag)_y$(y_idx)_b$(b)_n$(n)")
+                    lo_frac * bat_caps[(b, n)], hi_frac * bat_caps[(b, n)],
+                    "soc_inter$(stag)_y$(y_idx)_b$(b)_n$(n)")
                 for (d, v) in enumerate(S)
                     vars.inter_period_soc[y_idx][(b, n, d - 1)] = v
                 end
