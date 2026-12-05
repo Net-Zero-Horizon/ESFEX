@@ -116,6 +116,13 @@ Per-release notes are also published on the
   only sets how many of ESFEX's own messages are shown, as GenX and
   linopy pass the solver's settings through unchanged; `esfex run -v`
   still turns the log on.
+- **A fuel route ships what each hour needs.** A route's shipment of a
+  period (a day by default) leaves in the hours the destination uses it, up
+  to the route's capacity over the period; it used to leave evenly over the
+  period's hours. The flat delivery reached nodes without a tank at the same
+  rate every hour, so fuel was bought and lost in the hours that did not burn
+  it: on Cuba a dispatch window with primary energy cost 1.0 to 1.3 % more
+  than with the same fuel needs met freely, now about 0.2 %.
 
 ### Removed
 
@@ -494,8 +501,6 @@ Per-release notes are also published on the
   9.5 GB. The snapshots now share the series, which the state only ever
   replaces whole: the same 30 edits take 0.3 s and no extra memory, and an
   undo 0.04 s instead of 2 s.
-### Fixed
-
 - **A project saved from the Studio keeps following the fuel prices.** The
   loader prices a generator or a candidate technology whose `fuel_cost` is
   0 from the `fuels` block and adds the non-fuel O&M adder to a generator's
@@ -504,8 +509,6 @@ Per-release notes are also published on the
   of fuel price no longer reached those units. The Studio now shows and
   saves the file's values. A project saved before keeps the frozen values;
   set them back to 0 to have them derived again.
-### Fixed
-
 - **Interior-point solves no longer stall on tiny availabilities.** An
   availability below 0.001 (a solar plant at dawn) was the coefficient of a
   capacity row far below the model's others; on a representative-day master
@@ -537,18 +540,6 @@ Per-release notes are also published on the
   window is now solved once more with IPX alone and crossover off. On
   Cuba's 2027 master HiPO stopped 1.5 % above the optimum after 12 min and
   IPX reached it in 24 min; crossover and simplex failed after 68-112 min.
-### Changed
-
-- **A fuel route ships what each hour needs.** A route's shipment of a
-  period (a day by default) leaves in the hours the destination uses it, up
-  to the route's capacity over the period; it used to leave evenly over the
-  period's hours. The flat delivery reached nodes without a tank at the same
-  rate every hour, so fuel was bought and lost in the hours that did not burn
-  it: on Cuba a dispatch window with primary energy cost 1.0 to 1.3 % more
-  than with the same fuel needs met freely, now about 0.2 %.
-
-### Fixed
-
 - **A dispatch with primary energy is faster.** A 48-hour window of Cuba
   (136 nodes, 5 fuels, 540 routes) takes 7.7 s, it took 11.0 s (4.0 s without
   primary energy). A fuel is modelled at a node only for what the node does

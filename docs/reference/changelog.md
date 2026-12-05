@@ -22,6 +22,26 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
 
 ### Changed
 
+- **Master: the initial renewable share is year 0 of the target path.** The
+  path to `target_re_penetration` started at the initial share in year 1,
+  while the minimum-increment floor and the growth cap counted that share as
+  year 0. Year 1's target asked for no growth while the floor asked for
+  `min_annual_increment`, and whenever the minimum step bound the path the
+  floor stayed one step ahead of it. Year 1 is now one step along the path
+  (`initial + (y/Y)·(target − initial)`), in perfect foresight, in myopic
+  planning and in the console table. A 25-year run from 15 % to 80 % asks for
+  17.6 % in year 1, no longer 15 %.
+- **Master: technology build limits hold on the capacity in service.**
+  `invest_max_power` and `invest_max_capacity` of technologies, battery
+  technologies and electrolyzers capped the sum of every build over the
+  horizon, retired or not, so a site whose build retired could not be built
+  again. They cap now what is built and still in service in each year, as
+  GenX's `Max_Cap_MW` and PyPSA-Eur's `p_nom_max`: a build frees its room
+  when it retires. Without a retirement within the horizon nothing changes.
+  Myopic planning counts only the builds still in service in the same way.
+  Converters, reservoirs, fuel infrastructure and lines do not retire and
+  keep a cap on the sum of their builds.
+
 - **Grid Builder: the voltage floor defaults to 30 kV and reports what it
   leaves out.** The floor differs between systems: a level that is
   distribution in one is the grid of another (Puerto Rico's 38 kV, Japan's
@@ -91,6 +111,13 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
   only sets how many of ESFEX's own messages are shown, as GenX and
   linopy pass the solver's settings through unchanged; `esfex run -v`
   still turns the log on.
+- **A fuel route ships what each hour needs.** A route's shipment of a
+  period (a day by default) leaves in the hours the destination uses it, up
+  to the route's capacity over the period; it used to leave evenly over the
+  period's hours. The flat delivery reached nodes without a tank at the same
+  rate every hour, so fuel was bought and lost in the hours that did not burn
+  it: on Cuba a dispatch window with primary energy cost 1.0 to 1.3 % more
+  than with the same fuel needs met freely, now about 0.2 %.
 
 ### Removed
 
@@ -118,6 +145,43 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
   they used (about 2,300 lines with the reconnection).
 
 ### Fixed
+
+- **Master: batteries keep their minimum state of charge.** The dispatch
+  holds a battery's state of charge at or above `1 − max_DoD` of its
+  energy; the master let it run down to zero, for existing batteries, for
+  battery technologies and in the TSAM inter-day state. With `max_DoD` 0.9
+  the master counted 11 % more usable energy than the dispatch could use,
+  so it could plan too little storage. The master now keeps the same bounds
+  as the dispatch, and its starting state of charge within them.
+- **Master: a corridor gains at most `transference_invest_max` over the
+  horizon.** The limit bounded each year's build, not their sum, so a
+  perfect-foresight master could add the limit in every year. The sum is
+  capped now (`cumul_trans_*`, reported with the other build limits).
+- **Myopic planning: later years see the lines earlier years built.** The
+  lines a myopic year built were added to the network only for the
+  dispatch. Every later year's master started from the original lines, so
+  it could build, and pay for, the same corridor again, and the dispatch
+  then added both builds. The builds are existing capacity in the later
+  masters now, which may add only what is left of the corridor's limit.
+
+- **Grid Builder: a bus keeps the frequency the data states.** The builder
+  took frequencies from a 50/60 Hz map and then gave each AC-connected area
+  its majority frequency. Japan's east and west, joined by a few branches
+  whose tags disagree, became one area: 1,564 buses ended at 50 Hz and 66
+  at 60 Hz, western Japan included. The frequency the data states (the OSM
+  `frequency` tag, `frequency_hz` of other sources) is now part of a bus's
+  identity, as direct current is. Station clustering, line merging, line
+  splitting at substations and the reduction to the node mesh never join
+  buses of different stated frequencies. A bus without one takes the
+  frequency of the nearest stated bus in its network, and the map only
+  fills areas where nothing is stated. A station that states two
+  frequencies gets buses at each. Japan now has 823 buses at 50 Hz and 832
+  at 60 Hz, and Hokkaido is an area of its own; the five Caribbean systems
+  do not change. The report names the lines and transformers that join two
+  stated frequencies (8 in Japan: a tag is wrong or a converter is missing)
+  and the stations with two frequencies (6 in Japan). These stations have
+  no frequency converter yet; converters and their ratings come with the
+  infrastructure database.
 
 - **Grid Builder: a line belongs to the domain when both of its ends lie
   in it.** The Geofabrik reader kept a line by the mean of its vertices,
@@ -432,8 +496,6 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
   9.5 GB. The snapshots now share the series, which the state only ever
   replaces whole: the same 30 edits take 0.3 s and no extra memory, and an
   undo 0.04 s instead of 2 s.
-### Fixed
-
 - **A project saved from the Studio keeps following the fuel prices.** The
   loader prices a generator or a candidate technology whose `fuel_cost` is
   0 from the `fuels` block and adds the non-fuel O&M adder to a generator's
@@ -442,8 +504,6 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
   of fuel price no longer reached those units. The Studio now shows and
   saves the file's values. A project saved before keeps the frozen values;
   set them back to 0 to have them derived again.
-### Fixed
-
 - **Interior-point solves no longer stall on tiny availabilities.** An
   availability below 0.001 (a solar plant at dawn) was the coefficient of a
   capacity row far below the model's others; on a representative-day master
@@ -475,18 +535,6 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
   window is now solved once more with IPX alone and crossover off. On
   Cuba's 2027 master HiPO stopped 1.5 % above the optimum after 12 min and
   IPX reached it in 24 min; crossover and simplex failed after 68-112 min.
-### Changed
-
-- **A fuel route ships what each hour needs.** A route's shipment of a
-  period (a day by default) leaves in the hours the destination uses it, up
-  to the route's capacity over the period; it used to leave evenly over the
-  period's hours. The flat delivery reached nodes without a tank at the same
-  rate every hour, so fuel was bought and lost in the hours that did not burn
-  it: on Cuba a dispatch window with primary energy cost 1.0 to 1.3 % more
-  than with the same fuel needs met freely, now about 0.2 %.
-
-### Fixed
-
 - **A dispatch with primary energy is faster.** A 48-hour window of Cuba
   (136 nodes, 5 fuels, 540 routes) takes 7.7 s, it took 11.0 s (4.0 s without
   primary energy). A fuel is modelled at a node only for what the node does
