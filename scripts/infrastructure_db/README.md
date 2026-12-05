@@ -34,12 +34,12 @@ the repository gives the attribution and the status of the quotes.
   472, Japan 24 and 276.
 - Check 1 verified 4,211 facts (89 %).
 - Check 2 read 3,478 facts blind: the 495 that check 1 did not verify, a
-  random sample of 200 that it did, and the other 2,783 that will ship. 3,322
-  agree with their source and ship (96 %), 34 of them only once the status
-  rule of `SPEC.md` counts a contract award as planned. 12 agree but the
-  source states them for something else (a wind farm, a section, a group);
-  84 are ambiguous, 31 disagree, 23 are not in their source and 6 sources
-  could not be read.
+  random sample of 200 that it did, and the other 2,783 that will ship. 3,326
+  agree with their source and ship (96 %): 34 of them only once the status
+  rule of `SPEC.md` counts a contract award as planned, and 4 once poles
+  and topology are two parameters. 12 agree but the source states them for
+  something else (a wind farm, a section, a group); 80 are ambiguous, 31
+  disagree, 23 are not in their source and 6 sources could not be read.
   Not read blind: 740
   station facts that repeat their link's fact from the same source (the
   station takes the link's) and 488 operators and manufacturers (not in the

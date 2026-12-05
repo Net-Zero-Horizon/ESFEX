@@ -171,6 +171,28 @@ SCOPE_OUT = {
     "china:cn-sanshandao:0": "installed capacity of the wind farms, not of the converter",
 }
 
+# Configuration ships as two parameters (SPEC.md): `poles` (monopole, bipole)
+# and `topology` (point_to_point, back_to_back, multi_terminal). Sources that
+# give both at once left the reader unable to pick one; the stored value is
+# one of the two the reader named:
+BOTH_TERMS = {
+    "china:cn-zhangbei-vsc:23": "table: 'Topology: Bipolar'; text: a four-terminal grid",
+    "europe:fr-it-sacoi-3:13": "'a bipolar multi-terminal' link",
+    "rest_of_world:sa-saudi-egypt:8": "'bipolar' and 'multi-terminals'",
+    "americas:ca-us-quebec-new-england:4": "data box 'Bipole'; text 'multi-terminal'",
+}
+
+
+def config_parameter(value):
+    """The parameter a stored configuration value ships as, and its term."""
+    v = norm(value)
+    for term, p in (("multi_terminal", "topology"), ("back_to_back", "topology"),
+                    ("bipole", "poles"), ("monopole", "poles")):
+        if norm(term) in v:
+            return p, term
+    return None, value
+
+
 out = []
 for i, t in tasks.items():
     f, s1 = stored[i], step1[i]
@@ -179,9 +201,15 @@ for i, t in tasks.items():
     vd, ships = status_rule(i, f, b, vd)
     if i in SCOPE_OUT and vd.startswith("agree"):
         vd = "stated_for_other"
+    parameter = f["parameter"]
+    if parameter == "configuration":
+        parameter, ships = config_parameter(f["value"])
+        if vd == "ambiguous" and i in BOTH_TERMS:
+            vd = "agree_split"
     group = "sample" if i in sample else "step1_failed" if not step1[i]["auto_verified"] else "full_check"
     out.append({"id": i, "region": i.split(":")[0], "group": group, "parameter": f["parameter"],
-                "verdict": vd, "stored": f["value"], "ships": ships, "blind": (b or {}).get("value"),
+                "verdict": vd, "stored": f["value"], "ships_as": parameter, "ships": ships,
+                "blind": (b or {}).get("value"),
                 "blind_status": (b or {}).get("status"), "step1_quote": s1["quote_status"],
                 "step1_value": s1["value_status"], "url": t["url"],
                 "stored_quote": f.get("quote"), "blind_quote": (b or {}).get("quote"),
