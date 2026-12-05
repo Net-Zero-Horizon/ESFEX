@@ -502,6 +502,8 @@ Auxiliary variables and constraints installed by any of the above are tracked in
 | Function | Description |
 |----------|-------------|
 | `create_optimizer(; solver_name="highs", threads=4, time_limit=3600.0, gap=0.01, verbose=false, solver_options=Dict())` | Configure a JuMP optimizer with solver-specific parameter mapping. Supports HiGHS, Gurobi, CPLEX, SCIP, Xpress, CBC, GLPK, Ipopt, Clarabel, SCS. |
+| `needs_bridges(solver_name, power_flow_mode="dcopf") -> Bool` | Whether a model needs MathOptInterface's bridges. False for the DC formulations (`dcopf`, `dcopf_ac_verify`, the master) with an LP/MIP solver (HiGHS, GLPK, Gurobi, CPLEX, Xpress, SCIP, CBC): they are written in its native form and built without the bridge layer, so a construct the solver does not take natively is refused when added. True for the AC formulations and for Clarabel, SCS and Ipopt. Not exported. |
+| `solver_model(optimizer; add_bridges=true) -> Model` | The JuMP model ESFEX builds: every `optimize!` first syncs HiGHS's thread scheduler; `add_bridges=false` leaves out the bridge layer. Not exported. |
 | `diagnose_infeasibility(model, vars::MasterProblemVariables, input) -> Dict{String, Float64}` | For a solved master problem, report the RE-target, budget and capacity slack values by category. |
 | `export_solution_to_dict(result::MasterProblemResult, input) -> Dict{String, Any}` | Convert a master solution to a Dict for JSON/HDF5 serialization. |
 | `log_solution_summary(result::MasterProblemResult, input; ev_demand=nothing) -> String` | Formatted summary of a master solution (investments, costs, RE penetration). |

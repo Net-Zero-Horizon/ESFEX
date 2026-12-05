@@ -253,6 +253,30 @@ import Ipopt
         @test ESFEX.sync_highs_threads!(ESFEX.Model()) === nothing
     end
 
+    @testset "the DC models are built without bridges" begin
+        # The DC formulations (and the master) are written in the native form
+        # of the LP/MIP solvers. Without the bridge layer, a construct a
+        # solver does not take natively is refused when it is added instead
+        # of being reformulated without notice, and the model reaches the
+        # solver in one piece (the row-by-row copy of the bridge layer took
+        # 32 s for a week of Cuba with JuMP 1.30 / MOI 1.51)
+        @test !ESFEX.needs_bridges("highs")
+        @test !ESFEX.needs_bridges("HiGHS", "dcopf_ac_verify")
+        @test !ESFEX.needs_bridges("glpk", "dcopf")
+        @test !ESFEX.needs_bridges("gurobi", "dcopf")
+        @test ESFEX.needs_bridges("clarabel")           # takes only cones
+        @test ESFEX.needs_bridges("scs", "dcopf")
+        @test ESFEX.needs_bridges("ipopt", "acopf_polar")
+        @test ESFEX.needs_bridges("gurobi", "acopf_soc")
+        @test ESFEX.needs_bridges("highs", "acopf_soc")
+        bridged(m) = ESFEX.JuMP.backend(m).optimizer isa ESFEX.MOI.Bridges.LazyBridgeOptimizer
+        @test bridged(ESFEX.solver_model(create_optimizer(solver_name = "highs")))
+        m = ESFEX.solver_model(create_optimizer(solver_name = "highs"); add_bridges = false)
+        @test !bridged(m)
+        x = ESFEX.JuMP.@variable(m, [1:3])
+        @test_throws ErrorException ESFEX.JuMP.@constraint(m, x in ESFEX.MOI.SecondOrderCone(3))
+    end
+
     @testset "_compute_year_target" begin
         f = ESFEX._compute_year_target
         # The initial share is year 0: year 1 is one step along the path
@@ -503,6 +527,8 @@ import Ipopt
                 mode = "economic_dispatch", solver_name = "highs", verbose = false)
 
             model, vars = create_power_system(input)
+            # dcopf with HiGHS: built without the bridge layer
+            @test !(ESFEX.JuMP.backend(model).optimizer isa ESFEX.MOI.Bridges.LazyBridgeOptimizer)
             optimize!(model)
             @test string(termination_status(model)) == "OPTIMAL"
             res = extract_solution(model, vars, input)
@@ -703,6 +729,8 @@ import Ipopt
                     sectoral_criticality = Dict("cheap" => 1.0, "critical" => crit),
                     verbose = false)
                 model, mvars, _ = create_master_problem(inp; use_representative_days = true)
+                # The master is DC: built without the bridge layer
+                @test !(ESFEX.JuMP.backend(model).optimizer isa ESFEX.MOI.Bridges.LazyBridgeOptimizer)
                 optimize!(model)
                 @test string(termination_status(model)) == "OPTIMAL"
                 byname(pfx) = [v for v in all_variables(model) if startswith(name(v), pfx)]
