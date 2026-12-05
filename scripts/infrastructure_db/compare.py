@@ -30,11 +30,11 @@ for fn in os.listdir(os.path.join(V, "stage_snapshot")):
 step1 = {r["id"]: r for r in map(json.loads, open(os.path.join(V, "out", "facts.jsonl"), encoding="utf-8"))}
 sample = set(json.load(open(os.path.join(V, "out", "sample_ids.json"))))
 tasks = {}
-for p in sorted(glob.glob(os.path.join(V, "blind", "batch_*.json"))):
+for p in sorted(glob.glob(os.path.join(V, "blind", "batch_*.json")) + glob.glob(os.path.join(V, "blind2", "batch_*.json"))):
     for t in json.load(open(p, encoding="utf-8")):
         tasks[t["id"]] = t
 blind = {}
-for p in sorted(glob.glob(os.path.join(V, "blind", "result_*.jsonl"))):
+for p in sorted(glob.glob(os.path.join(V, "blind", "result_*.jsonl")) + glob.glob(os.path.join(V, "blind2", "result_*.jsonl"))):
     for line in open(p, encoding="utf-8"):
         try:
             b = json.loads(line)
@@ -67,6 +67,28 @@ def same_name(a, b):
     return fuzz.token_set_ratio(str(a).lower(), str(b).lower()) >= 85
 
 
+# One company, several spellings: the source's language and the database's.
+COMPANY = [
+    ("toshiba", "東芝"), ("hitachi", "日立"), ("mitsubishi", "三菱"), ("fuji electric", "富士電機"),
+    ("nissin", "日新電機"), ("meidensha", "明電舎"), ("tepco", "東京電力"), ("chubu", "中部電力"),
+    ("kansai", "関西電力"), ("hokkaido electric", "北海道電力"), ("tohoku electric", "東北電力"),
+    ("shikoku", "四国電力"), ("kyushu", "九州電力"), ("electric power development", "電源開発"),
+    ("j-power", "電源開発"), ("state grid", "国家电网"), ("state grid", "国家電網"),
+    ("china southern", "南方电网"), ("csg", "南方电网"), ("three gorges", "三峡"),
+    ("xj ", "许继"), ("xuji", "许继"), ("nr electric", "南瑞继保"), ("nari", "南瑞"),
+    ("tbea", "特变电工"), ("c-epri", "中电普瑞"), ("kepco", "한국전력"), ("kepco", "한전"),
+    ("ls electric", "ls산전"), ("hyosung", "효성"), ("abb", "hitachi energy"),
+    ("siemens", "siemens energy"), ("chubu", "中部"), ("hokkaido", "北海道"), ("hokkaido", "ほくでん"),
+    ("kyushu", "九州"), ("j-power", "電発"), ("toshiba", "東京芝浦"), ("ls cable", "ls전선"),
+    ("kapes", "카페스"), ("cjsc", "closed joint"),
+]
+
+
+def same_company(a, b):
+    na, nb = str(a or "").lower(), str(b or "").lower()
+    return any((x in na and y in nb) or (y in na and x in nb) for x, y in COMPANY)
+
+
 TECH = {"ccc": "lcc", "classic": "lcc", "lcc": "lcc", "vsc": "vsc", "vft": "vft"}
 
 
@@ -91,9 +113,16 @@ def verdict(f, b):
         return "agree" if len(c) >= len(a) else "agree_coarser"
     if p == "technology":
         return "agree" if TECH.get(norm(v)) == TECH.get(norm(w), norm(w)) else "disagree"
-    if p in ("status", "configuration"):
+    if p == "status":
         return "agree" if norm(v) == norm(w) else "disagree"
-    return "agree" if same_name(v, w) or same_name(f.get("value_as_reported"), w) else "disagree"
+    if p == "configuration":
+        # stored values sometimes add words to the term ("monopole (symmetric)")
+        terms = ("back_to_back", "multi_terminal", "bipole", "monopole")
+        tv = next((t for t in terms if norm(t) in norm(v)), norm(v))
+        return "agree" if tv == next((t for t in terms if norm(t) in norm(w)), norm(w)) else "disagree"
+    if same_name(v, w) or same_name(f.get("value_as_reported"), w):
+        return "agree"
+    return "agree" if same_company(v, w) or same_company(f.get("value_as_reported"), w) else "disagree"
 
 
 out = []
@@ -101,19 +130,21 @@ for i, t in tasks.items():
     f, s1 = stored[i], step1[i]
     b = blind.get(i)
     vd = verdict(f, b) if b else "no_answer"
-    group = "sample" if i in sample else "step1_failed"
+    group = "sample" if i in sample else "step1_failed" if not step1[i]["auto_verified"] else "full_check"
     out.append({"id": i, "region": i.split(":")[0], "group": group, "parameter": f["parameter"],
                 "verdict": vd, "stored": f["value"], "blind": (b or {}).get("value"),
                 "blind_status": (b or {}).get("status"), "step1_quote": s1["quote_status"],
                 "step1_value": s1["value_status"], "url": t["url"],
                 "stored_quote": f.get("quote"), "blind_quote": (b or {}).get("quote"),
-                "blind_note": (b or {}).get("note")})
+                "blind_note": (b or {}).get("note"), "scope": (b or {}).get("scope"),
+                "kind": (b or {}).get("kind"), "period": (b or {}).get("period"),
+                "date_from_publication": (b or {}).get("date_from_publication")})
 with open(os.path.join(V, "out", "blind_compare.jsonl"), "w", encoding="utf-8") as fo:
     for r in out:
         fo.write(json.dumps(r, ensure_ascii=False) + "\n")
 
 print(f"tasks {len(tasks)}, answered {sum(r['verdict'] != 'no_answer' for r in out)}")
-for g in ("sample", "step1_failed"):
+for g in ("sample", "step1_failed", "full_check"):
     rs = [r for r in out if r["group"] == g]
     print(f"\n{g} ({len(rs)}):", dict(Counter(r["verdict"] for r in rs).most_common()))
     by = defaultdict(Counter)

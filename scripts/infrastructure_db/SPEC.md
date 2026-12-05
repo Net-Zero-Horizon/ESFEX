@@ -98,8 +98,9 @@ Write the file as you go (append each finished asset), so work is not lost.
   (kV, qualifier `side`), `frequency` (Hz, qualifier `side`), `technology`
   (text: LCC, VSC, VFT), `configuration` (text: monopole, bipole,
   back_to_back, multi_terminal), `length` (km, qualifier `kind`: overhead,
-  cable, total), `status` (text: in_service, decommissioned,
-  under_construction, planned; its date in `valid_from`), `commissioned`
+  submarine_cable, underground_cable, total; see below), `status` (text:
+  in_service, decommissioned, under_construction, planned; its date in
+  `valid_from`), `commissioned`
   (date, qualifier `stage` when there are several), `operator` (text),
   `manufacturer` (text).
 - `qualifier` keys: `side` (`a`, `b`, and name the grid in a `side_name`
@@ -107,6 +108,19 @@ Write the file as you go (append each finished asset), so work is not lost.
   `pole`, `direction`, `kind`.
 - `kind` of source: `operator`, `regulator`, `government`, `manufacturer`,
   `paper`, `other`.
+- `length` of a link, one value per `kind` and source: `overhead` (DC
+  overhead line), `submarine_cable` (DC cable in the sea, a lake or a strait),
+  `underground_cable` (DC cable on land, buried, in ducts or in a tunnel) and
+  `total` (the whole route, only when the source states it). These are the
+  three line types that cost data tell apart (PyPSA technology-data: HVDC
+  overhead, HVDC submarine, HVDC underground). Give km of route, not km of
+  conductor: two cables along one 400 km route are 400 km. When the source
+  gives a kind in sections (per country, sea part and landfall part), record
+  their sum. AC cables between a converter and its grid are not part of the
+  link. A cable length that the source does not place in the sea or on land
+  is not recorded.
+  The first extraction (2026-12) used one kind `cable` for both cable kinds;
+  check 3 (`scripts/infrastructure_db/README.md`) gives those facts their kind.
 
 At the end of the file add one line `{"unsourced": [...]}` listing the assets
 or values you found only on secondary sources, each as
