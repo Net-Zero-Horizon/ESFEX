@@ -27,6 +27,21 @@ Per-release notes are also published on the
 
 ### Changed
 
+- **Solver: the DC models are built without JuMP's bridges.** Bridges
+  rewrite a constraint a solver does not take natively into one it takes.
+  The DC formulations (`dcopf`, `dcopf_ac_verify` and the master) are
+  written in the native form of the LP/MIP solvers (linear constraints,
+  bounds, integrality), so with HiGHS, GLPK, Gurobi, CPLEX, Xpress, SCIP and
+  CBC they needed none: no bridge was active in a week of Cuba. The layer
+  still passed the model to the solver row by row instead of in one piece,
+  which took 3 s for that week with current packages instead of 1 s, and
+  grew with the square of the model with JuMP 1.30, MOI 1.51 and HiGHS.jl
+  1.23 (32 s for a week, 130 s for two; a year would take about a day).
+  These models are now built without the layer, and a constraint the solver
+  does not take natively is refused when it is added instead of being
+  reformulated without notice. The AC formulations, and Clarabel, SCS and
+  Ipopt, keep the bridges: the conic solvers take only cones. Benders'
+  models are unchanged.
 - **Master: the initial renewable share is year 0 of the target path.** The
   path to `target_re_penetration` started at the initial share in year 1,
   while the minimum-increment floor and the growth cap counted that share as
