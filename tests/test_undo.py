@@ -339,3 +339,56 @@ class TestDeepCopyIsolation:
         assert redone is not None
         assert redone.value == 2
         assert redone.items == [10, 20]
+
+
+# ===========================================================================
+# Hourly series are shared, not copied (finding 22 of the Caribbean case)
+# ===========================================================================
+
+
+@dataclass
+class SeriesState:
+    """A state with hourly series, as a node's demand holds them."""
+
+    value: int = 0
+    series: list[list[float]] = field(default_factory=list)
+
+
+class TestSharedSeries:
+    def test_snapshots_hold_no_copy_of_the_series(self):
+        # 20 series of a year each: copied, every snapshot took ~3.5 MB
+        st = SeriesState(series=[[float(i)] * 8760 for i in range(20)])
+        stack = UndoStack(max_depth=50)
+        for k in range(50):
+            st.value = k
+            stack.push(st)
+        assert sum(len(b) for b, _ in stack._stack) < 50 * 10_000
+        assert len(stack._series) == 20
+
+    def test_undo_brings_back_the_series_a_state_had(self):
+        old = [1.0] * 8760
+        st = SeriesState(series=[old])
+        stack = UndoStack()
+        stack.push(st)
+        st.series = [[2.0] * 8760]          # a new forecast replaces it
+        back = stack.undo(st)
+        assert back.series[0] == old
+        assert back.series[0] is old        # shared, not copied
+        again = stack.redo(back)
+        assert again.series[0] == [2.0] * 8760
+
+    def test_series_no_snapshot_needs_are_released(self):
+        stack = UndoStack(max_depth=2)
+        for k in range(5):
+            stack.push(SeriesState(series=[[float(k)] * 8760]))
+        assert len(stack._series) == 2      # only the two snapshots kept
+        stack.push(SeriesState())
+        stack.undo(SeriesState())
+        assert len(stack._series) <= 2
+
+    def test_short_lists_are_still_copied(self):
+        st = FakeState(items=[1, 2, 3])
+        stack = UndoStack()
+        stack.push(st)
+        st.items.append(4)
+        assert stack.undo(st).items == [1, 2, 3]
