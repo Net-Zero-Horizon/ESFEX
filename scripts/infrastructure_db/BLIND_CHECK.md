@@ -47,6 +47,9 @@ another script compares your answer with it afterwards.
 
 A qualifier `pole`, `stage`, `side` or `direction` means the value of that
 pole, stage, side or direction only.
+A task with `valid_from` or `valid_to` asks for the value in that period
+(the first rounds, in 2026-12, did not pass the period: `compare.py` lists
+the facts a reviewer matched by period afterwards).
 
 ## Output
 

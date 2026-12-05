@@ -183,6 +183,26 @@ BOTH_TERMS = {
 }
 
 
+# The blind tasks gave no period (valid_from, valid_to), so a reader reported
+# the latest value of something that changed. A reviewer read these readers'
+# notes: each names the stored value for the stored period.
+PERIOD_OK = {
+    "japan:jp-hokkaido-honshu-hvdc:12": "monopole 1979/80, bipole from 1993",
+    "europe:dk-se-konti-skan:8": "'Before 1 Feb 2020: 740 MW towards east'",
+    "europe:dk-se-konti-skan:9": "'Before 1 Feb 2020: 680 MW towards west'",
+    "europe:se-gotland-1:0": "'The 20 MW, 100 kV Gotland 1 HVDC link from 1954', 30 MW from 1970",
+    "europe:se-gotland-1:1": "30 MW from 1970, when the thyristor valves were added",
+    "europe:se-gotland-1:2": "100 kV from 1954, 150 kV from 1970",
+    "americas:py-acaray:5": "out of service since 2007-09-03 after a casualty",
+    "europe:fi-se-fenno-skan-1:8": "monopole 1989-2011, bipole with Fenno-Skan 2 from December 2011",
+    "europe:de-ultranet-philippsburg:4": "construction from March 2020, STATCOM operation from 2024-11-29",
+    "china:cn-zangdongnan-gba:7": "approved June 2025, construction started 2025-09-16",
+    "china:cn-xiamen-vsc:8": "construction from 2014-07, in service 2015-12-17",
+    "china:cn-longdong-shandong:4": "put into operation 2025-05-08",
+    "americas:ca-chateauguay:1": "1,000 MW until the upgrade to 1,500 MW ordered in 2022 (table: 2027)",
+}
+
+
 def config_parameter(value):
     """The parameter a stored configuration value ships as, and its term."""
     v = norm(value)
@@ -201,6 +221,8 @@ for i, t in tasks.items():
     vd, ships = status_rule(i, f, b, vd)
     if i in SCOPE_OUT and vd.startswith("agree"):
         vd = "stated_for_other"
+    if i in PERIOD_OK and vd in ("disagree", "ambiguous"):
+        vd = "agree_period"
     parameter = f["parameter"]
     if parameter == "configuration":
         parameter, ships = config_parameter(f["value"])
