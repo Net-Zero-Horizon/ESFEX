@@ -96,9 +96,10 @@ Write the file as you go (append each finished asset), so work is not lost.
   A back-to-back station has no parent.
 - `parameter` (unit): `rated_power` (MW), `dc_voltage` (kV), `ac_voltage`
   (kV, qualifier `side`), `frequency` (Hz, qualifier `side`), `technology`
-  (text: LCC, VSC, VFT), `configuration` (text: monopole, bipole,
-  back_to_back, multi_terminal), `length` (km, qualifier `kind`: overhead,
-  submarine_cable, underground_cable, total; see below), `status` (text:
+  (text: LCC, VSC, VFT), `poles` (text: monopole, bipole), `topology`
+  (text: point_to_point, back_to_back, multi_terminal), `length` (km,
+  qualifier `kind`: overhead, submarine_cable, underground_cable, total; see
+  below), `status` (text:
   in_service, decommissioned, under_construction, planned; its date in
   `valid_from`), `commissioned`
   (date, qualifier `stage` when there are several), `operator` (text),
@@ -121,6 +122,12 @@ Write the file as you go (append each finished asset), so work is not lost.
   is not recorded.
   The first extraction (2026-12) used one kind `cable` for both cable kinds;
   check 3 (`scripts/infrastructure_db/README.md`) gives those facts their kind.
+- `poles` and `topology` answer two questions that sources often answer at
+  once ("Bipole – Multi-terminal"): how many poles the link has, and how its
+  stations are arranged. Record each the source states; a link without a
+  `topology` fact is not taken as point to point. The first extraction had
+  one `configuration` parameter for both; `compare.py` ships each of its
+  values as the parameter its term belongs to.
 - `ac_voltage` is the voltage of the AC grid where the converter connects:
   the substation or line it feeds, as a network model attaches the link to
   a bus. `frequency` is that of the synchronous grid on that side. A source
