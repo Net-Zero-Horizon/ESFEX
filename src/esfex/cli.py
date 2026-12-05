@@ -591,8 +591,9 @@ def validate(
     """
     Validate a configuration file.
 
-    Checks that the configuration loads and that the demand and
-    availability files it names exist. Exit code 0 if valid, 1 if not.
+    Checks that the configuration loads, that each simulated system has a
+    demand, and that the demand and availability files it names exist.
+    Exit code 0 if valid, 1 if not.
     """
     if json_out:
         from esfex.api import envelope, validate_case
@@ -605,12 +606,18 @@ def validate(
         raise typer.Exit(code=0 if report.ok else 1)
 
     from esfex.config.loader import load_config, ConfigLoadError
-    from esfex.api.cases import missing_data_files
+    from esfex.api.cases import missing_data_files, systems_without_demand
 
     console.print(f"Validating: {config}")
 
     try:
         cfg = load_config(config)
+        no_demand = systems_without_demand(cfg)
+        if no_demand:
+            console.print("[red]Validation failed:[/red]")
+            for err in no_demand:
+                console.print(f"  {err.key}: {err.message}. {err.fix}", markup=False)
+            raise typer.Exit(code=1)
         missing = missing_data_files(cfg, config.parent)
         if missing:
             console.print(f"[red]Validation failed:[/red] {len(missing)} data file(s) "

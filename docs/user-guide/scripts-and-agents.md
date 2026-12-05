@@ -33,7 +33,7 @@ Each returns a dataclass with `to_dict()`, the dict the `--json` command prints 
 
 | Field | Meaning |
 |-------|---------|
-| `code` | Stable machine-readable name: a pydantic error type (`missing`, `list_type`, `less_than_equal`, ...), or `missing_file`, `path_outside_case`, `yaml`, `file_not_found`, `not_hdf5`, `not_a_results_file`, `aborted`, `failed_windows`, `run_error`, or one of the [resume refusals](cli.md#resuming-an-interrupted-run) (`results_not_found`, `checkpoint_missing`, `not_resumable`, `run_complete`, `config_changed`, `data_changed`, ...) |
+| `code` | Stable machine-readable name: a pydantic error type (`missing`, `list_type`, `less_than_equal`, ...), or `missing_file`, `no_demand`, `path_outside_case`, `yaml`, `file_not_found`, `not_hdf5`, `not_a_results_file`, `aborted`, `failed_windows`, `run_error`, or one of the [resume refusals](cli.md#resuming-an-interrupted-run) (`results_not_found`, `checkpoint_missing`, `not_resumable`, `run_complete`, `config_changed`, `data_changed`, ...) |
 | `key` | Where: the dotted YAML path (`systems.island.generators.diesel.min_power`), the HDF5 file, or `""` |
 | `message` | What is wrong, for a human |
 | `fix` | What to change (`""` when there is no hint) |

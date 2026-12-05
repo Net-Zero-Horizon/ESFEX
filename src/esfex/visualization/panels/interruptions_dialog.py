@@ -25,7 +25,7 @@ from pathlib import Path
 from PySide6.QtCore import QObject, QUrl, Signal, Slot
 from PySide6.QtWebChannel import QWebChannel
 from PySide6.QtWebEngineWidgets import QWebEngineView
-from PySide6.QtWidgets import QDialog, QDialogButtonBox, QVBoxLayout
+from PySide6.QtWidgets import QDialog, QDialogButtonBox, QMessageBox, QVBoxLayout
 
 from esfex.visualization.data.gui_model import GuiModel, GuiOutageWindow
 from esfex.visualization.i18n import tr
@@ -71,6 +71,34 @@ def schedule_dicts(schedule) -> list[dict]:
         }
         for ow in schedule
     ]
+
+
+def maintenance_labels() -> set[str]:
+    """The maintenance windows' note in every Studio language: a new
+    schedule replaces the windows that carry one of them."""
+    from esfex.visualization.i18n import _TRANSLATIONS_DIR
+    labels = set()
+    for path in _TRANSLATIONS_DIR.glob("*.json"):
+        try:
+            text = json.loads(path.read_text(encoding="utf-8"))["interruptions"]["maintenance_label"]
+        except (KeyError, TypeError, ValueError):
+            continue
+        labels.add(text)
+    return labels
+
+
+def schedule_with_maintenance(state, schedule: list[dict]):
+    """``(schedule, result)``: ``schedule`` (dicts, see :func:`schedule_dicts`)
+    with its thermal maintenance windows replaced by a new schedule by
+    margin (:func:`~esfex.plugins.availability_generator.maintenance.schedule_state_maintenance`).
+    Windows the user placed are kept. Raises ``ValueError`` when the system
+    has no demand."""
+    from esfex.plugins.availability_generator.maintenance import schedule_state_maintenance
+    res = schedule_state_maintenance(state, label=tr("interruptions.maintenance_label"))
+    old = maintenance_labels()
+    kept = [d for d in schedule
+            if not (d.get("element_type") == "generator" and d.get("label") in old)]
+    return kept + res.windows, res
 
 
 # Element categories exposed in the calendar (order = display order). Each maps
@@ -123,6 +151,10 @@ class InterruptionsDialog(QDialog):
             QDialogButtonBox.Ok | QDialogButtonBox.Cancel, self)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
+        self._btn_maintenance = buttons.addButton(
+            tr("interruptions.schedule_maintenance"), QDialogButtonBox.ActionRole)
+        self._btn_maintenance.setToolTip(tr("interruptions.schedule_maintenance_tip"))
+        self._btn_maintenance.clicked.connect(self._on_schedule_maintenance)
         layout.addWidget(buttons)
 
         # WebChannel bridge, seeded with the current data payload.
@@ -166,15 +198,18 @@ class InterruptionsDialog(QDialog):
         ]
         return [g for g in raw if g]
 
-    def _build_payload(self) -> str:
+    def _build_payload(self, schedule: "list[dict] | None" = None) -> str:
+        """The page's data; ``schedule`` (dicts) instead of the model's."""
         s = self.model.state
-        schedule = schedule_dicts(getattr(s, "outage_schedule", []))
+        if schedule is None:
+            schedule = schedule_dicts(getattr(s, "outage_schedule", []))
         focus = None
         if self._focus:
             focus = {"element_type": self._focus[0], "element_id": self._focus[1]}
         return json.dumps({
             "base_year": horizon_base_year(self.model.global_settings),
-            "horizon_hours": horizon_hours(getattr(s, "outage_schedule", [])),
+            "horizon_hours": horizon_hours(
+                [GuiOutageWindow(end_hour=int(d["end_hour"])) for d in schedule]),
             "groups": self._collect_groups(),
             "schedule": schedule,
             "focus": focus,
@@ -208,6 +243,27 @@ class InterruptionsDialog(QDialog):
             "warn": c.status_warning,
             "selBg": c.selection_bg,
         }
+
+    def _on_schedule_maintenance(self) -> None:
+        """Replace the thermal maintenance windows by a new schedule by margin
+        (:func:`schedule_with_maintenance`) and show it on the calendar."""
+        try:
+            schedule, res = schedule_with_maintenance(self.model.state, self._schedule)
+        except ValueError:
+            QMessageBox.warning(self, tr("interruptions.title"),
+                                tr("interruptions.maintenance_no_demand"))
+            return
+        if not res.units:
+            QMessageBox.information(self, tr("interruptions.title"),
+                                    tr("interruptions.maintenance_no_units"))
+            return
+        self._schedule = schedule
+        self._bridge._payload = self._build_payload(schedule)
+        self._view.reload()
+        QMessageBox.information(self, tr("interruptions.title"), tr(
+            "interruptions.maintenance_done", windows=len(res.windows),
+            units=res.units, peak=f"{res.peak_out_mw:,.0f}",
+            share=f"{res.peak_out_mw / max(res.thermal_mw, 1e-9):.0%}"))
 
     def _on_committed(self, schedule_json: str) -> None:
         try:

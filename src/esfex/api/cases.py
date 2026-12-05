@@ -143,6 +143,23 @@ def missing_data_files(cfg, config_dir: Union[str, Path]) -> list[ApiError]:
     return out
 
 
+def systems_without_demand(cfg) -> list[ApiError]:
+    """The simulated systems (``meta_network.systems``) that name no demand
+    file: a run would serve no demand there."""
+    out: list[ApiError] = []
+    for sname in cfg.meta_network.systems:
+        sysc = cfg.systems.get(sname)
+        if sysc is None:
+            continue
+        paths = [p for p in (sysc.demand_paths or [sysc.demand_path]) if p]
+        if not paths:
+            out.append(ApiError(
+                "no_demand", f"System {sname!r} has no demand", key=f"systems.{sname}.demand_path",
+                fix="Give the system its hourly demand (demand_path, or the Studio's "
+                    "demand step) before running it."))
+    return out
+
+
 def case_summary(cfg) -> dict:
     """What the case is: mode, solver, horizon and, per system, its size
     and units by type."""
@@ -222,6 +239,7 @@ def validate_case(path: Union[str, Path], check_files: bool = True) -> Validatio
             report.warnings.append(ApiError(
                 "unknown_key", "Unknown key, ignored (misspelt or obsolete?)", key=key,
                 fix="Correct the spelling or remove the key."))
+        report.errors.extend(systems_without_demand(cfg))
         if check_files:
             report.errors.extend(missing_data_files(cfg, path.parent))
         try:

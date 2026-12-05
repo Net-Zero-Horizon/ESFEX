@@ -406,6 +406,25 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
   It also counted generators and batteries, always 0: the units of a
   dropped component move to the nearest bus the network keeps and are
   listed apart.
+- **The Grid Builder no longer takes a thermal fleet out in the same
+  weeks.** Its synthetic thermal profiles held each unit's planned
+  maintenance as a window chosen by the unit's position in the list: half
+  the fleet in April and half in October, in the same six weeks. On the
+  Caribbean systems that took 33–58 % of the thermal capacity out at once.
+  A thermal profile now holds only the availability outside maintenance.
+  The maintenance goes to the interruptions calendar: **Schedule
+  maintenance** places it for the whole fleet, largest unit first, where
+  the system's demand leaves the most margin. On the same systems at most
+  12–22 % is out at once, and 4–12 % of the maintenance falls in the
+  quarter of the year with the highest demand. A plant of several units is
+  maintained one unit at a time. A mean availability with no room for the
+  maintenance weeks now shortens the maintenance; the profile used to fall
+  short of the mean without a word. Profiles written before keep their
+  maintenance windows; generate them again before scheduling the
+  maintenance on the calendar.
+- **`esfex validate` fails on a simulated system without demand** (error
+  `no_demand`), as the Studio's validation and the run already did. It
+  used to report such a case as valid.
 
 ## [0.4.0] — 2026-11-20
 
