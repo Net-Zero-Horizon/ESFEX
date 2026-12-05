@@ -6,9 +6,11 @@ and their converter stations. Each value carries its primary source (operator,
 regulator, government or manufacturer), the page or table it is on, a short
 verbatim quote and the date it was checked.
 
-The shipped database will live in `src/esfex/assets/infrastructure/` and hold
-only facts that passed the checks below. This folder holds what produces it.
-It is not shipped with the package.
+The shipped database lives in `src/esfex/assets/infrastructure/` and holds
+only facts that passed the checks below: a station takes its link's facts
+unless it has its own, and operators and manufacturers are not in the first
+release. This folder holds what produces it. It is not shipped with the
+package.
 
 The database is under the Open Database License (ODbL 1.0), because its
 station locations come from OpenStreetMap; `DATA_SOURCES.md` at the top of
@@ -26,6 +28,10 @@ the repository gives the attribution and the status of the quotes.
 | `cable_batches.py` | check 3: blind tasks for the lengths the extraction stored as `cable`, one per link and source |
 | `CABLE_CHECK.md` | check 3: instructions for agents that read a link's length by kind (overhead, submarine cable, underground cable, total) |
 | `compare_cable.py` | check 3: gives each stored `cable` length its kind where the blind reading confirms the value |
+| `archive_lookup.py` | finds the Wayback Machine copy of each source closest to its check (read only: it never asks for a new copy) |
+| `export_checks.py` | writes the verdicts of the checks and the archive copies to `checks/`, without the readers' quotes and notes |
+| `checks/*.csv` | the build's input besides `stage/`: check 1, 2 and 3 per fact, and the archive copies |
+| `build.py` | builds `src/esfex/assets/infrastructure/` from `stage/` and `checks/`; `tests/test_infrastructure_db.py` checks that it reproduces the shipped files |
 
 ## State (2026-12-05)
 
@@ -65,4 +71,8 @@ python3 -I compare.py "$W"
 # check 3: batches in $W/cable/, answers in $W/cable/result_*.jsonl
 python3 -I cable_batches.py "$W" 4
 python3 -I compare_cable.py "$W"
+# archive copies, then the shipped database
+python3 -I archive_lookup.py stage "$W/out/archive.jsonl"
+python3 -I export_checks.py "$W" checks
+python3 -I build.py stage checks ../../src/esfex/assets/infrastructure
 ```

@@ -1,0 +1,34 @@
+field,value,definition
+asset_type,back_to_back_station,converter station joining two AC grids at one site
+asset_type,variable_frequency_transformer,rotary transformer joining two AC grids
+asset_type,hvdc_link,HVDC link; its stations are the assets whose parent_id it is
+asset_type,hvdc_converter_station,converter station at one end of an HVDC link
+technology,LCC,"line-commutated converter (thyristors, mercury arc, capacitor-commutated)"
+technology,VSC,"voltage-source converter (IGBT, MMC)"
+technology,VFT,variable-frequency transformer
+poles,monopole,one pole (asymmetric or symmetric)
+poles,bipole,two poles of opposite polarity
+topology,point_to_point,two stations
+topology,back_to_back,both converters at one site
+topology,multi_terminal,more than two stations on one DC system
+status,planned,"announced, in permitting, approved, or with contracts awarded; no works on site yet"
+status,under_construction,works on site have begun
+status,in_service,in operation
+status,decommissioned,out of service for good
+length_kind,overhead,DC overhead line
+length_kind,submarine_cable,"DC cable in the sea, a lake or a strait"
+length_kind,underground_cable,"DC cable on land: buried, in ducts or in a tunnel"
+length_kind,total,"the whole route, as the source states it"
+source_kind,operator,operator or owner of the asset
+source_kind,regulator,"regulator, system or market operator, planning body"
+source_kind,government,government document
+source_kind,manufacturer,"manufacturer's project page, release or reference list"
+source_kind,paper,CIGRE or peer-reviewed paper
+source_kind,other,other primary source
+verification,blind,a reader who did not see the value read the same from the source
+verification,blind_coarser_date,as blind; the reader's date is less precise than the stored one
+verification,blind_status_rule,as blind once a contract award counts as planned
+verification,blind_both_terms,the source gives poles and topology together; the reader named both
+verification,blind_period,the reader gives the value for the stored period
+verification,blind_kind,a reader read this length of this kind from the source
+verification,blind_kind_sum,as blind_kind; the sum of the sections of one kind

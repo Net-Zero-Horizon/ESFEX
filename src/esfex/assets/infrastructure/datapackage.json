@@ -1,0 +1,359 @@
+{
+  "profile": "tabular-data-package",
+  "name": "esfex-infrastructure",
+  "title": "ESFEX infrastructure database",
+  "version": "1.0.0",
+  "description": "Back-to-back converter stations, variable-frequency transformers, HVDC links and their converter stations, with ratings, voltages, frequencies, lengths, dates and status. Each fact cites a primary source with a short quote, and ships only when a reader who did not see the value read the same from that source. A station takes its link's facts (parent_id) unless it has its own. Station locations and OSM identifiers come from OpenStreetMap. How the database was made: scripts/infrastructure_db/README.md in the ESFEX repository.",
+  "homepage": "https://github.com/Net-Zero-Horizon/ESFEX",
+  "licenses": [
+    {
+      "name": "ODbL-1.0",
+      "title": "Open Data Commons Open Database License 1.0",
+      "path": "https://opendatacommons.org/licenses/odbl/1-0/"
+    }
+  ],
+  "contributors": [
+    {
+      "title": "The ESFEX authors",
+      "role": "author"
+    },
+    {
+      "title": "OpenStreetMap contributors",
+      "role": "contributor",
+      "path": "https://www.openstreetmap.org/copyright"
+    }
+  ],
+  "sources": [
+    {
+      "title": "OpenStreetMap",
+      "path": "https://www.openstreetmap.org"
+    },
+    {
+      "title": "The primary source of each fact",
+      "path": "sources.csv"
+    }
+  ],
+  "resources": [
+    {
+      "name": "assets",
+      "path": "assets.csv",
+      "profile": "tabular-data-resource",
+      "format": "csv",
+      "mediatype": "text/csv",
+      "encoding": "utf-8",
+      "description": "",
+      "schema": {
+        "fields": [
+          {
+            "name": "asset_id",
+            "type": "string"
+          },
+          {
+            "name": "asset_type",
+            "type": "string"
+          },
+          {
+            "name": "name",
+            "type": "string"
+          },
+          {
+            "name": "name_local",
+            "type": "string"
+          },
+          {
+            "name": "countries",
+            "type": "string",
+            "description": "ISO 3166-1 alpha-2 codes, separated by ;"
+          },
+          {
+            "name": "parent_id",
+            "type": "string",
+            "description": "the link of a converter station"
+          },
+          {
+            "name": "lat",
+            "type": "number"
+          },
+          {
+            "name": "lon",
+            "type": "number"
+          },
+          {
+            "name": "location_from",
+            "type": "string",
+            "description": "the OpenStreetMap element the location comes from"
+          }
+        ],
+        "primaryKey": "asset_id",
+        "foreignKeys": [
+          {
+            "fields": "parent_id",
+            "reference": {
+              "resource": "assets",
+              "fields": "asset_id"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "facts",
+      "path": "facts.csv",
+      "profile": "tabular-data-resource",
+      "format": "csv",
+      "mediatype": "text/csv",
+      "encoding": "utf-8",
+      "description": "",
+      "schema": {
+        "fields": [
+          {
+            "name": "fact_id",
+            "type": "string"
+          },
+          {
+            "name": "asset_id",
+            "type": "string"
+          },
+          {
+            "name": "parameter",
+            "type": "string"
+          },
+          {
+            "name": "value",
+            "type": "string",
+            "description": "number, date or term: see vocab/parameters.csv for the parameter"
+          },
+          {
+            "name": "unit",
+            "type": "string"
+          },
+          {
+            "name": "value_as_reported",
+            "type": "string",
+            "description": "as the source writes it"
+          },
+          {
+            "name": "side",
+            "type": "string"
+          },
+          {
+            "name": "side_name",
+            "type": "string"
+          },
+          {
+            "name": "pole",
+            "type": "string"
+          },
+          {
+            "name": "stage",
+            "type": "string"
+          },
+          {
+            "name": "direction",
+            "type": "string"
+          },
+          {
+            "name": "segment",
+            "type": "string"
+          },
+          {
+            "name": "length_kind",
+            "type": "string"
+          },
+          {
+            "name": "measure",
+            "type": "string",
+            "description": "what a value other than the nameplate measures, as the source says"
+          },
+          {
+            "name": "valid_from",
+            "type": "string"
+          },
+          {
+            "name": "valid_to",
+            "type": "string"
+          },
+          {
+            "name": "source_id",
+            "type": "string"
+          },
+          {
+            "name": "locator",
+            "type": "string"
+          },
+          {
+            "name": "quote",
+            "type": "string",
+            "description": "at most 25 words from the source; the quote remains its author's (ODbL 2.4)"
+          },
+          {
+            "name": "checked_on",
+            "type": "date"
+          },
+          {
+            "name": "verification",
+            "type": "string"
+          }
+        ],
+        "primaryKey": "fact_id",
+        "foreignKeys": [
+          {
+            "fields": "asset_id",
+            "reference": {
+              "resource": "assets",
+              "fields": "asset_id"
+            }
+          },
+          {
+            "fields": "source_id",
+            "reference": {
+              "resource": "sources",
+              "fields": "source_id"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "sources",
+      "path": "sources.csv",
+      "profile": "tabular-data-resource",
+      "format": "csv",
+      "mediatype": "text/csv",
+      "encoding": "utf-8",
+      "description": "",
+      "schema": {
+        "fields": [
+          {
+            "name": "source_id",
+            "type": "string"
+          },
+          {
+            "name": "url",
+            "type": "string"
+          },
+          {
+            "name": "publisher",
+            "type": "string"
+          },
+          {
+            "name": "title",
+            "type": "string"
+          },
+          {
+            "name": "date",
+            "type": "string"
+          },
+          {
+            "name": "source_kind",
+            "type": "string"
+          },
+          {
+            "name": "archived_url",
+            "type": "string",
+            "description": "the Wayback Machine copy closest to the check, if one exists"
+          },
+          {
+            "name": "archive_timestamp",
+            "type": "string"
+          }
+        ],
+        "primaryKey": "source_id"
+      }
+    },
+    {
+      "name": "identifiers",
+      "path": "identifiers.csv",
+      "profile": "tabular-data-resource",
+      "format": "csv",
+      "mediatype": "text/csv",
+      "encoding": "utf-8",
+      "description": "",
+      "schema": {
+        "fields": [
+          {
+            "name": "asset_id",
+            "type": "string"
+          },
+          {
+            "name": "scheme",
+            "type": "string"
+          },
+          {
+            "name": "value",
+            "type": "string"
+          }
+        ],
+        "primaryKey": [
+          "asset_id",
+          "scheme",
+          "value"
+        ],
+        "foreignKeys": [
+          {
+            "fields": "asset_id",
+            "reference": {
+              "resource": "assets",
+              "fields": "asset_id"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "parameters",
+      "path": "vocab/parameters.csv",
+      "profile": "tabular-data-resource",
+      "format": "csv",
+      "mediatype": "text/csv",
+      "encoding": "utf-8",
+      "description": "",
+      "schema": {
+        "fields": [
+          {
+            "name": "parameter",
+            "type": "string"
+          },
+          {
+            "name": "unit",
+            "type": "string"
+          },
+          {
+            "name": "definition",
+            "type": "string"
+          }
+        ],
+        "primaryKey": "parameter"
+      }
+    },
+    {
+      "name": "values",
+      "path": "vocab/values.csv",
+      "profile": "tabular-data-resource",
+      "format": "csv",
+      "mediatype": "text/csv",
+      "encoding": "utf-8",
+      "description": "",
+      "schema": {
+        "fields": [
+          {
+            "name": "field",
+            "type": "string"
+          },
+          {
+            "name": "value",
+            "type": "string"
+          },
+          {
+            "name": "definition",
+            "type": "string"
+          }
+        ],
+        "primaryKey": [
+          "field",
+          "value"
+        ]
+      }
+    }
+  ]
+}
