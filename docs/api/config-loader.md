@@ -174,6 +174,8 @@ The loader logs (INFO) each unit that receives the adder, with the resulting `ma
 
 **Candidate technologies.** Step 1 also applies to each entry of `technologies` whose `fuel` is a key of `fuels` and whose `fuel_cost` is missing or all zero: `price_base / energy_content / eff_at_rated` per node, a single `eff_at_rated` value counting for every node. The non-fuel adder (step 2) is not applied, since it includes capital cost, which a technology pays through `invest_cost`. The technologies linked are logged (INFO). A `Non-renewable` technology with no fuel cost left and no `fuel_cost_curve` is named in a warning with the reason (no fuel, fuel not in `fuels`, or no usable price, energy content or efficiency), even when the system has no `fuels` block.
 
+**The file's values are kept.** Before it derives a `fuel_cost` or adds the adder, the loader records the file's value on the unit (`_file_values`). `esfex.config.schema.file_value(unit, field)` returns it. The Studio shows and saves these values, not the derived ones, so a saved project still follows the `fuels` block. Before 0.5 a save wrote the derived values, and the units stopped following a later change of fuel price.
+
 ---
 
 ## Exceptions
