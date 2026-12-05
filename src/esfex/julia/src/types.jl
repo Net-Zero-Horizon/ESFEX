@@ -2247,6 +2247,24 @@ function PrimaryEnergyInput(
 end
 
 """
+    PENodeRoles
+
+What each node does with each fuel in a dispatch window (`pe_node_roles`),
+fuel => one flag per node:
+- `reach`: it holds, receives or uses the fuel (elsewhere the fuel can be
+  neither stored, shipped nor used);
+- `holds`: it can store some (a tank, or a starting level);
+- `uses`: a coupled unit or a non-electric demand burns it there;
+- `ne`: a non-electric demand burns it there.
+"""
+struct PENodeRoles
+    reach::Dict{String, Vector{Bool}}
+    holds::Dict{String, Vector{Bool}}
+    uses::Dict{String, Vector{Bool}}
+    ne::Dict{String, Vector{Bool}}
+end
+
+"""
     PrimaryEnergyVariables
 
 Container for primary energy decision variables organized by temporal scale.
@@ -2269,6 +2287,14 @@ Container for primary energy decision variables organized by temporal scale.
 - `fuel_for_power_hourly`: Fuel for power generation [gen_idx, node, hour]
 - `non_electric_consumption_hourly`: Hourly NE consumption [fuel, sector, node, hour]
 - `fuel_loss_of_supply_hourly`: Consumption not covered by the tank [fuel, node, hour]
+- `fuel_transport_step`: Fuel each route ships in each step [fuel => route => step];
+  a period's steps add up to `fuel_transport_periodic`
+
+# What each node does with each fuel
+- `nodes`: the nodes each fuel reaches, is stored at and is used at
+  (`PENodeRoles`); `nothing` = every node does everything
+- `unused`: the one variable, fixed at 0, that stands in the matrices for
+  every entry a node does not need (`nothing` without `nodes`)
 """
 mutable struct PrimaryEnergyVariables
     # Investment scale
@@ -2293,7 +2319,15 @@ mutable struct PrimaryEnergyVariables
 
     # Unmet non-electric demand per sector
     ne_demand_shortfall_periodic::Dict{Tuple{String, String}, Matrix{VariableRef}}  # (fuel, sector) => [node, period]
+
+    # Shipments per step
+    fuel_transport_step::Dict{String, Dict{Int, Vector{VariableRef}}}  # fuel => route => [step]
+
+    # What each node does with each fuel, and the fixed-zero stand-in
+    nodes::Union{Nothing, PENodeRoles}
+    unused::Union{Nothing, VariableRef}
 end
+
 
 """
     PrimaryEnergyResult

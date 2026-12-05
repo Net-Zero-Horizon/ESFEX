@@ -210,7 +210,7 @@ Non-electric demand captures fuel consumption outside the electricity sector: tr
 
 The demand grows by `non_electric_demand_growth[<fuel>]` per year from the first simulated year (no growth if not given) and is spread over the months by `seasonal_factors[<fuel>][<sector>]` (12 relative values; even if not given). Unmet demand costs `penalties.non_electric_demand_loss` per unit, per sector. The demand is fixed: it has no flexibility or criticality (those are settings of electric sectors, `electric_demand`).
 
-Fuel shipped to a node goes into its tank: a period's shipment leaves the origin evenly over the period's hours and arrives after the route's transit time, less transport losses. Generators and non-electric users at the destination draw from that tank like from locally supplied fuel. Use that the tank cannot cover is a fuel shortfall, priced at `penalties.loss_of_fuel_supply`.
+Fuel shipped to a node goes into its tank: each hour ships what the destination needs (up to the route's capacity over the period) and the fuel arrives after the route's transit time, less transport losses. Generators and non-electric users at the destination draw from that tank like from locally supplied fuel. Use that the tank cannot cover is a fuel shortfall, priced at `penalties.loss_of_fuel_supply`.
 
 ---
 

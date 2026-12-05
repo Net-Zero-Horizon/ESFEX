@@ -537,6 +537,27 @@ Per-release notes are also published on the
   window is now solved once more with IPX alone and crossover off. On
   Cuba's 2027 master HiPO stopped 1.5 % above the optimum after 12 min and
   IPX reached it in 24 min; crossover and simplex failed after 68-112 min.
+### Changed
+
+- **A fuel route ships what each hour needs.** A route's shipment of a
+  period (a day by default) leaves in the hours the destination uses it, up
+  to the route's capacity over the period; it used to leave evenly over the
+  period's hours. The flat delivery reached nodes without a tank at the same
+  rate every hour, so fuel was bought and lost in the hours that did not burn
+  it: on Cuba a dispatch window with primary energy cost 1.0 to 1.3 % more
+  than with the same fuel needs met freely, now about 0.2 %.
+
+### Fixed
+
+- **A dispatch with primary energy is faster.** A 48-hour window of Cuba
+  (136 nodes, 5 fuels, 540 routes) takes 7.7 s, it took 11.0 s (4.0 s without
+  primary energy). A fuel is modelled at a node only for what the node does
+  with it: no tank level where there is no tank, no shortfall where nothing
+  burns it, nothing at all where the fuel can be neither stored, shipped nor
+  used. The tank levels carried to the next window are read in one call, not
+  one per tank. Each hour's shipment is its own variable, so the barrier's
+  factor is half as dense. The results are the same apart from the shipments
+  above.
 
 ## [0.4.0] — 2026-11-20
 

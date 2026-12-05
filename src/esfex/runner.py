@@ -7858,8 +7858,9 @@ class Orchestrator:
                         **self._pe_inputs(system_config, num_nodes),
                     )
 
-                    # Create PE variables in the same JuMP model
-                    pe.create_variables(ps._jl_model)
+                    # Create PE variables in the same JuMP model, each fuel
+                    # only at the nodes it reaches
+                    pe.create_variables(ps._jl_model, power_system=ps)
 
                     # Couple PE to PowerSystem (adds coupling constraints + PE objective)
                     pe.integrate_with_power_system(ps)

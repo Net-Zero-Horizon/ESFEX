@@ -226,6 +226,7 @@ export create_primary_energy_model, create_temporal_mapping
 export build_primary_energy_variables!, add_primary_energy_constraints!
 export get_primary_energy_objective_terms, extract_primary_energy_solution
 export couple_primary_energy_to_power_system!, in_transit_arrivals
+export final_storage_levels, pe_node_roles, pe_generator_nodes, PENodeRoles
 
 # Master Problem types and functions
 export SystemNodeRange
