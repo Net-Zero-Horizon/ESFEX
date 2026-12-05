@@ -10,6 +10,10 @@ The shipped database will live in `src/esfex/assets/infrastructure/` and hold
 only facts that passed the checks below. This folder holds what produces it.
 It is not shipped with the package.
 
+The database is under the Open Database License (ODbL 1.0), because its
+station locations come from OpenStreetMap; `DATA_SOURCES.md` at the top of
+the repository gives the attribution and the status of the quotes.
+
 ## Files here
 
 | File | What it is |
