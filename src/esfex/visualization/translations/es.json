@@ -3760,7 +3760,13 @@
     "recurring": "Repetir cada año",
     "start": "Inicio",
     "end": "Fin",
-    "empty_hint": "Arrastre sobre una fila para añadir una interrupción; haga clic para editar."
+    "empty_hint": "Arrastre sobre una fila para añadir una interrupción; haga clic para editar.",
+    "schedule_maintenance": "Programar mantenimiento",
+    "schedule_maintenance_tip": "Coloca el mantenimiento planificado de las unidades térmicas donde la demanda del sistema deja más margen. Reemplaza las ventanas de mantenimiento programadas antes; las que usted colocó se conservan.",
+    "maintenance_label": "Mantenimiento planificado",
+    "maintenance_no_demand": "El sistema no tiene demanda horaria. El mantenimiento se programa donde la demanda deja más margen: agregue primero la demanda.",
+    "maintenance_no_units": "El sistema no tiene unidades térmicas que mantener (gas, carbón, diésel, fuel oil, nuclear, geotermia, biomasa, biogás o residuos).",
+    "maintenance_done": "{windows} ventanas de mantenimiento programadas para {units} centrales térmicas, repetidas cada año. Como máximo quedan fuera a la vez {peak} MW ({share} de su capacidad). Pulse OK para conservarlas."
   },
   "wizard_financial": {
     "title": "Análisis Financiero",

@@ -51,6 +51,31 @@ Each interruption is one record, an *outage window*, that applies an **availabil
 
 Use **Add** / **Delete** to manage windows directly. Windows with `end <= start` are dropped when you apply.
 
+### Planned maintenance of thermal units
+
+**Schedule maintenance** in the calendar places the planned maintenance of every thermal unit of the system. Thermal units are those whose fuel is gas, coal, diesel, fuel oil, nuclear, geothermal, biomass, biogas or waste. The schedule needs the system's hourly demand; without demand the button says so and schedules nothing.
+
+- **Weeks per unit.** Each fuel family has its maintenance weeks a year and its mean availability:
+
+    | Family | Mean availability | Maintenance (weeks/year) |
+    |---|---|---|
+    | Gas | 0.92 | 3 |
+    | Coal | 0.85 | 4 |
+    | Diesel | 0.90 | 2 |
+    | Fuel oil | 0.85 | 4 |
+    | Nuclear | 0.93 | 4 |
+    | Geothermal | 0.95 | 2 |
+    | Biomass, biogas | 0.85 | 3 |
+    | Waste | 0.83 | 3 |
+
+    When a mean leaves no room for the weeks (above 1 − weeks × 168 / 8760), the maintenance is shortened to fit it, and the run log says so. The unit's synthetic profile (Grid Builder) holds the availability outside maintenance, so profile and maintenance together give the mean.
+- **By margin.** The outages are placed for the whole fleet at once, largest first. Each one starts on the day whose span has the lowest peak of demand plus the capacity already out, so the maintenance goes to the low-demand part of the year and the units do not stop together. The demand is the first model year's, summed over the nodes.
+- **Unit by unit.** A plant of several units (`num_units`) is maintained one unit at a time: each unit has its own window, at availability (n − 1)/n. Its windows do not overlap while the year has room for them.
+- **Every year.** The windows repeat every year (`recurring`) and carry the note *Planned maintenance*. They are ordinary windows: move, edit or delete them on the calendar.
+- **Again.** Pressing the button again replaces the windows with that note and keeps every window you placed. A message gives the number of windows and the largest capacity out at one time. The windows are kept when you close the calendar with **OK**.
+
+From a script, `esfex.plugins.availability_generator.maintenance.schedule_state_maintenance(state)` returns the windows for a Studio system state (`GuiSystemState`), with the units scheduled and the largest capacity out.
+
 ### From the element tree
 
 Right-click a generator, battery, line, transformer or converter in the element tree and choose **Schedule interruption…** to open the calendar on that element's row.

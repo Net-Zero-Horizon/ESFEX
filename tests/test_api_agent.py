@@ -68,6 +68,8 @@ def _assert_envelope(doc: dict, command: str, ok: bool) -> None:
 def case(tmp_path):
     """The island fixture copied into tmp_path, as a dict to edit and a writer."""
     data = yaml.safe_load(FIXTURE.read_text())
+    np.savetxt(tmp_path / "demand.csv", np.full((8760, 2), 5.0), delimiter=",")
+    data["systems"]["island"]["demand_path"] = "demand.csv"
 
     def write(d=None, name="case.yaml"):
         p = tmp_path / name
@@ -142,6 +144,22 @@ class TestLoaderKeyPaths:
 # ── validate_case / esfex validate --json ────────────────────────────────
 
 class TestValidate:
+    def test_a_system_without_demand_is_an_error(self, case):
+        # A run stops there ("No demand_path or demand_paths configured"):
+        # validate says so first, text and JSON (finding 10)
+        from esfex.api import validate_case
+        from esfex.cli import app
+
+        data, write = case
+        data["systems"]["island"]["demand_path"] = None
+        path = write()
+        rep = validate_case(path)
+        assert not rep.ok
+        assert [e.code for e in rep.errors] == ["no_demand"]
+        assert rep.errors[0].key == "systems.island.demand_path"
+        out = CliRunner().invoke(app, ["validate", "-c", str(path)])
+        assert out.exit_code == 1 and "has no demand" in out.output
+
     def test_valid_case(self, case):
         from esfex.api import validate_case
 

@@ -3760,7 +3760,13 @@
     "recurring": "Repeat every year",
     "start": "Start",
     "end": "End",
-    "empty_hint": "Drag on a row to add an interruption; click one to edit."
+    "empty_hint": "Drag on a row to add an interruption; click one to edit.",
+    "schedule_maintenance": "Schedule maintenance",
+    "schedule_maintenance_tip": "Place the planned maintenance of the thermal units where the system's demand leaves the most margin. Replaces the maintenance windows scheduled before; windows you placed are kept.",
+    "maintenance_label": "Planned maintenance",
+    "maintenance_no_demand": "The system has no hourly demand. The maintenance is scheduled where demand leaves the most margin: add the demand first.",
+    "maintenance_no_units": "The system has no thermal units to maintain (gas, coal, diesel, fuel oil, nuclear, geothermal, biomass, biogas or waste).",
+    "maintenance_done": "{windows} maintenance windows scheduled for {units} thermal plants, repeated every year. At most {peak} MW ({share} of their capacity) are out at once. Press OK to keep them."
   },
   "wizard_financial": {
     "title": "Financial Analysis",

@@ -227,7 +227,7 @@ esfex validate -c CONFIG [--json]
 - The file exists and is valid YAML.
 - Every generator and battery under `generators:` / `batteries:` has all required fields (for example `min_power` and `fuel_cost` for a generator, `capacity` and `MaxChargePower` for a battery; see the [Configuration Guide](configuration.md)).
 - Pydantic types, ranges and allowed values (e.g. `solver.gap` between 0 and 1, `simulation_mode`, `power_flow_mode`).
-- Every system listed in `meta_network.systems` is defined under `systems`.
+- Every system listed in `meta_network.systems` is defined under `systems` and has a demand (`demand_path` or `demand_paths`); a run stops on a system without one (error code `no_demand`).
 - The demand files (`demand_path`, `demand_paths`) and the `availability_file` of every generator, technology, battery and battery technology exist, resolved as the run resolves them: relative paths under the configuration's directory. A run stops on a missing one.
 - Unknown or misspelled keys are listed after `Configuration is valid!`, each with its full path (for example `systems.island.generators.diesel.min_up_time`). They are ignored, so they do not make the file invalid.
 
