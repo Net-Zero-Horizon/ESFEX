@@ -442,6 +442,39 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
   of fuel price no longer reached those units. The Studio now shows and
   saves the file's values. A project saved before keeps the frozen values;
   set them back to 0 to have them derived again.
+### Fixed
+
+- **Interior-point solves no longer stall on tiny availabilities.** An
+  availability below 0.001 (a solar plant at dawn) was the coefficient of a
+  capacity row far below the model's others; on a representative-day master
+  of 0.9 M rows, 272 such values made HiGHS's barrier (HiPO) stall at a 4 %
+  gap in every solve. Availability below 0.001 now reaches the master and
+  the dispatch as 0: HiPO converged in each of five solves of that master,
+  in about 290 s instead of 690 s, to the same objective.
+
+- **A HiGHS dispatch window that stops short is solved again with the
+  dual simplex.** A window whose barrier stopped with "no progress" was
+  solved once more with IPX, which stalled again in each of 59 windows of
+  Cuba's run, and a window whose last iterate was infeasible was not
+  retried at all: its year had no dispatch. Every `OTHER_ERROR` is now
+  retried, the master's with IPX as before and a dispatch window's with the
+  dual simplex, which solved each of six such windows in 10-16 s. The retry
+  starts cold: HiPO leaves a basis behind, from which the dual simplex
+  skipped presolve and took 90-565 s per window (5-12 s cold, 16 windows),
+  which doubled the 5-year run.
+
+- **Dispatch windows are numbered from 1 in every message.** The progress
+  bar counted from 1, while "not optimal", "solved", the solver's warnings
+  and the exported `window_infeasible_y<year>_w<window>.lp` counted from 0,
+  so one failed window read as two.
+
+- **A HiGHS master that stops with "no progress" is solved again with
+  IPX.** HiGHS's barrier can stop short of its tolerances on a large master
+  and, with crossover off, return its last iterate (`OTHER_ERROR` with a
+  feasible point); the myopic run then stopped. Such a master or dispatch
+  window is now solved once more with IPX alone and crossover off. On
+  Cuba's 2027 master HiPO stopped 1.5 % above the optimum after 12 min and
+  IPX reached it in 24 min; crossover and simplex failed after 68-112 min.
 
 ## [0.4.0] — 2026-11-20
 

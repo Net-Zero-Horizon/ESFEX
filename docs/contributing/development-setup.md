@@ -364,7 +364,7 @@ python -c "import glob, h5py; f = h5py.File(sorted(glob.glob('results/my_system_
 
 Julia error tracebacks can be opaque when propagated to Python. Useful aids:
 
-- The runner writes `window_infeasible_y<year>_w<window>.lp` to `<output>/logs/` when a dispatch window is not optimal.
+- The runner writes `window_infeasible_y<year>_w<window>.lp` to `<output>/logs/` when a dispatch window is not optimal. Windows are numbered from 1 in file names and log messages, as in the progress bar (`Window 73/209`).
 - `ESFEX_MASTER_DEBUG_LP=1` makes the runner write the perfect-foresight master (monolithic solver, without MGA) to `<output>/logs/master_problem_debug.lp` before solving it, e.g. for the LP-level sensitivity analysis. Without it no master LP is written (a large master's LP takes GB and minutes to write).
 - `PowerSystemAdapter.write_lp(path)` and `MasterProblemAdapter.write_lp(path)` export a built model.
 - With Gurobi, `ESFEX_DUMP_IIS=1` computes an irreducible infeasible subsystem for the first infeasible model and writes it to `ESFEX_IIS_DIR` (default `/tmp`).
