@@ -58,6 +58,25 @@ def scale_cost_list(arr: list) -> list:
     return [x * COST_SCALE for x in arr]
 
 
+# Availability below this (a fraction of capacity) is taken as 0. A profile
+# keeps values such as 1e-4 (a solar plant at dawn); in the master each is a
+# row ``output <= availability x capacity`` whose coefficient is far below
+# the model's others, and on a representative-day master of 0.9 M rows 272
+# of them, all under 1e-3, made the barrier (HiGHS HiPO) stall at a 4 % gap
+# in every solve. With them at 0 it converged every time, in half the time,
+# to the same objective. The energy given up is under 0.1 % of capacity in
+# those steps.
+AVAILABILITY_FLOOR = 1e-3
+
+
+def availability_for_julia(availability) -> np.ndarray:
+    """A profile as the models get it: values below ``AVAILABILITY_FLOOR``
+    set to 0 (a copy; the input is not changed)."""
+    a = np.array(availability, dtype=float)
+    a[a < AVAILABILITY_FLOOR] = 0.0
+    return a
+
+
 def battery_availability_key(key: str) -> str:
     """Key of battery *key*'s profile in the runner's availability cache
     (apart from the generators', which use the bare unit key)."""
@@ -1401,7 +1420,7 @@ def convert_generator_config(
         py_to_julia_vector(maint_cost),
         py_to_julia_vector(inertia_arr),
         py_to_julia_vector(invest_cost),
-        py_to_julia_matrix(availability),
+        py_to_julia_matrix(availability_for_julia(availability)),
         gen.reservable,
         py_to_julia_vector(life_time),
         py_to_julia_vector(initial_age),
@@ -1454,7 +1473,7 @@ def _storage_availability_matrix(availability: Optional[np.ndarray], num_nodes: 
     if availability is None:
         n = len(bus_to_node) if bus_to_node is not None else num_nodes
         return np.zeros((0, n))
-    availability = np.asarray(availability, dtype=float)
+    availability = availability_for_julia(availability)
     if bus_to_node is not None:
         availability = expand_node_to_bus_matrix(availability, bus_to_node, default_value=1.0)
     return availability
@@ -1719,7 +1738,7 @@ def convert_technology_config(
         tech.fuel,
         py_to_julia_vector(invest_cost),
         py_to_julia_vector(invest_max),
-        py_to_julia_matrix(availability),
+        py_to_julia_matrix(availability_for_julia(availability)),
         py_to_julia_vector(eff_rated),
         py_to_julia_vector(eff_min),
         py_to_julia_vector(ramp_up),

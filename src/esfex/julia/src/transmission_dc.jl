@@ -522,22 +522,61 @@ end
 """
     retry_worthy(model) -> Bool
 
-The solve ended `NUMERICAL_ERROR`, or `LOCALLY_SOLVED`: on an LP, Gurobi's
+The solve ended `NUMERICAL_ERROR`; or `LOCALLY_SOLVED`: on an LP, Gurobi's
 `SUBOPTIMAL` (the barrier stalled short of its tolerances and returned its
-best iterate, neither optimal nor proven so). Another solve with other
-parameters (`NUMERICAL_RETRY_PARAMS`) may finish either.
+best iterate, neither optimal nor proven so); or `OTHER_ERROR`: HiGHS's
+barrier stopped with "no progress" and, with crossover off, returned its
+last iterate (model status Unknown), feasible or not. Another solve with
+other parameters (`NUMERICAL_RETRY_PARAMS`, `DISPATCH_RETRY_PARAMS`) may
+finish them.
 """
-retry_worthy(model) = termination_status(model) in (MOI.NUMERICAL_ERROR, MOI.LOCALLY_SOLVED)
+function retry_worthy(model)
+    return termination_status(model) in
+           (MOI.NUMERICAL_ERROR, MOI.LOCALLY_SOLVED, MOI.OTHER_ERROR)
+end
 
-# Per solver: the parameters of a second attempt at a solve that ended
-# NUMERICAL_ERROR or SUBOPTIMAL (Gurobi's own advice: "Consider using the
-# homogeneous algorithm (through parameter 'BarHomogeneous')")
+# Per solver: the parameters of a second attempt at a master solve that
+# ended `retry_worthy`. Gurobi: its own advice, "Consider using the
+# homogeneous algorithm (through parameter 'BarHomogeneous')". HiGHS: its
+# IPX barrier without crossover. On the Cuba 2027 master (representative
+# days, 0.9 M rows) HiPO stopped with "no progress" at 1.5 % above the
+# optimum, IPX alone reached it in 24 min, and every variant with crossover
+# or simplex failed after 68-112 min (the dual simplex broke down
+# numerically).
 const NUMERICAL_RETRY_PARAMS = Dict{String, Vector{Pair{String, Any}}}(
     "Gurobi" => ["BarHomogeneous" => 1],
+    "HiGHS" => ["solver" => "ipx", "run_crossover" => "off"],
+)
+
+# The same for a dispatch window. HiGHS: the dual simplex. On Cuba's
+# dispatch windows (48 h, 0.2 M rows) IPX without crossover stalled again in
+# each of the 59 windows it retried, while the dual simplex solved in
+# 10-16 s each of six windows where HiPO had stopped short, two of them with
+# an infeasible last iterate (which leaves the year without dispatch).
+const DISPATCH_RETRY_PARAMS = Dict{String, Vector{Pair{String, Any}}}(
+    "Gurobi" => ["BarHomogeneous" => 1],
+    "HiGHS" => ["solver" => "simplex", "simplex_strategy" => 1],
 )
 
 # The model's solver's retry parameters (`nothing` without any)
 numerical_retry_params(model) = get(NUMERICAL_RETRY_PARAMS, JuMP.solver_name(model), nothing)
+dispatch_retry_params(model) = get(DISPATCH_RETRY_PARAMS, JuMP.solver_name(model), nothing)
+
+"""
+    clear_solver_state!(model)
+
+Make the model's next solve start cold: HiGHS forgets its last solution and
+basis. HiPO that stops short leaves a basis, and with it HiGHS starts the
+dual simplex of the retry from there without presolve: on Cuba's dispatch
+windows (0.19 M rows, 0.02 M after presolve) that retry took 90-565 s,
+against 5-12 s from cold (16 windows), and made the 5-year run take twice as
+long. Other solvers: nothing to do.
+"""
+function clear_solver_state!(model)
+    JuMP.solver_name(model) == "HiGHS" || return
+    HiGHS.Highs_clearSolver(JuMP.unsafe_backend(model))
+    return
+end
 
 """
     solve_retrying!(solve!, model, retry; again = solve!, label)
@@ -546,8 +585,9 @@ Run `solve!()`. When it ends `retry_worthy` and `retry` holds solver
 parameters (`name => value` pairs), set them, run `again()` with a warning
 that starts with `label` (the model solved: "Master problem", a dispatch
 window), and set them back on the backend afterwards (through JuMP the
-change would mark the solution just found as out of date). With no `retry`
-(`nothing` or empty) the first solve stands.
+change would mark the solution just found as out of date). The second solve
+starts cold (`clear_solver_state!`). With no `retry` (`nothing` or empty),
+or when the solve already ran with those values, the first solve stands.
 """
 function solve_retrying!(solve!, model, retry; again = solve!,
                          label = get(model.ext, :solve_label, "Master problem"))
@@ -555,14 +595,16 @@ function solve_retrying!(solve!, model, retry; again = solve!,
     (retry !== nothing && !isempty(retry) && retry_worthy(model)) || return
     first = termination_status(model)
     detail = try raw_status(model) catch; "" end
-    previous = Pair{String, Any}[]
+    previous = Pair{String, Any}[name => get_attribute(model, name) for (name, _) in retry]
+    # The same parameters would give the same solve
+    all(p.second == v for (p, (_, v)) in zip(previous, retry)) && return
     for (name, val) in retry
-        push!(previous, name => get_attribute(model, name))
         set_attribute(model, name, val)
     end
     @warn "$(label): the solve ended $(first)" *
           (isempty(detail) ? "" : " ($(detail))") * "; solving again with " *
           join(("$k = $v" for (k, v) in retry), ", ")
+    clear_solver_state!(model)
     try
         again()
     finally
@@ -744,8 +786,8 @@ allowed relaxes it), the final objective (a feasible point of it, up to the
 repair rounds, the line-steps linearised at the end and the releases.
 
 Under `optimize_master!` or `optimize_dispatch!` (`optimize_retrying!`,
-which sets `model.ext[:solve_retry]`), each solve that ends `NUMERICAL_ERROR`
-or `LOCALLY_SOLVED` is solved once more with the solver's retry parameters
+which sets `model.ext[:solve_retry]`), each solve that ends `NUMERICAL_ERROR`,
+`LOCALLY_SOLVED` or `OTHER_ERROR` is solved once more with the retry parameters
 (`solve_retrying!`), and a repair round whose re-solve is still not
 `OPTIMAL` is undone (`undo_loss_round!`): the model of the round before is
 solved again and kept, with a warning. The master takes only an optimal

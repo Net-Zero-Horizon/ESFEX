@@ -1321,12 +1321,75 @@ import Ipopt
             @test termination_status(m) == ESFEX.MOI.OPTIMAL
             @test during[] == 1
             @test ESFEX.JuMP.get_attribute(m, "P") == 0
-            # No retry parameters (HiGHS, or none given): the status stands
+            # HiGHS's "no progress": OTHER_ERROR with its last iterate as a
+            # feasible point (Cuba 2027 master: 1.5 % above the optimum) is
+            # retried too, and so is one whose last iterate is infeasible
+            # (a Cuba dispatch window, which left its year without dispatch)
+            noprog(mk) = MOIU.mock_optimize!(mk, ESFEX.MOI.OTHER_ERROR,
+                                             (ESFEX.MOI.FEASIBLE_POINT, [1.0]))
+            during[] = nothing
+            MOIU.set_mock_optimize!(mock, noprog, ok)
+            ESFEX.optimize_master!(m; retry = ["P" => 1])
+            @test termination_status(m) == ESFEX.MOI.OPTIMAL
+            @test during[] == 1
+            @test ESFEX.JuMP.get_attribute(m, "P") == 0
+            off(mk) = MOIU.mock_optimize!(mk, ESFEX.MOI.OTHER_ERROR,
+                                          (ESFEX.MOI.INFEASIBLE_POINT, [-1.0]))
+            during[] = nothing
+            MOIU.set_mock_optimize!(mock, off, ok)
+            ESFEX.optimize_master!(m; retry = ["P" => 1])
+            @test termination_status(m) == ESFEX.MOI.OPTIMAL
+            @test during[] == 1
+            # A second solve that fails again leaves its status
+            broken(mk) = MOIU.mock_optimize!(mk, ESFEX.MOI.OTHER_ERROR)
+            MOIU.set_mock_optimize!(mock, broken, broken)
+            ESFEX.optimize_master!(m; retry = ["P" => 1])
+            @test termination_status(m) == ESFEX.MOI.OTHER_ERROR
+            @test ESFEX.JuMP.get_attribute(m, "P") == 0
+            # A solve that already ran with the retry parameters is not
+            # repeated (HiGHS configured with IPX and crossover off)
+            ESFEX.JuMP.set_attribute(m, "P", 1)
+            MOIU.set_mock_optimize!(mock, noprog)
+            ESFEX.optimize_master!(m; retry = ["P" => 1])
+            @test termination_status(m) == ESFEX.MOI.OTHER_ERROR
+            ESFEX.JuMP.set_attribute(m, "P", 0)
+            # No retry parameters (none given): the status stands
             MOIU.set_mock_optimize!(mock, fail)
             ESFEX.optimize_master!(m; retry = nothing)
             @test termination_status(m) == ESFEX.MOI.NUMERICAL_ERROR
             @test ESFEX.NUMERICAL_RETRY_PARAMS["Gurobi"] == ["BarHomogeneous" => 1]
-            @test !haskey(ESFEX.NUMERICAL_RETRY_PARAMS, "HiGHS")
+            @test ESFEX.NUMERICAL_RETRY_PARAMS["HiGHS"] ==
+                  ["solver" => "ipx", "run_crossover" => "off"]
+            # A dispatch window retries with its own parameters: HiGHS's
+            # dual simplex
+            @test ESFEX.DISPATCH_RETRY_PARAMS["Gurobi"] == ["BarHomogeneous" => 1]
+            @test ESFEX.DISPATCH_RETRY_PARAMS["HiGHS"] ==
+                  ["solver" => "simplex", "simplex_strategy" => 1]
+            h = ESFEX.JuMP.Model(ESFEX.HiGHS.Optimizer)
+            @test ESFEX.dispatch_retry_params(h) == ESFEX.DISPATCH_RETRY_PARAMS["HiGHS"]
+            @test ESFEX.numerical_retry_params(h) == ESFEX.NUMERICAL_RETRY_PARAMS["HiGHS"]
+            # The retry starts cold: the basis HiPO leaves when it stops
+            # short made the dual simplex skip presolve (Cuba dispatch
+            # windows: 90-565 s against 5-12 s)
+            y = ESFEX.JuMP.@variable(h, 0 <= y <= 2)
+            ESFEX.JuMP.@constraint(h, y >= 1)
+            ESFEX.JuMP.@objective(h, Min, y)
+            ESFEX.set_silent(h)
+            ESFEX.JuMP.set_attribute(h, "solver", "simplex")
+            optimize!(h)
+            # With its solution and basis gone HiGHS's model status is
+            # "Notset" (0) and its info (the basis validity) is not valid
+            hp = ESFEX.JuMP.unsafe_backend(h)
+            validity = Ref{Cint}(-1)
+            @test ESFEX.HiGHS.Highs_getIntInfoValue(hp, "basis_validity", validity) == 0
+            @test validity[] == 1
+            ESFEX.clear_solver_state!(h)
+            @test ESFEX.HiGHS.Highs_getModelStatus(hp) == 0
+            @test ESFEX.HiGHS.Highs_getIntInfoValue(hp, "basis_validity", validity) != 0
+            optimize!(h)
+            @test value(y) ≈ 1.0
+            # Another solver (here the mock): nothing to clear
+            @test ESFEX.clear_solver_state!(m) === nothing
         end
 
         @testset "master: representative days chosen once for every year" begin

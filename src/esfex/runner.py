@@ -7835,7 +7835,7 @@ class Orchestrator:
                     res_h = getattr(self.config.temporal, 'resolution_hours', 1)
                     pe_init_storage = boundary_conditions.get('pe_storage_levels')
                     if pe_init_storage and window <= 3:
-                        logger.debug(f"Window {window}: PE initial_storage_levels = {pe_init_storage}")
+                        logger.debug(f"Window {window + 1}: PE initial_storage_levels = {pe_init_storage}")
 
                     pe = PrimaryEnergyAdapter(
                         year=year,
@@ -7864,9 +7864,9 @@ class Orchestrator:
                     # Couple PE to PowerSystem (adds coupling constraints + PE objective)
                     pe.integrate_with_power_system(ps)
 
-                    logger.debug(f"Window {window}: Primary energy integrated")
+                    logger.debug(f"Window {window + 1}: Primary energy integrated")
                 except Exception as e:
-                    logger.warning(f"Window {window}: Primary energy integration failed: {e}")
+                    logger.warning(f"Window {window + 1}: Primary energy integration failed: {e}")
                     pe = None
 
             # The window's share of the year's operating budget, over its
@@ -7881,11 +7881,11 @@ class Orchestrator:
 
             if status != 1:  # Not optimal
                 status_desc = {-1: "INFEASIBLE", -2: "UNBOUNDED", 0: "NOT_SOLVED"}.get(status, f"status={status}")
-                logger.warning(f"Window {window} not optimal ({status_desc})")
+                logger.warning(f"Window {window + 1} not optimal ({status_desc})")
                 # Export LP file for debugging
                 lp_dir = self.output_dir / "logs"
                 lp_dir.mkdir(parents=True, exist_ok=True)
-                lp_file = lp_dir / f"window_infeasible_y{year}_w{window}.lp"
+                lp_file = lp_dir / f"window_infeasible_y{year}_w{window + 1}.lp"
                 try:
                     ps.write_lp(str(lp_file))
                     logger.debug(f"Non-optimal window LP exported to: {lp_file}")
@@ -7907,7 +7907,7 @@ class Orchestrator:
                 try:
                     pe_results = pe.get_results(keep_steps=k)
                 except Exception as e:
-                    logger.warning(f"Window {window}: PE result extraction failed: {e}")
+                    logger.warning(f"Window {window + 1}: PE result extraction failed: {e}")
                 if pe_results:
                     # Fuel burnt per coupled unit, keyed by the unit's name
                     unit_names = unique_unit_names([g["name"] for g in gen_list])
@@ -7965,7 +7965,7 @@ class Orchestrator:
                     new_boundary['pe_storage_levels'] = pe.get_final_storage_levels(step=k)
                     new_boundary['pe_in_transit'] = pe.get_in_transit_arrivals(step=k)
                 except Exception as e:
-                    logger.warning(f"Window {window}: Could not extract PE storage levels: {e}")
+                    logger.warning(f"Window {window + 1}: Could not extract PE storage levels: {e}")
                     import traceback
                     logger.warning(traceback.format_exc())
 
@@ -8098,7 +8098,7 @@ class Orchestrator:
 
             # Concise balance line for every window (matches Julia @info)
             logger.debug(
-                f"Window {window} solved: obj=${result['objective']:,.0f} | "
+                f"Window {window + 1} solved: obj=${result['objective']:,.0f} | "
                 f"energy balance (MWh): supply={supply:.1f} use={consumption:.1f} "
                 f"gap={gap:.1f} ({gap_pct:.2f}%) | losses={loss_sum:.1f} ({loss_pct:.2f}%) | "
                 f"gen={gen_sum:.1f} ls={ls_sum:.1f} bat={bd_sum - bc_sum:.1f} ev={ev_v2g_sum - ev_ch_sum:.1f}"
@@ -8124,7 +8124,7 @@ class Orchestrator:
             return result
 
         except Exception as e:
-            logger.error(f"Window {window} failed: {e}", exc_info=True)
+            logger.error(f"Window {window + 1} failed: {e}", exc_info=True)
             return None
 
     def _run_ac_verification(

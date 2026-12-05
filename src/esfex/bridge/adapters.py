@@ -2296,11 +2296,11 @@ class PowerSystemAdapter:
         jl.seval("global _ps_model")
         jl._ps_model = self._jl_model
 
-        # Solve as the master is solved: a Gurobi solve that ends
-        # NUMERICAL_ERROR or SUBOPTIMAL is solved once more with the
-        # homogeneous barrier, and a loss-repair round still short of optimal
-        # is undone (ESFEX.optimize_dispatch!). No fallback to another
-        # solver or method.
+        # Solve as the master is solved: a solve that ends NUMERICAL_ERROR,
+        # SUBOPTIMAL or OTHER_ERROR is solved once more with the solver's
+        # dispatch retry parameters (Gurobi's homogeneous barrier, HiGHS's
+        # dual simplex), and a loss-repair round still short of optimal is
+        # undone (ESFEX.optimize_dispatch!). No fallback to another solver.
         jl.seval("using JuMP")
         t0 = _time.perf_counter()
         jl.seval("(m, label) -> ESFEX.optimize_dispatch!(m; label = label)")(
@@ -2371,11 +2371,12 @@ class PowerSystemAdapter:
                     and self.run_mode in n1.apply_to_modes)
 
     def _window_label(self) -> str:
-        """This dispatch window in log messages: its number (when the runner
-        gives one), year and first hour."""
+        """This dispatch window in log messages: its number counted from 1,
+        as the runner's progress shows it (when the runner gives its index,
+        ``window``, counted from 0), year and first hour."""
         window = self.kwargs.get("window")
         where = f"{self.year}, from hour {self.start_hour}"
-        return (f"Dispatch window {window} ({where})" if window is not None
+        return (f"Dispatch window {window + 1} ({where})" if window is not None
                 else f"Dispatch ({where})")
 
     def _map_termination_status(self, jl) -> int:
