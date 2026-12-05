@@ -3622,6 +3622,7 @@
     "report_error_fuel_entry": "Entrée de combustible « {name} » : {error}",
     "report_error_fuel_storage": "Stockage de combustible « {name} » : {error}",
     "report_lines_without_voltage": "Lignes sans tension déclarée : {count} laissées hors du réseau ({km} km). Le réseau est construit avec les lignes dont la tension figure dans les données.",
+    "report_lines_multi_voltage": "Lignes étiquetées avec plusieurs tensions : {count} tracés construits comme {lines} lignes, une par tension, chacune avec sa part des circuits.",
     "report_topology_merged": "Topologie : {segments} segments fusionnés → {lines} lignes continues.",
     "report_topology_split": "Topologie : découpage des lignes qui passent sur des postes ({before} → {after} segments).",
     "report_voltage_inference_assigned": "Inférence de tension : {count} tension(s) attribuée(s) à des jeux de barres/lignes non étiquetés (voir Décisions de tension).",
