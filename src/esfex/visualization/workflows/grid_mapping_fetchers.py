@@ -99,10 +99,11 @@ def voltage_level_summary(features, min_voltage_kv: float) -> list[dict]:
     :data:`FLOOR_NOTICE_SHARE` of the line length or of the substations of
     the levels kept). The floor differs between systems: a level that is
     distribution in one is the grid of another, so the report shows what a
-    floor leaves out before the network is built without it.
+    floor leaves out before the network is built without it. A line tagged
+    with several voltages counts at each (:func:`split_multi_voltage_lines`).
     """
     rows: dict[float, dict] = {}
-    for f in features:
+    for f in split_multi_voltage_lines(features):
         if f.feature_type not in ("line", "substation"):
             continue
         kv = round(float(f.voltage_kv or 0.0), 1)
@@ -169,6 +170,122 @@ def _parse_voltage_tag(raw: str) -> list[float]:
     for v in sorted((round(v, 3) for v in voltages if v > 0), reverse=True):
         if not out or v != out[-1]:
             out.append(v)
+    return out
+
+
+def _tag_parts(raw) -> list[str]:
+    """The ``;``-separated values of an OSM tag, stripped; none for no tag."""
+    s = str(raw or "").strip()
+    return [p.strip() for p in s.split(";")] if s else []
+
+
+def _line_circuits_per_voltage(tags: dict, dc: list[bool]) -> list[int]:
+    """Circuits of each of the lines an OSM way tagged with several voltages
+    becomes, one per voltage (``dc[i]``: whether the i-th is direct current),
+    by PyPSA-Eur's rule (``clean_osm_data._clean_lines``).
+
+    A ``circuits`` tag with one value per voltage gives each line its own, and
+    so does a ``cables`` tag (3 cables per AC circuit, 2 per DC one). A single
+    value is the whole way's and is shared out evenly, at least one circuit
+    per line. Otherwise each line has one. Where both tags list one value per
+    voltage, ``circuits`` is taken, as for a way of one voltage.
+    """
+    n = len(dc)
+
+    def ints(parts):
+        try:
+            return [int(float(p)) for p in parts]
+        except ValueError:
+            return None
+
+    circ = _tag_parts(tags.get("circuits"))
+    cab = _tag_parts(tags.get("cables"))
+    if len(circ) == n and (vals := ints(circ)) is not None:
+        return [max(1, v) for v in vals]
+    if len(cab) == n and (vals := ints(cab)) is not None:
+        return [max(1, v // (2 if d else 3)) for v, d in zip(vals, dc)]
+    if len(circ) <= 1 and len(cab) <= 1:
+        if circ and (vals := ints(circ)) is not None:
+            return [max(1, vals[0] // n)] * n
+        if cab and (vals := ints(cab)) is not None:
+            return [max(1, vals[0] // (2 if d else 3) // n) for d in dc]
+    return [1] * n
+
+
+def split_multi_voltage_lines(features, min_voltage_kv: float = 0.0) -> list:
+    """*features* with each OSM line whose ``voltage`` tag lists several
+    voltages replaced by one line per voltage.
+
+    Such a way carries a circuit set at each voltage on shared towers (Puerto
+    Rico: 18 ways tagged ``115000;230000``). Read as one line it kept only
+    the highest voltage and the first ``circuits`` value, so the network lost
+    the circuits of the other level. PyPSA-Eur's OSM cleaning splits the way
+    into one line per voltage (``_split_cells``), each with its share of the
+    circuits (:func:`_line_circuits_per_voltage`), and so does this.
+
+    The ``frequency`` tag is read the same way: with one value per voltage,
+    each line has its own frequency, and direct current where it is 0; with
+    another number of values, each has the way's. A split line's ``osm_id``
+    gets the voltage's position in the tag (``way/12-1``, ``way/12-2``). Two
+    values of the same voltage and frequency are one line with their circuits
+    added (PyPSA-Eur's ``_aggregate_lines``). A ``capacity`` or ``rating`` tag
+    (per circuit) with one value per voltage gives each line its own; a
+    single value is the whole way's, so the split lines are rated by their
+    voltage instead. A split line below *min_voltage_kv* is left out, as the
+    fetch leaves out a way of that voltage alone. Other features are returned
+    unchanged.
+    """
+    import dataclasses
+
+    out = []
+    for f in features:
+        tags = getattr(f, "raw_tags", None) or {}
+        parts = (_tag_parts(tags.get("voltage"))
+                 if f.feature_type == "line" and f.source == "osm" else [])
+        if len(parts) < 2:
+            out.append(f)
+            continue
+        n = len(parts)
+        freqs = _tag_parts(tags.get("frequency"))
+        if len(freqs) == n:
+            line_dc = "dc" in str(tags.get("line", "")).lower()
+            dc = [line_dc or _is_dc_frequency(p) for p in freqs]
+            hz = [0.0 if d else _parse_frequency(p) for p, d in zip(freqs, dc)]
+        else:
+            dc = [f.current_type == "DC"] * n
+            hz = [f.frequency_hz] * n
+        circuits = _line_circuits_per_voltage(tags, dc)
+        caps = _tag_parts(tags.get("capacity") or tags.get("rating"))
+        rows: dict[tuple, dict] = {}
+        for k, (part, c) in enumerate(zip(parts, circuits), start=1):
+            kv = (_parse_voltage_tag(part) or [0.0])[0]
+            if kv <= 0:
+                continue
+            cap = _parse_capacity_tag(caps[k - 1]) if len(caps) == n else 0.0
+            key = (kv, round(hz[k - 1], 1), dc[k - 1])
+            if key in rows:
+                rows[key]["num_circuits"] += c
+                rows[key]["_mw"] += cap * c
+                continue
+            rows[key] = {"osm_id": f"{f.osm_id}-{k}", "voltage_kv": kv,
+                         "num_circuits": c, "_mw": cap * c,
+                         "frequency_hz": hz[k - 1],
+                         "current_type": "DC" if dc[k - 1] else "AC"}
+        for row in rows.values():
+            # per circuit, as the tag is read for a way of one voltage
+            row["capacity_mw"] = row.pop("_mw") / row["num_circuits"]
+        if not rows:
+            out.append(f)
+            continue
+        if len(rows) == 1:
+            only = next(iter(rows.values()))
+            del only["osm_id"]
+            if len(caps) != n:
+                only["capacity_mw"] = f.capacity_mw
+            out.append(dataclasses.replace(f, **only))
+            continue
+        out += [dataclasses.replace(f, **row) for row in rows.values()
+                if not (min_voltage_kv > 0 and row["voltage_kv"] < min_voltage_kv)]
     return out
 
 

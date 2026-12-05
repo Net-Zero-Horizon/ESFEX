@@ -169,6 +169,23 @@ Per-release notes are also published on the
   then added both builds. The builds are existing capacity in the later
   masters now, which may add only what is left of the corridor's limit.
 
+- **Grid Builder: a line tagged with several voltages is a line at each.**
+  An OSM way that carries circuits of two voltages on shared towers is
+  tagged with both, `voltage=230000;115000`. The builder read one line at
+  the highest voltage, with the first `circuits` value, so the circuits of
+  the other voltage were missing from the network. Such a way is now one
+  line per voltage, as PyPSA-Eur's OSM cleaning splits it: a `circuits` or
+  `cables` tag with one value per voltage gives each line its own, a single
+  value is shared out evenly (at least one circuit each), and a
+  `frequency`, `capacity` or `rating` tag with one value per voltage goes
+  with its voltage. Two values of the same voltage and frequency are one
+  line with both circuit counts. The build report counts the ways split.
+  On Puerto Rico's 23 such ways, before simplification, 230 kV loses 19
+  circuit-km and 115 kV gains 25: 230 kV is at 110 % of the published
+  length instead of 113 %, 115 kV at 83 % instead of 81 %. Cuba's two
+  such ways change it by less than 10 circuit-km; Jamaica, Haiti and the
+  Dominican Republic have none.
+
 - **Grid Builder: a bus keeps the frequency the data states.** The builder
   took frequencies from a 50/60 Hz map and then gave each AC-connected area
   its majority frequency. Japan's east and west, joined by a few branches
