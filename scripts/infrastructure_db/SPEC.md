@@ -121,6 +121,15 @@ Write the file as you go (append each finished asset), so work is not lost.
   is not recorded.
   The first extraction (2026-12) used one kind `cable` for both cable kinds;
   check 3 (`scripts/infrastructure_db/README.md`) gives those facts their kind.
+- `ac_voltage` is the voltage of the AC grid where the converter connects:
+  the substation or line it feeds, as a network model attaches the link to
+  a bus. `frequency` is that of the synchronous grid on that side. A source
+  that states them for that grid or substation is enough.
+- A value stated for a whole is the asset's only when it must hold for it:
+  the DC side of a station for its point-to-point link, the poles of a
+  station for its link, one value given for each member of a group. A
+  status, length or rating of a project, a wind farm, a section or a group
+  total is not; `compare.py` lists those its reviewer found.
 - `status` holds on the date of its source, in `valid_from` (the source's
   publication date when the source gives no other). `under_construction`
   only when the source says that works on site have begun (site

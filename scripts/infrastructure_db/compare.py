@@ -150,12 +150,35 @@ def status_rule(fid, f, b, vd):
     return vd, f["value"]
 
 
+# Values the source states for something else than the asset (the reader's
+# scope "other"). A frequency or AC voltage of the grid the converter
+# connects to is the asset's (SPEC.md). Of the others, a reviewer read each
+# reader's note: a value for a whole holds for a part only when it must (a
+# station's DC side for its point-to-point link, one value given for each
+# member of a group). These do not hold for the asset and do not ship:
+SCOPE_OUT = {
+    "europe:gb-sofia:5": "status of the wind farm, not of its link",
+    "europe:gb-dogger-bank-b:6": "status of the wind farm; the HVDC connection in future tense",
+    "europe:gb-dogger-bank-c:3": "status of the wind farm; the HVDC connection in future tense",
+    "rest_of_world:tn-elmed:3": "status of the Tunisian components only",
+    "europe:be-de-alegro:3": "length of the German section only",
+    "europe:fi-se-fenno-skan-1:9": "configuration of Fenno-Skan as a whole, whose pole 1 this link is",
+    "europe:fi-se-fenno-skan-2:8": "configuration of Fenno-Skan as a whole, whose pole 2 this link is",
+    "rest_of_world:ge-akhaltsikhe-btb:9": "the source names neither the station nor HVDC",
+    "europe:ru-vyborg-b2b:5": "import limit of all connections to Russia, not a rating",
+    "china:cn-gaozhao:10": "Gaopo station serves two links; its operation does not say which",
+    "rest_of_world:in-chandrapur-padghe:3": "distance from the plant to Mumbai, not a line length",
+    "china:cn-sanshandao:0": "installed capacity of the wind farms, not of the converter",
+}
+
 out = []
 for i, t in tasks.items():
     f, s1 = stored[i], step1[i]
     b = blind.get(i)
     vd = verdict(f, b) if b else "no_answer"
     vd, ships = status_rule(i, f, b, vd)
+    if i in SCOPE_OUT and vd.startswith("agree"):
+        vd = "stated_for_other"
     group = "sample" if i in sample else "step1_failed" if not step1[i]["auto_verified"] else "full_check"
     out.append({"id": i, "region": i.split(":")[0], "group": group, "parameter": f["parameter"],
                 "verdict": vd, "stored": f["value"], "ships": ships, "blind": (b or {}).get("value"),
