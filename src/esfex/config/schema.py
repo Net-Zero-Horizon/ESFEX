@@ -621,6 +621,18 @@ _UNIT_TYPE_ALIASES = {
 }
 
 
+def file_value(unit, field: str):
+    """``unit.field`` as the loaded file wrote it.
+
+    The loader derives some costs of a generator or technology that the file
+    leaves at 0 (``fuel_cost`` from the fuels block, the non-fuel O&M adder in
+    ``maintenance_cost``); the run uses the derived value. The Studio shows
+    and saves the file's, so a saved project keeps following the fuels block.
+    """
+    file_values = getattr(unit, "_file_values", None) or {}
+    return file_values[field] if field in file_values else getattr(unit, field, None)
+
+
 def canonical_unit_type(value):
     """Map a unit type label to its English literal ("Renewable",
     "Non-renewable", "Storage", "Electrolyzer"); unknown values are
@@ -684,6 +696,11 @@ class GeneratorConfig(BaseModel):
     """Generator unit configuration."""
 
     model_config = ConfigDict(populate_by_name=True)
+
+    # Set by load_config: the file's value of each field it derived
+    # (``fuel_cost`` from the fuels block, the non-fuel O&M adder in
+    # ``maintenance_cost``), see :func:`file_value`
+    _file_values: dict[str, list[float]] = PrivateAttr(default_factory=dict)
 
     name: str
     type: Literal["Renewable", "Non-renewable", "Storage", "Electrolyzer"]
@@ -891,6 +908,10 @@ class TechnologyConfig(BaseModel):
     """
 
     model_config = ConfigDict(populate_by_name=True)
+
+    # Set by load_config: the file's ``fuel_cost`` when it was derived from
+    # the fuels block, see :func:`file_value`
+    _file_values: dict[str, list[float]] = PrivateAttr(default_factory=dict)
 
     name: str
     type: Literal["Renewable", "Non-renewable"]

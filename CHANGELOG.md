@@ -494,6 +494,16 @@ Per-release notes are also published on the
   9.5 GB. The snapshots now share the series, which the state only ever
   replaces whole: the same 30 edits take 0.3 s and no extra memory, and an
   undo 0.04 s instead of 2 s.
+### Fixed
+
+- **A project saved from the Studio keeps following the fuel prices.** The
+  loader prices a generator or a candidate technology whose `fuel_cost` is
+  0 from the `fuels` block and adds the non-fuel O&M adder to a generator's
+  `maintenance_cost`. Opening and saving a project in the Studio wrote those
+  derived values into the file. The next load kept them, so a later change
+  of fuel price no longer reached those units. The Studio now shows and
+  saves the file's values. A project saved before keeps the frozen values;
+  set them back to 0 to have them derived again.
 
 ## [0.4.0] — 2026-11-20
 
