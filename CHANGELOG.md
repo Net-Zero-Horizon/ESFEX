@@ -27,6 +27,19 @@ Per-release notes are also published on the
 
 ### Changed
 
+- **Dispatch and master: a variable exists only where it can be non-zero.**
+  As PyPSA and GenX create a variable only for the assets it applies to,
+  the models no longer create, and then pin to zero with a row each:
+  a reservoir's level, spillage and pumping at every generator and bus once
+  one generator had a reservoir; curtailment at nodes without a variable
+  renewable; dynamic reserve and its shortfall at nodes without a dynamic
+  reserve requirement. CO2 emissions per node and step are an expression of
+  the output instead of a variable with a defining row, and curtailment
+  loses a row per node and step that its definition already implied. A week
+  of Cuba drops from 279,049 to 198,577 variables and from 402,029 to
+  321,557 rows, with the same objective. Bounds that depend on the hour
+  (a solar unit at night, a scheduled outage) stay rows, as in PyPSA and
+  GenX.
 - **Solver: the DC models are built without JuMP's bridges.** Bridges
   rewrite a constraint a solver does not take natively into one it takes.
   The DC formulations (`dcopf`, `dcopf_ac_verify` and the master) are

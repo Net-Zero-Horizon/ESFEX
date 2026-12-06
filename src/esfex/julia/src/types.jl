@@ -1577,14 +1577,17 @@ mutable struct PowerSystemVariables
     gen_startup::Any     # Nothing in non-UC mode
     gen_shutdown::Any    # Nothing in non-UC mode
 
-    # Curtailment (node × hour) - spilled renewable energy per node
-    curtailment::Array{VariableRef, 2}
+    # Curtailment (node × hour) - spilled renewable energy per node; a
+    # SparseAxisArray with variables only at nodes with a variable renewable
+    # (`curtailment_variables`)
+    curtailment::Any
 
     # FRE penetration loss slack (node × hour) - RE constraint slack
     fre_penetration_loss::Array{VariableRef, 2}
 
-    # CO2 emissions (node × hour)
-    co2_emissions::Union{Array{VariableRef, 2}, Nothing}
+    # CO2 emissions (node × hour): expressions of the output
+    # (`add_co2_emissions_definition!`), not variables
+    co2_emissions::Union{Matrix{AffExpr}, Nothing}
 
     # Storage (bat × node × hour) — SparseAxisArray (only active bat-bus pairs)
     bat_charge::Any
@@ -1607,9 +1610,11 @@ mutable struct PowerSystemVariables
 
     # Reserves (node × hour)
     reserve_static::Array{VariableRef, 2}
-    reserve_dynamic::Array{VariableRef, 2}
+    # SparseAxisArrays: only nodes with a dynamic reserve requirement
+    # (`dynamic_reserve_variables`)
+    reserve_dynamic::Any
     reserve_static_loss::Array{VariableRef, 2}
-    reserve_dynamic_loss::Array{VariableRef, 2}
+    reserve_dynamic_loss::Any
 
     # Load shedding (node × hour)
     load_shed::Array{VariableRef, 2}
