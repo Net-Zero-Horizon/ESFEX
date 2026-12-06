@@ -212,13 +212,12 @@ Constraints from `custom_constraints` and plugins (`user_constraints.jl`) carry 
 
 Dispatch, master and Benders all use these rows, with segments placed by `pwl_loss_tolerance_mw` (a different number per line, at most 20). `loss_model: linear` is the same with one segment of slope `m_1 = clamp(R_pu, 0, 1)`; `none` drops them.
 
-### Flow–Angle Coupling
+### Kirchhoff's Voltage Law
 
 | Label Pattern | Family | Description |
 |---------------|--------|-------------|
-| `flow_angle_{ℓ}_{t}` | DC-2 | `pf = (S_base / x) * (angle[from] - angle[to])`, x ≤ 0 replaced by 0.01 |
+| `kvl_{c}_{t}` | DC-2 | `sum(± 1e5 * x / S_base * pf) = 0` around cycle `c` of the lines in service at step `t`, x ≤ 0 replaced by 0.01 |
 | `flow_zero_{ℓ}_{t}` | DC-2z | `pf = 0` on lines below 0.1 MW that cannot be expanded |
-| `voltage_angle[ref] == 0` | DC-3 | Reference angle, one per connected component |
 
 There is no DC angle-difference limit; `max_angle_diff_deg` applies to AC-OPF only.
 
@@ -372,7 +371,8 @@ After each master solve the rows are grouped into these families for the binding
 | `battery_soc` | Battery SOC links | `bat_soc*` | BAT-M | structural | $/MWh |
 | `sector_load_shed_split` | Sectoral load shed split | `lol_sec_sum*`, `lol_sec_residual*` | OP-5 | structural | $/MW |
 | `reserve_share` | Reserve held per node | `reserve_static_held*`, `reserve_dynamic_held*`, `reserve_dynamic_zero*` | RES-1, RES-2b, RES-2c | structural | $/MW |
-| `flow_angle` | Flow-angle coupling | `flow_angle*`, `flow_zero*` | DC-2, DC-2z | structural | $/MW |
+| `kvl` | Kirchhoff's voltage law | `kvl*` | DC-2 | structural | $/unit |
+| `flow_zero` | Branch flow fixed to 0 | `flow_zero*` | DC-2z | structural | $/MW |
 | `reservoir_dynamics` | Reservoir water balance | `res_dynamics*` | RES-2 | structural | $/MWh |
 | `fuel_tank_balance` | Fuel tank balance | `hr_storage_balance*` | PE-4 | structural | $/unit |
 | `transmission_build_limit` | Transmission build limit | upper bound of `trans_inv*` |  | build_limit | $/MW |

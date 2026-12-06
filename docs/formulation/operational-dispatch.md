@@ -28,7 +28,7 @@ Three operating modes are available:
 
 The mapping from bus to geographic node is given by `bus_to_node[n]`, written as \(n_i\). Each bus carries a `demand_fraction` \(\alpha_n\) of its parent node's demand; a bus with `role: connection` carries no demand (\(\alpha_n = 0\) in every balance and bound below). The demand of a node with no bus that carries demand enters no balance and cannot be served or shed by the model: it is added to the results as load shedding at that node, at \(C^{\text{VOLL}}\) per MWh in the load-shedding cost and the objective (a constant).
 
-Generators, batteries, load shedding, voltage angles and electrolyzer power are indexed by bus. Curtailment, the RE-target slack, CO2 emissions, reserves, sectoral load shedding, flexible demand, EV fleet and rooftop curtailment are indexed by node; where a node-level quantity enters a bus balance it is multiplied by \(\alpha_n\). Per-node configuration arrays (capacities, costs, `invest_max`) are mapped onto the buses before the model is built.
+Generators, batteries, load shedding and electrolyzer power are indexed by bus. Curtailment, the RE-target slack, CO2 emissions, reserves, sectoral load shedding, flexible demand, EV fleet and rooftop curtailment are indexed by node; where a node-level quantity enters a bus balance it is multiplied by \(\alpha_n\). Per-node configuration arrays (capacities, costs, `invest_max`) are mapped onto the buses before the model is built.
 
 Generator and battery variables exist only for the (unit, bus) pairs with installed capacity; the model has no variables, and so no zero-capacity constraints, for the other pairs.
 
@@ -62,7 +62,6 @@ Generator and battery variables exist only for the (unit, bus) pairs with instal
 | Variable | Indices | Domain | Units | Description |
 |----------|---------|--------|-------|-------------|
 | \(f_{\ell,t}\) | \(\ell,t\) | free | MW | Power flow per physical line (`power_flow_by_line`; the `power_flow` result sums the lines between each bus pair) |
-| \(\theta_{n,t}\) | \(n,t\) | \([-\pi, \pi]\) | rad | Voltage angle (`voltage_angle`) |
 | \(\mu_{i,j,t}\) | \(i,j,t\) | \(\geq 0\) | MW | Transfer margin slack (`transfer_margin`). Created only when the network has no transmission lines; it appears in no constraint, so it is always 0 |
 
 ### 2.4 Converter Variables
@@ -663,21 +662,21 @@ where \(K_{n,\ell}\) is the bus-line incidence matrix element (\(+1\) if line \(
 
 The constraint reference is stored for dual price extraction.
 
-#### DC-2: Flow–Angle Coupling
+#### DC-2: Kirchhoff's Voltage Law
 
 \[
-f_{\ell,t} = \frac{S_{\text{base}}}{x_\ell} \left( \theta_{i(\ell),t} - \theta_{j(\ell),t} \right) \quad \forall \ell, t \tag{DC-2}
+\sum_{\ell \in c} \sigma_{c,\ell}\, \frac{K\, x_\ell}{S_{\text{base}}}\, f_{\ell,t} = 0 \quad \forall c \in \mathcal{C}_t,\; t \tag{DC-2}
 \]
 
-where \(x_\ell\) is the line reactance in p.u. (values \(\leq 0\) are replaced by 0.01) and \(S_{\text{base}}\) the system base power. Each physical line, including parallel lines, is linked to its end-bus angles (`flow_angle_*`). A line with less than 0.1 MW capacity that cannot be expanded by investment has its flow fixed to 0 instead (`flow_zero_*`).
+where \(\mathcal{C}_t\) is a cycle basis of the lines in service at step \(t\), \(\sigma_{c,\ell} = \pm 1\) the direction in which cycle \(c\) runs line \(\ell\), \(x_\ell\) the line reactance in p.u. (values \(\leq 0\) are replaced by 0.01), \(S_{\text{base}}\) the system base power and \(K = 10^5\) (`kvl_*`). Parallel lines are cycles of two lines. A line whose scheduled-outage factor is 0 at a step is in no cycle at that step. A line with less than 0.1 MW capacity that cannot be expanded by investment has its flow fixed to 0 (`flow_zero_*`) and is in no cycle. See [DC Power Flow](dc-power-flow.md).
 
-#### DC-3: Slack Bus Reference
+#### DC-3: Voltage Angles
 
 \[
-\theta_{\text{slack},t} = 0 \quad \forall t \tag{DC-3}
+\theta_{j(\ell),t} = \theta_{i(\ell),t} - \frac{x_\ell}{S_{\text{base}}}\, f_{\ell,t}, \qquad \theta_{\text{slack},t} = 0 \quad \forall t \tag{DC-3}
 \]
 
-Each connected component of the network gets its own reference bus. Angles are otherwise only bounded by \([-\pi, \pi]\); the DC formulation has no angle-difference limit (`max_angle_diff_deg` applies to AC-OPF only).
+The model has no voltage-angle variables: the `voltage_angle` result is computed from the flows of the solved model, along the lines in service. Each island of the network has its own reference bus. The DC formulation has no angle-difference limit (`max_angle_diff_deg` applies to AC-OPF only).
 
 #### DC-5: Line Capacity Limits
 

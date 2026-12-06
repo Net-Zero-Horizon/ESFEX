@@ -11,7 +11,7 @@ module ESFEX
 
     include("types.jl")              # Core type definitions
     include("user_constraints.jl")   # User constraint registry and hooks
-    include("transmission_dc.jl")    # DC power flow (angle formulation)
+    include("transmission_dc.jl")    # DC power flow (KVL on cycles)
     include("transmission_ac.jl")    # AC power flow (Newton-Raphson verification)
     include("transmission_acopf.jl") # ACOPF relaxations and NLP formulations
     include("power_system.jl")       # Operational dispatch / unit commitment
@@ -446,7 +446,10 @@ Internal helpers (not exported): `create_benders_master(input; rep_days_by_year=
 |----------|-------------|
 | `TransmissionDC(network::NetworkConfig)` | Build the per-line DC network: lines (from per-line data, or from the adjacency matrix if there is none, plus transformer branches), reactances, capacities, incidence matrix, slack bus and loss model. Self-loops are dropped. |
 | `build_incidence_matrix(num_buses::Int, lines::Vector{Tuple{Int,Int}})` | Bus-line incidence matrix K where K[i,ℓ] = +1 if line ℓ leaves bus i and −1 if it enters. |
-| `add_dc_constraints!(model, transmission, vars, input; extra_injections_fn=nothing, expandable_lines=Set{Int}(), expansion_max=Dict{Int,Float64}())` | Per-line flow variables, KCL at each bus, and flow-angle coupling `pf_ℓ = S_base/x_ℓ · (θ_i − θ_j)` with one angle reference per connected component. Lines below 0.1 MW have their flow fixed to 0 unless their index is in `expandable_lines` (candidate corridors that investment can expand). The last loss segment of an expandable line spans the base capacity's last segment plus `expansion_max[ℓ]` MW, or is open when the line has no entry there. |
+| `add_dc_constraints!(model, transmission, vars, input; extra_injections_fn=nothing, expandable_lines=Set{Int}(), expansion_max=Dict{Int,Float64}())` | Per-line flow variables, KCL at each bus, and Kirchhoff's voltage law around each cycle of the branches in service (`kvl_{c}_{t}`). The model has no voltage angles: the call sets `vars.angle_network`, from which `dc_voltage_angles` computes them after the solve. Lines below 0.1 MW have their flow fixed to 0 unless their index is in `expandable_lines` (candidate corridors that investment can expand). The last loss segment of an expandable line spans the base capacity's last segment plus `expansion_max[ℓ]` MW, or is open when the line has no entry there. |
+| `kvl_cycle_basis(n_bus, lines, in_service)` | Cycle basis of the branches in service: each cycle a list of `(branch, ±1)`. A spanning forest of the first branch of every bus pair gives one cycle per branch left out; every further branch of a pair is a cycle of two. |
+| `branches_in_service(transmission, input, hours, expandable_lines)` | The branches under Kirchhoff's voltage law: `carries` (not negligible), the distinct sets in service over the steps (a scheduled-outage factor of 0 opens a branch) and the set of each step. |
+| `dc_voltage_angles(net::DCAngleNetwork, flows, n_bus)` | Bus voltage angles (rad, bus × step) from the flows of a solved model, from 0 at the reference bus of each island. |
 | `add_line_capacity_constraints!(model, transmission, vars, input; capacity_override=nothing)` | Thermal line limits (both directions), scaled by scheduled outages. |
 | `add_converter_constraints!(model, vars, input; capacity_override=nothing)` | AC/DC and frequency converter power transfer with directional efficiencies. The master passes each converter's capacity with its investment (`("acdc" \| "freq", c) => expression`). |
 | `add_converter_objective_terms(vars, ...)` | Converter operating cost terms for the objective. |

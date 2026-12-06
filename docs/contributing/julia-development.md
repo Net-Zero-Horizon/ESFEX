@@ -330,7 +330,7 @@ Fields of `PowerSystemVariables` (`types.jl`):
 | `reserve_static`, `reserve_dynamic` (+ `_loss`) | node, time | `Array` |
 | `power_flow_by_line[ℓ][t]` | branch, time | `Vector{Vector{VariableRef}}` (`nothing` without DC flows) |
 | `pair_lines[(i, j)]` | bus pair `i < j` | `Dict{Tuple{Int,Int}, Vector{Int}}`: indices into `power_flow_by_line` |
-| `voltage_angle[n, t]` | node, time | `Array` |
+| `angle_network` | — | `DCAngleNetwork` (`nothing` without DC flows): what `dc_voltage_angles` needs to compute the bus angles from the solved flows |
 | `ev_charging`, `ev_v2g`, `ev_loss` | node, time | `Array` or `nothing` |
 | `ev_soc` | node, time + 1 | `Array` or `nothing` |
 | `electrolyzer_power` | electrolyzer, bus, time | `Array` or `nothing` |

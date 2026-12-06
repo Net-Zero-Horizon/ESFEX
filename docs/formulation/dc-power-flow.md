@@ -1,6 +1,6 @@
 # DC Power Flow
 
-The DC power flow model implements network-constrained power flow with an angle-based (B-θ) DC-OPF: each line's flow is tied to the voltage angles of its two buses. It is implemented in `transmission_dc.jl` and used whenever `power_flow_mode` is `dcopf` (the default) or `dcopf_ac_verify` and the system has more than one bus. The master problem and the Benders subproblems always use this formulation, whatever `power_flow_mode` says.
+The DC power flow model implements network-constrained power flow as a DC-OPF written on the flows: a power balance at every bus and Kirchhoff's voltage law around every cycle of the network, the cycle-flow formulation of Hörsch et al. [**[87]**](../reference/bibliography.md#ref87) that PyPSA uses. The bus voltage angles are not variables of the model; they are computed from the flows after the solve. It is implemented in `transmission_dc.jl` and used whenever `power_flow_mode` is `dcopf` (the default) or `dcopf_ac_verify` and the system has more than one bus. The master problem and the Benders subproblems always use this formulation, whatever `power_flow_mode` says.
 
 ## Overview
 
@@ -73,22 +73,24 @@ LS_{n,t} \leq \max(\alpha_n D_{i,t},\, 0) \quad \forall n, t
 
 Without the bound, `load_shed` would act as a virtual generator: shed more than a bus consumes and export the surplus. On connection buses the bound is 0. Constraint name: `max_load_shed_dc_b{n}_t{t}`. The single-bus balance and the ACOPF formulations apply the same bound.
 
-### DC-2: Flow-Angle Coupling
+### DC-2: Kirchhoff's Voltage Law
 
-Each line's flow follows the angle difference across it:
+In the DC approximation a branch carries \(f_l = (S_{base}/x_l)\,(\theta_i - \theta_j)\). The angle differences add up to zero around any closed path, so the flows weighted by the reactances do too. The model writes this on a cycle basis of the network, without angle variables:
 
 \[
-f_{l,t} = \frac{S_{base}}{x_l} \left( \theta_{i,t} - \theta_{j,t} \right) \quad \forall l = (i,j),\; t
+\sum_{l \in c} \sigma_{c,l}\, \frac{K\, x_l}{S_{base}}\, f_{l,t} = 0 \quad \forall c \in \mathcal{C}_t,\; t
 \tag{DC-2}
 \]
 
-where \(x_l\) is the line reactance in p.u. and \(S_{base}\) converts the per-unit susceptance to MW per radian. \(S_{base}\) is the system power base `ac_power_flow.base_mva` (default 100 MVA), the base the Grid Builder uses for line per-unit values. Constraint name: `flow_angle_{l}_{t}`.
+where \(\mathcal{C}_t\) is a cycle basis of the branches in service at step \(t\), \(\sigma_{c,l}\) is \(+1\) when cycle \(c\) runs branch \(l\) from its first bus to its second and \(-1\) the other way, and \(x_l\) is the branch reactance in p.u. \(S_{base}\) is the system power base `ac_power_flow.base_mva` (default 100 MVA), the base the Grid Builder uses for line per-unit values. \(K = 10^5\) is a constant scale: \(x_l / S_{base}\) is the reactance on a 1 MVA base and \(10^5\) times it is the coefficient PyPSA gives the same row. Constraint name: `kvl_{c}_{t}`.
 
+This is the cycle-flow formulation of Hörsch et al. [**[87]**](../reference/bibliography.md#ref87). It gives the flows of one equation per branch with an angle variable per bus, in a smaller problem with a narrower range of coefficients: a network of \(L\) branches, \(N\) buses and \(C\) islands has \(L - N + C\) cycle rows per step, in place of \(L + C\) rows and \(N\) variables, and the susceptances \(S_{base}/x_l\) (up to \(10^5\) MW/rad on a real network, beside coefficients of 1) are not in the matrix.
+
+- **Cycle basis**: the first branch between each pair of buses makes a simple graph. A spanning forest of it (one tree per island) leaves out one branch per independent cycle, and that branch closes its cycle with the tree paths of its two ends. Every further branch between the same two buses (a parallel line, a transformer beside a line) is a cycle of two branches with the first one. A branch that closes no cycle has no row, so a radial network has none and a disconnected network needs nothing else.
+- **Branches out of service**: a line or transformer whose scheduled-outage factor \(o_{l,t}\) is 0 is open at that step: it carries nothing (DC-3) and is in no cycle, so the paths around it carry what their own reactances and capacities allow. A derated branch (\(0 < o_{l,t} < 1\)) stays in the cycles. Each distinct set of branches in service over the horizon has its own cycle basis.
 - **Parallel circuits**: `capacity_mw`, `reactance_pu` and `resistance_pu` describe the whole line, all its `num_circuits` circuits together; the model uses them as given and does not rescale them by the circuit count. A line of two 300 MW circuits of 0.1 p.u. each is written `capacity_mw: 600`, `reactance_pu: 0.05`, `num_circuits: 2` (this is what the Grid Builder writes).
 - **Missing reactance**: a line without `reactance_pu` gets `length_km × reactance_per_km / Z_base / num_circuits` (the per-km value is that of one circuit), with \(Z_{base} = V^2 / S_{base}\) and \(V\) the line's `voltage_kv` (else `dc_power_flow.voltage_level_kv`); 0.01 p.u. / `num_circuits` when it has no length. A reactance \(\leq 0\) is replaced by 0.01 p.u.
-- **Negligible lines**: a branch with capacity below 0.1 MW has its flow fixed to zero (`flow_zero_{l}_{t}`) unless investment can expand it: a candidate corridor of 0 MW in the master problem, such as a development-zone link, or a corridor whose ends both allow transference investment in a development-mode dispatch.
-
-DC-2 replaced an earlier cycle-based KVL formulation; one equation per line handles parallel lines and disconnected networks directly.
+- **Negligible lines**: a branch with capacity below 0.1 MW has its flow fixed to zero (`flow_zero_{l}_{t}`) and is in no cycle, unless investment can expand it: a candidate corridor of 0 MW in the master problem, such as a development-zone link. A candidate corridor is in the cycles with its reactance from the start, built or not: where it closes a cycle with existing lines and stays unbuilt, its zero flow holds the flows of the path between its two ends to a zero sum (weighted by their reactances).
 
 ### DC-3: Line Capacity
 
@@ -105,20 +107,21 @@ where \(o_{l,t} \in [0, 1]\) is the deterministic scheduled-outage factor of the
 \bar{F}_l = F^{base}_l + I^{tr}_{l}
 \]
 
-In the master problem \(I^{tr}_l\) is the cumulative investment on the line's corridor; in operational dispatch in development mode it is a per-corridor variable `tf_inv_{i}_{j}`, with `transfer_symmetry_{i}_{j}` forcing equal investment in both directions. The capacity constraints are unnamed.
+In the master problem \(I^{tr}_l\) is the cumulative investment on the line's corridor; the dispatch never builds lines. The capacity constraints are unnamed.
 
 Implemented in `add_line_capacity_constraints!()`.
 
-### DC-4: Voltage Angle Reference
+### DC-4: Voltage Angles
 
-One bus per connected component of the network is the angle reference:
+The bus voltage angles are a result: they are computed from the flows of the solved model. Along every branch in service, from 0 at the reference bus of each island \(c\):
 
 \[
-\theta_{n^{ref}_c,t} = 0 \quad \forall c, t
+\theta_{j,t} = \theta_{i,t} - \frac{x_l}{S_{base}}\, f_{l,t} \quad \forall l = (i,j),\; t,
+\qquad \theta_{n^{ref}_c,t} = 0 \quad \forall c, t
 \tag{DC-4}
 \]
 
-The component that contains `dc_power_flow.slack_bus` (0-indexed, default 0) uses that bus; every other component, including an isolated bus, uses its first bus. All angles are bounded to \([-\pi, \pi]\).
+The island that contains `dc_power_flow.slack_bus` (0-indexed, default 0) uses that bus; every other island uses its lowest-numbered bus, and an isolated bus has angle 0. The islands are those of the branches in service at the step, so a part of the network cut off by an outage starts again from 0. DC-2 makes the angle of a bus the same along any path. The angles go to the `voltage_angle` result and start the AC power flow check; they have no bounds.
 
 !!! note "No angle-difference limits in the DC model"
     The DC formulation has no limit on \(|\theta_i - \theta_j|\). With \(f = (S_{base}/x)\,\Delta\theta\), such a limit caps the flow at \((S_{base}/x)\,\theta^{max}\), which for many lines is far below the thermal rating. Flows are limited by DC-3 only. `dc_power_flow.max_angle_diff_deg` is used by the ACOPF formulations (see [AC Optimal Power Flow](ac-power-flow.md)).
@@ -314,7 +317,7 @@ A smaller tolerance improves accuracy but adds variables and constraints. On the
 | Network Size | Model | Function |
 |-------------|-------|----------|
 | 1 bus | Simple power balance (PB-1) | `add_demand_constraints!()` |
-| 2+ buses | DC power flow (DC-1 through DC-4) | `add_dc_constraints!()` |
+| 2+ buses | DC power flow (DC-1 through DC-3) | `add_dc_constraints!()` |
 
 The model selects the formulation from `network.num_buses`.
 
@@ -326,7 +329,7 @@ When several systems are coupled by inter-system links (`meta_network.systems_li
 - length `distance_km`
 - `reactance_pu` and `resistance_pu` when given (otherwise the usual defaults for lines)
 
-The link then follows DC-1 to DC-3 and the configured loss model like any other line, inside one angle reference. Investment uses `max_investment_MW` and `investment_cost_per_MW`, which are written into `transference_invest_max` and `transference_invest_cost` at both endpoint nodes (the larger value where a node already has one). `loss_factor` is not used by this path. `cost_per_mw_km` is the link's flow cost: the master problem ([Capacity Expansion](capacity-expansion.md), §8.3.9) and the dispatch charge `distance_km` × `cost_per_mw_km` per MWh it carries, in either direction. In the dispatch it is the line's `flow_cost` \(c^{\text{flow}}_l\), charged as \(\Delta t \sum_t c^{\text{flow}}_l a_{l,t}\) with \(a_{l,t} \geq \pm f_{l,t}\) (`line_flow_abs_l*_t*_pos/neg`, `add_line_flow_costs!`) and reported as `line_flow_cost` in the cost breakdown.
+The link then follows DC-1 to DC-3 and the configured loss model like any other line of the merged network. Investment uses `max_investment_MW` and `investment_cost_per_MW`, which are written into `transference_invest_max` and `transference_invest_cost` at both endpoint nodes (the larger value where a node already has one). `loss_factor` is not used by this path. `cost_per_mw_km` is the link's flow cost: the master problem ([Capacity Expansion](capacity-expansion.md), §8.3.9) and the dispatch charge `distance_km` × `cost_per_mw_km` per MWh it carries, in either direction. In the dispatch it is the line's `flow_cost` \(c^{\text{flow}}_l\), charged as \(\Delta t \sum_t c^{\text{flow}}_l a_{l,t}\) with \(a_{l,t} \geq \pm f_{l,t}\) (`line_flow_abs_l*_t*_pos/neg`, `add_line_flow_costs!`) and reported as `line_flow_cost` in the cost breakdown.
 
 A `link_type: fuel_route` link is not part of the electrical network: its connections become primary-energy fuel transport routes for its `fuel` (see [Inter-System Links](../gui/inter-system-links.md#how-links-enter-the-model) for the field mapping).
 
@@ -587,11 +590,9 @@ Bus 2     Bus 3
 | Bus 2 | -1 | 0 | +1 |
 | Bus 3 | 0 | -1 | -1 |
 
-**Flow-angle coupling (DC-2)**, with \(\theta_1 = 0\):
+**Kirchhoff's voltage law (DC-2):** the network has one cycle, 1 → 2 → 3 → 1, which runs L1 and L3 forwards and L2 backwards. With \(K x_l / S_{base}\) = 100, 150 and 200:
 
-- \(f_1 = 1000\,(\theta_1 - \theta_2)\)
-- \(f_2 = 666.7\,(\theta_1 - \theta_3)\)
-- \(f_3 = 500\,(\theta_2 - \theta_3)\)
+- \(100\,f_1 + 200\,f_3 - 150\,f_2 = 0\)
 
 **KCL at each bus (DC-1):**
 
@@ -599,7 +600,7 @@ Bus 2     Bus 3
 - Bus 2: −100 = −f₁ + f₃
 - Bus 3: 50 − 80 = −f₂ − f₃
 
-**Solution:** θ₂ = −0.0878 rad, θ₃ = −0.0633 rad, giving f₁ ≈ 87.8 MW, f₂ ≈ 42.2 MW, f₃ ≈ −12.2 MW (L3 flows from bus 3 to bus 2). All flows are within capacity.
+**Solution:** f₁ ≈ 87.8 MW, f₂ ≈ 42.2 MW, f₃ ≈ −12.2 MW (L3 flows from bus 3 to bus 2). All flows are within capacity. The angles follow from the flows (DC-4), with θ₁ = 0: θ₂ = −87.8 / 1000 = −0.0878 rad and θ₃ = −42.2 / 666.7 = −0.0633 rad.
 
 
 ---

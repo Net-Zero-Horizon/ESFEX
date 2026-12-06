@@ -185,7 +185,7 @@ Extract all variable values from the solved model. Calls `ESFEX.extract_solution
 | `curtailment`, `load_shed` | `(bus, hour)` MW |
 | `reserve_static`, `reserve_dynamic`, `loss_of_reserve_static`, `loss_of_reserve_dynamic` | Reserves and their shortfalls |
 | `co2_emissions` | `(bus, hour)` tCO2/h (× `resolution_hours` for tonnes per step) |
-| `voltage_angle` | `(bus, hour)` rad |
+| `voltage_angle` | `(bus, hour)` rad, computed from the DC flows; the AC formulation's own angles in the polar and rectangular ACOPF modes |
 | `voltage_magnitude`, `reactive_generation` | ACOPF modes only, otherwise `None` |
 | `energy_prices` | Balance-constraint duals, `(bus, hour)` USD/MWh (recovered by a fixed-commitment LP re-solve in UC mode) |
 | `power_flow`, `power_flow_by_line` | Flow per bus pair `{(i, j): array}` and per physical line |
@@ -370,7 +370,7 @@ Export the master problem LP file for debugging or sensitivity analysis. Require
 
 ## TransmissionDCAdapter
 
-Builds the Julia `TransmissionDC` structure (lines, reactances, incidence matrix) from a node configuration. The DC power flow itself is angle-based: each line's flow is `S_base / x · (θ_i − θ_j)`, with one reference bus per connected component.
+Builds the Julia `TransmissionDC` structure (lines, reactances, incidence matrix) from a node configuration. The DC power flow itself is written on the flows: Kirchhoff's voltage law around each cycle of the network, with the voltage angles computed from the flows after the solve.
 
 ```python
 class TransmissionDCAdapter:
