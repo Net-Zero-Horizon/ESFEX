@@ -263,7 +263,26 @@ solver:
     run_crossover: 'on'   # crossover to a vertex solution
 ```
 
-If `solver_method` is not set, HiGHS chooses the algorithm itself.
+If `solver_method` is not set, HiGHS chooses the algorithm itself; on an LP it runs the dual simplex. The dual simplex's time grows faster than the square of the horizon, so for one large LP (a dispatch window of several weeks, a year in one window) interior point without crossover is much faster:
+
+```yaml
+solver:
+  name: highs
+  options:
+    solver_method: ipm
+    run_crossover: 'off'
+```
+
+One dispatch window of Cuba (136 buses, HiGHS 1.16, 8 threads):
+
+| Window | `choose` (dual simplex) | `ipm`, crossover off | `ipm`, crossover on |
+|--------|-------------------------|----------------------|---------------------|
+| 4 weeks | 237 s | 33 s | 616 s |
+| 8 weeks | 1,244 s | 75 s | 2,593 s |
+
+The three reach the same objective (within 1e-9). A year in one window took 601 s with `ipm` and crossover off; with `choose` a run of the year had not finished after 8 h. A year of 48 h rolling windows gains little (12 min with `choose`, 10 min with `ipm`): each window is a small LP.
+
+Without crossover the solution is not a vertex. Values that are zero in a simplex solution come out as small positive numbers (a thousandth of a MWh of curtailment in a year, builds of 1e-12 MW), and where costs tie, units share an output that a simplex solution gives to one. On some models HiGHS also reports a finished solve as `Unknown` (the run stops with `OTHER_ERROR`) because its primal and dual objectives differ by more than its tolerance; go back to `choose` for that model. Crossover gives a vertex, but on these LPs it took longer than the dual simplex.
 
 
 ---
