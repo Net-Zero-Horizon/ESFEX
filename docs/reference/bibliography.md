@@ -111,6 +111,8 @@ This section provides the full bibliography for the ESFEX documentation. Referen
 
 ## Capacity Expansion Planning
 
+<a id="ref88"></a>**[88]** Villasana R, Garver LL, Salon SJ. Transmission Network Planning Using Linear Programming. *IEEE Transactions on Power Apparatus and Systems* 1985;PAS-104(2):349–356. [doi:10.1109/TPAS.1985.319049](https://doi.org/10.1109/TPAS.1985.319049)
+
 <a id="ref24"></a>**[24]** Koltsaklis NE, Dagoumas AS. State-of-the-art generation expansion planning: A review. *Applied Energy* 2018;230:563–589. [doi:10.1016/j.apenergy.2018.08.087](https://doi.org/10.1016/j.apenergy.2018.08.087)
 
 <a id="ref25"></a>**[25]** Palmintier BS, Webster MD. Impact of Operational Flexibility on Electricity Generation Planning with Renewable and Carbon Targets. *IEEE Transactions on Sustainable Energy* 2016;7(2):672–684. [doi:10.1109/TSTE.2015.2497482](https://doi.org/10.1109/TSTE.2015.2497482)

@@ -217,6 +217,20 @@ Per-release notes are also published on the
 
 ### Fixed
 
+- **Master: a candidate corridor is a link until it is built.** A corridor
+  of 0 MW that the master can build was in the DC flow with its reactance,
+  built or not. Unbuilt, it carried nothing, and where it closed a cycle
+  with existing lines it held the flows of the path between its two ends to
+  a zero sum, as a line that is there with no capacity: with two 100 MW
+  lines from a cheap unit to the load and a candidate between their far
+  ends, the dear unit served the load, and where the candidate was cheap
+  the master built 33 MW of it that nothing needed. A candidate corridor
+  now carries what is built on it and is outside Kirchhoff's voltage law,
+  as PyPSA-Eur prescribes for candidate lines and as the hybrid model of
+  transmission expansion does (Villasana, Garver and Salon 1985). Once
+  built it is a line with its reactance in the dispatch and in the later
+  masters of a myopic run. A line that exists and that investment
+  reinforces stays in the law. Benders' subproblems follow the same rule.
 - **A branch out of service no longer blocks the paths parallel to it.** A
   line or transformer on a scheduled outage at availability 0 kept its
   flow–angle row, which at zero flow held its two ends at the same voltage

@@ -216,7 +216,7 @@ Dispatch, master and Benders all use these rows, with segments placed by `pwl_lo
 
 | Label Pattern | Family | Description |
 |---------------|--------|-------------|
-| `kvl_{c}_{t}` | DC-2 | `sum(± 1e5 * x / S_base * pf) = 0` around cycle `c` of the lines in service at step `t`, x ≤ 0 replaced by 0.01 |
+| `kvl_{c}_{t}` | DC-2 | `sum(± 1e5 * x / S_base * pf) = 0` around cycle `c` of the existing lines in service at step `t` (a candidate corridor of 0 MW is in none), x ≤ 0 replaced by 0.01 |
 | `flow_zero_{ℓ}_{t}` | DC-2z | `pf = 0` on lines below 0.1 MW that cannot be expanded |
 
 There is no DC angle-difference limit; `max_angle_diff_deg` applies to AC-OPF only.
