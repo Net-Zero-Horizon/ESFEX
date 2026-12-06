@@ -5434,6 +5434,64 @@ import Ipopt
             @test existing.kvl == H24
         end
 
+        @testset "a corridor's build is split among its parallel lines" begin
+            # The MW built on a corridor went whole to each of its lines: two
+            # parallel 5 MW lines to 50 MW of load gained 20 MW each for the
+            # 20 MW built and paid, where one 10 MW line pays for 40 MW. The
+            # lines share the build in proportion to their capacity, equally
+            # when they have none, as the dispatch receives it.
+            buses = [BusData(1, 1, 220.0, 50.0, "AC", "slack", "mixed", 1.0),
+                     BusData(2, 2, 220.0, 50.0, "AC", "PQ", "mixed", 1.0)]
+            gas = mkgen("Gas", "Non-renewable", "Gas", [100.0, 100.0], [10.0, 1000.0],
+                        ones(H24, 2); nb = 2, H = H24)
+            # spec: (capacity MW, reactance p.u.) of each line between the buses
+            function net(spec; trafos = TransformerData[])
+                lines = [TransmissionLineData("l$k", 1, 2, c, x, 0.0, 0.0, 100.0, 220.0, 1,
+                                              50.0, "AC") for (k, (c, x)) in enumerate(spec)]
+                tot = sum(first.(spec); init = 0.0)
+                NetworkConfig(2, 2, buses, [1, 2], [0 tot; tot 0], zeros(2, 2),
+                    100.0, 0.4, 220.0, 0.6, 1, [100.0, 200.0], [100.0, 100.0],
+                    lines, trafos, ACDCConverterData[], FrequencyConverterData[], 0.1)
+            end
+            shares(n) = ESFEX.corridor_build_shares(ESFEX.TransmissionDC(n), n)
+            @test shares(net([(5.0, 0.2), (5.0, 0.2)])) ≈ [0.5, 0.5]
+            @test shares(net([(2.0, 0.4), (8.0, 0.1)])) ≈ [0.2, 0.8]
+            @test shares(net([(0.0, 0.1), (0.0, 0.1)])) ≈ [0.5, 0.5]     # two candidates
+            # A transformer beside a line receives nothing; alone, all of it
+            trafo = TransformerData("T1", 1, 2, 220.0, 220.0, 10.0, 0.1, 0.0, 0.1, 1.0, 0.0)
+            @test shares(net([(10.0, 0.1)]; trafos = [trafo])) ≈ [1.0, 0.0]
+            @test shares(net(Tuple{Float64, Float64}[]; trafos = [trafo])) ≈ [1.0]
+
+            function build(spec)
+                inp = MasterProblemInput(
+                    years = [2025], network = net(spec), generators = [gas],
+                    batteries = BatteryConfig[],
+                    base_demand = hcat(zeros(H24), fill(50.0, H24)),
+                    target_re_penetration = 0.0, initial_re_penetration = 0.0,
+                    representative_days_per_year = 1, min_day_separation = 1,
+                    transmission_loss_segments = 0, verbose = false)
+                model, mvars = master1(inp)
+                res = extract_master_solution(model, mvars, inp)
+                return (built = maximum(values(res.transfer_investment[1])),
+                        cost = res.total_investment_by_year[1],
+                        flows = [maximum(abs, mvals(model, "pf_$(k)_")) for k in eachindex(spec)],
+                        obj = objective_value(model))
+            end
+            one = build([(10.0, 0.1)])
+            @test one.built ≈ 40.0 rtol = 1e-6
+            # Two lines of half the capacity and twice the reactance are the
+            # same corridor: same build, same cost
+            two = build([(5.0, 0.2), (5.0, 0.2)])
+            @test two.built ≈ 40.0 rtol = 1e-6
+            @test two.cost ≈ one.cost rtol = 1e-9
+            @test two.obj ≈ one.obj rtol = 1e-9
+            @test two.flows ≈ [25.0, 25.0] atol = 1e-6
+            # Lines of 2 and 8 MW (reactances 4 to 1) end at 10 and 40 MW
+            uneven = build([(2.0, 0.4), (8.0, 0.1)])
+            @test uneven.built ≈ 40.0 rtol = 1e-6
+            @test uneven.flows ≈ [10.0, 40.0] atol = 1e-6
+        end
+
         @testset "build limits hold on the capacity in service" begin
             # Sets of builds in service together (a build retires at age
             # life_time); a set within the next one adds no row
@@ -7135,6 +7193,24 @@ import Ipopt
             mono, bend = both(MasterProblemInput(
                 years = [2025],
                 network = net2(tcost = [5.0e4, 5.0e4], tmax = [100.0, 100.0], flow_cost = 3.0),
+                generators = [gas_ab], batteries = BatteryConfig[],
+                base_demand = hcat(zeros(H24), fill(50.0, H24)),
+                target_re_penetration = 0.0, initial_re_penetration = 0.0,
+                representative_days_per_year = 1, min_day_separation = 1,
+                transmission_loss_segments = 0, verbose = false))
+            @test mono.transfer_investment[1][(1, 2)] ≈ 40.0 atol = 1e-6
+            @test bend.transfer_investment[1][(1, 2)] ≈ 40.0 atol = 1e-4
+
+            # Two parallel 5 MW lines are the same corridor and share its
+            # build: 40 MW, as the single line (each gained the whole build,
+            # and 20 MW were built and paid for)
+            pair = [TransmissionLineData("l$k", 1, 2, 5.0, 0.2, 0.0, 0.0, 100.0, 220.0, 1, 50.0,
+                                         "AC", 3.0) for k in 1:2]
+            net_pair = NetworkConfig(2, 2, buses, [1, 2], [0 10.0; 10.0 0], zeros(2, 2),
+                100.0, 0.4, 220.0, 0.6, 1, [5.0e4, 5.0e4], [100.0, 100.0], pair,
+                TransformerData[], ACDCConverterData[], FrequencyConverterData[], 0.1)
+            mono, bend = both(MasterProblemInput(
+                years = [2025], network = net_pair,
                 generators = [gas_ab], batteries = BatteryConfig[],
                 base_demand = hcat(zeros(H24), fill(50.0, H24)),
                 target_re_penetration = 0.0, initial_re_penetration = 0.0,

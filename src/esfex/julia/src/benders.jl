@@ -1314,18 +1314,21 @@ function create_benders_subproblem(
             input.transmission_loss_segments, input.network.s_base;
             tolerance_mw = input.transmission_loss_tolerance_mw)
 
-        # Line capacity: base plus a copy of the MW the master built on the
-        # line's corridor. As in the master, a line is expandable when its
-        # corridor has an investment variable up to this year.
+        # Line capacity: base plus the line's share (`corridor_build_shares`)
+        # of a copy of the MW the master built on its corridor. As in the
+        # master, a line is expandable when its corridor has an investment
+        # variable up to this year.
         inv_years = [y for y in 1:ypp:year_idx if haskey(master_vars.transfer_investment, y)]
         line_cap_override = Dict{Int, Any}()
         expandable = Set{Int}()
+        shares = corridor_build_shares(transmission, input.network)
         for (l, (from, to)) in enumerate(transmission.lines)
             base_cap = transmission.line_capacities[l]
-            if any(corridor_investment(master_vars.transfer_investment[y], from, to) !== nothing
+            if shares[l] > 0 &&
+               any(corridor_investment(master_vars.transfer_investment[y], from, to) !== nothing
                    for y in inv_years)
                 push!(expandable, l)
-                line_cap_override[l] = base_cap + copy_of((:line, "", l))
+                line_cap_override[l] = base_cap + shares[l] * copy_of((:line, "", l))
             else
                 line_cap_override[l] = base_cap
             end
