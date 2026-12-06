@@ -152,7 +152,7 @@ Key characteristics:
 | `BatteryTechnologyConfig` | `BatteryTechnologyConfig` (Julia struct) | `convert_battery_technology_config()` |
 | `dict` (network) | `NetworkConfig` (Julia struct) | `convert_network_config()` |
 
-Costs are scaled from $ to M$ on the way into Julia (`scale_cost()`), which keeps the coefficient range of the models smaller.
+Costs cross into Julia unchanged, as in PyPSA: the models work in $/MWh, $/MW and $, and their results come back in $.
 
 ---
 

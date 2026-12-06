@@ -73,7 +73,6 @@ def test_non_electric_demand_is_prorated_by_hours_and_month():
 
 
 def test_inputs_reach_the_julia_input():
-    from esfex.bridge.adapters import scale_cost
     from esfex.bridge.julia_setup import get_julia
 
     jl = get_julia()
@@ -87,7 +86,7 @@ def test_inputs_reach_the_julia_input():
     assert str(jl.seval("_pe_in.transport_routes[1].route_id")) == "route_0"
     assert float(jl.seval('ESFEX._cumulative_capacity(_pe_in, "storage", "Gas", 2)')) == 30.0
     assert float(jl.seval('ESFEX._cumulative_capacity(_pe_in, "transport", "Gas", 1)')) == 5.0
-    assert float(jl.seval("_pe_in.non_electric_demand_loss_penalty")) == pytest.approx(scale_cost(300.0))
+    assert float(jl.seval("_pe_in.non_electric_demand_loss_penalty")) == pytest.approx(300.0)
 
 
 def test_route_without_endpoints_names_the_field():
@@ -124,7 +123,6 @@ def test_unmet_non_electric_demand_priced_per_sector():
 def test_fuel_drawn_from_the_tank_is_charged():
     """Without the dispatch's fuel_cost, fuel already in the tank must still
     cost its price when used (stock change valued at the fuel price)."""
-    from esfex.bridge.adapters import scale_cost
     from esfex.bridge.julia_setup import get_julia
 
     jl = get_julia()
@@ -148,7 +146,7 @@ def test_fuel_drawn_from_the_tank_is_charged():
     # used to take 50: non-electric use was counted twice) and are charged at
     # the fuel price
     assert float(drawn) == pytest.approx(30.0, rel=1e-6)
-    assert float(supply_cost) == pytest.approx(float(drawn) * scale_cost(10.0), rel=1e-6)
+    assert float(supply_cost) == pytest.approx(float(drawn) * 10.0, rel=1e-6)
 
 
 def _solve(adapter, result_expr):

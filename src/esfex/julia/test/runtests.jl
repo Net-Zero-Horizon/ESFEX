@@ -514,7 +514,7 @@ import Ipopt
         @testset "economic dispatch (single bus)" begin
             H = 2
             gen = mkgen("GasCC", "Non-renewable", "Gas", [100.0],
-                        [3.0e-5], ones(H, 1); nb = 1, H = H)
+                        [30.0], ones(H, 1); nb = 1, H = H)
             bus = BusData(1, 1, 220.0, 50.0, "AC", "slack", "mixed", 1.0)
             net = NetworkConfig(1, 1, [bus], [1], zeros(1, 1), zeros(1, 1),
                                 100.0, 0.4, 220.0, 0.5, 1, [0.0], [0.0],
@@ -544,12 +544,12 @@ import Ipopt
             # load is shed; step 2 (the overlap tail) is not capped.
             bmodel, bvars = create_power_system(input)
             cs = ESFEX.committed_steps(bvars, H, 1)
-            add_operating_budget!(bmodel, 0.5 * 50.0 * 3.0e-5; committed = cs)
+            add_operating_budget!(bmodel, 0.5 * 50.0 * 30.0; committed = cs)
             optimize!(bmodel)
             bres = extract_solution(bmodel, bvars, input; committed = cs)
             @test bres.gen_output[1, 1, :] ≈ [25.0, 60.0] atol = 1e-6
             @test bres.cost_breakdown.operating_budget_excess ≈ 0.0 atol = 1e-12
-            @test bres.cost_breakdown.fuel_cost ≈ 0.5 * 50.0 * 3.0e-5 rtol = 1e-9
+            @test bres.cost_breakdown.fuel_cost ≈ 0.5 * 50.0 * 30.0 rtol = 1e-9
             # A budget below what cannot be avoided: the excess is reported
             # and priced, and the objective is the sum of the components
             fmodel, fvars = create_power_system(input)
@@ -558,8 +558,8 @@ import Ipopt
             optimize!(fmodel)
             fres = extract_solution(fmodel, fvars, input)
             cb = fres.cost_breakdown
-            @test cb.operating_budget_excess ≈ 10.0 * 3.0e-5 rtol = 1e-9
-            @test cb.operating_budget_penalty ≈ ESFEX.OPERATING_BUDGET_PENALTY * 10.0 * 3.0e-5 rtol = 1e-9
+            @test cb.operating_budget_excess ≈ 10.0 * 30.0 rtol = 1e-9
+            @test cb.operating_budget_penalty ≈ ESFEX.OPERATING_BUDGET_PENALTY * 10.0 * 30.0 rtol = 1e-9
             parts = sum(getfield(cb, f) for f in fieldnames(typeof(cb))
                         if f ∉ (:total, :pe_electrolyzer_cost, :v2g_compensation,
                                  :operating_budget_excess))
@@ -711,7 +711,7 @@ import Ipopt
             # effect on the plan's cost.
             H = 48
             gas = mkgen("Gas", "Non-renewable", "Gas", [40.0],
-                        [1.0], ones(H, 1); nb = 1, H = H)
+                        [1.0e6], ones(H, 1); nb = 1, H = H)
             bus = BusData(1, 1, 220.0, 50.0, "AC", "slack", "mixed", 1.0)
             net = NetworkConfig(1, 1, [bus], [1], zeros(1, 1), zeros(1, 1),
                                 100.0, 0.4, 220.0, 0.5, 1, [0.0], [0.0],
@@ -723,7 +723,7 @@ import Ipopt
                     batteries = BatteryConfig[], base_demand = fill(100.0, H, 1),
                     target_re_penetration = 0.0, initial_re_penetration = 0.0,
                     representative_days_per_year = 1, min_day_separation = 1,
-                    loss_of_load_penalty = 10.0,
+                    loss_of_load_penalty = 1.0e7,
                     sectoral_demand = Dict("cheap" => fill(30.0, H, 1),
                                            "critical" => fill(70.0, H, 1)),
                     sectoral_criticality = Dict("cheap" => 1.0, "critical" => crit),
@@ -749,13 +749,13 @@ import Ipopt
             # mean (≈ 683), as in the dispatch: sectors A (κ 2) and C (κ 100)
             # are shed before it. At plain VOLL it went first.
             gas70 = mkgen("Gas", "Non-renewable", "Gas", [70.0],
-                          [1.0], ones(H, 1); nb = 1, H = H)
+                          [1.0e6], ones(H, 1); nb = 1, H = H)
             inp = MasterProblemInput(
                 years = [2025], network = net, generators = [gas70],
                 batteries = BatteryConfig[], base_demand = fill(100.0, H, 1),
                 target_re_penetration = 0.0, initial_re_penetration = 0.0,
                 representative_days_per_year = 1, min_day_separation = 1,
-                loss_of_load_penalty = 10.0,
+                loss_of_load_penalty = 1.0e7,
                 sectoral_demand = Dict("A" => fill(10.0, H, 1), "C" => fill(10.0, H, 1),
                                        "B" => fill(40.0, H, 1)),
                 sectoral_criticality = Dict("A" => 2.0, "C" => 100.0, "B" => 1000.0),
@@ -789,7 +789,7 @@ import Ipopt
             # is now a priced target: E + slack ≥ floor × D.
             H = 48
             gas = mkgen("Gas", "Non-renewable", "Gas", [150.0],
-                        [1.0], ones(H, 1); nb = 1, H = H)
+                        [1.0e6], ones(H, 1); nb = 1, H = H)
             bus = BusData(1, 1, 220.0, 50.0, "AC", "slack", "mixed", 1.0)
             net = NetworkConfig(1, 1, [bus], [1], zeros(1, 1), zeros(1, 1),
                                 100.0, 0.4, 220.0, 0.5, 1, [0.0], [0.0],
@@ -805,7 +805,7 @@ import Ipopt
                     representative_days_per_year = 1, min_day_separation = 1,
                     # RE-1 off: the floor alone
                     re_target_override = Dict((1, y) => 0.0 for y in eachindex(years)),
-                    loss_of_load_penalty = 10.0, verbose = false)
+                    loss_of_load_penalty = 1.0e7, verbose = false)
                 model, mvars, _ = create_master_problem(inp; use_representative_days = true)
                 optimize!(model)
                 @test string(termination_status(model)) == "OPTIMAL"
@@ -852,7 +852,7 @@ import Ipopt
                 base_demand = fill(100.0, 8760, 1),
                 target_re_penetration = 0.0, initial_re_penetration = 0.0,
                 representative_days_per_year = 1, min_day_separation = 1,
-                loss_of_load_penalty = 10.0, verbose = false)
+                loss_of_load_penalty = 1.0e7, verbose = false)
             dir, tmp = mktempdir(), mktempdir()
             withenv("TMPDIR" => tmp) do
                 @test_throws ErrorException run_benders_decomposition(
@@ -891,10 +891,10 @@ import Ipopt
                                 100.0, 0.4, 220.0, 0.5, 1, [0.0], [0.0],
                                 TransmissionLineData[], TransformerData[],
                                 ACDCConverterData[], FrequencyConverterData[], 0.1)
-            gas = mkgen("Gas", "Non-renewable", "Gas", [100.0], [1.0e-4],
+            gas = mkgen("Gas", "Non-renewable", "Gas", [100.0], [100.0],
                         ones(Hy, 1); nb = 1, H = Hy)
             o = [0.0]
-            pv = TechnologyConfig("PV", "Renewable", "Sun", [1.0], [500.0], ones(Hy, 1),
+            pv = TechnologyConfig("PV", "Renewable", "Sun", [1.0e6], [500.0], ones(Hy, 1),
                                   [1.0], [1.0], [1.0], [1.0], o, o, o, o, o, o, o, o,
                                   [25.0], o, o, 50.0, "AC", false, [1.0])
             g20(; existing_pv = 0.0, kw...) = MasterProblemInput(; years = years,
@@ -907,7 +907,7 @@ import Ipopt
                 target_re_penetration = 0.0, initial_re_penetration = 0.05,
                 min_re_increment = 0.0, max_re_increment = 0.10,
                 representative_days_per_year = 1, min_day_separation = 1,
-                loss_of_load_penalty = 0.01, max_curtailment_ratio = 0.05,
+                loss_of_load_penalty = 1.0e4, max_curtailment_ratio = 0.05,
                 verbose = false, kw...)
             function solve_g20(inp)
                 m, v, _ = create_master_problem(inp; use_representative_days = true)
@@ -960,7 +960,7 @@ import Ipopt
             # achieved (re_share_anchor), not from the initial share
             minp = g20(years = [2027], base_demand = fill(50.0, 8760, 1),
                        re_share_anchor = [0.30],
-                       generators = [mkgen("Gas", "Non-renewable", "Gas", [100.0], [1.0e-4],
+                       generators = [mkgen("Gas", "Non-renewable", "Gas", [100.0], [100.0],
                                            ones(8760, 1); nb = 1, H = 8760)],
                        technologies = [ESFEX.with_fields(pv; availability = ones(8760, 1))])
             _, _, mres = solve_g20(minp)
@@ -991,7 +991,7 @@ import Ipopt
             curtailed = [(30.0 - c * 50.0) * 8760 for c in cap]
             df = [1.05^-(y - 1) for y in 1:3]
             @test objective_value(xm) - objective_value(x0m) ≈
-                  2e-5 * sum(df .* curtailed) rtol = 1e-6
+                  20.0 * sum(df .* curtailed) rtol = 1e-6
             xbr = run_benders_decomposition(xinp; max_iterations = 60, tolerance = 1e-7,
                                             verbose_benders = false)
             @test xbr.objective ≈ objective_value(xm) rtol = 1e-6
@@ -1011,7 +1011,7 @@ import Ipopt
             @test all(value(x) < 1e-6 for x in values(xsm.ext[:re_cap_slack]))
             xmy = g20(years = [2027], base_demand = fill(50.0, 8760, 1),
                       re_share_anchor = [0.30],
-                      generators = [mkgen("Gas", "Non-renewable", "Gas", [100.0], [1.0e-4],
+                      generators = [mkgen("Gas", "Non-renewable", "Gas", [100.0], [100.0],
                                           ones(8760, 1); nb = 1, H = 8760),
                                     mkgen("PVold", "Renewable", "Sun", [30.0], [0.0],
                                           ones(8760, 1); nb = 1, H = 8760)],
@@ -1028,19 +1028,19 @@ import Ipopt
 
             # The annual investment budget binds in every master: 4 M$ a
             # year buys 4 MW of PV (no RE cap)
-            binp = g20(max_re_increment = 1.0, max_annual_investment = 4.0)
+            binp = g20(max_re_increment = 1.0, max_annual_investment = 4.0e6)
             bm, bv, bres = solve_g20(binp)
-            @test bres.total_investment_by_year ≈ fill(4.0, 3) rtol = 1e-6
-            @test all(value(bv.slack_budget[y]) < 1e-6 for y in 1:3)
+            @test bres.total_investment_by_year ≈ fill(4.0e6, 3) rtol = 1e-6
+            @test all(value(bv.slack_budget[y]) < 1.0 for y in 1:3)
             bbr = run_benders_decomposition(binp; max_iterations = 60, tolerance = 1e-7,
                                             verbose_benders = false)
-            @test all(bbr.solution.total_investment_by_year .<= 4.0 + 1e-4)
+            @test all(bbr.solution.total_investment_by_year .<= 4.0e6 + 100.0)
             @test bbr.objective ≈ objective_value(bm) rtol = 1e-6
             bsm, bsv, _, _ = create_stochastic_master_problem(StochasticMasterInput(binp, sc, true))
             ESFEX.set_silent(bsm)
             optimize!(bsm)
             @test extract_master_solution(bsm, bsv, binp).total_investment_by_year ≈
-                  fill(4.0, 3) rtol = 1e-6
+                  fill(4.0e6, 3) rtol = 1e-6
 
             # budget_scope total (round 41): the year's operating cost counts
             # against the same budget. Gas at 200 $/MWh: a MW of PV (1 M$)
@@ -1050,19 +1050,19 @@ import Ipopt
             # fuel, the least the year can spend), 10 M$ over the budget. No
             # static reserve here (no unit is reservable); with it, below,
             # its shortfall stays out of the budget row.
-            gas200 = mkgen("Gas", "Non-renewable", "Gas", [100.0], [2.0e-4],
+            gas200 = mkgen("Gas", "Non-renewable", "Gas", [100.0], [200.0],
                            ones(Hy, 1); nb = 1, H = Hy)
-            tb(total; kw...) = g20(max_re_increment = 1.0, max_annual_investment = 40.0,
+            tb(total; kw...) = g20(max_re_increment = 1.0, max_annual_investment = 4.0e7,
                                    budget_total = total, generators = [gas200],
                                    reserve_static_default_ratio = 0.0; kw...)
             ibm, ibv, ibres = solve_g20(tb(false))
-            @test ibres.total_investment_by_year ≈ [40.0, 10.0, 0.0] atol = 1e-6
-            @test all(value(ibv.slack_budget[y]) < 1e-6 for y in 1:3)
+            @test ibres.total_investment_by_year ≈ [4.0e7, 1.0e7, 0.0] atol = 1.0
+            @test all(value(ibv.slack_budget[y]) < 1.0 for y in 1:3)
             tbm, tbv, tbres = solve_g20(tb(true))
-            @test tbres.total_investment_by_year ≈ [50.0, 0.0, 0.0] atol = 1e-6
-            @test value(tbv.slack_budget[1]) ≈ 10.0 atol = 1e-6
+            @test tbres.total_investment_by_year ≈ [5.0e7, 0.0, 0.0] atol = 1.0
+            @test value(tbv.slack_budget[1]) ≈ 1.0e7 atol = 1.0
             op = ESFEX.budget_operating_cost(tbm, tbv, tb(true))
-            @test value(op[1]) ≈ 0.0 atol = 1e-6
+            @test value(op[1]) ≈ 0.0 atol = 1.0
             @test objective_value(tbm) > objective_value(ibm)
             # The budget row holds the year's operating cost as the objective
             # values it (2025 is undiscounted)
@@ -1074,7 +1074,7 @@ import Ipopt
             # unit here is reservable, so it is short all year) and a CO2
             # price, the reserve shortfall and the carbon price are in the
             # objective but not in the row; the fuel is
-            pinp = tb(true; reserve_static_default_ratio = 0.15, co2_cost = 1.0e-4,
+            pinp = tb(true; reserve_static_default_ratio = 0.15, co2_cost = 100.0,
                       fuel_co2 = Dict("Gas" => 0.2))
             pm, _, _ = solve_g20(pinp)
             row = constraint_by_name(pm, "budget_y1")
@@ -1091,12 +1091,12 @@ import Ipopt
             _, _, tbtres = solve_g20(tb(true; use_tsam = true,
                 tsam_period_start_hours = [[1], [8761], [17521]],
                 tsam_period_weights = [[365.0], [365.0], [365.0]]))
-            @test tbtres.total_investment_by_year ≈ [50.0, 0.0, 0.0] atol = 1e-6
+            @test tbtres.total_investment_by_year ≈ [5.0e7, 0.0, 0.0] atol = 1.0
             tsm, tsv, _, _ = create_stochastic_master_problem(StochasticMasterInput(tb(true), sc, true))
             ESFEX.set_silent(tsm)
             optimize!(tsm)
             @test extract_master_solution(tsm, tsv, tb(true)).total_investment_by_year ≈
-                  [50.0, 0.0, 0.0] atol = 1e-6
+                  [5.0e7, 0.0, 0.0] atol = 1.0
             @test count(c -> startswith(name(c), "budget_y"),
                         all_constraints(tsm; include_variable_in_set_constraints = false)) == 3
         end
@@ -1115,17 +1115,17 @@ import Ipopt
             pvt(cost, mx; Hy = H) = TechnologyConfig("PV", "Renewable", "Sun", [cost], [mx],
                 ones(Hy, 1), [1.0], [1.0], [1.0], [1.0], o, o, o, o, o, o, o, o,
                 [25.0], o, o, 50.0, "AC", false, [1.0])
-            gasg(mw; Hy = H) = mkgen("Gas", "Non-renewable", "Gas", [mw], [1.0e-4],
+            gasg(mw; Hy = H) = mkgen("Gas", "Non-renewable", "Gas", [mw], [100.0],
                                      ones(Hy, 1); nb = 1, H = Hy)
             mk(; years = [2025], kw...) = MasterProblemInput(; years = years, network = net,
                 generators = [gasg(100.0; Hy = 8760 * length(years))],
                 batteries = BatteryConfig[],
-                technologies = [pvt(1.0, 500.0; Hy = 8760 * length(years))],
+                technologies = [pvt(1.0e6, 500.0; Hy = 8760 * length(years))],
                 base_demand = fill(50.0, 8760 * length(years), 1),
                 target_re_penetration = 0.6, initial_re_penetration = 0.05,
                 min_re_increment = 0.0, max_re_increment = 1.0,
                 representative_days_per_year = 1, min_day_separation = 1,
-                loss_of_load_penalty = 0.01, max_curtailment_ratio = 0.05,
+                loss_of_load_penalty = 1.0e4, max_curtailment_ratio = 0.05,
                 reserve_static_default_ratio = 0.0, verbose = false, kw...)
             function diag(inp; kw...)
                 m, v, _ = create_master_problem(inp; use_representative_days = true)
@@ -1139,7 +1139,7 @@ import Ipopt
 
             # RE target out of reach (nothing can be built): it binds at its
             # penalty (100 $/MWh) and the shortfall is paid at that price
-            m, v, d = diag(mk(technologies = [pvt(1.0, 0.0)]))
+            m, v, d = diag(mk(technologies = [pvt(1.0e6, 0.0)]))
             @test d.duals_available
             re = fam(d, "re_target")
             @test (re.code, re.kind, re.units) == ("RE-2", "policy", "\$/MWh")
@@ -1162,14 +1162,14 @@ import Ipopt
             # Within reach but dear PV: the target binds below its penalty,
             # nothing is paid
             _, _, d = diag(mk(target_re_penetration = 0.3, initial_re_penetration = 0.3,
-                              technologies = [pvt(20.0, 500.0)]))
+                              technologies = [pvt(2.0e7, 500.0)]))
             re = fam(d, "re_target")
             @test re.count_priced == 1
             @test 0.0 < re.max_abs_dual < 100.0
             @test isempty(d.slacks)
 
             # Annual budget (4 M$ for cheap PV): binds, $ per $, no overrun
-            _, _, d = diag(mk(max_annual_investment = 4.0, target_re_penetration = 0.0,
+            _, _, d = diag(mk(max_annual_investment = 4.0e6, target_re_penetration = 0.0,
                               initial_re_penetration = 0.0))
             b = fam(d, "budget")
             @test b.count_priced == 1 && b.units == "\$/\$"
@@ -1187,7 +1187,7 @@ import Ipopt
             _, _, d = diag(cinp)
             c = fam(d, "curtailment_cap")
             @test c.code == "CURT-1" && c.count_priced == 1
-            @test c.max_abs_dual ≈ ESFEX.curtailment_excess_penalty(cinp) * 1e6 rtol = 1e-6
+            @test c.max_abs_dual ≈ ESFEX.curtailment_excess_penalty(cinp) rtol = 1e-6
             cs = slack(d, "curtailment_cap")
             @test cs.name == "curtailment_excess_s1_y1"
             @test cs.unit_cost ≈ c.max_abs_dual rtol = 1e-6
@@ -1206,7 +1206,7 @@ import Ipopt
 
             # Two years: year-tagged rows per year, the others in year 0;
             # top rows at most per_family_top per family, no name twice
-            _, _, d = diag(mk(years = [2025, 2026], max_annual_investment = 4.0);
+            _, _, d = diag(mk(years = [2025, 2026], max_annual_investment = 4.0e6);
                            top_n = 6, per_family_top = 2)
             @test fam(d, "budget"; year = 1).count_total == 1
             @test fam(d, "budget"; year = 2).count_total == 1
@@ -1220,12 +1220,12 @@ import Ipopt
 
             # No duals (a MIP): binding counts from the tight rows, no dual
             # statistics, no top rows; the slacks are still reported
-            mm, mv, _ = create_master_problem(mk(technologies = [pvt(1.0, 0.0)]);
+            mm, mv, _ = create_master_problem(mk(technologies = [pvt(1.0e6, 0.0)]);
                                               use_representative_days = true)
             ESFEX.set_silent(mm)
             ESFEX.JuMP.set_integer(mv.tech_investment[1][1][1])
             optimize!(mm)
-            md = master_diagnostics(mm, mv, mk(technologies = [pvt(1.0, 0.0)]))
+            md = master_diagnostics(mm, mv, mk(technologies = [pvt(1.0e6, 0.0)]))
             @test !md.duals_available
             @test isempty(md.top)
             mre = fam(md, "re_target")
@@ -2419,7 +2419,7 @@ import Ipopt
             # in the direction that solve gave it (+ at zero flow), where the
             # repaired model leaves all three at zero flow, while the best
             # model with exact losses runs all three the other way: the
-            # repair ended at 0.084 against 0.08393 (P28: the same path
+            # repair ended at 84,000 $ against 83,930 $ (P28: the same path
             # dependence put 4.4 % between two Gurobi methods on Cuba's
             # master). The direction check releases them, all at once:
             # released one line at a time, they ended where they started.
@@ -2428,7 +2428,7 @@ import Ipopt
                 pvg = mkgen("PV", "Renewable", "Solar", [300.0, 100.0, 100.0], zeros(N),
                             ones(H, N); nb = N, H = H)
                 gas = mkgen("Gas", "Non-renewable", "Gas", [300.0, 300.0, 0.0],
-                            fill(3.0e-5, N), ones(H, N); nb = N, H = H)
+                            fill(30.0, N), ones(H, N); nb = N, H = H)
                 buses = [BusData(i, i, 220.0, 50.0, "AC", i == 1 ? "slack" : "PQ",
                                  "mixed", 1.0) for i in 1:N]
                 caps = [50.0, 50.0, 50.0]
@@ -2449,15 +2449,16 @@ import Ipopt
                     batteries = BatteryConfig[], demand = [50.0 0.0 0.0],
                     temporal = TemporalConfig(H, 1, H, 0, H, H, 1, 1, 1),
                     mode = "economic_dispatch", solver_name = "highs", verbose = false,
-                    pwl_loss_segments = segments, curtailment_cost = 2e-5)
+                    pwl_loss_segments = segments, curtailment_cost = 20.0)
                 return create_power_system(input)
             end
             # Off by default (it multiplies a large master's solve time):
-            # the held directions stay, at their 0.084
+            # the held directions stay, at their 84,000 $
             model, _ = triangle()
             optimize!(model)
             @test termination_status(model) == ESFEX.MOI.OPTIMAL
-            @test objective_value(model) > 0.08395
+            held = objective_value(model)
+            @test held > 83950.0
             @test loss_repair_bounds(model)["released"] == 0
             ESFEX.LOSS_REPAIR_DIRECTION_CHECK[] = true
             try
@@ -2487,7 +2488,7 @@ import Ipopt
                         (exact = min(exact, objective_value(em)))
                 end
                 @test obj ≈ exact rtol = 1e-7
-                @test exact < 0.08395      # the held directions cost 0.084
+                @test exact < 83950.0      # the held directions cost 84,000 $
 
                 # The bounds of the solve: the PWL solve (over-loss allowed, a
                 # relaxation) below, the repaired one above
@@ -2498,9 +2499,13 @@ import Ipopt
                 @test bounds["released"] >= 1
                 @test bounds["rounds"] >= 2
                 @test bounds["linearised"] == count(b -> b.dir != 0, reg.blocks)
-                # Re-solving starts again from the PWL model, to the same end
+                # Re-solving starts again from the PWL model (the same lower bound).
+                # From the basis the last round left, the solver can take another
+                # path (L44: the repair depends on it; a cleared HiGHS basis gives
+                # the first solve's end again): a settled round between the best
+                # one and the held directions, never above them.
                 optimize!(model)
-                @test objective_value(model) ≈ obj rtol = 1e-7
+                @test obj * (1 - 1e-7) <= objective_value(model) <= held * (1 + 1e-7)
                 @test loss_repair_bounds(model)["lower_bound"] ≈ bounds["lower_bound"]
                 # No loss model: nothing to repair, no bounds
                 model, _ = triangle(segments = 0)
@@ -2784,7 +2789,7 @@ import Ipopt
                                 [0.0], false, "AC", [0.0], [0.0], [0.0])
             function solve_floor(gas_mw; kw...)
                 gen = mkgen("GasCC", "Non-renewable", "Gas", [gas_mw],
-                            [3.0e-5], ones(H, 1); nb = 1, H = H)
+                            [30.0], ones(H, 1); nb = 1, H = H)
                 input = PowerSystemInput(;
                     name = "socfloor", year = 2025, network = net, generators = [gen],
                     batteries = [bat], demand = fill(50.0, H, 1),
@@ -2813,7 +2818,7 @@ import Ipopt
             # the total is the sum of the components
             cb = short.cost_breakdown
             short_mwh = 40.0 * 0.95 - short.bat_soc[1, 1, end]
-            @test cb.soc_violation_cost ≈ short_mwh * 0.1 * 0.01 rtol = 1e-6
+            @test cb.soc_violation_cost ≈ short_mwh * 0.1 * 1.0e4   # 0.1 × the default VOLL rtol = 1e-6
             @test sum(getfield(cb, f) for f in fieldnames(typeof(cb))
                       if f ∉ (:total, :pe_electrolyzer_cost, :v2g_compensation,
                                :operating_budget_excess)) ≈ cb.total rtol = 1e-9
@@ -3688,9 +3693,9 @@ import Ipopt
             # without changing the dispatch.
             function peak_mwh(delay; overlap = 0)
                 H = 4
-                cheap = mkgen("Base", "Non-renewable", "Gas", [80.0], [1.0e-5],
+                cheap = mkgen("Base", "Non-renewable", "Gas", [80.0], [10.0],
                               ones(H, 1); nb = 1, H = H)
-                peak = mkgen("Peak", "Non-renewable", "Diesel", [100.0], [1.0e-3],
+                peak = mkgen("Peak", "Non-renewable", "Diesel", [100.0], [1000.0],
                              ones(H, 1); nb = 1, H = H)
                 bus = BusData(1, 1, 220.0, 50.0, "AC", "slack", "mixed", 1.0)
                 net = NetworkConfig(1, 1, [bus], [1], zeros(1, 1), zeros(1, 1),
@@ -3724,9 +3729,9 @@ import Ipopt
 
             # Same through the DC network balance: generation at bus 1, load at bus 2
             H = 4; N = 2
-            cheap = mkgen("Base", "Non-renewable", "Gas", [80.0, 0.0], [1.0e-5, 1.0e-5],
+            cheap = mkgen("Base", "Non-renewable", "Gas", [80.0, 0.0], [10.0, 10.0],
                           ones(H, N); nb = N, H = H)
-            peak = mkgen("Peak", "Non-renewable", "Diesel", [0.0, 100.0], [1.0e-3, 1.0e-3],
+            peak = mkgen("Peak", "Non-renewable", "Diesel", [0.0, 100.0], [1000.0, 1000.0],
                          ones(H, N); nb = N, H = H)
             buses = [BusData(1, 1, 220.0, 50.0, "AC", "slack", "mixed", 1.0),
                      BusData(2, 2, 220.0, 50.0, "AC", "PQ", "load", 1.0)]
@@ -4380,22 +4385,22 @@ import Ipopt
         # Two years of one 24 h day each.
         function fuel_invest_input(; transit = 0.0)
             H = 24
-            gas = mkgen("Gas", "Non-renewable", "Gas", [200.0], [5.0e-5], ones(H, 1);
+            gas = mkgen("Gas", "Non-renewable", "Gas", [200.0], [50.0], ones(H, 1);
                         nb = 1, H = H)
             elz = ElectrolyzerConfig([0.0], [0.65], [0.65], 50.0, [0.0], [0.0],
-                                     [1.0e-3], [50.0], [1.0e-6], [2.0e-5], 1.0e-7, [20.0])
-            gasf = FuelConfig("Gas", 3.0e-5, 0.0, 10.0, 0.0, [0.0, 1.0e6], [10.0, 0.0],
-                              [1.0, 0.0], 0.0, [5.0e-4, 1.0e-5], 0.0, 0.0, transit)
+                                     [1000.0], [50.0], [1.0], [20.0], 0.1, [20.0])
+            gasf = FuelConfig("Gas", 30.0, 0.0, 10.0, 0.0, [0.0, 1.0e6], [10.0, 0.0],
+                              [1.0, 0.0], 0.0, [500.0, 10.0], 0.0, 0.0, transit)
             h2 = FuelConfig("Hydrogen", 0.0, 0.0, 33.3, 0.0, [0.0, 0.0], [0.0, 0.0],
                             [0.0, 0.0], 0.0, [0.0, 0.0], 0.0, 0.0, 0.0)
-            infra = Dict("Gas" => FuelInfrastructureConfig(100.0, 1.0e-6, 3.0, 1.0e-4, 2.0,
+            infra = Dict("Gas" => FuelInfrastructureConfig(100.0, 1.0, 3.0, 100.0, 2.0,
                                                           1.0, 20.0, 30.0, 0.5))
             route = TransportRoute("r21", 2, 1, 100.0,
-                Dict("Gas" => FuelRouteParams(100.0, 1.0e-7, 0.0)))
+                Dict("Gas" => FuelRouteParams(100.0, 0.1, 0.0)))
             ne_h2 = NonElectricDemandConfig("Industrial", "Hydrogen", [87.6, 0.0], 0.0, ones(12))
             pe = PrimaryEnergyInput(2025, 2025, 2, H, [gasf, h2], infra, [ne_h2], [route],
-                Dict(1 => ("Gas", 5.0, 10.0, 0.5)), H, H, 0.05, 1.0, "economic_dispatch", Dict{String, Any}(), nothing,
-                Dict{Int, Vector{Float64}}(), 1.0, 1, 0)
+                Dict(1 => ("Gas", 5.0, 10.0, 0.5)), H, H, 0.05, 1.0e6, "economic_dispatch", Dict{String, Any}(), nothing,
+                Dict{Int, Vector{Float64}}(), 1.0e6, 1, 0)
             return MasterProblemInput(years = [2025, 2026], network = single_bus(),
                 generators = [gas], batteries = BatteryConfig[],
                 base_demand = fill(50.0, 2H, 1), target_re_penetration = 0.0,
@@ -4426,7 +4431,7 @@ import Ipopt
             # (it was charged per hour, × hours_per_year)
             for y in 1:2
                 @test value(ESFEX.master_fuel_annual_cost(mv, inp, y)) ≈
-                      1.0e-6 * fi["electrolyzer_capacity"][y][1][1] rtol = 1e-6
+                      fi["electrolyzer_capacity"][y][1][1] rtol = 1e-6
             end
 
             # Benders reaches the same plan (the cuts carry the fuel capacities)
@@ -5005,12 +5010,12 @@ import Ipopt
             line = TransmissionLineData("l1", 1, 2, 10.0, 0.1, 0.0, 0.0, 100.0, 220.0,
                                         1, 50.0, "AC")
             conv(rated) = ACDCConverterData("c1", "VSC", 1, 2, 220.0, 320.0, rated, 0.0,
-                1.0, 1.0, 0.0, -50.0, 50.0, 1.0, 0.05, 0.01, 1.0e-3, 0.0, 2.0e-6, 50.0,
+                1.0, 1.0, 0.0, -50.0, 50.0, 1.0, 0.05, 0.01, 1000.0, 0.0, 2.0, 50.0,
                 30, 0, 0.0)
             net(c) = NetworkConfig(2, 2, buses, [1, 2], [0 10.0; 10.0 0], zeros(2, 2),
                 100.0, 0.4, 220.0, 0.6, 1, [0.0, 0.0], [0.0, 0.0],
                 [line], TransformerData[], c, FrequencyConverterData[], 0.1)
-            gas = mkgen("Gas", "Non-renewable", "Gas", [100.0, 0.0], [1.0e-5, 0.0],
+            gas = mkgen("Gas", "Non-renewable", "Gas", [100.0, 0.0], [10.0, 0.0],
                         ones(H24, 2); nb = 2, H = H24)
             dem = hcat(zeros(H24), fill(50.0, H24))
             inp = MasterProblemInput(
@@ -5037,13 +5042,13 @@ import Ipopt
             @test value.(dvars.acdc_rectify[1, :]) ≈ rect atol = 1e-6
             # (the dispatch's converter cost term, per step)
             @test value(ESFEX.add_converter_objective_terms(dvars, input)) ≈
-                  sum(rect) * 2.0e-6 rtol = 1e-6
+                  sum(rect) * 2.0 rtol = 1e-6
             obj = objective_function(model)
             @test coefficient(obj, only(v for v in all_variables(model)
-                                        if name(v) == "acdc_rectify[1,1]")) ≈ 365 * 2.0e-6
+                                        if name(v) == "acdc_rectify[1,1]")) ≈ 365 * 2.0
             # Its annuity over its 30-year life_time, paid in the one year
             @test coefficient(obj, mvars.converter_investment[1][("acdc", 1)]) ≈
-                  1.0e-3 * ESFEX.capital_recovery_factor(inp.discount_rate, 30)
+                  1000.0 * ESFEX.capital_recovery_factor(inp.discount_rate, 30)
             # converter_invest_cost: a dear converter is not built (load is shed)
             model, mvars = master1(inp; mult = ScenarioMultipliers(converter_invest_cost = 1.0e10))
             @test value(mvars.converter_investment[1][("acdc", 1)]) ≈ 0.0 atol = 1e-6
@@ -6705,24 +6710,24 @@ import Ipopt
             o = [0.0]
             sun = reshape(vcat(zeros(6), [0.25, 0.5, 0.75], ones(6), [0.75, 0.5, 0.25],
                                zeros(6)), H24, 1)
-            pv = TechnologyConfig("PV", "Renewable", "Sun", [1.0e-3], [1000.0], sun,
+            pv = TechnologyConfig("PV", "Renewable", "Sun", [1000.0], [1000.0], sun,
                                   [1.0], [1.0], [1.0], [1.0], o, o, o, o, o, o, o, o,
                                   [25.0], o, o, 50.0, "AC", false, [1.0])
-            gas = mkgen("Gas", "Non-renewable", "Gas", [100.0], [1.0e-4], ones(H24, 1);
+            gas = mkgen("Gas", "Non-renewable", "Gas", [100.0], [100.0], ones(H24, 1);
                         nb = 1, H = H24)
             mk(fre) = MasterProblemInput(years = [2025], network = net1, generators = [gas],
                 batteries = BatteryConfig[], technologies = [pv],
                 base_demand = fill(50.0, H24, 1), target_re_penetration = 0.5,
                 initial_re_penetration = 0.5, re_target_override = Dict((1, 1) => 0.5),
                 representative_days_per_year = 1, min_day_separation = 1,
-                fre_penetration_loss_penalty = fre, curtailment_cost = 1.0e-5,
+                fre_penetration_loss_penalty = fre, curtailment_cost = 10.0,
                 reserve_static_default_ratio = 0.0, max_curtailment_ratio = 0.05,
                 verbose = false)
             # 1e6 $/MWh of shortfall: the excess costs 100 × that
-            @test ESFEX.curtailment_excess_penalty(mk(1.0)) ≈ 100.0
-            @test ESFEX.curtailment_excess_penalty(mk(1.0e-4)) == ESFEX.CURTAILMENT_EXCESS_PENALTY
-            for (fre, mult) in ((1.0, nothing),
-                                (1.0e-3, ScenarioMultipliers(penalty_fre_penetration = 1000.0)))
+            @test ESFEX.curtailment_excess_penalty(mk(1.0e6)) ≈ 1.0e8
+            @test ESFEX.curtailment_excess_penalty(mk(100.0)) == ESFEX.CURTAILMENT_EXCESS_PENALTY
+            for (fre, mult) in ((1.0e6, nothing),
+                                (1000.0, ScenarioMultipliers(penalty_fre_penetration = 1000.0)))
                 m, v = master1(mk(fre); mult)
                 @test isempty(ESFEX.curtailment_excess(m))
                 @test value(v.tech_investment[1][1][1]) < 60.0
@@ -6928,9 +6933,9 @@ import Ipopt
 
             # Converter: 30 MW + 10 MW built carry the 40 MW the line cannot
             c1 = ACDCConverterData("c1", "VSC", 1, 2, 220.0, 320.0, 30.0, 0.0,
-                1.0, 1.0, 0.0, -50.0, 50.0, 1.0, 0.05, 0.01, 1.0e-3, 0.0, 2.0e-6, 50.0,
+                1.0, 1.0, 0.0, -50.0, 50.0, 1.0, 0.05, 0.01, 1000.0, 0.0, 2.0, 50.0,
                 30, 0, 0.0)
-            gas2 = mkgen("Gas", "Non-renewable", "Gas", [100.0, 0.0], [1.0e-5, 0.0],
+            gas2 = mkgen("Gas", "Non-renewable", "Gas", [100.0, 0.0], [10.0, 0.0],
                          ones(H24, 2); nb = 2, H = H24)
             mono, bend = both(MasterProblemInput(
                 years = [2025], network = net2(conv = [c1]), generators = [gas2],
@@ -6942,12 +6947,12 @@ import Ipopt
             @test bend.converter_investment[1][("acdc", 1)] ≈ 10.0 atol = 1e-6
 
             # Line build and flow cost: 40 MW more on the corridor beat the
-            # dear unit at bus 2, net of the 3e-6 per MWh the line charges
-            gas_ab = mkgen("Gas", "Non-renewable", "Gas", [100.0, 100.0], [1.0e-5, 1.0e-3],
+            # dear unit at bus 2, net of the 3 $ per MWh the line charges
+            gas_ab = mkgen("Gas", "Non-renewable", "Gas", [100.0, 100.0], [10.0, 1000.0],
                            ones(H24, 2); nb = 2, H = H24)
             mono, bend = both(MasterProblemInput(
                 years = [2025],
-                network = net2(tcost = [0.05, 0.05], tmax = [100.0, 100.0], flow_cost = 3.0e-6),
+                network = net2(tcost = [5.0e4, 5.0e4], tmax = [100.0, 100.0], flow_cost = 3.0),
                 generators = [gas_ab], batteries = BatteryConfig[],
                 base_demand = hcat(zeros(H24), fill(50.0, H24)),
                 target_re_penetration = 0.0, initial_re_penetration = 0.0,
@@ -6956,10 +6961,10 @@ import Ipopt
             @test mono.transfer_investment[1][(1, 2)] ≈ 40.0 atol = 1e-6
             @test bend.transfer_investment[1][(1, 2)] ≈ 40.0 atol = 1e-4
 
-            # Converter fixed cost: at 10 per MW-year the 10 MW build no longer
+            # Converter fixed cost: at 10 M$ per MW-year the 10 MW build no longer
             # pays off (the Benders master did not charge it and built 10 MW)
             c1_fixed = ACDCConverterData("c1", "VSC", 1, 2, 220.0, 320.0, 30.0, 0.0,
-                1.0, 1.0, 0.0, -50.0, 50.0, 1.0, 0.05, 0.01, 1.0e-3, 10.0, 2.0e-6, 50.0,
+                1.0, 1.0, 0.0, -50.0, 50.0, 1.0, 0.05, 0.01, 1000.0, 1.0e7, 2.0, 50.0,
                 30, 0, 0.0)
             mono, bend = both(MasterProblemInput(
                 years = [2025], network = net2(conv = [c1_fixed]), generators = [gas_ab],
@@ -6973,11 +6978,11 @@ import Ipopt
             # CO2 budget over two representative days (50 and 80 MW of load;
             # coal emits 1 t/MWh_e and has 60 MW): 2000 t for 2640 t of coal.
             # Dear overrun → gas; cheap overrun → violation.
-            coal = mkgen("Coal", "Non-renewable", "Coal", [60.0], [1.0e-5],
+            coal = mkgen("Coal", "Non-renewable", "Coal", [60.0], [10.0],
                          ones(48, 1); nb = 1, H = 48)
-            gas = mkgen("Gas", "Non-renewable", "Gas", [100.0], [1.0e-4],
+            gas = mkgen("Gas", "Non-renewable", "Gas", [100.0], [100.0],
                         ones(48, 1); nb = 1, H = 48)
-            for pen in (5.0e-4, 1.0e-5)
+            for pen in (500.0, 10.0)
                 both(MasterProblemInput(
                     years = [2025], network = net1, generators = [coal, gas],
                     batteries = BatteryConfig[],
@@ -6995,9 +7000,9 @@ import Ipopt
             for nd in (6, 12)
                 Hd = 24 * nd
                 dem = reshape(vcat([fill(40.0 + 5.0 * d, 24) for d in 1:nd]...), Hd, 1)
-                coal_d = mkgen("Coal", "Non-renewable", "Coal", [60.0], [1.0e-5],
+                coal_d = mkgen("Coal", "Non-renewable", "Coal", [60.0], [10.0],
                                ones(Hd, 1); nb = 1, H = Hd)
-                gas_d = mkgen("Gas", "Non-renewable", "Gas", [100.0], [1.0e-4],
+                gas_d = mkgen("Gas", "Non-renewable", "Gas", [100.0], [100.0],
                               ones(Hd, 1); nb = 1, H = Hd)
                 both(MasterProblemInput(
                     years = [2025, 2026], network = net1, generators = [coal_d, gas_d],
@@ -7007,7 +7012,7 @@ import Ipopt
                     representative_days_per_year = nd, min_day_separation = 1,
                     fuel_co2 = Dict("Coal" => 0.5),
                     co2_budget_groups = [CO2BudgetGroup("A", [1], 0.6 * sum(min.(dem, 60.0)),
-                                                        5.0e-4)],
+                                                        500.0)],
                     verbose = false))
             end
 
@@ -7018,9 +7023,9 @@ import Ipopt
                 mkgen("Wind", "Renewable", "Wind", [100.0], [0.0],
                       reshape(vcat(ones(12), zeros(12)), H24, 1); nb = 1, H = H24);
                 degradation_rate = [0.02], initial_age = [10.0])
-            coal24 = mkgen("Coal", "Non-renewable", "Coal", [100.0], [1.0e-5],
+            coal24 = mkgen("Coal", "Non-renewable", "Coal", [100.0], [10.0],
                            ones(H24, 1); nb = 1, H = H24)
-            gas24 = mkgen("Gas", "Non-renewable", "Gas", [100.0], [1.0e-4],
+            gas24 = mkgen("Gas", "Non-renewable", "Gas", [100.0], [100.0],
                           ones(H24, 1); nb = 1, H = H24)
             both(MasterProblemInput(
                 years = [2025], network = net1, generators = [wind_old, coal24, gas24],
@@ -7028,14 +7033,14 @@ import Ipopt
                 target_re_penetration = 0.0, initial_re_penetration = 0.0,
                 representative_days_per_year = 1, min_day_separation = 1,
                 max_curtailment_ratio = 1.0, fuel_co2 = Dict("Coal" => 0.5),
-                co2_budget_groups = [CO2BudgetGroup("A", [1], 100000.0, 5.0e-4)],
+                co2_budget_groups = [CO2BudgetGroup("A", [1], 100000.0, 500.0)],
                 verbose = false))
 
             # LP start-ups with unit commitment in the dispatch
             uc_gen = ESFEX.with_fields(
-                mkgen("Gas", "Non-renewable", "Gas", [100.0], [1.0e-5],
+                mkgen("Gas", "Non-renewable", "Gas", [100.0], [10.0],
                       ones(H24, 1); nb = 1, H = H24);
-                min_power = [0.5], start_up_cost = [2.0e-3])
+                min_power = [0.5], start_up_cost = [2000.0])
             both(MasterProblemInput(
                 years = [2025], network = net1, generators = [uc_gen],
                 batteries = BatteryConfig[],
@@ -7046,10 +7051,10 @@ import Ipopt
 
             # Life extension: an expired cheap unit is kept for 50 MW of load
             old = ESFEX.with_fields(
-                mkgen("Coal", "Non-renewable", "Coal", [100.0], [1.0e-5],
+                mkgen("Coal", "Non-renewable", "Coal", [100.0], [10.0],
                       ones(H24, 1); nb = 1, H = H24);
-                life_time = [25.0], initial_age = [30.0], invest_cost = [1.0])
-            diesel = mkgen("Diesel", "Non-renewable", "Diesel", [100.0], [1.0e-3],
+                life_time = [25.0], initial_age = [30.0], invest_cost = [1.0e6])
+            diesel = mkgen("Diesel", "Non-renewable", "Diesel", [100.0], [1000.0],
                            ones(H24, 1); nb = 1, H = H24)
             mono, bend = both(MasterProblemInput(
                 years = [2025], network = net1, generators = [old, diesel],
@@ -7071,7 +7076,7 @@ import Ipopt
                 reservoir_inflow = fill(25.0, H24, 1), reservoir_turbine_efficiency = [1.0],
                 reservoir_evaporation_rate = [0.0], reservoir_pump_capacity = [0.0],
                 reservoir_pump_efficiency = [1.0], reservoir_spillage_allowed = true,
-                reservoir_invest_cost = [1.0e-6], reservoir_invest_max = [1000.0])
+                reservoir_invest_cost = [1.0], reservoir_invest_max = [1000.0])
             dem = reshape(vcat(zeros(12), fill(50.0, 12)), H24, 1)
             mono, bend = both(MasterProblemInput(
                 years = [2025, 2026], network = net1, generators = [hydro, diesel],
@@ -7082,20 +7087,20 @@ import Ipopt
             @test mono.reservoir_investment[1][1][1] ≈ 500.0 rtol = 1e-6
             @test bend.reservoir_investment[1][1][1] ≈ 500.0 rtol = 1e-4
 
-            # Curtailment cost on candidate PV: at 2e-5 per MWh curtailed the
+            # Curtailment cost on candidate PV: at 20 $ per MWh curtailed the
             # 16.7 MW that would saturate the peak hours no longer pay off.
             # Overnight costs below are set so that the one-year annuity is
-            # 0.08 (PV, 25 years) or 1.0 (dear PV and battery, 15 years).
+            # 80,000 $ (PV, 25 years) or 1 M$ (dear PV and battery, 15 years).
             o = [0.0]
             crf(life) = ESFEX.capital_recovery_factor(0.05, life)
             sun = reshape(vcat(zeros(6), [0.25, 0.5, 0.75], ones(6), [0.75, 0.5, 0.25],
                                zeros(6)), H24, 1)
-            pv = TechnologyConfig("PV", "Renewable", "Sun", [0.08 / crf(25)], [100.0], sun,
+            pv = TechnologyConfig("PV", "Renewable", "Sun", [8.0e4 / crf(25)], [100.0], sun,
                                   [1.0], [1.0], [1.0], [1.0], o, o, o, o, o, o, o, o,
                                   [25.0], o, o, 50.0, "AC", false, [1.0])
-            gas1 = mkgen("Gas", "Non-renewable", "Gas", [100.0], [1.0e-4],
+            gas1 = mkgen("Gas", "Non-renewable", "Gas", [100.0], [100.0],
                          ones(H24, 1); nb = 1, H = H24)
-            for (curt, built) in ((0.0, 200 / 3), (2.0e-5, 50.0))
+            for (curt, built) in ((0.0, 200 / 3), (20.0, 50.0))
                 mono, bend = both(MasterProblemInput(
                     years = [2025], network = net1, generators = [gas1],
                     batteries = BatteryConfig[], technologies = [pv],
@@ -7112,9 +7117,9 @@ import Ipopt
             # master forced 0.07 MW of PV and 0.35 MWh of battery). The
             # battery is not reservable: a reservable one is worth building
             # to hold the reserve the non-reservable gas unit cannot.
-            pv_dear = ESFEX.with_fields(pv; invest_cost = [1.0 / crf(25)])
+            pv_dear = ESFEX.with_fields(pv; invest_cost = [1.0e6 / crf(25)])
             li_dear = ESFEX.with_fields(
-                BatteryTechnologyConfig("LiNew", [1.0 / crf(15)], [1.0 / crf(15)], [100.0], [400.0], 1.0, 8.0,
+                BatteryTechnologyConfig("LiNew", [1.0e6 / crf(15)], [1.0e6 / crf(15)], [100.0], [400.0], 1.0, 8.0,
                     [0.95], [0.95], o, [15.0], [0.5], [0.0], [1.0], o, o, o, false, "AC", o,
                     [1.0]); reservable = false)
             for bts in (BatteryTechnologyConfig[], [li_dear])
@@ -7132,11 +7137,11 @@ import Ipopt
             # stops at 700/13 MW, where 5 % of its output is curtailed (the
             # soft Benders limit let it build 66.7 MW). The subproblems of
             # larger builds cannot meet the limit and add feasibility cuts.
-            li_cheap = BatteryTechnologyConfig("LiNew", [0.05], [0.02], [100.0], [800.0],
+            li_cheap = BatteryTechnologyConfig("LiNew", [5.0e4], [2.0e4], [100.0], [800.0],
                 1.0, 8.0, [0.95], [0.95], o, [15.0], [0.5], [0.0], [1.0], o, o, o, false,
                 "AC", o, [1.0])
-            pv_cheap = ESFEX.with_fields(pv; invest_cost = [0.001], invest_max = [1000.0])
-            gas_dear = mkgen("Gas", "Non-renewable", "Gas", [100.0], [1.0e-3],
+            pv_cheap = ESFEX.with_fields(pv; invest_cost = [1000.0], invest_max = [1000.0])
+            gas_dear = mkgen("Gas", "Non-renewable", "Gas", [100.0], [1000.0],
                              ones(H24, 1); nb = 1, H = H24)
             for (ratio, bts, target) in ((0.05, BatteryTechnologyConfig[], 0.0),
                                          (0.2, [li_cheap], 0.3))
@@ -7145,7 +7150,7 @@ import Ipopt
                     batteries = BatteryConfig[], technologies = [pv_cheap],
                     battery_technologies = bts, base_demand = fill(50.0, H24, 1),
                     target_re_penetration = target, initial_re_penetration = target,
-                    max_curtailment_ratio = ratio, curtailment_cost = 1.0e-5,
+                    max_curtailment_ratio = ratio, curtailment_cost = 10.0,
                     representative_days_per_year = 1, min_day_separation = 1, verbose = false))
                 @test bend.tech_investment[1][1][1] ≈ mono.tech_investment[1][1][1] rtol = 1e-6
                 isempty(bts) && @test mono.tech_investment[1][1][1] ≈ 700 / 13 rtol = 1e-6
@@ -7155,9 +7160,9 @@ import Ipopt
             # best iteration with that iteration's cost: the plan costs
             # exactly the reported objective (it returned the next master
             # solution with the best iteration's cost)
-            li_ok = BatteryTechnologyConfig("LiNew", [0.01], [0.01], [100.0], [800.0], 1.0, 8.0,
+            li_ok = BatteryTechnologyConfig("LiNew", [1.0e4], [1.0e4], [100.0], [800.0], 1.0, 8.0,
                 [0.95], [0.95], o, [15.0], [0.5], [0.0], [1.0], o, o, o, false, "AC", o, [1.0])
-            pv_ok = ESFEX.with_fields(pv; invest_cost = [0.02], invest_max = [200.0])
+            pv_ok = ESFEX.with_fields(pv; invest_cost = [2.0e4], invest_max = [200.0])
             inp = MasterProblemInput(
                 years = [2025], network = net1, generators = [gas1], batteries = BatteryConfig[],
                 technologies = [pv_ok], battery_technologies = [li_ok],
@@ -7182,13 +7187,13 @@ import Ipopt
         end
 
         @testset "master economics: annuities, RE shortfall per MWh, budget" begin
-            # One node, 50 MW flat, gas at 3e-5 per MWh. PV (25-year life)
+            # One node, 50 MW flat, gas at 30 $/MWh. PV (25-year life)
             # is the candidate; hours_per_year = 24 × days makes each
             # representative day stand for itself (scaling 1).
             r = 0.05
             crf(life) = ESFEX.capital_recovery_factor(r, life)
             o = [0.0]
-            gas = mkgen("Gas", "Non-renewable", "Gas", [100.0], [3.0e-5],
+            gas = mkgen("Gas", "Non-renewable", "Gas", [100.0], [30.0],
                         ones(H24, 1); nb = 1, H = H24)
             pvtech(avail; cost, imax = [100.0]) =
                 TechnologyConfig("PV", "Renewable", "Sun", cost, imax, avail,
@@ -7241,24 +7246,24 @@ import Ipopt
                   crf(25) * (1 / (1 + r)^2 + 1 / (1 + r)^3)
 
             # --- A PV build late in the horizon is now economic ---
-            # Sun only in the third year. 1 MW of PV saves 12 MWh × 3e-5 of
-            # gas a year (3.6e-4): more than its annuity (0.004 × crf(25) =
-            # 2.8e-4) but far less than its overnight cost. Charged in full
+            # Sun only in the third year. 1 MW of PV saves 12 MWh × 30 $ of
+            # gas a year (360 $): more than its annuity (4000 $ × crf(25) =
+            # 280 $) but far less than its overnight cost. Charged in full
             # in the build year with no residual value it was never built.
             avail = vcat(zeros(2H24, 1), sun)
-            late = ESFEX.with_fields(inp3; technologies = [pvtech(avail; cost = [0.004])])
+            late = ESFEX.with_fields(inp3; technologies = [pvtech(avail; cost = [4000.0])])
             m, v = solve_master(late)
             res = extract_master_solution(m, v, late)
             @test res.tech_investment[3][1][1] ≈ 50.0 rtol = 1e-6
             @test res.tech_investment[1][1][1] ≈ 0.0 atol = 1e-6
             @test res.tech_investment[2][1][1] ≈ 0.0 atol = 1e-6
             # Reporting: overnight cost in the build year, the annuity paid
-            @test res.total_investment_by_year ≈ [0.0, 0.0, 50.0 * 0.004] atol = 1e-9
-            @test res.annuity_cost_by_year ≈ [0.0, 0.0, 50.0 * 0.004 * crf(25)] atol = 1e-9
+            @test res.total_investment_by_year ≈ [0.0, 0.0, 50.0 * 4000.0] atol = 1e-3
+            @test res.annuity_cost_by_year ≈ [0.0, 0.0, 50.0 * 4000.0 * crf(25)] atol = 1e-3
             # The stream behind it: (build year, life, annuity per year)
             @test length(res.annuity_streams) == 1
             @test res.annuity_streams[1][1:2] == (3, 25.0)
-            @test res.annuity_streams[1][3] ≈ 50.0 * 0.004 * crf(25) rtol = 1e-9
+            @test res.annuity_streams[1][3] ≈ 50.0 * 4000.0 * crf(25) rtol = 1e-9
             br = run_benders_decomposition(late; max_iterations = 40, tolerance = 1e-7,
                                            verbose_benders = false)
             @test br.objective ≈ objective_value(m) rtol = 1e-6
@@ -7268,19 +7273,19 @@ import Ipopt
 
             # --- Annual RE target, shortfall priced per MWh ---
             # Two representative days, the first with 12 h of sun, the
-            # second dark; a 20 % target of the 2400 MWh. PV (annuity 7e-4
-            # per MW) is worth building up to the target at 1e-3 per MWh
+            # second dark; a 20 % target of the 2400 MWh. PV (annuity 700 $
+            # per MW) is worth building up to the target at 1000 $ per MWh
             # missing: 40 MW make the 480 MWh on the sunny day. The target
             # used to hold on each day: 20 MW for the sunny one, the dark
             # one short at the penalty.
             sun2 = vcat(sun, zeros(H24, 1))
             re_inp(; kw...) = MasterProblemInput(; years = [2025], network = net1,
                 generators = [gas], batteries = BatteryConfig[],
-                technologies = [pvtech(sun2; cost = [7.0e-4 / crf(25)])],
+                technologies = [pvtech(sun2; cost = [700.0 / crf(25)])],
                 base_demand = fill(50.0, 2H24, 1), target_re_penetration = 0.2,
                 initial_re_penetration = 0.2, representative_days_per_year = 2,
                 min_day_separation = 1, hours_per_year = [2H24],
-                fre_penetration_loss_penalty = 1.0e-3,
+                fre_penetration_loss_penalty = 1000.0,
                 max_curtailment_ratio = 1.0, curtailment_cost = 0.0, verbose = false, kw...)
             inp = re_inp()
             m, v = solve_master(inp)
@@ -7301,13 +7306,13 @@ import Ipopt
             @test br.solution.tech_investment[1][1][1] ≈ 40.0 rtol = 1e-4
             @test br.solution.re_penetration_by_year[1] ≈ 0.2 rtol = 1e-4
 
-            # 30 MW at most: 360 MWh, 120 MWh short, paid 1e-3 per MWh (it
+            # 30 MW at most: 360 MWh, 120 MWh short, paid 1000 $ per MWh (it
             # used to be a fraction of the target at 1 M$ per 100 %)
-            sinp = re_inp(technologies = [pvtech(sun2; cost = [7.0e-4 / crf(25)], imax = [30.0])])
+            sinp = re_inp(technologies = [pvtech(sun2; cost = [700.0 / crf(25)], imax = [30.0])])
             sm, sv = solve_master(sinp)
             s = sv.slack_re_target[(0, 1, 1)]
             @test value(s) ≈ 120.0 rtol = 1e-6
-            @test coefficient(objective_function(sm), s) ≈ 1.0e-3
+            @test coefficient(objective_function(sm), s) ≈ 1000.0
             sres = extract_master_solution(sm, sv, sinp)
             @test sres.re_penetration_by_year[1] ≈ 0.15 rtol = 1e-6
             @test ESFEX.diagnose_infeasibility(sm, sv, sinp)["re_target_s1_y1"] ≈ 120.0 rtol = 1e-6
@@ -7320,24 +7325,24 @@ import Ipopt
             stm, stv, _, _ = create_stochastic_master_problem(StochasticMasterInput(sinp, sc, true))
             ESFEX.set_silent(stm)
             optimize!(stm)
-            @test coefficient(objective_function(stm), stv.slack_re_target[(1, 1, 1)]) ≈ 2.0e-3
-            @test objective_value(stm) ≈ objective_value(sm) + 120.0 * 1.0e-3 rtol = 1e-6
-            # Without a configured penalty: the dispatch's 100 $/MWh (1e-4)
+            @test coefficient(objective_function(stm), stv.slack_re_target[(1, 1, 1)]) ≈ 2000.0
+            @test objective_value(stm) ≈ objective_value(sm) + 120.0 * 1000.0 rtol = 1e-6
+            # Without a configured penalty: the dispatch's 100 $/MWh
             zm, zv = solve_master(re_inp(fre_penetration_loss_penalty = 0.0))
-            @test coefficient(objective_function(zm), zv.slack_re_target[(0, 1, 1)]) ≈ 1.0e-4
+            @test coefficient(objective_function(zm), zv.slack_re_target[(0, 1, 1)]) ≈ 100.0
 
             # --- The annual budget binds ---
-            # A budget of 0.1 buys 10 MW (overnight 0.01 each). At 5e-3 per
-            # MWh missing, a MW of PV saves 0.06 a year: more than its
-            # overnight cost plus the old 1:1 budget slack (0.02), less than
+            # A budget of 0.1 M$ buys 10 MW (overnight 10,000 $ each). At 5000 $ per
+            # MWh missing, a MW of PV saves 60,000 $ a year: more than its
+            # overnight cost plus the old 1:1 budget slack (20,000 $), less than
             # the slack at 10 per unit over the budget.
-            binp = re_inp(technologies = [pvtech(sun2; cost = [0.01])],
-                          fre_penetration_loss_penalty = 5.0e-3, max_annual_investment = 0.1)
+            binp = re_inp(technologies = [pvtech(sun2; cost = [1.0e4])],
+                          fre_penetration_loss_penalty = 5000.0, max_annual_investment = 1.0e5)
             bm, bv = solve_master(binp)
             bres = extract_master_solution(bm, bv, binp)
             @test bres.tech_investment[1][1][1] ≈ 10.0 rtol = 1e-6
-            @test value(bv.slack_budget[1]) ≈ 0.0 atol = 1e-6
-            @test bres.total_investment_by_year[1] ≈ 0.1 rtol = 1e-6
+            @test value(bv.slack_budget[1]) ≈ 0.0 atol = 1.0
+            @test bres.total_investment_by_year[1] ≈ 1.0e5 rtol = 1e-6
             @test coefficient(objective_function(bm), bv.slack_budget[1]) ≈ ESFEX.BUDGET_SLACK_PENALTY
             bbr = run_benders_decomposition(binp; max_iterations = 40, tolerance = 1e-7,
                                             verbose_benders = false)
@@ -7345,13 +7350,13 @@ import Ipopt
 
             # --- Adequacy shortfall at VOLL × the node's peak hours ---
             # 100 MW of gas for a 100 MW peak × 1.15: 15 MW short. The peak
-            # period is every step of a flat day: 24 h × VOLL (10) per MW.
+            # period is every step of a flat day: 24 h × the default VOLL (10⁷ $/MWh) per MW.
             ainp = ESFEX.with_fields(inp3; base_demand = fill(100.0, 3H24, 1),
                                      technologies = TechnologyConfig[])
             am, av = solve_master(ainp)
             @test value(av.slack_capacity[(1, 1)]) ≈ 15.0 rtol = 1e-6
             @test coefficient(objective_function(am), av.slack_capacity[(2, 1)]) ≈
-                  10.0 * 24 / (1 + r)
+                  1.0e7 * 24 / (1 + r)
         end
 
         @testset "master: investment variables stay out of the hourly rows" begin
@@ -7681,16 +7686,16 @@ import Ipopt
             # force_unit_retirements! did nothing.
             H = 24
             wf = ESFEX.with_fields
-            gas = wf(mkgen("Gas", "Non-renewable", "Gas", [200.0], [3.0e-5], ones(H, 1);
-                           nb = 1, H = H); fixed_cost = [1.0e-5], maintenance_cost = [2.0e-6])
-            peaker = wf(mkgen("Peaker", "Non-renewable", "Diesel", [50.0], [2.0e-4],
+            gas = wf(mkgen("Gas", "Non-renewable", "Gas", [200.0], [30.0], ones(H, 1);
+                           nb = 1, H = H); fixed_cost = [10.0], maintenance_cost = [2.0])
+            peaker = wf(mkgen("Peaker", "Non-renewable", "Diesel", [50.0], [200.0],
                               ones(H, 1); nb = 1, H = H);
-                        fixed_cost = [1.0e-3], decommissioning_cost = [1.0e-4])
+                        fixed_cost = [1000.0], decommissioning_cost = [100.0])
             bat = wf(BatteryConfig("Li1", [40.0], [20.0], [20.0], [0.95], [0.95],
                                    [0.0], [1.0], [0.5], [0.0], [0.0], [0.0],
-                                   [10.0], [0.0], [0.0], 0.0, 100.0, [2.0e-6],
-                                   [0.0], false, "AC", [0.0], [1.0e-6], [0.0]);
-                     invest_cost_power = [0.1], fixed_cost = [1.0e-3])
+                                   [10.0], [0.0], [0.0], 0.0, 100.0, [2.0],
+                                   [0.0], false, "AC", [0.0], [1.0], [0.0]);
+                     invest_cost_power = [1.0e5], fixed_cost = [1000.0])
             mkinput(; kw...) = MasterProblemInput(; years = [2025, 2026],
                 network = single_bus(), generators = [gas, peaker], batteries = [bat],
                 base_demand = fill(50.0, 2H, 1), target_re_penetration = 0.0,
@@ -7720,9 +7725,9 @@ import Ipopt
             for y in 1:2
                 @test op.energy[(:gen, 1, 1, y)] ≈ 50.0 * H rtol = 1e-6
                 @test op.energy[(:gen, 2, 1, y)] ≈ 0.0 atol = 1e-6
-                @test op.operating_cost[(:gen, 1, 1, y)] ≈ 50.0 * H * (3.0e-5 + 2.0e-6) rtol = 1e-6
-                @test op.asset_cost[(:gen, 2, 1, y)] ≈ 50.0 * 1.0e-3 rtol = 1e-9
-                @test op.asset_cost[(:bat, 1, 1, y)] ≈ 20.0 * 1.0e-3 rtol = 1e-9
+                @test op.operating_cost[(:gen, 1, 1, y)] ≈ 50.0 * H * (30.0 + 2.0) rtol = 1e-6
+                @test op.asset_cost[(:gen, 2, 1, y)] ≈ 50.0 * 1000.0 rtol = 1e-9
+                @test op.asset_cost[(:bat, 1, 1, y)] ≈ 20.0 * 1000.0 rtol = 1e-9
             end
             npvs = Dict((u.unit_type, u.unit_idx) => u for u in unit_npvs(res, inp))
             @test length(npvs) == 3
@@ -7733,11 +7738,11 @@ import Ipopt
                           (1 + r)^(y - 1) for y in 1:2)
             @test npvs[("generator", 1)].npv ≈ gas_npv rtol = 1e-9
             @test npvs[("generator", 1)].npv > 0
-            @test npvs[("generator", 2)].npv ≈ -50.0 * 1.0e-3 * (1 + 1 / (1 + r)) rtol = 1e-9
+            @test npvs[("generator", 2)].npv ≈ -50.0 * 1000.0 * (1 + 1 / (1 + r)) rtol = 1e-9
             @test npvs[("generator", 2)].recommend_retirement
             @test npvs[("generator", 2)].remaining_lifetime == 2.0
             # Battery revenue: npv_annual_return_rate × invest_cost_power × MW
-            bat_npv = sum((inp.npv_annual_return_rate * 0.1 * 20.0 -
+            bat_npv = sum((inp.npv_annual_return_rate * 1.0e5 * 20.0 -
                            op.operating_cost[(:bat, 1, 1, y)] - op.asset_cost[(:bat, 1, 1, y)]) /
                           (1 + r)^(y - 1) for y in 1:2)
             @test npvs[("battery", 1)].npv ≈ bat_npv rtol = 1e-9
@@ -7745,7 +7750,7 @@ import Ipopt
             @test [u.unit_idx for u in get_units_with_negative_npv(res, inp)] == [2]
             # A threshold above the gas NPV flags it too
             @test length(get_units_with_negative_npv(res, inp;
-                npv_threshold = npvs[("generator", 1)].npv + 1.0)) == 3
+                npv_threshold = npvs[("generator", 1)].npv + 1.0e6)) == 3
             # Without the units' operation the NPV cannot be computed
             @test_throws ErrorException calculate_unit_npv(
                 extract_master_solution(model, mv, inp), inp, "generator", 1, 1)
@@ -7758,13 +7763,13 @@ import Ipopt
             rmodel, rmv, rres = solve(rinp)
             @test all(rres.cumulative_gen_capacity[y][2][1] == 0.0 for y in 1:2)
             @test objective_value(rmodel) ≈ objective_value(model) -
-                  50.0 * 1.0e-3 * (1 + 1 / (1 + r)) + 50.0 * 1.0e-4 rtol = 1e-9
+                  50.0 * 1000.0 * (1 + 1 / (1 + r)) + 50.0 * 100.0 rtol = 1e-9
             @test value(ESFEX.build_annual_asset_cost(rmv, rinp, 1)) -
-                  value(ESFEX.build_annual_asset_cost(rmv, rinp, 2)) ≈ 50.0 * 1.0e-4 rtol = 1e-6
+                  value(ESFEX.build_annual_asset_cost(rmv, rinp, 2)) ≈ 50.0 * 100.0 rtol = 1e-6
             # A myopic later year keeps it retired without paying again
             ninp = retire_units(inp, [npvs[("generator", 2)]]; decommission = false)
             nmodel, _, _ = solve(ninp)
-            @test objective_value(nmodel) ≈ objective_value(rmodel) - 50.0 * 1.0e-4 rtol = 1e-9
+            @test objective_value(nmodel) ≈ objective_value(rmodel) - 50.0 * 100.0 rtol = 1e-9
 
             # The iteration retires the peaker, re-solves and stops
             it = solve_with_npv_iteration(inp; max_iterations = 5)
@@ -7808,8 +7813,8 @@ import Ipopt
             @test [o.probability for o in sops] == [0.3, 0.7]
             @test sops[2].discount_rate ≈ 2 * inp.discount_rate
             @test sum(o.probability * unit_total(o) for o in sops) ≈ objective_value(smodel) rtol = 1e-9
-            @test sops[1].operating_cost[(:gen, 1, 1, 1)] ≈ 50.0 * H * (1.5e-5 + 2.0e-6) rtol = 1e-6
-            @test sops[1].asset_cost[(:gen, 2, 1, 1)] ≈ 2 * 50.0 * 1.0e-3 rtol = 1e-9
+            @test sops[1].operating_cost[(:gen, 1, 1, 1)] ≈ 50.0 * H * (15.0 + 2.0) rtol = 1e-6
+            @test sops[1].asset_cost[(:gen, 2, 1, 1)] ≈ 2 * 50.0 * 1000.0 rtol = 1e-9
             snpv = only(u for u in unit_npvs(sres, inp) if u.unit_idx == 1 && u.unit_type == "generator")
             per_sc = [sum((o.energy[(:gen, 1, 1, y)] * inp.base_lcoe -
                            o.operating_cost[(:gen, 1, 1, y)] - o.asset_cost[(:gen, 1, 1, y)]) /
@@ -7819,7 +7824,7 @@ import Ipopt
             # LP start-ups (the dispatch commits units) are the unit's too: no
             # load in the first 6 h, and a 50 % minimum power, so gas starts
             # each morning (reservable: it holds the reserve the battery held)
-            ucgas = wf(gas; min_power = [0.5], start_up_cost = [1.0e-3], reservable = true)
+            ucgas = wf(gas; min_power = [0.5], start_up_cost = [1000.0], reservable = true)
             dem = repeat(vcat(zeros(6), fill(50.0, H - 6)), 2)
             uinp = MasterProblemInput(; years = [2025, 2026], network = single_bus(),
                 generators = [ucgas], batteries = BatteryConfig[],
@@ -7830,8 +7835,8 @@ import Ipopt
             umodel, _, ures = solve(uinp)
             uop = only(ures.unit_operation)
             @test unit_total(uop) ≈ objective_value(umodel) rtol = 1e-9
-            fuel_only = uop.energy[(:gen, 1, 1, 1)] * (3.0e-5 + 2.0e-6)
-            @test uop.operating_cost[(:gen, 1, 1, 1)] - fuel_only > 1e-6
+            fuel_only = uop.energy[(:gen, 1, 1, 1)] * (30.0 + 2.0)
+            @test uop.operating_cost[(:gen, 1, 1, 1)] - fuel_only > 1.0
 
             # A re-solve that breaks the curtailment limit undoes its round.
             # Solar (12 h a day) and a store that takes its surplus serve the
@@ -7848,7 +7853,7 @@ import Ipopt
                                      [0.0], [1.0], [0.0], [0.0], [0.0], [0.0],
                                      [10.0], [0.0], [0.0], 0.0, 100.0, [0.0],
                                      [0.0], false, "AC", [0.0], [0.0], [0.0]);
-                       invest_cost_power = [0.1], fixed_cost = [1.0])
+                       invest_cost_power = [1.0e5], fixed_cost = [1.0e6])
             cinp = MasterProblemInput(; years = [2025], network = single_bus(),
                 generators = [solar, gas], batteries = [store],
                 base_demand = fill(50.0, H, 1), target_re_penetration = 0.0,
@@ -7879,7 +7884,7 @@ import Ipopt
             # $200/MWh peaker serves the load.
             idle = wf(peaker; rated_power = [200.0], fixed_cost = [0.0])
             linp = mkinput(; generators = [gas, idle], batteries = BatteryConfig[],
-                           base_lcoe = 1.0e-5)
+                           base_lcoe = 10.0)
             lmodel, _, lres = solve(linp)
             @test [(u.unit_type, u.unit_idx) for u in get_units_with_negative_npv(lres, linp)] ==
                   [("generator", 1)]
@@ -7888,8 +7893,8 @@ import Ipopt
             lm, _, _ = solve(retire_units(linp, get_units_with_negative_npv(lres, linp)))
             # The peaker's $200/MWh for gas's $32/MWh, less gas's fixed O&M
             @test objective_value(lm) - objective_value(lmodel) ≈
-                  (24 * 50.0 * (2.0e-4 - 3.2e-5) - 200.0 * 1.0e-5) * (1 + 1 / (1 + r)) rtol = 1e-6
-            lit = @test_logs (:warn, r"retiring generator 1 at bus 1 .* raises the plan's total cost to [0-9.e-]+ M\$ \(the plan before: [0-9.e-]+ M\$\); keeping these units") match_mode = :any solve_with_npv_iteration(linp)
+                  (24 * 50.0 * (200.0 - 32.0) - 200.0 * 10.0) * (1 + 1 / (1 + r)) rtol = 1e-6
+            lit = @test_logs (:warn, r"retiring generator 1 at bus 1 .* raises the plan's total cost to \$[0-9.e-]+ \(the plan before: \$[0-9.e-]+\); keeping these units") match_mode = :any solve_with_npv_iteration(linp)
             @test !lit.converged && lit.iterations == 2
             @test isempty(lit.forced_retirements)
             @test lit.final_result.objective ≈ objective_value(lmodel) rtol = 1e-9
@@ -7905,17 +7910,17 @@ import Ipopt
             # $500/MW more than keeping it (undone), but a myopic year's
             # master whose NPV covers two more years (extra_years) counts
             # the fixed O&M it saves in them: kept.
-            dpk = wf(peaker; decommissioning_cost = [1.5e-3])
+            dpk = wf(peaker; decommissioning_cost = [1500.0])
             yinp = mkinput(; years = [2025], base_demand = fill(50.0, H, 1),
                            hours_per_year = [24], generators = [gas, dpk],
                            batteries = BatteryConfig[])
             ymodel, _, yres = solve(yinp)
             ypk = only(get_units_with_negative_npv(yres, yinp))
             ym, _, _ = solve(retire_units(yinp, [ypk]))
-            @test objective_value(ym) ≈ objective_value(ymodel) + 50.0 * (1.5e-3 - 1.0e-3) rtol = 1e-9
+            @test objective_value(ym) ≈ objective_value(ymodel) + 50.0 * (1500.0 - 1000.0) rtol = 1e-9
             yit = @test_logs (:warn, r"raises the plan's total cost") match_mode = :any solve_with_npv_iteration(yinp)
             @test isempty(yit.forced_retirements)
-            later = 50.0 * 1.0e-3 * (1 / (1 + r) + 1 / (1 + r)^2)
+            later = 50.0 * 1000.0 * (1 / (1 + r) + 1 / (1 + r)^2)
             ypk2 = only(get_units_with_negative_npv(yres, yinp; extra_years = 2))
             @test npv_round_reference_cost(yres, yinp, [ypk2]; extra_years = 2) ≈
                   objective_value(ymodel) + later rtol = 1e-9
@@ -7935,7 +7940,7 @@ import Ipopt
                 @test u.remaining_lifetime == 2.0
             end
             @test only(u for u in unit_npvs(ores, one) if u.unit_idx == 2 &&
-                       u.unit_type == "generator").npv ≈ -50.0 * 1.0e-3 rtol = 1e-9
+                       u.unit_type == "generator").npv ≈ -50.0 * 1000.0 rtol = 1e-9
             # The peaker reaches its life_time (31, age 29 now) in year 3 of
             # 4: two years in service, then decommissioned (on 50 MW)
             old = mkinput(; years = [2025], base_demand = fill(50.0, H, 1), hours_per_year = [24],
@@ -7944,7 +7949,7 @@ import Ipopt
             pk = only(u for u in unit_npvs(olres, old; extra_years = 3) if u.unit_idx == 2 &&
                       u.unit_type == "generator")
             @test pk.remaining_lifetime == 2.0
-            @test pk.npv ≈ -50.0 * 1.0e-3 * (1 + 1 / (1 + r)) - 50.0 * 1.0e-4 / (1 + r)^2 rtol = 1e-9
+            @test pk.npv ≈ -50.0 * 1000.0 * (1 + 1 / (1 + r)) - 50.0 * 100.0 / (1 + r)^2 rtol = 1e-9
             # Degradation and fuel price growth (a scenario's fuel_price_growth)
             dgas = wf(gas; degradation_rate = [0.01])
             gsc = [Scenario("g", 1.0, ScenarioMultipliers(fuel_price_growth = 1.1))]
@@ -7957,19 +7962,19 @@ import Ipopt
             gop = only(gres.unit_operation)
             k1 = (:gen, 1, 1, 1)
             @test gop.fuel_growth[k1] ≈ 1.1
-            @test gop.fuel_cost[k1] ≈ gop.energy[k1] * 3.0e-5 rtol = 1e-9
+            @test gop.fuel_cost[k1] ≈ gop.energy[k1] * 30.0 rtol = 1e-9
             E, C, F = gop.energy[k1], gop.operating_cost[k1], gop.fuel_cost[k1]
             expected = E * ginp.base_lcoe - C - gop.asset_cost[k1]
             for k in 1:2
                 d = 0.99^k
                 expected += (E * d * ginp.base_lcoe - ((C - F) * d + F * d * 1.1^k) -
-                             1.0e-5 * 200.0 * 0.99^k) / (1 + r)^k
+                             10.0 * 200.0 * 0.99^k) / (1 + r)^k
             end
             @test only(u for u in unit_npvs(gres, ginp; extra_years = 2)
                        if u.unit_type == "generator").npv ≈ expected rtol = 1e-9
 
             # Primary energy on: a fuel-coupled unit pays the fuel it burns at
-            # the fuel's price (3e-5 per unit, 5 MWh per unit), not fuel_cost
+            # the fuel's price (30 $ per unit, 5 MWh per unit), not fuel_cost
             finp = fuel_invest_input()
             fm, fv, _ = create_master_problem(finp; use_representative_days = true)
             ESFEX.set_silent(fm)
@@ -7977,7 +7982,7 @@ import Ipopt
             fop = only(extract_master_solution(fm, fv, finp; unit_operation = true).unit_operation)
             for y in 1:2
                 @test fop.operating_cost[(:gen, 1, 1, y)] ≈
-                      fop.energy[(:gen, 1, 1, y)] * 3.0e-5 / 5.0 rtol = 1e-9
+                      fop.energy[(:gen, 1, 1, y)] * 30.0 / 5.0 rtol = 1e-9
             end
         end
 

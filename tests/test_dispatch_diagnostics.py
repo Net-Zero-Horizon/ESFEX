@@ -34,7 +34,7 @@ class _Temporal:
 
 class _JlInput:
     temporal = _Temporal()
-    loss_of_load_penalty = VOLL * 1e-6      # model scale (M$/MWh)
+    loss_of_load_penalty = VOLL             # $/MWh, as the model
 
 
 def test_nodes_without_load_bus():

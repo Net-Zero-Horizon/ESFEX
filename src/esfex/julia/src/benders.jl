@@ -24,10 +24,10 @@ Algorithm:
 
 # Cost scaling factor of the Benders cuts: theta represents
 # operational_cost / COST_SCALE, and the cuts and objective account for it.
-# The bridge already sends every cost in M$ (converters.scale_cost), so theta
-# is in the input's units (1.0). With 1e6 here theta was in units of 1e12 $:
-# a cut coefficient per MWh (reservoir, fuel tank, CO2) fell below HiGHS's
-# 1e-9 matrix tolerance and was dropped, so the master never saw it.
+# theta is in the input's money units, $ (1.0). With 1e6 here (when the
+# models worked in M$) theta was in units of 1e12 $: a cut coefficient per
+# MWh (reservoir, fuel tank, CO2) fell below HiGHS's 1e-9 matrix tolerance
+# and was dropped, so the master never saw it.
 const COST_SCALE = 1.0
 
 # A year subproblem meets a system's curtailment limit when it curtails at
@@ -2233,7 +2233,7 @@ end
 
 Log an iteration's years: at INFO how many solved within the curtailment
 limit, each one that did not and why, and the operating cost of those that
-did by term (discounted, M\$); at DEBUG each year's θ, cost and terms.
+did by term (discounted, \$); at DEBUG each year's θ, cost and terms.
 `diag` is what `evaluate_year!` recorded per year.
 """
 function log_benders_years(diag::AbstractDict, theta::AbstractDict,
@@ -2258,7 +2258,7 @@ function log_benders_years(diag::AbstractDict, theta::AbstractDict,
     for y in years
         mergewith!(+, total, Dict(k => discount(y) * v for (k, v) in diag[y][2]))
     end
-    isempty(total) || @info "  Operating cost by term (discounted M\$" *
+    isempty(total) || @info "  Operating cost by term (discounted \$" *
         (isempty(infeasible) ? "" : "; curtailment above the limit priced at VOLL") *
         "): " * fmt(total)
     for y in years

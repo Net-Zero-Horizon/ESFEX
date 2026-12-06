@@ -28,8 +28,6 @@ from esfex.config.schema import (
 if TYPE_CHECKING:
     from esfex.topology import ReductionMap, ResultExpander
 from esfex.bridge.converters import (
-    COST_SCALE,
-    COST_UNSCALE,
     build_bat_cost_curves_dict,
     build_gen_cost_curves_dict,
     build_outage_mask_by_id,
@@ -54,8 +52,6 @@ from esfex.bridge.converters import (
     py_to_julia_matrix,
     py_to_julia_vector,
     py_to_julia_int_vector,
-    scale_cost,
-    scale_cost_list,
 )
 from esfex.bridge.julia_setup import get_julia, get_esfex_module
 from esfex.io.demand import load_availability_profile, load_inflow_profile
@@ -268,8 +264,6 @@ def loss_repair_bounds(jl_model) -> Optional[dict]:
     except Exception as exc:  # diagnostics only: never fail a solve on them
         logger.debug(f"No line-loss repair bounds: {exc}")
         return None
-    for key in ("lower_bound", "objective"):
-        out[key] *= COST_UNSCALE
     for key in ("rounds", "linearised", "released"):
         out[key] = int(out[key])
     return out
@@ -795,7 +789,6 @@ def _add_unattached_load_shed(result: Dict[str, Any], demand, nodes, jl_input,
     """
     if not nodes or demand is None:
         return
-    from esfex.bridge.converters import COST_UNSCALE
     dem = np.asarray(demand, dtype=float)               # [step, node]
     n_steps, n_nodes = dem.shape
     unserved = np.zeros((n_nodes, n_steps))
@@ -808,7 +801,7 @@ def _add_unattached_load_shed(result: Dict[str, Any], demand, nodes, jl_input,
     energy = float(unserved[:, :kept].sum()) * tres
     if energy <= 0:
         return
-    cost = energy * float(jl_input.loss_of_load_penalty) * COST_UNSCALE
+    cost = energy * float(jl_input.loss_of_load_penalty)
     result["load_shed_total"] = float(result.get("load_shed_total", 0.0)) + energy
     result["objective"] = float(result.get("objective", 0.0)) + cost
     cbd = result.get("cost_breakdown")
@@ -1990,8 +1983,8 @@ class PowerSystemAdapter:
                 target_soc,
                 py_to_julia_matrix(ev_config_data['availability_profile']),
                 py_to_julia_matrix(ev_config_data['driving_consumption_profile']),
-                scale_cost(float(ev_config_data.get('v2g_compensation', 0.0))),
-                scale_cost(float(ev_config_data.get('loss_penalty', sys.penalties.ev_loss))),
+                float(ev_config_data.get('v2g_compensation', 0.0)),
+                float(ev_config_data.get('loss_penalty', sys.penalties.ev_loss)),
                 py_to_julia_vector(initial_soc),
             )
 
@@ -2016,11 +2009,11 @@ class PowerSystemAdapter:
                 float(e.energy_per_kg_h2),
                 py_to_julia_vector(_elz(e.ramp_up)),
                 py_to_julia_vector(_elz(e.ramp_down)),
-                py_to_julia_vector(_elz(scale_cost_list(e.invest_cost))),
+                py_to_julia_vector(_elz(e.invest_cost)),
                 py_to_julia_vector(_elz(e.invest_max_power, "capacity")),
-                py_to_julia_vector(_elz(scale_cost_list(e.fixed_cost))),
-                py_to_julia_vector(_elz(scale_cost_list(e.variable_cost))),
-                scale_cost(float(e.water_cost)),
+                py_to_julia_vector(_elz(e.fixed_cost)),
+                py_to_julia_vector(_elz(e.variable_cost)),
+                float(e.water_cost),
                 py_to_julia_vector(_elz(e.life_time)),
             )
             jl.seval("push!")(jl_electrolyzers, jl_elz)
@@ -2139,11 +2132,11 @@ class PowerSystemAdapter:
             demand=py_to_julia_matrix(self.demand),
             sectoral_demand=jl_sectoral,
             temporal=jl_temporal,
-            loss_of_load_penalty=scale_cost(float(sys.penalties.loss_of_load)),
-            loss_of_reserve_static=scale_cost(float(sys.penalties.loss_of_reserve_static)),
-            loss_of_reserve_dynamic=scale_cost(float(sys.penalties.loss_of_reserve_dynamic)),
-            co2_cost=scale_cost(float(sys.penalties.co2_cost)),
-            curtailment_cost=scale_cost(float(getattr(sys.penalties, 'curtailment_cost', 20.0))),
+            loss_of_load_penalty=float(sys.penalties.loss_of_load),
+            loss_of_reserve_static=float(sys.penalties.loss_of_reserve_static),
+            loss_of_reserve_dynamic=float(sys.penalties.loss_of_reserve_dynamic),
+            co2_cost=float(sys.penalties.co2_cost),
+            curtailment_cost=float(getattr(sys.penalties, 'curtailment_cost', 20.0)),
             re_penetration_target=float(self.re_penetration_target_override or 0.0),
             co2_budget=float(sys.co2_budget.annual_budget) if sys.co2_budget.enabled else float("inf"),
             inertia_limit=float(sys.inertia_limit_threshold),
@@ -2161,7 +2154,7 @@ class PowerSystemAdapter:
             sectoral_criticality=jl_sectoral_criticality,
             sectoral_delay_tolerance=jl_shift_delay,
             sectoral_flexibility_ratio=jl_shift_ratio,
-            loss_of_inertia_penalty=scale_cost(float(sys.penalties.loss_of_inertia)),
+            loss_of_inertia_penalty=float(sys.penalties.loss_of_inertia),
             n1_security_enabled=n1_enabled,
             n1_transmission_enabled=n1.transmission_enabled,
             n1_generation_enabled=n1.generation_enabled,
@@ -2180,14 +2173,14 @@ class PowerSystemAdapter:
             battery_discharge_prev=jl_battery_discharge_prev,
             battery_charge_prev=jl_battery_charge_prev,
             # Penalty coefficients from config (B4)
-            fre_penetration_penalty=scale_cost(float(getattr(sys.penalties, 'fre_penetration_loss', 100.0))),
-            transfer_margin_penalty=scale_cost(float(getattr(sys.penalties, 'transfer_margin', 0.0))),
-            rooftop_curtailment_penalty=scale_cost(float(getattr(sys.penalties, 'rooftop_curtailment', 5.0))),
-            co2_budget_violation_penalty=scale_cost(float(getattr(sys.penalties, 'co2_budget_violation', 500.0))),
+            fre_penetration_penalty=float(getattr(sys.penalties, 'fre_penetration_loss', 100.0)),
+            transfer_margin_penalty=float(getattr(sys.penalties, 'transfer_margin', 0.0)),
+            rooftop_curtailment_penalty=float(getattr(sys.penalties, 'rooftop_curtailment', 5.0)),
+            co2_budget_violation_penalty=float(getattr(sys.penalties, 'co2_budget_violation', 500.0)),
             # Demand constraints — load shedding bounded to fraction of demand
             # Electricity price for time-varying V2G compensation and flex demand benefit
             electricity_price=py_to_julia_vector(
-                [p * COST_SCALE for p in self.kwargs.get('electricity_price', [])[:self.hours]]
+                list(self.kwargs.get('electricity_price', [])[:self.hours])
                 if self.kwargs.get('electricity_price') else []
             ),
             # Configurable parameters (previously hardcoded)
@@ -2207,8 +2200,8 @@ class PowerSystemAdapter:
             reserve_dynamic_requirement=_build_reserve_requirement_dict(
                 list(getattr(sys.nodes, 'reserve_dynamic', []) or [])
             ),
-            soc_violation_penalty=scale_cost(float(getattr(sys.penalties, 'soc_violation', 1e6))),
-            demand_shift_cost_rate=scale_cost(float(getattr(sys, 'demand_shift_cost_rate', 0.1))),
+            soc_violation_penalty=float(getattr(sys.penalties, 'soc_violation', 1e6)),
+            demand_shift_cost_rate=float(getattr(sys, 'demand_shift_cost_rate', 0.1)),
             dynamic_reserve_contribution=float(getattr(sys, 'dynamic_reserve_contribution', 0.5)),
             # PWL transmission loss model
             pwl_loss_segments=_pwl_segments_from_config(sys.dc_power_flow),
@@ -2225,7 +2218,7 @@ class PowerSystemAdapter:
             acopf_v_max=float(getattr(sys.ac_power_flow, 'voltage_max_pu', 1.10)),
             acopf_default_power_factor=float(getattr(sys.ac_power_flow, 'default_power_factor', 0.85)),
             acopf_load_power_factor=float(getattr(sys.ac_power_flow, 'load_power_factor', 0.9)),
-            acopf_q_slack_penalty=scale_cost(float(getattr(sys.ac_power_flow, 'q_slack_penalty', 100.0))),
+            acopf_q_slack_penalty=float(getattr(sys.ac_power_flow, 'q_slack_penalty', 100.0)),
             acopf_min_reactance_pu=float(getattr(sys.ac_power_flow, 'min_reactance_pu', 0.01)),
             acopf_tap_ratio_min=float(getattr(sys.ac_power_flow, 'tap_ratio_min', 0.5)),
             acopf_tap_ratio_max=float(getattr(sys.ac_power_flow, 'tap_ratio_max', 2.0)),
@@ -2253,7 +2246,7 @@ class PowerSystemAdapter:
                 str(b.system),
                 py_to_julia_int_vector(nodes),
                 float(b.annual_budget) if b.enabled else float("inf"),
-                scale_cost(float(b.violation_penalty)),
+                float(b.violation_penalty),
             ))
         return groups
 
@@ -2324,7 +2317,7 @@ class PowerSystemAdapter:
                     self._jl_model, self._jl_input))
                 logger.info(
                     f"⏱ N-1 security cost re-solve: {_time.perf_counter() - t0:.2f}s "
-                    f"(cost={cost:.6g} M$)")
+                    f"(cost=${cost:,.0f})")
             except Exception as exc:
                 logger.warning(f"N-1 security cost skipped due to bridge error: {exc}")
 
@@ -2519,7 +2512,7 @@ class PowerSystemAdapter:
         if self._jl_model is None:
             raise RuntimeError("Model not built. Call build_model() first.")
         get_julia().seval("(m, b, c) -> ESFEX.add_operating_budget!(m, b; committed = c)")(
-            self._jl_model, scale_cost(float(budget)),
+            self._jl_model, float(budget),
             self._committed_steps(keep_steps, primary_energy))
 
     def get_solution_values(self, keep_steps: Optional[int] = None,
@@ -2562,31 +2555,21 @@ class PowerSystemAdapter:
         # on a copied model (see ``solve``). In UC runs ``energy_prices``
         # from ``extract_solution`` is all zeros because the MIP has no
         # duals; the copy-based LP solve gave us a meaningful matrix.
-        #
-        # UNIT CONVERSION: ``recover_uc_duals_via_copy`` returns raw duals
-        # in M$/MWh (Julia's internal scale; see types.jl:11). The LP
-        # path of ``extract_solution`` returns the same scale, and the
-        # ``convert_power_system_result`` step above already multiplied
-        # ``result["energy_prices"]`` by ``COST_UNSCALE = 1e6`` so it
-        # lands in real USD/MWh. To keep the override consistent with
-        # the rest of the pipeline (HDF5 export expects USD/MWh), we
-        # apply the same unscale here. Without this, prices were
-        # written as ~0.05 (the M$/MWh value) instead of ~50 USD/MWh.
+        # Both are duals of the balance rows, in $/MWh.
         recovered_prices = getattr(self, "_recovered_prices", None)
         if recovered_prices is not None:
             import numpy as _np
-            from esfex.bridge.converters import COST_UNSCALE
-            recovered_unscaled = _np.asarray(recovered_prices) * COST_UNSCALE
+            recovered = _np.asarray(recovered_prices)
             expected = result.get("energy_prices")
             if expected is None:
-                result["energy_prices"] = recovered_unscaled
-            elif _np.asarray(expected).shape == recovered_unscaled.shape:
-                result["energy_prices"] = recovered_unscaled
+                result["energy_prices"] = recovered
+            elif _np.asarray(expected).shape == recovered.shape:
+                result["energy_prices"] = recovered
             else:
                 logger.warning(
                     "UC recovered prices shape %s does not match "
                     "expected %s — keeping the zero matrix from MIP",
-                    recovered_unscaled.shape, _np.asarray(expected).shape,
+                    recovered.shape, _np.asarray(expected).shape,
                 )
 
         _add_unattached_load_shed(result, self.demand,
@@ -2613,14 +2596,14 @@ class PowerSystemAdapter:
         return result
 
     def get_objective_value(self) -> float:
-        """Get the objective function value (unscaled from M$ back to $)."""
+        """Get the objective function value, in $."""
         jl = get_julia()
 
         if self._jl_model is None:
             return float("nan")
 
         jl._ps_model = self._jl_model
-        return float(jl.seval("objective_value(_ps_model)")) * COST_UNSCALE
+        return float(jl.seval("objective_value(_ps_model)"))
 
 
 def _master_co2_budget_groups(sys, ESFEX):
@@ -2639,7 +2622,7 @@ def _master_co2_budget_groups(sys, ESFEX):
             str(sys.name),
             py_to_julia_int_vector(list(range(1, sys.num_nodes + 1))),
             float(budget.annual_budget),
-            scale_cost(float(getattr(sys.penalties, 'co2_budget_violation', 500.0))),
+            float(getattr(sys.penalties, 'co2_budget_violation', 500.0)),
         ))
     return groups
 
@@ -3364,12 +3347,12 @@ class MasterProblemAdapter:
         # Convert years to Julia vector
         jl_years = py_to_julia_int_vector(self.years)
 
-        # Read penalties from config (not hardcoded) — scale $ → M$
+        # Read penalties from config (not hardcoded)
         penalties = sys.penalties
-        loss_of_load_penalty = scale_cost(float(penalties.loss_of_load))  # $/MW → M$/MW
-        fre_penetration_loss_penalty = scale_cost(float(penalties.fre_penetration_loss))  # $/MWh → M$/MWh
+        loss_of_load_penalty = float(penalties.loss_of_load)  # $/MWh
+        fre_penetration_loss_penalty = float(penalties.fre_penetration_loss)  # $/MWh
         max_curtailment_ratio = float(getattr(penalties, 'max_curtailment_ratio', 0.05))  # fraction (no scaling)
-        curtailment_cost = scale_cost(float(getattr(penalties, 'curtailment_cost', 20.0)))  # $/MWh → M$/MWh
+        curtailment_cost = float(getattr(penalties, 'curtailment_cost', 20.0))  # $/MWh
 
         # Build sectoral demand for master problem (M2)
         jl_sectoral = jl.seval("Dict{String, Matrix{Float64}}()")
@@ -3407,7 +3390,7 @@ class MasterProblemAdapter:
             base_demand=py_to_julia_matrix(self.demand),
             demand_growth=self.demand_growth,
             discount_rate=self.discount_rate,
-            max_annual_investment=scale_cost(self.max_annual_investment),
+            max_annual_investment=self.max_annual_investment,
             budget_total=self.budget_scope == "total",
             target_re_penetration=self.target_re_penetration,
             initial_re_penetration=self.initial_re_penetration,
@@ -3440,7 +3423,7 @@ class MasterProblemAdapter:
             # Configurable parameters (previously hardcoded)
             reserve_margin=float(getattr(sys, 'reserve_margin', 1.15)),
             npv_annual_return_rate=float(getattr(sys, 'npv_annual_return_rate', 0.15)),
-            base_lcoe=scale_cost(float(getattr(sys, 'base_lcoe', 93.0))),
+            base_lcoe=float(getattr(sys, 'base_lcoe', 93.0)),
             solver_name=self._solver.name,
             threads=self._solver.threads,
             time_limit=float(self._solver.time_limit),
@@ -3456,12 +3439,12 @@ class MasterProblemAdapter:
                 list(getattr(self.system_config.nodes, 'reserve_dynamic', []) or [])
             ),
             dynamic_reserve_contribution=self.dynamic_reserve_contribution,
-            loss_of_reserve_static=scale_cost(self.loss_of_reserve_static),
-            loss_of_reserve_dynamic=scale_cost(self.loss_of_reserve_dynamic),
+            loss_of_reserve_static=self.loss_of_reserve_static,
+            loss_of_reserve_dynamic=self.loss_of_reserve_dynamic,
             inertia_limit=self.inertia_limit,
-            loss_of_inertia_penalty=scale_cost(self.loss_of_inertia_penalty),
+            loss_of_inertia_penalty=self.loss_of_inertia_penalty,
             fuel_co2=jl.seval("Dict{String, Float64}")(self.fuel_co2) if self.fuel_co2 else jl.seval("Dict{String, Float64}()"),
-            co2_cost=scale_cost(self.co2_cost),
+            co2_cost=self.co2_cost,
             # Transmission line data for DC power flow
             transmission_lines=self._build_jl_transmission_lines(jl),
             transmission_reactances=py_to_julia_vector(self.transmission_reactances) if self.transmission_reactances else jl.seval("Float64[]"),
@@ -3685,11 +3668,11 @@ class MasterProblemAdapter:
                 float(e.energy_per_kg_h2),
                 py_to_julia_vector(_elz(e.ramp_up)),
                 py_to_julia_vector(_elz(e.ramp_down)),
-                py_to_julia_vector(_elz(scale_cost_list(e.invest_cost))),
+                py_to_julia_vector(_elz(e.invest_cost)),
                 py_to_julia_vector(_elz(e.invest_max_power, "capacity")),
-                py_to_julia_vector(_elz(scale_cost_list(e.fixed_cost))),
-                py_to_julia_vector(_elz(scale_cost_list(e.variable_cost))),
-                scale_cost(float(e.water_cost)),
+                py_to_julia_vector(_elz(e.fixed_cost)),
+                py_to_julia_vector(_elz(e.variable_cost)),
+                float(e.water_cost),
                 py_to_julia_vector(_elz(e.life_time)),
             ))
             self._fuel_elz_keys.append(key)
@@ -3817,7 +3800,7 @@ class MasterProblemAdapter:
         jl = get_julia()
         ESFEX = get_esfex_module()
         npvs = ESFEX.unit_npvs(result, self._jl_input,
-                               npv_threshold=scale_cost(self.npv_threshold),
+                               npv_threshold=self.npv_threshold,
                                extra_years=self.npv_extra_years)
         node_of = jl.seval("(inp, b) -> inp.network.bus_to_node[b]")
         out = []
@@ -3833,7 +3816,7 @@ class MasterProblemAdapter:
                 "kind": kind, "key": key,
                 "name": str(getattr(units[key], 'name', key)),
                 "bus": bus, "node": int(node_of(self._jl_input, bus)) - 1,
-                "npv": float(u.npv) * COST_UNSCALE,
+                "npv": float(u.npv),
                 "retire": bool(u.recommend_retirement),
             })
         return out
@@ -3915,8 +3898,8 @@ class MasterProblemAdapter:
                     if bool(ESFEX.cost_grew(cost_before, cost)):
                         status = 0
                         why = (f"raises the plan's total cost to "
-                               f"${cost * COST_UNSCALE:,.0f} (the plan before: "
-                               f"${cost_before * COST_UNSCALE:,.0f})")
+                               f"${cost:,.0f} (the plan before: "
+                               f"${cost_before:,.0f})")
             if status != 1:
                 undone = self.npv_retirements[n_before:]
                 del self.npv_retirements[n_before:]
@@ -3930,7 +3913,7 @@ class MasterProblemAdapter:
         return status
 
     def _plan_cost(self) -> float:
-        """Objective (M$) of the solved master: the plan's total cost."""
+        """Objective ($) of the solved master: the plan's total cost."""
         if self.solver_method == "benders":
             return float(self._benders_solution.objective)
         return float(get_julia().seval("objective_value")(self._jl_model))
@@ -4007,12 +3990,12 @@ class MasterProblemAdapter:
             jl, "_mp_model", status_str, primal_status, "The master problem solver",
             "raise solver.time_limit (or loosen solver.gap) to close the gap.")
         if accepted:
-            obj_val = float(jl.seval("objective_value(_mp_model)")) * COST_UNSCALE
+            obj_val = float(jl.seval("objective_value(_mp_model)"))
             logger.info(f"MasterProblem objective value: {obj_val:,.2f}")
             ESFEX = get_esfex_module()
             jl_result = None
-            # Detailed solution summary (costs in M$ internally): hundreds of
-            # lines per solve, so at debug level (the run log, or -v)
+            # Detailed solution summary: hundreds of lines per solve, so at
+            # debug level (the run log, or -v)
             try:
                 jl_result = ESFEX.extract_master_solution(
                     self._jl_model, self._jl_vars, self._jl_input)
@@ -4100,7 +4083,7 @@ class MasterProblemAdapter:
         self._last_status = status_str
         gap = float(self._benders_result.gap)
         iters = int(self._benders_result.iterations)
-        obj = float(self._benders_result.objective) * COST_UNSCALE
+        obj = float(self._benders_result.objective)
         logger.info(
             f"Benders finished: {status_str} in {iters} iteration(s), "
             f"gap={gap * 100:.4f}%, objective={obj:,.2f}"
@@ -4341,21 +4324,21 @@ class MasterProblemAdapter:
             # Legacy-compatible solution keyed by year
             'solution': solution,
             'fuel_investment': fuel_investment,
-            # Metadata (unscale M$ → $)
+            # Metadata
             'status': str(jl_result.status),
-            'objective': float(jl_result.objective) * COST_UNSCALE,
+            'objective': float(jl_result.objective),
             'solve_time': float(jl_result.solve_time),
             # Overnight cost of each year's builds (what the budget limits)
-            'total_investment_by_year': np.array(jl_result.total_investment_by_year) * COST_UNSCALE,
+            'total_investment_by_year': np.array(jl_result.total_investment_by_year),
             # Investment annuities paid each year (what the objective charges)
             'annuity_cost_by_year': np.array(getattr(jl_result, 'annuity_cost_by_year', []),
-                                             dtype=float) * COST_UNSCALE,
+                                             dtype=float),
             # The annuity streams behind them: (build year index 1-based,
             # life in years, annuity $ per year)
             'annuity_streams': [
-                (int(y), float(life), float(a) * COST_UNSCALE)
+                (int(y), float(life), float(a))
                 for (y, life, a) in getattr(jl_result, 'annuity_streams', [])],
-            'total_operational_by_year': np.array(jl_result.total_operational_cost_by_year) * COST_UNSCALE,
+            'total_operational_by_year': np.array(jl_result.total_operational_cost_by_year),
             're_penetration_by_year': np.array(jl_result.re_penetration_by_year),
             're_penetration_by_system': {
                 str(k): list(v) for k, v in dict(jl_result.re_penetration_by_system).items()
@@ -4520,14 +4503,14 @@ class MasterProblemAdapter:
         }
 
     def get_objective_value(self) -> float:
-        """Get the objective function value (NPV of total costs, unscaled M$ -> $)."""
+        """Get the objective function value (NPV of total costs, $)."""
         jl = get_julia()
 
         if self._jl_model is None:
             return float("nan")
 
         jl._mp_model = self._jl_model
-        return float(jl.seval("objective_value(_mp_model)")) * COST_UNSCALE
+        return float(jl.seval("objective_value(_mp_model)"))
 
     def get_re_targets(self) -> Dict[int, float]:
         """Get RE penetration targets by year index."""
@@ -4769,7 +4752,7 @@ class MGAAdapter:
 
             alt_dict['alternative_id'] = k
             alt_dict['is_optimal'] = (k == 0)
-            alt_dict['cost'] = float(jl_result.alternative_costs[k]) * COST_UNSCALE
+            alt_dict['cost'] = float(jl_result.alternative_costs[k])
 
             if k > 0 and k - 1 < len(jl_result.diversity_objectives):
                 alt_dict['diversity_objective'] = float(
@@ -4797,7 +4780,7 @@ class MGAAdapter:
             'method': self._method,
             'num_alternatives': num_alts,
             'slack_fraction': float(jl_result.slack_fraction),
-            'optimal_cost': float(jl_result.optimal_cost) * COST_UNSCALE,
+            'optimal_cost': float(jl_result.optimal_cost),
             'alternatives': alternatives,
         }
 
@@ -4856,11 +4839,11 @@ class ElectrolyzerAdapter:
             float(cfg.get('energy_per_kg_h2', 50.0)),  # kWh/kg H2
             to_vector(cfg.get('ramp_up', [1.0] * n)),
             to_vector(cfg.get('ramp_down', [1.0] * n)),
-            py_to_julia_vector(scale_cost_list(cfg.get('invest_cost', [0.0] * n))),
+            py_to_julia_vector(cfg.get('invest_cost', [0.0] * n)),
             to_vector(cfg.get('invest_max_power', [0.0] * n)),
-            py_to_julia_vector(scale_cost_list(cfg.get('fixed_cost', [0.0] * n))),
-            py_to_julia_vector(scale_cost_list(cfg.get('variable_cost', [0.0] * n))),
-            scale_cost(float(cfg.get('water_cost', 0.0))),
+            py_to_julia_vector(cfg.get('fixed_cost', [0.0] * n)),
+            py_to_julia_vector(cfg.get('variable_cost', [0.0] * n)),
+            float(cfg.get('water_cost', 0.0)),
             to_vector(cfg.get('life_time', [25.0] * n)),
         )
 
@@ -5152,11 +5135,9 @@ class PrimaryEnergyAdapter:
                         win_lo, win_hi, d_start, d_end,
                     )
 
-            # Cost fields go through scale_cost to match the M$ convention of
-            # the PowerSystem objective the PE terms get summed into.
             jl_fuel = ESFEX.FuelConfig(
                 fuel_name,
-                scale_cost(float(fuel_def.get('price_base', 0.0))),
+                float(fuel_def.get('price_base', 0.0)),
                 float(fuel_def.get('price_growth_rate', 0.0)),
                 float(fuel_def.get('energy_content', 0.0)),
                 # The fuel definition (fuels.<name>.emission_factor) carries the
@@ -5166,7 +5147,7 @@ class PrimaryEnergyAdapter:
                 py_to_julia_vector(fuel_cfg.get('storage_capacity', [0.0] * n)),
                 py_to_julia_vector(fuel_cfg.get('initial_storage_level', [0.5] * n)),
                 float(fuel_cfg.get('min_storage_level', 0.0)),
-                py_to_julia_vector(scale_cost_list(fuel_cfg.get('import_cost', [0.0] * n))),
+                py_to_julia_vector(fuel_cfg.get('import_cost', [0.0] * n)),
                 # Transport cost and losses are per route (fuel_transport_
                 # routes); these fallbacks only feed Julia's distance-matrix
                 # constructor, which the runner does not use
@@ -5222,9 +5203,9 @@ class PrimaryEnergyAdapter:
 
             jl_infra_config = ESFEX.FuelInfrastructureConfig(
                 float(t_cfg.get('capacity', 0.0)),
-                scale_cost(float(t_cfg.get('investment_cost', 0.0))),
+                float(t_cfg.get('investment_cost', 0.0)),
                 float(t_cfg.get('expansion_limit', 0.5)),
-                scale_cost(float(s_cfg.get('investment_cost', 0.0))),
+                float(s_cfg.get('investment_cost', 0.0)),
                 float(s_cfg.get('expansion_limit', 1.0)),
                 float(s_cfg.get('efficiency', 1.0)),
                 float(t_cfg.get('lifetime', 20.0)),
@@ -5319,7 +5300,7 @@ class PrimaryEnergyAdapter:
             for fuel_name, fp in rt.get("fuel_params", {}).items():
                 jl_fparams[fuel_name] = ESFEX.FuelRouteParams(
                     float(fp.get("capacity", 0.0)),
-                    scale_cost(float(fp.get("transport_cost", 0.0))),
+                    float(fp.get("transport_cost", 0.0)),
                     float(fp.get("losses_fraction", 0.0)),
                 )
             jl_route = ESFEX.TransportRoute(
@@ -5344,12 +5325,12 @@ class PrimaryEnergyAdapter:
             self.primary_energy_resolution,
             self.investment_resolution,
             self.discount_rate,
-            scale_cost(float(self.penalties_config.get('loss_of_fuel_supply', 1000.0))),
+            float(self.penalties_config.get('loss_of_fuel_supply', 1000.0)),
             self.mode,
             jl_cumul,
             jl_initial_storage,
             jl_gen_rated,
-            scale_cost(float(self.penalties_config.get('non_electric_demand_loss', 100.0))),
+            float(self.penalties_config.get('non_electric_demand_loss', 100.0)),
             int(self.step_hours),
             int(self.year_hour_offset),
             jl_arrivals,
@@ -5583,10 +5564,9 @@ class PrimaryEnergyAdapter:
             'total_loss_of_supply': {k: np.array(v) for k, v in jl_result.total_loss_of_supply.items()},
             'final_storage_levels': {k: np.array(v) for k, v in jl_result.final_storage_levels.items()},
             'transport_flows': {k: np.array(v) for k, v in jl_result.transport_flows.items()},
-            # Julia costs are in M$; results are in $ like every other cost
-            'total_fuel_cost': float(jl_result.total_fuel_cost) * COST_UNSCALE,
-            'total_transport_cost': float(jl_result.total_transport_cost) * COST_UNSCALE,
-            'total_loss_penalty': float(jl_result.total_loss_penalty) * COST_UNSCALE,
+            'total_fuel_cost': float(jl_result.total_fuel_cost),
+            'total_transport_cost': float(jl_result.total_transport_cost),
+            'total_loss_penalty': float(jl_result.total_loss_penalty),
             'fuel_for_power': {
                 int(g) - 1: np.array(m, dtype=float)
                 for g, m in hourly["fuel_for_power_hourly"].items()

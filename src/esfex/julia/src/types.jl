@@ -8,9 +8,9 @@ All vectors are indexed per-node unless otherwise specified.
 Matrices are indexed as [time, node] (Julia column-major order).
 """
 
-# UNIT CONVENTION: All monetary values in this module are in M$ (millions of USD).
+# UNIT CONVENTION: monetary values are in USD ($/MWh, $/MW, $/t, $), as in
+# PyPSA; the Python bridge passes the user's values unchanged.
 # Physical units: MW (power), MWh (energy), tonnes (CO2), km, etc.
-# The Python adapter layer (converters.py) scales user-facing $ values by 1e-6.
 
 # Note: JuMP and MOI are imported from the parent module (ESFEX.jl)
 # These will be available when types.jl is included from ESFEX.jl
@@ -1181,7 +1181,7 @@ violation penalty.
 - `name::String`: System name (used in the constraint name).
 - `nodes::Vector{Int}`: 1-indexed nodes whose generators count against the budget.
 - `budget::Float64`: Annual budget (t CO2). `Inf` or `<= 0` = no budget.
-- `violation_penalty::Float64`: Cost per tonne over budget (scaled like the other penalties).
+- `violation_penalty::Float64`: Cost per tonne over budget (\$/t).
 """
 struct CO2BudgetGroup
     name::String
@@ -1379,11 +1379,11 @@ function PowerSystemInput(;
     demand::Matrix{Float64},
     sectoral_demand::Dict{String, Matrix{Float64}} = Dict{String, Matrix{Float64}}(),
     temporal::TemporalConfig,
-    loss_of_load_penalty::Float64 = 0.01,
-    loss_of_reserve_static::Float64 = 0.01,
-    loss_of_reserve_dynamic::Float64 = 0.01,
+    loss_of_load_penalty::Float64 = 1.0e4,
+    loss_of_reserve_static::Float64 = 1.0e4,
+    loss_of_reserve_dynamic::Float64 = 1.0e4,
     co2_cost::Float64 = 0.0,
-    curtailment_cost::Float64 = 2e-5,   # M$/MWh — already-scaled (\$20/MWh × 1e-6)
+    curtailment_cost::Float64 = 20.0,   # \$/MWh
     re_penetration_target::Float64 = 0.0,
     co2_budget::Float64 = Inf,
     inertia_limit::Float64 = 0.0,
@@ -1403,7 +1403,7 @@ function PowerSystemInput(;
     sectoral_delay_tolerance::Dict{String, Int} = Dict{String, Int}(),
     sectoral_flexibility_ratio::Dict{String, Float64} = Dict{String, Float64}(),
     inertia_limit_hourly::Vector{Float64} = Float64[],
-    loss_of_inertia_penalty::Float64 = 1.0,
+    loss_of_inertia_penalty::Float64 = 1.0e6,
     # N-1 Security parameters (matches Python legacy power_system.py lines 55-61)
     n1_security_enabled::Bool = false,
     n1_transmission_enabled::Bool = false,
@@ -1431,10 +1431,10 @@ function PowerSystemInput(;
     # Electricity price vector (hourly) - matches Python legacy self.electricity_price
     electricity_price::Vector{Float64} = Float64[],
     # Penalty coefficients from config (instead of deriving from VOLL)
-    fre_penetration_penalty::Float64 = 0.0,       # 0 = fallback to loss_of_load * tres * 100
+    fre_penetration_penalty::Float64 = 0.0,       # 0 = fallback to 100 \$/MWh
     transfer_margin_penalty::Float64 = 0.0,        # 0 = fallback to loss_of_load * 0.1
-    rooftop_curtailment_penalty::Float64 = 5e-6,
-    co2_budget_violation_penalty::Float64 = 5e-4,
+    rooftop_curtailment_penalty::Float64 = 5.0,
+    co2_budget_violation_penalty::Float64 = 500.0,
     # Reserve requirements per bus from config
     reserve_static_requirement::Dict{Int, Float64} = Dict{Int, Float64}(),
     reserve_dynamic_requirement::Dict{Int, Float64} = Dict{Int, Float64}(),
@@ -1447,8 +1447,8 @@ function PowerSystemInput(;
     min_cycling_ratio::Float64 = 0.8,
     min_cycling_period_days::Float64 = 7.0,
     reserve_static_default_ratio::Float64 = 0.15,
-    soc_violation_penalty::Float64 = 1.0,
-    demand_shift_cost_rate::Float64 = 1e-7,
+    soc_violation_penalty::Float64 = 1.0e6,
+    demand_shift_cost_rate::Float64 = 0.1,
     dynamic_reserve_contribution::Float64 = 0.5,
     hours_per_year::Int = hours_in_year(year),
     # PWL loss model: 0=no losses, -1=linear legacy, N>0=PWL with N segments
@@ -1466,7 +1466,7 @@ function PowerSystemInput(;
     acopf_v_max::Float64 = 1.10,
     acopf_default_power_factor::Float64 = 0.85,
     acopf_load_power_factor::Float64 = 0.9,
-    acopf_q_slack_penalty::Float64 = 1e-4,
+    acopf_q_slack_penalty::Float64 = 100.0,
     acopf_min_reactance_pu::Float64 = 0.01,
     acopf_tap_ratio_min::Float64 = 0.5,
     acopf_tap_ratio_max::Float64 = 2.0,
@@ -2715,17 +2715,17 @@ function MasterProblemInput(;
     base_demand::Matrix{Float64},
     demand_growth::Float64 = 0.0,
     discount_rate::Float64 = 0.05,
-    max_annual_investment::Float64 = 1e4,
+    max_annual_investment::Float64 = 1.0e10,
     budget_total::Bool = false,
     target_re_penetration::Float64 = 1.0,
     initial_re_penetration::Float64 = 0.0,
     min_re_increment::Float64 = 0.0,
     max_re_increment::Float64 = 1.0,
     system_node_ranges::Vector{SystemNodeRange} = SystemNodeRange[],
-    loss_of_load_penalty::Float64 = 10.0,
-    fre_penetration_loss_penalty::Float64 = 1e-4,
+    loss_of_load_penalty::Float64 = 1.0e7,
+    fre_penetration_loss_penalty::Float64 = 100.0,
     max_curtailment_ratio::Float64 = 0.05,
-    curtailment_cost::Float64 = 2e-5,
+    curtailment_cost::Float64 = 20.0,
     temporal_resolution_hours::Int = 1,
     representative_days_per_year::Int = 2,
     min_day_separation::Int = 30,
@@ -2741,16 +2741,16 @@ function MasterProblemInput(;
     sectoral_criticality::Dict{String, Float64} = Dict{String, Float64}(),
     reserve_margin::Float64 = 1.15,
     npv_annual_return_rate::Float64 = 0.15,
-    base_lcoe::Float64 = 9.3e-5,
+    base_lcoe::Float64 = 93.0,
     hours_per_year::Vector{Int} = [hours_in_year(y) for y in years],
     reserve_static_default_ratio::Float64 = 0.15,
     reserve_static_requirement::Dict{Int, Float64} = Dict{Int, Float64}(),
     reserve_dynamic_requirement::Dict{Int, Float64} = Dict{Int, Float64}(),
     dynamic_reserve_contribution::Float64 = 0.5,
-    loss_of_reserve_static::Float64 = 0.01,
-    loss_of_reserve_dynamic::Float64 = 0.01,
+    loss_of_reserve_static::Float64 = 1.0e4,
+    loss_of_reserve_dynamic::Float64 = 1.0e4,
     inertia_limit::Float64 = 0.0,
-    loss_of_inertia_penalty::Float64 = 0.01,
+    loss_of_inertia_penalty::Float64 = 1.0e4,
     fuel_co2::Dict{String, Float64} = Dict{String, Float64}(),
     co2_cost::Float64 = 0.0,
     transmission_lines::Vector{Tuple{Int,Int}} = Tuple{Int,Int}[],
