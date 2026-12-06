@@ -5371,6 +5371,69 @@ import Ipopt
             @test ESFEX.transfer_invest_room(mk(transfer_built = Dict((2, 1) => 40.0)), 1, 2) == 0.0
         end
 
+        @testset "a candidate corridor is a link until it is built" begin
+            # Buses 1, 2, 3 in a row, two 100 MW lines. The cheap unit at
+            # bus 1 serves the load at bus 3 through bus 2; bus 3 has a dear
+            # unit. A candidate corridor 1-3 of 0 MW was in Kirchhoff's
+            # voltage law with its reactance: unbuilt, it carried nothing and
+            # held the flows of the path 1-2-3 to a zero sum, so the dear
+            # unit served the load; cheap to build, the master built 33 MW
+            # of it that nothing needed. As PyPSA-Eur's candidates, it is a
+            # link: balance and built capacity, outside the law.
+            buses = [BusData(i, i, 220.0, 50.0, "AC", i == 1 ? "slack" : "PQ", "mixed", 1.0)
+                     for i in 1:3]
+            gas = mkgen("Gas", "Non-renewable", "Gas", [200.0, 0.0, 200.0], [10.0, 0.0, 100.0],
+                        ones(H24, 3); nb = 3, H = H24)
+            function solve(; cap13 = nothing, inv_cost = 0.0, load = 50.0)
+                spec = [("L12", 1, 2, 100.0), ("L23", 2, 3, 100.0)]
+                cap13 === nothing || push!(spec, ("L13", 1, 3, cap13))
+                lines = [TransmissionLineData(id, i, j, cap, 0.1, 0.0, 0.0, 100.0, 220.0, 1,
+                                              50.0, "AC") for (id, i, j, cap) in spec]
+                conn = zeros(3, 3)
+                for (_, i, j, cap) in spec
+                    conn[i, j] = conn[j, i] = cap
+                end
+                # Investment at buses 1 and 3 only: the corridor 1-3
+                inv_max = cap13 === nothing ? zeros(3) : [200.0, 0.0, 200.0]
+                net = NetworkConfig(3, 3, buses, [1, 2, 3], conn, zeros(3, 3),
+                    100.0, 0.4, 220.0, 0.6, 1, fill(inv_cost, 3), inv_max,
+                    lines, TransformerData[], ACDCConverterData[], FrequencyConverterData[], 0.1)
+                inp = MasterProblemInput(
+                    years = [2025], network = net, generators = [gas],
+                    batteries = BatteryConfig[],
+                    base_demand = hcat(zeros(H24), zeros(H24), fill(load, H24)),
+                    target_re_penetration = 0.0, initial_re_penetration = 0.0,
+                    representative_days_per_year = 1, min_day_separation = 1,
+                    transmission_loss_segments = 0, verbose = false)
+                model, mvars = master1(inp)
+                res = extract_master_solution(model, mvars, inp)
+                built = isempty(res.transfer_investment[1]) ? 0.0 :
+                        maximum(values(res.transfer_investment[1]))
+                kvl = count(c -> startswith(name(c), "kvl_"),
+                            all_constraints(model, AffExpr, ESFEX.MOI.EqualTo{Float64}))
+                return (obj = objective_value(model), built = built, kvl = kvl)
+            end
+            base = solve()
+            # A candidate too dear to build changes nothing
+            dear = solve(cap13 = 0.0, inv_cost = 1.0e9)
+            @test dear.obj ≈ base.obj rtol = 1e-9
+            @test dear.built ≈ 0.0 atol = 1e-6
+            @test dear.kvl == 0                       # the existing network has no cycle
+            # A cheap one is not built: the two lines carry the 50 MW
+            cheap = solve(cap13 = 0.0, inv_cost = 1.0)
+            @test cheap.built ≈ 0.0 atol = 1e-6
+            @test cheap.obj ≈ base.obj rtol = 1e-9
+            # With 150 MW of load the lines carry 100 MW and the corridor
+            # gains the other 50 MW (in the law it took two thirds of the
+            # flow, 100 MW)
+            needed = solve(cap13 = 0.0, inv_cost = 1.0, load = 150.0)
+            @test needed.built ≈ 50.0 rtol = 1e-6
+            # An existing line that investment reinforces stays in the law:
+            # one cycle, one row per hour of the representative day
+            existing = solve(cap13 = 20.0, inv_cost = 1.0)
+            @test existing.kvl == H24
+        end
+
         @testset "build limits hold on the capacity in service" begin
             # Sets of builds in service together (a build retires at age
             # life_time); a set within the next one adds no row

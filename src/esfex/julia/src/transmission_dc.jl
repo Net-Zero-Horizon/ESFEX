@@ -1100,32 +1100,45 @@ flow_reactance(t::TransmissionDC, ℓ::Int) =
 
 The branches Kirchhoff's voltage law applies to. `carries[ℓ]`: branch ℓ can
 carry power at all, false for a negligible one (below 0.1 MW, electrically
-nothing, unless investment can expand it: a candidate corridor starts at
-0 MW), whose flow is fixed to 0. `patterns`: the distinct sets of branches in
-service (a BitVector over the branches), `step_pattern[t]` the one of step
-`t`. A branch is out of service in the steps where its scheduled outage
-factor is 0: an open branch carries nothing and does not tie its two ends.
-Left in the law with a flow of 0, it stopped every path parallel to it (of
-two circuits between the same buses, one out for maintenance, the other
-carried nothing). A derated branch (factor between 0 and 1) stays in service.
+nothing) that investment cannot expand, whose flow is fixed to 0.
+`patterns`: the distinct sets of branches under the law (a BitVector over
+the branches), `step_pattern[t]` the one of step `t`.
+
+The law holds on the branches that exist (0.1 MW or more) and are in
+service:
+
+- A branch is out of service in the steps where its scheduled outage factor
+  is 0: an open branch carries nothing and does not tie its two ends. Left
+  in the law with a flow of 0, it stopped every path parallel to it (of two
+  circuits between the same buses, one out for maintenance, the other
+  carried nothing). A derated branch (factor between 0 and 1) stays in.
+- A candidate corridor (below 0.1 MW, expandable by investment) is a link:
+  it carries what the master builds on it, outside the law. In the law with
+  its reactance, an unbuilt candidate that closes a cycle with existing
+  branches held the flows of the path between its two ends to a zero sum,
+  as if it were there with no capacity. PyPSA-Eur models candidates as
+  links for this reason, and so does the hybrid model of transmission
+  expansion (Villasana, Garver and Salon 1985): the existing network obeys
+  both laws, the candidates the first one. An existing branch that
+  investment reinforces stays in the law with its reactance.
 """
 function branches_in_service(transmission::TransmissionDC, input, hours::Int,
                              expandable_lines::Set{Int})
     n_line = length(transmission.lines)
-    carries = [transmission.line_capacities[ℓ] >= 0.1 || ℓ in expandable_lines
-               for ℓ in 1:n_line]
+    exists = [transmission.line_capacities[ℓ] >= 0.1 for ℓ in 1:n_line]
+    carries = [exists[ℓ] || ℓ in expandable_lines for ℓ in 1:n_line]
     outages = Tuple{Int, Any}[]
     for ℓ in 1:n_line
-        carries[ℓ] || continue
+        exists[ℓ] || continue
         mask = branch_outage_mask(input, transmission.line_ids[ℓ])
         mask === nothing || push!(outages, (ℓ, mask))
     end
-    patterns = [BitVector(carries)]
+    patterns = [BitVector(exists)]
     step_pattern = ones(Int, hours)
     isempty(outages) && return carries, patterns, step_pattern
     pattern_of = Dict(patterns[1] => 1)
     for t in 1:hours
-        in_service = BitVector(carries)
+        in_service = BitVector(exists)
         for (ℓ, mask) in outages
             mask[t] > 0 || (in_service[ℓ] = false)
         end
@@ -1269,9 +1282,11 @@ end
 
 Add DC power flow constraints to JuMP model.
 - KCL at each bus (power balance with transmission flows)
-- KVL around each independent cycle of the branches in service, as PyPSA
-  writes it (Hörsch et al. 2018): the model has no voltage angles, which
-  `dc_voltage_angles` computes from the flows of a solved model
+- KVL around each independent cycle of the existing branches in service,
+  as PyPSA writes it (Hörsch et al. 2018): the model has no voltage angles,
+  which `dc_voltage_angles` computes from the flows of a solved model
+- A candidate corridor (`expandable_lines`, below 0.1 MW) is a link: KCL
+  and its built capacity only
 
 Power flow variables are created per physical line (supports parallel lines).
 Bus demand is derived from the parent node's demand scaled by demand_fraction.
@@ -1313,8 +1328,9 @@ function add_dc_constraints!(model, transmission::TransmissionDC,
 
     shift_net = demand_shift_net(vars)
 
-    # Kirchhoff's voltage law holds on the branches in service at each step
-    # (`branches_in_service`), with one cycle basis per distinct set of them
+    # Kirchhoff's voltage law holds on the existing branches in service at
+    # each step (`branches_in_service`; a candidate corridor is a link), with
+    # one cycle basis per distinct set of them
     s_base = input.network.s_base
     carries, patterns, step_pattern =
         branches_in_service(transmission, input, hours, expandable_lines)
@@ -1608,7 +1624,7 @@ function add_dc_constraints!(model, transmission::TransmissionDC,
         end
         # A branch of negligible capacity adds rows without meaningful
         # transfer: its flow is fixed to 0, unless investment can expand it
-        # (a candidate corridor starts at 0 MW)
+        # (a candidate corridor starts at 0 MW and carries what is built)
         for ℓ in 1:n_line
             carries[ℓ] && continue
             @constraint(model, pf_by_line[ℓ][t] == 0,
