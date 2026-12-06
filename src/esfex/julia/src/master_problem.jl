@@ -3519,25 +3519,12 @@ function create_day_ps_vars!(
         end
     end
 
-    # Reservoir hydro variables for the representative day. Only created when at
-    # least one generator has a reservoir, so all-thermal/RE systems are not
-    # bloated. add_reservoir_constraints! enforces the water balance + cyclic
-    # level so hydro is energy-limited in the master (not treated as firm MW).
-    has_any_reservoir = any(any(g.reservoir_capacity .> 0) for g in input.generators)
-    reservoir_level = nothing
-    reservoir_spillage = nothing
-    reservoir_pump = nothing
-    if has_any_reservoir
-        reservoir_level = @variable(model,
-            [g=1:n_gen, b=buses_of_gen[g], t=1:(hours+1)],
-            lower_bound = 0, base_name = "$(prefix)_res_level")
-        reservoir_spillage = @variable(model,
-            [g=1:n_gen, b=buses_of_gen[g], t=1:hours],
-            lower_bound = 0, base_name = "$(prefix)_res_spill")
-        reservoir_pump = @variable(model,
-            [g=1:n_gen, b=buses_of_gen[g], t=1:hours],
-            lower_bound = 0, base_name = "$(prefix)_res_pump")
-    end
+    # Reservoir hydro variables for the representative day, only for the
+    # reservoirs (reservoir_variables). add_reservoir_constraints! enforces the
+    # water balance + cyclic level so hydro is energy-limited in the master
+    # (not treated as firm MW).
+    reservoir_level, reservoir_spillage, reservoir_pump =
+        reservoir_variables(model, input.generators, buses_of_gen, hours, "$(prefix)_res")
 
     return PowerSystemVariables(
         gen_output, gen_status, nothing, nothing,  # no startup/shutdown

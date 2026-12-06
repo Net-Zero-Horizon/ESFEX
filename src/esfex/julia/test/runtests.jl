@@ -1789,6 +1789,62 @@ import Ipopt
             @test rc.objective < ri.objective - 0.5
         end
 
+        @testset "reservoir variables exist only where a reservoir uses them" begin
+            # Gas and two reservoirs on one bus: "Spill" may spill and has no
+            # pump, "Pump" has a pump and may not spill. Only the reservoirs
+            # get a level, only Spill a spillage, only Pump a pumping variable,
+            # and no row pins an unused one to zero. The results stay dense.
+            H = 3
+            mkres(name, pump_cap, spill) = GeneratorConfig(
+                name, "Renewable", "Water", [50.0], [0.0],
+                [1.0], [1.0], [100.0], [100.0], [0.0], [0.0], [0.0],
+                [0.0], [0.0], [0.0], [0.0], [0.0], ones(H, 1), true,
+                [60.0], [0.0], [0.0], [0.0], 50.0, "AC",
+                [500.0], [0.5], [0.0], [1.0], fill(10.0, H, 1),
+                [1.0], [0.0], [pump_cap], [0.8], spill, [0.0], [0.0], [0.0],
+            )
+            gas = mkgen("Gas", "Non-renewable", "Gas", [200.0],
+                        [1.0], ones(H, 1); nb = 1, H = H)
+            bus = BusData(1, 1, 220.0, 50.0, "AC", "slack", "mixed", 1.0)
+            net = NetworkConfig(1, 1, [bus], [1], zeros(1, 1), zeros(1, 1),
+                                100.0, 0.4, 220.0, 0.5, 1, [0.0], [0.0],
+                                TransmissionLineData[], TransformerData[],
+                                ACDCConverterData[], FrequencyConverterData[], 0.1)
+            input = PowerSystemInput(
+                name = "resvars", year = 2025, network = net,
+                generators = [gas, mkres("Spill", 0.0, true), mkres("Pump", 20.0, false)],
+                batteries = BatteryConfig[], demand = reshape(fill(60.0, H), H, 1),
+                temporal = TemporalConfig(H, 1, H, 0, H, H, 1, 1, 1),
+                mode = "economic_dispatch", solver_name = "highs", verbose = false)
+            model, vars = create_power_system(input)
+            pairs_of(v) = sort(unique((k[1], k[2]) for k in keys(v.data)))
+            @test pairs_of(vars.reservoir_level) == [(2, 1), (3, 1)]
+            @test length(vars.reservoir_level) == 2 * (H + 1)
+            @test pairs_of(vars.reservoir_spillage) == [(2, 1)]
+            @test pairs_of(vars.reservoir_pump) == [(3, 1)]
+            rows = [name(c) for (F, S) in list_of_constraint_types(model)
+                    for c in all_constraints(model, F, S)]
+            @test !any(r -> startswith(r, "res_zero") || startswith(r, "res_no_"), rows)
+            optimize!(model)
+            @test string(termination_status(model)) == "OPTIMAL"
+            r = extract_solution(model, vars, input)
+            @test size(r.reservoir_level) == (3, 1, H + 1)
+            @test size(r.reservoir_spillage) == size(r.reservoir_pump) == (3, 1, H)
+            @test all(iszero, r.reservoir_level[1, :, :])
+            @test r.reservoir_level[2, 1, 1] ≈ 250.0 atol = 1e-6
+            @test all(iszero, r.reservoir_spillage[3, :, :])
+            @test all(iszero, r.reservoir_pump[2, :, :])
+
+            # Without any reservoir there are no reservoir variables at all.
+            thermal = PowerSystemInput(
+                name = "noresv", year = 2025, network = net, generators = [gas],
+                batteries = BatteryConfig[], demand = reshape(fill(60.0, H), H, 1),
+                temporal = TemporalConfig(H, 1, H, 0, H, H, 1, 1, 1),
+                mode = "economic_dispatch", solver_name = "highs", verbose = false)
+            _, vt = create_power_system(thermal)
+            @test vt.reservoir_level === vt.reservoir_spillage === vt.reservoir_pump === nothing
+        end
+
         @testset "head dependence limits power at low reservoir level" begin
             # A reservoir held at a low level (10% full) with ample inflow to
             # meet demand. With no head effect the turbine reaches nameplate

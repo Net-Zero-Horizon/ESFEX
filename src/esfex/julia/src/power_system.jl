@@ -515,18 +515,8 @@ function build_variables!(model, input::PowerSystemInput)
     # Constraint references for dual extraction (populated by add_demand_constraints!)
     balance_constraints = Dict{Tuple{Int,Int}, Any}()
 
-    # Reservoir hydroelectric variables (only for generators with reservoir_capacity > 0)
-    # Use buses_of_gen for sparse indexing (reservoirs are generator-associated)
-    reservoir_level = nothing
-    reservoir_spillage = nothing
-    reservoir_pump = nothing
-    has_any_reservoir = any(any(g.reservoir_capacity .> 0) for g in input.generators)
-    if has_any_reservoir
-        # Level has hours+1 (initial + each hour end state) — SparseAxisArray
-        reservoir_level = @variable(model, [g=1:n_gen, b=buses_of_gen[g], t=1:(hours+1)], lower_bound=0, base_name="res_level")
-        reservoir_spillage = @variable(model, [g=1:n_gen, b=buses_of_gen[g], t=1:hours], lower_bound=0, base_name="res_spill")
-        reservoir_pump = @variable(model, [g=1:n_gen, b=buses_of_gen[g], t=1:hours], lower_bound=0, base_name="res_pump")
-    end
+    reservoir_level, reservoir_spillage, reservoir_pump =
+        reservoir_variables(model, input.generators, buses_of_gen, hours, "res")
 
     # =========================================================================
     # Segment variables for PWL (bidding curve) cost decomposition
@@ -2043,11 +2033,43 @@ function add_battery_constraints!(model, vars::PowerSystemVariables, input;
 end
 
 """
+    reservoir_variables(model, generators, buses_of_gen, hours, base) -> (level, spillage, pump)
+
+The water level, spillage and pump-back of the reservoirs, or three `nothing`
+when no generator has a reservoir. A variable exists only where it can be
+non-zero, as PyPSA creates a storage unit's spill only where it has inflow:
+the level at each (generator, bus) with `reservoir_capacity > 0`, its
+spillage where the generator may spill, its pumping where the bus has pump
+capacity. They are indexed `[g, b, t]`; the level has `hours + 1` steps (the
+start of each hour, and the end of the last). The names are `base` with
+`_level`, `_spill` and `_pump`.
+"""
+function reservoir_variables(model, generators, buses_of_gen, hours::Int, base::AbstractString)
+    n_gen = length(generators)
+    has_reservoir(g, b) = generators[g].reservoir_capacity[b] > 0
+    any(has_reservoir(g, b) for g in 1:n_gen for b in buses_of_gen[g]) ||
+        return nothing, nothing, nothing
+    level = @variable(model,
+        [g = 1:n_gen, b = buses_of_gen[g], t = 1:(hours + 1); has_reservoir(g, b)],
+        lower_bound = 0, base_name = "$(base)_level")
+    spillage = @variable(model,
+        [g = 1:n_gen, b = buses_of_gen[g], t = 1:hours;
+         has_reservoir(g, b) && generators[g].reservoir_spillage_allowed],
+        lower_bound = 0, base_name = "$(base)_spill")
+    pump = @variable(model,
+        [g = 1:n_gen, b = buses_of_gen[g], t = 1:hours;
+         has_reservoir(g, b) && generators[g].reservoir_pump_capacity[b] > 0],
+        lower_bound = 0, base_name = "$(base)_pump")
+    return level, spillage, pump
+end
+
+"""
     add_reservoir_constraints!(model, vars::PowerSystemVariables, input::PowerSystemInput)
 
 Add reservoir hydroelectric constraints: water level dynamics, spillage, pump-back.
 
-For generators with `reservoir_capacity[n] > 0`, tracks water level (MWh-equivalent) with:
+For generators with `reservoir_capacity[n] > 0` (the only ones with reservoir
+variables, `reservoir_variables`), tracks water level (MWh-equivalent) with:
 - Inflows (exogenous water input)
 - Turbine output (gen_output / turbine_efficiency drains water)
 - Pump-back (refills reservoir, consumes electricity)
@@ -2112,21 +2134,7 @@ function add_reservoir_constraints!(model, vars::PowerSystemVariables, input;
 
         for b in vars.buses_of_gen[g]
             res_cap = gen.reservoir_capacity[b]
-
-            # Skip non-reservoir generators at this bus: constrain reservoir variables to 0
-            if res_cap <= 0
-                for t in 1:hours
-                    @constraint(model, vars.reservoir_spillage[g, b, t] <= 0,
-                        base_name = "res_zero_spill_g$(g)_b$(b)_t$(t)")
-                    @constraint(model, vars.reservoir_pump[g, b, t] <= 0,
-                        base_name = "res_zero_pump_g$(g)_b$(b)_t$(t)")
-                end
-                for t in 1:(hours+1)
-                    @constraint(model, vars.reservoir_level[g, b, t] <= 0,
-                        base_name = "res_zero_level_g$(g)_b$(b)_t$(t)")
-                end
-                continue
-            end
+            res_cap > 0 || continue  # no reservoir here, and no reservoir variables
 
             # Reservoir parameters
             initial_level_frac = gen.reservoir_initial_level[b]
@@ -2185,25 +2193,18 @@ function add_reservoir_constraints!(model, vars::PowerSystemVariables, input;
                 # Inflow (MW-eq for this hour)
                 inflow_t = t <= size(gen.reservoir_inflow, 1) ? gen.reservoir_inflow[t, b] : 0.0
 
-                # Pump term
+                # Pump term (a pump variable only where there is pump capacity)
                 pump_term = if pump_cap > 0
                     @constraint(model, vars.reservoir_pump[g, b, t] <= pump_cap,
                         base_name = "res_pump_limit_g$(g)_b$(b)_t$(t)")
                     vars.reservoir_pump[g, b, t] * η_pump
                 else
-                    @constraint(model, vars.reservoir_pump[g, b, t] <= 0,
-                        base_name = "res_no_pump_g$(g)_b$(b)_t$(t)")
                     AffExpr(0.0)
                 end
 
-                # Spillage term
-                spillage_term = if gen.reservoir_spillage_allowed
-                    vars.reservoir_spillage[g, b, t]
-                else
-                    @constraint(model, vars.reservoir_spillage[g, b, t] <= 0,
-                        base_name = "res_no_spill_g$(g)_b$(b)_t$(t)")
-                    AffExpr(0.0)
-                end
+                # Spillage term (a spillage variable only where spilling is allowed)
+                spillage_term = gen.reservoir_spillage_allowed ?
+                    vars.reservoir_spillage[g, b, t] : AffExpr(0.0)
 
                 # Cascade inflow: water released by upstream reservoirs that
                 # feed this one arrives (turbined + spilled) after their travel
@@ -2222,8 +2223,9 @@ function add_reservoir_constraints!(model, vars::PowerSystemVariables, input;
                             η_u = genu.reservoir_turbine_efficiency[bu]
                             add_to_expression!(cascade_in,
                                 vars.gen_output[gu, bu, τ] / η_u)
-                            add_to_expression!(cascade_in,
-                                vars.reservoir_spillage[gu, bu, τ])
+                            genu.reservoir_spillage_allowed &&
+                                add_to_expression!(cascade_in,
+                                    vars.reservoir_spillage[gu, bu, τ])
                         end
                     end
                 end
@@ -4178,7 +4180,8 @@ function extract_solution(model, vars::PowerSystemVariables, input::PowerSystemI
         end
     end
 
-    # Reservoir hydroelectric results — sparse to dense
+    # Reservoir hydroelectric results — sparse to dense, zero where a
+    # (generator, bus) has no such variable (reservoir_variables)
     res_level_out = nothing
     res_spillage_out = nothing
     res_pump_out = nothing
@@ -4186,13 +4189,11 @@ function extract_solution(model, vars::PowerSystemVariables, input::PowerSystemI
         res_level_out = zeros(n_gen, n_bus, hours + 1)
         res_spillage_out = zeros(n_gen, n_bus, hours)
         res_pump_out = zeros(n_gen, n_bus, hours)
-        for g in 1:n_gen, b in vars.buses_of_gen[g]
-            for t in 1:hours
-                res_spillage_out[g, b, t] = value(vars.reservoir_spillage[g, b, t])
-                res_pump_out[g, b, t] = value(vars.reservoir_pump[g, b, t])
-            end
-            for t in 1:(hours+1)
-                res_level_out[g, b, t] = value(vars.reservoir_level[g, b, t])
+        for (out, v) in ((res_level_out, vars.reservoir_level),
+                         (res_spillage_out, vars.reservoir_spillage),
+                         (res_pump_out, vars.reservoir_pump))
+            for (gbt, x) in v.data
+                out[gbt...] = value(x)
             end
         end
     end
