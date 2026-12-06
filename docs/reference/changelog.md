@@ -22,6 +22,57 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
 
 ### Changed
 
+- **DC flow: Kirchhoff's voltage law on cycles, as PyPSA's, without
+  voltage-angle variables.** The DC flow tied each branch to the voltage
+  angles of its two buses, `pf = (S_base / x) (θ_i − θ_j)`: a susceptance of
+  up to 10⁵ MW/rad beside a coefficient of 1 in every one of those rows.
+  With them HiGHS's interior point (HiPO) converged or stalled according to
+  the unit of the costs: a week of Cuba took 6 s in M$ and 27 s in $, and
+  four weeks ended without a status after 455 s in $. The law is now
+  written around each cycle of the network (Hörsch et al. 2018, the
+  formulation and the scaling PyPSA uses): parallel branches are cycles of
+  two, a network in several islands needs nothing else, and the angles are
+  computed from the flows after the solve, for the `voltage_angle` result
+  and the start of the AC power flow check. Cuba in $, same objectives: a
+  week, HiPO 26.6 → 4.2 s and simplex 13.9 → 7.6 s; four weeks, HiPO from
+  no status after 455 s to 21.3 s and simplex 163 → 80 s; eight weeks now
+  take 46 s with HiPO (27 iterations, as the four weeks) and 320 s with the
+  simplex. The time no longer follows the unit of the costs (the week's
+  model solved apart: 3.9, 3.9 and 4.0 s in $, thousands of $ and M$). The
+  week has 22,848 fewer variables and rows (175,729 and 298,709), and its
+  matrix coefficients end at 2·10² instead of 10⁵. Rows `kvl_{c}_{t}`
+  replace `flow_angle_{l}_{t}` and the angle reference rows; in the master
+  diagnostics the family `flow_angle` becomes `kvl`, and `flow_zero` is a
+  family of its own.
+- **The models work in $, as PyPSA's.** The bridge used to divide every
+  monetary value by 10⁶ on its way into Julia, so the models worked in M$
+  ($/MWh × 10⁻⁶), and multiply the results back. With M$ a fuel cost is
+  3·10⁻⁵ and a penalty 10⁻², below HiGHS's "excessively small costs"
+  threshold (10⁻⁴), and its interior point then stops with status Unknown on
+  a one-bus dispatch with a battery that it solves at the $ scale. The
+  models now take the user's values in $/MWh, $/MW and $ unchanged, as
+  PyPSA does. Nothing changes for the user: inputs and results stay in $. The
+  Julia defaults keep their value in $ (VOLL 10,000 $/MWh in the dispatch,
+  curtailment 20 $/MWh, …), and a budget overrun is still reported above
+  1 $ (it was 10⁻⁶ M$). With the loss direction check on (off by
+  default), solving the same model again starts from the basis the last
+  repair round left and can end on another settled round, between the
+  best one and the held directions. COST_SCALE, COST_UNSCALE,
+  scale_cost and scale_cost_list leave the bridge, and DIAG_MONEY the
+  master diagnostics.
+- **Dispatch and master: a variable exists only where it can be non-zero.**
+  As PyPSA and GenX create a variable only for the assets it applies to,
+  the models no longer create, and then pin to zero with a row each:
+  a reservoir's level, spillage and pumping at every generator and bus once
+  one generator had a reservoir; curtailment at nodes without a variable
+  renewable; dynamic reserve and its shortfall at nodes without a dynamic
+  reserve requirement. CO2 emissions per node and step are an expression of
+  the output instead of a variable with a defining row, and curtailment
+  loses a row per node and step that its definition already implied. A week
+  of Cuba drops from 279,049 to 198,577 variables and from 402,029 to
+  321,557 rows, with the same objective. Bounds that depend on the hour
+  (a solar unit at night, a scheduled outage) stay rows, as in PyPSA and
+  GenX.
 - **Solver: the DC models are built without JuMP's bridges.** Bridges
   rewrite a constraint a solver does not take natively into one it takes.
   The DC formulations (`dcopf`, `dcopf_ac_verify` and the master) are
@@ -161,6 +212,23 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
 
 ### Fixed
 
+- **A branch out of service no longer blocks the paths parallel to it.** A
+  line or transformer on a scheduled outage at availability 0 kept its
+  flow–angle row, which at zero flow held its two ends at the same voltage
+  angle, as if the open branch were a short circuit for the angles. Of two
+  circuits between the same buses with one out for maintenance, the other
+  carried nothing, and the load behind them was shed. A branch out of
+  service now leaves the cycles of Kirchhoff's voltage law in those steps
+  (see Changed), and the angles are computed over the branches in service.
+- **ACOPF: `voltage_angle` holds the AC model's angles.** In the ACOPF modes
+  the result held the DC model's angle variable, which no constraint of the
+  AC model used. It now holds the angles of the polar and rectangular
+  formulations; the relaxations in W-space (SOC, QC, SDP) do not determine
+  them and give 0.
+- **N-1 duals are written in USD/MW.** The HDF5 file labels the generation
+  and transmission N-1 reserve duals USD/MW, but they were copied from the
+  model in M$/MW, a million times too small. With the models in $ (see
+  Changed) they are in USD/MW.
 - **Master: batteries keep their minimum state of charge.** The dispatch
   holds a battery's state of charge at or above `1 − max_DoD` of its
   energy; the master let it run down to zero, for existing batteries, for

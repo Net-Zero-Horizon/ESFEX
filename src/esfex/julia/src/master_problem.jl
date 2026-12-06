@@ -3441,12 +3441,6 @@ function create_day_ps_vars!(
         [bi=1:n_bat, b=buses_of_bat[bi], t=1:(hours+1)],
         lower_bound = 0, base_name = "$(prefix)_bat_soc")
 
-    # Voltage angle + power flow by line (DC power flow for multi-bus)
-    voltage_angle = @variable(model,
-        [b=1:n_buses, t=1:hours],
-        lower_bound = -π, upper_bound = π,
-        base_name = "$(prefix)_vangle")
-
     # Bus pair → line indices (populated by add_dc_constraints!)
     pair_lines = Dict{Tuple{Int,Int}, Vector{Int}}()
 
@@ -3528,7 +3522,7 @@ function create_day_ps_vars!(
         gen_output, gen_status, nothing, nothing,  # no startup/shutdown
         curtailment, fre_penetration_loss,
         bat_charge, bat_discharge, bat_soc,
-        pair_lines, voltage_angle,
+        pair_lines,
         reserve_static, reserve_dynamic, reserve_static_loss, reserve_dynamic_loss,
         load_shed,
         buses_of_gen, gens_at_bus, buses_of_bat, bats_at_bus;

@@ -1557,6 +1557,22 @@ end
 # =============================================================================
 
 """
+    DCAngleNetwork
+
+The branches of a DC flow that are in service at each step. The DC flow has
+no angle variables (Kirchhoff's voltage law is written on cycles, see
+`add_dc_constraints!`), so the bus voltage angles of a solved model are
+computed from its flows over these branches (`dc_voltage_angles`).
+"""
+struct DCAngleNetwork
+    lines::Vector{Tuple{Int, Int}}     # (from_bus, to_bus) per branch
+    susceptance::Vector{Float64}       # MW per radian, per branch
+    slack::Int                         # slack bus: the angle reference of its island
+    patterns::Vector{BitVector}        # branches in service, one per distinct set
+    step_pattern::Vector{Int}          # index into `patterns` of each step
+end
+
+"""
     PowerSystemVariables
 
 Container for all JuMP decision variables in the PowerSystem model.
@@ -1603,7 +1619,9 @@ mutable struct PowerSystemVariables
     pair_lines::Dict{Tuple{Int,Int}, Vector{Int}}
     # Per physical line flow variables (line_index → hour vector) — for parallel lines
     power_flow_by_line::Union{Vector{Vector{VariableRef}}, Nothing}
-    voltage_angle::Array{VariableRef, 2}  # node × hour
+    # The DC flow's branches in service, for the bus voltage angles of a
+    # solved model (`add_dc_constraints!` sets it; nothing without a DC flow)
+    angle_network::Union{DCAngleNetwork, Nothing}
     # Transfer margin violation (from × to × hour)
     # Slack variable for transmission capacity violations
     transfer_margin::Union{Dict{Tuple{Int,Int}, Vector{VariableRef}}, Nothing}
@@ -1691,7 +1709,7 @@ function PowerSystemVariables(
     gen_output, gen_status, gen_startup, gen_shutdown,
     curtailment, fre_penetration_loss,
     bat_charge, bat_discharge, bat_soc,
-    pair_lines, voltage_angle,
+    pair_lines,
     reserve_static, reserve_dynamic, reserve_static_loss, reserve_dynamic_loss,
     load_shed,
     buses_of_gen, gens_at_bus, buses_of_bat, bats_at_bus;
@@ -1729,7 +1747,7 @@ function PowerSystemVariables(
         gen_output, gen_status, gen_startup, gen_shutdown,
         curtailment, fre_penetration_loss, co2_emissions,
         bat_charge, bat_discharge, bat_soc, bat_charge_status, soc_violation, bat_spillage,
-        pair_lines, power_flow_by_line, voltage_angle, transfer_margin,
+        pair_lines, power_flow_by_line, nothing, transfer_margin,
         reserve_static, reserve_dynamic, reserve_static_loss, reserve_dynamic_loss,
         load_shed,
         ev_charging, ev_v2g, ev_soc, ev_loss,

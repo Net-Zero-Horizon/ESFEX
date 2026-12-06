@@ -3512,6 +3512,125 @@ import Ipopt
             @test sum(res.load_shed[:, 2]) ≈ 0.0 atol = 0.01
         end
 
+        @testset "Kirchhoff's voltage law on cycles" begin
+            # The DC flow used to tie every branch's flow to the voltage
+            # angles of its two buses (pf = B (θ_i - θ_j), B up to 1e5 MW/rad
+            # beside a 1): rows that made HiGHS's interior point stall or not
+            # according to the scale of the costs. It is written on cycles,
+            # as PyPSA's, and the angles are computed from the flows.
+            lines = [(1, 2), (2, 3), (1, 3), (3, 4), (1, 2)]
+            cyc = ESFEX.kvl_cycle_basis(4, lines, trues(5))
+            @test length(cyc) == 5 - 4 + 1             # branches - buses + islands
+            # Any potential drops to zero around a cycle
+            θ0 = [0.3, -0.2, 0.7, 1.1]
+            drop(ℓ) = θ0[lines[ℓ][1]] - θ0[lines[ℓ][2]]
+            @test all(abs(sum(s * drop(ℓ) for (ℓ, s) in c)) < 1e-12 for c in cyc)
+            C = zeros(5, length(cyc))
+            for (k, c) in enumerate(cyc), (ℓ, s) in c
+                C[ℓ, k] = s
+            end
+            @test ESFEX.rank(C) == length(cyc)         # independent
+            # Two branches between the same buses are a cycle of the two
+            @test any(c -> sort(first.(c)) == [1, 5], cyc)
+            # A branch out of service is in no cycle (the triangle is open)
+            open3 = ESFEX.kvl_cycle_basis(4, lines, Bool[1, 1, 0, 1, 1])
+            @test length(open3) == 1 && all(ℓ != 3 for c in open3 for (ℓ, _) in c)
+            @test isempty(ESFEX.kvl_cycle_basis(4, [(1, 2), (3, 4)], trues(2)))
+
+            # Angles from flows: 0 at the slack bus in its island and at the
+            # lowest bus of any other
+            net = ESFEX.DCAngleNetwork([(1, 2), (3, 4)], [1000.0, 500.0], 2, [trues(2)], [1])
+            @test ESFEX.dc_voltage_angles(net, [[10.0], [5.0]], 4)[:, 1] ≈ [0.01, 0.0, 0.0, -0.01]
+
+            # Four buses: a triangle 1-2-3 with two branches between 1 and 2,
+            # and bus 4 behind bus 3. Cheap unit at bus 1, dear unit at bus 3,
+            # 90 MW of load at bus 3 and 20 MW at bus 4. Reactances 0.1 p.u.
+            # (0.2 for L34 and L12b), S_base 100 MVA.
+            H = 3
+            gen = mkgen("Gas", "Non-renewable", "Gas", [300.0, 0.0, 300.0, 0.0],
+                        [10.0, 0.0, 100.0, 0.0], ones(H, 4); nb = 4, H = H)
+            buses = [BusData(i, i, 220.0, 50.0, "AC", i == 1 ? "slack" : "PQ", "mixed", 1.0)
+                     for i in 1:4]
+            spec = [("L12", 1, 2, 100.0, 0.1), ("L23", 2, 3, 100.0, 0.1),
+                    ("L13", 1, 3, 40.0, 0.1), ("L34", 3, 4, 100.0, 0.2),
+                    ("L12b", 1, 2, 100.0, 0.2)]
+            tl = [TransmissionLineData(id, i, j, cap, x, 0.0, 0.0, 100.0, 220.0, 1, 50.0, "AC")
+                  for (id, i, j, cap, x) in spec]
+            conn = zeros(4, 4)
+            for (_, i, j, cap, _) in spec
+                conn[i, j] = conn[j, i] = cap
+            end
+            net4 = NetworkConfig(4, 4, buses, collect(1:4), conn, conn, 100.0, 0.4, 220.0, 0.6,
+                                 1, zeros(4), zeros(4), tl, TransformerData[],
+                                 ACDCConverterData[], FrequencyConverterData[], 0.1)
+            # L13 is out of service in step 2, L34 in step 3
+            input = PowerSystemInput(
+                name = "mesh", year = 2025, network = net4, generators = [gen],
+                batteries = BatteryConfig[], demand = repeat([0.0 0.0 90.0 20.0], H),
+                temporal = TemporalConfig(H, 1, H, 0, H, H, 1, 1, 1),
+                outage_masks = Dict{String, Any}("line" => Dict("L13" => [1.0, 0.0, 1.0],
+                                                                "L34" => [1.0, 1.0, 0.0])),
+                pwl_loss_segments = 0, mode = "economic_dispatch", verbose = false)
+            model, vars = create_power_system(input)
+            @test !any(v -> occursin("angle", name(v)), all_variables(model))
+            kvl = [c for c in all_constraints(model, AffExpr, ESFEX.MOI.EqualTo{Float64})
+                   if startswith(name(c), "kvl_")]
+            @test length(kvl) == 2 + 1 + 2      # cycles of each step's branches in service
+            ESFEX.set_silent(model)
+            optimize!(model)
+            @test string(termination_status(model)) == "OPTIMAL"
+            res = extract_solution(model, vars, input)
+            f = res.power_flow_by_line
+            flows(t) = [f[ℓ][t] for ℓ in 1:5]
+            # Step 1: L13 (40 MW) takes 62.5 % of what bus 1 sends, so bus 1
+            # sends 64 MW; the 24 MW through bus 2 split 2:1 on its two branches
+            @test flows(1) ≈ [16.0, 24.0, 40.0, 20.0, 8.0] atol = 1e-6
+            # Step 2: L13 is open, and the path through bus 2 is free to carry
+            # the 100 MW of L23 (its angle row at zero flow, θ1 = θ3, left
+            # nothing on that path)
+            @test flows(2) ≈ [200 / 3, 100.0, 0.0, 20.0, 100 / 3] atol = 1e-6
+            # Step 3: L34 is open, bus 4 is an island and sheds its 20 MW
+            @test flows(3) ≈ [16.0, 24.0, 40.0, 0.0, 8.0] atol = 1e-6
+            @test res.load_shed[:, 3] ≈ [0.0, 0.0, 0.0, 20.0] atol = 1e-6
+            @test sum(res.load_shed[:, 1:2]) ≈ 0.0 atol = 1e-6
+            # The angles: 0 at the slack bus, and every branch in service
+            # carries B (θ_i - θ_j)
+            θ = res.voltage_angle
+            @test θ[:, 1] ≈ [0.0, -0.016, -0.04, -0.08] atol = 1e-9
+            @test θ[:, 2] ≈ [0.0, -1 / 15, -1 / 6, -1 / 6 - 0.04] atol = 1e-9
+            @test θ[:, 3] ≈ [0.0, -0.016, -0.04, 0.0] atol = 1e-9
+            out = Dict(2 => 3, 3 => 4)          # step => the branch out of service
+            for t in 1:H, (ℓ, (id, i, j, _, x)) in enumerate(spec)
+                get(out, t, 0) == ℓ && continue
+                @test f[ℓ][t] ≈ 100.0 / x * (θ[i, t] - θ[j, t]) atol = 1e-6
+            end
+
+            # Two 60 MW circuits between the unit and 50 MW of load, one out
+            # of service in step 1: the other carries the load (it carried
+            # nothing, and the 50 MW were shed)
+            gen2 = mkgen("Gas", "Non-renewable", "Gas", [200.0, 0.0], [10.0, 10.0],
+                         ones(2, 2); nb = 2, H = 2)
+            pair = [TransmissionLineData(id, 1, 2, 60.0, 0.1, 0.0, 0.0, 100.0, 220.0, 1, 50.0, "AC")
+                    for id in ("La", "Lb")]
+            net2 = NetworkConfig(2, 2, buses[1:2], [1, 2], [0.0 120.0; 120.0 0.0],
+                                 [0.0 100.0; 100.0 0.0], 100.0, 0.4, 220.0, 0.6, 1,
+                                 [0.0, 0.0], [0.0, 0.0], pair, TransformerData[],
+                                 ACDCConverterData[], FrequencyConverterData[], 0.1)
+            input = PowerSystemInput(
+                name = "pair", year = 2025, network = net2, generators = [gen2],
+                batteries = BatteryConfig[], demand = [0.0 50.0; 0.0 50.0],
+                temporal = TemporalConfig(2, 1, 2, 0, 2, 2, 1, 1, 1),
+                outage_masks = Dict{String, Any}("line" => Dict("La" => [0.0, 1.0])),
+                pwl_loss_segments = 0, mode = "economic_dispatch", verbose = false)
+            model, vars = create_power_system(input)
+            ESFEX.set_silent(model)
+            optimize!(model)
+            res = extract_solution(model, vars, input)
+            @test sum(res.load_shed) ≈ 0.0 atol = 1e-6
+            @test res.power_flow_by_line[2] ≈ [50.0, 25.0] atol = 1e-6
+            @test res.power_flow_by_line[1] ≈ [0.0, 25.0] atol = 1e-6
+        end
+
         @testset "transmission N-1 sees every parallel line" begin
             # Two identical 60 MW circuits carry 100 MW. N-1 limits used to read
             # only the first circuit of a bus pair (against the pair's total

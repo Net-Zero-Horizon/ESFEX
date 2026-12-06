@@ -1085,14 +1085,193 @@ function loss_repair_bounds(model)
     return Dict{String, Float64}(string(k) => Float64(v) for (k, v) in pairs(nt))
 end
 
+# Kirchhoff's voltage law is scaled as PyPSA scales it: the reactance of the
+# branch on a 1 MVA base (its `x_pu_eff`; here reactance_pu / S_base) × 1e5
+const KVL_SCALE = 1.0e5
+
+# Reactance (p.u. on S_base) of branch ℓ as the flow uses it: a zero or
+# negative one (a virtual or copper-plate branch) counts as 0.01
+flow_reactance(t::TransmissionDC, ℓ::Int) =
+    t.line_reactances[ℓ] > 0.0 ? t.line_reactances[ℓ] : 0.01
+
+"""
+    branches_in_service(transmission, input, hours, expandable_lines)
+        -> (carries, patterns, step_pattern)
+
+The branches Kirchhoff's voltage law applies to. `carries[ℓ]`: branch ℓ can
+carry power at all, false for a negligible one (below 0.1 MW, electrically
+nothing, unless investment can expand it: a candidate corridor starts at
+0 MW), whose flow is fixed to 0. `patterns`: the distinct sets of branches in
+service (a BitVector over the branches), `step_pattern[t]` the one of step
+`t`. A branch is out of service in the steps where its scheduled outage
+factor is 0: an open branch carries nothing and does not tie its two ends.
+Left in the law with a flow of 0, it stopped every path parallel to it (of
+two circuits between the same buses, one out for maintenance, the other
+carried nothing). A derated branch (factor between 0 and 1) stays in service.
+"""
+function branches_in_service(transmission::TransmissionDC, input, hours::Int,
+                             expandable_lines::Set{Int})
+    n_line = length(transmission.lines)
+    carries = [transmission.line_capacities[ℓ] >= 0.1 || ℓ in expandable_lines
+               for ℓ in 1:n_line]
+    outages = Tuple{Int, Any}[]
+    for ℓ in 1:n_line
+        carries[ℓ] || continue
+        mask = branch_outage_mask(input, transmission.line_ids[ℓ])
+        mask === nothing || push!(outages, (ℓ, mask))
+    end
+    patterns = [BitVector(carries)]
+    step_pattern = ones(Int, hours)
+    isempty(outages) && return carries, patterns, step_pattern
+    pattern_of = Dict(patterns[1] => 1)
+    for t in 1:hours
+        in_service = BitVector(carries)
+        for (ℓ, mask) in outages
+            mask[t] > 0 || (in_service[ℓ] = false)
+        end
+        step_pattern[t] = get!(pattern_of, in_service) do
+            push!(patterns, in_service)
+            length(patterns)
+        end
+    end
+    return carries, patterns, step_pattern
+end
+
+"""
+    kvl_cycle_basis(n_bus, lines, in_service) -> Vector{Vector{Tuple{Int, Int}}}
+
+A cycle basis of the graph of the branches `in_service`. Each cycle is a list
+of `(branch, sign)`: `+1` when the cycle runs the branch from its first bus
+to its second, `-1` the other way.
+
+As PyPSA's `find_cycles`: the first branch of every bus pair makes a simple
+graph; its spanning forest (breadth first, one tree per island) leaves out
+one branch per independent cycle, which closes the cycle with the tree paths
+of its two ends. Every further branch of a bus pair (a parallel line, a
+transformer beside a line) is a cycle of two branches with the first one.
+"""
+function kvl_cycle_basis(n_bus::Int, lines::Vector{Tuple{Int, Int}},
+                         in_service::AbstractVector{Bool})
+    first_of_pair = Dict{Tuple{Int, Int}, Int}()
+    adj = [Tuple{Int, Int}[] for _ in 1:n_bus]      # (neighbour, branch)
+    simple = Int[]                                   # branches of the simple graph
+    parallel = Vector{Tuple{Int, Int}}[]
+    for (ℓ, (i, j)) in enumerate(lines)
+        in_service[ℓ] || continue
+        r = get!(first_of_pair, minmax(i, j), ℓ)
+        if r == ℓ
+            push!(adj[i], (j, ℓ))
+            push!(adj[j], (i, ℓ))
+            push!(simple, ℓ)
+        else
+            # Out by ℓ from i to j, back by the pair's first branch
+            push!(parallel, [(ℓ, 1), (r, lines[r] == (i, j) ? -1 : 1)])
+        end
+    end
+
+    parent = zeros(Int, n_bus)
+    parent_branch = zeros(Int, n_bus)
+    depth = fill(-1, n_bus)
+    in_tree = falses(length(lines))
+    for root in 1:n_bus
+        depth[root] >= 0 && continue
+        depth[root] = 0
+        queue = [root]
+        head = 1
+        while head <= length(queue)
+            u = queue[head]
+            head += 1
+            for (v, ℓ) in adj[u]
+                depth[v] >= 0 && continue
+                depth[v] = depth[u] + 1
+                parent[v] = u
+                parent_branch[v] = ℓ
+                in_tree[ℓ] = true
+                push!(queue, v)
+            end
+        end
+    end
+
+    # Branch ℓ taken from bus a to bus b
+    along(ℓ, a, b) = (ℓ, lines[ℓ] == (a, b) ? 1 : -1)
+    cycles = Vector{Tuple{Int, Int}}[]
+    for ℓ in simple
+        in_tree[ℓ] && continue
+        u, v = lines[ℓ]
+        # u → v by ℓ, v up to the common ancestor, then down to u
+        up = Tuple{Int, Int}[]
+        down = Tuple{Int, Int}[]
+        a, b = v, u
+        while a != b
+            if depth[a] >= depth[b]
+                push!(up, along(parent_branch[a], a, parent[a]))
+                a = parent[a]
+            else
+                push!(down, along(parent_branch[b], parent[b], b))
+                b = parent[b]
+            end
+        end
+        push!(cycles, vcat([(ℓ, 1)], up, reverse(down)))
+    end
+    return vcat(cycles, parallel)
+end
+
+"""
+    dc_voltage_angles(net::DCAngleNetwork, flows, n_bus) -> Matrix{Float64}
+
+Bus voltage angles (rad, bus × step) of a solved DC flow; `flows[ℓ]` holds
+the MW of branch ℓ at each step. Along a branch in service from bus i to bus
+j, `θ_j = θ_i - flow / susceptance`. Every island starts from 0 at its
+reference: the slack bus in its island, the lowest-numbered bus in any other
+(an isolated bus is an island). Kirchhoff's voltage law makes the angle of a
+bus the same along any path, so the spanning tree used does not matter.
+"""
+function dc_voltage_angles(net::DCAngleNetwork, flows::Vector{Vector{Float64}}, n_bus::Int)
+    θ = zeros(n_bus, length(net.step_pattern))
+    for (p, in_service) in enumerate(net.patterns)
+        steps = findall(==(p), net.step_pattern)
+        isempty(steps) && continue
+        adj = [Tuple{Int, Int}[] for _ in 1:n_bus]
+        for (ℓ, (i, j)) in enumerate(net.lines)
+            in_service[ℓ] || continue
+            push!(adj[i], (j, ℓ))
+            push!(adj[j], (i, ℓ))
+        end
+        # Spanning forest in visiting order: (bus, parent, branch, sign of
+        # the branch's flow in the angle drop from the parent)
+        seen = falses(n_bus)
+        order = Tuple{Int, Int, Int, Float64}[]
+        for root in vcat(net.slack, 1:n_bus)
+            seen[root] && continue
+            seen[root] = true
+            queue = [root]
+            head = 1
+            while head <= length(queue)
+                u = queue[head]
+                head += 1
+                for (v, ℓ) in adj[u]
+                    seen[v] && continue
+                    seen[v] = true
+                    push!(order, (v, u, ℓ, net.lines[ℓ][1] == u ? -1.0 : 1.0))
+                    push!(queue, v)
+                end
+            end
+        end
+        for t in steps, (v, u, ℓ, sgn) in order
+            θ[v, t] = θ[u, t] + sgn * flows[ℓ][t] / net.susceptance[ℓ]
+        end
+    end
+    return θ
+end
+
 """
     add_dc_constraints!(model, transmission::TransmissionDC, vars, input)
 
 Add DC power flow constraints to JuMP model.
 - KCL at each bus (power balance with transmission flows)
-- KVL for each independent cycle (Kirchhoff's Voltage Law)
-- Slack bus angle reference
-- Voltage angle limits (optional)
+- KVL around each independent cycle of the branches in service, as PyPSA
+  writes it (Hörsch et al. 2018): the model has no voltage angles, which
+  `dc_voltage_angles` computes from the flows of a solved model
 
 Power flow variables are created per physical line (supports parallel lines).
 Bus demand is derived from the parent node's demand scaled by demand_fraction.
@@ -1134,46 +1313,16 @@ function add_dc_constraints!(model, transmission::TransmissionDC,
 
     shift_net = demand_shift_net(vars)
 
-    # Detect connected components to handle disconnected networks.
-    # Each connected component needs its own angle reference (slack bus).
-    # Buses with NO lines are isolated → fix their angle to 0.
-    component_id = zeros(Int, n_bus)  # 0 = unvisited
-    component_count = 0
-    adj = [Set{Int}() for _ in 1:n_bus]
-    for (i, j) in transmission.lines
-        push!(adj[i], j)
-        push!(adj[j], i)
-    end
-    for start_bus in 1:n_bus
-        component_id[start_bus] != 0 && continue
-        component_count += 1
-        # BFS
-        queue = [start_bus]
-        component_id[start_bus] = component_count
-        head = 1
-        while head <= length(queue)
-            u = queue[head]; head += 1
-            for v in adj[u]
-                if component_id[v] == 0
-                    component_id[v] = component_count
-                    push!(queue, v)
-                end
-            end
-        end
-    end
-
-    # For each component, pick a reference bus (slack): use global slack
-    # for its component, first bus for all others.
-    slack_component = component_id[slack]
-    component_slack = Dict{Int, Int}()
-    for b in 1:n_bus
-        c = component_id[b]
-        if !haskey(component_slack, c)
-            component_slack[c] = b
-        end
-    end
-    # Override: global slack is the reference for its component
-    component_slack[slack_component] = slack
+    # Kirchhoff's voltage law holds on the branches in service at each step
+    # (`branches_in_service`), with one cycle basis per distinct set of them
+    s_base = input.network.s_base
+    carries, patterns, step_pattern =
+        branches_in_service(transmission, input, hours, expandable_lines)
+    pattern_cycles = [kvl_cycle_basis(n_bus, transmission.lines, p) for p in patterns]
+    kvl_x = [KVL_SCALE * flow_reactance(transmission, ℓ) / s_base for ℓ in 1:n_line]
+    vars.angle_network = DCAngleNetwork(transmission.lines,
+        [s_base / flow_reactance(transmission, ℓ) for ℓ in 1:n_line],
+        slack, patterns, step_pattern)
 
     # Every lossy line-step is registered for the exact-loss repair
     # (`optimize_exact_losses!`), each time step of this call as one group
@@ -1181,22 +1330,7 @@ function add_dc_constraints!(model, transmission::TransmissionDC,
     group0 = has_pwl ? loss_repair.n_groups : 0
     has_pwl && (loss_repair.n_groups += hours)
 
-    if component_count > 1
-        # @debug not @warn: this function runs at every rolling-horizon
-        # window setup. A multi-component network is a property of the
-        # topology, so the message would otherwise repeat identically
-        # 60+ windows × 25 years and drown the basic console. The
-        # per-component angle-reference fixup is deliberate and safe;
-        # the topology audit warns once at load time anyway.
-        @debug "Disconnected network: $(component_count) components detected. " *
-               "Adding per-component angle references."
-    end
     for t in 1:hours
-        # 1. Slack bus angle reference (one per connected component)
-        for (_, ref_bus) in component_slack
-            @constraint(model, vars.voltage_angle[ref_bus, t] == 0)
-        end
-
         # PWL loss: create direction decomposition + segment variables for each line
         if has_pwl
             for ℓ in 1:n_line
@@ -1464,42 +1598,29 @@ function add_dc_constraints!(model, transmission::TransmissionDC,
         # demand. The zero-demand case this block used to handle separately
         # is that same bound evaluated at 0, so it is no longer repeated here.
 
-        # 3. Flow-angle coupling (standard DCOPF: pf_MW = S_base/x_pu × Δθ)
-        # This replaces the cycle-based KVL formulation and correctly handles
-        # parallel lines (each line independently linked to bus angles).
-        # S_base converts per-unit susceptance to MW/radian.
-        s_base = input.network.s_base
-        for (ℓ, (i, j)) in enumerate(transmission.lines)
-            cap_ℓ = transmission.line_capacities[ℓ]
-            # Lines with negligible capacity add constraints without meaningful
-            # power transfer and worsen LP conditioning. Fix their flow to 0,
-            # unless investment can expand them (a candidate corridor starts at 0 MW).
-            if cap_ℓ < 0.1 && !(ℓ in expandable_lines)  # < 0.1 MW is electrically negligible
-                @constraint(model, pf_by_line[ℓ][t] == 0,
-                    base_name = "flow_zero_$(ℓ)_$(t)")
-                continue
-            end
-            x_ℓ = transmission.line_reactances[ℓ]
-            # Guard against zero/negative reactance (e.g. virtual/copper-plate lines)
-            if x_ℓ <= 0.0
-                x_ℓ = 0.01  # Default minimum reactance (p.u.)
-            end
-            b_line = s_base / x_ℓ  # MW/radian (physical susceptance)
+        # 3. Kirchhoff's voltage law: around every cycle of the branches in
+        # service, the flows weighted by the reactances add up to zero (the
+        # voltage angle is the same along any path between two buses)
+        for (c, cycle) in enumerate(pattern_cycles[step_pattern[t]])
             @constraint(model,
-                pf_by_line[ℓ][t] == b_line * (vars.voltage_angle[i, t] - vars.voltage_angle[j, t]),
-                base_name = "flow_angle_$(ℓ)_$(t)")
+                sum(sgn * kvl_x[ℓ] * pf_by_line[ℓ][t] for (ℓ, sgn) in cycle) == 0,
+                base_name = "kvl_$(c)_$(t)")
+        end
+        # A branch of negligible capacity adds rows without meaningful
+        # transfer: its flow is fixed to 0, unless investment can expand it
+        # (a candidate corridor starts at 0 MW)
+        for ℓ in 1:n_line
+            carries[ℓ] && continue
+            @constraint(model, pf_by_line[ℓ][t] == 0,
+                base_name = "flow_zero_$(ℓ)_$(t)")
         end
 
-        # NOTE: DC voltage-angle-difference limits were removed.  In this DC
-        # formulation `pf = b_line·Δθ` with b_line capped (numerical
-        # conditioning), so a |Δθ| ≤ max_angle constraint imposes the
-        # NON-PHYSICAL bound pf ≤ b_line·max_angle — far below the branch
-        # thermal rating — stranding generation and forcing spurious load
-        # shed.  DC flows are limited physically by the explicit
-        # pf ≤ line_capacity constraints; the ±π reference bound on
-        # voltage_angle keeps the formulation well-posed.  Voltage-angle /
-        # stability limits remain available and physically correct in the
-        # ACOPF formulations (transmission_acopf.jl, gated by
+        # NOTE: the DC model has no limit on the angle difference across a
+        # branch. With flow = (S_base / x) Δθ such a limit caps the flow far
+        # below the thermal rating of many branches, strands generation and
+        # forces load shedding. The flows are limited by the capacities
+        # (`add_line_capacity_constraints!`); angle and stability limits
+        # belong to the ACOPF formulations (transmission_acopf.jl, gated by
         # max_angle_diff_rad < π).
     end
 end
@@ -1512,16 +1633,27 @@ transformer (name) `id` at step `t`, from `input.outage_masks`. Lightweight
 NamedTuple inputs (master problem) carry no masks: always 1.0.
 """
 function branch_outage_factor(input, id::AbstractString, t::Int)
-    isempty(id) && return 1.0
+    mask = branch_outage_mask(input, id)
+    return mask === nothing ? 1.0 : mask[t]
+end
+
+"""
+    branch_outage_mask(input, id)
+
+The scheduled-outage factors of the line or transformer `id` over the steps
+(see `branch_outage_factor`), or `nothing` when it has no outage scheduled.
+"""
+function branch_outage_mask(input, id::AbstractString)
+    isempty(id) && return nothing
     masks = hasproperty(input, :outage_masks) ? input.outage_masks : nothing
-    masks === nothing && return 1.0
+    masks === nothing && return nothing
     for kind in ("line", "transformer")
         m = get(masks, kind, nothing)
         if m !== nothing && haskey(m, id)
-            return m[id][t]
+            return m[id]
         end
     end
-    return 1.0
+    return nothing
 end
 
 """

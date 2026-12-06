@@ -272,7 +272,7 @@ class YearResults:
 | Field | Type | Shape | Description |
 |-------|------|-------|-------------|
 | `power_flow` | `Optional[dict]` | `{(from_bus, to_bus): array}` | Line power flows (MW), keyed by operational bus pair (not aggregated to nodes); parallel lines and transformers between the same two buses are summed |
-| `voltage_angle` | `Optional[np.ndarray]` | `(node, hour)` | Voltage angles (rad) |
+| `voltage_angle` | `Optional[np.ndarray]` | `(node, hour)` | Voltage angles (rad), computed from the DC flows; the AC formulation's own angles in the polar and rectangular ACOPF modes |
 | `voltage_magnitude` | `Optional[np.ndarray]` | `(bus, hour)` | Voltage magnitude (p.u.), ACOPF modes only |
 | `reactive_generation` | `Optional[np.ndarray]` | `(gen, bus, hour)` | Reactive power (MVAr), ACOPF modes only |
 | `transfer_investment` | `Optional[dict]` | `{(from,to): float}` | Transmission investment (MW) |

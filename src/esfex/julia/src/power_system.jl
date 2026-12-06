@@ -383,9 +383,6 @@ function build_variables!(model, input::PowerSystemInput)
     # which also fills the bus pair → lines map
     pair_lines = Dict{Tuple{Int,Int}, Vector{Int}}()
 
-    # Voltage angles (bus × hour), bounded to [-π, π] rad
-    @variable(model, -π <= voltage_angle[1:n_bus, 1:hours] <= π)
-
     # Transfer margin violation (from × to × hour)
     # Slack variable for transmission capacity violations with penalty.
     # Only create when DC-OPF is NOT active — when DC-OPF handles line flows,
@@ -567,7 +564,7 @@ function build_variables!(model, input::PowerSystemInput)
         gen_output, gen_status, gen_startup, gen_shutdown,
         curtailment, fre_penetration_loss,
         bat_charge, bat_discharge, bat_soc,
-        pair_lines, voltage_angle,
+        pair_lines,
         reserve_static, reserve_dynamic, reserve_static_loss, reserve_dynamic_loss,
         load_shed,
         buses_of_gen, gens_at_bus, buses_of_bat, bats_at_bus;
@@ -4094,7 +4091,7 @@ function extract_solution(model, vars::PowerSystemVariables, input::PowerSystemI
             co2_em[b, :] = co2_node[b2n[b], :] ./ max(buses_per_node[b2n[b]], 1)
         end
 
-        v_angle = value.(vars.voltage_angle)
+        v_angle = zeros(n_bus, hours)     # filled from the flows below
 
         res_static_node = value.(vars.reserve_static)
         res_dynamic_node = node_hour_values(vars.reserve_dynamic, n_node, hours)
@@ -4190,6 +4187,12 @@ function extract_solution(model, vars::PowerSystemVariables, input::PowerSystemI
     pf_by_line = nothing
     if has_values(model) && vars.power_flow_by_line !== nothing
         pf_by_line = [value.(pf_var) for pf_var in vars.power_flow_by_line]
+    end
+
+    # Bus voltage angles of the DC flow, from its flows (it has no angle
+    # variables)
+    if pf_by_line !== nothing && vars.angle_network !== nothing
+        v_angle = dc_voltage_angles(vars.angle_network, pf_by_line, size(v_angle, 1))
     end
 
     # Bus-pair flows: sum of every branch between the pair (parallel lines)
@@ -4402,7 +4405,9 @@ function extract_solution(model, vars::PowerSystemVariables, input::PowerSystemI
     qgen_out = nothing
     if vars.acopf_vars !== nothing
         n_bus = input.network.num_buses
-        vm_out, _ = extract_acopf_voltages(vars.acopf_vars, n_bus, hours)
+        # The AC formulation's own angles (the polar and rectangular ones;
+        # 0 in the W-space relaxations, which do not determine them)
+        vm_out, v_angle = extract_acopf_voltages(vars.acopf_vars, n_bus, hours)
         qgen_out = extract_acopf_reactive_gen(vars.acopf_vars, n_gen, n_bus, hours)
     end
 

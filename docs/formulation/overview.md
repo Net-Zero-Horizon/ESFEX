@@ -85,7 +85,7 @@ Investment costs are determined by the Master Problem. Operational and penalty c
 | \(C_{i,t}\) | MW | Dispatch | Renewable curtailment (per node) |
 | \(L_{n,t}\) | MW | Dispatch | Load shedding (unserved demand, per bus, at most the bus demand) |
 | \(f_{\ell,t}\) | MW | DC Flow | Transmission line power flow |
-| \(\theta_{n,t}\) | rad | DC Flow | Bus voltage angle |
+| \(\theta_{n,t}\) | rad | DC Flow | Bus voltage angle (a result, computed from the flows) |
 | \(I^{tech}_{y,k,n}\) | MW | Expansion | Technology capacity investment |
 | \(X_{y,g,n}\) | MW | Expansion | Life extension of an existing generator past its lifetime |
 | \(I^{bat,P}_{y,k,n}\) | MW | Expansion | Battery-technology power investment |

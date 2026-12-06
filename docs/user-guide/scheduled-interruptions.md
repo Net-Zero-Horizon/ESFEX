@@ -114,8 +114,8 @@ systems:
 | --- | --- | --- | --- |
 | `generator` | yes | Generator unit key (optionally with `node`) | Multiplies the generator's availability at the window's node, or at every node, which caps its output. Works for dispatchable units too |
 | `battery` | yes | Battery unit key | Scales the charge and discharge power limits of the whole battery |
-| `line` | yes | `line_id` of the transmission line | Scales the line's flow limit in both directions |
-| `transformer` | yes | Transformer name | Scales the transformer's flow limit |
+| `line` | yes | `line_id` of the transmission line | Scales the line's flow limit in both directions. At availability 0 the line is open: the flows on the paths around it no longer count its reactance |
+| `transformer` | yes | Transformer name | Scales the transformer's flow limit; open at availability 0, like a line |
 | `acdc_converter` | yes | Converter name | Scales the rated power |
 | `freq_converter` | yes | Converter name | Scales the rated power |
 | `fuel_source` | no | Fuel name | Primary-energy supply disruption (see below) |

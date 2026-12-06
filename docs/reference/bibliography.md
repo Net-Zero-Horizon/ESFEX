@@ -11,6 +11,8 @@ This section provides the full bibliography for the ESFEX documentation. Referen
 
 <a id="ref43"></a>**[43]** Guler T, Gross G, Liu M. Generalized Line Outage Distribution Factors. *IEEE Transactions on Power Systems* 2007;22(2):879–881. [doi:10.1109/TPWRS.2007.894867](https://doi.org/10.1109/TPWRS.2007.894867)
 
+<a id="ref87"></a>**[87]** Hörsch J, Ronellenfitsch H, Witthaut D, Brown T. Linear optimal power flow using cycle flows. *Electric Power Systems Research* 2018;158:126–135. [doi:10.1016/j.epsr.2017.12.034](https://doi.org/10.1016/j.epsr.2017.12.034)
+
 ## Optimal Power Flow
 
 <a id="ref2"></a>**[2]** Jabr RA. Radial Distribution Load Flow Using Conic Programming. *IEEE Transactions on Power Systems* 2006;21(3):1458–1459. [doi:10.1109/TPWRS.2006.879234](https://doi.org/10.1109/TPWRS.2006.879234)
