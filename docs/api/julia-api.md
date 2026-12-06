@@ -49,7 +49,7 @@ struct PowerSystemInput
     demand::Matrix{Float64}                    # (hours x buses) in MW
     sectoral_demand::Dict{String, Matrix{Float64}}
     temporal::TemporalConfig
-    # Penalty coefficients (monetary values in M$, see COST_SCALE)
+    # Penalty coefficients ($, as every monetary value)
     loss_of_load_penalty::Float64              # per MW of unserved energy
     loss_of_reserve_static::Float64            # per MW of static reserve shortfall
     loss_of_reserve_dynamic::Float64           # per MW of dynamic reserve shortfall
@@ -351,7 +351,7 @@ end
 | `extract_solution` | `(model, vars, input; committed=nothing) -> PowerSystemResult` | Extract all variable values into a structured result. With `committed` (from `committed_steps`), the objective, scalar totals and cost breakdown cover only a rolling window's kept steps. |
 | `committed_steps` | `(ps_vars, hours, keep; pe_vars, pe_temporal) -> CommittedSteps` | Share of each variable in a window's first `keep` steps (1 / 0 per step, period share for primary-energy periods, `keep / hours` for variables without a step). `committed_value(cs, expr)` values a solved expression over those steps. |
 | `add_operating_budget!` | `(model, budget; committed=nothing) -> VariableRef` | COST-1: the window's operating spending (`OPERATING_BUDGET_COSTS`: fuel, maintenance, fixed O&M, primary-energy fuel bought and transported), over the committed steps with `committed` (`committed_expression`), at most `budget` (solver units) plus the excess `operating_budget_excess`, priced at `OPERATING_BUDGET_PENALTY` (1000) per unit. Call it after the objective is complete; the excess and its penalty go to the cost breakdown. |
-| `recover_uc_duals_via_copy` | `(model, vars, input) -> Union{Matrix, Nothing}` | UC only: on a copy of the solved model, fix the commitment binaries to their rounded values and re-solve as an LP so balance duals (prices) exist; returns the `[bus x hour]` price matrix in M$/MWh, or `nothing`. The model itself is not changed. Used by `PowerSystemAdapter`. |
+| `recover_uc_duals_via_copy` | `(model, vars, input) -> Union{Matrix, Nothing}` | UC only: on a copy of the solved model, fix the commitment binaries to their rounded values and re-solve as an LP so balance duals (prices) exist; returns the `[bus x hour]` price matrix in $/MWh, or `nothing`. The model itself is not changed. Used by `PowerSystemAdapter`. |
 | `compute_n1_security_cost!` | `(model, input) -> Float64` | Re-solve a copy of the solved model with the N-1 slacks free of charge and store objective(with) − objective(without) in `model.ext[:n1_security_cost]`, which `extract_solution` reports as `n1_security_cost` (solver cost units); the re-solve's solution is kept in `model.ext[:n1_security_resolve]` so that, with `committed`, both objectives are valued over the committed steps (`n1_security_cost(model, committed)`). Used by `PowerSystemAdapter` when `n1_security.compute_security_cost` is on. |
 
 ### Master Problem (Capacity Expansion)

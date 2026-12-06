@@ -114,12 +114,16 @@ def test_master_investments_on_a_reduced_network_keep_their_bus(tmp_path, mode):
     # 60 MW of load, 50 MW of diesel that may retire: gas on bus_b (index 2)
     gas_y1 = sol["investments"][y1].get("tech_investment_power_0_2", 0.0)
     assert gas_y1 > 10.0
-    assert not any(k.startswith("tech_investment_power_0_") and not k.endswith("_2")
-                   for y in (y1, y2) for k in sol["investments"][y])
+    # Nothing on the pruned leaf bus_x; bus_a takes at most what its 1 MW
+    # line to bus_b carries (year 2's top-up costs the same there)
+    for y in (y1, y2):
+        assert sol["investments"][y].get("tech_investment_power_0_0", 0.0) == 0.0
+        assert sol["investments"][y].get("tech_investment_power_0_1", 0.0) <= 1.0 + 1e-6
     caps = sol["cumulative_capacities"][y1]["tech"][1]
     assert list(caps[:2]) == [0.0, 0.0] and caps[2] == pytest.approx(gas_y1)
     # Year 2 tops up the 0.5 %/year degradation; it does not build again
-    gas_y2 = sol["investments"][y2].get("tech_investment_power_0_2", 0.0)
+    gas_y2 = sum(v for k, v in sol["investments"][y2].items()
+                 if k.startswith("tech_investment_power_0_"))
     assert gas_y2 < 0.05 * gas_y1
     # The dispatch's unit sits on bus_b
     units = orch._build_config_from_cumulative({}, sol["cumulative_capacities"][y1])

@@ -2044,10 +2044,10 @@ function curtailment_year_sums(year::CurtailmentYear)
 end
 
 """
-Floor of the price (M\$ per MWh/year, i.e. 10⁴ \$/MWh) of curtailment above
-a master's annual curtailment limit (`curtailment_excess_penalty`).
+Floor of the price (\$ per MWh/year) of curtailment above a master's annual
+curtailment limit (`curtailment_excess_penalty`).
 """
-const CURTAILMENT_EXCESS_PENALTY = 1.0e-2
+const CURTAILMENT_EXCESS_PENALTY = 1.0e4
 
 """
 How many times the dearest per-MWh price the curtailment excess must beat
@@ -2059,7 +2059,7 @@ const CURTAILMENT_EXCESS_FACTOR = 100.0
 """
     curtailment_excess_penalty(input) -> Float64
 
-Price (M\$ per MWh/year) of curtailment above a master's annual curtailment
+Price (\$ per MWh/year) of curtailment above a master's annual curtailment
 limit (`add_curtailment_limit!`): `CURTAILMENT_EXCESS_PENALTY` (10⁴ \$/MWh),
 and at least `CURTAILMENT_EXCESS_FACTOR` × the RE shortfall price
 (`re_shortfall_penalty`) and the curtailment cost, with a stochastic
@@ -2120,7 +2120,7 @@ end
 # A system-year's curtailment above its limit (`add_curtailment_limit!`):
 # scenario (0 outside a stochastic master), system name, year, the limit's
 # ratio, the excess (MWh/year), the renewable generation (MWh/year / smax)
-# and the excess's price (M$/MWh, curtailment_excess_penalty)
+# and the excess's price ($/MWh, curtailment_excess_penalty)
 struct CurtailmentExcess
     scenario::Int
     system::String
@@ -2140,7 +2140,7 @@ Curtailment above the annual limit in a solved master
 system and year whose excess passes the limit's tolerance
 (`curtailment_tolerance` of its renewable generation), the system's name,
 the year, the limit's ratio, the excess and the renewable generation
-(MWh/year), and the excess's price (M\$/MWh, `curtailment_excess_penalty`).
+(MWh/year), and the excess's price (\$/MWh, `curtailment_excess_penalty`).
 """
 function curtailment_excess(model::Model)
     out = NamedTuple{(:scenario, :system, :year, :ratio, :excess_mwh, :re_mwh, :price),
@@ -2187,7 +2187,7 @@ function warn_curtailment_excess(model::Model)
               "$(round(e.excess_mwh / 1e3; sigdigits = 4)) GWh/yr above its annual " *
               "curtailment limit (max_curtailment_ratio = $(e.ratio) of " *
               "$(round(e.re_mwh / 1e3; sigdigits = 4)) GWh/yr of renewable " *
-              "generation), at $(round(Int, e.price * 1e6)) \$/MWh: " *
+              "generation), at $(round(Int, e.price)) \$/MWh: " *
               "the plan could not keep within it"
     end
     return
@@ -2220,10 +2220,10 @@ end
 Price of a MWh of renewable energy missing from an RE target: the
 configured `fre_penetration_loss_penalty` (`penalties.fre_penetration_loss`,
 a stochastic scenario's × `penalty_fre_penetration`), or the dispatch's
-default of 100 \$/MWh (1e-4 in the master's M\$) when it is not positive.
+default of 100 \$/MWh when it is not positive.
 """
 re_shortfall_penalty(input::MasterProblemInput) =
-    input.fre_penetration_loss_penalty > 0 ? input.fre_penetration_loss_penalty : 1e-4
+    input.fre_penetration_loss_penalty > 0 ? input.fre_penetration_loss_penalty : 100.0
 
 """
     re_cap_penalty(input) -> Float64
@@ -6512,8 +6512,8 @@ function solve_with_npv_iteration(
             "curtails $(round(excess / 1e3; sigdigits = 4)) GWh/yr above the annual " *
             "curtailment limit (the plan before: $(round(prev_excess / 1e3; sigdigits = 4)))"
         elseif previous !== nothing && cost_grew(prev_cost, result.objective)
-            "raises the plan's total cost to $(round(result.objective; sigdigits = 8)) M\$ " *
-            "(the plan before: $(round(prev_cost; sigdigits = 8)) M\$)"
+            "raises the plan's total cost to \$$(round(result.objective; sigdigits = 8)) " *
+            "(the plan before: \$$(round(prev_cost; sigdigits = 8)))"
         else
             nothing
         end
@@ -6601,7 +6601,7 @@ function diagnose_infeasibility(
 
         for y_idx in 1:num_years
             budget_slack_val = value(vars.slack_budget[y_idx])
-            if budget_slack_val > 1e-6
+            if budget_slack_val > 1.0   # \$: below a dollar is the solver's tolerance
                 total_budget_slack += budget_slack_val
                 violations["budget_y$(y_idx)"] = budget_slack_val
             end
@@ -6649,6 +6649,7 @@ function log_solution_summary(
     n_gen = length(input.generators)
     n_bat = length(input.batteries)
     system_name = input.system_name
+    musd(x) = round(x / 1e6, digits = 2)   # \$ shown in millions ("\$X M")
 
     push!(lines, "=" ^ 100)
     push!(lines, "MASTER PROBLEM SOLUTION SUMMARY - SYSTEM: $(uppercase(system_name))")
@@ -6659,7 +6660,7 @@ function log_solution_summary(
     # ==========================================================================
     push!(lines, "\n[STATUS - $(system_name)]")
     push!(lines, "  Termination Status: $(result.status)")
-    push!(lines, "  Total Objective (NPV): \$$(round(result.objective, digits=2)) M")
+    push!(lines, "  Total Objective (NPV): \$$(musd(result.objective)) M")
     push!(lines, "  Solve Time: $(round(result.solve_time, digits=1)) s")
 
     # ==========================================================================
@@ -6845,8 +6846,8 @@ function log_solution_summary(
     for y_idx in 1:num_years
         year = input.years[y_idx]
         total_inv = result.total_investment_by_year[y_idx]
-        push!(lines, "\n  Year $(year): Total Investment = \$$(round(total_inv, digits=2)) M " *
-                     "(overnight; annuities paid this year: \$$(round(annuities[y_idx], digits=2)) M)")
+        push!(lines, "\n  Year $(year): Total Investment = \$$(musd(total_inv)) M " *
+                     "(overnight; annuities paid this year: \$$(musd(annuities[y_idx])) M)")
 
         # Collect all technologies with investments this year
         tech_names = String[]
@@ -6951,7 +6952,7 @@ function log_solution_summary(
         discount_factor = 1.0 / ((1.0 + input.discount_rate) ^ (y_idx - 1))
         discounted = op_cost * discount_factor
         cumulative_npv += discounted + annuities[y_idx] * discount_factor
-        push!(lines, "  $(rpad(year, 6))  \$$(rpad(round(op_cost, digits=2), 18))M  \$$(round(cumulative_npv, digits=2))M")
+        push!(lines, "  $(rpad(year, 6))  \$$(rpad(musd(op_cost), 18))M  \$$(musd(cumulative_npv))M")
     end
 
     # ==========================================================================
@@ -7142,10 +7143,10 @@ function log_solution_summary(
     push!(lines, "-" ^ 100)
     total_investment = sum(result.total_investment_by_year)
     total_operational = sum(result.total_operational_cost_by_year)
-    push!(lines, "  Total Investment (undiscounted, overnight): \$$(round(total_investment, digits=2)) M")
-    push!(lines, "  Total Investment Annuities (undiscounted): \$$(round(sum(annuities), digits=2)) M")
-    push!(lines, "  Total Operational (undiscounted): \$$(round(total_operational, digits=2)) M")
-    push!(lines, "  NPV Objective: \$$(round(result.objective, digits=2)) M")
+    push!(lines, "  Total Investment (undiscounted, overnight): \$$(musd(total_investment)) M")
+    push!(lines, "  Total Investment Annuities (undiscounted): \$$(musd(sum(annuities))) M")
+    push!(lines, "  Total Operational (undiscounted): \$$(musd(total_operational)) M")
+    push!(lines, "  NPV Objective: \$$(musd(result.objective)) M")
 
     # Discounted investment annuities + operating cost; the rest of the
     # objective is the annual cost of the assets in service (fixed O&M, life
@@ -7155,8 +7156,8 @@ function log_solution_summary(
         df = 1.0 / ((1.0 + input.discount_rate) ^ (y_idx - 1))
         calculated_npv += (annuities[y_idx] + result.total_operational_cost_by_year[y_idx]) * df
     end
-    push!(lines, "  NPV of investment + operation: \$$(round(calculated_npv, digits=2)) M")
-    push!(lines, "  Asset costs and slack penalties (NPV): \$$(round(result.objective - calculated_npv, digits=2)) M")
+    push!(lines, "  NPV of investment + operation: \$$(musd(calculated_npv)) M")
+    push!(lines, "  Asset costs and slack penalties (NPV): \$$(musd(result.objective - calculated_npv)) M")
 
     push!(lines, "\n" * "=" ^ 100)
     push!(lines, "END OF SOLUTION SUMMARY FOR SYSTEM: $(uppercase(system_name))")

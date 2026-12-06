@@ -831,8 +831,8 @@ function build_objective!(model, vars::PowerSystemVariables, input::PowerSystemI
     fre_penalty = if input.fre_penetration_penalty > 0
         input.fre_penetration_penalty
     else
-        @warn "fre_penetration_penalty not configured, using default 1e-4 M\$/MWh (= 100 \$/MWh)"
-        1e-4
+        @warn "fre_penetration_penalty not configured, using default 100 \$/MWh"
+        100.0
     end
     # fre_penetration_loss is the RE-target slack (MW); see the
     # re_penetration_target constraint. Charged at the plain per-MWh penalty
@@ -3528,8 +3528,8 @@ Price of each \$ a dispatch window spends above its operating budget
 with variable cost c costs c × 1001, so shedding the load (at VOLL) is
 cheaper for every unit with c > VOLL / 1001, i.e. above 1 \$/MWh at a VOLL of
 1000 \$/MWh: fuel the budget cannot pay for becomes unserved energy, as a
-fuel shortage would. A ratio, so the cost scaling (M\$) leaves it as it is;
-any higher would only widen the objective's coefficient range.
+fuel shortage would. A ratio, independent of the money unit; any higher
+would only widen the objective's coefficient range.
 """
 const OPERATING_BUDGET_PENALTY = 1000.0
 

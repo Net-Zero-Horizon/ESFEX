@@ -12,8 +12,8 @@ aggregates and a few named rows cross to Python: never one record per row.
 
 Duals are reported as the cost of tightening the constraint by one unit of
 its right-hand side (for an equality row, of raising it): `-shadow_price`
-of an inequality, ≥ 0 when it binds. Money is in \$ (the master's M\$ ×
-`DIAG_MONEY`); a row tagged with a year (`_y{y}` in its name) is in that
+of an inequality, ≥ 0 when it binds. Money is in \$; a row tagged with a
+year (`_y{y}` in its name) is in that
 year's own money: the objective's discount factor `(1 + r)^-(y-1)` is taken
 off. A row paired with a slack (RE target and growth cap, curtailment cap,
 budget, adequacy, CO2 budget) is measured per unit of its slack, so a
@@ -24,9 +24,6 @@ using JuMP: all_constraints, list_of_constraint_types, name, dual, has_duals
 using JuMP: normalized_coefficient, objective_sense, coefficient
 using JuMP: has_values, result_count, VariableRef, objective_function
 
-"""\$ per unit of the master's costs (M\$)."""
-const DIAG_MONEY = 1.0e6
-
 """
 A constraint family: rows whose base name starts with `prefix`. `id` is the
 family's machine name (one id may gather several prefixes, e.g. a build
@@ -35,8 +32,7 @@ family, `units` the unit of its dual, `kind` one of "policy",
 "build_limit", "operation" and "structural" (definitions and dynamics:
 always tight, left out of the top rows and the digest), `slack` the base
 name of the row's own slack variable (`""` without one: the row's suffix
-after `prefix` names it) and `money_row` true for a row in money (its dual
-is \$ per \$).
+after `prefix` names it).
 """
 struct ConstraintFamily
     prefix::String
@@ -46,11 +42,10 @@ struct ConstraintFamily
     units::String
     kind::String
     slack::String
-    money_row::Bool
 end
 
-CF(prefix, id, code, label, units, kind; slack = "", money_row = false) =
-    ConstraintFamily(prefix, id, code, label, units, kind, slack, money_row)
+CF(prefix, id, code, label, units, kind; slack = "") =
+    ConstraintFamily(prefix, id, code, label, units, kind, slack)
 
 """
 The master's constraint families (rows), longest prefix first. Rows of
@@ -66,7 +61,7 @@ const CONSTRAINT_FAMILIES = sort!([
     CF("max_curtailment", "curtailment_cap", "CURT-1", "Curtailment cap", "\$/MWh", "policy";
        slack = "curtailment_excess"),
     CF("budget_y", "budget", "BUD-1", "Annual budget", "\$/\$", "policy";
-       slack = "slack_budget_y", money_row = true),
+       slack = "slack_budget_y"),
     CF("cap_adequacy", "adequacy", "CAP-1", "Capacity adequacy (reserve margin)", "\$/MW",
        "policy"; slack = "slack_cap"),
     CF("cap_import_max", "adequacy_import", "CAP-3", "Adequacy import limit", "\$/MW", "policy"),
@@ -346,8 +341,7 @@ function master_diagnostics(model::Model, vars::MasterProblemVariables,
     stats = Dict{Tuple{Int, String}, FamilyStats}()
     function record!(f::ConstraintFamily, y::Int, nm::String, d::Float64, tight::Bool)
         st = get!(() -> FamilyStats(f.id == "budget" ? CF(f.prefix, f.id, f.code, budget_label,
-                                                          f.units, f.kind; slack = f.slack,
-                                                          money_row = true) : f),
+                                                          f.units, f.kind; slack = f.slack) : f),
                   stats, (y, f.id))
         st.count_total += 1
         a = abs(d)
@@ -386,7 +380,7 @@ function master_diagnostics(model::Model, vars::MasterProblemVariables,
                     coef != 0 && (t *= abs(coef))
                 end
             end
-            t *= (f.money_row ? 1.0 : DIAG_MONEY) / df(y)
+            t /= df(y)
             tight = false
             if values_ok && sense != 0
                 rhs = MOI.constant(MOI.get(model, MOI.ConstraintSet(), c))
@@ -441,19 +435,20 @@ function master_paid_slacks(model::Model, vars::MasterProblemVariables,
     aff = obj isa JuMP.GenericQuadExpr ? obj.aff : obj
     df(y) = 1 <= y <= num_years ? (1.0 + input.discount_rate)^-(y - 1) : 1.0
     out = master_slack_row[]
-    # Annual slacks: one row each; `scale` turns the value into its unit
-    function annual!(v::VariableRef, y::Int, family, label, units; scale = 1.0)
+    # Annual slacks: one row each, paid above `floor` (in the slack's unit)
+    function annual!(v::VariableRef, y::Int, family, label, units; floor = tol)
         x = JuMP.value(v)
-        x > tol || return
-        cost = coefficient(aff, v) * x * DIAG_MONEY / df(y)
-        val = x * scale
+        x > floor || return
+        cost = coefficient(aff, v) * x / df(y)
         push!(out, (year = num_years == 1 ? 1 : y, name = name(v), family = family,
-                    label = label, value = val, value_units = units,
-                    unit_cost = cost / val, cost = cost, count = 1))
+                    label = label, value = x, value_units = units,
+                    unit_cost = cost / x, cost = cost, count = 1))
         return
     end
     for (y, v) in vars.slack_budget
-        annual!(v, y, "budget", "Budget overrun", "\$"; scale = DIAG_MONEY)
+        # A budget is billions of dollars: less than a dollar over it is the
+        # solver's tolerance, not an overrun
+        annual!(v, y, "budget", "Budget overrun", "\$"; floor = max(tol, 1.0))
     end
     for ((y, _), v) in vars.slack_capacity
         annual!(v, y, "adequacy", "Capacity adequacy shortfall", "MW")
@@ -482,7 +477,7 @@ function master_paid_slacks(model::Model, vars::MasterProblemVariables,
             x = JuMP.value(v)
             x > tol || continue
             a[1] += x * scale
-            a[2] += coefficient(aff, v) * x * DIAG_MONEY / df(y)
+            a[2] += coefficient(aff, v) * x / df(y)
             a[3] += 1
         end
         return

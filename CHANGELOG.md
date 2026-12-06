@@ -27,6 +27,23 @@ Per-release notes are also published on the
 
 ### Changed
 
+- **The models work in $, as PyPSA's.** The bridge used to divide every
+  monetary value by 10⁶ on its way into Julia, so the models worked in M$
+  ($/MWh × 10⁻⁶), and multiply the results back. With M$ a fuel cost is
+  3·10⁻⁵ and a penalty 10⁻², below HiGHS's "excessively small costs"
+  threshold (10⁻⁴), and its interior point then stops with status Unknown on
+  problems it solves at the $ scale. The models now take the user's values
+  in $/MWh, $/MW and $ unchanged, as PyPSA does; GenX's alternative
+  (thousands of $) made HiGHS's interior point five times slower on a week
+  of Cuba. Nothing changes for the user: inputs and results stay in $. The
+  Julia defaults keep their value in $ (VOLL 10,000 $/MWh in the dispatch,
+  curtailment 20 $/MWh, …), and a budget overrun is still reported above
+  1 $ (it was 10⁻⁶ M$). With the loss direction check on (off by
+  default), solving the same model again starts from the basis the last
+  repair round left and can end on another settled round, between the
+  best one and the held directions. COST_SCALE, COST_UNSCALE,
+  scale_cost and scale_cost_list leave the bridge, and DIAG_MONEY the
+  master diagnostics.
 - **Dispatch and master: a variable exists only where it can be non-zero.**
   As PyPSA and GenX create a variable only for the assets it applies to,
   the models no longer create, and then pin to zero with a row each:
@@ -179,6 +196,10 @@ Per-release notes are also published on the
 
 ### Fixed
 
+- **N-1 duals are written in USD/MW.** The HDF5 file labels the generation
+  and transmission N-1 reserve duals USD/MW, but they were copied from the
+  model in M$/MW, a million times too small. With the models in $ (see
+  Changed) they are in USD/MW.
 - **Master: batteries keep their minimum state of charge.** The dispatch
   holds a battery's state of charge at or above `1 − max_DoD` of its
   energy; the master let it run down to zero, for existing batteries, for

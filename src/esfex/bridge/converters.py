@@ -4,10 +4,8 @@ Type converters between Python and Julia for ESFEX.
 Provides functions to convert Python data structures (numpy arrays,
 dictionaries, Pydantic models) to Julia types and vice versa.
 
-COST SCALING: All monetary values are scaled by COST_SCALE (1e-6) when
-passing to Julia ($ → M$) and unscaled by COST_UNSCALE (1e6) when
-extracting results (M$ → $). This improves numerical conditioning of the
-optimization model. Physical units (MW, MWh, tonnes, etc.) are unchanged.
+Money crosses the bridge in $ both ways, as in PyPSA: the Julia models
+work in $/MWh, $/MW and $, so no value is rescaled on its way in or out.
 """
 
 from typing import Any, List, Optional, Union
@@ -15,12 +13,6 @@ from typing import Any, List, Optional, Union
 import numpy as np
 
 from esfex.utils.temporal import HOURS_STD_YEAR
-
-# ---------------------------------------------------------------------------
-# Cost scaling constants: Julia model operates in M$ (millions of dollars)
-# ---------------------------------------------------------------------------
-COST_SCALE = 1e-6    # $ → M$  (multiply when sending to Julia)
-COST_UNSCALE = 1e6   # M$ → $  (multiply when extracting from Julia)
 
 # Dispatch cost-breakdown entries a window spends against the operating
 # budget (max_annual_operating_cost; the Julia OPERATING_BUDGET_COSTS): the
@@ -40,22 +32,12 @@ COST_BREAKDOWN_NON_COMPONENTS = ("total", "pe_electrolyzer_cost", "v2g_compensat
                                  "operating_budget_excess")
 
 
-def scale_cost(val: float) -> float:
-    """Scale a single monetary value from $ to M$."""
-    return val * COST_SCALE
-
-
 def line_flow_cost_per_mwh(line) -> float:
     """Flow cost of a line in $ per MWh carried: ``length_km × cost_per_mw_km``
     (inter-system links; 0 for other lines). The master and the dispatch both
     charge it on |flow|."""
     cost = float(getattr(line, "cost_per_mw_km", 0.0) or 0.0)
     return max(0.0, cost * float(getattr(line, "length_km", 0.0) or 0.0))
-
-
-def scale_cost_list(arr: list) -> list:
-    """Scale a list of monetary values from $ to M$."""
-    return [x * COST_SCALE for x in arr]
 
 
 # Availability below this (a fraction of capacity) is taken as 0. A profile
@@ -229,7 +211,7 @@ def blocks_to_julia_cost_segments(blocks: list[CostCurveBlock]) -> Any:
 
     jl_vec = jl.seval("CostSegment[]")
     for b in blocks:
-        seg = ESFEX.CostSegment(float(b.fraction), scale_cost(float(b.price)))
+        seg = ESFEX.CostSegment(float(b.fraction), float(b.price))
         jl.seval("push!")(jl_vec, seg)
     return jl_vec
 
@@ -663,7 +645,7 @@ def convert_transmission_line_data(
         line.num_circuits,
         float(frequency_hz),
         str(current_type),
-        scale_cost(line_flow_cost_per_mwh(line)),
+        line_flow_cost_per_mwh(line),
     )
 
 
@@ -746,9 +728,9 @@ def convert_acdc_converter_data(conv) -> Any:
         float(getattr(conv, 'power_factor', 1.0)),
         float(getattr(conv, 'impedance_pu', 0.05)),
         float(getattr(conv, 'resistance_pu', 0.01)),
-        scale_cost(float(getattr(conv, 'invest_cost', 0.0))),
-        scale_cost(float(getattr(conv, 'fixed_cost', 0.0))),
-        scale_cost(float(getattr(conv, 'variable_cost', 0.0))),
+        float(getattr(conv, 'invest_cost', 0.0)),
+        float(getattr(conv, 'fixed_cost', 0.0)),
+        float(getattr(conv, 'variable_cost', 0.0)),
         float(getattr(conv, 'invest_max_power', 0.0)),
         int(getattr(conv, 'life_time', 30)),
         int(getattr(conv, 'initial_age', 0)),
@@ -784,9 +766,9 @@ def convert_freq_converter_data(conv) -> Any:
         float(getattr(conv, 'reactive_power_max_mvar', 50.0)),
         float(getattr(conv, 'impedance_pu', 0.05)),
         float(getattr(conv, 'resistance_pu', 0.01)),
-        scale_cost(float(getattr(conv, 'invest_cost', 0.0))),
-        scale_cost(float(getattr(conv, 'fixed_cost', 0.0))),
-        scale_cost(float(getattr(conv, 'variable_cost', 0.0))),
+        float(getattr(conv, 'invest_cost', 0.0)),
+        float(getattr(conv, 'fixed_cost', 0.0)),
+        float(getattr(conv, 'variable_cost', 0.0)),
         float(getattr(conv, 'invest_max_power', 0.0)),
         int(getattr(conv, 'life_time', 30)),
         int(getattr(conv, 'initial_age', 0)),
@@ -1045,7 +1027,7 @@ def convert_network_config(
         dc_config.voltage_level_kv,
         np.deg2rad(dc_config.max_angle_diff_deg),
         slack_bus_idx,
-        py_to_julia_vector(scale_cost_list(trans_invest_cost)),
+        py_to_julia_vector(trans_invest_cost),
         py_to_julia_vector(trans_invest_max),
         jl_lines,
         jl_transformers,
@@ -1393,15 +1375,6 @@ def convert_generator_config(
         r_inv_cost = res_inv_cost
         r_inv_max = res_inv_max
 
-    # --- Cost scaling: $ → M$ ---
-    fuel_cost = scale_cost_list(fuel_cost)
-    fixed_cost = scale_cost_list(fixed_cost)
-    maint_cost = scale_cost_list(maint_cost)
-    invest_cost = scale_cost_list(invest_cost)
-    start_up_cost = scale_cost_list(start_up_cost)
-    decomm_cost = scale_cost_list(decomm_cost)
-    r_inv_cost = scale_cost_list(r_inv_cost)
-
     return ESFEX.GeneratorConfig(
         gen.name,
         gen.type,
@@ -1606,13 +1579,6 @@ def convert_battery_config(
         ramp_down = _per_node(bat.ramp_down, num_nodes)
         fixed_cost = _per_node(bat.fixed_cost, num_nodes)
 
-    # --- Cost scaling: $ → M$ ---
-    inv_cost = scale_cost_list(inv_cost)
-    maint_cost = scale_cost_list(maint_cost)
-    decomm_cost = scale_cost_list(decomm_cost)
-    tp_degrad_cost = scale_cost_list(tp_degrad_cost)
-    fixed_cost = scale_cost_list(fixed_cost)
-
     return ESFEX.BatteryConfig(
         bat.name,
         py_to_julia_vector(capacity),
@@ -1724,14 +1690,6 @@ def convert_technology_config(
         degradation = tech.degradation_rate
         decomm_cost = decommissioning_cost
 
-    # --- Cost scaling: $ → M$ ---
-    invest_cost = scale_cost_list(invest_cost)
-    fuel_cost = scale_cost_list(fuel_cost)
-    fixed_cost = scale_cost_list(fixed_cost)
-    maint_cost = scale_cost_list(maint_cost)
-    start_up_cost = scale_cost_list(start_up_cost)
-    decomm_cost = scale_cost_list(decomm_cost)
-
     return ESFEX.TechnologyConfig(
         tech.name,
         tech.type,
@@ -1832,14 +1790,6 @@ def convert_battery_technology_config(
         ramp_down = _per_node(bat_tech.ramp_down, num_nodes)
         fixed_cost = _per_node(bat_tech.fixed_cost, num_nodes)
 
-    # --- Cost scaling: $ → M$ ---
-    inv_cost_power = scale_cost_list(inv_cost_power)
-    inv_cost_capacity = scale_cost_list(inv_cost_capacity)
-    maint_cost = scale_cost_list(maint_cost)
-    tp_degrad_cost = scale_cost_list(tp_degrad_cost)
-    decomm_cost = scale_cost_list(decomm_cost)
-    fixed_cost = scale_cost_list(fixed_cost)
-
     return ESFEX.BatteryTechnologyConfig(
         bat_tech.name,
         py_to_julia_vector(inv_cost_power),
@@ -1918,7 +1868,7 @@ def convert_power_system_result(jl_result: Any) -> dict:
     """
     result = {
         "status": str(jl_result.status),
-        "objective": float(jl_result.objective) * COST_UNSCALE,
+        "objective": float(jl_result.objective),
         "solve_time": float(jl_result.solve_time),
         # Generation
         "gen_output": julia_to_py_array(jl_result.gen_output),
@@ -1945,8 +1895,8 @@ def convert_power_system_result(jl_result: Any) -> dict:
                               if jl_result.voltage_magnitude is not None else None),
         "reactive_generation": (julia_to_py_array(jl_result.reactive_generation)
                                 if jl_result.reactive_generation is not None else None),
-        # Prices (dual variables are in M$/MWh → $/MWh)
-        "energy_prices": julia_to_py_array(jl_result.energy_prices) * COST_UNSCALE,
+        # Prices: the duals of the balance rows, $/MWh
+        "energy_prices": julia_to_py_array(jl_result.energy_prices),
         # System metrics
         "total_generation": float(jl_result.total_generation),
         "total_demand": float(jl_result.total_demand),
@@ -2031,48 +1981,48 @@ def convert_power_system_result(jl_result: Any) -> dict:
         result["n1_trans_reserve_duals"] = n1_trans
     if jl_result.n1_binding_contingencies is not None:
         result["n1_binding_contingencies"] = list(jl_result.n1_binding_contingencies)
-    result["n1_security_cost"] = float(jl_result.n1_security_cost) * COST_UNSCALE
+    result["n1_security_cost"] = float(jl_result.n1_security_cost)
 
     # Cost breakdown (granular decomposition from build_objective!)
     if jl_result.cost_breakdown is not None:
         cb = jl_result.cost_breakdown
         result["cost_breakdown"] = {
-            "fuel_cost": float(cb.fuel_cost) * COST_UNSCALE,
-            "fixed_om_cost": float(cb.fixed_om_cost) * COST_UNSCALE,
-            "maintenance_cost": float(cb.maintenance_cost) * COST_UNSCALE,
-            "startup_cost": float(cb.startup_cost) * COST_UNSCALE,
-            "battery_maintenance_cost": float(cb.battery_maintenance_cost) * COST_UNSCALE,
-            "battery_degradation_cost": float(cb.battery_degradation_cost) * COST_UNSCALE,
-            "load_shedding_cost": float(cb.load_shedding_cost) * COST_UNSCALE,
-            "curtailment_cost": float(cb.curtailment_cost) * COST_UNSCALE,
-            "reserve_static_cost": float(cb.reserve_static_cost) * COST_UNSCALE,
-            "reserve_dynamic_cost": float(cb.reserve_dynamic_cost) * COST_UNSCALE,
-            "co2_emission_cost": float(cb.co2_emission_cost) * COST_UNSCALE,
-            "fre_penetration_cost": float(cb.fre_penetration_cost) * COST_UNSCALE,
-            "inertia_cost": float(cb.inertia_cost) * COST_UNSCALE,
-            "soc_violation_cost": float(cb.soc_violation_cost) * COST_UNSCALE,
-            "transfer_margin_cost": float(cb.transfer_margin_cost) * COST_UNSCALE,
-            "v2g_compensation": float(cb.v2g_compensation) * COST_UNSCALE,
-            "electrolyzer_cost": float(cb.electrolyzer_cost) * COST_UNSCALE,
-            "converter_cost": float(cb.converter_cost) * COST_UNSCALE,
-            "spillage_cost": float(cb.spillage_cost) * COST_UNSCALE,
-            "reservoir_spillage_cost": float(cb.reservoir_spillage_cost) * COST_UNSCALE,
-            "demand_shift_cost": float(cb.demand_shift_cost) * COST_UNSCALE,
-            "rooftop_curtailment_cost": float(cb.rooftop_curtailment_cost) * COST_UNSCALE,
+            "fuel_cost": float(cb.fuel_cost),
+            "fixed_om_cost": float(cb.fixed_om_cost),
+            "maintenance_cost": float(cb.maintenance_cost),
+            "startup_cost": float(cb.startup_cost),
+            "battery_maintenance_cost": float(cb.battery_maintenance_cost),
+            "battery_degradation_cost": float(cb.battery_degradation_cost),
+            "load_shedding_cost": float(cb.load_shedding_cost),
+            "curtailment_cost": float(cb.curtailment_cost),
+            "reserve_static_cost": float(cb.reserve_static_cost),
+            "reserve_dynamic_cost": float(cb.reserve_dynamic_cost),
+            "co2_emission_cost": float(cb.co2_emission_cost),
+            "fre_penetration_cost": float(cb.fre_penetration_cost),
+            "inertia_cost": float(cb.inertia_cost),
+            "soc_violation_cost": float(cb.soc_violation_cost),
+            "transfer_margin_cost": float(cb.transfer_margin_cost),
+            "v2g_compensation": float(cb.v2g_compensation),
+            "electrolyzer_cost": float(cb.electrolyzer_cost),
+            "converter_cost": float(cb.converter_cost),
+            "spillage_cost": float(cb.spillage_cost),
+            "reservoir_spillage_cost": float(cb.reservoir_spillage_cost),
+            "demand_shift_cost": float(cb.demand_shift_cost),
+            "rooftop_curtailment_cost": float(cb.rooftop_curtailment_cost),
             # PrimaryEnergy sub-costs.
-            "pe_supply_cost": float(cb.pe_supply_cost) * COST_UNSCALE,
-            "pe_loss_cost": float(cb.pe_loss_cost) * COST_UNSCALE,
-            "pe_excess_cost": float(cb.pe_excess_cost) * COST_UNSCALE,
-            "pe_transport_cost": float(cb.pe_transport_cost) * COST_UNSCALE,
-            "pe_investment_cost": float(cb.pe_investment_cost) * COST_UNSCALE,
-            "pe_electrolyzer_cost": float(cb.pe_electrolyzer_cost) * COST_UNSCALE,
+            "pe_supply_cost": float(cb.pe_supply_cost),
+            "pe_loss_cost": float(cb.pe_loss_cost),
+            "pe_excess_cost": float(cb.pe_excess_cost),
+            "pe_transport_cost": float(cb.pe_transport_cost),
+            "pe_investment_cost": float(cb.pe_investment_cost),
+            "pe_electrolyzer_cost": float(cb.pe_electrolyzer_cost),
             # N-1 SCOPF reliability shortfall.
-            "n1_security_shortfall_cost": float(cb.n1_security_shortfall_cost) * COST_UNSCALE,
-            "line_flow_cost": float(cb.line_flow_cost) * COST_UNSCALE,
+            "n1_security_shortfall_cost": float(cb.n1_security_shortfall_cost),
+            "line_flow_cost": float(cb.line_flow_cost),
             # Operating budget: the money above it and its penalty
-            "operating_budget_excess": float(cb.operating_budget_excess) * COST_UNSCALE,
-            "operating_budget_penalty": float(cb.operating_budget_penalty) * COST_UNSCALE,
-            "total": float(cb.total) * COST_UNSCALE,
+            "operating_budget_excess": float(cb.operating_budget_excess),
+            "operating_budget_penalty": float(cb.operating_budget_penalty),
+            "total": float(cb.total),
         }
 
     return result

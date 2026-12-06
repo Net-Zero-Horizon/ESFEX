@@ -1077,8 +1077,7 @@ objective (losses repaired: an upper bound, within the 2 % tolerance of the
 linearised losses); `gap` = (objective − lower_bound) / |objective|;
 `rounds` (repair rounds, one re-solve each), `linearised` (line-steps held in a direction at the
 end) and `released` (by the direction check). `nothing` for a model without
-PWL losses or whose first solve was not optimal. Model units (M\$ in the
-master and the dispatch).
+PWL losses or whose first solve was not optimal. In \$, as the objective.
 """
 function loss_repair_bounds(model)
     nt = get(model.ext, :loss_repair_bounds, nothing)

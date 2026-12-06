@@ -773,7 +773,7 @@ Each group holds three compound datasets (one row per record; strings are UTF-8)
 | `kind` | str | `policy`, `build_limit`, `operation`, `structural` (definitions and dynamics, always tight) or `other` |
 | `units` | str | Unit of the duals (`$/MWh`, `$/MW`, `$/$`, `$/t`, `$/unit`) |
 | `count_binding` | int | Rows that bind: an inequality at its bound (within 1e-6 relative) or any row with a nonzero dual; an equality only by its dual |
-| `count_priced` | int | Rows with a nonzero dual (|dual| > 1e-9 in the model's M$) |
+| `count_priced` | int | Rows with a nonzero dual (|dual| > 1e-9 $ per unit) |
 | `count_total` | int | Rows of the family in the group |
 | `max_abs_dual` | float | Largest |dual| ($ per unit) |
 | `sum_abs_dual` | float | Sum of the |duals| |
@@ -793,7 +793,7 @@ Each group holds three compound datasets (one row per record; strings are UTF-8)
 | `cost` | float | `value × unit_cost` ($) |
 | `count` | int | Variables summed (1 for an annual slack; the steps with a value for a representative-day kind) |
 
-**Sign and units of the duals.** A dual is the cost of tightening the row by one unit of its right-hand side (for an equality row, of raising it): `−shadow_price` in JuMP's convention, ≥ 0 for a binding inequality of the minimised cost. Money is in $ (the master's M$ × 10⁶). A row tagged with a year is in that year's own money: the objective's discount factor `(1 + discount_rate)^-(y-1)` is taken off, so the RE target's dual compares directly with `FRE_penetration_loss` (an unattainable target binds at exactly that penalty). In the `all` group the rows of different years keep the discounting of the objective. A row with its own slack (RE target and growth cap, curtailment cap, budget, adequacy, CO2 budget) is measured per unit of that slack: the curtailment cap per MWh/yr of curtailment, although its row is scaled down by the largest day weight. The hourly rows of the representative days carry the days' weight (the days of the year each stands for), so their duals are per MW over the year. A stochastic master's scenario rows carry the scenario's probability.
+**Sign and units of the duals.** A dual is the cost of tightening the row by one unit of its right-hand side (for an equality row, of raising it): `−shadow_price` in JuMP's convention, ≥ 0 for a binding inequality of the minimised cost. Money is in $. A row tagged with a year is in that year's own money: the objective's discount factor `(1 + discount_rate)^-(y-1)` is taken off, so the RE target's dual compares directly with `FRE_penetration_loss` (an unattainable target binds at exactly that penalty). In the `all` group the rows of different years keep the discounting of the objective. A row with its own slack (RE target and growth cap, curtailment cap, budget, adequacy, CO2 budget) is measured per unit of that slack: the curtailment cap per MWh/yr of curtailment, although its row is scaled down by the largest day weight. The hourly rows of the representative days carry the days' weight (the days of the year each stands for), so their duals are per MW over the year. A stochastic master's scenario rows carry the scenario's probability.
 
 ```python
 from esfex.io.master_diagnostics import read_master_diagnostics

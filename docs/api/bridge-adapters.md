@@ -172,7 +172,7 @@ def get_solution_values(self, keep_steps: int | None = None,
                         primary_energy: PrimaryEnergyAdapter | None = None) -> dict
 ```
 
-Extract all variable values from the solved model. Calls `ESFEX.extract_solution()` on the Julia side and converts the result with `esfex.bridge.converters.convert_power_system_result()` to a Python dictionary with NumPy arrays, indexed by bus. Costs are converted back from M$ to $.
+Extract all variable values from the solved model. Calls `ESFEX.extract_solution()` on the Julia side and converts the result with `esfex.bridge.converters.convert_power_system_result()` to a Python dictionary with NumPy arrays, indexed by bus. Costs are in $, as in Julia.
 
 `keep_steps` (rolling horizon) restricts `objective`, the scalar totals and `cost_breakdown` to the window's first `keep_steps` steps, the ones the runner keeps; the arrays still span the whole window. Pass the window's `primary_energy` adapter so its costs are split by step too (see [Rolling Horizon — Result Stitching](../formulation/operational-dispatch.md#104-result-stitching)). Main keys:
 
