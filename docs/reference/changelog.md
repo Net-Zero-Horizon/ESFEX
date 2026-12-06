@@ -212,6 +212,17 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
 
 ### Fixed
 
+- **Transmission built on a transformer reaches the dispatch.** Every bus
+  takes its node's `transference_invest_max`, so the master offers
+  transmission investment on two buses joined by a transformer and no
+  line, charges it at the node's `transference_invest_cost` and counts
+  what it builds on the transformer's limit. The runner handed the
+  builds to lines only. With a 10 MVA transformer ahead of 80 MW of
+  demand the master built 70 MW and the dispatch, its transformer still
+  at 10 MVA, shed 70 MW in every step. The MW built on a pair of buses
+  with no line now raise the `rated_power_mva` of its transformers, in
+  proportion to their rating, in the dispatch and in the later masters
+  of a myopic run.
 - **Master: a corridor's build is split among its parallel lines.** The
   MW built on a corridor (a pair of buses) were added whole to each line
   between the two buses. With two parallel 5 MW lines to 50 MW of load

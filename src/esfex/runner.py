@@ -47,6 +47,7 @@ from esfex.bridge.converters import (
     OPERATING_BUDGET_COSTS,
     battery_availability_key,
     battery_technology_availability_key,
+    transformer_bus_pairs,
 )
 from esfex.models.ev import (
     aggregate_ev_profiles,
@@ -812,12 +813,49 @@ def corridor_builds(investments: dict[str, float]) -> dict[tuple[int, int], floa
     return corridors
 
 
+def _add_build(branches: list, attr: str, mw: float) -> None:
+    """Add *mw* to *attr* (``capacity_mw`` of lines, ``rated_power_mva`` of
+    transformers) of *branches*, in proportion to its value, equally when
+    it is 0 on all of them: the master's split of a corridor's build
+    (``corridor_build_shares``)."""
+    total = sum(float(getattr(br, attr, 0.0) or 0.0) for br in branches)
+    for br in branches:
+        value = float(getattr(br, attr, 0.0) or 0.0)
+        setattr(br, attr, value + (mw * value / total if total > 0 else mw / len(branches)))
+
+
+def transformers_by_pair(system, by_node: bool = False) -> dict[tuple[int, int], list]:
+    """Transformers of *system* per pair of buses ``(i, j)``, ``i < j``, with
+    the ends the models give them (``transformer_bus_pairs``); per pair of
+    nodes with *by_node*. One with both ends on the same bus (or node) joins
+    nothing and is left out."""
+    transformers = getattr(system, "transformers", None) or []
+    if not transformers:
+        return {}
+    buses = getattr(system, "buses", None) or []
+    ends = transformer_bus_pairs(
+        transformers, getattr(system, "transmission_lines_geo", None), buses,
+        int(getattr(system, "num_nodes", 0) or 0))
+
+    def place(idx: int) -> int:
+        return buses[idx].parent_node if by_node and idx < len(buses) else idx
+
+    pairs: dict[tuple[int, int], list] = {}
+    for trafo, (a, b) in zip(transformers, ends):
+        a, b = place(a), place(b)
+        if a != b:
+            pairs.setdefault((min(a, b), max(a, b)), []).append(trafo)
+    return pairs
+
+
 def add_corridor_builds(system, corridors: dict[tuple[int, int], float]) -> None:
     """Add the MW built on each corridor ``(i, j)`` (the master's buses,
     which are *system*'s buses, or its nodes when it has none) to *system*
     as existing capacity: to the node adjacency matrix, and to the lines
     joining the two buses, in proportion to their capacity (equally when
-    they have none), as the dispatch receives the master's builds."""
+    they have none), as the dispatch receives the master's builds. On a
+    pair of buses joined by transformers only, the MW raise their rating
+    the same way: the master counts them on the transformers' limit."""
     if not corridors:
         return
     from collections import defaultdict
@@ -834,16 +872,17 @@ def add_corridor_builds(system, corridors: dict[tuple[int, int], float]) -> None
         fb, tb = ln.from_bus, ln.to_bus
         if fb is not None and tb is not None and fb != tb:
             lines[(min(fb, tb), max(fb, tb))].append(ln)
+    transformers = transformers_by_pair(system)
     for (i, j), mw in corridors.items():
         ni, nj = node(i), node(j)
         if conn is not None and 0 <= ni < n and 0 <= nj < n and ni != nj:
             conn[ni, nj] += mw
             conn[nj, ni] += mw
-        group = lines.get((min(i, j), max(i, j)), [])
-        total = sum(float(getattr(ln, "capacity_mw", 0.0) or 0.0) for ln in group)
-        for ln in group:
-            cap = float(getattr(ln, "capacity_mw", 0.0) or 0.0)
-            ln.capacity_mw = cap + (mw * cap / total if total > 0 else mw / len(group))
+        pair = (min(i, j), max(i, j))
+        if pair in lines:
+            _add_build(lines[pair], "capacity_mw", mw)
+        elif pair in transformers:
+            _add_build(transformers[pair], "rated_power_mva", mw)
     if conn is not None:
         system.nodes.nodes_connections = conn.flatten().tolist()
 
@@ -8275,14 +8314,18 @@ class Orchestrator:
            transmission investments and continues to shed at the same
            rate it did before the investment, defeating the master's
            cost-minimisation rationale.
+        3. The ``rated_power_mva`` of the transformers of a corridor with
+           no line: the master counts what it builds there on their limit.
 
         The master's indices are its own buses. When the master is
         node-level (one bus per node, the merged multi-node case) the
         additional MW of a node pair ``(i, j)`` is distributed proportionally
         across the bus-level lines connecting those nodes. When the master
         shares the operational bus network (single-node systems), it goes to
-        the lines joining exactly those two buses. If no such line exists,
-        the value is retained only in the node adjacency matrix.
+        the lines joining exactly those two buses. With no such line it goes
+        to the transformers joining them, in proportion to their rating
+        (``_add_build``); with neither, the value is retained only in the
+        node adjacency matrix.
 
         Args:
             investments: Investment dict from master problem, may contain
@@ -8326,6 +8369,9 @@ class Orchestrator:
                 fb, tb = ln.from_bus, ln.to_bus
                 if fb is not None and tb is not None and fb != tb:
                     lines_by_buses[(min(fb, tb), max(fb, tb))].append(ln)
+        # Transformers of each corridor: bus pairs on a bus-level master,
+        # node pairs otherwise
+        corridor_transformers = transformers_by_pair(sys_op, by_node=not bus_level)
 
         # One value per corridor: when both i→j and j→i exist the master
         # holds them equal and its line capacity counts one of them.
@@ -8333,6 +8379,7 @@ class Orchestrator:
 
         applied = 0
         scaled_bus_lines = 0
+        scaled_transformers = 0
         for (i_bus, j_bus), value in corridors.items():
             i_idx, j_idx = _master_node(i_bus), _master_node(j_bus)
             if 0 <= i_idx < num_nodes and 0 <= j_idx < num_nodes:
@@ -8340,40 +8387,27 @@ class Orchestrator:
                     conn[i_idx, j_idx] += value
                     conn[j_idx, i_idx] += value
                 applied += 1
-                # Mirror into the bus-level lines of the same corridor.
-                if bus_level:
-                    lines = lines_by_buses.get((i_bus, j_bus), [])
-                else:
-                    lines = lines_by_pair.get((min(i_idx, j_idx), max(i_idx, j_idx)), [])
+                # Mirror into the bus-level lines of the same corridor, in
+                # proportion to their capacity (equally when they have none);
+                # with no line, into its transformers.
+                pair = ((i_bus, j_bus) if bus_level
+                        else (min(i_idx, j_idx), max(i_idx, j_idx)))
+                lines = (lines_by_buses if bus_level else lines_by_pair).get(pair, [])
+                transformers = corridor_transformers.get(pair, [])
                 if lines:
-                    total_cap = sum(
-                        float(getattr(ln, "capacity_mw", 0.0) or 0.0)
-                        for ln in lines
-                    )
-                    add_mw = value
-                    if total_cap > 0:
-                        # Proportional scaling
-                        for ln in lines:
-                            cap_i = float(getattr(ln, "capacity_mw", 0.0) or 0.0)
-                            share = cap_i / total_cap
-                            ln.capacity_mw = cap_i + share * add_mw
-                            scaled_bus_lines += 1
-                    else:
-                        # Existing lines have zero capacity — split equally.
-                        per_line = add_mw / len(lines)
-                        for ln in lines:
-                            ln.capacity_mw = (
-                                float(getattr(ln, "capacity_mw", 0.0) or 0.0)
-                                + per_line
-                            )
-                            scaled_bus_lines += 1
+                    _add_build(lines, "capacity_mw", value)
+                    scaled_bus_lines += len(lines)
+                elif transformers:
+                    _add_build(transformers, "rated_power_mva", value)
+                    scaled_transformers += len(transformers)
         if applied > 0:
             new_conn = conn.flatten().tolist()
             self.primary_system.nodes.nodes_connections = new_conn
             self.master_system.nodes.nodes_connections = new_conn
             logger.debug(
                 f"Applied {applied} transmission investments to adjacency matrix "
-                f"({scaled_bus_lines} bus-level lines scaled)"
+                f"({scaled_bus_lines} bus-level lines, "
+                f"{scaled_transformers} transformers scaled)"
             )
 
     def _rebuild_unit_names(self, units_config: dict[str, Any],

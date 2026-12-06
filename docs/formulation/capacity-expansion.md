@@ -321,7 +321,7 @@ A build is age 0 in its build year. `bat_tech_power_built` and `bat_tech_energy_
 \bar{F}^{cum}_{y,\ell} = \bar{F}_{\ell} + \sigma_\ell \sum_{y' \in \mathcal{Y}^{inv},\, y' \leq y} I^{tr}_{y',\{i(\ell),j(\ell)\}} \tag{CUM-4}
 \]
 
-The corridor's investment counts once, in whichever direction the variable exists, and the lines of the corridor split it: \(\sigma_\ell\) is the line's capacity over the capacity of the corridor's lines, an equal share when they have none (two candidate lines of 0 MW). A transformer beside a line receives nothing. Two parallel lines therefore gain together what the corridor pays for, as in the dispatch. Transmission investment does not retire.
+The corridor's investment counts once, in whichever direction the variable exists, and the lines of the corridor split it: \(\sigma_\ell\) is the line's capacity over the capacity of the corridor's lines, an equal share when they have none (two candidate lines of 0 MW). A transformer beside a line receives nothing; on a pair of buses joined by transformers only, they split the investment by rating. Two parallel lines therefore gain together what the corridor pays for, as in the dispatch. Transmission investment does not retire.
 
 ### 6.5 Capacity State Variables
 
@@ -404,7 +404,9 @@ One row per budget year, with the same slack and price. A build that lowers the 
 
 **Julia function**: `add_transmission_symmetry_constraints!(model, vars, input)`
 
-Transmission investment exists only on corridors that have a line or transformer between buses \(i\) and \(j\), possibly a candidate line of 0 MW such as a development zone's interconnection. \(I^{tr}_{y,i,j}\) is created where the corridor already has capacity or where bus \(i\) allows investment (`transference_invest_max[i] > 0`). Capacity bought between buses with no line could not reach the dispatch, so it is not offered. A line of 0 MW base capacity carries flow once capacity is built on it.
+Transmission investment exists only on corridors that have a line or transformer between buses \(i\) and \(j\), possibly a candidate line of 0 MW such as a development zone's interconnection. \(I^{tr}_{y,i,j}\) is created where the corridor already has capacity or where bus \(i\) allows investment (`transference_invest_max[i] > 0`). Capacity bought between buses with no line or transformer could not reach the dispatch, so it is not offered. A line of 0 MW base capacity carries flow once capacity is built on it.
+
+Every bus takes the `transference_invest_max` and `transference_invest_cost` of its node, so two buses of one node joined by a transformer are a corridor too. What is built on a pair joined by transformers only raises their limit, is charged at the buses' `transference_invest_cost` per MW like a line, and reaches the dispatch as `rated_power_mva` of the transformers (1 MVA per MW, split by rating). Leave `transference_invest_max` at 0 on a node whose transformers must keep their rating.
 
 Bidirectional transmission investment is symmetric:
 

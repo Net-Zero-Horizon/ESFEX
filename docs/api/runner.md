@@ -174,7 +174,7 @@ These methods are called internally during `run()` but are documented for subcla
 | `_rebuild_unit_names(units_config)` | Rebuild name lists to match Julia ordering |
 | `_compute_derived_metrics(result)` | Compute LCOE, VALLCOE, capacity factor, selling prices (in place) |
 | `_calculate_initial_re_penetration(first_year_demand)` | Estimate initial RE penetration from existing capacity |
-| `_apply_transfer_investments(investments)` | Apply transmission line investment decisions |
+| `_apply_transfer_investments(investments)` | Apply the master's transmission investments to the dispatch network: each corridor's MW go to its lines in proportion to their capacity, or, with no line, to the rating of its transformers |
 | `_extract_year_demand(total_demand, y_idx, hours)` | Slice year-specific demand from multi-year array |
 | `_initialize_hdf5(path, ...)`, `_append_year_to_hdf5(path, result)`, `_finalize_hdf5(path)` | Write the results file ([HDF5 Output Schema](../reference/hdf5-output-schema.md)) |
 
