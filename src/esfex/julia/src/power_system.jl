@@ -178,7 +178,7 @@ function create_power_system(input::PowerSystemInput; custom_constraints=nothing
     # Add policy constraints
     t0 = time()
     add_renewable_constraint!(model, vars, input)
-    add_co2_emissions_definition!(model, vars, input)  # Define CO2_emissions variable values
+    add_co2_emissions_definition!(model, vars, input)  # CO2 emissions per node and step (expressions)
     add_co2_constraint!(model, vars, input)
     t_policy = time() - t0
 
@@ -302,8 +302,10 @@ function build_variables!(model, input::PowerSystemInput)
     # Generator output — SparseAxisArray (only active gen-bus pairs)
     gen_output = @variable(model, [g=1:n_gen, b=buses_of_gen[g], t=1:hours], lower_bound=0, base_name="gen")
 
-    # Curtailment per node (node × hour) - spilled renewable energy
-    @variable(model, curtailment[1:n_node, 1:hours] >= 0)
+    # Curtailment per node (node × hour) - spilled renewable energy, only at
+    # the nodes that have a variable renewable to spill
+    curtailment = curtailment_variables(model, input.generators, gens_at_bus, b2n,
+                                        n_node, hours, "curtailment")
 
     # FRE penetration loss slack (node × hour) - for RE penetration constraint
     @variable(model, fre_penetration_loss[1:n_node, 1:hours] >= 0)
@@ -345,8 +347,9 @@ function build_variables!(model, input::PowerSystemInput)
         gen_status = nothing
     end
 
-    # CO2 emissions (node × hour)
-    @variable(model, co2_emissions[1:n_node, 1:hours] >= 0)
+    # CO2 emissions (node × hour): an expression of the output, filled by
+    # add_co2_emissions_definition! (no variable, as PyPSA and GenX)
+    co2_emissions = [AffExpr(0.0) for _ in 1:n_node, _ in 1:hours]
 
     # Battery variables — SparseAxisArray (only active bat-bus pairs)
     bat_charge = @variable(model, [bi=1:n_bat, b=buses_of_bat[bi], t=1:hours], lower_bound=0, base_name="bat_charge")
@@ -401,9 +404,9 @@ function build_variables!(model, input::PowerSystemInput)
 
     # Reserve variables (node × hour) — aggregated at geographic node level
     @variable(model, reserve_static[1:n_node, 1:hours] >= 0)
-    @variable(model, reserve_dynamic[1:n_node, 1:hours] >= 0)
     @variable(model, reserve_static_loss[1:n_node, 1:hours] >= 0)
-    @variable(model, reserve_dynamic_loss[1:n_node, 1:hours] >= 0)
+    reserve_dynamic, reserve_dynamic_loss = dynamic_reserve_variables(
+        model, input.reserve_dynamic_requirement, n_node, hours, "reserve_dynamic")
 
     # Load shedding (bus × hour).
     #
@@ -766,8 +769,7 @@ function build_objective!(model, vars::PowerSystemVariables, input::PowerSystemI
     # objective so the LP and the master (via NPV) trade curtailment against
     # storage capex on an explicit economic basis.
     curtailment_cost = @expression(model,
-        input.curtailment_cost *
-        sum(vars.curtailment[ni, t] for ni in 1:n_node, t in 1:hours)
+        input.curtailment_cost * sum(vars.curtailment; init = AffExpr(0.0))
     )
 
     # Static reserve shortage penalty — node-level
@@ -778,8 +780,7 @@ function build_objective!(model, vars::PowerSystemVariables, input::PowerSystemI
 
     # Dynamic reserve shortage penalty — node-level
     reserve_dynamic_cost = @expression(model,
-        input.loss_of_reserve_dynamic *
-        sum(vars.reserve_dynamic_loss[n, t] for n in 1:n_node, t in 1:hours)
+        input.loss_of_reserve_dynamic * sum(vars.reserve_dynamic_loss; init = AffExpr(0.0))
     )
 
     # ==========================================================================
@@ -2033,6 +2034,70 @@ function add_battery_constraints!(model, vars::PowerSystemVariables, input;
 end
 
 """
+    curtailment_variables(model, generators, gens_at_bus, bus_to_node, n_node, hours, base)
+
+The curtailment `[n, t]` of each node with a variable renewable unit at one
+of its buses: the only nodes with anything to spill
+(`add_curtailment_constraints!`). As PyPSA and GenX create a variable only
+for the assets it applies to, the other nodes have none. A
+`SparseAxisArray` named `base`; `node_hour_values` reads it as a node × hour
+matrix.
+"""
+function curtailment_variables(model, generators, gens_at_bus, b2n, n_node::Int,
+                               hours::Int, base::AbstractString)
+    spills = falses(n_node)
+    for (b, gs) in enumerate(gens_at_bus), g in gs
+        is_variable_renewable(generators[g], b) && (spills[b2n[b]] = true)
+    end
+    return @variable(model, [n = 1:n_node, t = 1:hours; spills[n]],
+                     lower_bound = 0, base_name = base)
+end
+
+"""
+    dynamic_reserve_variables(model, requirement, n_node, hours, base) -> (held, loss)
+
+The dynamic reserve held `[n, t]` and its shortfall at the nodes with a
+dynamic reserve requirement (`reserve_dynamic_requirement[n] > 0`): elsewhere
+both are zero (`add_reserve_constraints!` holds `requirement × share` at a
+node), so they are not created. `SparseAxisArray`s named `base` and
+`base_loss`.
+"""
+function dynamic_reserve_variables(model, requirement::AbstractDict, n_node::Int,
+                                   hours::Int, base::AbstractString)
+    holds = [get(requirement, n, 0.0) > 0 for n in 1:n_node]
+    held = @variable(model, [n = 1:n_node, t = 1:hours; holds[n]],
+                     lower_bound = 0, base_name = base)
+    loss = @variable(model, [n = 1:n_node, t = 1:hours; holds[n]],
+                     lower_bound = 0, base_name = "$(base)_loss")
+    return held, loss
+end
+
+"""
+    node_hour_values(A, n_node, hours) -> Matrix{Float64}
+
+Values of a node × hour container as a dense matrix: a `SparseAxisArray`
+(`curtailment_variables`, `dynamic_reserve_variables`) has zeros where it has
+no variable.
+"""
+function node_hour_values(A, n_node::Int, hours::Int)
+    A isa JuMP.Containers.SparseAxisArray || return value.(A)
+    out = zeros(n_node, hours)
+    for ((n, t), v) in A.data
+        out[n, t] = value(v)
+    end
+    return out
+end
+
+"""
+    node_hour_term(A, n, t)
+
+The variable of a node × hour `SparseAxisArray` at `(n, t)`, or `0.0` where
+it has none (a node that cannot curtail or hold dynamic reserve), to add to
+an expression.
+"""
+node_hour_term(A, n::Int, t::Int) = get(A.data, (n, t), 0.0)
+
+"""
     reservoir_variables(model, generators, buses_of_gen, hours, base) -> (level, spillage, pump)
 
 The water level, spillage and pump-back of the reservoirs, or three `nothing`
@@ -2388,18 +2453,16 @@ function add_reserve_constraints!(model, vars::PowerSystemVariables, input;
                 @constraint(model, vars.reserve_static[ni, t] == req_static[ni] * share,
                     base_name = "reserve_static_held_$(ni)_$(t)")
             end
+            # Dynamic reserve exists only at the nodes that require it
+            # (`dynamic_reserve_variables`): elsewhere it is zero
             has_dynamic = any(req_dynamic[ni] > 0 for ni in nodes)
             if has_dynamic
                 share_dynamic = @variable(model, lower_bound = 0, upper_bound = 1,
                                           base_name = "reserve_dynamic_share_s$(k)_t$(t)")
                 for ni in nodes
+                    req_dynamic[ni] > 0 || continue
                     @constraint(model, vars.reserve_dynamic[ni, t] == req_dynamic[ni] * share_dynamic,
                         base_name = "reserve_dynamic_held_$(ni)_$(t)")
-                end
-            else
-                for ni in nodes
-                    @constraint(model, vars.reserve_dynamic[ni, t] <= 0,
-                        base_name = "reserve_dynamic_zero_$(ni)_$(t)")
                 end
             end
 
@@ -2408,7 +2471,7 @@ function add_reserve_constraints!(model, vars::PowerSystemVariables, input;
             held = AffExpr(0.0)
             for ni in nodes
                 add_to_expression!(held, vars.reserve_static[ni, t])
-                add_to_expression!(held, vars.reserve_dynamic[ni, t])
+                add_to_expression!(held, node_hour_term(vars.reserve_dynamic, ni, t))
                 for b in node_buses[ni]
                     for g in vars.gens_at_bus[b]
                         gen = input.generators[g]
@@ -2455,7 +2518,7 @@ function add_reserve_constraints!(model, vars::PowerSystemVariables, input;
             available_dynamic = AffExpr(0.0)
             held_dynamic = AffExpr(0.0)
             for ni in nodes
-                add_to_expression!(held_dynamic, vars.reserve_dynamic[ni, t])
+                add_to_expression!(held_dynamic, node_hour_term(vars.reserve_dynamic, ni, t))
                 for b in node_buses[ni]
                     for g in vars.gens_at_bus[b]
                         gen = input.generators[g]
@@ -2749,10 +2812,12 @@ end
 """
     add_co2_emissions_definition!(model, vars::PowerSystemVariables, input::PowerSystemInput)
 
-Define the CO2 emission rate (tCO2/h) at each node and step; the tonnes
-emitted in step t are `CO2_emissions[node, t] × resolution_hours`.
+Fill the CO2 emission rate (tCO2/h) at each node and step; the tonnes
+emitted in step t are `CO2_emissions[node, t] × resolution_hours`. It is an
+expression of the output, as in PyPSA and GenX, not a variable with a
+defining row:
 
-  CO2_emissions[node, t] == sum(gen_output[g, b, t] * co2_per_mwh(g, b) for g, b at node)
+  CO2_emissions[node, t] = sum(gen_output[g, b, t] * co2_per_mwh(g, b) for g, b at node)
 """
 function add_co2_emissions_definition!(model, vars::PowerSystemVariables, input::PowerSystemInput)
     n_gen = length(input.generators)
@@ -2768,7 +2833,7 @@ function add_co2_emissions_definition!(model, vars::PowerSystemVariables, input:
     end
 
     for ni in 1:n_node, t in 1:hours
-        co2_expr = AffExpr(0.0)
+        co2_expr = vars.co2_emissions[ni, t]
         for b in node_buses[ni]
             for g in vars.gens_at_bus[b]
                 co2_factor = co2_per_mwh(input.fuel_co2, input.generators[g], b)
@@ -2776,23 +2841,20 @@ function add_co2_emissions_definition!(model, vars::PowerSystemVariables, input:
                 add_to_expression!(co2_expr, co2_factor, vars.gen_output[g, b, t])
             end
         end
-
-        @constraint(model,
-            vars.co2_emissions[ni, t] == co2_expr,
-            base_name = "co2_emissions_def_n$(ni)_t$(t)"
-        )
     end
 end
 
 """
     add_curtailment_constraints!(model, vars::PowerSystemVariables, input::PowerSystemInput)
 
-Define curtailment as the difference between available and used renewable generation.
+Define curtailment as the difference between available and used renewable
+generation, at the nodes with a variable renewable (the others have no
+curtailment variable, `curtailment_variables`):
 
-Matches legacy PowerSystem.py (line 1410):
-  curtailment[node][t] == available_renewable_gen - used_renewable_gen
+  curtailment[node, t] == available_renewable_gen - used_renewable_gen
 
-Also enforces that curtailment cannot exceed available renewable capacity (line 1412-1420).
+With the output and the curtailment non-negative, the curtailment cannot
+exceed what is available, so that needs no row of its own.
 """
 function add_curtailment_constraints!(model, vars::PowerSystemVariables, input;
     capacity_override::Union{Dict{Tuple{Int,Int}, Any}, Nothing} = nothing)
@@ -2810,6 +2872,7 @@ function add_curtailment_constraints!(model, vars::PowerSystemVariables, input;
 
     for t in 1:hours
         for ni in 1:n_node
+            haskey(vars.curtailment.data, (ni, t)) || continue
             available_renewable = AffExpr(0.0)
             used_renewable = AffExpr(0.0)
 
@@ -2837,9 +2900,6 @@ function add_curtailment_constraints!(model, vars::PowerSystemVariables, input;
 
             @constraint(model,
                 vars.curtailment[ni, t] == available_renewable - used_renewable)
-
-            @constraint(model,
-                vars.curtailment[ni, t] <= available_renewable)
         end
     end
 end
@@ -3994,7 +4054,7 @@ function extract_solution(model, vars::PowerSystemVariables, input::PowerSystemI
         for b in 1:n_bus
             buses_per_node[b2n[b]] += 1
         end
-        curt_node = value.(vars.curtailment)
+        curt_node = node_hour_values(vars.curtailment, n_node, hours)
         curt = zeros(n_bus, hours)
         for b in 1:n_bus
             curt[b, :] = curt_node[b2n[b], :] ./ max(buses_per_node[b2n[b]], 1)
@@ -4037,9 +4097,9 @@ function extract_solution(model, vars::PowerSystemVariables, input::PowerSystemI
         v_angle = value.(vars.voltage_angle)
 
         res_static_node = value.(vars.reserve_static)
-        res_dynamic_node = value.(vars.reserve_dynamic)
+        res_dynamic_node = node_hour_values(vars.reserve_dynamic, n_node, hours)
         res_static_loss_node = value.(vars.reserve_static_loss)
-        res_dynamic_loss_node = value.(vars.reserve_dynamic_loss)
+        res_dynamic_loss_node = node_hour_values(vars.reserve_dynamic_loss, n_node, hours)
         res_static = zeros(n_bus, hours)
         res_dynamic = zeros(n_bus, hours)
         res_static_loss = zeros(n_bus, hours)

@@ -1845,6 +1845,66 @@ import Ipopt
             @test vt.reservoir_level === vt.reservoir_spillage === vt.reservoir_pump === nothing
         end
 
+        @testset "variables that can only be zero are not created" begin
+            # Node 1 has PV and gas, node 2 gas only. Only node 1 can curtail;
+            # only a node with a dynamic reserve requirement holds dynamic
+            # reserve; CO2 is an expression of the output. No row pins an
+            # unused variable to zero, and the results stay dense.
+            H = 3
+            buses = [BusData(1, 1, 220.0, 50.0, "AC", "slack", "mixed", 1.0),
+                     BusData(2, 2, 220.0, 50.0, "AC", "PQ", "mixed", 1.0)]
+            line = TransmissionLineData("l1", 1, 2, 100.0, 0.1, 0.0, 0.0, 100.0, 220.0,
+                                        1, 50.0, "AC")
+            net2 = NetworkConfig(2, 2, buses, [1, 2], [0 100.0; 100.0 0], zeros(2, 2),
+                100.0, 0.4, 220.0, 0.6, 1, [0.0, 0.0], [0.0, 0.0],
+                [line], TransformerData[], ACDCConverterData[], FrequencyConverterData[], 0.1)
+            pv = mkgen("PV", "Renewable", "Sun", [80.0, 0.0], [0.0, 0.0],
+                       [1.0 0.0; 0.5 0.0; 0.0 0.0]; nb = 2, H = H)
+            gas = ESFEX.with_fields(mkgen("Gas", "Non-renewable", "Gas", [100.0, 100.0],
+                                          [1.0e-5, 2.0e-5], ones(H, 2); nb = 2, H = H);
+                                    reservable = true)
+            function zero_build(rd)
+                input = PowerSystemInput(
+                    name = "zeros", year = 2025, network = net2, generators = [pv, gas],
+                    batteries = BatteryConfig[], demand = fill(30.0, H, 2),
+                    temporal = TemporalConfig(H, 1, H, 0, H, H, 1, 1, 1),
+                    reserve_static_default_ratio = 0.1, reserve_dynamic_requirement = rd,
+                    dynamic_reserve_contribution = 0.5, curtailment_cost = 1.0e-6,
+                    fuel_co2 = Dict("Gas" => 0.5),
+                    mode = "economic_dispatch", solver_name = "highs", verbose = false)
+                model, vars = create_power_system(input)
+                optimize!(model)
+                @test string(termination_status(model)) == "OPTIMAL"
+                return model, vars, extract_solution(model, vars, input)
+            end
+            model, vars, r = zero_build(Dict{Int, Float64}())
+            @test sort(unique(first.(keys(vars.curtailment.data)))) == [1]
+            @test isempty(vars.reserve_dynamic.data) && isempty(vars.reserve_dynamic_loss.data)
+            @test vars.co2_emissions isa Matrix{ESFEX.JuMP.AffExpr}
+            rows = [name(c) for (F, S) in list_of_constraint_types(model)
+                    for c in all_constraints(model, F, S)]
+            @test !any(r -> startswith(r, "reserve_dynamic_zero") ||
+                            startswith(r, "co2_emissions_def"), rows)
+            # One curtailment row per step of node 1, none for node 2
+            curt_rows = [c for (F, S) in list_of_constraint_types(model)
+                         if F <: AffExpr for c in all_constraints(model, F, S)
+                         if any(v -> startswith(name(v), "curtailment"),
+                                keys(constraint_object(c).func.terms))]
+            @test length(curt_rows) == H
+            @test size(r.curtailment) == (2, H)
+            @test all(iszero, r.curtailment[2, :])
+            @test sum(r.curtailment[1, :]) ≈
+                  sum(80.0 * pv.availability[t, 1] - r.gen_output[1, 1, t] for t in 1:H) atol = 1e-6
+            @test sum(r.co2_emissions) ≈ sum(ESFEX.co2_per_mwh(Dict("Gas" => 0.5), gas, b) *
+                                             r.gen_output[2, b, t] for b in 1:2, t in 1:H) rtol = 1e-6
+            @test sum(r.co2_emissions) > 0
+            # With a requirement at node 2 only, node 2 holds it
+            model, vars, r = zero_build(Dict(2 => 10.0))
+            @test sort(unique(first.(keys(vars.reserve_dynamic.data)))) == [2]
+            @test all(iszero, r.reserve_dynamic[1, :])
+            @test r.reserve_dynamic[2, :] ≈ fill(10.0, H) atol = 1e-6
+        end
+
         @testset "head dependence limits power at low reservoir level" begin
             # A reservoir held at a low level (10% full) with ample inflow to
             # meet demand. With no head effect the turbine reaches nameplate
@@ -3018,7 +3078,7 @@ import Ipopt
                 # Curtailment is PV's only: a biomass unit below its
                 # availability spills nothing
                 pv_spill = [50.0 * pv.availability[t, 1] - res.gen_output[1, 1, t] for t in 1:H]
-                @test value.(vars.curtailment[1, :]) ≈ pv_spill atol = 1e-6
+                @test ESFEX.node_hour_values(vars.curtailment, 1, H)[1, :] ≈ pv_spill atol = 1e-6
             end
         end
 
@@ -3222,8 +3282,9 @@ import Ipopt
                 optimize!(model)
                 @test string(termination_status(model)) == "OPTIMAL"
                 gen = [sum(value(vars.gen_output[g, 1, t]) for t in 1:H) / H for g in 1:length(gens)]
-                short = sum(value.(vars.reserve_static_loss) .+ value.(vars.reserve_dynamic_loss)) / H
-                return gen, short, value.(vars.reserve_dynamic[1, :])
+                dyn(A) = ESFEX.node_hour_values(A, 1, H)
+                short = sum(value.(vars.reserve_static_loss) .+ dyn(vars.reserve_dynamic_loss)) / H
+                return gen, short, dyn(vars.reserve_dynamic)[1, :]
             end
             cheap(cap) = rgen("A", cap, 1.0e-5)
             dear(cap; kw...) = rgen("B", cap, 1.0e-4; kw...)
@@ -7397,7 +7458,8 @@ import Ipopt
                 model, vars = create_power_system(input)
                 optimize!(model)
                 @test string(termination_status(model)) == "OPTIMAL"
-                return value.(vars.reserve_static_loss), value.(vars.reserve_dynamic_loss),
+                return value.(vars.reserve_static_loss),
+                       ESFEX.node_hour_values(vars.reserve_dynamic_loss, size(vars.reserve_static_loss)...),
                        value.(vars.reserve_static)
             end
             # One system: node 2's headroom holds node 1's reserve too.

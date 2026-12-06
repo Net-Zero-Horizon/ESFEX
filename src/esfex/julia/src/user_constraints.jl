@@ -114,11 +114,16 @@ function resolve_term(vars::PowerSystemVariables, input, variable::String,
         for bus in vars.buses_of_bat[bi], hh in _hour_range(h, input)
             add_to_expression!(e, 1.0, arr[bi, bus, hh])
         end
-    elseif variable in ("load_shed", "curtailment")
-        arr = getfield(vars, Symbol(variable))
+    elseif variable == "load_shed"
         n, h = idx[1], idx[2]
         for hh in _hour_range(h, input)
-            add_to_expression!(e, 1.0, arr[n, hh])
+            add_to_expression!(e, 1.0, vars.load_shed[n, hh])
+        end
+    elseif variable == "curtailment"
+        # A node with no variable renewable has no curtailment (zero)
+        n, h = idx[1], idx[2]
+        for hh in _hour_range(h, input)
+            add_to_expression!(e, 1.0, node_hour_term(vars.curtailment, n, hh))
         end
     elseif variable == "power_flow"
         # All parallel branches of the pair, signed for from → to

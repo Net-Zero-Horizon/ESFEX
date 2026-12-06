@@ -1973,14 +1973,14 @@ function system_day_curtailment(ps_vars::PowerSystemVariables, tech_output, tech
                                 input::MasterProblemInput, start_hour::Int, hours::Int)
     sys = master_bus_systems(input)
     out = [AffExpr(0.0) for _ in master_systems(input)]
-    node_sys = zeros(Int, size(ps_vars.curtailment, 1))
+    node_sys = zeros(Int, input.network.num_nodes)
     for (b, n) in enumerate(input.network.bus_to_node)
         n <= length(node_sys) && sys[b] > 0 && (node_sys[n] = sys[b])
     end
     for n in eachindex(node_sys)
         node_sys[n] > 0 || continue
         for t in 1:hours
-            add_to_expression!(out[node_sys[n]], ps_vars.curtailment[n, t])
+            add_to_expression!(out[node_sys[n]], node_hour_term(ps_vars.curtailment, n, t))
         end
     end
     tech_output === nothing && return out
@@ -3415,10 +3415,12 @@ function create_day_ps_vars!(
         [g=1:n_gen, b=buses_of_gen[g], t=1:hours],
         lower_bound = 1, upper_bound = 1, base_name = "$(prefix)_gs")
 
-    # Curtailment [node, hour] (per-node, matching PowerSystemVariables convention)
-    curtailment = @variable(model,
-        [n=1:n_nodes, t=1:hours],
-        lower_bound = 0, base_name = "$(prefix)_curt")
+    # Curtailment [node, hour] (per-node, matching PowerSystemVariables
+    # convention), at the nodes with an existing variable renewable; the
+    # candidate technologies' curtailment is their own (system_day_curtailment)
+    curtailment = curtailment_variables(model, input.generators, gens_at_bus,
+                                        input.network.bus_to_node, n_nodes, hours,
+                                        "$(prefix)_curt")
 
     # FRE penetration loss [node, hour]
     fre_penetration_loss = @variable(model,
@@ -3452,15 +3454,11 @@ function create_day_ps_vars!(
     reserve_static = @variable(model,
         [n=1:n_nodes, t=1:hours],
         lower_bound = 0, base_name = "$(prefix)_rs")
-    reserve_dynamic = @variable(model,
-        [n=1:n_nodes, t=1:hours],
-        lower_bound = 0, base_name = "$(prefix)_rd")
     reserve_static_loss = @variable(model,
         [n=1:n_nodes, t=1:hours],
         lower_bound = 0, base_name = "$(prefix)_rs_loss")
-    reserve_dynamic_loss = @variable(model,
-        [n=1:n_nodes, t=1:hours],
-        lower_bound = 0, base_name = "$(prefix)_rd_loss")
+    reserve_dynamic, reserve_dynamic_loss = dynamic_reserve_variables(
+        model, input.reserve_dynamic_requirement, n_nodes, hours, "$(prefix)_rd")
 
     # Load shedding [bus, hour] (B2: indexed per-bus to match operational layout).
     # In the master, ``buses == nodes`` (one synthetic bus per node) so n_buses == n_nodes.
@@ -4556,7 +4554,7 @@ function day_operational_cost(
         # operational reveals the gap (curtailment 40-65% from year 2042 on
         # despite the configured max_curtailment_ratio = 5%).
         for n in 1:n_nodes
-            add_to_expression!(cost, ps_vars.curtailment[n, t],
+            add_to_expression!(cost, node_hour_term(ps_vars.curtailment, n, t),
                 input.curtailment_cost)
         end
 
@@ -4589,7 +4587,7 @@ function day_operational_cost(
         for n in 1:n_nodes
             add_to_expression!(cost, ps_vars.reserve_static_loss[n, t],
                 input.loss_of_reserve_static)
-            add_to_expression!(cost, ps_vars.reserve_dynamic_loss[n, t],
+            add_to_expression!(cost, node_hour_term(ps_vars.reserve_dynamic_loss, n, t),
                 input.loss_of_reserve_dynamic)
         end
     end
