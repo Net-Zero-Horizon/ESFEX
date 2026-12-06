@@ -1642,6 +1642,40 @@ function add_dc_constraints!(model, transmission::TransmissionDC,
 end
 
 """
+    corridor_build_shares(transmission, network) -> Vector{Float64}
+
+Share of the MW built on its corridor that each branch receives. A corridor
+is a pair of buses and what the master builds on it is one amount: it is
+split among the corridor's lines in proportion to their capacity, equally
+when they have none, as the dispatch and the later masters of a myopic run
+receive it (`add_corridor_builds` in the runner). Added whole to each line,
+a corridor of two parallel lines gained twice the MW it paid for.
+
+A transformer beside a line receives nothing, as in the runner. A corridor
+of transformers only is split among them by the same rule.
+"""
+function corridor_build_shares(transmission::TransmissionDC, network::NetworkConfig)
+    n_branch = length(transmission.lines)
+    # Transformer branches come after the lines (`TransmissionDC`)
+    n_line = n_branch - count(t -> t.from_node != t.to_node, network.transformers)
+    corridors = Dict{Tuple{Int, Int}, Vector{Int}}()
+    for (ℓ, (i, j)) in enumerate(transmission.lines)
+        push!(get!(corridors, minmax(i, j), Int[]), ℓ)
+    end
+    shares = zeros(n_branch)
+    for branches in values(corridors)
+        lines = filter(<=(n_line), branches)
+        members = isempty(lines) ? branches : lines
+        total = sum(transmission.line_capacities[ℓ] for ℓ in members)
+        for ℓ in members
+            shares[ℓ] = total > 0 ? transmission.line_capacities[ℓ] / total :
+                        1 / length(members)
+        end
+    end
+    return shares
+end
+
+"""
     branch_outage_factor(input, id, t) -> Float64
 
 Scheduled-outage capacity factor (1.0 = none) of the line (`line_id`) or

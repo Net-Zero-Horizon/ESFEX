@@ -212,6 +212,16 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
 
 ### Fixed
 
+- **Master: a corridor's build is split among its parallel lines.** The
+  MW built on a corridor (a pair of buses) were added whole to each line
+  between the two buses. With two parallel 5 MW lines to 50 MW of load
+  the master built and paid for 20 MW and each line gained 20 MW, where
+  one 10 MW line pays for 40 MW. The dispatch and the later masters of a
+  myopic run already received the build once, split among the lines in
+  proportion to their capacity (equally when they have none), so they
+  had half the capacity the master had planned with. The master and
+  Benders' subproblems now split it the same way; a transformer beside
+  a line receives nothing, as in the dispatch.
 - **Master: a candidate corridor is a link until it is built.** A corridor
   of 0 MW that the master can build was in the DC flow with its reactance,
   built or not. Unbuilt, it carried nothing, and where it closed a cycle

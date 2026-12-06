@@ -4123,20 +4123,22 @@ function add_day_operational_constraints!(
         transmission = with_loss_model(TransmissionDC(input.network),
             input.transmission_loss_segments, input.network.s_base;
             tolerance_mw = input.transmission_loss_tolerance_mw)
-        # Line capacity: base plus the MW built on its corridor so far
-        # (transmission.lines includes transformers)
+        # Line capacity: base plus the line's share of the MW built on its
+        # corridor so far (`corridor_build_shares`: the corridor's lines
+        # split what is built on it; transmission.lines includes transformers)
         line_cap_override = Dict{Int, Any}()
         expandable = Set{Int}()
         expansion = Dict{Int, Float64}()
+        shares = corridor_build_shares(transmission, input.network)
         for (l, (from, to)) in enumerate(transmission.lines)
             cap = AffExpr(transmission.line_capacities[l])
             built = transfer_capacity_built(vars, from, to, year_idx)
             # A corridor whose investment limit is 0 is not expandable
             extra = transfer_expansion_max(vars, from, to, year_idx)
-            if built !== nothing && extra > 0
+            if built !== nothing && extra > 0 && shares[l] > 0
                 push!(expandable, l)
-                expansion[l] = extra
-                add_to_expression!(cap, built)
+                expansion[l] = extra * shares[l]
+                add_to_expression!(cap, shares[l], built)
             end
             line_cap_override[l] = cap
         end

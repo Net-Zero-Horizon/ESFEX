@@ -108,7 +108,7 @@ where \(o_{l,t} \in [0, 1]\) is the deterministic scheduled-outage factor of the
 \bar{F}_l = F^{base}_l + I^{tr}_{l}
 \]
 
-In the master problem \(I^{tr}_l\) is the cumulative investment on the line's corridor; the dispatch never builds lines. The capacity constraints are unnamed.
+In the master problem \(I^{tr}_l\) is the line's share of the cumulative investment on its corridor: the lines between the same two buses split it in proportion to their capacity, equally when they have none ([Capacity Expansion](capacity-expansion.md), CUM-4). The dispatch never builds lines. The capacity constraints are unnamed.
 
 Implemented in `add_line_capacity_constraints!()`.
 

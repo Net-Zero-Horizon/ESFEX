@@ -318,10 +318,10 @@ A build is age 0 in its build year. `bat_tech_power_built` and `bat_tech_energy_
 
 
 \[
-\bar{F}^{cum}_{y,\ell} = \bar{F}_{\ell} + \sum_{y' \in \mathcal{Y}^{inv},\, y' \leq y} I^{tr}_{y',\{i(\ell),j(\ell)\}} \tag{CUM-4}
+\bar{F}^{cum}_{y,\ell} = \bar{F}_{\ell} + \sigma_\ell \sum_{y' \in \mathcal{Y}^{inv},\, y' \leq y} I^{tr}_{y',\{i(\ell),j(\ell)\}} \tag{CUM-4}
 \]
 
-The corridor's investment is added to the line once, in whichever direction the variable exists. Transmission investment does not retire.
+The corridor's investment counts once, in whichever direction the variable exists, and the lines of the corridor split it: \(\sigma_\ell\) is the line's capacity over the capacity of the corridor's lines, an equal share when they have none (two candidate lines of 0 MW). A transformer beside a line receives nothing. Two parallel lines therefore gain together what the corridor pays for, as in the dispatch. Transmission investment does not retire.
 
 ### 6.5 Capacity State Variables
 
@@ -412,7 +412,7 @@ Bidirectional transmission investment is symmetric:
 I^{tr}_{y,i,j} = I^{tr}_{y,j,i} \qquad \forall\, y,\; i < j \tag{TXN-1}
 \]
 
-A line's capacity in year \(y\) is its base capacity plus the cumulative investment on its corridor, whichever direction the variable exists in. In the dispatch each corridor's investment is added to its line once.
+A line's capacity in year \(y\) is its base capacity plus its share \(\sigma_\ell\) of the cumulative investment on its corridor (CUM-4), whichever direction the variable exists in. The dispatch receives each corridor's investment once, split among its lines the same way.
 
 Each corridor is charged once, at the higher of its two ends' `transference_invest_cost` per MW, \(\max(c_i, c_j)\), whether one or both directions exist. An end left at 0 (the default) does not make the line cheaper. A development zone's interconnection therefore costs the larger of the zone's interconnection cost and the connection node's `transference_invest_cost`.
 
