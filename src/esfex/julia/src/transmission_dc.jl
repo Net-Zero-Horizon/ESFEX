@@ -34,6 +34,21 @@ struct TransmissionDC
 end
 
 """
+    has_dc_network(network) -> Bool
+
+Whether the models join the buses of `network` by its DC network
+(`TransmissionDC`): every network of more than one bus, as in the dispatch
+(`create_power_system`). Its branches are the lines of the line data, or
+the links of the adjacency matrix when there is none, and the
+transformers.
+
+The master and Benders' subproblems built it only with line data, so a
+network joined by transformers alone was islands in the plan and a DC
+network in the dispatch.
+"""
+has_dc_network(network::NetworkConfig) = network.num_buses > 1
+
+"""
     TransmissionDC(network::NetworkConfig) -> TransmissionDC
 
 Construct TransmissionDC from network configuration.

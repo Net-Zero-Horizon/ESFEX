@@ -212,6 +212,19 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
 
 ### Fixed
 
+- **Master: buses joined by transformers alone are a network.** The
+  master and Benders' subproblems built their DC network only when the
+  network had line data; the dispatch builds it for every network of
+  more than one bus. In a system whose only branches are transformers
+  each bus was an island in the plan. With a unit at one bus, 80 MW of
+  demand at the other and a 10 MVA transformer between them, the master
+  shed all the demand (700,800 MWh a year) and built nothing, while the
+  dispatch passed 10 MW through the transformer. The master now uses
+  the dispatch's rule (`has_dc_network`): it serves 10 MW through the
+  transformer and builds the 70 MW it lacks when the node allows
+  transmission investment. The links of the adjacency matrix of a
+  network with no line data are part of the master's network too, as
+  in the dispatch.
 - **Transmission built on a transformer reaches the dispatch.** Every bus
   takes its node's `transference_invest_max`, so the master offers
   transmission investment on two buses joined by a transformer and no

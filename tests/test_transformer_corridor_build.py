@@ -6,6 +6,10 @@ line, charges it at the node's ``transference_invest_cost`` and counts what
 it builds on the transformer's limit. The runner handed the master's builds
 to lines only: the dispatch kept the transformer's rating and shed the load
 the master had planned to serve through it.
+
+The master also built its network only when the system had line data, so in
+a system whose only branches are transformers every bus was an island in the
+plan.
 """
 
 import sys
@@ -127,37 +131,65 @@ def test_dispatch_network_gets_the_build_on_a_transformer_between_two_nodes():
     assert conn[0, 1] == conn[1, 0] == 25.0
 
 
-@pytest.mark.julia
-def test_master_build_on_a_transformer_reaches_the_dispatch(tmp_path):
-    """End to end: a cheap unit at b0, a 200 MW line to b1 and a 10 MVA
-    transformer from b1 to b2, where the 80 MW of demand are. The master
-    builds the 70 MW the transformer lacks on the pair b1-b2, and the
-    dispatch serves the demand through a transformer of 80 MVA."""
+def _plan_and_dispatch(tmp_path, buses, lines, transformers):
+    """Master and dispatch of one year: a cheap 200 MW unit at ``b0``, 80 MW
+    of demand at the bus that takes it, 200 MW of transmission investment
+    at the node."""
     demand = tmp_path / "demand.csv"
     np.savetxt(demand, np.full(8760, 80.0))
     gas = _make_generator("Gas", "Non-renewable", "Gas", [200.0], degradation_rate=[0.0],
                           fuel_cost=[20.0], invest_max_power=[0.0], bus_id_per_node={0: "b0"})
-    buses = [BusConfig(bus_id="b0", parent_node=0, demand_fraction=0.0, voltage_kv=220.0),
-             BusConfig(bus_id="b1", parent_node=0, demand_fraction=0.0, voltage_kv=220.0),
-             BusConfig(bus_id="b2", parent_node=0, demand_fraction=1.0, voltage_kv=110.0)]
     system = _make_system_config(num_nodes=1, coords=[(21.0, -80.0)],
                                  generators={"gas": gas}, buses=buses)
     nodes = system.nodes.model_copy(update={"transference_invest_max": [200.0],
                                             "transference_invest_cost": [1000.0]})
     system = system.model_copy(update={
         "demand_path": str(demand), "nodes": nodes,
-        "transmission_lines_geo": [_line("L01", 0, 1, 200.0)],
-        "transformers": [_trafo("T1", 1, 2, 10.0)],
+        "transmission_lines_geo": lines, "transformers": transformers,
         "penalties": PenaltiesConfig(loss_of_load=10000.0)})
     cfg = _make_esfex_config(
         system, simulation_mode="development",
         temporal=TemporalConfig(resolution_hours=24, rolling_horizon_hours=720, overlap_hours=0))
     orch = Orchestrator(cfg, output_dir=tmp_path / "out")
-    result = orch.run(years=1)[0]
+    return orch, orch.run(years=1)[0]
+
+
+def _bus(bus_id, kv, demand_fraction=0.0):
+    return BusConfig(bus_id=bus_id, parent_node=0, demand_fraction=demand_fraction,
+                     voltage_kv=kv)
+
+
+@pytest.mark.julia
+def test_master_build_on_a_transformer_reaches_the_dispatch(tmp_path):
+    """End to end: a cheap unit at b0, a 200 MW line to b1 and a 10 MVA
+    transformer from b1 to b2, where the 80 MW of demand are. The master
+    builds the 70 MW the transformer lacks on the pair b1-b2, and the
+    dispatch serves the demand through a transformer of 80 MVA."""
+    orch, result = _plan_and_dispatch(
+        tmp_path, [_bus("b0", 220.0), _bus("b1", 220.0), _bus("b2", 110.0, 1.0)],
+        [_line("L01", 0, 1, 200.0)], [_trafo("T1", 1, 2, 10.0)])
 
     built = result.investments.get("transfer_investment_1_2", 0.0)
     assert built == pytest.approx(70.0, abs=0.1)
     assert result.investments.get("transfer_investment_0_1", 0.0) == pytest.approx(0.0, abs=1e-6)
     assert orch.primary_system.transformers[0].rated_power_mva == pytest.approx(10.0 + built)
     assert orch.primary_system.transmission_lines_geo[0].capacity_mw == pytest.approx(200.0)
+    assert float(np.asarray(result.load_shed_array).sum()) == pytest.approx(0.0, abs=1e-3)
+
+
+@pytest.mark.julia
+def test_master_plans_through_a_transformer_in_a_system_without_lines(tmp_path):
+    """End to end: the unit's bus and the demand's bus are joined by a
+    10 MVA transformer and the system has no line. The master built its
+    network only with line data: it saw two islands, shed all the demand
+    and built nothing, while the dispatch passed 10 MW through the
+    transformer. It plans on the dispatch's network: it builds the 70 MW
+    the transformer lacks, and nothing is shed."""
+    orch, result = _plan_and_dispatch(
+        tmp_path, [_bus("b0", 220.0), _bus("b1", 110.0, 1.0)], [],
+        [_trafo("T1", 0, 1, 10.0)])
+
+    built = result.investments.get("transfer_investment_0_1", 0.0)
+    assert built == pytest.approx(70.0, abs=0.1)
+    assert orch.primary_system.transformers[0].rated_power_mva == pytest.approx(10.0 + built)
     assert float(np.asarray(result.load_shed_array).sum()) == pytest.approx(0.0, abs=1e-3)

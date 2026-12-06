@@ -4116,12 +4116,10 @@ function add_day_operational_constraints!(
     # =========================================================================
     # DELEGATE to transmission_dc.jl / power_system.jl for power balance
     # =========================================================================
-    # Use network.transmission_lines (populated by convert_network_config from YAML)
-    # NOT input.transmission_lines (MasterProblemInput field, may be empty)
-    network_lines = input.network.transmission_lines
-    n_lines = length(network_lines)
+    # The DC network of input.network, as in the dispatch (has_dc_network):
+    # its lines (or adjacency links) and its transformers
     line_flow_cost = AffExpr(0.0)
-    if n_buses > 1 && n_lines > 0
+    if has_dc_network(input.network)
         transmission = with_loss_model(TransmissionDC(input.network),
             input.transmission_loss_segments, input.network.s_base;
             tolerance_mw = input.transmission_loss_tolerance_mw)

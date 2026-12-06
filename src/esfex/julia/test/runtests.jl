@@ -5543,6 +5543,61 @@ import Ipopt
                   [1.0, 0.4, 0.6]
         end
 
+        @testset "the master's network is the dispatch's, with or without line data" begin
+            # The master built its DC network only when the network had line
+            # data; the dispatch builds it for every network of more than one
+            # bus. Two buses joined by a transformer alone, or by the
+            # adjacency matrix alone, were two islands in the plan: the dear
+            # unit at bus 2 served all its load (or it was shed), and the
+            # dispatch then served it through the branch.
+            buses = [BusData(1, 1, 220.0, 50.0, "AC", "slack", "mixed", 1.0),
+                     BusData(2, 2, 110.0, 50.0, "AC", "PQ", "mixed", 1.0)]
+            gas = mkgen("Gas", "Non-renewable", "Gas", [100.0, 100.0], [10.0, 1000.0],
+                        ones(H24, 2); nb = 2, H = H24)
+            trafo = TransformerData("T1", 1, 2, 220.0, 110.0, 30.0, 0.1, 0.0, 0.1, 1.0, 0.0)
+            net(; conn = zeros(2, 2), trafos = TransformerData[], tmax = [0.0, 0.0]) =
+                NetworkConfig(2, 2, buses, [1, 2], conn, zeros(2, 2),
+                    100.0, 0.4, 220.0, 0.6, 1, [100.0, 100.0], tmax,
+                    TransmissionLineData[], trafos, ACDCConverterData[],
+                    FrequencyConverterData[], 0.1)
+            function plan(network)
+                inp = MasterProblemInput(
+                    years = [2025], network = network, generators = [gas],
+                    batteries = BatteryConfig[],
+                    base_demand = hcat(zeros(H24), fill(50.0, H24)),
+                    target_re_penetration = 0.0, initial_re_penetration = 0.0,
+                    representative_days_per_year = 1, min_day_separation = 1,
+                    transmission_loss_segments = 0, verbose = false)
+                model, mvars = master1(inp)
+                res = extract_master_solution(model, mvars, inp)
+                # Benders' subproblems follow the same rule: same cost
+                br = run_benders_decomposition(inp; max_iterations = 30, tolerance = 1e-7,
+                                               verbose_benders = false)
+                @test br.objective ≈ objective_value(model) rtol = 1e-6
+                return (flow = maximum(abs, mvals(model, "pf_1_"); init = 0.0),
+                        built = get(res.transfer_investment[1], (1, 2), 0.0),
+                        obj = objective_value(model))
+            end
+            @test ESFEX.has_dc_network(net())
+            # No branch: two islands, the dear unit serves the 50 MW
+            island = plan(net())
+            @test island.flow == 0.0
+            # A 30 MVA transformer and no line: 30 MW from the cheap unit
+            through = plan(net(trafos = [trafo]))
+            @test through.flow ≈ 30.0 atol = 1e-6
+            @test island.obj - through.obj ≈ 30.0 * (1000.0 - 10.0) * 8760 rtol = 1e-6
+            # The same, with transmission investment at the buses: the pair
+            # is a corridor and gains the 20 MW the transformer lacks
+            built = plan(net(trafos = [trafo], tmax = [100.0, 100.0]))
+            @test built.built ≈ 20.0 rtol = 1e-6
+            @test built.flow ≈ 50.0 atol = 1e-6
+            # 30 MW in the adjacency matrix and no line data: a link, as in
+            # the dispatch (TransmissionDC)
+            adjacency = plan(net(conn = [0.0 30.0; 30.0 0.0]))
+            @test adjacency.flow ≈ 30.0 atol = 1e-6
+            @test adjacency.obj ≈ through.obj rtol = 1e-9
+        end
+
         @testset "build limits hold on the capacity in service" begin
             # Sets of builds in service together (a build retires at age
             # life_time); a set within the next one adds no row
@@ -7150,8 +7205,13 @@ import Ipopt
                 transmission_loss_segments = 0, reserve_static_default_ratio = 0.0,
                 loss_of_load_penalty = 10.0, verbose = false)
             @test ESFEX.benders_linked_systems(inp) == [1, 1]
-            alone = ESFEX.with_fields(inp; network = ESFEX.with_fields(net2;
+            # Without line data the 10 MW of the adjacency matrix are the
+            # link, as in the dispatch; with neither, the systems are apart
+            by_matrix = ESFEX.with_fields(inp; network = ESFEX.with_fields(net2;
                 transmission_lines = TransmissionLineData[]))
+            @test ESFEX.benders_linked_systems(by_matrix) == [1, 1]
+            alone = ESFEX.with_fields(inp; network = ESFEX.with_fields(net2;
+                transmission_lines = TransmissionLineData[], connections = zeros(2, 2)))
             @test ESFEX.benders_linked_systems(alone) == [1, 2]
             mono, _ = master1(inp)
             bm, _, _, btheta, _ = ESFEX.create_benders_master(inp)
