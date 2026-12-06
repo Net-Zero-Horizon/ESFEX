@@ -203,12 +203,11 @@ BendersCopyContext() = BendersCopyContext(Tuple{Int,Int}[])
 """
     benders_line_ends(input) -> Vector{Tuple{Int,Int}}
 
-Bus pair of each line of the subproblems' DC network (empty when they use
-the copper-plate balance).
+Bus pair of each branch of the subproblems' DC network (empty for a single
+bus, `has_dc_network`).
 """
 function benders_line_ends(input::MasterProblemInput)
-    (input.network.num_buses > 1 && !isempty(input.network.transmission_lines)) ||
-        return Tuple{Int,Int}[]
+    has_dc_network(input.network) || return Tuple{Int,Int}[]
     return TransmissionDC(input.network).lines
 end
 
@@ -450,7 +449,7 @@ function benders_power_sink(vars::MasterProblemVariables, input::MasterProblemIn
         s = sys_of(b)
         s === nothing || (sink[s] += BENDERS_BATTERY_FLOOR)
     end
-    if net.num_buses > 1 && !isempty(net.transmission_lines)
+    if has_dc_network(net)
         t = with_loss_model(TransmissionDC(net), input.transmission_loss_segments, net.s_base;
                             tolerance_mw = input.transmission_loss_tolerance_mw)
         pwl = t.pwl_losses
@@ -498,7 +497,7 @@ function benders_linked_systems(input::MasterProblemInput)
         ra == rb || (group[max(ra, rb)] = min(ra, rb))
     end
     net = input.network
-    if net.num_buses > 1 && !isempty(net.transmission_lines)
+    if has_dc_network(net)
         foreach(((f, t),) -> link!(f, t), TransmissionDC(net).lines)
     end
     foreach(((_, conv),) -> link!(conv.from_node, conv.to_node), master_converters(net))
@@ -1306,10 +1305,8 @@ function create_benders_subproblem(
     # =========================================================================
     # Transmission / power balance
     # =========================================================================
-    network_lines = input.network.transmission_lines
-    n_lines = length(network_lines)
     line_flow_cost = AffExpr(0.0)
-    if n_buses > 1 && n_lines > 0
+    if has_dc_network(input.network)
         transmission = with_loss_model(TransmissionDC(input.network),
             input.transmission_loss_segments, input.network.s_base;
             tolerance_mw = input.transmission_loss_tolerance_mw)
