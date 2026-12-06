@@ -948,7 +948,9 @@ function build_master_variables!(
 
             # Transmission investment, only on corridors that exist as a line
             # or transformer (a candidate corridor may start at 0 MW). Capacity
-            # bought between buses with no line never reaches the dispatch.
+            # bought between buses with no branch never reaches the dispatch;
+            # on a pair joined by transformers only it raises their rating
+            # (`corridor_build_shares`).
             transfer_investment[y_idx] = Dict{Tuple{Int,Int}, VariableRef}()
             for i in 1:n_buses
                 for j in 1:n_buses

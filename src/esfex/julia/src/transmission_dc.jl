@@ -1651,8 +1651,10 @@ when they have none, as the dispatch and the later masters of a myopic run
 receive it (`add_corridor_builds` in the runner). Added whole to each line,
 a corridor of two parallel lines gained twice the MW it paid for.
 
-A transformer beside a line receives nothing, as in the runner. A corridor
-of transformers only is split among them by the same rule.
+A transformer beside a line receives nothing. On a pair of buses joined by
+transformers only, they split the build by the same rule: each bus has its
+node's transmission investment, so such a pair is a corridor, and the
+runner raises the transformers' rating by what is built on it.
 """
 function corridor_build_shares(transmission::TransmissionDC, network::NetworkConfig)
     n_branch = length(transmission.lines)

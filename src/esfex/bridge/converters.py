@@ -649,7 +649,69 @@ def convert_transmission_line_data(
     )
 
 
-def convert_transformer_data(trafo: TransformerConfig) -> Any:
+def _transformer_wire_buses(transmission_lines_geo, bus_id_to_idx: dict) -> dict[str, int]:
+    """Bus that each transformer drawn as its own element hangs from.
+
+    In the GUI a transformer is a visual node joined to its buses by short
+    lines whose end is the transformer (``*_endpoint_type == 'transformer'``).
+    Keyed by the transformer's position in the list, as text; the value is
+    the 0-based bus at the other end of its wire line (its distribution
+    side).
+    """
+    wire_bus: dict[str, int] = {}
+    for line in transmission_lines_geo or []:
+        ft = getattr(line, 'from_endpoint_type', None)
+        tt = getattr(line, 'to_endpoint_type', None)
+        if ft == 'transformer':
+            tid = getattr(line, 'from_endpoint_id', None)
+            if tid is not None and tt == 'bus':
+                bid = getattr(line, 'to_endpoint_id', None)
+                if bid and bid in bus_id_to_idx:
+                    wire_bus[str(tid)] = bus_id_to_idx[bid]
+        if tt == 'transformer':
+            tid = getattr(line, 'to_endpoint_id', None)
+            if tid is not None and ft == 'bus':
+                bid = getattr(line, 'from_endpoint_id', None)
+                if bid and bid in bus_id_to_idx:
+                    wire_bus[str(tid)] = bus_id_to_idx[bid]
+    return wire_bus
+
+
+def _transformer_ends(trafo, index: int, wire_bus: dict[str, int]) -> tuple[int, int]:
+    """0-based ``(from, to)`` of *trafo*, the *index*-th transformer, as the
+    models receive it: its buses, else its nodes. With both ends on one bus
+    and a wire line to another (``_transformer_wire_buses``), that bus is
+    its distribution side and the bus it names (else its node) the other.
+    """
+    from_bus = getattr(trafo, 'from_bus', None)
+    to_bus = getattr(trafo, 'to_bus', None)
+    tid = str(index)
+    if from_bus == to_bus and tid in wire_bus:
+        dist_bus = wire_bus[tid]
+        backbone_bus = from_bus if from_bus is not None else 0
+        if backbone_bus == dist_bus:
+            backbone_bus = trafo.from_node  # fallback
+        return backbone_bus, dist_bus
+    return (from_bus if from_bus is not None else trafo.from_node,
+            to_bus if to_bus is not None else trafo.to_node)
+
+
+def transformer_bus_pairs(transformers, transmission_lines_geo=None, buses=None,
+                          num_nodes: int = 0) -> list[tuple[int, int]]:
+    """0-based ``(from, to)`` buses of each transformer, as
+    ``convert_network_config`` hands them to the models (nodes when the
+    system has no buses). The runner uses it to find the transformers that
+    join a pair of buses (``transformers_by_pair``)."""
+    bus_ids = ([bus.bus_id for bus in buses] if buses
+               else [f"bus_{i}" for i in range(num_nodes)])
+    wire_bus = _transformer_wire_buses(
+        transmission_lines_geo, {bid: i for i, bid in enumerate(bus_ids)})
+    return [_transformer_ends(trafo, i, wire_bus)
+            for i, trafo in enumerate(transformers or [])]
+
+
+def convert_transformer_data(trafo: TransformerConfig,
+                             ends: Optional[tuple[int, int]] = None) -> Any:
     """
     Convert a Python TransformerConfig to Julia TransformerData struct.
 
@@ -657,6 +719,8 @@ def convert_transformer_data(trafo: TransformerConfig) -> Any:
 
     Args:
         trafo: Python TransformerConfig
+        ends: 0-based ``(from, to)`` buses (``_transformer_ends``); the
+            transformer's buses, else its nodes, when omitted
 
     Returns:
         Julia TransformerData struct
@@ -680,8 +744,7 @@ def convert_transformer_data(trafo: TransformerConfig) -> Any:
 
     tap_ratio = trafo.from_voltage_kv / trafo.to_voltage_kv
 
-    from_idx = trafo.from_bus if trafo.from_bus is not None else trafo.from_node
-    to_idx = trafo.to_bus if trafo.to_bus is not None else trafo.to_node
+    from_idx, to_idx = ends if ends is not None else _transformer_ends(trafo, 0, {})
 
     return ESFEX.TransformerData(
         trafo.name,
@@ -923,28 +986,9 @@ def convert_network_config(
     # Build bus_id → 0-based index mapping for endpoint resolution
     bus_id_to_idx = {bus.bus_id: i for i, bus in enumerate(buses)} if buses else {}
 
-    # Build transformer → connected bus map from "wire" lines.
-    # In the GUI, each transformer is a visual node connected to buses via
-    # short transmission lines with from_endpoint_type='transformer'.
-    # This map records which bus each transformer connects to on its
-    # distribution side; the other side defaults to the first bus (backbone).
-    trafo_to_bus: dict[str, int] = {}
-    if transmission_lines_geo:
-        for line in transmission_lines_geo:
-            ft = getattr(line, 'from_endpoint_type', None)
-            tt = getattr(line, 'to_endpoint_type', None)
-            if ft == 'transformer':
-                tid = getattr(line, 'from_endpoint_id', None)
-                if tid is not None and tt == 'bus':
-                    bid = getattr(line, 'to_endpoint_id', None)
-                    if bid and bid in bus_id_to_idx:
-                        trafo_to_bus[str(tid)] = bus_id_to_idx[bid]
-            if tt == 'transformer':
-                tid = getattr(line, 'to_endpoint_id', None)
-                if tid is not None and ft == 'bus':
-                    bid = getattr(line, 'from_endpoint_id', None)
-                    if bid and bid in bus_id_to_idx:
-                        trafo_to_bus[str(tid)] = bus_id_to_idx[bid]
+    # Transformer → connected bus, from its "wire" lines: the bus on its
+    # distribution side; the other side defaults to the first bus (backbone)
+    trafo_to_bus = _transformer_wire_buses(transmission_lines_geo, bus_id_to_idx)
 
     if transmission_lines_geo:
         for line in transmission_lines_geo:
@@ -978,26 +1022,14 @@ def convert_network_config(
                 continue  # unresolved endpoints
             jl.seval("push!")(jl_lines, jl_line)
 
-    # Convert transformer data
-    # Resolve bus endpoints: one side is the connected distribution bus (from
-    # trafo_to_bus), the other is the first bus of the node (backbone bus).
+    # Convert transformer data. Its two buses (_transformer_ends): a
+    # self-loop transformer (from_bus == to_bus, typically from the
+    # node-to-bus fallback) takes its distribution bus from its wire line.
     jl_transformers = jl.seval("TransformerData[]")
     if transformers:
         for i, trafo in enumerate(transformers):
-            tid = str(i)
-            # Resolve self-loop transformers: from_bus==to_bus means both sides
-            # mapped to the same bus (typically from _node_to_bus fallback).
-            # Use the wire-line map to find the actual distribution bus.
-            if trafo.from_bus == trafo.to_bus and tid in trafo_to_bus:
-                dist_bus = trafo_to_bus[tid]
-                backbone_bus = trafo.from_bus if trafo.from_bus is not None else 0
-                if backbone_bus == dist_bus:
-                    backbone_bus = trafo.from_node  # fallback
-                trafo = trafo.model_copy(update={
-                    'from_bus': backbone_bus,
-                    'to_bus': dist_bus,
-                })
-            jl_trafo = convert_transformer_data(trafo)
+            jl_trafo = convert_transformer_data(
+                trafo, _transformer_ends(trafo, i, trafo_to_bus))
             jl.seval("push!")(jl_transformers, jl_trafo)
 
     # Convert AC/DC converter data

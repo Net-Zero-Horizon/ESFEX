@@ -351,7 +351,7 @@ Units may also be written as top-level system keys named `unit_<n>` or `bat_<n>`
 | `reserve_duration` | list[int] | `[]` | Reserve duration per node (hours). Empty → ones |
 | `losses` | list[float] | `[]` | Loss fraction per node. Empty → zeros |
 | `transference_invest_cost` | list[float] | `[]` | Transmission investment cost per node ($/MW). A corridor between two buses costs the higher of its two ends' values, charged once per MW. Empty → zeros |
-| `transference_invest_max` | list[float] | `[]` | Maximum transmission investment per node (MW), over the whole horizon: a corridor gains at most the smaller value of its two end nodes. Empty → zeros |
+| `transference_invest_max` | list[float] | `[]` | Maximum transmission investment per node (MW), over the whole horizon: a corridor gains at most the smaller value of its two end nodes. Every bus of the node takes it, so it also lets the master raise the rating of a transformer between two of its buses that no line joins, at `transference_invest_cost` per MW. Empty → zeros |
 | `node_coordinates` | list[[GeoCoordinate](#geocoordinate)] \| null | `null` | One `{latitude, longitude}` per node |
 | `node_names` | list[str] \| null | `null` | Node labels |
 
@@ -432,7 +432,7 @@ A line enters the operational model only if both bus indices are known: `from_bu
 | `to_bus` | int \| null | `null` | LV-side bus index (0-based) |
 | `from_voltage_kv` | float (> 0) | required | HV-side voltage (kV) |
 | `to_voltage_kv` | float (> 0) | required | LV-side voltage (kV) |
-| `rated_power_mva` | float (> 0) | required | Rating (MVA) |
+| `rated_power_mva` | float (> 0) | required | Rating (MVA). The master can raise it through the transmission investment of its buses' nodes (`transference_invest_max`) when no line joins its two buses |
 | `impedance_pu` | float (> 0) | `0.1` | Series impedance (p.u.) |
 | `resistance_pu` | float \| null | `null` | Series resistance (p.u.), derived from losses if None |
 | `losses_fraction` | float (0–1) | `0.005` | Load-loss fraction |

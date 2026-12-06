@@ -165,7 +165,7 @@ The master only invests through **candidate technologies**. Existing `generators
 |------------|------------|-------|------------|
 | Generation capacity | `technologies` | MW | `invest_max_power` |
 | Storage power / energy | `battery_technologies` | MW / MWh | `invest_max_power` / `invest_max_capacity`, and E/P ratio between `min_duration_hours` and `max_duration_hours` |
-| Transmission | `nodes.transference_invest_cost` / `transference_invest_max` | MW | `transference_invest_max` (same expansion in both directions) |
+| Transmission | `nodes.transference_invest_cost` / `transference_invest_max` | MW | `transference_invest_max` (same expansion in both directions; on two buses joined by a transformer and no line, it raises the transformer's rating) |
 | Fuel storage / transport | `fuel_infrastructure` storage facilities / pipelines (`investment_cost` per fuel), with primary energy on | units, units/day | their `expansion_limit` × the configured capacity |
 | Electrolyzers | `electrolyzers` (`invest_cost`), with primary energy on | MW | `invest_max_power` |
 | Reservoir capacity | generator `reservoir_invest_cost` / `reservoir_invest_max` | MWh | `reservoir_invest_max` |

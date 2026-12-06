@@ -5492,6 +5492,57 @@ import Ipopt
             @test uneven.flows ≈ [10.0, 40.0] atol = 1e-6
         end
 
+        @testset "transmission built on a transformer's pair of buses raises its limit" begin
+            # Bus 1 (cheap unit) to bus 2 by a 100 MW line, bus 2 to bus 3
+            # (50 MW of load, dear unit) by a 10 MVA transformer and no line.
+            # Each bus has its node's transmission investment, so the pair
+            # 2-3 is a corridor: the master builds on it the 40 MW the
+            # transformer lacks, at the line cost of its buses, and the
+            # runner raises the transformer's rating by them
+            # (add_corridor_builds).
+            buses = [BusData(1, 1, 220.0, 50.0, "AC", "slack", "mixed", 1.0),
+                     BusData(2, 2, 220.0, 50.0, "AC", "PQ", "mixed", 1.0),
+                     BusData(3, 3, 110.0, 50.0, "AC", "PQ", "mixed", 1.0)]
+            gas = mkgen("Gas", "Non-renewable", "Gas", [100.0, 0.0, 100.0], [10.0, 0.0, 1000.0],
+                        ones(H24, 3); nb = 3, H = H24)
+            line = TransmissionLineData("L12", 1, 2, 100.0, 0.1, 0.0, 0.0, 100.0, 220.0, 1,
+                                        50.0, "AC")
+            trafo(name, mva, x = 0.1) = TransformerData(name, 2, 3, 220.0, 110.0, mva, x, 0.0,
+                                                        x, 1.0, 0.0)
+            net(trafos) = NetworkConfig(3, 3, buses, [1, 2, 3],
+                [0.0 100.0 0.0; 100.0 0.0 0.0; 0.0 0.0 0.0], zeros(3, 3),
+                100.0, 0.4, 220.0, 0.6, 1, [100.0, 100.0, 100.0], [0.0, 100.0, 100.0],
+                [line], trafos, ACDCConverterData[], FrequencyConverterData[], 0.1)
+            function build(trafos)
+                inp = MasterProblemInput(
+                    years = [2025], network = net(trafos), generators = [gas],
+                    batteries = BatteryConfig[],
+                    base_demand = hcat(zeros(H24), zeros(H24), fill(50.0, H24)),
+                    target_re_penetration = 0.0, initial_re_penetration = 0.0,
+                    representative_days_per_year = 1, min_day_separation = 1,
+                    transmission_loss_segments = 0, verbose = false)
+                model, mvars = master1(inp)
+                res = extract_master_solution(model, mvars, inp)
+                return (built = res.transfer_investment[1],
+                        cost = res.total_investment_by_year[1],
+                        flows = [maximum(abs, mvals(model, "pf_$(k)_"))
+                                 for k in 2:(1 + length(trafos))])
+            end
+            one = build([trafo("T1", 10.0)])
+            @test one.built[(2, 3)] ≈ 40.0 rtol = 1e-6
+            @test get(one.built, (1, 2), 0.0) ≈ 0.0 atol = 1e-6     # the line has room
+            @test one.cost ≈ 40.0 * 100.0 rtol = 1e-6
+            @test one.flows ≈ [50.0] atol = 1e-6
+            # Two transformers of 4 and 6 MVA (reactances 3 to 2, so the flow
+            # divides 2 to 3) share the same 40 MW by rating
+            pair = [trafo("T1", 4.0, 0.15), trafo("T2", 6.0, 0.1)]
+            two = build(pair)
+            @test two.built[(2, 3)] ≈ 40.0 rtol = 1e-6
+            @test two.flows ≈ [20.0, 30.0] atol = 1e-6
+            @test ESFEX.corridor_build_shares(ESFEX.TransmissionDC(net(pair)), net(pair)) ≈
+                  [1.0, 0.4, 0.6]
+        end
+
         @testset "build limits hold on the capacity in service" begin
             # Sets of builds in service together (a build retires at age
             # life_time); a set within the next one adds no row
