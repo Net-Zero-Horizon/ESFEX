@@ -1563,6 +1563,13 @@ class TemporalConfig(BaseModel):
     investment_resolution: int = Field(default=HOURS_STD_YEAR, description="Hours per investment period")
     primary_energy_resolution: int = Field(default=24, description="Hours")
     use_rolling_horizon: bool = True
+    mid_term_resolution_hours: int = Field(
+        default=24, ge=1,
+        description="Time step (hours) of the year's mid-term run, which sets the "
+                    "reservoir levels the rolling windows follow. 24 = daily means; "
+                    "1 = hourly, so the run sees the peaks within a day, at a longer "
+                    "solve. Taken in whole steps of resolution_hours, never below it.",
+    )
     model_clock: str = Field(
         default="auto",
         description="Time base of every hourly series (hour 0 = 1 Jan 00:00 on "

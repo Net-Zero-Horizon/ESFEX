@@ -829,6 +829,8 @@ class GuiGlobalSettings:
     investment_resolution: int = HOURS_STD_YEAR
     primary_energy_resolution: int = 24
     use_rolling_horizon: bool = True
+    # Time step of the year's mid-term run (reservoir levels of the windows)
+    mid_term_resolution_hours: int = 24
     # Time base of every hourly series (temporal.model_clock): 'auto' until the
     # Grid Builder / availability generator resolves it to a zone.
     model_clock: str = "auto"

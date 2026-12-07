@@ -229,6 +229,15 @@ def run(
         "--start-year",
         help="Label of the first simulated year (default: the year of date_start)",
     ),
+    mid_term_resolution: Optional[int] = typer.Option(
+        None,
+        "--mid-term-resolution",
+        min=1,
+        help="Override temporal.mid_term_resolution_hours: time step (hours) of the "
+             "year's mid-term run that sets the reservoir levels of the rolling "
+             "windows (24 = daily, 1 = hourly). If omitted, the value from the "
+             "config file is used.",
+    ),
     verbose: bool = typer.Option(
         False,
         "--verbose",
@@ -284,7 +293,7 @@ def run(
                    "orchestrator": None, "case": None, "resume": None,
                    "resume_requested": resume}
     args = (config, mode, solver, output, years, start_year, verbose, dry_run,
-            resume, force_resume, results)
+            resume, force_resume, results, mid_term_resolution)
     if not json_out:
         with collect_warnings():
             _run_command(state, *args)
@@ -350,7 +359,8 @@ def _run_json_doc(state: dict, code: int, wall: float, collector, config: Path) 
 def _run_command(state: dict, config: Path, mode: Optional[str], solver: Optional[str],
                  output: Optional[Path], years: Optional[int], start_year: Optional[int],
                  verbose: bool, dry_run: bool, resume: bool = False,
-                 force_resume: bool = False, results_file: Optional[Path] = None) -> None:
+                 force_resume: bool = False, results_file: Optional[Path] = None,
+                 mid_term_resolution: Optional[int] = None) -> None:
     """Body of ``esfex run``; records the outcome in *state* for ``--json``."""
     import logging
     import sys
@@ -396,6 +406,8 @@ def _run_command(state: dict, config: Path, mode: Optional[str], solver: Optiona
         cfg.simulation_mode = mode
     if solver:
         cfg.solver.name = solver
+    if mid_term_resolution:
+        cfg.temporal.mid_term_resolution_hours = mid_term_resolution
     if verbose:
         cfg.solver.verbose = True
 

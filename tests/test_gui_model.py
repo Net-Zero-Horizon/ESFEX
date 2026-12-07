@@ -1051,6 +1051,7 @@ class TestGuiGlobalSettings:
         assert gs.investment_resolution == 8760  # HOURS_STD_YEAR
         assert gs.primary_energy_resolution == 24
         assert gs.use_rolling_horizon is True
+        assert gs.mid_term_resolution_hours == 24
         # Solver
         assert gs.solver_name == "highs"
         assert gs.solver_threads == 4

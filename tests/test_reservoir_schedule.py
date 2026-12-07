@@ -11,6 +11,7 @@ to the dry one.
 Before the windows of a year the year is now solved once as a linear
 program on daily steps (Dispa-SET's mid-term scheduling), and each window
 ends at or above the level that schedule has at the window's last step.
+The step of that run is the user's (``temporal.mid_term_resolution_hours``).
 """
 
 import logging
@@ -156,6 +157,49 @@ def test_window_end_between_two_days_is_interpolated(tmp_path):
     assert [c["start_hour"] + c["hours"] for c in windows] == [36, 60, 84, 96]
     got = [c["boundary_conditions"]["reservoir_level_end_min"][2, 0] for c in windows]
     assert got == pytest.approx([1350.0, 1400.0, 500.0, 0.0])
+
+
+@pytest.mark.parametrize("configured, dispatch_step, step, steps", [
+    (24, 1, 24, 4),     # the default: daily means
+    (1, 1, 1, 96),      # hourly: the run sees the peaks within a day
+    (12, 1, 12, 8),
+    (24, 6, 24, 4),     # counted in whole steps of the dispatch
+    (1, 6, 6, 16),      # never below the dispatch's own step
+    (8, 6, 6, 16),      # rounded to whole steps of the dispatch
+    (500, 1, 48, 2),    # a horizon shorter than two steps keeps two
+])
+def test_mid_term_run_takes_the_configured_step(tmp_path, configured, dispatch_step,
+                                                step, steps):
+    orch = _orch(tmp_path)
+    orch.config.temporal.resolution_hours = dispatch_step
+    orch.config.temporal.mid_term_resolution_hours = configured
+    # The hydro unit's level rises 10 MWh-eq every hour
+    levels = np.zeros((3, 2, steps + 1))
+    levels[2, 0] = 10.0 * step * np.arange(steps + 1)
+    calls, demand = _run_mocked(orch, mid_term=levels)
+
+    mid = [c for c in calls if c.get("mid_term_step_hours") is not None]
+    assert len(mid) == 1
+    assert mid[0]["mid_term_step_hours"] == step
+    assert mid[0]["hours"] == steps and mid[0]["keep_hours"] == steps
+    np.testing.assert_allclose(mid[0]["demand"],
+                               demand.reshape(steps, 96 // steps, 2).mean(axis=1))
+    # Whatever the step, each window ends at the level of its last hour:
+    # 48 h windows that keep 24 h end at hours 48, 72 and 96
+    windows = [c for c in calls if c.get("mid_term_step_hours") is None]
+    got = [c["boundary_conditions"]["reservoir_level_end_min"][2, 0] for c in windows]
+    assert got == pytest.approx([480.0, 720.0, 960.0])
+
+
+def test_mid_term_step_is_daily_unless_set():
+    from pydantic import ValidationError
+
+    from esfex.config.schema import TemporalConfig
+
+    assert TemporalConfig().mid_term_resolution_hours == 24
+    assert TemporalConfig(mid_term_resolution_hours=1).mid_term_resolution_hours == 1
+    with pytest.raises(ValidationError):
+        TemporalConfig(mid_term_resolution_hours=0)
 
 
 def test_no_schedule_without_a_reservoir(tmp_path):

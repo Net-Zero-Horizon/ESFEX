@@ -938,6 +938,8 @@
     "inv_resolution": "Resolução de investimento (h):",
     "pe_resolution": "Resolução PE (h):",
     "use_rolling": "Usar horizonte móvel:",
+    "mid_term_resolution": "Resolução de médio prazo (h):",
+    "mid_term_resolution_tip": "Passo de tempo da corrida de médio prazo do ano, que fixa os níveis de reservatório que as janelas do horizonte móvel seguem. 24 = médias diárias. 1 = horário: a corrida vê os picos dentro do dia e demora mais. Conta-se em passos inteiros da Resolução e nunca é menor do que ela. Só é usado com horizonte móvel e algum reservatório.",
     "model_clock": "Relógio do modelo:",
     "model_clock_tip": "Base de tempo de todas as séries horárias: a hora 0 é 1 de janeiro às 00:00 neste relógio, um deslocamento fixo sem horário de verão. \"auto\" = a hora padrão do fuso com mais demanda, definida quando o Grid Builder ou o gerador de disponibilidade grava as séries. Ou um fuso IANA usado no seu deslocamento padrão (America/Havana), UTC ou Etc/GMT+5 (UTC-5).",
     "solver": "Solver:",

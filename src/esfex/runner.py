@@ -6587,9 +6587,6 @@ class Orchestrator:
 
         console.print()
 
-    # Hours per step of the mid-term reservoir schedule (Dispa-SET's default)
-    MID_TERM_STEP_HOURS = 24
-
     def _has_reservoir(self, year: int, units_config: Optional[dict]) -> bool:
         """Whether a unit dispatched this year has a reservoir."""
         def positive(values) -> bool:
@@ -6620,8 +6617,9 @@ class Orchestrator:
         """The year's reservoir levels from a mid-term scheduling run.
 
         Before the rolling windows, the year is solved once as a single
-        linear program with perfect foresight, on daily steps, without unit
-        commitment, N-1 security, the fuel supply chain or the annual
+        linear program with perfect foresight, on steps of
+        ``temporal.mid_term_resolution_hours`` (daily by default), without
+        unit commitment, N-1 security, the fuel supply chain or the annual
         operating budget (Dispa-SET's mid-term scheduling). Its reservoir
         levels are the schedule the windows follow: each window ends at or
         above the scheduled level of its last step, look-ahead included.
@@ -6633,8 +6631,10 @@ class Orchestrator:
         (steps + 1) in MWh-eq (start of each step, then the end of the
         year), or ``None`` when the run does not solve.
         """
-        # Daily steps; a horizon of less than two days keeps two steps
-        factor = max(1, int(round(self.MID_TERM_STEP_HOURS / max(1, resolution_hours))))
+        # The configured step in whole steps of the dispatch, never below
+        # one; a horizon shorter than two of them keeps two steps
+        configured = int(getattr(self.config.temporal, "mid_term_resolution_hours", 24))
+        factor = max(1, int(round(configured / max(1, resolution_hours))))
         factor = max(1, min(factor, len(demand) // 2))
         step_hours = factor * max(1, resolution_hours)
 

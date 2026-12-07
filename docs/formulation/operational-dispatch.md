@@ -1140,7 +1140,7 @@ EV fleet SOC and demand shifting are not carried: each window starts the EV flee
 
 Intermediate windows have no end-of-window SOC condition: stored energy has no value at a window's end, so the overlap (look-ahead) is what makes a window keep energy for the next day. The last window of the year carries the soft year-end floor (BAT-5), so the year cannot end with less stored energy than it started with.
 
-Reservoirs have an end condition in every window. Before the windows of a year, the year is solved once as a linear program on daily steps (the mid-term schedule), and each window ends, look-ahead included, at or above the reservoir level that schedule has at the window's last hour: a soft minimum priced as BAT-5 ([RES-7](reservoir-hydro.md#res-7-mid-term-schedule-rolling-horizon)). The time of this run is part of the year's solve time.
+Reservoirs have an end condition in every window. Before the windows of a year, the year is solved once as a linear program on steps of `temporal.mid_term_resolution_hours`, daily by default (the mid-term schedule), and each window ends, look-ahead included, at or above the reservoir level that schedule has at the window's last hour: a soft minimum priced as BAT-5 ([RES-7](reservoir-hydro.md#res-7-mid-term-schedule-rolling-horizon)). The time of this run is part of the year's solve time.
 
 ### 10.4 Result Stitching
 

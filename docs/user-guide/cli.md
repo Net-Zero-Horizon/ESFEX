@@ -45,6 +45,7 @@ esfex run -c CONFIG --resume [RESULTS.h5] [--force-resume]
 | `--output` | `-o` | Path | `./results` | Output directory (created if missing). Relative to the current directory; a run started from the Studio passes the project's own `results` folder instead |
 | `--years` | `-y` | Integer | `25` | Number of years to simulate. `unit_commitment` mode always runs a single year. |
 | `--start-year` | | Integer | year of `date_start` | Label of the first simulated year. The date labels then start on `date_start`'s day and time in this year. Demand is still read from the first row, and the Feb 29 rows dropped from leap-year data are those of `date_start`'s calendar |
+| `--mid-term-resolution` | | Integer (≥ 1) | value in config | Overrides `temporal.mid_term_resolution_hours`: the time step (hours) of the year's mid-term run that sets the reservoir levels of the rolling windows. `24` = daily means, `1` = hourly |
 | `--verbose` | `-v` | Flag | off | Debug-level console logging, solver output on, and the configuration summary table |
 | `--dry-run` | | Flag | off | Load and validate the configuration and check that its data files exist, then exit without starting Julia |
 | `--json` | | Flag | off | At the end print one JSON object on stdout (status, results file, wall time, warnings, KPIs of the last year); everything else goes to stderr. See [Using ESFEX from Scripts and Agents](scripts-and-agents.md#esfex-run-json) |
