@@ -284,6 +284,7 @@ class MasterProblemAdapter:
 | `critical_day_offsets` | `list[int] \| None` | First step (0-based, within a year) of each critical day (`master_critical_days`), modelled with the representative days in every year. |
 | `rep_day_weights` | `list[float] \| None` | Days of the year each representative day and then each critical day stands for (`master_day_weights`); `None`: the year shared equally by the representative days. |
 | `storage_firm_hours` | `float \| None` | Hours a battery must sustain to count as firm in the capacity adequacy (min(power, usable energy / hours)); `None`: derived from the data. |
+| `investment_zones` | `list[list[int]] \| None` | Investment zones: lists of master nodes (0-based) whose candidates are decided together (`MasterProblemInput.investment_zones`); the runner forms them with `esfex.investment_zones.master_investment_zones`. `None`: every node alone. |
 | `critical_days` | `int` | Critical days the Julia master chooses itself when `rep_day_offsets` is `None` (default 0). |
 | `investment_resolution_hours` | `int` | Hours per investment period (8760 = one decision per year). |
 | `use_tsam` | `bool` | Use Time Series Aggregation Method (TSAM) clustering instead of peak-day selection. |

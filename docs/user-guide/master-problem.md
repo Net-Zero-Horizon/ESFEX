@@ -170,7 +170,7 @@ The master only invests through **candidate technologies**. Existing `generators
 | Electrolyzers | `electrolyzers` (`invest_cost`), with primary energy on | MW | `invest_max_power` |
 | Reservoir capacity | generator `reservoir_invest_cost` / `reservoir_invest_max` | MWh | `reservoir_invest_max` |
 
-`invest_max_power` and `invest_max_capacity` are per-node lists. Each value is a **cumulative** cap on what can be built at that node over the whole horizon. When a node has several buses, investment can go to any of them, but the node total stays within the cap. A value of `0.0` disables investment at that node. The overnight cost of the technologies, battery technologies, transmission and reservoirs built in each investment period is limited to the system's `MAX_ANNUAL_SYSTEM_COST`; going over it costs 10 \$ per \$ exceeded.
+`invest_max_power` and `invest_max_capacity` are per-node lists. Each value is a **cumulative** cap on what can be built at that node over the whole horizon. The master decides each build once per node; a node with several buses shares it among its load buses by their shares of the node's demand. Nodes can also be decided together, in [investment zones](#investment-zones). A value of `0.0` disables investment at that node. The overnight cost of the technologies, battery technologies, transmission and reservoirs built in each investment period is limited to the system's `MAX_ANNUAL_SYSTEM_COST`; going over it costs 10 \$ per \$ exceeded.
 
 ```yaml
 systems:
@@ -216,6 +216,38 @@ The capacity available in year \(y\) is the sum of:
 The model holds each year's built capacity in one variable, defined once from the investments and used by every representative-day hour of that year ([Capacity State Variables](../formulation/capacity-expansion.md#65-capacity-state-variables)). Long horizons with many nodes then stay solvable with interior-point solvers.
 
 Every technology is further limited by its availability profile in each representative-day hour: the capacity factor of a renewable, the derates and scheduled outages of a dispatchable one (1 where it has no profile), as the generator it becomes in the dispatch.
+
+
+### Investment Zones
+
+The master decides each candidate once per node with room for it. Where many nodes of one area hold the same candidate with like data and no line between them is congested, those decisions are copies of one another: the cost of the plan does not depend on which of the nodes builds, the master grows with the number of nodes, and interior-point solvers slow down or stall on it. An **investment zone** groups such nodes: the master decides one build per candidate and zone and shares it among the zone's nodes by their build limits.
+
+| Of a zone | Value |
+|-----------|-------|
+| Build limit | The sum of its nodes' limits; a zone at its limit fills every node to its own |
+| Share of a node | Its limit over the zone's (of the build and of the output) |
+| Availability profile, costs, efficiencies | The means of its nodes', weighted by their shares |
+
+It is the rule by which PyPSA aggregates the generators of a cluster of buses. The network is not aggregated: each node receives its share on its own buses and the lines keep their limits, so the plan still sees congestion inside a zone. In the dispatch each node's share is a unit with that node's own profile.
+
+Zones are given as a number, as lists, or both:
+
+```yaml
+master_problem:
+  investment_zones: 12          # number of zones; 0 (default) = every node alone
+systems:
+  island:
+    investment_zones:           # this system's zones by hand
+      - [0, 1, 2]               # node indices (0-based) ...
+      - [East, Far East]        # ... or node names
+```
+
+- **A number** (`master_problem.investment_zones`). The zones are shared among the synchronous areas of each system by their demand, at least one each, and the nodes of an area are grouped by k-means on their coordinates (`nodes.node_coordinates`) weighted by demand: the default clustering of PyPSA-Eur (`n_clusters`). `1` gives one zone per synchronous area and needs no coordinates. A myopic run forms the zones once, with the demand of its first year.
+- **Lists** (`investment_zones` of a system). Each list is a zone, and a node in no list decides alone. The lists take the place of the automatic zones in that system; `[]` leaves it without zones.
+
+A zone stays inside one synchronous area (nodes joined by AC lines or transformers) of one system; a list that does not is an error. A candidate with room at only one node of a zone is decided there as before, and the virtual node of a [development zone](development-zones.md) joins no investment zone: it is a site the case defines by itself.
+
+A zone gives up the choice among its nodes: the build lands on them in proportion to their limits, and inside the zone the master plans with the mean profile. More zones keep more of that choice. In the five-year plan of Cuba (136 nodes, 132 of them in one area) the master has 1.89 million variables per node, 1.24 million with 12 zones and 1.19 million with one zone per area; the plan costs 0.0002 % more with 12 zones and 0.05 % more with one zone per area.
 
 
 ---
@@ -347,6 +379,7 @@ master_problem:
   min_day_separation: 5              # days
   critical_days: 3                   # lowest-renewable days, 0 = none
   storage_firm_hours: null           # null = derived from the data
+  investment_zones: 0                # zones of nodes decided together, 0 = per node
   use_tsam: false
   tsam_num_periods: 10
   tsam_method: kmedoids              # kmedoids | kmeans
@@ -377,6 +410,7 @@ temporal:
 | `min_day_separation` | 5 | Minimum distance, in **days**, between selected representative days, and between critical days |
 | `critical_days` | 3 | Days with the largest net load (lowest renewable supply against demand) modelled besides the representative days or TSAM periods, one day of the year each (see [Critical Days](#critical-days)). 0 disables them |
 | `storage_firm_hours` | null | Hours a battery must sustain to count as firm power in the capacity adequacy: it counts min(power, usable energy / hours). null = the longest stretch without solar on the critical days |
+| `investment_zones` | 0 | Number of [investment zones](#investment-zones): groups of nodes whose candidates are decided together. 0 = every node alone. A system's own `investment_zones` lists take their place there |
 | `use_tsam` | false | Cluster days instead of the default selection |
 | `tsam_num_periods` | 10 | Number of clustered representative days per year (2 to 365) |
 | `tsam_method` | `kmedoids` | `kmedoids` or `kmeans` |
@@ -504,6 +538,7 @@ It is a two-stage problem. The investment plan is common to all scenarios. Each 
 | Solve time too long | Reduce `representative_days` (for example from 10 to 5) |
 | Memory exceeded | Shorten the horizon, coarsen `temporal.resolution_hours`, or use longer investment periods (`temporal.investment_resolution`) |
 | Too many investment candidates | Set `invest_max_power` to 0 at nodes where a technology cannot be built |
+| Many nodes with the same candidates in one area (the master is large, or the interior point stalls) | Group them with `master_problem.investment_zones` (see [Investment Zones](#investment-zones)) |
 | Solver numerical issues | Reduce large penalty coefficients (for example `FRE_penetration_loss`, `LOSS_OF_LOAD`) |
 | Inaccurate operational cost estimates | Increase `representative_days` to 7 to 10, or use TSAM |
 | Investments all in year 1 | Check that `discount_rate` and technology costs are realistic |

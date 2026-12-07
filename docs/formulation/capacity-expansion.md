@@ -86,6 +86,8 @@ Unlike a clustered network, the master's network stays whole: each node receives
 
 Zones answer the case the per-node decision leaves open: many nodes of one uncongested area with like data for a candidate, whose builds are again copies of one decision.
 
+The configuration gives the zones as a number, as lists, or both (`esfex.investment_zones`). `master_problem.investment_zones` \(= N\) shares \(N\) zones among the synchronous areas \(a\) of each system (the nodes joined by AC lines or transformers, PyPSA's `sub_network`), whole numbers \(N_a\) between 1 and the area's nodes that minimise \(\sum_a (N_a - N \, d_a)^2\), with \(d_a\) the area's share of the demand; the nodes of an area are then grouped into its \(N_a\) zones by k-means on their coordinates, each node weighted by its demand scaled to whole numbers from 1 to 100. Both steps are those of PyPSA-Eur's `cluster_network` (`n_clusters`, algorithm `kmeans`, weights by load). A system's own `investment_zones` lists are taken as written in place of the automatic zones of that system, after checking that each lies inside one synchronous area. The virtual node of a [development zone](../user-guide/development-zones.md) joins no investment zone.
+
 ### 3.2 Life Extension, RE Tracking and Slack Variables
 
 

@@ -162,6 +162,7 @@ master_problem:
   min_day_separation: 5              # minimum days between representative (and critical) days
   critical_days: 3                   # lowest-renewable days modelled too (0 = none)
   storage_firm_hours: null           # battery firm hours in the adequacy (null = from data)
+  investment_zones: 0                # zones of nodes whose candidates are decided together (0 = per node)
   use_tsam: false                    # TSAM clustering instead of representative days
   use_uc_in_dispatch: false          # unit commitment in development-mode dispatch
   stochastic: false                  # needs stochastic_scenarios in the system
