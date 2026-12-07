@@ -6,6 +6,22 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
 
 ### Added
 
+- **The step of the reservoirs' mid-term run is a setting:
+  `temporal.mid_term_resolution_hours`.** The year's mid-term run, whose
+  reservoir levels the rolling windows follow, works on daily means by
+  default (24 h, as Dispa-SET's). Daily means do not show a peak within
+  the day, and the windows then cover that peak with other units rather
+  than fall below the schedule. The step is now the user's: in the YAML,
+  with `esfex run --mid-term-resolution HOURS`, or in the Studio's
+  Global Settings (Temporal, "Mid-term Resolution (h)"). With `1` the
+  run is hourly and schedules the water for those peaks, at a longer
+  solve: in the two-node test, 48 h windows on the daily schedule burn
+  1.5 GWh of diesel and cost 0.27 % more than the year solved at once;
+  on the hourly schedule they burn none and cost the same as it. The
+  step is counted in whole steps of `resolution_hours` and is never
+  below it; the log line of the mid-term run gives the step used. The
+  case summary of `esfex validate --json` and `esfex run --json` has it
+  as `horizon.mid_term_resolution_hours`.
 - **The Grid Builder without the Studio: `esfex grid`.** The wizard's
   steps run from the command line and from Python on a project folder
   (the `config.yaml` the Studio saves): `esfex grid fetch` downloads the
@@ -233,8 +249,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
   278.7 GWh the year solved at once does, the diesel falls to 1.5 GWh
   and the year costs 0.27 % more than solved at once (1.5 % before,
   with the reservoir left empty at the end of the year). The mid-term
-  run sees daily averages, so a peak within a day is not in its
-  schedule. A year solved as one window, the master's days and Benders'
+  run sees daily averages by default, so a peak within a day is not in
+  its schedule (`temporal.mid_term_resolution_hours` sets another
+  step). A year solved as one window, the master's days and Benders'
   subproblems keep the cyclic band; so do the windows, with a warning,
   when the mid-term run does not solve.
 - **Reservoir water balance on steps other than 1 h.** The level is an

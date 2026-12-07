@@ -938,6 +938,8 @@
     "inv_resolution": "Résolution d'investissement (h) :",
     "pe_resolution": "Résolution PE (h) :",
     "use_rolling": "Utiliser l'horizon glissant :",
+    "mid_term_resolution": "Résolution moyen terme (h) :",
+    "mid_term_resolution_tip": "Pas de temps du calcul à moyen terme de l'année, qui fixe les niveaux de réservoir que suivent les fenêtres de l'horizon glissant. 24 = moyennes journalières. 1 = horaire : le calcul voit les pointes de la journée et dure plus longtemps. Compté en pas entiers de la Résolution, jamais en dessous. Utilisé seulement avec l'horizon glissant et un réservoir.",
     "model_clock": "Horloge du modèle :",
     "model_clock_tip": "Base de temps de toutes les séries horaires : l'heure 0 est le 1er janvier à 00:00 sur cette horloge, un décalage fixe sans heure d'été. « auto » = l'heure normale du fuseau ayant le plus de demande, fixée quand le Grid Builder ou le générateur de disponibilité écrit les séries. Ou un fuseau IANA pris à son décalage normal (America/Havana), UTC ou Etc/GMT+5 (UTC-5).",
     "solver": "Solveur :",

@@ -358,6 +358,7 @@ class TemporalConfig(BaseModel):
     investment_resolution: int = 8760     # hours per investment period
     primary_energy_resolution: int = 24
     use_rolling_horizon: bool = True
+    mid_term_resolution_hours: int = 24   # >= 1, step of the year's mid-term run (reservoirs)
     model_clock: str = "auto"            # 'auto', an IANA zone, 'UTC', 'Etc/GMT+5'
 ```
 

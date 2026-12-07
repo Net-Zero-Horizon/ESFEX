@@ -252,6 +252,41 @@ def test_solver_time_limit_round_trips_form(qapp, limit):
     assert model.global_settings.solver_time_limit == limit
 
 
+@pytest.mark.parametrize("hours", [1, 24, 168])
+def test_mid_term_resolution_round_trips_form(qapp, hours):
+    """The step of the year's mid-term run (temporal.mid_term_resolution_hours)
+    is read from the model and written back by the form."""
+    from esfex.visualization.panels.global_settings_form import GlobalSettingsForm
+
+    model = GuiModel()
+    model.global_settings.mid_term_resolution_hours = hours
+    form = GlobalSettingsForm(model)
+    form.load_element()
+    assert form._mid_term_resolution.value() == hours
+    form._mid_term_resolution.setValue(12)
+    form._on_changed()
+    assert model.global_settings.mid_term_resolution_hours == 12
+
+
+def test_mid_term_resolution_survives_a_save_and_load():
+    """Studio model -> config dict -> schema -> Studio model."""
+    from types import SimpleNamespace
+
+    from esfex.config.schema import TemporalConfig
+    from esfex.visualization.data.gui_model import GuiGlobalSettings
+    from esfex.visualization.data.serializer import (
+        config_to_global_settings,
+        global_settings_to_config_dict,
+    )
+
+    d: dict = {}
+    global_settings_to_config_dict(GuiGlobalSettings(mid_term_resolution_hours=1), d)
+    temporal = TemporalConfig(**d["temporal"])
+    assert temporal.mid_term_resolution_hours == 1
+    loaded = config_to_global_settings(SimpleNamespace(temporal=temporal, systems={}))
+    assert loaded.mid_term_resolution_hours == 1
+
+
 @pytest.mark.parametrize("lang", ["en", "es", "fr", "pt", "ja"])
 def test_degradation_labels_are_fractions(lang):
     from pathlib import Path

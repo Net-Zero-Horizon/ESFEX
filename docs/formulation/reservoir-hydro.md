@@ -19,7 +19,7 @@ The model supports six behaviours, each independently optional:
 3. **Seasonal storage** — water carried across the year between representative periods (via TSAM inter-period linking).
 4. **Hydraulic cascade** — an upstream unit's release feeds a downstream reservoir.
 5. **Head dependence** — a depleted reservoir delivers less peak power.
-6. **Mid-term schedule** — in rolling-horizon dispatch, the level each window must reach comes from the year solved once on daily steps.
+6. **Mid-term schedule** — in rolling-horizon dispatch, the level each window must reach comes from the year solved once on daily steps (or on the step the user sets).
 
 All constraints are linear, so the model remains an LP (no integers, no bilinear terms).
 
@@ -112,7 +112,7 @@ Constraint `res_head_limit_g{g}_b{b}_t{t}`. Evaluated at the start-of-step level
 
 ### RES-7: Mid-term schedule (rolling horizon)
 
-A window of a day or two cannot see the dry season, so nothing in it gives water kept for later a value. When the dispatch runs in rolling windows and the system has a reservoir, each year is therefore solved once before its windows, as a single linear program with perfect foresight: the whole year on daily steps (demand, availability and inflow averaged over each day), as an economic dispatch without unit commitment, N-1 security, the fuel supply chain or the annual operating budget, with the reservoirs cyclic over the year (RES-3). This is the mid-term scheduling of Dispa-SET [**[89]**](../reference/bibliography.md#ref89). The reservoir levels of that run, \(\hat L_{g,b}(h)\), linear between its daily points, are the schedule the windows follow. Each window ends, look-ahead included, at or above the scheduled level of its last hour \(h^{\text{end}}\):
+A window of a day or two cannot see the dry season, so nothing in it gives water kept for later a value. When the dispatch runs in rolling windows and the system has a reservoir, each year is therefore solved once before its windows, as a single linear program with perfect foresight: the whole year on steps of `temporal.mid_term_resolution_hours` (24 h by default: demand, availability and inflow averaged over each day), as an economic dispatch without unit commitment, N-1 security, the fuel supply chain or the annual operating budget, with the reservoirs cyclic over the year (RES-3). This is the mid-term scheduling of Dispa-SET [**[89]**](../reference/bibliography.md#ref89). The reservoir levels of that run, \(\hat L_{g,b}(h)\), linear between its points, are the schedule the windows follow. Each window ends, look-ahead included, at or above the scheduled level of its last hour \(h^{\text{end}}\):
 
 \[
 L_{g,b,H+1} + s^{\text{res}}_{g,b} \ge \min\!\left(\hat L_{g,b}(h^{\text{end}}),\ \ell^{\max} C\right), \qquad s^{\text{res}}_{g,b} \ge 0
@@ -120,7 +120,7 @@ L_{g,b,H+1} + s^{\text{res}}_{g,b} \ge \min\!\left(\hat L_{g,b}(h^{\text{end}}),
 
 The shortfall \(s^{\text{res}}\) costs \(0.1 \cdot C^{\text{LOL}} / \Delta t\) per MWh-eq, as the batteries' year-end floor ([BAT-5](operational-dispatch.md#bat-5-end-of-year-soc-floor)): above any generation cost, so a window holds the schedule with its other units, and below load shedding, so load is never shed to hold it and a level the window cannot reach leaves it feasible. It is reported in the cost breakdown's `soc_violation_cost`. Constraint `res_end_target_g{g}_b{b}`, variable `res_end_short_g{g}_b{b}`; no row where the scheduled level is zero. The next window still starts from the level at the end of the kept steps.
 
-The scheduled level is absolute, not relative to the window's start: a window that starts empty refills when the schedule rises, and the level does not drift from window to window. The mid-term run sees daily averages, so a need within a day (an evening peak above what the other units cover) is not in its schedule; the windows then meet it with other units rather than fall below the scheduled level. A year solved as one window needs no schedule and has none. If the mid-term run does not solve, a warning is logged and the windows keep the cyclic band of RES-3.
+The scheduled level is absolute, not relative to the window's start: a window that starts empty refills when the schedule rises, and the level does not drift from window to window. On the default daily step the mid-term run sees daily averages, so a need within a day (an evening peak above what the other units cover) is not in its schedule; the windows then meet it with other units rather than fall below the scheduled level. A shorter `mid_term_resolution_hours` puts that need in the schedule: at the dispatch's own step (`1` for an hourly dispatch) the mid-term run is the year's economic dispatch solved as one model, and as large as it. The step is counted in whole steps of `resolution_hours`, never below one, and a horizon shorter than two steps keeps two. A year solved as one window needs no schedule and has none. If the mid-term run does not solve, a warning is logged and the windows keep the cyclic band of RES-3.
 
 ---
 

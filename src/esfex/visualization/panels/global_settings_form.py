@@ -135,6 +135,14 @@ class GlobalSettingsForm(QWidget):
         self._use_rolling.toggled.connect(self._on_changed)
         tl.addRow(tr("global_form.use_rolling"), self._use_rolling)
 
+        # Time step of the year's mid-term run, which sets the reservoir
+        # levels the rolling windows follow (24 = daily, 1 = hourly)
+        self._mid_term_resolution = QSpinBox()
+        self._mid_term_resolution.setRange(1, HOURS_STD_YEAR)
+        self._mid_term_resolution.setToolTip(tr("global_form.mid_term_resolution_tip"))
+        self._mid_term_resolution.editingFinished.connect(self._on_changed)
+        tl.addRow(tr("global_form.mid_term_resolution"), self._mid_term_resolution)
+
         # Time base of every hourly series ('auto' until the Grid Builder or
         # the availability generator resolves it from the nodes).
         self._model_clock = QLineEdit()
@@ -831,6 +839,7 @@ class GlobalSettingsForm(QWidget):
         self._inv_resolution.setValue(g.investment_resolution)
         self._pe_resolution.setValue(g.primary_energy_resolution)
         self._use_rolling.setChecked(g.use_rolling_horizon)
+        self._mid_term_resolution.setValue(g.mid_term_resolution_hours)
         self._model_clock.setText(g.model_clock)
 
         # Solver – find by key, not display text
@@ -1103,6 +1112,7 @@ class GlobalSettingsForm(QWidget):
         g.investment_resolution = self._inv_resolution.value()
         g.primary_energy_resolution = self._pe_resolution.value()
         g.use_rolling_horizon = self._use_rolling.isChecked()
+        g.mid_term_resolution_hours = self._mid_term_resolution.value()
         from esfex.utils.model_clock import normalize_clock_setting
         try:
             g.model_clock = normalize_clock_setting(self._model_clock.text())

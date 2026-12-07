@@ -938,6 +938,8 @@
     "inv_resolution": "Investment Resolution (h):",
     "pe_resolution": "PE Resolution (h):",
     "use_rolling": "Use Rolling Horizon:",
+    "mid_term_resolution": "Mid-term Resolution (h):",
+    "mid_term_resolution_tip": "Time step of the year's mid-term run, which sets the reservoir levels the rolling windows follow. 24 = daily means. 1 = hourly: the run sees the peaks within a day and takes longer. Counted in whole steps of the Resolution and never below it. Only used with rolling horizon and a reservoir.",
     "model_clock": "Model Clock:",
     "model_clock_tip": "Time base of every hourly series: hour 0 = 1 Jan 00:00 on this clock, a fixed offset with no daylight saving time. \"auto\" = the standard time of the zone with most demand, set when the Grid Builder or the availability generator writes the series. Or an IANA zone used at its standard offset (America/Havana), UTC or Etc/GMT+5 (UTC-5).",
     "solver": "Solver:",

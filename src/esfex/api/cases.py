@@ -197,6 +197,7 @@ def case_summary(cfg) -> dict:
             "rolling_horizon": bool(t.use_rolling_horizon),
             "window_hours": t.rolling_horizon_hours,
             "overlap_hours": t.overlap_hours,
+            "mid_term_resolution_hours": t.mid_term_resolution_hours,
             "unit_commitment_hours": (cfg.unit_commitment_hours
                                       if cfg.simulation_mode == "unit_commitment" else None),
         },

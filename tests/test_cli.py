@@ -293,6 +293,31 @@ class TestRunCommand:
         assert result.exit_code == 0
         assert mock_esfex_config.solver.name == "cbc"
 
+    def test_mid_term_resolution_override(self, minimal_config_path, mock_esfex_config):
+        """--mid-term-resolution sets temporal.mid_term_resolution_hours; without
+        the flag the config keeps its own value."""
+        mock_esfex_config.temporal.mid_term_resolution_hours = 24
+        with patch(_PATCH_LOAD_CONFIG, return_value=mock_esfex_config):
+            result = runner.invoke(
+                app, ["run", "--config", str(minimal_config_path), "--dry-run"])
+        assert result.exit_code == 0
+        assert mock_esfex_config.temporal.mid_term_resolution_hours == 24
+        with patch(_PATCH_LOAD_CONFIG, return_value=mock_esfex_config):
+            result = runner.invoke(
+                app, ["run", "--config", str(minimal_config_path),
+                      "--mid-term-resolution", "1", "--dry-run"])
+        assert result.exit_code == 0
+        assert mock_esfex_config.temporal.mid_term_resolution_hours == 1
+
+    def test_mid_term_resolution_below_one_hour_rejected(self, minimal_config_path,
+                                                         mock_esfex_config):
+        with patch(_PATCH_LOAD_CONFIG, return_value=mock_esfex_config) as load:
+            result = runner.invoke(
+                app, ["run", "--config", str(minimal_config_path),
+                      "--mid-term-resolution", "0", "--dry-run"])
+        assert result.exit_code == 2
+        load.assert_not_called()
+
     @pytest.mark.parametrize("flag,value", [("--mode", "operational"),
                                             ("--solver", "mosek")])
     def test_unknown_mode_or_solver_rejected(self, minimal_config_path,

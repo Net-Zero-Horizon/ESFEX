@@ -1484,10 +1484,12 @@ class TestGlobalSettingsToConfigDict:
             investment_resolution=4380,
             primary_energy_resolution=48,
             use_rolling_horizon=False,
+            mid_term_resolution_hours=6,
         )
         d: dict[str, Any] = {}
         global_settings_to_config_dict(gs, d)
         t = d["temporal"]
+        assert t["mid_term_resolution_hours"] == 6
         assert t["resolution_hours"] == 2
         assert t["rolling_horizon_hours"] == 72
         assert t["overlap_hours"] == 12
