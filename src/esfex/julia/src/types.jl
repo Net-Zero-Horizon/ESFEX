@@ -2484,6 +2484,10 @@ Input configuration for the Master Problem (capacity expansion planning).
   (master buses, either order) gained in earlier years of a myopic run; the
   year's master may add at most `transference_invest_max` minus it
   (`transfer_invest_room`). Empty in perfect foresight.
+- `investment_zones::Vector{Vector{Int}}`: investment zones, each the nodes
+  (1-based, of the master's network) whose candidates the master decides
+  together, as one site per candidate (`candidate_sites`). A node in no
+  zone decides its candidates alone. Empty = every node alone.
 
 ## Penalties
 - `loss_of_load_penalty::Float64`: VOLL (cost per MWh not served); also prices
@@ -2727,6 +2731,9 @@ struct MasterProblemInput
     # MW each transmission corridor (bus pair) gained in earlier years of a
     # myopic run, taken off its transference_invest_max (transfer_invest_room)
     transfer_built::Dict{Tuple{Int,Int}, Float64}
+    # Investment zones: sets of nodes whose candidates are decided together
+    # (candidate_sites)
+    investment_zones::Vector{Vector{Int}}
 end
 
 # Constructor with defaults
@@ -2812,7 +2819,8 @@ function MasterProblemInput(;
     bat_outage_factors::Dict{Tuple{Int,Int}, Vector{Float64}} = Dict{Tuple{Int,Int}, Vector{Float64}}(),
     fuel_price_growth::Dict{String, Float64} = Dict{String, Float64}(),
     fuel_price_base_year::Int = years[1],
-    transfer_built::Dict{Tuple{Int,Int}, Float64} = Dict{Tuple{Int,Int}, Float64}()
+    transfer_built::Dict{Tuple{Int,Int}, Float64} = Dict{Tuple{Int,Int}, Float64}(),
+    investment_zones::Vector{Vector{Int}} = Vector{Int}[]
 )
     return MasterProblemInput(
         years, base_year,
@@ -2850,7 +2858,7 @@ function MasterProblemInput(;
         primary_energy, npv_retired_units, re_share_anchor, rep_day_offsets,
         critical_days, critical_day_offsets, rep_day_weights, storage_firm_hours,
         gen_outage_factors, bat_outage_factors,
-        fuel_price_growth, fuel_price_base_year, transfer_built
+        fuel_price_growth, fuel_price_base_year, transfer_built, investment_zones
     )
 end
 
@@ -2858,26 +2866,30 @@ end
     CandidateSite
 
 Where the master decides a candidate technology or battery technology: a
-node that may build it. The master holds one build, one capacity and one
-dispatch variable per site, and each of the site's buses takes a fixed share
-of them (`candidate_sites`).
+node that may build it, or the nodes of an investment zone that may. The
+master holds one build, one capacity and one dispatch variable per site, and
+each of the site's buses takes a fixed share of them (`candidate_sites`).
 
 # Fields
-- `node`: the site's node, its label in variable and constraint names
+- `node`: the site's first node, its label in variable and constraint names
+- `nodes`: the site's nodes, in order (one, or those of its zone)
 - `buses`: the buses that take a share of the site's build and output
 - `shares`: the share of each of `buses`; they sum to 1
+- `bus_nodes`: the node of each of `buses`
 """
 struct CandidateSite
     node::Int
+    nodes::Vector{Int}
     buses::Vector{Int}
     shares::Vector{Float64}
+    bus_nodes::Vector{Int}
 end
 
 """
     CandidateSites
 
-The sites of one candidate technology or battery technology, in node order,
-indexed and iterated like a vector of `CandidateSite`.
+The sites of one candidate technology or battery technology, in the order
+of their first nodes, indexed and iterated like a vector of `CandidateSite`.
 
 # Fields
 - `list`: the sites

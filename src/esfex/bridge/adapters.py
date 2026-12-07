@@ -2806,6 +2806,9 @@ class MasterProblemAdapter:
         # MW each transmission corridor {(i, j): MW} (0-based master buses)
         # gained in earlier myopic years, off its transference_invest_max
         transfer_built: Optional[dict] = None,
+        # Investment zones: lists of nodes (0-based, of the master's network)
+        # whose candidates are decided together
+        investment_zones: Optional[list] = None,
         # Config path for resolving relative file paths (availability, inflow)
         config_path: Optional[str] = None,
         # Pre-loaded availability cache (includes zone-extended profiles)
@@ -2864,6 +2867,12 @@ class MasterProblemAdapter:
                 (0-based master buses) gained in earlier years of a myopic
                 run; the master may add at most ``transference_invest_max``
                 less it. None in perfect foresight
+            investment_zones: Investment zones, each a list of nodes
+                (0-based, of the master's network) whose candidate
+                technologies and battery technologies the master decides
+                together: one build per candidate and zone, shared among
+                the zone's nodes by their build limits. None or empty =
+                every node decides its candidates alone
             life_extension_cost_factor: Cost factor for life extension
                 (default: the system's life_extension_cost_factor)
             decommissioning_cost_factor: Cost factor for decommissioning
@@ -2958,6 +2967,8 @@ class MasterProblemAdapter:
                                         else base_year)
         self.transfer_built = {(int(i), int(j)): float(v)
                                for (i, j), v in (transfer_built or {}).items()}
+        self.investment_zones = [[int(n) for n in zone]
+                                 for zone in (investment_zones or [])]
         self.life_extension_cost_factor = life_extension_cost_factor
         self.decommissioning_cost_factor = decommissioning_cost_factor
 
@@ -3485,6 +3496,8 @@ class MasterProblemAdapter:
                 "Dict{Tuple{Int,Int}, Float64}(" + ", ".join(
                     f"({i + 1}, {j + 1}) => {v!r}"
                     for (i, j), v in self.transfer_built.items()) + ")"),
+            investment_zones=_py_nested_list_to_julia_vec_vec(
+                jl, [[n + 1 for n in zone] for zone in self.investment_zones], "Int"),
         )
 
         return jl_input

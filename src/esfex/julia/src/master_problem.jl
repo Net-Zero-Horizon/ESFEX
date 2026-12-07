@@ -868,43 +868,87 @@ function bus_load_fraction(network::NetworkConfig, b::Int)::Float64
 end
 
 """
-    candidate_sites(network, limit) -> CandidateSites
+    candidate_sites(network, limit; zones=[]) -> CandidateSites
 
 The sites of a candidate whose build limit per bus is `limit` (a node's
-limit, on each of its buses): one site per node with a bus where the limit
-is positive. The master decides the candidate once per site (build,
-capacity in service, dispatch) and the site's buses take fixed shares of
-it: those of the node's demand (`bus_load_fraction`), the rule that lays a
-node's capacity on its buses for the dispatch, so the candidate sits with
-the node's load; even shares when none of the buses carries demand.
+limit, on each of its buses). The master decides the candidate once per
+site (build, capacity in service, dispatch) and the site's buses take fixed
+shares of it.
+
+Without `zones`, one site per node with a bus where the limit is positive.
+Its buses share it as they share the node's demand (`bus_load_fraction`),
+the rule that lays a node's capacity on its buses for the dispatch, so the
+candidate sits with the node's load; even shares when none of the buses
+carries demand.
+
+`zones` are sets of nodes decided together (investment zones): the nodes of
+a zone with room for the candidate form one site, and each takes the share
+of the site that its limit is of the zone's (even shares when a limit is
+not finite), split among its buses as above. The site's limit is then the
+sum of its nodes' limits and its other data their share-weighted means
+(`site_limit`, `site_value`): the rule by which PyPSA aggregates the
+generators of a cluster of buses (`p_nom_max` summed, `p_max_pu` and the
+costs capacity-weighted). The network is not aggregated: every bus keeps
+its lines and receives its share. A node in no zone is a site of its own.
 
 Buses of one node carry the same data for a candidate, so one variable per
 bus would be as many copies of one decision: wherever no line between them
 is congested, neither the build nor the dispatch of one copy can be told
-from another's.
+from another's. Nodes of one uncongested area with like data are in the
+same case, which the zones resolve.
 """
-function candidate_sites(network::NetworkConfig, limit::AbstractVector{<:Real})
+function candidate_sites(network::NetworkConfig, limit::AbstractVector{<:Real};
+                         zones::AbstractVector{<:AbstractVector{<:Integer}} = Vector{Int}[])
     n_buses = network.num_buses
     buses_of = Dict{Int, Vector{Int}}()
     for b in 1:min(n_buses, length(limit))
         limit[b] > 0 || continue
         push!(get!(buses_of, network.bus_to_node[b], Int[]), b)
     end
-    list = CandidateSite[]
-    site_of_bus = zeros(Int, n_buses)
-    share_of_bus = zeros(Float64, n_buses)
-    for node in sort!(collect(keys(buses_of)))
-        buses = buses_of[node]
+    # Per node with room: its limit, its buses and their shares of the node
+    node_limit = Dict{Int, Float64}()
+    node_buses = Dict{Int, Vector{Int}}()
+    node_shares = Dict{Int, Vector{Float64}}()
+    for (node, buses) in buses_of
+        node_limit[node] = Float64(maximum(limit[b] for b in buses))
         load = [bus_load_fraction(network, b) for b in buses]
         total = sum(load)
         if total > 0
             keep = load .> 0
-            buses = buses[keep]
-            shares = load[keep] ./ total
+            node_buses[node] = buses[keep]
+            node_shares[node] = load[keep] ./ total
         else
-            shares = fill(1.0 / length(buses), length(buses))
+            node_buses[node] = buses
+            node_shares[node] = fill(1.0 / length(buses), length(buses))
         end
-        push!(list, CandidateSite(node, buses, shares))
+    end
+    # The nodes of each site: those of a zone together, the others alone
+    zone_of = Dict{Int, Int}()
+    for (z, nodes) in enumerate(zones), node in nodes
+        get!(zone_of, Int(node), z) == z ||
+            error("Node $node is in two investment zones ($(zone_of[Int(node)]) and $z).")
+    end
+    groups = Dict{Tuple{Int, Int}, Vector{Int}}()
+    for node in sort!(collect(keys(buses_of)))
+        key = haskey(zone_of, node) ? (1, zone_of[node]) : (0, node)
+        push!(get!(groups, key, Int[]), node)
+    end
+    list = CandidateSite[]
+    site_of_bus = zeros(Int, n_buses)
+    share_of_bus = zeros(Float64, n_buses)
+    for nodes in sort!(collect(values(groups)); by = first)
+        limits = [node_limit[n] for n in nodes]
+        total = sum(limits)
+        weights = length(nodes) == 1 ? [1.0] :
+                  isfinite(total) ? limits ./ total :
+                  fill(1.0 / length(nodes), length(nodes))
+        buses, shares, bus_nodes = Int[], Float64[], Int[]
+        for (node, w) in zip(nodes, weights)
+            append!(buses, node_buses[node])
+            append!(shares, w .* node_shares[node])
+            append!(bus_nodes, fill(node, length(node_buses[node])))
+        end
+        push!(list, CandidateSite(nodes[1], nodes, buses, shares, bus_nodes))
         for (b, w) in zip(buses, shares)
             site_of_bus[b] = length(list)
             share_of_bus[b] = w
@@ -919,14 +963,16 @@ end
 
 The sites of each candidate technology (wherever its `invest_max` is
 positive) and battery technology (wherever it may build power,
-`invest_max_power`): `candidate_sites`.
+`invest_max_power`), by the input's investment zones: `candidate_sites`.
 """
 master_tech_sites(input::MasterProblemInput) =
-    CandidateSites[candidate_sites(input.network, tech.invest_max)
+    CandidateSites[candidate_sites(input.network, tech.invest_max;
+                                   zones = input.investment_zones)
                    for tech in input.technologies]
 
 master_bat_tech_sites(input::MasterProblemInput) =
-    CandidateSites[candidate_sites(input.network, btech.invest_max_power)
+    CandidateSites[candidate_sites(input.network, btech.invest_max_power;
+                                   zones = input.investment_zones)
                    for btech in input.battery_technologies]
 
 """
@@ -951,11 +997,26 @@ end
 """
     site_limit(site, limit) -> Float64
 
-Build limit of a candidate at `site`: its node's, which each of the node's
-buses carries in `limit`.
+Build limit of a candidate at `site` for the per-bus limits `limit` (a
+node's limit on each of its buses): the largest build of the site that
+leaves every node within its own limit, `min over its nodes of (the node's
+limit / the node's share of the site)`. The node's limit for a site of one
+node; the sum of the nodes' limits for the limit that sets the shares of a
+zone (`candidate_sites`); for another limit of the same candidate (a
+battery technology's energy, shared as its power), what the tightest node
+allows.
 """
-site_limit(site::CandidateSite, limit::AbstractVector{<:Real}) =
-    Float64(maximum(limit[b] for b in site.buses))
+function site_limit(site::CandidateSite, limit::AbstractVector{<:Real})
+    length(site.nodes) == 1 && return Float64(maximum(limit[b] for b in site.buses))
+    out = Inf
+    for node in site.nodes
+        at_node = site.bus_nodes .== node
+        share = sum(site.shares[at_node])
+        share > 0 || continue
+        out = min(out, maximum(limit[b] for b in site.buses[at_node]) / share)
+    end
+    return Float64(out)
+end
 
 """
     site_total(site, per_bus) -> Float64
@@ -4707,6 +4768,34 @@ function tech_curve_segments(input::MasterProblemInput, tc::Int, b::Int)
 end
 
 """
+    site_curve_segments(input, tc, site)
+
+Offer curve of candidate technology `tc` at `site`, or `nothing` when it is
+priced at its flat `fuel_cost` there. The curve its buses carry; when they
+differ (a zone over nodes with different curves), every bus's segments at
+the bus's share of the site, cheapest first: the offer of the site's
+capacity as it lies on its buses. A site with a curve at some of its buses
+only is an error (its buses without one would be priced twice).
+"""
+function site_curve_segments(input::MasterProblemInput, tc::Int, site::CandidateSite)
+    curves = [tech_curve_segments(input, tc, b) for b in site.buses]
+    all(isnothing, curves) && return nothing
+    any(isnothing, curves) &&
+        error("Technology $(input.technologies[tc].name) has an offer curve at some of " *
+              "the buses of the site of node $(site.node) only; give it to all of them " *
+              "or to none.")
+    same(a, b) = length(a) == length(b) &&
+        all(x.fraction == y.fraction && x.marginal_cost == y.marginal_cost
+            for (x, y) in zip(a, b))
+    all(c -> same(c, curves[1]), curves) && return curves[1]
+    merged = Dict{Float64, Float64}()
+    for (c, w) in zip(curves, site.shares), seg in c
+        merged[seg.marginal_cost] = get(merged, seg.marginal_cost, 0.0) + w * seg.fraction
+    end
+    return [CostSegment(merged[cost], cost) for cost in sort!(collect(keys(merged)))]
+end
+
+"""
     add_tech_curve_segments!(model, input, tech_output, tc, s, cap, avails, cost;
                              suffix="", store=nothing)
 
@@ -4719,14 +4808,14 @@ cumulative capacity (an expression in the master, a number in a Benders
 subproblem). With `store`, each segment cap is recorded as
 `(cref, fraction_k × avail, tc, s, ts)` under
 `tech_seg_cap_t<tc>_n<node>_k<k>_ts<ts>` for the Benders cut gradient. No-op
-without a curve (`tech_curve_segments` at the site's first bus).
+without a curve (`site_curve_segments`).
 """
 function add_tech_curve_segments!(model::Model, input::MasterProblemInput,
                                   tech_output::BusShares, tc::Int, s::Int, cap,
                                   avails::Vector{Float64},
                                   cost::AffExpr; suffix::String = "", store = nothing)
     site = tech_output.sites[tc][s]
-    segs = tech_curve_segments(input, tc, site.buses[1])
+    segs = site_curve_segments(input, tc, site)
     segs === nothing && return nothing
     n_seg = length(segs)
     sv = @variable(model, [k=1:n_seg, ts=1:length(avails)], lower_bound = 0,

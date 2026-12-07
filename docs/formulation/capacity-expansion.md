@@ -72,6 +72,20 @@ with \(f_b\) the bus's share of the node's demand (`demand_fraction` of a load b
 
 A node's data for a candidate (cost, limit, availability profile) are the same at all its buses. One variable per bus would be as many copies of one decision: wherever no line between the node's buses is congested, neither the build nor the dispatch of one copy can be told from another's. Earlier versions held those copies, with a cap on the node's sum (TECH-4); the place of a build inside its node was then arbitrary, and the copies slowed interior-point solvers.
 
+#### Investment zones
+
+Nodes can also be decided together. An **investment zone** is a set of nodes of one synchronous area (`MasterProblemInput.investment_zones`), and the nodes of a zone with room for a candidate form one site. Node \(n\) of zone \(z\) takes the share of the site that its limit is of the zone's, split among its buses as above:
+
+\[
+\psi_n = \frac{\bar{I}_{k,n}}{\sum_{m \in z} \bar{I}_{k,m}}, \qquad \phi_b = \psi_{n(b)} \, \frac{f_b}{\sum_{b' \in n(b)} f_{b'}}, \qquad \bar{I}_{k,z} = \sum_{n \in z} \bar{I}_{k,n}
+\]
+
+so the site's limit is the sum of its nodes' limits and a zone at its limit fills each node to its own. The site's other data are the share-weighted means of its nodes': the availability \(\alpha_{k,z,t} = \sum_{n \in z} \psi_n \, \alpha_{k,n,t}\), the investment, fixed and variable costs, the efficiencies, the lifetime and the degradation rate. It is the rule by which PyPSA aggregates the generators of a cluster of buses (`p_nom_max` summed; `p_max_pu`, `capital_cost`, `marginal_cost` and `efficiency` capacity-weighted), the capacity that weights a candidate being its limit. A limit other than the one that sets the shares (the energy of a battery technology, shared as its power) is \(\min_{n \in z} \bar{E}_{k,n} / \psi_n\), the largest build that leaves every node within its own limit (`site_limit`). An offer curve that differs among the zone's nodes becomes the merit order of their segments, each at its bus's share (`site_curve_segments`).
+
+Unlike a clustered network, the master's network stays whole: each node receives \(\psi_n\) of the zone's build and output on its own buses, and the lines inside the zone keep their limits. Inside a zone the master sees one profile, the zone's mean; each node's own profile returns in the dispatch, where its share of the build is a unit with that node's data. A node in no zone is a site of its own.
+
+Zones answer the case the per-node decision leaves open: many nodes of one uncongested area with like data for a candidate, whose builds are again copies of one decision.
+
 ### 3.2 Life Extension, RE Tracking and Slack Variables
 
 
