@@ -1683,9 +1683,10 @@ def convert_technology_config(
         prop = lambda arr: expand_node_to_bus_array(arr, bus_to_node, "property")
 
         invest_cost = prop(tech.invest_cost)
-        # invest_max uses "property" mode so the master optimizer can invest
-        # at ANY bus within the node.  The per-node aggregate constraint in
-        # master_problem.jl (add_investment_constraints!) caps the total.
+        # The node's limit on each of its buses ("property" mode): the
+        # master decides the technology once per node and lays the build on
+        # the node's buses by fixed shares (candidate_sites in
+        # master_problem.jl).
         invest_max = prop(tech.invest_max_power)
         eff_rated = prop(tech.eff_at_rated)
         eff_min = prop(tech.eff_at_min)
@@ -1784,8 +1785,8 @@ def convert_battery_technology_config(
 
         inv_cost_power = prop(bat_tech.invest_cost_power)
         inv_cost_capacity = prop(bat_tech.invest_cost_energy)
-        # invest_max uses "property" mode so the master optimizer can invest
-        # at ANY bus within the node.  Per-node aggregate in master_problem.jl.
+        # The node's limits on each of its buses ("property" mode): one
+        # decision per node in the master (candidate_sites).
         inv_max_power = prop(bat_tech.invest_max_power)
         inv_max_capacity = prop(bat_tech.invest_max_capacity)
         eff_charge = prop(bat_tech.efficiency_charge)

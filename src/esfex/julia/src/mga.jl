@@ -19,8 +19,8 @@ Algorithm:
         investment_threshold = 0.1
     )
 
-Compute SPORES frequency scores for each (technology, node, year) combination
-based on investment patterns in previous solutions.
+Compute SPORES frequency scores for each (technology, site, year) combination
+(`candidate_sites`) based on investment patterns in previous solutions.
 
 For each investment variable:
 - `frequency = count(invested > threshold) / num_solutions`
@@ -42,20 +42,23 @@ function compute_frequency_scores(
 
     num_alts = length(alternatives)
     num_years = length(input.years)
-    n_buses = input.network.num_buses
     n_tech = length(input.technologies)
     n_bat_tech = length(input.battery_technologies)
+    # The master's sites (build_master_variables!)
+    tech_sites = master_tech_sites(input)
+    bat_tech_sites = master_bat_tech_sites(input)
 
     counts = Dict{String, Int}()
 
     for alt in alternatives
         for y_idx in 1:num_years
-            # Technology investments
+            # Technology investments, per site (the alternatives hold them
+            # per bus)
             if haskey(alt.tech_investment, y_idx)
                 for t in 1:n_tech
                     if haskey(alt.tech_investment[y_idx], t)
-                        for n in 1:n_buses
-                            if alt.tech_investment[y_idx][t][n] > investment_threshold
+                        for (n, site) in enumerate(tech_sites[t])
+                            if site_total(site, alt.tech_investment[y_idx][t]) > investment_threshold
                                 key = "tech_$(t)_$(n)_$(y_idx)"
                                 counts[key] = get(counts, key, 0) + 1
                             end
@@ -68,8 +71,8 @@ function compute_frequency_scores(
             if haskey(alt.bat_tech_power_investment, y_idx)
                 for bt in 1:n_bat_tech
                     if haskey(alt.bat_tech_power_investment[y_idx], bt)
-                        for n in 1:n_buses
-                            if alt.bat_tech_power_investment[y_idx][bt][n] > investment_threshold
+                        for (n, site) in enumerate(bat_tech_sites[bt])
+                            if site_total(site, alt.bat_tech_power_investment[y_idx][bt]) > investment_threshold
                                 key = "bat_tech_pow_$(bt)_$(n)_$(y_idx)"
                                 counts[key] = get(counts, key, 0) + 1
                             end
@@ -82,8 +85,8 @@ function compute_frequency_scores(
             if haskey(alt.bat_tech_capacity_investment, y_idx)
                 for bt in 1:n_bat_tech
                     if haskey(alt.bat_tech_capacity_investment[y_idx], bt)
-                        for n in 1:n_buses
-                            if alt.bat_tech_capacity_investment[y_idx][bt][n] > investment_threshold
+                        for (n, site) in enumerate(bat_tech_sites[bt])
+                            if site_total(site, alt.bat_tech_capacity_investment[y_idx][bt]) > investment_threshold
                                 key = "bat_tech_cap_$(bt)_$(n)_$(y_idx)"
                                 counts[key] = get(counts, key, 0) + 1
                             end
@@ -147,8 +150,8 @@ function set_spores_objective!(
     for y_idx in 1:ypp:num_years
         for t in 1:n_tech
             tech = input.technologies[t]
-            for n in 1:n_buses
-                x_max = tech.invest_max[n]
+            for (n, site) in enumerate(vars.tech_sites[t])
+                x_max = site_limit(site, tech.invest_max)
                 if x_max <= 0
                     continue
                 end
@@ -166,8 +169,8 @@ function set_spores_objective!(
     for y_idx in 1:ypp:num_years
         for bt in 1:n_bat_tech
             bat_tech = input.battery_technologies[bt]
-            for n in 1:n_buses
-                x_max = bat_tech.invest_max_power[n]
+            for (n, site) in enumerate(vars.bat_tech_sites[bt])
+                x_max = site_limit(site, bat_tech.invest_max_power)
                 if x_max <= 0
                     continue
                 end
@@ -184,8 +187,8 @@ function set_spores_objective!(
     for y_idx in 1:ypp:num_years
         for bt in 1:n_bat_tech
             bat_tech = input.battery_technologies[bt]
-            for n in 1:n_buses
-                x_max = bat_tech.invest_max_capacity[n]
+            for (n, site) in enumerate(vars.bat_tech_sites[bt])
+                x_max = site_limit(site, bat_tech.invest_max_capacity)
                 if x_max <= 0
                     continue
                 end
@@ -417,11 +420,11 @@ function set_min_build_objective!(
 
     obj = AffExpr(0.0)
     for y_idx in 1:ypp:num_years
-        for t in 1:n_tech, n in 1:n_buses
-            add_to_expression!(obj, vars.tech_investment[y_idx][t][n], 1.0)
+        for t in 1:n_tech, v in vars.tech_investment[y_idx][t]
+            add_to_expression!(obj, v, 1.0)
         end
-        for bt in 1:n_bat_tech, n in 1:n_buses
-            add_to_expression!(obj, vars.bat_tech_power_investment[y_idx][bt][n], 1.0)
+        for bt in 1:n_bat_tech, v in vars.bat_tech_power_investment[y_idx][bt]
+            add_to_expression!(obj, v, 1.0)
         end
         for ((i, j), var) in vars.transfer_investment[y_idx]
             haskey(vars.transfer_investment[y_idx], (j, i)) && j < i && continue
@@ -467,8 +470,8 @@ function set_tech_equity_objective!(
     for t in 1:n_tech
         tech = input.technologies[t]
         total = AffExpr(0.0)
-        for y_idx in 1:ypp:num_years, n in 1:n_buses
-            x_max = tech.invest_max[n]
+        for y_idx in 1:ypp:num_years, (n, site) in enumerate(vars.tech_sites[t])
+            x_max = site_limit(site, tech.invest_max)
             if x_max <= 0
                 continue
             end
@@ -517,29 +520,32 @@ function set_regional_equity_objective!(
     M = @variable(model, lower_bound = 0.0)
     aux_refs = Any[M]
 
-    for n in 1:n_buses
-        total = AffExpr(0.0)
-        for t in 1:n_tech
-            tech = input.technologies[t]
-            x_max = tech.invest_max[n]
-            if x_max <= 0
-                continue
-            end
+    # Each site's build counts at its node
+    totals = Dict{Int, AffExpr}()
+    for t in 1:n_tech
+        tech = input.technologies[t]
+        for (s, site) in enumerate(vars.tech_sites[t])
+            x_max = site_limit(site, tech.invest_max)
+            x_max <= 0 && continue
+            total = get!(totals, site.node, AffExpr(0.0))
             for y_idx in 1:ypp:num_years
-                add_to_expression!(total, vars.tech_investment[y_idx][t][n], 1.0 / x_max)
+                add_to_expression!(total, vars.tech_investment[y_idx][t][s], 1.0 / x_max)
             end
         end
-        for bt in 1:n_bat_tech
-            bat_tech = input.battery_technologies[bt]
-            x_max = bat_tech.invest_max_power[n]
-            if x_max <= 0
-                continue
-            end
+    end
+    for bt in 1:n_bat_tech
+        bat_tech = input.battery_technologies[bt]
+        for (s, site) in enumerate(vars.bat_tech_sites[bt])
+            x_max = site_limit(site, bat_tech.invest_max_power)
+            x_max <= 0 && continue
+            total = get!(totals, site.node, AffExpr(0.0))
             for y_idx in 1:ypp:num_years
-                add_to_expression!(total, vars.bat_tech_power_investment[y_idx][bt][n], 1.0 / x_max)
+                add_to_expression!(total, vars.bat_tech_power_investment[y_idx][bt][s], 1.0 / x_max)
             end
         end
-        c = @constraint(model, total <= M)
+    end
+    for node in sort!(collect(keys(totals)))
+        c = @constraint(model, totals[node] <= M)
         push!(aux_refs, c)
     end
 
@@ -598,13 +604,13 @@ function set_evolutionary_distance_objective!(
         for t in 1:n_tech
             tech = input.technologies[t]
             ref_y = get(reference_solution.tech_investment, y_idx, nothing)
-            for n in 1:n_buses
-                x_max = tech.invest_max[n]
+            for (n, site) in enumerate(vars.tech_sites[t])
+                x_max = site_limit(site, tech.invest_max)
                 if x_max <= 0
                     continue
                 end
                 ref_val = ref_y === nothing ? 0.0 :
-                          (haskey(ref_y, t) ? ref_y[t][n] : 0.0)
+                          (haskey(ref_y, t) ? site_total(site, ref_y[t]) : 0.0)
                 _add_abs!(vars.tech_investment[y_idx][t][n], ref_val, 1.0 / x_max)
             end
         end
@@ -615,13 +621,13 @@ function set_evolutionary_distance_objective!(
         for bt in 1:n_bat_tech
             bat_tech = input.battery_technologies[bt]
             ref_y = get(reference_solution.bat_tech_power_investment, y_idx, nothing)
-            for n in 1:n_buses
-                x_max = bat_tech.invest_max_power[n]
+            for (n, site) in enumerate(vars.bat_tech_sites[bt])
+                x_max = site_limit(site, bat_tech.invest_max_power)
                 if x_max <= 0
                     continue
                 end
                 ref_val = ref_y === nothing ? 0.0 :
-                          (haskey(ref_y, bt) ? ref_y[bt][n] : 0.0)
+                          (haskey(ref_y, bt) ? site_total(site, ref_y[bt]) : 0.0)
                 _add_abs!(vars.bat_tech_power_investment[y_idx][bt][n], ref_val, 1.0 / x_max)
             end
         end

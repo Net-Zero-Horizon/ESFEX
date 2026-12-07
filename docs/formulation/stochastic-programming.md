@@ -106,7 +106,7 @@ The stochastic Master Problem has the following two-stage structure:
 \min_{I} \; C^{1st}(I) + \mathbb{E}_\omega\left[Q(I, \omega)\right]
 \]
 
-subject to investment constraints (TECH-1 to TECH-4, BUD-1, RET-2, TXN-1, CAP-1) that are scenario-independent. The RE target and increment bounds (RE-2, RE-3) hold per scenario (§5.2).
+subject to investment constraints (TECH-1 to TECH-3, BUD-1, RET-2, TXN-1, CAP-1) that are scenario-independent. The RE target and increment bounds (RE-2, RE-3) hold per scenario (§5.2).
 
 **Second stage** (recourse, scenario-dependent):
 
@@ -223,7 +223,7 @@ The following constraints apply identically across all scenarios:
 
 | Constraint Family | Reference | Description |
 |-------------------|-----------|-------------|
-| TECH-1 to TECH-4 | [Capacity Expansion](capacity-expansion.md#71-investment-limits-tech) | Cumulative investment limits |
+| TECH-1 to TECH-3 | [Capacity Expansion](capacity-expansion.md#71-investment-limits-tech) | Cumulative investment limits |
 | RET-2 | [Capacity Expansion](capacity-expansion.md#76-retirement-and-life-extension-ret) | Life-extension cascade |
 | CAP-1 | [Capacity Expansion](capacity-expansion.md#74-capacity-adequacy-cap) | Capacity adequacy (base-case demand) |
 | BUD-1 | [Capacity Expansion](capacity-expansion.md#72-budget-constraint-bud) | Annual investment budget |
