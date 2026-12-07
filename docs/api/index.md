@@ -28,6 +28,7 @@ These public modules have no API page yet; see their docstrings:
 | `esfex.analysis` | Contingency and N-1 assessment, frequency response, AC verification bridges (pandapower, native) |
 | `esfex.topology` | Network reduction and expansion of reduced results |
 | `esfex.zones` | Development zone expansion (`expand_config_with_zones()`) |
+| `esfex.investment_zones` | Investment zones of the master: synchronous areas (`network_islands()`), zones by number (`share_zones()`, `kmeans_zones()`) and by lists (`master_investment_zones()`) |
 | `esfex.plugins` | Plugin manager and the `ESFEXPlugin` hook protocol |
 
 ---

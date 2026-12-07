@@ -2006,6 +2006,9 @@ def _system_to_gui_state(sys: SystemConfig,
         buses=buses,
         custom_constraints=custom_constraints,
         outage_schedule=outage_schedule,
+        investment_zones=(
+            [list(zone) for zone in sys.investment_zones]
+            if getattr(sys, "investment_zones", None) is not None else None),
         _next_bus_id=next_bus_id,
         generators=generators,
         batteries=batteries,
@@ -2215,6 +2218,7 @@ def config_to_global_settings(
         g.mp_min_day_separation = getattr(mp, 'min_day_separation', 5)
         g.mp_critical_days = getattr(mp, 'critical_days', 3)
         g.mp_storage_firm_hours = float(getattr(mp, 'storage_firm_hours', None) or 0.0)
+        g.mp_investment_zones = int(getattr(mp, 'investment_zones', 0) or 0)
         g.mp_solver_method = getattr(mp, 'solver_method', 'monolithic')
         g.mp_benders_max_iterations = getattr(mp, 'benders_max_iterations', 50)
         g.mp_benders_tolerance = getattr(mp, 'benders_tolerance', 1e-4)
@@ -2369,6 +2373,7 @@ def global_settings_to_config_dict(
     # 0 in the form = derived from the data (None)
     config_dict["master_problem"]["storage_firm_hours"] = (
         g.mp_storage_firm_hours if g.mp_storage_firm_hours > 0 else None)
+    config_dict["master_problem"]["investment_zones"] = int(g.mp_investment_zones)
     config_dict["master_problem"]["solver_method"] = g.mp_solver_method
     config_dict["master_problem"]["benders_max_iterations"] = g.mp_benders_max_iterations
     config_dict["master_problem"]["benders_tolerance"] = g.mp_benders_tolerance
@@ -3453,6 +3458,10 @@ def _apply_gui_state_to_dict(state: GuiSystemState, sys_dict: dict):
             if cc.params:
                 cd["params"] = dict(cc.params)
             sys_dict["custom_constraints"].append(cd)
+
+    # The system's own investment zones, as the configuration gave them
+    if getattr(state, "investment_zones", None) is not None:
+        sys_dict["investment_zones"] = [list(zone) for zone in state.investment_zones]
 
     # Deterministic scheduled interruptions (outage calendar)
     if getattr(state, "outage_schedule", None):

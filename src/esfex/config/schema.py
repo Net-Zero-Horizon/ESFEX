@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from enum import Enum
 from pathlib import Path
-from typing import Any, Literal, Optional
+from typing import Any, Literal, Optional, Union
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator, model_validator
 
@@ -1872,6 +1872,18 @@ class MasterProblemConfig(BaseModel):
         "hours). None derives them from the data: the longest stretch without solar on "
         "the critical days.",
     )
+    investment_zones: int = Field(
+        default=0, ge=0,
+        description="Number of investment zones: groups of nodes whose candidate "
+        "technologies and battery technologies the master decides together, one build "
+        "per candidate and zone, shared among the zone's nodes by their build limits "
+        "(the zone's limit is their sum; its profile and costs their capacity-weighted "
+        "means, as PyPSA aggregates the generators of a cluster). The zones are shared "
+        "among the synchronous areas of each system by demand, at least one each, and "
+        "the nodes of an area are grouped by k-means on their coordinates weighted by "
+        "demand (PyPSA-Eur's n_clusters). 0 = every node decides its candidates alone. "
+        "A system with its own investment_zones lists keeps those.",
+    )
 
     # Master-problem solver method.
     #   "monolithic" — single model coupling investment + representative-day
@@ -2272,6 +2284,14 @@ class SystemConfig(BaseModel):
     development_zones: list[DevelopmentZoneConfig] = Field(
         default_factory=list, description="Technology development zones"
     )
+    investment_zones: Optional[list[list[Union[int, str]]]] = Field(
+        default=None,
+        description="Investment zones of this system given by hand: each a list of "
+        "its nodes (0-based index or node name) whose candidates the master decides "
+        "together. A node in no list decides alone, and a zone must lie inside one "
+        "synchronous area. Takes the place of the zones master_problem.investment_zones "
+        "would form in this system; an empty list = no zones here.",
+    )
     fuel_entry_points: list[FuelEntryPointConfig] = Field(
         default_factory=list, description="Fuel import entry points"
     )
@@ -2450,6 +2470,21 @@ class SystemConfig(BaseModel):
                     "bus_id must be unique within a system."
                 )
             seen[b.bus_id] = i
+        return self
+
+    @model_validator(mode='after')
+    def _validate_investment_zones(self) -> 'SystemConfig':
+        """The system's own investment zones name its nodes, each in one
+        zone at most. That a zone lies inside one synchronous area is
+        checked on the master's network when the run forms the zones."""
+        if self.investment_zones is not None:
+            from esfex.investment_zones import system_zone_nodes
+
+            try:
+                system_zone_nodes(self.investment_zones, self.num_nodes,
+                                  list(self.nodes.node_names or []))
+            except ValueError as exc:
+                raise ValueError(f"investment_zones: {exc}") from None
         return self
 
     @model_validator(mode='after')

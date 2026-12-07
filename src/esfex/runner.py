@@ -4438,6 +4438,7 @@ class Orchestrator:
                     base_year=year,
                     demand=year_demand_agg,
                     demand_growth=0.0,  # No growth within single year
+                    investment_zones=self._investment_zones(year_demand_agg),
                     discount_rate=getattr(primary, 'discount_rate', 0.05),
                     max_annual_investment=getattr(primary, 'max_annual_investment', 1e9),
                     budget_scope=getattr(primary, 'budget_scope', 'investment'),
@@ -5417,6 +5418,7 @@ class Orchestrator:
                 years=years_range,
                 base_year=years_range[0],
                 demand=master_demand_aggregated,  # Pass aggregated demand for operational validation
+                investment_zones=self._investment_zones(master_demand_aggregated),
                 # The demand above already holds every year (multi-year file,
                 # tiled first year, EV S-curve); growing it again here made the
                 # master plan for more demand than the dispatch serves.
@@ -5886,6 +5888,63 @@ class Orchestrator:
         if self._master_on_buses() and 0 <= idx < len(buses):
             return buses[idx].parent_node
         return idx
+
+    def _investment_zones(self, demand) -> list[list[int]]:
+        """The master's investment zones as lists of its nodes (0-based): the
+        nodes whose candidates are decided together (see
+        :mod:`esfex.investment_zones`). ``master_problem.investment_zones``
+        zones are formed in the systems without lists of their own, weighted
+        by ``demand`` (steps × nodes); a system's ``investment_zones`` lists
+        are taken as written. The virtual node of a development zone, a site
+        the case defines by itself, joins no zone. Formed once per run: every
+        year of a myopic run plans with the zones of the first.
+        """
+        cached = getattr(self, "_investment_zones_cache", None)
+        if cached is not None:
+            return cached
+        from esfex.investment_zones import master_investment_zones, network_islands
+
+        master_cfg = self.config.master_problem
+        n_zones = int(getattr(master_cfg, "investment_zones", 0) or 0) if master_cfg else 0
+        system = self.master_system
+        num_nodes = system.num_nodes
+        offsets = self._system_node_offsets or {}
+        names = sorted(offsets, key=offsets.get) or list(self._system_names[:1])
+        # The development zones' virtual nodes come after every system's own
+        own_nodes = num_nodes - len(getattr(self, "_zone_mappings", None) or [])
+        systems = []
+        for i, name in enumerate(names):
+            first = int(offsets.get(name, 0))
+            last = int(offsets[names[i + 1]]) if i + 1 < len(names) else own_nodes
+            systems.append((name, first, last - first,
+                            getattr(self.config.systems[name], "investment_zones", None)))
+        if n_zones == 0 and all(lists is None for *_, lists in systems):
+            self._investment_zones_cache = []
+            return []
+        nodes = system.nodes
+        node_names = list(getattr(nodes, "node_names", None) or [])
+        node_names += [f"node_{i}" for i in range(len(node_names), num_nodes)]
+        coords = getattr(nodes, "node_coordinates", None)
+        coordinates = None
+        if coords:
+            coordinates = [(c.longitude, c.latitude) if c is not None else None
+                           for c in coords]
+            coordinates += [None] * (num_nodes - len(coordinates))
+        weights = np.zeros(num_nodes)
+        arr = np.asarray(demand, dtype=float)
+        if arr.ndim == 2:
+            k = min(arr.shape[1], num_nodes)
+            weights[:k] = arr[:, :k].sum(axis=0)
+        zones = master_investment_zones(network_islands(system), systems, node_names,
+                                        coordinates, weights, n_zones)
+        if zones:
+            sizes = sorted(len(z) for z in zones)
+            logger.info(
+                f"Investment zones: {len(zones)} over {sum(sizes)} of the master's "
+                f"{num_nodes} nodes ({sizes[0]} to {sizes[-1]} nodes each); the other "
+                f"nodes decide their candidates alone")
+        self._investment_zones_cache = zones
+        return zones
 
     def _master_on_buses(self) -> bool:
         """Whether the master's per-location results (investments, life

@@ -11,6 +11,47 @@ Per-release notes are also published on the
 
 ### Added
 
+- **Investment zones: the candidates of several nodes decided together
+  (`master_problem.investment_zones`, a system's `investment_zones`).**
+  Deciding each candidate once per node (see Changed) leaves one case
+  open: many nodes of one uncongested area that hold the same candidate
+  with like data, whose builds are again copies of one decision. An
+  investment zone is a set of nodes of one synchronous area of one system,
+  and its nodes with room for a candidate form one site: one build per
+  period, one capacity in service and one dispatch variable, shared among
+  the nodes by their build limits. The zone's limit is the sum of its
+  nodes' limits, and its availability profile, costs, efficiencies,
+  lifetime and degradation rate are their share-weighted means: the rule
+  by which PyPSA aggregates the generators of a cluster of buses
+  (`p_nom_max` summed, the rest capacity-weighted). A limit other than the
+  one that sets the shares (the energy of a battery technology) is the
+  largest build that leaves every node within its own, and offer curves
+  that differ become the merit order of their segments. The network is
+  not aggregated: each node receives its share on its own buses and the
+  lines keep their limits; in the dispatch each node's share is a unit
+  with that node's own profile. Zones are given as a number, as lists, or
+  both. `master_problem.investment_zones: N` shares N zones among the
+  synchronous areas of each system by demand, at least one each (`1` =
+  one zone per area), and groups the nodes of an area by k-means on
+  `nodes.node_coordinates` weighted by demand, the two steps of
+  PyPSA-Eur's `cluster_network` (`n_clusters`, `kmeans`). A system's own
+  `investment_zones` are lists of its nodes (index or name), checked when
+  the configuration is read and against the synchronous areas when the
+  run starts; they take the place of the automatic zones in that system.
+  The virtual node of a development zone joins no investment zone. The
+  default, 0, keeps every node alone. The Studio has the number among the
+  master's settings and keeps a system's lists. Five-year master of Cuba
+  (136 nodes, 132 of them in one area; Gurobi's barrier and HiGHS's HiPO
+  without crossover, several solves at a time, so the times are
+  indicative): per node, 1,894,800 variables, Gurobi 1501 s, and HiPO
+  stagnates at a relative gap of 7·10⁻⁶ after 210 iterations and 33 min;
+  with 32 zones, 1,343,110 variables, Gurobi 169 s, HiPO optimal in 181
+  iterations and 615 s, cost +0.0002 %; with 12 zones, 1,235,710
+  variables, Gurobi 74 s, HiPO optimal in 185 iterations and 337 s, cost
+  +0.0002 %; with 4 zones, 1,192,750 variables, Gurobi 34 s, HiPO optimal
+  in 176 iterations and 428 s, cost +0.0009 %; with one zone per area,
+  1,187,865 variables, Gurobi 40 s, HiPO optimal in 158 iterations and
+  231 s, cost +0.049 %.
 - **The step of the reservoirs' mid-term run is a setting:
   `temporal.mid_term_resolution_hours`.** The year's mid-term run, whose
   reservoir levels the rolling windows follow, works on daily means by
@@ -76,7 +117,12 @@ Per-release notes are also published on the
   `invest_max_capacity` of a technology or battery technology is rejected
   when the configuration is read; it made the master infeasible on the
   bound of the build. Benders and the alternatives of MGA use the same
-  sites.
+  sites. Cuba, one bus per node: the one-year master goes from 393,704 to
+  378,960 variables and the five-year master from 1,968,520 to 1,894,800,
+  both with the same optimum (5.43348793·10⁹ and 1.38019257·10¹⁰ $); HiPO
+  takes 79 iterations on the first (81 before) and still stagnates on the
+  second, whose 132 nodes of one area hold the same candidates with the
+  same data: the case of the investment zones (see Added).
 - **DC flow: Kirchhoff's voltage law on cycles, as PyPSA's, without
   voltage-angle variables.** The DC flow tied each branch to the voltage
   angles of its two buses, `pf = (S_base / x) (θ_i − θ_j)`: a susceptance of

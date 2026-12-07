@@ -867,6 +867,8 @@ class GuiGlobalSettings:
     mp_critical_days: int = 3
     # Storage firm hours of the capacity adequacy; 0 = derived from the data
     mp_storage_firm_hours: float = 0.0
+    # Investment zones of the master; 0 = every node decides its candidates alone
+    mp_investment_zones: int = 0
     # Master-problem solver: "monolithic" or "benders" (+ Benders settings)
     mp_solver_method: str = "monolithic"
     mp_benders_max_iterations: int = 50
@@ -1072,6 +1074,9 @@ class GuiSystemState:
     development_zones: list[GuiDevelopmentZone] = field(default_factory=list)
     custom_constraints: list[GuiCustomConstraint] = field(default_factory=list)
     outage_schedule: list[GuiOutageWindow] = field(default_factory=list)
+    # The system's own investment zones (lists of node indices or names), kept
+    # as the configuration gives them; None = none of its own
+    investment_zones: Optional[list[list]] = None
     fuel_entry_points: list[GuiFuelEntryPoint] = field(default_factory=list)
     fuel_storages: dict[str, GuiFuelStorage] = field(default_factory=dict)
     fuel_transport_routes: list[GuiFuelTransportRoute] = field(default_factory=list)

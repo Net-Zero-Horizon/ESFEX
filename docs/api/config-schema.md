@@ -434,6 +434,7 @@ class MasterProblemConfig(BaseModel):
     min_day_separation: int = 5                  # days
     critical_days: int = 3                       # lowest-renewable days, 0 = none
     storage_firm_hours: Optional[float] = None   # None = derived from the data
+    investment_zones: int = 0                    # zones of nodes decided together, 0 = per node
     solver_method: Literal["monolithic", "benders"] = "monolithic"
     benders_max_iterations: int = 50
     benders_tolerance: float = 1e-4
