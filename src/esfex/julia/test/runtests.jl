@@ -5909,6 +5909,114 @@ import Ipopt
             @test bres.bat_tech_power_investment[1][1] ≈ pow .* [0.75, 0.25, 0.0] atol = 1e-6
         end
 
+        @testset "investment zones: the candidates of several nodes decided together" begin
+            zbus(i, node, role, f) = BusData(i, node, 220.0, 50.0, "AC",
+                                             i == 1 ? "slack" : "PQ", role, f)
+            zline(i, j, cap) = TransmissionLineData("L$(i)$(j)", i, j, cap, 0.1, 0.0, 0.0,
+                                                    10.0, 220.0, 1, 50.0, "AC")
+            znet(buses, b2n, lines) = NetworkConfig(
+                maximum(b2n), length(buses), buses, b2n,
+                zeros(length(buses), length(buses)), zeros(length(buses), length(buses)),
+                100.0, 0.4, 220.0, 0.5, 1, zeros(length(buses)), zeros(length(buses)),
+                lines, TransformerData[], ACDCConverterData[], FrequencyConverterData[], 0.1)
+            # Node 1: two load buses (3/4, 1/4) and a connection bus; node 2:
+            # two connection buses; node 3: no room
+            net6 = znet([zbus(1, 1, "load", 0.75), zbus(2, 1, "mixed", 0.25),
+                         zbus(3, 1, "connection", 0.4), zbus(4, 2, "connection", 0.0),
+                         zbus(5, 2, "connection", 0.0), zbus(6, 3, "load", 1.0)],
+                        [1, 1, 1, 2, 2, 3], TransmissionLineData[])
+            limit = [40.0, 40.0, 40.0, 10.0, 10.0, 0.0]
+            # Nodes 1 and 2 as one zone (node 3 has no room): one site, each
+            # node its share of the zone's limit, split among its buses
+            sites = ESFEX.candidate_sites(net6, limit; zones = [[1, 2, 3]])
+            @test length(sites) == 1
+            zone = sites[1]
+            @test zone.node == 1 && zone.nodes == [1, 2]
+            @test zone.buses == [1, 2, 4, 5]
+            @test zone.shares ≈ [0.6, 0.2, 0.1, 0.1]
+            @test zone.bus_nodes == [1, 1, 2, 2]
+            @test sites.site_of_bus == [1, 1, 0, 1, 1, 0]
+            # The zone's limit is the sum of its nodes'; of another limit
+            # shared the same way, what the tightest node allows
+            @test ESFEX.site_limit(zone, limit) ≈ 50.0
+            @test ESFEX.site_limit(zone, [160.0, 160.0, 160.0, 40.0, 40.0, 0.0]) ≈ 200.0
+            @test ESFEX.site_limit(zone, [160.0, 160.0, 160.0, 5.0, 5.0, 0.0]) ≈ 25.0
+            # Its data: the share-weighted mean
+            @test ESFEX.site_value(zone, [1.0, 1.0, 1.0, 0.5, 0.5, 0.0]) ≈ 0.9
+            @test ESFEX.spread_on_buses(sites, [50.0], 6) ≈ [30.0, 10.0, 0.0, 5.0, 5.0, 0.0]
+            # A node outside the zones stays a site of its own
+            alone = ESFEX.candidate_sites(net6, [40.0, 40.0, 40.0, 10.0, 10.0, 7.0];
+                                          zones = [[1, 2]])
+            @test [s.nodes for s in alone] == [[1, 2], [3]]
+            @test ESFEX.site_limit(alone[2], [0.0, 0.0, 0.0, 0.0, 0.0, 7.0]) == 7.0
+            @test_throws ErrorException ESFEX.candidate_sites(net6, limit;
+                                                              zones = [[1, 2], [2, 3]])
+
+            # A master on two nodes joined by an ample line: 60 MW of demand
+            # (40 and 20), dear gas, and a cheap candidate with room for 30
+            # MW at node 1 (always available) and 10 MW at node 2 (half the
+            # time's worth: 0.5), at 1.0e-4 and 2.0e-4 $/MW.
+            net2 = znet([zbus(1, 1, "load", 1.0), zbus(2, 2, "load", 1.0)], [1, 2],
+                        [zline(1, 2, 500.0)])
+            gas2 = mkgen("Gas", "Non-renewable", "Gas", [100.0, 100.0], fill(1.0e-3, 2),
+                         ones(H24, 2); nb = 2, H = H24)
+            ztech(cost, mx, avail) = TechnologyConfig("Cheap", "Renewable", "Sun", cost, mx,
+                avail, ones(length(mx)), ones(length(mx)), ones(length(mx)), ones(length(mx)),
+                zeros(length(mx)), zeros(length(mx)), zeros(length(mx)), zeros(length(mx)),
+                zeros(length(mx)), zeros(length(mx)), zeros(length(mx)), zeros(length(mx)),
+                fill(20.0, length(mx)), zeros(length(mx)), zeros(length(mx)), 50.0, "AC",
+                false, ones(length(mx)))
+            zinp(; kw...) = MasterProblemInput(; years = [2025], network = net2,
+                generators = [gas2], batteries = BatteryConfig[],
+                technologies = [ztech([1.0e-4, 2.0e-4], [30.0, 10.0],
+                                      hcat(ones(H24), fill(0.5, H24)))],
+                base_demand = hcat(fill(40.0, H24), fill(20.0, H24)),
+                hours_per_year = [24], target_re_penetration = 0.0,
+                initial_re_penetration = 0.0, representative_days_per_year = 1,
+                min_day_separation = 1, reserve_margin = 0.0,
+                reserve_static_default_ratio = 0.0, max_curtailment_ratio = 1.0,
+                verbose = false, kw...)
+            # Per node: two builds; as a zone: one, named by its first node
+            mn, vn = master1(zinp())
+            @test length(vn.tech_investment[1][1]) == 2
+            mz, vz = master1(zinp(investment_zones = [[1, 2]]))
+            @test length(vz.tech_sites[1]) == 1
+            @test length(vz.tech_investment[1][1]) == 1
+            @test variable_by_name(mz, "tech_inv_y1_t1[1]") === vz.tech_investment[1][1][1]
+            @test variable_by_name(mz, "tech_inv_y1_t1[2]") === nothing
+            @test count(x -> startswith(name(x), "tech_out_y1_d1["), all_variables(mz)) == H24
+            # The zone builds up to the sum of the limits; each node gets
+            # its share and stays within its own limit
+            @test value(vz.tech_investment[1][1][1]) ≈ 40.0 rtol = 1e-6
+            rz = extract_master_solution(mz, vz, zinp(investment_zones = [[1, 2]]))
+            @test rz.tech_investment[1][1] ≈ [30.0, 10.0] rtol = 1e-6
+            # The zone's output is capped by its capacity-weighted profile:
+            # (30 × 1 + 10 × 0.5) / 40
+            cap_row = constraint_by_name(mz, "tech_cap_t1_n1_ts1_y1_d1")
+            cap_var = variable_by_name(mz, "cap_tech_y1_t1_n1")
+            @test normalized_coefficient(cap_row, cap_var) ≈ -0.875
+            # With an ample line the zone is the two nodes as one bus with
+            # the summed limit and the capacity-weighted cost and profile
+            bus1z = BusData(1, 1, 220.0, 50.0, "AC", "slack", "mixed", 1.0)
+            net1z = znet([bus1z], [1], TransmissionLineData[])
+            one = MasterProblemInput(years = [2025], network = net1z,
+                generators = [mkgen("Gas", "Non-renewable", "Gas", [200.0], [1.0e-3],
+                                    ones(H24, 1); nb = 1, H = H24)],
+                batteries = BatteryConfig[],
+                technologies = [ztech([0.75 * 1.0e-4 + 0.25 * 2.0e-4], [40.0],
+                                      fill(0.875, H24, 1))],
+                base_demand = fill(60.0, H24, 1), hours_per_year = [24],
+                target_re_penetration = 0.0, initial_re_penetration = 0.0,
+                representative_days_per_year = 1, min_day_separation = 1,
+                reserve_margin = 0.0, reserve_static_default_ratio = 0.0,
+                max_curtailment_ratio = 1.0, verbose = false)
+            m1z, _ = master1(one)
+            @test objective_value(mz) ≈ objective_value(m1z) rtol = 1e-7
+            # The zones cost at most a little against the nodes decided one
+            # by one (the same plan here: both builds at their limits)
+            @test objective_value(mz) >= objective_value(mn) * (1 - 1e-9)
+        end
+
         @testset "invest_cost_conventional and converter_invest_cost scale their own builds" begin
             # converter_invest_cost overwrote invest_cost_conventional, so
             # conventional technologies were priced with the converter one.

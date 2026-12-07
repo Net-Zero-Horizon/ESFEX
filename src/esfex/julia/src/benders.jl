@@ -1646,7 +1646,7 @@ function extract_subproblem_duals(
     for t in 1:n_tech
         for (s, site) in enumerate(all_sites[t])
             total_dual = 0.0
-            segs = tech_curve_segments(input, t, site.buses[1])
+            segs = site_curve_segments(input, t, site)
             for ts in 1:sp.hours
                 cname = "tech_cap_t$(t)_n$(site.node)_ts$(ts)"
                 if haskey(sp.constraint_store, cname)
