@@ -5205,7 +5205,9 @@ function add_tsam_periods_validation!(
             for (g, n) in res_keys
                 st = res_intra[(g, n)]
                 tag = "$(stag)_y$(y_idx)_g$(g)_n$(n)_p$(k)"
-                st.ρ[k] = (1.0 - input.generators[g].reservoir_evaporation_rate[n])^hours
+                # The period's evaporation: an hourly rate over its hours
+                st.ρ[k] = (1.0 - input.generators[g].reservoir_evaporation_rate[n])^(
+                    hours * max(1.0, input.temporal_resolution_hours))
                 st.s0[k] = @variable(model, lower_bound = 0, base_name = "reslvl_start$(tag)")
                 st.Δ[k] = 1.0 * @variable(model, base_name = "reslvl_delta$(tag)")
                 res_initial[(g, n)] = st.s0[k]
@@ -5243,7 +5245,9 @@ function add_tsam_periods_validation!(
             for (g, n) in res_keys
                 st = res_intra[(g, n)]
                 tag = "$(stag)_y$(y_idx)_g$(g)_n$(n)_p$(k)"
-                keep = 1.0 - input.generators[g].reservoir_evaporation_rate[n]
+                # Share of the level left after a step (the rate is per hour)
+                keep = (1.0 - input.generators[g].reservoir_evaporation_rate[n])^max(
+                    1.0, input.temporal_resolution_hours)
                 u = @variable(model, lower_bound = 0, base_name = "reslvl_intra_max$(tag)")
                 l = @variable(model, upper_bound = 0, base_name = "reslvl_intra_min$(tag)")
                 for t in 2:(hours + 1)

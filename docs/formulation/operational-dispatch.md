@@ -1132,13 +1132,15 @@ Each window (except the first) receives initial conditions from the previous win
 | Battery SOC | Energy (MWh) at the end of the previous window's last kept hour, per battery and bus, clamped to this window's SOC bounds (carried as energy, so it stays exact when the capacity is degraded) |
 | Generator status (UC) | On/off status at last kept hour |
 | Generator output | Output at the last kept hour; GEN-3 applies between it and the window's first step (`ramp_up_seam_*`, `ramp_down_seam_*`) |
-| Reservoir level | Water level at the end of the last kept hour; the window's end condition is relative to this level |
+| Reservoir level | Water level at the end of the last kept hour |
 
 EV fleet SOC and demand shifting are not carried: each window starts the EV fleet at its initial SOC and returns it there (EV-7).
 
 ### 10.3 Window Boundary Handling
 
 Intermediate windows have no end-of-window SOC condition: stored energy has no value at a window's end, so the overlap (look-ahead) is what makes a window keep energy for the next day. The last window of the year carries the soft year-end floor (BAT-5), so the year cannot end with less stored energy than it started with.
+
+Reservoirs have an end condition in every window. Before the windows of a year, the year is solved once as a linear program on daily steps (the mid-term schedule), and each window ends, look-ahead included, at or above the reservoir level that schedule has at the window's last hour: a soft minimum priced as BAT-5 ([RES-7](reservoir-hydro.md#res-7-mid-term-schedule-rolling-horizon)). The time of this run is part of the year's solve time.
 
 ### 10.4 Result Stitching
 

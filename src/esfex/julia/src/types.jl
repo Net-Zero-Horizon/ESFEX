@@ -1285,6 +1285,11 @@ struct PowerSystemInput
     # Empty Dict = no boundary; reservoir uses configured initial fraction.
     # Populated when present: Dict{gen_idx => Dict{bus_idx => MWh}}.
     reservoir_level_prev::Dict{Int, Dict{Int, Float64}}
+    # Lowest reservoir level at the end of this window (MWh-eq), from the
+    # year's mid-term schedule: Dict{gen_idx => Dict{bus_idx => MWh}}. Soft:
+    # the shortfall is priced. `nothing` = no schedule, the reservoir is
+    # cyclic within the window (end level within soc_end_tolerance of its start).
+    reservoir_level_end_min::Union{Nothing, Dict{Int, Dict{Int, Float64}}}
     # Battery SOC at the start of this window from the previous one (MWh).
     # Empty = no boundary; batteries use soc_initial × capacity.
     # Dict{bat_idx => Dict{bus_idx => MWh}}.
@@ -1423,6 +1428,9 @@ function PowerSystemInput(;
     # Last-timestep reservoir level from previous window (MWh-eq).
     # Empty = no boundary; reservoir uses configured initial fraction.
     reservoir_level_prev::Dict{Int, Dict{Int, Float64}} = Dict{Int, Dict{Int, Float64}}(),
+    # Mid-term schedule's level at the end of this window (MWh-eq), a soft
+    # minimum. nothing = no schedule: cyclic within the window.
+    reservoir_level_end_min::Union{Nothing, Dict{Int, Dict{Int, Float64}}} = nothing,
     # Battery SOC carried from the previous window (MWh). Empty = soc_initial.
     battery_soc_prev::Dict{Int, Dict{Int, Float64}} = Dict{Int, Dict{Int, Float64}}(),
     # Battery discharge / charge (MW) at the previous window's last step
@@ -1508,6 +1516,7 @@ function PowerSystemInput(;
         generator_initial_status,
         generator_output_prev,
         reservoir_level_prev,
+        reservoir_level_end_min,
         battery_soc_prev,
         battery_discharge_prev,
         battery_charge_prev,
