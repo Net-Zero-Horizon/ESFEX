@@ -12,13 +12,14 @@ A generator becomes a reservoir unit when `reservoir_capacity` is non-zero at on
 
 In unit commitment a hydro unit is dispatchable and holds reserve, but it is **not committed**: it has no on/off status, and its `min_power`, start-up cost and minimum up/down times are not applied (see [GEN-1](operational-dispatch.md#gen-1-generator-capacity-limits)). The minimum it must respect is the release `reservoir_min_release` below, which generation or spillage can meet.
 
-The model supports five behaviours, each independently optional:
+The model supports six behaviours, each independently optional:
 
 1. **Water-energy budget** — the core balance, always active for a reservoir unit.
 2. **Minimum environmental flow** — a mandatory ecological release floor.
 3. **Seasonal storage** — water carried across the year between representative periods (via TSAM inter-period linking).
 4. **Hydraulic cascade** — an upstream unit's release feeds a downstream reservoir.
 5. **Head dependence** — a depleted reservoir delivers less peak power.
+6. **Mid-term schedule** — in rolling-horizon dispatch, the level each window must reach comes from the year solved once on daily steps.
 
 All constraints are linear, so the model remains an LP (no integers, no bilinear terms).
 
@@ -27,7 +28,7 @@ All constraints are linear, so the model remains an LP (no integers, no bilinear
 
 ## 2. Decision Variables
 
-Per reservoir generator \(g\), node \(b\), and hour \(t\):
+Per reservoir generator \(g\), node \(b\), and time step \(t\):
 
 | Variable | Domain | Units | Description | Julia name |
 |----------|--------|-------|-------------|------------|
@@ -36,7 +37,7 @@ Per reservoir generator \(g\), node \(b\), and hour \(t\):
 | \(S_{g,b,t}\) | \(\mathbb{R}_+\) | MW-eq | Spillage (release without generation) | `reservoir_spillage[g,b,t]` |
 | \(U_{g,b,t}\) | \(\mathbb{R}_+\) | MW | Pump-back power (charging the reservoir) | `reservoir_pump[g,b,t]` |
 
-Parameters: reservoir capacity \(C\), turbine efficiency \(\eta\), pump efficiency \(\eta_p\), evaporation rate \(\rho\), hourly inflow \(W_t\) (MW-eq, read from `reservoir_inflow_file` as given, not clipped), minimum/maximum level fractions \(\ell^{\min},\ell^{\max}\), initial fraction \(\ell^0\), minimum release \(R^{\min}\), head-min factor \(\phi\), cascade delay \(\tau\), and rated power \(\bar P\).
+Parameters: reservoir capacity \(C\), turbine efficiency \(\eta\), pump efficiency \(\eta_p\), evaporation rate per hour \(\rho\), inflow \(W_t\) (MW-eq, read from `reservoir_inflow_file` as given, not clipped; averaged over the step), step length \(\Delta t\) (h, `temporal.resolution_hours`), minimum/maximum level fractions \(\ell^{\min},\ell^{\max}\), initial fraction \(\ell^0\), minimum release \(R^{\min}\), head-min factor \(\phi\), cascade delay \(\tau\), and rated power \(\bar P\).
 
 ---
 
@@ -45,10 +46,10 @@ Parameters: reservoir capacity \(C\), turbine efficiency \(\eta\), pump efficien
 
 ### RES-1: Water balance
 
-The reservoir level evolves by inflow (natural + cascade), turbining, pumping, spillage and evaporation:
+The reservoir level evolves by inflow (natural + cascade), turbining, pumping, spillage and evaporation. The level is an energy (MWh-eq) and the flows are rates (MW-eq), so a step moves the level by the flows times its hours, and keeps \((1-\rho)^{\Delta t}\) of it:
 
 \[
-L_{g,b,t+1} = L_{g,b,t}\,(1-\rho) + W_{g,b,t} + \Phi_{g,b,t} - \frac{P_{g,b,t}}{\eta} + \eta_p\,U_{g,b,t} - S_{g,b,t}
+L_{g,b,t+1} = L_{g,b,t}\,(1-\rho)^{\Delta t} + \Delta t \left( W_{g,b,t} + \Phi_{g,b,t} - \frac{P_{g,b,t}}{\eta} + \eta_p\,U_{g,b,t} - S_{g,b,t} \right)
 \]
 
 where \(\Phi_{g,b,t}\) is the cascade inflow (RES-5, zero for a unit with no upstream feeders). Constraint `res_dynamics_g{g}_b{b}_t{t}`.
@@ -63,15 +64,21 @@ Pumping is bounded by the pump capacity, and spillage is forced to zero when `re
 
 ### RES-3: Boundary condition
 
-The starting level is fixed, and each period is **cyclic**: the end level returns to the start, within `soc_end_tolerance` \(\epsilon\):
+The starting level is fixed, \(L_{g,b,1} = L^{0}_{g,b}\) (`res_initial_*`): \(L^0_{g,b} = \ell^0 C\) in the first window of a year and in the master problem; in rolling-horizon dispatch, later windows start from the level at the end of the previous window's last kept step.
 
-\[
-L_{g,b,1} = L^{0}_{g,b}, \qquad (1-\epsilon)\,L^{0}_{g,b} \le L_{g,b,H+1} \le (1+\epsilon)\,L^{0}_{g,b}
-\]
+The end level depends on what the model spans:
 
-\(L^0_{g,b} = \ell^0 C\) in the first window of a year and in the master problem. In rolling-horizon dispatch, later windows start from the level at the end of the previous window's last kept hour, and the end condition is relative to that level, so over a year the level can drift by up to \(\epsilon\) per window. Constraints `res_initial_*`, `res_end_lower_*`, `res_end_upper_*`.
+- **A year solved as one window** (`use_rolling_horizon: false`), **a representative day of the master** and **the mid-term run** (RES-7) are **cyclic**: the end level returns to the start, within `soc_end_tolerance` \(\epsilon\),
 
-With **seasonal storage** enabled (see §4), the cyclic closure is replaced: the period starts at a free level and ends at that level (less its evaporation) plus the period's change (`res_end_seasonal_*`), which an inter-day level carries through the year, so water is carried across periods rather than reset each one.
+    \[
+    (1-\epsilon)\,L^{0}_{g,b} \le L_{g,b,H+1} \le (1+\epsilon)\,L^{0}_{g,b}
+    \]
+
+    Constraints `res_end_lower_*`, `res_end_upper_*`.
+
+- **A rolling window** ends at or above the level the year's mid-term schedule has at its last step (RES-7). The cyclic band does not apply: relative to the window's start, it kept an empty reservoir empty and let no water pass from one season to the next.
+
+- With **seasonal storage** enabled in the master (see §4), the cyclic closure is replaced: the period starts at a free level and ends at that level (less its evaporation) plus the period's change (`res_end_seasonal_*`), which an inter-day level carries through the year, so water is carried across periods rather than reset each one.
 
 ### RES-4: Minimum environmental flow
 
@@ -85,7 +92,7 @@ Constraint `res_min_release_g{g}_b{b}_t{t}`.
 
 ### RES-5: Hydraulic cascade
 
-Let \(\mathcal{U}(g)\) be the reservoirs that discharge into \(g\), each with travel delay \(\tau_u\). The cascade inflow injected into \(g\)'s primary node is the upstream release (turbined + spilled), shifted by the delay:
+Let \(\mathcal{U}(g)\) be the reservoirs that discharge into \(g\), each with travel delay \(\tau_u\) in steps (`cascade_delay_hours` over the step length, rounded to whole steps). The cascade inflow injected into \(g\)'s primary node is the upstream release (turbined + spilled), shifted by the delay:
 
 \[
 \Phi_{g,b,t} = \sum_{u \in \mathcal{U}(g)} \left( \frac{P_{u,t-\tau_u}}{\eta_u} + S_{u,t-\tau_u} \right), \qquad t - \tau_u \ge 1
@@ -102,6 +109,18 @@ P_{g,b,t} \le \bar P\left( \phi + (1-\phi)\,\frac{L_{g,b,t} - \ell^{\min} C}{(\e
 \]
 
 Constraint `res_head_limit_g{g}_b{b}_t{t}`. Evaluated at the start-of-step level \(L_{g,b,t}\), this bound is linear in the level variable — the tractable piecewise-linear treatment of head dependence. In the master, \(C\) in the numerator (the minimum level) is the in-service capacity, existing plus built; the span in the denominator keeps the existing capacity, since a built capacity there would make the bound nonlinear. The fraction is then exact at the minimum level of an enlarged reservoir and overstates the head above it (it reaches 1 before the top, where \(\bar P\) binds anyway). The dispatch receives the master's builds as existing capacity, so its span is the in-service one.
+
+### RES-7: Mid-term schedule (rolling horizon)
+
+A window of a day or two cannot see the dry season, so nothing in it gives water kept for later a value. When the dispatch runs in rolling windows and the system has a reservoir, each year is therefore solved once before its windows, as a single linear program with perfect foresight: the whole year on daily steps (demand, availability and inflow averaged over each day), as an economic dispatch without unit commitment, N-1 security, the fuel supply chain or the annual operating budget, with the reservoirs cyclic over the year (RES-3). This is the mid-term scheduling of Dispa-SET [**[89]**](../reference/bibliography.md#ref89). The reservoir levels of that run, \(\hat L_{g,b}(h)\), linear between its daily points, are the schedule the windows follow. Each window ends, look-ahead included, at or above the scheduled level of its last hour \(h^{\text{end}}\):
+
+\[
+L_{g,b,H+1} + s^{\text{res}}_{g,b} \ge \min\!\left(\hat L_{g,b}(h^{\text{end}}),\ \ell^{\max} C\right), \qquad s^{\text{res}}_{g,b} \ge 0
+\]
+
+The shortfall \(s^{\text{res}}\) costs \(0.1 \cdot C^{\text{LOL}} / \Delta t\) per MWh-eq, as the batteries' year-end floor ([BAT-5](operational-dispatch.md#bat-5-end-of-year-soc-floor)): above any generation cost, so a window holds the schedule with its other units, and below load shedding, so load is never shed to hold it and a level the window cannot reach leaves it feasible. It is reported in the cost breakdown's `soc_violation_cost`. Constraint `res_end_target_g{g}_b{b}`, variable `res_end_short_g{g}_b{b}`; no row where the scheduled level is zero. The next window still starts from the level at the end of the kept steps.
+
+The scheduled level is absolute, not relative to the window's start: a window that starts empty refills when the schedule rises, and the level does not drift from window to window. The mid-term run sees daily averages, so a need within a day (an evening peak above what the other units cover) is not in its schedule; the windows then meet it with other units rather than fall below the scheduled level. A year solved as one window needs no schedule and has none. If the mid-term run does not solve, a warning is logged and the windows keep the cyclic band of RES-3.
 
 ---
 

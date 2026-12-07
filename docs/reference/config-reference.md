@@ -45,7 +45,7 @@ Every configuration key ESFEX 0.4.0 accepts, generated from the Pydantic models 
 | `overlap_hours` | int (≥ 0) | `24` | Look-ahead hours appended to each window and discarded. Must be < `rolling_horizon_hours`; the default shrinks to half a window of 24 h or less. Under 24 h storage may miss the next daily peak (warning) |
 | `investment_resolution` | int | `8760` | Hours per investment period: `8760` = one decision per year, `17520` = every two years. Years per period = `max(1, value ÷ 8760)` |
 | `primary_energy_resolution` | int | `24` | Time step of the fuel supply-chain model (hours) |
-| `use_rolling_horizon` | bool | `true` | Split each year into windows. `false` solves the year in one model |
+| `use_rolling_horizon` | bool | `true` | Split each year into windows. `false` solves the year in one model. With a reservoir in the system, the year is first solved once on daily steps and its reservoir levels guide the windows |
 | `model_clock` | str | `"auto"` | Time base of every hourly series: hour 0 = 1 Jan 00:00 on this clock, a fixed offset from UTC with no daylight saving time. `auto` = the standard offset of the time zone with the most demand, resolved and written here when the Grid Builder or the availability generator writes the series; an IANA zone (`America/Havana`) is used at its standard offset; or `UTC`, or a fixed zone such as `Etc/GMT+5` (UTC-5). See [Model clock](../user-guide/configuration.md#model-clock) |
 
 ---
@@ -244,7 +244,7 @@ There is no `demand_growth` or `initial_re_penetration` key; both are ignored if
 | `frequency_nominal` | float (> 0) | `50` | Nominal system frequency (Hz). The Studio writes the frequency of the system's AC buses when the value is none of theirs |
 | `rocof_limit` | float (> 0) | `2` | Maximum allowable ROCOF before protection trips (Hz/s) |
 | `frequency_nadir_limit` | float (> 0) | `49` | Minimum allowable frequency before UFLS (Hz) |
-| `soc_end_tolerance` | float (0–0.5) | `0.05` | Allowed deviation (fraction) of the end level from the start level. Reservoirs: ± band at the end of every window. Batteries: the year's last window must end at ≥ (1 − tolerance) × the year-start SOC (soft) |
+| `soc_end_tolerance` | float (0–0.5) | `0.05` | Allowed deviation (fraction) of the end level from the start level. Reservoirs: ± band at the end of a year solved as one window and of the year's mid-term run; rolling windows follow that run's levels instead ([RES-7](../formulation/reservoir-hydro.md#res-7-mid-term-schedule-rolling-horizon)). Batteries: the year's last window must end at ≥ (1 − tolerance) × the year-start SOC (soft) |
 | `min_cycling_ratio` | float (0–1) | `0.8` | Min battery cycling as fraction of capacity |
 | `min_cycling_period_days` | float (> 0) | `7` | Period for min cycling calculation (days) |
 | `reserve_static_default_ratio` | float (0–1) | `0.15` | Default static reserve as fraction of demand |
@@ -600,7 +600,7 @@ Empty lists mean no reservoir. With `reservoir_capacity` set, the unit is dispat
 | `reservoir_max_level` | list[float] | `[]` | Max level fraction (0-1) |
 | `reservoir_inflow_file` | str \| null | `null` | Inflow time series file (MW-eq) |
 | `reservoir_turbine_efficiency` | list[float] | `[]` | Turbine efficiency (0-1) |
-| `reservoir_evaporation_rate` | list[float] | `[]` | Hourly evaporation rate |
+| `reservoir_evaporation_rate` | list[float] | `[]` | Evaporation rate per hour (fraction of the level) |
 | `reservoir_pump_capacity` | list[float] | `[]` | Pump capacity per node (MW) |
 | `reservoir_pump_efficiency` | list[float] | `[]` | Pump efficiency (0-1) |
 | `reservoir_spillage_allowed` | bool | `true` | Allow reservoir spillage |
@@ -608,7 +608,7 @@ Empty lists mean no reservoir. With `reservoir_capacity` set, the unit is dispat
 | `reservoir_invest_max` | list[float] | `[]` | Max reservoir expansion (MWh) |
 | `reservoir_min_release` | list[float] | `[]` | Mandatory minimum reservoir release per node (MW-eq) — ecological / minimum environmental flow. 0 = none. |
 | `cascade_downstream` | str | `""` | Name of the downstream reservoir generator this unit discharges into (hydraulic cascade). Empty = terminal reservoir. |
-| `cascade_delay_hours` | int (≥ 0) | `0` | Water travel time (hours) before this unit's release reaches its cascade_downstream reservoir. |
+| `cascade_delay_hours` | int (≥ 0) | `0` | Water travel time (hours) before this unit's release reaches its cascade_downstream reservoir, rounded to whole time steps. |
 | `reservoir_head_min_factor` | list[float] | `[]` | Per-node turbine power-availability factor at the minimum reservoir level (0-1]. 1.0 = no head effect; below 1.0 the available power scales linearly with the fill level (head dependence). |
 
 The minimum-release, cascade and head-dependence features exist in the model but cannot currently be set from a YAML file, because the loader does not copy those four fields.

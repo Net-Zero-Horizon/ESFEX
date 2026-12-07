@@ -99,6 +99,8 @@ This section provides the full bibliography for the ESFEX documentation. Referen
 
 <a id="ref36"></a>**[36]** Helistö N, Kiviluoma J, Holttinen H, Lara JD, Hodge BM. Including operational aspects in the planning of power systems with large amounts of variable generation: A review of modeling approaches. *WIREs Energy and Environment* 2019;8(5):e341. [doi:10.1002/wene.341](https://doi.org/10.1002/wene.341)
 
+<a id="ref89"></a>**[89]** Pavičević M, Kavvadias K, Pukšec T, Quoilin S. Comparison of different model formulations for modelling future power systems with high shares of renewables – The Dispa-SET Balkans model. *Applied Energy* 2019;252:113425. [doi:10.1016/j.apenergy.2019.113425](https://doi.org/10.1016/j.apenergy.2019.113425). Documentation of the mid-term scheduling: [dispaset.eu](http://www.dispaset.eu/en/latest/mid_term.html)
+
 ## Time Series Aggregation
 
 <a id="ref22"></a>**[22]** Kotzur L, Markewitz P, Robinius M, Stolten D. Impact of different time series aggregation methods on optimal energy system design. *Renewable Energy* 2018;117:474–487. [doi:10.1016/j.renene.2017.10.017](https://doi.org/10.1016/j.renene.2017.10.017)

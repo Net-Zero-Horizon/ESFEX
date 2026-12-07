@@ -2059,6 +2059,12 @@ class PowerSystemAdapter:
             _to_model_buses(self.boundary_conditions.get('gen_output_prev')))
         jl_reservoir_level = _np2d_to_jl_gen_bus_dict(
             _to_model_buses(self.boundary_conditions.get('reservoir_level')))
+        # Level the year's mid-term schedule has at the end of this window
+        # (unit × bus, MWh-eq): a soft minimum. Absent: no schedule, the
+        # reservoirs are cyclic within the window.
+        _res_end_min = self.boundary_conditions.get('reservoir_level_end_min')
+        jl_reservoir_end_min = (jl.nothing if _res_end_min is None else
+                                _np2d_to_jl_gen_bus_dict(_to_model_buses(_res_end_min)))
         # Battery SOC carried from the previous window (battery × bus, MWh),
         # in Julia battery order (existing then virtual, as pushed above).
         jl_battery_soc_prev = _np2d_to_jl_gen_bus_dict(
@@ -2169,6 +2175,7 @@ class PowerSystemAdapter:
             generator_initial_status=jl_gen_status_init,
             generator_output_prev=jl_gen_output_prev,
             reservoir_level_prev=jl_reservoir_level,
+            reservoir_level_end_min=jl_reservoir_end_min,
             battery_soc_prev=jl_battery_soc_prev,
             battery_discharge_prev=jl_battery_discharge_prev,
             battery_charge_prev=jl_battery_charge_prev,

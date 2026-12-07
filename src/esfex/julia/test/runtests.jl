@@ -18,7 +18,7 @@ using ESFEX
 using JuMP: optimize!, termination_status, value, constraint_by_name, variable_by_name, objective_value,
              coefficient, objective_function, all_variables, name, fix, constant, is_binary,
              list_of_constraint_types, all_constraints, constraint_object, AffExpr,
-             normalized_coefficient
+             normalized_coefficient, normalized_rhs
 # Pre-import Ipopt into Main so create_optimizer's lazy ("ipopt") path resolves
 # the optimizer type without the world-age @eval import (see _load_solver_module).
 import Ipopt
@@ -1787,6 +1787,159 @@ import Ipopt
             # Letting Down run on cascade water serves load that is otherwise
             # unmet/expensive -> the linked case is strictly cheaper.
             @test rc.objective < ri.objective - 0.5
+        end
+
+        @testset "reservoir water balance follows the step length" begin
+            # The level is an energy (MWh-eq), the flows are rates (MW-eq): a
+            # step of 6 h moves the level by 6 × the flows. The balance had no
+            # step length, so on steps other than 1 h the reservoir gave or
+            # kept the water of one hour per step.
+            H, STEP = 4, 6
+            # Reservoir unit: 1000 MWh-eq, starts half full, turbine
+            # efficiency 0.8, inflow 30 MW-eq
+            mkres(name, evap, inflow_mw, downstream, delay; init = 0.5, rated = 100.0) =
+                GeneratorConfig(
+                    name, "Renewable", "Water", [rated], [0.0],
+                    [1.0], [1.0], [100.0], [100.0], [0.0], [0.0], [0.0],
+                    [0.0], [0.0], [0.0], [0.0], [0.0], ones(H, 1), true,
+                    [60.0], [0.0], [0.0], [0.0], 50.0, "AC",
+                    [1000.0], [init], [0.0], [1.0], fill(inflow_mw, H, 1),
+                    [0.8], [evap], [0.0], [1.0], true, [0.0], [0.0], [0.0],
+                    [0.0], downstream, delay,
+                )
+            gas = mkgen("Gas", "Non-renewable", "Gas", [200.0],
+                        [1.0], ones(H, 1); nb = 1, H = H)
+            bus = BusData(1, 1, 220.0, 50.0, "AC", "slack", "mixed", 1.0)
+            net = NetworkConfig(1, 1, [bus], [1], zeros(1, 1), zeros(1, 1),
+                                100.0, 0.4, 220.0, 0.5, 1, [0.0], [0.0],
+                                TransmissionLineData[], TransformerData[],
+                                ACDCConverterData[], FrequencyConverterData[], 0.1)
+            mkinput(gens; step = STEP) = PowerSystemInput(
+                name = "step", year = 2025, network = net, generators = gens,
+                batteries = BatteryConfig[], demand = reshape(fill(150.0, H), H, 1),
+                temporal = TemporalConfig(H, step, H, 0, H, H, 1, 1, 1),
+                mode = "economic_dispatch", solver_name = "highs", verbose = false)
+
+            # The water the day has: 24 h of inflow plus the 5 % the level
+            # may end below its start. The hydro unit is free, the gas is not,
+            # so all of it is turbined: energy = 0.8 × (30 × 24 + 0.05 × 500).
+            inp = mkinput([mkres("Hydro", 0.0, 30.0, "", 0), gas])
+            model, vars = create_power_system(inp)
+            optimize!(model)
+            @test string(termination_status(model)) == "OPTIMAL"
+            hydro_mwh = STEP * sum(value(vars.gen_output[1, 1, t]) for t in 1:H)
+            @test hydro_mwh ≈ 0.8 * (30.0 * 24 + 0.05 * 500.0) atol = 1e-4
+            # On hourly steps the same four steps are four hours of water
+            inp1 = mkinput([mkres("Hydro", 0.0, 30.0, "", 0), gas]; step = 1)
+            m1, v1 = create_power_system(inp1)
+            optimize!(m1)
+            @test sum(value(v1.gen_output[1, 1, t]) for t in 1:H) ≈
+                  0.8 * (30.0 * 4 + 0.05 * 500.0) atol = 1e-4
+
+            # Evaporation is a rate per hour: a step keeps (1 - rate)^6
+            inp = mkinput([mkres("Hydro", 0.01, 30.0, "", 0), gas])
+            model, vars = create_power_system(inp)
+            optimize!(model)
+            @test string(termination_status(model)) == "OPTIMAL"
+            for t in 1:H
+                lvl, nxt = value(vars.reservoir_level[1, 1, t]), value(vars.reservoir_level[1, 1, t+1])
+                out = value(vars.gen_output[1, 1, t]) / 0.8 + value(vars.reservoir_spillage[1, 1, t])
+                @test nxt ≈ lvl * 0.99^STEP + STEP * (30.0 - out) atol = 1e-6
+            end
+
+            # A cascade delay of 12 h is two steps of 6 h: what Up releases in
+            # step 1 reaches Down in step 3, 6 h of it per MW
+            up = mkres("Up", 0.0, 30.0, "Down", 12)
+            down = mkres("Down", 0.0, 0.0, "", 0; init = 0.0)
+            model, vars = create_power_system(mkinput([up, down, gas]))
+            row(t) = constraint_by_name(model, "res_dynamics_g2_b1_t$(t)")
+            @test normalized_coefficient(row(3), vars.gen_output[1, 1, 1]) ≈ -STEP / 0.8
+            @test normalized_coefficient(row(3), vars.reservoir_spillage[1, 1, 1]) ≈ -STEP
+            @test normalized_coefficient(row(2), vars.gen_output[1, 1, 1]) == 0.0
+            @test normalized_coefficient(row(4), vars.gen_output[1, 1, 2]) ≈ -STEP / 0.8
+        end
+
+        @testset "a rolling window ends at or above the mid-term schedule" begin
+            # Without a schedule a reservoir is cyclic within the window: its
+            # end level within soc_end_tolerance of its start level, so a
+            # reservoir that starts a window empty ends it empty. With the
+            # level the year's mid-term schedule has at the window's end
+            # (reservoir_level_end_min) that level is a soft minimum and the
+            # band goes.
+            H = 4
+            mkres(inflow_mw) = GeneratorConfig(
+                "Hydro", "Renewable", "Water", [100.0], [0.0],
+                [1.0], [1.0], [100.0], [100.0], [0.0], [0.0], [0.0],
+                [0.0], [0.0], [0.0], [0.0], [0.0], ones(H, 1), true,
+                [60.0], [0.0], [0.0], [0.0], 50.0, "AC",
+                [1000.0], [0.5], [0.0], [1.0], fill(inflow_mw, H, 1),
+                [1.0], [0.0], [0.0], [1.0], false, [0.0], [0.0], [0.0],
+                [0.0],
+            )
+            gas = mkgen("Gas", "Non-renewable", "Gas", [200.0],
+                        [1.0], ones(H, 1); nb = 1, H = H)
+            bus = BusData(1, 1, 220.0, 50.0, "AC", "slack", "mixed", 1.0)
+            net = NetworkConfig(1, 1, [bus], [1], zeros(1, 1), zeros(1, 1),
+                                100.0, 0.4, 220.0, 0.5, 1, [0.0], [0.0],
+                                TransmissionLineData[], TransformerData[],
+                                ACDCConverterData[], FrequencyConverterData[], 0.1)
+            mkinput(inflow_mw; kw...) = PowerSystemInput(;
+                name = "sched", year = 2025, network = net,
+                generators = [mkres(inflow_mw), gas],
+                batteries = BatteryConfig[], demand = reshape(fill(100.0, H), H, 1),
+                temporal = TemporalConfig(H, 1, H, 0, H, H, 1, 1, 1),
+                mode = "economic_dispatch", solver_name = "highs", verbose = false, kw...)
+            function solve(inp)
+                model, vars = create_power_system(inp)
+                optimize!(model)
+                @test string(termination_status(model)) == "OPTIMAL"
+                return model, vars, extract_solution(model, vars, inp)
+            end
+            end_level(vars) = value(vars.reservoir_level[1, 1, H+1])
+
+            # No schedule: the band around the start level (500 MWh-eq)
+            model, vars, _ = solve(mkinput(0.0))
+            @test constraint_by_name(model, "res_end_lower_g1_b1") !== nothing
+            @test constraint_by_name(model, "res_end_target_g1_b1") === nothing
+            @test end_level(vars) ≈ 475.0 atol = 1e-6
+
+            # The schedule lets the level fall to 300: the free hydro gives
+            # the 200 MWh between the start level and the schedule
+            model, vars, _ = solve(mkinput(0.0;
+                reservoir_level_end_min = Dict(1 => Dict(1 => 300.0))))
+            @test constraint_by_name(model, "res_end_lower_g1_b1") === nothing
+            @test constraint_by_name(model, "res_end_upper_g1_b1") === nothing
+            @test end_level(vars) ≈ 300.0 atol = 1e-6
+
+            # A window that starts empty refills when the schedule rises: of
+            # the 320 MWh-eq of inflow, 250 stay in the reservoir. The band
+            # kept an empty reservoir empty.
+            empty = Dict(1 => Dict(1 => 0.0))
+            model, vars, _ = solve(mkinput(80.0; reservoir_level_prev = empty,
+                reservoir_level_end_min = Dict(1 => Dict(1 => 250.0))))
+            @test end_level(vars) ≈ 250.0 atol = 1e-6
+            @test sum(value(vars.gen_output[1, 1, t]) for t in 1:H) ≈ 70.0 atol = 1e-6
+            # A schedule at zero asks for nothing: no row
+            model, vars, _ = solve(mkinput(80.0; reservoir_level_prev = empty,
+                reservoir_level_end_min = Dict(1 => Dict(1 => 0.0))))
+            @test constraint_by_name(model, "res_end_target_g1_b1") === nothing
+            @test end_level(vars) ≈ 0.0 atol = 1e-6
+
+            # A level the window cannot reach is not infeasible: the shortfall
+            # is priced at 10 % of the load-shedding price per MWh, as the
+            # batteries' year-end floor, and booked with the end-level
+            # penalties. Gas is cheaper than the shortfall, so the hydro
+            # unit keeps its water: 800 - 500 = 300 MWh-eq short.
+            model, vars, res = solve(mkinput(0.0;
+                reservoir_level_end_min = Dict(1 => Dict(1 => 800.0))))
+            short = variable_by_name(model, "res_end_short_g1_b1")
+            @test value(short) ≈ 300.0 atol = 1e-6
+            @test end_level(vars) ≈ 500.0 atol = 1e-6
+            @test res.cost_breakdown.soc_violation_cost ≈ 300.0 * 0.1 * 1.0e4 rtol = 1e-9
+            # Never above what the reservoir holds
+            model, vars, _ = solve(mkinput(0.0;
+                reservoir_level_end_min = Dict(1 => Dict(1 => 5000.0))))
+            @test normalized_rhs(constraint_by_name(model, "res_end_target_g1_b1")) ≈ 1000.0
         end
 
         @testset "reservoir variables exist only where a reservoir uses them" begin

@@ -1,0 +1,240 @@
+"""Reservoirs in rolling windows follow the year's mid-term schedule.
+
+A window of two days cannot see the dry season. Each window used to keep
+its reservoirs cyclic: the level at the end of the window within
+``soc_end_tolerance`` of the level at its start. The band applied at the
+end of the look-ahead while the next window starts at the last kept step,
+so the level drifted; it was relative, so a reservoir that started a
+window empty ended it empty; and no water was carried from the wet season
+to the dry one.
+
+Before the windows of a year the year is now solved once as a linear
+program on daily steps (Dispa-SET's mid-term scheduling), and each window
+ends at or above the level that schedule has at the window's last step.
+"""
+
+import logging
+import sys
+from unittest.mock import patch
+
+import numpy as np
+import pytest
+
+sys.path.insert(0, "tests")
+from test_runner import (  # noqa: E402
+    _create_orchestrator,
+    _make_esfex_config,
+    _make_generator,
+    _make_system_config,
+)
+
+from esfex.runner import SimulationState, schedule_level_at  # noqa: E402
+
+
+# ---------------------------------------------------------------------------
+# The schedule between its points
+# ---------------------------------------------------------------------------
+
+def test_schedule_level_is_linear_between_its_points():
+    # One unit at one bus: the level at the start of three days and at the
+    # end of the third
+    levels = np.array([[[100.0, 40.0, 0.0, 60.0]]])
+    assert schedule_level_at(levels, 24, 0).tolist() == [[100.0]]
+    assert schedule_level_at(levels, 24, 24).tolist() == [[40.0]]
+    assert schedule_level_at(levels, 24, 12).tolist() == [[70.0]]
+    assert schedule_level_at(levels, 24, 66).tolist() == [[45.0]]
+    assert schedule_level_at(levels, 24, 72).tolist() == [[60.0]]
+    # Outside the schedule: its first and last level
+    assert schedule_level_at(levels, 24, 500).tolist() == [[60.0]]
+    assert schedule_level_at(levels, 24, -5).tolist() == [[100.0]]
+
+
+def test_schedule_level_keeps_the_unit_and_bus_axes():
+    levels = np.arange(2 * 3 * 5, dtype=float).reshape(2, 3, 5)
+    at = schedule_level_at(levels, 6, 9)
+    assert at.shape == (2, 3)
+    np.testing.assert_allclose(at, 0.5 * (levels[..., 1] + levels[..., 2]))
+
+
+# ---------------------------------------------------------------------------
+# The year's dispatch: one mid-term run, then a level for every window
+# ---------------------------------------------------------------------------
+
+def _system(reservoir=True):
+    # Units at their rated power: no ageing
+    new = dict(initial_age=[0, 0], degradation_rate=[0.0, 0.0])
+    gens = {
+        "gas": _make_generator("Gas", "Non-renewable", "Gas", [100.0, 0.0], **new),
+        "peaker": _make_generator("Peaker", "Non-renewable", "Diesel", [200.0, 0.0],
+                                  fuel_cost=[300.0, 300.0], **new),
+    }
+    if reservoir:
+        gens["hydro"] = _make_generator(
+            "Hydro", "Renewable", "Water", [60.0, 0.0], **new,
+            fuel_cost=[0.0, 0.0], start_up_cost=[0.0, 0.0],
+            reservoir_capacity=[2000.0, 0.0], reservoir_initial_level=[0.0, 0.0],
+            reservoir_min_level=[0.0, 0.0], reservoir_max_level=[1.0, 1.0],
+            reservoir_turbine_efficiency=[1.0, 1.0], reservoir_spillage_allowed=True,
+        )
+    return _make_system_config(generators=gens)
+
+
+def _orch(tmp_path, hours=96, window=48, overlap=24, reservoir=True, rolling=True):
+    orch = _create_orchestrator(config=_make_esfex_config(_system(reservoir)),
+                                tmp_path=tmp_path)
+    t = orch.config.temporal
+    t.use_rolling_horizon = rolling
+    t.rolling_horizon_hours, t.overlap_hours = window, overlap
+    orch.state = SimulationState(year=2025, base_year=2025, units_config={})
+    orch._sectoral_demand = {}
+    orch._total_hours = hours
+    orch._rooftop_generation = None
+    orch._ev_charging_profiles = None
+    orch._v2g_availability_profiles = None
+    orch._progress = None
+    orch._bus_to_node = None
+    return orch
+
+
+# Unit × bus × (days + 1): the hydro unit's level at the start of each of
+# four days and at the end of the fourth
+SCHEDULE = np.zeros((3, 2, 5))
+SCHEDULE[2, 0] = [0.0, 900.0, 1800.0, 1000.0, 0.0]
+
+
+def _run_mocked(orch, hours=96, mid_term=SCHEDULE):
+    calls = []
+
+    def fake_solve(**kw):
+        calls.append(kw)
+        if kw.get("mid_term_step_hours") is not None:
+            return None if mid_term is None else {"reservoir_level": mid_term, "objective": 0.0}
+        return {"objective": 0.0, "boundary_conditions": {}}
+
+    ramp = np.linspace(10.0, 105.0, hours)
+    demand = np.column_stack([ramp, 0.0 * ramp])
+    with patch.object(orch, "_solve_window", side_effect=fake_solve), \
+            patch.object(orch, "_compute_derived_metrics"):
+        orch._run_operational_dispatch(
+            year=2025, year_idx=0, num_years=1,
+            demand=demand, hours=hours, num_nodes=2,
+        )
+    # A window's target is its own: the state carried on does not hold it
+    assert "reservoir_level_end_min" not in orch.state.boundary_conditions
+    return calls, demand
+
+
+def test_year_is_scheduled_once_on_daily_steps(tmp_path):
+    calls, demand = _run_mocked(_orch(tmp_path))
+    mid = [c for c in calls if c.get("mid_term_step_hours") is not None]
+    assert len(mid) == 1 and calls[0] is mid[0]
+    m = mid[0]
+    assert m["mid_term_step_hours"] == 24
+    assert m["hours"] == 4 and m["keep_hours"] == 4 and m["start_hour"] == 0
+    # The demand of each day is its mean: the energy is the year's
+    np.testing.assert_allclose(m["demand"], demand.reshape(4, 24, 2).mean(axis=1))
+    # The year as one window: cyclic, with no schedule of its own
+    assert m["boundary_conditions"]["battery_soc_end_cyclic"] is True
+    assert "reservoir_level_end_min" not in m["boundary_conditions"]
+
+
+def test_each_window_ends_at_the_level_of_its_last_step(tmp_path):
+    calls, _ = _run_mocked(_orch(tmp_path))
+    windows = [c for c in calls if c.get("mid_term_step_hours") is None]
+    # 48 h windows that keep 24 h: they end at hours 48, 72 and 96, the
+    # look-ahead included
+    assert [c["start_hour"] + c["hours"] for c in windows] == [48, 72, 96]
+    got = [c["boundary_conditions"]["reservoir_level_end_min"] for c in windows]
+    assert [g[2, 0] for g in got] == [1800.0, 1000.0, 0.0]
+    assert all(g.shape == (3, 2) for g in got)
+
+
+def test_window_end_between_two_days_is_interpolated(tmp_path):
+    # 36 h windows that keep 24 h end at hours 36, 60, 84 and 96
+    calls, _ = _run_mocked(_orch(tmp_path, window=36, overlap=12))
+    windows = [c for c in calls if c.get("mid_term_step_hours") is None]
+    assert [c["start_hour"] + c["hours"] for c in windows] == [36, 60, 84, 96]
+    got = [c["boundary_conditions"]["reservoir_level_end_min"][2, 0] for c in windows]
+    assert got == pytest.approx([1350.0, 1400.0, 500.0, 0.0])
+
+
+def test_no_schedule_without_a_reservoir(tmp_path):
+    calls, _ = _run_mocked(_orch(tmp_path, reservoir=False))
+    assert all(c.get("mid_term_step_hours") is None for c in calls)
+    assert all("reservoir_level_end_min" not in c["boundary_conditions"] for c in calls)
+
+
+def test_no_schedule_for_a_year_solved_as_one_window(tmp_path):
+    calls, _ = _run_mocked(_orch(tmp_path, rolling=False))
+    assert len(calls) == 1 and calls[0].get("mid_term_step_hours") is None
+    assert "reservoir_level_end_min" not in calls[0]["boundary_conditions"]
+
+
+def test_a_schedule_that_does_not_solve_leaves_the_windows_cyclic(tmp_path, caplog):
+    with caplog.at_level(logging.WARNING, logger="esfex.runner"):
+        calls, _ = _run_mocked(_orch(tmp_path), mid_term=None)
+    windows = [c for c in calls if c.get("mid_term_step_hours") is None]
+    assert len(windows) == 3
+    assert all("reservoir_level_end_min" not in c["boundary_conditions"] for c in windows)
+    assert any("mid-term reservoir schedule did not solve" in r.message for r in caplog.records)
+
+
+def test_units_built_by_the_master_count_as_reservoirs(tmp_path):
+    orch = _orch(tmp_path, reservoir=False)
+    assert not orch._has_reservoir(2025, None)
+    assert not orch._has_reservoir(2025, {"gas": {"reservoir_capacity": [0.0, 0.0]}})
+    assert orch._has_reservoir(2025, {"new": {"reservoir_capacity": [0.0, 500.0]}})
+    assert _orch(tmp_path)._has_reservoir(2025, None)
+
+
+# ---------------------------------------------------------------------------
+# End to end: the water of the wet days reaches the dry ones
+# ---------------------------------------------------------------------------
+
+def _run_year(tmp_path, scheduled):
+    """Four days: two wet ones with a load the gas unit covers, then two dry
+    ones with a load 40 MW above it. Rolling windows of 24 h that keep 12."""
+    hours = 96
+    orch = _orch(tmp_path, hours=hours, window=24, overlap=12)
+    inflow = np.zeros((hours, 2))
+    inflow[:48, 0] = 40.0
+    # The merged system names its units "<system>__<key>"
+    hydro = next(k for k in orch.primary_system.generators if k.endswith("hydro"))
+    orch._availability_cache, orch._inflow_cache = {}, {hydro: inflow}
+    orch._gen_names, orch._bat_names = [], []
+    orch._num_nodes = 2
+    demand = np.zeros((hours, 2))
+    demand[:48, 0], demand[48:, 0] = 90.0, 140.0
+    kwargs = dict(year=2025, year_idx=0, num_years=1, demand=demand, hours=hours,
+                  num_nodes=2, units_config=orch._gather_units())
+    if scheduled:
+        return orch._run_operational_dispatch(**kwargs)
+    with patch.object(orch, "_mid_term_reservoir_schedule", return_value=None):
+        return orch._run_operational_dispatch(**kwargs)
+
+
+@pytest.mark.julia
+def test_windows_keep_the_water_the_dry_days_need(tmp_path):
+    yr = _run_year(tmp_path, scheduled=True)
+    gen = np.asarray(yr.gen_output)          # gas, peaker, hydro × node × hour
+    assert gen.shape[-1] == 96
+    # The wet days' inflow (40 MW-eq for 48 h) is kept and covers the 40 MW
+    # the gas unit lacks on the dry days: the peaker stays off
+    assert gen[2, :, :48].sum() == pytest.approx(0.0, abs=1e-4)
+    assert gen[2, :, 48:].sum() == pytest.approx(40.0 * 48, rel=1e-6)
+    assert gen[1].sum() == pytest.approx(0.0, abs=1e-4)
+    level = np.asarray(yr.reservoir_level)[2, 0]
+    assert level.max() == pytest.approx(40.0 * 48, rel=1e-6)
+    assert yr.cost_breakdown.get("soc_violation_cost", 0.0) == pytest.approx(0.0, abs=1e-6)
+
+
+@pytest.mark.julia
+def test_without_the_schedule_the_dry_days_run_on_the_peaker(tmp_path):
+    """What the schedule replaces: each window ends near the level it started
+    at, so the inflow is turbined as it comes (or stays in the reservoir)
+    and the dry days run on the peaker."""
+    yr = _run_year(tmp_path, scheduled=False)
+    gen = np.asarray(yr.gen_output)
+    assert gen[2, :, 48:].sum() < 0.1 * 40.0 * 48
+    assert gen[1].sum() > 0.9 * 40.0 * 48
+    assert yr.objective > 1.5 * _run_year(tmp_path, scheduled=True).objective

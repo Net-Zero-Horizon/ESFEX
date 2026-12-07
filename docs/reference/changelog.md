@@ -212,6 +212,44 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
 
 ### Fixed
 
+- **Reservoirs in rolling windows follow the year's mid-term schedule.**
+  Each window kept its reservoirs cyclic: the level at the end of the
+  window within `soc_end_tolerance` of the level at its start. The band
+  applied at the end of the look-ahead while the next window starts at
+  the last kept step, so the level drifted from window to window; it was
+  relative, so a reservoir that started a window empty ended it empty;
+  and no window kept water for a dry season it could not see. In a
+  two-node test with a wet and a dry season (48 h windows) the reservoir
+  was empty by May and never refilled, and the year burned 28.9 GWh of
+  diesel that the year solved at once does not need. Before the windows
+  of a year the dispatch now solves the year once as a linear program
+  on daily steps (no unit commitment, N-1 security, fuel supply chain
+  or annual operating budget; reservoirs cyclic over the year), as
+  Dispa-SET's mid-term scheduling does, and each window ends at or above the level of that schedule at
+  its last hour, look-ahead included (`res_end_target_*`). The level is
+  a soft minimum: the shortfall is priced as the batteries' year-end
+  floor (10 % of the load-shedding price per MWh) and reported in
+  `soc_violation_cost`. In the test the windows now turbine the
+  278.7 GWh the year solved at once does, the diesel falls to 1.5 GWh
+  and the year costs 0.27 % more than solved at once (1.5 % before,
+  with the reservoir left empty at the end of the year). The mid-term
+  run sees daily averages, so a peak within a day is not in its
+  schedule. A year solved as one window, the master's days and Benders'
+  subproblems keep the cyclic band; so do the windows, with a warning,
+  when the mid-term run does not solve.
+- **Reservoir water balance on steps other than 1 h.** The level is an
+  energy (MWh-eq) and the inflow, turbined output, pumping and spillage
+  are rates (MW-eq), but the balance added the rates to the level with
+  no step length; the evaporation rate per hour was applied once per
+  step and `cascade_delay_hours` was counted in steps. On steps of 24 h
+  a reservoir received and gave one hour of water per day: in the
+  two-node test the year on daily steps turbined 330.5 GWh where the
+  water allows 278.7 GWh. A step now moves the level by the flows times
+  its hours and keeps `(1 - rate)^hours` of it, and the cascade delay is
+  rounded to whole steps. The master's representative days and Benders'
+  subproblems use the same balance (`temporal.resolution_hours` above
+  1), and the master's seasonal linking takes a period's evaporation
+  over its hours. Hourly runs are unchanged.
 - **Master: buses joined by transformers alone are a network.** The
   master and Benders' subproblems built their DC network only when the
   network had line data; the dispatch builds it for every network of

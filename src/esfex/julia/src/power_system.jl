@@ -2138,7 +2138,14 @@ variables, `reservoir_variables`), tracks water level (MWh-equivalent) with:
 - Spillage (uncontrolled overflow)
 - Evaporation (fractional loss per hour)
 
-Cyclic constraint ensures end-of-horizon level matches initial level (within tolerance).
+The flows are rates (MW-eq) and the level an energy (MWh-eq): each step moves
+the level by the flows × the step's hours.
+
+End level: pinned by the TSAM seasonal linking when the caller hands targets
+in; at or above the year's mid-term schedule in a rolling window
+(`input.reservoir_level_end_min`, soft: the shortfall is priced as the
+batteries' year-end floor); otherwise cyclic (within `soc_end_tolerance` of
+the start level).
 """
 function add_reservoir_constraints!(model, vars::PowerSystemVariables, input;
     # TSAM seasonal hydro linking: when present, the reservoir starts a period
@@ -2158,13 +2165,16 @@ function add_reservoir_constraints!(model, vars::PowerSystemVariables, input;
     n_gen = length(input.generators)
     n_bus = input.network.num_buses
     hours = input.temporal.hours
+    # Hours per step: the level is in MWh-eq, the flows in MW-eq
+    tres = input.temporal.resolution_hours > 0 ? input.temporal.resolution_hours : 1
 
     # --- Hydraulic cascade topology ---------------------------------------
     # Resolve each reservoir's `cascade_downstream` name to a generator index
     # and record, per downstream reservoir, which upstream units feed it and
     # with what travel delay. The released water (turbined + spilled, summed
     # over the upstream's reservoir nodes) is injected into the downstream
-    # reservoir's primary node. cascade_feeders[gd] = [(gu, delay), ...].
+    # reservoir's primary node. cascade_feeders[gd] = [(gu, delay), ...],
+    # the delay in steps (`cascade_delay_hours` rounded to whole steps).
     name_to_gen = Dict{String, Int}()
     for g in 1:n_gen
         name_to_gen[input.generators[g].name] = g
@@ -2188,7 +2198,7 @@ function add_reservoir_constraints!(model, vars::PowerSystemVariables, input;
         (haskey(primary_res_bus, gu) && haskey(primary_res_bus, gd)) || continue
         gd == gu && continue  # guard against a self-referential loop
         push!(get!(cascade_feeders, gd, Tuple{Int,Int}[]),
-              (gu, max(0, genu.cascade_delay_hours)))
+              (gu, max(0, round(Int, genu.cascade_delay_hours / tres))))
     end
 
     for g in 1:n_gen
@@ -2204,6 +2214,8 @@ function add_reservoir_constraints!(model, vars::PowerSystemVariables, input;
             max_level_frac = gen.reservoir_max_level[b]
             η_turbine = gen.reservoir_turbine_efficiency[b]
             evap_rate = gen.reservoir_evaporation_rate[b]
+            # Share of the level left after a step (the rate is per hour)
+            keep_step = (1 - evap_rate)^tres
             pump_cap = gen.reservoir_pump_capacity[b]
             η_pump = gen.reservoir_pump_efficiency[b]
             min_release_b = b <= length(gen.reservoir_min_release) ?
@@ -2292,16 +2304,18 @@ function add_reservoir_constraints!(model, vars::PowerSystemVariables, input;
                     end
                 end
 
-                # Water level dynamics:
-                # level[t+1] = level[t] * (1 - evap) + inflow + cascade - output/η_turbine + pump*η_pump - spillage
+                # Water level dynamics over a step of tres hours (level in
+                # MWh-eq, flows in MW-eq):
+                # level[t+1] = level[t] * (1 - evap)^tres
+                #     + tres * (inflow + cascade - output/η_turbine + pump*η_pump - spillage)
                 @constraint(model,
                     vars.reservoir_level[g, b, t+1] ==
-                    vars.reservoir_level[g, b, t] * (1 - evap_rate) +
-                    inflow_t +
-                    cascade_in -
-                    vars.gen_output[g, b, t] / η_turbine +
-                    pump_term -
-                    spillage_term,
+                    vars.reservoir_level[g, b, t] * keep_step +
+                    tres * (inflow_t +
+                            cascade_in -
+                            vars.gen_output[g, b, t] / η_turbine +
+                            pump_term -
+                            spillage_term),
                     base_name = "res_dynamics_g$(g)_b$(b)_t$(t)")
 
                 # Minimum environmental / ecological release: the water leaving
@@ -2332,14 +2346,40 @@ function add_reservoir_constraints!(model, vars::PowerSystemVariables, input;
             end
 
             # End level. With TSAM seasonal linking the period end is pinned to
-            # the target handed in (start + the period's change: water carries over);
-            # otherwise the reservoir is cyclic within the period (end ≈ start).
+            # the target handed in (start + the period's change: water carries over).
+            # A rolling window ends at or above the level the year's mid-term
+            # schedule has at that hour (Dispa-SET's mid-term scheduling): a
+            # soft minimum, its shortfall priced as the batteries' year-end
+            # floor, below load shedding. Otherwise the reservoir is cyclic
+            # within the period (end ≈ start).
             seasonal_final = final_reservoir_targets === nothing ? nothing :
                 get(final_reservoir_targets, (g, b), nothing)
+            # (the master's and Benders' day inputs are NamedTuples without
+            # the field: no schedule there)
+            scheduled = hasproperty(input, :reservoir_level_end_min) ?
+                input.reservoir_level_end_min : nothing
             if seasonal_final !== nothing
                 @constraint(model,
                     vars.reservoir_level[g, b, hours+1] == seasonal_final,
                     base_name = "res_end_seasonal_g$(g)_b$(b)")
+            elseif scheduled !== nothing
+                # Never above what the reservoir holds
+                target = min(get(get(scheduled, g, Dict{Int,Float64}()), b, 0.0),
+                             max_level_frac * res_cap)
+                if target > 0
+                    shortfall = @variable(model, lower_bound = 0.0,
+                        base_name = "res_end_short_g$(g)_b$(b)")
+                    @constraint(model,
+                        vars.reservoir_level[g, b, hours+1] + shortfall >= target,
+                        base_name = "res_end_target_g$(g)_b$(b)")
+                    penalty = input.bat_soc_end_penalty > 0 ? input.bat_soc_end_penalty :
+                        0.1 * input.loss_of_load_penalty / tres
+                    JuMP.set_objective_coefficient(model, shortfall, penalty)
+                    # In the breakdown with the other end-level penalties (an
+                    # energy entry there, × step length at extraction)
+                    add_to_expression!(model.ext[:cost_expressions][:soc_violation_cost],
+                                       penalty / tres, shortfall)
+                end
             else
                 soc_tol = input.soc_end_tolerance
                 @constraint(model,

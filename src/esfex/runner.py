@@ -271,6 +271,24 @@ def operating_spend(breakdown: Optional[dict]) -> float:
     return float(sum(breakdown.get(k, 0.0) for k in OPERATING_BUDGET_COSTS))
 
 
+def schedule_level_at(levels: np.ndarray, step_hours: float, hour: float) -> np.ndarray:
+    """Level of a mid-term schedule at ``hour`` of the year.
+
+    ``levels`` holds the schedule on its last axis: the level at the start
+    of each step of ``step_hours`` hours, then the level at the end of the
+    year. Between two points the level is interpolated linearly; past the
+    last point it is the last level.
+    """
+    levels = np.asarray(levels, dtype=float)
+    last = levels.shape[-1] - 1
+    position = min(max(float(hour) / float(step_hours), 0.0), float(last))
+    k = min(int(np.floor(position)), max(last - 1, 0))
+    share = position - k
+    if last == 0:
+        return levels[..., 0].copy()
+    return (1.0 - share) * levels[..., k] + share * levels[..., k + 1]
+
+
 def window_operating_budget(budget_left: float, window_demand: float,
                             remaining_demand: float) -> float:
     """A rolling window's share of the year's operating budget: what is left
@@ -6569,6 +6587,107 @@ class Orchestrator:
 
         console.print()
 
+    # Hours per step of the mid-term reservoir schedule (Dispa-SET's default)
+    MID_TERM_STEP_HOURS = 24
+
+    def _has_reservoir(self, year: int, units_config: Optional[dict]) -> bool:
+        """Whether a unit dispatched this year has a reservoir."""
+        def positive(values) -> bool:
+            try:
+                return any(float(v) > 0 for v in (values or []))
+            except (TypeError, ValueError):
+                return False
+
+        generators = getattr(self._dispatch_system(year), "generators", None) or {}
+        if any(positive(getattr(g, "reservoir_capacity", None)) for g in generators.values()):
+            return True
+        return any(isinstance(u, dict) and positive(u.get("reservoir_capacity"))
+                   for u in (units_config or {}).values())
+
+    def _mid_term_reservoir_schedule(
+        self,
+        year: int,
+        year_idx: int,
+        demand: np.ndarray,
+        year_sectoral_demand: Dict[str, np.ndarray],
+        year_rooftop: Optional[np.ndarray],
+        num_nodes: int,
+        boundary_conditions: dict,
+        units_config: Optional[dict],
+        re_penetration_target: Optional[float],
+        resolution_hours: int,
+    ) -> Optional[tuple]:
+        """The year's reservoir levels from a mid-term scheduling run.
+
+        Before the rolling windows, the year is solved once as a single
+        linear program with perfect foresight, on daily steps, without unit
+        commitment, N-1 security, the fuel supply chain or the annual
+        operating budget (Dispa-SET's mid-term scheduling). Its reservoir
+        levels are the schedule the windows follow: each window ends at or
+        above the scheduled level of its last step, look-ahead included.
+
+        ``demand``, ``year_sectoral_demand`` and ``year_rooftop`` are the
+        year's series at the dispatch's time step.
+
+        Returns ``(levels, step_hours)``, the levels as unit × bus ×
+        (steps + 1) in MWh-eq (start of each step, then the end of the
+        year), or ``None`` when the run does not solve.
+        """
+        # Daily steps; a horizon of less than two days keeps two steps
+        factor = max(1, int(round(self.MID_TERM_STEP_HOURS / max(1, resolution_hours))))
+        factor = max(1, min(factor, len(demand) // 2))
+        step_hours = factor * max(1, resolution_hours)
+
+        # Net demand as the windows see it: rooftop generation taken off,
+        # the sectoral series scaled by the same ratio
+        net = np.asarray(demand, dtype=float)
+        sectoral = dict(year_sectoral_demand or {})
+        if year_rooftop is not None and len(year_rooftop) >= len(net):
+            rooftop = np.asarray(year_rooftop[:len(net)], dtype=float)
+            with np.errstate(divide='ignore', invalid='ignore'):
+                ratio = np.where(net > 0, np.maximum(net - rooftop, 0.0) / net, 1.0)
+            net = np.maximum(net - rooftop, 0.0)
+            sectoral = {k: v[:len(net)] * ratio for k, v in sectoral.items()
+                        if len(v) >= len(net)}
+        net = aggregate_to_resolution(net, target_hours=factor)
+        steps = len(net)
+        if steps < 2:
+            return None
+        sectoral = {k: aggregate_to_resolution(v, target_hours=factor)[:steps]
+                    for k, v in sectoral.items()}
+
+        ev_config_data = None
+        if self._ev_charging_profiles is not None and self._v2g_availability_profiles is not None:
+            ev_config_data = self._build_ev_config(
+                year_idx, 0, steps * step_hours, resolution_hours=step_hours)
+
+        # The year as one window starting from the year's own start state:
+        # batteries end where they started, reservoirs are cyclic
+        bc = dict(boundary_conditions)
+        bc.pop('reservoir_level_end_min', None)
+        bc['battery_soc_end_cyclic'] = True
+
+        result = self._solve_window(
+            year=year,
+            window=0,
+            demand=net,
+            hours=steps,
+            num_nodes=num_nodes,
+            boundary_conditions=bc,
+            units_config=units_config,
+            sectoral_demand=sectoral,
+            ev_config_data=ev_config_data,
+            start_hour=0,
+            rooftop_generation=None,
+            re_penetration_target=re_penetration_target,
+            keep_hours=steps,
+            mid_term_step_hours=step_hours,
+        )
+        levels = None if result is None else result.get("reservoir_level")
+        if levels is None or getattr(levels, "ndim", 0) != 3 or levels.shape[-1] < steps + 1:
+            return None
+        return np.asarray(levels, dtype=float)[..., :steps + 1], step_hours
+
     def _warn_short_overlap(self, overlap_hours: int) -> None:
         """Warn once when storage dispatch is myopic because the look-ahead is short.
 
@@ -6779,6 +6898,33 @@ class Orchestrator:
                         year_rooftop, target_hours=resolution_hours
                     )
 
+        # Reservoirs in rolling windows follow the year's mid-term schedule:
+        # no window sees the dry season, the year solved once does
+        reservoir_schedule = None
+        if num_windows > 1 and self._has_reservoir(year, units_config):
+            if self._progress:
+                self._progress.update(
+                    self._progress.task_ids[0],
+                    description=f"[cyan]Year {year}[/cyan] ({year_idx+1}/{num_years}) → mid-term schedule")
+            mid_term_start = time.time()
+            reservoir_schedule = self._mid_term_reservoir_schedule(
+                year=year, year_idx=year_idx, demand=demand,
+                year_sectoral_demand=year_sectoral_demand, year_rooftop=year_rooftop,
+                num_nodes=num_nodes, boundary_conditions=boundary_conditions,
+                units_config=units_config, re_penetration_target=re_penetration_target,
+                resolution_hours=resolution_hours)
+            total_solve_time += time.time() - mid_term_start
+            if reservoir_schedule is None:
+                logger.warning(
+                    f"Year {year}: the mid-term reservoir schedule did not solve. "
+                    "The windows keep each reservoir cyclic: its level at the end of a "
+                    "window within soc_end_tolerance of its level at the window's start.")
+            else:
+                logger.info(
+                    f"Year {year}: mid-term reservoir schedule solved in "
+                    f"{time.time() - mid_term_start:.1f} s "
+                    f"({reservoir_schedule[0].shape[-1] - 1} steps of {reservoir_schedule[1]} h)")
+
         # Update window progress bar
         if self._progress and len(self._progress.task_ids) > 1:
             wt = self._progress.task_ids[1]
@@ -6872,6 +7018,14 @@ class Orchestrator:
                     window_bc['battery_soc_end_min'] = year_start_soc
                 elif window == 0:
                     window_bc['battery_soc_end_cyclic'] = True
+
+            # The reservoirs end the window (look-ahead included) at or
+            # above the level the mid-term schedule has at that hour
+            if reservoir_schedule is not None:
+                if window_bc is boundary_conditions:
+                    window_bc = dict(boundary_conditions)
+                window_bc['reservoir_level_end_min'] = schedule_level_at(
+                    reservoir_schedule[0], reservoir_schedule[1], end_hour * resolution_hours)
 
             window_budget = None
             if op_budget is not None:
@@ -7768,6 +7922,7 @@ class Orchestrator:
         re_penetration_target: Optional[float] = None,
         keep_hours: Optional[int] = None,
         operating_budget: Optional[float] = None,
+        mid_term_step_hours: Optional[int] = None,
     ) -> Optional[dict]:
         """
         Solve a single rolling horizon window.
@@ -7789,11 +7944,18 @@ class Orchestrator:
             sectoral_demand: Sectoral demand arrays for this window
             ev_config_data: EV configuration data for this window
             rooftop_generation: Rooftop solar generation array (hours x nodes) or None
+            mid_term_step_hours: Set for the year's mid-term scheduling run
+                (``_mid_term_reservoir_schedule``): the model is built on
+                steps of this many hours as an economic dispatch, without
+                N-1 security or the fuel supply chain (and the caller hands
+                it no operating budget).
 
         Returns:
             Dictionary with window results or None if infeasible
         """
         solve_start = time.time()
+        mid_term = mid_term_step_hours is not None
+        label = "Mid-term schedule" if mid_term else f"Window {window + 1}"
 
         try:
             # Use updated units_config or fall back to primary system
@@ -7811,11 +7973,24 @@ class Orchestrator:
             else:
                 ps_mode = self.config.simulation_mode
 
+            # The mid-term schedule: a linear program on its own time step
+            run_config = self.config
+            run_mode = self.config.simulation_mode
+            if mid_term:
+                ps_mode = "economic_dispatch"
+                # No simulation mode of n1_security.apply_to_modes
+                run_mode = "mid_term_scheduling"
+                run_config = self.config.model_copy(update={
+                    "temporal": self.config.temporal.model_copy(update={
+                        "resolution_hours": int(mid_term_step_hours),
+                        "use_rolling_horizon": False,
+                    })})
+
             # Create PowerSystem adapter with cached availability and inflow
             # Pass ESFEXConfig (not just SystemConfig) so the adapter can
             # access temporal.resolution_hours for correct availability slicing
             ps = PowerSystemAdapter(
-                config=self.config,
+                config=run_config,
                 demand=demand,
                 hours=hours,
                 num_nodes=num_nodes,
@@ -7823,7 +7998,7 @@ class Orchestrator:
                 base_year=self.state.base_year,
                 mode=ps_mode,
                 # N-1 apply_to_modes lists simulation modes, not ps_mode
-                run_mode=self.config.simulation_mode,
+                run_mode=run_mode,
                 availability_cache=self._availability_cache,
                 inflow_cache=getattr(self, "_inflow_cache", None),
                 start_hour=start_hour,
@@ -7845,7 +8020,7 @@ class Orchestrator:
 
             # Integrate primary energy (fuel supply chain) if enabled and configured
             pe = None
-            if self._pe_enabled(system_config):
+            if self._pe_enabled(system_config) and not mid_term:
                 try:
                     # Build generator list as dicts for PE adapter.
                     # MUST match the PowerSystemAdapter ordering: original gens
@@ -7921,11 +8096,12 @@ class Orchestrator:
 
             if status != 1:  # Not optimal
                 status_desc = {-1: "INFEASIBLE", -2: "UNBOUNDED", 0: "NOT_SOLVED"}.get(status, f"status={status}")
-                logger.warning(f"Window {window + 1} not optimal ({status_desc})")
+                logger.warning(f"{label} not optimal ({status_desc})")
                 # Export LP file for debugging
                 lp_dir = self.output_dir / "logs"
                 lp_dir.mkdir(parents=True, exist_ok=True)
-                lp_file = lp_dir / f"window_infeasible_y{year}_w{window + 1}.lp"
+                lp_file = lp_dir / (f"mid_term_infeasible_y{year}.lp" if mid_term else
+                                    f"window_infeasible_y{year}_w{window + 1}.lp")
                 try:
                     ps.write_lp(str(lp_file))
                     logger.debug(f"Non-optimal window LP exported to: {lp_file}")
@@ -8106,7 +8282,8 @@ class Orchestrator:
             # Energy balance of the committed steps (MWh), with the terms of
             # the power balance. Reserves are headroom, not energy, so they
             # are not in it; transmission losses are reported on their own.
-            tres = max(1.0, float(getattr(self.config.temporal, 'resolution_hours', 1) or 1))
+            tres = max(1.0, float(mid_term_step_hours if mid_term else
+                                  getattr(self.config.temporal, 'resolution_hours', 1) or 1))
 
             def _mwh(arr):
                 if arr is None:
@@ -8138,7 +8315,7 @@ class Orchestrator:
 
             # Concise balance line for every window (matches Julia @info)
             logger.debug(
-                f"Window {window + 1} solved: obj=${result['objective']:,.0f} | "
+                f"{label} solved: obj=${result['objective']:,.0f} | "
                 f"energy balance (MWh): supply={supply:.1f} use={consumption:.1f} "
                 f"gap={gap:.1f} ({gap_pct:.2f}%) | losses={loss_sum:.1f} ({loss_pct:.2f}%) | "
                 f"gen={gen_sum:.1f} ls={ls_sum:.1f} bat={bd_sum - bc_sum:.1f} ev={ev_v2g_sum - ev_ch_sum:.1f}"
@@ -8164,7 +8341,7 @@ class Orchestrator:
             return result
 
         except Exception as e:
-            logger.error(f"Window {window + 1} failed: {e}", exc_info=True)
+            logger.error(f"{label} failed: {e}", exc_info=True)
             return None
 
     def _run_ac_verification(

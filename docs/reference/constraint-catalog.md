@@ -41,11 +41,12 @@ The objective applies per-segment marginal costs: `cost += marginal_cost_k * gse
 | Label Pattern | Family | Description |
 |---------------|--------|-------------|
 | `res_initial_g{g}_b{b}` | RES-1 | Initial level (`initial_level * capacity`, the previous window's level, or a TSAM boundary) |
-| `res_dynamics_g{g}_b{b}_t{t}` | RES-2 | Water balance: `level[t+1] = level[t]*(1-evap) + inflow + cascade_in - output/eta_t + pump*eta_p - spillage` |
+| `res_dynamics_g{g}_b{b}_t{t}` | RES-2 | Water balance over a step of `dt` hours: `level[t+1] = level[t]*(1-evap)^dt + dt*(inflow + cascade_in - output/eta_t + pump*eta_p - spillage)` |
 | `res_min_level_g{g}_b{b}_t{t}`, `res_max_level_g{g}_b{b}_t{t}` | RES-3 | Level bounds |
 | `res_pump_limit_g{g}_b{b}_t{t}`, `res_no_pump_g{g}_b{b}_t{t}` | RES-4 | Pump-back power limit (0 without pump) |
 | `res_no_spill_g{g}_b{b}_t{t}` | RES-5 | No spillage when spillage is not allowed |
-| `res_end_lower_g{g}_b{b}`, `res_end_upper_g{g}_b{b}` | RES-6 | End level within `soc_end_tolerance` of the start level |
+| `res_end_lower_g{g}_b{b}`, `res_end_upper_g{g}_b{b}` | RES-6 | End level within `soc_end_tolerance` of the start level (a year solved as one window, a master day, the mid-term run; not a rolling window) |
+| `res_end_target_g{g}_b{b}` | RES-10 | Rolling window: end level at or above the level of the year's mid-term schedule; shortfall `res_end_short_g{g}_b{b}` priced at 10 % of VOLL per time step |
 | `res_end_seasonal_g{g}_b{b}` | RES-9 | End level equals the period's start level after evaporation plus its intra-period change (TSAM seasonal linking, TSAM-SOC1) |
 | `res_min_release_g{g}_b{b}_t{t}` | RES-7 | Minimum environmental flow: `output/eta_t + spillage >= min_release` |
 | `res_head_limit_g{g}_b{b}_t{t}` | RES-8 | Head-dependent power limit |

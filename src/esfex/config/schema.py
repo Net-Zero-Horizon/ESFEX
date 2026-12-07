@@ -783,7 +783,7 @@ class GeneratorConfig(BaseModel):
     reservoir_max_level: list[float] = Field(default_factory=list, description="Max level fraction (0-1)")
     reservoir_inflow_file: Optional[str] = Field(None, description="Inflow time series file (MW-eq)")
     reservoir_turbine_efficiency: list[float] = Field(default_factory=list, description="Turbine efficiency (0-1)")
-    reservoir_evaporation_rate: list[float] = Field(default_factory=list, description="Hourly evaporation rate")
+    reservoir_evaporation_rate: list[float] = Field(default_factory=list, description="Evaporation rate per hour (fraction of the level)")
     reservoir_pump_capacity: list[float] = Field(default_factory=list, description="Pump capacity per node (MW)")
     reservoir_pump_efficiency: list[float] = Field(default_factory=list, description="Pump efficiency (0-1)")
     reservoir_spillage_allowed: bool = Field(True, description="Allow reservoir spillage")
@@ -802,7 +802,7 @@ class GeneratorConfig(BaseModel):
         default=0,
         ge=0,
         description="Water travel time (hours) before this unit's release "
-        "reaches its cascade_downstream reservoir.")
+        "reaches its cascade_downstream reservoir, rounded to whole time steps.")
 
     reservoir_head_min_factor: list[float] = Field(
         default_factory=list,
@@ -2125,7 +2125,7 @@ class SystemConfig(BaseModel):
     frequency_nadir_limit: float = Field(default=49.0, gt=0, description="Minimum allowable frequency before UFLS (Hz)")
 
     # Configurable optimization parameters (previously hardcoded in Julia)
-    soc_end_tolerance: float = Field(default=0.05, ge=0, le=0.5, description="End-level tolerance (fraction): reservoir band per window; battery year-end floor below the year-start SOC")
+    soc_end_tolerance: float = Field(default=0.05, ge=0, le=0.5, description="End-level tolerance (fraction): reservoir band of a year solved as one window (rolling windows follow the mid-term schedule); battery year-end floor below the year-start SOC")
     min_cycling_ratio: float = Field(default=0.8, ge=0, le=1, description="Min battery cycling as fraction of capacity")
     min_cycling_period_days: float = Field(default=7.0, gt=0, description="Period for min cycling calculation (days)")
     reserve_static_default_ratio: float = Field(default=0.15, ge=0, le=1, description="Default static reserve as fraction of demand")

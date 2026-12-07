@@ -79,6 +79,7 @@ struct PowerSystemInput
     generator_initial_status::Dict{Int, Dict{Int, Float64}}
     generator_output_prev::Dict{Int, Dict{Int, Float64}}
     reservoir_level_prev::Dict{Int, Dict{Int, Float64}}
+    reservoir_level_end_min::Union{Nothing, Dict{Int, Dict{Int, Float64}}}   # MWh-eq, the mid-term schedule's level at the window's end (soft minimum); nothing = cyclic
     battery_soc_prev::Dict{Int, Dict{Int, Float64}}   # MWh
     battery_discharge_prev::Dict{Int, Dict{Int, Float64}}   # MW, for the battery ramp limits
     battery_charge_prev::Dict{Int, Dict{Int, Float64}}      # MW
