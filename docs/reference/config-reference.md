@@ -736,7 +736,7 @@ Candidate generation technology for the master problem, under `technologies: {<k
 | `type` | `Renewable` \| `Non-renewable` | required | `Renewable` or `Non-renewable` (case-insensitive; translated Studio labels accepted). Other values are a validation error |
 | `fuel` | str | required | Fuel name (links to `fuels` and to availability) |
 | `invest_cost` | list[float] | required | Investment cost per node ($/MW) |
-| `invest_max_power` | list[float] | required | Maximum capacity built and in service per node (MW); a build that retires frees its room |
+| `invest_max_power` | list[float] (≥ 0) | required | Maximum capacity built and in service per node (MW); a build that retires frees its room. 0 = no build at the node. The master decides the build once per node; a node with several buses shares it among them by the demand each carries ([candidate sites](../formulation/capacity-expansion.md#candidate-sites)) |
 | `Availability` | str \| null | `null` | YAML key `Availability` (or `availability_file`): availability profile |
 | `eff_at_rated` | list[float] | required | Efficiency at rated output per node |
 | `degradation_rate` | list[float] | required | Degradation per node (fraction/year) |
@@ -774,8 +774,8 @@ Candidate storage technology, under `battery_technologies: {<key>: {...}}`. Ever
 | `name` | str | required by schema; loader default: technology key | Display name. Defaults to the technology key |
 | `invest_cost_power` | list[float] | required | Power investment cost per node ($/MW) |
 | `invest_cost_energy` | list[float] | required | Energy investment cost per node ($/MWh) |
-| `invest_max_power` | list[float] | required | Max power built and in service per node (MW); a build that retires frees its room |
-| `invest_max_capacity` | list[float] | required | Max energy built and in service per node (MWh) |
+| `invest_max_power` | list[float] (≥ 0) | required | Max power built and in service per node (MW); a build that retires frees its room. 0 = no build at the node; decided once per node, as a technology's |
+| `invest_max_capacity` | list[float] (≥ 0) | required | Max energy built and in service per node (MWh) |
 | `min_duration_hours` | float (≥ 0) | `1` | Min energy-to-power ratio (hours) |
 | `max_duration_hours` | float (≥ 0) | `24` | Max energy-to-power ratio (hours) |
 | `efficiency_charge` | list[float] | required | Charge efficiency per node (0-1) |

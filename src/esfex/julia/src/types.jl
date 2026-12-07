@@ -2855,15 +2855,66 @@ function MasterProblemInput(;
 end
 
 """
+    CandidateSite
+
+Where the master decides a candidate technology or battery technology: a
+node that may build it. The master holds one build, one capacity and one
+dispatch variable per site, and each of the site's buses takes a fixed share
+of them (`candidate_sites`).
+
+# Fields
+- `node`: the site's node, its label in variable and constraint names
+- `buses`: the buses that take a share of the site's build and output
+- `shares`: the share of each of `buses`; they sum to 1
+"""
+struct CandidateSite
+    node::Int
+    buses::Vector{Int}
+    shares::Vector{Float64}
+end
+
+"""
+    CandidateSites
+
+The sites of one candidate technology or battery technology, in node order,
+indexed and iterated like a vector of `CandidateSite`.
+
+# Fields
+- `list`: the sites
+- `site_of_bus`: per bus, the index of the site it belongs to; 0 for a bus
+  that takes no share of the candidate
+- `share_of_bus`: per bus, its share of that site; 0.0 outside every site
+"""
+struct CandidateSites
+    list::Vector{CandidateSite}
+    site_of_bus::Vector{Int}
+    share_of_bus::Vector{Float64}
+end
+
+Base.length(s::CandidateSites) = length(s.list)
+Base.getindex(s::CandidateSites, i::Int) = s.list[i]
+Base.iterate(s::CandidateSites, state...) = iterate(s.list, state...)
+Base.eachindex(s::CandidateSites) = eachindex(s.list)
+Base.keys(s::CandidateSites) = keys(s.list)
+Base.isempty(s::CandidateSites) = isempty(s.list)
+Base.eltype(::Type{CandidateSites}) = CandidateSite
+
+"""
     MasterProblemVariables
 
 Container for Master Problem decision variables.
 
-# Investment Variables (indexed by [year, tech/bat_tech, node])
-- `tech_investment`: Technology capacity investment (MW)
-- `bat_tech_power_investment`: Battery technology power investment (MW)
-- `bat_tech_capacity_investment`: Battery technology energy investment (MWh)
+# Investment Variables
+- `tech_investment`: Technology capacity investment (MW), indexed
+  [year][technology][site] with the sites of `tech_sites[technology]`
+- `bat_tech_power_investment`: Battery technology power investment (MW),
+  indexed [year][battery technology][site] with the sites of
+  `bat_tech_sites[battery technology]`
+- `bat_tech_capacity_investment`: Battery technology energy investment (MWh),
+  indexed the same way
 - `transfer_investment`: Transmission line investment (MW)
+- `tech_sites`, `bat_tech_sites`: the sites of each candidate technology and
+  battery technology (`CandidateSites`)
 
 # Life Extension Variables (indexed by [year, unit, node])
 - `gen_life_extension`: MW of a generator kept past its lifetime (continuous, `nothing` within it)
@@ -2896,7 +2947,7 @@ Container for Master Problem decision variables.
   sum. Empty in the Benders master, which has no hourly rows.
 """
 mutable struct MasterProblemVariables
-    # Technology investment variables: Dict{year, Dict{tech_idx, Vector{VariableRef}}} (per bus)
+    # Technology investment variables: Dict{year, Dict{tech_idx, Vector{VariableRef}}} (per site)
     tech_investment::Dict{Int, Dict{Int, Vector{VariableRef}}}
     bat_tech_power_investment::Dict{Int, Dict{Int, Vector{VariableRef}}}
     bat_tech_capacity_investment::Dict{Int, Dict{Int, Vector{VariableRef}}}
@@ -2951,6 +3002,9 @@ mutable struct MasterProblemVariables
     # Capacity in service per year: key (see `add_capacity_states!`) =>
     # state variable, or 0 when nothing can be built
     capacity_state::Dict{Tuple, AffExpr}
+    # Sites of each candidate technology and battery technology
+    tech_sites::Vector{CandidateSites}
+    bat_tech_sites::Vector{CandidateSites}
 end
 
 """

@@ -43,6 +43,40 @@ Per-release notes are also published on the
 
 ### Changed
 
+- **The master decides each candidate once per node.** A candidate
+  technology or battery technology had its own build variable per period,
+  capacity per year and dispatch variable per step at every bus of the
+  master's network, with the node's data (cost, limit, profile) copied to
+  each of the node's buses and a cap on their sum. The buses of one node
+  therefore held copies of one decision: wherever no line between them was
+  congested, neither the build nor the dispatch of one copy could be told
+  from another's, so the place of a build inside its node was arbitrary
+  and the copies slowed the interior-point solvers. A candidate now has
+  one site per node with room for it (`candidate_sites`): one build, one
+  capacity in service and one dispatch variable per site, and the node's
+  buses take fixed shares of them, those of the node's demand
+  (`demand_fraction` of its load buses; equal shares when none carries
+  demand), the rule that already laid a node's capacity on its buses for
+  the dispatch. The power balance, the reserves and the per-bus results
+  (`tech_investment`, the cumulative capacities, the virtual units of the
+  dispatch) read each bus's share. A node with a limit of 0 has no
+  variable at all; it had one per period and per step, fixed at 0. With
+  ample lines inside the node the plan is that of the node as one bus
+  (tested); a master with one bus per node (merged systems) keeps its
+  plan and loses only the variables of the nodes without room. Rows and
+  variables of the candidates are named by node (`tech_inv_y*_t*[n]`,
+  `cumul_tech_t*_n*`, `tech_cap_t*_n*_ts*`, `bat_tech_firm_y*_bt*_n*`, …).
+  The rows `cumul_node_*` (TECH-4) and their families in the
+  binding-constraint report (`tech_node_build_limit`,
+  `storage_power_node_build_limit`, `storage_energy_node_build_limit`)
+  are gone: the node's limit is the only one. A custom constraint on
+  `tech_investment` or `bat_tech_power_investment` at a bus bounds that
+  bus's share of its node's build, and a bus number outside the master's
+  network is an error. A negative `invest_max_power` or
+  `invest_max_capacity` of a technology or battery technology is rejected
+  when the configuration is read; it made the master infeasible on the
+  bound of the build. Benders and the alternatives of MGA use the same
+  sites.
 - **DC flow: Kirchhoff's voltage law on cycles, as PyPSA's, without
   voltage-angle variables.** The DC flow tied each branch to the voltage
   angles of its two buses, `pf = (S_base / x) (θ_i − θ_j)`: a susceptance of

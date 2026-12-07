@@ -100,11 +100,12 @@ Notes on the network variables:
 
 | Variable | Index | Meaning |
 | --- | --- | --- |
-| `tech_investment` | `[year, technology, bus]` | New capacity of a `technologies` entry (MW) |
-| `bat_tech_power_investment` | `[year, technology, bus]` | New storage power (MW). Use `all` for the technology axis (see note) |
+| `tech_investment` | `[year, technology, bus]` | New capacity of a `technologies` entry at the bus (MW) |
+| `bat_tech_power_investment` | `[year, technology, bus]` | New storage power at the bus (MW). Use `all` for the technology axis (see note) |
 | `transfer_investment` | `[year, from_bus, to_bus]` | New transmission capacity (MW) |
 
 - Investment variables exist only in the first year of each investment period (`temporal.investment_resolution`). A term that names another year adds nothing.
+- The master builds a technology once per node and shares the build among the node's buses in fixed parts (by the demand each carries). When the master works on a network with several buses per node, a term at one bus is that bus's part of the node's build, so a limit on it limits the node's build in proportion; a bus where the technology cannot be built adds nothing. A bus number outside the master's network is an error.
 - In `planning_mode: myopic`, each year is a separate one-year model. A term that names a specific year raises "unknown year" as soon as another year's model is built, and the master (and the run) stops. A term with `all` years applies the constraint to every year's model separately.
 
 !!! note "`bat_tech_power_investment` and technology names"

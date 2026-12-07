@@ -244,16 +244,15 @@ There is no DC angle-difference limit; `max_angle_diff_deg` applies to AC-OPF on
 
 ### Investment Limits
 
-Investment variables are per technology and battery technology (`tech_inv_y*_t*`, `bat_tech_pow_inv_*`, `bat_tech_cap_inv_*`), created at investment-period start years.
+Investment variables are per technology and battery technology and per site, the node that may build it (`tech_inv_y*_t*[n]`, `bat_tech_pow_inv_*[n]`, `bat_tech_cap_inv_*[n]`), created at investment-period start years. In the names of the candidates' rows and variables `n{n}` is the site's node; on a master network with several buses per node each bus takes a fixed share of the site's build and output ([candidate sites](../formulation/capacity-expansion.md#candidate-sites)).
 
 | Label Pattern | Family | Description |
 |---------------|--------|-------------|
-| `cumul_tech_t{t}_b{b}` | TECH-1 | `sum_y(tech_invest) <= invest_max` |
-| `cumul_bat_tech_pow_bt{bt}_b{b}`, `cumul_bat_tech_cap_bt{bt}_b{b}` | TECH-2 | Battery-technology power and energy limits |
-| `bat_tech_min_dur_bt{bt}_b{b}_y{y}`, `bat_tech_max_dur_bt{bt}_b{b}_y{y}` | TECH-3 | Battery-technology E/P ratio per period |
-| `cumul_node_tech_t{t}_n{ni}`, `cumul_node_bat_tech_pow_bt{bt}_n{ni}`, `cumul_node_bat_tech_cap_bt{bt}_n{ni}` | TECH-4 | Node-aggregate limits (nodes with several buses) |
+| `cumul_tech_t{t}_n{n}` | TECH-1 | `sum_y(tech_invest) <= invest_max` of the node |
+| `cumul_bat_tech_pow_bt{bt}_n{n}`, `cumul_bat_tech_cap_bt{bt}_n{n}` | TECH-2 | Battery-technology power and energy limits of the node |
+| `bat_tech_min_dur_bt{bt}_n{n}_y{y}`, `bat_tech_max_dur_bt{bt}_n{n}_y{y}` | TECH-3 | Battery-technology E/P ratio per period |
 | `cumul_res_g{g}_b{b}` | TECH-5 | Cumulative reservoir investment limit |
-| `def_cap_tech_y{y}_t{t}_b{b}`, `def_cap_bt_pow_y{y}_bt{bt}_b{b}`, `def_cap_bt_en_y{y}_bt{bt}_b{b}`, `def_cap_trans_y{y}_{i}_{j}`, `def_cap_res_y{y}_g{g}_b{b}`, `def_cap_conv_y{y}_{kind}{c}`, `def_cap_fuel_y{y}_{kind}_{name}_{i}` | CUM-5 | Capacity state variable `cap_*` of year `y` = the capacity built and in service (CUM-1b, CUM-3, CUM-4, reservoirs, converters, fuel builds; technology and battery-technology builds degraded by age); the representative-day rows use `cap_*` |
+| `def_cap_tech_y{y}_t{t}_n{n}`, `def_cap_bt_pow_y{y}_bt{bt}_n{n}`, `def_cap_bt_en_y{y}_bt{bt}_n{n}`, `def_cap_trans_y{y}_{i}_{j}`, `def_cap_res_y{y}_g{g}_b{b}`, `def_cap_conv_y{y}_{kind}{c}`, `def_cap_fuel_y{y}_{kind}_{name}_{i}` | CUM-5 | Capacity state variable `cap_*` of year `y` = the capacity built and in service (CUM-1b, CUM-3, CUM-4, reservoirs, converters, fuel builds; technology and battery-technology builds degraded by age); the representative-day rows use `cap_*` |
 
 ### Budget
 
@@ -272,8 +271,8 @@ Investment variables are per technology and battery technology (`tech_inv_y*_t*`
 | Label Pattern | Family | Description |
 |---------------|--------|-------------|
 | `cap_adequacy_y{y}_node{ni}` | CAP-1 | Firm capacity (firm share × risk coefficient: capacity credit for variable renewables, peak-period mean availability for other units; batteries at most min(power, usable energy / storage firm hours), CAP-5) + net peak imports + slack >= peak demand × reserve margin |
-| `bat_tech_firm_power_y{y}_bt{k}_b{b}` | CAP-5b | Firm power `bat_tech_firm_y{y}_bt{k}_b{b}` of battery technology `k` <= its power built and in service |
-| `bat_tech_firm_energy_y{y}_bt{k}_b{b}` | CAP-5b | Storage firm hours × firm power <= its usable energy built and in service |
+| `bat_tech_firm_power_y{y}_bt{k}_n{n}` | CAP-5b | Firm power `bat_tech_firm_y{y}_bt{k}_n{n}` of battery technology `k` <= its power built and in service |
+| `bat_tech_firm_energy_y{y}_bt{k}_n{n}` | CAP-5b | Storage firm hours × firm power <= its usable energy built and in service |
 | `cap_import_max_y{y}_{m}_{n}` | CAP-3 | Peak import `cap_import_y{y}_{m}_{n}` <= transfer capacity between the nodes |
 
 ### RE Targets
@@ -296,8 +295,8 @@ The days reuse the dispatch constraints above (generators and batteries with cap
 
 | Label Pattern | Family | Description |
 |---------------|--------|-------------|
-| `tech_cap_t{t}_b{b}_ts{ts}_y{y}_d{d}` | OP-1 | Technology output <= cumulative capacity `cap_tech_y{y}_t{t}_b{b}` (× availability for renewables) |
-| `tech_seg_cap_t{t}_b{b}_k{k}_ts{ts}_y{y}_d{d}` | OP-1b | Technology with a `fuel_cost_curve`: segment `k` <= `fraction_k` × cumulative capacity (× availability); the segments sum to the output and are charged their marginal costs instead of `fuel_cost` |
+| `tech_cap_t{t}_n{n}_ts{ts}_y{y}_d{d}` | OP-1 | Technology output <= cumulative capacity `cap_tech_y{y}_t{t}_n{n}` (× availability for renewables) |
+| `tech_seg_cap_t{t}_n{n}_k{k}_ts{ts}_y{y}_d{d}` | OP-1b | Technology with a `fuel_cost_curve`: segment `k` <= `fraction_k` × cumulative capacity (× availability); the segments sum to the output and are charged their marginal costs instead of `fuel_cost` |
 | `bt_dis_cap_*`, `bt_ch_cap_*`, `bt_soc_cap_*` | OP-2a | Battery-technology power (× availability) and energy limits; unnamed BAT-9 ramp limits on the power built |
 | `bt_soc_init_*`, `bt_soc_dyn_*`, `bt_soc_cyc_*` | OP-2b | Battery-technology SOC: initial, dynamics (`× Δt`), cyclic |
 | `bt_soc_zero_*`, `bt_dis_zero_*`, `bt_ch_zero_*` | OP-2c | Battery technology fixed to 0 where its efficiency is 0 |
@@ -336,11 +335,8 @@ After each master solve the rows are grouped into these families for the binding
 | `adequacy_storage_firm` | Storage firm capacity | `bat_tech_firm_power*`, `bat_tech_firm_energy*` | CAP-5b | policy | $/MW |
 | `co2_budget` | CO2 budget | `co2_budget*` | CO2-1 | policy | $/t |
 | `tech_build_limit` | Technology build limit | `cumul_tech*`; upper bound of `tech_inv*` | TECH-1 | build_limit | $/MW |
-| `tech_node_build_limit` | Technology build limit (node) | `cumul_node_tech*` | TECH-4 | build_limit | $/MW |
 | `storage_power_build_limit` | Storage power build limit | `cumul_bat_tech_pow*`; upper bound of `bat_tech_pow_inv*` | TECH-2 | build_limit | $/MW |
 | `storage_energy_build_limit` | Storage energy build limit | `cumul_bat_tech_cap*`; upper bound of `bat_tech_cap_inv*` | TECH-2 | build_limit | $/MWh |
-| `storage_power_node_build_limit` | Storage power build limit (node) | `cumul_node_bat_tech_pow*` | TECH-4 | build_limit | $/MW |
-| `storage_energy_node_build_limit` | Storage energy build limit (node) | `cumul_node_bat_tech_cap*` | TECH-4 | build_limit | $/MWh |
 | `storage_duration` | Storage duration (E/P) bounds | `bat_tech_min_dur*`, `bat_tech_max_dur*` | TECH-3 | build_limit | $/MWh |
 | `reservoir_build_limit` | Reservoir build limit | `cumul_res*`; upper bound of `res_inv*` | TECH-5 | build_limit | $/MWh |
 | `converter_build_limit` | Converter build limit | `cumul_conv*`; upper bound of `conv_inv*` |  | build_limit | $/MW |
@@ -394,7 +390,7 @@ The slack families of the same report (`slacks` dataset): `budget` (`slack_budge
 | `re_share_s{s}_y{y}` | BEN-RE | Year subproblem (growth cap only): the year's renewable generation + `re_share_short_s{s}_y{y}` (at VOLL) >= the master's `re_energy_ratio_s{s}_y{y}` (a copy) × the year's demand |
 | `op_bound_y{y}` (with `op_bound_balance_*`, `op_bound_curt_s{σ}_y{y}`, `op_bound_sink_*`, `op_bound_*`) | BEN-BOUND | Master: `theta_y{y}` >= the cost of a copper-plate relaxation of year `y` (pooled units, one store per system, one balance per group of linked systems `op_bound_balance_y{y}_g{g}_d{d}_t{t}`, load shed at VOLL, the year's RE target and growth cap, each system's annual curtailment limit, supply above the load at most the lines' losses) |
 | `max_curt_s{σ}_y{y}` | BEN-CURT | Year subproblem: each system's annual curtailment cap, as in the monolithic master; its slack `curt_excess_s{σ}_y{y}` costs VOLL per MWh (scaled to the year) in the subproblem whose cut bounds `theta_y{y}`, and a year that uses it beyond `curtailment_tolerance` (1e-3 MWh/yr + 1e-6 × the system's RE generation) is re-solved with the slacks' sum minimised: a violation left gives a feasibility cut and no upper bound, none a re-solve with the slacks held at that least violation |
-| `tech_cap_t{t}_b{b}_ts{ts}`, `tech_seg_cap_t{t}_b{b}_k{k}_ts{ts}` | BEN-CAP | Subproblem: technology output and offer-curve segments at the fixed capacity; their duals form the cut's technology gradient |
+| `tech_cap_t{t}_n{n}_ts{ts}`, `tech_seg_cap_t{t}_n{n}_k{k}_ts{ts}` | BEN-CAP | Subproblem: technology output and offer-curve segments at the fixed capacity; their duals form the cut's technology gradient |
 | `copy_{kind}_{name}_{index} == value`, `fuel_cap_* == value` | BEN-COPY | Subproblem: a master quantity (converter, line, reservoir or fuel capacity built, life extension, an RE share) fixed to the master's value; the dual is its cut gradient |
 
 The Benders master contains TECH, BUD, RET-2, CAP, TXN and the operating bound (BEN-BOUND), and nothing else: no constraint of its own links investment to the renewable energy, the CO2 budget or storage. Each year's subproblem is one LP with all its representative days and the year's annual constraints.

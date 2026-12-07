@@ -64,9 +64,9 @@ struct FixedCapacities
     # Existing batteries: (bat_idx, bus) => Float64 (MW or MWh)
     bat_power::Dict{Tuple{Int,Int}, Float64}
     bat_energy::Dict{Tuple{Int,Int}, Float64}
-    # Technology investments: (tech_idx, bus) => Float64 cumulative capacity (MW)
+    # Technology investments: (tech_idx, site) => Float64 cumulative capacity (MW)
     tech_capacity::Dict{Tuple{Int,Int}, Float64}
-    # Battery technology investments: (bat_tech_idx, bus) => Float64
+    # Battery technology investments: (bat_tech_idx, site) => Float64
     bat_tech_power::Dict{Tuple{Int,Int}, Float64}
     bat_tech_energy::Dict{Tuple{Int,Int}, Float64}
     # Transmission: line_idx => Float64 total capacity (MW)
@@ -102,12 +102,12 @@ function benders_battery_floor(fc::FixedCapacities, input::MasterProblemInput)
     isempty(input.battery_technologies) && return fc
     pow = copy(fc.bat_tech_power)
     en = copy(fc.bat_tech_energy)
-    for (bt, btech) in enumerate(input.battery_technologies), b in 1:input.network.num_buses
-        b <= length(btech.invest_max_power) && btech.invest_max_power[b] > 0 || continue
+    sites = master_bat_tech_sites(input)
+    for (bt, btech) in enumerate(input.battery_technologies), s in eachindex(sites[bt])
         p = BENDERS_BATTERY_FLOOR
         e = p * max(btech.min_duration_hours, 1.0)
-        get(pow, (bt, b), 0.0) < p && (pow[(bt, b)] = p)
-        get(en, (bt, b), 0.0) < e && (en[(bt, b)] = e)
+        get(pow, (bt, s), 0.0) < p && (pow[(bt, s)] = p)
+        get(en, (bt, s), 0.0) < e && (en[(bt, s)] = e)
     end
     return FixedCapacities(fc.gen_capacity, fc.bat_power, fc.bat_energy, fc.tech_capacity,
                            pow, en, fc.line_capacity, fc.re_ratios, fc.fuel_extra)
@@ -940,49 +940,50 @@ function evaluate_fixed_capacities(
             v === nothing ? 0.0 : val(v)
         end)
 
-    # Technology cumulative investment capacity
+    # Technology cumulative investment capacity, per site
     tech_cap = Dict{Tuple{Int,Int}, Float64}()
     for t in 1:n_tech
         tech = input.technologies[t]
-        for b in 1:n_buses
+        for (s, site) in enumerate(vars.tech_sites[t])
             cumul = 0.0
-            tech_lifetime = tech.life_time[b]
-            tech_deg = tech.degradation_rate[b]
+            tech_lifetime = site_value(site, tech.life_time)
+            tech_deg = site_value(site, tech.degradation_rate)
             for y in 1:ypp:year_idx
                 inv_age = year_idx - y
                 if inv_age < tech_lifetime
                     deg = (1.0 - tech_deg) ^ inv_age
-                    cumul += val(vars.tech_investment[y][t][b]) * deg
+                    cumul += val(vars.tech_investment[y][t][s]) * deg
                 end
             end
             if cumul > 1e-8
-                tech_cap[(t, b)] = cumul
+                tech_cap[(t, s)] = cumul
             end
         end
     end
 
-    # Battery technology capacity in service: each build degraded by its age
+    # Battery technology capacity in service per site: each build degraded
+    # by its age
     bt_pow = Dict{Tuple{Int,Int}, Float64}()
     bt_en = Dict{Tuple{Int,Int}, Float64}()
     for bt in 1:n_bat_tech
         btech = input.battery_technologies[bt]
-        for b in 1:n_buses
+        for (s, site) in enumerate(vars.bat_tech_sites[bt])
             pow = 0.0
             en = 0.0
-            bt_lifetime = btech.life_time[b]
+            bt_lifetime = site_value(site, btech.life_time)
             for y in 1:ypp:year_idx
                 inv_age = year_idx - y
                 if inv_age < bt_lifetime
-                    deg = bat_tech_degradation_factor(btech, b, inv_age)
-                    pow += val(vars.bat_tech_power_investment[y][bt][b]) * deg
-                    en += val(vars.bat_tech_capacity_investment[y][bt][b]) * deg
+                    deg = bat_tech_degradation_factor(btech, site, inv_age)
+                    pow += val(vars.bat_tech_power_investment[y][bt][s]) * deg
+                    en += val(vars.bat_tech_capacity_investment[y][bt][s]) * deg
                 end
             end
             if pow > 1e-8
-                bt_pow[(bt, b)] = pow
+                bt_pow[(bt, s)] = pow
             end
             if en > 1e-8
-                bt_en[(bt, b)] = en
+                bt_en[(bt, s)] = en
             end
         end
     end
@@ -1142,36 +1143,23 @@ function create_benders_subproblem(
     # =========================================================================
     # Technology dispatch variables with FIXED capacity constraints
     # =========================================================================
+    # One output per technology, site and step, as in the monolithic master
+    tech_sites = master_vars.tech_sites
+    bat_tech_sites = master_vars.bat_tech_sites
     tech_output = nothing
     tech_curve_cost = AffExpr(0.0)
     if n_tech > 0
-        tech_output = @variable(sp_model,
-            [t=1:n_tech, b=1:n_buses, ts=1:hours],
-            lower_bound = 0,
-            base_name = "tech_out_y$(year_idx)_d$(day_idx)")
-
-        for t in 1:n_tech
-            tech = input.technologies[t]
-            for b in 1:n_buses
-                cumul_cap = get(fixed_caps.tech_capacity, (t, b), 0.0)
-                avails = Vector{Float64}(undef, hours)
-                for ts in 1:hours
-                    # Same availability as the monolithic master (every technology)
-                    avail = tech_availability_at(tech, start_hour + ts - 1, b)
-                    avails[ts] = avail
-                    rhs = cumul_cap * avail
-                    cname = "tech_cap_t$(t)_b$(b)_ts$(ts)"
-                    cref = @constraint(sp_model,
-                        tech_output[t, b, ts] <= rhs,
-                        base_name = cname)
-                    constraint_store[cname] = (cref, avail, t, b, ts)
-                end
-                # Offer-curve fuel cost, as in the monolithic master
-                add_tech_curve_segments!(sp_model, input, tech_output, t, b,
-                    cumul_cap, avails, tech_curve_cost; store = constraint_store)
-            end
-        end
+        tech_output, _, tech_curve_cost = add_tech_day!(sp_model, input, tech_sites,
+            (t, s) -> get(fixed_caps.tech_capacity, (t, s), 0.0),
+            start_hour, hours;
+            var_suffix = "_y$(year_idx)_d$(day_idx)", store = constraint_store)
     end
+    # A bus's share of its site's fixed capacity (for the reserves and the
+    # curtailment limit)
+    tech_bus_cap(t, b) = bus_share(s -> get(fixed_caps.tech_capacity, (t, s), 0.0),
+                                   tech_sites[t], b)
+    bt_bus_pow(bt, b) = bus_share(s -> get(fixed_caps.bat_tech_power, (bt, s), 0.0),
+                                  bat_tech_sites[bt], b)
 
     # Battery technology dispatch with FIXED capacity, as in the master; the
     # constraints holding that capacity go to the store for the cut
@@ -1180,9 +1168,9 @@ function create_benders_subproblem(
     bat_tech_soc = nothing
     if n_bat_tech > 0
         bat_tech_discharge, bat_tech_charge, bat_tech_soc = add_battery_tech_day!(
-            sp_model, input,
-            (bt, b) -> get(fixed_caps.bat_tech_power, (bt, b), 0.0),
-            (bt, b) -> get(fixed_caps.bat_tech_energy, (bt, b), 0.0),
+            sp_model, input, bat_tech_sites,
+            (bt, s) -> get(fixed_caps.bat_tech_power, (bt, s), 0.0),
+            (bt, s) -> get(fixed_caps.bat_tech_energy, (bt, s), 0.0),
             start_hour, hours;
             var_suffix = "_y$(year_idx)_d$(day_idx)", store = constraint_store)
     end
@@ -1257,18 +1245,21 @@ function create_benders_subproblem(
         battery_capacity_override=total_cap_bat_power,
         demand_scale=1.0,
         extra_headroom=master_unit_headroom(input, start_hour, tech_output,
-            (t, b) -> get(fixed_caps.tech_capacity, (t, b), 0.0),
-            bat_tech_discharge, bat_tech_charge,
-            (bt, b) -> get(fixed_caps.bat_tech_power, (bt, b), 0.0)))
+            tech_bus_cap, bat_tech_discharge, bat_tech_charge, bt_bus_pow))
     reserve_groups = reserve_node_groups(day_input)
     for ((k, ts), crefs) in reserve_refs, b in 1:n_buses
         input.network.bus_to_node[b] in reserve_groups[k] || continue
         for (kind, i, a, d) in master_unit_reserve_terms(input, start_hour, b, ts)
             store_kind = kind === :tech ? "tech_pow" : "bt_pow"
             (kind === :tech ? tech_output : bat_tech_discharge) === nothing && continue
+            # The bus holds its share of the site's capacity
+            sites = (kind === :tech ? tech_sites : bat_tech_sites)[i]
+            s = sites.site_of_bus[b]
+            s == 0 && continue
+            w = sites.share_of_bus[b]
             entries = get!(constraint_store, store_kind, Tuple{Any, Float64, Int, Int}[])
-            push!(entries, (crefs[1], a, i, b))
-            crefs[2] === nothing || push!(entries, (crefs[2], d, i, b))
+            push!(entries, (crefs[1], a * w, i, s))
+            crefs[2] === nothing || push!(entries, (crefs[2], d * w, i, s))
         end
     end
     add_inertia_constraints!(sp_model, ps_vars, day_input)
@@ -1364,7 +1355,7 @@ function create_benders_subproblem(
     # other than the capacity constraint limits tech dispatch, the capacity
     # dual is 0 and only the limit's dual tells the master about
     # overcapacity (extract_subproblem_duals). tech_avail_sum tracks
-    # Σ avail per (tech, bus), the capacity's coefficient in it.
+    # Σ avail per (tech, site), the capacity's coefficient in it.
     tech_avail_sum = Dict{Tuple{Int,Int}, Float64}()
     # The monolithic master also charges curtailment_cost on it (with a
     # curtailment limit). Its cap × avail part is a constant here, so its
@@ -1377,23 +1368,24 @@ function create_benders_subproblem(
         for tc in 1:n_tech
             tech = input.technologies[tc]
             is_variable_renewable(tech, 1) || continue
-            for b in 1:n_buses
-                cumul_cap = get(fixed_caps.tech_capacity, (tc, b), 0.0)
+            for (s, site) in enumerate(tech_sites[tc])
+                cumul_cap = get(fixed_caps.tech_capacity, (tc, s), 0.0)
                 avail_total = 0.0
                 for ts in 1:hours
-                    avail = tech_availability_at(tech, start_hour + ts - 1, b)
+                    avail = site_value(
+                        b -> tech_availability_at(tech, start_hour + ts - 1, b), site)
                     avail_total += avail
                     # Also at zero capacity: the output's −curtailment_cost is
                     # part of the capacity constraint's dual
                     if charge_tech_curt
                         add_to_expression!(tech_curve_cost, cumul_cap * avail * input.curtailment_cost)
                         add_to_expression!(tech_curve_cost, -input.curtailment_cost,
-                                           tech_output[tc, b, ts])
+                                           site_var(tech_output, tc, s, ts))
                     end
                 end
-                tech_avail_sum[(tc, b)] = avail_total
+                tech_avail_sum[(tc, s)] = avail_total
                 if charge_tech_curt && avail_total > 0
-                    tech_curt_grad[(tc, b)] = input.curtailment_cost * avail_total
+                    tech_curt_grad[(tc, s)] = input.curtailment_cost * avail_total
                 end
             end
         end
@@ -1401,8 +1393,7 @@ function create_benders_subproblem(
     # The day's terms of the year's curtailment limit, per system
     if curt_limited
         constraint_store["curt_day"] = (
-            system_day_curtailment(ps_vars, tech_output,
-                (tc, b) -> get(fixed_caps.tech_capacity, (tc, b), 0.0),
+            system_day_curtailment(ps_vars, tech_output, tech_bus_cap,
                 input, start_hour, hours),
             constraint_store["re_day"][1],
             re_cap_exempt_energy(input, re_cap_exempt, year_idx, start_hour, hours))
@@ -1610,11 +1601,16 @@ function add_benders_curtailment_limits!(model::Model, input::MasterProblemInput
         push!(limits, (excess = x, cref = crefs[s], system = s, curt = curt[s],
                        re = re[s], exempt = exempt[s], scale = smax))
     end
+    # The system of each technology's sites (that of their buses)
     bus_sys = master_bus_systems(input)
+    site_sys = Dict{Tuple{Int,Int}, Int}(
+        (tc, s) => bus_sys[site.buses[1]]
+        for (tc, sites) in enumerate(master_tech_sites(input))
+        for (s, site) in enumerate(sites))
     for (st, w) in zip(stores, scales)
         haskey(st, "tech_avail_sum") || continue
         st["max_curt"] = (crefs, Dict(k => a * w / smax for (k, a) in st["tech_avail_sum"]),
-                          bus_sys)
+                          site_sys)
     end
     return limits
 end
@@ -1641,26 +1637,27 @@ function extract_subproblem_duals(
     n_bat_tech = length(input.battery_technologies)
     n_buses = input.network.num_buses
 
-    # Technology capacity duals: aggregate across timesteps
-    # Constraint: tech_output[t,b,ts] <= cap * avail(ts)
+    # Technology capacity duals per (technology, site): aggregate across timesteps
+    # Constraint: output[t,s,ts] <= cap * avail(ts)
     # dual(cref) = ∂Q/∂RHS where RHS = cap * avail
     # We need ∂Q/∂cap = Σ_ts dual(cref_ts) × avail(ts)  (chain rule)
     tech_duals = Dict{Tuple{Int,Int}, Float64}()
+    all_sites = master_tech_sites(input)
     for t in 1:n_tech
-        for b in 1:n_buses
+        for (s, site) in enumerate(all_sites[t])
             total_dual = 0.0
+            segs = tech_curve_segments(input, t, site.buses[1])
             for ts in 1:sp.hours
-                cname = "tech_cap_t$(t)_b$(b)_ts$(ts)"
+                cname = "tech_cap_t$(t)_n$(site.node)_ts$(ts)"
                 if haskey(sp.constraint_store, cname)
                     cref, avail, _, _, _ = sp.constraint_store[cname]
                     d = dual(cref)
                     total_dual += d * avail
                 end
                 # Offer-curve segment caps: seg_k <= fraction_k × avail × cap
-                segs = tech_curve_segments(input, t, b)
                 segs === nothing && continue
                 for k in eachindex(segs)
-                    sname = "tech_seg_cap_t$(t)_b$(b)_k$(k)_ts$(ts)"
+                    sname = "tech_seg_cap_t$(t)_n$(site.node)_k$(k)_ts$(ts)"
                     if haskey(sp.constraint_store, sname)
                         sref, coef, _, _, _ = sp.constraint_store[sname]
                         total_dual += dual(sref) * coef
@@ -1668,23 +1665,24 @@ function extract_subproblem_duals(
                 end
             end
             if abs(total_dual) > 1e-10
-                tech_duals[(t, b)] = total_dual
+                tech_duals[(t, s)] = total_dual
             end
         end
     end
     # Reserve headroom and dynamic capability of the technologies built
     # (master_unit_reserve_terms): Σ dual × coefficient of the capacity
-    for (cref, coef, t, b) in get(sp.constraint_store, "tech_pow", ())
-        tech_duals[(t, b)] = get(tech_duals, (t, b), 0.0) + dual(cref) * coef
+    for (cref, coef, t, s) in get(sp.constraint_store, "tech_pow", ())
+        tech_duals[(t, s)] = get(tech_duals, (t, s), 0.0) + dual(cref) * coef
     end
 
-    # Battery tech power and energy duals: Σ dual × coefficient of the
-    # capacity over the constraints holding it (charge and discharge limits
-    # × availability, ramp limits; SOC limits), see add_battery_tech_day!
+    # Battery tech power and energy duals per (technology, site): Σ dual ×
+    # coefficient of the capacity over the constraints holding it (charge
+    # and discharge limits × availability, ramp limits; SOC limits), see
+    # add_battery_tech_day!
     function bt_duals(kind)
         out = Dict{Tuple{Int,Int}, Float64}()
-        for (cref, coef, bt, b) in get(sp.constraint_store, kind, ())
-            out[(bt, b)] = get(out, (bt, b), 0.0) + dual(cref) * coef
+        for (cref, coef, bt, s) in get(sp.constraint_store, kind, ())
+            out[(bt, s)] = get(out, (bt, s), 0.0) + dual(cref) * coef
         end
         return filter(kv -> abs(kv[2]) > 1e-10, out)
     end
@@ -1704,22 +1702,22 @@ function extract_subproblem_duals(
     # The limit is the system's, annual (add_benders_curtailment_limits!):
     # `avail_sum` is the day's coefficient in it.
     if haskey(sp.constraint_store, "max_curt")
-        crefs, tech_avail_sum, bus_sys = sp.constraint_store["max_curt"]
+        crefs, tech_avail_sum, site_sys = sp.constraint_store["max_curt"]
         curt_duals = Dict(s => dual(c) for (s, c) in crefs)  # ≤ 0 (≤, minimisation)
-        for ((tc, b), avail_sum) in tech_avail_sum
-            curt_dual = get(curt_duals, bus_sys[b], 0.0)
+        for ((tc, s), avail_sum) in tech_avail_sum
+            curt_dual = get(curt_duals, get(site_sys, (tc, s), 0), 0.0)
             abs(curt_dual) > 1e-10 || continue
             # -curt_dual × avail_sum is the positive gradient (cost increases with capacity)
-            tech_duals[(tc, b)] = get(tech_duals, (tc, b), 0.0) - curt_dual * avail_sum
+            tech_duals[(tc, s)] = get(tech_duals, (tc, s), 0.0) - curt_dual * avail_sum
         end
     end
 
     # curtailment_cost × (cap × avail − output): cap × avail is a constant of
     # the subproblem, so its cost per MW of capacity is added explicitly
     if cost_terms
-        for ((tc, b), g) in get(sp.constraint_store, "tech_curt_cost",
+        for ((tc, s), g) in get(sp.constraint_store, "tech_curt_cost",
                                 Dict{Tuple{Int,Int}, Float64}())
-            tech_duals[(tc, b)] = get(tech_duals, (tc, b), 0.0) + g
+            tech_duals[(tc, s)] = get(tech_duals, (tc, s), 0.0) + g
         end
     end
 
@@ -1747,10 +1745,12 @@ function build_optimality_cut(
     ypp::Int;
     fuel_duals::AbstractDict = Dict{Tuple{Symbol, String, Int}, Float64}()
 )::BendersCut
-    # The dual π[(t,b)] is w.r.t. cumulative capacity at (t,b) for this year
-    # Chain rule: d(cumul_cap[y][t][b]) / d(inv[y'][t][b]) = deg_factor if age < lifetime
-    # So the gradient w.r.t. investment variable inv[y'][t][b] is:
-    #   grad = π[(t,b)] * (1 - deg)^(year_idx - y')  for each prior period y'
+    # The dual π[(t,s)] is w.r.t. cumulative capacity at site s of t for this year
+    # Chain rule: d(cumul_cap[y][t][s]) / d(inv[y'][t][s]) = deg_factor if age < lifetime
+    # So the gradient w.r.t. investment variable inv[y'][t][s] is:
+    #   grad = π[(t,s)] * (1 - deg)^(year_idx - y')  for each prior period y'
+    tech_sites = master_tech_sites(input)
+    bat_tech_sites = master_bat_tech_sites(input)
 
     # For the cut intercept, we need: Q(x*) - Σ π_i × x_i*
     # where x_i* is the cumulative capacity (the parameter that was fixed)
@@ -1777,8 +1777,8 @@ function build_optimality_cut(
     tech_grads = Dict{Tuple{Int,Int}, Float64}()
     for ((t, b), pi) in tech_duals
         tech = input.technologies[t]
-        tech_lifetime = tech.life_time[b]
-        tech_deg = tech.degradation_rate[b]
+        tech_lifetime = site_value(tech_sites[t][b], tech.life_time)
+        tech_deg = site_value(tech_sites[t][b], tech.degradation_rate)
         for y in 1:ypp:year_idx
             inv_age = year_idx - y
             if inv_age < tech_lifetime
@@ -1797,13 +1797,14 @@ function build_optimality_cut(
     bt_pow_grads = Dict{Tuple{Int,Int}, Float64}()
     for ((bt, b), pi) in bt_pow_duals
         btech = input.battery_technologies[bt]
-        bt_lifetime = btech.life_time[b]
+        site = bat_tech_sites[bt][b]
+        bt_lifetime = site_value(site, btech.life_time)
         for y in 1:ypp:year_idx
             inv_age = year_idx - y
             if inv_age < bt_lifetime
                 grad_key = (bt * 1000 + y, b)
                 bt_pow_grads[grad_key] = get(bt_pow_grads, grad_key, 0.0) +
-                    pi * bat_tech_degradation_factor(btech, b, inv_age)
+                    pi * bat_tech_degradation_factor(btech, site, inv_age)
             end
         end
     end
@@ -1812,13 +1813,14 @@ function build_optimality_cut(
     bt_cap_grads = Dict{Tuple{Int,Int}, Float64}()
     for ((bt, b), pi) in bt_cap_duals
         btech = input.battery_technologies[bt]
-        bt_lifetime = btech.life_time[b]
+        site = bat_tech_sites[bt][b]
+        bt_lifetime = site_value(site, btech.life_time)
         for y in 1:ypp:year_idx
             inv_age = year_idx - y
             if inv_age < bt_lifetime
                 grad_key = (bt * 1000 + y, b)
                 bt_cap_grads[grad_key] = get(bt_cap_grads, grad_key, 0.0) +
-                    pi * bat_tech_degradation_factor(btech, b, inv_age)
+                    pi * bat_tech_degradation_factor(btech, site, inv_age)
             end
         end
     end
@@ -2509,19 +2511,19 @@ function run_benders_decomposition(
             (kind, i, b, full) ->
                 (kind === :gen ? vars.gen_life_extension :
                                  vars.bat_life_extension)[y_idx][i][b] === nothing ? 0.0 : full)
-        # Large technology capacity (1000 MW each) — eliminates capacity constraints
+        # Large technology capacity (1000 MW at each site) — eliminates capacity constraints
         warm_tech_cap = Dict{Tuple{Int,Int}, Float64}()
         for t in 1:n_tech_ws
-            for b in 1:n_buses_ws
-                warm_tech_cap[(t, b)] = 1000.0
+            for s in eachindex(vars.tech_sites[t])
+                warm_tech_cap[(t, s)] = 1000.0
             end
         end
         warm_bt_pow = Dict{Tuple{Int,Int}, Float64}()
         warm_bt_en = Dict{Tuple{Int,Int}, Float64}()
         for bt in 1:n_bat_tech_ws
-            for b in 1:n_buses_ws
-                warm_bt_pow[(bt, b)] = 1000.0
-                warm_bt_en[(bt, b)] = 5000.0
+            for s in eachindex(vars.bat_tech_sites[bt])
+                warm_bt_pow[(bt, s)] = 1000.0
+                warm_bt_en[(bt, s)] = 5000.0
             end
         end
 
@@ -2553,25 +2555,21 @@ function run_benders_decomposition(
             mod_tech_cap = Dict{Tuple{Int,Int}, Float64}()
             for t in 1:n_tech_ws
                 tech_ws = input.technologies[t]
+                sites_ws = vars.tech_sites[t]
                 if tech_ws.type == "Renewable"
-                    # Count buses with non-zero availability to distribute capacity
+                    # Count sites with non-zero availability to distribute capacity
                     avail_hrs = size(tech_ws.availability, 1)
-                    n_re_buses = 0
-                    for b in 1:n_buses_ws
-                        avg_a = avail_hrs > 0 ? sum(tech_ws.availability[:, b]) / avail_hrs : 0.0
-                        if avg_a > 0.01
-                            n_re_buses += 1
-                        end
-                    end
-                    n_re_buses = max(n_re_buses, 1)
-                    for b in 1:n_buses_ws
-                        avg_a = avail_hrs > 0 ? sum(tech_ws.availability[:, b]) / avail_hrs : 0.3
-                        # Distribute total system RE need across buses with availability
-                        mod_tech_cap[(t, b)] = avg_a > 0 ? target_y * peak_demand / (avg_a * n_re_buses) : 0.0
+                    site_avg(site) = avail_hrs > 0 ?
+                        site_value(b -> sum(tech_ws.availability[:, b]) / avail_hrs, site) : 0.0
+                    n_re_sites = max(count(site -> site_avg(site) > 0.01, sites_ws.list), 1)
+                    for (s, site) in enumerate(sites_ws)
+                        avg_a = avail_hrs > 0 ? site_avg(site) : 0.3
+                        # Distribute total system RE need across sites with availability
+                        mod_tech_cap[(t, s)] = avg_a > 0 ? target_y * peak_demand / (avg_a * n_re_sites) : 0.0
                     end
                 else
-                    for b in 1:n_buses_ws
-                        mod_tech_cap[(t, b)] = 0.0
+                    for s in eachindex(sites_ws)
+                        mod_tech_cap[(t, s)] = 0.0
                     end
                 end
             end
@@ -2579,9 +2577,9 @@ function run_benders_decomposition(
             mod_bt_pow = Dict{Tuple{Int,Int}, Float64}()
             mod_bt_en = Dict{Tuple{Int,Int}, Float64}()
             for bt in 1:n_bat_tech_ws
-                for b in 1:n_buses_ws
-                    mod_bt_pow[(bt, b)] = peak_demand * 0.3
-                    mod_bt_en[(bt, b)] = peak_demand * 0.3 * 4.0
+                for s in eachindex(vars.bat_tech_sites[bt])
+                    mod_bt_pow[(bt, s)] = peak_demand * 0.3
+                    mod_bt_en[(bt, s)] = peak_demand * 0.3 * 4.0
                 end
             end
             mod_caps = FixedCapacities(

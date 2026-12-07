@@ -929,6 +929,13 @@ class TechnologyConfig(BaseModel):
             raise ValueError("unit_size cannot be negative")
         return v
 
+    @field_validator("invest_max_power")
+    @classmethod
+    def _check_invest_max(cls, v):
+        if any(x < 0 for x in v):
+            raise ValueError("invest_max_power cannot be negative (0 = no build at the node)")
+        return v
+
     invest_cost: list[float] = Field(description="Investment cost per node ($/MW)")
     invest_max_power: list[float] = Field(description="Max capacity built and in service per node (MW)")
     availability_file: Optional[str] = Field(None, alias="Availability")
@@ -980,6 +987,14 @@ class BatteryTechnologyConfig(BaseModel):
     invest_cost_energy: list[float] = Field(description="Energy investment cost per node ($/MWh)")
     invest_max_power: list[float] = Field(description="Max power built and in service per node (MW)")
     invest_max_capacity: list[float] = Field(description="Max energy built and in service per node (MWh)")
+
+    @field_validator("invest_max_power", "invest_max_capacity")
+    @classmethod
+    def _check_invest_max(cls, v, info):
+        if any(x < 0 for x in v):
+            raise ValueError(f"{info.field_name} cannot be negative (0 = no build at the node)")
+        return v
+
     min_duration_hours: float = Field(default=1.0, ge=0, description="Min energy-to-power ratio (hours)")
     max_duration_hours: float = Field(default=24.0, ge=0, description="Max energy-to-power ratio (hours)")
     efficiency_charge: list[float] = Field(description="Charge efficiency per node (0-1)")
