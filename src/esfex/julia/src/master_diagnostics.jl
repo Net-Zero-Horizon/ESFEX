@@ -285,6 +285,20 @@ function master_slack_vars(model::Model, vars::MasterProblemVariables)
     return out
 end
 
+"""
+    complementary(dual, slack) -> Bool
+
+Whether a solution holds an inequality (or a bound) at its bound, given the
+|dual| it reports for it and the distance left to the bound. A basic
+solution has one of the two at zero. An interior-point solution without
+crossover has both positive in every row, their product small: the row is at
+its bound when its dual is at least its slack, the rule by which HiGHS's
+interior point drops its last iterate to a complementary solution (IPX,
+`Iterate::DropToComplementarity`: `zl >= xl`). Both are in the model's own
+units, as the solver returns them.
+"""
+complementary(dual::Float64, slack::Float64) = dual >= slack
+
 # Sense of a set: -1 for ≤, +1 for ≥, 0 for = (and intervals)
 set_sense(::Type{<:MOI.LessThan}) = -1
 set_sense(::Type{<:MOI.GreaterThan}) = 1
@@ -302,18 +316,21 @@ several years, a single-year master puts every row in its year):
   none, and its binding counts come from the tight rows alone);
 - `binding`: per year and family, the rows counted (`count_total`), those
   that bind (`count_binding`: an inequality at its bound within
-  `tol × max(1, |rhs|)` or any row with |dual| > `dual_tol`; an equality
-  only by its dual), those with a dual (`count_priced`), and the largest
-  and summed |dual| (\$ per unit, `units`; NaN without duals);
+  `tol × max(1, |rhs|)` or any priced row; an equality only by its dual),
+  those with a dual (`count_priced`: |dual| > `dual_tol` and, for an
+  inequality, at least the row's slack, `complementary`), and the largest
+  and summed |dual| of the priced rows (\$ per unit, `units`; NaN without
+  duals);
 - `top`: per year, the `top_n` rows of the largest |dual| outside the
   structural families, at most `per_family_top` per family;
 - `slacks`: per year, the slack and penalty variables the plan pays for
-  (value > `tol`): the annual slacks one row each (budget overrun in \$,
-  adequacy shortfall in MW, RE shortfall and growth-cap excess in MWh/yr,
-  curtailment excess in MWh/yr, CO2 violation in t), the representative
-  days' load shed, reserve and inertia shortfalls one row per kind and
-  year, scaled to the year (MWh/yr); `unit_cost` and `cost` in the year's
-  own \$ as the objective charges them.
+  (value > `tol` and above its reduced cost, `complementary`, at a cost
+  above 1e-8 of the objective): the annual slacks one row each (budget
+  overrun in \$, adequacy shortfall in MW, RE shortfall and growth-cap
+  excess in MWh/yr, curtailment excess in MWh/yr, CO2 violation in t), the
+  representative days' load shed, reserve and inertia shortfalls one row
+  per kind and year, scaled to the year (MWh/yr); `unit_cost` and `cost` in
+  the year's own \$ as the objective charges them.
 
 One pass over the rows; only aggregates and the named top rows are kept.
 """
@@ -333,19 +350,22 @@ function master_diagnostics(model::Model, vars::MasterProblemVariables,
                                         "Annual budget (investment)"
 
     stats = Dict{Tuple{Int, String}, FamilyStats}()
-    function record!(f::ConstraintFamily, y::Int, nm::String, d::Float64, tight::Bool)
+    # `d`: the row's dual as reported; `active`: whether the solution prices
+    # the row rather than leaving it slack (`complementary`)
+    function record!(f::ConstraintFamily, y::Int, nm::String, d::Float64, tight::Bool,
+                     active::Bool)
         st = get!(() -> FamilyStats(f.id == "budget" ? CF(f.prefix, f.id, f.code, budget_label,
                                                           f.units, f.kind; slack = f.slack) : f),
                   stats, (y, f.id))
         st.count_total += 1
         a = abs(d)
-        priced = duals && a > dual_tol
+        priced = duals && active && a > dual_tol
         st.count_priced += priced
         st.count_binding += (priced || tight)
-        if duals
+        if priced
             st.max_abs_dual = max(st.max_abs_dual, a)
             st.sum_abs_dual += a
-            priced && f.kind != "structural" && keep_top!(st.top, per_family_top, a, nm, d)
+            f.kind != "structural" && keep_top!(st.top, per_family_top, a, nm, d)
         end
         return
     end
@@ -376,11 +396,14 @@ function master_diagnostics(model::Model, vars::MasterProblemVariables,
             end
             t /= df(y)
             tight = false
+            active = true
             if values_ok && sense != 0
                 rhs = MOI.constant(MOI.get(model, MOI.ConstraintSet(), c))
-                tight = abs(JuMP.value(c) - rhs) <= tol * max(1.0, abs(rhs))
+                gap = abs(JuMP.value(c) - rhs)
+                tight = gap <= tol * max(1.0, abs(rhs))
+                active = complementary(abs(d), gap)
             end
-            record!(f, y, nm, t, tight)
+            record!(f, y, nm, t, tight, active)
         end
     end
 
@@ -429,10 +452,21 @@ function master_paid_slacks(model::Model, vars::MasterProblemVariables,
     aff = obj isa JuMP.GenericQuadExpr ? obj.aff : obj
     df(y) = 1 <= y <= num_years ? (1.0 + input.discount_rate)^-(y - 1) : 1.0
     out = master_slack_row[]
+    duals = has_duals(model)
+    # A slack the solution pays for, not one it leaves at zero: above its
+    # reduced cost (`complementary`: an interior-point solution gives every
+    # slack a small value)
+    paid(v::VariableRef, x::Float64) =
+        !(duals && JuMP.has_lower_bound(v) &&
+          complementary(abs(dual(JuMP.LowerBoundRef(v))), x - JuMP.lower_bound(v)))
+    # What the solve resolves: an interior point stops within 1e-8 of the
+    # optimum (HiGHS's `ipm_optimality_tolerance`, Gurobi's `BarConvTol`), and
+    # a slack the objective charges less for is not one the plan pays for
+    resolution = 1e-8 * abs(JuMP.objective_value(model))
     # Annual slacks: one row each, paid above `floor` (in the slack's unit)
     function annual!(v::VariableRef, y::Int, family, label, units; floor = tol)
         x = JuMP.value(v)
-        x > floor || return
+        (x > floor && paid(v, x) && coefficient(aff, v) * x > resolution) || return
         cost = coefficient(aff, v) * x / df(y)
         push!(out, (year = num_years == 1 ? 1 : y, name = name(v), family = family,
                     label = label, value = x, value_units = units,
@@ -469,7 +503,7 @@ function master_paid_slacks(model::Model, vars::MasterProblemVariables,
         a = get!(() -> zeros(3), acc, (sc, y, family))
         for v in xs
             x = JuMP.value(v)
-            x > tol || continue
+            (x > tol && paid(v, x)) || continue
             a[1] += x * scale
             a[2] += coefficient(aff, v) * x / df(y)
             a[3] += 1
@@ -494,7 +528,7 @@ function master_paid_slacks(model::Model, vars::MasterProblemVariables,
         end
     end
     for ((sc, y, family), (val, cost, n)) in sort!(collect(acc); by = first)
-        n > 0 || continue
+        (n > 0 && cost * df(y) > resolution) || continue
         label, units = labels[family]
         tag = sc > 0 ? "sc$(sc)_" : ""
         push!(out, (year = num_years == 1 ? 1 : y, name = "$(tag)op_y$(y)_d*_$(family)",

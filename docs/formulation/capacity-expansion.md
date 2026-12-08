@@ -1485,7 +1485,7 @@ In practice, SPORES is preferable when each alternative needs to *answer a speci
 
 ### Solver Configuration
 
-The Master Problem uses the solver selected in the `solver` section (HiGHS by default), with its thread count, time limit and gap. Since the formulation is a pure LP (all continuous variables, age-based retirement evaluated at construction time), the MIP gap setting has no effect; the solver uses simplex or interior point.
+The Master Problem uses the solver selected in the `solver` section (HiGHS by default), with its thread count, time limit and gap. Since the formulation is a pure LP (all continuous variables, age-based retirement evaluated at construction time), the MIP gap setting has no effect; the solver uses simplex or interior point. With HiGHS and no LP method in the configuration, the monolithic master is solved by interior point without crossover ([Large LP Master Problems](../user-guide/solver-guide.md#large-lp-master-problems)).
 
 ---
 

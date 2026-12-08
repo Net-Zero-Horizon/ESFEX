@@ -92,6 +92,24 @@ def test_digest_names_binding_families_slacks_and_idle_policies():
         "Master 2030 binding: RE target (100 $/MWh, at its penalty)")
 
 
+def test_digest_sums_the_slacks_of_one_kind_and_year():
+    # An interior-point solution shares a shortfall among the nodes that can
+    # carry it; a basic one puts it on one of them
+    d = _diag()
+    d.binding = [r for r in d.binding if r.year == 1]
+    d.slacks = [SimpleNamespace(year=1, name=f"slack_cap_y1_node{n}", family="adequacy",
+                                label="Capacity adequacy shortfall", value=mw,
+                                value_units="MW", unit_cost=6.0e6, cost=6.0e6 * mw, count=1)
+                for n, mw in enumerate([4.0, 4.5, 1.5], start=1)] + d.slacks
+    lines = digest_lines(from_julia(d, [2030]))
+    line = next(x for x in lines if x.startswith("Master paid slacks:"))
+    assert line == ("Master paid slacks: Capacity adequacy shortfall 10 MW at 6,000,000 "
+                    "$/MW ($60,000,000); RE target shortfall 21,900 MWh/yr at 100 $/MWh "
+                    "($2,190,000)")
+    # The rows stay one per slack
+    assert len(from_julia(d, [2030])["year_2030"]["slacks"]) == 4
+
+
 def test_digest_without_duals_counts_tight_rows():
     d = _diag(duals=False)
     d.binding = [r for r in d.binding if r.year == 1]
@@ -191,5 +209,10 @@ def test_myopic_run_logs_digest_and_writes_each_year(tmp_path, caplog):
     assert fam["adequacy"]["count_total"] == 1
     assert all(np.isfinite(r["max_abs_dual"]) for r in g["binding"])
     msgs = [r.getMessage() for r in caplog.records]
-    assert any(m.startswith(f"Master {y1} binding: Annual budget (investment)") for m in msgs)
+    # (the interior-point solution also prices the rows of the storage that
+    # is not built: both sides are zero, and their dual is not unique)
+    line = next(m for m in msgs if m.startswith(f"Master {y1} binding: "))
+    assert "Annual budget (investment) (10 $/$, at its penalty)" in line
+    assert any(m == f"Master {y1} paid slacks: Budget overrun $11,000,000 at 10 $/$ "
+                    "($110,000,000)" for m in msgs)
     assert any(m.startswith(f"Master {y2} paid slacks:") for m in msgs)

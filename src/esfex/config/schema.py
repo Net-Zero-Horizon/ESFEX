@@ -1910,7 +1910,9 @@ class MasterProblemConfig(BaseModel):
         "format of solver.options and merged over them (a key here replaces the "
         "same key there). Every master solve uses them (monolithic, TSAM, "
         "stochastic, MGA, myopic, NPV re-solves, Benders master and subproblems); "
-        "the dispatch keeps solver.options.",
+        "the dispatch keeps solver.options. With HiGHS and no LP method set "
+        "(solver_method, in either), a monolithic master is solved by interior "
+        "point without crossover (solver_method: ipm, run_crossover: 'off').",
     )
 
     # TSAM (Time-Series Aggregation Method)

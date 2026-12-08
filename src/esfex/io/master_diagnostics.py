@@ -181,8 +181,18 @@ def digest_lines(groups: Mapping[str, dict], *, prefix: str = "Master",
             f"{f['row']['label']} {f['priced'] if duals else f['binding']}/{f['total']} rows"
             + (f" (max {_num(f['max'])} {f['row']['units']})" if duals else "")
             for f in oper[:max_items]))
-    slacks = sorted((s | {"year": g["year"]} for g in groups.values() for s in g["slacks"]),
-                    key=lambda s: -s["cost"])
+    # One item per kind of slack and year, at its mean price: the nodes that
+    # can carry a shortfall share it in an interior-point solution, and one of
+    # them takes it all in a basic one
+    kinds: dict[tuple, dict] = {}
+    for g in groups.values():
+        for s in g["slacks"]:
+            k = kinds.setdefault((s["label"], g["year"], s["value_units"]),
+                                 s | {"year": g["year"], "value": 0.0, "cost": 0.0})
+            k["value"] += s["value"]
+            k["cost"] += s["cost"]
+    slacks = sorted(kinds.values(), key=lambda s: -s["cost"])
+
     def amount(s):
         u = s["value_units"]
         return f"${_num(s['value'])}" if u == "$" else f"{_num(s['value'])} {u}"
@@ -190,7 +200,7 @@ def digest_lines(groups: Mapping[str, dict], *, prefix: str = "Master",
     if slacks:
         lines.append(f"{prefix} paid slacks: " + "; ".join(
             f"{s['label']}{' ' + str(s['year']) if s['year'] and len(groups) > 1 else ''} "
-            f"{amount(s)} at {_num(s['unit_cost'])} $/{s['value_units'].split('/')[0]} "
+            f"{amount(s)} at {_num(s['cost'] / s['value'])} $/{s['value_units'].split('/')[0]} "
             f"(${_num(s['cost'])})"
             for s in slacks[:max_items]))
     else:

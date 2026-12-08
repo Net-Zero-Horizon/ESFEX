@@ -772,15 +772,15 @@ Each group holds three compound datasets (one row per record; strings are UTF-8)
 | `code` | str | The [Constraint Catalog](constraint-catalog.md) family code (`RE-2`, `BUD-1`, …; empty when none) |
 | `kind` | str | `policy`, `build_limit`, `operation`, `structural` (definitions and dynamics, always tight) or `other` |
 | `units` | str | Unit of the duals (`$/MWh`, `$/MW`, `$/$`, `$/t`, `$/unit`) |
-| `count_binding` | int | Rows that bind: an inequality at its bound (within 1e-6 relative) or any row with a nonzero dual; an equality only by its dual |
-| `count_priced` | int | Rows with a nonzero dual (|dual| > 1e-9 $ per unit) |
+| `count_binding` | int | Rows that bind: an inequality at its bound (within 1e-6 relative) or any priced row; an equality only by its dual |
+| `count_priced` | int | Rows with a dual (|dual| > 1e-9 $ per unit) that is, for an inequality, at least the row's slack: an interior-point solution leaves a small dual on rows that are slack |
 | `count_total` | int | Rows of the family in the group |
-| `max_abs_dual` | float | Largest |dual| ($ per unit) |
-| `sum_abs_dual` | float | Sum of the |duals| |
+| `max_abs_dual` | float | Largest |dual| of the priced rows ($ per unit) |
+| `sum_abs_dual` | float | Sum of the |duals| of the priced rows |
 
 **`top`**: the rows with the largest |dual| outside the structural families (at most 20 per group, 5 per family, each name once): `name` (the row's name), `family`, `label`, `dual` (signed), `units`.
 
-**`slacks`**: the slack and penalty variables with a value above 1e-6, largest cost first:
+**`slacks`**: the slack and penalty variables the plan pays for (a value above 1e-6 and above the variable's reduced cost, at a cost above 1e-8 of the objective), largest cost first:
 
 | Field | Type | Description |
 |-------|------|-------------|
