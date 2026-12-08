@@ -84,6 +84,22 @@ Per-release notes are also published on the
 
 ### Changed
 
+- **HiGHS's interior point solves the master on the augmented system.**
+  HiGHS's interior point (HiPO) writes the Newton system of each iteration
+  as the normal equations or as the augmented system, and picks one from an
+  estimate of the work. On a 26-year master decided per node (10 million
+  columns, 36 million nonzeros) HiGHS 1.16.0 picked the normal equations and
+  stopped after 290 s with `cannot create std::vector larger than
+  max_size()` (`Model status: Solve error`). The master's method, when the
+  configuration sets none, now asks for the augmented system
+  (`hipo_system: augmented`), the one HiPO is built on and the one it had
+  picked by itself on Cuba's masters: asking for it there gives the same
+  iterations and objective (one year with 12 zones 16.7 s against 20.3 s,
+  and 60.5 s on the normal equations; five years 320 s against 322 s). A
+  `hipo_system` written in `solver.options` or in
+  `master_problem.solver_options` stands, and a HiGHS older than 1.12, which
+  has no HiPO, does not get the option.
+
 - **HiGHS solves the monolithic master by interior point without
   crossover.** HiGHS's own choice for an LP is the dual simplex, and ESFEX
   left it in place for every solve. On Cuba's master it finds no feasible

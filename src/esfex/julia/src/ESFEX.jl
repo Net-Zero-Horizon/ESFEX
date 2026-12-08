@@ -334,6 +334,20 @@ Create a configured optimizer with specified parameters.
 # Returns
 - Configured optimizer for use with JuMP Model
 """
+const HIGHS_OPTIONS_KNOWN = Dict{String, Bool}()
+
+"""
+    highs_has_option(name) -> Bool
+
+Whether the HiGHS library in use has the option `name` (HiPO's `hipo_system`
+came with HiGHS 1.12).
+"""
+highs_has_option(name::String) = get!(HIGHS_OPTIONS_KNOWN, name) do
+    probe = HiGHS.Optimizer()
+    MOI.set(probe, MOI.Silent(), true)    # HiGHS logs an error for an unknown name
+    MOI.supports(probe, MOI.RawOptimizerAttribute(name))
+end
+
 function create_optimizer(; solver_name::String="highs", threads::Int=4,
                           time_limit::Float64=3600.0,
                           gap::Float64=0.01, verbose::Bool=false,
@@ -353,6 +367,9 @@ function create_optimizer(; solver_name::String="highs", threads::Int=4,
         limited && push!(attrs, "time_limit" => time_limit)
         # Apply user-provided solver_options (override defaults)
         for (k, v) in solver_options
+            # HiGHS before 1.12 has no HiPO: its interior point is IPX, and
+            # the Newton system of HiPO is not an option it knows
+            string(k) == "hipo_system" && !highs_has_option("hipo_system") && continue
             push!(attrs, string(k) => v)
         end
         # LP algorithm: when the user does not pin "solver", let HiGHS choose

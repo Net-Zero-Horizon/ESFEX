@@ -229,7 +229,7 @@ For LP models, the solver always reaches exact optimality regardless of this set
 
 A multi-year master problem of a large system is one big LP (tens of millions of nonzeros). For it, interior point (barrier) without crossover is usually much faster than the simplex, and it uses all the threads.
 
-**HiGHS.** A monolithic master whose configuration sets no LP method is solved by interior point without crossover (`solver_method: ipm`, `run_crossover: 'off'`), the way PyPSA-Eur and GenX solve their expansion LP. The dispatch windows keep HiGHS's own choice (the dual simplex), and so does Benders for its master and subproblems. The log says it once: `Master LP method: HiGHS interior point without crossover`. Masters of Cuba (HiGHS 1.16, 8 threads):
+**HiGHS.** A monolithic master whose configuration sets no LP method is solved by interior point on the augmented system, without crossover (`solver_method: ipm`, `hipo_system: augmented`, `run_crossover: 'off'`), the way PyPSA-Eur and GenX solve their expansion LP. The dispatch windows keep HiGHS's own choice (the dual simplex), and so does Benders for its master and subproblems. The log says it once: `Master LP method: HiGHS interior point on the augmented system, without crossover`. Masters of Cuba (HiGHS 1.16, 8 threads):
 
 | Master | Variables | Dual simplex | Interior point, crossover off | Interior point, crossover on |
 |--------|-----------|--------------|-------------------------------|------------------------------|
@@ -237,7 +237,9 @@ A multi-year master problem of a large system is one big LP (tens of millions of
 | 1 year, per node | 379,000 | no feasible point in 1 h | 152 s | 413 s |
 | 5 years, 12 investment zones | 1,236,000 | no feasible point in 1 h | 354 s | 2,744 s |
 
-A method written in the configuration stands: `solver_method` in `master_problem.solver_options` (the masters only) or in `solver.options` (every solve); `choose` sets none. The method and its crossover come together: with no method set, a `run_crossover` of `solver.options` does not reach the master (the Studio writes HiGHS's `on` in every project), and one in `master_problem.solver_options` does.
+HiGHS's interior point (HiPO) solves a Newton system at each iteration, written either as the normal equations or as the augmented system, and by default it picks one from an estimate of the work. On the three masters of the table it picked the augmented system, and asking for it gives the same iterations and objective (one year with 12 zones: 16.7 s, against 20.3 s when HiGHS chooses and 60.5 s on the normal equations; five years: 320 s against 322 s). On a 26-year master of 10 million columns HiGHS 1.16.0 picked the normal equations and stopped after 290 s with `cannot create std::vector larger than max_size()` (`Model status: Solve error`), so the master asks for the augmented system. `hipo_system` came with HiGHS 1.12; an older HiGHS does not get the option.
+
+A method written in the configuration stands: `solver_method` in `master_problem.solver_options` (the masters only) or in `solver.options` (every solve); `choose` sets none. The method and its crossover come together: with no method set, a `run_crossover` of `solver.options` does not reach the master (the Studio writes HiGHS's `on` in every project), and one in `master_problem.solver_options` does. A `hipo_system` written in either stands (`choose` gives the choice back to HiGHS).
 
 ```yaml
 master_problem:
@@ -285,7 +287,7 @@ solver:
     run_crossover: 'on'   # crossover to a vertex solution
 ```
 
-If `solver_method` is not set, the dispatch runs HiGHS's own choice, on an LP the dual simplex (the monolithic master runs interior point without crossover, see [Large LP Master Problems](#large-lp-master-problems)). The dual simplex's time grows about as the square of the horizon, so for one large LP (a dispatch window of several weeks, a year in one window) interior point without crossover is much faster:
+If `solver_method` is not set, the dispatch runs HiGHS's own choice, on an LP the dual simplex (the monolithic master runs interior point on the augmented system, without crossover, see [Large LP Master Problems](#large-lp-master-problems)). The dual simplex's time grows about as the square of the horizon, so for one large LP (a dispatch window of several weeks, a year in one window) interior point without crossover is much faster:
 
 ```yaml
 solver:
@@ -324,7 +326,7 @@ Keys that are not in any table are passed to the solver unchanged, so any native
 | Option | Type | Values | Default | Applies when | Description |
 |--------|------|--------|---------|--------------|-------------|
 | `presolve` | combo | `off`, `on`, `choose` | `choose` | always | Presolve reduction |
-| `solver_method` | combo | `choose`, `simplex`, `ipm`, `ipx`, `hipo`, `pdlp` | `choose` | always | LP algorithm; `choose`: HiGHS's own for the dispatch, interior point without crossover for the monolithic master |
+| `solver_method` | combo | `choose`, `simplex`, `ipm`, `ipx`, `hipo`, `pdlp` | `choose` | always | LP algorithm; `choose`: HiGHS's own for the dispatch, interior point on the augmented system, without crossover, for the monolithic master |
 | `parallel` | combo | `choose`, `off`, `on` | `choose` | always | Parallel computation |
 | `simplex_strategy` | combo | `choose`, `dual_serial`, `dual_pami`, `dual_sip`, `primal` | `choose` | `solver_method: simplex` | Simplex variant |
 | `run_crossover` | combo | `off`, `choose`, `on` | `on` | `solver_method: ipm`, `ipx` or `hipo` | Crossover after interior point |
@@ -336,7 +338,7 @@ Keys that are not in any table are passed to the solver unchanged, so any native
 | `simplex_iteration_limit` | int | 0 to 2,147,483,647 | 2,147,483,647 | `solver_method: simplex` | Max simplex iterations |
 | `simplex_scale_strategy` | combo | `off`, `choose`, `forced_equilibration`, `mean_equilibration`, `max_equilibration`, `max_value_0`, `max_value_1` | `choose` | `solver_method: simplex` | Scaling strategy |
 
-When `solver_method: simplex` is set, ESFEX also turns crossover off. With no method set, the monolithic master runs `ipm` with crossover off (see [Large LP Master Problems](#large-lp-master-problems)).
+When `solver_method: simplex` is set, ESFEX also turns crossover off. With no method set, the monolithic master runs `ipm` with `hipo_system: augmented` and crossover off (see [Large LP Master Problems](#large-lp-master-problems)). `hipo_system` (`choose`, `augmented`, `normaleq`) is HiGHS's own option for the Newton system of `ipm` and `hipo`; it is not in the table and is passed as written.
 
 ### Gurobi Options
 

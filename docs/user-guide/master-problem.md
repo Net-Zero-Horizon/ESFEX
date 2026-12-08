@@ -419,7 +419,7 @@ temporal:
 | `stochastic` | false | Scenario-weighted objective (see [Stochastic Mode](#stochastic-mode)) |
 | `benders_max_iterations` | 50 | Benders only |
 | `benders_tolerance` | 1e-4 | Benders only: relative gap for convergence |
-| `solver_options` | `{}` | Solver options for the master solves only (Benders subproblems included), merged over `solver.options`; the dispatch keeps `solver.options`. With HiGHS and no LP method set, the monolithic master runs interior point without crossover. See [Large LP Master Problems](solver-guide.md#large-lp-master-problems) |
+| `solver_options` | `{}` | Solver options for the master solves only (Benders subproblems included), merged over `solver.options`; the dispatch keeps `solver.options`. With HiGHS and no LP method set, the monolithic master runs interior point on the augmented system, without crossover. See [Large LP Master Problems](solver-guide.md#large-lp-master-problems) |
 | `mga.enabled` | false | Generate near-optimal alternatives |
 | `mga.method` | `mga` | `mga` runs the HSJ loop \(K\) times; `spores` solves one alternative per declared objective |
 | `mga.slack_fraction` | 0.05 | Accept alternatives up to 5 % more expensive than the optimum (0 to 0.5) |
