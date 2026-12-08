@@ -1221,6 +1221,35 @@ import Ipopt
                 @test allunique(t.name for t in ty)
             end
 
+            # Interior point without crossover: every row has a dual and a
+            # slack, and the rows and slacks counted are those of the basic
+            # solution (`complementary`)
+            function diag_interior(inp)
+                m, v, _ = create_master_problem(inp; use_representative_days = true)
+                ESFEX.set_silent(m)
+                ESFEX.JuMP.set_attribute(m, "solver", "ipm")
+                ESFEX.JuMP.set_attribute(m, "run_crossover", "off")
+                optimize!(m)
+                @test string(termination_status(m)) == "OPTIMAL"
+                return master_diagnostics(m, v, inp)
+            end
+            priced(d) = [(r.year, r.family, r.count_priced) for r in d.binding
+                         if r.kind != "structural"]
+            paid(d) = sort!([(s.name, s.count) for s in d.slacks])
+            for inp in (mk(technologies = [pvt(1.0e6, 1.0)]),
+                        mk(max_annual_investment = 4.0e6, target_re_penetration = 0.0,
+                           initial_re_penetration = 0.0),
+                        mk(generators = [gasg(40.0)], technologies = TechnologyConfig[],
+                           target_re_penetration = 0.0, initial_re_penetration = 0.0),
+                        mk(years = [2025, 2026], max_annual_investment = 4.0e6))
+                _, _, basic = diag(inp)
+                interior = diag_interior(inp)
+                @test priced(interior) == priced(basic)
+                @test paid(interior) == paid(basic)
+            end
+            @test ESFEX.complementary(3.0, 0.0) && ESFEX.complementary(2.0, 1e-7)
+            @test !ESFEX.complementary(0.0, 5.0) && !ESFEX.complementary(1e-7, 2.0)
+
             # No duals (a MIP): binding counts from the tight rows, no dual
             # statistics, no top rows; the slacks are still reported
             mm, mv, _ = create_master_problem(mk(technologies = [pvt(1.0e6, 1.0)]);

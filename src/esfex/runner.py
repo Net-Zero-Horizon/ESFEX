@@ -4169,6 +4169,12 @@ class Orchestrator:
         master_cfg = getattr(self.config, 'master_problem', None)
         planning_mode = getattr(master_cfg, 'planning_mode', 'perfect_foresight')
 
+        from esfex.bridge.adapters import master_default_method
+        if master_default_method(self.config):
+            logger.info("Master LP method: HiGHS interior point without crossover (no "
+                        "method is set; solver.options or master_problem.solver_options "
+                        "set another)")
+
         self._npv_retirements = []
         self._master_loss_repair = {}
         solve = (self._solve_master_problem_myopic if planning_mode == "myopic"

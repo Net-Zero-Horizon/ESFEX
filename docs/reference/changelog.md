@@ -79,6 +79,46 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
 
 ### Changed
 
+- **HiGHS solves the monolithic master by interior point without
+  crossover.** HiGHS's own choice for an LP is the dual simplex, and ESFEX
+  left it in place for every solve. On Cuba's master it finds no feasible
+  point in an hour for one year decided per node (379,000 variables) or for
+  five years with 12 investment zones (1.24 million), which the interior
+  point solves in 152 s and 354 s; one year with 12 zones takes 21 s against
+  87 to 105 s. A HiGHS monolithic master whose configuration sets no LP
+  method now runs `solver_method: ipm` with `run_crossover: 'off'`, the way
+  PyPSA-Eur and GenX solve their expansion LP; crossover took longer than
+  the interior point itself (48 s, 413 s and 2,744 s on those three
+  masters). The dispatch windows keep the dual simplex, and Benders HiGHS's
+  own choice for its master and subproblems. A method written in
+  `solver.options` or in `master_problem.solver_options` stands (`choose`
+  sets none); with no method set, a `run_crossover` of `solver.options` does
+  not reach the master (the Studio writes HiGHS's `on` in every project) and
+  one in `master_problem.solver_options` does. The log names the method
+  once. The solution is an interior point, not a vertex: nodes or zones that
+  tie share a build (Cuba, one year with 12 zones: the same 1,789 MW and the
+  same dispatch cost within 1e-6, as 132 investment entries instead of 44).
+  For the simplex as before:
+  `master_problem.solver_options: {solver_method: simplex}`.
+
+- **The master's binding report reads interior-point solutions.** Such a
+  solution leaves a small dual on every row and a small value in every
+  slack, and the report counted every row with a dual above 1e-9 as priced
+  (on Cuba all 5568 hourly capacity rows of the technologies, where the
+  simplex solution prices 5356). A row is now priced when its dual is at
+  least its slack (5348 of those rows), and a slack paid when its value is
+  above its reduced cost and its cost above 1e-8 of the objective: the rule
+  by which HiGHS's interior point drops its last iterate to a complementary
+  solution. `max_abs_dual` and `sum_abs_dual` cover the priced rows. The log
+  line sums the slacks of one kind and year (the interior point shares
+  Cuba's adequacy shortfall of 449 MW among 119 nodes, the simplex puts it
+  on one); the results file keeps one row per slack. A constraint that is
+  tight with nothing to price has a range of valid duals: the simplex
+  reports one end of it and the interior point a value inside, so the
+  report can name more rows and families (Cuba builds no storage: the 4608
+  hourly power rows of its storage candidates read 0 <= 0, and the interior
+  point prices them all where the simplex prices 176).
+
 - **The master decides each candidate once per node.** A candidate
   technology or battery technology had its own build variable per period,
   capacity per year and dispatch variable per step at every bus of the

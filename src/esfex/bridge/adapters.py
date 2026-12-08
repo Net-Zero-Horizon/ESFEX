@@ -298,36 +298,87 @@ def _nodes_without_load_bus(buses, num_nodes: int) -> list[int]:
     return [n for n in range(num_nodes) if carried[n] <= 1e-9]
 
 
-def master_solver_options(esfex_config: Any) -> dict:
-    """The solver options of every master solve: ``solver.options`` with
-    ``master_problem.solver_options`` merged over them.
+# The LP method of a HiGHS monolithic master whose configuration sets none:
+# interior point without crossover, the way PyPSA-Eur (`highs-default`) and
+# GenX solve their expansion LP. HiGHS's own choice for an LP is the dual
+# simplex, which on Cuba's master of one year per node, or of five years with
+# 12 investment zones, finds no feasible point in an hour; the interior point
+# solves them in 152 s and 354 s (and the year with 12 zones in 21 s against
+# 87-105 s). Crossover goes with the method: it takes longer than the
+# interior point itself (48 s against 21 s; 413 s against 152 s).
+HIGHS_MASTER_METHOD = {"solver": "ipm", "run_crossover": "off"}
 
-    A master key replaces the same option of ``solver.options`` however it
-    is written there (the Studio key ``method`` or the solver's ``Method``).
-    """
-    if esfex_config is None:
-        return {}
-    solver = getattr(esfex_config, "solver", None)
-    options = dict(getattr(solver, "options", None) or {})
-    mp = getattr(esfex_config, "master_problem", None)
-    override = dict(getattr(mp, "solver_options", None) or {})
-    if not override:
-        return options
+
+def _option_attrs(solver_name: str) -> dict[str, str]:
+    """Each known option of *solver_name*, by its Studio key and by the
+    solver's own name, to the solver's own name."""
     attr_of: dict[str, str] = {}
     try:
         from esfex.config.solver import SOLVER_OPTIONS
-        for opt in SOLVER_OPTIONS.get(str(getattr(solver, "name", "highs")).lower(), []):
+        for opt in SOLVER_OPTIONS.get(solver_name, []):
             attr = opt.get("attr", opt.get("key"))
             for ident in (opt.get("key"), attr):
                 if ident:
                     attr_of[ident] = attr
     except Exception:
         pass
-    replaced = {attr_of.get(str(k), str(k)) for k in override}
-    options = {k: v for k, v in options.items()
-               if attr_of.get(str(k), str(k)) not in replaced}
-    options.update(override)
-    return options
+    return attr_of
+
+
+def master_default_method(esfex_config: Any) -> dict:
+    """:data:`HIGHS_MASTER_METHOD` when it applies, else ``{}``: the solver is
+    HiGHS, the master is monolithic (Benders keeps the solver's own choice
+    for its master and subproblems) and neither ``solver.options`` nor
+    ``master_problem.solver_options`` sets an LP method (``solver``, or the
+    Studio's ``solver_method``; HiGHS's ``choose`` sets none). A configuration
+    with no solver section is HiGHS."""
+    solver = getattr(esfex_config, "solver", None)
+    if str(getattr(solver, "name", "highs")).lower() != "highs":
+        return {}
+    mp = getattr(esfex_config, "master_problem", None)
+    if getattr(mp, "solver_method", "monolithic") == "benders":
+        return {}
+    attr_of = _option_attrs("highs")
+    for options in (getattr(solver, "options", None), getattr(mp, "solver_options", None)):
+        for key, value in (options or {}).items():
+            if (attr_of.get(str(key), str(key)) == "solver"
+                    and str(value).strip().lower() not in ("", "choose", "none")):
+                return {}
+    return dict(HIGHS_MASTER_METHOD)
+
+
+def master_solver_options(esfex_config: Any) -> dict:
+    """The solver options of every master solve: ``solver.options``, over
+    them the master's own LP method when the configuration sets none
+    (:func:`master_default_method`), and ``master_problem.solver_options``
+    over both.
+
+    A key replaces the same option of the layer below however it is written
+    there (the Studio key ``method`` or the solver's ``Method``). The method
+    and its crossover come together: with no method set, a ``run_crossover``
+    of ``solver.options`` (the Studio writes HiGHS's ``on`` in every project)
+    gives way to the master's, and one in ``master_problem.solver_options``
+    stands.
+    """
+    solver = getattr(esfex_config, "solver", None)
+    mp = getattr(esfex_config, "master_problem", None)
+    attr_of = _option_attrs(str(getattr(solver, "name", "highs")).lower())
+
+    def over(base: dict, top: dict) -> dict:
+        replaced = {attr_of.get(str(k), str(k)) for k in top}
+        merged = {k: v for k, v in base.items()
+                  if attr_of.get(str(k), str(k)) not in replaced}
+        merged.update(top)
+        return merged
+
+    layers = [dict(getattr(solver, "options", None) or {}),
+              master_default_method(esfex_config),
+              dict(getattr(mp, "solver_options", None) or {})]
+    if layers[1]:
+        # No layer sets a method: a ``choose`` above must not undo the master's
+        layers[2] = {k: v for k, v in layers[2].items()
+                     if attr_of.get(str(k), str(k)) != "solver"}
+    return over(over(layers[0], layers[1]), layers[2])
 
 
 def _solver_options_to_julia(options: dict, solver_name: str = "highs") -> Any:
@@ -4031,9 +4082,16 @@ class MasterProblemAdapter:
                 "barrier, crossover: off) is usually much faster than the "
                 "default method.")
         else:
+            # The interior point of `HIGHS_MASTER_METHOD` can stop short on a
+            # small master whose costs span many orders of magnitude
+            hint = (" HiGHS's interior point without crossover, the master's method "
+                    "when the configuration sets none, did not finish it: "
+                    "master_problem.solver_options: {solver_method: simplex} solves "
+                    "the master with the dual simplex."
+                    if master_default_method(self.esfex_config) else "")
             logger.error(
                 f"MasterProblem solver failed: status={status_str}, "
-                f"primal={primal_status}"
+                f"primal={primal_status}.{hint}"
             )
         return 0
 

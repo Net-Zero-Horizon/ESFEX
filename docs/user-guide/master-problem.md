@@ -419,7 +419,7 @@ temporal:
 | `stochastic` | false | Scenario-weighted objective (see [Stochastic Mode](#stochastic-mode)) |
 | `benders_max_iterations` | 50 | Benders only |
 | `benders_tolerance` | 1e-4 | Benders only: relative gap for convergence |
-| `solver_options` | `{}` | Solver options for the master solves only (Benders subproblems included), merged over `solver.options`; the dispatch keeps `solver.options`. See [Large LP Master Problems](solver-guide.md#large-lp-master-problems) |
+| `solver_options` | `{}` | Solver options for the master solves only (Benders subproblems included), merged over `solver.options`; the dispatch keeps `solver.options`. With HiGHS and no LP method set, the monolithic master runs interior point without crossover. See [Large LP Master Problems](solver-guide.md#large-lp-master-problems) |
 | `mga.enabled` | false | Generate near-optimal alternatives |
 | `mga.method` | `mga` | `mga` runs the HSJ loop \(K\) times; `spores` solves one alternative per declared objective |
 | `mga.slack_fraction` | 0.05 | Accept alternatives up to 5 % more expensive than the optimum (0 to 0.5) |
@@ -478,6 +478,8 @@ How to read it:
 - **An RE target dual below its penalty** is the extra cost per MWh of renewable energy the target forces on the least-cost plan; the budget's dual is how much a dollar more of budget would save.
 - **Build limits that bind** (`invest_max_power`, node limits, storage duration bounds) mean the master wanted more of that technology there; their dual is the value of one more MW.
 - **Operation families** (hourly capacity, reserves, storage) bind on the representative days; their duals carry the days' weight, so they are per MW over the year.
+- **An interior-point solution** (HiGHS's default for the master, or barrier without crossover) leaves a small dual on every row and a small value in every slack. A row counts as priced when its dual is at least its slack, and a slack as paid when its value is above its reduced cost and its cost above 1e-8 of the objective: the rule by which HiGHS's interior point drops its last iterate to a complementary solution. A constraint that is tight with nothing to price (a storage limit where no storage is built) has a range of valid duals: the simplex reports zero and the interior point a value inside the range, so more families can show as binding.
+- **The log line sums the slacks of one kind and year** (the nodes that can carry an adequacy shortfall share it in an interior-point solution); the results file keeps one row per slack.
 
 The record is written for the monolithic master (perfect foresight and myopic, deterministic or stochastic), not for Benders or MGA/SPORES runs. A master with integer variables has no duals: it reports the tight rows only. Rows without a name (the power balance, line capacities) are grouped as `unnamed`; perfect foresight puts the rows whose names carry no year (the representative days' operation, horizon-wide limits) in a group `all`. The families and their catalogue codes are listed in the [Constraint Catalog](../reference/constraint-catalog.md#families-in-the-binding-report).
 

@@ -1363,6 +1363,8 @@ class GlobalSettingsForm(QWidget):
             else:
                 continue
 
+            if opt.get("tip"):
+                widget.setToolTip(opt["tip"])
             self._solver_opt_widgets[key] = widget
             self._solver_opts_layout.addRow(label, widget)
 

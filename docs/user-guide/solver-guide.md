@@ -227,7 +227,29 @@ For LP models, the solver always reaches exact optimality regardless of this set
 
 ### Large LP Master Problems
 
-A multi-year master problem of a large system is one big LP (tens of millions of nonzeros). For it, barrier without crossover is usually much faster than the default method, and it uses all the threads:
+A multi-year master problem of a large system is one big LP (tens of millions of nonzeros). For it, interior point (barrier) without crossover is usually much faster than the simplex, and it uses all the threads.
+
+**HiGHS.** A monolithic master whose configuration sets no LP method is solved by interior point without crossover (`solver_method: ipm`, `run_crossover: 'off'`), the way PyPSA-Eur and GenX solve their expansion LP. The dispatch windows keep HiGHS's own choice (the dual simplex), and so does Benders for its master and subproblems. The log says it once: `Master LP method: HiGHS interior point without crossover`. Masters of Cuba (HiGHS 1.16, 8 threads):
+
+| Master | Variables | Dual simplex | Interior point, crossover off | Interior point, crossover on |
+|--------|-----------|--------------|-------------------------------|------------------------------|
+| 1 year, 12 [investment zones](master-problem.md#investment-zones) | 247,000 | 87 to 105 s | 21 s | 48 s |
+| 1 year, per node | 379,000 | no feasible point in 1 h | 152 s | 413 s |
+| 5 years, 12 investment zones | 1,236,000 | no feasible point in 1 h | 354 s | 2,744 s |
+
+A method written in the configuration stands: `solver_method` in `master_problem.solver_options` (the masters only) or in `solver.options` (every solve); `choose` sets none. The method and its crossover come together: with no method set, a `run_crossover` of `solver.options` does not reach the master (the Studio writes HiGHS's `on` in every project), and one in `master_problem.solver_options` does.
+
+```yaml
+master_problem:
+  solver_options:
+    solver_method: simplex   # the dual simplex, a vertex solution
+    # or keep the interior point and add crossover:
+    # run_crossover: 'on'
+```
+
+The interior point's solution is not a vertex. Where several nodes or zones tie, they share a build that the simplex gives to one of them (Cuba, one year, 12 zones: the same 1,789 MW and the same dispatch cost within 1e-6, as 132 investment entries instead of 44); builds of 1e-3 MW or less are dropped; and a constraint that is tight with nothing to price (a storage limit where no storage is built) gets a dual from the middle of its range, where the simplex reports zero, so the [binding report](master-problem.md#why-did-the-master-build-this-binding-constraints-and-duals) can name more families. If the interior point does not finish a master (the run stops with `OTHER_ERROR` or `NUMERICAL_ERROR`), set `solver_method: simplex` in `master_problem.solver_options`.
+
+**Gurobi.** Set barrier without crossover for the master:
 
 ```yaml
 solver:
@@ -263,7 +285,7 @@ solver:
     run_crossover: 'on'   # crossover to a vertex solution
 ```
 
-If `solver_method` is not set, HiGHS chooses the algorithm itself; on an LP it runs the dual simplex. The dual simplex's time grows about as the square of the horizon, so for one large LP (a dispatch window of several weeks, a year in one window) interior point without crossover is much faster:
+If `solver_method` is not set, the dispatch runs HiGHS's own choice, on an LP the dual simplex (the monolithic master runs interior point without crossover, see [Large LP Master Problems](#large-lp-master-problems)). The dual simplex's time grows about as the square of the horizon, so for one large LP (a dispatch window of several weeks, a year in one window) interior point without crossover is much faster:
 
 ```yaml
 solver:
@@ -302,7 +324,7 @@ Keys that are not in any table are passed to the solver unchanged, so any native
 | Option | Type | Values | Default | Applies when | Description |
 |--------|------|--------|---------|--------------|-------------|
 | `presolve` | combo | `off`, `on`, `choose` | `choose` | always | Presolve reduction |
-| `solver_method` | combo | `choose`, `simplex`, `ipm`, `ipx`, `hipo`, `pdlp` | `choose` | always | LP algorithm |
+| `solver_method` | combo | `choose`, `simplex`, `ipm`, `ipx`, `hipo`, `pdlp` | `choose` | always | LP algorithm; `choose`: HiGHS's own for the dispatch, interior point without crossover for the monolithic master |
 | `parallel` | combo | `choose`, `off`, `on` | `choose` | always | Parallel computation |
 | `simplex_strategy` | combo | `choose`, `dual_serial`, `dual_pami`, `dual_sip`, `primal` | `choose` | `solver_method: simplex` | Simplex variant |
 | `run_crossover` | combo | `off`, `choose`, `on` | `on` | `solver_method: ipm`, `ipx` or `hipo` | Crossover after interior point |
@@ -314,7 +336,7 @@ Keys that are not in any table are passed to the solver unchanged, so any native
 | `simplex_iteration_limit` | int | 0 to 2,147,483,647 | 2,147,483,647 | `solver_method: simplex` | Max simplex iterations |
 | `simplex_scale_strategy` | combo | `off`, `choose`, `forced_equilibration`, `mean_equilibration`, `max_equilibration`, `max_value_0`, `max_value_1` | `choose` | `solver_method: simplex` | Scaling strategy |
 
-When `solver_method: simplex` is set, ESFEX also turns crossover off.
+When `solver_method: simplex` is set, ESFEX also turns crossover off. With no method set, the monolithic master runs `ipm` with crossover off (see [Large LP Master Problems](#large-lp-master-problems)).
 
 ### Gurobi Options
 
