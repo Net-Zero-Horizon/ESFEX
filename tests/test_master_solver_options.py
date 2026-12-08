@@ -5,7 +5,8 @@ meant for the large master LP (barrier without crossover) also applied to
 every small dispatch window.
 
 A HiGHS monolithic master whose configuration sets no LP method is solved by
-interior point without crossover (``HIGHS_MASTER_METHOD``).
+interior point on the augmented system, without crossover
+(``HIGHS_MASTER_METHOD``).
 """
 
 from __future__ import annotations
@@ -56,7 +57,7 @@ def test_no_master_options_keep_the_solver_options():
     assert master_solver_options(_config({}, {})) == {}
 
 
-IPM = {"solver": "ipm", "run_crossover": "off"}
+IPM = {"solver": "ipm", "hipo_system": "augmented", "run_crossover": "off"}
 
 
 def test_a_highs_master_with_no_method_set_is_solved_by_interior_point():
@@ -101,7 +102,17 @@ def test_the_crossover_of_the_master_options_stands():
     # The method and its crossover come together; the master's own options
     # are merged over them
     cfg = _config({"run_crossover": "on"}, {"run_crossover": "choose"}, "highs")
-    assert master_solver_options(cfg) == {"solver": "ipm", "run_crossover": "choose"}
+    assert master_solver_options(cfg) == {**IPM, "run_crossover": "choose"}
+
+
+@pytest.mark.parametrize("solver_options, master_options", [
+    ({"hipo_system": "normaleq"}, {}),
+    ({}, {"hipo_system": "choose"}),
+    ({"hipo_system": "choose"}, {"hipo_system": "normaleq"}),
+])
+def test_a_newton_system_in_the_configuration_stands(solver_options, master_options):
+    cfg = _config(solver_options, master_options, "highs")
+    assert master_solver_options(cfg) == {**IPM, **solver_options, **master_options}
 
 
 def test_benders_and_other_solvers_keep_their_own_method():
@@ -140,5 +151,4 @@ def test_master_input_carries_the_merged_options():
     master = MasterProblemAdapter(config=cfg, years=[2025], base_year=2025,
                                   demand=np.full((24, 1), 30.0))
     opts = dict(master._create_input().solver_options)
-    assert opts == {"presolve": "on", "random_seed": 7,
-                    "solver": "ipm", "run_crossover": "off"}
+    assert opts == {"presolve": "on", "random_seed": 7, **IPM}

@@ -4171,9 +4171,9 @@ class Orchestrator:
 
         from esfex.bridge.adapters import master_default_method
         if master_default_method(self.config):
-            logger.info("Master LP method: HiGHS interior point without crossover (no "
-                        "method is set; solver.options or master_problem.solver_options "
-                        "set another)")
+            logger.info("Master LP method: HiGHS interior point on the augmented system, "
+                        "without crossover (no method is set; solver.options or "
+                        "master_problem.solver_options set another)")
 
         self._npv_retirements = []
         self._master_loss_repair = {}

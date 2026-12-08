@@ -36,7 +36,8 @@ SOLVER_OPTIONS: dict[str, list[dict[str, Any]]] = {
             "default": "choose",
             "attr": "solver",
             "tip": "choose: HiGHS's own choice for the dispatch (dual simplex); the "
-                   "investment master is solved by interior point without crossover. "
+                   "investment master is solved by interior point on the augmented "
+                   "system, without crossover. "
                    "Any other value applies to every solve, with Run Crossover.",
         },
         {

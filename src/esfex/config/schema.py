@@ -1912,7 +1912,8 @@ class MasterProblemConfig(BaseModel):
         "stochastic, MGA, myopic, NPV re-solves, Benders master and subproblems); "
         "the dispatch keeps solver.options. With HiGHS and no LP method set "
         "(solver_method, in either), a monolithic master is solved by interior "
-        "point without crossover (solver_method: ipm, run_crossover: 'off').",
+        "point on the augmented system, without crossover (solver_method: ipm, "
+        "hipo_system: augmented, run_crossover: 'off').",
     )
 
     # TSAM (Time-Series Aggregation Method)

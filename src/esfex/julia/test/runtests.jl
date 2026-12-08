@@ -211,6 +211,21 @@ import Ipopt
               ESFEX.MOI.OptimizerWithAttributes
         # Unknown solver names are rejected.
         @test_throws ErrorException create_optimizer(solver_name = "no_such_solver")
+        # HiPO's Newton system reaches a HiGHS that knows the option (1.12
+        # on) and is left out for an older one
+        @test ESFEX.highs_has_option("solver")
+        @test !ESFEX.highs_has_option("no_such_option")
+        hipo = create_optimizer(solver_name = "highs", solver_options = Dict{String,Any}(
+            "solver" => "ipm", "hipo_system" => "augmented", "run_crossover" => "off"))
+        names = [p.first.name for p in hipo.params
+                 if p.first isa ESFEX.MOI.RawOptimizerAttribute]
+        @test ("hipo_system" in names) == ESFEX.highs_has_option("hipo_system")
+        mh = ESFEX.solver_model(hipo)
+        xh = ESFEX.JuMP.@variable(mh, [1:50], lower_bound = 0, upper_bound = 10)
+        ESFEX.JuMP.@constraint(mh, [i in 1:49], xh[i] + 2xh[i+1] >= 1 + mod(i, 7))
+        ESFEX.JuMP.@objective(mh, Min, sum((1 + mod(i, 5)) * xh[i] for i in 1:50))
+        optimize!(mh)
+        @test termination_status(mh) == ESFEX.MOI.OPTIMAL
 
         # solver.time_limit 0 = no limit: a model solves instead of stopping
         # at once (HiGHS read 0 s as stop now: TIME_LIMIT on this LP)

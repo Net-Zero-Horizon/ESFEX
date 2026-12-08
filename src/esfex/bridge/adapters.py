@@ -306,7 +306,13 @@ def _nodes_without_load_bus(buses, num_nodes: int) -> list[int]:
 # solves them in 152 s and 354 s (and the year with 12 zones in 21 s against
 # 87-105 s). Crossover goes with the method: it takes longer than the
 # interior point itself (48 s against 21 s; 413 s against 152 s).
-HIGHS_MASTER_METHOD = {"solver": "ipm", "run_crossover": "off"}
+# The Newton system is the augmented one, on which HiGHS's interior point is
+# built (Zanetti and Gondzio, 2025) and which it chose by itself on those
+# masters (same iterations and objective when asked for). Left to choose on
+# a 26-year master of 10 million columns, HiGHS 1.16.0 took the normal
+# equations and stopped after 290 s with "cannot create std::vector larger
+# than max_size()".
+HIGHS_MASTER_METHOD = {"solver": "ipm", "hipo_system": "augmented", "run_crossover": "off"}
 
 
 def _option_attrs(solver_name: str) -> dict[str, str]:
@@ -358,7 +364,7 @@ def master_solver_options(esfex_config: Any) -> dict:
     and its crossover come together: with no method set, a ``run_crossover``
     of ``solver.options`` (the Studio writes HiGHS's ``on`` in every project)
     gives way to the master's, and one in ``master_problem.solver_options``
-    stands.
+    stands. A ``hipo_system`` written in either stands.
     """
     solver = getattr(esfex_config, "solver", None)
     mp = getattr(esfex_config, "master_problem", None)
@@ -378,6 +384,10 @@ def master_solver_options(esfex_config: Any) -> dict:
         # No layer sets a method: a ``choose`` above must not undo the master's
         layers[2] = {k: v for k, v in layers[2].items()
                      if attr_of.get(str(k), str(k)) != "solver"}
+        # The Studio does not write the Newton system: one in solver.options
+        # is the user's
+        if "hipo_system" in layers[0]:
+            del layers[1]["hipo_system"]
     return over(over(layers[0], layers[1]), layers[2])
 
 
