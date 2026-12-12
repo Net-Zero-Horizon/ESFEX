@@ -209,7 +209,7 @@ def _is_limit_status(status_str: str) -> bool:
     return any(lim in status_str for lim in _LIMIT_STATUSES)
 
 
-def _accept_limit_incumbent(jl, model_var: str, status_str: str,
+def _accept_limit_incumbent(jl, model, status_str: str,
                             primal_status: str, what: str, advice: str) -> bool:
     """Accept the FEASIBLE point a solver holds when it stopped at a limit.
 
@@ -217,14 +217,16 @@ def _accept_limit_incumbent(jl, model_var: str, status_str: str,
     and the primal status is ``FEASIBLE_POINT`` (not ``INFEASIBLE_POINT``):
     the point is a valid plan or dispatch, only not proven optimal. Logs a
     WARNING with the objective, the solver's bound and the gap when the
-    solver gives them, then ``advice``. ``model_var`` is the Julia global
-    holding the model.
+    solver gives them, then ``advice``. ``model`` is the JuMP model, passed
+    to Julia as an argument: the bridge keeps no model in a global of
+    Julia's ``Main``, where it would stay alive, its solver's memory
+    included, after its adapter is gone.
     """
     if primal_status.split(".")[-1] != "FEASIBLE_POINT" or not _is_limit_status(status_str):
         return False
     try:
-        obj = float(jl.seval(f"objective_value({model_var})"))
-        bound = float(jl.seval(f"objective_bound({model_var})"))
+        obj = float(jl.seval("objective_value")(model))
+        bound = float(jl.seval("objective_bound")(model))
         if not np.isfinite(bound):
             raise ValueError("no bound")
         gap = abs(obj - bound) / (abs(obj) + 1e-9)
@@ -2401,11 +2403,8 @@ class PowerSystemAdapter:
         if self._jl_model is None:
             raise RuntimeError("Model not built. Call build_model() first.")
 
-        jl.seval("global _ps_model_export")
-        jl._ps_model_export = self._jl_model
-
         jl.seval("using JuMP")
-        jl.seval(f'write_to_file(_ps_model_export, "{filepath.replace(chr(92), "/")}")')
+        jl.seval("write_to_file")(self._jl_model, filepath.replace(chr(92), "/"))
 
         logger.debug(f"PowerSystem LP exported to: {filepath}")
 
@@ -2423,10 +2422,6 @@ class PowerSystemAdapter:
             raise RuntimeError("Model not built. Call build_model() first.")
 
         logger.debug("Solving Julia model...")
-
-        # Store model in Julia Main namespace for direct optimization
-        jl.seval("global _ps_model")
-        jl._ps_model = self._jl_model
 
         # Solve as the master is solved: a solve that ends NUMERICAL_ERROR,
         # SUBOPTIMAL or OTHER_ERROR is solved once more with the solver's
@@ -2529,7 +2524,8 @@ class PowerSystemAdapter:
         mistaken for a proven optimum; loosen ``solver.gap`` or raise
         ``solver.time_limit`` to close it. INFEASIBLE / UNBOUNDED stay failures.
         """
-        status = jl.seval("termination_status(_ps_model)")
+        model = self._jl_model
+        status = jl.seval("termination_status")(model)
         status_str = str(status)
         logger.info(f"Solve completed with status: {status_str}")
 
@@ -2538,17 +2534,17 @@ class PowerSystemAdapter:
         elif "DUAL_INFEASIBLE" in status_str or "UNBOUNDED" in status_str:
             return -2
         elif "INFEASIBLE" in status_str:
-            self._dump_iis_if_requested(jl, "_ps_model")
+            self._dump_iis_if_requested(jl, model)
             return -1
 
         try:
-            primal_status = str(jl.seval("primal_status(_ps_model)"))
+            primal_status = str(jl.seval("primal_status")(model))
         except Exception:
             primal_status = "NO_SOLUTION"
         if ("LOCALLY_SOLVED" in status_str
                 and primal_status.split(".")[-1] == "FEASIBLE_POINT"):
             try:
-                local_solver = str(jl.seval("solver_name(_ps_model)")) == "Ipopt"
+                local_solver = str(jl.seval("solver_name")(model)) == "Ipopt"
             except Exception:
                 local_solver = False
             if not local_solver:
@@ -2561,14 +2557,14 @@ class PowerSystemAdapter:
 
         # Accept a feasible incumbent found before a resource limit was hit.
         if _accept_limit_incumbent(
-            jl, "_ps_model", status_str, primal_status, "The dispatch solver",
+            jl, model, status_str, primal_status, "The dispatch solver",
             "loosen solver.gap or raise solver.time_limit to close the gap.",
         ):
             return 1
 
         # Diagnose anything else as a failure (no fallback, no acceptance)
         try:
-            dual_status = str(jl.seval("dual_status(_ps_model)"))
+            dual_status = str(jl.seval("dual_status")(model))
             logger.error(
                 f"Solver failed with non-optimal termination: {status_str}, "
                 f"primal={primal_status}, dual={dual_status}"
@@ -2577,7 +2573,7 @@ class PowerSystemAdapter:
             pass
         return 0
 
-    def _dump_iis_if_requested(self, jl, model_var: str) -> None:
+    def _dump_iis_if_requested(self, jl, model) -> None:
         """Compute Gurobi IIS for an infeasible JuMP model and log constraints.
 
         Triggered when env ``ESFEX_DUMP_IIS=1`` is set. Only runs once per
@@ -2595,32 +2591,31 @@ class PowerSystemAdapter:
             out_dir = os.environ.get("ESFEX_IIS_DIR", "/tmp")
             os.makedirs(out_dir, exist_ok=True)
             lp_path = os.path.join(out_dir, f"esfex_infeasible_{ts}.lp")
-            jl.seval(f'write_to_file({model_var}, "{lp_path}")')
+            jl.seval("write_to_file")(model, lp_path)
             logger.error(f"Infeasible LP written to: {lp_path}")
-            jl.seval(f"compute_conflict!({model_var})")
-            jl.seval(f"""
-                _conf_cons = String[]
-                for (F, S) in list_of_constraint_types({model_var})
-                    for c in all_constraints({model_var}, F, S)
-                        st = MOI.get({model_var}, MOI.ConstraintConflictStatus(), c)
-                        if st == MOI.IN_CONFLICT
-                            push!(_conf_cons, JuMP.name(c))
+            jl.seval("compute_conflict!")(model)
+            conflict = [str(nm) for nm in jl.seval("""
+                m -> begin
+                    found = String[]
+                    for (F, S) in list_of_constraint_types(m)
+                        for c in all_constraints(m, F, S)
+                            st = MOI.get(m, MOI.ConstraintConflictStatus(), c)
+                            st == MOI.IN_CONFLICT && push!(found, JuMP.name(c))
                         end
                     end
+                    found
                 end
-            """)
-            n_conf = int(jl.seval("length(_conf_cons)"))
+            """)(model)]
+            n_conf = len(conflict)
             logger.error(f"IIS contains {n_conf} constraints in conflict")
             if n_conf > 0:
-                limit = min(n_conf, 80)
-                names = jl.seval(f"_conf_cons[1:{limit}]")
                 logger.error("Sample IIS constraints:")
-                for nm in names:
+                for nm in conflict[:80]:
                     logger.error(f"  IIS: {nm}")
                 iis_path = os.path.join(out_dir, f"esfex_iis_{ts}.txt")
                 with open(iis_path, "w") as fh:
-                    for nm in jl.seval("_conf_cons"):
-                        fh.write(str(nm) + "\n")
+                    for nm in conflict:
+                        fh.write(nm + "\n")
                 logger.error(f"Full IIS constraint list written to: {iis_path}")
             self.__class__._iis_already_dumped = True
         except Exception as e:
@@ -2741,8 +2736,7 @@ class PowerSystemAdapter:
         if self._jl_model is None:
             return float("nan")
 
-        jl._ps_model = self._jl_model
-        return float(jl.seval("objective_value(_ps_model)"))
+        return float(jl.seval("objective_value")(self._jl_model))
 
 
 def _master_co2_budget_groups(sys, ESFEX):
@@ -3897,11 +3891,8 @@ class MasterProblemAdapter:
         if self._jl_model is None:
             raise RuntimeError("Model not built. Call build_model() first.")
 
-        jl.seval("global _mp_model_export")
-        jl._mp_model_export = self._jl_model
-
         jl.seval("using JuMP")
-        jl.seval(f'write_to_file(_mp_model_export, "{filepath.replace(chr(92), "/")}")')
+        jl.seval("write_to_file")(self._jl_model, filepath.replace(chr(92), "/"))
 
         logger.debug(f"MasterProblem LP exported to: {filepath}")
 
@@ -4114,26 +4105,26 @@ class MasterProblemAdapter:
 
         logger.debug("Solving MasterProblem...")
 
-        jl.seval("global _mp_model")
-        jl._mp_model = self._jl_model
-
+        # The model goes to Julia as an argument, never through a global of
+        # Main: a global kept the solved master, its solver's memory
+        # included, alive for the whole dispatch that follows
+        model = self._jl_model
         jl.seval("using JuMP")
         # Solver output from config, through MOI.Silent: every solver has it,
         # while a raw parameter name ("output_flag") is HiGHS's own and GLPK
         # rejects it
-        jl.seval("unset_silent(_mp_model)" if self._solver.verbose
-                 else "set_silent(_mp_model)")
+        jl.seval("unset_silent" if self._solver.verbose else "set_silent")(model)
         logger.debug(f"Solver verbose={self._solver.verbose}, calling optimize!...")
         # NUMERICAL_ERROR: one more solve with the solver's retry parameters
-        jl.seval("ESFEX.optimize_master!(_mp_model)")
+        jl.seval("ESFEX.optimize_master!")(model)
         self.loss_repair = loss_repair_bounds(self._jl_model)
         log_loss_repair_bounds("Master problem", self.loss_repair)
 
-        status = jl.seval("termination_status(_mp_model)")
+        status = jl.seval("termination_status")(model)
         status_str = str(status)
         self._last_status = status_str
 
-        primal_status = str(jl.seval("primal_status(_mp_model)"))
+        primal_status = str(jl.seval("primal_status")(model))
         logger.info(f"MasterProblem termination: {status_str}, primal: {primal_status}")
 
         if "INFEASIBLE" in status_str:
@@ -4144,10 +4135,10 @@ class MasterProblemAdapter:
         # A plan the solver holds when it stopped at a limit (time,
         # iterations…) is feasible: use it, as the dispatch does
         accepted = "OPTIMAL" in status_str or _accept_limit_incumbent(
-            jl, "_mp_model", status_str, primal_status, "The master problem solver",
+            jl, model, status_str, primal_status, "The master problem solver",
             "raise solver.time_limit (or loosen solver.gap) to close the gap.")
         if accepted:
-            obj_val = float(jl.seval("objective_value(_mp_model)"))
+            obj_val = float(jl.seval("objective_value")(model))
             logger.info(f"MasterProblem objective value: {obj_val:,.2f}")
             ESFEX = get_esfex_module()
             jl_result = None
@@ -4673,8 +4664,7 @@ class MasterProblemAdapter:
         if self._jl_model is None:
             return float("nan")
 
-        jl._mp_model = self._jl_model
-        return float(jl.seval("objective_value(_mp_model)"))
+        return float(jl.seval("objective_value")(self._jl_model))
 
     def get_re_targets(self) -> Dict[int, float]:
         """Get RE penetration targets by year index."""
@@ -5034,19 +5024,9 @@ class ElectrolyzerAdapter:
         self._jl_config = self._create_julia_config()
 
         # Build variables
-        jl = get_julia()
-        jl._e_model = model
-        jl._e_config = self._jl_config
-        jl._e_num_nodes = self.num_nodes
-        jl._e_num_hours = self.num_hours
-        jl._e_var_prefix = self.var_prefix
-
-        self._jl_vars = jl.seval("""
-        build_electrolyzer_variables!(
-            _e_model, _e_config, _e_num_nodes, _e_num_hours;
-            var_prefix=_e_var_prefix
-        )
-        """)
+        self._jl_vars = jl.seval("build_electrolyzer_variables!")(
+            model, self._jl_config, self.num_nodes, self.num_hours,
+            var_prefix=self.var_prefix)
 
         return self._jl_vars
 
@@ -5058,17 +5038,8 @@ class ElectrolyzerAdapter:
         if self._jl_model is None or self._jl_vars is None:
             raise RuntimeError("Variables not created. Call create_variables() first.")
 
-        jl._e_model = self._jl_model
-        jl._e_vars = self._jl_vars
-        jl._e_config = self._jl_config
-        jl._e_num_nodes = self.num_nodes
-        jl._e_num_hours = self.num_hours
-
-        jl.seval("""
-        add_electrolyzer_constraints!(
-            _e_model, _e_vars, _e_config, _e_num_nodes, _e_num_hours
-        )
-        """)
+        jl.seval("add_electrolyzer_constraints!")(
+            self._jl_model, self._jl_vars, self._jl_config, self.num_nodes, self.num_hours)
 
     def get_objective_terms(self) -> Any:
         """Get objective function terms from the electrolyzer model."""
@@ -5621,71 +5592,74 @@ class PrimaryEnergyAdapter:
         if power_system._jl_vars is None:
             raise RuntimeError("PowerSystem variables not created.")
 
-        # Add coupling constraints
-        jl._pe_model = self._jl_model
-        jl._pe_vars = self._jl_vars
-        jl._ps_vars = power_system._jl_vars
-        jl._pe_input = self._jl_input
+        try:
+            # Add coupling constraints
+            jl._pe_model = self._jl_model
+            jl._pe_vars = self._jl_vars
+            jl._ps_vars = power_system._jl_vars
+            jl._pe_input = self._jl_input
 
-        # Get temporal resolution for correct energy-to-fuel conversion.
-        # When resolution_hours > 1, gen_output (MW) × resolution_hours = MWh per timestep.
-        res_hours = 1.0
-        if hasattr(power_system, 'esfex_config') and power_system.esfex_config:
-            temporal = getattr(power_system.esfex_config, 'temporal', None)
-            if temporal:
-                res_hours = float(getattr(temporal, 'resolution_hours', 1))
-        jl._pe_resolution_hours = res_hours
+            # Get temporal resolution for correct energy-to-fuel conversion.
+            # When resolution_hours > 1, gen_output (MW) × resolution_hours = MWh per timestep.
+            res_hours = 1.0
+            if hasattr(power_system, 'esfex_config') and power_system.esfex_config:
+                temporal = getattr(power_system.esfex_config, 'temporal', None)
+                if temporal:
+                    res_hours = float(getattr(temporal, 'resolution_hours', 1))
+            jl._pe_resolution_hours = res_hours
 
-        # Pass bus_to_node mapping so PE (node-indexed) can couple
-        # with PS (bus-indexed) when num_buses > num_nodes, and the
-        # electrolyzers whose hydrogen fills the Hydrogen tank.
-        if power_system._jl_input is not None:
-            jl._ps_input = power_system._jl_input
+            # Pass bus_to_node mapping so PE (node-indexed) can couple
+            # with PS (bus-indexed) when num_buses > num_nodes, and the
+            # electrolyzers whose hydrogen fills the Hydrogen tank.
+            if power_system._jl_input is not None:
+                jl._ps_input = power_system._jl_input
+                jl.seval("""
+                couple_primary_energy_to_power_system!(
+                    _pe_model, _pe_vars, _ps_vars, _pe_input;
+                    bus_to_node = _ps_input.network.bus_to_node,
+                    resolution_hours = _pe_resolution_hours,
+                    generators = _ps_input.generators,
+                    electrolyzers = _ps_input.electrolyzers
+                )
+                """)
+            else:
+                jl.seval("""
+                couple_primary_energy_to_power_system!(
+                    _pe_model, _pe_vars, _ps_vars, _pe_input;
+                    resolution_hours = _pe_resolution_hours
+                )
+                """)
+
+            # get_objective_terms returns a Dict so each PE sub-cost is both summed
+            # into the objective AND merged into model.ext[:cost_expressions]; the
+            # merge is what makes PE appear in the granular breakdown rather than
+            # only inside `total`.
+            pe_cost_terms = self.get_objective_terms()
+            jl._pe_costs_dict = pe_cost_terms
+            jl._ps_model = self._jl_model
+            # In a `let`: at top level the objective and @objective's
+            # temporaries became globals of Main, new ones every window, each
+            # holding its window's model (0.3 GB a window on Cuba: a year of
+            # rolling horizon ran out of memory)
+            jl.seval("using JuMP")
             jl.seval("""
-            couple_primary_energy_to_power_system!(
-                _pe_model, _pe_vars, _ps_vars, _pe_input;
-                bus_to_node = _ps_input.network.bus_to_node,
-                resolution_hours = _pe_resolution_hours,
-                generators = _ps_input.generators,
-                electrolyzers = _ps_input.electrolyzers
-            )
-            """)
-        else:
-            jl.seval("""
-            couple_primary_energy_to_power_system!(
-                _pe_model, _pe_vars, _ps_vars, _pe_input;
-                resolution_hours = _pe_resolution_hours
-            )
-            """)
-
-        # get_objective_terms returns a Dict so each PE sub-cost is both summed
-        # into the objective AND merged into model.ext[:cost_expressions]; the
-        # merge is what makes PE appear in the granular breakdown rather than
-        # only inside `total`.
-        pe_cost_terms = self.get_objective_terms()
-        jl._pe_costs_dict = pe_cost_terms
-        jl._ps_model = self._jl_model
-        # In a `let`: at top level the objective and @objective's
-        # temporaries became globals of Main, new ones every window, each
-        # holding its window's model (0.3 GB a window on Cuba: a year of
-        # rolling horizon ran out of memory)
-        jl.seval("using JuMP")
-        jl.seval("""
-        let pe_sum = isempty(_pe_costs_dict) ? JuMP.AffExpr(0.0) : sum(values(_pe_costs_dict))
-            current_obj = JuMP.objective_function(_ps_model)
-            JuMP.@objective(_ps_model, Min, current_obj + pe_sum)
-            if haskey(_ps_model.ext, :cost_expressions)
-                for (k, v) in _pe_costs_dict
-                    _ps_model.ext[:cost_expressions][k] = v
+            let pe_sum = isempty(_pe_costs_dict) ? JuMP.AffExpr(0.0) : sum(values(_pe_costs_dict))
+                current_obj = JuMP.objective_function(_ps_model)
+                JuMP.@objective(_ps_model, Min, current_obj + pe_sum)
+                if haskey(_ps_model.ext, :cost_expressions)
+                    for (k, v) in _pe_costs_dict
+                        _ps_model.ext[:cost_expressions][k] = v
+                    end
                 end
             end
-        end
-        """)
-        # The window's model is no longer needed from Main
-        jl.seval("global _pe_model = nothing; global _ps_model = nothing; "
-                 "global _pe_vars = nothing; global _ps_vars = nothing; "
-                 "global _pe_input = nothing; global _ps_input = nothing; "
-                 "global _pe_costs_dict = nothing")
+            """)
+        finally:
+            # The window's model is no longer needed from Main, where a
+            # global would keep it alive (also when the coupling fails)
+            jl.seval("global _pe_model = nothing; global _ps_model = nothing; "
+                     "global _pe_vars = nothing; global _ps_vars = nothing; "
+                     "global _pe_input = nothing; global _ps_input = nothing; "
+                     "global _pe_costs_dict = nothing")
 
         logger.debug("PrimaryEnergy integrated with PowerSystem")
 
