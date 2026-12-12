@@ -292,6 +292,9 @@ def post_simulation(
     """Called after all years are complete and HDF5 is finalized.
 
     Use this for final report generation, cleanup, or cross-year analysis.
+    *results* is what ``run()`` returns: each year's totals and decisions.
+    The hourly results are in *hdf5_path*; ``post_year`` gets each year
+    whole.
     """
 ```
 

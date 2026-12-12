@@ -85,7 +85,7 @@ def test_electrolyzer_outage_stops_it(tmp_path):
         sysc, simulation_mode="economic_dispatch",
         temporal=TemporalConfig(resolution_hours=24, rolling_horizon_hours=720,
                                 overlap_hours=0))
-    res = Orchestrator(cfg, output_dir=tmp_path / "out").run(years=1)[0]
+    res = Orchestrator(cfg, output_dir=tmp_path / "out").run(years=1, keep_arrays=True)[0]
     b = res.electrolyzer_power[1, 0]
     assert b[:2] == pytest.approx([3.0, 3.0], abs=1e-5)
     assert b[2:4] == pytest.approx([0.0, 0.0], abs=1e-5)

@@ -3,7 +3,7 @@
 A model the bridge parked in a global of Julia's ``Main`` (``jl._mp_model =
 model``, to call JuMP on it by name) stayed alive after its adapter was
 gone, with its solver's memory: the solved master of a development run
-through the whole dispatch that follows (half of the process's memory after
+through the whole dispatch that follows (nine tenths of Julia's heap after
 a 6-year master of a 136-bus system).
 """
 

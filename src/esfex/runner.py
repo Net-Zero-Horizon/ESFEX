@@ -16,7 +16,7 @@ import math
 import os
 import time
 from copy import deepcopy
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -641,6 +641,30 @@ class YearResults:
     dispatch_loss_repair: Optional[dict] = None
     # Granular cost decomposition (accumulated from operational windows)
     cost_breakdown: Optional[dict] = None
+    # The results file the year is written to, and whether the hourly
+    # results above were dropped once it was (run() without keep_arrays)
+    results_file: Optional[str] = None
+    arrays_released: bool = False
+
+    def release_arrays(self) -> None:
+        """Drop the year's hourly results, which ``results_file`` holds.
+        The scalars stay, and of the other fields the decisions and totals
+        of ``YEAR_TOTALS``; a released field reads ``None``, as one the run
+        never had."""
+        for f in fields(self):
+            value = getattr(self, f.name)
+            if f.name in YEAR_TOTALS or value is None \
+                    or isinstance(value, (bool, int, float, str, np.generic)):
+                continue
+            setattr(self, f.name, None)
+        self.arrays_released = True
+
+
+# Fields of ``YearResults`` that are not scalars and stay when a year's
+# hourly results are released: the master's decisions for the year, its
+# cost terms and its line-loss repair bounds
+YEAR_TOTALS = frozenset({"investments", "retirements", "cost_breakdown",
+                         "master_loss_repair", "dispatch_loss_repair"})
 
 
 
@@ -2203,6 +2227,7 @@ class Orchestrator:
         dispatch_years: Optional[Iterable[int]] = None,
         resume_from: Optional[Union[str, Path]] = None,
         force_resume: bool = False,
+        keep_arrays: bool = False,
     ) -> list[YearResults]:
         """
         Run the full simulation.
@@ -2238,10 +2263,17 @@ class Orchestrator:
             force_resume: Resume although the case, its input files or the
                 ESFEX version changed since the checkpoint was written (each
                 difference is logged as a warning).
+            keep_arrays: Keep the hourly results of every dispatched year in
+                the returned list. Default: a year's hourly results are
+                dropped once the year is in the results file
+                (``YearResults.release_arrays``), so the memory of a run
+                does not grow with its years; they are read from the file
+                (``YearResults.results_file``).
 
         Returns:
             List of YearResults for each simulated year (resumed: the years
-            this call solved)
+            this call solved): each year's totals and decisions, and with
+            *keep_arrays* its hourly results too
 
         Raises:
             RunAbortedError: the master problem (development mode) found no
@@ -2275,7 +2307,8 @@ class Orchestrator:
                         resume_from, years, start_year, force_resume)
                     collector.merge(self.resume_plan.doc.get("warnings"))
                 return self._run(years=years, start_year=start_year,
-                                 master_only=master_only, dispatch_years=dispatch_years)
+                                 master_only=master_only, dispatch_years=dispatch_years,
+                                 keep_arrays=keep_arrays)
             finally:
                 self._finish_warnings(collector)
 
@@ -2320,6 +2353,7 @@ class Orchestrator:
         start_year: Optional[int] = None,
         master_only: bool = False,
         dispatch_years: Optional[Iterable[int]] = None,
+        keep_arrays: bool = False,
     ) -> list[YearResults]:
         """Body of :meth:`run`."""
         if master_only and self.config.simulation_mode != "development":
@@ -2906,6 +2940,7 @@ class Orchestrator:
                     year_result.retirements = master_retirements.get(year, {})
                     year_result.master_re_target = year_re_target
                     year_result.master_loss_repair = self._master_loss_repair.get(year)
+                    year_result.results_file = str(hdf5_path)
 
                     self.results.append(year_result)
 
@@ -2944,6 +2979,10 @@ class Orchestrator:
                         f"gen={year_result.total_generation:,.0f}MWh | "
                         f"shed={year_result.load_shed:.1f}MWh"
                     )
+                    # The year is in the results file and nothing in the run
+                    # reads it again: only its totals and decisions stay
+                    if not keep_arrays:
+                        year_result.release_arrays()
                 except Exception as e:
                     logger.error(f"Year {year} failed: {e}", exc_info=True)
                     progress.stop()

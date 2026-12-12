@@ -49,7 +49,7 @@ def test_line_losses_reach_the_results_and_hdf5(tmp_path):
         sysc, simulation_mode="economic_dispatch",
         temporal=TemporalConfig(resolution_hours=24, rolling_horizon_hours=720, overlap_hours=0))
     out = tmp_path / "out"
-    res = Orchestrator(cfg, output_dir=out).run(years=1)[0]
+    res = Orchestrator(cfg, output_dir=out).run(years=1, keep_arrays=True)[0]
     tres = 24.0
 
     # [node x step]: the line's loss split half and half over its two ends

@@ -151,7 +151,7 @@ def _plan_and_dispatch(tmp_path, buses, lines, transformers):
         system, simulation_mode="development",
         temporal=TemporalConfig(resolution_hours=24, rolling_horizon_hours=720, overlap_hours=0))
     orch = Orchestrator(cfg, output_dir=tmp_path / "out")
-    return orch, orch.run(years=1)[0]
+    return orch, orch.run(years=1, keep_arrays=True)[0]
 
 
 def _bus(bus_id, kv, demand_fraction=0.0):

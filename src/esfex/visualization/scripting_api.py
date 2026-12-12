@@ -7,7 +7,8 @@ write scripts like::
 
     cfg = esfex.load_config("my_system.yaml")
     results = esfex.run(cfg, output_dir="results/")
-    esfex.plot.generation_mix(results, 2025)
+    hourly = esfex.load_results(results[0].results_file)
+    esfex.plot.generation_mix(hourly, 2025)
 """
 
 from __future__ import annotations
@@ -857,6 +858,7 @@ class ESFEXAPI:
         output_dir: Union[str, Path] = "results",
         years: int | None = None,
         start_year: int | None = None,
+        keep_arrays: bool = False,
     ):
         """Run a full ESFEX simulation (master + operational dispatch).
 
@@ -871,11 +873,20 @@ class ESFEXAPI:
         start_year : int, optional
             Label of the first simulated year (default: the year of
             ``date_start``).
+        keep_arrays : bool
+            Keep every year's hourly results (``gen_output``, ``prices``,
+            ...) in the returned objects. Default: they are dropped once
+            the year is written to the results file, so memory does not
+            grow with the years, and are read from it
+            (``esfex.load_results``).
 
         Returns
         -------
         list[YearResults]
-            One result object per simulated year.
+            One result object per simulated year: its totals and decisions
+            (``objective``, ``re_penetration``, ``emissions``,
+            ``load_shed``, ``investments``, ``cost_breakdown``, ...) and
+            ``results_file``, the HDF5 file that holds its hourly results.
 
         Raises
         ------
@@ -889,6 +900,7 @@ class ESFEXAPI:
         >>> results = esfex.run(cfg, "output/", years=5)
         >>> for yr in results:
         ...     print(f"{yr.year}: obj={yr.objective:.0f}, RE={yr.re_penetration:.1%}")
+        >>> hourly = esfex.load_results(results[0].results_file, years=[results[0].year])
         """
         from esfex.config.loader import load_config
         from esfex.runner import Orchestrator
@@ -902,7 +914,7 @@ class ESFEXAPI:
         orch = Orchestrator(
             config, output_dir=Path(output_dir), config_path=config_path,
         )
-        return orch.run(years=years, start_year=start_year)
+        return orch.run(years=years, start_year=start_year, keep_arrays=keep_arrays)
 
     # ── Individual solvers ────────────────────────────────────
 
@@ -1031,7 +1043,9 @@ class ESFEXAPI:
         orch = Orchestrator(config, output_dir=Path(output_dir), config_path=config_path)
         # The horizon starts at the data's first year, so year Y keeps its
         # own data block and outage base year; only Y is dispatched.
-        results = orch.run(years=year - first_year + 1, dispatch_years=[year])
+        # One year: its hourly results are what the caller asked for
+        results = orch.run(years=year - first_year + 1, dispatch_years=[year],
+                           keep_arrays=True)
         if not results:
             raise RuntimeError(
                 f"Dispatch failed; see the log in {Path(output_dir) / 'logs'}")

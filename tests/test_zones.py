@@ -1698,7 +1698,7 @@ def test_zone_capacity_reaches_the_demand(tmp_path):
         sysc, simulation_mode="development",
         temporal=TemporalConfig(resolution_hours=24, rolling_horizon_hours=720, overlap_hours=0))
     orch = Orchestrator(cfg, output_dir=tmp_path / "out")
-    r = orch.run(years=1)[0]
+    r = orch.run(years=1, keep_arrays=True)[0]
 
     zn = orch._zone_mappings[0].virtual_node_idx
     built = r.investments.get(f"tech_investment_power_0_{zn}", 0.0)

@@ -97,7 +97,7 @@ def test_runs_one_year(tmp_path):
     assert results[0].feasible
 ```
 
-`Orchestrator.run()` takes `years` and `start_year`. Other model tests include `test_power_system_parity.py`, `test_master_problem.py`, `test_stochastic_master.py`, `test_battery_soc_carryover.py`, `test_zones.py` and `test_network_reduction.py`.
+`Orchestrator.run()` takes `years` and `start_year`, and returns each year's totals; a test that reads hourly arrays from the returned results passes `keep_arrays=True`. Other model tests include `test_power_system_parity.py`, `test_master_problem.py`, `test_stochastic_master.py`, `test_battery_soc_carryover.py`, `test_zones.py` and `test_network_reduction.py`.
 
 ### GUI Tests
 

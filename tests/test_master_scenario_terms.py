@@ -216,7 +216,7 @@ def _converter_run(tmp_path, tag, scenarios=None):
         sysc, simulation_mode="development", temporal=_TEMPORAL,
         master_problem=MasterProblemConfig(stochastic=bool(scenarios)))
     orch = Orchestrator(cfg, output_dir=tmp_path / tag)
-    res = orch.run(years=1)[0]
+    res = orch.run(years=1, keep_arrays=True)[0]
     return (res.investments.get("converter_investment_acdc_0", 0.0),
             float(np.nansum(res.load_shed_array)))
 
