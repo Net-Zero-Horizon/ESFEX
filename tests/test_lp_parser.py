@@ -160,14 +160,6 @@ class TestGetObjectiveGroups:
         groups = m.get_objective_groups()
         assert "op_load_shedding" in groups
 
-    def test_op_fre_penalty_group(self):
-        names = ["op_fre_loss_y1_d1_n0"]
-        idx = {n: i for i, n in enumerate(names)}
-        m = LPModel(variable_names=names, variable_index=idx,
-                     c=np.array([600.0]))
-        groups = m.get_objective_groups()
-        assert "op_fre_penalty" in groups
-
     def test_zero_coeff_skipped(self):
         names = ["tech_inv_y1_t0_n1"]
         idx = {n: i for i, n in enumerate(names)}
@@ -180,18 +172,16 @@ class TestGetObjectiveGroups:
             "tech_inv_y1_t0_n0",
             "bat_tech_pow_inv_y1_bt0_n0",
             "op_ll_y1_d1_n0",
-            "op_fre_loss_y1_d1_n0",
             "unrelated_var",
         ]
         idx = {n: i for i, n in enumerate(names)}
-        c = np.array([10.0, 20.0, 30.0, 40.0, 50.0])
+        c = np.array([10.0, 20.0, 30.0, 50.0])
         m = LPModel(variable_names=names, variable_index=idx, c=c)
         groups = m.get_objective_groups()
-        assert len(groups) == 4
+        assert len(groups) == 3
         assert "inv_tech_0" in groups
         assert "inv_bat_pow_0" in groups
         assert "op_load_shedding" in groups
-        assert "op_fre_penalty" in groups
 
     def test_multiple_technologies(self):
         names = ["tech_inv_y1_t0_n0", "tech_inv_y1_t1_n0", "tech_inv_y2_t1_n1"]

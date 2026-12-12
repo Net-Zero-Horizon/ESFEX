@@ -39,7 +39,7 @@ end
 # Containers of PowerSystemVariables whose last index is the step.
 const _STEP_INDEXED_PS_FIELDS = (
     :gen_output, :gen_status, :gen_startup, :gen_shutdown,
-    :curtailment, :fre_penetration_loss,
+    :curtailment,
     :bat_charge, :bat_discharge, :bat_soc, :bat_charge_status, :soc_violation, :bat_spillage,
     :power_flow_by_line, :transfer_margin,
     :reserve_static, :reserve_dynamic, :reserve_static_loss, :reserve_dynamic_loss,

@@ -57,7 +57,6 @@ class LPModel:
         - bat_tech_pow_inv_y*_btN_* -> "inv_bat_pow_N"
         - bat_tech_cap_inv_y*_btN_* -> "inv_bat_cap_N"
         - op_ll_*                   -> "op_load_shedding"
-        - op_fre_loss_*             -> "op_fre_penalty"
         """
         groups: dict[str, list[int]] = {}
         tech_inv_re = re.compile(r"tech_inv_y\d+_t(\d+)_")
@@ -65,7 +64,6 @@ class LPModel:
         bat_tech_pow_re = re.compile(r"bat_tech_pow_inv_y\d+_bt(\d+)_")
         bat_tech_cap_re = re.compile(r"bat_tech_cap_inv_y\d+_bt(\d+)_")
         op_ll_re = re.compile(r"op_ll_")
-        op_fre_re = re.compile(r"op_fre_loss_")
 
         for idx, name in enumerate(self.variable_names):
             if abs(self.c[idx]) < 1e-15:
@@ -93,10 +91,6 @@ class LPModel:
 
             if op_ll_re.match(name):
                 groups.setdefault("op_load_shedding", []).append(idx)
-                continue
-
-            if op_fre_re.match(name):
-                groups.setdefault("op_fre_penalty", []).append(idx)
                 continue
 
         return groups

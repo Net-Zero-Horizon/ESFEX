@@ -84,6 +84,18 @@ Per-release notes are also published on the
 
 ### Changed
 
+- **The master's days and the dispatch create no variable that is in no
+  constraint.** Each representative day of the master, and each Benders
+  subproblem, created a status variable per unit, bus and step, fixed at 1,
+  and an RE shortfall slack per node and step with its price. Neither was
+  in a constraint: a day commits units with its own variables, and the
+  master's RE target is annual, with its own slack. A dispatch without an
+  RE target created the slack per node and step too. They were 24 % of the
+  columns of a one-year master of a 136-bus system and 6 % of those of its
+  dispatch windows; they are no longer created. The optimum is the same,
+  and the solver's presolve already dropped them, so what is saved is the
+  building of the model, not its solve. The sensitivity module's objective
+  group `op_fre_penalty` went with the slack.
 - **A run keeps one year's hourly results in memory, not every year's:
   `run()` returns each year's totals and decisions.** Each dispatched year
   is written to the results file as it ends and the run does not read it
@@ -437,6 +449,17 @@ Per-release notes are also published on the
 
 ### Fixed
 
+- **A rolling window counts its share of an RE target's shortfall.** The
+  dispatch's RE target is one constraint over the window, and its slack was
+  a variable per node and step. Nothing told those variables apart, so the
+  solver left the whole shortfall of the window in one step, and a window
+  with an overlap counted all of the shortfall's cost when it kept that
+  step and none when it did not: the `fre_penetration_cost` of a year whose
+  dispatch missed its target depended on where the solver left the slack.
+  The slack is one variable now, the MWh the window is short
+  (`re_target_shortfall`), as the master's annual shortfall and the CO2
+  budget's violation, and the steps a window keeps carry `keep / hours` of
+  its cost. The window's optimum does not change.
 - **A master that HiGHS's interior point leaves undecided is solved by the
   simplex.** A HiGHS monolithic master whose configuration sets no LP
   method runs interior point without crossover. On small masters whose

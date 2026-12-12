@@ -307,8 +307,11 @@ function build_variables!(model, input::PowerSystemInput)
     curtailment = curtailment_variables(model, input.generators, gens_at_bus, b2n,
                                         n_node, hours, "curtailment")
 
-    # FRE penetration loss slack (node × hour) - for RE penetration constraint
-    @variable(model, fre_penetration_loss[1:n_node, 1:hours] >= 0)
+    # RE target shortfall (MWh over the window): the slack of the one RE
+    # target row (`add_renewable_constraint!`), so one variable, and none
+    # without a target
+    re_target_shortfall = input.re_penetration_target > 0 ?
+        @variable(model, lower_bound = 0, base_name = "re_target_shortfall") : nothing
 
 
     # Generator status and startup variables — SparseAxisArray
@@ -562,12 +565,13 @@ function build_variables!(model, input::PowerSystemInput)
 
     return PowerSystemVariables(
         gen_output, gen_status, gen_startup, gen_shutdown,
-        curtailment, fre_penetration_loss,
+        curtailment,
         bat_charge, bat_discharge, bat_soc,
         pair_lines,
         reserve_static, reserve_dynamic, reserve_static_loss, reserve_dynamic_loss,
         load_shed,
         buses_of_gen, gens_at_bus, buses_of_bat, bats_at_bus;
+        re_target_shortfall = re_target_shortfall,
         co2_emissions = co2_emissions,
         bat_charge_status = bat_charge_status,
         soc_violation = soc_violation,
@@ -816,28 +820,26 @@ function build_objective!(model, vars::PowerSystemVariables, input::PowerSystemI
     end
 
     # ==========================================================================
-    # FRE Penetration Loss Penalty
-    # Penalizes the slack on the RE-penetration target so the dispatch has an
-    # incentive to use available renewable energy. Charged at the configured
-    # per-MWh penalty; temporal_resolution_hours is applied globally in the
-    # objective, so penalty × Σslack × tres recovers the true $/MWh energy cost.
+    # RE Target Shortfall Penalty
+    # The slack of the RE target row (`add_renewable_constraint!`), charged
+    # at the configured per-MWh penalty (as the master charges its own).
     # ==========================================================================
-    # Use config-based FRE penalty or fallback to a safe default (100 $/MWh).
-    # Avoid fallback formula lolp*hours*100 which yields 1e9 when lolp=10M, causing
-    # numerical instability in the simplex solver (dual ratio test failure).
-    fre_penalty = if input.fre_penetration_penalty > 0
-        input.fre_penetration_penalty
-    else
-        @warn "fre_penetration_penalty not configured, using default 100 \$/MWh"
-        100.0
+    # The shortfall is in MWh over the window, not per step, but this cost
+    # sits with the energy costs that are multiplied by the step length:
+    # divide it back out (as the CO2 budget violation below).
+    fre_penetration_cost = AffExpr(0.0)
+    if vars.re_target_shortfall !== nothing
+        # The configured penalty, or 100 $/MWh (a penalty derived from the
+        # price of unserved load reached 1e9 and broke the simplex)
+        fre_penalty = if input.fre_penetration_penalty > 0
+            input.fre_penetration_penalty
+        else
+            @warn "fre_penetration_penalty not configured, using default 100 \$/MWh"
+            100.0
+        end
+        add_to_expression!(fre_penetration_cost,
+            fre_penalty / temporal_resolution_hours, vars.re_target_shortfall)
     end
-    # fre_penetration_loss is the RE-target slack (MW); see the
-    # re_penetration_target constraint. Charged at the plain per-MWh penalty
-    # (matches the master problem's convention).
-    fre_penetration_cost = @expression(model,
-        fre_penalty *
-        sum(vars.fre_penetration_loss[n, t] for n in 1:n_node, t in 1:hours)
-    )
 
     # ==========================================================================
     # SOC Violation Penalty
@@ -2730,14 +2732,18 @@ end
 
 Add renewable energy penetration target constraint — CUMULATIVE SYSTEM-WIDE.
 
-  total_RE + FRE_loss >= target * total_generation
+  total_RE + shortfall >= target * total_generation
 
 The RE share is renewable generation over total generation
 (`is_renewable_unit`, as every RE share of the model): at a 100 % target no
 fossil unit runs. Battery discharge is neither: batteries may charge from
 fossil sources, so crediting discharge would let storage game the target.
-FRE_loss is a penalised slack so the target can never make the LP
-infeasible.
+The shortfall (`vars.re_target_shortfall`, MWh over the window) is a
+penalised slack so the target can never make the LP infeasible: one
+variable for the one row, as the master's and as the CO2 budget's. A slack
+per node and step in this one row left the solver free to place the
+shortfall in any step, so a rolling window counted all of it or none of it
+by the step it fell in.
 """
 function add_renewable_constraint!(model, vars::PowerSystemVariables, input)
     # Skip if no RE target set
@@ -2766,15 +2772,8 @@ function add_renewable_constraint!(model, vars::PowerSystemVariables, input)
     # NOTE: Battery discharge does NOT count toward RE — batteries may charge
     # from fossil sources, so counting discharge as RE would game the constraint.
 
-    # Total FRE penetration loss (slack, system-wide) — node-level
-    n_node = input.network.num_nodes
-    total_fre_loss = AffExpr(0.0)
-    for n in 1:n_node, t in 1:hours
-        add_to_expression!(total_fre_loss, tres, vars.fre_penetration_loss[n, t])
-    end
-
     @constraint(model,
-        total_re + total_fre_loss >= input.re_penetration_target * total_gen,
+        total_re + vars.re_target_shortfall >= input.re_penetration_target * total_gen,
         base_name = "re_penetration_target")
 end
 
