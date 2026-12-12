@@ -3918,7 +3918,8 @@ class Orchestrator:
 
         Args:
             arr: Array with a bus dimension (2D: [bus, hours] or 3D: [gen/bat, bus, hours])
-            method: 'sum' for quantities, 'max' for status variables
+            method: 'sum' for quantities; 'max' for the largest value among
+                a node's buses (prices, angles), which may be negative
 
         Returns:
             Array with bus dimension replaced by node dimension, or arr unchanged
@@ -3936,10 +3937,14 @@ class Orchestrator:
             if arr.shape[0] != n_bus:
                 return arr
             result = np.zeros((n_nodes, arr.shape[1]), dtype=arr.dtype)
+            seen = np.zeros(n_nodes, dtype=bool)
             for b in range(n_bus):
                 ni = b2n[b]
                 if method == "max":
-                    result[ni] = np.maximum(result[ni], arr[b])
+                    # The first bus sets the node's value: a maximum started
+                    # at zero would lose every negative price or angle
+                    result[ni] = np.maximum(result[ni], arr[b]) if seen[ni] else arr[b]
+                    seen[ni] = True
                 else:
                     result[ni] += arr[b]
         elif arr.ndim == 3:
@@ -3947,10 +3952,13 @@ class Orchestrator:
             if arr.shape[1] != n_bus:
                 return arr
             result = np.zeros((arr.shape[0], n_nodes, arr.shape[2]), dtype=arr.dtype)
+            seen = np.zeros(n_nodes, dtype=bool)
             for b in range(n_bus):
                 ni = b2n[b]
                 if method == "max":
-                    result[:, ni, :] = np.maximum(result[:, ni, :], arr[:, b, :])
+                    result[:, ni, :] = (np.maximum(result[:, ni, :], arr[:, b, :])
+                                        if seen[ni] else arr[:, b, :])
+                    seen[ni] = True
                 else:
                     result[:, ni, :] += arr[:, b, :]
         else:
