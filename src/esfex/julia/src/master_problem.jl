@@ -56,11 +56,17 @@ third repair round ended `SUBOPTIMAL`), and a myopic run stops at the first
 year without an optimal plan. Solvers without retry parameters keep the
 status of the solve. The dispatch solves the same way, with its own retry
 parameters (`optimize_dispatch!`).
+A master whose LP method is ESFEX's own (`MasterProblemInput.method_fallback`)
+and whose solve still ends `undecided` is then solved with the fallback
+method (`optimize_falling_back!`: HiGHS's simplex after its interior points,
+HiPO and then IPX).
 A solved master that curtails above its annual curtailment limit gets a
 warning per system and year (`warn_curtailment_excess`).
 """
 function optimize_master!(model::Model; retry = numerical_retry_params(model))
     optimize_retrying!(model, retry, "Master problem")
+    # A method the configuration did not ask for must not end the solve
+    optimize_falling_back!(model, "Master problem")
     # The annual curtailment limit is soft: report what passes it
     warn_curtailment_excess(model)
     return
@@ -5792,6 +5798,9 @@ function create_master_problem(
         verbose=input.verbose,
         solver_options=input.solver_options
     ); add_bridges = needs_bridges(input.solver_name))
+    # What solves the master when the method of its solver options does not
+    # decide it (`optimize_master!`)
+    isempty(input.method_fallback) || (model.ext[:method_fallback] = input.method_fallback)
 
     # Calculate RE targets
     targets = calculate_target_ratios(input)

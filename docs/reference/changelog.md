@@ -432,6 +432,30 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
 
 ### Fixed
 
+- **A master that HiGHS's interior point leaves undecided is solved by the
+  simplex.** A HiGHS monolithic master whose configuration sets no LP
+  method runs interior point without crossover. On small masters whose
+  costs span many orders of magnitude that method stops with `no progress`
+  and an unknown model status, and the run ended there (`MasterProblem
+  solver failed: status=OTHER_ERROR`) with advice to set `solver_method:
+  simplex`; 3 of the 249 master solves of ESFEX's Julia tests end that way
+  under this method, and the solve with IPX alone that follows every
+  `OTHER_ERROR` of a HiGHS master decides two of them. ESFEX chose the
+  method, so its failure no longer ends the run: a master still undecided
+  after IPX is solved again from a cold start with HiGHS's simplex, with a
+  warning in the log (the third of those masters: optimal). It is the
+  rule of HiGHS's own solver selection, where the simplex follows an
+  interior point that HiGHS picked and that ended in an error, with an
+  unknown status or without telling unbounded from infeasible
+  (`OTHER_ERROR`, `NUMERICAL_ERROR`, `INFEASIBLE_OR_UNBOUNDED`).
+  A master that ends optimal, infeasible, unbounded or at a limit is not
+  solved again, and a method written in the configuration is not followed
+  by another. On a large master the simplex can take far longer than the
+  interior point did, within `solver.time_limit`. MGA, the NPV re-solves
+  and the stochastic master solve the same way: the fallback travels with
+  the master's input (`MasterProblemInput.method_fallback`,
+  `optimize_falling_back!`).
+
 - **The solved master no longer stays alive during the dispatch.** To
   call JuMP on a model by name, the bridge bound it to a global of Julia's
   `Main` (`_mp_model`, `_ps_model`), and a global keeps its model alive

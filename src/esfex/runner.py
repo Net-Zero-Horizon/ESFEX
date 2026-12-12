@@ -4232,7 +4232,8 @@ class Orchestrator:
         if master_default_method(self.config):
             logger.info("Master LP method: HiGHS interior point on the augmented system, "
                         "without crossover (no method is set; solver.options or "
-                        "master_problem.solver_options set another)")
+                        "master_problem.solver_options set another); the simplex "
+                        "solves a master it does not decide")
 
         from esfex.bridge.adapters import life_extension_summary
         ends = life_extension_summary(self.master_system, len(years_range))
