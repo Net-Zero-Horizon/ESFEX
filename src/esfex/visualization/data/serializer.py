@@ -722,6 +722,7 @@ def _system_to_gui_state(sys: SystemConfig,
                 fuel=gen.fuel,
                 node=node_idx,
                 reservable=gen.reservable,
+                life_extension=gen.life_extension,
                 technology_id=gen.technology,
                 availability_file=gen.availability_file,
                 frequency_hz=getattr(gen, 'frequency_hz', 50.0),
@@ -770,6 +771,7 @@ def _system_to_gui_state(sys: SystemConfig,
                 fuel=bat.fuel,
                 node=node_idx,
                 reservable=bat.reservable,
+                life_extension=bat.life_extension,
                 spillage=bat.spillage,
                 min_duration_hours=bat.min_duration_hours,
                 max_duration_hours=bat.max_duration_hours,
@@ -1143,6 +1145,7 @@ def _system_to_gui_state(sys: SystemConfig,
         max_annual_investment=getattr(sys, 'max_annual_investment', 20e9),
         budget_scope=getattr(sys, 'budget_scope', 'investment'),
         max_annual_operating_cost=getattr(sys, 'max_annual_operating_cost', None),
+        life_extension=getattr(sys, 'life_extension', False),
         life_extension_cost_factor=getattr(sys, 'life_extension_cost_factor', 0.20),
         inertia_limit_threshold=getattr(sys, 'inertia_limit_threshold', 0.1),
         sim_rooftop=getattr(sys, 'sim_rooftop', False),
@@ -3056,6 +3059,9 @@ def _apply_gui_state_to_dict(state: GuiSystemState, sys_dict: dict):
             "fuel": rep.fuel,
             "reservable": rep.reservable,
         }
+        # Written only when the unit has its own setting (else the system's)
+        if rep.life_extension is not None:
+            gen_dict["life_extension"] = rep.life_extension
         # Physical bus anchor per node: each per-node instance carries the
         # real bus_id it connects to. Emitting this lets the operational
         # DC-OPF inject each node's capacity at its true physical bus
@@ -3131,6 +3137,8 @@ def _apply_gui_state_to_dict(state: GuiSystemState, sys_dict: dict):
             "reservable": rep.reservable,
             "spillage": rep.spillage,
         }
+        if rep.life_extension is not None:
+            bat_dict["life_extension"] = rep.life_extension
         # Physical bus anchor per node (see generator block above).
         _bipn = {
             int(nd): inst.bus
@@ -3693,6 +3701,7 @@ def _apply_gui_state_to_dict(state: GuiSystemState, sys_dict: dict):
     # Saved under the new name only (max_annual_system_cost is read as it)
     for old_key in LEGACY_SYSTEM_KEYS:
         sys_dict.pop(old_key, None)
+    sys_dict["life_extension"] = s.life_extension
     sys_dict["life_extension_cost_factor"] = s.life_extension_cost_factor
     sys_dict["inertia_limit_threshold"] = s.inertia_limit_threshold
     sys_dict["sim_rooftop"] = s.sim_rooftop

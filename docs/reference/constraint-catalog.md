@@ -286,7 +286,7 @@ Investment variables are per technology and battery technology and per site, the
 
 | Label Pattern | Family | Description |
 |---------------|--------|-------------|
-| Age-based: `age_at_year >= lifetime -> capacity = life_extension` | RET-1 | Existing units within their lifetime count their rating degraded by age (generators and batteries, power and energy, CUM-1/CUM-2); past it they keep only `gen_life_ext_*` / `bat_life_ext_*`, each at most that degraded rating; investments retire after `lifetime` |
+| Age-based: `age_at_year >= lifetime -> capacity = life_extension` | RET-1 | Existing units within their lifetime count their rating degraded by age (generators and batteries, power and energy, CUM-1/CUM-2); past it they keep only `gen_life_ext_*` / `bat_life_ext_*`, each at most that degraded rating, and nothing where the unit may not be extended (`life_extension` off: no variable, and no day variables or rows of the unit from that year on); investments retire after `lifetime` |
 | `cascade_gen_g{g}_n{n}_y{y}`, `cascade_bat_b{bi}_n{n}_y{y}` | RET-2 | Life extension can only decrease over time |
 
 ### Operational Validation (Representative Days)

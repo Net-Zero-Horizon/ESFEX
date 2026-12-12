@@ -307,6 +307,8 @@
     "rated_power": "定格電力 (MW):",
     "life_time": "寿命 (年):",
     "initial_age": "初期経年 (年):",
+    "life_extension": "寿命延長:",
+    "life_extension_tooltip": "マスター問題がこのユニットを耐用年数を超えて運用し続けられるかどうか。システムに従う: システムの寿命延長の設定。",
     "degradation": "劣化率 (割合/年):",
     "risk_coefficient": "リスク係数 (0-1):",
     "num_units": "ユニット数:",
@@ -400,6 +402,8 @@
     "max_dod": "最大DoD (frac):",
     "life_time": "寿命 (年):",
     "initial_age": "初期経年 (年):",
+    "life_extension": "寿命延長:",
+    "life_extension_tooltip": "マスター問題がこの蓄電池を耐用年数を超えて運用し続けられるかどうか。システムに従う: システムの寿命延長の設定。",
     "degradation": "劣化率 (割合/年):",
     "risk_coefficient": "リスク係数 (0-1):",
     "ramp_up": "出力上昇率 (pu/h):",
@@ -835,6 +839,8 @@
     "max_annual_operating_cost_tip": "燃料・保守・固定O&Mに対するディスパッチの年間予算。超過分は1ドルあたり1000ドルのコストとなり、支払えない燃料は供給不足電力量になります。0 = オフ",
     "budget_scope_tip": "投資のみ: 予算は各建設年の投資額を制限します。投資 + 運用: その年の運用に実際に支払う費用(燃料・保守・固定O&M。ペナルティとCO2価格は含まない)も含みます",
     "life_ext_factor": "寿命延長コスト係数 (x):",
+    "life_extension": "寿命延長:",
+    "life_extension_tooltip": "マスター問題が既存の発電機と蓄電池を耐用年数を超えて運用し続けることを、下のコスト係数で許可します。オフ: ユニットは耐用年数で廃止されます。ユニット自身の設定が優先されます。",
     "penalty_loss_of_load": "供給支障:",
     "penalty_reserve_static": "予備力不足（静的）:",
     "penalty_reserve_dynamic": "予備力不足（動的）:",
@@ -5316,5 +5322,10 @@
     "ctg_option_battery": "脱落: 蓄電池 {element} ({mw} MW)",
     "ctg_option_line": "脱落: {element} (容量 {mw} MW)",
     "ctg_option_transformer": "脱落: 変圧器 {element} ({mw} MVA)"
+  },
+  "life_extension": {
+    "system": "システムに従う",
+    "on": "はい",
+    "off": "いいえ"
   }
 }

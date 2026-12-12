@@ -1084,6 +1084,68 @@ def _resolve_element_bus_mapping(
 _FREE_EXTENSION_WARNED: set = set()
 
 
+def life_extension_allowed(sys) -> tuple[list[bool], list[bool]]:
+    """Whether the master may keep each existing unit past its lifetime.
+
+    A unit's own ``life_extension`` decides; where it is not set, the
+    system's (off by default). A unit that may not be extended retires at
+    its ``life_time`` and has no life-extension variable in the master.
+
+    Returns:
+        ``(generators, batteries)``: one flag per unit, in config order.
+    """
+    default = bool(getattr(sys, "life_extension", False))
+
+    def _flags(units):
+        own = (getattr(u, "life_extension", None) for u in (units or {}).values())
+        return [default if flag is None else bool(flag) for flag in own]
+
+    return (_flags(getattr(sys, "generators", None)),
+            _flags(getattr(sys, "batteries", None)))
+
+
+def life_extension_summary(sys, num_years: int) -> dict:
+    """Existing capacity that reaches its lifetime within the master's horizon.
+
+    A unit counts where it has capacity at a node and its age there
+    (``initial_age`` + year − 1) reaches its ``life_time`` in one of the
+    *num_years* years: as ``extendable`` if the master may keep it
+    (``life_extension_allowed``), else as ``retiring``.
+
+    Returns:
+        ``{"extendable": {"units", "mw"}, "retiring": {"units", "mw",
+        "mw_first_year"}}``: units counted once each, MW as rated
+        (generators) or of discharge power (batteries); ``mw_first_year`` is
+        the part already past its lifetime in the first year.
+    """
+    out = {"extendable": {"units": 0, "mw": 0.0},
+           "retiring": {"units": 0, "mw": 0.0, "mw_first_year": 0.0}}
+
+    def _at(values, n):
+        values = list(values or [0])
+        return values[n] if n < len(values) else values[-1]
+
+    kinds = ((getattr(sys, "generators", None) or {}, "rated_power"),
+             (getattr(sys, "batteries", None) or {}, "MaxDischargePower"))
+    for (units, power_field), flags in zip(kinds, life_extension_allowed(sys)):
+        for unit, extendable in zip(units.values(), flags):
+            reached = first_year = 0.0
+            for n, power in enumerate(getattr(unit, power_field, None) or []):
+                age, life = _at(unit.initial_age, n), _at(unit.life_time, n)
+                if power > 0 and age + num_years - 1 >= life:
+                    reached += float(power)
+                    if age >= life:
+                        first_year += float(power)
+            if reached <= 0:
+                continue
+            group = out["extendable" if extendable else "retiring"]
+            group["units"] += 1
+            group["mw"] += reached
+            if not extendable:
+                group["mw_first_year"] += first_year
+    return out
+
+
 def life_extension_invest_costs(sys) -> tuple[dict, dict]:
     """Investment costs that price the life extension of existing units.
 
@@ -1100,7 +1162,8 @@ def life_extension_invest_costs(sys) -> tuple[dict, dict]:
     candidate comes from the unit's own system, whose costs sit at the
     unit's own nodes. Without a candidate, or where the candidate's cost is 0
     at a node the unit occupies, the extension stays free and a warning is
-    logged once per unit.
+    logged once per unit. Units whose life may not be extended
+    (``life_extension_allowed``) are left as they are.
 
     Returns:
         ``(gen_costs, bat_costs)``: per-node ``invest_cost`` lists for the
@@ -1154,9 +1217,14 @@ def life_extension_invest_costs(sys) -> tuple[dict, dict]:
     def _still_free(costs, rated):
         return [n for n, p in enumerate(rated) if p > 0 and (n >= len(costs) or costs[n] <= 0)]
 
+    gen_extendable, bat_extendable = life_extension_allowed(sys)
+
     gen_costs: dict = {}
     techs = getattr(sys, "technologies", None) or {}
-    for key, gen in (getattr(sys, "generators", None) or {}).items():
+    for extendable, (key, gen) in zip(gen_extendable,
+                                      (getattr(sys, "generators", None) or {}).items()):
+        if not extendable:
+            continue
         # Only the nodes where the unit has capacity: elsewhere its 0 cost
         # prices nothing
         if not _still_free(gen.invest_cost, gen.rated_power):
@@ -1180,7 +1248,10 @@ def life_extension_invest_costs(sys) -> tuple[dict, dict]:
 
     bat_costs: dict = {}
     btechs = getattr(sys, "battery_technologies", None) or {}
-    for key, bat in (getattr(sys, "batteries", None) or {}).items():
+    for extendable, (key, bat) in zip(bat_extendable,
+                                      (getattr(sys, "batteries", None) or {}).items()):
+        if not extendable:
+            continue
         if not _still_free(bat.invest_cost, bat.rated_power):
             continue
         candidates, prefix = _own_system(key, bat, btechs)
@@ -3318,6 +3389,9 @@ class MasterProblemAdapter:
         # Life extension is priced at invest_cost; units without one take it
         # from their candidate technology (life_extension_invest_costs).
         ext_gen_costs, ext_bat_costs = life_extension_invest_costs(sys)
+        # The units the master may keep past their lifetime, in the order
+        # they are pushed below
+        gen_extendable, bat_extendable = life_extension_allowed(sys)
 
         # Convert generators with availability profiles
         gen_order = []  # (key, python_config) in Julia push order
@@ -3495,6 +3569,8 @@ class MasterProblemAdapter:
             tsam_period_weights=_py_nested_list_to_julia_vec_vec(jl, self.tsam_period_weights, "Float64"),
             tsam_day_period=_py_nested_list_to_julia_vec_vec(jl, self.tsam_day_period, "Int"),
             tsam_inter_period_linking=self.tsam_inter_period_linking,
+            extendable_generators=jl.seval("Vector{Bool}")(gen_extendable),
+            extendable_batteries=jl.seval("Vector{Bool}")(bat_extendable),
             life_extension_cost_factor=self.life_extension_cost_factor,
             decommissioning_cost_factor=self.decommissioning_cost_factor,
             sectoral_demand=jl_sectoral,

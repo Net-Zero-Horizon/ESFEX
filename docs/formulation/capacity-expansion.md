@@ -14,7 +14,7 @@ The Master Problem is a **two-stage linear program** [**[24]**](../reference/bib
 1. **First stage (investment)**: Capacity additions of candidate technologies, battery technologies, transmission and reservoir storage, plus life extension of existing units, across all planning years.
 2. **Second stage (operational validation)**: Representative-day dispatch subproblems embedded within the master model to link investment decisions to operational feasibility.
 
-Existing generators and batteries leave service when their age reaches their configured lifetime. The model may keep part of that capacity online with continuous **life-extension** variables, charged every year at a fraction of the investment cost. There are no binary decisions, so the formulation stays a pure LP.
+Existing generators and batteries leave service when their age reaches their configured lifetime. Where life extension is on (the system's `life_extension`, or the unit's own, which overrides it; off by default), the model may keep part of that capacity online with continuous **life-extension** variables, charged every year at a fraction of the investment cost. The other units have no such variable, \(X = 0\) in what follows, and from the year they reach their lifetime the days of the operation hold no variable or row of them: no output, no commitment, no reservoir balance and no state of charge. There are no binary decisions, so the formulation stays a pure LP.
 
 The master works on a node-level network: when the systems are merged for planning, each node becomes one bus and the lines between nodes become synthetic master lines (`master_lines`). The operational dispatch then works on the full bus network.
 
@@ -93,8 +93,8 @@ The configuration gives the zones as a number, as lists, or both (`esfex.investm
 
 | Variable | Domain | Units | Description | Julia name |
 |----------|--------|-------|-------------|------------|
-| \(X_{y,g,n}\) | \([0, \bar{P}_{g,n}(1-\delta_{g,n})^{a}]\) | MW | Capacity of generator \(g\) kept past its lifetime | `gen_life_extension` (`gen_life_ext_*`) |
-| \(X^{bat}_{y,b,n}\) | \([0, \bar{P}^{bat}_{b,n}]\) | MW | Battery power kept past its lifetime | `bat_life_extension` (`bat_life_ext_*`) |
+| \(X_{y,g,n}\) | \([0, \bar{P}_{g,n}(1-\delta_{g,n})^{a}]\) | MW | Capacity of generator \(g\) kept past its lifetime (units that may be extended only) | `gen_life_extension` (`gen_life_ext_*`) |
+| \(X^{bat}_{y,b,n}\) | \([0, \bar{P}^{bat}_{b,n}]\) | MW | Battery power kept past its lifetime (batteries that may be extended only) | `bat_life_extension` (`bat_life_ext_*`) |
 | \(\rho_{\sigma,y}\) | \(\geq 0\) | -- | Renewable generation of system \(\sigma\) over its demand, the growth cap's link from one year to the next (RE-2b; not the RE share; an expression of the day variables except in the Benders master) | `re_energy_ratio[(σ,y)]` |
 | \(s^{re}_{\sigma,y}\) | \(\mathbb{R}_+\) | MWh/yr | Renewable energy missing from system \(\sigma\)'s RE target | `slack_re_target[(0,σ,y)]` (scenario \(\omega\): `[(ω,σ,y)]`) |
 | \(s^{grow}_{\sigma,y}\) | \(\mathbb{R}_+\) | MWh/yr | Renewable energy system \(\sigma\) uses above its growth cap (RE-3b) | `slack_re_cap_s{σ}_y{y}` (`model.ext[:re_cap_slack]`) |

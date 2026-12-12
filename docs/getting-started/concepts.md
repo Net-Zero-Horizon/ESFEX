@@ -112,10 +112,10 @@ The number of days (`master_problem.representative_days`, default 5) controls th
 Retirement is driven by age — no binary retirement decisions are introduced, preserving the LP structure.
 
 - **Existing units**: `age = initial_age + (year - 1)`. The unit runs at full capacity while `age < life_time`.
-- **Life extension**: once an existing unit reaches its `life_time`, the master problem may keep any part of its capacity online, as a continuous decision. Each MW kept costs `invest_cost × life_extension_cost_factor` per year (`life_extension_cost_factor` defaults to 0.2). With `invest_cost: 0` the extension is priced at the cost of the unit's candidate technology, and is free only if there is none, so set a realistic `invest_cost` on existing units.
+- **Life extension**: an existing unit retires when it reaches its `life_time`. With `life_extension: true` on the system or on the unit, the master problem may instead keep any part of its capacity online, as a continuous decision. Each MW kept costs `invest_cost × life_extension_cost_factor` per year (`life_extension_cost_factor` defaults to 0.2). With `invest_cost: 0` the extension is priced at the cost of the unit's candidate technology, and is free only if there is none, so set a realistic `invest_cost` on existing units.
 - **New investments**: `age = year - investment_year`. The capacity is active while `age < lifetime`.
 
-Example: a diesel generator with `initial_age: 10` and `life_time: 30` reaches its lifetime in year 21 of the simulation (age = 30); from then on it runs only as far as the optimizer pays for life extension. An investment made in year 5 with `lifetime: 25` retires in year 30.
+Example: a diesel generator with `initial_age: 10` and `life_time: 30` reaches its lifetime in year 21 of the simulation (age = 30); from then on it is retired, or with `life_extension` on it runs only as far as the optimizer pays for life extension. An investment made in year 5 with `lifetime: 25` retires in year 30.
 
 Capacity degrades over time: `effective_capacity = rated_power * (1 - degradation_rate)^age`, with `degradation_rate` given as a fraction per year. Typical values: 0.003--0.005 (0.3--0.5 %/year) for renewables, 0 for thermal units.
 

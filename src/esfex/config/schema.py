@@ -707,6 +707,11 @@ class GeneratorConfig(BaseModel):
     fuel: str
     technology: Optional[str] = None
     reservable: bool = True
+    life_extension: Optional[bool] = Field(
+        default=None,
+        description="Whether the master may keep the unit in service past its life_time, "
+        "at invest_cost × life_extension_cost_factor per MW per year. False = it retires "
+        "at its life_time; not set = the system's life_extension")
 
     @field_validator("type", mode="before")
     @classmethod
@@ -831,6 +836,11 @@ class BatteryConfig(BaseModel):
         description="Battery technology (key or name) whose invest_cost_power prices life "
         "extension where invest_cost is 0 (no match: the system's first battery technology)")
     reservable: bool = Field(default=True, description="Headroom counts towards reserves")
+    life_extension: Optional[bool] = Field(
+        default=None,
+        description="Whether the master may keep the battery in service past its life_time, "
+        "at invest_cost_power × life_extension_cost_factor per MW per year. False = it "
+        "retires at its life_time; not set = the system's life_extension")
     spillage: bool = True
     min_duration_hours: Optional[int] = None
     max_duration_hours: Optional[int] = None
@@ -2112,7 +2122,15 @@ class SystemConfig(BaseModel):
     demand_scale: float = Field(default=1.0, gt=0)
 
     # System parameters
-    life_extension_cost_factor: float = Field(default=0.20, ge=0)
+    life_extension: bool = Field(
+        default=False,
+        description="Whether the master may keep existing generators and batteries in "
+        "service past their life_time (life extension). Off: a unit retires at its "
+        "life_time. A unit's own life_extension overrides it")
+    life_extension_cost_factor: float = Field(
+        default=0.20, ge=0,
+        description="Yearly cost of a life-extended MW, as a fraction of the unit's "
+        "invest_cost")
     sim_rooftop: bool = Field(default=False, alias="SIM_ROOFTOP")
     target_re_penetration: float = Field(default=1.0, ge=0, le=1, alias="TARGET_RE_PENETRATION")
     min_annual_increment: float = Field(default=0.01, ge=0, alias="MIN_ANNUAL_INCREMENT")

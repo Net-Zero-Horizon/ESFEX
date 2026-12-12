@@ -307,6 +307,8 @@
     "rated_power": "Puissance nominale (MW) :",
     "life_time": "Durée de vie (années) :",
     "initial_age": "Âge initial (années) :",
+    "life_extension": "Extension de durée de vie :",
+    "life_extension_tooltip": "Si le maître peut garder cette unité en service au-delà de sa durée de vie. Selon le système : le réglage Extension de durée de vie du système.",
     "degradation": "Dégradation (frac/an) :",
     "risk_coefficient": "Coefficient de risque (0-1) :",
     "num_units": "Unités :",
@@ -400,6 +402,8 @@
     "max_dod": "DoD max. (frac) :",
     "life_time": "Durée de vie (années) :",
     "initial_age": "Âge initial (années) :",
+    "life_extension": "Extension de durée de vie :",
+    "life_extension_tooltip": "Si le maître peut garder cette batterie en service au-delà de sa durée de vie. Selon le système : le réglage Extension de durée de vie du système.",
     "degradation": "Dégradation (frac/an) :",
     "risk_coefficient": "Coefficient de risque (0-1) :",
     "ramp_up": "Rampe à la hausse (pu/h) :",
@@ -835,6 +839,8 @@
     "max_annual_operating_cost_tip": "Budget annuel du dispatch pour le combustible, la maintenance et l'O&M fixe. Dépenser au-delà coûte 1000 $ par $, donc le combustible impayable devient de l'énergie non servie. 0 = désactivé",
     "budget_scope_tip": "Investissement seul : le budget plafonne l'investissement de chaque année de construction. Investissement + exploitation : il couvre aussi l'argent que l'année dépense pour l'exploitation (combustible, maintenance, O&M fixe ; sans pénalités ni prix du CO2)",
     "life_ext_factor": "Facteur de coût d'extension de durée de vie (x) :",
+    "life_extension": "Extension de durée de vie :",
+    "life_extension_tooltip": "Permet au maître de garder en service les générateurs et batteries existants au-delà de leur durée de vie, au facteur de coût ci-dessous. Décoché : l'unité est retirée à la fin de sa durée de vie. Le réglage propre d'une unité prévaut.",
     "penalty_loss_of_load": "Perte de charge :",
     "penalty_reserve_static": "Perte de réserve (statique) :",
     "penalty_reserve_dynamic": "Perte de réserve (dynamique) :",
@@ -5316,5 +5322,10 @@
     "ctg_option_battery": "Perte : batterie {element} ({mw} MW)",
     "ctg_option_line": "Perte : {element} ({mw} MW de capacité)",
     "ctg_option_transformer": "Perte : transformateur {element} ({mw} MVA)"
+  },
+  "life_extension": {
+    "system": "Selon le système",
+    "on": "Oui",
+    "off": "Non"
   }
 }

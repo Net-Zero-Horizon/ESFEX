@@ -79,6 +79,42 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
 
 ### Changed
 
+- **Life extension of existing units is a choice, off unless it is made
+  (`life_extension` on a system, a generator or a battery).** The master
+  created a life-extension variable for every existing generator and
+  battery past its `life_time`, with one row per time step that ties the
+  unit's output to it, and there was no way to switch it off: a case that
+  does not extend lives could only price the extension out with
+  `life_extension_cost_factor`. On a 26-year master with 192 time steps
+  per year and several hundred unit and bus pairs past their lifetime by
+  the last year, those rows were 41 % of what HiGHS's presolve left, the
+  factor of the interior point's linear system had twice the nonzeros,
+  and the master took twice the time and close to three times the memory
+  it takes without them, for the same plan: not one MW was extended. A
+  system now has a switch, `life_extension` (off by default), and each
+  generator and battery its own `life_extension`, which overrides the
+  system's when set. A unit that may not be extended retires at its
+  `life_time`, as the dispatch alone
+  already retired it and as a PyPSA component does at `build_year +
+  lifetime` (GenX flags each resource, `Can_Retire`, `Can_Retrofit`); it
+  has no life-extension variable, holds no capacity from that year on and
+  pays its `decommissioning_cost` then. The days of those years hold
+  nothing of it either: no output, no commitment, no reservoir and no
+  state of charge (`generator_in_year`, `battery_in_year`), where a unit
+  out of service kept its variables under rows with a zero capacity. Its
+  water is not modelled, as in the dispatch: with those rows a retired
+  reservoir plant without spillage left its inflow no way out. **A
+  configuration that relied on
+  the master extending its old units must set `life_extension: true`**
+  (on the system, or on those units): without it they retire, from the
+  first year if their `initial_age` is already at their `life_time`. The
+  run logs, before the master, how many units reach their lifetime within
+  the horizon and how many MW retire or may be kept
+  (`life_extension_summary`). In a multi-system run each system's switch
+  reaches its own units. The Studio has the switch in the system form and
+  the choice (as the system, yes, no) in the generator and battery forms.
+  The candidate cost that prices an extension, and the warning of a free
+  one, apply only to the units that may be extended.
 - **HiGHS's interior point solves the master on the augmented system.**
   HiGHS's interior point (HiPO) writes the Newton system of each iteration
   as the normal equations or as the augmented system, and picks one from an

@@ -87,7 +87,7 @@ Investment costs are determined by the Master Problem. Operational and penalty c
 | \(f_{\ell,t}\) | MW | DC Flow | Transmission line power flow |
 | \(\theta_{n,t}\) | rad | DC Flow | Bus voltage angle (a result, computed from the flows) |
 | \(I^{tech}_{y,k,n}\) | MW | Expansion | Technology capacity investment |
-| \(X_{y,g,n}\) | MW | Expansion | Life extension of an existing generator past its lifetime |
+| \(X_{y,g,n}\) | MW | Expansion | Life extension of an existing generator past its lifetime (units with `life_extension` on) |
 | \(I^{bat,P}_{y,k,n}\) | MW | Expansion | Battery-technology power investment |
 | \(I^{bat,E}_{y,k,n}\) | MWh | Expansion | Battery-technology energy investment |
 | \(I^{tr}_{y,i,j}\) | MW | Expansion | Transmission line capacity investment |
@@ -135,7 +135,7 @@ Investment costs are determined by the Master Problem. Operational and penalty c
 
 All models are formulated through JuMP [**[20]**](../reference/bibliography.md#ref20) and solved with HiGHS [**[21]**](../reference/bibliography.md#ref21) as the default open-source solver. Other solvers (e.g. Gurobi, CPLEX) can be selected in the `solver` section of the YAML configuration; the AC-OPF formulations need a solver that supports their problem class (see [AC OPF](ac-power-flow.md)).
 
-The Master Problem is a pure LP — continuous variables, with age-based retirement evaluated at construction time and continuous life extension. The Operational Dispatch is LP in economic dispatch mode and MIP in unit commitment mode.
+The Master Problem is a pure LP — continuous variables, with age-based retirement evaluated at construction time and, where it is switched on, continuous life extension. The Operational Dispatch is LP in economic dispatch mode and MIP in unit commitment mode.
 
 
 ## Simulation Modes
@@ -159,7 +159,7 @@ In `development` mode, generator commitment is relaxed to continuous, keeping th
 
 4. **Representative days.** The Master Problem approximates annual operational costs from a small set of selected days (typically 3–10) rather than full 8760-hour dispatch. The number of days controls the trade-off between approximation quality and problem size.
 
-5. **LP retirement.** Units leave service when their age reaches their configured lifetime; the Master Problem may keep part of that capacity with continuous, non-increasing life-extension variables, charged each year. No binary retirement decisions are introduced, preserving the LP structure of the Master Problem.
+5. **LP retirement.** Units leave service when their age reaches their configured lifetime; where life extension is on (`life_extension`, per system or per unit, off by default) the Master Problem may keep part of that capacity with continuous, non-increasing life-extension variables, charged each year. No binary retirement decisions are introduced, preserving the LP structure of the Master Problem.
 
 6. **Soft constraints.** Policy and reliability constraints — demand satisfaction, reserves, RE targets, CO\(_2\) budgets — are enforced through penalty-based slack variables. This guarantees feasibility and allows the modeler to identify binding constraints through non-zero slack values.
 

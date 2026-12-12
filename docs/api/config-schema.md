@@ -111,6 +111,8 @@ class SystemConfig(BaseModel):
     demand_scale: float = 1.0                    # > 0
     target_re_penetration: float = 1.0           # alias TARGET_RE_PENETRATION
     discount_rate: float = 0.05
+    life_extension: bool = False                 # the master may keep existing units past their life_time
+    life_extension_cost_factor: float = 0.20     # yearly cost of an extended MW, as a fraction of invest_cost
     max_annual_investment: float = 20e9          # old key max_annual_system_cost / MAX_ANNUAL_SYSTEM_COST
     budget_scope: Literal["investment", "total"] = "investment"
     max_annual_operating_cost: Optional[float] = None   # dispatch operating budget, off when None
@@ -201,6 +203,7 @@ class GeneratorConfig(BaseModel):
     fuel: str
     technology: Optional[str] = None
     reservable: bool = True
+    life_extension: Optional[bool] = None  # past life_time; None = the system's life_extension
     life_time: list[int]
     initial_age: list[int]
     degradation_rate: list[float]          # fraction/year
@@ -242,6 +245,7 @@ class BatteryConfig(BaseModel):
     fuel: str = "None"
     technology: Optional[str] = None       # battery technology pricing life extension
     reservable: bool = True
+    life_extension: Optional[bool] = None  # past life_time; None = the system's life_extension
     spillage: bool = True
     min_duration_hours: Optional[int] = None
     max_duration_hours: Optional[int] = None
