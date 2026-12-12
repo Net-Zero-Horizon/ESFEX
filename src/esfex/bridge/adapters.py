@@ -316,6 +316,17 @@ def _nodes_without_load_bus(buses, num_nodes: int) -> list[int]:
 # than max_size()".
 HIGHS_MASTER_METHOD = {"solver": "ipm", "hipo_system": "augmented", "run_crossover": "off"}
 
+# What solves that master when the interior point does not decide it, as
+# HiPO or as IPX alone (the retry of every HiGHS master): HiGHS's simplex
+# (the dual simplex, its default strategy). It is the rule of HiGHS's
+# own solver selection for a method the user did not ask for
+# (`solveLpWithSelection`, HiGHS 1.16.1: "The user didn't ask for IPM, so its
+# failure must not end the solve"). The interior point without crossover
+# stops short on small masters whose costs span many orders of magnitude:
+# 3 of the 249 master solves of the Julia test suite end OTHER_ERROR under
+# it; IPX alone solves two of them and the dual simplex the third.
+HIGHS_MASTER_FALLBACK = {"solver": "simplex"}
+
 
 def _option_attrs(solver_name: str) -> dict[str, str]:
     """Each known option of *solver_name*, by its Studio key and by the
@@ -353,6 +364,13 @@ def master_default_method(esfex_config: Any) -> dict:
                     and str(value).strip().lower() not in ("", "choose", "none")):
                 return {}
     return dict(HIGHS_MASTER_METHOD)
+
+
+def master_method_fallback(esfex_config: Any) -> dict:
+    """:data:`HIGHS_MASTER_FALLBACK` when the master's LP method is ESFEX's
+    own (:func:`master_default_method`), else ``{}``: a method written in the
+    configuration is the user's choice, and the status of its solve stands."""
+    return dict(HIGHS_MASTER_FALLBACK) if master_default_method(esfex_config) else {}
 
 
 def master_solver_options(esfex_config: Any) -> dict:
@@ -3579,6 +3597,8 @@ class MasterProblemAdapter:
             gap=self._solver.gap,
             verbose=self._solver.verbose,
             solver_options=_solver_options_to_julia(self._solver_options, self._solver.name),
+            method_fallback=_solver_options_to_julia(
+                master_method_fallback(self.esfex_config), self._solver.name),
             # Reserve, inertia, CO2 parameters for operational constraints
             reserve_static_default_ratio=self.reserve_static_default_ratio,
             reserve_static_requirement=_build_reserve_requirement_dict(
@@ -4159,16 +4179,15 @@ class MasterProblemAdapter:
                 "barrier, crossover: off) is usually much faster than the "
                 "default method.")
         else:
-            # The interior point of `HIGHS_MASTER_METHOD` can stop short on a
-            # small master whose costs span many orders of magnitude
-            hint = (" HiGHS's interior point without crossover, the master's method "
-                    "when the configuration sets none, did not finish it: "
-                    "master_problem.solver_options: {solver_method: simplex} solves "
-                    "the master with the dual simplex."
-                    if master_default_method(self.esfex_config) else "")
+            # With no LP method in the configuration the master was solved
+            # by `HIGHS_MASTER_METHOD` and then by `HIGHS_MASTER_FALLBACK`
+            note = (" Neither HiGHS's interior point, the master's method when the "
+                    "configuration sets none, nor the simplex that follows it "
+                    "decided the problem."
+                    if master_method_fallback(self.esfex_config) else "")
             logger.error(
                 f"MasterProblem solver failed: status={status_str}, "
-                f"primal={primal_status}.{hint}"
+                f"primal={primal_status}.{note}"
             )
         return 0
 

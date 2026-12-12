@@ -661,6 +661,63 @@ function optimize_retrying!(model, retry, label::AbstractString)
 end
 
 """
+    undecided(model) -> Bool
+
+The solve neither solved the problem nor proved it infeasible or unbounded:
+it ended in an error (`OTHER_ERROR`: HiGHS's interior point stopped with "no
+progress", model status unknown; `NUMERICAL_ERROR`), or could not tell
+unbounded from infeasible (`INFEASIBLE_OR_UNBOUNDED`).
+"""
+undecided(model) = termination_status(model) in
+                   (MOI.OTHER_ERROR, MOI.NUMERICAL_ERROR, MOI.INFEASIBLE_OR_UNBOUNDED)
+
+"""
+    optimize_falling_back!(model, label)
+
+When `model` carries fallback solver options (`model.ext[:method_fallback]`,
+from `MasterProblemInput.method_fallback`: the LP method of its solver
+options is ESFEX's choice and not the user's) and its solve ended
+`undecided`, solve it again from cold with them, with a warning that starts
+with `label`, and set the options back afterwards. With line losses the
+whole loss repair is solved again (`optimize_retrying!`).
+
+It is the rule of HiGHS's own solver selection (`solveLpWithSelection`,
+HiGHS 1.16.1): "The user didn't ask for IPM, so its failure must not end the
+solve", and the simplex follows an interior point that ended in an error,
+with an unknown model status or unable to tell unbounded from infeasible.
+HiGHS's interior point without crossover stops short on small masters whose
+costs span many orders of magnitude (3 of the 249 master solves of this
+package's tests under that method: `OTHER_ERROR`; the retry with IPX alone
+solves two, the dual simplex the third). A model without fallback options,
+or whose solve decided the problem, is left as it is.
+"""
+function optimize_falling_back!(model, label::AbstractString)
+    fallback = get(model.ext, :method_fallback, nothing)
+    (fallback === nothing || isempty(fallback) || !undecided(model)) && return
+    first = termination_status(model)
+    detail = try raw_status(model) catch; "" end
+    names = sort!(collect(keys(fallback)))
+    previous = Pair{String, Any}[name => get_attribute(model, name) for name in names]
+    for name in names
+        set_attribute(model, name, fallback[name])
+    end
+    @warn "$(label): the solve ended $(first)" *
+          (isempty(detail) ? "" : " ($(detail))") *
+          " without deciding the problem. The configuration sets no LP method, so " *
+          "solving again with " * join(("$k = $(fallback[k])" for k in names), ", ")
+    clear_solver_state!(model)
+    try
+        optimize_retrying!(model, nothing, label)
+    finally
+        for (name, val) in previous
+            MOI.set(backend(model), MOI.RawOptimizerAttribute(name), val)
+        end
+    end
+    @info "$(label): solve with the fallback method $(termination_status(model))"
+    return
+end
+
+"""
     pwl_loss_repair!(model) -> PWLLossRepair
 
 The model's loss registry, created (with `optimize_exact_losses!` as its

@@ -1923,7 +1923,8 @@ class MasterProblemConfig(BaseModel):
         "the dispatch keeps solver.options. With HiGHS and no LP method set "
         "(solver_method, in either), a monolithic master is solved by interior "
         "point on the augmented system, without crossover (solver_method: ipm, "
-        "hipo_system: augmented, run_crossover: 'off').",
+        "hipo_system: augmented, run_crossover: 'off'), and by the simplex when "
+        "that method does not decide it.",
     )
 
     # TSAM (Time-Series Aggregation Method)

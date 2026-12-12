@@ -1476,6 +1476,80 @@ import Ipopt
             @test ESFEX.clear_solver_state!(m) === nothing
         end
 
+        @testset "master: the simplex follows an interior point that decides nothing" begin
+            # HiGHS's interior point without crossover is the method ESFEX
+            # gives a monolithic master whose configuration sets none. It
+            # stops short on small masters whose costs span many orders of
+            # magnitude (OTHER_ERROR: HiGHS's "no progress"), and the run
+            # stopped there with advice to set the simplex. The rule of
+            # HiGHS's own solver selection applies: a method the user did not
+            # ask for does not end the solve, the fallback solves again.
+            MOIU = ESFEX.MOI.Utilities
+            mock = MOIU.MockOptimizer(MOIU.UniversalFallback(MOIU.Model{Float64}()))
+            m = ESFEX.JuMP.direct_model(mock)
+            x = ESFEX.JuMP.@variable(m, lower_bound = 0)
+            ESFEX.JuMP.@objective(m, Min, x)
+            S = ESFEX.MOI.RawOptimizerAttribute("solver")
+            P = ESFEX.MOI.RawOptimizerAttribute("P")
+            ESFEX.JuMP.set_attribute(m, "solver", "ipm")
+            ESFEX.JuMP.set_attribute(m, "P", 0)
+            seen = Any[]
+            see(mk) = push!(seen, (ESFEX.MOI.get(mk, S), ESFEX.MOI.get(mk, P)))
+            ends(st) = mk -> (see(mk); MOIU.mock_optimize!(mk, st))
+            ok(mk) = (see(mk); MOIU.mock_optimize!(mk, ESFEX.MOI.OPTIMAL,
+                                                   (ESFEX.MOI.FEASIBLE_POINT, [0.0])))
+            fallback = Dict{String, Any}("solver" => "simplex")
+            function solve(first, then; retry = nothing)
+                empty!(seen)
+                MOIU.set_mock_optimize!(mock, first, then...)
+                ESFEX.optimize_master!(m; retry = retry)
+                return termination_status(m)
+            end
+            @test ESFEX.undecided(m) == false
+            for st in (ESFEX.MOI.OTHER_ERROR, ESFEX.MOI.NUMERICAL_ERROR,
+                       ESFEX.MOI.INFEASIBLE_OR_UNBOUNDED)
+                # The method is ESFEX's: the fallback solves, and is set back
+                m.ext[:method_fallback] = fallback
+                @test solve(ends(st), (ok,)) == ESFEX.MOI.OPTIMAL
+                @test seen == [("ipm", 0), ("simplex", 0)]
+                @test ESFEX.JuMP.get_attribute(m, "solver") == "ipm"
+                @test value(x) == 0.0
+                # The method is the user's: its status stands
+                delete!(m.ext, :method_fallback)
+                @test solve(ends(st), (ok,)) == st
+                @test seen == [("ipm", 0)]
+            end
+            m.ext[:method_fallback] = fallback
+            # The warning names the status and the method that follows
+            MOIU.set_mock_optimize!(mock, ends(ESFEX.MOI.OTHER_ERROR), ok)
+            @test_logs((:warn, r"Master problem: the solve ended OTHER_ERROR.* without deciding the problem.*solving again with solver = simplex"),
+                       match_mode = :any, ESFEX.optimize_master!(m; retry = nothing))
+            # A solve that decided the problem, or stopped at a limit, stands
+            for st in (ESFEX.MOI.INFEASIBLE, ESFEX.MOI.DUAL_INFEASIBLE,
+                       ESFEX.MOI.TIME_LIMIT, ESFEX.MOI.ITERATION_LIMIT)
+                @test solve(ends(st), (ok,)) == st
+                @test seen == [("ipm", 0)]
+            end
+            @test solve(ok, ()) == ESFEX.MOI.OPTIMAL
+            @test seen == [("ipm", 0)]
+            # A fallback that decides nothing either leaves its own status
+            @test solve(ends(ESFEX.MOI.OTHER_ERROR), (ends(ESFEX.MOI.NUMERICAL_ERROR),)) ==
+                  ESFEX.MOI.NUMERICAL_ERROR
+            @test seen == [("ipm", 0), ("simplex", 0)]
+            @test ESFEX.JuMP.get_attribute(m, "solver") == "ipm"
+            # The solver's retry parameters come first and are set back
+            # before the fallback, which runs without them
+            @test solve(ends(ESFEX.MOI.NUMERICAL_ERROR), (ends(ESFEX.MOI.OTHER_ERROR), ok);
+                        retry = ["P" => 1]) == ESFEX.MOI.OPTIMAL
+            @test seen == [("ipm", 0), ("ipm", 1), ("simplex", 0)]
+            @test ESFEX.JuMP.get_attribute(m, "solver") == "ipm"
+            @test ESFEX.JuMP.get_attribute(m, "P") == 0
+            # A retry that solves the master leaves nothing to fall back from
+            @test solve(ends(ESFEX.MOI.NUMERICAL_ERROR), (ok,); retry = ["P" => 1]) ==
+                  ESFEX.MOI.OPTIMAL
+            @test seen == [("ipm", 0), ("ipm", 1)]
+        end
+
         @testset "master: representative days chosen once for every year" begin
             # Year 1 peaks on day 10, year 2 on day 200. Each year picked its
             # own peak days, so the weather sample, and the share existing
@@ -8527,6 +8601,50 @@ import Ipopt
             model, vars = create_power_system(input)
             optimize!(model)
             @test sum(value.(vars.reserve_static_loss)) ≈ 0.0 atol = 1e-6
+        end
+
+        @testset "master: the simplex solves what the default method leaves undecided" begin
+            # Two buses and a line, one reservable unit and a 20 % static
+            # reserve pooled over the system: 297 variables, costs from 1e-5
+            # to 1e-3. HiGHS 1.16's interior point without crossover, the
+            # method a monolithic master gets when its configuration sets
+            # none, ends it "no progress" (OTHER_ERROR), as HiPO and as IPX
+            # alone, and the run stopped there. With that method's fallback
+            # the simplex solves it, and the plan is the simplex's.
+            buses = [BusData(1, 1, 220.0, 50.0, "AC", "slack", "mixed", 1.0),
+                     BusData(2, 2, 220.0, 50.0, "AC", "PQ", "mixed", 1.0)]
+            line = TransmissionLineData("l1", 1, 2, 100.0, 0.1, 0.0, 0.0, 100.0, 220.0,
+                                        1, 50.0, "AC")
+            net2 = NetworkConfig(2, 2, buses, [1, 2], [0 100.0; 100.0 0], zeros(2, 2),
+                100.0, 0.4, 220.0, 0.6, 1, [0.0, 0.0], [0.0, 0.0],
+                [line], TransformerData[], ACDCConverterData[], FrequencyConverterData[], 0.1)
+            gas = ESFEX.with_fields(
+                mkgen("Gas", "Non-renewable", "Gas", [0.0, 200.0], [1.0e-5, 1.0e-5],
+                      ones(H24, 2); nb = 2, H = H24); reservable = true)
+            inp(; kw...) = MasterProblemInput(;
+                years = [2025], network = net2, generators = [gas],
+                batteries = BatteryConfig[], base_demand = fill(50.0, H24, 2),
+                target_re_penetration = 0.0, initial_re_penetration = 0.0,
+                reserve_margin = 0.0, reserve_static_default_ratio = 0.2,
+                loss_of_reserve_static = 1.0e-3,
+                representative_days_per_year = 1, min_day_separation = 1,
+                transmission_loss_segments = 0, verbose = false, kw...)
+            ref, _, _ = create_master_problem(inp())
+            optimize_master!(ref)
+            @test termination_status(ref) == ESFEX.MOI.OPTIMAL
+            @test !haskey(ref.ext, :method_fallback)
+            ipm = Dict{String, Any}("solver" => "ipm", "hipo_system" => "augmented",
+                                    "run_crossover" => "off")
+            simplex = Dict{String, Any}("solver" => "simplex")
+            model, _, _ = create_master_problem(
+                inp(solver_options = ipm, method_fallback = simplex))
+            @test model.ext[:method_fallback] == simplex
+            optimize_master!(model)
+            @test termination_status(model) == ESFEX.MOI.OPTIMAL
+            @test objective_value(model) ≈ objective_value(ref) rtol = 1e-6
+            @test sum(mvals(model, "op_y1_d1_rs_loss")) ≈ 0.0 atol = 1e-3
+            # The method is set back: another solve of the model starts with it
+            @test ESFEX.JuMP.get_attribute(model, "solver") == "ipm"
         end
 
         @testset "dispatch charges converter costs and full start-ups" begin

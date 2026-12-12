@@ -2741,6 +2741,10 @@ struct MasterProblemInput
     # Investment zones: sets of nodes whose candidates are decided together
     # (candidate_sites)
     investment_zones::Vector{Vector{Int}}
+    # Solver options that solve the master when those of `solver_options` do
+    # not decide it (`optimize_falling_back!`); empty = the status stands.
+    # Set when the LP method of `solver_options` is ESFEX's, not the user's
+    method_fallback::Dict{String, Any}
 end
 
 # Constructor with defaults
@@ -2829,7 +2833,8 @@ function MasterProblemInput(;
     fuel_price_growth::Dict{String, Float64} = Dict{String, Float64}(),
     fuel_price_base_year::Int = years[1],
     transfer_built::Dict{Tuple{Int,Int}, Float64} = Dict{Tuple{Int,Int}, Float64}(),
-    investment_zones::Vector{Vector{Int}} = Vector{Int}[]
+    investment_zones::Vector{Vector{Int}} = Vector{Int}[],
+    method_fallback::Dict{String, Any} = Dict{String, Any}()
 )
     return MasterProblemInput(
         years, base_year,
@@ -2868,7 +2873,8 @@ function MasterProblemInput(;
         primary_energy, npv_retired_units, re_share_anchor, rep_day_offsets,
         critical_days, critical_day_offsets, rep_day_weights, storage_firm_hours,
         gen_outage_factors, bat_outage_factors,
-        fuel_price_growth, fuel_price_base_year, transfer_built, investment_zones
+        fuel_price_growth, fuel_price_base_year, transfer_built, investment_zones,
+        method_fallback
     )
 end
 
