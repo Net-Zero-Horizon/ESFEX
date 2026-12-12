@@ -255,3 +255,56 @@ def test_a_year_that_is_not_optimal_stops_the_run(tmp_path, caplog):
     assert "Myopic year 2026" in text and "INFEASIBLE_OR_UNBOUNDED" in text
     assert "years 2025-2025 were planned" in text
     assert "re_ratio_s1_y1 <= 1" in text
+
+
+def _foresight_targets(tmp_path, achieved, **system):
+    """The yearly RE targets a perfect-foresight master hands to the
+    dispatch, on a stand-in master whose plan reached ``achieved``."""
+    from unittest.mock import MagicMock
+
+    gas = _make_generator("Gas", "Non-renewable", "Gas", [100.0, 50.0])
+    sysc = _make_system_config(generators={"gas": gas}).model_copy(update=system)
+    orch = _create_orchestrator(
+        _make_esfex_config(sysc, master_problem=MasterProblemConfig()), tmp_path=tmp_path)
+    orch._availability_cache = {}
+    master = MagicMock()
+    master.npv_retirement = False
+    master.solver_method = "highs"
+    master.loss_repair = None
+    master.solve.return_value = 1
+    master.get_solution_values.return_value = {
+        "solution": {}, "re_penetration_by_year": list(achieved)}
+    years = [2025, 2026, 2027, 2028]
+    demand = np.full((len(years) * HOURS_STD_YEAR, 2), 10.0)
+    with patch("esfex.runner.MasterProblemAdapter", return_value=master), \
+            patch.object(orch, "_record_master_diagnostics"), \
+            patch.object(orch, "_store_master_fuel"), \
+            patch.object(orch, "_record_npv_retirements"):
+        out = orch._solve_master_problem_foresight(
+            years, demand[:HOURS_STD_YEAR], HOURS_STD_YEAR, 2, total_demand=demand)
+    return out[3]
+
+
+@pytest.mark.julia
+def test_foresight_hands_the_dispatch_its_target_not_the_share_the_plan_reached(tmp_path):
+    """The dispatch got the RE share the master's plan reached on its own
+    days as its target, in perfect foresight only: a target even without
+    one, and never the configured path."""
+    achieved = [0.44, 0.45, 0.46, 0.47]
+    # No renewables: initial share 0 (year 0), linear to 0.6 over four years
+    assert _foresight_targets(
+        tmp_path, achieved, target_re_penetration=0.6, min_annual_increment=0.0,
+        max_annual_increment=1.0) == {
+            y: pytest.approx(v) for y, v in zip(range(2025, 2029), (0.15, 0.30, 0.45, 0.6))}
+    # Without a target the dispatch gets none, whatever the plan reached
+    assert _foresight_targets(
+        tmp_path, achieved, target_re_penetration=0.0, min_annual_increment=0.0,
+        max_annual_increment=1.0) == dict.fromkeys(range(2025, 2029), 0.0)
+
+
+def test_one_rule_hands_the_targets_to_the_dispatch():
+    from esfex.runner import dispatch_re_targets
+
+    # The first system's path when each system has its own
+    assert dispatch_re_targets([2030, 2031], [[0.2, 0.3], [0.5, 0.6]]) == {
+        2030: 0.2, 2031: 0.3}

@@ -336,7 +336,7 @@ Formulas: [Results Export § Derived Metrics](../user-guide/results-export.md#de
 | `load_shed` | `float` | `0.0` | Total unserved energy (MWh) |
 | `total_generation` | `float` | `0.0` | Total energy generated (MWh) |
 | `total_demand` | `float` | `0.0` | Total demand (MWh) |
-| `master_re_target` | `float` | `0.0` | RE target from Master Problem for this year |
+| `master_re_target` | `float` | `0.0` | RE target the dispatch used this year: the master's path value (both planning modes), capped at what the year's plan can deliver |
 
 ### Cost Breakdown
 

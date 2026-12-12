@@ -668,6 +668,16 @@ def re_target_trajectory(initial: float, target: float, num_years: int,
     return path
 
 
+def dispatch_re_targets(years_range: list[int],
+                        re_paths: list[list[float]]) -> dict[int, float]:
+    """Each year's RE target for the dispatch: the target its master had
+    (RE-1, ``re_target_trajectory``), of the first system when the systems
+    have a path each (the dispatch has one target for the network). Never
+    the share the master's plan reached on its own days: that is an outcome
+    of the plan, not a target, and is there with or without a target."""
+    return {year: re_paths[0][y_idx] for y_idx, year in enumerate(years_range)}
+
+
 def re_share(renewable_generation: float, total_generation: float) -> float:
     """The RE share: renewable over total generation (0 without
     generation), energy-weighted over whatever the two sums cover (a window,
@@ -4629,8 +4639,7 @@ class Orchestrator:
                     f"{sum(c['total'] for c in self.myopic_year_costs.values()):,.0f}")
 
             # Each year's RE target, as its master had it
-            re_targets_by_year = {year: re_paths[0][y_idx]
-                                  for y_idx, year in enumerate(years_range)}
+            re_targets_by_year = dispatch_re_targets(years_range, re_paths)
 
             return investments_by_year, retirements_by_year, cumulative_caps_by_year, re_targets_by_year
 
@@ -5624,13 +5633,18 @@ class Orchestrator:
                         result.get('bat_tech_power_investment', {}), year_key, bt_lifetimes),
                 }
 
-            # Extract RE penetration targets per year from master solution
-            re_pen_by_year = result.get('re_penetration_by_year', None)
-            re_targets_by_year = {}
-            if re_pen_by_year is not None and hasattr(re_pen_by_year, '__len__'):
-                for y_idx, year in enumerate(years_range):
-                    if y_idx < len(re_pen_by_year):
-                        re_targets_by_year[year] = float(re_pen_by_year[y_idx])
+            # Each year's RE target, as the master had it (RE-1): the path
+            # from each system's initial share, as the myopic mode hands it
+            # on. The share the plan reached (re_penetration_by_year) was
+            # handed on instead: a target for the dispatch even without one
+            path_kwargs = dict(
+                target=getattr(primary, 'target_re_penetration', 0.5),
+                num_years=len(years_range),
+                min_inc=getattr(primary, 'min_annual_increment', 0.0),
+                max_inc=getattr(primary, 'max_annual_increment', 0.10))
+            re_targets_by_year = dispatch_re_targets(years_range, [
+                re_target_trajectory(init, **path_kwargs)
+                for init in ([r[3] for r in foresight_sys_ranges] or [initial_re])])
 
             return investments_by_year, retirements_by_year, cumulative_capacities_by_year, re_targets_by_year
 

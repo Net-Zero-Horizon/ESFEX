@@ -413,6 +413,19 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
 
 ### Fixed
 
+- **In perfect foresight the dispatch gets the year's RE target, not the
+  share the master's plan reached.** Each year's dispatch was handed the RE
+  share the master's plan reached on its representative days as its
+  target, where the myopic mode and the documentation give the master's
+  path (`target_re_penetration` over the horizon, the steps clamped to the
+  increments). The dispatch then had a target even with
+  `target_re_penetration: 0`, lost the configured one when the plan fell
+  short of it, and was held to the plan's own outcome when the plan passed
+  it: every dispatch window below the share the representative days
+  reached paid `FRE_penetration_loss` per MWh. Both planning modes now hand
+  on the same path; without a target the dispatch has no RE constraint.
+  The `master_re_target` of the results file follows.
+
 - **The master charges the curtailment of candidate renewables with or
   without a curtailment limit.** `curtailment_cost` on the curtailment of
   the variable renewable technologies the master builds (capacity in
