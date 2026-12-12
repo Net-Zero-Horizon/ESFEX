@@ -845,7 +845,6 @@
     "penalty_reserve_static": "Loss Reserve (Static):",
     "penalty_reserve_dynamic": "Loss Reserve (Dynamic):",
     "penalty_inertia": "Loss of Inertia:",
-    "penalty_transfer": "Transfer Margin:",
     "penalty_curtailment_ratio": "Max Curtailment Ratio:",
     "penalty_curtailment_cost": "Curtailment Cost ($/MWh):",
     "penalty_rooftop_curt": "Rooftop Curtailment:",
@@ -5290,7 +5289,6 @@
     "cost_reserve_dynamic_cost": "Dynamic reserve",
     "cost_inertia_cost": "Inertia",
     "cost_soc_violation_cost": "SOC violation",
-    "cost_transfer_margin_cost": "Transfer margin",
     "cost_fre_penetration_cost": "RE-penetration penalty",
     "cost_demand_shift_cost": "Demand shift",
     "cost_operating_budget_penalty": "Operating budget excess"

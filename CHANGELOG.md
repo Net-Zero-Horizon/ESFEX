@@ -424,6 +424,18 @@ Per-release notes are also published on the
 
 ### Removed
 
+- **The transfer margin.** `penalties.transfer_margin` (`TransferMargin`)
+  priced a slack variable per bus pair and step that the dispatch created
+  only for a network without line data, and that no constraint used: it
+  was always zero and its penalty changed no result. The variable, the
+  penalty, its field in the Studio, the `transfer_margin` series of the
+  results (in the results file, a node × node × step dataset of zeros) and
+  the `transfer_margin_cost` of the cost breakdown are gone; in the Julia
+  API, `PowerSystemInput` has no `transfer_margin_penalty`, and
+  `PowerSystemResults` and `CostBreakdown` no field for it. A
+  configuration that still sets the penalty loads, with the key reported
+  as unknown, and a results file that holds the dataset still opens and
+  exports.
 - **Grid Builder: GridFinder is no longer a data source.** Its routes are
   predicted from night lights and carry no voltage, and the network is
   built from the lines whose voltage the data states (see Fixed), so the

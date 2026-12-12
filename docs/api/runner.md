@@ -229,7 +229,7 @@ Complete results for one simulation year, including all optimization variables, 
 
 **What `run()` returns.** A year is whole while it is dispatched, written to the results file and handed to the `post_year` hook. Then its hourly results are dropped from memory: in the list `run()` returns, every array, and every dict or list of arrays, reads `None`, and `arrays_released` is `True`. What stays are the scalars ([System-Level Scalars](#system-level-scalars), `year`, `objective`, `solve_time`, `feasible`, `n1_security_cost`), `investments`, `retirements`, `cost_breakdown`, `master_loss_repair` and `dispatch_loss_repair`. The hourly results are read from `results_file` ([HDF5 Output Schema](../reference/hdf5-output-schema.md), `esfex.load_results`). `run(keep_arrays=True)` keeps them in memory, at the cost of each year's arrays until the run ends; `esfex.solve_dispatch` (one year) always does.
 
-Per-node arrays are at node level: when the operational network has buses that differ from the nodes, the runner aggregates bus results to nodes (sum for quantities, `gen_status` included: units online; max for `prices` and `voltage_angle`). Exceptions are noted in the tables below. With a rolling horizon the hour axis covers the year once (overlap hours are dropped), also for the `power_flow`, `transfer_margin` and N-1 dual series; a key missing from a window (no binding dual there) is zero-filled for that window's steps. The scalars (`objective`, `emissions`, `load_shed`, `total_generation`, `total_demand`) and `cost_breakdown` likewise add up each window's committed steps only ([Result Stitching](../formulation/operational-dispatch.md#104-result-stitching)).
+Per-node arrays are at node level: when the operational network has buses that differ from the nodes, the runner aggregates bus results to nodes (sum for quantities, `gen_status` included: units online; max for `prices` and `voltage_angle`). Exceptions are noted in the tables below. With a rolling horizon the hour axis covers the year once (overlap hours are dropped), also for the `power_flow` and N-1 dual series; a key missing from a window (no binding dual there) is zero-filled for that window's steps. The scalars (`objective`, `emissions`, `load_shed`, `total_generation`, `total_demand`) and `cost_breakdown` likewise add up each window's committed steps only ([Result Stitching](../formulation/operational-dispatch.md#104-result-stitching)).
 
 ```python
 @dataclass
@@ -289,7 +289,6 @@ class YearResults:
 | `voltage_magnitude` | `Optional[np.ndarray]` | `(bus, hour)` | Voltage magnitude (p.u.), ACOPF modes only |
 | `reactive_generation` | `Optional[np.ndarray]` | `(gen, bus, hour)` | Reactive power (MVAr), ACOPF modes only |
 | `transfer_investment` | `Optional[dict]` | `{(from,to): float}` | Transmission investment (MW) |
-| `transfer_margin` | `Optional[dict]` | `{(from_bus, to_bus): array}` | Transfer margin slack (MW), keyed by operational bus pair like `power_flow` |
 | `prices` | `Optional[np.ndarray]` | `(node, hour)` | Nodal prices ($/MWh, dual of power balance) |
 | `price_energy_component` | `Optional[np.ndarray]` | `(hour,)` | Mean of `prices` over nodes ($/MWh) |
 | `price_congestion_component` | `Optional[np.ndarray]` | `(node, hour)` | `prices` minus the energy component ($/MWh) |

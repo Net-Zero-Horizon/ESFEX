@@ -189,7 +189,8 @@ class TestToCsv:
 
     def test_multinode_3d_and_nested_datasets(self, tmp_path):
         """Runner-format multi-node file: [from, to, step] power flow,
-        transfer margin, a scalar dataset and nested groups. The export
+        another 3-D dataset (the transfer margin of a file written before
+        it was removed), a scalar dataset and nested groups. The export
         used to stop with "Must pass 2-d input" on power_flow."""
         h5_path = tmp_path / "results.h5"
         flow = np.arange(3 * 3 * 4, dtype=float).reshape(3, 3, 4)

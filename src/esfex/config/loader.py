@@ -569,7 +569,8 @@ def _convert_system(system_data: dict[str, Any]) -> SystemConfig:
 
     # Convert penalties
     if "penalties" in system_data and isinstance(system_data["penalties"], dict):
-        # Keys are case-insensitive; the field name wins over a legacy alias.
+        # Keys are case-insensitive; the field's own spelling wins over
+        # another case of it.
         pen_data: dict[str, Any] = {}
         for key, value in system_data["penalties"].items():
             field = penalty_field(key)

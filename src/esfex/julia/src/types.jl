@@ -1305,7 +1305,6 @@ struct PowerSystemInput
 
     # Penalty coefficients from config (instead of deriving from VOLL)
     fre_penetration_penalty::Float64
-    transfer_margin_penalty::Float64
     rooftop_curtailment_penalty::Float64
     co2_budget_violation_penalty::Float64
 
@@ -1440,7 +1439,6 @@ function PowerSystemInput(;
     electricity_price::Vector{Float64} = Float64[],
     # Penalty coefficients from config (instead of deriving from VOLL)
     fre_penetration_penalty::Float64 = 0.0,       # 0 = fallback to 100 \$/MWh
-    transfer_margin_penalty::Float64 = 0.0,        # 0 = fallback to loss_of_load * 0.1
     rooftop_curtailment_penalty::Float64 = 5.0,
     co2_budget_violation_penalty::Float64 = 500.0,
     # Reserve requirements per bus from config
@@ -1522,7 +1520,6 @@ function PowerSystemInput(;
         battery_charge_prev,
         electricity_price,
         fre_penetration_penalty,
-        transfer_margin_penalty,
         rooftop_curtailment_penalty,
         co2_budget_violation_penalty,
         reserve_static_requirement,
@@ -1632,9 +1629,6 @@ mutable struct PowerSystemVariables
     # The DC flow's branches in service, for the bus voltage angles of a
     # solved model (`add_dc_constraints!` sets it; nothing without a DC flow)
     angle_network::Union{DCAngleNetwork, Nothing}
-    # Transfer margin violation (from × to × hour)
-    # Slack variable for transmission capacity violations
-    transfer_margin::Union{Dict{Tuple{Int,Int}, Vector{VariableRef}}, Nothing}
 
     # Reserves (node × hour)
     reserve_static::Array{VariableRef, 2}
@@ -1729,7 +1723,6 @@ function PowerSystemVariables(
     bat_charge_status = nothing,
     soc_violation = nothing,
     bat_spillage = nothing,
-    transfer_margin = nothing,
     ev_charging = nothing,
     ev_v2g = nothing,
     ev_soc = nothing,
@@ -1758,7 +1751,7 @@ function PowerSystemVariables(
         gen_output, gen_status, gen_startup, gen_shutdown,
         curtailment, re_target_shortfall, co2_emissions,
         bat_charge, bat_discharge, bat_soc, bat_charge_status, soc_violation, bat_spillage,
-        pair_lines, power_flow_by_line, nothing, transfer_margin,
+        pair_lines, power_flow_by_line, nothing,
         reserve_static, reserve_dynamic, reserve_static_loss, reserve_dynamic_loss,
         load_shed,
         ev_charging, ev_v2g, ev_soc, ev_loss,
@@ -1813,7 +1806,6 @@ struct CostBreakdown
     fre_penetration_cost::Float64
     inertia_cost::Float64
     soc_violation_cost::Float64
-    transfer_margin_cost::Float64
     v2g_compensation::Float64
     electrolyzer_cost::Float64
     converter_cost::Float64
@@ -1915,9 +1907,6 @@ struct PowerSystemResult
 
     # System-wide variables
     loss_of_inertia::Union{Vector{Float64}, Nothing}
-
-    # Transfer margin (node-pair → hours)
-    transfer_margin::Union{Dict{Tuple{Int,Int}, Vector{Float64}}, Nothing}
 
     # Reservoir hydroelectric results (gen × node × hour)
     reservoir_level::Union{Array{Float64, 3}, Nothing}

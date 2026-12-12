@@ -103,7 +103,6 @@ Most arrays carry the global node axis as their first dimension; the viewer appl
 | `reactive_generation` | (G, buses, T) | MVAr | ACOPF modes only |
 | `power_flow` | (N, N, T) | MW | Inter-node flows aggregated from bus-pair flows |
 | `line_losses` | (N, T) | MW | Transmission losses of the DC loss model: half of each line's loss at each end node (only with `loss_model` `pwl` or `linear`) |
-| `transfer_margin` | (N, N, T) | MW | Transfer margin slack, aggregated from bus pairs |
 | `transfer_investment` | (N, N) | MW | Transmission investment |
 | `loss_of_inertia` | (T,) | GW*s | System inertia deficit |
 | `rooftop_generation` | (T, N) | MW | Behind-the-meter rooftop solar (note: `(T, N)` not `(N, T)`) |
@@ -221,7 +220,7 @@ results/csv/
     └── year_2025_base_demand.csv
 ```
 
-`[node, step]` datasets keep their layout (one row per node, one column per step). The 3-D `power_flow.csv` and `transfer_margin.csv` of multi-node runs have one row per node pair: `from_node`, `to_node`, then one column per step. Nested groups (`technology_selling_prices/<gen>/`, `primary_energy/`, `n1_security/trans_reserve_duals/`) become nested folders.
+`[node, step]` datasets keep their layout (one row per node, one column per step). The 3-D `power_flow.csv` of multi-node runs has one row per node pair: `from_node`, `to_node`, then one column per step. Nested groups (`technology_selling_prices/<gen>/`, `primary_energy/`, `n1_security/trans_reserve_duals/`) become nested folders.
 
 Attributes are not exported, so `cost_breakdown/`, `global/`, `inter_system/`, `mga/` and `system_configuration/` are left out.
 

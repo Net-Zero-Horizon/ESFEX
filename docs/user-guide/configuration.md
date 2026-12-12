@@ -474,7 +474,7 @@ The fuel key must match the generators' `fuel` value exactly; it drives the fuel
 
 ### Penalties
 
-Penalties price constraint violations and soft limits. Keys are case-insensitive (`LOSS_OF_LOAD`, `CO2_cost` and `TransferMargin`, as written by the Studio, are accepted).
+Penalties price constraint violations and soft limits. Keys are case-insensitive (`LOSS_OF_LOAD` and `CO2_cost`, as written by the Studio, are accepted).
 
 ```yaml
     penalties:
@@ -482,7 +482,6 @@ Penalties price constraint violations and soft limits. Keys are case-insensitive
       loss_of_reserve_static: 100.0     # $/MW
       loss_of_reserve_dynamic: 100.0    # $/MW
       loss_of_inertia: 200.0            # $/MW·s
-      transfer_margin: 100.0            # $/MW
       curtailment_cost: 20.0            # $/MWh curtailed RE (dispatch and master)
       max_curtailment_ratio: 0.05       # cap on curtailment / RE generation (master)
       fre_penetration_loss: 100.0       # $/MWh RE shortfall

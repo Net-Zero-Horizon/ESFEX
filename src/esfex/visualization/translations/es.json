@@ -866,7 +866,6 @@
     "penalty_reserve_static": "Pérdida de Reserva (Estática):",
     "penalty_reserve_dynamic": "Pérdida de Reserva (Dinámica):",
     "penalty_inertia": "Pérdida de Inercia:",
-    "penalty_transfer": "Margen de Transferencia:",
     "penalty_curtailment_ratio": "Ratio Máx. de Vertimiento:",
     "penalty_curtailment_cost": "Costo de Vertimiento ($/MWh):",
     "penalty_rooftop_curt": "Vertimiento Solar en Techos:",
@@ -5290,7 +5289,6 @@
     "cost_reserve_dynamic_cost": "Reserva dinámica",
     "cost_inertia_cost": "Inercia",
     "cost_soc_violation_cost": "Violación de SOC",
-    "cost_transfer_margin_cost": "Margen de transferencia",
     "cost_fre_penetration_cost": "Penalidad por penetración ER",
     "cost_demand_shift_cost": "Desplazamiento de demanda",
     "cost_operating_budget_penalty": "Exceso del presupuesto operativo"

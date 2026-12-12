@@ -61,7 +61,7 @@ output_dir/
 How datasets are laid out:
 
 - 1-D and 2-D datasets keep their layout (for `[node, step]` datasets: one row per node, one column per step). A scalar dataset becomes a one-cell file.
-- 3-D datasets (`power_flow` and `transfer_margin` of multi-node runs, `[from_node, to_node, step]`) get one row per node pair: the first two columns are `from_node` and `to_node`, then one column per step. Other datasets with more than two axes are written the same way, with index columns named `dim_0`, `dim_1`, ...
+- 3-D datasets (`power_flow` of multi-node runs, `[from_node, to_node, step]`) get one row per node pair: the first two columns are `from_node` and `to_node`, then one column per step. Other datasets with more than two axes are written the same way, with index columns named `dim_0`, `dim_1`, ...
 - Nested groups become nested folders (`technology_selling_prices/<gen>/prices_weights.csv`, `n1_security/trans_reserve_duals/*.csv`, `primary_energy/<section>/<fuel>.csv`).
 
 Limitations:

@@ -386,22 +386,6 @@ function build_variables!(model, input::PowerSystemInput)
     # which also fills the bus pair → lines map
     pair_lines = Dict{Tuple{Int,Int}, Vector{Int}}()
 
-    # Transfer margin violation (from × to × hour)
-    # Slack variable for transmission capacity violations with penalty.
-    # Only create when DC-OPF is NOT active — when DC-OPF handles line flows,
-    # these unconstrained slack variables are always zero (pure model bloat).
-    transfer_margin = Dict{Tuple{Int,Int}, Vector{VariableRef}}()
-    if isempty(input.network.transmission_lines)
-        for i in 1:n_bus
-            for j in 1:n_bus
-                if i != j && get(input.network.connections, (i, j), 0) > 0
-                    transfer_margin[(i, j)] = @variable(model, [1:hours], lower_bound=0,
-                        base_name="transfer_margin_$(i)_$(j)")
-                end
-            end
-        end
-    end
-
     # Reserve variables (node × hour) — aggregated at geographic node level
     @variable(model, reserve_static[1:n_node, 1:hours] >= 0)
     @variable(model, reserve_static_loss[1:n_node, 1:hours] >= 0)
@@ -576,7 +560,6 @@ function build_variables!(model, input::PowerSystemInput)
         bat_charge_status = bat_charge_status,
         soc_violation = soc_violation,
         bat_spillage = bat_spillage,
-        transfer_margin = transfer_margin,
         ev_charging = ev_charging,
         ev_v2g = ev_v2g,
         ev_soc = ev_soc,
@@ -856,27 +839,6 @@ function build_objective!(model, vars::PowerSystemVariables, input::PowerSystemI
     end
 
     # ==========================================================================
-    # Transfer Margin Penalty
-    # Penalty for transmission capacity violations
-    # ==========================================================================
-    transfer_margin_cost = AffExpr(0.0)
-    if vars.transfer_margin !== nothing && !isempty(vars.transfer_margin)
-        # Use config-based transfer margin penalty or fallback to 10% of VOLL
-        transfer_penalty = if input.transfer_margin_penalty > 0
-            input.transfer_margin_penalty
-        else
-            fallback = input.loss_of_load_penalty * 0.1
-            @warn "transfer_margin_penalty not configured, using 10% of VOLL = $fallback"
-            fallback
-        end
-        for ((i, j), margin_vars) in vars.transfer_margin
-            for t in 1:hours
-                add_to_expression!(transfer_margin_cost, margin_vars[t], transfer_penalty)
-            end
-        end
-    end
-
-    # ==========================================================================
     # V2G Compensation
     # Payment to EV owners for V2G energy. It is a transfer between agents,
     # not a system cost: the benefit of V2G is already the generation it
@@ -1057,7 +1019,7 @@ function build_objective!(model, vars::PowerSystemVariables, input::PowerSystemI
         reserve_static_cost + reserve_dynamic_cost +
         co2_cost_expr +
         inertia_cost + ev_loss_cost + fre_penetration_cost +
-        soc_violation_cost + transfer_margin_cost +
+        soc_violation_cost +
         sectoral_load_shed_cost +
         co2_budget_violation_cost + rooftop_curtailment_cost + spillage_cost +
         electrolyzer_cost +
@@ -1102,7 +1064,6 @@ function build_objective!(model, vars::PowerSystemVariables, input::PowerSystemI
         :fre_penetration_cost => fre_penetration_cost,
         :inertia_cost => inertia_cost + ev_loss_cost,
         :soc_violation_cost => soc_violation_cost,
-        :transfer_margin_cost => transfer_margin_cost,
         :v2g_compensation => v2g_compensation,
         # An energy term (× step length at extraction): the window's share of
         # the annual fixed cost is divided by it to come out unscaled
@@ -4273,15 +4234,6 @@ function extract_solution(model, vars::PowerSystemVariables, input::PowerSystemI
         loi_out = value.(vars.loss_of_inertia)
     end
 
-    # Transfer margin
-    tm_out = nothing
-    if has_values(model) && vars.transfer_margin !== nothing && !isempty(vars.transfer_margin)
-        tm_out = Dict{Tuple{Int,Int}, Vector{Float64}}()
-        for (key, var_vec) in vars.transfer_margin
-            tm_out[key] = value.(var_vec)
-        end
-    end
-
     # Reservoir hydroelectric results — sparse to dense, zero where a
     # (generator, bus) has no such variable (reservoir_variables)
     res_level_out = nothing
@@ -4413,7 +4365,6 @@ function extract_solution(model, vars::PowerSystemVariables, input::PowerSystemI
             _v(:fre_penetration_cost),
             _v(:inertia_cost),
             _v(:soc_violation_cost),
-            _v(:transfer_margin_cost),
             _v(:v2g_compensation),
             _v(:electrolyzer_cost),
             _v(:converter_cost),
@@ -4476,7 +4427,6 @@ function extract_solution(model, vars::PowerSystemVariables, input::PowerSystemI
         spillage_out,
         ev_charge_out, ev_v2g_out, ev_soc_out, ev_loss_out,
         loi_out,
-        tm_out,
         res_level_out, res_spillage_out, res_pump_out,
         n1_gen_duals, n1_trans_duals, n1_binding, n1_cost,
         cost_bd,

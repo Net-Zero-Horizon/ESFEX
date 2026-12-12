@@ -208,13 +208,6 @@
 
 ---
 
-## T
-
-**Transfer Margin**
-:   Remaining capacity on a transmission line after accounting for power flows.
-
----
-
 ## U
 
 **Unit Commitment (UC)**

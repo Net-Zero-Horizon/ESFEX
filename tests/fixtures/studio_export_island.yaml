@@ -157,7 +157,6 @@ systems:
       LOSS_OF_RESERVE_STATIC: 100.0
       LOSS_OF_RESERVE_DYNAMIC: 100.0
       LOSS_OF_INERTIA: 200.0
-      TransferMargin: 100.0
       max_curtailment_ratio: 0.05
       rooftop_curtailment: 5.0
       CO2_cost: 10.0

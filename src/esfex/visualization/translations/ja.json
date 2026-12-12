@@ -845,7 +845,6 @@
     "penalty_reserve_static": "予備力不足（静的）:",
     "penalty_reserve_dynamic": "予備力不足（動的）:",
     "penalty_inertia": "慣性不足:",
-    "penalty_transfer": "送電余裕:",
     "penalty_curtailment_ratio": "最大出力抑制率:",
     "penalty_curtailment_cost": "出力抑制コスト ($/MWh):",
     "penalty_rooftop_curt": "屋上太陽光出力抑制:",
@@ -5290,7 +5289,6 @@
     "cost_reserve_dynamic_cost": "動的予備力",
     "cost_inertia_cost": "慣性",
     "cost_soc_violation_cost": "SOC逸脱",
-    "cost_transfer_margin_cost": "送電余裕",
     "cost_fre_penetration_cost": "再エネ導入率ペナルティ",
     "cost_demand_shift_cost": "需要シフト",
     "cost_operating_budget_penalty": "運用予算超過"

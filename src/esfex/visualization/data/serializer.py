@@ -1157,7 +1157,7 @@ def _system_to_gui_state(sys: SystemConfig,
         pen = sys.penalties
         for fld in (
             'loss_of_load', 'loss_of_reserve_static', 'loss_of_reserve_dynamic',
-            'loss_of_inertia', 'transfer_margin',
+            'loss_of_inertia',
             'max_curtailment_ratio', 'curtailment_cost',
             'rooftop_curtailment', 'co2_cost',
             'co2_budget_violation', 'fre_penetration_loss', 'ev_loss',
@@ -3713,7 +3713,6 @@ def _apply_gui_state_to_dict(state: GuiSystemState, sys_dict: dict):
         "LOSS_OF_RESERVE_STATIC": p.loss_of_reserve_static,
         "LOSS_OF_RESERVE_DYNAMIC": p.loss_of_reserve_dynamic,
         "LOSS_OF_INERTIA": p.loss_of_inertia,
-        "TransferMargin": p.transfer_margin,
         "max_curtailment_ratio": p.max_curtailment_ratio,
         "rooftop_curtailment": p.rooftop_curtailment,
         "CO2_cost": p.co2_cost,
