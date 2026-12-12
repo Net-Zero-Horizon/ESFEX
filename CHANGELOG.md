@@ -461,6 +461,14 @@ Per-release notes are also published on the
 
 ### Fixed
 
+- **Negative nodal prices and voltage angles reach the results.** A node's
+  price and voltage angle are the largest among its buses, and that maximum
+  started at zero: a negative price (a node whose surplus is curtailed at a
+  cost) and a negative angle were written as zero, in the results file and
+  in everything computed from the prices (system price, congestion
+  component, selling prices, capture rates). The first bus now sets the
+  node's value.
+
 - **A rolling window counts its share of an RE target's shortfall.** The
   dispatch's RE target is one constraint over the window, and its slack was
   a variable per node and step. Nothing told those variables apart, so the
