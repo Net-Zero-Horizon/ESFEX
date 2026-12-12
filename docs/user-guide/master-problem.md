@@ -260,9 +260,21 @@ A zone gives up the choice among its nodes: the build lands on them in proportio
 | Existing generator / battery | `initial_age + (y - 1)` | `age < life_time` |
 | Technology investment | `y - y_built` | `age < lifetime` |
 
-**Example:** a diesel generator with `initial_age: [10]` and `life_time: [30]` is in service in years 1 to 20. In year 21 its age reaches 30 and its base capacity drops out.
+**Example:** a diesel generator with `initial_age: [10]` and `life_time: [30]` is in service in years 1 to 20. In year 21 its age reaches 30 and its base capacity drops out: the unit is retired, as the dispatch alone retires it, and pays its `decommissioning_cost`. From that year on the master's days hold nothing of it: no output, no reservoir (its inflow is not modelled any more) and, for a battery, no state of charge.
 
-From that year on, the master may keep any part of it online with a continuous **life-extension** variable, up to its degraded capacity. Life extension:
+**Life extension** is a choice. With `life_extension: true` on the system, or on the unit, the master may keep any part of a unit online from that year on, with a continuous variable up to its degraded capacity. A unit's own `life_extension` (`true` or `false`) overrides the system's, so the switch can be on for a few plants only, or on for all but a few:
+
+```yaml
+systems:
+  my_system:
+    life_extension: false          # the default: units retire at their life_time
+    life_extension_cost_factor: 0.2
+    generators:
+      old_steam:
+        life_extension: true       # this one may be kept
+```
+
+Life extension:
 
 - costs `invest_cost × life_extension_cost_factor` per MW per year (default factor 0.20), using the existing unit's own `invest_cost`, or its candidate's where that is 0 (see below);
 - can only decrease from one year to the next (capacity, once retired, does not come back);
@@ -272,6 +284,9 @@ From that year on, the master may keep any part of it online with a continuous *
     Existing units often have `invest_cost: [0.0]` (the Studio default). At a node where it is 0, life extension is priced with the investment cost of the unit's candidate: for a generator, the technology with the same `fuel` and `type` (the one named by the generator's `technology` field if several match, else the first in the configuration); for a battery, the battery technology named by its `technology` field, else the first battery technology (`invest_cost_power`). With no candidate the extension stays free, and a warning names the unit (`... extending its life is free in the master problem`); such a unit never retires in the master. Only the nodes where the unit has capacity count: a unit whose `invest_cost` is set at all of them takes no candidate's cost and gets no warning, whatever its `invest_cost` at the other nodes.
 
 Technology investments are not life-extended: they leave the capacity sum when they reach `lifetime`.
+
+!!! note "Why it is off unless asked for"
+    An extendable unit adds one variable per year past its lifetime and one row per time step that ties its output to that variable. With one for every unit, on a 26-year master with 192 time steps per year and several hundred unit and bus pairs past their lifetime by the last year, those rows were 41 % of what HiGHS's presolve left and the master took twice the time it takes without them, for a plan that did not extend a single MW. The run logs how many units reach their lifetime within the horizon, and how many MW retire or may be kept. PyPSA retires a component at `build_year + lifetime` and GenX flags each resource (`Can_Retire`, `Can_Retrofit`); an extension there is a candidate of its own.
 
 ### NPV-based retirement
 
@@ -455,7 +470,8 @@ See [Results Export](results-export.md) and the [HDF5 Output Schema](../referenc
 | Investment timing | Spread across years | Everything in year 1: check costs, `discount_rate` and the RE path |
 | RE share vs. `master_re_target` | Close to the path | Far below: `FRE_penetration_loss` may be too low, or `invest_max_power` too tight |
 | Load shedding in dispatch | Zero or minimal | Significant: more representative days, or more candidate capacity |
-| Old units never retiring | Expected only if extension is cheap | Check existing units' `invest_cost` (life extension is free when it is 0) |
+| Old units never retiring | Expected only with `life_extension` on and a cheap extension | Check existing units' `invest_cost` (life extension is free when it is 0) |
+| Capacity missing from the first year | Units past their `life_time` retire unless they may be extended | Read the run's "Life extension" log line; set `life_extension: true` on the system or the unit, or correct `initial_age` / `life_time` |
 | Solve time | Seconds to minutes | Hours: fewer representative days or a coarser `resolution_hours` |
 
 ### Why did the master build this? Binding constraints and duals

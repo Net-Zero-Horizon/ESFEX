@@ -637,6 +637,22 @@ def master_rep_day_ratios(demand: np.ndarray, num_years: int, offsets: list[int]
 
 Mean on the representative days (or TSAM periods, weighted by `weights`) starting at `offsets`, over the annual mean, for the horizon-mean demand and then each of `profiles` (Julia `representative_day_ratios`). 1.0 means the master's year has the real year's energy; NaN for a series that is zero all year.
 
+### life_extension_allowed
+
+```python
+def life_extension_allowed(sys) -> tuple[list[bool], list[bool]]
+```
+
+Whether the master may keep each existing generator and battery of `sys` past its `life_time`, in configuration order: the unit's own `life_extension`, or the system's where the unit has none (off by default). The master receives the two lists as `extendable_generators` and `extendable_batteries`; a unit that may not be extended has no life-extension variable and retires at its lifetime.
+
+### life_extension_summary
+
+```python
+def life_extension_summary(sys, num_years: int) -> dict
+```
+
+The existing capacity that reaches its lifetime within a horizon of `num_years` years: `{"extendable": {"units", "mw"}, "retiring": {"units", "mw", "mw_first_year"}}`. The runner logs it before the master ("Life extension: ...").
+
 ### _resolve_element_bus_mapping
 
 ```python

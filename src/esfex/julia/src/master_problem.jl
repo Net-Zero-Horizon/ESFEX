@@ -1229,8 +1229,10 @@ function build_master_variables!(
             end
         end  # is_inv_period_start
 
-        # Life extension variables: continuous variables for units past lifetime
-        # Allows optimizer to choose how much capacity to keep online (LP-friendly)
+        # Life extension variables: the MW of a unit past its lifetime the
+        # master keeps in service, for the units that may be extended
+        # (may_extend_generator, may_extend_battery). The others retire at
+        # their lifetime: no variable, no capacity from that year on
         gen_life_extension[y_idx] = Dict{Int, Vector{Union{VariableRef, Nothing}}}()
         for g in 1:n_gen
             gen = input.generators[g]
@@ -1241,7 +1243,7 @@ function build_master_variables!(
                 initial_age = gen.initial_age[n]
                 age_at_year = initial_age + y_idx - 1
                 degradation_rate = gen.degradation_rate[n]
-                if age_at_year >= lifetime && rated_power > 0
+                if age_at_year >= lifetime && rated_power > 0 && may_extend_generator(input, g)
                     deg_factor = (1.0 - degradation_rate) ^ age_at_year
                     gen_life_extension[y_idx][g][n] = @variable(model,
                         lower_bound = 0,
@@ -1261,7 +1263,7 @@ function build_master_variables!(
                 lifetime = bat.life_time[n]
                 initial_age = bat.initial_age[n]
                 age_at_year = initial_age + y_idx - 1
-                if age_at_year >= lifetime && base_power > 0
+                if age_at_year >= lifetime && base_power > 0 && may_extend_battery(input, bi)
                     bat_life_extension[y_idx][bi][n] = @variable(model,
                         lower_bound = 0,
                         upper_bound = base_power * battery_degradation_factor(bat, n, y_idx),
@@ -1584,6 +1586,48 @@ function reservoir_in_service(vars::MasterProblemVariables, gen, g::Int, b::Int,
     (cap > 0 && b <= length(gen.reservoir_invest_max) && gen.reservoir_invest_max[b] > 0) ||
         return cap
     return cap + reservoir_capacity_built(vars, g, b, year_idx)
+end
+
+"""
+    may_extend_generator(input, g) -> Bool
+    may_extend_battery(input, bi) -> Bool
+
+Whether the master may keep existing generator `g` / battery `bi` in service
+past its `life_time` (`extendable_generators`, `extendable_batteries`; a
+unit they do not reach may not). Such a unit has a life-extension variable
+for each year past its lifetime; the others retire then, as a PyPSA
+component does at `build_year + lifetime`.
+"""
+may_extend_generator(input, g::Int)::Bool = get(input.extendable_generators, g, false)
+may_extend_battery(input, bi::Int)::Bool = get(input.extendable_batteries, bi, false)
+
+"""
+    generator_in_year(input, g, b, year_idx) -> Bool
+    battery_in_year(input, bi, b, year_idx) -> Bool
+
+Whether existing generator `g` (battery `bi`) at bus `b` takes part in the
+operation of year `year_idx`: it has power there and is within its lifetime,
+or may be extended past it. A unit past its lifetime that may not be
+extended is retired, and the year's days have nothing of it: no output, no
+commitment, no reservoir and no state of charge, as the dispatch has none
+for a retired unit and PyPSA none for a component outside its
+`build_year + lifetime`. (Its water is not modelled either: a reservoir
+without spillage whose plant is retired would otherwise have no way out for
+its inflow.) A battery bus with an investment limit of its own stays.
+"""
+function generator_in_year(input, g::Int, b::Int, year_idx::Int)::Bool
+    gen = input.generators[g]
+    gen.rated_power[b] > 0 || return false
+    return gen.initial_age[b] + (year_idx - 1) < gen.life_time[b] ||
+        may_extend_generator(input, g)
+end
+
+function battery_in_year(input, bi::Int, b::Int, year_idx::Int)::Bool
+    bat = input.batteries[bi]
+    length(bat.invest_max_power) >= b && bat.invest_max_power[b] > 0 && return true
+    bat.max_discharge_power[b] > 0 || return false
+    return bat.initial_age[b] + (year_idx - 1) < bat.life_time[b] ||
+        may_extend_battery(input, bi)
 end
 
 """
@@ -3668,14 +3712,15 @@ function create_day_ps_vars!(
     prefix = "op_y$(year_idx)_d$(day_idx)"
 
     # Pre-compute lookup maps: which buses each generator/battery is active at
-    # (existing generators only have their rated power; what the master
-    # builds is candidate technologies, see add_day_operational_constraints!)
+    # this year (existing generators only have their rated power; what the
+    # master builds is candidate technologies, see
+    # add_day_operational_constraints!). A unit retired by this year is not
+    # in them (generator_in_year), so the day has no variable or row of it.
     buses_of_gen = [Int[] for _ in 1:n_gen]
     gens_at_bus = [Int[] for _ in 1:n_buses]
     for g in 1:n_gen
-        gen = input.generators[g]
         for b in 1:n_buses
-            if gen.rated_power[b] > 0
+            if generator_in_year(input, g, b, year_idx)
                 push!(buses_of_gen[g], b)
                 push!(gens_at_bus[b], g)
             end
@@ -3685,11 +3730,8 @@ function create_day_ps_vars!(
     buses_of_bat = [Int[] for _ in 1:n_bat]
     bats_at_bus = [Int[] for _ in 1:n_buses]
     for bi in 1:n_bat
-        bat = input.batteries[bi]
         for b in 1:n_buses
-            has_cap = bat.max_discharge_power[b] > 0
-            has_invest = length(bat.invest_max_power) >= b && bat.invest_max_power[b] > 0
-            if has_cap || has_invest
+            if battery_in_year(input, bi, b, year_idx)
                 push!(buses_of_bat[bi], b)
                 push!(bats_at_bus[b], bi)
             end
@@ -5503,14 +5545,13 @@ function add_tsam_periods_validation!(
         res_keys = Tuple{Int,Int}[]
         if input.tsam_inter_period_linking && (n_bat > 0 || has_reservoir)
             for b in 1:n_bat, n in 1:n_buses
-                bat = input.batteries[b]
-                (bat.max_discharge_power[n] > 0 ||
-                 (length(bat.invest_max_power) >= n && bat.invest_max_power[n] > 0)) || continue
-                cap = battery_energy_in_service(vars, bat, b, n, y_idx)
+                battery_in_year(input, b, n, y_idx) || continue
+                cap = battery_energy_in_service(vars, input.batteries[b], b, n, y_idx)
                 iszero(cap) || (bat_caps[(b, n)] = cap)
             end
             for (g, gen) in enumerate(input.generators), n in 1:n_buses
-                gen.reservoir_capacity[n] > 0 && gen.rated_power[n] > 0 && push!(res_keys, (g, n))
+                gen.reservoir_capacity[n] > 0 && generator_in_year(input, g, n, y_idx) &&
+                    push!(res_keys, (g, n))
             end
             isempty(bat_caps) && isempty(res_keys) || (day_period = tsam_day_map(input, y_idx))
         end

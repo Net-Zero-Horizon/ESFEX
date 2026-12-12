@@ -172,6 +172,8 @@ class GuiGeneratorInstance:
     bus: str = "bus_0"     # bus_id this generator is connected to
     node: int = 0          # DEPRECATED: kept for backward compat, derived from bus
     reservable: bool = True
+    # Life extension past life_time: None = the system's setting
+    life_extension: Optional[bool] = None
     technology_id: Optional[str] = None  # references GuiTechnology.tech_id
     availability_file: Optional[str] = None
     # Provenance of the source feature: "osm" | "wri" | "gem"
@@ -240,6 +242,8 @@ class GuiBatteryInstance:
     bus: str = "bus_0"     # bus_id this battery is connected to
     node: int = 0          # DEPRECATED: kept for backward compat, derived from bus
     reservable: bool = True
+    # Life extension past life_time: None = the system's setting
+    life_extension: Optional[bool] = None
     spillage: bool = True
     technology_id: Optional[str] = None  # references GuiTechnology.tech_id
     min_duration_hours: Optional[int] = None
@@ -561,6 +565,8 @@ class GuiSystemSettings:
     budget_scope: str = "investment"
     # Annual operating budget of the dispatch ($/yr); None = off
     max_annual_operating_cost: Optional[float] = None
+    # The master may keep existing units past their life_time
+    life_extension: bool = False
     life_extension_cost_factor: float = 0.20
     inertia_limit_threshold: float = 0.1
     sim_rooftop: bool = False

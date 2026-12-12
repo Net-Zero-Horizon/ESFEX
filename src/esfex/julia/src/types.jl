@@ -2518,6 +2518,10 @@ Input configuration for the Master Problem (capacity expansion planning).
   derived from the data (`critical_day_plan`)
 
 ## Life Extension
+- `extendable_generators::Vector{Bool}`, `extendable_batteries::Vector{Bool}`:
+  whether the master may keep each existing generator / battery in service
+  past its `life_time` (`may_extend_life`). A unit without it retires at its
+  `life_time` and has no life-extension variable. Empty = no unit
 - `life_extension_cost_factor::Float64`: Fraction of investment cost for annual extension
 - `decommissioning_cost_factor::Float64`: Fraction of investment cost for decommissioning
 
@@ -2626,7 +2630,10 @@ struct MasterProblemInput
     tsam_day_period::Vector{Vector{Int}}
     tsam_inter_period_linking::Bool
 
-    # Life extension (NOTE: Julia-only feature, may be removed for Python parity)
+    # Life extension: the existing units the master may keep past their
+    # lifetime (one flag per generator / battery; empty = none) and its cost
+    extendable_generators::Vector{Bool}
+    extendable_batteries::Vector{Bool}
     life_extension_cost_factor::Float64
     decommissioning_cost_factor::Float64
 
@@ -2769,6 +2776,8 @@ function MasterProblemInput(;
     tsam_period_weights::Vector{Vector{Float64}} = Vector{Float64}[],
     tsam_day_period::Vector{Vector{Int}} = Vector{Int}[],
     tsam_inter_period_linking::Bool = true,
+    extendable_generators::Vector{Bool} = Bool[],
+    extendable_batteries::Vector{Bool} = Bool[],
     life_extension_cost_factor::Float64 = 0.05,
     decommissioning_cost_factor::Float64 = 0.10,
     sectoral_demand::Dict{String, Matrix{Float64}} = Dict{String, Matrix{Float64}}(),
@@ -2837,6 +2846,7 @@ function MasterProblemInput(;
         investment_resolution_hours,
         use_tsam, tsam_period_start_hours, tsam_period_weights,
         tsam_day_period, tsam_inter_period_linking,
+        extendable_generators, extendable_batteries,
         life_extension_cost_factor, decommissioning_cost_factor,
         sectoral_demand, sectoral_criticality,
         reserve_margin, npv_annual_return_rate,

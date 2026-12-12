@@ -329,7 +329,7 @@ These derived values are for the run only. The Studio shows and saves the file's
 
 #### Age, lifetime and retirement
 
-A unit's age in planning year `y` (1-based) is `initial_age + y − 1`. Once the age reaches `life_time`, the master problem can keep the capacity only through a paid life extension, costing `invest_cost × life_extension_cost_factor` per MW per year; otherwise the capacity retires. Setting `initial_age: [20]` with `life_time: [25]` makes the unit reach end of life in year 6. See [Master Problem](master-problem.md).
+A unit's age in planning year `y` (1-based) is `initial_age + y − 1`. Once the age reaches `life_time` the capacity retires. Where life extension is on (`life_extension: true` on the system, or on the unit, whose own setting overrides the system's), the master problem can keep the capacity through a paid life extension, costing `invest_cost × life_extension_cost_factor` per MW per year. Setting `initial_age: [20]` with `life_time: [25]` makes the unit reach end of life in year 6. See [Master Problem](master-problem.md).
 
 #### Reservoir hydro
 
@@ -514,6 +514,7 @@ The values shown are the defaults. `max_curtailment_ratio` is an annual, per-sys
     budget_scope: investment             # or total: investment + the year's operating cost
     # max_annual_operating_cost: 5.0e8   # $/year operating budget of the dispatch (off when unset)
     discount_rate: 0.05
+    life_extension: false                # true: the master may keep units past their life_time
     life_extension_cost_factor: 0.2
 ```
 

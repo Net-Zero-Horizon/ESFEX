@@ -6463,7 +6463,9 @@ import Ipopt
                                     invest_cost_power = [1.0])
             m, _ = master1(bat_master([old], fill(30.0, H24); reserve_static_default_ratio = 0.0,
                                       reserve_static_requirement = Dict(1 => 5.0),
-                                      loss_of_reserve_static = 1.0e-6))
+                                      loss_of_reserve_static = 1.0e-6,
+                                      extendable_batteries = [true]))
+            @test length(mvals(m, "bat_life_ext")) == 1
             @test sum(mvals(m, "bat_life_ext")) ≈ 0.0 atol = 1e-9
             @test sum(mvals(m, "op_y1_d1_rs_loss")) ≈ 5.0 * H24 atol = 1e-6
         end
@@ -6489,7 +6491,8 @@ import Ipopt
                 reserve_static_default_ratio = 0.0,
                 use_tsam = true, tsam_inter_period_linking = true,
                 tsam_period_start_hours = [[1, H24 + 1]], tsam_period_weights = [[1.0, 1.0]],
-                tsam_day_period = [[1, 2]], hours_per_year = [2 * H24], verbose = false)
+                tsam_day_period = [[1, 2]], hours_per_year = [2 * H24], verbose = false,
+                extendable_batteries = [true])
             old = ESFEX.with_fields(mkbat(); life_time = [5.0], initial_age = [10.0],
                                     invest_cost_power = [1.0e-7])
             model, mvars = master1(tinp(old))
@@ -6578,15 +6581,16 @@ import Ipopt
             old(dc) = ESFEX.with_fields(aged; life_time = [5.0], invest_cost_power = [1.0e-7],
                                         decommissioning_cost = [dc])
             ext_of(m) = only(v for v in all_variables(m) if startswith(name(v), "bat_life_ext"))
-            em, evars = master1(bat_master([old(0.0)], spike))
+            ext_master(bat) = bat_master([bat], spike; extendable_batteries = [true])
+            em, evars = master1(ext_master(old(0.0)))
             @test ESFEX.JuMP.upper_bound(ext_of(em)) ≈ 20.0 * f
             @test value(ext_of(em)) ≈ 20.0 * f rtol = 1e-6
             @test value(ESFEX.battery_energy_in_service(evars, old(0.0), 1, 1, 1)) ≈
                   100.0 * f rtol = 1e-6
-            res = ESFEX.extract_master_solution(em, evars, bat_master([old(0.0)], spike))
+            res = ESFEX.extract_master_solution(em, evars, ext_master(old(0.0)))
             @test res.cumulative_bat_power[1][1][1] ≈ 20.0 * f rtol = 1e-6
             @test res.bat_life_extension[1][1][1] ≈ 1.0 rtol = 1e-6
-            dm, _ = master1(bat_master([old(1.0e-3)], spike))
+            dm, _ = master1(ext_master(old(1.0e-3)))
             @test objective_value(dm) ≈ objective_value(em) rtol = 1e-9
             # Within its lifetime the reported capacity is degraded too
             rm, rvars = master1(bat_master([aged], spike))
@@ -6743,8 +6747,9 @@ import Ipopt
             # Life-extended: the charge power keeps its share of the MW kept,
             # as the runner scales MaxChargePower for the dispatch
             old = slow(; life_time = [5.0], initial_age = [10.0], invest_cost_power = [1.0])
-            om, _, _ = create_master_problem(bat_master([old], spike);
-                                             use_representative_days = true)
+            om, _, _ = create_master_problem(
+                bat_master([old], spike; extendable_batteries = [true]);
+                use_representative_days = true)
             ext = only(v for v in all_variables(om) if startswith(name(v), "bat_life_ext"))
             ch = variable_by_name(om, "op_y1_d1_bat_ch[1,1,13]")
             con = only(c for c in all_constraints(om, AffExpr, ESFEX.JuMP.MOI.LessThan{Float64})
@@ -6832,6 +6837,14 @@ import Ipopt
             @test w' * Δr ≈ 0.0 atol = 1e-6
             Sr = [value(rv.inter_period_reservoir[1][(1, 1, d)]) for d in 0:364]
             @test all(-1e-6 .<= Sr .<= 5000.0 + 1e-6)
+
+            # The same plant past its lifetime, not to be extended and without
+            # spillage: no period has its reservoir and nothing is linked
+            gone = ESFEX.with_fields(hydro; life_time = [30.0], initial_age = [40.0],
+                                     reservoir_spillage_allowed = false)
+            gm, _ = master1(sinp([gone, diesel], BatteryConfig[]))
+            @test isempty(mvals(gm, "reslvl_")) && isempty(mvals(gm, "op_y1_d1_res_"))
+            @test sum(per(gm, "gen[1,")) == 0.0
 
             # Evaporation: the stored water decays day by day; the chain
             # carries ρ = (1 - e)^24 of each day's start level
@@ -7012,7 +7025,8 @@ import Ipopt
             # Life-extended MW and technology MW built (degraded with age)
             # pay it per year; nothing in the day cost
             old = fo_gas(fc; life_time = [5.0], initial_age = [10.0], invest_cost = [1.0])
-            inp = fo_master(old; techs = [fo_tech(fc)], years = [2025, 2026])
+            inp = fo_master(old; techs = [fo_tech(fc)], years = [2025, 2026],
+                            extendable_generators = [false, true])
             model = ESFEX.Model()
             vars = ESFEX.build_master_variables!(model, inp)
             for y in 1:2
@@ -7021,6 +7035,118 @@ import Ipopt
                 @test coefficient(cost, lev) ≈ 1.0 * inp.life_extension_cost_factor + fc rtol = 1e-9
                 @test coefficient(cost, vars.tech_investment[1][1][1]) ≈ fc * 0.9^(y - 1) rtol = 1e-9
             end
+        end
+
+        @testset "a unit past its lifetime is extended only where it may be" begin
+            # Gas (40 MW, age 10, lifetime 5) next to coal, which covers the
+            # 30 MW load. Extending the gas unit costs next to nothing.
+            old = fo_gas(0.0; life_time = [5.0], initial_age = [10.0], invest_cost = [1.0e-7])
+            ext_vars(m) = [v for v in all_variables(m) if startswith(name(v), "gen_life_ext")]
+
+            # No flag: the unit retires at its lifetime (as a PyPSA component
+            # at build_year + lifetime). No variable, no capacity, no output
+            off = fo_master(old; years = [2025, 2026])
+            @test isempty(off.extendable_generators)
+            @test !ESFEX.may_extend_generator(off, 1) && !ESFEX.may_extend_generator(off, 2)
+            @test !ESFEX.may_extend_battery(off, 1)
+            m_off, v_off = master1(off)
+            @test isempty(ext_vars(m_off))
+            @test all(v_off.gen_life_extension[y][2][1] === nothing for y in 1:2)
+            @test iszero(ESFEX.build_cumulative_capacity_expressions(v_off, off, 1)["gen"][2][1])
+            # ... and nothing of it in the year's day: only coal is there
+            @test !ESFEX.generator_in_year(off, 2, 1, 1) && ESFEX.generator_in_year(off, 1, 1, 1)
+            @test isempty(mvals(m_off, "op_y1_d1_gen[2,")) && isempty(mvals(m_off, "op_y1_d1_gs[2,"))
+            @test length(mvals(m_off, "op_y1_d1_gen[1,")) == H24
+            r_off = ESFEX.extract_master_solution(m_off, v_off, off)
+            @test r_off.cumulative_gen_capacity[1][2][1] ≈ 0.0 atol = 1e-9
+            @test r_off.gen_life_extension[1][2][1] == 0.0
+            @test r_off.cumulative_gen_capacity[1][1][1] ≈ 100.0 rtol = 1e-9
+
+            # A 140 MW load that coal (100 MW) cannot cover is shed: the
+            # retired unit is not there to serve it
+            m_short, _ = master1(fo_master(old; demand = 140.0))
+            @test maximum(mvals(m_short, "op_y1_d1_ll")) ≈ 40.0 rtol = 1e-6
+
+            # Flagged: one variable per year past the lifetime, bounded by the
+            # unit's power and non-increasing; kept in full for that load
+            on = fo_master(old; years = [2025, 2026], demand = 140.0,
+                           extendable_generators = [false, true])
+            @test ESFEX.may_extend_generator(on, 2) && !ESFEX.may_extend_generator(on, 1)
+            m_on, v_on = master1(on)
+            @test length(ext_vars(m_on)) == 2
+            @test all(ESFEX.JuMP.upper_bound(v) ≈ 40.0 for v in ext_vars(m_on))
+            @test constraint_by_name(m_on, "cascade_gen_g2_n1_y2") !== nothing
+            r_on = ESFEX.extract_master_solution(m_on, v_on, on)
+            @test r_on.gen_life_extension[1][2][1] ≈ 1.0 rtol = 1e-6
+            @test r_on.cumulative_gen_capacity[1][2][1] ≈ 40.0 rtol = 1e-6
+            @test sum(mvals(m_on, "op_y1_d1_ll")) ≈ 0.0 atol = 1e-6
+            @test ESFEX.generator_in_year(on, 2, 1, 1)
+            @test length(mvals(m_on, "op_y1_d1_gen[2,")) == H24
+
+            # A flag on a unit within its lifetime changes nothing
+            young = fo_master(fo_gas(0.0); extendable_generators = [true, true])
+            m_y, _ = master1(young)
+            @test isempty(ext_vars(m_y))
+
+            # Batteries: the same rule
+            oldbat = ESFEX.with_fields(mkbat(); life_time = [5.0], initial_age = [10.0],
+                                       invest_cost_power = [1.0e-7])
+            bat_ext(m) = [v for v in all_variables(m) if startswith(name(v), "bat_life_ext")]
+            b_off = fo_master(fo_gas(0.0); bats = [oldbat])
+            mb_off, vb_off = master1(b_off)
+            @test isempty(bat_ext(mb_off))
+            @test iszero(ESFEX.battery_power_in_service(vb_off, oldbat, 1, 1, 1))
+            @test !ESFEX.battery_in_year(b_off, 1, 1, 1)
+            @test isempty(mvals(mb_off, "op_y1_d1_bat_"))
+            b_on = fo_master(fo_gas(0.0); bats = [oldbat], extendable_batteries = [true])
+            @test ESFEX.may_extend_battery(b_on, 1) && ESFEX.battery_in_year(b_on, 1, 1, 1)
+            mb_on, _ = master1(b_on)
+            @test length(bat_ext(mb_on)) == 1
+            @test length(mvals(mb_on, "op_y1_d1_bat_dch")) == H24
+        end
+
+        @testset "a retired unit has no day variables and no reservoir" begin
+            # A reservoir plant (50 MW, 20 MW-eq of inflow every hour, no
+            # spillage) that reaches its lifetime in year 2, next to coal.
+            # Its day rows stayed in the model with a zero capacity, so the
+            # inflow had no way out and the master was infeasible unless it
+            # extended the plant. The dispatch has no reservoir for a retired
+            # plant; neither has the master's day now.
+            res_plant(age) = ESFEX.with_fields(
+                mkgen("Hydro", "Renewable", "Water", [50.0], [0.0], ones(H24, 1);
+                      nb = 1, H = H24);
+                reservoir_capacity = [5000.0], reservoir_initial_level = [0.5],
+                reservoir_min_level = [0.0], reservoir_max_level = [1.0],
+                reservoir_inflow = fill(20.0, H24, 1), reservoir_turbine_efficiency = [1.0],
+                reservoir_evaporation_rate = [0.0], reservoir_pump_capacity = [0.0],
+                reservoir_pump_efficiency = [1.0], reservoir_spillage_allowed = false,
+                life_time = [30.0], initial_age = [age])
+            two_years(hydro; kw...) = MasterProblemInput(;
+                years = [2025, 2026], network = net1, generators = [fo_coal(), hydro],
+                batteries = BatteryConfig[], base_demand = fill(60.0, 2 * H24, 1),
+                hours_per_year = [H24, H24], target_re_penetration = 0.0,
+                initial_re_penetration = 0.0, representative_days_per_year = 1,
+                min_day_separation = 1, loss_of_load_penalty = 0.01,
+                reserve_static_default_ratio = 0.0, reserve_margin = 0.0,
+                verbose = false, kw...)
+
+            inp = two_years(res_plant(29.0))
+            @test ESFEX.generator_in_year(inp, 2, 1, 1) && !ESFEX.generator_in_year(inp, 2, 1, 2)
+            m, v = master1(inp)                       # optimal: was infeasible
+            # Year 1: the plant turbines its inflow; year 2: it is not there
+            @test sum(mvals(m, "op_y1_d1_gen[2,")) ≈ 20.0 * H24 rtol = 1e-6
+            @test length(mvals(m, "op_y1_d1_res_level")) == H24 + 1
+            @test isempty(mvals(m, "op_y2_d1_gen[2,")) && isempty(mvals(m, "op_y2_d1_res_"))
+            @test sum(mvals(m, "op_y2_d1_gen[1,")) ≈ 60.0 * H24 rtol = 1e-6
+            r = ESFEX.extract_master_solution(m, v, inp)
+            @test r.cumulative_gen_capacity[2][2][1] ≈ 0.0 atol = 1e-9
+
+            # Extendable: it stays in both years' days, reservoir included
+            ext = two_years(res_plant(29.0); extendable_generators = [false, true])
+            @test ESFEX.generator_in_year(ext, 2, 1, 2)
+            me, _ = master1(ext)
+            @test length(mvals(me, "op_y2_d1_res_level")) == H24 + 1
+            @test sum(mvals(me, "op_y2_d1_gen[2,")) ≈ 20.0 * H24 rtol = 1e-6
         end
 
         @testset "gen_fixed_cost scales generator, technology and battery fixed O&M" begin
@@ -7864,7 +7990,8 @@ import Ipopt
                 years = [2025], network = net1, generators = [old, diesel],
                 batteries = BatteryConfig[], base_demand = fill(50.0, H24, 1),
                 target_re_penetration = 0.0, initial_re_penetration = 0.0,
-                representative_days_per_year = 1, min_day_separation = 1, verbose = false))
+                representative_days_per_year = 1, min_day_separation = 1,
+                extendable_generators = [true, false], verbose = false))
             @test mono.cumulative_gen_capacity[1][1][1] ≈ 50.0 atol = 1e-6
             @test bend.cumulative_gen_capacity[1][1][1] ≈ 50.0 atol = 1e-4
 

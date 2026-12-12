@@ -1435,6 +1435,9 @@ class Orchestrator:
                         for k, v in bipn.items()
                     }
                 d["name"] = f"{sname}/{gen.name}"
+                # Each system has its own life-extension switch
+                if gen.life_extension is None:
+                    d["life_extension"] = sys.life_extension
                 merged_gens[new_key] = GeneratorConfig(**d)
 
         # --- 6. Merge batteries -----------------------------------------
@@ -1459,6 +1462,8 @@ class Orchestrator:
                         for k, v in bipn.items()
                     }
                 d["name"] = f"{sname}/{bat.name}"
+                if bat.life_extension is None:
+                    d["life_extension"] = sys.life_extension
                 merged_bats[new_key] = BatteryConfig(**d)
 
         # --- 7. Merge technologies (investment candidates) --------------
@@ -2050,6 +2055,8 @@ class Orchestrator:
             name="_".join(sys_names),
             demand_path=None,
             demand_scale=1.0,
+            # Every merged unit carries its own system's switch
+            life_extension=any(s.life_extension for s in systems),
             life_extension_cost_factor=base.life_extension_cost_factor,
             sim_rooftop=any(s.sim_rooftop for s in systems),
             target_re_penetration=min(s.target_re_penetration for s in systems),
@@ -4174,6 +4181,19 @@ class Orchestrator:
             logger.info("Master LP method: HiGHS interior point on the augmented system, "
                         "without crossover (no method is set; solver.options or "
                         "master_problem.solver_options set another)")
+
+        from esfex.bridge.adapters import life_extension_summary
+        ends = life_extension_summary(self.master_system, len(years_range))
+        kept, gone = ends["extendable"], ends["retiring"]
+        if kept["units"]:
+            logger.info(f"Life extension: the master may keep {kept['units']} existing "
+                        f"unit(s) past their lifetime ({kept['mw']:,.0f} MW)")
+        if gone["units"]:
+            logger.info(f"Life extension: off for {gone['units']} existing unit(s) that "
+                        f"reach their lifetime within the horizon: {gone['mw']:,.0f} MW "
+                        f"retire, {gone['mw_first_year']:,.0f} MW of them in the first "
+                        "year (life_extension: true on the system or on a unit lets the "
+                        "master keep it)")
 
         self._npv_retirements = []
         self._master_loss_repair = {}

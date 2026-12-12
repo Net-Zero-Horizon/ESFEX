@@ -184,6 +184,11 @@ class SystemForm(QWidget):
         self._max_annual_operating.editingFinished.connect(self._on_changed)
         cl.addRow(tr("system_form.max_annual_operating_cost"), self._max_annual_operating)
 
+        self._life_extension = QCheckBox(tr("common.enable"))
+        self._life_extension.setToolTip(tr("system_form.life_extension_tooltip"))
+        self._life_extension.toggled.connect(self._on_changed)
+        cl.addRow(tr("system_form.life_extension"), self._life_extension)
+
         self._life_ext_factor = QDoubleSpinBox()
         self._life_ext_factor.setRange(0, 10)
         self._life_ext_factor.setDecimals(3)
@@ -275,6 +280,7 @@ class SystemForm(QWidget):
         i = self._budget_scope.findData(s.budget_scope)
         self._budget_scope.setCurrentIndex(max(i, 0))
         self._max_annual_operating.setValue(s.max_annual_operating_cost or 0.0)
+        self._life_extension.setChecked(s.life_extension)
         self._life_ext_factor.setValue(s.life_extension_cost_factor)
 
         # Penalties
@@ -330,6 +336,7 @@ class SystemForm(QWidget):
         s.max_annual_investment = self._max_annual_investment.value()
         s.budget_scope = self._budget_scope.currentData() or "investment"
         s.max_annual_operating_cost = self._max_annual_operating.value() or None
+        s.life_extension = self._life_extension.isChecked()
         s.life_extension_cost_factor = self._life_ext_factor.value()
 
         # Penalties

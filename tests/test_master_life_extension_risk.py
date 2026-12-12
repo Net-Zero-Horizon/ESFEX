@@ -34,7 +34,7 @@ def _new_capacity_built(tmp_path, risk):
     gas = gas.model_copy(update={"fuel_cost": [1000.0]})
     sysc = _make_system_config(num_nodes=1, coords=[(21.0, -80.0)],
                                generators={"old": old}, technologies={"gas_new": gas})
-    sysc = sysc.model_copy(update={"demand_path": str(demand),
+    sysc = sysc.model_copy(update={"demand_path": str(demand), "life_extension": True,
                                    "penalties": PenaltiesConfig(loss_of_load=10000.0)})
     cfg = _make_esfex_config(
         sysc, simulation_mode="development",

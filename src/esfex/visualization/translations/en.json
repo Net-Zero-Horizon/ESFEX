@@ -307,6 +307,8 @@
     "rated_power": "Rated Power (MW):",
     "life_time": "Life Time (years):",
     "initial_age": "Initial Age (years):",
+    "life_extension": "Life Extension:",
+    "life_extension_tooltip": "Whether the master may keep this unit in service past its lifetime. As the system: the system's Life Extension setting.",
     "degradation": "Degradation (frac/yr):",
     "risk_coefficient": "Risk Coefficient (0-1):",
     "num_units": "Units:",
@@ -400,6 +402,8 @@
     "max_dod": "Max DoD (frac):",
     "life_time": "Life Time (years):",
     "initial_age": "Initial Age (years):",
+    "life_extension": "Life Extension:",
+    "life_extension_tooltip": "Whether the master may keep this battery in service past its lifetime. As the system: the system's Life Extension setting.",
     "degradation": "Degradation (frac/yr):",
     "risk_coefficient": "Risk Coefficient (0-1):",
     "ramp_up": "Ramp Up (pu/h):",
@@ -835,6 +839,8 @@
     "max_annual_operating_cost_tip": "Annual budget of the dispatch for fuel, maintenance and fixed O&M. Spending above it costs 1000 $ per $, so unaffordable fuel becomes unserved energy. 0 = off",
     "budget_scope_tip": "Investment only: the budget caps each build year's overnight investment. Investment + operation: it also covers the money that year spends on operation (fuel, maintenance, fixed O&M; no penalties, no CO2 price)",
     "life_ext_factor": "Life Extension Cost Factor (x):",
+    "life_extension": "Life Extension:",
+    "life_extension_tooltip": "Let the master keep existing generators and batteries in service past their lifetime, at the cost factor below. Off: a unit retires at its lifetime. A unit's own setting overrides this.",
     "penalty_loss_of_load": "Loss of Load:",
     "penalty_reserve_static": "Loss Reserve (Static):",
     "penalty_reserve_dynamic": "Loss Reserve (Dynamic):",
@@ -5316,5 +5322,10 @@
     "ctg_option_battery": "Loss: battery {element} ({mw} MW)",
     "ctg_option_line": "Loss: {element} ({mw} MW cap)",
     "ctg_option_transformer": "Loss: transformer {element} ({mw} MVA)"
+  },
+  "life_extension": {
+    "system": "As the system",
+    "on": "Yes",
+    "off": "No"
   }
 }
