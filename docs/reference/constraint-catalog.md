@@ -130,7 +130,7 @@ The `max_curtailment_ratio` cap is not in the dispatch; see `max_curtailment_s*_
 
 | Label Pattern | Family | Description |
 |---------------|--------|-------------|
-| `re_penetration_target` | RE-1 | `Δt·sum(renewable_gen) + Δt·sum(fre_loss) >= target * Δt·sum(demand)`; battery discharge not counted |
+| `re_penetration_target` | RE-1 | `Δt·sum(renewable_gen) + Δt·sum(fre_loss) >= target * Δt·sum(gen)` over the window, every generator; battery discharge not counted. Built only with a positive target (in a `development` run, the year's value on the master's RE path) |
 
 ### CO2 Emissions
 
