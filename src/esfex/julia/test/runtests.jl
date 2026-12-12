@@ -8019,7 +8019,9 @@ import Ipopt
             @test bend.reservoir_investment[1][1][1] ≈ 500.0 rtol = 1e-4
 
             # Curtailment cost on candidate PV: at 20 $ per MWh curtailed the
-            # 16.7 MW that would saturate the peak hours no longer pay off.
+            # 16.7 MW that would saturate the peak hours no longer pay off,
+            # with a curtailment limit that does not bind (0.99) and without
+            # one (1.0): the cost does not depend on the limit.
             # Overnight costs below are set so that the one-year annuity is
             # 80,000 $ (PV, 25 years) or 1 M$ (dear PV and battery, 15 years).
             o = [0.0]
@@ -8031,14 +8033,14 @@ import Ipopt
                                   [25.0], o, o, 50.0, "AC", false, [1.0])
             gas1 = mkgen("Gas", "Non-renewable", "Gas", [100.0], [100.0],
                          ones(H24, 1); nb = 1, H = H24)
-            for (curt, built) in ((0.0, 200 / 3), (20.0, 50.0))
+            for ratio in (0.99, 1.0), (curt, built) in ((0.0, 200 / 3), (20.0, 50.0))
                 mono, bend = both(MasterProblemInput(
                     years = [2025], network = net1, generators = [gas1],
                     batteries = BatteryConfig[], technologies = [pv],
                     base_demand = fill(50.0, H24, 1),
                     target_re_penetration = 0.0, initial_re_penetration = 0.0,
                     representative_days_per_year = 1, min_day_separation = 1,
-                    curtailment_cost = curt, max_curtailment_ratio = 0.99, verbose = false))
+                    curtailment_cost = curt, max_curtailment_ratio = ratio, verbose = false))
                 @test mono.tech_investment[1][1][1] ≈ built rtol = 1e-6
                 @test bend.tech_investment[1][1][1] ≈ built rtol = 1e-4
             end

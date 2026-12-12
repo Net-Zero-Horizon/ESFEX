@@ -4530,33 +4530,32 @@ function add_day_operational_constraints!(
     # system_day_demand to the year's (add_day_re!).
 
     # =========================================================================
-    # Curtailment limit — master-specific, annual: the day's curtailment and
-    # renewable output per system go to the year's (add_curtailment_limit!)
+    # Curtailment of the candidate technologies: its cost, and the annual
+    # curtailment limit (master-specific: the day's curtailment and renewable
+    # output per system go to the year's, add_curtailment_limit!)
     # =========================================================================
-    # Accumulator for tech-investment curtailment cost — added to the master
-    # objective so the LP trades tech overbuild against storage capex on an
-    # explicit economic basis (the max_curtailment_ratio constraint alone
-    # empirically does not bind for the full-year operational LP).
     tech_day_cost = AffExpr(0.0)
     # Unclassified sectoral remainder above plain VOLL (as the dispatch prices it)
     add_to_expression!(tech_day_cost, remainder_premium)
 
-    if input.max_curtailment_ratio < 1.0
-        # The candidates' curtailment (variable renewables only, as the
-        # dispatch's), cap × avail − output, pays curtailment_cost
-        if tech_output !== nothing && input.curtailment_cost > 0
-            for (tc, tech) in enumerate(input.technologies)
-                is_variable_renewable(tech, 1) || continue
-                for (s, site) in enumerate(vars.tech_sites[tc]), ts in 1:hours
-                    avail = site_value(
-                        b -> tech_availability_at(tech, start_hour + ts - 1, b), site)
-                    add_to_expression!(tech_day_cost,
-                        avail * input.curtailment_cost, tech_caps[(tc, s)])
-                    add_to_expression!(tech_day_cost,
-                        -input.curtailment_cost, site_var(tech_output, tc, s, ts))
-                end
+    # The candidates' curtailment (variable renewables only, as the
+    # dispatch's), cap × avail − output, pays curtailment_cost like the
+    # existing units' (calculate_day_operational_cost), with or without a
+    # curtailment limit: the dispatch charges it on what the master builds
+    if tech_output !== nothing && input.curtailment_cost > 0
+        for (tc, tech) in enumerate(input.technologies)
+            is_variable_renewable(tech, 1) || continue
+            for (s, site) in enumerate(vars.tech_sites[tc]), ts in 1:hours
+                avail = site_value(
+                    b -> tech_availability_at(tech, start_hour + ts - 1, b), site)
+                add_to_expression!(tech_day_cost,
+                    avail * input.curtailment_cost, tech_caps[(tc, s)])
+                add_to_expression!(tech_day_cost,
+                    -input.curtailment_cost, site_var(tech_output, tc, s, ts))
             end
         end
+    end
+    if input.max_curtailment_ratio < 1.0
         curtailment === nothing ||
             add_period_curtailment!(curtailment,
                 system_day_curtailment(ps_vars, tech_output, tech_cap,
