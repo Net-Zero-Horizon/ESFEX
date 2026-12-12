@@ -405,6 +405,20 @@ Per-release notes are also published on the
 
 ### Fixed
 
+- **The master charges the curtailment of candidate renewables with or
+  without a curtailment limit.** `curtailment_cost` on the curtailment of
+  the variable renewable technologies the master builds (capacity in
+  service × availability − output) was added only when
+  `max_curtailment_ratio` was below 1. With the limit switched off
+  (`max_curtailment_ratio: 1.0`) the master curtailed its candidates for
+  free, while the existing renewables and the dispatch paid
+  `curtailment_cost`: it built more variable renewables and less storage
+  than the dispatch then valued. The cost no longer depends on the limit
+  (Benders' subproblems and cuts follow the same rule). Runs with a limit
+  (the default, 0.05) do not change. On a three-year test of a 136-bus
+  system with the limit off, the master now builds 22 % less wind and
+  five times the battery power.
+
 - **Reservoirs in rolling windows follow the year's mid-term schedule.**
   Each window kept its reservoirs cyclic: the level at the end of the
   window within `soc_end_tolerance` of the level at its start. The band

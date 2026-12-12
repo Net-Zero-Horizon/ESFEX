@@ -483,7 +483,7 @@ Penalties price constraint violations and soft limits. Keys are case-insensitive
       loss_of_reserve_dynamic: 100.0    # $/MW
       loss_of_inertia: 200.0            # $/MW·s
       transfer_margin: 100.0            # $/MW
-      curtailment_cost: 20.0            # $/MWh curtailed RE in dispatch
+      curtailment_cost: 20.0            # $/MWh curtailed RE (dispatch and master)
       max_curtailment_ratio: 0.05       # cap on curtailment / RE generation (master)
       fre_penetration_loss: 100.0       # $/MWh RE shortfall
       co2_cost: 10.0                    # $/t CO2
@@ -494,7 +494,7 @@ Penalties price constraint violations and soft limits. Keys are case-insensitive
       non_electric_demand_loss: 100.0   # $/unit non-electric fuel demand not served
 ```
 
-The values shown are the defaults. `max_curtailment_ratio` is an annual, per-system limit in the master problem (monolithic, TSAM, stochastic, MGA, myopic or Benders): each system's curtailment over the year, its representative days weighted to the year, is at most this share of its renewable generation over the year, and single days may curtail more. Curtailment above the limit costs 10⁴ $/MWh, so the master keeps within it whenever it can; when it cannot (existing renewables that must curtail more than the limit allows), the master still solves and a WARNING names each system and year with the excess in GWh/yr. Benders keeps the limit as a hard constraint. Curtailing existing renewables above the yearly RE growth cap (`MAX_ANNUAL_INCREMENT`) is exempt and only pays `curtailment_cost`. Operational dispatch does not enforce the limit and charges `curtailment_cost` instead. It belongs in `penalties`; a system-level `max_curtailment_ratio` key is ignored.
+The values shown are the defaults. `max_curtailment_ratio` is an annual, per-system limit in the master problem (monolithic, TSAM, stochastic, MGA, myopic or Benders): each system's curtailment over the year, its representative days weighted to the year, is at most this share of its renewable generation over the year, and single days may curtail more. Curtailment above the limit costs 10⁴ $/MWh, so the master keeps within it whenever it can; when it cannot (existing renewables that must curtail more than the limit allows), the master still solves and a WARNING names each system and year with the excess in GWh/yr. Benders keeps the limit as a hard constraint. Curtailing existing renewables above the yearly RE growth cap (`MAX_ANNUAL_INCREMENT`) is exempt and only pays `curtailment_cost`. Operational dispatch does not enforce the limit and charges `curtailment_cost` instead. The master charges `curtailment_cost` too, on the curtailment of existing renewables and of the variable renewable technologies it builds, with or without the limit (`max_curtailment_ratio: 1.0` switches the limit off, not the cost). It belongs in `penalties`; a system-level `max_curtailment_ratio` key is ignored.
 
 `soc_violation` can also be set here. Any other key under `penalties` is reported as an unknown key when the configuration loads. Older files may contain `curtailment`, `curtailment_excess_penalty`, `re_excess_penalty`, `coupling_slack_penalty`, `transport_congestion`, `storage_violation` or `delay_retirement_per_mw`: these were removed because they priced nothing (curtailed RE is priced by `curtailment_cost`, the curtailment limit is hard, the fuel model has no congestion, storage-violation or coupling slacks, and no run schedules a delayed retirement), and can be deleted.
 

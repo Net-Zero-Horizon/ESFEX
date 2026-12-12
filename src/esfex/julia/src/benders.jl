@@ -1357,12 +1357,12 @@ function create_benders_subproblem(
     # overcapacity (extract_subproblem_duals). tech_avail_sum tracks
     # Σ avail per (tech, site), the capacity's coefficient in it.
     tech_avail_sum = Dict{Tuple{Int,Int}, Float64}()
-    # The monolithic master also charges curtailment_cost on it (with a
-    # curtailment limit). Its cap × avail part is a constant here, so its
-    # gradient, curtailment_cost × Σ avail per MW (scaled to the year, see
-    # extract_subproblem_duals), goes into the cut separately.
+    # The monolithic master also charges curtailment_cost on it (with or
+    # without a curtailment limit). Its cap × avail part is a constant here,
+    # so its gradient, curtailment_cost × Σ avail per MW (scaled to the year,
+    # see extract_subproblem_duals), goes into the cut separately.
     curt_limited = input.max_curtailment_ratio < 1.0
-    charge_tech_curt = curt_limited && input.curtailment_cost > 0
+    charge_tech_curt = input.curtailment_cost > 0
     tech_curt_grad = Dict{Tuple{Int,Int}, Float64}()
     if tech_output !== nothing
         for tc in 1:n_tech
