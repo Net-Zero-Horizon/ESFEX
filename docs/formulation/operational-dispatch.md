@@ -28,7 +28,7 @@ Three operating modes are available:
 
 The mapping from bus to geographic node is given by `bus_to_node[n]`, written as \(n_i\). Each bus carries a `demand_fraction` \(\alpha_n\) of its parent node's demand; a bus with `role: connection` carries no demand (\(\alpha_n = 0\) in every balance and bound below). The demand of a node with no bus that carries demand enters no balance and cannot be served or shed by the model: it is added to the results as load shedding at that node, at \(C^{\text{VOLL}}\) per MWh in the load-shedding cost and the objective (a constant).
 
-Generators, batteries, load shedding and electrolyzer power are indexed by bus. Curtailment, the RE-target slack, CO2 emissions, reserves, sectoral load shedding, flexible demand, EV fleet and rooftop curtailment are indexed by node; where a node-level quantity enters a bus balance it is multiplied by \(\alpha_n\). Per-node configuration arrays (capacities, costs, `invest_max`) are mapped onto the buses before the model is built.
+Generators, batteries, load shedding and electrolyzer power are indexed by bus. Curtailment, CO2 emissions, reserves, sectoral load shedding, flexible demand, EV fleet and rooftop curtailment are indexed by node; where a node-level quantity enters a bus balance it is multiplied by \(\alpha_n\). Per-node configuration arrays (capacities, costs, `invest_max`) are mapped onto the buses before the model is built.
 
 Generator and battery variables exist only for the (unit, bus) pairs with installed capacity; the model has no variables, and so no zero-capacity constraints, for the other pairs.
 
@@ -83,7 +83,7 @@ Generator and battery variables exist only for the (unit, bus) pairs with instal
 | \(\lambda^{\text{dyn}}_{n,t}\) | \(n,t\) | \(\geq 0\) | MW | Dynamic reserve shortage (`reserve_dynamic_loss`) |
 | \(\text{LS}_{n,t}\) | \(n,t\) | \(\geq 0\) | MW | Load shedding per bus (`load_shed`) |
 | \(\text{CU}_{i,t}\) | \(i,t\) | \(\geq 0\) | MW | Renewable curtailment per node (`curtailment`) |
-| \(\phi_{i,t}\) | \(i,t\) | \(\geq 0\) | MW | RE penetration loss slack per node (`fre_penetration_loss`) |
+| \(\phi\) | -- | \(\geq 0\) | MWh | RE target shortfall of the window (`re_target_shortfall`): one variable, created only with an RE target (RE-1) |
 | \(H_t\) | \(t\) | \(\geq 0\) | MW-s | Inertia shortfall (`loss_of_inertia`) |
 
 ### 2.6 Emissions Variables
@@ -228,7 +228,7 @@ Z^{\text{pen}} = \underbrace{C^{\text{VOLL}} \sum_{i,t} m_{i,t} \Big(\sum_{n \in
 \]
 
 \[
-+ \underbrace{C^{\text{ine}} \sum_t H_t}_{\text{inertia}} + \underbrace{C^{\text{ev}} \sum_{n,t} \ell^{\text{ev}}_{n,t}}_{\text{EV loss}} + \underbrace{C^{\text{FRE}} \sum_{n,t} \phi_{n,t}}_{\text{RE target}} + \underbrace{C^{\text{SOC}} \sum_{b,n,t} \sigma_{b,n,t}}_{\text{SOC violation}} \tag{OBJ-4b}
++ \underbrace{C^{\text{ine}} \sum_t H_t}_{\text{inertia}} + \underbrace{C^{\text{ev}} \sum_{n,t} \ell^{\text{ev}}_{n,t}}_{\text{EV loss}} + \underbrace{C^{\text{FRE}} \, \phi}_{\text{RE target}} + \underbrace{C^{\text{SOC}} \sum_{b,n,t} \sigma_{b,n,t}}_{\text{SOC violation}} \tag{OBJ-4b}
 \]
 
 \[
@@ -735,7 +735,7 @@ Implemented in `add_renewable_constraint!()`.
 #### RE-1: System-Wide Renewable Penetration Target
 
 \[
-\Delta t \sum_{g \in \mathcal{G}^{\text{RE}}, n, t} p_{g,n,t} + \Delta t \sum_{i,t} \phi_{i,t} \geq \tau^{\text{RE}} \cdot \Delta t \sum_{g \in \mathcal{G}, n, t} p_{g,n,t} \tag{RE-1}
+\Delta t \sum_{g \in \mathcal{G}^{\text{RE}}, n, t} p_{g,n,t} + \phi \geq \tau^{\text{RE}} \cdot \Delta t \sum_{g \in \mathcal{G}, n, t} p_{g,n,t} \tag{RE-1}
 \]
 
 where:
@@ -744,7 +744,7 @@ where:
 - \(\tau^{\text{RE}}\) is `re_penetration_target`; the constraint is added only when it is positive. `target_re_penetration` is a planning target: in a `development` run the dispatch of each year gets that year's value on the master's RE path (capped at what the installed capacity can deliver), while `economic_dispatch` and `unit_commitment` runs (no master) apply no RE-penetration constraint. The achieved RE penetration is reported in every mode.
 - the right side is \(\tau^{\text{RE}}\) times the window's total generation, every generator (\(\mathcal{G}\)) and the units the master built included: the RE share is renewable over total generation, as everywhere in ESFEX ([Master Problem § RE Penetration Trajectory](../user-guide/master-problem.md#re-penetration-trajectory)), so a 100 % target means no fossil generation. Earlier versions measured it against the window's demand.
 
-Battery discharge counts neither as renewable nor as generation: a battery may have been charged from fossil generation. The slack variable \(\phi_{i,t}\) is penalized by \(C^{\text{FRE}}\) in the objective, so the target never makes the problem infeasible.
+Battery discharge counts neither as renewable nor as generation: a battery may have been charged from fossil generation. The slack \(\phi\), the renewable energy the window is short of its target (MWh), costs \(C^{\text{FRE}}\) per MWh, so the target never makes the problem infeasible. It is one variable for the one constraint, as the master's annual shortfall (RE-2) and the CO2 budget's violation: of a rolling window, the committed steps carry their share of the window, `keep / hours` of its cost. It is energy of the window, not power of a step: its cost is not multiplied by \(\Delta t\).
 
 !!! note "RE penetration is measured against generation, not demand"
     The target \(\tau^{\text{RE}}\) is the share of the generation that must be renewable. The reported `re_penetration` of a window is the same ratio, and a year's is energy-weighted: the renewable generation of its windows (committed steps) over their total generation, not the mean of the windows' shares.

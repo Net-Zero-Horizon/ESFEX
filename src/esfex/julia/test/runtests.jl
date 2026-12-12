@@ -18,7 +18,7 @@ using ESFEX
 using JuMP: optimize!, termination_status, value, constraint_by_name, variable_by_name, objective_value,
              coefficient, objective_function, all_variables, name, fix, constant, is_binary,
              list_of_constraint_types, all_constraints, constraint_object, AffExpr,
-             normalized_coefficient, normalized_rhs
+             normalized_coefficient, normalized_rhs, VariableRef
 # Pre-import Ipopt into Main so create_optimizer's lazy ("ipopt") path resolves
 # the optimizer type without the world-age @eval import (see _load_solver_module).
 import Ipopt
@@ -518,6 +518,23 @@ import Ipopt
     # =======================================================================
     @testset "integration" begin
 
+        # Variables of `model` that are in no constraint with a coefficient
+        # other than zero (bounds do not count): a variable like that does
+        # nothing, whatever its cost
+        function unconstrained_variables(model)
+            used = Set{VariableRef}()
+            for (F, S) in list_of_constraint_types(model)
+                F == VariableRef && continue
+                for c in all_constraints(model, F, S)
+                    f = constraint_object(c).func
+                    for (var, coef) in (f isa AffExpr ? f.terms : f.aff.terms)
+                        coef != 0 && push!(used, var)
+                    end
+                end
+            end
+            return [v for v in all_variables(model) if !(v in used)]
+        end
+
         # GeneratorConfig has 38 positional fields; this keeps the boilerplate
         # in one place. Per-bus vectors are sized to `nb`; `avail` is the
         # [hours x buses] availability matrix. All reservoir fields are zeroed
@@ -640,6 +657,68 @@ import Ipopt
                                      [0.0], false, "AC", [0.0], [0.0], [0.0])
             @test ESFEX.battery_power_limits(bat(9.0), 1, yr) == (40.0, 20.0, 20.0)
             @test ESFEX.battery_power_limits(bat(10.0), 1, yr) == (0.0, 0.0, 0.0)
+        end
+
+        @testset "RE target shortfall: one slack for the one row" begin
+            # The dispatch's RE target is one row over the window. Its slack
+            # was a variable per node and step: without a target they were in
+            # no constraint, and with one the solver placed the whole
+            # shortfall in any step, so a rolling window counted all of it or
+            # none by where it fell. One variable, in MWh over the window,
+            # and none without a target. 40 MW of PV against 100 MW of load
+            # and an 80 % target: 40 MW short at every step.
+            H = 24
+            bus = BusData(1, 1, 220.0, 50.0, "AC", "slack", "mixed", 1.0)
+            net = NetworkConfig(1, 1, [bus], [1], zeros(1, 1), zeros(1, 1),
+                                100.0, 0.4, 220.0, 0.5, 1, [0.0], [0.0],
+                                TransmissionLineData[], TransformerData[],
+                                ACDCConverterData[], FrequencyConverterData[], 0.1)
+            pv = mkgen("PV", "Renewable", "Sun", [40.0], [0.0], ones(H, 1); nb = 1, H = H)
+            gas = mkgen("Gas", "Non-renewable", "Gas", [100.0], [1.0e-4], ones(H, 1);
+                        nb = 1, H = H)
+            mk(target; res = 1) = PowerSystemInput(name = "re", year = 2025, network = net,
+                generators = [pv, gas], batteries = BatteryConfig[],
+                demand = fill(100.0, H, 1),
+                temporal = TemporalConfig(H, res, H, 0, H, H, 1, 1, 1),
+                re_penetration_target = target, loss_of_load_penalty = 1000.0,
+                fre_penetration_penalty = 100.0, reserve_static_default_ratio = 0.1,
+                mode = "economic_dispatch", solver_name = "highs", verbose = false)
+            slacks(m) = [v for v in all_variables(m) if occursin("shortfall", name(v)) ||
+                                                        occursin("fre_", name(v))]
+
+            # No target: no slack, and no variable outside every constraint
+            inp0 = mk(0.0)
+            m0, v0 = create_power_system(inp0)
+            @test v0.re_target_shortfall === nothing
+            @test isempty(slacks(m0))
+            @test isempty(unconstrained_variables(m0))
+            optimize!(m0)
+            @test extract_solution(m0, v0, inp0).cost_breakdown.fre_penetration_cost == 0.0
+
+            # A target: one slack, the window's shortfall in MWh
+            inp = mk(0.8)
+            m, v = create_power_system(inp)
+            @test length(slacks(m)) == 1 && v.re_target_shortfall isa VariableRef
+            @test isempty(unconstrained_variables(m))
+            optimize!(m)
+            @test value(v.re_target_shortfall) ≈ 40.0 * H rtol = 1e-6
+            full = extract_solution(m, v, inp)
+            @test full.re_penetration ≈ 0.4 atol = 1e-6
+            @test full.cost_breakdown.fre_penetration_cost ≈ 100.0 * 40.0 * H rtol = 1e-6
+            # A rolling window keeps its share of the window's shortfall
+            for keep in (6, 12, 18)
+                part = extract_solution(m, v, inp; committed = ESFEX.committed_steps(v, H, keep))
+                @test part.cost_breakdown.fre_penetration_cost ≈
+                      100.0 * 40.0 * H * keep / H rtol = 1e-6
+            end
+
+            # Two-hour steps: 40 MW short over 48 h, at the price per MWh
+            inp2 = mk(0.8; res = 2)
+            m2, v2 = create_power_system(inp2)
+            optimize!(m2)
+            @test value(v2.re_target_shortfall) ≈ 40.0 * 2H rtol = 1e-6
+            @test extract_solution(m2, v2, inp2).cost_breakdown.fre_penetration_cost ≈
+                  100.0 * 40.0 * 2H rtol = 1e-6
         end
 
         @testset "committed steps of a rolling window" begin
@@ -5297,6 +5376,32 @@ import Ipopt
         end
         mvals(model, pfx) = [value(v) for v in all_variables(model) if startswith(name(v), pfx)]
 
+        @testset "master: a day has no unit status and no RE slack of its own" begin
+            # A day of the master had a status variable per unit, bus and
+            # step, fixed at 1, and an RE shortfall slack per node and step
+            # with its price: neither was in a constraint. A day commits
+            # units with its own variables (add_day_commitment!) and the RE
+            # target is annual, with its own slack.
+            pv = mkgen("PV", "Renewable", "Sun", [40.0], [0.0], ones(H24, 1); nb = 1, H = H24)
+            gas = mkgen("Gas", "Non-renewable", "Gas", [100.0], [1.0e-4], ones(H24, 1);
+                        nb = 1, H = H24)
+            inp = MasterProblemInput(years = [2025], network = net1,
+                generators = [pv, gas], batteries = BatteryConfig[],
+                base_demand = fill(100.0, H24, 1), target_re_penetration = 0.8,
+                initial_re_penetration = 0.8, re_target_override = Dict((1, 1) => 0.8),
+                representative_days_per_year = 1, min_day_separation = 1,
+                reserve_static_default_ratio = 0.15, max_curtailment_ratio = 1.0,
+                verbose = false)
+            m, v = master1(inp)
+            @test length(mvals(m, "op_y1_d1_gen")) == 2 * H24
+            @test isempty(mvals(m, "op_y1_d1_gs")) && isempty(mvals(m, "op_y1_d1_fre_loss"))
+            @test isempty(unconstrained_variables(m))
+            day = only(m.ext[:master_days]).ps_vars
+            @test day.gen_status === nothing && day.re_target_shortfall === nothing
+            # The annual target keeps its slack: 40 MW short of 80 % all year
+            @test value(v.slack_re_target[(0, 1, 1)]) ≈ 40.0 * 8760 rtol = 1e-6
+        end
+
         @testset "master: CO2 budget per year, as the dispatch" begin
             # Coal (1 t/MWh_e) is cheaper than gas; the budget allows 600 t a
             # day. The master had no CO2 budget at all.
@@ -7138,7 +7243,7 @@ import Ipopt
             @test iszero(ESFEX.build_cumulative_capacity_expressions(v_off, off, 1)["gen"][2][1])
             # ... and nothing of it in the year's day: only coal is there
             @test !ESFEX.generator_in_year(off, 2, 1, 1) && ESFEX.generator_in_year(off, 1, 1, 1)
-            @test isempty(mvals(m_off, "op_y1_d1_gen[2,")) && isempty(mvals(m_off, "op_y1_d1_gs[2,"))
+            @test isempty(mvals(m_off, "op_y1_d1_gen[2,"))
             @test length(mvals(m_off, "op_y1_d1_gen[1,")) == H24
             r_off = ESFEX.extract_master_solution(m_off, v_off, off)
             @test r_off.cumulative_gen_capacity[1][2][1] ≈ 0.0 atol = 1e-9
@@ -7691,7 +7796,7 @@ import Ipopt
 
         @testset "Curtailment excess beats the RE shortfall price (M44)" begin
             # The excess above the annual limit was priced at a fixed 10⁴ $/MWh:
-            # with a dearer RE shortfall price (fre_penetration_loss above it,
+            # with a dearer RE shortfall price (penalties.fre_penetration_loss above it,
             # or a stochastic scenario's multiplier) the master curtailed above
             # the limit to meet its RE target. One day, 50 MW of load, cheap
             # candidate PV under a 12-hour sun and a 50 % RE target: meeting it
@@ -7767,7 +7872,7 @@ import Ipopt
                 optimize!(dm)
                 @test string(termination_status(dm)) == "OPTIMAL"
                 @test extract_solution(dm, dv, dinp).re_penetration ≈ share atol = 1e-6
-                @test sum(value.(dv.fre_penetration_loss)) ≈ short * H24 atol = 1e-6
+                @test value(dv.re_target_shortfall) ≈ short * H24 atol = 1e-6
             end
             # The growth cap's allowance: a share times this year's
             # generation, or last year's renewable generation scaled by the

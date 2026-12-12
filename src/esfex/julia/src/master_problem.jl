@@ -3760,22 +3760,12 @@ function create_day_ps_vars!(
         [g=1:n_gen, b=buses_of_gen[g], t=1:hours],
         lower_bound = 0, base_name = "$(prefix)_gen")
 
-    # gen_status fixed at 1 (economic dispatch — no UC in master)
-    gen_status = @variable(model,
-        [g=1:n_gen, b=buses_of_gen[g], t=1:hours],
-        lower_bound = 1, upper_bound = 1, base_name = "$(prefix)_gs")
-
     # Curtailment [node, hour] (per-node, matching PowerSystemVariables
     # convention), at the nodes with an existing variable renewable; the
     # candidate technologies' curtailment is their own (system_day_curtailment)
     curtailment = curtailment_variables(model, input.generators, gens_at_bus,
                                         input.network.bus_to_node, n_nodes, hours,
                                         "$(prefix)_curt")
-
-    # FRE penetration loss [node, hour]
-    fre_penetration_loss = @variable(model,
-        [n=1:n_nodes, t=1:hours],
-        lower_bound = 0, base_name = "$(prefix)_fre_loss")
 
     # Battery variables — SparseAxisArray (only active bat-bus pairs)
     bat_charge = @variable(model,
@@ -3868,9 +3858,12 @@ function create_day_ps_vars!(
     reservoir_level, reservoir_spillage, reservoir_pump =
         reservoir_variables(model, input.generators, buses_of_gen, hours, "$(prefix)_res")
 
+    # No unit status (a day commits units by `add_day_commitment!`, with its
+    # own variables) and no RE target shortfall: the target is annual
+    # (`add_re_target_constraints!`; Benders, its own slack per year)
     return PowerSystemVariables(
-        gen_output, gen_status, nothing, nothing,  # no startup/shutdown
-        curtailment, fre_penetration_loss,
+        gen_output, nothing, nothing, nothing,
+        curtailment,
         bat_charge, bat_discharge, bat_soc,
         pair_lines,
         reserve_static, reserve_dynamic, reserve_static_loss, reserve_dynamic_loss,
@@ -4941,13 +4934,6 @@ function day_operational_cost(
         # load_shed is per-bus (B2 refactor) — iterate over buses.
         for b in 1:n_buses
             add_to_expression!(cost, ps_vars.load_shed[b, t], input.loss_of_load_penalty)
-        end
-
-        # RE-target shortfall: the Benders subproblems' slack (the monolithic
-        # master's is annual, add_re_target_constraints!; there it stays 0)
-        for n in 1:n_nodes
-            add_to_expression!(cost, ps_vars.fre_penetration_loss[n, t],
-                re_shortfall_penalty(input))
         end
 
         # Curtailment penalty (existing renewable generators).

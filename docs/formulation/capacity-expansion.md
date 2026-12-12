@@ -107,7 +107,7 @@ Life-extension variables exist only for years in which the unit is past its life
 ### 3.3 Representative Day Operational Variables
 
 
-For each year \(y\) and representative day \(d\), a set of dispatch variables is created by `create_day_ps_vars!()` (the same `PowerSystemVariables` structure as the operational dispatch, with names prefixed `rd_y{y}_d{d}`), plus the candidate-technology variables:
+For each year \(y\) and representative day \(d\), a set of dispatch variables is created by `create_day_ps_vars!()` (the same `PowerSystemVariables` structure as the operational dispatch, with names prefixed `op_y{y}_d{d}`), plus the candidate-technology variables:
 
 | Variable | Domain | Units | Description | Julia name |
 |----------|--------|-------|-------------|------------|
@@ -118,7 +118,6 @@ For each year \(y\) and representative day \(d\), a set of dispatch variables is
 | \(CU^{day}_{n,t}\) | \(\mathbb{R}_+\) | MW | Curtailment of existing renewables per node | `curtailment[n,t]` |
 | \(L^{day}_{n,t}\) | \(\mathbb{R}_+\) | MW | Load shedding per bus | `load_shed[n,t]` |
 | \(f^{day}_{\ell,t}\) | \(\mathbb{R}\) | MW | Line flow (DC power flow) | `pf_*` |
-| \(\lambda^{fre}_{n,t}\) | \(\mathbb{R}_+\) | MW | FRE penetration loss slack | `fre_penetration_loss[n,t]` |
 | \(L^{sec,day}_{s,n,t}\) | \(\mathbb{R}_+\) | MW | Sectoral loss of load | `loss_of_load_sectoral[s][n,t]` |
 | \(r^{sta}, r^{dyn}, \lambda^{sta}, \lambda^{dyn}\) | \(\mathbb{R}_+\) | MW | Reserves and reserve shortfalls per node | `reserve_*` |
 | \(H^{day}_t\) | \(\mathbb{R}_+\) | MW-s | Inertia shortfall | `loss_of_inertia[t]` |
@@ -263,7 +262,7 @@ where \(\Delta t\) is `temporal_resolution_hours` and \(\omega_d\) the days of t
 \[
 \begin{aligned}
 C^{day}_{y,d} = \sum_{t=1}^{H} \Big[ & \sum_{g,n} \left(c^{fuel}_{g,n} + c^{maint}_{g,n} + c^{CO_2}_g\right) P^{day}_{g,n,t} + \sum_{k,n} \left(c^{fuel}_{k,n} + c^{maint}_{k,n} + c^{CO_2}_k\right) P^{tech}_{k,n,t} \\
-& + c^{VOLL} \sum_{n} L^{day}_{n,t} + c^{fre} \sum_{n} \lambda^{fre}_{n,t} + c^{CU} \Big( \sum_n CU^{day}_{n,t} + \sum_{k \in \mathcal{K}_{VRE},n} \left( \bar{P}^{tech}_{y,k,n} \alpha_{k,t',n} - P^{tech}_{k,n,t} \right) \Big) \\
+& + c^{VOLL} \sum_{n} L^{day}_{n,t} + c^{CU} \Big( \sum_n CU^{day}_{n,t} + \sum_{k \in \mathcal{K}_{VRE},n} \left( \bar{P}^{tech}_{y,k,n} \alpha_{k,t',n} - P^{tech}_{k,n,t} \right) \Big) \\
 & + \sum_{b,n} \left( c^{maint}_{b,n} (P^{ch,day}_{b,n,t} + P^{dis,day}_{b,n,t}) + c^{\text{thr}}_{b,n} P^{dis,day}_{b,n,t} \right) \\
 & + \sum_{k,n} \left( c^{maint}_{k,n} (P^{bt,ch}_{k,n,t} + P^{bt,dis}_{k,n,t}) + c^{\text{thr}}_{k,n} P^{bt,dis}_{k,n,t} \right) \\
 & + c^{r,sta} \sum_n \lambda^{sta}_{n,t} + c^{r,dyn} \sum_n \lambda^{dyn}_{n,t} + c^{ine} H^{day}_t \Big]

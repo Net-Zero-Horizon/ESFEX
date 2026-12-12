@@ -1607,8 +1607,9 @@ mutable struct PowerSystemVariables
     # (`curtailment_variables`)
     curtailment::Any
 
-    # FRE penetration loss slack (node × hour) - RE constraint slack
-    fre_penetration_loss::Array{VariableRef, 2}
+    # RE target shortfall (MWh over the window): the slack of the dispatch's
+    # RE target row (`add_renewable_constraint!`); nothing without a target
+    re_target_shortfall::Union{VariableRef, Nothing}
 
     # CO2 emissions (node × hour): expressions of the output
     # (`add_co2_emissions_definition!`), not variables
@@ -1716,13 +1717,14 @@ end
 # Constructor with optional fields defaulting to nothing
 function PowerSystemVariables(
     gen_output, gen_status, gen_startup, gen_shutdown,
-    curtailment, fre_penetration_loss,
+    curtailment,
     bat_charge, bat_discharge, bat_soc,
     pair_lines,
     reserve_static, reserve_dynamic, reserve_static_loss, reserve_dynamic_loss,
     load_shed,
     buses_of_gen, gens_at_bus, buses_of_bat, bats_at_bus;
     power_flow_by_line = nothing,
+    re_target_shortfall = nothing,
     co2_emissions = nothing,
     bat_charge_status = nothing,
     soc_violation = nothing,
@@ -1754,7 +1756,7 @@ function PowerSystemVariables(
 )
     return PowerSystemVariables(
         gen_output, gen_status, gen_startup, gen_shutdown,
-        curtailment, fre_penetration_loss, co2_emissions,
+        curtailment, re_target_shortfall, co2_emissions,
         bat_charge, bat_discharge, bat_soc, bat_charge_status, soc_violation, bat_spillage,
         pair_lines, power_flow_by_line, nothing, transfer_margin,
         reserve_static, reserve_dynamic, reserve_static_loss, reserve_dynamic_loss,

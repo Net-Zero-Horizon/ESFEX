@@ -299,7 +299,6 @@ Returns `SensitivityParameter` objects for each detected group. Objective groups
 | `bat_tech_pow_inv_y*_btN_*` | `inv_bat_pow_N` | Power investment cost of battery technology N |
 | `bat_tech_cap_inv_y*_btN_*` | `inv_bat_cap_N` | Energy investment cost of battery technology N |
 | `op_ll_*` | `op_load_shedding` | Load shedding penalty |
-| `op_fre_loss_*` | `op_fre_penalty` | Frequency penalty |
 
 **RHS groups (from constraint name patterns):**
 

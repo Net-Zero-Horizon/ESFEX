@@ -329,6 +329,7 @@ Fields of `PowerSystemVariables` (`types.jl`):
 | `curtailment[n, t]` | node, time | `Array` |
 | `load_shed[b, t]` | bus, time | `Array` |
 | `reserve_static`, `reserve_dynamic` (+ `_loss`) | node, time | `Array` |
+| `re_target_shortfall` | — | One `VariableRef`, the MWh the window is short of its RE target; `nothing` without a target |
 | `power_flow_by_line[ℓ][t]` | branch, time | `Vector{Vector{VariableRef}}` (`nothing` without DC flows) |
 | `pair_lines[(i, j)]` | bus pair `i < j` | `Dict{Tuple{Int,Int}, Vector{Int}}`: indices into `power_flow_by_line` |
 | `angle_network` | — | `DCAngleNetwork` (`nothing` without DC flows): what `dc_voltage_angles` needs to compute the bus angles from the solved flows |
