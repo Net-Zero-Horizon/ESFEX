@@ -101,7 +101,8 @@ def test_node_without_bus_reports_unserved_load(tmp_path, caplog):
     cfg = _system(tmp_path, [BusConfig(bus_id="b1", parent_node=1)],
                   solver_options={"FeasibilityTol": 1e-6})   # a Gurobi option on HiGHS
     with caplog.at_level(logging.WARNING, logger="esfex.bridge.adapters"):
-        res = Orchestrator(cfg, output_dir=tmp_path / "out").run(years=1)[0]
+        res = Orchestrator(cfg, output_dir=tmp_path / "out").run(
+            years=1, keep_arrays=True)[0]
     shed = np.asarray(res.load_shed_array)
     assert np.allclose(shed[0], LOAD) and np.allclose(shed[1], 0.0)
     unserved = LOAD * 8760

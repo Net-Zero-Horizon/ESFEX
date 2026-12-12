@@ -142,7 +142,7 @@ def _hydrogen_plan(tmp_path, tag, scenarios=None, myopic=False, years=1, elz=Non
             planning_mode="myopic" if myopic else "perfect_foresight"))
     cfg = cfg.model_copy(update={"enable_primary_energy": True})
     orch = Orchestrator(cfg, output_dir=tmp_path / tag)
-    results = orch.run(years=years)
+    results = orch.run(years=years, keep_arrays=True)
     return orch, results
 
 

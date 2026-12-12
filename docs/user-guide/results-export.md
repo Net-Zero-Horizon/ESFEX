@@ -426,7 +426,7 @@ for scenario_name, data in results["scenarios"].items():
 
 ### Using YearResults (Programmatic Runs)
 
-Results are returned directly as Python objects:
+`run()` returns each year's totals and decisions as Python objects. Its hourly results are dropped from memory once the year is in the results file (`yr.results_file`), so a long run does not hold every year's arrays; `keep_arrays=True` keeps them in the returned objects:
 
 ```python
 from esfex.config.loader import load_config
@@ -434,7 +434,7 @@ from esfex.runner import Orchestrator
 
 config = load_config("config.yaml")
 orch = Orchestrator(config)
-results = orch.run(years=10)
+results = orch.run(years=10, keep_arrays=True)
 
 # Access year 1 results
 yr1 = results[0]
@@ -448,7 +448,7 @@ print(f"Load shed:      {yr1.load_shed:,.1f} MWh "
 print(f"CO2 emissions:  {yr1.emissions:,.0f} tonnes")
 ```
 
-**Note**: the `YearResults` dataclass exposes both a scalar `load_shed` (total MWh for the year) and a time-series `load_shed_array` (shape `(N, T)`). The same pattern applies to `emissions` (scalar) and `co2_emissions` (`(N, T)` array). Use whichever fits your downstream code.
+**Note**: without `keep_arrays=True` the arrays (`gen_output`, `prices`, `load_shed_array`, ...) read `None` and `yr1.arrays_released` is `True`; read them from `yr1.results_file` as in the sections above. The `YearResults` dataclass exposes both a scalar `load_shed` (total MWh for the year) and a time-series `load_shed_array` (shape `(N, T)`). The same pattern applies to `emissions` (scalar) and `co2_emissions` (`(N, T)` array). Use whichever fits your downstream code.
 
 ---
 

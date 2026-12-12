@@ -63,7 +63,7 @@ def _run(cfg, tmp_path):
         "simulation_mode": "economic_dispatch",
         "temporal": TemporalConfig(resolution_hours=24, rolling_horizon_hours=720,
                                    overlap_hours=0)})
-    return Orchestrator(cfg, output_dir=tmp_path / "out").run(years=1)[0]
+    return Orchestrator(cfg, output_dir=tmp_path / "out").run(years=1, keep_arrays=True)[0]
 
 
 @pytest.mark.julia

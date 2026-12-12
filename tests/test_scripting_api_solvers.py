@@ -66,7 +66,7 @@ def test_solve_dispatch_uses_existing_units(cfg, tmp_path):
 
 
 def test_load_results_matches_runner_output(cfg, tmp_path):
-    results = ESFEXAPI.run(cfg, tmp_path, years=2)
+    results = ESFEXAPI.run(cfg, tmp_path, years=2, keep_arrays=True)
     h5 = next(tmp_path.glob("*.h5"))
     r = ESFEXAPI.load_results(h5)
 

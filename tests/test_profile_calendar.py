@@ -69,8 +69,9 @@ def test_solve_dispatch_runs_data_year(tmp_path):
     with patch.object(Orchestrator, "run", fake_run):
         ESFEXAPI.solve_dispatch(cfg, year=2027, output_dir=tmp_path)
         ESFEXAPI.solve_dispatch(cfg, output_dir=tmp_path)
-    assert calls[0] == {"years": 3, "dispatch_years": [2027]}
-    assert calls[1] == {"years": 1, "dispatch_years": [2025]}
+    # One year: the caller gets its hourly results
+    assert calls[0] == {"years": 3, "dispatch_years": [2027], "keep_arrays": True}
+    assert calls[1] == {"years": 1, "dispatch_years": [2025], "keep_arrays": True}
     with pytest.raises(ValueError, match="before the data's first year"):
         ESFEXAPI.solve_dispatch(cfg, year=2024, output_dir=tmp_path)
 

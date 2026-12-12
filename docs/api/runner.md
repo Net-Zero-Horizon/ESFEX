@@ -34,7 +34,7 @@ class Orchestrator:
 | `master_system` | `SystemConfig` | The same merged system at node level, used by the master problem |
 | `system_name` | `str` | The system names joined with `_` (for example `IslaJuventud_Cuba`) |
 | `state` | `Optional[SimulationState]` | Current simulation state (set during `run()`) |
-| `results` | `list[YearResults]` | Accumulated results across years |
+| `results` | `list[YearResults]` | The years dispatched so far, as `run()` returns them |
 | `master_solution` | `Optional[dict]` | Master problem decisions after `run(master_only=True)` (`investments`, `retirements`, `cumulative_capacities`, `re_targets`, each keyed by year); `None` otherwise |
 | `resume_plan` | `Optional[ResumePlan]` | After `run(resume_from=...)`: the checked checkpoint the run resumed from (`phase`, `resume_year`, `master_years`, `dispatch_years`, `forced`, `to_dict()`; see `esfex.io.checkpoint`); `None` otherwise |
 | `warnings_summary` | `Optional[WarningsSummary]` | After `run()` (also a failed one): the warnings and errors the run logged, grouped by kind (`total`, `kinds`, `groups`, `text()`, `to_dict()`; see `esfex.api.diagnostics`) |
@@ -68,6 +68,7 @@ def run(
     dispatch_years: Optional[Iterable[int]] = None,
     resume_from: Optional[Union[str, Path]] = None,
     force_resume: bool = False,
+    keep_arrays: bool = False,
 ) -> list[YearResults]
 ```
 
@@ -85,7 +86,9 @@ Execute the full simulation: Master Problem (capacity expansion) followed by yea
 | `resume_from` | `Optional[str \| Path]` | `None` | Results file of an interrupted myopic `development` run to continue (see [Resuming an Interrupted Run](../user-guide/cli.md#resuming-an-interrupted-run)): the run takes the years, start year and dispatch years of that run (`years` / `start_year` may be left out; given, they must match), drops the unfinished year from the file, restores the state from its checkpoint and continues from the first year not completed, appending to that file. Not with `master_only` or `dispatch_years` (`ValueError`) |
 | `force_resume` | `bool` | `False` | With `resume_from`: continue although the configuration, its input files or the ESFEX version changed since the checkpoint was written (each difference is logged as a warning) |
 
-**Returns:** `list[YearResults]` -- One result object per simulated year (resumed: per year this call dispatched).
+| `keep_arrays` | `bool` | `False` | Keep every dispatched year's hourly results in the returned list. By default a year's hourly results are dropped from memory once the year is in the results file, so the memory of a run does not grow with its years (see [YearResults](#yearresults)) |
+
+**Returns:** `list[YearResults]` -- One result object per simulated year (resumed: per year this call dispatched): the year's totals and decisions, and with `keep_arrays` its hourly results too.
 
 In `unit_commitment` mode only the first year is run, whatever `years` is.
 
@@ -125,6 +128,7 @@ In `unit_commitment` mode only the first year is run, whatever `years` is.
         - Compute derived metrics (LCOE, VALLCOE, capacity factor)
         - Export year to HDF5
         - **`post_year`** plugin hook (receives the HDF5 file open in append mode)
+        - Drop the year's hourly results from memory (unless `keep_arrays`)
 12. Finalize HDF5 file
 13. **`post_simulation`** plugin hook
 14. `PluginManager.teardown_all()`
@@ -139,6 +143,13 @@ for yr in results:
     print(f"  RE penetration: {yr.re_penetration:.1%}")
     print(f"  Load shedding: {yr.load_shed:.1f} MWh")
     print(f"  Emissions: {yr.emissions:.0f} tCO2")
+
+# The hourly results are in the results file
+import h5py
+
+with h5py.File(results[0].results_file, "r") as f:
+    generation = f[f"detailed_results/year_{results[0].year}_threshold_0/generation"]
+    print(list(generation))
 ```
 
 ### Plugin Hooks
@@ -153,7 +164,7 @@ The Orchestrator dispatches hooks to all loaded plugins at key points in the pip
 | `post_master_problem` | After Master Problem solve | `investments`, `retirements`, `config` |
 | `pre_year` | Before each year's dispatch | `year`, `year_idx`, `units_config`, `config` |
 | `post_year` | After each year is written to HDF5 | `year`, `result`, `hdf5_file` (open `h5py.File`, or `None` if h5py is missing), `output_dir`, `config` |
-| `post_simulation` | After the HDF5 file is finalized | `results`, `hdf5_path`, `output_dir`, `config` |
+| `post_simulation` | After the HDF5 file is finalized | `results` (what `run()` returns: each year's totals and decisions; the hourly results are in the file), `hdf5_path`, `output_dir`, `config` |
 
 See `esfex.plugins.protocol.ESFEXPlugin` for the full hook API.
 
@@ -215,6 +226,8 @@ class SimulationState:
 ## YearResults
 
 Complete results for one simulation year, including all optimization variables, derived metrics, and scalar summaries.
+
+**What `run()` returns.** A year is whole while it is dispatched, written to the results file and handed to the `post_year` hook. Then its hourly results are dropped from memory: in the list `run()` returns, every array, and every dict or list of arrays, reads `None`, and `arrays_released` is `True`. What stays are the scalars ([System-Level Scalars](#system-level-scalars), `year`, `objective`, `solve_time`, `feasible`, `n1_security_cost`), `investments`, `retirements`, `cost_breakdown`, `master_loss_repair` and `dispatch_loss_repair`. The hourly results are read from `results_file` ([HDF5 Output Schema](../reference/hdf5-output-schema.md), `esfex.load_results`). `run(keep_arrays=True)` keeps them in memory, at the cost of each year's arrays until the run ends; `esfex.solve_dispatch` (one year) always does.
 
 Per-node arrays are at node level: when the operational network has buses that differ from the nodes, the runner aggregates bus results to nodes (sum for quantities, `gen_status` included: units online; max for `prices` and `voltage_angle`). Exceptions are noted in the tables below. With a rolling horizon the hour axis covers the year once (overlap hours are dropped), also for the `power_flow`, `transfer_margin` and N-1 dual series; a key missing from a window (no binding dual there) is zero-filled for that window's steps. The scalars (`objective`, `emissions`, `load_shed`, `total_generation`, `total_demand`) and `cost_breakdown` likewise add up each window's committed steps only ([Result Stitching](../formulation/operational-dispatch.md#104-result-stitching)).
 
@@ -336,6 +349,8 @@ Formulas: [Results Export § Derived Metrics](../user-guide/results-export.md#de
 | `load_shed` | `float` | `0.0` | Total unserved energy (MWh) |
 | `total_generation` | `float` | `0.0` | Total energy generated (MWh) |
 | `total_demand` | `float` | `0.0` | Total demand (MWh) |
+| `results_file` | `Optional[str]` | `None` | The HDF5 results file the year is written to |
+| `arrays_released` | `bool` | `False` | `True` once the year's hourly results were dropped from memory (`run()` without `keep_arrays`): they are in `results_file` |
 | `master_re_target` | `float` | `0.0` | RE target the dispatch used this year: the master's path value (both planning modes), capped at what the year's plan can deliver |
 
 ### Cost Breakdown

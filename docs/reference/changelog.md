@@ -79,6 +79,25 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
 
 ### Changed
 
+- **A run keeps one year's hourly results in memory, not every year's:
+  `run()` returns each year's totals and decisions.** Each dispatched year
+  is written to the results file as it ends and the run does not read it
+  again, but the list `Orchestrator.run()` returns held every year's hourly
+  arrays until the run was over, so the memory of a run grew with each
+  dispatched year (in a 136-bus system, every year by about 30 % of what
+  the process held when the dispatch began). A year's hourly results are
+  now dropped from memory once the year is in the file. The returned
+  `YearResults` keep the scalars (`objective`, `re_penetration`,
+  `emissions`, `load_shed`, ...), `investments`, `retirements`,
+  `cost_breakdown` and the loss-repair bounds; their arrays read `None`,
+  the new `arrays_released` is `True` and the new `results_file` names the
+  HDF5 file that holds them (`esfex.load_results(results[0].results_file)`).
+  **A script that reads hourly arrays from the returned list** passes
+  `keep_arrays=True` (`Orchestrator.run`, `esfex.run`), which keeps them as
+  before, or reads them from the file. `esfex.solve_dispatch` (one year)
+  returns its hourly results as before, the `post_year` plugin hook still
+  gets each year whole, and `post_simulation` gets what `run()` returns.
+
 - **Without an RE target the master builds no RE-target row
   (`target_re_penetration: 0` with `min_annual_increment: 0`).** The yearly
   step of the target path is clamped to the minimum and maximum increments,
@@ -413,14 +432,17 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
 
 ### Fixed
 
-- **The solved master no longer stays in memory during the dispatch.** To
+- **The solved master no longer stays alive during the dispatch.** To
   call JuMP on a model by name, the bridge bound it to a global of Julia's
   `Main` (`_mp_model`, `_ps_model`), and a global keeps its model alive
   with its solver's memory after the adapter is gone. In a `development`
   run the solved master stayed through the whole dispatch that follows:
-  half of the process's memory after a 6-year master of a 136-bus system,
-  more with a longer horizon. The bridge now passes every model to Julia as
-  an argument and leaves none in `Main`.
+  nine tenths of Julia's heap after a 6-year master of a 136-bus system.
+  The bridge now passes every model to Julia as an argument and leaves none
+  in `Main`, and Julia collects the master during the first dispatch
+  windows. The process hands that memory back to the system only in part
+  (a sixth of its memory in that run): the rest stays free inside the C
+  allocator, which reuses it.
 
 - **In perfect foresight the dispatch gets the year's RE target, not the
   share the master's plan reached.** Each year's dispatch was handed the RE

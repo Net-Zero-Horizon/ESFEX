@@ -95,7 +95,7 @@ def test_life_extended_unit_runs_and_is_not_reported_retired(tmp_path):
         temporal=TemporalConfig(resolution_hours=24, rolling_horizon_hours=720,
                                 overlap_hours=0),
         master_problem=MasterProblemConfig())
-    results = Orchestrator(cfg, output_dir=tmp_path / "out").run(years=3)
+    results = Orchestrator(cfg, output_dir=tmp_path / "out").run(years=3, keep_arrays=True)
     assert len(results) == 3
     for yr in results:
         assert yr.retirements.get("gen_0", 0.0) == pytest.approx(0.0, abs=0.01)
@@ -135,7 +135,7 @@ def test_unit_past_its_lifetime_retires_without_life_extension(tmp_path, unit_sa
         temporal=TemporalConfig(resolution_hours=24, rolling_horizon_hours=720,
                                 overlap_hours=0),
         master_problem=MasterProblemConfig())
-    (yr,) = Orchestrator(cfg, output_dir=tmp_path / "out").run(years=1)
+    (yr,) = Orchestrator(cfg, output_dir=tmp_path / "out").run(years=1, keep_arrays=True)
     # The retirement report is the 0/1 lifetime flag: 1 = retired
     assert yr.retirements.get("gen_0", 0.0) == pytest.approx(1.0, abs=0.01)
     assert float(np.max(yr.gen_output[0])) == pytest.approx(0.0, abs=1e-6)

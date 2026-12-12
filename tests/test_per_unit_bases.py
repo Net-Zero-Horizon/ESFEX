@@ -81,7 +81,7 @@ def _line_losses(tmp_path, base_mva):
     cfg = _make_esfex_config(
         sysc, simulation_mode="economic_dispatch",
         temporal=TemporalConfig(resolution_hours=24, rolling_horizon_hours=720, overlap_hours=0))
-    res = Orchestrator(cfg, output_dir=tmp_path / f"o{base_mva}").run(years=1)[0]
+    res = Orchestrator(cfg, output_dir=tmp_path / f"o{base_mva}").run(years=1, keep_arrays=True)[0]
     gen = np.asarray(res.gen_output, dtype=float)    # [unit, node, step] MW
     return float(np.nansum(gen, axis=(0, 1)).mean()) - 80.0
 

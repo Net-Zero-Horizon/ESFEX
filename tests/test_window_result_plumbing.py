@@ -63,7 +63,7 @@ def test_window_results_reach_year_results_and_hdf5(tmp_path):
     from esfex.runner import Orchestrator
 
     orch = Orchestrator(_case(tmp_path), output_dir=tmp_path / "out")
-    res = orch.run(years=1)[0]
+    res = orch.run(years=1, keep_arrays=True)[0]
 
     assert res.gen_output.shape == (3, 2, STEPS)
     # Reservoir series: committed steps only, like the other arrays
