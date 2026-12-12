@@ -30,7 +30,6 @@ import yaml
 from pydantic import BaseModel
 
 from esfex.config import loader, schema
-from esfex.config.legacy_keys import PENALTY_ALIASES
 
 ROOT = Path(__file__).resolve().parent.parent
 SKIP_MARK = "docs-test: skip"
@@ -87,7 +86,7 @@ PE_SOURCE_KEYS = (_keys_read(loader._convert_primary_energy_source, {"data"})
 # The nested dc_power_flow mapping and the penalties take every schema field
 # (penalty keys in any case, plus the legacy aliases).
 DC_FLOW_KEYS = set(schema.DCPowerFlowConfig.model_fields)
-PENALTY_KEYS = set(schema.PenaltiesConfig.model_fields) | set(PENALTY_ALIASES)  # compared lower-case
+PENALTY_KEYS = set(schema.PenaltiesConfig.model_fields)  # compared lower-case
 
 
 def _model_of(annotation) -> tuple[str, type[BaseModel]] | None:

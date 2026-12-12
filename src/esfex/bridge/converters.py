@@ -1982,14 +1982,6 @@ def convert_power_system_result(jl_result: Any) -> dict:
     if jl_result.loss_of_inertia is not None:
         result["loss_of_inertia"] = julia_to_py_array(jl_result.loss_of_inertia)
 
-    # Transfer margin {(from, to): array[hour]}
-    if jl_result.transfer_margin is not None:
-        tm = {}
-        for key, value in jl_result.transfer_margin.items():
-            py_key = (convert_index_julia_to_py(key[0]), convert_index_julia_to_py(key[1]))
-            tm[py_key] = julia_to_py_array(value)
-        result["transfer_margin"] = tm
-
     # Reservoir hydroelectric results
     if jl_result.reservoir_level is not None:
         result["reservoir_level"] = julia_to_py_array(jl_result.reservoir_level)
@@ -2034,7 +2026,6 @@ def convert_power_system_result(jl_result: Any) -> dict:
             "fre_penetration_cost": float(cb.fre_penetration_cost),
             "inertia_cost": float(cb.inertia_cost),
             "soc_violation_cost": float(cb.soc_violation_cost),
-            "transfer_margin_cost": float(cb.transfer_margin_cost),
             "v2g_compensation": float(cb.v2g_compensation),
             "electrolyzer_cost": float(cb.electrolyzer_cost),
             "converter_cost": float(cb.converter_cost),

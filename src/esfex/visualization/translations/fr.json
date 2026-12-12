@@ -845,7 +845,6 @@
     "penalty_reserve_static": "Perte de réserve (statique) :",
     "penalty_reserve_dynamic": "Perte de réserve (dynamique) :",
     "penalty_inertia": "Perte d'inertie :",
-    "penalty_transfer": "Marge de transfert :",
     "penalty_curtailment_ratio": "Ratio d'écrêtage max. :",
     "penalty_curtailment_cost": "Coût d'écrêtage ($/MWh) :",
     "penalty_rooftop_curt": "Écrêtage solaire en toiture :",
@@ -5290,7 +5289,6 @@
     "cost_reserve_dynamic_cost": "Réserve dynamique",
     "cost_inertia_cost": "Inertie",
     "cost_soc_violation_cost": "Violation du SOC",
-    "cost_transfer_margin_cost": "Marge de transfert",
     "cost_fre_penetration_cost": "Pénalité de pénétration EnR",
     "cost_demand_shift_cost": "Report de la demande",
     "cost_operating_budget_penalty": "Dépassement du budget d'exploitation"

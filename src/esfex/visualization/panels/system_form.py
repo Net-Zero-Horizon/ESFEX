@@ -209,7 +209,6 @@ class SystemForm(QWidget):
             ("loss_of_reserve_static", tr("system_form.penalty_reserve_static"), 0, 1e9),
             ("loss_of_reserve_dynamic", tr("system_form.penalty_reserve_dynamic"), 0, 1e9),
             ("loss_of_inertia", tr("system_form.penalty_inertia"), 0, 1e9),
-            ("transfer_margin", tr("system_form.penalty_transfer"), 0, 1e9),
             ("max_curtailment_ratio", tr("system_form.penalty_curtailment_ratio"), 0, 1),
             ("curtailment_cost", tr("system_form.penalty_curtailment_cost"), 0, 1e9),
             ("rooftop_curtailment", tr("system_form.penalty_rooftop_curt"), 0, 1e9),

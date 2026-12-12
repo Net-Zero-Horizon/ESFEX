@@ -590,7 +590,6 @@ class GuiPenalties:
     loss_of_reserve_static: float = 100.0
     loss_of_reserve_dynamic: float = 100.0
     loss_of_inertia: float = 200.0
-    transfer_margin: float = 100.0
     max_curtailment_ratio: float = 0.05
     curtailment_cost: float = 20.0
     rooftop_curtailment: float = 5.0

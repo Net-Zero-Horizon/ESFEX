@@ -2333,7 +2333,6 @@ class PowerSystemAdapter:
             battery_charge_prev=jl_battery_charge_prev,
             # Penalty coefficients from config (B4)
             fre_penetration_penalty=float(getattr(sys.penalties, 'fre_penetration_loss', 100.0)),
-            transfer_margin_penalty=float(getattr(sys.penalties, 'transfer_margin', 0.0)),
             rooftop_curtailment_penalty=float(getattr(sys.penalties, 'rooftop_curtailment', 5.0)),
             co2_budget_violation_penalty=float(getattr(sys.penalties, 'co2_budget_violation', 500.0)),
             # Demand constraints — load shedding bounded to fraction of demand

@@ -2265,6 +2265,34 @@ import Ipopt
             @test sort(unique(first.(keys(vars.reserve_dynamic.data)))) == [2]
             @test all(iszero, r.reserve_dynamic[1, :])
             @test r.reserve_dynamic[2, :] ≈ fill(10.0, H) atol = 1e-6
+            @test isempty(unconstrained_variables(model))
+
+            # A network without line data (its links come from the adjacency
+            # matrix) had a "transfer margin" slack per bus pair and step,
+            # priced and in no constraint. Not created: every variable of
+            # the model is in a constraint, and the link carries the flow.
+            net_adj = NetworkConfig(2, 2, buses, [1, 2], [0 100.0; 100.0 0], zeros(2, 2),
+                100.0, 0.4, 220.0, 0.6, 1, [0.0, 0.0], [0.0, 0.0],
+                TransmissionLineData[], TransformerData[], ACDCConverterData[],
+                FrequencyConverterData[], 0.1)
+            inp_adj = PowerSystemInput(
+                name = "adj", year = 2025, network = net_adj, generators = [pv, gas],
+                batteries = BatteryConfig[], demand = hcat(fill(0.0, H), fill(60.0, H)),
+                temporal = TemporalConfig(H, 1, H, 0, H, H, 1, 1, 1),
+                reserve_static_default_ratio = 0.1, curtailment_cost = 1.0e-6,
+                mode = "economic_dispatch", solver_name = "highs", verbose = false)
+            m_adj, v_adj = create_power_system(inp_adj)
+            @test !any(v -> occursin("transfer_margin", name(v)), all_variables(m_adj))
+            @test isempty(unconstrained_variables(m_adj))
+            @test !hasproperty(v_adj, :transfer_margin)
+            optimize!(m_adj)
+            r_adj = extract_solution(m_adj, v_adj, inp_adj)
+            @test string(termination_status(m_adj)) == "OPTIMAL"
+            # Node 1's cheaper gas (and its PV) serves node 2 over the link
+            @test sum(r_adj.gen_output[:, 1, :]) > 0
+            @test sum(r_adj.load_shed) ≈ 0.0 atol = 1e-6
+            @test !hasproperty(r_adj, :transfer_margin)
+            @test !hasproperty(r_adj.cost_breakdown, :transfer_margin_cost)
         end
 
         @testset "head dependence limits power at low reservoir level" begin

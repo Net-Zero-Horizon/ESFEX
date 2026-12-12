@@ -60,7 +60,7 @@ def _dataset_to_frame(data: np.ndarray, name: str = "") -> pd.DataFrame:
     """Turn an HDF5 dataset of any rank into a 2-D table for CSV.
 
     Scalars become one cell and 1-D/2-D arrays keep their layout. Higher
-    ranks (``power_flow``, ``transfer_margin``: from node x to node x step)
+    ranks (``power_flow``: from node x to node x step)
     get one row per leading-index combination, with those indices as the
     first columns (``from_node``, ``to_node``; ``dim_k`` for other
     datasets), and one column per step.
@@ -71,7 +71,7 @@ def _dataset_to_frame(data: np.ndarray, name: str = "") -> pd.DataFrame:
     if data.ndim <= 2:
         return pd.DataFrame(data)
     lead = data.shape[:-1]
-    if data.ndim == 3 and name in ("power_flow", "transfer_margin"):
+    if data.ndim == 3 and name == "power_flow":
         axes = list(_PAIR_AXES)
     else:
         axes = [f"dim_{k}" for k in range(len(lead))]
@@ -490,7 +490,7 @@ def _export_hourly_data(
     # Scalar/2D arrays (EV, loss of inertia, price decomposition, etc.)
     for key, units in [
         ("EV_charging", "MW"), ("EV_V2G", "MW"), ("EV_soc", "MWh"), ("EV_loss", "MW"),
-        ("loss_of_inertia", "GW*s"), ("transfer_margin", "MW"),
+        ("loss_of_inertia", "GW*s"),
         ("electricity_prices_energy", "USD/MWh"),
         ("nodal_electricity_prices_congestion", "USD/MWh"),
     ]:

@@ -551,7 +551,6 @@ class TestConvertPowerSystemResult:
         r.ev_soc = None
         r.ev_loss = None
         r.loss_of_inertia = None
-        r.transfer_margin = None
 
         # Reservoir
         r.reservoir_level = None
@@ -695,14 +694,6 @@ class TestConvertPowerSystemResult:
         result = convert_power_system_result(r)
         assert "loss_of_inertia" in result
 
-    def test_optional_transfer_margin(self):
-        r = self._make_mock_result()
-        mock_tm = MagicMock()
-        mock_tm.items.return_value = [((1, 2), np.array([100.0]))]
-        r.transfer_margin = mock_tm
-        result = convert_power_system_result(r)
-        assert (0, 1) in result["transfer_margin"]
-
     def test_line_losses(self):
         r = self._make_mock_result()
         assert "line_losses" not in convert_power_system_result(r)
@@ -744,7 +735,6 @@ class TestConvertPowerSystemResult:
         cb.fre_penetration_cost = 0.0
         cb.inertia_cost = 0.0
         cb.soc_violation_cost = 0.0
-        cb.transfer_margin_cost = 0.0
         cb.v2g_compensation = -500.0
         cb.electrolyzer_cost = 0.0
         cb.converter_cost = 0.0
@@ -787,7 +777,7 @@ class TestConvertPowerSystemResult:
             "battery_maintenance_cost", "battery_degradation_cost",
             "load_shedding_cost", "curtailment_cost", "reserve_static_cost",
             "reserve_dynamic_cost", "co2_emission_cost", "fre_penetration_cost",
-            "inertia_cost", "soc_violation_cost", "transfer_margin_cost",
+            "inertia_cost", "soc_violation_cost",
             "v2g_compensation",
             "electrolyzer_cost", "converter_cost", "spillage_cost",
             "reservoir_spillage_cost",

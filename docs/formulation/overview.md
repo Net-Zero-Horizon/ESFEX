@@ -43,7 +43,7 @@ where:
 
 - \(C^{\text{inv}}_y\) — investment costs: candidate technologies, battery technologies, transmission, primary energy infrastructure and reservoir storage, plus life extension and decommissioning of existing units (see [Capacity Expansion — Objective](capacity-expansion.md#5-objective-function))
 - \(C^{\text{op}}_y\) — operational costs: fuel, O&M, startup, battery cycling, converter operation, electrolyzer operation, and demand shifting (see [Operational Dispatch — Objective](operational-dispatch.md#3-objective-function))
-- \(C^{\text{pen}}_y\) — penalty costs: load shedding, curtailment, reserve shortfalls, inertia shortfalls, RE target violations, CO\(_2\) budget violations, SOC violations, and transfer margin violations
+- \(C^{\text{pen}}_y\) — penalty costs: load shedding, curtailment, reserve shortfalls, inertia shortfalls, RE target violations, CO\(_2\) budget violations and SOC violations
 
 Investment costs are determined by the Master Problem. Operational and penalty costs are evaluated through representative day subproblems at the planning level, then refined through full rolling-horizon dispatch at the operational level.
 

@@ -356,7 +356,7 @@ Check the variable's construction in `build_variables!` before indexing: some ar
 6. Static and dynamic reserve shortage penalties
 7. CO2 cost (fuel emission factor × output × `co2_cost`)
 8. Inertia shortfall, EV unmet-driving (`ev_loss`) and RE-target slack penalties
-9. SOC-violation and transfer-margin penalties
+9. SOC-violation penalty
 10. Fixed O&M of the generators and batteries in service (`fixed_om_annual_cost`, $/MW·yr), prorated to the window with the other annual terms
 
 The dispatch has no investment costs: it builds nothing (the master's builds reach it as existing capacity).

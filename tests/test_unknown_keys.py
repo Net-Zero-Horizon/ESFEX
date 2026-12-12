@@ -85,7 +85,7 @@ def test_translated_and_free_form_keys_are_not_reported():
     bat["type"] = "storage"
     sysd["bat_9"] = bat
     sysd["electrolyzer"] = {}
-    sysd["penalties"].update({"TransferMargin": 1.0, "CO2_COST": 5.0, "Loss_Of_Load": 1.0})
+    sysd["penalties"].update({"CO2_COST": 5.0, "Loss_Of_Load": 1.0})
     # Multipliers warn about their own unknown / no-effect keys.
     sysd["stochastic_scenarios"] = [{"name": "a", "probability": 1.0, "multipliers": {
         "gen_invest_cost": 1.1, "gen_start_up_cost": 1.2, "made_up": 1.0}}]
@@ -138,12 +138,24 @@ def test_every_penalty_field_is_read_in_any_case(tmp_path):
 
     raw = _raw()
     pens = {name.upper(): 0.01 * (i + 1) for i, name in enumerate(PenaltiesConfig.model_fields)}
-    pens["TransferMargin"] = pens.pop("TRANSFER_MARGIN")
     raw["systems"]["island"]["penalties"] = pens
     assert find_unknown_keys(raw) == []
     loaded = load_config(_write(tmp_path, raw)).systems["island"].penalties
     for i, name in enumerate(PenaltiesConfig.model_fields):
         assert getattr(loaded, name) == pytest.approx(0.01 * (i + 1)), name
+
+
+def test_a_removed_penalty_is_reported_and_the_file_loads(tmp_path):
+    """``TransferMargin`` priced a variable no constraint used; it is gone.
+    A file that still sets it loads, with the key reported as unknown."""
+    from esfex.config.schema import PenaltiesConfig
+
+    assert "transfer_margin" not in PenaltiesConfig.model_fields
+    raw = _raw()
+    raw["systems"]["island"]["penalties"]["TransferMargin"] = 100.0
+    assert find_unknown_keys(raw) == ["systems.island.penalties.TransferMargin"]
+    loaded = load_config(_write(tmp_path, raw)).systems["island"].penalties
+    assert not hasattr(loaded, "transfer_margin")
 
 
 # ── load_config ─────────────────────────────────────────────────────────

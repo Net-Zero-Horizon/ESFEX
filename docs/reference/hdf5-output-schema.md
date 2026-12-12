@@ -201,7 +201,6 @@ This group is present when the optimizer exports per-component cost data. The [F
 | `fre_penetration_cost` | float | $ | RE penetration shortfall penalty |
 | `inertia_cost` | float | $ | System inertia deficit penalty |
 | `soc_violation_cost` | float | $ | Battery SOC violation penalty, the year-end SOC shortfall (BAT-5) included |
-| `transfer_margin_cost` | float | $ | Transfer margin deficit penalty |
 | `v2g_compensation` | float | $ | V2G payment to EV owners: a transfer between agents, reported only, not part of `total` |
 | `electrolyzer_cost` | float | $ | Electrolyzer variable and water cost, and the window's share of its fixed O&M |
 | `converter_cost` | float | $ | AC/DC converter cost |
@@ -528,7 +527,6 @@ The detailed `demand` is always `(num_nodes, hours)` and carries `dimensions = "
 | Dataset | Shape | Units | Description |
 |---------|-------|-------|-------------|
 | `power_flow` | (num_nodes, num_nodes, hours) | MW | Flow from node i to node j, aggregated from bus-pair flows (all parallel lines summed); lines inside one node are dropped |
-| `transfer_margin` | (num_nodes, num_nodes, hours) | MW | Transfer margin slack, aggregated from bus pairs like `power_flow` |
 | `line_losses` | (num_nodes, hours) | MW | Transmission losses of the DC loss model, per node: half of each line's loss at each of its two end buses (as the bus balances take it), summed over the node's buses, lines inside a node included. Its sum over nodes is the system's loss in each step. Written when the dispatch has a loss model (`loss_model` `pwl` or `linear`); attribute `dimensions = "nodes x hours"` |
 
 Losses are kept per node rather than per line: the file has no stable identity for the operational lines (buses, parallel lines, transformers), and a node-pair array like `power_flow` would add another `(num_nodes, num_nodes, hours)` array to every year. Files written before this version have no `line_losses` and no `transmission_losses`; the energy-flow Sankey then estimates the losses from the nodes' `losses` factors or the flows, as before.

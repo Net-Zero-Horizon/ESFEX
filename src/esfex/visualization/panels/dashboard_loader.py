@@ -955,7 +955,6 @@ class DashboardLoader:
         ("reserve_dynamic_cost",     "Dynamic reserve"),
         ("inertia_cost",             "Inertia"),
         ("soc_violation_cost",       "SOC violation"),
-        ("transfer_margin_cost",     "Transfer margin"),
         ("fre_penetration_cost",     "RE-penetration penalty"),
         ("demand_shift_cost",        "Demand shift"),
         ("operating_budget_penalty", "Operating budget excess"),

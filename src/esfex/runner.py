@@ -600,8 +600,6 @@ class YearResults:
     rooftop_generation: Optional[np.ndarray] = None
     # System-wide [hour]
     loss_of_inertia: Optional[np.ndarray] = None
-    # Transfer margin {(from,to): array[hour]}
-    transfer_margin: Optional[dict] = None
     # Reservoir hydroelectric [gen x node x hour]
     reservoir_level: Optional[np.ndarray] = None
     reservoir_spillage: Optional[np.ndarray] = None
@@ -3890,9 +3888,8 @@ class Orchestrator:
     def _bus_pairs_to_node_flows(self, pair_series: dict, num_nodes: int) -> np.ndarray:
         """Sum ``{(from_bus, to_bus): series}`` into a ``[from_node, to_node, step]`` array.
 
-        The LP keys power flows and transfer margins by operational bus
-        index; map both ends through ``bus_to_node`` and drop lines inside
-        a node.
+        The LP keys power flows by operational bus index; map both ends
+        through ``bus_to_node`` and drop lines inside a node.
         """
         n_steps = max((len(v) for v in pair_series.values()), default=0)
         out = np.zeros((num_nodes, num_nodes, n_steps))
@@ -6958,7 +6955,6 @@ class Orchestrator:
         all_ev_soc = []
         all_ev_loss = []
         all_loss_of_inertia = []
-        all_transfer_margin = []
         all_reservoir_level = []
         all_reservoir_spillage = []
         all_reservoir_pump = []
@@ -7307,7 +7303,7 @@ class Orchestrator:
             if window_result.get("reactive_generation") is not None:
                 all_reactive_generation.append(
                     _trim(window_result["reactive_generation"], keep_hours))
-            # Keyed series (power flow, transfer margin, N-1 duals) keep
+            # Keyed series (power flow, N-1 duals) keep
             # only the committed steps too, with keys aligned across windows.
             all_power_flow.append((window_result.get("power_flow") or {}, keep_hours))
             if window_result.get("bat_spillage") is not None:
@@ -7322,7 +7318,6 @@ class Orchestrator:
                 all_ev_loss.append(_trim(window_result["ev_loss"], keep_hours))
             if window_result.get("loss_of_inertia") is not None:
                 all_loss_of_inertia.append(_trim(window_result["loss_of_inertia"], keep_hours))
-            all_transfer_margin.append((window_result.get("transfer_margin") or {}, keep_hours))
             if window_result.get("reservoir_level") is not None:
                 all_reservoir_level.append(_trim(window_result["reservoir_level"], keep_hours))
             if window_result.get("reservoir_spillage") is not None:
@@ -7409,7 +7404,6 @@ class Orchestrator:
 
         # Combine keyed series across windows (committed steps only)
         combined_power_flow = _concat_window_series(all_power_flow)
-        combined_transfer_margin = _concat_window_series(all_transfer_margin)
         combined_n1_trans_duals = _concat_window_series(all_n1_trans_duals)
         n1_gen_duals_arr = _concat_window_series(all_n1_gen_duals).get("d")
 
@@ -7514,7 +7508,6 @@ class Orchestrator:
                 if self._rooftop_generation is not None else None
             ),
             loss_of_inertia=loss_of_inertia_arr,
-            transfer_margin=combined_transfer_margin if combined_transfer_margin else None,
             reservoir_level=reservoir_level,
             reservoir_spillage=reservoir_spillage,
             reservoir_pump=reservoir_pump,
@@ -8373,11 +8366,9 @@ class Orchestrator:
                 # Electrolyzers [electrolyzer x bus x hour]: MW drawn, kg/h H2
                 "electrolyzer_power": solution.get('electrolyzer_power'),
                 "electrolyzer_h2": solution.get('electrolyzer_h2'),
-                # Battery spillage [bat x bus x hour], inertia deficit
-                # [hour], transfer margin {(from_bus, to_bus): [hour]}
+                # Battery spillage [bat x bus x hour], inertia deficit [hour]
                 "bat_spillage": solution.get('bat_spillage'),
                 "loss_of_inertia": solution.get('loss_of_inertia'),
-                "transfer_margin": solution.get('transfer_margin'),
                 # Reservoir hydro [gen x bus x hour] (level: hour+1 columns)
                 "reservoir_level": solution.get('reservoir_level'),
                 "reservoir_spillage": solution.get('reservoir_spillage'),
@@ -10090,20 +10081,6 @@ class Orchestrator:
                 )
                 ds.attrs["units"] = "GW*s"
                 ds.attrs["description"] = "System-wide inertia deficit per hour"
-
-            # --- Transfer margin [from_node x to_node x hour] ---
-            # Keyed by bus pair like power_flow; summed to node pairs.
-            if result.transfer_margin and isinstance(result.transfer_margin, dict):
-                tm_array = self._bus_pairs_to_node_flows(result.transfer_margin, num_nodes)
-                max_hours_tm = tm_array.shape[-1]
-                if max_hours_tm > 0:
-                    ds = scenario.create_dataset(
-                        "transfer_margin", data=tm_array,
-                        chunks=True, compression="gzip",
-                    )
-                    ds.attrs["shape"] = f"[{num_nodes} x {num_nodes} x {max_hours_tm} hours]"
-                    ds.attrs["units"] = "MW"
-                    ds.attrs["description"] = "Transfer margin violation between nodes"
 
             # --- Price decomposition ---
             if result.price_energy_component is not None:

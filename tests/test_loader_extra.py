@@ -390,16 +390,16 @@ class TestConvertSystemSubBlocks:
         sc = _convert_system(data)
         assert "LNG" in sc.primary_energy_sources
 
-    def test_penalties_case_insensitive_and_transfermargin_alias(self):
+    def test_penalties_case_insensitive(self):
         data = _minimal_system()
         data["penalties"] = {
             "LOSS_OF_LOAD": 5e6,
-            "TransferMargin": 77,
+            "TransferMargin": 77,   # removed: a file that still has it loads
             "curtailment_cost": 25.0,
         }
         sc = _convert_system(data)
         assert sc.penalties.loss_of_load == 5e6
-        assert sc.penalties.transfer_margin == 77
+        assert not hasattr(sc.penalties, "transfer_margin")
         assert sc.penalties.curtailment_cost == 25.0
 
     def test_co2_budget_block(self):
