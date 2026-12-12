@@ -279,7 +279,7 @@ Investment variables are per technology and battery technology and per site, the
 
 | Label Pattern | Family | Description |
 |---------------|--------|-------------|
-| `re_target_s{s}_y{y}` | RE-2, RE-3a | Annual renewable generation of system `s` (representative days scaled to the year) + `slack_re_s{s}_y{y}` (MWh, at `fre_penetration_loss` per MWh) >= max(target, initial + y × `min_re_increment`) × its total generation; one per scenario (`_sc{k}`) in a stochastic master |
+| `re_target_s{s}_y{y}` | RE-2, RE-3a | Annual renewable generation of system `s` (representative days scaled to the year) + `slack_re_s{s}_y{y}` (MWh, at `fre_penetration_loss` per MWh) >= max(target, initial + y × `min_re_increment`) × its total generation; one per scenario (`_sc{k}`) in a stochastic master. Not built where that share is 0 (`target_re_penetration: 0` and `min_annual_increment: 0`) |
 | `re_max_increment_s{s}_y{y}` | RE-3b | Renewable generation <= what the previous year's actual share allows + `max_re_increment` × total generation + `slack_re_cap_s{s}_y{y}` (MWh, at VOLL); year 1 from the initial share × generation (myopic: last year's achieved share), later years last year's renewable generation × the demand growth; one per scenario (`_sc{k}`) in a stochastic master |
 
 ### Retirement and Life Extension

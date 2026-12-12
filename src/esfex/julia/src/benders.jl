@@ -757,10 +757,13 @@ function add_benders_operating_bound!(model::Model, vars::MasterProblemVariables
         # (their slacks in MWh/year, hence / w in the per-step cost)
         for s in eachindex(systems)
             demand[s] > 0 || continue
-            slack = @variable(model, lower_bound = 0, base_name = "op_bound_re_slack_y$(y_idx)_s$(s)")
-            @constraint(model,
-                energy[s] + slack >= re_required_share(input, targets, s, y_idx) * generation[s])
-            add_to_expression!(cost, re_shortfall_penalty(input) / w, slack)
+            # No row where nothing is asked of the share, as the subproblem
+            required = re_required_share(input, targets, s, y_idx)
+            if required > 0
+                slack = @variable(model, lower_bound = 0, base_name = "op_bound_re_slack_y$(y_idx)_s$(s)")
+                @constraint(model, energy[s] + slack >= required * generation[s])
+                add_to_expression!(cost, re_shortfall_penalty(input) / w, slack)
+            end
             benders_re_capped(input) || continue
             allowance = (s, y_idx - 1) in share_years ?
                 demand[s] * vars.re_energy_ratio[(s, y_idx - 1)] :
@@ -1540,12 +1543,15 @@ function create_benders_year_subproblem(
     share_copy(s, y) = add_copy!(model, copy_fix, fixed_caps, input, (:re_energy, string(s), y))
     for s in 1:n_sys
         demand[s] > 0 || continue
-        slack = @variable(model, lower_bound = 0, base_name = "slack_re_s$(s)_y$(year_idx)")
-        @constraint(model,
-            energy[s] + slack >=
-                re_required_share(input, targets, s, year_idx) * generation[s],
-            base_name = "re_target_s$(s)_y$(year_idx)")
-        add_to_expression!(cost, re_shortfall_penalty(input), slack)
+        # No row where nothing is asked of the share, as the monolithic
+        # master (add_re_target_constraints!)
+        required = re_required_share(input, targets, s, year_idx)
+        if required > 0
+            slack = @variable(model, lower_bound = 0, base_name = "slack_re_s$(s)_y$(year_idx)")
+            @constraint(model, energy[s] + slack >= required * generation[s],
+                base_name = "re_target_s$(s)_y$(year_idx)")
+            add_to_expression!(cost, re_shortfall_penalty(input), slack)
+        end
         benders_re_capped(input) || continue
         allowance = (s, year_idx - 1) in share_years ?
             demand[s] * share_copy(s, year_idx - 1) :

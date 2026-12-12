@@ -76,8 +76,9 @@ end
 Calculate progressive RE penetration targets for each year
 (`_compute_year_target`): a linear path from the initial share in year 0 to
 the target in the last year, each step clamped to the min/max increments,
-never above 1. Entries of `input.re_target_override` replace the computed
-targets.
+never above 1; all 0 (nothing asked, no `re_target` row) without a target
+and without a minimum increment. Entries of `input.re_target_override`
+replace the computed targets.
 """
 function calculate_target_ratios(input::MasterProblemInput)::Dict{Tuple{Int,Int}, Float64}
     num_years = length(input.years)
@@ -121,13 +122,18 @@ RE-1 target of year `y_idx`: on the line from `initial_re` in year 0 (the
 share before the first year's builds, as RE-3's floor and growth cap count
 it) to `target_re` in year `num_years`, the step from `prev_target` (the
 previous year's target, `initial_re` for year 1) clamped to
-`[min_inc, max_inc]`, at most 1.
+`[min_inc, max_inc]`, at most 1. Without a target and without a minimum
+increment (`target_re` ≤ 0 and `min_inc` ≤ 0) it is 0: nothing is asked of
+the share, and `add_re_target_constraints!` builds no row.
 """
 function _compute_year_target(
     y_idx::Int, num_years::Int, initial_re::Float64,
     target_re::Float64, min_inc::Float64, max_inc::Float64,
     prev_target::Float64
 )::Float64
+    # No target and no minimum increment: nothing is asked of the RE share
+    # (the clamped steps would hold every year at the initial share)
+    (target_re <= 0 && min_inc <= 0) && return 0.0
     progress = y_idx / max(num_years, 1)
     target = initial_re + progress * (target_re - initial_re)
     increment = target - prev_target
@@ -2779,7 +2785,8 @@ energy missing (MWh/year):
 
 the RE-1 target or the RE-3 minimum-increment floor, whichever is higher,
 on the RE share (renewable over total generation: at 100 % no fossil unit
-runs), and the growth cap on the actual share (`add_re_growth_cap!`),
+runs); no row and no slack where that share is 0 (no target and no minimum
+increment). And the growth cap on the actual share (`add_re_growth_cap!`),
 measured from the same scenario's year before (year 1: `re_share_anchor`;
 `re_cap_prev_allowance`). The target is annual: a sunny day may make up for
 a cloudy one, as over a dispatch window. Returns the cost of the slacks
@@ -2808,14 +2815,18 @@ function add_re_target_constraints!(
     for s in eachindex(master_systems(input))
         demand = re_demand[s]
         demand > 0 || continue
-        slack = @variable(model, lower_bound = 0,
-            base_name = "slack_re$(tag)_s$(s)_y$(y_idx)")
-        vars.slack_re_target[(scenario_idx, s, y_idx)] = slack
-        @constraint(model,
-            re_energy[s] + slack >=
-                re_required_share(input, targets, s, y_idx) * re_generation[s],
-            base_name = "re_target$(tag)_s$(s)_y$(y_idx)")
-        add_to_expression!(cost, re_shortfall_penalty(input), slack)
+        # A share of 0 asks nothing (no target, no minimum increment): no
+        # row and no slack, as a policy that is switched off. The row holds
+        # every generation variable of the year
+        required = re_required_share(input, targets, s, y_idx)
+        if required > 0
+            slack = @variable(model, lower_bound = 0,
+                base_name = "slack_re$(tag)_s$(s)_y$(y_idx)")
+            vars.slack_re_target[(scenario_idx, s, y_idx)] = slack
+            @constraint(model, re_energy[s] + slack >= required * re_generation[s],
+                base_name = "re_target$(tag)_s$(s)_y$(y_idx)")
+            add_to_expression!(cost, re_shortfall_penalty(input), slack)
+        end
         prev = get(record, (scenario_idx, s, y_idx - 1), nothing)
         allowance = re_cap_prev_allowance(
             prev === nothing ? re_share_anchor(input, s) : (prev[1], prev[3]),
