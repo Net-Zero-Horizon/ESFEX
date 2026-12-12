@@ -418,6 +418,15 @@ Per-release notes are also published on the
 
 ### Fixed
 
+- **The solved master no longer stays in memory during the dispatch.** To
+  call JuMP on a model by name, the bridge bound it to a global of Julia's
+  `Main` (`_mp_model`, `_ps_model`), and a global keeps its model alive
+  with its solver's memory after the adapter is gone. In a `development`
+  run the solved master stayed through the whole dispatch that follows:
+  half of the process's memory after a 6-year master of a 136-bus system,
+  more with a longer horizon. The bridge now passes every model to Julia as
+  an argument and leaves none in `Main`.
+
 - **In perfect foresight the dispatch gets the year's RE target, not the
   share the master's plan reached.** Each year's dispatch was handed the RE
   share the master's plan reached on its representative days as its
