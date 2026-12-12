@@ -84,6 +84,19 @@ Per-release notes are also published on the
 
 ### Changed
 
+- **Without an RE target the master builds no RE-target row
+  (`target_re_penetration: 0` with `min_annual_increment: 0`).** The yearly
+  step of the target path is clamped to the minimum and maximum increments,
+  so a target of 0 with a minimum increment of 0 held every year at the
+  starting share: the master built one `re_target_s{s}_y{y}` row per system
+  and year over every generation variable of the year, and a share below
+  the starting share paid `FRE_penetration_loss`. Now nothing is asked:
+  the path is 0, the row and its slack are not built and the master's
+  share is free. A target above 0, a minimum increment and
+  `re_target_override` work as before. On a 26-year master of a 136-bus
+  system whose rows never bound, HiGHS' interior point reaches the same
+  objective in 11 % fewer iterations.
+
 - **Life extension of existing units is a choice, off unless it is made
   (`life_extension` on a system, a generator or a battery).** The master
   created a life-extension variable for every existing generator and

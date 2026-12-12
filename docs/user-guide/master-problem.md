@@ -331,6 +331,8 @@ In `perfect_foresight` mode, the yearly target path is:
 
 The starting share counts as year 0, the share before the first year's builds, as the minimum-increment floor and the growth cap below count it: year 1 already asks for one step. (Earlier versions put \(\rho^{init}\) in year 1, one step behind the floor, so year 1's target asked for no growth while the floor asked for `MIN_ANNUAL_INCREMENT`.) The step \(\tau_y - \tau_{y-1}\) is then clamped to `[MIN_ANNUAL_INCREMENT, MAX_ANNUAL_INCREMENT]` (defaults 0.01 and 0.10). Because of the clamp, the path can end **below** `TARGET_RE_PENETRATION` (large gap, small maximum step) or **above** it (small gap, larger minimum step), but never above 100 %.
 
+With `TARGET_RE_PENETRATION: 0` and `MIN_ANNUAL_INCREMENT: 0` there is no target: the path is 0 in every year, the master builds no RE-target row and its RE share is free (it may fall below the starting share). A target above 0 that is below the starting share holds the share at the starting share, and a minimum increment asks for its floor with or without a target.
+
 The path enters the model in three ways:
 
 - Each year, the renewable generation of each system (existing renewable generators plus renewable technologies, over the representative days scaled to the year) plus the energy missing must cover \(\tau_y\) × the system's total generation over the same days. The missing energy costs `FRE_penetration_loss` per MWh (100 \$/MWh by default, the dispatch's penalty), discounted like the year's other costs. Battery discharge does not count as renewable. The target is annual: a sunny day may make up for a cloudy one.

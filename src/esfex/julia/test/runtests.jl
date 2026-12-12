@@ -306,6 +306,14 @@ import Ipopt
         @test f(3, 5, 0.2, 0.8, 0.2, 1.0, 0.45) ≈ 0.65
         # Maximum-increment cap binds (raw step 0.56 > max 0.1).
         @test f(3, 5, 0.2, 0.8, 0.0, 0.1, 0.0) ≈ 0.1
+        # No target and no minimum increment: nothing is asked of the share
+        # (the clamped steps held every year at the initial share)
+        @test f(1, 3, 0.3, 0.0, 0.0, 1.0, 0.3) == 0.0
+        @test f(3, 3, 0.3, 0.0, 0.0, 1.0, 0.0) == 0.0
+        # A minimum increment asks for its floor without a target
+        @test f(1, 3, 0.3, 0.0, 0.01, 1.0, 0.3) ≈ 0.31
+        # A target below the initial share holds the share
+        @test f(1, 3, 0.3, 0.2, 0.0, 1.0, 0.3) ≈ 0.3
     end
 
     @testset "select_representative_days" begin
@@ -1194,7 +1202,8 @@ import Ipopt
             @test b.label == "Annual budget (investment)"
             @test b.max_abs_dual > 0
             @test !any(r.family == "budget" for r in d.slacks)
-            @test fam(d, "re_target").count_priced == 0
+            # No RE target and no minimum increment: the family has no row
+            @test !any(r.family == "re_target" for r in d.binding)
 
             # Curtailment cap: 200 MW of existing PV on 50 MW of load must
             # curtail above the 5 % cap; the row is priced per MWh of its
@@ -8263,6 +8272,24 @@ import Ipopt
             # Without a configured penalty: the dispatch's 100 $/MWh
             zm, zv = solve_master(re_inp(fre_penetration_loss_penalty = 0.0))
             @test coefficient(objective_function(zm), zv.slack_re_target[(0, 1, 1)]) ≈ 100.0
+            # Without a target and without a minimum increment nothing is
+            # asked of the share: no row, no slack and no PV (the clamped
+            # steps held the year at the 20 % initial share: 40 MW). The row
+            # held every generation variable of the year
+            ninp = re_inp(target_re_penetration = 0.0)
+            nm, nv = solve_master(ninp)
+            @test isempty(nv.slack_re_target)
+            @test constraint_by_name(nm, "re_target_s1_y1") === nothing
+            @test extract_master_solution(nm, nv, ninp).tech_investment[1][1][1] ≈ 0.0 atol = 1e-6
+            @test !haskey(ESFEX.diagnose_infeasibility(nm, nv, ninp), "re_target_s1_y1")
+            nbr = run_benders_decomposition(ninp; max_iterations = 40, tolerance = 1e-7,
+                                            verbose_benders = false)
+            @test nbr.objective ≈ objective_value(nm) rtol = 1e-6
+            @test nbr.solution.tech_investment[1][1][1] ≈ 0.0 atol = 1e-4
+            # A minimum increment asks for its floor without a target
+            fm, fv = solve_master(re_inp(target_re_penetration = 0.0, min_re_increment = 0.05))
+            @test haskey(fv.slack_re_target, (0, 1, 1))
+            @test constraint_by_name(fm, "re_target_s1_y1") !== nothing
 
             # --- The annual budget binds ---
             # A budget of 0.1 M$ buys 10 MW (overnight 10,000 $ each). At 5000 $ per

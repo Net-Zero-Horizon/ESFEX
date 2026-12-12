@@ -33,6 +33,17 @@ def test_trajectory_is_linear_with_clamped_steps():
     assert re_target_trajectory(0.3, 0.8, 1, 0.0, 1.0) == pytest.approx([0.8])
 
 
+def test_no_target_and_no_minimum_increment_ask_nothing():
+    """Without a target and without a minimum increment the path is 0 (the
+    master builds no RE row): the clamped steps held every year at the
+    initial share."""
+    assert re_target_trajectory(0.3, 0.0, 4, 0.0, 1.0) == [0.0] * 4
+    # A minimum increment asks for its floor without a target
+    assert re_target_trajectory(0.3, 0.0, 2, 0.01, 1.0) == pytest.approx([0.31, 0.32])
+    # A target below the initial share holds the share
+    assert re_target_trajectory(0.3, 0.2, 2, 0.0, 1.0) == pytest.approx([0.3, 0.3])
+
+
 def test_year_one_target_is_not_below_the_increment_floor():
     """The floor of RE-3 asks year y for initial + y × minimum increment.
     The path started at the initial share in year 1, one step behind the

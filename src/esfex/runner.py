@@ -650,7 +650,10 @@ def re_target_trajectory(initial: float, target: float, num_years: int,
     ``calculate_target_ratios``): a linear path from ``initial``, the share
     before the first year's builds (year 0, as RE-3's floor and growth cap
     count it), to ``target`` in the last year, each yearly step clamped to
-    ``[min_inc, max_inc]``, never above 1 (100 %)."""
+    ``[min_inc, max_inc]``, never above 1 (100 %). Without a target and
+    without a minimum increment nothing is asked of the share: all 0."""
+    if target <= 0 and min_inc <= 0:
+        return [0.0] * num_years
     path: list[float] = []
     prev = initial
     for y in range(1, num_years + 1):
