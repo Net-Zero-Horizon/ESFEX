@@ -2551,10 +2551,10 @@ end
 Price of a MWh of renewable energy missing from an RE target: the
 configured `fre_penetration_loss_penalty` (`penalties.fre_penetration_loss`,
 a stochastic scenario's × `penalty_fre_penetration`), or the dispatch's
-default of 100 \$/MWh when it is not positive.
+default (`DEFAULT_RE_SHORTFALL_PENALTY`) when it is not positive.
 """
 re_shortfall_penalty(input::MasterProblemInput) =
-    input.fre_penetration_loss_penalty > 0 ? input.fre_penetration_loss_penalty : 100.0
+    re_shortfall_penalty(input.fre_penetration_loss_penalty)
 
 """
     re_cap_penalty(input) -> Float64

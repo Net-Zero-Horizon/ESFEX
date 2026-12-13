@@ -1054,7 +1054,7 @@ Penalty coefficients and their YAML keys. Keys under `penalties:` belong to each
 | \(C^{\text{r,dyn}}\) | `penalties.loss_of_reserve_dynamic` | 100 | Dynamic reserve shortage (\$/MW per step) |
 | \(C^{\text{ine}}\) | `penalties.loss_of_inertia` | 200 | Inertia shortfall penalty |
 | \(C^{\text{ev}}\) | `penalties.ev_loss` | = `loss_of_load` | Unserved EV driving energy (\$/MWh) |
-| \(C^{\text{FRE}}\) | `penalties.fre_penetration_loss` | 100 | RE target shortfall (\$/MWh) |
+| \(C^{\text{FRE}}\) | `penalties.fre_penetration_loss` | 100 | RE target shortfall (\$/MWh); 100 also when the value is 0 or less, as in the master |
 | \(C^{\text{SOC}}\) | `penalties.soc_violation` | 1 000 000 | SOC upper-limit violation (\$/MWh) |
 | \(C^{\text{CO2}}\) | `penalties.co2_cost` | 10 | Carbon price (\$/t) |
 | \(C^{\text{CO2,bud}}\) | `penalties.co2_budget_violation` | 500 | CO2 budget excess (\$/t) |

@@ -508,6 +508,16 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
 
 ### Fixed
 
+- **The log says once that an RE target shortfall is priced at the
+  default.** `penalties.fre_penetration_loss` of 0 or less means
+  100 $/MWh, in the master and in the dispatch. The dispatch warned
+  "fre_penetration_penalty not configured" every time it built a window,
+  hundreds of lines per year, for a value the configuration does give.
+  A development run with an RE target now says it once, at its start, with
+  the value configured and the price used. The price is one rule in Julia
+  for the master and the dispatch (`re_shortfall_penalty`). No result
+  changes.
+
 - **The fuel block has no emission variables.** The dispatch's fuel model,
   which the master also runs on its representative days, had a variable and
   a row per fuel, node and step for the CO2 of the non-electric fuel use,

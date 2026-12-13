@@ -883,12 +883,12 @@ import Ipopt
             gas = mkgen("Gas", "Non-renewable", "Gas", [100.0, 100.0], [1.0e-4, 1.0e-4],
                         ones(H, 2); nb = 2, H = H)
             systems = [CO2BudgetGroup("A", [1], Inf, 0.0), CO2BudgetGroup("B", [2], Inf, 0.0)]
-            mk(targets; groups = systems) = PowerSystemInput(name = "re", year = 2025,
+            mk(targets; groups = systems, penalty = 100.0) = PowerSystemInput(name = "re", year = 2025,
                 network = net, generators = [pv, gas], batteries = BatteryConfig[],
                 demand = fill(100.0, H, 2),
                 temporal = TemporalConfig(H, 1, H, 0, H, H, 1, 1, 1),
                 re_penetration_targets = targets, co2_budget_groups = groups,
-                loss_of_load_penalty = 1000.0, fre_penetration_penalty = 100.0,
+                loss_of_load_penalty = 1000.0, fre_penetration_penalty = penalty,
                 mode = "economic_dispatch", solver_name = "highs", verbose = false)
             function solve(targets)
                 inp = mk(targets)
@@ -922,6 +922,16 @@ import Ipopt
             @test_throws ErrorException create_power_system(mk([0.8]))
             @test [g.target for g in ESFEX.re_target_groups(mk([0.8, 0.9]))] == [0.8, 0.9]
             @test ESFEX.re_target_groups(mk(Float64[]))[1].nodes == [1, 2]
+            # A penalty of 0 is the default price, as in the master, and the
+            # model says nothing while it is built: the dispatch warned
+            # "not configured" at every window (the run says it once)
+            at_default = mk([0.8, 0.9]; penalty = 0.0)
+            md, vd = @test_logs min_level = Base.CoreLogging.Warn create_power_system(at_default)
+            optimize!(md)
+            @test extract_solution(md, vd, at_default).cost_breakdown.fre_penetration_cost ≈
+                  both.cost rtol = 1e-6
+            @test ESFEX.re_shortfall_penalty(0.0) == ESFEX.DEFAULT_RE_SHORTFALL_PENALTY == 100.0
+            @test ESFEX.re_shortfall_penalty(250.0) == 250.0
         end
 
         @testset "committed steps of a rolling window" begin
