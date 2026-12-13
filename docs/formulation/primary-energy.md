@@ -11,7 +11,6 @@ The primary energy module models:
 - **Fuel storage** with dynamic inventory management
 - **Non-electric demand** for fuels outside the electricity sector
 - **Coupling** with generator fuel consumption in the power system
-- **Environmental emissions** from fuel combustion and non-electric consumption
 
 Fuel storage and route capacity are built by the master problem, not here: the master runs this same model on its representative days and decides the builds, and each dispatch year receives them as existing capacity (see [Capacity Expansion](capacity-expansion.md#fuel-block)).
 
@@ -58,7 +57,6 @@ Fuel is stored in one tank per fuel and node, balanced every time step; there is
 | \(L^{hr}_{f,n,t}\) | fuel, node, hour | units/step | Fuel shortfall: use the tank cannot cover (penalized) |
 | \(X^{supply}_{f,n,p}\) | fuel, node, period | units/period | Supply above the period's limit (penalized) |
 | \(U^{ne}_{f,s,n,p}\) | fuel, sector, node, period | units/period | Unmet non-electric demand (penalized), where the sector demands the fuel |
-| \(E^{fuel}_{f,n,t}\) | fuel, node, hour | tonnes CO2 | Emissions from non-electric consumption |
 
 Built by `build_primary_energy_variables!()`. A variable exists only where it can be non-zero: a route flow on the routes that carry the fuel (a fuel in the route's `fuel_params`), and a sector's consumption and shortfall at the nodes and periods where it demands the fuel (\(D^{ne}_{f,s,n,p} > 0\)). A fuel that no route carries has no flow, and a fuel that a sector does not demand has no consumption there.
 
@@ -376,46 +374,11 @@ Fuel enters and leaves the modeled system through supply nodes. The model suppor
 
 There is no explicit "export" variable. Instead, fuel may be transported to border nodes where non-electric demand represents contractual export obligations. This approach keeps the formulation simple while allowing transit modeling.
 
-## Environmental Emissions from Fuel
+## Emissions from Fuel
 
-### Non-Electric Emissions
+The CO2 the model computes is that of the power plants: each plant's output times its fuel's `emission_factor` over its efficiency, an expression of the dispatch (CO2-1 in [Operational Dispatch](operational-dispatch.md)) that the CO2 cost and the CO2 budget read and the results report.
 
-Emissions from non-electric fuel consumption are computed hourly:
-
-\[
-E^{fuel}_{f,n,t} = W^{ne,hr}_{f,n,t} \cdot \varepsilon_f \cdot \eta^{energy}_f
-\tag{PE-EM-1}
-\]
-
-where:
-
-- \(W^{ne,hr}_{f,n,t}\) is hourly non-electric consumption
-- \(\varepsilon_f\) is the emission factor (tCO2 per MWh thermal or per physical unit)
-- \(\eta^{energy}_f\) is the energy content (MWh/unit); set to 1 when the emission factor is already per physical unit
-
-If `energy_content` is greater than zero, the full conversion applies (`hr_emissions_*`). Otherwise, the emission factor is assumed to be directly per physical unit (`hr_emissions_direct_*`):
-
-\[
-E^{fuel}_{f,n,t} = W^{ne,hr}_{f,n,t} \cdot \varepsilon_f
-\tag{PE-EM-1b}
-\]
-
-### Total Primary Emissions
-
-Total emissions across all fuels at each node and hour:
-
-\[
-E^{total}_{n,t} = \sum_f E^{fuel}_{f,n,t}
-\tag{PE-EM-2}
-\]
-
-\(\varepsilon_f\) is `fuels.<fuel>.emission_factor` (t/MWh of fuel energy).
-
-These emissions are tracked separately from electricity-sector CO2 emissions (which are computed in `power_system.jl`). The total system emissions for policy reporting combine both:
-
-\[
-E^{system} = \sum_{n,t} E^{total,elec}_{n,t} + \sum_{n,t} E^{total}_{n,t}
-\]
+The fuel burned outside the power system has no emission variable or row. Its CO2 is not in the CO2 cost, in the CO2 budget or in the results; it follows from the non-electric demand served (`total_ne_demand_satisfied/{fuel}` in the results) times the fuel's energy content and emission factor.
 
 ### Fuel Availability
 

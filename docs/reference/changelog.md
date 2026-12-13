@@ -508,6 +508,16 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
 
 ### Fixed
 
+- **The fuel block has no emission variables.** The dispatch's fuel model,
+  which the master also runs on its representative days, had a variable and
+  a row per fuel, node and step for the CO2 of the non-electric fuel use,
+  and another per node and step for their sum. Nothing read them: not the
+  cost, not the CO2 budget, not the results. Where no sector burns the
+  fuel, the row held the variable at zero. They are gone, as the power
+  plants' CO2 already is an expression. No result changes; a fuel model
+  with two fuels has about a fifth fewer variables and rows. The CO2 the
+  model prices, limits and reports is the power plants', as before.
+
 - **A run holds the demand once.** The base demand, the EV demand and their
   total were three arrays of hours × nodes over the whole horizon, kept for
   the whole run. Without EVs the EV demand is zero and the total is the

@@ -2344,14 +2344,12 @@ fuel => one flag per node:
 - `reach`: it holds, receives or uses the fuel (elsewhere the fuel can be
   neither stored, shipped nor used);
 - `holds`: it can store some (a tank, or a starting level);
-- `uses`: a coupled unit or a non-electric demand burns it there;
-- `ne`: a non-electric demand burns it there.
+- `uses`: a coupled unit or a non-electric demand burns it there.
 """
 struct PENodeRoles
     reach::Dict{String, Vector{Bool}}
     holds::Dict{String, Vector{Bool}}
     uses::Dict{String, Vector{Bool}}
-    ne::Dict{String, Vector{Bool}}
 end
 
 """
@@ -2409,8 +2407,6 @@ mutable struct PrimaryEnergyVariables
     fuel_for_power_hourly::Dict{Int, Matrix{VariableRef}}  # gen_idx => [node, hour]
     non_electric_consumption_hourly::Dict{Tuple{String, String}, JuMP.Containers.SparseAxisArray}  # (fuel, sector) => [node, hour]
     fuel_loss_of_supply_hourly::Dict{String, Matrix{VariableRef}}  # fuel => [node, hour]
-    primary_sector_emissions_hourly::Dict{String, Matrix{VariableRef}}  # fuel => [node, hour]
-    total_primary_emissions_hourly::Matrix{VariableRef}  # [node, hour]
 
     # Unmet non-electric demand per sector
     ne_demand_shortfall_periodic::Dict{Tuple{String, String}, JuMP.Containers.SparseAxisArray}  # (fuel, sector) => [node, period]

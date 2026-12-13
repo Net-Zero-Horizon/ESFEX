@@ -357,16 +357,16 @@ their node.
 """
 function pe_node_roles(input::PrimaryEnergyInput, ne_demand, generator_nodes::AbstractDict)
     n_nodes = input.num_nodes
-    reach, holds, uses, ne = (Dict{String, Vector{Bool}}() for _ in 1:4)
+    reach, holds, uses = (Dict{String, Vector{Bool}}() for _ in 1:3)
     for fuel in input.fuels
         name = fuel.name
         if name == HYDROGEN_FUEL
-            for d in (reach, holds, uses, ne)
+            for d in (reach, holds, uses)
                 d[name] = fill(true, n_nodes)
             end
             continue
         end
-        h, u, e, r = (fill(false, n_nodes) for _ in 1:4)
+        h, u, r = (fill(false, n_nodes) for _ in 1:3)
         mark!(flags, n) = (1 <= n <= n_nodes) && (flags[n] = true)
         initial = input.initial_storage_levels === nothing ? nothing :
                   get(input.initial_storage_levels, name, nothing)
@@ -384,7 +384,7 @@ function pe_node_roles(input::PrimaryEnergyInput, ne_demand, generator_nodes::Ab
         for ((f, _), by_node) in ne_demand
             f == name || continue
             for (n, by_period) in by_node
-                any(>(1e-6), values(by_period)) && (mark!(e, n); mark!(u, n))
+                any(>(1e-6), values(by_period)) && mark!(u, n)
             end
         end
         r .= h .| u
@@ -400,9 +400,9 @@ function pe_node_roles(input::PrimaryEnergyInput, ne_demand, generator_nodes::Ab
                 any(>(0), view(sched, n, :)) && mark!(r, n)
             end
         end
-        reach[name], holds[name], uses[name], ne[name] = r, h, u, e
+        reach[name], holds[name], uses[name] = r, h, u
     end
-    return PENodeRoles(reach, holds, uses, ne)
+    return PENodeRoles(reach, holds, uses)
 end
 
 """
@@ -467,8 +467,8 @@ it can be non-zero:
 
 With `nodes` (see `pe_node_roles`), a fuel's other variables exist only where
 a node needs them: its flows at the nodes it reaches, its level where it is
-held, its shortfall where it is used, its non-electric emissions where a
-demand burns it, and a unit's fuel at the unit's nodes (`generator_nodes`).
+held, its shortfall where it is used, and a unit's fuel at the unit's nodes
+(`generator_nodes`).
 One variable fixed at 0 (`vars.unused`) stands for the rest.
 """
 function build_primary_energy_variables!(
@@ -573,11 +573,9 @@ function build_primary_energy_variables!(
     fuel_for_power_hr = Dict{Int, Matrix{VariableRef}}()
     ne_consumption_hr = Dict{Tuple{String, String}, JuMP.Containers.SparseAxisArray}()
     loss_supply_hr = Dict{String, Matrix{VariableRef}}()
-    emissions_hr = Dict{String, Matrix{VariableRef}}()
 
     for fuel_name in fuel_names
         reach = _role(nodes, :reach, fuel_name)
-        ne_at = _role(nodes, :ne, fuel_name)
         # Storage level (includes hour T+1 for final state), where it is held
         storage_level_hr[fuel_name] = _node_variables(model, _role(nodes, :holds, fuel_name),
             unused, n_nodes, n_hours + 1, "hr_storage_$(fuel_name)")
@@ -593,10 +591,6 @@ function build_primary_energy_variables!(
         # where the fuel is used
         loss_supply_hr[fuel_name] = _node_variables(model, _role(nodes, :uses, fuel_name),
             unused, n_nodes, n_hours, "hr_loss_supply_$(fuel_name)")
-
-        # Emissions from non-electric consumption
-        emissions_hr[fuel_name] = _node_variables(model, ne_at, unused,
-            n_nodes, n_hours, "hr_emissions_$(fuel_name)")
 
         # Hourly NE consumption per sector, in the periods with that demand
         for sector in sectors
@@ -623,13 +617,6 @@ function build_primary_energy_variables!(
             n_nodes, n_hours, "hr_fuel_power_gen$(gen_idx)")
     end
 
-    # Total primary emissions [node, hour], at the nodes a non-electric
-    # demand burns some fuel
-    any_ne = nodes === nothing ? nothing :
-             [any(nodes.ne[f][n] for f in fuel_names) for n in 1:n_nodes]
-    total_emissions_hr = _node_variables(model, any_ne, unused,
-        n_nodes, n_hours, "hr_total_primary_emissions")
-
     return PrimaryEnergyVariables(
         transport_inv,
         storage_inv,
@@ -643,8 +630,6 @@ function build_primary_energy_variables!(
         fuel_for_power_hr,
         ne_consumption_hr,
         loss_supply_hr,
-        emissions_hr,
-        total_emissions_hr,
         ne_short_pp,
         transport_step,
         nodes,
@@ -703,7 +688,6 @@ function add_primary_energy_constraints!(
     reaches(fuel_name, n) = _has(nodes, :reach, fuel_name, n)
     holds(fuel_name, n) = _has(nodes, :holds, fuel_name, n)
     uses(fuel_name, n) = _has(nodes, :uses, fuel_name, n)
-    burns_ne(fuel_name, n) = _has(nodes, :ne, fuel_name, n)
 
     # Scheduled outages (1.0 = available)
     tank_masks = get(outage_masks, "fuel_storage", Dict{String, Matrix{Float64}}())
@@ -954,7 +938,7 @@ function add_primary_energy_constraints!(
                     )
                 end
 
-                # Coverage and emissions only where the fuel is used: elsewhere
+                # Coverage only where the fuel is used: elsewhere
                 # nothing burns it (no unit, no non-electric demand)
                 uses(fuel_name, n) || continue
 
@@ -997,42 +981,7 @@ function add_primary_energy_constraints!(
                     fuel_for_power + ne_hourly,
                     base_name = "hr_demand_coverage_$(fuel_name)_$(n)_$(t)"
                 )
-
-                # Emissions from NE consumption
-                # Matches Python legacy (primary_energy.py lines 837-844):
-                # Conditional formula based on energy_content
-                if !burns_ne(fuel_name, n)
-                    # no non-electric demand here: no emissions to define
-                elseif fuel.energy_content > 1e-6
-                    # If energy_content is defined and non-zero: emissions = consumption × energy_content × emission_factor
-                    @constraint(model,
-                        vars.primary_sector_emissions_hourly[fuel_name][n, t] ==
-                        ne_hourly * fuel.energy_content * fuel.emission_factor,
-                        base_name = "hr_emissions_$(fuel_name)_$(n)_$(t)"
-                    )
-                else
-                    # If EF is per physical unit or no energy content: emissions = consumption × emission_factor
-                    @constraint(model,
-                        vars.primary_sector_emissions_hourly[fuel_name][n, t] ==
-                        ne_hourly * fuel.emission_factor,
-                        base_name = "hr_emissions_direct_$(fuel_name)_$(n)_$(t)"
-                    )
-                end
             end
-        end
-
-        # Total primary emissions
-        for n in 1:n_nodes
-            any(f -> burns_ne(f, n), fuel_names) || continue
-            total_em = AffExpr(0.0)
-            for fuel_name in fuel_names
-                add_to_expression!(total_em,
-                    vars.primary_sector_emissions_hourly[fuel_name][n, t])
-            end
-            @constraint(model,
-                vars.total_primary_emissions_hourly[n, t] == total_em,
-                base_name = "hr_total_emissions_$(n)_$(t)"
-            )
         end
     end
 
