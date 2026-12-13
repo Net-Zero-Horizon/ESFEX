@@ -714,8 +714,3 @@ class TestMasterProblemAdapter:
     def test_adapter_get_investment_decisions(self, simple_demand):
         """Test getting investment decisions from adapter."""
         pass
-
-    @pytest.mark.skip(reason="Requires full Pydantic config - covered by Julia tests")
-    def test_adapter_get_re_targets(self, simple_demand):
-        """Test getting RE targets from adapter."""
-        pass

@@ -355,7 +355,6 @@ The `{n}`, `{i}`, `{j}` indices and the per-bus arrays refer to the system's own
 | `get_year_investments(year)` | Investment keys for one calendar year, e.g. `tech_investment_power_0_0`. |
 | `get_cumulative_capacity(year_idx=None, year=None)` | Cumulative `gen` and `bat` capacity per node for one year (`year_idx` is 1-indexed and deprecated). |
 | `get_objective_value()` | NPV of total cost in $. |
-| `get_re_targets()` | RE target per year index. |
 | `export_solution(filepath)` | Write the solution to CSV. |
 | `solution` (property) | Legacy-format solution dictionary. |
 
