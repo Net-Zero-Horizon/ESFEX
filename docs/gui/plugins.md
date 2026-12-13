@@ -289,7 +289,7 @@ Override only needed hooks -- all have no-op defaults.
 | Hook | When Called | Parameters |
 |------|------------|------------|
 | `pre_simulation()` | Before simulation starts | `config`, `output_dir` |
-| `post_demand_loaded()` | After demand data is loaded | `base_demand`, `ev_demand`, `total_demand`, `config`. Return modified `total_demand` or `None`. |
+| `post_demand_loaded()` | After demand data is loaded | `base_demand`, `ev_demand`, `total_demand`, `config`. Return modified `total_demand` (a new array: the ones received are the run's own) or `None`. |
 | `pre_master_problem()` | Before strategic planning | `config`, `years` |
 | `post_master_problem()` | After investment decisions | `investments`, `retirements`, `config` |
 | `pre_year()` | Before each year's dispatch | `year`, `year_idx`, `units_config`, `config` |
