@@ -461,6 +461,25 @@ Per-release notes are also published on the
 
 ### Fixed
 
+- **The Grid Builder's hydro profiles follow the plant's river.** Every
+  hydro unit got one curve drawn from its latitude: north of 10° N it peaked
+  in late May and bottomed in November, in the Alps as in the Caribbean,
+  where the wet season runs from May to October, and within 10° of the
+  equator it peaked around August on both sides of it. With weather data the
+  profile now takes the daily river discharge of the plant's cell in the
+  weather year: the GloFAS reanalysis through Open-Meteo's Flood API (no
+  key), the 0.05° cell nearest to the plant, as atlite reads GloFAS. Each
+  day's flow is held over its hours, and the profile is scaled so that the
+  year keeps the annual factor of 0.45 with the output capped at rated
+  power. Against two years of official monthly energy of a fleet of 21 hydro
+  plants, the correlation of the fleet's monthly shape rose from 0.38 to
+  0.80. A plant whose cell has no discharge in the weather year (a dry cell
+  in an arid basin, or a year before 1997, where the service has no data)
+  gets no profile and is named in the build report, like a wind or solar
+  unit without weather data. Without weather data (`--no-weather`) hydro
+  gets its flat annual factor, as wind and solar do: no season is drawn
+  without data. `compute_hydro_cf` is gone.
+
 - **Charge and discharge of a battery share its converter.** The dispatch's
   "mutual exclusivity" of charge and discharge was a status variable in
   [0, 1] with twice the battery's power as its big-M: at 0.5 it allowed both

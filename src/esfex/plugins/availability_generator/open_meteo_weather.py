@@ -111,43 +111,25 @@ def _cache_path(cache_dir: Path, lat: float, lon: float, year: int) -> Path:
     return cache_dir / f"{year}_{lat:+08.3f}_{lon:+09.3f}.npz"
 
 
-def fetch_cell_weather(
-    lat: float,
-    lon: float,
-    year: int,
+def paced_get(
+    url: str,
+    params: dict,
+    cost: float,
     limiter: MinuteRateLimiter,
-    cache_dir: Optional[Path] = None,
     stop: Optional[threading.Event] = None,
     sleep: Optional[Callable[[float], None]] = None,
-) -> Optional[dict[str, np.ndarray]]:
-    """Hourly ``VARIABLES`` for one location-year, from the disk cache or
-    Open-Meteo. Returns None if ``stop`` is set before a download succeeds.
+) -> Optional[dict]:
+    """The JSON body of one Open-Meteo request billed as ``cost`` calls, under
+    the limiter's budget. Returns None if ``stop`` is set before it succeeds.
 
-    Raises :class:`OpenMeteoQuotaExhausted` on an hourly / daily limit, and
-    the last error when every attempt fails.
+    A per-minute 429 pauses every caller until the window rolls over; a 5xx,
+    a timeout or an unreadable body is retried with backoff. Raises
+    :class:`OpenMeteoQuotaExhausted` on an hourly / daily limit, and the last
+    error when every attempt fails.
     """
     import requests
 
     sleep = sleep or time.sleep
-    cache_dir = cache_dir or default_cache_dir()
-    path = _cache_path(cache_dir, lat, lon, year)
-    if path.exists():
-        try:
-            with np.load(path) as z:
-                return {k: z[k] for k in VARIABLES}
-        except Exception:
-            logger.debug("Unreadable weather cache %s — re-downloading", path)
-
-    params = {
-        "latitude": round(lat, 4),
-        "longitude": round(lon, 4),
-        "start_date": f"{year}-01-01",
-        "end_date": f"{year}-12-31",
-        "hourly": ",".join(VARIABLES),
-        "wind_speed_unit": "ms",
-        "timezone": "UTC",
-    }
-    cost = year_request_cost(year)
     last_exc: Optional[Exception] = None
     for attempt in range(_MAX_ATTEMPTS):
         if stop is not None and stop.is_set():
@@ -156,7 +138,7 @@ def fetch_cell_weather(
         if stop is not None and stop.is_set():
             return None
         try:
-            resp = requests.get(ARCHIVE_URL, params=params, timeout=_TIMEOUT_S)
+            resp = requests.get(url, params=params, timeout=_TIMEOUT_S)
         except Exception as exc:  # timeout / connection reset
             last_exc = exc
             sleep(2.0 * (2 ** attempt) * (0.5 + random.random()))
@@ -183,27 +165,66 @@ def fetch_cell_weather(
         # A 200 can still carry a truncated / non-JSON body under load:
         # treat it as transient, like a 5xx.
         try:
-            hourly = (resp.json() or {}).get("hourly", {})
+            return resp.json() or {}
         except ValueError as exc:
             last_exc = RuntimeError(f"unreadable Open-Meteo response: {exc}")
             sleep(2.0 * (2 ** attempt) * (0.5 + random.random()))
             continue
-        data = {k: np.asarray([np.nan if v is None else v
-                               for v in hourly.get(k, [])], dtype=np.float32)
-                for k in VARIABLES}
-        if data["shortwave_radiation"].size == 0 or data["wind_speed_100m"].size == 0:
-            raise RuntimeError("Open-Meteo returned no hourly data")
-        try:
-            cache_dir.mkdir(parents=True, exist_ok=True)
-            tmp = path.with_suffix(".tmp.npz")
-            np.savez_compressed(tmp, **data)
-            os.replace(tmp, path)
-        except Exception as exc:
-            logger.debug("Could not cache weather at %s: %s", path, exc)
-        return data
 
     assert last_exc is not None
     raise last_exc
+
+
+def fetch_cell_weather(
+    lat: float,
+    lon: float,
+    year: int,
+    limiter: MinuteRateLimiter,
+    cache_dir: Optional[Path] = None,
+    stop: Optional[threading.Event] = None,
+    sleep: Optional[Callable[[float], None]] = None,
+) -> Optional[dict[str, np.ndarray]]:
+    """Hourly ``VARIABLES`` for one location-year, from the disk cache or
+    Open-Meteo. Returns None if ``stop`` is set before a download succeeds.
+
+    Raises :class:`OpenMeteoQuotaExhausted` on an hourly / daily limit, and
+    the last error when every attempt fails.
+    """
+    cache_dir = cache_dir or default_cache_dir()
+    path = _cache_path(cache_dir, lat, lon, year)
+    if path.exists():
+        try:
+            with np.load(path) as z:
+                return {k: z[k] for k in VARIABLES}
+        except Exception:
+            logger.debug("Unreadable weather cache %s — re-downloading", path)
+
+    params = {
+        "latitude": round(lat, 4),
+        "longitude": round(lon, 4),
+        "start_date": f"{year}-01-01",
+        "end_date": f"{year}-12-31",
+        "hourly": ",".join(VARIABLES),
+        "wind_speed_unit": "ms",
+        "timezone": "UTC",
+    }
+    body = paced_get(ARCHIVE_URL, params, year_request_cost(year), limiter, stop, sleep)
+    if body is None:
+        return None
+    hourly = body.get("hourly", {})
+    data = {k: np.asarray([np.nan if v is None else v
+                           for v in hourly.get(k, [])], dtype=np.float32)
+            for k in VARIABLES}
+    if data["shortwave_radiation"].size == 0 or data["wind_speed_100m"].size == 0:
+        raise RuntimeError("Open-Meteo returned no hourly data")
+    try:
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp.npz")
+        np.savez_compressed(tmp, **data)
+        os.replace(tmp, path)
+    except Exception as exc:
+        logger.debug("Could not cache weather at %s: %s", path, exc)
+    return data
 
 
 def _error_reason(resp) -> str:

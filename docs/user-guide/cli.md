@@ -463,7 +463,7 @@ Forecasts each node's demand, splits it among the node's buses by spatial demand
 
 ### `esfex grid availability`
 
-Writes the availability profile of every generator under `availability/`, weather-based for wind and solar (`--no-weather`: synthetic profiles only), as `build` does unless `--no-availability`.
+Writes the availability profile of every generator under `availability/`, as `build` does unless `--no-availability`: weather-based for wind and solar, from the river's discharge for hydro, synthetic for the rest. With `--no-weather` nothing is downloaded and wind, solar and hydro get a flat annual factor. See [Availability profiles](../workflows/grid-auto-mapping.md#availability-profiles).
 
 ### `esfex grid export`
 

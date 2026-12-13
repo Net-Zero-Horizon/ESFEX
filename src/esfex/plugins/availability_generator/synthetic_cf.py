@@ -1,11 +1,13 @@
 """Synthetic capacity-factor profiles for non-weather generators.
 
 Targets generator types whose availability is not driven by site-specific
-meteorology (thermal, geothermal, biomass, hydro fallback).  Profiles are
-parametric — calibrated to industry-standard yearly capacity factors with
-the availability outside planned maintenance for thermal units (the
-maintenance goes to the interruptions calendar, see ``maintenance.py``)
-and an analytical seasonal pattern for hydro.
+meteorology (thermal, geothermal, biomass).  Profiles are parametric —
+calibrated to industry-standard yearly capacity factors with the
+availability outside planned maintenance for thermal units (the
+maintenance goes to the interruptions calendar, see ``maintenance.py``).
+Hydro follows its river (see :mod:`river_discharge`); without river data it
+gets its annual capacity factor, flat, as wind and solar do without weather
+data: a season is not drawn from the latitude.
 
 All functions return a 1-D numpy array of length ``hours`` (default 8760).
 Values are bounded in ``[0, 1]`` so the array can be used directly by the
@@ -15,14 +17,15 @@ solver as a per-hour derating factor.
 from __future__ import annotations
 
 import logging
-import math
-from typing import Iterable
 
 import numpy as np
 
 logger = logging.getLogger(__name__)
 
 _HOURS_PER_YEAR = 8760
+
+# Annual capacity factor of a hydro plant built from open data
+HYDRO_ANNUAL_CF = 0.45
 
 
 # ── Reference annual availability + planned outage windows ──────────
@@ -93,37 +96,6 @@ def compute_thermal_cf(
     return np.full(hours, avail, dtype=float)
 
 
-def compute_hydro_cf(
-    lat: float,
-    hours: int = _HOURS_PER_YEAR,
-    annual_cf: float = 0.45,
-) -> np.ndarray:
-    """Seasonal hydrograph for run-of-river hydro.
-
-    Proxy: northern hemisphere peaks in late spring (snowmelt + spring
-    rain), troughs in late summer/early autumn.  Southern hemisphere
-    is phase-flipped.  Tropical sites (|lat| < 10°) use a softer
-    bimodal pattern (wet/dry seasons).  Final profile is rescaled so
-    its annual mean equals ``annual_cf``.
-    """
-    t = np.arange(hours, dtype=float) / hours  # 0..1 over the year
-    if abs(lat) < 10:
-        # Two wet seasons (April-May, October-November)
-        shape = (
-            0.5 + 0.4 * np.sin(2 * math.pi * (t - 0.30))
-            + 0.3 * np.sin(4 * math.pi * (t - 0.05))
-        )
-    else:
-        # Single peak in late spring; sign of latitude flips season
-        peak_t = 0.40 if lat >= 0 else 0.90
-        shape = 0.6 + 0.5 * np.cos(2 * math.pi * (t - peak_t))
-    shape = np.clip(shape, 0.05, 1.5)
-    # Rescale to match requested annual mean
-    if shape.mean() > 0:
-        shape *= annual_cf / shape.mean()
-    return np.clip(shape, 0.0, 1.0)
-
-
 def compute_constant_cf(
     annual_cf: float,
     hours: int = _HOURS_PER_YEAR,
@@ -151,13 +123,12 @@ def is_synthetic_fuel(canonical_fuel: str) -> bool:
 
 def compute_synthetic_cf(
     canonical_fuel: str,
-    lat: float = 0.0,
     hours: int = _HOURS_PER_YEAR,
 ) -> np.ndarray:
     """Dispatch to the right synthetic profile by fuel type."""
     f = (canonical_fuel or "").lower()
     if f == "water":
-        return compute_hydro_cf(lat, hours=hours)
+        return compute_constant_cf(HYDRO_ANNUAL_CF, hours=hours)
     if f in _THERMAL_DEFAULTS:
         return compute_thermal_cf(f, hours=hours)
     if f == "other":
