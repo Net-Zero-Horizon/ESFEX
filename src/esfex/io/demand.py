@@ -16,6 +16,7 @@ import h5py
 import numpy as np
 import pandas as pd
 
+from esfex.utils.profiles import columnwise, uniform_profile
 from esfex.utils.temporal import (
     HOURS_STD_YEAR,
     drop_leap_days,
@@ -421,8 +422,9 @@ def _read_node_profile(
 
     Header rows are skipped and Feb 29 rows dropped (by the calendar from
     ``date_start`` when given, and always for a file of exactly 8784 rows).
-    A single column is copied to every node; missing columns repeat the
-    last one; extra columns are dropped.
+    A single column holds at every node and is kept once (a read-only
+    :func:`esfex.utils.profiles.uniform_profile`, not a copy per node);
+    missing columns repeat the last one; extra columns are dropped.
     """
     profile = drop_leap_days(
         read_hourly_table(file_path),
@@ -430,7 +432,7 @@ def _read_node_profile(
     )
     if num_nodes is not None and profile.shape[1] != num_nodes:
         if profile.shape[1] == 1:
-            profile = np.tile(profile, (1, num_nodes))
+            profile = uniform_profile(profile, num_nodes)
         elif profile.shape[1] < num_nodes:
             padding = np.tile(profile[:, -1:], (1, num_nodes - profile.shape[1]))
             profile = np.hstack([profile, padding])
@@ -479,8 +481,9 @@ def load_availability_profile(
 
     try:
         # Availability is a per-generator capacity factor: a single-column
-        # file is the common case and is broadcast to all nodes.
-        availability = np.clip(_read_node_profile(file_path, num_nodes, date_start), 0.0, 1.0)
+        # file is the common case and holds at all nodes.
+        availability = columnwise(_read_node_profile(file_path, num_nodes, date_start),
+                                  lambda p: np.clip(p, 0.0, 1.0))
 
         # Apply temporal aggregation using MEAN (availability is a capacity factor)
         if temporal_resolution_hours > 1:

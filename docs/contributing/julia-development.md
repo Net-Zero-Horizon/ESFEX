@@ -104,7 +104,7 @@ struct GeneratorConfig
     maintenance_cost::Vector{Float64}
     inertia::Vector{Float64}
     invest_cost::Vector{Float64}      # prices the master's life extension
-    availability::Matrix{Float64}    # (hours x buses)
+    availability::UnitProfile        # (hours x buses); a matrix converts
     reservable::Bool
     life_time::Vector{Float64}
     initial_age::Vector{Float64}

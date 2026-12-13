@@ -551,6 +551,77 @@ import Ipopt
             )
         end
 
+        @testset "a unit profile with one column is held once" begin
+            # A profile file with one column holds at every bus. It reached
+            # Julia as a matrix with that column copied to every bus; it is
+            # now a UnitProfile holding the column once.
+            col = [0.1, 0.2, 0.3]
+            p = UnitProfile(reshape(col, 3, 1), 4)
+            @test size(p) == (3, 4)
+            @test p[2, 4] == 0.2 && p[3, 1] == 0.3
+            @test p[:, 3] == col
+            @test Matrix{Float64}(p) == repeat(col, 1, 4)
+            @test size(p.data) == (3, 1) && ESFEX.is_uniform(p)
+            @test_throws BoundsError p[1, 5]
+            @test_throws BoundsError p[4, 1]
+            # Rows and columns cut from it are still one column
+            rows = p[[3, 1], :]
+            @test rows isa UnitProfile && size(rows) == (2, 4) && size(rows.data) == (2, 1)
+            @test rows[1, 2] == 0.3
+            cols = p[:, [1, 4]]
+            @test cols isa UnitProfile && size(cols) == (3, 2) && size(cols.data) == (3, 1)
+            @test_throws BoundsError p[:, [1, 5]]
+
+            # A matrix is a profile with a column per bus, as given
+            m = [0.5 1.0; 0.25 0.75]
+            d = convert(UnitProfile, m)
+            @test d == m && !ESFEX.is_uniform(d) && d.data === m
+            @test convert(UnitProfile, d) === d
+            @test d[[2], :] == [0.25 0.75] && d[:, [2]] == reshape([1.0, 0.75], 2, 1)
+            @test size(UnitProfile(zeros(0, 5))) == (0, 5)
+            @test_throws DimensionMismatch UnitProfile(zeros(2, 3), 4)
+
+            # The dispatch reads either the same way
+            H = 3
+            buses = [BusData(1, 1, 220.0, 50.0, "AC", "slack", "mixed", 1.0),
+                     BusData(2, 2, 220.0, 50.0, "AC", "PQ", "mixed", 1.0)]
+            line = TransmissionLineData("l1", 1, 2, 100.0, 0.1, 0.0, 0.0, 100.0, 220.0,
+                                        1, 50.0, "AC")
+            net2 = NetworkConfig(2, 2, buses, [1, 2], [0 100.0; 100.0 0], zeros(2, 2),
+                100.0, 0.4, 220.0, 0.6, 1, [0.0, 0.0], [0.0, 0.0],
+                [line], TransformerData[], ACDCConverterData[], FrequencyConverterData[], 0.1)
+            function dispatch(avail)
+                pv = mkgen("PV", "Renewable", "Sun", [40.0, 40.0], [0.0, 0.0], avail;
+                           nb = 2, H = H)
+                gas = mkgen("Gas", "Non-renewable", "Gas", [100.0, 100.0],
+                            [1.0e-5, 2.0e-5], ones(H, 2); nb = 2, H = H)
+                input = PowerSystemInput(
+                    name = "profile", year = 2025, network = net2, generators = [pv, gas],
+                    batteries = BatteryConfig[], demand = fill(30.0, H, 2),
+                    temporal = TemporalConfig(H, 1, H, 0, H, H, 1, 1, 1),
+                    curtailment_cost = 1.0e-6,
+                    mode = "economic_dispatch", solver_name = "highs", verbose = false)
+                model, vars = create_power_system(input)
+                optimize!(model)
+                @test string(termination_status(model)) == "OPTIMAL"
+                return pv, extract_solution(model, vars, input)
+            end
+            pv_one, res_one = dispatch(UnitProfile(reshape(col, H, 1), 2))
+            pv_all, res_all = dispatch(repeat(col, 1, 2))
+            @test size(pv_one.availability.data) == (H, 1)
+            @test size(pv_all.availability.data) == (H, 2)
+            @test res_one.objective ≈ res_all.objective rtol = 1e-12
+            @test res_one.gen_output ≈ res_all.gen_output atol = 1e-9
+            @test res_one.gen_output[1, 2, :] ≈ 40.0 .* col atol = 1e-6
+
+            # The master's day keeps the column: rows 2, 3, 1, 2 of the profile
+            day = ESFEX.generators_for_day([pv_one], 2, 4)[1]
+            @test day.availability isa UnitProfile
+            @test size(day.availability) == (4, 2) && size(day.availability.data) == (4, 1)
+            @test day.availability[:, 2] == col[[2, 3, 1, 2]]
+            @test size(day.reservoir_inflow) == (4, 2)
+        end
+
         @testset "economic dispatch (single bus)" begin
             H = 2
             gen = mkgen("GasCC", "Non-renewable", "Gas", [100.0],

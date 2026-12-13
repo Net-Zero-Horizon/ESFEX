@@ -60,6 +60,7 @@ from esfex.io.checkpoint import PHASE_COMPLETE, PHASE_DISPATCH, PHASE_MASTER, Re
 from esfex.io.demand import _read_tabular, create_sectoral_demand, read_hourly_table
 from esfex.utils import aggregate_demand_to_resolution
 from esfex.utils.per_unit import derived_reactance_pu, line_reactance_pu, system_s_base
+from esfex.utils.profiles import columnwise, uniform_column, uniform_profile, with_nodes
 from esfex.utils.temporal import (
     DEFAULT_RUN_YEARS,
     HOURS_STD_YEAR,
@@ -406,7 +407,8 @@ def _profile_year_block(profile: np.ndarray, year_idx: int, steps: int) -> np.nd
     n = len(profile)
     if n == 0 or steps <= 0:
         return profile[:0]
-    return np.take(profile, (year_idx * steps + np.arange(steps)) % n, axis=0)
+    rows = (year_idx * steps + np.arange(steps)) % n
+    return columnwise(profile, lambda p: np.take(p, rows, axis=0))
 
 
 def _pe_period_bounds(n_steps: int, period_steps: int) -> list[tuple[int, int]]:
@@ -1094,6 +1096,10 @@ def _system_profile_loader(offsets: dict, num_nodes: int, read, fill: float):
     systems sharing a file get one array with each system's columns at
     its nodes (a unit has capacity only at its own system's nodes);
     columns no system has read hold *fill*.
+
+    A file with a single column holds wherever the unit stands: it is kept
+    as that one column for the merged node set (``uniform_profile``), with
+    no copy per node and nothing to place.
     """
     merged: dict[str, np.ndarray] = {}
     placed: set = set()
@@ -1105,15 +1111,50 @@ def _system_profile_loader(offsets: dict, num_nodes: int, read, fill: float):
             prof = np.asarray(read(cnt), dtype=float)
             if prof.ndim == 1:
                 prof = prof[:, None]
-            if arr is None:
-                arr = np.full((prof.shape[0], num_nodes), fill, dtype=float)
-                merged[file_key] = arr
-            rows = np.arange(arr.shape[0]) % prof.shape[0]
-            arr[:, off:off + cnt] = prof[rows, :cnt]
+            col = uniform_column(prof)
+            if col is not None and (arr is None or uniform_column(arr) is not None):
+                if arr is None:
+                    arr = uniform_profile(col, num_nodes)
+            elif arr is None and off == 0 and cnt == num_nodes and prof.shape[1] == cnt:
+                arr = prof
+            else:
+                if arr is None:
+                    arr = np.full((prof.shape[0], num_nodes), fill, dtype=float)
+                elif uniform_column(arr) is not None:
+                    # another system read one column of this file: laid out
+                    # to place this system's columns
+                    arr = np.array(arr)
+                rows = np.arange(arr.shape[0]) % prof.shape[0]
+                arr[:, off:off + cnt] = prof[rows, :cnt]
+            merged[file_key] = arr
             placed.add((file_key, sname))
         return arr
 
     return load
+
+
+def _profiles_with_zone_nodes(cache: dict, num_nodes: int, ref_nodes: list[int]) -> dict:
+    """The preloaded profiles ``[hours × num_nodes]`` of *cache* with one
+    more column per zone node, in the zones' order: the column of the zone's
+    reference node (*ref_nodes*). A profile with one column for every node
+    stays one; keys that share a profile still share it. Entries of another
+    width are left as they are.
+
+    The columns were appended one zone at a time, each pass skipping the
+    profiles the pass before had already widened: with two or more zones a
+    profile got one column for the first zone only.
+    """
+    widened: dict[int, np.ndarray] = {}
+    out = {}
+    for key, profile in cache.items():
+        if getattr(profile, "ndim", 0) == 2 and profile.shape[1] == num_nodes:
+            if id(profile) not in widened:
+                widened[id(profile)] = with_nodes(
+                    profile, num_nodes + len(ref_nodes), lambda p: np.hstack(
+                        [p] + [p[:, r:r + 1] for r in ref_nodes]))
+            profile = widened[id(profile)]
+        out[key] = profile
+    return out
 
 
 class Orchestrator:
@@ -2601,16 +2642,11 @@ class Orchestrator:
             self._base_demand = base_demand
             self._ev_demand = ev_demand
 
-            # Copy availability profiles for zone nodes from nearest bus's parent node
-            for m in self._zone_mappings:
-                ref_node = m.nearest_bus_parent_node
-                for cache_key, cache_data in list(self._availability_cache.items()):
-                    if cache_data.ndim == 2 and cache_data.shape[1] == old_num_nodes:
-                        # Extend with reference node's column
-                        ref_col = cache_data[:, ref_node:ref_node + 1]
-                        self._availability_cache[cache_key] = np.hstack(
-                            [cache_data, ref_col],
-                        )
+            # Each zone node takes the availability of its nearest bus's
+            # parent node
+            self._availability_cache = _profiles_with_zone_nodes(
+                self._availability_cache, old_num_nodes,
+                [m.nearest_bus_parent_node for m in self._zone_mappings])
 
             logger.debug(
                 f"Zone expansion: {old_num_nodes} → {num_nodes} nodes "
@@ -4715,7 +4751,8 @@ class Orchestrator:
         (``rated_power`` / ``invest_max_power`` > 0; all nodes if none).
         Units with the same profile (same file or same values) share one
         entry, labelled with their keys. *transform*, when given, maps each
-        profile to the one returned (and its series)."""
+        profile to the one returned (and its series); it must treat every
+        column alike (``columnwise``)."""
         return [entry[:3] for entry in
                 self._master_re_profiles_with_capacity(resolution_hours, transform)]
 
@@ -4746,8 +4783,13 @@ class Orchestrator:
             mask = np.zeros(avail.shape[1], dtype=bool)
             if len(cap) == avail.shape[1]:
                 mask = cap > 0
-            avail = np.ascontiguousarray(avail)
-            digest = hashlib.blake2b(memoryview(avail).cast("B"),
+            # One column for every node is hashed (and kept) as that column
+            col = uniform_column(avail)
+            if col is None or avail.shape[1] == 1:
+                avail = values = np.ascontiguousarray(avail)
+            else:
+                values = np.ascontiguousarray(col)
+            digest = hashlib.blake2b(memoryview(values).cast("B"),
                                      person=str(avail.shape).encode()[:16]).digest()
             entry = groups.setdefault(digest,
                                       [[], avail, np.zeros(avail.shape[1], dtype=bool), 0.0])
@@ -4759,8 +4801,12 @@ class Orchestrator:
             label = ", ".join(keys[:3]) + (f" (+{len(keys) - 3})" if len(keys) > 3 else "")
             weights = (mask if mask.any() else np.ones_like(mask)).astype(float)
             if transform is not None:
-                avail = transform(avail)
-            series = avail @ (weights / weights.sum())
+                avail = columnwise(avail, transform)
+            col = uniform_column(avail)
+            if col is None or avail.shape[1] == 1:
+                series = avail @ (weights / weights.sum())
+            else:
+                series = np.array(col[:, 0])
             out.append((label, avail, series, capacity))
         return out
 

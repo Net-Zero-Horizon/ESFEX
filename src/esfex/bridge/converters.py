@@ -12,6 +12,7 @@ from typing import Any, List, Optional, Union
 
 import numpy as np
 
+from esfex.utils.profiles import columnwise, uniform_column, uniform_profile
 from esfex.utils.temporal import HOURS_STD_YEAR
 
 # Dispatch cost-breakdown entries a window spends against the operating
@@ -53,10 +54,14 @@ AVAILABILITY_FLOOR = 1e-3
 
 def availability_for_julia(availability) -> np.ndarray:
     """A profile as the models get it: values below ``AVAILABILITY_FLOOR``
-    set to 0 (a copy; the input is not changed)."""
-    a = np.array(availability, dtype=float)
-    a[a < AVAILABILITY_FLOOR] = 0.0
-    return a
+    set to 0 (a copy; the input is not changed). A profile with one column
+    for every node (``uniform_profile``) stays one."""
+    def floored(profile: np.ndarray) -> np.ndarray:
+        a = np.array(profile, dtype=float)
+        a[a < AVAILABILITY_FLOOR] = 0.0
+        return a
+
+    return columnwise(np.asarray(availability, dtype=float), floored)
 
 
 def battery_availability_key(key: str) -> str:
@@ -173,6 +178,27 @@ def py_to_julia_matrix(arr: np.ndarray) -> Any:
     flat = np.asfortranarray(arr).ravel(order='F')
     jl_vec = jl.seval("Vector{Float64}")(flat)
     return jl.seval("reshape")(jl_vec, rows, cols)
+
+
+
+def py_to_julia_profile(arr: np.ndarray) -> Any:
+    """A unit's profile ``[steps × buses]`` (availability, inflow) as a Julia
+    ``UnitProfile``.
+
+    A profile that is the same at every bus
+    (:func:`esfex.utils.profiles.uniform_profile`) crosses the bridge as its
+    single column and stays one in Julia, where it reads as
+    ``[steps × buses]``.
+    """
+    from esfex.bridge.julia_setup import get_esfex_module
+
+    if not isinstance(arr, np.ndarray):
+        arr = np.array(arr, dtype=np.float64)
+    ESFEX = get_esfex_module()
+    col = uniform_column(arr)
+    if col is None or arr.shape[1] == 1:
+        return ESFEX.UnitProfile(py_to_julia_matrix(arr))
+    return ESFEX.UnitProfile(py_to_julia_matrix(col), int(arr.shape[1]))
 
 
 def py_to_julia_dict(d: dict) -> Any:
@@ -549,7 +575,8 @@ def expand_node_to_bus_matrix(
 ) -> np.ndarray:
     """Expand a per-node matrix [hours x nodes] to per-bus [hours x buses].
 
-    All buses at a node see the same profile (property-mode expansion).
+    All buses at a node see the same profile (property-mode expansion). A
+    profile with one column for every node (``uniform_profile``) stays one.
 
     Args:
         node_matrix: Shape (hours, num_nodes).
@@ -561,6 +588,10 @@ def expand_node_to_bus_matrix(
     """
     hours = node_matrix.shape[0]
     num_buses = len(bus_to_node)
+    # One column for every node is one column for every bus
+    col = uniform_column(node_matrix)
+    if col is not None and all(n < node_matrix.shape[1] for n in bus_to_node):
+        return uniform_profile(col, num_buses)
     result = np.full((hours, num_buses), default_value)
     for bus_idx in range(num_buses):
         node_idx = bus_to_node[bus_idx]
@@ -1289,7 +1320,7 @@ def convert_generator_config(
 
     # Use availability if provided, otherwise default to 1.0
     if availability is None:
-        availability = np.ones((HOURS_STD_YEAR, num_nodes))
+        availability = uniform_profile(np.ones(HOURS_STD_YEAR), num_nodes)
 
     # Convert min_up and min_down to float arrays (Julia expects Float64)
     min_up_float = [float(x) for x in gen.min_up]
@@ -1323,7 +1354,7 @@ def convert_generator_config(
 
     # Inflow matrix (hours x nodes)
     if inflow is None:
-        inflow = np.zeros((hours, num_nodes))
+        inflow = uniform_profile(np.zeros(hours), num_nodes)
 
     # --- Expand per-node → per-bus when multi-bus ---
     if bus_to_node is not None:
@@ -1425,7 +1456,7 @@ def convert_generator_config(
         py_to_julia_vector(maint_cost),
         py_to_julia_vector(inertia_arr),
         py_to_julia_vector(invest_cost),
-        py_to_julia_matrix(availability_for_julia(availability)),
+        py_to_julia_profile(availability_for_julia(availability)),
         gen.reservable,
         py_to_julia_vector(life_time),
         py_to_julia_vector(initial_age),
@@ -1438,7 +1469,7 @@ def convert_generator_config(
         py_to_julia_vector(r_initial),
         py_to_julia_vector(r_min),
         py_to_julia_vector(r_max),
-        py_to_julia_matrix(inflow),
+        py_to_julia_profile(inflow),
         py_to_julia_vector(r_turb_eff),
         py_to_julia_vector(r_evap),
         py_to_julia_vector(r_pump_cap),
@@ -1643,7 +1674,7 @@ def convert_battery_config(
         py_to_julia_vector(ramp_down),
         py_to_julia_vector(fixed_cost),
         bool(bat.reservable),
-        py_to_julia_matrix(_storage_availability_matrix(availability, num_nodes, bus_to_node)),
+        py_to_julia_profile(_storage_availability_matrix(availability, num_nodes, bus_to_node)),
     )
 
 
@@ -1671,7 +1702,7 @@ def convert_technology_config(
     hours = availability.shape[0] if availability is not None else HOURS_STD_YEAR
 
     if availability is None:
-        availability = np.ones((HOURS_STD_YEAR, num_nodes))
+        availability = uniform_profile(np.ones(HOURS_STD_YEAR), num_nodes)
 
     min_up_float = [float(x) for x in tech.min_up]
     min_down_float = [float(x) for x in tech.min_down]
@@ -1729,7 +1760,7 @@ def convert_technology_config(
         tech.fuel,
         py_to_julia_vector(invest_cost),
         py_to_julia_vector(invest_max),
-        py_to_julia_matrix(availability_for_julia(availability)),
+        py_to_julia_profile(availability_for_julia(availability)),
         py_to_julia_vector(eff_rated),
         py_to_julia_vector(eff_min),
         py_to_julia_vector(ramp_up),
@@ -1852,7 +1883,7 @@ def convert_battery_technology_config(
         py_to_julia_vector(ramp_down),
         py_to_julia_vector(fixed_cost),
         bool(bat_tech.reservable),
-        py_to_julia_matrix(_storage_availability_matrix(availability, num_nodes, bus_to_node)),
+        py_to_julia_profile(_storage_availability_matrix(availability, num_nodes, bus_to_node)),
     )
 
 

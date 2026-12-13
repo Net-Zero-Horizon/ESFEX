@@ -55,6 +55,7 @@ from esfex.bridge.converters import (
 )
 from esfex.bridge.julia_setup import get_julia, get_esfex_module
 from esfex.io.demand import load_availability_profile, load_inflow_profile
+from esfex.utils.profiles import columnwise
 
 
 logger = logging.getLogger(__name__)
@@ -1498,8 +1499,13 @@ class PowerSystemAdapter:
         ``start_hour`` counts from the start of the model year. The profile is
         indexed by horizon hour (year index × 8760 + hour), wrapping around
         when it is shorter, as in the master problem: a multi-year profile
-        gives each year its own block, a one-year profile repeats.
+        gives each year its own block, a one-year profile repeats. A profile
+        with one column for every node comes back as one (``columnwise``).
         """
+        return columnwise(cached, lambda p: self._window_rows(p, resolution_hours))
+
+    def _window_rows(self, cached: np.ndarray, resolution_hours: int) -> np.ndarray:
+        """The rows of this window of ``cached`` (see :meth:`_slice_availability`)."""
         start = absolute_start_hour(self.year, self.base_year, self.start_hour) % max(len(cached), 1)
         if resolution_hours > 1 and len(cached) > self.hours:
             resampled = aggregate_to_resolution(cached, target_hours=resolution_hours)
@@ -3315,7 +3321,8 @@ class MasterProblemAdapter:
                           date_start=self._date_start)
         prof = np.asarray(prof, dtype=float)
         if self._profile_start_hour and len(prof) > 0:
-            prof = np.roll(prof, -(self._profile_start_hour % len(prof)), axis=0)
+            shift = -(self._profile_start_hour % len(prof))
+            prof = columnwise(prof, lambda p: np.roll(p, shift, axis=0))
         if self.temporal_resolution_hours > 1:
             prof = aggregate_to_resolution(prof, target_hours=self.temporal_resolution_hours)
         return prof
@@ -3340,8 +3347,15 @@ class MasterProblemAdapter:
             # 1-based steps of the master's horizon; the year's first row
             first = (min(starts) - 1) // steps * steps
             years.append((first, [s - 1 - first for s in starts], list(weights)))
-        out, ratios = rescale_profile_periods(profile, years, 24 // res, steps,
-                                              self.tsam_critical_periods)
+        ratios = np.full((len(years), 1), np.nan)
+
+        def rescaled(p: np.ndarray) -> np.ndarray:
+            nonlocal ratios
+            out, ratios = rescale_profile_periods(p, years, 24 // res, steps,
+                                                  self.tsam_critical_periods)
+            return out
+
+        out = columnwise(np.asarray(profile, dtype=float), rescaled)
         if np.isfinite(ratios).any():
             logger.debug("TSAM periods of %s rescaled to the year's energy: weighted mean / "
                          "annual mean %.4f to %.4f", key, float(np.nanmin(ratios)),
