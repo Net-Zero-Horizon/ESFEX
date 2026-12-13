@@ -513,6 +513,19 @@ Per-release notes are also published on the
 
 ### Fixed
 
+- **A run holds the demand once.** The base demand, the EV demand and their
+  total were three arrays of hours × nodes over the whole horizon, kept for
+  the whole run. Without EVs the EV demand is zero and the total is the
+  base demand, so one array of content was held three times; with
+  development zones the three were copied again with the zone nodes'
+  columns. The total is now the base demand's own array when there is no EV
+  demand to add, an EV demand of zero is held as one value, and the zone
+  nodes keep both. With EVs, the demand the master plans with (base + EV)
+  is released when the master ends. On a 136-bus system over 26 years the
+  demand held falls to a third. A plugin's `post_demand_loaded` receives
+  the run's own arrays, as before: it returns a new array instead of
+  writing into them.
+
 - **The dispatch of a multi-system run asks each system its own RE
   target.** The master has an RE target per system, each on its own path
   from its own starting share. The dispatch had one target for the whole

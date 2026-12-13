@@ -695,6 +695,20 @@ def re_target_trajectory(initial: float, target: float, num_years: int,
     return path
 
 
+def zero_demand(hours: int, num_nodes: int) -> np.ndarray:
+    """``[hours × num_nodes]`` of zeros held as one value (read-only): the
+    EV demand of a system without EVs."""
+    return np.broadcast_to(0.0, (hours, num_nodes))
+
+
+def demand_with_nodes(demand: np.ndarray, extra: int) -> np.ndarray:
+    """*demand* ``[hours × nodes]`` with *extra* more nodes that have none
+    (development-zone nodes). A demand of zero everywhere stays one value."""
+    if not demand.any():
+        return zero_demand(demand.shape[0], demand.shape[1] + extra)
+    return np.hstack([demand, np.zeros((demand.shape[0], extra))])
+
+
 def _demand_weighted_mean(values: list[float], node_sets: list[list[int]],
                           demand: np.ndarray) -> float:
     """Mean of ``values`` (one per system) weighted by each system's demand
@@ -2507,6 +2521,9 @@ class Orchestrator:
                 f"EV optimization enabled: base demand = {np.sum(base_demand):.0f} MWh, "
                 f"EV demand handled by optimizer = {np.sum(ev_demand):.0f} MWh"
             )
+        elif not ev_demand.any():
+            # No EV demand: the total is the base demand, held once
+            total_demand = base_demand
         else:
             total_demand = base_demand + ev_demand
             logger.debug(f"Total demand (base + EV): {np.sum(total_demand):.0f} MWh")
@@ -2531,7 +2548,6 @@ class Orchestrator:
         # Store for later use
         self._base_demand = base_demand
         self._ev_demand = ev_demand
-        self._total_demand = total_demand
         self._sectoral_demand = sectoral_demand
         self._ev_charging_profiles = ev_charging_profiles
         self._v2g_availability_profiles = v2g_availability_profiles
@@ -2653,12 +2669,13 @@ class Orchestrator:
                 self._bus_to_node = None
                 self._num_buses = num_nodes
 
-            # Expand demand arrays with zero columns for zone nodes
-            zero_cols = np.zeros((total_demand.shape[0], num_zone_nodes))
-            total_demand = np.hstack([total_demand, zero_cols])
-            base_demand = np.hstack([base_demand, zero_cols])
-            ev_demand = np.hstack([ev_demand, zero_cols])
-            self._total_demand = total_demand
+            # The zone nodes have no demand. The total stays the base
+            # demand's own array where it was.
+            total_is_base = total_demand is base_demand
+            base_demand = demand_with_nodes(base_demand, num_zone_nodes)
+            total_demand = (base_demand if total_is_base
+                            else demand_with_nodes(total_demand, num_zone_nodes))
+            ev_demand = demand_with_nodes(ev_demand, num_zone_nodes)
             self._base_demand = base_demand
             self._ev_demand = ev_demand
 
@@ -2761,17 +2778,19 @@ class Orchestrator:
                 # demand. (With EV optimization total_demand leaves EV out,
                 # since the dispatch serves it through ev_charging.)
                 master_total = total_demand + ev_demand if ev_optimization_enabled else total_demand
-                # Use first year as reference for demand growth calculation
-                first_year_demand = self._extract_year_demand(master_total, 0, hours_per_year)
 
                 master_result = self._solve_master_problem(
                     years_range=years_range,
-                    demand=first_year_demand,  # First year demand as base
+                    # First year as reference for demand growth calculation
+                    demand=self._extract_year_demand(master_total, 0, hours_per_year),
                     hours=hours_per_year,
                     num_nodes=num_nodes,
                     ev_demand=ev_demand,
                     total_demand=master_total,
                 )
+                # With EVs it is an array of its own, which the dispatch
+                # does not read
+                del master_total
                 if master_result is None or master_result[0] is None:
                     master_investments = None
                     master_re_targets = {}
@@ -3299,7 +3318,7 @@ class Orchestrator:
         # Check if EV configuration exists
         if not sys.ev_categories or not sys.ev_quantity or not sys.base_patterns:
             logger.debug("No EV configuration found. Skipping EV demand generation.")
-            return np.zeros((total_hours, num_nodes)), None, None
+            return zero_demand(total_hours, num_nodes), None, None
 
         # Convert Pydantic models to dicts for the generate functions
         ev_categories_dict = {
