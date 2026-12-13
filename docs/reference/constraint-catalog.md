@@ -66,7 +66,7 @@ The objective applies per-segment marginal costs: `cost += marginal_cost_k * gse
 | `bat_soc_end_lower_{bi}_{b}` | BAT-5a | End-of-horizon SOC lower bound (only with `cyclic_end_soc = true`, the Julia default; the Python runner turns it off), at most the SOC that charging at every step can reach |
 | `bat_soc_end_upper_{bi}_{b}` | BAT-5b | End-of-horizon SOC upper bound (same) |
 | `bat_soc_end_floor_{bi}_{b}` | BAT-5c | Soft floor at the year-start SOC on the year's last window; shortfall `bat_soc_end_short_{bi}_{b}` priced at 10 % of VOLL per time step |
-| `charge <= M_bat*cs`, `discharge <= M_bat*(1-cs)` | BAT-6 | Relaxed charge/discharge exclusivity, `M_bat = 2·max(P_ch, P_dis)`, `cs ∈ [0,1]` |
+| `charge/P_ch + discharge/P_dis <= o` | BAT-6 | Charge and discharge share the converter (`add_shared_power_limit!`) |
 | `bat_min_cycling_{bi}_{b}` | BAT-7 | Minimum cycling requirement over period, capped at what the battery can charge in the window (none when it cannot charge); shortfall `bat_min_cycling_short_{bi}_{b}` priced at 10 % of VOLL per MWh |
 | `spillage <= MaxDischargePower` | BAT-8 | Spillage power limit (batteries with `spillage = true`) |
 | `±(charge[t] - charge[t-1]) <= ramp × Δt × MaxChargePower`, likewise discharge | BAT-9 | Ramp limits (`ramp_up` rising, `ramp_down` falling; none when 0 or ramp × Δt ≥ 1); at t = 1 from the previous window, `bat_charge_bi{bi}_b{b}_ramp_{up,down}_seam`, `bat_discharge_bi{bi}_b{b}_ramp_{up,down}_seam` |
@@ -156,7 +156,7 @@ The `max_curtailment_ratio` cap is not in the dispatch; see `max_curtailment_s*_
 | `ev_max_charge_n{ni}_{t}` | EV-3 | `charge <= max(P_ch*N/1000, 2*driving)` |
 | `ev_max_v2g_n{ni}_{t}` | EV-4 | `v2g <= P_v2g*N/1000*availability` |
 | `ev_soc_min_n{ni}_{t}`, `ev_soc_max_n{ni}_{t}` | EV-5 | SOC bounds |
-| `ev_mutex_charge_n{ni}_{t}`, `ev_mutex_v2g_n{ni}_{t}` | EV-6 | Relaxed charge/V2G exclusivity |
+| `ev_power_n{ni}_{t}` | EV-6 | Charging and V2G share the fleet's chargers |
 | `ev_soc_cyclic_n{ni}` | EV-7 | End-of-window SOC equals initial SOC |
 | `ev_zero_charge_n{ni}_{t}`, `ev_zero_v2g_n{ni}_{t}`, `ev_zero_soc_n{ni}_{t}`, `ev_zero_loss_n{ni}_{t}` | EV-0 | EV variables fixed to 0 at nodes without vehicles |
 
@@ -295,7 +295,7 @@ The days reuse the dispatch constraints above (generators and batteries with cap
 |---------------|--------|-------------|
 | `tech_cap_t{t}_n{n}_ts{ts}_y{y}_d{d}` | OP-1 | Technology output <= cumulative capacity `cap_tech_y{y}_t{t}_n{n}` (× availability for renewables) |
 | `tech_seg_cap_t{t}_n{n}_k{k}_ts{ts}_y{y}_d{d}` | OP-1b | Technology with a `fuel_cost_curve`: segment `k` <= `fraction_k` × cumulative capacity (× availability); the segments sum to the output and are charged their marginal costs instead of `fuel_cost` |
-| `bt_dis_cap_*`, `bt_ch_cap_*`, `bt_soc_cap_*` | OP-2a | Battery-technology power (× availability) and energy limits; unnamed BAT-9 ramp limits on the power built |
+| `bt_pow_cap_*`, `bt_soc_cap_*` | OP-2a | Battery-technology power (charge + discharge <= power built × availability, one converter) and energy limits; unnamed BAT-9 ramp limits on the power built |
 | `bt_soc_init_*`, `bt_soc_dyn_*`, `bt_soc_cyc_*` | OP-2b | Battery-technology SOC: initial, dynamics (`× Δt`), cyclic |
 | `bt_soc_zero_*`, `bt_dis_zero_*`, `bt_ch_zero_*` | OP-2c | Battery technology fixed to 0 where its efficiency is 0 |
 | `lol_sec_ub_{sector}_y{y}_d{d}_n{n}_t{t}` | OP-5 | Sectoral LOL <= sector demand at the bus |
@@ -343,7 +343,7 @@ After each master solve the rows are grouped into these families for the binding
 | `fuel_transport_build_limit` | Fuel transport build limit | `fuel_transport_inv_total*`; upper bound of `fuel_transport_inv*` |  | build_limit | $/unit |
 | `retirement_cascade` | Retirement cascade | `cascade_gen*`, `cascade_bat*` | RET-2 | build_limit | $/MW |
 | `tech_capacity` | Technology capacity (hourly) | `tech_cap*`, `tech_seg_cap*` | OP-1, OP-1b | operation | $/MW |
-| `storage_power` | Storage power (hourly) | `bt_dis_cap*`, `bt_ch_cap*` | OP-2a | operation | $/MW |
+| `storage_power` | Storage power (hourly) | `bt_pow_cap*` | OP-2a | operation | $/MW |
 | `storage_energy` | Storage energy (hourly) | `bt_soc_cap*` | OP-2a | operation | $/MWh |
 | `load_shed_limit` | Load shed at most the demand | `max_load_shed*` | PB-1b | operation | $/MW |
 | `reserve_headroom` | Reserve headroom | `reserve_headroom*` | RES-3 | operation | $/MW |

@@ -53,7 +53,6 @@ Generator and battery variables exist only for the (unit, bus) pairs with instal
 | \(p^{\text{ch}}_{b,n,t}\) | \(b,n,t\) | \(\geq 0\) | MW | Charge power (`bat_charge`) |
 | \(p^{\text{dis}}_{b,n,t}\) | \(b,n,t\) | \(\geq 0\) | MW | Discharge power (`bat_discharge`) |
 | \(E_{b,n,t}\) | \(b,n,t\) | \(\geq 0\) | MWh | State of charge (`bat_soc`); index 1 = initial |
-| \(\delta^{\text{ch}}_{b,n,t}\) | \(b,n,t\) | \([0,1]\) | -- | Charge status for mutual exclusivity (`bat_charge_status`) |
 | \(\sigma_{b,n,t}\) | \(b,n,t\) | \(\geq 0\) | MWh | SOC violation slack (`soc_violation`) |
 | \(\text{spill}_{b,n,t}\) | \(b,n,t\) | \(\geq 0\) | MW | Battery spillage (`bat_spillage`); optional per battery |
 
@@ -100,7 +99,6 @@ Generator and battery variables exist only for the (unit, bus) pairs with instal
 | \(p^{\text{v2g}}_{n,t}\) | \(n,t\) | \(\geq 0\) | MW | Vehicle-to-grid power (`ev_v2g`) |
 | \(E^{\text{ev}}_{n,t}\) | \(n,t\) | \(\geq 0\) | MWh | EV fleet SOC (`ev_soc`); index 1 = initial |
 | \(\ell^{\text{ev}}_{n,t}\) | \(n,t\) | \(\geq 0\) | MWh | Unserved driving energy (`ev_loss`) |
-| \(\delta^{\text{ev}}_{n,t}\) | \(n,t\) | \([0,1]\) | -- | EV charge/V2G mutex status (`ev_charge_status`) |
 
 ### 2.8 Sectoral Demand Variables
 
@@ -533,17 +531,17 @@ where \(\epsilon\) is the `soc_end_tolerance`. The shortfall \(s^{\text{end}}\) 
 !!! note "Why the year-end floor matters"
     Each year restarts from the configured `soc_initial`. Without the floor the last window would empty the batteries and the year would get that stored energy for free. The master problem applies the same rule (year-cyclic SOC).
 
-#### BAT-6: Charge/Discharge Mutual Exclusivity
+#### BAT-6: Charge and Discharge Share the Converter
 
 \[
-p^{\text{ch}}_{b,n,t} \leq M_{\text{bat}} \cdot \delta^{\text{ch}}_{b,n,t} \quad \forall b, n, t \tag{BAT-6a}
+\frac{p^{\text{ch}}_{b,n,t}}{\bar{P}^{\text{ch}}_{b,n}} + \frac{p^{\text{dis}}_{b,n,t}}{\bar{P}^{\text{dis}}_{b,n}} \leq o_{b,t} \quad \forall b, n, t \tag{BAT-6}
 \]
 
-\[
-p^{\text{dis}}_{b,n,t} \leq M_{\text{bat}} \cdot (1 - \delta^{\text{ch}}_{b,n,t}) \quad \forall b, n, t \tag{BAT-6b}
-\]
+for a battery with both charge and discharge power. Charge and discharge pass through the same converter, so the share of its power spent charging is not available for discharging (`add_shared_power_limit!`). This is the tightest linear form of "charge or discharge" (the convex hull of the two modes) and the limit GenX applies to storage with symmetric charge and discharge. It holds at any step length: a battery that charges for part of the step and discharges for the rest meets it, and so does a group of units of which some charge while others discharge.
 
-where \(M_{\text{bat}} = 2 \max(\bar{P}^{\text{ch}}_{b,n}, \bar{P}^{\text{dis}}_{b,n})\). \(\delta^{\text{ch}}\) is continuous in \([0,1]\), so this is a relaxation: it discourages, but does not strictly forbid, simultaneous charging and discharging.
+Both flows in the same step remain possible within the limit, and the dispatch uses them where the nodal price is negative, that is, where a surplus is curtailed at a cost (`curtailment_cost`): the round-trip losses then dispose of energy for less than curtailing it does. A battery whose cost per MWh lost, \(\left(c^{\text{m}} + \eta^{\text{ch}}\eta^{\text{dis}}(c^{\text{m}} + c^{\text{deg}})\right) / \left(1 - \eta^{\text{ch}}\eta^{\text{dis}}\right)\) with \(c^{\text{m}}\) its `maintenance_cost` and \(c^{\text{deg}}\) its `throughput_degradation_cost`, is above the curtailment cost never does. Forbidding it outright takes a binary variable per battery, bus and step, which ESFEX does not add: the dispatch would no longer be a linear program and would lose its nodal prices.
+
+Earlier versions had a charge status \(\delta \in [0,1]\) with \(p^{\text{ch}} \leq M\delta\), \(p^{\text{dis}} \leq M(1-\delta)\) and \(M = 2\max(\bar{P}^{\text{ch}}, \bar{P}^{\text{dis}})\). At \(\delta = 0.5\) both rows are looser than BAT-1, so they restricted nothing and a battery ran both flows at full power in a step with a negative price.
 
 #### BAT-7: Minimum Cycling Requirement
 
@@ -842,17 +840,13 @@ where \(\alpha^{\text{ev}}_{n,t}\) is the EV availability profile (fraction of f
 
 where \(\bar{E}^{\text{ev}}_n = E^{\text{ev}}_{\text{kWh}} \cdot N^{\text{ev}}_n / 1000\) is the total fleet battery capacity in MWh.
 
-#### EV-6: Charge/V2G Mutual Exclusivity
+#### EV-6: Charging and V2G Share the Chargers
 
 \[
-p^{\text{ev,ch}}_{n,t} \leq M_{\text{ev}} \cdot \delta^{\text{ev}}_{n,t} \quad \forall n, t \tag{EV-6a}
+\frac{p^{\text{ev,ch}}_{n,t}}{P^{\text{max,ch}}_{n,t}} + \frac{p^{\text{v2g}}_{n,t}}{P^{\text{max,v2g}}_{n,t}} \leq 1 \quad \forall n, t \tag{EV-6}
 \]
 
-\[
-p^{\text{v2g}}_{n,t} \leq M_{\text{ev}} \cdot (1 - \delta^{\text{ev}}_{n,t}) \quad \forall n, t \tag{EV-6b}
-\]
-
-where \(M_{\text{ev}} = P^{\text{max,ch}} + P^{\text{max,v2g}}\). \(\delta^{\text{ev}}\) is continuous in \([0,1]\), so this is a relaxation.
+with \(P^{\text{max,ch}}\) and \(P^{\text{max,v2g}}\) the limits of EV-3 and EV-4, where the fleet has V2G power at the step. A vehicle that charges does not discharge: the same rule as BAT-6, for the fleet as a group of vehicles. Earlier versions had a relaxed status variable that restricted nothing.
 
 #### EV-7: Initial and Window-End SOC
 

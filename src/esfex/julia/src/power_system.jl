@@ -157,7 +157,7 @@ function create_power_system(input::PowerSystemInput; custom_constraints=nothing
     add_reserve_constraints!(model, vars, input)
     t_reserve = time() - t0
 
-    # EV fleet constraints (SOC dynamics, charge/V2G limits, mutual exclusivity)
+    # EV fleet constraints (SOC dynamics, charge/V2G limits, shared chargers)
     t0 = time()
     add_ev_constraints!(model, vars, input)
     t_ev = time() - t0
@@ -359,9 +359,6 @@ function build_variables!(model, input::PowerSystemInput)
     bat_discharge = @variable(model, [bi=1:n_bat, b=buses_of_bat[bi], t=1:hours], lower_bound=0, base_name="bat_discharge")
     # bat_soc has hours+1 elements: index 1 = initial state, indices 2:(hours+1) = state after each hour
     bat_soc = @variable(model, [bi=1:n_bat, b=buses_of_bat[bi], t=1:(hours+1)], lower_bound=0, base_name="bat_soc")
-    # Battery charge status for mutex constraint — SparseAxisArray
-    bat_charge_status = @variable(model, [bi=1:n_bat, b=buses_of_bat[bi], t=1:hours], lower_bound=0, upper_bound=1, base_name="bat_cs")
-
     # SOC violation slack variable — SparseAxisArray
     soc_violation = @variable(model, [bi=1:n_bat, b=buses_of_bat[bi], t=1:hours], lower_bound=0, base_name="soc_viol")
 
@@ -450,19 +447,15 @@ function build_variables!(model, input::PowerSystemInput)
     ev_v2g = nothing
     ev_soc = nothing
     ev_loss = nothing
-    ev_charge_status = nothing
     if input.ev_config !== nothing
         @variable(model, ev_charging_var[1:n_node, 1:hours] >= 0)
         @variable(model, ev_v2g_var[1:n_node, 1:hours] >= 0)
         @variable(model, ev_soc_var[1:n_node, 1:(hours+1)] >= 0)
         @variable(model, ev_loss_var[1:n_node, 1:hours] >= 0)
-        # Charge/discharge mutual exclusivity status [0,1] continuous relaxation
-        @variable(model, 0 <= ev_charge_status_var[1:n_node, 1:hours] <= 1)
         ev_charging = ev_charging_var
         ev_v2g = ev_v2g_var
         ev_soc = ev_soc_var
         ev_loss = ev_loss_var
-        ev_charge_status = ev_charge_status_var
     end
 
     # Electrolyzer power variable (optional)
@@ -557,7 +550,6 @@ function build_variables!(model, input::PowerSystemInput)
         buses_of_gen, gens_at_bus, buses_of_bat, bats_at_bus;
         re_target_shortfall = re_target_shortfall,
         co2_emissions = co2_emissions,
-        bat_charge_status = bat_charge_status,
         soc_violation = soc_violation,
         bat_spillage = bat_spillage,
         ev_charging = ev_charging,
@@ -570,7 +562,6 @@ function build_variables!(model, input::PowerSystemInput)
         loss_of_load_sectoral = loss_of_load_sectoral,
         co2_budget_violation = co2_budget_violation,
         rooftop_curtailment = rooftop_curtailment,
-        ev_charge_status = ev_charge_status,
         demand_shift = demand_shift,
         reservoir_level = reservoir_level,
         reservoir_spillage = reservoir_spillage,
@@ -1643,6 +1634,43 @@ function battery_charge_ratio(bat, b::Int)::Float64
 end
 
 """
+    add_shared_power_limit!(model, charge, discharge, charge_ratio, discharge_limit;
+                            base_name="") -> ConstraintRef
+
+Charge and discharge of a storage unit pass through the same converter, so
+at one step
+
+    charge / charge_ratio + discharge <= discharge_limit
+
+in MW of discharge power: what the converter spends charging it cannot spend
+discharging. `charge_ratio` is the charge power per MW of discharge power
+([`battery_charge_ratio`](@ref)); `discharge_limit` the discharge power
+available at the step (a number, or an expression of a master's capacities).
+
+This is the tightest linear form of "charge or discharge" (the convex hull
+of the two modes) and GenX's limit for storage with symmetric charge and
+discharge (`vP + vCHARGE <= eTotalCap`). It holds at any step length: a unit
+that charges for part of the step and discharges for the rest meets it, and
+so does a group of units of which some charge while others discharge. Both
+flows in one step remain possible within it, and the model uses them where
+the nodal price is negative (a surplus curtailed at a cost): the round-trip
+losses then dispose of energy for less than the curtailment cost. Without
+the row a unit did both at full power, which no converter does.
+
+A battery keeps the limit of each flow beside this row, in the dispatch and
+in a master day: a row with one variable and a number becomes a bound of
+that variable in the solver's presolve, and without those bounds HiGHS's
+dual simplex took several times longer on the mid-term schedule of a
+136-bus system. Where the power is itself a variable (the battery
+technologies a master builds) the row alone holds both limits.
+"""
+function add_shared_power_limit!(model, charge, discharge, charge_ratio::Real,
+                                 discharge_limit; base_name::String = "")
+    return @constraint(model, charge / charge_ratio + discharge <= discharge_limit,
+                       base_name = base_name)
+end
+
+"""
     add_storage_ramp_constraints!(model, power, rated, prev, ramp_up, ramp_down,
                                   tres, hours; seam_name="") -> Vector
 
@@ -1678,7 +1706,8 @@ end
     add_battery_constraints!(model, vars::PowerSystemVariables, input::PowerSystemInput)
 
 Add battery storage constraints: SOC dynamics, charge/discharge limits
-(× availability and scheduled outages), ramp limits. With
+(× availability and scheduled outages) and the converter they share
+([`add_shared_power_limit!`](@ref)), ramp limits. With
 `capacity_override_power` (a master: the discharge power in service per
 (battery, bus)) the charge power is that × [`battery_charge_ratio`](@ref).
 """
@@ -1708,14 +1737,15 @@ function add_battery_constraints!(model, vars::PowerSystemVariables, input;
 
         for b in vars.buses_of_bat[bi]
             # When capacity overrides provided (master problem), use precomputed capacity
-            # and skip degradation, investment logic, spillage, mutex, min cycling.
+            # and skip degradation, investment logic, spillage, min cycling.
             # The SOC stays between soc_min and soc_max of the energy in
             # service, as in the dispatch (max_DoD).
             # The override is the discharge power; the charge power goes with
             # it at the battery's own MaxChargePower / MaxDischargePower
             if has_override && haskey(capacity_override_power, (bi, b))
                 effective_max_discharge = capacity_override_power[(bi, b)]
-                effective_max_charge = effective_max_discharge * battery_charge_ratio(bat, b)
+                charge_ratio = battery_charge_ratio(bat, b)
+                effective_max_charge = effective_max_discharge * charge_ratio
                 effective_capacity = capacity_override_energy[(bi, b)]
 
                 η_charge = bat.charge_efficiency[b]
@@ -1755,6 +1785,13 @@ function add_battery_constraints!(model, vars::PowerSystemVariables, input;
                     avail = storage_availability(bat.availability, t, b)
                     @constraint(model, vars.bat_charge[bi, b, t] <= effective_max_charge * avail)
                     @constraint(model, vars.bat_discharge[bi, b, t] <= effective_max_discharge * avail)
+                    # One converter for both flows, as in the dispatch
+                    # (BAT-6); each flow's own limit above stays
+                    if charge_ratio > 0 && avail > 0
+                        add_shared_power_limit!(model, vars.bat_charge[bi, b, t],
+                            vars.bat_discharge[bi, b, t], charge_ratio,
+                            effective_max_discharge * avail)
+                    end
                     @constraint(model, vars.bat_soc[bi, b, t+1] <= soc_max_b * effective_capacity)
                     soc_min_b > 0 && @constraint(model,
                         vars.bat_soc[bi, b, t+1] >= soc_min_b * effective_capacity)
@@ -1851,13 +1888,12 @@ function add_battery_constraints!(model, vars::PowerSystemVariables, input;
                 for t in 1:hours
                     @constraint(model, vars.bat_charge[bi, b, t] <= charge_limit[t])
                     @constraint(model, vars.bat_discharge[bi, b, t] <= max_discharge * omask[t])
-
-                    # Mutex constraint (Big-M: 2× max possible power)
-                    if vars.bat_charge_status !== nothing && max(max_charge, max_discharge) > 0
-                        M_bat = max(max_charge, max_discharge) * 2.0
-
-                        @constraint(model, vars.bat_charge[bi, b, t] <= M_bat * vars.bat_charge_status[bi, b, t])
-                        @constraint(model, vars.bat_discharge[bi, b, t] <= M_bat * (1 - vars.bat_charge_status[bi, b, t]))
+                    # One converter for both flows (BAT-6); each flow's
+                    # own limit above stays (add_shared_power_limit!)
+                    if max_charge > 0 && max_discharge > 0 && omask[t] > 0
+                        add_shared_power_limit!(model, vars.bat_charge[bi, b, t],
+                            vars.bat_discharge[bi, b, t], max_charge / max_discharge,
+                            max_discharge * omask[t])
                     end
 
                     # SOC bounds
@@ -3641,12 +3677,12 @@ end
 """
     add_ev_constraints!(model, vars::PowerSystemVariables, input::PowerSystemInput)
 
-Add EV fleet constraints: SOC dynamics, charging/V2G limits, mutual exclusivity.
+Add EV fleet constraints: SOC dynamics, charging/V2G limits, shared chargers.
 
 - SOC dynamics: SOC[t+1] = SOC[t] + charging*η_c - V2G/η_d - (driving - loss)
 - Unserved driving energy: 0 <= loss <= driving, penalised in the objective
 - Charging/V2G power limits
-- Charge/V2G mutual exclusivity via Big-M relaxation
+- Charging and V2G share the fleet's chargers (`add_shared_power_limit!`)
 
 Driving energy leaves the fleet battery, so the grid must supply it (plus
 losses) and the same energy cannot be sold back through V2G.
@@ -3718,13 +3754,11 @@ function add_ev_constraints!(model, vars::PowerSystemVariables, input::PowerSyst
             @constraint(model, vars.ev_soc[ni, t+1] <= ev.max_soc * total_capacity_mwh,
                 base_name = "ev_soc_max_n$(ni)_$(t)")
 
-            # Charge/V2G mutual exclusivity (Big-M relaxation)
-            if vars.ev_charge_status !== nothing
-                M_ev = max_charge + v2g_cap
-                @constraint(model, vars.ev_charging[ni, t] <= M_ev * vars.ev_charge_status[ni, t],
-                    base_name = "ev_mutex_charge_n$(ni)_$(t)")
-                @constraint(model, vars.ev_v2g[ni, t] <= M_ev * (1 - vars.ev_charge_status[ni, t]),
-                    base_name = "ev_mutex_v2g_n$(ni)_$(t)")
+            # A vehicle that charges does not discharge: charging and V2G
+            # share the fleet's chargers (EV-6)
+            if max_charge > 0 && v2g_cap > 0
+                add_shared_power_limit!(model, vars.ev_charging[ni, t], vars.ev_v2g[ni, t],
+                    max_charge / v2g_cap, v2g_cap; base_name = "ev_power_n$(ni)_$(t)")
             end
         end
 
