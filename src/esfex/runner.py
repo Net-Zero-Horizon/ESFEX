@@ -695,6 +695,11 @@ def re_target_trajectory(initial: float, target: float, num_years: int,
     return path
 
 
+# $/MWh missing from an RE target when ``penalties.fre_penetration_loss`` is
+# not positive (Julia: DEFAULT_RE_SHORTFALL_PENALTY)
+DEFAULT_RE_SHORTFALL_PRICE = 100.0
+
+
 def zero_demand(hours: int, num_nodes: int) -> np.ndarray:
     """``[hours × num_nodes]`` of zeros held as one value (read-only): the
     EV demand of a system without EVs."""
@@ -2482,6 +2487,7 @@ class Orchestrator:
 
         logger.info(f"Starting simulation: {run_years[0]} to {run_years[-1] + 1}")
         self._log_model_clock()
+        self._log_re_shortfall_price()
         start_time = time.time()
 
         # Plugin hook: pre_simulation
@@ -3131,6 +3137,23 @@ class Orchestrator:
             log_case_clock(self.config.temporal.model_clock, coords)
         except Exception as exc:  # never block a run on a log line
             logger.debug(f"Model clock log failed: {exc}")
+
+    def _log_re_shortfall_price(self) -> None:
+        """Say once per run that a shortfall of the RE target is priced at
+        the default: ``penalties.fre_penetration_loss`` of 0 or less means
+        the default, in the master and in every dispatch window (the dispatch
+        warned at each window, as "not configured")."""
+        if self.config.simulation_mode != "development":
+            return  # no RE target without a master
+        system = self.primary_system
+        if (system.target_re_penetration or 0.0) <= 0:
+            return
+        price = system.penalties.fre_penetration_loss
+        if price <= 0:
+            logger.warning(
+                f"penalties.fre_penetration_loss is {price:g}: a MWh missing from the RE "
+                f"target costs the default, {DEFAULT_RE_SHORTFALL_PRICE:g} $/MWh, in the "
+                "master and in the dispatch")
 
     def _resolve_start_date(self, start_year: Optional[int] = None) -> datetime:
         """Timestamp of hour 0: ``date_start``, moved to ``start_year`` if given."""

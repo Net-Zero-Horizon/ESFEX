@@ -811,14 +811,10 @@ function build_objective!(model, vars::PowerSystemVariables, input::PowerSystemI
     # divide it back out (as the CO2 budget violation below).
     fre_penetration_cost = AffExpr(0.0)
     if vars.re_target_shortfall !== nothing
-        # The configured penalty, or 100 $/MWh (a penalty derived from the
-        # price of unserved load reached 1e9 and broke the simplex)
-        fre_penalty = if input.fre_penetration_penalty > 0
-            input.fre_penetration_penalty
-        else
-            @warn "fre_penetration_penalty not configured, using default 100 \$/MWh"
-            100.0
-        end
+        # The configured penalty, or the default (a penalty derived from the
+        # price of unserved load reached 1e9 and broke the simplex). The
+        # run says once when the default applies, not every window.
+        fre_penalty = re_shortfall_penalty(input.fre_penetration_penalty)
         for short in values(vars.re_target_shortfall)
             add_to_expression!(fre_penetration_cost,
                 fre_penalty / temporal_resolution_hours, short)
@@ -2794,6 +2790,18 @@ function add_inertia_constraints!(model, vars::PowerSystemVariables, input)
         )
     end
 end
+
+const DEFAULT_RE_SHORTFALL_PENALTY = 100.0   # $/MWh
+
+"""
+    re_shortfall_penalty(penalty) -> Float64
+
+Price of a MWh of renewable energy missing from an RE target: the configured
+penalty (`penalties.fre_penetration_loss`), or `DEFAULT_RE_SHORTFALL_PENALTY`
+when it is not positive. One rule for the dispatch and the master.
+"""
+re_shortfall_penalty(penalty::Real) =
+    penalty > 0 ? Float64(penalty) : DEFAULT_RE_SHORTFALL_PENALTY
 
 """
     add_renewable_constraint!(model, vars::PowerSystemVariables, input::PowerSystemInput)

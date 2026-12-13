@@ -1510,7 +1510,7 @@ function PowerSystemInput(;
     # Electricity price vector (hourly) - matches Python legacy self.electricity_price
     electricity_price::Vector{Float64} = Float64[],
     # Penalty coefficients from config (instead of deriving from VOLL)
-    fre_penetration_penalty::Float64 = 0.0,       # 0 = fallback to 100 \$/MWh
+    fre_penetration_penalty::Float64 = 0.0,       # 0 = DEFAULT_RE_SHORTFALL_PENALTY
     rooftop_curtailment_penalty::Float64 = 5.0,
     co2_budget_violation_penalty::Float64 = 500.0,
     # Reserve requirements per bus from config
