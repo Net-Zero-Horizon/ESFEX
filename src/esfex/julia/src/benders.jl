@@ -1096,7 +1096,7 @@ function create_benders_subproblem(
     sp_model = model === nothing ? solver_model(benders_subproblem_optimizer(input)) : model
 
     # Create PowerSystemVariables (reuse existing function)
-    ps_vars = create_day_ps_vars!(sp_model, input, year_idx, day_idx, hours)
+    ps_vars = create_day_ps_vars!(sp_model, input, year_idx, day_idx, hours, demand)
 
     # Apply demand growth
     growth_factor = (1.0 + input.demand_growth)^(year_idx - 1)

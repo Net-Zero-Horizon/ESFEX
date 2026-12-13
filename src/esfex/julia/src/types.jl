@@ -1695,12 +1695,11 @@ mutable struct PowerSystemVariables
     # solved model (`add_dc_constraints!` sets it; nothing without a DC flow)
     angle_network::Union{DCAngleNetwork, Nothing}
 
-    # Reserves (node × hour)
-    reserve_static::Array{VariableRef, 2}
-    # SparseAxisArrays: only nodes with a dynamic reserve requirement
-    # (`dynamic_reserve_variables`)
+    # Reserves (node × hour). SparseAxisArrays: only where a node requires
+    # the reserve (`static_reserve_variables`, `dynamic_reserve_variables`)
+    reserve_static::Any
     reserve_dynamic::Any
-    reserve_static_loss::Array{VariableRef, 2}
+    reserve_static_loss::Any
     reserve_dynamic_loss::Any
 
     # Load shedding (node × hour)

@@ -642,7 +642,7 @@ On a critical day the master runs the same operation as on any other modelled da
 ### 8.2 Operational Variables
 
 
-**Julia function**: `create_day_ps_vars!(model, input, year_idx, day_idx, hours)`
+**Julia function**: `create_day_ps_vars!(model, input, year_idx, day_idx, hours, demand)`
 
 For each year \(y\) and representative day \(d\), a full set of dispatch variables is created as described in Section 3.3. These variables are embedded within the same JuMP model as the investment variables, allowing the solver to jointly optimize investment and dispatch.
 

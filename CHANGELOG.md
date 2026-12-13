@@ -84,6 +84,28 @@ Per-release notes are also published on the
 
 ### Changed
 
+- **Static reserve exists only where a node requires it.** A node requires
+  static reserve in a step through its own `nodes.reserve_static` or,
+  without one, through `reserve_static_default_ratio` of its demand in that
+  step. Where neither gives a requirement (a zero ratio, or a node without
+  demand), the dispatch, the master's days and the Benders subproblems
+  still created the reserve held and its shortfall, and pinned both to zero
+  with two rows; a system that required no reserve also got its share
+  variable, in no row, and a headroom row that repeated the capacity limits
+  of its units. They are created where the requirement is positive, as the
+  dynamic reserve's are. A model in which every node requires the reserve
+  at every step does not change: with its 15 % requirement, the master, the
+  mid-term schedule and the dispatch windows of a 136-bus system are
+  written as before, to the last byte. Without a requirement, that system's
+  master loses 29 % of its columns and 15 % of its rows, and its mid-term
+  schedule and dispatch windows 14 % and 7 %, with the same optimum. The
+  results keep their node × step series, zero where nothing is required.
+  For code that reads the model: `reserve_static` and `reserve_static_loss`
+  of `PowerSystemVariables` are `SparseAxisArray`s, like `reserve_dynamic`
+  (`node_hour_term` and `node_hour_values` read them),
+  `create_day_ps_vars!` takes the day's demand, and
+  `add_reserve_constraints!` returns the rows of the systems and steps that
+  require a reserve.
 - **The master's days and the dispatch create no variable that is in no
   constraint.** Each representative day of the master, and each Benders
   subproblem, created a status variable per unit, bus and step, fixed at 1,
