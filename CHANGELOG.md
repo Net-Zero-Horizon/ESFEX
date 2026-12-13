@@ -461,6 +461,32 @@ Per-release notes are also published on the
 
 ### Fixed
 
+- **Charge and discharge of a battery share its converter.** The dispatch's
+  "mutual exclusivity" of charge and discharge was a status variable in
+  [0, 1] with twice the battery's power as its big-M: at 0.5 it allowed both
+  flows in full, so it restricted nothing, and the master's days had no such
+  limit at all. Where a surplus is curtailed at a cost the nodal price is
+  negative, and a battery whose round-trip losses dispose of energy for less
+  than the curtailment cost then ran both flows at full power in the same
+  step, which no converter does. Batteries (dispatch and master), the
+  battery technologies' days and the EV fleet (charging and V2G) now have
+  one limit for both flows, `charge / P_ch + discharge / P_dis <= 1`: the
+  tightest linear form of "charge or discharge", and GenX's rule for storage
+  with symmetric charge and discharge. Both flows in one step remain
+  possible within it (a unit alternating within the step, or some units of a
+  group charging while others discharge) and are still chosen where the
+  price is negative; a battery whose cost per MWh lost is above the
+  curtailment cost never does. On a 136-bus system with batteries at every
+  bus, 15 % of the energy a year's dispatch discharged came out in steps
+  where the same battery was charging; with the limit it is 9 %, with 7 %
+  less battery throughput, 1 % more curtailment and the same cost within
+  5 parts per million. The master's objective moves by 2 parts per million
+  and its plan does not change. The status variables (`bat_cs`,
+  `ev_charge_status`) and their rows are gone, which takes 6 % of the
+  columns off each window: the windows solve about 15 % faster and the
+  mid-term schedule over 40 % faster. The master's battery-technology rows `bt_dis_cap_*`
+  and `bt_ch_cap_*` are one row, `bt_pow_cap_*`.
+
 - **Negative nodal prices and voltage angles reach the results.** A node's
   price and voltage angle are the largest among its buses, and that maximum
   started at zero: a negative price (a node whose surplus is curtailed at a

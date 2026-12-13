@@ -4144,8 +4144,9 @@ end
 
 The candidate battery technologies' operation on one representative day or
 TSAM period, as the dispatch runs the batteries they build, one battery per
-technology and site: charge and discharge within the power built ×
-availability, ramp limits (BatteryConfig), SOC between `soc_min` and
+technology and site: charge plus discharge within the power built ×
+availability (one converter, `add_shared_power_limit!`), ramp limits
+(BatteryConfig), SOC between `soc_min` and
 `soc_max` of the energy built (`max_DoD`), cyclic at `soc_initial`.
 `pow_cap(bt, s)` and `en_cap(bt, s)` give the capacity built at site `s`: an
 expression of the investment variables in the master, a number in a Benders
@@ -4179,11 +4180,10 @@ function add_battery_tech_day!(model::Model, input::MasterProblemInput,
         e(ts) = site_var(soc, bt, s, ts)
         for ts in 1:hours
             avail = site_value(b -> storage_availability(btech.availability, ts, b), site)
-            c = @constraint(model, d(ts) <= P * avail,
-                base_name = "bt_dis_cap_$(tag)_ts$(ts)$(suffix)")
-            rec("bt_pow", c, avail, bt, s)
-            c = @constraint(model, c_(ts) <= P * avail,
-                base_name = "bt_ch_cap_$(tag)_ts$(ts)$(suffix)")
+            # Charge and discharge within the power built, through one
+            # converter (add_shared_power_limit!)
+            c = add_shared_power_limit!(model, c_(ts), d(ts), 1.0, P * avail;
+                base_name = "bt_pow_cap_$(tag)_ts$(ts)$(suffix)")
             rec("bt_pow", c, avail, bt, s)
         end
         # SOC between soc_min and soc_max of the energy built, as the

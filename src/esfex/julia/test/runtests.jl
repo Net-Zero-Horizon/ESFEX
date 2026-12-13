@@ -659,6 +659,78 @@ import Ipopt
             @test ESFEX.battery_power_limits(bat(10.0), 1, yr) == (0.0, 0.0, 0.0)
         end
 
+        @testset "charge and discharge share the converter" begin
+            # Curtailment costs 20 $/MWh, so a bus with a surplus has a price
+            # of -20 $/MWh, and a battery whose round trip loses 9.75 % for
+            # 1.85 $ per MWh charged earns by charging and discharging in
+            # the same step. The "mutual exclusivity" was a status in [0, 1]
+            # with M = twice the power: it restricted nothing, and the
+            # battery ran both flows at full power, which no converter does.
+            # One converter: charge / P_ch + discharge / P_dis <= 1.
+            H = 24
+            bus = BusData(1, 1, 220.0, 50.0, "AC", "slack", "mixed", 1.0)
+            net = NetworkConfig(1, 1, [bus], [1], zeros(1, 1), zeros(1, 1),
+                                100.0, 0.4, 220.0, 0.5, 1, [0.0], [0.0],
+                                TransmissionLineData[], TransformerData[],
+                                ACDCConverterData[], FrequencyConverterData[], 0.1)
+            sun = [max(0.0, sin(pi * (h - 6) / 12)) for h in 1:H]
+            pv = mkgen("PV", "Renewable", "Sun", [150.0], [0.0], reshape(sun, H, 1);
+                       nb = 1, H = H)
+            gas = mkgen("Gas", "Non-renewable", "Gas", [100.0], [50.0], ones(H, 1);
+                        nb = 1, H = H)
+            bat(pc, pd) = BatteryConfig("Li", [40.0], [pc], [pd], [0.95], [0.95],
+                                        [0.0], [1.0], [0.5], [0.0], [0.0], [0.0],
+                                        [20.0], [0.0], [0.0], 0.0, 100.0, [0.5],
+                                        [0.0], false, "AC", [0.0], [1.0], [1.0])
+            function flows(b; ev = nothing)
+                inp = PowerSystemInput(name = "conv", year = 2025, network = net,
+                    generators = [pv, gas], batteries = b === nothing ? BatteryConfig[] : [b],
+                    demand = fill(60.0, H, 1),
+                    temporal = TemporalConfig(H, 1, H, 0, H, H, 1, 1, 1),
+                    loss_of_load_penalty = 1000.0, curtailment_cost = 20.0,
+                    ev_config = ev,
+                    mode = "economic_dispatch", solver_name = "highs", verbose = false)
+                m, v = create_power_system(inp)
+                optimize!(m)
+                @test string(termination_status(m)) == "OPTIMAL"
+                return m, v, extract_solution(m, v, inp)
+            end
+            m, v, r = flows(bat(20.0, 20.0))
+            c = [value(v.bat_charge[1, 1, t]) for t in 1:H]
+            d = [value(v.bat_discharge[1, 1, t]) for t in 1:H]
+            @test maximum(c .+ d) <= 20.0 + 1e-6
+            # The surplus is priced at the curtailment cost, and within the
+            # converter both flows still run there: alternating in the step
+            @test minimum(r.energy_prices) ≈ -20.0 atol = 1e-6
+            @test sum(min.(c, d)) > 1.0
+            @test !hasproperty(v, :bat_charge_status)
+            @test !any(x -> occursin("bat_cs", name(x)), all_variables(m))
+            @test isempty(unconstrained_variables(m))
+
+            # Twice the charge power: each flow takes its own share
+            m2, v2, _ = flows(bat(40.0, 20.0))
+            c2 = [value(v2.bat_charge[1, 1, t]) for t in 1:H]
+            d2 = [value(v2.bat_discharge[1, 1, t]) for t in 1:H]
+            @test maximum(c2 ./ 40.0 .+ d2 ./ 20.0) <= 1.0 + 1e-6
+            @test maximum(c2) > 20.0 + 1e-3
+            # A unit with one flow only keeps that flow's limit
+            _, v3, _ = flows(bat(20.0, 0.0))
+            @test sum(value(v3.bat_discharge[1, 1, t]) for t in 1:H) ≈ 0.0 atol = 1e-6
+            _, v4, _ = flows(bat(0.0, 20.0))
+            @test sum(value(v4.bat_charge[1, 1, t]) for t in 1:H) ≈ 0.0 atol = 1e-6
+
+            # The EV fleet alike: a vehicle that charges does not discharge.
+            # 1000 vehicles × 7 kW each way, 19 % round-trip loss
+            ev = EVConfig([1000.0], 50.0, 7.0, 7.0, 0.9, 0.9, 0.2, 1.0, 0.5,
+                          ones(H, 1), fill(0.5, H, 1), 0.0, 1.0e6, Float64[])
+            me, ve, re = flows(nothing; ev = ev)
+            @test maximum(re.ev_charging[1, :] ./ 7.0 .+ re.ev_v2g[1, :] ./ 7.0) <= 1.0 + 1e-6
+            @test sum(min.(re.ev_charging[1, :], re.ev_v2g[1, :])) > 0.1
+            @test !hasproperty(ve, :ev_charge_status)
+            @test !any(x -> occursin("ev_charge_status", name(x)), all_variables(me))
+            @test isempty(unconstrained_variables(me))
+        end
+
         @testset "RE target shortfall: one slack for the one row" begin
             # The dispatch's RE target is one row over the window. Its slack
             # was a variable per node and step: without a target they were in
@@ -5403,6 +5475,61 @@ import Ipopt
             return model, mvars
         end
         mvals(model, pfx) = [value(v) for v in all_variables(model) if startswith(name(v), pfx)]
+
+        @testset "master: charge and discharge share the converter" begin
+            # The master's days ran both flows of a battery at full power in
+            # a step with a surplus (they had the two separate limits only),
+            # so the plan counted on disposing of energy the dispatch cannot
+            # dispose of. Existing battery and battery technology: one row,
+            # charge + discharge within the power in service.
+            H = 24
+            bus = BusData(1, 1, 220.0, 50.0, "AC", "slack", "mixed", 1.0)
+            net = NetworkConfig(1, 1, [bus], [1], zeros(1, 1), zeros(1, 1),
+                                100.0, 0.4, 220.0, 0.5, 1, [0.0], [0.0],
+                                TransmissionLineData[], TransformerData[],
+                                ACDCConverterData[], FrequencyConverterData[], 0.1)
+            sun = [max(0.0, sin(pi * (h - 6) / 12)) for h in 1:H]
+            pv = mkgen("PV", "Renewable", "Sun", [150.0], [0.0], reshape(sun, H, 1);
+                       nb = 1, H = H)
+            gas = mkgen("Gas", "Non-renewable", "Gas", [100.0], [50.0], ones(H, 1);
+                        nb = 1, H = H)
+            bat = BatteryConfig("Li1", [40.0], [20.0], [20.0], [0.95], [0.95],
+                                [0.0], [1.0], [0.5], [0.0], [0.0], [0.0],
+                                [10.0], [0.0], [0.0], 0.0, 100.0, [0.5],
+                                [0.0], false, "AC", [0.0], [1.0], [1.0])
+            o = [0.0]
+            li = BatteryTechnologyConfig("LiNew", [1.0], [1.0], [10.0], [40.0], 1.0, 8.0,
+                                         [0.95], [0.95], o, [15.0], [0.5], [0.0], [1.0],
+                                         [0.5], o, [1.0], false, "AC", o, [1.0])
+            inp = MasterProblemInput(
+                years = [2025], network = net, generators = [pv, gas],
+                batteries = [bat], battery_technologies = [li],
+                base_demand = fill(60.0, H, 1),
+                target_re_penetration = 0.0, initial_re_penetration = 0.0,
+                representative_days_per_year = 1, min_day_separation = 1,
+                curtailment_cost = 20.0, verbose = false)
+            m, _, _ = create_master_problem(inp; use_representative_days = true)
+            optimize!(m)
+            @test string(termination_status(m)) == "OPTIMAL"
+            val(nm) = value(variable_by_name(m, nm))
+            c = [val("op_y1_d1_bat_ch[1,1,$t]") for t in 1:H]
+            d = [val("op_y1_d1_bat_dch[1,1,$t]") for t in 1:H]
+            @test maximum(c .+ d) <= 20.0 + 1e-6
+            @test sum(min.(c, d)) > 1.0          # the surplus still pays for both flows
+            # The technology: one row per site and step holds both flows
+            rows = [con for (F, S) in list_of_constraint_types(m) if F == AffExpr
+                    for con in all_constraints(m, F, S)]
+            shared = [con for con in rows if startswith(name(con), "bt_pow_cap_")]
+            @test length(shared) == H
+            @test !any(con -> startswith(name(con), "bt_dis_cap_") ||
+                              startswith(name(con), "bt_ch_cap_"), rows)
+            first_row = only(con for con in shared if occursin(r"_ts1(\D|$)", name(con)))
+            @test normalized_coefficient(first_row,
+                variable_by_name(m, "bat_tech_ch_y1_d1[1,1,1]")) ≈ 1.0
+            @test normalized_coefficient(first_row,
+                variable_by_name(m, "bat_tech_dis_y1_d1[1,1,1]")) ≈ 1.0
+            @test isempty(unconstrained_variables(m))
+        end
 
         @testset "master: a day has no unit status and no RE slack of its own" begin
             # A day of the master had a status variable per unit, bus and

@@ -1616,7 +1616,6 @@ mutable struct PowerSystemVariables
     bat_charge::Any
     bat_discharge::Any
     bat_soc::Any
-    bat_charge_status::Any      # Nothing in non-UC mode
     soc_violation::Any           # Nothing if not needed
     bat_spillage::Any            # Nothing if not needed
 
@@ -1665,9 +1664,6 @@ mutable struct PowerSystemVariables
 
     # Rooftop solar curtailment (node × hour)
     rooftop_curtailment::Union{Array{VariableRef, 2}, Nothing}
-
-    # EV charge/discharge mutual exclusivity status (node × hour)
-    ev_charge_status::Union{Array{VariableRef, 2}, Nothing}
 
     # Demand shifting variables - sparse t-to-t_dest pairs (P3)
     # sector → Dict{(bus, t, t_dest) => VariableRef}
@@ -1720,7 +1716,6 @@ function PowerSystemVariables(
     power_flow_by_line = nothing,
     re_target_shortfall = nothing,
     co2_emissions = nothing,
-    bat_charge_status = nothing,
     soc_violation = nothing,
     bat_spillage = nothing,
     ev_charging = nothing,
@@ -1733,7 +1728,6 @@ function PowerSystemVariables(
     loss_of_load_sectoral = nothing,
     co2_budget_violation = nothing,
     rooftop_curtailment = nothing,
-    ev_charge_status = nothing,
     demand_shift = nothing,
     acdc_rectify = nothing,
     acdc_invert = nothing,
@@ -1750,7 +1744,7 @@ function PowerSystemVariables(
     return PowerSystemVariables(
         gen_output, gen_status, gen_startup, gen_shutdown,
         curtailment, re_target_shortfall, co2_emissions,
-        bat_charge, bat_discharge, bat_soc, bat_charge_status, soc_violation, bat_spillage,
+        bat_charge, bat_discharge, bat_soc, soc_violation, bat_spillage,
         pair_lines, power_flow_by_line, nothing,
         reserve_static, reserve_dynamic, reserve_static_loss, reserve_dynamic_loss,
         load_shed,
@@ -1761,7 +1755,6 @@ function PowerSystemVariables(
         loss_of_load_sectoral,
         co2_budget_violation,
         rooftop_curtailment,
-        ev_charge_status,
         demand_shift,
         acdc_rectify,
         acdc_invert,

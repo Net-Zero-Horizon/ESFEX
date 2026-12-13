@@ -40,10 +40,10 @@ end
 const _STEP_INDEXED_PS_FIELDS = (
     :gen_output, :gen_status, :gen_startup, :gen_shutdown,
     :curtailment,
-    :bat_charge, :bat_discharge, :bat_soc, :bat_charge_status, :soc_violation, :bat_spillage,
+    :bat_charge, :bat_discharge, :bat_soc, :soc_violation, :bat_spillage,
     :power_flow_by_line,
     :reserve_static, :reserve_dynamic, :reserve_static_loss, :reserve_dynamic_loss,
-    :load_shed, :ev_charging, :ev_v2g, :ev_soc, :ev_loss, :ev_charge_status,
+    :load_shed, :ev_charging, :ev_v2g, :ev_soc, :ev_loss,
     :electrolyzer_power, :loss_of_inertia,
     :loss_of_load_sectoral, :rooftop_curtailment,
     :acdc_rectify, :acdc_invert, :freq_flow_a_to_b, :freq_flow_b_to_a,

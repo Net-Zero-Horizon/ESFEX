@@ -709,9 +709,15 @@ E^{day}_{b,n,t+1} = E^{day}_{b,n,t} + \left( \eta^{ch}_{b,n} P^{ch,day}_{b,n,t} 
 E^{day}_{b,n,1} = E^{day}_{b,n,H+1} = \min(\max(E^0_{b,n}, \underline{e}_{b,n}), \bar{e}_{b,n}) \cdot \bar{E}^{cum}_{y,b,n} \tag{BAT-3}
 \]
 
-The day starts and ends at the initial SOC (`bat_soc_initial_*`, `bat_soc_cyclic_*`); with TSAM inter-period linking the period starts at a free level and ends at that level plus its intra-period change instead (`bat_soc_link_*`, §8.5.3). There is no self-discharge, spillage or charge/discharge exclusivity in the master.
+The day starts and ends at the initial SOC (`bat_soc_initial_*`, `bat_soc_cyclic_*`); with TSAM inter-period linking the period starts at a free level and ends at that level plus its intra-period change instead (`bat_soc_link_*`, §8.5.3). There is no self-discharge or spillage in the master. Charge and discharge share the converter as in the dispatch (BAT-6 of the [Operational Dispatch](operational-dispatch.md), `add_shared_power_limit!`):
 
-Battery technologies have the same structure (`add_battery_tech_day!`: `bt_dis_cap_*`, `bt_ch_cap_*`, `bt_soc_cap_*`, `bt_soc_init_*`, `bt_soc_dyn_*`, `bt_soc_cyc_*`), with power bounded by \(\bar{P}^{bt}\) × the technology's availability, the technology's ramp limits on charge and discharge (BAT-9 with \(\bar{P}^{bt}\)), SOC between \(\underline{e}\,\bar{E}^{bt}\) and \(\bar{e}\,\bar{E}^{bt}\) (`bt_soc_cap_*`, `bt_soc_min_*`; \(\underline{e} = 1 -\) `max_DoD` of the technology), and cyclic SOC at `soc_initial` × \(\bar{E}^{bt}\), within those bounds; their SOC dynamics are multiplied by \(\Delta t\) as in BAT-2. A `reservable` battery technology holds reserve as the battery it becomes in the dispatch (§8.3.4).
+\[
+\frac{\bar{P}^{bat}_{b,n}}{\bar{P}^{ch}_{b,n}} \, P^{ch,day}_{b,n,t} + P^{dis,day}_{b,n,t} \leq \bar{P}^{bat,cum}_{y,b,n} \, a^{bat}_{b,n,t'} \tag{BAT-6}
+\]
+
+Earlier versions limited each flow on its own, so a master day ran both at full power in a step with a surplus curtailed at a cost, which the dispatch's converter does not allow.
+
+Battery technologies have the same structure (`add_battery_tech_day!`: `bt_pow_cap_*`, `bt_soc_cap_*`, `bt_soc_init_*`, `bt_soc_dyn_*`, `bt_soc_cyc_*`), with charge plus discharge bounded by \(\bar{P}^{bt}\) × the technology's availability (one row, `bt_pow_cap_*`: the technology charges and discharges at the same power, and the power is a variable, so the row holds both flows' limits), the technology's ramp limits on charge and discharge (BAT-9 with \(\bar{P}^{bt}\)), SOC between \(\underline{e}\,\bar{E}^{bt}\) and \(\bar{e}\,\bar{E}^{bt}\) (`bt_soc_cap_*`, `bt_soc_min_*`; \(\underline{e} = 1 -\) `max_DoD` of the technology), and cyclic SOC at `soc_initial` × \(\bar{E}^{bt}\), within those bounds; their SOC dynamics are multiplied by \(\Delta t\) as in BAT-2. A `reservable` battery technology holds reserve as the battery it becomes in the dispatch (§8.3.4).
 
 #### 8.3.4 Transmission Constraints Linked to Investment
 
