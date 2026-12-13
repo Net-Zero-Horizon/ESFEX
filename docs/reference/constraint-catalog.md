@@ -43,15 +43,15 @@ The objective applies per-segment marginal costs: `cost += marginal_cost_k * gse
 | `res_initial_g{g}_b{b}` | RES-1 | Initial level (`initial_level * capacity`, the previous window's level, or a TSAM boundary) |
 | `res_dynamics_g{g}_b{b}_t{t}` | RES-2 | Water balance over a step of `dt` hours: `level[t+1] = level[t]*(1-evap)^dt + dt*(inflow + cascade_in - output/eta_t + pump*eta_p - spillage)` |
 | `res_min_level_g{g}_b{b}_t{t}`, `res_max_level_g{g}_b{b}_t{t}` | RES-3 | Level bounds |
-| `res_pump_limit_g{g}_b{b}_t{t}`, `res_no_pump_g{g}_b{b}_t{t}` | RES-4 | Pump-back power limit (0 without pump) |
-| `res_no_spill_g{g}_b{b}_t{t}` | RES-5 | No spillage when spillage is not allowed |
+| `res_pump_limit_g{g}_b{b}_t{t}` | RES-4 | Pump-back power limit, where the bus has pump capacity |
 | `res_end_lower_g{g}_b{b}`, `res_end_upper_g{g}_b{b}` | RES-6 | End level within `soc_end_tolerance` of the start level (a year solved as one window, a master day, the mid-term run; not a rolling window) |
 | `res_end_target_g{g}_b{b}` | RES-10 | Rolling window: end level at or above the level of the year's mid-term schedule; shortfall `res_end_short_g{g}_b{b}` priced at 10 % of VOLL per time step |
 | `res_end_seasonal_g{g}_b{b}` | RES-9 | End level equals the period's start level after evaporation plus its intra-period change (TSAM seasonal linking, TSAM-SOC1) |
 | `res_min_release_g{g}_b{b}_t{t}` | RES-7 | Minimum environmental flow: `output/eta_t + spillage >= min_release` |
 | `res_head_limit_g{g}_b{b}_t{t}` | RES-8 | Head-dependent power limit |
-| `res_zero_spill_*`, `res_zero_pump_*`, `res_zero_level_*` | RES-0 | Reservoir variables fixed to 0 where the unit has no reservoir |
 | `reservoir_pump` subtracted from power balance | RES-PB | Pump as demand-side load |
+
+A unit has a level variable only where it has a reservoir (`reservoir_capacity > 0`), a spillage variable only when `reservoir_spillage_allowed`, and a pump variable only where the bus has pump capacity. No row fixes them to 0 elsewhere.
 
 ### Battery Constraints
 
@@ -91,10 +91,11 @@ The objective applies per-segment marginal costs: `cost += marginal_cost_k * bse
 | `reserve_static_{ni}_{t}` | RES-1 | Static reserve: `reserve_static + loss_of_reserve >= requirement` (per node and step with a requirement) |
 | `reserve_static_held_{ni}_{t}` | RES-1 | Static reserve held at node `ni` = the system's held share (`reserve_static_share_s{k}_t{t}`, 0–1) × its requirement |
 | `reserve_dynamic_avail_s{k}_t{t}` | RES-2a | Dynamic reserve of system `k` at most `dynamic_reserve_contribution` × rated power of its reservable units (committed units in UC) and batteries; in the master also of the reservable capacity built |
-| `reserve_dynamic_req_{ni}_{t}` | RES-2b | Dynamic reserve requirement (per node) |
+| `reserve_dynamic_req_{ni}_{t}` | RES-2b | Dynamic reserve requirement (per node with a requirement) |
 | `reserve_dynamic_held_{ni}_{t}` | RES-2b | Dynamic reserve held at node `ni` = the system's held share (`reserve_dynamic_share_s{k}_t{t}`) × its requirement |
-| `reserve_dynamic_zero_{ni}_{t}` | RES-2c | Dynamic reserve = 0 in systems without a dynamic requirement |
 | `reserve_headroom_s{k}_t{t}` | RES-3 | Static + dynamic reserve of system `k` fit in the free capacity of its reservable generators and batteries (committed units in UC); in the master also of the reservable technologies and battery technologies built (RES-M1). Only for the systems and steps that require a reserve |
+
+A node without a dynamic requirement has no dynamic reserve variable and no row of it.
 
 ### Power Balance
 
@@ -136,9 +137,10 @@ The `max_curtailment_ratio` cap is not in the dispatch; see `max_curtailment_s*_
 
 | Label Pattern | Family | Description |
 |---------------|--------|-------------|
-| `co2_emissions_def_n{ni}_t{t}` | CO2-1 | Emissions definition per node and step |
 | `CO2_budget_constraint` | CO2-2 | `Δt·sum(emission_factor / eff_at_rated * gen_output) <= annual_budget * window_hours / hours_per_year + violation` (t) |
 | `CO2_budget_constraint[{system}]` | CO2-2 | Multi-system run: the same, one per system over that system's nodes, with its own budget and violation penalty |
+
+The emissions per node and step (CO2-1) are an expression of the generation, not a variable with a defining row.
 
 ### Inertia
 
@@ -365,12 +367,12 @@ After each master solve the rows are grouped into these families for the binding
 | `storage_zero` | Storage fixed to 0 | `bt_soc_zero*`, `bt_dis_zero*`, `bt_ch_zero*` | OP-2c | structural | $/unit |
 | `battery_soc` | Battery SOC links | `bat_soc*` | BAT-M | structural | $/MWh |
 | `sector_load_shed_split` | Sectoral load shed split | `lol_sec_sum*`, `lol_sec_residual*` | OP-5 | structural | $/MW |
-| `reserve_share` | Reserve held per node | `reserve_static_held*`, `reserve_dynamic_held*`, `reserve_dynamic_zero*` | RES-1, RES-2b, RES-2c | structural | $/MW |
+| `reserve_share` | Reserve held per node | `reserve_static_held*`, `reserve_dynamic_held*` | RES-1, RES-2b | structural | $/MW |
 | `kvl` | Kirchhoff's voltage law | `kvl*` | DC-2 | structural | $/unit |
 | `flow_zero` | Branch flow fixed to 0 | `flow_zero*` | DC-2z | structural | $/MW |
 | `reservoir_dynamics` | Reservoir water balance | `res_dynamics*` | RES-2 | structural | $/MWh |
 | `fuel_tank_balance` | Fuel tank balance | `hr_storage_balance*` | PE-4 | structural | $/unit |
-| `transmission_build_limit` | Transmission build limit | upper bound of `trans_inv*` |  | build_limit | $/MW |
+| `transmission_build_limit` | Transmission build limit | `cumul_trans*`; upper bound of `trans_inv*` | TECH-6 | build_limit | $/MW |
 | `life_extension_limit` | Life extension up to the rating | upper bound of `gen_life_ext*`, `bat_life_ext*` | RET-1 | build_limit | $/MW |
 
 The slack families of the same report (`slacks` dataset): `budget` (`slack_budget_y{y}`, $), `adequacy` (`slack_cap_y{y}_node{n}`, MW), `re_target` (`slack_re_s{s}_y{y}`, MWh/yr), `re_growth_cap` (`slack_re_cap_s{s}_y{y}`, MWh/yr), `curtailment_cap` (`curtailment_excess_s{s}_y{y}`, MWh/yr), `co2_budget` (`co2_budget_violation_y{y}_{group}`, t), and on the representative days, scaled to the year: `load_shed` (`op_y{y}_d{d}_ll`), `load_shed_sector_<sector>` (`op_y{y}_d{d}_lol_<sector>`, part of the load shed), `reserve_static_shortfall` (`_rs_loss`), `reserve_dynamic_shortfall` (`_rd_loss`) and `inertia_shortfall` (`_inertia_loss`).

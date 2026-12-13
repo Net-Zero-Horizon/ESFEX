@@ -60,7 +60,7 @@ where \(\Phi_{g,b,t}\) is the cascade inflow (RES-5, zero for a unit with no ups
 \ell^{\min} C \le L_{g,b,t+1} \le \ell^{\max} C
 \]
 
-Pumping is bounded by the pump capacity, and spillage is forced to zero when `reservoir_spillage_allowed` is false. Constraints `res_min_level_*`, `res_max_level_*`, `res_pump_limit_*` / `res_no_pump_*`, `res_no_spill_*`. In the dispatch's `development` mode the capacity \(C\) in the level band includes a reservoir investment variable bounded by `reservoir_invest_max` (`res_invest_limit_*`). In the master, \(C\) includes the reservoir capacity built up to that year (§4).
+Pumping is bounded by the pump capacity. A bus without pump capacity has no pump variable, and a unit with `reservoir_spillage_allowed` false has no spillage variable. Constraints `res_min_level_*`, `res_max_level_*`, `res_pump_limit_*`. In the dispatch's `development` mode the capacity \(C\) in the level band includes a reservoir investment variable bounded by `reservoir_invest_max` (`res_invest_limit_*`). In the master, \(C\) includes the reservoir capacity built up to that year (§4).
 
 ### RES-3: Boundary condition
 

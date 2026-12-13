@@ -147,8 +147,6 @@ const CONSTRAINT_FAMILIES = sort!([
        "structural"),
     CF("reserve_dynamic_held", "reserve_share", "RES-2b", "Reserve held per node", "\$/MW",
        "structural"),
-    CF("reserve_dynamic_zero", "reserve_share", "RES-2c", "Reserve held per node", "\$/MW",
-       "structural"),
     CF("kvl", "kvl", "DC-2", "Kirchhoff's voltage law", "\$/unit", "structural"),
     CF("flow_zero", "flow_zero", "DC-2z", "Branch flow fixed to 0", "\$/MW", "structural"),
     CF("res_dynamics", "reservoir_dynamics", "RES-2", "Reservoir water balance", "\$/MWh",

@@ -508,6 +508,15 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
 
 ### Fixed
 
+- **The constraint catalog and the master's diagnostic families listed rows
+  that no longer exist.** `reserve_dynamic_zero_*` (also a family prefix of
+  the binding-constraint report), `res_no_pump_*`, `res_no_spill_*`,
+  `res_zero_*` and `co2_emissions_def_*` are gone from both: the variables
+  they fixed at zero are not created where they would be zero, and the
+  emissions per node are an expression. The catalog's family table now
+  lists the `cumul_trans*` rows of the transmission build limit, which the
+  report already grouped under it.
+
 - **A unit profile with one column is held once.** An availability or
   inflow file with a single column holds wherever the unit stands. The
   reader copied that column to every node, so a run kept hours × nodes
