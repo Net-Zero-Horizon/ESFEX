@@ -1469,6 +1469,7 @@ class PowerSystemAdapter:
         self.rooftop_generation = kwargs.get('rooftop_generation', None)  # (hours × nodes) or None
         # Year-specific RE target (development mode only). target_re_penetration
         # is a planning target: without a year's value the dispatch applies none.
+        # A list holds one target per system of a merged multi-system run.
         self.re_penetration_target_override = kwargs.get('re_penetration_target', None)
         self.boundary_conditions = kwargs.get('boundary_conditions', {}) or {}
         self.kwargs = kwargs
@@ -2285,6 +2286,12 @@ class PowerSystemAdapter:
                     jl.seval("setindex!")(_jl_m, py_to_julia_vector(_fac), str(_id))
                 jl.seval("setindex!")(jl_outage_masks, _jl_m, _cat)
 
+        # The year's RE target: one for the network (a number), or one per
+        # system of a merged multi-system run (a list, in the systems' order)
+        _re_target = self.re_penetration_target_override
+        system_re_targets = ([float(x) for x in _re_target]
+                             if isinstance(_re_target, (list, tuple, np.ndarray)) else [])
+
         # Create input struct using keyword constructor
         jl_input = ESFEX.PowerSystemInput(
             name=sys.name,
@@ -2301,7 +2308,9 @@ class PowerSystemAdapter:
             loss_of_reserve_dynamic=float(sys.penalties.loss_of_reserve_dynamic),
             co2_cost=float(sys.penalties.co2_cost),
             curtailment_cost=float(getattr(sys.penalties, 'curtailment_cost', 20.0)),
-            re_penetration_target=float(self.re_penetration_target_override or 0.0),
+            re_penetration_target=(0.0 if system_re_targets
+                                   else float(self.re_penetration_target_override or 0.0)),
+            re_penetration_targets=py_to_julia_vector(system_re_targets),
             co2_budget=float(sys.co2_budget.annual_budget) if sys.co2_budget.enabled else float("inf"),
             inertia_limit=float(sys.inertia_limit_threshold),
             mode=self.mode,

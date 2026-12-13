@@ -1436,6 +1436,12 @@ struct PowerSystemInput
     # Per-system CO2 budgets of a merged multi-system run. Empty = one budget
     # over all nodes from `co2_budget` / `co2_budget_violation_penalty`.
     co2_budget_groups::Vector{CO2BudgetGroup}
+
+    # RE target of each system of a merged multi-system run, in the order of
+    # `co2_budget_groups` (which holds each system's nodes): one target row
+    # per system, as in the master. Empty = `re_penetration_target` over all
+    # nodes.
+    re_penetration_targets::Vector{Float64}
 end
 
 # Constructor with sensible defaults
@@ -1546,7 +1552,8 @@ function PowerSystemInput(;
     gen_q_limits::Dict{Int, Vector{Float64}} = Dict{Int, Vector{Float64}}(),
     gen_q_limits_min::Dict{Int, Vector{Float64}} = Dict{Int, Vector{Float64}}(),
     outage_masks::Dict{String, Any} = Dict{String, Any}(),
-    co2_budget_groups::Vector{CO2BudgetGroup} = CO2BudgetGroup[]
+    co2_budget_groups::Vector{CO2BudgetGroup} = CO2BudgetGroup[],
+    re_penetration_targets::Vector{Float64} = Float64[]
 )
     return PowerSystemInput(
         name, year, base_year,
@@ -1620,7 +1627,8 @@ function PowerSystemInput(;
         gen_q_limits,
         gen_q_limits_min,
         outage_masks,
-        co2_budget_groups
+        co2_budget_groups,
+        re_penetration_targets
     )
 end
 
@@ -1670,9 +1678,10 @@ mutable struct PowerSystemVariables
     # (`curtailment_variables`)
     curtailment::Any
 
-    # RE target shortfall (MWh over the window): the slack of the dispatch's
-    # RE target row (`add_renewable_constraint!`); nothing without a target
-    re_target_shortfall::Union{VariableRef, Nothing}
+    # RE target shortfall (MWh over the window): the slack of each of the
+    # dispatch's RE target rows (`add_renewable_constraint!`), group index =>
+    # variable (see `re_target_groups`); nothing without a target
+    re_target_shortfall::Union{Dict{Int, VariableRef}, Nothing}
 
     # CO2 emissions (node × hour): expressions of the output
     # (`add_co2_emissions_definition!`), not variables

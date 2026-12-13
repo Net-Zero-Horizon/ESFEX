@@ -350,7 +350,7 @@ Formulas: [Results Export § Derived Metrics](../user-guide/results-export.md#de
 | `total_demand` | `float` | `0.0` | Total demand (MWh) |
 | `results_file` | `Optional[str]` | `None` | The HDF5 results file the year is written to |
 | `arrays_released` | `bool` | `False` | `True` once the year's hourly results were dropped from memory (`run()` without `keep_arrays`): they are in `results_file` |
-| `master_re_target` | `float` | `0.0` | RE target the dispatch used this year: the master's path value (both planning modes), capped at what the year's plan can deliver |
+| `master_re_target` | `float` | `0.0` | RE target the dispatch used this year: the master's path value (both planning modes), capped at what the year's plan can deliver. In a multi-system run the dispatch has a target per system; this is their mean weighted by each system's demand |
 
 ### Cost Breakdown
 

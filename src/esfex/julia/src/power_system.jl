@@ -307,11 +307,18 @@ function build_variables!(model, input::PowerSystemInput)
     curtailment = curtailment_variables(model, input.generators, gens_at_bus, b2n,
                                         n_node, hours, "curtailment")
 
-    # RE target shortfall (MWh over the window): the slack of the one RE
-    # target row (`add_renewable_constraint!`), so one variable, and none
-    # without a target
-    re_target_shortfall = input.re_penetration_target > 0 ?
-        @variable(model, lower_bound = 0, base_name = "re_target_shortfall") : nothing
+    # RE target shortfall (MWh over the window): the slack of each RE target
+    # row (`add_renewable_constraint!`), one variable per system with a
+    # target, and none without one. A single system keeps the plain name.
+    re_target_shortfall = nothing
+    re_groups = re_target_groups(input)
+    for (k, grp) in enumerate(re_groups)
+        grp.target > 0 || continue
+        re_target_shortfall === nothing && (re_target_shortfall = Dict{Int, VariableRef}())
+        re_target_shortfall[k] = @variable(model, lower_bound = 0,
+            base_name = length(re_groups) == 1 ? "re_target_shortfall" :
+                        "re_target_shortfall[$(grp.name)]")
+    end
 
 
     # Generator status and startup variables — SparseAxisArray
@@ -812,8 +819,10 @@ function build_objective!(model, vars::PowerSystemVariables, input::PowerSystemI
             @warn "fre_penetration_penalty not configured, using default 100 \$/MWh"
             100.0
         end
-        add_to_expression!(fre_penetration_cost,
-            fre_penalty / temporal_resolution_hours, vars.re_target_shortfall)
+        for short in values(vars.re_target_shortfall)
+            add_to_expression!(fre_penetration_cost,
+                fre_penalty / temporal_resolution_hours, short)
+        end
     end
 
     # ==========================================================================
@@ -2789,51 +2798,85 @@ end
 """
     add_renewable_constraint!(model, vars::PowerSystemVariables, input::PowerSystemInput)
 
-Add renewable energy penetration target constraint — CUMULATIVE SYSTEM-WIDE.
+Add the renewable energy penetration target over the window, one row per
+system with a target (`re_target_groups`: one system, or each system of a
+merged multi-system run with its own target, as in the master):
 
-  total_RE + shortfall >= target * total_generation
+  system_RE + shortfall >= target * system_generation
 
-The RE share is renewable generation over total generation
-(`is_renewable_unit`, as every RE share of the model): at a 100 % target no
-fossil unit runs. Battery discharge is neither: batteries may charge from
-fossil sources, so crediting discharge would let storage game the target.
-The shortfall (`vars.re_target_shortfall`, MWh over the window) is a
-penalised slack so the target can never make the LP infeasible: one
-variable for the one row, as the master's and as the CO2 budget's. A slack
-per node and step in this one row left the solver free to place the
-shortfall in any step, so a rolling window counted all of it or none of it
-by the step it fell in.
+over the generators at the system's nodes. The RE share is renewable
+generation over total generation (`is_renewable_unit`, as every RE share of
+the model): at a 100 % target no fossil unit runs. Battery discharge is
+neither: batteries may charge from fossil sources, so crediting discharge
+would let storage game the target. The shortfall (`vars.re_target_shortfall`,
+MWh over the window) is a penalised slack so the target can never make the
+LP infeasible: one variable per row, as the master's and as the CO2
+budget's. A slack per node and step in one row left the solver free to place
+the shortfall in any step, so a rolling window counted all of it or none of
+it by the step it fell in.
+
+A merged run had one row for the whole network with the first system's
+target: the other systems' targets were not asked of the dispatch, and the
+first system's could be met with any system's renewables.
 """
 function add_renewable_constraint!(model, vars::PowerSystemVariables, input)
-    # Skip if no RE target set
-    if input.re_penetration_target <= 0
-        return
-    end
+    vars.re_target_shortfall === nothing && return
+    groups = re_target_groups(input)
+    # Without per-system targets the single target covers every bus
+    per_system = length(groups) > 1
 
     n_gen = length(input.generators)
-    n_bat = length(input.batteries)
-    n_bus = input.network.num_buses
     hours = input.temporal.hours
+    b2n = input.network.bus_to_node
     tres = input.temporal.resolution_hours > 0 ? input.temporal.resolution_hours : 1
 
-    # Total RE and total generation (cumulative, system-wide) — sparse iteration
-    total_re = AffExpr(0.0)
-    total_gen = AffExpr(0.0)
-    for g in 1:n_gen
-        gen = input.generators[g]
-        renewable = is_renewable_unit(gen)
-        for b in vars.buses_of_gen[g], t in 1:hours
-            add_to_expression!(total_gen, tres, vars.gen_output[g, b, t])
-            renewable && add_to_expression!(total_re, tres, vars.gen_output[g, b, t])
+    for (k, grp) in enumerate(groups)
+        haskey(vars.re_target_shortfall, k) || continue
+        in_group = Set(grp.nodes)
+
+        # The system's RE and total generation over the window
+        total_re = AffExpr(0.0)
+        total_gen = AffExpr(0.0)
+        for g in 1:n_gen
+            renewable = is_renewable_unit(input.generators[g])
+            for b in vars.buses_of_gen[g]
+                per_system && !(b2n[b] in in_group) && continue
+                for t in 1:hours
+                    add_to_expression!(total_gen, tres, vars.gen_output[g, b, t])
+                    renewable && add_to_expression!(total_re, tres, vars.gen_output[g, b, t])
+                end
+            end
         end
+
+        # NOTE: Battery discharge does NOT count toward RE — batteries may charge
+        # from fossil sources, so counting discharge as RE would game the constraint.
+
+        @constraint(model,
+            total_re + vars.re_target_shortfall[k] >= grp.target * total_gen,
+            base_name = per_system ? "re_penetration_target[$(grp.name)]" :
+                        "re_penetration_target")
     end
+end
 
-    # NOTE: Battery discharge does NOT count toward RE — batteries may charge
-    # from fossil sources, so counting discharge as RE would game the constraint.
+"""
+    re_target_groups(input) -> Vector{NamedTuple}
 
-    @constraint(model,
-        total_re + vars.re_target_shortfall >= input.re_penetration_target * total_gen,
-        base_name = "re_penetration_target")
+The systems the dispatch's RE target holds for, each `(name, nodes, target)`:
+the systems of a merged multi-system run when the input has a target for each
+(`re_penetration_targets`, in the order of `co2_budget_groups`, which holds
+each system's nodes), otherwise one system over all nodes with
+`re_penetration_target`.
+"""
+function re_target_groups(input::PowerSystemInput)
+    targets = input.re_penetration_targets
+    isempty(targets) && return [(name = input.name,
+        nodes = collect(1:input.network.num_nodes), target = input.re_penetration_target)]
+    systems = input.co2_budget_groups
+    length(targets) == length(systems) || error(
+        "re_penetration_targets has $(length(targets)) values for " *
+        "$(length(systems)) systems (co2_budget_groups)")
+    return [(name = grp.name, nodes = grp.nodes, target = targets[k])
+            for (k, grp) in enumerate(systems)]
 end
 
 """

@@ -634,7 +634,10 @@ class YearResults:
     total_generation: float = 0.0
     total_demand: float = 0.0
     transmission_losses: float = 0.0  # MWh lost on the lines (DC loss model)
-    master_re_target: float = 0.0  # Operational RE target: the master trajectory capped at what the plan can deliver
+    # Operational RE target: the master trajectory capped at what the plan
+    # can deliver; with a target per system (a merged run), their mean
+    # weighted by each system's demand
+    master_re_target: float = 0.0
     # Line-loss repair bounds ($): of the master solve that planned this
     # year, and of the year's dispatch windows summed (adapters.loss_repair_bounds)
     master_loss_repair: Optional[dict] = None
@@ -692,14 +695,31 @@ def re_target_trajectory(initial: float, target: float, num_years: int,
     return path
 
 
+def _demand_weighted_mean(values: list[float], node_sets: list[list[int]],
+                          demand: np.ndarray) -> float:
+    """Mean of ``values`` (one per system) weighted by each system's demand
+    (the columns ``node_sets`` of ``demand``, hours × nodes); the plain mean
+    without demand."""
+    weights = [float(demand[:, nodes].sum()) for nodes in node_sets]
+    total = sum(weights)
+    if total <= 0:
+        return float(np.mean(values)) if values else 0.0
+    return sum(v * w for v, w in zip(values, weights)) / total
+
+
 def dispatch_re_targets(years_range: list[int],
-                        re_paths: list[list[float]]) -> dict[int, float]:
+                        re_paths: list[list[float]]) -> dict[int, Any]:
     """Each year's RE target for the dispatch: the target its master had
-    (RE-1, ``re_target_trajectory``), of the first system when the systems
-    have a path each (the dispatch has one target for the network). Never
-    the share the master's plan reached on its own days: that is an outcome
-    of the plan, not a target, and is there with or without a target."""
-    return {year: re_paths[0][y_idx] for y_idx, year in enumerate(years_range)}
+    (RE-1, ``re_target_trajectory``). With one path, its value; with a path
+    per system (a merged multi-system run), the list of the systems' values
+    in their order: the dispatch has a target row per system, like the
+    master. Never the share the master's plan reached on its own days: that
+    is an outcome of the plan, not a target, and is there with or without a
+    target."""
+    if len(re_paths) == 1:
+        return {year: re_paths[0][y_idx] for y_idx, year in enumerate(years_range)}
+    return {year: [path[y_idx] for path in re_paths]
+            for y_idx, year in enumerate(years_range)}
 
 
 def re_share(renewable_generation: float, total_generation: float) -> float:
@@ -2941,25 +2961,50 @@ class Orchestrator:
                     # target_re_penetration is a planning target: the dispatch
                     # gets the master's trajectory value for this year, and
                     # none in the operations modes (no master).
-                    year_re_target = master_re_targets.get(year, 0.0)
+                    # A merged multi-system run has a target per system, as
+                    # its master (dispatch_re_targets).
+                    plan_targets = master_re_targets.get(year, 0.0)
+                    systems = self._dispatch_system_nodes(year, num_nodes)
+                    per_system = isinstance(plan_targets, (list, tuple))
+                    if per_system and len(plan_targets) != len(systems):
+                        raise ValueError(
+                            f"Year {year}: the master plan has {len(plan_targets)} RE "
+                            f"targets for the {len(systems)} systems of the dispatch")
+                    if not per_system:
+                        systems = [("", None)]
+                        plan_targets = [plan_targets]
+
                     # Cap at what the fixed plan can physically deliver. The
                     # master's target is an aspirational ramp the least-cost
                     # plan does not meet until fossil retires; the operational
                     # cannot build capacity, so an un-capped target only creates
                     # a phantom fre_penetration slack (see _estimate_achievable_re).
-                    if year_re_target > 0:
-                        achievable_re = self._estimate_achievable_re(
-                            cumulative_units_config, year_demand, year_idx=y_idx
-                        )
-                        capped = min(year_re_target, achievable_re)
-                        if capped < year_re_target - 1e-4:
-                            logger.info(
-                                f"Year {year} RE target capped: master={year_re_target:.1%} "
-                                f"→ achievable={achievable_re:.1%} (plan capacity-limited)"
-                            )
-                        year_re_target = capped
-                    if self.config.simulation_mode == "development":
-                        logger.info(f"Year {year} RE target (operational): {year_re_target:.1%}")
+                    system_targets = []
+                    for (sname, nodes), target in zip(systems, plan_targets):
+                        label = f"Year {year} RE target" + (f" of {sname}" if sname else "")
+                        if target > 0:
+                            achievable_re = self._estimate_achievable_re(
+                                cumulative_units_config, year_demand, year_idx=y_idx,
+                                nodes=nodes)
+                            capped = min(target, achievable_re)
+                            if capped < target - 1e-4:
+                                logger.info(
+                                    f"{label} capped: master={target:.1%} "
+                                    f"→ achievable={achievable_re:.1%} (plan capacity-limited)"
+                                )
+                            target = capped
+                        if self.config.simulation_mode == "development":
+                            logger.info(f"{label} (operational): {target:.1%}")
+                        system_targets.append(float(target))
+                    if per_system:
+                        year_re_target = system_targets
+                        # For the results: the share of the network's
+                        # generation the systems' targets ask for together,
+                        # each weighted by its demand
+                        reported_re_target = _demand_weighted_mean(
+                            system_targets, [nodes for _, nodes in systems], year_demand)
+                    else:
+                        year_re_target = reported_re_target = system_targets[0]
                     year_result = self._run_operational_dispatch(
                         year=year,
                         year_idx=year_idx,
@@ -2972,7 +3017,7 @@ class Orchestrator:
                     )
                     year_result.investments = year_investments
                     year_result.retirements = master_retirements.get(year, {})
-                    year_result.master_re_target = year_re_target
+                    year_result.master_re_target = reported_re_target
                     year_result.master_loss_repair = self._master_loss_repair.get(year)
                     year_result.results_file = str(hdf5_path)
 
@@ -3816,8 +3861,11 @@ class Orchestrator:
         units_config: dict[str, Any],
         year_demand: np.ndarray,
         year_idx: int = 0,
+        nodes: Optional[list[int]] = None,
     ) -> float:
-        """Upper bound on RE penetration the FIXED yearly plan can deliver.
+        """Upper bound on RE penetration the FIXED yearly plan can deliver,
+        over the whole network or over ``nodes`` (one system of a merged run:
+        its own renewables against its own demand).
 
         usable_re = min(Σ rated×availability, demand) per timestep, summed and
         divided by demand — the same dispatch-estimate convention as
@@ -3865,9 +3913,26 @@ class Orchestrator:
                 rated_per_node[:m] = arr[:m]
             units.append((avail_key, rated_per_node))
         re_available = self._renewable_available(units, hours, num_nodes, year_idx)
-        usable_re = float(np.minimum(re_available, year_demand[:hours]).sum())
-        total_demand = float(year_demand.sum())
+        demand = year_demand[:hours]
+        if nodes is not None:
+            re_available = re_available[:, nodes]
+            demand = demand[:, nodes]
+        usable_re = float(np.minimum(re_available, demand).sum())
+        total_demand = float(demand.sum())
         return usable_re / total_demand if total_demand > 0 else 0.0
+
+    def _dispatch_system_nodes(self, year: int, num_nodes: int) -> list[tuple[str, list[int]]]:
+        """The systems of the dispatch with their nodes (0-indexed): one per
+        system of a merged multi-system run, with its own nodes and its
+        development-zone nodes as its CO2 budget counts them
+        (``co2_budget_by_system``); otherwise one with every node."""
+        budgets = getattr(self._dispatch_system(year), "co2_budget_by_system", None) or []
+        if len(budgets) < 2:
+            return [(self.system_name, list(range(num_nodes)))]
+        return [(b.system,
+                 [n for n in [*range(b.first_node, b.first_node + b.num_nodes), *b.extra_nodes]
+                  if n < num_nodes])
+                for b in budgets]
 
     def _calculate_per_system_initial_re(
         self,

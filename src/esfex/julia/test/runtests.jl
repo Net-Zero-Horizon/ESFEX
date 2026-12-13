@@ -841,10 +841,10 @@ import Ipopt
             # A target: one slack, the window's shortfall in MWh
             inp = mk(0.8)
             m, v = create_power_system(inp)
-            @test length(slacks(m)) == 1 && v.re_target_shortfall isa VariableRef
+            @test length(slacks(m)) == 1 && length(v.re_target_shortfall) == 1
             @test isempty(unconstrained_variables(m))
             optimize!(m)
-            @test value(v.re_target_shortfall) ≈ 40.0 * H rtol = 1e-6
+            @test value(v.re_target_shortfall[1]) ≈ 40.0 * H rtol = 1e-6
             full = extract_solution(m, v, inp)
             @test full.re_penetration ≈ 0.4 atol = 1e-6
             @test full.cost_breakdown.fre_penetration_cost ≈ 100.0 * 40.0 * H rtol = 1e-6
@@ -859,9 +859,69 @@ import Ipopt
             inp2 = mk(0.8; res = 2)
             m2, v2 = create_power_system(inp2)
             optimize!(m2)
-            @test value(v2.re_target_shortfall) ≈ 40.0 * 2H rtol = 1e-6
+            @test value(v2.re_target_shortfall[1]) ≈ 40.0 * 2H rtol = 1e-6
             @test extract_solution(m2, v2, inp2).cost_breakdown.fre_penetration_cost ≈
                   100.0 * 40.0 * 2H rtol = 1e-6
+        end
+
+        @testset "RE target: one row per system of a merged run" begin
+            # The master has an RE target per system. The dispatch of a
+            # merged run had one row for the whole network with the first
+            # system's target: the others' targets were not asked of it, and
+            # the first one's could be met with any system's renewables. Two
+            # systems that exchange nothing, 100 MW of load each: A has 40 MW
+            # of PV, B has 80 MW.
+            H = 24
+            buses = [BusData(1, 1, 220.0, 50.0, "AC", "slack", "mixed", 1.0),
+                     BusData(2, 2, 220.0, 50.0, "AC", "PQ", "mixed", 1.0)]
+            net = NetworkConfig(2, 2, buses, [1, 2], zeros(2, 2), zeros(2, 2),
+                                100.0, 0.4, 220.0, 0.5, 1, [0.0, 0.0], [0.0, 0.0],
+                                TransmissionLineData[], TransformerData[],
+                                ACDCConverterData[], FrequencyConverterData[], 0.1)
+            pv = mkgen("PV", "Renewable", "Sun", [40.0, 80.0], [0.0, 0.0], ones(H, 2);
+                       nb = 2, H = H)
+            gas = mkgen("Gas", "Non-renewable", "Gas", [100.0, 100.0], [1.0e-4, 1.0e-4],
+                        ones(H, 2); nb = 2, H = H)
+            systems = [CO2BudgetGroup("A", [1], Inf, 0.0), CO2BudgetGroup("B", [2], Inf, 0.0)]
+            mk(targets; groups = systems) = PowerSystemInput(name = "re", year = 2025,
+                network = net, generators = [pv, gas], batteries = BatteryConfig[],
+                demand = fill(100.0, H, 2),
+                temporal = TemporalConfig(H, 1, H, 0, H, H, 1, 1, 1),
+                re_penetration_targets = targets, co2_budget_groups = groups,
+                loss_of_load_penalty = 1000.0, fre_penetration_penalty = 100.0,
+                mode = "economic_dispatch", solver_name = "highs", verbose = false)
+            function solve(targets)
+                inp = mk(targets)
+                m, v = create_power_system(inp)
+                @test isempty(unconstrained_variables(m))
+                optimize!(m)
+                @test string(termination_status(m)) == "OPTIMAL"
+                rows = sort!([name(c) for c in all_constraints(m; include_variable_in_set_constraints = false)
+                              if startswith(name(c), "re_penetration_target")])
+                short = Dict(k => value(x) for (k, x) in v.re_target_shortfall)
+                return (rows = rows, short = short,
+                        cost = extract_solution(m, v, inp).cost_breakdown.fre_penetration_cost)
+            end
+            # 80 % and 90 %: A is 40 MW short, B 10 MW. One network row at
+            # A's 80 % asked 160 of 200 MW: 40 MW short, B's target unseen
+            both = solve([0.8, 0.9])
+            @test both.rows == ["re_penetration_target[A]", "re_penetration_target[B]"]
+            @test both.short[1] ≈ 40.0 * H rtol = 1e-6
+            @test both.short[2] ≈ 10.0 * H rtol = 1e-6
+            @test both.cost ≈ 100.0 * 50.0 * H rtol = 1e-6
+            # 30 % and 90 %: A meets its own, B does not. One network row at
+            # A's 30 % asked nothing more than the 120 MW of PV there are
+            second = solve([0.3, 0.9])
+            @test second.short[1] ≈ 0.0 atol = 1e-6
+            @test second.short[2] ≈ 10.0 * H rtol = 1e-6
+            # A system without a target has no row and no slack
+            one = solve([0.0, 0.9])
+            @test one.rows == ["re_penetration_target[B]"]
+            @test collect(keys(one.short)) == [2]
+            # One target per system
+            @test_throws ErrorException create_power_system(mk([0.8]))
+            @test [g.target for g in ESFEX.re_target_groups(mk([0.8, 0.9]))] == [0.8, 0.9]
+            @test ESFEX.re_target_groups(mk(Float64[]))[1].nodes == [1, 2]
         end
 
         @testset "committed steps of a rolling window" begin
@@ -8295,7 +8355,7 @@ import Ipopt
                 optimize!(dm)
                 @test string(termination_status(dm)) == "OPTIMAL"
                 @test extract_solution(dm, dv, dinp).re_penetration ≈ share atol = 1e-6
-                @test value(dv.re_target_shortfall) ≈ short * H24 atol = 1e-6
+                @test value(dv.re_target_shortfall[1]) ≈ short * H24 atol = 1e-6
             end
             # The growth cap's allowance: a share times this year's
             # generation, or last year's renewable generation scaled by the

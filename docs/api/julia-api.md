@@ -88,6 +88,9 @@ struct PowerSystemInput
     # Per-system CO2 budgets of a merged multi-system run; empty = one budget
     # over all nodes from co2_budget / co2_budget_violation_penalty
     co2_budget_groups::Vector{CO2BudgetGroup}  # CO2BudgetGroup(name, nodes, budget, violation_penalty)
+    # RE target of each system of a merged multi-system run, in the order of
+    # co2_budget_groups; empty = re_penetration_target over all nodes
+    re_penetration_targets::Vector{Float64}
     # ... additional fields (see types.jl for full list)
 end
 ```
@@ -354,7 +357,8 @@ end
 | `add_reserve_constraints!` | `(model, vars, input)` | Static (spinning) and dynamic (frequency response) reserve: per-node requirements met per system (`reserve_node_groups`: one group per original system of a merged run) from the pooled free capacity of the system's reservable generators and batteries; committed units only in UC. |
 | `add_inertia_constraints!` | `(model, vars, input)` | System inertia floor from synchronous generators. |
 | `add_curtailment_constraints!` | `(model, vars, input)` | Defines `curtailment[n,t]` as available minus dispatched variable RE at each node (reservoir hydro excluded). |
-| `add_renewable_constraint!` | `(model, vars, input)` | RE penetration target: `renewable_gen >= target * total_gen`. |
+| `add_renewable_constraint!` | `(model, vars, input)` | RE penetration target: `renewable_gen + shortfall >= target * total_gen` over the window, one row per system with a target (`re_target_groups`). |
+| `re_target_groups` | `(input)` | The systems the dispatch's RE target holds for, each `(name, nodes, target)`: the systems of a merged multi-system run with `re_penetration_targets`, otherwise one over all nodes with `re_penetration_target`. |
 | `add_co2_constraint!` | `(model, vars, input)` | CO2 budget: `sum(fuel_gen * emission_factor / eff_at_rated) <= co2_budget` scaled to the window's share of the year, with a penalised violation slack. With `co2_budget_groups` (multi-system run), one such constraint per group (system), over its nodes, with its own budget and penalty. |
 | `add_ev_constraints!` | `(model, vars, input)` | EV charging scheduling and V2G dispatch with SOC tracking. |
 | `add_sectoral_demand_constraints!` | `(model, vars, input)` | Per-sector loss-of-load with criticality-weighted penalties and demand shifting. |

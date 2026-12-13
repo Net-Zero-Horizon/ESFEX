@@ -132,6 +132,7 @@ The `max_curtailment_ratio` cap is not in the dispatch; see `max_curtailment_s*_
 | Label Pattern | Family | Description |
 |---------------|--------|-------------|
 | `re_penetration_target` | RE-1 | `Δt·sum(renewable_gen) + re_target_shortfall >= target * Δt·sum(gen)` over the window, every generator; battery discharge not counted. `re_target_shortfall` is one variable (MWh over the window), priced at `penalties.fre_penetration_loss`. Built only with a positive target (in a `development` run, the year's value on the master's RE path) |
+| `re_penetration_target[{system}]` | RE-1 | Multi-system run: the same, one per system over the generators at that system's nodes, with its own target and its own shortfall `re_target_shortfall[{system}]` |
 
 ### CO2 Emissions
 
