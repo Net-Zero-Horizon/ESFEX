@@ -115,7 +115,7 @@ struct GeneratorConfig
     maintenance_cost::Vector{Float64}  # Per MWh
     inertia::Vector{Float64}        # Inertia constant H (s)
     invest_cost::Vector{Float64}    # Per MW
-    availability::Matrix{Float64}   # (hours x buses) capacity factor [0,1]
+    availability::UnitProfile       # (hours x buses) capacity factor [0,1]
     reservable::Bool                # Can provide reserve services
     life_time::Vector{Float64}      # Years
     initial_age::Vector{Float64}    # Years
@@ -128,7 +128,7 @@ struct GeneratorConfig
     reservoir_initial_level::Vector{Float64}  # Fraction 0-1
     reservoir_min_level::Vector{Float64}
     reservoir_max_level::Vector{Float64}
-    reservoir_inflow::Matrix{Float64}         # (hours x buses) MW-eq
+    reservoir_inflow::UnitProfile             # (hours x buses) MW-eq
     # ... turbine/pump efficiency, evaporation, pump capacity, spillage,
     #     reservoir investment, min release, cascade, head dependence
     risk_coefficient::Vector{Float64}         # Geographic derating (0-1)
@@ -138,6 +138,15 @@ end
 ```
 
 Older call sites may omit the trailing fields: the constructors fill the defaults (`num_units` = one unit per bus).
+
+`availability` and `reservoir_inflow` are `UnitProfile`s, a matrix type (`profile[t, b]`, `size(profile)`, `profile[:, b]`) for a unit's hourly profile. A profile that is the same at every bus, which is what a profile file with one column gives, holds that column once and answers it for any bus, so its memory does not grow with the buses:
+
+```julia
+UnitProfile(matrix)           # one column per bus, as given
+UnitProfile(column, buses)    # column [hours x 1] at each of `buses` buses
+```
+
+A matrix passed to the constructors of `GeneratorConfig`, `BatteryConfig`, `TechnologyConfig` and `BatteryTechnologyConfig` converts to the first form. Rows or columns selected from a profile (`profile[rows, :]`, `profile[:, cols]`) are a `UnitProfile` that still holds a single column once. A profile is read-only: `Matrix{Float64}(profile)` gives a matrix to modify.
 
 ### BatteryConfig
 
@@ -171,7 +180,7 @@ struct BatteryConfig
     ramp_down::Vector{Float64}
     fixed_cost::Vector{Float64}         # Per MW of discharge power per year
     reservable::Bool                    # Headroom counts towards reserves
-    availability::Matrix{Float64}       # (steps x buses) factor on charge/discharge; 0 rows = 1.0
+    availability::UnitProfile           # (steps x buses) factor on charge/discharge; 0 rows = 1.0
 end
 ```
 
@@ -285,7 +294,7 @@ struct TechnologyConfig
     fuel::String
     invest_cost::Vector{Float64}        # Per MW; the node's value on each of its buses
     invest_max::Vector{Float64}         # Max MW in service at the node, on each of its buses
-    availability::Matrix{Float64}       # (hours x buses)
+    availability::UnitProfile           # (hours x buses)
     fuel_cost::Vector{Float64}
     fixed_cost::Vector{Float64}         # Per MW built and in service per year
     maintenance_cost::Vector{Float64}

@@ -456,6 +456,42 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
 
 ### Fixed
 
+- **A unit profile with one column is held once.** An availability or
+  inflow file with a single column holds wherever the unit stands. The
+  reader copied that column to every node, so a run kept hours × nodes
+  values per unit for hours values of content, for as long as it lasted,
+  and each profile went again, in full, into the Julia structs of the
+  master and of every dispatch window. A generator without a profile, or
+  without inflow, got a full matrix of ones or of zeros there. The cost
+  grows with units × nodes: it is largest where every unit stands at one
+  node of a large network. A single column is now one column on both
+  sides. In Python the profile is a read-only view that repeats the column
+  along the nodes (`esfex.utils.profiles`) and reads as `[hours × nodes]`.
+  In Julia it is a `UnitProfile`, a matrix type that answers the column for
+  any bus, so the model reads `availability[t, b]` as before. A file with a
+  column per node is held as given. This is how PyPSA and GenX hold a
+  generator's series: one column per generator. Results do not change. On
+  a 136-bus system with 36 one-column profiles, seven of them 26 years
+  long, the profiles take 1/136 of what they took and the memory in use
+  when the master starts fell by 73 %. Two things change for code that
+  uses these values directly. The fields `availability` and
+  `reservoir_inflow` of `GeneratorConfig`, `BatteryConfig`,
+  `TechnologyConfig` and `BatteryTechnologyConfig` are `UnitProfile`s: a
+  matrix passed to their constructors converts, and `Matrix{Float64}(profile)`
+  gives a matrix to modify. And the array that `load_availability_profile`
+  and `load_inflow_profile` return for a one-column file is read-only:
+  `np.array(profile)` gives a copy to modify.
+- **With two or more development zones, every zone node gets its
+  availability.** A unit's profile takes, for each zone node, the column
+  of the zone's reference node. The columns were added one zone at a time
+  and each pass skipped the profiles the pass before had widened, so with
+  two or more zones every profile got one more column, for the first zone,
+  and was narrower than the node set. In the dispatch a unit at a later
+  zone's node then had no availability column: it ran at full availability
+  where nodes are mapped to buses, and the model failed with an index
+  error otherwise. The master read the file again instead, which gave a
+  one-column profile its values and gave the zone nodes of a profile with
+  a column per node the last node's column.
 - **The Grid Builder's hydro profiles follow the plant's river.** Every
   hydro unit got one curve drawn from its latitude: north of 10° N it peaked
   in late May and bottomed in November, in the Alps as in the Caribbean,

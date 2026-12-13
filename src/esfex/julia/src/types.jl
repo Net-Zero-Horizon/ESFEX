@@ -316,6 +316,72 @@ struct NetworkConfig
 end
 
 """
+    UnitProfile <: AbstractMatrix{Float64}
+
+Hourly profile of a unit, `[step × bus]`: its availability, its reservoir
+inflow. It reads as a matrix (`profile[t, b]`, `size(profile)`,
+`profile[:, b]`).
+
+A profile that is the same at every bus (a profile file with one column)
+holds that column once and answers it for any bus. A unit present at many
+buses, or one unit per bus in a system with many buses, would otherwise
+carry buses × steps values per unit for steps values of content.
+
+- `UnitProfile(matrix)`: one column per bus, as given. A matrix converts to
+  this where a profile is expected (the fields of `GeneratorConfig`,
+  `BatteryConfig`, `TechnologyConfig`, `BatteryTechnologyConfig`).
+- `UnitProfile(column, buses)`: `column` (`[step × 1]`) at each of `buses` buses.
+
+Selecting rows (`profile[rows, :]`) or columns (`profile[:, cols]`) gives a
+`UnitProfile` that still holds a single column once.
+"""
+struct UnitProfile <: AbstractMatrix{Float64}
+    data::Matrix{Float64}  # [step × bus], or [step × 1]: the same at every bus
+    buses::Int
+
+    function UnitProfile(data::Matrix{Float64}, buses::Int)
+        size(data, 2) == buses || size(data, 2) == 1 ||
+            throw(DimensionMismatch("a unit profile has one column or one per bus: " *
+                                    "$(size(data, 2)) columns for $(buses) buses"))
+        return new(data, buses)
+    end
+end
+
+UnitProfile(data::AbstractMatrix{<:Real}, buses::Integer) =
+    UnitProfile(convert(Matrix{Float64}, data), Int(buses))
+UnitProfile(data::AbstractMatrix{<:Real}) = UnitProfile(data, size(data, 2))
+UnitProfile(profile::UnitProfile) = profile
+
+# A matrix where a profile is expected (a struct's field) is a profile with
+# one column per bus
+Base.convert(::Type{UnitProfile}, profile::UnitProfile) = profile
+Base.convert(::Type{UnitProfile}, data::AbstractMatrix{<:Real}) = UnitProfile(data)
+
+"""
+    is_uniform(profile::UnitProfile) -> Bool
+
+Whether `profile` holds one column for every bus.
+"""
+is_uniform(profile::UnitProfile) = size(profile.data, 2) == 1 && profile.buses != 1
+
+Base.size(profile::UnitProfile) = (size(profile.data, 1), profile.buses)
+
+Base.@propagate_inbounds function Base.getindex(profile::UnitProfile, t::Int, b::Int)
+    @boundscheck checkbounds(profile, t, b)
+    return @inbounds profile.data[t, size(profile.data, 2) == 1 ? 1 : b]
+end
+
+Base.getindex(profile::UnitProfile, rows::AbstractVector{<:Integer}, ::Colon) =
+    UnitProfile(profile.data[rows, :], profile.buses)
+
+function Base.getindex(profile::UnitProfile, ::Colon, cols::AbstractVector{<:Integer})
+    checkbounds(profile, :, cols)
+    is_uniform(profile) && return UnitProfile(profile.data, length(cols))
+    return UnitProfile(profile.data[:, cols], length(cols))
+end
+
+
+"""
     GeneratorConfig
 
 Generator/technology configuration.
@@ -338,7 +404,7 @@ Generator/technology configuration.
 - `maintenance_cost::Vector{Float64}`: Maintenance cost per node (\$/MWh)
 - `inertia::Vector{Float64}`: Inertia constant H per node (seconds)
 - `invest_cost::Vector{Float64}`: Investment cost per node (\$/MW); prices the master's life extension
-- `availability::Matrix{Float64}`: Availability matrix [hours × nodes]
+- `availability::UnitProfile`: Availability [hours × nodes] (a matrix converts)
 - `reservable::Bool`: Whether this generator can provide reserves
 - `life_time::Vector{Float64}`: Economic lifetime per node (years)
 - `initial_age::Vector{Float64}`: Initial age per node (years)
@@ -350,7 +416,7 @@ Generator/technology configuration.
 - `reservoir_initial_level::Vector{Float64}`: Initial reservoir level fraction (0-1)
 - `reservoir_min_level::Vector{Float64}`: Minimum reservoir level fraction (0-1)
 - `reservoir_max_level::Vector{Float64}`: Maximum reservoir level fraction (0-1)
-- `reservoir_inflow::Matrix{Float64}`: Inflow time series [hours × nodes] (MW-eq)
+- `reservoir_inflow::UnitProfile`: Inflow time series [hours × nodes] (MW-eq; a matrix converts)
 - `reservoir_turbine_efficiency::Vector{Float64}`: Water→electricity efficiency (0-1)
 - `reservoir_evaporation_rate::Vector{Float64}`: Per-hour evaporation fraction
 - `reservoir_pump_capacity::Vector{Float64}`: Pump-back capacity per node (MW), 0 = no pumping
@@ -381,7 +447,7 @@ struct GeneratorConfig
     maintenance_cost::Vector{Float64}
     inertia::Vector{Float64}
     invest_cost::Vector{Float64}
-    availability::Matrix{Float64}
+    availability::UnitProfile
     reservable::Bool
     life_time::Vector{Float64}
     initial_age::Vector{Float64}
@@ -394,7 +460,7 @@ struct GeneratorConfig
     reservoir_initial_level::Vector{Float64}
     reservoir_min_level::Vector{Float64}
     reservoir_max_level::Vector{Float64}
-    reservoir_inflow::Matrix{Float64}
+    reservoir_inflow::UnitProfile
     reservoir_turbine_efficiency::Vector{Float64}
     reservoir_evaporation_rate::Vector{Float64}
     reservoir_pump_capacity::Vector{Float64}
@@ -662,7 +728,7 @@ Battery/storage configuration.
 - `ramp_down::Vector{Float64}`: Same for a fall in charging or discharging power
 - `fixed_cost::Vector{Float64}`: Fixed O&M per MW of discharge power per year
 - `reservable::Bool`: Whether the battery's headroom counts towards reserves
-- `availability::Matrix{Float64}`: Factor on the charge and discharge power
+- `availability::UnitProfile`: Factor on the charge and discharge power
   limits, `[step × bus]`; a 0-row matrix means fully available
 """
 struct BatteryConfig
@@ -694,7 +760,7 @@ struct BatteryConfig
     ramp_down::Vector{Float64}
     fixed_cost::Vector{Float64}    # per MW of discharge power per year
     reservable::Bool
-    availability::Matrix{Float64}  # [step × bus]; 0 rows = always 1.0
+    availability::UnitProfile  # [step × bus]; 0 rows = always 1.0
 end
 
 # Without the operating fields added later: no ramp limit, no fixed cost,
@@ -774,7 +840,7 @@ not per-generator.
 - `fuel::String`: Fuel type (e.g., "Solar", "Wind", "Gas")
 - `invest_cost::Vector{Float64}`: Investment cost per bus (\$/MW)
 - `invest_max::Vector{Float64}`: Maximum investment per bus (MW)
-- `availability::Matrix{Float64}`: Availability matrix [hours × buses]
+- `availability::UnitProfile`: Availability [hours × buses] (a matrix converts)
 - Other fields mirror GeneratorConfig for operational dispatch
 """
 struct TechnologyConfig
@@ -783,7 +849,7 @@ struct TechnologyConfig
     fuel::String
     invest_cost::Vector{Float64}
     invest_max::Vector{Float64}
-    availability::Matrix{Float64}
+    availability::UnitProfile
     eff_at_rated::Vector{Float64}
     eff_at_min::Vector{Float64}
     ramp_up::Vector{Float64}
@@ -843,7 +909,7 @@ struct BatteryTechnologyConfig
     ramp_down::Vector{Float64}
     fixed_cost::Vector{Float64}    # per MW of power built per year
     reservable::Bool
-    availability::Matrix{Float64}  # [step × bus]; 0 rows = always 1.0
+    availability::UnitProfile  # [step × bus]; 0 rows = always 1.0
 end
 
 # Without the operating fields added later (see BatteryConfig)

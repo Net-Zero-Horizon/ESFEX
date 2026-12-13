@@ -12,6 +12,8 @@ from typing import Optional, Union
 import numpy as np
 import pandas as pd
 
+from esfex.utils.profiles import columnwise, uniform_column
+
 # Hours in every modelled year. Demand and profiles are read in 8760-h blocks,
 # so leap years are modelled as 8760 h too: Feb 29 is dropped from input data
 # (drop_leap_days) and from result date labels (model_time_index).
@@ -74,6 +76,10 @@ def aggregate_to_resolution(
     # No aggregation needed
     if target_hours == 1:
         return data
+
+    # A profile with one column for every node is averaged as that column
+    if uniform_column(data) is not None and data.shape[1] > 1:
+        return columnwise(data, lambda col: aggregate_to_resolution(col, target_hours))
 
     # Handle pandas DataFrame
     is_dataframe = isinstance(data, pd.DataFrame)
