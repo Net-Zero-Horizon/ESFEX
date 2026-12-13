@@ -513,6 +513,19 @@ Per-release notes are also published on the
 
 ### Fixed
 
+- **The dispatch of a multi-system run asks each system its own RE
+  target.** The master has an RE target per system, each on its own path
+  from its own starting share. The dispatch had one target for the whole
+  network, the first system's: the other systems' targets were not asked of
+  it, and the first system's could be met with any system's renewables.
+  The dispatch now has one target row per system, over that system's
+  generation, with that system's value on its path, capped at what its own
+  renewables can deliver for its own demand, and its own shortfall. The
+  rows are named `re_penetration_target[{system}]`; a single system keeps
+  `re_penetration_target`. `master_re_target` of a year, one number, is
+  the systems' targets weighted by their demand. A single-system run is
+  not affected.
+
 - **Capacity adequacy counts a transformer between two nodes.** The
   import limit of the master's adequacy rows was read from the adjacency
   matrix, which holds the lines only, while the plan's days carry power

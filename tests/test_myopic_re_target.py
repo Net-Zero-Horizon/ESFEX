@@ -305,6 +305,6 @@ def test_foresight_hands_the_dispatch_its_target_not_the_share_the_plan_reached(
 def test_one_rule_hands_the_targets_to_the_dispatch():
     from esfex.runner import dispatch_re_targets
 
-    # The first system's path when each system has its own
+    # Every system's target when each system has its own path
     assert dispatch_re_targets([2030, 2031], [[0.2, 0.3], [0.5, 0.6]]) == {
-        2030: 0.2, 2031: 0.3}
+        2030: [0.2, 0.5], 2031: [0.3, 0.6]}
