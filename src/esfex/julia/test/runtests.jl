@@ -4673,6 +4673,12 @@ import Ipopt
             @test !haskey(vars.fuel_transport_periodic, "Hydrogen")
             @test !haskey(vars.ne_demand_shortfall_periodic, ("Hydrogen", "Industrial"))
             @test isempty(rowless(m))
+            # No variable or row for the CO2 of the non-electric use: nothing
+            # read them (cost, CO2 budget or results)
+            @test !any(occursin("emissions"), names)
+            @test !any(c -> occursin("emissions", name(c)),
+                       all_constraints(m; include_variable_in_set_constraints = false))
+            @test !hasfield(ESFEX.PrimaryEnergyVariables, :primary_sector_emissions_hourly)
 
             terms = ESFEX.get_primary_energy_objective_terms(vars, inp, temporal, prices)
             ESFEX.@objective(m, Min, sum(values(terms)))

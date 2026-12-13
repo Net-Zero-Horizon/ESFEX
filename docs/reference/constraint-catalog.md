@@ -428,7 +428,6 @@ Each step's shipment `hr_transport_{f}_r{r}[t]` leaves its origin in that step a
 | `hr_storage_min_last_{f}_{n}` | PE-5 | Development mode: the window ends with the tank >= 10 % of capacity (no cyclic storage) |
 | `hr_demand_coverage_{f}_{n}_{t}` | PE-5e | Drawn + shortfall >= fuel for power + non-electric use |
 | `hr_ne_limit_{f}_{s}_{n}_{t}` | PE-H6 | Hourly non-electric use limit |
-| `hr_emissions_*`, `hr_emissions_direct_*`, `hr_total_emissions_{n}_{t}` | PE-EM | Emissions |
 | `link_supply_storage_in_*`, `link_ne_*` | PE-LINK | A period's local supply and non-electric use add up over its steps |
 | `pe_coupling_gen{g}_n{n}_{t}` | PE-8 | `Σ_b∈n gen_output[g, b, t] * Δt <= fuel_for_power[n, t] * mwhe_per_unit` (inequality, per unit and node) |
 | `pe_coupling_tech{k}_n{n}_{t}` | PE-8 | The same for candidate technology k in the master: `Σ_b∈n tech_output[k, b, t] * Δt <= fuel_for_power[n, t] * mwhe_per_unit` |
