@@ -1567,6 +1567,11 @@ import Ipopt
             # 50 MW all year is 438 000 MWh: that coefficient is gone
             @test hi < 1.0e3
             @test !any(startswith(name(x), "re_ratio") for x in all_variables(m))
+            # A master built without representative days has no operation:
+            # its ratio is 0 (the placeholder variable used to stay, in no row)
+            m0, v0, _ = create_master_problem(inp; use_representative_days = false)
+            @test !any(startswith(name(x), "re_ratio") for x in all_variables(m0))
+            @test all(e -> e isa AffExpr && iszero(e), values(v0.re_energy_ratio))
             ESFEX.set_silent(m)
             optimize!(m)
             res = extract_master_solution(m, v, inp)
@@ -4546,7 +4551,8 @@ import Ipopt
                 terms = ESFEX.get_primary_energy_objective_terms(vars, inp, temporal, prices)
                 ESFEX.@objective(m, Min, sum(values(terms)))
                 optimize!(m)
-                short = value.(vars.ne_demand_shortfall_periodic[("Gas", "Industrial")])
+                short = ESFEX.node_hour_values(
+                    vars.ne_demand_shortfall_periodic[("Gas", "Industrial")], 2, 3)
                 return [sum(short[:, p]) for p in 1:3],
                        sum(value.(vars.fuel_loss_of_supply_hourly["Gas"]))
             end
@@ -4557,6 +4563,77 @@ import Ipopt
             short, loss = solve_route(1.0)
             @test short ≈ [10.0, 0.0, 0.0] atol = 1e-6
             @test loss ≈ 0.0 atol = 1e-6
+        end
+
+        # Names of the variables of `m` that are in no constraint
+        function rowless(m)
+            used = Set{VariableRef}()
+            for (F, S) in list_of_constraint_types(m)
+                F == VariableRef && continue
+                for c in all_constraints(m, F, S)
+                    f = constraint_object(c).func
+                    f isa AffExpr && union!(used, keys(f.terms))
+                end
+            end
+            return [name(v) for v in all_variables(m) if !(v in used)]
+        end
+
+        @testset "primary energy: a variable only where it can be non-zero" begin
+            # Gas: industry demands 10/day at node 2 and the one route carries
+            # it. Hydrogen: no demand, no route. Every fuel used to get a flow
+            # on every route, and every sector a consumption and a shortfall
+            # of every fuel at every node: the shortfall priced and in no
+            # row, the consumption without an upper limit.
+            gasf = FuelConfig("Gas", 1.0, 0.0, 10.0, 0.0, [87600.0, 0.0], [100.0, 0.0],
+                              [0.0, 0.0], 0.0, [0.0, 0.0], 0.0, 0.0, 0.0)
+            h2 = FuelConfig("Hydrogen", 1.0, 0.0, 33.3, 0.0, [0.0, 0.0], [0.0, 0.0],
+                            [0.0, 0.0], 0.0, [0.0, 0.0], 0.0, 0.0, 0.0)
+            route = TransportRoute("r", 1, 2, 100.0,
+                Dict("Gas" => FuelRouteParams(50.0, 0.0, 0.0)))
+            ne = NonElectricDemandConfig("Industrial", "Gas", [0.0, 3650.0], 0.0, ones(12))
+            inp = PrimaryEnergyInput(2025, 2025, 2, 72, [gasf, h2],
+                Dict{String, FuelInfrastructureConfig}(), [ne], [route],
+                Dict{Int, Tuple{String, Float64, Float64, Float64}}(), 24, 72, 0.05,
+                1000.0, "economic_dispatch", Dict{String, Any}(), nothing,
+                Dict{Int, Vector{Float64}}(), 300.0, 1, 0)
+            m = ESFEX.solver_model(create_optimizer(solver_name = "highs"))
+            ESFEX.set_silent(m)
+            vars, temporal, prices = ESFEX.create_primary_energy_model(m, inp)
+            names = name.(all_variables(m))
+            n_of(prefix) = count(startswith(prefix), names)
+            @test n_of("pp_ne_Gas_Industrial[2,") == 3          # node 2, three days
+            @test n_of("pp_ne_Gas_Industrial") == 3
+            @test n_of("pp_ne_short_Gas_Industrial[2,") == 3
+            @test n_of("pp_ne_short_Gas_Industrial") == 3
+            @test n_of("hr_ne_Gas_Industrial[2,") == 72
+            @test n_of("hr_ne_Gas_Industrial") == 72
+            @test n_of("pp_transport_Gas[1,") == 3
+            @test !any(n -> occursin("Hydrogen_Industrial", n) ||
+                            startswith(n, "pp_transport_Hydrogen"), names)
+            @test !haskey(vars.fuel_transport_periodic, "Hydrogen")
+            @test !haskey(vars.ne_demand_shortfall_periodic, ("Hydrogen", "Industrial"))
+            @test isempty(rowless(m))
+
+            terms = ESFEX.get_primary_energy_objective_terms(vars, inp, temporal, prices)
+            ESFEX.@objective(m, Min, sum(values(terms)))
+            optimize!(m)
+            @test string(termination_status(m)) == "OPTIMAL"
+            @test sum(value.(vars.non_electric_consumption_periodic[("Gas", "Industrial")])) ≈
+                  30.0 rtol = 1e-6
+            @test sum(value.(vars.ne_demand_shortfall_periodic[("Gas", "Industrial")])) ≈
+                  0.0 atol = 1e-6
+            # The results keep every route and node
+            res = ESFEX.extract_primary_energy_solution(m, vars, inp, temporal;
+                                                        adjusted_prices = prices)
+            @test size(res.transport_flows["Gas"]) == (1, 3)
+            @test sum(res.transport_flows["Gas"]) ≈ 30.0 rtol = 1e-6
+            @test res.transport_flows["Hydrogen"] == zeros(1, 3)
+            hourly = ESFEX.extract_hourly_results(vars, inp, temporal)
+            ne_h = hourly["non_electric_consumption_hourly"]["Gas"]["Industrial"]
+            @test size(ne_h) == (2, 72)
+            @test sum(ne_h[1, :]) == 0.0
+            @test sum(ne_h[2, :]) ≈ 30.0 rtol = 1e-6
+            @test !haskey(hourly["non_electric_consumption_hourly"], "Hydrogen")
         end
 
         @testset "primary energy: development windows end with tanks 10 % full" begin
@@ -5107,6 +5184,28 @@ import Ipopt
             optimize!(model)
             @test string(termination_status(model)) == "OPTIMAL"
             fi = extract_master_solution(model, mv, inp).fuel_investment
+            # A build variable only where there is room: the gas tank of
+            # node 1, the gas route, the electrolyzer (per year). Hydrogen
+            # has no infrastructure, node 2 no tank, and gas no sector.
+            names = name.(all_variables(model))
+            n_of(prefix) = count(startswith(prefix), names)
+            for y in 1:2
+                @test n_of("fuel_storage_inv_y$(y)_") == 1
+                @test n_of("fuel_storage_inv_y$(y)_Gas[1]") == 1
+                @test n_of("fuel_transport_inv_y$(y)_") == 1
+                @test n_of("elz_inv_y$(y)_") == 1
+            end
+            @test isempty(mv.fuel.storage[1]["Hydrogen"])
+            @test isempty(mv.fuel.transport[1]["Hydrogen"])
+            @test n_of("pp_ne_short_Hydrogen_Industrial") == 2      # node 1, a day per year
+            @test !any(n -> occursin("_Gas_Industrial", n) ||
+                            startswith(n, "pp_transport_Hydrogen"), names)
+            @test isempty(rowless(model))
+            # The results keep every node and route
+            @test length(fi["storage"][1]["Gas"]) == 2
+            @test fi["storage"][1]["Gas"][2] == 0.0
+            @test fi["storage"][1]["Hydrogen"] == zeros(2)
+            @test fi["transport"][1]["Hydrogen"] == zeros(1)
             # 50 MW + the electrolyzer burn gas shipped from node 2: the
             # route grows from 100 units/day to what is burnt
             elz_mw = 0.01 / (13.0 / 1000)                # hydrogen demand / output

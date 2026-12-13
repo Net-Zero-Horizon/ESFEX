@@ -48,19 +48,19 @@ Fuel is stored in one tank per fuel and node, balanced every time step; there is
 |----------|---------|-------|-------------|
 | \(S_{f,n,p}\) | fuel, node, period | units/period | Local fuel supply at node \(n\) (`pp_supply_*`) |
 | \(s^{in}_{f,n,t}\) | fuel, node, hour | units/step | Local supply delivered into the tank (`hr_storage_in_*`) |
-| \(T_{f,r,p}\) | fuel, route, period | units/period | Fuel shipped on route \(r\) |
+| \(T_{f,r,p}\) | fuel, route, period | units/period | Fuel shipped on route \(r\) (`pp_transport_*`), on the routes that carry the fuel |
 | \(V^{hr}_{f,n,t}\) | fuel, node, hour | units | Tank level at the start of step \(t\) (`hr_storage_*`, steps 1 … H+1) |
 | \(s^{out}_{f,n,t}\) | fuel, node, hour | units/step | Fuel drawn from the tank (`hr_storage_out_*`) |
 | \(I^{stor}_{f,n}\) | fuel, node | units | Storage capacity the master builds (master only, see [Capacity Expansion](capacity-expansion.md#fuel-block)) |
 | \(I^{trans}_{f,r}\) | fuel, route | units/day | Route capacity the master builds (master only) |
-| \(W^{ne}_{f,s,n,p}\) | fuel, sector, node, period | units/period | Non-electric fuel consumption |
+| \(W^{ne}_{f,s,n,p}\) | fuel, sector, node, period | units/period | Non-electric fuel consumption (`pp_ne_*`; per step `hr_ne_*`), where the sector demands the fuel |
 | \(W^{elec}_{g,n,t}\) | generator, node, hour | units/step | Fuel drawn for generator \(g\) (`hr_fuel_power_gen{g}`) |
 | \(L^{hr}_{f,n,t}\) | fuel, node, hour | units/step | Fuel shortfall: use the tank cannot cover (penalized) |
 | \(X^{supply}_{f,n,p}\) | fuel, node, period | units/period | Supply above the period's limit (penalized) |
-| \(U^{ne}_{f,s,n,p}\) | fuel, sector, node, period | units/period | Unmet non-electric demand (penalized) |
+| \(U^{ne}_{f,s,n,p}\) | fuel, sector, node, period | units/period | Unmet non-electric demand (penalized), where the sector demands the fuel |
 | \(E^{fuel}_{f,n,t}\) | fuel, node, hour | tonnes CO2 | Emissions from non-electric consumption |
 
-Built by `build_primary_energy_variables!()`.
+Built by `build_primary_energy_variables!()`. A variable exists only where it can be non-zero: a route flow on the routes that carry the fuel (a fuel in the route's `fuel_params`), and a sector's consumption and shortfall at the nodes and periods where it demands the fuel (\(D^{ne}_{f,s,n,p} > 0\)). A fuel that no route carries has no flow, and a fuel that a sector does not demand has no consumption there.
 
 ## Fuel Supply Chain Modeling
 
@@ -259,7 +259,7 @@ W^{ne}_{f,s,n,p} + U^{ne}_{f,s,n,p} \geq D^{ne}_{f,s,n,p}
 \tag{PE-6b}
 \]
 
-The first constraint caps consumption at the demand level. The second ensures demand is met, either through actual consumption or through the sector's shortfall (see below). Constraints `pp_ne_max_*` and `pp_ne_satisfy_*`.
+The first constraint caps consumption at the demand level. The second ensures demand is met, either through actual consumption or through the sector's shortfall (see below). Constraints `pp_ne_max_*` and `pp_ne_satisfy_*`, written where \(D^{ne}_{f,s,n,p} > 0\). Elsewhere the sector consumes none of the fuel: it has no variable.
 
 The periodic demand is built from the annual demand per node, `non_electric_demand.<key>.demand[n]`:
 

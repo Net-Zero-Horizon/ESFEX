@@ -2067,19 +2067,26 @@ function static_reserve_variables(model, requirement::AbstractDict, ratio::Real,
                                   base::AbstractString)
     holds(n, t) = haskey(requirement, n) ? requirement[n] > 0 :
         (ratio > 0 && demand[t, n] > 0)
-    # Columns in the order of a dense [node × hour] array (a step's nodes
-    # together): where every node requires the reserve, the model is the one
-    # that array gives
-    function create(name)
-        made = Dict{Tuple{Int,Int}, VariableRef}()
-        for t in 1:hours, n in 1:n_node
-            holds(n, t) || continue
-            made[(n, t)] = @variable(model, lower_bound = 0, base_name = "$(name)[$(n),$(t)]")
-        end
-        return JuMP.Containers.@container(
-            [n = 1:n_node, t = 1:hours; haskey(made, (n, t))], made[(n, t)])
+    return variables_where(holds, model, n_node, hours, base),
+           variables_where(holds, model, n_node, hours, "$(base)_loss")
+end
+
+"""
+    variables_where(holds, model, n_first, n_second, base) -> SparseAxisArray
+
+A non-negative variable `base[i,j]` for each `(i, j)` of `1:n_first ×
+1:n_second` with `holds(i, j)`. The columns come in the order of a dense
+array (the first index fastest): where `holds` is true everywhere, the model
+is the one that array gives.
+"""
+function variables_where(holds, model, n_first::Int, n_second::Int, base::AbstractString)
+    made = Dict{Tuple{Int,Int}, VariableRef}()
+    for j in 1:n_second, i in 1:n_first
+        holds(i, j) || continue
+        made[(i, j)] = @variable(model, lower_bound = 0, base_name = "$(base)[$(i),$(j)]")
     end
-    return create(base), create("$(base)_loss")
+    return JuMP.Containers.@container(
+        [i = 1:n_first, j = 1:n_second; haskey(made, (i, j))], made[(i, j)])
 end
 
 """

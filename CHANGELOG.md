@@ -84,6 +84,30 @@ Per-release notes are also published on the
 
 ### Changed
 
+- **Fuel and RE-share variables exist only where they can be non-zero.**
+  The fuel block created a route flow for every fuel on every route, and a
+  consumption and a shortfall of every fuel for every sector at every node;
+  the master created a build variable for fuel storage, route capacity and
+  electrolyzer power at every node, route and bus. Where a route does not
+  carry the fuel, a sector does not demand it at a node, or there is no room
+  to build, those variables were in no constraint or held at zero, and the
+  consumption had no upper limit. They are no longer created
+  (`pp_transport_*`, `pp_ne_*`, `pp_ne_short_*`, `hr_ne_*`,
+  `fuel_storage_inv_*`, `fuel_transport_inv_*`, `elz_inv_*`), nor the rows
+  that only held them at zero. A master built without representative days
+  kept an unconstrained `re_ratio` variable per system and year; its ratio is
+  now 0. A model with data everywhere is the same model as before, and one
+  with gaps reaches the same optimum with fewer variables. The results keep
+  every node and route, with zeros.
+
+  For code that calls the Julia API: `build_primary_energy_variables!` takes
+  the period demand (`prepare_fuel_data`) as a fourth argument. In
+  `PrimaryEnergyVariables`, `fuel_transport_periodic` holds a
+  `DenseAxisArray` over the routes that carry the fuel and the three
+  non-electric containers hold `SparseAxisArray`s; a fuel without a route,
+  or a fuel and sector without demand, has no entry. `MasterFuelVariables`
+  holds index => variable for the nodes, routes and buses with room.
+
 - **Static reserve exists only where a node requires it.** A node requires
   static reserve in a step through its own `nodes.reserve_static` or,
   without one, through `reserve_static_default_ratio` of its demand in that

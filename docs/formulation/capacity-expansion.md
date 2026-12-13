@@ -812,7 +812,7 @@ Supply limits and disruption windows use the day's absolute horizon hours, as in
 
 **Electrolyzers.** Each electrolyzer draws power at its bus (`op_y*_d*_elz`), a load in the power balance, capped at its existing plus built power and ramp-limited as in the dispatch. Its hydrogen fills the node's `Hydrogen` tank. Without a `Hydrogen` fuel it is only a load. Without primary energy the master has no electrolyzers.
 
-**Investments** (per investment-period start year \(y\)): fuel storage \(I^{stor}_{f,n,y}\) (`fuel_storage_inv_y{y}_{fuel}`), route capacity \(I^{trans}_{f,r,y}\) (`fuel_transport_inv_y{y}_{fuel}`) and electrolyzer power \(I^{elz}_{e,b,y}\) (`elz_inv_y{y}_e{e}`), within the expansion limits of [PE-5d](primary-energy.md) and `invest_max_power` on the power in service (a retired build frees its room, as TECH-1). Fuel capacity stays in service for the rest of the horizon. An electrolyzer build retires after its `life_time`. Costs:
+**Investments** (per investment-period start year \(y\)): fuel storage \(I^{stor}_{f,n,y}\) (`fuel_storage_inv_y{y}_{fuel}`), route capacity \(I^{trans}_{f,r,y}\) (`fuel_transport_inv_y{y}_{fuel}`) and electrolyzer power \(I^{elz}_{e,b,y}\) (`elz_inv_y{y}_e{e}`), within the expansion limits of [PE-5d](primary-energy.md) and `invest_max_power` on the power in service (a retired build frees its room, as TECH-1). A node, route or bus without room to build has no variable. Fuel capacity stays in service for the rest of the horizon. An electrolyzer build retires after its `life_time`. Costs:
 
 | Cost | Charged as | Where |
 |---|---|---|
