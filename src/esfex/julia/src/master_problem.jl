@@ -3710,17 +3710,20 @@ end
 # =============================================================================
 
 """
-    create_day_ps_vars!(model, input, year_idx, day_idx, hours)
+    create_day_ps_vars!(model, input, year_idx, day_idx, hours, demand)
 
 Create PowerSystemVariables for a representative day.
 Uses power_system.jl's PowerSystemVariables type directly instead of a separate struct.
+`demand` is the day's demand `[hours × nodes]`: it tells where the default
+static reserve ratio gives a node a requirement (`static_reserve_variables`).
 """
 function create_day_ps_vars!(
     model::Model,
     input::MasterProblemInput,
     year_idx::Int,
     day_idx::Int,
-    hours::Int
+    hours::Int,
+    demand::AbstractMatrix,
 )::PowerSystemVariables
     n_gen = length(input.generators)
     n_bat = length(input.batteries)
@@ -3784,13 +3787,10 @@ function create_day_ps_vars!(
     # Bus pair → line indices (populated by add_dc_constraints!)
     pair_lines = Dict{Tuple{Int,Int}, Vector{Int}}()
 
-    # Reserve variables [node, hour]
-    reserve_static = @variable(model,
-        [n=1:n_nodes, t=1:hours],
-        lower_bound = 0, base_name = "$(prefix)_rs")
-    reserve_static_loss = @variable(model,
-        [n=1:n_nodes, t=1:hours],
-        lower_bound = 0, base_name = "$(prefix)_rs_loss")
+    # Reserve variables [node, hour], only where a node requires the reserve
+    reserve_static, reserve_static_loss = static_reserve_variables(
+        model, input.reserve_static_requirement, input.reserve_static_default_ratio,
+        demand, n_nodes, hours, "$(prefix)_rs")
     reserve_dynamic, reserve_dynamic_loss = dynamic_reserve_variables(
         model, input.reserve_dynamic_requirement, n_nodes, hours, "$(prefix)_rd")
 
@@ -4976,7 +4976,7 @@ function day_operational_cost(
 
     for t in 1:hours
         for n in 1:n_nodes
-            add_to_expression!(cost, ps_vars.reserve_static_loss[n, t],
+            add_to_expression!(cost, node_hour_term(ps_vars.reserve_static_loss, n, t),
                 input.loss_of_reserve_static)
             add_to_expression!(cost, node_hour_term(ps_vars.reserve_dynamic_loss, n, t),
                 input.loss_of_reserve_dynamic)
@@ -5303,7 +5303,8 @@ function add_representative_days_validation!(
             scale = tres * weight
 
             # Create PowerSystemVariables for this day
-            ps_vars = create_day_ps_vars!(model, input, y_idx, day_idx + day_offset, hours)
+            ps_vars = create_day_ps_vars!(model, input, y_idx, day_idx + day_offset, hours,
+                                          day_demand)
 
             # Add operational constraints via delegation to power_system.jl
             tech_output, tech_day_cost, tech_spend = add_day_operational_constraints!(
@@ -5578,7 +5579,7 @@ function add_tsam_periods_validation!(
             day_demand = input.base_demand[start_hour:end_hour, :]
 
             # Create PowerSystemVariables for this period
-            ps_vars = create_day_ps_vars!(model, input, y_idx, k + day_offset, hours)
+            ps_vars = create_day_ps_vars!(model, input, y_idx, k + day_offset, hours, day_demand)
 
             # A linked storage starts the period at a free level s0 and ends
             # it at s0 + Δ (a reservoir: its start level after the period's

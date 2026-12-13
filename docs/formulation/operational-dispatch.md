@@ -590,7 +590,7 @@ where \(u_{g,n,t}\) is the commitment status in unit commitment (an offline unit
 r^{\text{sta}}_{n,t} + \lambda^{\text{sta}}_{n,t} \geq R^{\text{sta}}_{n,t}, \qquad r^{\text{sta}}_{n,t} = \sigma^{\text{sta}}_{S,t} \, R^{\text{sta}}_{n,t}, \quad 0 \leq \sigma^{\text{sta}}_{S,t} \leq 1 \quad \forall S, n \in S, t \tag{RES-1}
 \]
 
-\(R^{\text{sta}}_{n,t}\) is either specified per node (`reserve_static_requirement[n]`) or defaults to `reserve_static_default_ratio` \(\times\) node demand. \(\sigma^{\text{sta}}_{S,t}\) is the share of the system's requirement that is held: every node of the system holds the same share, so a system shortfall is reported at each node in proportion to its requirement. The shortage slack \(\lambda^{\text{sta}}_{n,t}\) is penalized in the objective.
+\(R^{\text{sta}}_{n,t}\) is either specified per node (`reserve_static_requirement[n]`) or defaults to `reserve_static_default_ratio` \(\times\) node demand. \(\sigma^{\text{sta}}_{S,t}\) is the share of the system's requirement that is held: every node of the system holds the same share, so a system shortfall is reported at each node in proportion to its requirement. The shortage slack \(\lambda^{\text{sta}}_{n,t}\) is penalized in the objective. RES-1 and its variables exist only where \(R^{\text{sta}}_{n,t} > 0\): a node without a requirement of its own and without demand in a step (or with a zero default ratio) has \(r^{\text{sta}} = \lambda^{\text{sta}} = 0\) there, and a system in which no node requires static reserve has no share \(\sigma^{\text{sta}}_{S,t}\).
 
 #### RES-2: Dynamic Reserve
 
@@ -610,7 +610,7 @@ where \(\alpha^{\text{dyn}}\) is the `dynamic_reserve_contribution` factor (frac
 \sum_{n \in S} \left( r^{\text{sta}}_{n,t} + r^{\text{dyn}}_{n,t} \right) \leq \sum_{n \in S} H_{n,t} \quad \forall S, t \tag{RES-3}
 \]
 
-A MW of free capacity counts once: static and dynamic reserve are held in the same headroom. When it is short, the shortfall is penalized through \(\lambda\); the model may also commit more units (unit commitment) or lower output and import, if that is cheaper than the penalty. Transmission limits are not checked for reserve: a MW of headroom counts for any node of its system.
+A MW of free capacity counts once: static and dynamic reserve are held in the same headroom. RES-3 is added for the systems and steps that require a reserve: with none to hold, it would only repeat that each unit stays within its capacity. When it is short, the shortfall is penalized through \(\lambda\); the model may also commit more units (unit commitment) or lower output and import, if that is cheaper than the penalty. Transmission limits are not checked for reserve: a MW of headroom counts for any node of its system.
 
 ---
 

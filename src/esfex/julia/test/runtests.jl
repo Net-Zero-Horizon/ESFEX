@@ -2352,8 +2352,8 @@ import Ipopt
 
         @testset "variables that can only be zero are not created" begin
             # Node 1 has PV and gas, node 2 gas only. Only node 1 can curtail;
-            # only a node with a dynamic reserve requirement holds dynamic
-            # reserve; CO2 is an expression of the output. No row pins an
+            # only a node with a static or dynamic reserve requirement holds
+            # that reserve; CO2 is an expression of the output. No row pins an
             # unused variable to zero, and the results stay dense.
             H = 3
             buses = [BusData(1, 1, 220.0, 50.0, "AC", "slack", "mixed", 1.0),
@@ -2368,12 +2368,14 @@ import Ipopt
             gas = ESFEX.with_fields(mkgen("Gas", "Non-renewable", "Gas", [100.0, 100.0],
                                           [1.0e-5, 2.0e-5], ones(H, 2); nb = 2, H = H);
                                     reservable = true)
-            function zero_build(rd)
+            function zero_build(rd; ratio = 0.1, rs = Dict{Int, Float64}(),
+                                demand = fill(30.0, H, 2))
                 input = PowerSystemInput(
                     name = "zeros", year = 2025, network = net2, generators = [pv, gas],
-                    batteries = BatteryConfig[], demand = fill(30.0, H, 2),
+                    batteries = BatteryConfig[], demand = demand,
                     temporal = TemporalConfig(H, 1, H, 0, H, H, 1, 1, 1),
-                    reserve_static_default_ratio = 0.1, reserve_dynamic_requirement = rd,
+                    reserve_static_default_ratio = ratio, reserve_static_requirement = rs,
+                    reserve_dynamic_requirement = rd,
                     dynamic_reserve_contribution = 0.5, curtailment_cost = 1.0e-6,
                     fuel_co2 = Dict("Gas" => 0.5),
                     mode = "economic_dispatch", solver_name = "highs", verbose = false)
@@ -2407,6 +2409,43 @@ import Ipopt
             model, vars, r = zero_build(Dict(2 => 10.0))
             @test sort(unique(first.(keys(vars.reserve_dynamic.data)))) == [2]
             @test all(iszero, r.reserve_dynamic[1, :])
+            @test r.reserve_dynamic[2, :] ≈ fill(10.0, H) atol = 1e-6
+            @test isempty(unconstrained_variables(model))
+
+            # Static reserve: the default ratio gives a requirement where
+            # there is demand. Node 2 has none in the first step
+            row_names(m) = [name(c) for (F, S) in list_of_constraint_types(m)
+                            for c in all_constraints(m, F, S)]
+            base, _, _ = zero_build(Dict{Int, Float64}())
+            model, vars, r = zero_build(Dict{Int, Float64}();
+                                        demand = [30.0 0.0; 30.0 30.0; 30.0 30.0])
+            @test sort(collect(keys(vars.reserve_static.data))) ==
+                  [(1, 1), (1, 2), (1, 3), (2, 2), (2, 3)]
+            @test Set(keys(vars.reserve_static_loss.data)) == Set(keys(vars.reserve_static.data))
+            @test r.reserve_static ≈ [3.0 3.0 3.0; 0.0 3.0 3.0] atol = 1e-6
+            @test !("reserve_static_2_1" in row_names(model))
+            @test !("reserve_static_held_2_1" in row_names(model))
+            @test isempty(unconstrained_variables(model))
+            # A node's own requirement, without the ratio: that node only
+            model, vars, r = zero_build(Dict{Int, Float64}(); ratio = 0.0, rs = Dict(2 => 5.0))
+            @test sort(unique(first.(keys(vars.reserve_static.data)))) == [2]
+            @test r.reserve_static ≈ [0.0 0.0 0.0; 5.0 5.0 5.0] atol = 1e-6
+            # No requirement: no reserve variable and no reserve row, results
+            # of zeros, and the dispatch of the reserve that cost nothing
+            model, vars, r = zero_build(Dict{Int, Float64}(); ratio = 0.0)
+            @test isempty(vars.reserve_static.data) && isempty(vars.reserve_static_loss.data)
+            @test !any(v -> startswith(name(v), "reserve_"), all_variables(model))
+            @test !any(startswith("reserve_"), row_names(model))
+            @test isempty(unconstrained_variables(model))
+            @test size(r.reserve_static) == size(r.reserve_static_loss) == (2, H)
+            @test all(iszero, r.reserve_static) && all(iszero, r.reserve_static_loss)
+            @test r.cost_breakdown.reserve_static_cost == 0.0
+            @test objective_value(model) ≈ objective_value(base) rtol = 1e-9
+            # A dynamic requirement alone keeps the system's headroom row
+            model, vars, r = zero_build(Dict(2 => 10.0); ratio = 0.0)
+            @test isempty(vars.reserve_static.data)
+            @test "reserve_headroom_s1_t1" in row_names(model)
+            @test !any(startswith("reserve_static"), row_names(model))
             @test r.reserve_dynamic[2, :] ≈ fill(10.0, H) atol = 1e-6
             @test isempty(unconstrained_variables(model))
 
@@ -3546,7 +3585,7 @@ import Ipopt
                 [cgen("A", 100.0, 2, 1.0e-5, fill(0.6, 2, 1); minp = 0.2, start = 1.0e-6)],
                 [30.0, 30.0]; rs = 40.0)
             @test units(res, 1) == [2, 2]
-            @test value.(vars.reserve_static_loss[1, :]) ≈ [10.0, 10.0] atol = 1e-6
+            @test ESFEX.node_hour_values(vars.reserve_static_loss, 1, 2)[1, :] ≈ [10.0, 10.0] atol = 1e-6
             # Prices are recovered on the LP copy with the integer units fixed
             prices = ESFEX.recover_uc_duals_via_copy(model, vars, input)
             @test prices !== nothing && all(isfinite, prices)
@@ -3821,7 +3860,7 @@ import Ipopt
                 @test string(termination_status(model)) == "OPTIMAL"
                 gen = [sum(value(vars.gen_output[g, 1, t]) for t in 1:H) / H for g in 1:length(gens)]
                 dyn(A) = ESFEX.node_hour_values(A, 1, H)
-                short = sum(value.(vars.reserve_static_loss) .+ dyn(vars.reserve_dynamic_loss)) / H
+                short = sum(dyn(vars.reserve_static_loss) .+ dyn(vars.reserve_dynamic_loss)) / H
                 return gen, short, dyn(vars.reserve_dynamic)[1, :]
             end
             cheap(cap) = rgen("A", cap, 1.0e-5)
@@ -4977,7 +5016,7 @@ import Ipopt
                     temporal_resolution_hours = tres, verbose = false,
                     primary_energy = MasterFuelInput(pe, [elz]))
                 model, mv, _ = create_master_problem(inp; use_representative_days = false)
-                ps = create_day_ps_vars!(model, inp, 1, 1, H)
+                ps = create_day_ps_vars!(model, inp, 1, 1, H, inp.base_demand[1:H, :])
                 tech_out, _ = add_day_operational_constraints!(model, ps, mv, inp, 1, 1,
                     inp.base_demand[1:H, :], 1)
                 fc = add_master_fuel_day!(model, ps, inp, 1, 1, H, tech_out; extra = k -> 0.0)
@@ -8828,9 +8867,9 @@ import Ipopt
                 model, vars = create_power_system(input)
                 optimize!(model)
                 @test string(termination_status(model)) == "OPTIMAL"
-                return value.(vars.reserve_static_loss),
-                       ESFEX.node_hour_values(vars.reserve_dynamic_loss, size(vars.reserve_static_loss)...),
-                       value.(vars.reserve_static)
+                return ESFEX.node_hour_values(vars.reserve_static_loss, 2, H),
+                       ESFEX.node_hour_values(vars.reserve_dynamic_loss, 2, H),
+                       ESFEX.node_hour_values(vars.reserve_static, 2, H)
             end
             # One system: node 2's headroom holds node 1's reserve too.
             rs_loss, _, rs = dispatch(200.0)
@@ -8851,12 +8890,12 @@ import Ipopt
             @test rd_loss[1, :] ≈ fill(5.0, H) atol = 1e-6
 
             # Master and Benders: same pooled reserve over one representative day
-            function res_master(groups)
+            function res_master(groups; ratio = 0.2)
                 MasterProblemInput(
                     years = [2025], network = net2, generators = [gas(200.0; H = H24)],
                     batteries = BatteryConfig[], base_demand = fill(50.0, H24, 2),
                     target_re_penetration = 0.0, initial_re_penetration = 0.0,
-                    reserve_margin = 0.0, reserve_static_default_ratio = 0.2,
+                    reserve_margin = 0.0, reserve_static_default_ratio = ratio,
                     loss_of_reserve_static = 1.0e-3, co2_budget_groups = groups,
                     representative_days_per_year = 1, min_day_separation = 1,
                     transmission_loss_segments = 0, verbose = false)
@@ -8870,6 +8909,22 @@ import Ipopt
                 @test br.gap < 1e-6
                 @test br.objective ≈ objective_value(model) rtol = 1e-6
             end
+
+            # Without a requirement the master's day has no reserve variable
+            # or row, and costs what the reserve held for free costs
+            held, _ = master1(res_master(CO2BudgetGroup[]))
+            inp = res_master(CO2BudgetGroup[]; ratio = 0.0)
+            model, _ = master1(inp)
+            @test !any(v -> occursin("_rs", name(v)) || startswith(name(v), "reserve_"),
+                       all_variables(model))
+            @test !any(startswith("reserve_"),
+                       [name(c) for (F, S) in list_of_constraint_types(model)
+                        for c in all_constraints(model, F, S)])
+            @test objective_value(model) ≈ objective_value(held) rtol = 1e-9
+            br = run_benders_decomposition(inp; max_iterations = 40, tolerance = 1e-7,
+                                           verbose_benders = false)
+            @test br.gap < 1e-6
+            @test br.objective ≈ objective_value(model) rtol = 1e-6
         end
 
         @testset "master: units it builds hold reserve, as in the dispatch" begin

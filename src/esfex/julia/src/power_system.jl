@@ -383,9 +383,11 @@ function build_variables!(model, input::PowerSystemInput)
     # which also fills the bus pair → lines map
     pair_lines = Dict{Tuple{Int,Int}, Vector{Int}}()
 
-    # Reserve variables (node × hour) — aggregated at geographic node level
-    @variable(model, reserve_static[1:n_node, 1:hours] >= 0)
-    @variable(model, reserve_static_loss[1:n_node, 1:hours] >= 0)
+    # Reserve variables (node × hour) — aggregated at geographic node level,
+    # only where a node requires the reserve
+    reserve_static, reserve_static_loss = static_reserve_variables(
+        model, input.reserve_static_requirement, input.reserve_static_default_ratio,
+        input.demand, n_node, hours, "reserve_static")
     reserve_dynamic, reserve_dynamic_loss = dynamic_reserve_variables(
         model, input.reserve_dynamic_requirement, n_node, hours, "reserve_dynamic")
 
@@ -749,8 +751,7 @@ function build_objective!(model, vars::PowerSystemVariables, input::PowerSystemI
 
     # Static reserve shortage penalty — node-level
     reserve_static_cost = @expression(model,
-        input.loss_of_reserve_static *
-        sum(vars.reserve_static_loss[n, t] for n in 1:n_node, t in 1:hours)
+        input.loss_of_reserve_static * sum(vars.reserve_static_loss; init = AffExpr(0.0))
     )
 
     # Dynamic reserve shortage penalty — node-level
@@ -2050,6 +2051,38 @@ function curtailment_variables(model, generators, gens_at_bus, b2n, n_node::Int,
 end
 
 """
+    static_reserve_variables(model, requirement, ratio, demand, n_node, hours, base)
+        -> (held, loss)
+
+The static reserve held `[n, t]` and its shortfall where a node has a static
+reserve requirement: its own (`reserve_static_requirement[n] > 0`) or,
+without one, `reserve_static_default_ratio` of its demand in the step
+(`ratio > 0` and `demand[t, n] > 0`). Elsewhere both are zero
+(`add_reserve_constraints!` holds `requirement × share` at a node), so they
+are not created: a system that requires no static reserve has no variable
+and no row of it. `SparseAxisArray`s named `base` and `base_loss`.
+"""
+function static_reserve_variables(model, requirement::AbstractDict, ratio::Real,
+                                  demand::AbstractMatrix, n_node::Int, hours::Int,
+                                  base::AbstractString)
+    holds(n, t) = haskey(requirement, n) ? requirement[n] > 0 :
+        (ratio > 0 && demand[t, n] > 0)
+    # Columns in the order of a dense [node × hour] array (a step's nodes
+    # together): where every node requires the reserve, the model is the one
+    # that array gives
+    function create(name)
+        made = Dict{Tuple{Int,Int}, VariableRef}()
+        for t in 1:hours, n in 1:n_node
+            holds(n, t) || continue
+            made[(n, t)] = @variable(model, lower_bound = 0, base_name = "$(name)[$(n),$(t)]")
+        end
+        return JuMP.Containers.@container(
+            [n = 1:n_node, t = 1:hours; haskey(made, (n, t))], made[(n, t)])
+    end
+    return create(base), create("$(base)_loss")
+end
+
+"""
     dynamic_reserve_variables(model, requirement, n_node, hours, base) -> (held, loss)
 
 The dynamic reserve held `[n, t]` and its shortfall at the nodes with a
@@ -2072,8 +2105,8 @@ end
     node_hour_values(A, n_node, hours) -> Matrix{Float64}
 
 Values of a node × hour container as a dense matrix: a `SparseAxisArray`
-(`curtailment_variables`, `dynamic_reserve_variables`) has zeros where it has
-no variable.
+(`curtailment_variables`, `static_reserve_variables`,
+`dynamic_reserve_variables`) has zeros where it has no variable.
 """
 function node_hour_values(A, n_node::Int, hours::Int)
     A isa JuMP.Containers.SparseAxisArray || return value.(A)
@@ -2088,7 +2121,7 @@ end
     node_hour_term(A, n, t)
 
 The variable of a node × hour `SparseAxisArray` at `(n, t)`, or `0.0` where
-it has none (a node that cannot curtail or hold dynamic reserve), to add to
+it has none (a node that cannot curtail or requires no reserve), to add to
 an expression.
 """
 node_hour_term(A, n::Int, t::Int) = get(A.data, (n, t), 0.0)
@@ -2416,6 +2449,12 @@ system (`reserve_static[n,t] = σ[S,t] × requirement[n,t]`, likewise for the
 dynamic reserve), so a system shortfall is reported at every node in
 proportion to its requirement rather than at an arbitrary node.
 
+A reserve exists only where it is required: a node without a static
+requirement in a step (no requirement of its own, and a zero default ratio
+or no demand) has no static reserve variable or row there, as a node
+without a dynamic requirement has no dynamic reserve. A system that requires
+neither in a step has no share and no headroom row for it.
+
 In the master (`capacity_override`), a generator's headroom is its capacity
 in service × availability − output, as in the dispatch. `extra_headroom(b, t)`
 adds the headroom and dynamic capability of further units at bus `b`
@@ -2423,7 +2462,8 @@ adds the headroom and dynamic capability of further units at bus `b`
 tuple `(headroom, dynamic)` of expressions, or `nothing`.
 
 Returns `Dict((k, t) => (headroom constraint, dynamic constraint or nothing))`
-over system `k` of `reserve_node_groups(input)` and step `t`.
+over system `k` of `reserve_node_groups(input)` and step `t`, for the systems
+and steps that require a reserve.
 """
 function add_reserve_constraints!(model, vars::PowerSystemVariables, input;
     capacity_override::Union{Dict{Tuple{Int,Int}, Any}, Nothing} = nothing,
@@ -2470,10 +2510,17 @@ function add_reserve_constraints!(model, vars::PowerSystemVariables, input;
             req_static[ni] = haskey(input.reserve_static_requirement, ni) ?
                 input.reserve_static_requirement[ni] : input.reserve_static_default_ratio * max(node_demand, 0.0)
 
-            @constraint(model,
-                vars.reserve_static[ni, t] + vars.reserve_static_loss[ni, t] >= req_static[ni],
-                base_name = "reserve_static_$(ni)_$(t)"
-            )
+            # Static reserve exists only where the node requires it
+            # (`static_reserve_variables`): elsewhere it is zero
+            if haskey(vars.reserve_static.data, (ni, t))
+                @constraint(model,
+                    vars.reserve_static[ni, t] + vars.reserve_static_loss[ni, t] >= req_static[ni],
+                    base_name = "reserve_static_$(ni)_$(t)"
+                )
+            elseif req_static[ni] > 0
+                error("Static reserve is required at node $(ni), step $(t), where the " *
+                      "model has no variable for it (`static_reserve_variables`).")
+            end
             if req_dynamic[ni] > 0
                 @constraint(model,
                     vars.reserve_dynamic[ni, t] + vars.reserve_dynamic_loss[ni, t] >= req_dynamic[ni],
@@ -2483,15 +2530,23 @@ function add_reserve_constraints!(model, vars::PowerSystemVariables, input;
 
         # Per-system: the share of the requirement held, and the pooled headroom
         for (k, nodes) in enumerate(groups)
-            share = @variable(model, lower_bound = 0, upper_bound = 1,
-                              base_name = "reserve_static_share_s$(k)_t$(t)")
-            for ni in nodes
-                @constraint(model, vars.reserve_static[ni, t] == req_static[ni] * share,
-                    base_name = "reserve_static_held_$(ni)_$(t)")
+            static_nodes = [ni for ni in nodes if haskey(vars.reserve_static.data, (ni, t))]
+            has_dynamic = any(req_dynamic[ni] > 0 for ni in nodes)
+            # A system that requires no reserve in the step holds none: the
+            # headroom row would only say that its units stay within their
+            # capacity, which their own rows already do
+            isempty(static_nodes) && !has_dynamic && continue
+
+            if !isempty(static_nodes)
+                share = @variable(model, lower_bound = 0, upper_bound = 1,
+                                  base_name = "reserve_static_share_s$(k)_t$(t)")
+                for ni in static_nodes
+                    @constraint(model, vars.reserve_static[ni, t] == req_static[ni] * share,
+                        base_name = "reserve_static_held_$(ni)_$(t)")
+                end
             end
             # Dynamic reserve exists only at the nodes that require it
             # (`dynamic_reserve_variables`): elsewhere it is zero
-            has_dynamic = any(req_dynamic[ni] > 0 for ni in nodes)
             if has_dynamic
                 share_dynamic = @variable(model, lower_bound = 0, upper_bound = 1,
                                           base_name = "reserve_dynamic_share_s$(k)_t$(t)")
@@ -2506,7 +2561,7 @@ function add_reserve_constraints!(model, vars::PowerSystemVariables, input;
             available_reserve = AffExpr(0.0)
             held = AffExpr(0.0)
             for ni in nodes
-                add_to_expression!(held, vars.reserve_static[ni, t])
+                add_to_expression!(held, node_hour_term(vars.reserve_static, ni, t))
                 add_to_expression!(held, node_hour_term(vars.reserve_dynamic, ni, t))
                 for b in node_buses[ni]
                     for g in vars.gens_at_bus[b]
@@ -4127,9 +4182,9 @@ function extract_solution(model, vars::PowerSystemVariables, input::PowerSystemI
 
         v_angle = zeros(n_bus, hours)     # filled from the flows below
 
-        res_static_node = value.(vars.reserve_static)
+        res_static_node = node_hour_values(vars.reserve_static, n_node, hours)
         res_dynamic_node = node_hour_values(vars.reserve_dynamic, n_node, hours)
-        res_static_loss_node = value.(vars.reserve_static_loss)
+        res_static_loss_node = node_hour_values(vars.reserve_static_loss, n_node, hours)
         res_dynamic_loss_node = node_hour_values(vars.reserve_dynamic_loss, n_node, hours)
         res_static = zeros(n_bus, hours)
         res_dynamic = zeros(n_bus, hours)

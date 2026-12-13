@@ -326,9 +326,9 @@ Fields of `PowerSystemVariables` (`types.jl`):
 | `gen_shutdown` | — | Always `nothing` (field kept for compatibility; no shutdown variable is built) |
 | `bat_charge`, `bat_discharge`, `bat_soc` | battery, bus, time | `SparseAxisArray` |
 | `bat_spillage`, `soc_violation` | battery, bus, time | `nothing` when not needed |
-| `curtailment[n, t]` | node, time | `Array` |
+| `curtailment[n, t]` | node, time | `SparseAxisArray` over the nodes with a variable renewable (`curtailment_variables`) |
 | `load_shed[b, t]` | bus, time | `Array` |
-| `reserve_static`, `reserve_dynamic` (+ `_loss`) | node, time | `Array` |
+| `reserve_static`, `reserve_dynamic` (+ `_loss`) | node, time | `SparseAxisArray` where the node requires the reserve (`static_reserve_variables`, `dynamic_reserve_variables`); read them with `node_hour_term` and `node_hour_values` |
 | `re_target_shortfall` | — | One `VariableRef`, the MWh the window is short of its RE target; `nothing` without a target |
 | `power_flow_by_line[ℓ][t]` | branch, time | `Vector{Vector{VariableRef}}` (`nothing` without DC flows) |
 | `pair_lines[(i, j)]` | bus pair `i < j` | `Dict{Tuple{Int,Int}, Vector{Int}}`: indices into `power_flow_by_line` |
