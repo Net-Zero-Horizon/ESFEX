@@ -273,7 +273,7 @@ Investment variables are per technology and battery technology and per site, the
 | `cap_adequacy_y{y}_node{ni}` | CAP-1 | Firm capacity (firm share × risk coefficient: capacity credit for variable renewables, peak-period mean availability for other units; batteries at most min(power, usable energy / storage firm hours), CAP-5) + net peak imports + slack >= peak demand × reserve margin |
 | `bat_tech_firm_power_y{y}_bt{k}_n{n}` | CAP-5b | Firm power `bat_tech_firm_y{y}_bt{k}_n{n}` of battery technology `k` <= its power built and in service |
 | `bat_tech_firm_energy_y{y}_bt{k}_n{n}` | CAP-5b | Storage firm hours × firm power <= its usable energy built and in service |
-| `cap_import_max_y{y}_{m}_{n}` | CAP-3 | Peak import `cap_import_y{y}_{m}_{n}` <= transfer capacity between the nodes |
+| `cap_import_max_y{y}_{m}_{n}` | CAP-3 | Peak import `cap_import_y{y}_{m}_{n}` <= transfer capacity between the nodes: lines and transformers between their buses plus what is built |
 
 ### RE Targets
 

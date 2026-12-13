@@ -6350,6 +6350,65 @@ import Ipopt
             @test adjacency.obj ≈ through.obj rtol = 1e-9
         end
 
+        @testset "adequacy counts every branch between two nodes" begin
+            # The import limit of the adequacy rows was read from the
+            # adjacency matrix, which holds the lines only. A 100 MVA
+            # transformer between two nodes carried node 2's 50 MW in the
+            # plan's days and counted for nothing at its peak: the node paid
+            # the shortfall (peak × margin), or the plan built that much
+            # transfer capacity on a transformer with room to spare.
+            buses = [BusData(1, 1, 220.0, 50.0, "AC", "slack", "mixed", 1.0),
+                     BusData(2, 2, 110.0, 50.0, "AC", "PQ", "mixed", 1.0)]
+            gas = mkgen("Gas", "Non-renewable", "Gas", [200.0, 0.0], [10.0, 0.0],
+                        ones(H24, 2); nb = 2, H = H24)
+            trafo = TransformerData("T1", 1, 2, 220.0, 110.0, 100.0, 0.1, 0.0, 0.1, 1.0, 0.0)
+            direct(mw) = TransmissionLineData("L12", 1, 2, mw, 0.1, 0.0, 0.0, 100.0, 220.0, 1,
+                                            50.0, "AC")
+            link(mw) = [0.0 mw; mw 0.0]
+            net(; conn = zeros(2, 2), lines = TransmissionLineData[],
+                trafos = TransformerData[], tmax = [0.0, 0.0]) =
+                NetworkConfig(2, 2, buses, [1, 2], conn, zeros(2, 2),
+                    100.0, 0.4, 220.0, 0.6, 1, [100.0, 100.0], tmax,
+                    lines, trafos, ACDCConverterData[], FrequencyConverterData[], 0.1)
+            function plan(network)
+                inp = MasterProblemInput(
+                    years = [2025], network = network, generators = [gas],
+                    batteries = BatteryConfig[],
+                    base_demand = hcat(zeros(H24), fill(50.0, H24)),
+                    target_re_penetration = 0.0, initial_re_penetration = 0.0,
+                    representative_days_per_year = 1, min_day_separation = 1,
+                    transmission_loss_segments = 0, verbose = false)
+                model, mvars = master1(inp)
+                res = extract_master_solution(model, mvars, inp)
+                return (short = sum(value, values(mvars.slack_capacity)),
+                        built = get(res.transfer_investment[1], (1, 2), 0.0),
+                        limit = ESFEX.normalized_rhs(
+                            constraint_by_name(model, "cap_import_max_y1_1_2")),
+                        shed = sum(mvals(model, "op_y1_d1_ll"); init = 0.0))
+            end
+            # A transformer and no line
+            through = plan(net(trafos = [trafo]))
+            @test through.limit ≈ 100.0
+            @test through.short ≈ 0.0 atol = 1e-6
+            @test through.shed ≈ 0.0 atol = 1e-6
+            # The same pair as a corridor: nothing to build
+            corridor = plan(net(trafos = [trafo], tmax = [100.0, 100.0]))
+            @test corridor.limit ≈ 100.0
+            @test corridor.built ≈ 0.0 atol = 1e-6
+            @test corridor.short ≈ 0.0 atol = 1e-6
+            # A 30 MW line beside the transformer: both count
+            beside = net(conn = link(30.0), lines = [direct(30.0)], trafos = [trafo])
+            @test ESFEX.corridor_capacities(beside) == Dict((1, 2) => 130.0)
+            both = plan(beside)
+            @test both.limit ≈ 130.0
+            @test both.short ≈ 0.0 atol = 1e-6
+            # Lines alone, with line data or as the adjacency matrix: as before
+            @test plan(net(conn = link(100.0), lines = [direct(100.0)])).limit ≈ 100.0
+            @test plan(net(conn = link(100.0))).limit ≈ 100.0
+            # One bus: no pair
+            @test isempty(ESFEX.corridor_capacities(net1))
+        end
+
         @testset "build limits hold on the capacity in service" begin
             # Sets of builds in service together (a build retires at age
             # life_time); a set within the next one adds no row

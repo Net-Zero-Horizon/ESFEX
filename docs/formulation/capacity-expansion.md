@@ -467,7 +467,7 @@ Firm generation and storage capacity, plus net imports at the peak, must meet pe
 0 \leq f^{cap}_{y,m \to n} \leq \sum_{i \in m,\, j \in n} \left( C_{ij} + \sum_{y' \leq y} I^{tr}_{y',i,j} \right) \tag{CAP-3}
 \]
 
-\(f^{cap}_{y,m \to n}\) (`cap_import_y…`) is the peak-hour transfer from node \(m\) to node \(n\), bounded by the existing line capacity \(C_{ij}\) between their buses plus the cumulative transfer investment. A node can therefore rely on a neighbour's surplus instead of building locally; nodal peaks are treated as coincident, which is conservative, and line losses are ignored.
+\(f^{cap}_{y,m \to n}\) (`cap_import_y…`) is the peak-hour transfer from node \(m\) to node \(n\), bounded by the capacity \(C_{ij}\) of the existing branches between their buses plus the cumulative transfer investment. \(C_{ij}\) is the sum of the branches the master's days use between the two buses (`corridor_capacities`): the lines, or the links of the adjacency matrix when there is no line data, and the transformers. A node can therefore rely on a neighbour's surplus instead of building locally; nodal peaks are treated as coincident, which is conservative, and line losses are ignored.
 
 where the peak demand at node \(n\) in year \(y\) is:
 
