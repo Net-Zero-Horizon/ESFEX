@@ -2854,7 +2854,8 @@ the probability-weighted generation over the weighted demand. It carries a
 year's renewable generation to the next year's growth cap
 (`re_cap_prev_allowance`, the Benders copies); the RE share itself is
 renewable over total generation (`master_re_shares`). A system-year without
-demand gets 0. Nothing for a master without representative days.
+demand gets 0, and so does every one in a master without representative
+days, which has no operation.
 
 The ratio is an expression of the day variables, not a variable with a
 defining row: `demand × ratio == energy` put the year's demand (MWh, ~10⁷
@@ -2864,8 +2865,8 @@ coefficient range of the master (round 36). The placeholder variables
 """
 function define_re_share!(model::Model, vars::MasterProblemVariables,
                           input::MasterProblemInput)
-    record = get(model.ext, :master_re, nothing)
-    (record === nothing || isempty(record)) && return nothing
+    record = get(model.ext, :master_re,
+                 Dict{Tuple{Int,Int,Int}, Tuple{AffExpr, AffExpr, Float64}}())
     scenarios = get(model.ext, :master_scenarios, nothing)
     energy = Dict{Tuple{Int,Int}, AffExpr}()
     demand = Dict{Tuple{Int,Int}, Float64}()
@@ -6132,9 +6133,9 @@ annuity_costs(result::MasterProblemResult, num_years::Int) =
 Renewable and total generation (MWh/year) per (system, year) in the solved
 master, from its representative days (`model.ext[:master_re]`, kept by
 `add_re_target_constraints!`); the probability-weighted mean over the
-scenarios in a stochastic master. Without representative days (a master
-built without them, the Benders master) a system's year counts its ratio
-`re_energy_ratio` over a unit generation.
+scenarios in a stochastic master. Without representative days a system's
+year counts its ratio `re_energy_ratio` over a unit generation: the Benders
+master's variable, 0 in a master built without them.
 """
 function master_re_energy(model::Model, vars::MasterProblemVariables,
                           input::MasterProblemInput)

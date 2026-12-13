@@ -223,7 +223,7 @@ def test_shipments_arrive_after_the_transit_delay():
     """1 day per 100 km on a 100 km route: the first day's demand at the
     destination is unmet, later days are served by what was shipped."""
     short = _solve(_route(1.0),
-                   "[sum(value.(v[1:end, p])) for p in 1:3 "
+                   "[sum(ESFEX.node_hour_values(v, 2, 3)[:, p]) for p in 1:3 "
                    "for v in values(vars.ne_demand_shortfall_periodic)]")
     assert [float(x) for x in short] == pytest.approx([10.0, 0.0, 0.0], abs=1e-6)
 

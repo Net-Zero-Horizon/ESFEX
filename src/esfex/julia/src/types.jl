@@ -2357,9 +2357,14 @@ Container for primary energy decision variables organized by temporal scale.
 # Primary Period Scale (planning resolution: supply limits and shipments)
 - `fuel_supply_periodic`: Local fuel supply [fuel, node, period]
 - `fuel_excess_supply_periodic`: Supply above the period's limit (penalised) [fuel, node, period]
-- `fuel_transport_periodic`: Fuel shipped on each route [fuel, route, period]
+- `fuel_transport_periodic`: Fuel shipped on each route that carries it
+  [fuel, route, period]
 - `non_electric_consumption_periodic`: NE consumption [fuel, sector, node, period]
 - `ne_demand_shortfall_periodic`: Unmet NE demand [fuel, sector, node, period]
+
+The non-electric variables exist where the sector demands the fuel (node and
+period), a route flow on the routes that carry the fuel
+(`build_primary_energy_variables!`).
 
 # Hourly Operational Scale (the only fuel storage layer)
 - `fuel_storage_level_hourly`: Tank level [fuel, node, hour+1]
@@ -2384,8 +2389,8 @@ mutable struct PrimaryEnergyVariables
 
     # Primary period scale
     fuel_supply_periodic::Dict{String, Matrix{VariableRef}}  # fuel => [node, period]
-    fuel_transport_periodic::Dict{String, Matrix{VariableRef}}  # fuel => [route, period]
-    non_electric_consumption_periodic::Dict{Tuple{String, String}, Matrix{VariableRef}}  # (fuel, sector) => [node, period]
+    fuel_transport_periodic::Dict{String, JuMP.Containers.DenseAxisArray}  # fuel => [route, period]
+    non_electric_consumption_periodic::Dict{Tuple{String, String}, JuMP.Containers.SparseAxisArray}  # (fuel, sector) => [node, period]
     fuel_excess_supply_periodic::Dict{String, Matrix{VariableRef}}  # fuel => [node, period]
 
     # Hourly operational scale
@@ -2393,13 +2398,13 @@ mutable struct PrimaryEnergyVariables
     fuel_storage_in_hourly::Dict{String, Matrix{VariableRef}}  # fuel => [node, hour]
     fuel_storage_out_hourly::Dict{String, Matrix{VariableRef}}  # fuel => [node, hour]
     fuel_for_power_hourly::Dict{Int, Matrix{VariableRef}}  # gen_idx => [node, hour]
-    non_electric_consumption_hourly::Dict{Tuple{String, String}, Matrix{VariableRef}}  # (fuel, sector) => [node, hour]
+    non_electric_consumption_hourly::Dict{Tuple{String, String}, JuMP.Containers.SparseAxisArray}  # (fuel, sector) => [node, hour]
     fuel_loss_of_supply_hourly::Dict{String, Matrix{VariableRef}}  # fuel => [node, hour]
     primary_sector_emissions_hourly::Dict{String, Matrix{VariableRef}}  # fuel => [node, hour]
     total_primary_emissions_hourly::Matrix{VariableRef}  # [node, hour]
 
     # Unmet non-electric demand per sector
-    ne_demand_shortfall_periodic::Dict{Tuple{String, String}, Matrix{VariableRef}}  # (fuel, sector) => [node, period]
+    ne_demand_shortfall_periodic::Dict{Tuple{String, String}, JuMP.Containers.SparseAxisArray}  # (fuel, sector) => [node, period]
 
     # Shipments per step
     fuel_transport_step::Dict{String, Dict{Int, Vector{VariableRef}}}  # fuel => route => [step]
@@ -2466,12 +2471,14 @@ end
 
 Fuel infrastructure the master builds, per investment-period start year:
 `storage[y][fuel][node]` (fuel units), `transport[y][fuel][route]` (units/day,
-indexed like `pe.transport_routes`) and `electrolyzer[y][e][bus]` (MW).
+indexed like `pe.transport_routes`) and `electrolyzer[y][e][bus]` (MW). A
+node, route or bus has a variable where there is room to build
+(`master_fuel_keys`).
 """
 struct MasterFuelVariables
-    storage::Dict{Int, Dict{String, Vector{VariableRef}}}
-    transport::Dict{Int, Dict{String, Vector{VariableRef}}}
-    electrolyzer::Dict{Int, Dict{Int, Vector{VariableRef}}}
+    storage::Dict{Int, Dict{String, Dict{Int, VariableRef}}}
+    transport::Dict{Int, Dict{String, Dict{Int, VariableRef}}}
+    electrolyzer::Dict{Int, Dict{Int, Dict{Int, VariableRef}}}
 end
 # ── end M2 ───────────────────────────────────────────────────────────────────
 
