@@ -3194,7 +3194,6 @@ class MasterProblemAdapter:
         self._jl_model = None
         self._jl_vars = None
         self._jl_input = None
-        self._jl_targets = None
         self._jl_scenarios = None
         # Benders state (populated only when solver_method == "benders")
         self._benders_result = None
@@ -3772,7 +3771,7 @@ class MasterProblemAdapter:
             )
             custom = _custom_constraints_to_julia(inv_specs, jl) if inv_specs else None
             (self._jl_model, self._jl_vars,
-             self._jl_targets, self._jl_scenarios) = (
+             _, self._jl_scenarios) = (
                 ESFEX.create_stochastic_master_problem(
                     jl_stochastic_input, custom_constraints=custom)
             )
@@ -3782,7 +3781,7 @@ class MasterProblemAdapter:
             )
         else:
             if inv_specs:
-                self._jl_model, self._jl_vars, self._jl_targets = (
+                self._jl_model, self._jl_vars, _ = (
                     ESFEX.create_master_problem(
                         self._jl_input,
                         use_representative_days=use_representative_days,
@@ -3790,7 +3789,7 @@ class MasterProblemAdapter:
                     )
                 )
             else:
-                self._jl_model, self._jl_vars, self._jl_targets = (
+                self._jl_model, self._jl_vars, _ = (
                     ESFEX.create_master_problem(
                         self._jl_input,
                         use_representative_days=use_representative_days,
@@ -4003,7 +4002,7 @@ class MasterProblemAdapter:
         return out
 
     # The solved model the NPV iteration falls back on when a re-solve fails
-    _SOLVED_STATE = ("_jl_model", "_jl_vars", "_jl_input", "_jl_targets", "_jl_scenarios",
+    _SOLVED_STATE = ("_jl_model", "_jl_vars", "_jl_input", "_jl_scenarios",
                      "_benders_result", "_benders_solution", "solver_method",
                      "_benders_use_rep_days")
 
@@ -4697,13 +4696,6 @@ class MasterProblemAdapter:
             return float("nan")
 
         return float(jl.seval("objective_value")(self._jl_model))
-
-    def get_re_targets(self) -> Dict[int, float]:
-        """Get RE penetration targets by year index."""
-        if self._jl_targets is None:
-            return {}
-
-        return {int(k): float(v) for k, v in self._jl_targets.items()}
 
     def export_solution(self, filepath: str) -> None:
         """

@@ -446,6 +446,12 @@ Per-release notes are also published on the
 
 ### Removed
 
+- **`MasterProblemAdapter.get_re_targets()`.** The master keys its RE
+  targets by (system, year) and the method converted each key with `int()`:
+  it raised a `TypeError` on every built master, since the first release,
+  and nothing called it. The target each year's dispatch uses is in the
+  results file (`master_re_target`), and `esfex.runner.re_target_trajectory`
+  gives the master's path.
 - **The transfer margin.** `penalties.transfer_margin` (`TransferMargin`)
   priced a slack variable per bus pair and step that the dispatch created
   only for a network without line data, and that no constraint used: it
