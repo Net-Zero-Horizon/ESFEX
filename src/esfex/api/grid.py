@@ -629,8 +629,8 @@ def demand(project: GridProject, system: str, settings=None, *,
 def availability(project: GridProject, system: str, *, use_weather: bool = True,
                  progress: Progress = None) -> dict:
     """Write the availability profile of every generator of *system* under
-    the project's ``availability/`` (weather-based for wind and solar),
-    on the model clock, as the build step does."""
+    the project's ``availability/`` (weather-based for wind, solar and
+    hydro), on the model clock, as the build step does."""
     from esfex.plugins.availability_generator.grid_builder_hook import (
         generate_for_grid_build,
     )

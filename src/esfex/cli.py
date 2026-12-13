@@ -1502,7 +1502,8 @@ def grid_availability(
     project: Path = _PROJECT_OPT,
     system: str = _SYSTEM_OPT,
     no_weather: bool = typer.Option(
-        False, "--no-weather", help="Synthetic profiles only (no weather download)"),
+        False, "--no-weather",
+        help="No weather download: wind, solar and hydro get a flat annual factor"),
     json_out: bool = _JSON_OPT,
 ):
     """Write each generator's availability profile (step 2, on its own)."""

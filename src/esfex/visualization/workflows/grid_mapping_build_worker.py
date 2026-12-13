@@ -312,8 +312,8 @@ class GridBuildWorker(QThread):
                     island_lines.append(tr(
                         "grid_builder.report_availability_written",
                         count=len(written), path=out_dir))
-                # Wind/solar units with no real weather data are skipped (no
-                # fabricated flat profile); every other generator is written.
+                # Wind/solar/hydro units with no real weather data are skipped
+                # (no fabricated flat profile); every other generator is written.
                 n_skipped = len(model.state.generators) - len(written)
                 if n_skipped > 0:
                     island_lines.append(tr(
