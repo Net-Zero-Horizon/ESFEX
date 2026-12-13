@@ -2957,10 +2957,17 @@ over the critical period, min(power, usable energy / H) with H =
 a long low-renewable night at full power.
 
 Imports between two nodes are limited to the transfer capacity between
-their buses (existing lines plus cumulative transfer investment), so a node
-may rely on a neighbour's surplus instead of building locally. Nodal peaks
-are taken as coincident (conservative). With a slack variable to allow
+their buses: the branches of the network the master's days use
+(`corridor_capacities`: lines, or the links of the adjacency matrix, and
+transformers) plus the cumulative transfer investment. A node may therefore
+rely on a neighbour's surplus instead of building locally. Nodal peaks are
+taken as coincident (conservative). With a slack variable to allow
 infeasibility at a penalty cost.
+
+The limit was read from the adjacency matrix, which holds the lines only: a
+transformer between buses of two nodes carried power in the plan's days and
+counted for nothing here, so the node behind it paid the shortfall or the
+plan built transfer capacity it did not need.
 """
 function add_capacity_adequacy_constraints!(
     model::Model,
@@ -2980,12 +2987,15 @@ function add_capacity_adequacy_constraints!(
 
     n_nodes = input.network.num_nodes
     b2n = input.network.bus_to_node
-    # Node pairs joined by existing lines or by a transfer-investment option
+    # MW of the existing branches between two buses, as in the master's days
+    branch_capacity = corridor_capacities(input.network)
+    existing(i, j) = get(branch_capacity, minmax(i, j), 0.0)
+    # Node pairs joined by existing branches or by a transfer-investment option
     node_pairs = Set{Tuple{Int,Int}}()
     for i in 1:n_buses, j in 1:n_buses
         m, n = b2n[i], b2n[j]
         m == n && continue
-        if input.network.connections[i, j] > 0 ||
+        if existing(i, j) > 0 ||
            any(haskey(inv, (i, j)) for inv in values(vars.transfer_investment))
             push!(node_pairs, (m, n))
         end
@@ -3129,7 +3139,7 @@ function add_capacity_adequacy_constraints!(
             cap = AffExpr(0.0)
             for i in 1:n_buses, j in 1:n_buses
                 (b2n[i] == m && b2n[j] == n) || continue
-                add_to_expression!(cap, input.network.connections[i, j])
+                add_to_expression!(cap, existing(i, j))
                 for y in 1:vars.years_per_inv_period:y_idx
                     if haskey(vars.transfer_investment, y) &&
                        haskey(vars.transfer_investment[y], (i, j))

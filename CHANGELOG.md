@@ -513,6 +513,16 @@ Per-release notes are also published on the
 
 ### Fixed
 
+- **Capacity adequacy counts a transformer between two nodes.** The
+  import limit of the master's adequacy rows was read from the adjacency
+  matrix, which holds the lines only, while the plan's days carry power
+  through lines and transformers. A node fed through a transformer from
+  another node paid the adequacy shortfall for load its days served in
+  full, or the plan built transfer capacity on a transformer with room to
+  spare. The limit is now the capacity of every branch between the two
+  nodes, the same network the days use. A network whose transformers all
+  join buses of one node, the usual case, plans as before.
+
 - **The constraint catalog and the master's diagnostic families listed rows
   that no longer exist.** `reserve_dynamic_zero_*` (also a family prefix of
   the binding-constraint report), `res_no_pump_*`, `res_no_spill_*`,

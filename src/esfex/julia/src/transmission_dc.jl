@@ -1714,6 +1714,25 @@ function add_dc_constraints!(model, transmission::TransmissionDC,
 end
 
 """
+    corridor_capacities(network) -> Dict{Tuple{Int, Int}, Float64}
+
+MW between each pair of buses `(i, j)`, `i < j`, that a branch joins: the sum
+of the branches of the network the models use (`TransmissionDC`), its lines
+(or the links of the adjacency matrix when there is no line data) and its
+transformers. A pair no branch joins has no entry.
+"""
+function corridor_capacities(network::NetworkConfig)
+    capacities = Dict{Tuple{Int, Int}, Float64}()
+    has_dc_network(network) || return capacities
+    transmission = TransmissionDC(network)
+    for (ℓ, (i, j)) in enumerate(transmission.lines)
+        pair = minmax(i, j)
+        capacities[pair] = get(capacities, pair, 0.0) + transmission.line_capacities[ℓ]
+    end
+    return capacities
+end
+
+"""
     corridor_build_shares(transmission, network) -> Vector{Float64}
 
 Share of the MW built on its corridor that each branch receives. A corridor
