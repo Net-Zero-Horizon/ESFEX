@@ -892,8 +892,8 @@ def master_year_builds(year_data: dict) -> dict[str, float]:
 def corridor_builds(investments: dict[str, float]) -> dict[tuple[int, int], float]:
     """MW per transmission corridor ``(i, j)``, ``i < j`` (0-based master
     buses), of one year's ``transfer_investment_{i}_{j}`` keys. The master
-    holds a corridor's two directions equal and its line capacity counts one
-    of them, so the corridor's value is the larger of the two."""
+    holds one value per corridor, keyed ``i < j``; a corridor given in both
+    orders (results of an earlier version) takes the larger of the two."""
     corridors: dict[tuple[int, int], float] = {}
     for key, value in investments.items():
         if not key.startswith("transfer_investment_"):
@@ -6218,8 +6218,8 @@ class Orchestrator:
     def _master_investments_by_node(self, investments: dict) -> dict:
         """*investments* (``{key: value}`` of the master) with each key's
         location index turned into its node, values of a node's buses summed
-        (``transfer_investment`` within one node dropped). Identity on a
-        node-level master."""
+        (``transfer_investment``: one key per pair of nodes, the lower node
+        first; within one node dropped). Identity on a node-level master."""
         out: dict = {}
         for key, value in investments.items():
             parts = str(key).split("_")
@@ -6228,7 +6228,7 @@ class Orchestrator:
                     i, j = self._master_index_node(int(parts[2])), self._master_index_node(int(parts[3]))
                     if i == j:
                         continue
-                    key = f"transfer_investment_{i}_{j}"
+                    key = f"transfer_investment_{min(i, j)}_{max(i, j)}"
                 elif key.startswith(("tech_investment_", "bat_tech_investment_",
                                      "reservoir_investment_")):
                     parts[-1] = str(self._master_index_node(int(parts[-1])))
@@ -6572,7 +6572,7 @@ class Orchestrator:
         gen_inv = np.zeros((len(tech_names), num_nodes))
         bat_inv_pow = np.zeros((len(bat_tech_names), num_nodes))
         bat_inv_cap = np.zeros((len(bat_tech_names), num_nodes))
-        trans_inv = {}  # {(from node, to node): MW}
+        trans_inv = {}  # {(node, node), lower first: MW}
         gen_ret_frac = np.zeros((len(gen_names), num_nodes))  # Retirement fraction
         bat_ret_frac = np.zeros((len(bat_names), num_nodes))  # Retirement fraction
 
@@ -6608,7 +6608,7 @@ class Orchestrator:
                 parts = key.split('_')
                 if len(parts) >= 4:
                     i_idx, j_idx = master_node(int(parts[2])), master_node(int(parts[3]))
-                    link = (i_idx, j_idx)
+                    link = (min(i_idx, j_idx), max(i_idx, j_idx))
                     trans_inv[link] = trans_inv.get(link, 0.0) + float(value)
 
             # Generator retirements from life extension data
@@ -6657,11 +6657,16 @@ class Orchestrator:
         bat_ret_mw = bat_ret_frac * bat_rated_pow
         bat_ret_mwh = bat_ret_frac * bat_rated_cap
 
-        # Aggregate transmission investment per node (outgoing capacity)
+        # Transmission investment at each node: the MW gained by the
+        # corridors that end there, so a corridor counts at both its nodes
         trans_per_node = np.zeros(num_nodes)
         for (i, j), power in trans_inv.items():
-            if power > 0.1 and 0 <= i < num_nodes and i != j:
-                trans_per_node[i] += power
+            if power > 0.1 and i != j:
+                for n in (i, j):
+                    if 0 <= n < num_nodes:
+                        trans_per_node[n] += power
+        trans_total = sum(power for (i, j), power in trans_inv.items()
+                          if power > 0.1 and i != j)
 
         has_gen_inv = np.any(gen_inv > 0.1)
         has_bat_inv = np.any(bat_inv_pow > 0.1) or np.any(bat_inv_cap > 0.1)
@@ -6777,7 +6782,7 @@ class Orchestrator:
 
             # Add transmission column if exists
             if has_trans_inv:
-                table.add_column("[yellow]Trans Out[/yellow] (MW)", justify="right")
+                table.add_column("[yellow]Trans[/yellow] (MW)", justify="right")
 
             # Add rows for each node
             for n in range(num_nodes):
@@ -6810,7 +6815,7 @@ class Orchestrator:
                 total_row.append(f"[bold]{np.sum(bat_inv_pow[b]):,.0f}[/bold]")
                 total_row.append(f"[bold]{np.sum(bat_inv_cap[b]):,.0f}[/bold]")
             if has_trans_inv:
-                total_row.append(f"[bold]{np.sum(trans_per_node):,.0f}[/bold]")
+                total_row.append(f"[bold]{trans_total:,.0f}[/bold]")
             table.add_row(*total_row)
 
             console.print(table)
@@ -6824,7 +6829,7 @@ class Orchestrator:
                     f"N{n}={bat_inv_pow[b, n]:,.0f}MW/{bat_inv_cap[b, n]:,.0f}MWh" for n in range(num_nodes)))
             for (i, j), power in sorted(trans_inv.items()):
                 if power > 0.1:
-                    logger.debug(f"TRANS_INV | {system_name} | {i}→{j}: {power:.0f} MW")
+                    logger.debug(f"TRANS_INV | {system_name} | {i}–{j}: {power:.0f} MW")
         else:
             console.print("[dim]No investments[/dim]")
 

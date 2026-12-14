@@ -1703,6 +1703,7 @@ def test_zone_capacity_reaches_the_demand(tmp_path):
     zn = orch._zone_mappings[0].virtual_node_idx
     built = r.investments.get(f"tech_investment_power_0_{zn}", 0.0)
     assert built > 0
-    assert r.investments.get(f"transfer_investment_{zn}_0", 0.0) == pytest.approx(built)
+    assert r.investments.get(f"transfer_investment_0_{zn}", 0.0) == pytest.approx(built)
+    assert f"transfer_investment_{zn}_0" not in r.investments
     assert float(np.asarray(r.load_shed_array).sum()) == pytest.approx(0.0, abs=1e-3)
     assert np.asarray(r.gen_output).sum(axis=(0, 2))[zn] > 0

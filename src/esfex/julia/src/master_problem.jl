@@ -1218,19 +1218,20 @@ function build_master_variables!(
                     for site in bat_tech_sites[bt]]
             end
 
-            # Transmission investment, only on corridors that exist as a line
-            # or transformer (a candidate corridor may start at 0 MW) and can
-            # gain something (`corridor_can_gain`). Capacity bought between
-            # buses with no branch never reaches the dispatch; on a pair
-            # joined by transformers only it raises their rating
+            # Transmission investment: one variable per corridor, keyed by
+            # its buses low→high, only on corridors that exist as a line or
+            # transformer (a candidate corridor may start at 0 MW) and can
+            # gain something (`corridor_invest_room`). Capacity bought
+            # between buses with no branch never reaches the dispatch; on a
+            # pair joined by transformers only it raises their rating
             # (`corridor_build_shares`).
             transfer_investment[y_idx] = Dict{Tuple{Int,Int}, VariableRef}()
             for i in 1:n_buses
-                for j in 1:n_buses
-                    corridor_can_gain(input, corridors, i, j) || continue
-                    # What the corridor may still gain (transfer_invest_room),
-                    # also the bound on its sum over the horizon
-                    max_inv = transfer_invest_room(input, i, j)
+                for j in (i + 1):n_buses
+                    # What the corridor may still gain, also the bound on
+                    # its sum over the horizon
+                    max_inv = corridor_invest_room(input, corridors, i, j)
+                    max_inv > 0 || continue
                     transfer_investment[y_idx][(i, j)] = @variable(model,
                         lower_bound = 0,
                         upper_bound = max_inv,
@@ -1508,17 +1509,16 @@ end
 """
     transfer_capacity_built(vars, from, to, year_idx) -> Union{Nothing, AffExpr}
 
-MW built on the corridor between buses `from` and `to` up to year
-`year_idx` (transmission builds do not retire), on the investment variable
-`corridor_investment` picks; `nothing` when the corridor cannot be expanded.
+MW built on the corridor between buses `from` and `to`, in either order, up
+to year `year_idx` (transmission builds do not retire); `nothing` when the
+corridor cannot be expanded.
 """
 function transfer_capacity_built(vars::MasterProblemVariables, from::Int, to::Int,
                                  year_idx::Int)
     inv = get(vars.transfer_investment, 1, nothing)
     inv === nothing && return nothing
-    i, j = haskey(inv, (from, to)) ? (from, to) :
-           haskey(inv, (to, from)) ? (to, from) : (0, 0)
-    i == 0 && return nothing
+    i, j = minmax(from, to)
+    haskey(inv, (i, j)) || return nothing
     return capacity_in_service(vars, (:transfer, year_idx, i, j)) do
         cap = AffExpr(0.0)
         for y in 1:vars.years_per_inv_period:year_idx
@@ -1536,7 +1536,7 @@ end
 The most MW the corridor between buses `from` and `to` can have gained by
 year `year_idx`: the largest upper bound of its investment variables at the
 investment-period starts, each the corridor's whole room, which also bounds
-their sum (`transfer_invest_room`, `add_investment_constraints!`); `Inf` if
+their sum (`corridor_invest_room`, `add_investment_constraints!`); `Inf` if
 one has none, 0 without any. It bounds the last loss segment of the
 corridor's lines (`add_dc_constraints!`).
 """
@@ -1546,7 +1546,7 @@ function transfer_expansion_max(vars::MasterProblemVariables, from::Int, to::Int
     for y in 1:vars.years_per_inv_period:year_idx
         inv = get(vars.transfer_investment, y, nothing)
         inv === nothing && continue
-        v = get(inv, (from, to), get(inv, (to, from), nothing))
+        v = corridor_investment(inv, from, to)
         v === nothing && continue
         room = max(room, has_upper_bound(v) ? max(upper_bound(v), 0.0) : Inf)
     end
@@ -1556,11 +1556,10 @@ end
 """
     transfer_invest_room(input, i, j) -> Float64
 
-MW the corridor from bus `i` to bus `j` may gain over the master's horizon:
-`transference_invest_max` of bus `i` (the two directions of a corridor are
-held equal, so the smaller of its two ends binds), less what it gained in
-earlier years of a myopic run (`transfer_built`), at least 0. Lines do not
-retire, so this bounds the sum of its investments (`cumul_trans_*`).
+MW the end at bus `i` lets the corridor between buses `i` and `j` gain over
+the master's horizon: `transference_invest_max` of bus `i`, less what the
+corridor gained in earlier years of a myopic run (`transfer_built`), at
+least 0.
 """
 function transfer_invest_room(input::MasterProblemInput, i::Int, j::Int)::Float64
     built = get(input.transfer_built, (i, j), get(input.transfer_built, (j, i), 0.0))
@@ -1568,25 +1567,24 @@ function transfer_invest_room(input::MasterProblemInput, i::Int, j::Int)::Float6
 end
 
 """
-    corridor_can_gain(input, corridors, i, j) -> Bool
+    corridor_invest_room(input, corridors, i, j) -> Float64
 
-Whether the master holds an investment variable for the corridor from bus
-`i` to bus `j`. The direction is an investment option when the two buses are
-joined by a branch or a candidate corridor (`corridors`, both directions of
-each) and it has a line already or its first bus `i` allows investment (a
-candidate from a development zone allows it at the zone's end only). Its
-variable exists only where it can be non-zero: with room left in this
-direction (`transfer_invest_room`) and, when the opposite direction is an
-option too, in that one as well, since the two are held equal (TXN-1) and
-the smaller room binds. A pair of buses with a line and no room had its two
-variables fixed at 0, each with a capacity state, its definition row, a
-symmetry row and a cumulative limit.
+MW the corridor between buses `i` and `j` may gain over the master's
+horizon; the master holds an investment variable for it only when this is
+positive. An end takes part when the two buses are joined by a branch or a
+candidate corridor (`corridors`, both orders of each pair) and the corridor
+has a line already or that end's bus allows investment (a candidate from a
+development zone allows it at the zone's end only). The corridor's room is
+the smallest `transfer_invest_room` of the ends that take part, 0 when none
+does: a pair of buses with a line and no room at one end has no variable.
+Lines do not retire, so the room bounds the sum of the corridor's
+investments (`cumul_trans_*`).
 """
-function corridor_can_gain(input::MasterProblemInput, corridors, i::Int, j::Int)::Bool
-    option(a, b) = a != b && (a, b) in corridors &&
+function corridor_invest_room(input::MasterProblemInput, corridors, i::Int, j::Int)::Float64
+    takes_part(a, b) = a != b && (a, b) in corridors &&
         (input.network.connections[a, b] > 0 || input.network.transference_invest_max[a] > 0)
-    option(i, j) && transfer_invest_room(input, i, j) > 0 || return false
-    return !option(j, i) || transfer_invest_room(input, j, i) > 0
+    rooms = [transfer_invest_room(input, a, b) for (a, b) in ((i, j), (j, i)) if takes_part(a, b)]
+    return isempty(rooms) ? 0.0 : minimum(rooms)
 end
 
 """
@@ -1976,7 +1974,7 @@ function add_investment_constraints!(
 
     # Transmission cumulative investment limit per corridor: lines do not
     # retire, so what a corridor gains over the horizon stays within its
-    # room (transfer_invest_room), the bound of each period's variable
+    # room (corridor_invest_room), the bound of each period's variable
     trans_keys = Set{Tuple{Int,Int}}()
     for y in 1:ypp:num_years
         union!(trans_keys, keys(get(vars.transfer_investment, y, Dict{Tuple{Int,Int}, VariableRef}())))
@@ -1985,7 +1983,7 @@ function add_investment_constraints!(
         inv = [vars.transfer_investment[y][(i, j)] for y in 1:ypp:num_years
                if haskey(get(vars.transfer_investment, y, Dict{Tuple{Int,Int}, VariableRef}()), (i, j))]
         length(inv) > 1 || continue
-        @constraint(model, sum(inv) <= transfer_invest_room(input, i, j),
+        @constraint(model, sum(inv) <= upper_bound(first(inv)),
             base_name = "cumul_trans_$(i)_$(j)")
     end
 
@@ -2002,65 +2000,21 @@ end
 """
     corridor_investment(inv, from, to)
 
-Investment variable (or value) of the corridor between buses `from` and `to`,
-whichever way round it is keyed: lines are stored low→high, while a variable
-exists only where its first bus allows investment (e.g. zone→grid).
-Returns `nothing` when the corridor has no investment option.
+Investment variable (or value) of the corridor between buses `from` and
+`to`, in either order: a corridor has one, keyed low→high. Returns `nothing`
+when the corridor has no investment option.
 """
-function corridor_investment(inv::AbstractDict, from::Int, to::Int)
-    haskey(inv, (from, to)) && return inv[(from, to)]
-    return get(inv, (to, from), nothing)
-end
+corridor_investment(inv::AbstractDict, from::Int, to::Int) = get(inv, minmax(from, to), nothing)
 
 """
     corridor_cost_terms(inv, costs)
 
-`(variable, cost per MW)` once per corridor. When both directions of a
-corridor exist they are held equal (TXN-1), so only the low→high one is
-charged. A corridor costs the higher of its two ends' `costs` (an end left
-at 0 does not make the line cheaper), also when only one direction exists,
-as for a development zone's interconnection.
+`(variable, cost per MW)` of each corridor. A corridor costs the higher of
+its two ends' `costs`: an end left at 0, as the grid's end of a development
+zone's interconnection, does not make the line cheaper.
 """
 function corridor_cost_terms(inv::AbstractDict, costs::AbstractVector)
-    terms = Tuple{Any, Float64}[]
-    for ((i, j), var) in inv
-        haskey(inv, (j, i)) && j < i && continue
-        push!(terms, (var, max(costs[i], costs[j])))
-    end
-    return terms
-end
-
-"""
-    add_transmission_symmetry_constraints!(model, vars, input)
-
-Add symmetry constraints for transmission investment.
-Ensures transfer_investment[i,j] == transfer_investment[j,i].
-"""
-function add_transmission_symmetry_constraints!(
-    model::Model,
-    vars::MasterProblemVariables,
-    input::MasterProblemInput
-)
-    num_years = length(input.years)
-    n_buses = input.network.num_buses
-    ypp = vars.years_per_inv_period
-
-    # Only add at investment period starts (same variables within period)
-    for y_idx in 1:ypp:num_years
-        for i in 1:n_buses
-            for j in (i+1):n_buses
-                # Only add constraint if both directions exist
-                if haskey(vars.transfer_investment[y_idx], (i, j)) &&
-                   haskey(vars.transfer_investment[y_idx], (j, i))
-                    @constraint(model,
-                        vars.transfer_investment[y_idx][(i, j)] ==
-                        vars.transfer_investment[y_idx][(j, i)],
-                        base_name = "trans_sym_$(i)_$(j)_y$(y_idx)"
-                    )
-                end
-            end
-        end
-    end
+    return Tuple{Any, Float64}[(var, max(costs[i], costs[j])) for ((i, j), var) in inv]
 end
 
 """
@@ -3017,7 +2971,7 @@ function add_capacity_adequacy_constraints!(
         m, n = b2n[i], b2n[j]
         m == n && continue
         if existing(i, j) > 0 ||
-           any(haskey(inv, (i, j)) for inv in values(vars.transfer_investment))
+           any(corridor_investment(inv, i, j) !== nothing for inv in values(vars.transfer_investment))
             push!(node_pairs, (m, n))
         end
     end
@@ -3162,10 +3116,9 @@ function add_capacity_adequacy_constraints!(
                 (b2n[i] == m && b2n[j] == n) || continue
                 add_to_expression!(cap, existing(i, j))
                 for y in 1:vars.years_per_inv_period:y_idx
-                    if haskey(vars.transfer_investment, y) &&
-                       haskey(vars.transfer_investment[y], (i, j))
-                        add_to_expression!(cap, vars.transfer_investment[y][(i, j)])
-                    end
+                    haskey(vars.transfer_investment, y) || continue
+                    built = corridor_investment(vars.transfer_investment[y], i, j)
+                    built === nothing || add_to_expression!(cap, built)
                 end
             end
             imports[(m, n)] = @variable(model, lower_bound = 0,
@@ -5836,7 +5789,6 @@ function create_master_problem(
     # Retirement cascade constraints - ensures once retired, stays retired
     add_retirement_cascade_constraints!(model, vars, input)
     add_capacity_adequacy_constraints!(model, vars, input)
-    add_transmission_symmetry_constraints!(model, vars, input)
 
     # CRITICAL: Add representative days / TSAM periods validation
     # This links investment decisions to operational feasibility and RE targets

@@ -830,7 +830,6 @@ function create_benders_master(
     add_budget_constraints!(model, vars, input)
     add_retirement_cascade_constraints!(model, vars, input)
     add_capacity_adequacy_constraints!(model, vars, input)
-    add_transmission_symmetry_constraints!(model, vars, input)
 
     # NOTE: NO add_representative_days_validation! — this is the decomposed
     # part; the RE target, growth cap and CO2 budget are in the subproblems

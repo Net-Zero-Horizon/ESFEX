@@ -374,7 +374,7 @@ Congestion interpretation:
 
 ### Transmission Investment
 
-The master problem expands a corridor when the value of delivering cheaper energy exceeds the expansion cost. Its decisions are stored as attributes `investment_transfer_investment_<i>_<j>` (MW, node indices from 0) of each year's group:
+The master problem expands a corridor when the value of delivering cheaper energy exceeds the expansion cost. Its decisions are stored as attributes `investment_transfer_investment_<i>_<j>` (MW, node indices from 0, one per corridor with `i < j`) of each year's group:
 
 ```python
 with h5py.File(h5_path, "r") as f:

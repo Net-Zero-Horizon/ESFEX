@@ -261,12 +261,6 @@ Investment variables are per technology and battery technology and per site, the
 |---------------|--------|-------------|
 | `budget_y{y}` | BUD-1 | Technology, battery-technology, transmission (once per corridor, at `max(c_i, c_j)`) and reservoir investment <= budget + slack, per period start |
 
-### Transmission
-
-| Label Pattern | Family | Description |
-|---------------|--------|-------------|
-| `trans_sym_{i}_{j}_y{y}` | TXN-1 | Symmetric investment when both directions of a corridor have a variable (a corridor that cannot gain anything has none) |
-
 ### Capacity Adequacy
 
 | Label Pattern | Family | Description |
@@ -363,7 +357,6 @@ After each master solve the rows are grouped into these families for the binding
 | `fuel_transport` | Fuel transport capacity | `pp_transport_cap*` | PE-2 | operation | $/unit |
 | `fuel_tank` | Fuel tank capacity | `hr_storage_max*` | PE-5 | operation | $/unit |
 | `capacity_state` | Capacity state definitions | `def_*` | CUM-5 | structural | $/MW |
-| `transmission_symmetry` | Transmission symmetry | `trans_sym*` | TXN-1 | structural | $/MW |
 | `storage_soc` | Storage SOC (initial, dynamics, cyclic) | `bt_soc_init*`, `bt_soc_dyn*`, `bt_soc_cyc*` | OP-2b | structural | $/MWh |
 | `storage_zero` | Storage fixed to 0 | `bt_soc_zero*`, `bt_dis_zero*`, `bt_ch_zero*` | OP-2c | structural | $/unit |
 | `battery_soc` | Battery SOC links | `bat_soc*` | BAT-M | structural | $/MWh |
@@ -394,7 +387,7 @@ The slack families of the same report (`slacks` dataset): `budget` (`slack_budge
 | `tech_cap_t{t}_n{n}_ts{ts}`, `tech_seg_cap_t{t}_n{n}_k{k}_ts{ts}` | BEN-CAP | Subproblem: technology output and offer-curve segments at the fixed capacity; their duals form the cut's technology gradient |
 | `copy_{kind}_{name}_{index} == value`, `fuel_cap_* == value` | BEN-COPY | Subproblem: a master quantity (converter, line, reservoir or fuel capacity built, life extension, an RE share) fixed to the master's value; the dual is its cut gradient |
 
-The Benders master contains TECH, BUD, RET-2, CAP, TXN and the operating bound (BEN-BOUND), and nothing else: no constraint of its own links investment to the renewable energy, the CO2 budget or storage. Each year's subproblem is one LP with all its representative days and the year's annual constraints.
+The Benders master contains TECH, BUD, RET-2, CAP and the operating bound (BEN-BOUND), and nothing else: no constraint of its own links investment to the renewable energy, the CO2 budget or storage. Each year's subproblem is one LP with all its representative days and the year's annual constraints.
 
 ---
 

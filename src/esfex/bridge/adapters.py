@@ -4393,10 +4393,10 @@ class MasterProblemAdapter:
                         key = f"bat_tech_investment_capacity_{bt_py}_{n}"
                         solution[year]['bat_tech_capacity_investment'][key] = value
 
-            # Transmission investments: Julia 1-indexed → Python 0-indexed keys
+            # Transmission investments: one value per corridor, Julia
+            # 1-indexed → Python 0-indexed keys, the lower bus first
             for key, val in jl_result.transfer_investment[y_idx].items():
-                i_py = bus_of(int(key[0]) - 1)  # Convert to 0-indexed
-                j_py = bus_of(int(key[1]) - 1)
+                i_py, j_py = sorted((bus_of(int(key[0]) - 1), bus_of(int(key[1]) - 1)))
                 value = float(val)
                 if value > 1e-6:
                     trans_key = f"transfer_investment_{i_py}_{j_py}"

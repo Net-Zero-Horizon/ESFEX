@@ -280,7 +280,7 @@ Investment and retirement decisions of the master problem for this year are stor
 | `investment_tech_investment_power_{t}_{n}` | New capacity of technology `t` at node `n` (MW) |
 | `investment_bat_tech_investment_power_{bt}_{n}` | New power of battery technology `bt` at node `n` (MW) |
 | `investment_bat_tech_investment_capacity_{bt}_{n}` | New energy of battery technology `bt` at node `n` (MWh) |
-| `investment_transfer_investment_{i}_{j}` | New transmission capacity from node `i` to node `j` (MW) |
+| `investment_transfer_investment_{i}_{j}` | New transmission capacity between nodes `i` and `j` (MW); one key per pair of nodes, `i < j` |
 | `investment_reservoir_investment_{g}_{n}` | Reservoir capacity added to generator `g` at node `n` (MWh) |
 | `investment_converter_investment_acdc_{c}` | Capacity added to AC/DC converter `c` (MW) |
 | `investment_converter_investment_freq_{c}` | Capacity added to frequency converter `c` (MW) |
@@ -892,7 +892,7 @@ When near-optimal alternative generation is enabled (`master_problem.mga.enabled
 | `tech_investment` | (years, technologies, nodes) | float64 | MW | New capacity per technology (order of `system_configuration/technologies/`) |
 | `bat_tech_power_investment` | (years, battery_technologies, nodes) | float64 | MW | New battery power per battery technology |
 | `bat_tech_capacity_investment` | (years, battery_technologies, nodes) | float64 | MWh | New battery energy per battery technology |
-| `transfer_investment` | (n, 4) | float64 | MW | One row `[year, i, j, value]` per transmission investment; absent when there are none |
+| `transfer_investment` | (n, 4) | float64 | MW | One row `[year, i, j, value]` per pair of nodes `i < j` that gains capacity in the year; absent when there are none |
 | `cumulative_gen_capacity` | (years, generators, nodes) | float64 | MW | Cumulative capacity per generator (with degradation/retirement) |
 | `re_penetration` | (years,) | float64 | fraction | RE penetration ratio per year |
 

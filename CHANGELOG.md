@@ -84,6 +84,36 @@ Per-release notes are also published on the
 
 ### Changed
 
+- **A transmission corridor has one investment variable in the master.**
+  It had one per direction, held equal by a symmetry row (`trans_sym_*`,
+  TXN-1), each with its own capacity state, definition row and cumulative
+  limit. One variable now stands for the corridor, keyed by its two buses
+  with the lower first, as a line has one capacity in PyPSA; its room is
+  the smallest `transference_invest_max` of the ends that allow investment
+  (`corridor_invest_room`). The plan and its cost do not change. What does:
+  - Results: the `transfer_investment` dataset holds one row per pair of
+    nodes and the `investment_transfer_investment_{i}_{j}` attributes one
+    key per pair, with `i < j`. A corridor with investment at both ends
+    was written twice, once per direction, and a development zone's
+    interconnection was keyed from the zone. A script that added the two
+    directions of a corridor counted its build twice and now reads it once.
+  - Custom constraints: `transfer_investment` names a corridor by its two
+    buses in either order, and with `all` on both buses counts each
+    corridor once (a corridor with investment at both ends counted twice).
+  - Capacity adequacy: what is built on a candidate corridor with
+    investment at one end only counts in both directions, as it carries
+    flow both ways (it counted from the investing end only).
+  - Log: the investment table shows a corridor's MW at both its nodes and
+    once in the total (the total counted it twice).
+  - MGA normalises a corridor's build by its room (it used
+    `transference_invest_max` of the first bus).
+  - The symmetry rows, `add_transmission_symmetry_constraints!` and the
+    `transmission_symmetry` family of the master's binding report are
+    gone; `corridor_can_gain` is now `corridor_invest_room`.
+
+  On a 136-bus system where every line may be expanded, over 26 years, the
+  second direction took 0.2 % of the master's variables and of its rows.
+
 - **Fuel and RE-share variables exist only where they can be non-zero.**
   The fuel block created a route flow for every fuel on every route, and a
   consumption and a shortfall of every fuel for every sector at every node;
@@ -540,7 +570,7 @@ Per-release notes are also published on the
   held equal, so the smaller one binds). Those variables were fixed at 0,
   each with a capacity state, its definition row, a symmetry row and a
   cumulative limit. They exist now only where they can be non-zero
-  (`corridor_can_gain`). No result changes. On a 136-bus system without
+  (`corridor_invest_room`). No result changes. On a 136-bus system without
   transmission investment this removes 0.4 % of the master's variables and
   0.3 % of its rows.
 

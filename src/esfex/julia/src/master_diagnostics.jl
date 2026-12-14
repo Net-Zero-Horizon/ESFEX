@@ -125,10 +125,8 @@ const CONSTRAINT_FAMILIES = sort!([
     CF("pp_transport_cap", "fuel_transport", "PE-2", "Fuel transport capacity", "\$/unit",
        "operation"),
     CF("hr_storage_max", "fuel_tank", "PE-5", "Fuel tank capacity", "\$/unit", "operation"),
-    # Structural: definitions, dynamics, symmetry (always tight)
+    # Structural: definitions and dynamics (always tight)
     CF("def_", "capacity_state", "CUM-5", "Capacity state definitions", "\$/MW", "structural"),
-    CF("trans_sym", "transmission_symmetry", "TXN-1", "Transmission symmetry", "\$/MW",
-       "structural"),
     CF("bt_soc_init", "storage_soc", "OP-2b", "Storage SOC (initial, dynamics, cyclic)",
        "\$/MWh", "structural"),
     CF("bt_soc_dyn", "storage_soc", "OP-2b", "Storage SOC (initial, dynamics, cyclic)",
