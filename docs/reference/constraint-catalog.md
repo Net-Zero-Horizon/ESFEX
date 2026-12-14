@@ -40,18 +40,18 @@ The objective applies per-segment marginal costs: `cost += marginal_cost_k * gse
 
 | Label Pattern | Family | Description |
 |---------------|--------|-------------|
-| `res_initial_g{g}_b{b}` | RES-1 | Initial level (`initial_level * capacity`, the previous window's level, or a TSAM boundary) |
-| `res_dynamics_g{g}_b{b}_t{t}` | RES-2 | Water balance over a step of `dt` hours: `level[t+1] = level[t]*(1-evap)^dt + dt*(inflow + cascade_in - output/eta_t + pump*eta_p - spillage)` |
-| `res_min_level_g{g}_b{b}_t{t}`, `res_max_level_g{g}_b{b}_t{t}` | RES-3 | Level bounds |
-| `res_pump_limit_g{g}_b{b}_t{t}` | RES-4 | Pump-back power limit, where the bus has pump capacity |
-| `res_end_lower_g{g}_b{b}`, `res_end_upper_g{g}_b{b}` | RES-6 | End level within `soc_end_tolerance` of the start level (a year solved as one window, a master day, the mid-term run; not a rolling window) |
-| `res_end_target_g{g}_b{b}` | RES-10 | Rolling window: end level at or above the level of the year's mid-term schedule; shortfall `res_end_short_g{g}_b{b}` priced at 10 % of VOLL per time step |
-| `res_end_seasonal_g{g}_b{b}` | RES-9 | End level equals the period's start level after evaporation plus its intra-period change (TSAM seasonal linking, TSAM-SOC1) |
-| `res_min_release_g{g}_b{b}_t{t}` | RES-7 | Minimum environmental flow: `output/eta_t + spillage >= min_release` |
-| `res_head_limit_g{g}_b{b}_t{t}` | RES-8 | Head-dependent power limit |
-| `reservoir_pump` subtracted from power balance | RES-PB | Pump as demand-side load |
+| `res_initial_g{g}_b{b}` | HYD-3 | Initial level (`initial_level * capacity`, the previous window's level, or a TSAM boundary) |
+| `res_dynamics_g{g}_b{b}_t{t}` | HYD-1 | Water balance over a step of `dt` hours: `level[t+1] = level[t]*(1-evap)^dt + dt*(inflow + cascade_in - output/eta_t + pump*eta_p - spillage)` |
+| `res_min_level_g{g}_b{b}_t{t}`, `res_max_level_g{g}_b{b}_t{t}` | HYD-2 | Level bounds |
+| `res_pump_limit_g{g}_b{b}_t{t}` | HYD-2 | Pump-back power limit, where the bus has pump capacity |
+| `res_end_lower_g{g}_b{b}`, `res_end_upper_g{g}_b{b}` | HYD-3 | End level within `soc_end_tolerance` of the start level (a year solved as one window, a master day, the mid-term run; not a rolling window) |
+| `res_end_target_g{g}_b{b}` | HYD-7 | Rolling window: end level at or above the level of the year's mid-term schedule; shortfall `res_end_short_g{g}_b{b}` priced at 10 % of VOLL per time step |
+| `res_end_seasonal_g{g}_b{b}` | HYD-3 | End level equals the period's start level after evaporation plus its intra-period change (TSAM seasonal linking, TSAM-SOC1) |
+| `res_min_release_g{g}_b{b}_t{t}` | HYD-4 | Minimum environmental flow: `output/eta_t + spillage >= min_release` |
+| `res_head_limit_g{g}_b{b}_t{t}` | HYD-6 | Head-dependent power limit |
+| `reservoir_pump` subtracted from power balance | HYD-1, PB-1 | Pump as demand-side load |
 
-A unit has a level variable only where it has a reservoir (`reservoir_capacity > 0`), a spillage variable only when `reservoir_spillage_allowed`, and a pump variable only where the bus has pump capacity. No row fixes them to 0 elsewhere.
+The HYD- numbers are the sections of [Reservoir Hydropower](../formulation/reservoir-hydro.md#3-constraints); RES- is the reserve (below). A unit has a level variable only where it has a reservoir (`reservoir_capacity > 0`), a spillage variable only when `reservoir_spillage_allowed`, and a pump variable only where the bus has pump capacity. No row fixes them to 0 elsewhere.
 
 ### Battery Constraints
 
@@ -350,8 +350,8 @@ After each master solve the rows are grouped into these families for the binding
 | `sector_load_shed_limit` | Sectoral load shed limit | `lol_sec_ub*` | OP-5 | operation | $/MW |
 | `storage_inter_day` | Storage inter-day level | `soc_inter*` | TSAM-CAP | operation | $/MWh |
 | `reservoir_inter_day` | Reservoir inter-day level | `reslvl_inter*` | TSAM-CAP | operation | $/MWh |
-| `reservoir_level` | Reservoir level bounds | `res_max_level*`, `res_min_level*` | RES-3 | operation | $/MWh |
-| `reservoir_min_release` | Reservoir minimum release | `res_min_release*` | RES-7 | operation | $/MW |
+| `reservoir_level` | Reservoir level bounds | `res_max_level*`, `res_min_level*` | HYD-2 | operation | $/MWh |
+| `reservoir_min_release` | Reservoir minimum release | `res_min_release*` | HYD-4 | operation | $/MW |
 | `fuel_coupling` | Fuel for power | `pe_coupling*` | PE-8 | operation | $/MWh |
 | `fuel_supply` | Fuel supply limit | `pp_max_supply*` | PE-1 | operation | $/unit |
 | `fuel_transport` | Fuel transport capacity | `pp_transport_cap*` | PE-2 | operation | $/unit |
@@ -364,7 +364,7 @@ After each master solve the rows are grouped into these families for the binding
 | `reserve_share` | Reserve held per node | `reserve_static_held*`, `reserve_dynamic_held*` | RES-1, RES-2b | structural | $/MW |
 | `kvl` | Kirchhoff's voltage law | `kvl*` | DC-2 | structural | $/unit |
 | `flow_zero` | Branch flow fixed to 0 | `flow_zero*` | DC-2z | structural | $/MW |
-| `reservoir_dynamics` | Reservoir water balance | `res_dynamics*` | RES-2 | structural | $/MWh |
+| `reservoir_dynamics` | Reservoir water balance | `res_dynamics*` | HYD-1 | structural | $/MWh |
 | `fuel_tank_balance` | Fuel tank balance | `hr_storage_balance*` | PE-4 | structural | $/unit |
 | `transmission_build_limit` | Transmission build limit | `cumul_trans*`; upper bound of `trans_inv*` | TECH-6 | build_limit | $/MW |
 | `life_extension_limit` | Life extension up to the rating | upper bound of `gen_life_ext*`, `bat_life_ext*` | RET-1 | build_limit | $/MW |

@@ -888,7 +888,7 @@ The runner logs the weighted mean of each profile on the periods over its annual
 
 Each period's cost, energy balance, CO2, RE target and curtailment count \(w_p\) times in the year; its storage must count as often. The master uses the superposition of inter- and intra-period states of Kotzur et al. [**[85]**](../reference/bibliography.md#ref85) for every existing battery (at a bus where it has energy in service that year) and every reservoir, per year (and per scenario of a stochastic master):
 
-**Intra-period state.** Period \(p\) keeps its own trajectory \(E^{(p)}_{t}\), \(t = 1 \ldots H+1\) (BAT-2, or the reservoir balance RES-1), from a free start level \(s_p \ge 0\) (`soc_start_*`, `reslvl_start_*`) to
+**Intra-period state.** Period \(p\) keeps its own trajectory \(E^{(p)}_{t}\), \(t = 1 \ldots H+1\) (BAT-2, or the reservoir balance HYD-1), from a free start level \(s_p \ge 0\) (`soc_start_*`, `reslvl_start_*`) to
 
 \[
 E^{(p)}_{H+1} = \rho_p \, s_p + \Delta_p \tag{TSAM-SOC1}
