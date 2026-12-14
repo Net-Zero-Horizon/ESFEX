@@ -642,6 +642,19 @@ Per-release notes are also published on the
   with two fuels has about a fifth fewer variables and rows. The CO2 the
   model prices, limits and reports is the power plants', as before.
 
+- **A run holds each sector's share of the demand, not a series per
+  sector.** With `sector_distribution` and `electric_demand`, the run held
+  each sector's demand as hours × nodes over the whole horizon, made by a
+  Python loop over every hour and node: on a 136-node system over 26 years
+  with 4 sectors, about 1 GB for the whole run and 31 s to build. The
+  shares are fixed in time, so each window now takes its sectors' demand
+  from its own net demand times the shares, and so does the reservoirs'
+  mid-term schedule: the same values, as the shares commute with the
+  averaging to the time step and with the rooftop scaling. The nodes of
+  development zones get sector columns too (with no demand), which the
+  run's series lacked. `create_sectoral_demand` multiplies by the shares
+  (`sector_shares`) instead of looping.
+
 - **A run holds the demand once.** The base demand, the EV demand and their
   total were three arrays of hours × nodes over the whole horizon, kept for
   the whole run. Without EVs the EV demand is zero and the total is the
