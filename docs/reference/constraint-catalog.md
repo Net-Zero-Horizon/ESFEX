@@ -265,7 +265,7 @@ Investment variables are per technology and battery technology and per site, the
 
 | Label Pattern | Family | Description |
 |---------------|--------|-------------|
-| `trans_sym_{i}_{j}_y{y}` | TXN-1 | Symmetric investment when both directions of a corridor have a variable |
+| `trans_sym_{i}_{j}_y{y}` | TXN-1 | Symmetric investment when both directions of a corridor have a variable (a corridor that cannot gain anything has none) |
 
 ### Capacity Adequacy
 

@@ -1219,24 +1219,23 @@ function build_master_variables!(
             end
 
             # Transmission investment, only on corridors that exist as a line
-            # or transformer (a candidate corridor may start at 0 MW). Capacity
-            # bought between buses with no branch never reaches the dispatch;
-            # on a pair joined by transformers only it raises their rating
+            # or transformer (a candidate corridor may start at 0 MW) and can
+            # gain something (`corridor_can_gain`). Capacity bought between
+            # buses with no branch never reaches the dispatch; on a pair
+            # joined by transformers only it raises their rating
             # (`corridor_build_shares`).
             transfer_investment[y_idx] = Dict{Tuple{Int,Int}, VariableRef}()
             for i in 1:n_buses
                 for j in 1:n_buses
-                    if i != j && (i, j) in corridors &&
-                       (input.network.connections[i, j] > 0 || input.network.transference_invest_max[i] > 0)
-                        # What the corridor may still gain (transfer_invest_room),
-                        # also the bound on its sum over the horizon
-                        max_inv = transfer_invest_room(input, i, j)
-                        transfer_investment[y_idx][(i, j)] = @variable(model,
-                            lower_bound = 0,
-                            upper_bound = max_inv,
-                            base_name = "trans_inv_y$(y_idx)_$(i)_$(j)"
-                        )
-                    end
+                    corridor_can_gain(input, corridors, i, j) || continue
+                    # What the corridor may still gain (transfer_invest_room),
+                    # also the bound on its sum over the horizon
+                    max_inv = transfer_invest_room(input, i, j)
+                    transfer_investment[y_idx][(i, j)] = @variable(model,
+                        lower_bound = 0,
+                        upper_bound = max_inv,
+                        base_name = "trans_inv_y$(y_idx)_$(i)_$(j)"
+                    )
                 end
             end
         end  # is_inv_period_start
@@ -1566,6 +1565,28 @@ retire, so this bounds the sum of its investments (`cumul_trans_*`).
 function transfer_invest_room(input::MasterProblemInput, i::Int, j::Int)::Float64
     built = get(input.transfer_built, (i, j), get(input.transfer_built, (j, i), 0.0))
     return max(input.network.transference_invest_max[i] - built, 0.0)
+end
+
+"""
+    corridor_can_gain(input, corridors, i, j) -> Bool
+
+Whether the master holds an investment variable for the corridor from bus
+`i` to bus `j`. The direction is an investment option when the two buses are
+joined by a branch or a candidate corridor (`corridors`, both directions of
+each) and it has a line already or its first bus `i` allows investment (a
+candidate from a development zone allows it at the zone's end only). Its
+variable exists only where it can be non-zero: with room left in this
+direction (`transfer_invest_room`) and, when the opposite direction is an
+option too, in that one as well, since the two are held equal (TXN-1) and
+the smaller room binds. A pair of buses with a line and no room had its two
+variables fixed at 0, each with a capacity state, its definition row, a
+symmetry row and a cumulative limit.
+"""
+function corridor_can_gain(input::MasterProblemInput, corridors, i::Int, j::Int)::Bool
+    option(a, b) = a != b && (a, b) in corridors &&
+        (input.network.connections[a, b] > 0 || input.network.transference_invest_max[a] > 0)
+    option(i, j) && transfer_invest_room(input, i, j) > 0 || return false
+    return !option(j, i) || transfer_invest_room(input, j, i) > 0
 end
 
 """
