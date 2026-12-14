@@ -496,7 +496,7 @@ with h5py.File("results/isla_juventud_15012026_1030.h5", "r") as f:
 | `tech_investment` | (years, techs, nodes) | MW | New technology power installed per year, tech and node |
 | `bat_tech_power_investment` | (years, bat_techs, nodes) | MW | New battery power per year, tech and node |
 | `bat_tech_capacity_investment` | (years, bat_techs, nodes) | MWh | New battery energy per year, tech and node |
-| `transfer_investment` | (n, 4) | MW | One row `[year, i, j, MW]` per transmission investment; absent when there are none |
+| `transfer_investment` | (n, 4) | MW | One row `[year, i, j, MW]` per pair of nodes `i < j` that gains capacity in the year; absent when there are none |
 | `cumulative_gen_capacity` | (years, generators, nodes) | MW | Total deployed capacity per generator over time (generator order in `/mga/generator_names`) |
 | `re_penetration` | (years,) | fraction | Annual RE-penetration trajectory |
 

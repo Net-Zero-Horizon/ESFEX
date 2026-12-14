@@ -497,8 +497,7 @@ with h5py.File(h5_path, "r") as f:
     total = 0.0
     for yr in years:
         attrs = f[f"detailed_results/year_{yr}_threshold_0"].attrs
-        mw = attrs.get("investment_transfer_investment_2_3", 0.0) + \
-             attrs.get("investment_transfer_investment_3_2", 0.0)
+        mw = attrs.get("investment_transfer_investment_2_3", 0.0)
         if mw > 0.1:
             print(f"  {yr}: +{mw:.1f} MW")
             total += mw

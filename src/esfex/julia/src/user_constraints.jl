@@ -150,7 +150,10 @@ Investment decision variables:
   * "bat_tech_power_investment"  [year, tech, bus]
   * "transfer_investment"        [year, from_bus, to_bus]
 Buses of the master network (one per node when the systems are merged). Use
-`-1` for year/tech/bus to sum over that axis. A technology is built per site
+`-1` for year/tech/bus to sum over that axis. A corridor has one investment
+variable, whichever order its two buses are given in; with one bus left at
+`-1` the term covers every corridor at the other, with both every corridor,
+each once. A technology is built per site
 (`candidate_sites`): its build at a bus is the bus's share of its site's
 build, 0 at a bus where it cannot be built.
 """
@@ -190,8 +193,9 @@ function resolve_term(vars::MasterProblemVariables, input, variable::String,
         for y in years
             haskey(nested, y) || continue
             for (pair, ref) in nested[y]
-                (from != -1 && pair[1] != from) && continue
-                (to != -1 && pair[2] != to) && continue
+                (from == -1 || from in pair) || continue
+                (to == -1 || to in pair) || continue
+                (from == to && from != -1) && continue
                 add_to_expression!(e, 1.0, ref)
             end
         end

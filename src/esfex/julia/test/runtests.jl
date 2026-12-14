@@ -3896,9 +3896,9 @@ import Ipopt
         end
 
         @testset "transmission corridor charged once, at its dearer end" begin
-            # Both directions of a corridor are held equal; each used to be
-            # charged its own end's cost, so a MW of line cost c_i + c_j.
-            inv = Dict((1, 2) => :a, (2, 1) => :b, (3, 1) => :zone, (2, 3) => :c)
+            # A corridor has one variable; each of its two directions used
+            # to be charged its own end's cost, so a MW of line cost c_i + c_j.
+            inv = Dict((1, 2) => :a, (1, 3) => :zone, (2, 3) => :c)
             costs = [0.0, 80.0, 30.0]   # bus 1 left at 0 (not set)
             terms = Dict(ESFEX.corridor_cost_terms(inv, costs))
             @test terms == Dict(:a => 80.0, :zone => 30.0, :c => 80.0)
@@ -6324,17 +6324,30 @@ import Ipopt
             @test value(v1.transfer_investment[1][(1, 2)]) ≈ 5.0 rtol = 1e-6
             @test ESFEX.transfer_invest_room(mk(transfer_built = Dict((2, 1) => 40.0)), 1, 2) == 0.0
 
-            # A corridor's variables exist only where they can be non-zero.
-            # A line with its room used up, or with none at one of its ends
-            # (the two directions are held equal, so the smaller room
-            # binds), had its two variables fixed at 0, each with a capacity
-            # state, its definition, a symmetry row and a cumulative limit.
+            # A corridor has one investment variable, keyed low→high: it
+            # had one per direction, held equal by a symmetry row, each with
+            # a capacity state, its definition and a cumulative limit. It
+            # exists only where it can be non-zero: not for a line with its
+            # room used up, or with none at one of its ends (the smaller
+            # room binds).
             corridor_names(model) = vcat(
                 [name(x) for x in all_variables(model)
                  if occursin(r"^(trans_inv|cap_trans)_", name(x))],
                 [name(c) for c in all_constraints(model; include_variable_in_set_constraints = false)
                  if occursin(r"^(def_cap_trans|trans_sym|cumul_trans)_", name(c))])
-            @test length(corridor_names(m)) == 6 + 6 + 6 + 3 + 2   # 3 years, 2 directions
+            @test sort(corridor_names(m)) == sort(vcat(
+                ["trans_inv_y$(y)_1_2" for y in 1:3], ["cap_trans_y$(y)_1_2" for y in 1:3],
+                ["def_cap_trans_y$(y)_1_2" for y in 1:3], ["cumul_trans_1_2"]))
+            @test all(y -> collect(keys(v.transfer_investment[y])) == [(1, 2)], 1:3)
+            # Named in either order, by the helpers and by a custom constraint
+            @test ESFEX.corridor_investment(v.transfer_investment[1], 2, 1) ===
+                  v.transfer_investment[1][(1, 2)]
+            @test ESFEX.transfer_capacity_built(v, 2, 1, 3) == ESFEX.transfer_capacity_built(v, 1, 2, 3)
+            term(idx) = ESFEX.resolve_term(v, mk(), "transfer_investment", idx, "c")
+            @test term([1, 2, 1]) == term([1, 1, 2]) == 1.0 * v.transfer_investment[1][(1, 2)]
+            @test term([1, -1, 2]) == term([1, 1, -1]) == term([1, 2, 1])
+            @test term([-1, -1, -1]) == sum(v.transfer_investment[y][(1, 2)] for y in 1:3)
+            @test term([1, 1, 1]) == AffExpr(0.0)
             one_end = NetworkConfig(2, 2, buses, [1, 2], [0 10.0; 10.0 0], zeros(2, 2),
                 100.0, 0.4, 220.0, 0.6, 1, [1.0e-4, 2.0e-4], [30.0, 0.0],
                 [line], TransformerData[], ACDCConverterData[], FrequencyConverterData[], 0.1)
@@ -6349,15 +6362,30 @@ import Ipopt
                 @test all(isempty, values(mv.transfer_investment))
                 @test objective_value(model) ≈ objective_value(m_none) rtol = 1e-9
             end
-            @test !ESFEX.corridor_can_gain(mk(network = one_end), Set([(1, 2), (2, 1)]), 1, 2)
-            @test ESFEX.corridor_can_gain(mk(), Set([(1, 2), (2, 1)]), 2, 1)
-            # A candidate from a zone: an option at the zone's end only
-            candidate = NetworkConfig(2, 2, buses, [1, 2], zeros(2, 2), zeros(2, 2),
-                100.0, 0.4, 220.0, 0.6, 1, [1.0e-4, 2.0e-4], [30.0, 0.0],
+            both = Set([(1, 2), (2, 1)])
+            @test ESFEX.corridor_invest_room(mk(network = one_end), both, 1, 2) == 0.0
+            @test ESFEX.corridor_invest_room(mk(), both, 2, 1) == 30.0
+            @test ESFEX.corridor_invest_room(mk(), Set{Tuple{Int,Int}}(), 1, 2) == 0.0
+            # A candidate from a zone: only the zone's end allows investment,
+            # and its room is the corridor's, whichever bus the zone is
+            candidate(room) = NetworkConfig(2, 2, buses, [1, 2], zeros(2, 2), zeros(2, 2),
+                100.0, 0.4, 220.0, 0.6, 1, [1.0e-4, 2.0e-4], room,
                 [TransmissionLineData("c", 1, 2, 0.0, 0.1, 0.0, 0.0, 100.0, 220.0, 1, 50.0, "AC")],
                 TransformerData[], ACDCConverterData[], FrequencyConverterData[], 0.1)
-            @test ESFEX.corridor_can_gain(mk(network = candidate), Set([(1, 2), (2, 1)]), 1, 2)
-            @test !ESFEX.corridor_can_gain(mk(network = candidate), Set([(1, 2), (2, 1)]), 2, 1)
+            for room in ([30.0, 0.0], [0.0, 30.0])
+                @test ESFEX.corridor_invest_room(mk(network = candidate(room)), both, 1, 2) == 30.0
+                @test ESFEX.corridor_invest_room(mk(network = candidate(room)), both, 2, 1) == 30.0
+                mc, vc = master1(mk(network = candidate(room)))
+                @test sum(value(vc.transfer_investment[y][(1, 2)]) for y in 1:3) ≈ 30.0 rtol = 1e-6
+                @test ESFEX.JuMP.upper_bound(vc.transfer_investment[1][(1, 2)]) == 30.0
+                # What is built counts for adequacy both ways, as it carries
+                # flow both ways (it counted from the investing end only)
+                for pair in ("1_2", "2_1")
+                    row = constraint_by_name(mc, "cap_import_max_y1_$(pair)")
+                    @test row !== nothing &&
+                          normalized_coefficient(row, vc.transfer_investment[1][(1, 2)]) == -1.0
+                end
+            end
         end
 
         @testset "a candidate corridor is a link until it is built" begin
@@ -9211,6 +9239,12 @@ import Ipopt
                 input = inp(days)
                 m1, v1, _ = create_master_problem(input)
                 m0, v0, _ = create_master_problem(input; capacity_states = false)
+                # The costs here are 1e-7 to 1e-4 per unit, the size of the
+                # solver's default dual tolerance (1e-7, absolute), which
+                # then leaves the two optima 5e-6 apart
+                for m in (m1, m0)
+                    ESFEX.JuMP.set_attribute(m, "dual_feasibility_tolerance", 1e-10)
+                end
                 optimize!(m1)
                 optimize!(m0)
                 @test string(termination_status(m1)) == "OPTIMAL"

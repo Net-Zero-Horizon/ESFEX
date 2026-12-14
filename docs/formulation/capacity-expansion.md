@@ -55,7 +55,7 @@ Investment variables exist only for period-start years \(y \in \mathcal{Y}^{inv}
 | \(I^{tech}_{y,k,n}\) | \([0, \bar{I}_{k,n}]\) | MW | Technology capacity investment at node \(n\) (its site) | `tech_investment[y][k][s]` (`tech_inv_y*_t*[n]`) |
 | \(I^{bat,P}_{y,k,n}\) | \([0, \bar{I}^{P}_{k,n}]\) | MW | Battery-technology power investment at node \(n\) | `bat_tech_power_investment[y][k][s]` |
 | \(I^{bat,E}_{y,k,n}\) | \([0, \bar{I}^{E}_{k,n}]\) | MWh | Battery-technology energy investment at node \(n\) | `bat_tech_capacity_investment[y][k][s]` |
-| \(I^{tr}_{y,i,j}\) | \([0, \bar{I}^{tr}_i]\) | MW | Transmission expansion on an existing corridor | `transfer_investment[y][(i,j)]` |
+| \(I^{tr}_{y,i,j}\) | \([0, \bar{I}^{tr}_{ij}]\) | MW | Transmission expansion of the corridor between buses \(i < j\), one variable per corridor | `transfer_investment[y][(i,j)]` |
 | \(I^{res}_{y,g,n}\) | \(\mathbb{R}_+\) | MWh | Reservoir storage investment (investment-period starts) | `reservoir_investment[y][g]` |
 
 #### Candidate sites
@@ -353,7 +353,7 @@ A build is age 0 in its build year. `bat_tech_power_built` and `bat_tech_energy_
 \bar{F}^{cum}_{y,\ell} = \bar{F}_{\ell} + \sigma_\ell \sum_{y' \in \mathcal{Y}^{inv},\, y' \leq y} I^{tr}_{y',\{i(\ell),j(\ell)\}} \tag{CUM-4}
 \]
 
-The corridor's investment counts once, in whichever direction the variable exists, and the lines of the corridor split it: \(\sigma_\ell\) is the line's capacity over the capacity of the corridor's lines, an equal share when they have none (two candidate lines of 0 MW). A transformer beside a line receives nothing; on a pair of buses joined by transformers only, they split the investment by rating. Two parallel lines therefore gain together what the corridor pays for, as in the dispatch. Transmission investment does not retire.
+The corridor has one investment variable, and the lines of the corridor split it: \(\sigma_\ell\) is the line's capacity over the capacity of the corridor's lines, an equal share when they have none (two candidate lines of 0 MW). A transformer beside a line receives nothing; on a pair of buses joined by transformers only, they split the investment by rating. Two parallel lines therefore gain together what the corridor pays for, as in the dispatch. Transmission investment does not retire.
 
 ### 6.5 Capacity State Variables
 
@@ -402,10 +402,10 @@ TECH-1 to TECH-3 hold per site, on the node's limit (`cumul_tech_t{k}_n{n}`, `cu
 
 **TECH-5: Reservoirs and converters** do not retire: each has a cap on the sum of its builds (`cumul_res_g*_b*`; `cumul_conv_*`).
 
-**TECH-6: Transmission limit** (`cumul_trans_{i}_{j}`). Lines do not retire, so what a corridor gains over the horizon is at most `transference_invest_max` of its bus \(i\) (the two directions are held equal, so the smaller end binds), less \(B_{ij}\), what earlier years of a myopic run built on it (`transfer_built`, `transfer_invest_room`):
+**TECH-6: Transmission limit** (`cumul_trans_{i}_{j}`). Lines do not retire, so what a corridor gains over the horizon is at most its room \(\bar{I}^{tr}_{ij}\): the smallest, over its ends \(e\) that take part in the limit (§7.3), of `transference_invest_max` of the end's bus less \(B_{ij}\), what earlier years of a myopic run built on the corridor (`transfer_built`, `corridor_invest_room`):
 
 \[
-\sum_{y \in \mathcal{Y}^{inv}} I^{tr}_{y,(i,j)} \leq \max\left(\bar{I}^{tr}_i - B_{ij},\, 0\right) \tag{TECH-6}
+\sum_{y \in \mathcal{Y}^{inv}} I^{tr}_{y,i,j} \leq \bar{I}^{tr}_{ij} = \min_{e} \max\left(\bar{I}^{tr}_e - B_{ij},\, 0\right) \tag{TECH-6}
 \]
 
 Each period's variable keeps the same bound. Earlier versions bounded only each period's investment, so a corridor could gain the limit in every year of the horizon.
@@ -433,24 +433,18 @@ With `budget_scope: total` the same row also holds the money the year spends on 
 
 One row per budget year, with the same slack and price. A build that lowers the year's fuel bill by more than its overnight cost then makes room in the budget, and one that does not uses it up. In a stochastic master the row holds the scenarios' operating costs weighted by their probabilities (each with its own multipliers). The default, `budget_scope: investment`, is BUD-1 alone. The Benders master has no operating cost: with `total`, the run solves the monolithic master instead (with a warning). The dispatch has its own, separate operating budget, `max_annual_operating_cost` ([COST-1](operational-dispatch.md#annual-operating-budget)).
 
-### 7.3 Transmission Symmetry (TXN)
+### 7.3 Transmission Corridors
 
 
-**Julia function**: `add_transmission_symmetry_constraints!(model, vars, input)`
+**Julia function**: `corridor_invest_room(input, corridors, i, j)`
 
-Transmission investment exists only on corridors that have a line or transformer between buses \(i\) and \(j\), possibly a candidate line of 0 MW such as a development zone's interconnection. A direction \((i,j)\) is an investment option where the corridor already has capacity or where bus \(i\) allows investment (`transference_invest_max[i] > 0`); a candidate from a development zone is an option at the zone's end only. \(I^{tr}_{y,i,j}\) is created only where it can be non-zero: with room left in its direction (TECH-6) and, when the opposite direction is an option too, in that one as well, since TXN-1 holds the two equal (`corridor_can_gain`). A line without room at one of its ends has no investment variable. Capacity bought between buses with no line or transformer could not reach the dispatch, so it is not offered. A line of 0 MW base capacity carries flow once capacity is built on it.
+Transmission investment exists only on corridors that have a line or transformer between buses \(i\) and \(j\), possibly a candidate line of 0 MW such as a development zone's interconnection. A corridor has one investment variable, \(I^{tr}_{y,i,j}\) with \(i < j\), as a line has one capacity: what is built serves both directions of flow. An end of the corridor takes part in its limit where the corridor already has capacity or where that end's bus allows investment (`transference_invest_max > 0`); a candidate from a development zone takes its limit from the zone's end only. The corridor's room \(\bar{I}^{tr}_{ij}\) is the smallest room of the ends that take part (TECH-6), and the variable is created only where it can be non-zero: a line without room at one of its ends has none. Capacity bought between buses with no line or transformer could not reach the dispatch, so it is not offered. A line of 0 MW base capacity carries flow once capacity is built on it.
 
 Every bus takes the `transference_invest_max` and `transference_invest_cost` of its node, so two buses of one node joined by a transformer are a corridor too. What is built on a pair joined by transformers only raises their limit, is charged at the buses' `transference_invest_cost` per MW like a line, and reaches the dispatch as `rated_power_mva` of the transformers (1 MVA per MW, split by rating). Leave `transference_invest_max` at 0 on a node whose transformers must keep their rating.
 
-Bidirectional transmission investment is symmetric:
+A line's capacity in year \(y\) is its base capacity plus its share \(\sigma_\ell\) of the cumulative investment on its corridor (CUM-4). The dispatch receives each corridor's investment split among its lines the same way.
 
-\[
-I^{tr}_{y,i,j} = I^{tr}_{y,j,i} \qquad \forall\, y,\; i < j \tag{TXN-1}
-\]
-
-A line's capacity in year \(y\) is its base capacity plus its share \(\sigma_\ell\) of the cumulative investment on its corridor (CUM-4), whichever direction the variable exists in. The dispatch receives each corridor's investment once, split among its lines the same way.
-
-Each corridor is charged once, at the higher of its two ends' `transference_invest_cost` per MW, \(\max(c_i, c_j)\), whether one or both directions exist. An end left at 0 (the default) does not make the line cheaper. A development zone's interconnection therefore costs the larger of the zone's interconnection cost and the connection node's `transference_invest_cost`.
+Each corridor is charged once, at the higher of its two ends' `transference_invest_cost` per MW, \(\max(c_i, c_j)\). An end left at 0 (the default) does not make the line cheaper. A development zone's interconnection therefore costs the larger of the zone's interconnection cost and the connection node's `transference_invest_cost`.
 
 ### 7.4 Capacity Adequacy (CAP)
 
@@ -1097,7 +1091,7 @@ where \(r_\omega = r \cdot m^{discount}_\omega\) is the scenario-adjusted discou
 
 Instead of one LP with all representative days embedded, Benders solves an investment-only master and one dispatch subproblem per year, holding all of that year's representative days, linked by optimality and feasibility cuts. It reaches the monolithic optimum: the master has exactly the investment constraints and costs of the monolithic master, and the subproblems exactly its representative-day operation and annual constraints.
 
-**Master** (`create_benders_master`): the variables and constraints of §3 and §7 (TECH, BUD, RET, CAP, TXN) without representative days, plus one recourse variable \(\theta_{y} \geq 0\) per year (`theta_y{y}`, in the cost units of the input, M\$ from the bridge) that estimates that year's operating cost:
+**Master** (`create_benders_master`): the variables and constraints of §3 and §7 (TECH, BUD, RET, CAP) without representative days, plus one recourse variable \(\theta_{y} \geq 0\) per year (`theta_y{y}`, in the cost units of the input, M\$ from the bridge) that estimates that year's operating cost:
 
 \[
 \min \; C^{inv} + \sum_{y} \frac{C^{asset}_y + \theta_{y}}{(1+r)^{y-1}} + C^{slack} \tag{BEN-1}
@@ -1155,7 +1149,7 @@ After optimization, the following quantities are extracted into a `MasterProblem
 |--------|-------------|
 | `tech_investment[y][k]` | Technology investment per period-start year and bus (MW): each site's build on its buses by their shares (§3.1) |
 | `bat_tech_power_investment[y][k]`, `bat_tech_capacity_investment[y][k]` | Battery-technology investment per bus (MW, MWh), laid out the same way |
-| `transfer_investment[y][(i,j)]` | Transmission investment (MW) |
+| `transfer_investment[y][(i,j)]` | Transmission investment of the corridor between buses `i < j` (MW) |
 | `gen_life_extension[y][g]`, `bat_life_extension[y][b]` | Per node, the share of the existing unit in service: 1 within its original `life_time`; past it, the MW kept by life extension over the most it could keep (the degraded rated power; the degraded discharge power for a battery), 0 when it retires. A share, not MW: the capacity is in the cumulative capacities below. The retirement reports (`retirement_gen_{g}` in the HDF5 file, the log tables) are 1 − this share |
 | `cumulative_gen_capacity`, `cumulative_bat_capacity`, `cumulative_bat_power` | Capacity of existing units per year (CUM-1, CUM-2) |
 | `cumulative_tech_capacity`, `cumulative_bat_tech_power`, `cumulative_bat_tech_capacity` | Cumulative technology capacity per year (CUM-1b, CUM-3) |
@@ -1199,7 +1193,6 @@ create_master_problem(input)
   |-- add_budget_constraints!()                   # BUD-1 (BUD-2 after the days with budget_scope: total)
   |-- add_retirement_cascade_constraints!()       # RET-2
   |-- add_capacity_adequacy_constraints!()        # CAP-1, CAP-3
-  |-- add_transmission_symmetry_constraints!()    # TXN-1
   |-- add_representative_days_validation!()       # Sec. 8 (or add_tsam_periods_validation!)
   |     |-- master_rep_days()                     # Sec. 8.1 (the same days every year)
   |     |-- re_cap_exemption()                    # RE-3c
