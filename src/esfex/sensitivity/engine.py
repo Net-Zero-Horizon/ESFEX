@@ -1,7 +1,7 @@
 """Sobol Global Sensitivity Analysis engine for ESFEX.
 
 Supports two modes:
-- LP-level: perturb objective/RHS coefficients in parsed .lp file, re-solve with scipy
+- LP-level: multiply costs and limits of the master's .lp file, re-solve with HiGHS
 - Config-level: vary YAML config parameters, re-run full optimization
 """
 
@@ -24,7 +24,8 @@ logger = logging.getLogger(__name__)
 # Default parameter ranges (multipliers)
 _DEFAULT_BOUNDS = (0.5, 2.0)
 
-# KPI names
+# KPI names of the config mode; the LP mode has those the master's LP can
+# give (lp_model.LP_KPI_NAMES)
 KPI_NAMES = [
     "total_cost",
     "inv_gen_total",
@@ -111,7 +112,14 @@ class SensitivityEngine:
     ):
         self.mode = mode  # "lp" or "config"
         self.parameters = parameters
-        self.kpi_names = kpi_names or list(KPI_NAMES)
+        if kpi_names:
+            self.kpi_names = list(kpi_names)
+        elif mode == "lp":
+            from esfex.sensitivity.lp_model import LP_KPI_NAMES
+
+            self.kpi_names = list(LP_KPI_NAMES)
+        else:
+            self.kpi_names = list(KPI_NAMES)
         self.n_base_samples = n_base_samples
         # Years per config-mode run (None: the `esfex run` default, DEFAULT_RUN_YEARS)
         self.years = years
@@ -154,25 +162,33 @@ class SensitivityEngine:
     ) -> SobolResult:
         """Run LP-level Sobol analysis.
 
-        Parses the LP file once, then perturbs and re-solves for each sample.
+        HiGHS reads the LP file once and re-solves it for each sample, with
+        the costs and limits of each parameter's group multiplied. A KPI the
+        LP cannot give, or a parameter whose group the file does not have,
+        is an error: it would come out with no sensitivity at all.
         """
-        from esfex.sensitivity.lp_parser import (
-            extract_kpis,
-            parse_lp_file,
-            perturb_and_solve,
-            solve_lp,
-        )
+        from esfex.sensitivity.lp_model import LP_KPI_NAMES, read_lp_file
+
+        unknown = [kpi for kpi in self.kpi_names if kpi not in LP_KPI_NAMES]
+        if unknown:
+            raise ValueError(
+                f"The LP mode does not give {', '.join(unknown)}; "
+                f"it gives {', '.join(LP_KPI_NAMES)}")
 
         if progress_callback:
-            progress_callback(0, self.n_evaluations, "Parsing LP file...")
+            progress_callback(0, self.n_evaluations, "Reading LP file...")
 
-        model = parse_lp_file(lp_path)
+        model = read_lp_file(lp_path)
+        obj_groups = model.objective_groups()
+        rhs_groups = model.rhs_groups()
+        missing = [p.name for p in self.parameters
+                   if p.key not in (obj_groups if p.category == "objective" else rhs_groups)]
+        if missing:
+            raise ValueError(
+                f"The LP file {lp_path} has no group for {', '.join(missing)}")
+
         samples = self.generate_samples()
         n_eval = samples.shape[0]
-
-        # Map parameters to their groups
-        obj_groups = model.get_objective_groups()
-        rhs_groups = model.get_rhs_groups()
 
         # Evaluate all samples
         evaluations: dict[str, list[float]] = {kpi: [] for kpi in self.kpi_names}
@@ -186,15 +202,12 @@ class SensitivityEngine:
             rhs_mults: dict[str, float] = {}
 
             for j, param in enumerate(self.parameters):
-                mult = samples[i, j]
-                if param.category == "objective" and param.key in obj_groups:
-                    obj_mults[param.key] = mult
-                elif param.category == "rhs" and param.key in rhs_groups:
-                    rhs_mults[param.key] = mult
+                mults = obj_mults if param.category == "objective" else rhs_mults
+                mults[param.key] = float(samples[i, j])
 
-            kpis = perturb_and_solve(model, obj_mults, rhs_mults)
+            kpis = model.solve(obj_mults, rhs_mults)
             for kpi_name in self.kpi_names:
-                evaluations[kpi_name].append(kpis.get(kpi_name, float("nan")))
+                evaluations[kpi_name].append(kpis[kpi_name])
 
         return self._analyze(samples, evaluations, n_eval)
 
@@ -311,13 +324,13 @@ def get_lp_parameters(lp_path: str) -> list[SensitivityParameter]:
 
     Returns a list of SensitivityParameter with default bounds.
     """
-    from esfex.sensitivity.lp_parser import parse_lp_file
+    from esfex.sensitivity.lp_model import read_lp_file
 
-    model = parse_lp_file(lp_path)
+    model = read_lp_file(lp_path)
     params: list[SensitivityParameter] = []
 
     # Objective coefficient groups
-    for group_name in sorted(model.get_objective_groups()):
+    for group_name in sorted(model.objective_groups()):
         display = group_name.replace("_", " ").title()
         params.append(SensitivityParameter(
             name=display, key=group_name,
@@ -325,7 +338,7 @@ def get_lp_parameters(lp_path: str) -> list[SensitivityParameter]:
         ))
 
     # RHS groups
-    for group_name in sorted(model.get_rhs_groups()):
+    for group_name in sorted(model.rhs_groups()):
         display = group_name.replace("_", " ").title()
         params.append(SensitivityParameter(
             name=display, key=group_name,

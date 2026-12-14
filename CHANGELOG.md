@@ -548,6 +548,26 @@ Per-release notes are also published on the
 
 ### Fixed
 
+- **The LP mode of the sensitivity analysis solves the master's model,
+  read by HiGHS.** The module read the LP file with a reader of its own,
+  which took the exponent of a number such as `1.38e-5` for a coefficient
+  of its own (-5): on the file of a three-year test master 159 of the 690
+  costs were wrong, and the model solved was another one (cost -58,224
+  against the master's 0.2933). The load-shedding group and KPI looked
+  for `op_ll_*`, a name the master does not give (`op_y1_d1_ll[1,1]`), so
+  both were always empty; the tests wrote their files with those names.
+  HiGHS now reads and solves the file through `highspy`, a dependency
+  declared from now on (`esfex.sensitivity.lp_model` takes the place of
+  `lp_parser`); the groups follow the master's names, and a test reads the
+  file a master writes. Three right-hand-side groups are gone:
+  `re_target` and `curtailment_limit`, whose rows have a zero right-hand
+  side (the share is a coefficient of the row), and `demand`, which
+  matched no row. The investment and CO2 budgets stay. The `curtailment`
+  KPI is gone from the LP mode, and the Studio's dialog disables it there:
+  it added up `curtailment_excess_*`, the excess over the limit, as the
+  master has no curtailment variable. A KPI or a parameter the file cannot
+  give is an error instead of a row of zeros, and a solve has no time
+  limit (it had 300 s).
 - **Fuel no longer leaves a tank for nothing.** The fuel drawn from a tank
   had to cover the fuel used, and a unit's output was at most what its fuel
   gives: two inequalities, so fuel could be drawn, or burnt, without being
