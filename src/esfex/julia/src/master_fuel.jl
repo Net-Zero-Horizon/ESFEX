@@ -338,7 +338,7 @@ function add_master_fuel_day!(model::Model, ps_vars::PowerSystemVariables,
                 isempty(buses) && continue
                 for t in 1:hours
                     @constraint(model,
-                        sum(tres * tech_output[tc, b, t] for b in buses) <= ffp[node, t] * mwhe,
+                        sum(tres * tech_output[tc, b, t] for b in buses) == ffp[node, t] * mwhe,
                         base_name = "pe_coupling_tech$(tc)_n$(node)_$(t)")
                 end
             end

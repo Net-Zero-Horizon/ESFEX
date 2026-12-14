@@ -5733,6 +5733,7 @@ class PrimaryEnergyAdapter:
             'total_fuel_supply': {k: np.array(v) for k, v in jl_result.total_fuel_supply.items()},
             'total_ne_demand_satisfied': {k: np.array(v) for k, v in jl_result.total_ne_demand_satisfied.items()},
             'total_loss_of_supply': {k: np.array(v) for k, v in jl_result.total_loss_of_supply.items()},
+            'total_arrival_overflow': {k: np.array(v) for k, v in jl_result.total_arrival_overflow.items()},
             'final_storage_levels': {k: np.array(v) for k, v in jl_result.final_storage_levels.items()},
             'transport_flows': {k: np.array(v) for k, v in jl_result.transport_flows.items()},
             'total_fuel_cost': float(jl_result.total_fuel_cost),

@@ -121,6 +121,10 @@ class TestPrimaryEnergyWindowMerge:
                     "total_fuel_supply": {"gas": per_period},
                     "total_ne_demand_satisfied": {"gas": per_period * 2},
                     "total_loss_of_supply": {"gas": per_period * 0},
+                    # Half a unit per step overflows; the first window had
+                    # no scheduled arrival and reports none
+                    "total_arrival_overflow":
+                        {"gas": per_period * 0.5} if len(windows) > 1 else {},
                     "transport_flows": {"gas": np.vstack([per_period, per_period * 3])},
                     "final_storage_levels": {"gas": np.array([float(len(windows))])},
                     # The window's costs cover its committed steps only
@@ -147,6 +151,8 @@ class TestPrimaryEnergyWindowMerge:
         expected = np.array([24.0, 24, 24, 24, 24, 10])   # 130 steps, 24-step periods
         np.testing.assert_allclose(pe["total_fuel_supply"]["gas"], expected)
         np.testing.assert_allclose(pe["total_ne_demand_satisfied"]["gas"], expected * 2)
+        np.testing.assert_allclose(pe["total_arrival_overflow"]["gas"],
+                                   [0.0, 0.0, 12.0, 12.0, 12.0, 5.0])
         np.testing.assert_allclose(pe["transport_flows"]["gas"],
                                    np.vstack([expected, expected * 3]))
         # Costs: summed over the windows (48 + 48 + 34 committed steps)

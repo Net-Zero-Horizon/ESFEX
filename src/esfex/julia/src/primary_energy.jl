@@ -297,6 +297,21 @@ function prepare_fuel_data(input::PrimaryEnergyInput, temporal::TemporalMapping)
 end
 
 
+"""
+    scheduled_arrival(input, fuel_name, n, t) -> Float64
+
+Fuel shipped in an earlier window that reaches node `n` at step `t`
+(`input.scheduled_arrivals`), 0 without one. The amount is given, not
+chosen, so it is the only fuel that may overflow
+(`fuel_arrival_overflow_hourly`).
+"""
+function scheduled_arrival(input::PrimaryEnergyInput, fuel_name::AbstractString, n::Int, t::Int)
+    input.scheduled_arrivals === nothing && return 0.0
+    due = get(input.scheduled_arrivals, fuel_name, nothing)
+    (due === nothing || n > size(due, 1) || t > size(due, 2)) && return 0.0
+    return Float64(due[n, t])
+end
+
 # A unit of fuel missing at a node costs at least this many times the
 # dearest unit bought: the shortfall must never be a cheaper fuel than the
 # real one
@@ -573,6 +588,7 @@ function build_primary_energy_variables!(
     fuel_for_power_hr = Dict{Int, Matrix{VariableRef}}()
     ne_consumption_hr = Dict{Tuple{String, String}, JuMP.Containers.SparseAxisArray}()
     loss_supply_hr = Dict{String, Matrix{VariableRef}}()
+    arrival_overflow_hr = Dict{String, JuMP.Containers.SparseAxisArray}()
 
     for fuel_name in fuel_names
         reach = _role(nodes, :reach, fuel_name)
@@ -591,6 +607,14 @@ function build_primary_energy_variables!(
         # where the fuel is used
         loss_supply_hr[fuel_name] = _node_variables(model, _role(nodes, :uses, fuel_name),
             unused, n_nodes, n_hours, "hr_loss_supply_$(fuel_name)")
+
+        # Fuel of an earlier window's shipment that does not enter the tank:
+        # only where one arrives
+        if any(scheduled_arrival(input, fuel_name, n, t) > 0 for n in 1:n_nodes, t in 1:n_hours)
+            arrival_overflow_hr[fuel_name] = variables_where(
+                (n, t) -> scheduled_arrival(input, fuel_name, n, t) > 0,
+                model, n_nodes, n_hours, "hr_arrival_overflow_$(fuel_name)")
+        end
 
         # Hourly NE consumption per sector, in the periods with that demand
         for sector in sectors
@@ -630,6 +654,7 @@ function build_primary_energy_variables!(
         fuel_for_power_hr,
         ne_consumption_hr,
         loss_supply_hr,
+        arrival_overflow_hr,
         ne_short_pp,
         transport_step,
         nodes,
@@ -823,12 +848,17 @@ function add_primary_energy_constraints!(
                 end
             end
         end
-        sched = input.scheduled_arrivals === nothing ? nothing :
-                get(input.scheduled_arrivals, fuel_name, nothing)
-        if sched !== nothing
-            for n in 1:min(n_nodes, size(sched, 1)), t in 1:min(n_hours, size(sched, 2))
-                add_to_expression!(arr[n, t], sched[n, t])
-            end
+        # A scheduled arrival is given, not chosen: what the tank cannot
+        # take of it overflows (the only fuel that may leave the balance)
+        overflow = get(vars.fuel_arrival_overflow_hourly, fuel_name, nothing)
+        for n in 1:n_nodes, t in 1:n_hours
+            due = scheduled_arrival(input, fuel_name, n, t)
+            due == 0 && continue
+            add_to_expression!(arr[n, t], due)
+            (overflow === nothing || !haskey(overflow, (n, t))) && continue
+            add_to_expression!(arr[n, t], -1.0, overflow[n, t])
+            @constraint(model, overflow[n, t] <= due,
+                base_name = "hr_arrival_overflow_max_$(fuel_name)_$(n)_$(t)")
         end
         arrivals[fuel_name] = arr
         departures[fuel_name] = dep
@@ -975,9 +1005,10 @@ function add_primary_energy_constraints!(
                     )
                 end
 
+                # An equality: fuel drawn is fuel used, none leaves unused
                 @constraint(model,
                     vars.fuel_storage_out_hourly[fuel_name][n, t] +
-                    vars.fuel_loss_of_supply_hourly[fuel_name][n, t] >=
+                    vars.fuel_loss_of_supply_hourly[fuel_name][n, t] ==
                     fuel_for_power + ne_hourly,
                     base_name = "hr_demand_coverage_$(fuel_name)_$(n)_$(t)"
                 )
@@ -1315,8 +1346,9 @@ function couple_primary_energy_to_power_system!(
                 for b in buses
                     add_to_expression!(output, resolution_hours, ps_vars.gen_output[gen_idx, b, t])
                 end
+                # An equality: no fuel is burnt without its electricity
                 @constraint(model,
-                    output <= pe_vars.fuel_for_power_hourly[gen_idx][node, t] * mwhe_per_unit,
+                    output == pe_vars.fuel_for_power_hourly[gen_idx][node, t] * mwhe_per_unit,
                     base_name = "pe_coupling_gen$(gen_idx)_n$(node)_$(t)"
                 )
                 n_coupling_constraints += 1
@@ -1515,11 +1547,19 @@ function extract_primary_energy_solution(
     total_supply = Dict{String, Vector{Float64}}()
     total_ne_satisfied = Dict{String, Vector{Float64}}()
     total_loss = Dict{String, Vector{Float64}}()
+    total_overflow = Dict{String, Vector{Float64}}()
 
     for fuel_name in fuel_names
         total_supply[fuel_name] = zeros(n_primary)
         total_ne_satisfied[fuel_name] = zeros(n_primary)
         total_loss[fuel_name] = zeros(n_primary)
+        # Overflow of scheduled arrivals, only for the fuels that had any
+        if haskey(vars.fuel_arrival_overflow_hourly, fuel_name)
+            total_overflow[fuel_name] = zeros(n_primary)
+            for ((_, t), v) in vars.fuel_arrival_overflow_hourly[fuel_name].data
+                total_overflow[fuel_name][temporal.hour_to_primary_period[t]] += value(v)
+            end
+        end
 
         for p in 1:n_primary
             for n in 1:n_nodes
@@ -1615,6 +1655,7 @@ function extract_primary_energy_solution(
         total_supply,
         total_ne_satisfied,
         total_loss,
+        total_overflow,
         final_storage,
         transport_flows,
         total_fuel_cost,

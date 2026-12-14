@@ -424,6 +424,7 @@ Results are written to `results/<config_stem>_<ddmmyyyy>_<HHMM>.h5` (or the `--o
 | `total_fuel_supply/<fuel>` | Fuel bought, all nodes, per period of `primary_energy_resolution` hours from the start of the year (`.sum()` gives the yearly total) |
 | `total_ne_demand_satisfied/<fuel>` | Non-electric demand served (same layout) |
 | `total_loss_of_supply/<fuel>` | Fuel demand not supplied (same layout) |
+| `total_arrival_overflow/<fuel>` | Shipped fuel that found the tank full when it arrived (same layout; only with shipments in transit between dispatch windows) |
 | `final_storage_levels/<fuel>` | Storage level per node at the end of the year |
 | `transport_flows/<fuel>` | Flow per route `[routes x periods]`, same periods |
 | attrs `total_fuel_cost`, `total_transport_cost`, `total_loss_penalty` | Yearly totals, in $ |

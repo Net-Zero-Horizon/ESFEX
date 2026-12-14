@@ -314,6 +314,50 @@ def test_cost_totals_are_in_dollars():
     assert res["total_fuel_cost"] == pytest.approx(supplied * 10.0)   # price_base 10 $/unit
 
 
+def test_a_scheduled_arrival_without_room_overflows_and_is_reported():
+    """30 units shipped in an earlier window reach a full tank whose only
+    use is 2 units a day. They were drawn from the tank into nothing; what
+    does not fit overflows and the results say how much."""
+    import numpy as np
+
+    from esfex.bridge.julia_setup import get_julia
+
+    fuels = {"Gas": {"max_availability": [0.0, 0.0], "storage_capacity": [100.0, 0.0],
+                     "initial_storage_level": [1.0, 0.0], "import_cost": [0.0, 0.0]}}
+    ne = {"Industrial_Gas": {"fuel": "Gas", "demand": [730.0, 0.0]}}   # 2 per day
+    due = np.zeros((2, 72))
+    due[0, 2] = 30.0
+
+    def results(**kw):
+        jl = get_julia()
+        a = _adapter(fuels_config=fuels, non_electric_demand=ne,
+                     mode="economic_dispatch", **kw)
+        jl._pe_in = a._create_julia_input()
+        jl.seval("using JuMP, HiGHS")
+        m, pe_vars, temporal = jl.seval("""
+            let m = Model(ESFEX.create_optimizer(solver_name = "highs"))
+                set_silent(m)
+                vars, temporal, prices = ESFEX.create_primary_energy_model(m, _pe_in)
+                @objective(m, Min, sum(values(ESFEX.get_primary_energy_objective_terms(
+                    vars, _pe_in, temporal, prices))))
+                optimize!(m)
+                @assert termination_status(m) == MOI.OPTIMAL
+                (m, vars, temporal)
+            end""")
+        a._jl_model, a._jl_vars, a._jl_input, a._jl_temporal = m, pe_vars, jl._pe_in, temporal
+        return a.get_results()
+
+    res = results(scheduled_arrivals={"Gas": due})
+    # Room at step 3: three steps of use (2 / 24 each)
+    np.testing.assert_allclose(res["total_arrival_overflow"]["Gas"],
+                               [30.0 - 3 * 2.0 / 24.0, 0.0, 0.0], atol=1e-6)
+    assert float(np.sum(res["total_ne_demand_satisfied"]["Gas"])) == pytest.approx(6.0)
+    assert sum(float(np.sum(v)) for v in res["total_loss_of_supply"].values()) \
+        == pytest.approx(0.0, abs=1e-6)
+    # No arrival scheduled: no overflow to report
+    assert results()["total_arrival_overflow"] == {}
+
+
 def test_mwh_per_fuel_unit_uses_the_units_own_nodes():
     """A unit's fields are per node, 0 where it has no capacity. The MWh per
     fuel unit took the mean efficiency over every node: a unit at one of 136

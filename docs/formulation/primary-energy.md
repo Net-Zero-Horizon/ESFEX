@@ -55,6 +55,7 @@ Fuel is stored in one tank per fuel and node, balanced every time step; there is
 | \(W^{ne}_{f,s,n,p}\) | fuel, sector, node, period | units/period | Non-electric fuel consumption (`pp_ne_*`; per step `hr_ne_*`), where the sector demands the fuel |
 | \(W^{elec}_{g,n,t}\) | generator, node, hour | units/step | Fuel drawn for generator \(g\) (`hr_fuel_power_gen{g}`) |
 | \(L^{hr}_{f,n,t}\) | fuel, node, hour | units/step | Fuel shortfall: use the tank cannot cover (penalized) |
+| \(o_{f,n,t}\) | fuel, node, hour | units/step | Overflow of a shipment sent in an earlier window that the tank has no room for (only where one arrives) |
 | \(X^{supply}_{f,n,p}\) | fuel, node, period | units/period | Supply above the period's limit (penalized) |
 | \(U^{ne}_{f,s,n,p}\) | fuel, sector, node, period | units/period | Unmet non-electric demand (penalized), where the sector demands the fuel |
 
@@ -144,18 +145,27 @@ where \(\Delta t\) is the step length in hours. Each step \(t\) ships its own qu
 \text{arr}_{f,n,t} = \sum_{r:\,to(r)=n,\; t-\tau_{f,r} \ge 1} (1 - \lambda^{trans}_f d_r / 100) \, s_{f,r,t-\tau_{f,r}}
 \]
 
-A period's shipments can so follow the hours of use (before 0.5 they left evenly over the period's steps, which delivered fuel at a flat rate even to a node without a tank, where what the hour did not burn was lost). In rolling-horizon dispatch, fuel that left in a window's committed steps and arrives after them (`in_transit_arrivals`) is carried to the next window with the tank levels: it arrives there in its scheduled step as a fixed term \(\text{arr}^{sched}_{f,n,t}\) added to \(\text{arr}_{f,n,t}\) (already net of losses, paid in the window that shipped it). Fuel shipped in a window's uncommitted look-ahead steps is decided again by the next window; fuel still in transit at the end of the year's last window arrives in the next year's first window. With \(\delta_f = 0\) the fuel arrives in the step it leaves (the default). Combined with a source disruption and a finite tank, a lead time reproduces real supply stress: a cut drains the tank while the next shipment is still in transit, and if the tank empties the penalised fuel shortfall curtails generation.
+A period's shipments can so follow the hours of use (before 0.5 they left evenly over the period's steps, which delivered fuel at a flat rate even to a node without a tank, where what the hour did not burn was lost). In rolling-horizon dispatch, fuel that left in a window's committed steps and arrives after them (`in_transit_arrivals`) is carried to the next window with the tank levels: it arrives there in its scheduled step as a fixed term \(\text{arr}^{sched}_{f,n,t}\) added to \(\text{arr}_{f,n,t}\) (already net of losses, paid in the window that shipped it). Fuel shipped in a window's uncommitted look-ahead steps is decided again by the next window; fuel still in transit at the end of the year's last window arrives in the next year's first window. A scheduled arrival is given, not chosen: the part of it the tank cannot take overflows (\(o_{f,n,t}\), PE-4b). With \(\delta_f = 0\) the fuel arrives in the step it leaves (the default). Combined with a source disruption and a finite tank, a lead time reproduces real supply stress: a cut drains the tank while the next shipment is still in transit, and if the tank empties the penalised fuel shortfall curtails generation.
 
 ### Storage
 
 Each fuel has one tank per node, balanced every time step. Local supply and arriving shipments go into the tank; generators, non-electric use and departing shipments draw from it:
 
 \[
-V^{hr}_{f,n,t+1} = V^{hr}_{f,n,t} + \eta^{stor}_f \left( s^{in}_{f,n,t} + \text{arr}_{f,n,t} \right) - s^{out}_{f,n,t} - \text{dep}_{f,n,t}
+V^{hr}_{f,n,t+1} = V^{hr}_{f,n,t} + \eta^{stor}_f \left( s^{in}_{f,n,t} + \text{arr}_{f,n,t} - o_{f,n,t} \right) - s^{out}_{f,n,t} - \text{dep}_{f,n,t}
 \tag{PE-4}
 \]
 
 where \(\eta^{stor}_f\) is the storage efficiency (`efficiency` in `fuel_infrastructure.storage_facilities`, default 1), applied to inflows only; stored fuel does not decay. Constraint `hr_storage_balance_{fuel}_{n}_{t}`. The tank of the fuel named `Hydrogen` also receives the hydrogen of the dispatch electrolyzers at its node, as another inflow (see [Power System Coupling](#power-system-coupling)).
+
+Every term of the balance is fuel that exists: fuel leaves a tank as fuel used (PE-5e), as a shipment, or as the overflow \(o_{f,n,t}\) of a shipment sent in an earlier window that the tank has no room for when it arrives,
+
+\[
+0 \leq o_{f,n,t} \leq \text{arr}^{sched}_{f,n,t}
+\tag{PE-4b}
+\]
+
+(`hr_arrival_overflow_{fuel}`, `hr_arrival_overflow_max_{fuel}_{n}_{t}`). The variable exists only at the nodes and steps with a scheduled arrival, so a window without fuel in transit, and every day of the master, has none. It has no price: the fuel was paid in the window that shipped it and is lost to the tank's stock, which is valued at the fuel price (see [Objective Terms](#objective-terms)). The fuel a model buys, ships or makes in its own steps cannot overflow: the model chooses those amounts, within what the tanks hold.
 
 The local supply of a period is delivered into the tank over its steps, freely within the period:
 
@@ -164,7 +174,7 @@ The local supply of a period is delivered into the tank over its steps, freely w
 \tag{PE-4a}
 \]
 
-(`link_supply_storage_in_{fuel}_{n}_{p}`). Fuel drawn in a step must cover what is burnt and consumed in that step; the gap, if any, is the shortfall (PE-5e).
+(`link_supply_storage_in_{fuel}_{n}_{p}`). Fuel drawn in a step is the fuel burnt and consumed in that step; what the tank cannot give is the shortfall (PE-5e).
 
 The tank starts from the configured initial level or, in rolling-horizon dispatch after the first window, from the level the previous window left at its last committed step (the fuel then still in transit arrives as scheduled, PE-3b):
 
@@ -215,12 +225,14 @@ where \(\xi^{stor}_f\) and \(\xi^{trans}_f\) are the `expansion_limit` of the fu
 
 ### Hourly Fuel Use
 
-Each step, the fuel drawn from the node's tank must cover the fuel burnt by generators and the non-electric consumption of that step; any gap is a shortfall \(L^{hr}_{f,n,t}\), priced at \(c^{short}_f\) (see [Penalty Costs](#penalty-costs)):
+Each step, the fuel drawn from the node's tank is the fuel burnt by generators plus the non-electric consumption of that step; what the tank cannot give is a shortfall \(L^{hr}_{f,n,t}\), priced at \(c^{short}_f\) (see [Penalty Costs](#penalty-costs)):
 
 \[
-s^{out}_{f,n,t} + L^{hr}_{f,n,t} \geq \sum_{g \in \mathcal{G}_f} W^{elec}_{g,n,t} + \sum_s W^{ne,hr}_{f,s,n,t}
+s^{out}_{f,n,t} + L^{hr}_{f,n,t} = \sum_{g \in \mathcal{G}_f} W^{elec}_{g,n,t} + \sum_s W^{ne,hr}_{f,s,n,t}
 \tag{PE-5e}
 \]
+
+It is an equality, like PE-COUPLE: fuel drawn is fuel used, and fuel burnt gives its electricity. As inequalities the two let fuel leave a tank for nothing, which paid wherever getting rid of fuel was worth something: an electrolyzer ran on surplus power to spare its curtailment and its hydrogen was drawn into nothing.
 
 Fuel that arrives in a step can be used in that step: the tank level after the step (PE-4) cannot go below zero, which is the only availability limit. The shortfall is therefore a real deficit — fuel the tank does not hold.
 
@@ -405,10 +417,10 @@ with the terms defined above. The PE terms are added to the operational dispatch
 
 ## Power System Coupling
 
-The primary energy model limits generator output by the fuel drawn for it, per generator, node and time step, summed over the generator's buses at the node:
+The primary energy model ties generator output to the fuel drawn for it, per generator, node and time step, summed over the generator's buses at the node:
 
 \[
-\sum_{b:\, n(b) = n} P_{g,b,t} \cdot \Delta t \leq W^{elec}_{g,n,t} \cdot \kappa_g \quad \forall g \in \mathcal{G}_f,\; n,\; t
+\sum_{b:\, n(b) = n} P_{g,b,t} \cdot \Delta t = W^{elec}_{g,n,t} \cdot \kappa_g \quad \forall g \in \mathcal{G}_f,\; n,\; t
 \tag{PE-COUPLE}
 \]
 

@@ -421,16 +421,17 @@ Each step's shipment `hr_transport_{f}_r{r}[t]` leaves its origin in that step a
 |---------------|--------|-------------|
 | `hr_storage_initial_{f}_{n}` | PE-H1 | Tank initial level |
 | `hr_storage_cyclic_{f}_{n}` | PE-H1 | In the master's representative days: the tank ends each period at its starting level (no initial level) |
-| `hr_storage_balance_{f}_{n}_{t}` | PE-4 | `V[t+1] = V[t] + eta * (local supply + arrivals [+ electrolyzer H2 for Hydrogen]) - drawn - departures` (no loss on V) |
+| `hr_storage_balance_{f}_{n}_{t}` | PE-4 | `V[t+1] = V[t] + eta * (local supply + arrivals - overflow [+ electrolyzer H2 for Hydrogen]) - drawn - departures` (no loss on V) |
+| `hr_arrival_overflow_max_{f}_{n}_{t}` | PE-4b | `overflow <= scheduled arrival`, only at the nodes and steps where a shipment of an earlier window arrives |
 | `hr_storage_dispatch_rate_*` | PE-H3 | Drawn <= rate × Δt × capacity (rate per hour; only at nodes with a tank) |
 | `hr_storage_min_*`, `hr_storage_max_*`, `hr_storage_min_final_*` | PE-5 | Tank level bounds (after each step; minimum also at period ends, and not during a tank outage). The maximum is 0 at a node without a tank |
 | `hr_storage_outage_lo_{f}_{n}_{t}`, `hr_storage_outage_hi_{f}_{n}_{t}` | PE-5d | `fuel_storage` outage: the locked share of the level at the outage start stays, only the available share of the capacity is used |
 | `hr_storage_min_last_{f}_{n}` | PE-5 | Development mode: the window ends with the tank >= 10 % of capacity (no cyclic storage) |
-| `hr_demand_coverage_{f}_{n}_{t}` | PE-5e | Drawn + shortfall >= fuel for power + non-electric use |
+| `hr_demand_coverage_{f}_{n}_{t}` | PE-5e | Drawn + shortfall = fuel for power + non-electric use (equality) |
 | `hr_ne_limit_{f}_{s}_{n}_{t}` | PE-H6 | Hourly non-electric use limit |
 | `link_supply_storage_in_*`, `link_ne_*` | PE-LINK | A period's local supply and non-electric use add up over its steps |
-| `pe_coupling_gen{g}_n{n}_{t}` | PE-8 | `Σ_b∈n gen_output[g, b, t] * Δt <= fuel_for_power[n, t] * mwhe_per_unit` (inequality, per unit and node) |
-| `pe_coupling_tech{k}_n{n}_{t}` | PE-8 | The same for candidate technology k in the master: `Σ_b∈n tech_output[k, b, t] * Δt <= fuel_for_power[n, t] * mwhe_per_unit` |
+| `pe_coupling_gen{g}_n{n}_{t}` | PE-8 | `Σ_b∈n gen_output[g, b, t] * Δt = fuel_for_power[n, t] * mwhe_per_unit` (equality, per unit and node) |
+| `pe_coupling_tech{k}_n{n}_{t}` | PE-8 | The same for candidate technology k in the master: `Σ_b∈n tech_output[k, b, t] * Δt = fuel_for_power[n, t] * mwhe_per_unit` |
 
 The dispatch electrolyzers (ELZ-1/ELZ-2 in `power_system.jl`) have no constraint of their own here: their hydrogen is a term of the `Hydrogen` tank balance (PE-H2). `electrolyzer.jl` defines its own electrolyzer constraints, which the runner does not use.
 

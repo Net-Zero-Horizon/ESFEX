@@ -584,6 +584,7 @@ Written when the primary energy model is active.
 | `total_fuel_supply/{fuel}` | dataset | Fuel supplied per period of `primary_energy_resolution` hours from the start of the year |
 | `total_ne_demand_satisfied/{fuel}` | dataset | Non-electric demand served (same periods) |
 | `total_loss_of_supply/{fuel}` | dataset | Unserved fuel demand (same periods) |
+| `total_arrival_overflow/{fuel}` | dataset | Fuel shipped in an earlier window that found no room in the tank when it arrived (same periods). Only for the fuels that had a shipment in transit between windows; absent otherwise |
 | `final_storage_levels/{fuel}` | dataset | Storage levels at the end of the year |
 | `transport_flows/{fuel}` | dataset | Flows per route and period `[routes x periods]` |
 | `fuel_for_power/{unit}` | dataset | Fuel burnt by each fuel-coupled unit `[nodes x steps]`, in fuel units per step (attribute `units`); `{unit}` is the unit's dataset name in the per-generator groups |
