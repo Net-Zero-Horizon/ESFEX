@@ -153,7 +153,8 @@ class SimplificationPlan:
 # Category → validator list mapping
 _CATEGORY_VALIDATORS: dict[str, list[str]] = {
     "structural": ["_validate_nodes", "_validate_lines", "_validate_line_connections"],
-    "configuration": ["_validate_config_keys", "_validate_re_increments"],
+    "configuration": ["_validate_config_keys", "_validate_re_increments",
+                      "_validate_investment_zones"],
     "electrical": [
         "_validate_buses",
         "_validate_generators",
@@ -267,6 +268,26 @@ def validate_state(
     if progress_callback:
         progress_callback(total, total, tr("validation.progress_done"))
 
+    return issues
+
+
+def _validate_investment_zones(state: GuiSystemState) -> list[ValidationIssue]:
+    """An investment zone set by hand must lie inside one synchronous area:
+    the run stops on one that does not (``check_zones``)."""
+    from esfex.visualization.data.investment_zone_edit import ZONES_MANUAL, split_zones
+
+    if getattr(state, "investment_zones_mode", None) != ZONES_MANUAL:
+        return []
+    issues = []
+    for zone, outside in split_zones(state):
+        first = next(n for n in state.nodes if n.investment_zone == zone)
+        issues.append(ValidationIssue(
+            severity="error", category="Configuration",
+            message=tr("validation.msg_investment_zone_split", zone=zone,
+                       nodes=", ".join(state.nodes[i].name for i in outside),
+                       first=first.name),
+            element_type="node", element_id=str(outside[0]),
+        ))
     return issues
 
 

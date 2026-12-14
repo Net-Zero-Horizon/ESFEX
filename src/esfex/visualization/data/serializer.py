@@ -19,6 +19,11 @@ from esfex.config.schema import (
     file_value,
     normalize_scenario_multipliers,
 )
+from esfex.visualization.data.investment_zone_edit import (
+    load_zone_lists,
+    node_adjacency,
+    zone_lists,
+)
 from esfex.visualization.data.gui_model import (
     RENEWABLE_FUELS,
     EndpointRef,
@@ -2009,9 +2014,9 @@ def _system_to_gui_state(sys: SystemConfig,
         buses=buses,
         custom_constraints=custom_constraints,
         outage_schedule=outage_schedule,
-        investment_zones=(
-            [list(zone) for zone in sys.investment_zones]
-            if getattr(sys, "investment_zones", None) is not None else None),
+        # Each node's zone from the system's own lists (the nodes exist by now)
+        investment_zones_mode=load_zone_lists(
+            nodes, getattr(sys, "investment_zones", None)),
         _next_bus_id=next_bus_id,
         generators=generators,
         batteries=batteries,
@@ -3000,27 +3005,10 @@ def _apply_gui_state_to_dict(state: GuiSystemState, sys_dict: dict):
 
     # Rebuild adjacency matrix (SUM parallel lines and transformers between
     # the same node pair: a transformer whose ends sit in two nodes carries
-    # power between them as much as a line does).
-    # Derive each end's node from its BUS (bus.parent_node is the authoritative
-    # mapping and is kept in sync when nodes are removed); the line's own
-    # from_node/to_node are deprecated mirrors that go stale on any index shift
-    # and would wire the matrix between the wrong node pairs entirely.
-    _bus_parent = {bid: int(b.parent_node) for bid, b in state.buses.items()}
-    connections = [0.0] * (n * n)
-    for line in state.transmission_lines:
-        fn = _bus_parent.get(line.from_bus, line.from_node)
-        tn = _bus_parent.get(line.to_bus, line.to_node)
-        if 0 <= fn < n and 0 <= tn < n:
-            connections[fn * n + tn] += line.capacity_mw
-            connections[tn * n + fn] += line.capacity_mw
-    for tr in state.transformers:
-        fn = _bus_parent.get(tr.from_bus, tr.from_node)
-        tn = _bus_parent.get(tr.to_bus, tr.to_node)
-        if fn != tn and 0 <= fn < n and 0 <= tn < n:
-            connections[fn * n + tn] += tr.rated_power_mva
-            connections[tn * n + fn] += tr.rated_power_mva
+    # power between them as much as a line does), each end's node from its bus
+    # (`node_adjacency`)
     sys_dict.setdefault("nodes", {})
-    sys_dict["nodes"]["nodes_connections"] = connections
+    sys_dict["nodes"]["nodes_connections"] = node_adjacency(state, n)
     sys_dict["nodes"]["num_nodes"] = n
 
     # Reserve arrays
@@ -3467,9 +3455,11 @@ def _apply_gui_state_to_dict(state: GuiSystemState, sys_dict: dict):
                 cd["params"] = dict(cc.params)
             sys_dict["custom_constraints"].append(cd)
 
-    # The system's own investment zones, as the configuration gave them
-    if getattr(state, "investment_zones", None) is not None:
-        sys_dict["investment_zones"] = [list(zone) for zone in state.investment_zones]
+    # The system's own investment zones: the lists the nodes' zones give in
+    # "manual", an empty list in "none", nothing in "auto"
+    own_zones = zone_lists(state.nodes, state.investment_zones_mode)
+    if own_zones is not None:
+        sys_dict["investment_zones"] = own_zones
 
     # Deterministic scheduled interruptions (outage calendar)
     if getattr(state, "outage_schedule", None):
