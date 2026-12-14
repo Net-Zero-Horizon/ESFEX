@@ -5583,7 +5583,9 @@ import Ipopt
             # cheap-to-build gas technology. Its flat fuel_cost is 1e-5, but
             # its offer curve prices the upper half at 1e-4, above diesel, so
             # the dispatch runs only the lower half. The master built the
-            # curve and then charged the flat 1e-5 on every MWh.
+            # curve and then charged the flat 1e-5 on every MWh. No reserve
+            # requirement: its shortfall (1.3e9) swamped the Benders cost
+            # differences below.
             H = 24
             bus = BusData(1, 1, 220.0, 50.0, "AC", "slack", "mixed", 1.0)
             net = NetworkConfig(1, 1, [bus], [1], zeros(1, 1), zeros(1, 1),
@@ -5606,7 +5608,7 @@ import Ipopt
                 target_re_penetration = 0.0, initial_re_penetration = 0.0,
                 representative_days_per_year = 1, min_day_separation = 1,
                 max_curtailment_ratio = 1.0, tech_cost_curves = curves,
-                verbose = false)
+                reserve_static_default_ratio = 0.0, verbose = false)
             function tech_energy(inp)
                 model, _, _ = create_master_problem(inp; use_representative_days = true)
                 optimize!(model)
@@ -6977,6 +6979,9 @@ import Ipopt
             # A parallel line and a transformer on the same bus pair carry
             # 10 MW each and charge nothing, as in the dispatch: the master
             # used to charge the pair's cost on all three.
+            # No reserve requirement: the default one (15 % of demand, no
+            # reservable unit) put 1.3e9 of shortfall in the objective, and
+            # its difference of 0.26 was compared at the objective's last bit.
             buses = [BusData(1, 1, 220.0, 50.0, "AC", "slack", "mixed", 1.0),
                      BusData(2, 2, 220.0, 50.0, "AC", "PQ", "mixed", 1.0)]
             link(cost) = TransmissionLineData("l1", 1, 2, 10.0, 0.1, 0.0, 0.0, 100.0, 220.0,
@@ -6995,7 +7000,8 @@ import Ipopt
                 batteries = BatteryConfig[], base_demand = fill(50.0, H24, 2),
                 target_re_penetration = 0.0, initial_re_penetration = 0.0,
                 representative_days_per_year = 1, min_day_separation = 1,
-                transmission_loss_segments = 0, verbose = false)
+                transmission_loss_segments = 0, reserve_static_default_ratio = 0.0,
+                verbose = false)
             m0, _ = master1(mk(0.0))
             m1, _ = master1(mk(3.0e-6))
             m2, _ = master1(mk(3.0e-6);
