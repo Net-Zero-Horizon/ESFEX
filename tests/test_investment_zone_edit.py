@@ -101,6 +101,16 @@ def test_a_node_is_offered_the_zones_of_its_synchronous_area(qapp):
     assert zone_choices(state, [2]) == [2]
 
 
+def test_a_dc_line_joins_no_areas(qapp):
+    """The Studio saves the DC line's MW in the node adjacency matrix; the
+    line itself says it joins no synchronous areas."""
+    model = _two_areas()
+    model.add_line(1, 2, 300.0)
+    assert node_areas(model.state) == [0, 0, 0, 0]
+    model.state.transmission_lines[-1].current_type = "DC"
+    assert node_areas(model.state) == [0, 0, 1, 1]
+
+
 def test_assigning_a_zone_is_one_undo_step_and_removing_a_node_renumbers(qapp):
     model = _two_areas()
     model.set_investment_zone([0, 1], NEW_ZONE)

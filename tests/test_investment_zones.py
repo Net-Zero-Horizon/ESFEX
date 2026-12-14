@@ -49,6 +49,21 @@ def test_dc_lines_and_lines_without_capacity_do_not_join_areas():
     assert network_islands(system) == [[0], [1], [2, 3]]
 
 
+def test_a_dc_line_in_the_adjacency_matrix_does_not_join_areas():
+    """The matrix holds the MW of every line, DC ones too (as the Studio
+    saves it): a pair joined by a line takes its area from the line."""
+    lines = [(0, 1, 100.0, "AC"), (2, 3, 100.0, "AC"), (1, 2, 300.0, "DC"), (3, 4, 0.0, "AC")]
+    adjacency = [0.0] * 36
+    for i, j, cap, _ in lines:
+        adjacency[i * 6 + j] = adjacency[j * 6 + i] = cap
+    # The matrix's own connection of node 5, with no line (a zone's node)
+    adjacency[4 * 6 + 5] = adjacency[5 * 6 + 4] = 0.001
+    # A line without capacity whose pair the matrix gives MW still joins nothing
+    adjacency[3 * 6 + 4] = adjacency[4 * 6 + 3] = 20.0
+    system = _system(6, adjacency=adjacency, lines=lines)
+    assert network_islands(system) == [[0, 1], [2, 3], [4, 5]]
+
+
 def test_islands_follow_the_adjacency_matrix():
     # 3 nodes, 0-2 joined in one direction of the matrix only
     adjacency = [0.0, 0.0, 30.0,
