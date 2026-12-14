@@ -513,6 +513,18 @@ Per-release notes are also published on the
 
 ### Fixed
 
+- **A corridor that cannot be expanded has no investment variables in the
+  master.** Every pair of buses joined by a line got an investment
+  variable per direction and period, also without room to invest: at
+  `transference_invest_max` of 0, with the room used up by earlier years
+  of a myopic run, or with room at one end only (the two directions are
+  held equal, so the smaller one binds). Those variables were fixed at 0,
+  each with a capacity state, its definition row, a symmetry row and a
+  cumulative limit. They exist now only where they can be non-zero
+  (`corridor_can_gain`). No result changes. On a 136-bus system without
+  transmission investment this removes 0.4 % of the master's variables and
+  0.3 % of its rows.
+
 - **The log says once that an RE target shortfall is priced at the
   default.** `penalties.fre_penetration_loss` of 0 or less means
   100 $/MWh, in the master and in the dispatch. The dispatch warned

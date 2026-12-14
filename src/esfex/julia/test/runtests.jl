@@ -3050,11 +3050,15 @@ import Ipopt
             @test string(termination_status(xm)) == "OPTIMAL"
             # So Benders' operating bound lets the system draw beyond its
             # load at most the line's loss at full flow in one direction
-            # (C28; it allowed both), on a line the master cannot expand
-            @test ESFEX.benders_power_sink(mv, inp) == [Inf]
+            # (C28; it allowed both), on a line the master cannot expand.
+            # A line without room to invest is one: it counted as
+            # expandable while it had an investment variable fixed at 0.
+            full = ESFEX.with_loss_model(ESFEX.TransmissionDC(net), 2, 100.0).pwl_losses
+            @test ESFEX.benders_power_sink(mv, inp) ≈
+                  [sum(full.slopes[1] .* full.segment_widths[1])]
+            @test ESFEX.benders_power_sink(xv, xinp) == [Inf]
             fixed = ESFEX.with_fields(inp; network = ESFEX.with_fields(net; connections = zeros(2, 2)))
             _, fv, _ = create_master_problem(fixed; use_representative_days = false)
-            full = ESFEX.with_loss_model(ESFEX.TransmissionDC(net), 2, 100.0).pwl_losses
             @test ESFEX.benders_power_sink(fv, fixed) ≈
                   [sum(full.slopes[1] .* full.segment_widths[1])]
         end
@@ -6197,6 +6201,41 @@ import Ipopt
             m1, v1 = master1(mk(years = [2027], transfer_built = Dict((1, 2) => 25.0)))
             @test value(v1.transfer_investment[1][(1, 2)]) ≈ 5.0 rtol = 1e-6
             @test ESFEX.transfer_invest_room(mk(transfer_built = Dict((2, 1) => 40.0)), 1, 2) == 0.0
+
+            # A corridor's variables exist only where they can be non-zero.
+            # A line with its room used up, or with none at one of its ends
+            # (the two directions are held equal, so the smaller room
+            # binds), had its two variables fixed at 0, each with a capacity
+            # state, its definition, a symmetry row and a cumulative limit.
+            corridor_names(model) = vcat(
+                [name(x) for x in all_variables(model)
+                 if occursin(r"^(trans_inv|cap_trans)_", name(x))],
+                [name(c) for c in all_constraints(model; include_variable_in_set_constraints = false)
+                 if occursin(r"^(def_cap_trans|trans_sym|cumul_trans)_", name(c))])
+            @test length(corridor_names(m)) == 6 + 6 + 6 + 3 + 2   # 3 years, 2 directions
+            one_end = NetworkConfig(2, 2, buses, [1, 2], [0 10.0; 10.0 0], zeros(2, 2),
+                100.0, 0.4, 220.0, 0.6, 1, [1.0e-4, 2.0e-4], [30.0, 0.0],
+                [line], TransformerData[], ACDCConverterData[], FrequencyConverterData[], 0.1)
+            no_room = NetworkConfig(2, 2, buses, [1, 2], [0 10.0; 10.0 0], zeros(2, 2),
+                100.0, 0.4, 220.0, 0.6, 1, [1.0e-4, 2.0e-4], [0.0, 0.0],
+                [line], TransformerData[], ACDCConverterData[], FrequencyConverterData[], 0.1)
+            m_end, v_end = master1(mk(network = one_end))
+            m_none, v_none = master1(mk(network = no_room))
+            m_used, v_used = master1(mk(transfer_built = Dict((1, 2) => 30.0)))
+            for (model, mv) in ((m_end, v_end), (m_none, v_none), (m_used, v_used))
+                @test isempty(corridor_names(model))
+                @test all(isempty, values(mv.transfer_investment))
+                @test objective_value(model) ≈ objective_value(m_none) rtol = 1e-9
+            end
+            @test !ESFEX.corridor_can_gain(mk(network = one_end), Set([(1, 2), (2, 1)]), 1, 2)
+            @test ESFEX.corridor_can_gain(mk(), Set([(1, 2), (2, 1)]), 2, 1)
+            # A candidate from a zone: an option at the zone's end only
+            candidate = NetworkConfig(2, 2, buses, [1, 2], zeros(2, 2), zeros(2, 2),
+                100.0, 0.4, 220.0, 0.6, 1, [1.0e-4, 2.0e-4], [30.0, 0.0],
+                [TransmissionLineData("c", 1, 2, 0.0, 0.1, 0.0, 0.0, 100.0, 220.0, 1, 50.0, "AC")],
+                TransformerData[], ACDCConverterData[], FrequencyConverterData[], 0.1)
+            @test ESFEX.corridor_can_gain(mk(network = candidate), Set([(1, 2), (2, 1)]), 1, 2)
+            @test !ESFEX.corridor_can_gain(mk(network = candidate), Set([(1, 2), (2, 1)]), 2, 1)
         end
 
         @testset "a candidate corridor is a link until it is built" begin

@@ -435,6 +435,7 @@ Internal helpers shared by the monolithic master and Benders (not exported):
 | `co2_cost_per_mwh(input, unit, b)` | `input.co2_cost × co2_per_mwh(fuel_co2, unit, b)`: carbon cost per MWh produced by a generator or technology at bus `b`, as the dispatch charges it. |
 | `co2_per_mwh(fuel_co2, unit, b)` | t CO2 per MWh of electricity: the fuel's factor (per MWh of fuel) over the unit's rated efficiency at `b` (the factor itself if the efficiency is ≤ 0). |
 | `corridor_investment(inv, from, to)` | Investment variable of the corridor between two buses, in either key order; `nothing` if the corridor cannot be expanded. |
+| `corridor_can_gain(input, corridors, i, j)` | Whether the corridor from bus `i` to bus `j` gets an investment variable: an investment option with room left in its direction and, when the opposite direction is an option too, in that one as well |
 | `corridor_cost_terms(inv, costs)` | `(variable, cost per MW)` once per corridor. When both directions exist only the low→high one is charged; the cost is the higher of the two ends' `costs`. |
 
 ### Stochastic Extensions
