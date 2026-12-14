@@ -2380,6 +2380,8 @@ period), a route flow on the routes that carry the fuel
 - `fuel_for_power_hourly`: Fuel for power generation [gen_idx, node, hour]
 - `non_electric_consumption_hourly`: Hourly NE consumption [fuel, sector, node, hour]
 - `fuel_loss_of_supply_hourly`: Consumption not covered by the tank [fuel, node, hour]
+- `fuel_arrival_overflow_hourly`: Fuel of an earlier window's shipment that does not
+  enter the tank, at the nodes and steps with a scheduled arrival [fuel, node, hour]
 - `fuel_transport_step`: Fuel each route ships in each step [fuel => route => step];
   a period's steps add up to `fuel_transport_periodic`
 
@@ -2407,6 +2409,7 @@ mutable struct PrimaryEnergyVariables
     fuel_for_power_hourly::Dict{Int, Matrix{VariableRef}}  # gen_idx => [node, hour]
     non_electric_consumption_hourly::Dict{Tuple{String, String}, JuMP.Containers.SparseAxisArray}  # (fuel, sector) => [node, hour]
     fuel_loss_of_supply_hourly::Dict{String, Matrix{VariableRef}}  # fuel => [node, hour]
+    fuel_arrival_overflow_hourly::Dict{String, JuMP.Containers.SparseAxisArray}  # fuel => [node, hour]
 
     # Unmet non-electric demand per sector
     ne_demand_shortfall_periodic::Dict{Tuple{String, String}, JuMP.Containers.SparseAxisArray}  # (fuel, sector) => [node, period]
@@ -2434,6 +2437,7 @@ struct PrimaryEnergyResult
     total_fuel_supply::Dict{String, Vector{Float64}}  # fuel => [period]
     total_ne_demand_satisfied::Dict{String, Vector{Float64}}  # fuel => [period]
     total_loss_of_supply::Dict{String, Vector{Float64}}  # fuel => [period]
+    total_arrival_overflow::Dict{String, Vector{Float64}}  # fuel => [period]
 
     # Final storage levels for carry-over
     final_storage_levels::Dict{String, Vector{Float64}}  # fuel => [node]

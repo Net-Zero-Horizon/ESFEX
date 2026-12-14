@@ -508,6 +508,25 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
 
 ### Fixed
 
+- **Fuel no longer leaves a tank for nothing.** The fuel drawn from a tank
+  had to cover the fuel used, and a unit's output was at most what its fuel
+  gives: two inequalities, so fuel could be drawn, or burnt, without being
+  used. It paid wherever getting rid of fuel was worth something: an
+  electrolyzer ran on surplus power to spare its curtailment and its
+  hydrogen was drawn from the tank into nothing (31 t in a one-day test
+  with nobody using hydrogen), and a shipment that reached a full tank was
+  reported as burnt. Both rows are equalities now (`hr_demand_coverage_*`,
+  `pe_coupling_gen*`, `pe_coupling_tech*`), in the dispatch and in the
+  master's days, as in PyPSA, where every balance is an equality. The one
+  amount a model does not choose is the fuel shipped in an earlier dispatch
+  window and still in transit: what the tank cannot take of it overflows
+  through a variable that exists only where such a shipment arrives,
+  bounded by it and unpriced (`hr_arrival_overflow_*`), and the results
+  file says how much (`primary_energy/total_arrival_overflow/{fuel}`).
+  Results change for systems with electrolyzers whose hydrogen had no use,
+  which made hydrogen to avoid curtailment: they now curtail. A model
+  without that keeps its size and its optimum.
+
 - **A corridor that cannot be expanded has no investment variables in the
   master.** Every pair of buses joined by a line got an investment
   variable per direction and period, also without room to invest: at

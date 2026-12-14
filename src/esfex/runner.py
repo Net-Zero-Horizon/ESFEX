@@ -458,7 +458,7 @@ def _merge_pe_windows(windows, period_steps: int) -> dict:
 
     merged: dict = {}
     for key in ("total_fuel_supply", "total_ne_demand_satisfied",
-                "total_loss_of_supply", "transport_flows"):
+                "total_loss_of_supply", "total_arrival_overflow", "transport_flows"):
         fuels: list = []
         for pe, _, _ in windows:
             fuels.extend(f for f in (pe.get(key) or {}) if f not in fuels)
@@ -10360,7 +10360,8 @@ class Orchestrator:
                 pe = result.primary_energy
 
                 for section in ("total_fuel_supply", "total_ne_demand_satisfied",
-                                "total_loss_of_supply", "final_storage_levels"):
+                                "total_loss_of_supply", "total_arrival_overflow",
+                                "final_storage_levels"):
                     if section in pe and pe[section]:
                         sec_grp = pe_grp.create_group(section)
                         for fuel_name, arr in pe[section].items():

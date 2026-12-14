@@ -55,7 +55,7 @@ const _STEP_INDEXED_PS_FIELDS = (
 const _STEP_INDEXED_PE_FIELDS = (
     :fuel_storage_level_hourly, :fuel_storage_in_hourly, :fuel_storage_out_hourly,
     :fuel_for_power_hourly, :non_electric_consumption_hourly,
-    :fuel_loss_of_supply_hourly, :fuel_transport_step,
+    :fuel_loss_of_supply_hourly, :fuel_arrival_overflow_hourly, :fuel_transport_step,
 )
 
 # ... and those whose last index is the primary-energy period.

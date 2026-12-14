@@ -5350,6 +5350,128 @@ import Ipopt
             end
         end
 
+        @testset "no fuel leaves a tank unused" begin
+            # Fuel drawn had to cover the fuel used (>=) and a unit's output
+            # was at most what its fuel gives (<=): fuel could be drawn, or
+            # burnt, for nothing. Both are equalities now.
+            H = 24
+            function fuel_window(gens, fuel, fuel_map, rated; electrolyzers = ElectrolyzerConfig[],
+                                 load = 10.0, due = nothing, nodes = 1,
+                                 routes = TransportRoute[])
+                input = PowerSystemInput(name = "f", year = 2025, network = single_bus(),
+                    generators = gens, batteries = BatteryConfig[],
+                    demand = reshape(load isa Number ? fill(load, H) : load, H, 1),
+                    temporal = TemporalConfig(H, 1, H, 0, H, H, 1, 1, 1),
+                    electrolyzers = electrolyzers, curtailment_cost = 20.0,
+                    mode = "economic_dispatch", solver_name = "highs", verbose = false)
+                model, vars = create_power_system(input)
+                pe_in = PrimaryEnergyInput(2025, 2025, nodes, H, [fuel],
+                    Dict{String, FuelInfrastructureConfig}(), NonElectricDemandConfig[],
+                    routes, fuel_map, 24, 8760, 0.05, 1.0e4, "economic_dispatch",
+                    Dict{String, Any}(), nothing, rated)
+                due === nothing || (pe_in = ESFEX.with_fields(pe_in; scheduled_arrivals = due))
+                pe_vars, temporal, prices = ESFEX.create_primary_energy_model(model, pe_in)
+                ESFEX.couple_primary_energy_to_power_system!(model, pe_vars, vars, pe_in;
+                    generators = input.generators, electrolyzers = input.electrolyzers)
+                terms = ESFEX.get_primary_energy_objective_terms(pe_vars, pe_in, temporal, prices)
+                ESFEX.@objective(model, Min, objective_function(model) + sum(values(terms)))
+                optimize!(model)
+                @test string(termination_status(model)) == "OPTIMAL"
+                return model, vars, pe_vars, pe_in, temporal
+            end
+            is_equality(model, row) = ESFEX.JuMP.constraint_object(
+                constraint_by_name(model, row)).set isa ESFEX.JuMP.MOI.EqualTo
+
+            # 200 MW of sun all day for 50 MW of load, a 100 MW electrolyzer
+            # (13 kg per MWh), nobody uses hydrogen. The electrolyzer made
+            # 31 t and drew them from the tank into nothing, to spare the
+            # curtailment: it makes what the tank holds, and nothing
+            # without a tank.
+            sun = mkgen("PV", "Renewable", "Sun", [200.0], [0.0], ones(H, 1); nb = 1, H = H)
+            elz = ElectrolyzerConfig([100.0], [0.65], [0.65], 50.0, [0.0], [0.0],
+                                     [0.0], [0.0], [0.0], [1.0], 0.0, [20.0])
+            hydrogen(tank) = FuelConfig("Hydrogen", 0.0, 0.0, 33.3, 0.0, [0.0], [tank], [0.0],
+                                        0.0, [0.0], 0.0, 0.0, 0.0)
+            no_units = Dict{Int, Tuple{String, Float64, Float64, Float64}}()
+            for tank in (5.0, 0.0)
+                m, v, pv, _, _ = fuel_window([sun], hydrogen(tank), no_units,
+                    Dict{Int, Vector{Float64}}(); electrolyzers = [elz], load = 50.0)
+                @test sum(value.(v.electrolyzer_power)) * 13.0 / 1000 ≈ tank atol = 1e-6
+                @test value(pv.fuel_storage_level_hourly["Hydrogen"][1, H + 1]) ≈ tank atol = 1e-6
+                @test sum(value.(pv.fuel_storage_out_hourly["Hydrogen"])) ≈ 0.0 atol = 1e-6
+                @test is_equality(m, "hr_demand_coverage_Hydrogen_1_1")
+            end
+
+            # A diesel unit (4.75 MWh per t) serves 10 MW from a full tank
+            # of 100 t; 30 t shipped in an earlier window arrive at step 3,
+            # when the tank has room for 3 steps of use. The rest was
+            # reported as burnt (74.2 t for 50.5 t of electricity): it
+            # overflows, the only fuel that leaves the balance.
+            dsl = mkgen("DSL", "Non-renewable", "Diesel", [50.0], [0.0], ones(H, 1); nb = 1, H = H)
+            diesel = FuelConfig("Diesel", 500.0, 0.0, 11.9, 0.0, [1000.0], [100.0], [1.0], 0.0,
+                                [0.0], 0.0, 0.0, 0.0)
+            dmap = Dict(1 => ("Diesel", 4.75, 11.9, 0.4))
+            due = zeros(1, H); due[1, 3] = 30.0
+            m, v, pv, pe_in, temporal = fuel_window([dsl], diesel, dmap, Dict(1 => [50.0]);
+                                                    due = Dict("Diesel" => due))
+            burnt = sum(value.(pv.fuel_for_power_hourly[1]))
+            @test burnt ≈ 240.0 / 4.75 rtol = 1e-9
+            @test sum(value.(pv.fuel_storage_out_hourly["Diesel"])) ≈ burnt rtol = 1e-9
+            overflow = pv.fuel_arrival_overflow_hourly["Diesel"]
+            @test collect(keys(overflow.data)) == [(1, 3)]
+            @test value(overflow[1, 3]) ≈ 30.0 - 3 * 10.0 / 4.75 rtol = 1e-9
+            @test constraint_by_name(m, "hr_arrival_overflow_max_Diesel_1_3") !== nothing
+            @test is_equality(m, "hr_demand_coverage_Diesel_1_1")
+            @test is_equality(m, "pe_coupling_gen1_n1_1")
+            res = ESFEX.extract_primary_energy_solution(m, pv, pe_in, temporal)
+            @test res.total_arrival_overflow["Diesel"] ≈ [30.0 - 3 * 10.0 / 4.75] rtol = 1e-9
+            @test ESFEX.scheduled_arrival(pe_in, "Diesel", 1, 3) == 30.0
+            @test ESFEX.scheduled_arrival(pe_in, "Diesel", 1, 4) == 0.0
+            @test ESFEX.scheduled_arrival(pe_in, "Gas", 1, 3) == 0.0
+            # Without a scheduled arrival: no overflow variable, the same fuel burnt
+            m0, _, pv0, pe0, t0 = fuel_window([dsl], diesel, dmap, Dict(1 => [50.0]))
+            @test isempty(pv0.fuel_arrival_overflow_hourly)
+            @test !any(x -> occursin("arrival_overflow", name(x)), all_variables(m0))
+            @test sum(value.(pv0.fuel_for_power_hourly[1])) ≈ burnt rtol = 1e-9
+            @test isempty(ESFEX.extract_primary_energy_solution(m0, pv0, pe0, t0).total_arrival_overflow)
+
+            # A node without a tank fed by a route, whose unit (5 MWh per
+            # unit of gas) serves 10 MW for 12 steps and 30 MW for 12: the
+            # route ships what each step burns (fuel_transport_step), so
+            # the node buys the 96 units it burns and none is short. The
+            # equalities rest on that: shipments at a flat rate would leave
+            # the node short of what its dearest hours burn.
+            gasu = mkgen("Gas", "Non-renewable", "Gas", [100.0], [0.0], ones(H, 1); nb = 1, H = H)
+            gasf = FuelConfig("Gas", 30.0, 0.0, 10.0, 0.0, [0.0, 1.0e6], [0.0, 0.0],
+                              [0.0, 0.0], 0.0, [0.0, 0.0], 0.0, 0.0, 0.0)
+            r21 = TransportRoute("r21", 2, 1, 100.0, Dict("Gas" => FuelRouteParams(1.0e4, 0.1, 0.0)))
+            _, _, pvr, _, _ = fuel_window([gasu], gasf, Dict(1 => ("Gas", 5.0, 10.0, 0.5)),
+                Dict(1 => [100.0]); load = vcat(fill(10.0, 12), fill(30.0, 12)),
+                nodes = 2, routes = [r21])
+            @test sum(value.(pvr.fuel_supply_periodic["Gas"])) ≈ 96.0 rtol = 1e-9
+            @test sum(value.(pvr.fuel_for_power_hourly[1])) ≈ 96.0 rtol = 1e-9
+            @test sum(value.(pvr.fuel_loss_of_supply_hourly["Gas"])) ≈ 0.0 atol = 1e-6
+
+            # The master's days: the same equalities, also for a candidate
+            # technology that burns the fuel
+            base = fuel_invest_input()
+            o = [0.0]
+            gt = TechnologyConfig("GT", "Non-renewable", "Gas", [1.0], [100.0], ones(24, 1),
+                                  [1.0], [1.0], [1.0], [1.0], o, o, o, o, o, o, o, o,
+                                  [25.0], o, o, 50.0, "AC", false, [1.0])
+            pe = ESFEX.with_fields(base.primary_energy.pe; generator_fuel_map =
+                Dict(1 => ("Gas", 5.0, 10.0, 0.5), 2 => ("Gas", 5.0, 10.0, 0.5)))
+            minp = ESFEX.with_fields(base; technologies = [gt],
+                primary_energy = MasterFuelInput(pe, base.primary_energy.electrolyzers))
+            mm, _, _ = create_master_problem(minp; use_representative_days = true)
+            rows = [c for c in all_constraints(mm; include_variable_in_set_constraints = false)
+                    if occursin(r"pe_coupling_(gen|tech)|hr_demand_coverage_", name(c))]
+            @test any(c -> occursin("pe_coupling_tech1", name(c)), rows)
+            @test any(c -> occursin("pe_coupling_gen1", name(c)), rows)
+            @test all(c -> ESFEX.JuMP.constraint_object(c).set isa ESFEX.JuMP.MOI.EqualTo, rows)
+            @test !any(x -> occursin("arrival_overflow", name(x)), all_variables(mm))
+        end
+
         @testset "stochastic fuel and electrolyzer multipliers" begin
             function solve_with(m::ScenarioMultipliers)
                 inp = fuel_invest_input()
