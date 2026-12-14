@@ -157,9 +157,14 @@ def test_the_analysis_solves_the_file_for_every_sample(lp_file):
     assert result.n_evaluations == n_eval and len(calls) == n_eval + 1
     assert result.kpi_names == list(LP_KPI_NAMES)
     assert all(n == 0 for n in result.n_failed.values())
-    # The cost follows the price of gas; nothing in these ranges sheds load
-    cost = dict(zip(result.parameters, result.ST["total_cost"]))
-    assert cost["Inv Tech 2"] > 0.5
+    # The last 20 MW go to gas or to the battery, whichever is cheaper, so the
+    # cost follows both prices; the CO2 budget never binds (20 MW of gas
+    # emit 10 against at least 40). Only that is checked: with 16 samples
+    # the size of an index is noise (gas from 0.56 to 1.15 in 20 samplings).
+    cost = dict(zip((p.key for p in params), result.ST["total_cost"]))
+    assert cost["inv_tech_2"] > 0.0 and cost["inv_bat_pow_1"] > 0.0
+    assert cost["co2_budget"] == pytest.approx(0.0, abs=1e-12)
+    # Nothing in these ranges sheds load
     assert np.all(result.ST["load_shedding"] == 0.0)
 
 
