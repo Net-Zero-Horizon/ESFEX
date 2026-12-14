@@ -351,9 +351,9 @@ The `{n}`, `{i}`, `{j}` indices and the per-bus arrays refer to the system's own
 | Method | Description |
 |--------|-------------|
 | `get_investment_decisions()` | Investment decisions by year (technology, battery power and energy, transmission). |
-| `get_retirement_decisions()` | Retirement and life-extension decisions by year. |
+| `get_retirement_decisions()` | Life-extension decisions of existing generators and batteries by year (`gen_life_extension`, `bat_life_extension`). |
 | `get_year_investments(year)` | Investment keys for one calendar year, e.g. `tech_investment_power_0_0`. |
-| `get_cumulative_capacity(year_idx=None, year=None)` | Cumulative `gen` and `bat` capacity per node for one year (`year_idx` is 1-indexed and deprecated). |
+| `get_cumulative_capacity(year_idx=None, year=None)` | Cumulative capacity per node for one year: existing units (`gen`, `bat`) and candidates (`tech`, `bat_tech_power`, `bat_tech_capacity`). `year_idx` is 1-indexed and deprecated; with neither, the first year. |
 | `get_objective_value()` | NPV of total cost in $. |
 | `export_solution(filepath)` | Write the solution to CSV. |
 | `solution` (property) | Legacy-format solution dictionary. |

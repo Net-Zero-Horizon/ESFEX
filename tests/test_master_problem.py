@@ -692,25 +692,100 @@ class TestMasterProblemSolve:
             assert float(inv_cost) <= budget * 1.1, f"Investment exceeds budget in year {year}"
 
 
+YEARS = [2025, 2026]
+
+
+@pytest.fixture(scope="class")
+def solved_adapter():
+    """A master of two nodes and two years, built and solved through the
+    adapter: a PV and a battery candidate at each node."""
+    from esfex.bridge.adapters import MasterProblemAdapter
+    from test_runner import _make_esfex_config
+    from test_zones import _make_battery_technology, _make_system_config, _make_technology
+
+    sysc = _make_system_config(
+        num_nodes=2, coords=[(21.0, -80.0), (21.5, -79.5)],
+        technologies={"pv": _make_technology("pv", "Solar", 2)},
+        battery_technologies={"li": _make_battery_technology("li", 2)})
+    nodes = sysc.nodes.model_copy(update={
+        "nodes_connections": [0.0, 50.0, 50.0, 0.0],
+        "transference_invest_max": [100.0, 100.0],
+        "transference_invest_cost": [1000.0, 1000.0]})
+    sysc = sysc.model_copy(update={"nodes": nodes})
+    master = MasterProblemAdapter(config=_make_esfex_config(sysc), years=YEARS,
+                                  base_year=YEARS[0], demand=np.full((8760, 2), 30.0))
+    master.build_model(use_representative_days=True)
+    assert master.solve() == 1
+    return master, master.get_solution_values()
+
+
+def _same(a, b):
+    """Two dicts of numbers or arrays hold the same keys and values."""
+    return a.keys() == b.keys() and all(np.allclose(a[k], b[k]) for k in a)
+
+
+@pytest.mark.julia
 class TestMasterProblemAdapter:
-    """Tests for Python adapter interface.
+    """The adapter's accessors read the solution of ``get_solution_values``.
+    Building and solving through the adapter are tested where a feature
+    needs them (zones, life extension, myopic runs...)."""
 
-    Note: These tests require a full Pydantic config which is complex to set up.
-    The Julia-level tests above provide full coverage of the optimization logic.
-    These adapter tests verify the Python interface layer.
-    """
+    def test_investment_decisions_are_the_solution_of_each_year(self, solved_adapter):
+        master, values = solved_adapter
+        decisions = master.get_investment_decisions()
+        assert list(decisions["investments"]) == list(values["solution"]) == YEARS
+        for year, kinds in decisions["investments"].items():
+            assert list(kinds) == ["tech_investment", "bat_tech_power_investment",
+                                   "bat_tech_capacity_investment", "transfer_investment"]
+            for kind, found in kinds.items():
+                assert _same(found, values["solution"][year].get(kind, {}))
+        assert np.allclose(decisions["total_investment_by_year"],
+                           values["total_investment_by_year"])
+        # The plan builds PV in the first year
+        built = decisions["investments"][YEARS[0]]["tech_investment"]
+        assert sum(built.values()) > 1.0
 
-    @pytest.mark.skip(reason="Requires full Pydantic config - covered by Julia tests")
-    def test_adapter_initialization(self, simple_demand):
-        """Test MasterProblemAdapter initialization."""
-        pass
+    def test_year_investments_join_every_kind_of_one_year(self, solved_adapter):
+        master, values = solved_adapter
+        for year in YEARS:
+            joined = {}
+            for kind in ("tech_investment", "bat_tech_power_investment",
+                         "bat_tech_capacity_investment", "transfer_investment",
+                         "converter_investment", "reservoir_investment"):
+                joined.update(values["solution"][year].get(kind, {}))
+            assert _same(master.get_year_investments(year), joined)
+        assert any(key.startswith("tech_investment_power_")
+                   for key in master.get_year_investments(YEARS[0]))
+        # A year outside the horizon has nothing
+        assert master.get_year_investments(2030) == {}
 
-    @pytest.mark.skip(reason="Requires full Pydantic config - covered by Julia tests")
-    def test_adapter_build_and_solve(self, simple_demand):
-        """Test building and solving via adapter."""
-        pass
+    def test_cumulative_capacity_of_a_year_by_year_or_by_index(self, solved_adapter):
+        master, values = solved_adapter
+        kinds = {"gen": "cumulative_gen_capacity", "bat": "cumulative_bat_capacity",
+                 "tech": "cumulative_tech_capacity",
+                 "bat_tech_power": "cumulative_bat_tech_power",
+                 "bat_tech_capacity": "cumulative_bat_tech_capacity"}
+        for idx, year in enumerate(YEARS, start=1):
+            by_year = master.get_cumulative_capacity(year=year)
+            by_index = master.get_cumulative_capacity(year_idx=idx)
+            assert list(by_year) == list(kinds)
+            for key, kind in kinds.items():
+                assert _same(by_year[key], values[kind][idx])
+                assert _same(by_index[key], by_year[key])
+        # No argument is the first year
+        first = master.get_cumulative_capacity()
+        assert all(_same(first[k], values[kinds[k]][1]) for k in kinds)
+        # In its first year a technology has what the year built, node by node
+        built = values["solution"][YEARS[0]]["tech_investment"]
+        assert np.allclose(first["tech"][1], [built["tech_investment_power_0_0"],
+                                              built["tech_investment_power_0_1"]])
+        assert master.get_cumulative_capacity(year=2030) == {"gen": {}, "bat": {}}
 
-    @pytest.mark.skip(reason="Requires full Pydantic config - covered by Julia tests")
-    def test_adapter_get_investment_decisions(self, simple_demand):
-        """Test getting investment decisions from adapter."""
-        pass
+    def test_retirement_decisions_are_the_life_extensions_of_each_year(self, solved_adapter):
+        master, values = solved_adapter
+        decisions = master.get_retirement_decisions()
+        assert list(decisions) == ["gen_life_extension", "bat_life_extension"]
+        for key, by_year in decisions.items():
+            assert list(by_year) == [1, 2]
+            for idx in by_year:
+                assert _same(by_year[idx], values[key][idx])
