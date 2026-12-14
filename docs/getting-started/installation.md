@@ -41,7 +41,7 @@ All runtime functionality ships as **core dependencies**; there are no feature e
 | psutil | System resource information |
 | PySide6, superqt, markdown | The Studio (GUI) |
 | Matplotlib, Plotly, Kaleido | Result charts |
-| SALib | Sobol sensitivity analysis |
+| SALib, highspy | Sobol sensitivity analysis (highspy: HiGHS solves the LP mode's model) |
 | windrex, solarex, rooftex, evrex, otex | Companion packages for wind, solar PV, rooftop solar, EV and OTEC workflows |
 | pvlib, geopandas, rasterio, atlite, duckdb, shapely, osmium, overpy, xarray, gcsfs, zarr, scikit-learn | Resource-assessment and grid-mapping workflows |
 | pypsa, pandapower, pypower, matpower | Benchmarking and AC power-flow analysis |

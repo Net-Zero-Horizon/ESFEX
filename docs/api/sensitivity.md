@@ -2,9 +2,9 @@
 
 Module: `esfex.sensitivity`
 
-Submodules: `esfex.sensitivity.engine`, `esfex.sensitivity.lp_parser`, `esfex.sensitivity.worker`
+Submodules: `esfex.sensitivity.engine`, `esfex.sensitivity.lp_model`, `esfex.sensitivity.worker`
 
-Requires: SALib and scipy, both included in the core `pip install esfex`.
+Requires: SALib and highspy (the Python interface of HiGHS), both included in the core `pip install esfex`.
 
 ## Overview
 
@@ -41,7 +41,7 @@ class SensitivityEngine:
 |-----------|------|---------|-------------|
 | `mode` | `str` | required | Analysis mode: `"lp"` for LP-level or `"config"` for config-level. |
 | `parameters` | `list[SensitivityParameter]` | required | List of parameters to vary. |
-| `kpi_names` | `list[str]` or `None` | `None` | KPI names to evaluate. If `None`, uses the default set: `["total_cost", "inv_gen_total", "inv_bat_total", "curtailment", "load_shedding"]`. |
+| `kpi_names` | `list[str]` or `None` | `None` | KPI names to evaluate. If `None`, uses the mode's set: `["total_cost", "inv_gen_total", "inv_bat_total", "curtailment", "load_shedding"]` in config mode, the same without `"curtailment"` in LP mode (see [Available KPIs](#available-kpis)). |
 | `n_base_samples` | `int` | `128` | Sobol N parameter. Total evaluations = `N * (D + 2)` where D = number of parameters. |
 | `years` | `int` or `None` | `None` | Config mode: years simulated by each run (`--years`). `None` uses the `esfex run` default of 25 years. The Studio dialog sets it with **Years per run**. |
 
@@ -72,25 +72,27 @@ def run_lp_analysis(
 ) -> SobolResult
 ```
 
-Run LP-level Sobol analysis. Parses the LP file once, then perturbs objective coefficients and/or RHS values for each sample, re-solving with scipy's HiGHS backend.
+Run LP-level Sobol analysis. HiGHS reads the LP file once (through `highspy`) and re-solves it for each sample with the costs and limits of each parameter's group multiplied, starting from the previous solution.
 
 **Parameters:**
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
-| `lp_path` | `str` | Path to a `.lp` file exported from JuMP (e.g., via `MasterProblemAdapter.write_lp()`). |
+| `lp_path` | `str` | Path to the master's `.lp` file (`<output>/logs/master_problem_debug.lp` of a run with `ESFEX_MASTER_DEBUG_LP=1`, or `MasterProblemAdapter.write_lp()`). |
 | `progress_callback` | callable or `None` | Optional callback `(current, total, message)` for progress tracking. |
 
 **Returns:** `SobolResult` with first-order (S1) and total-effect (ST) indices.
 
 **How it works:**
 
-1. Parse the LP file into an `LPModel` (variables, constraints, objective).
-2. Group objective variables and constraints by naming pattern (e.g., `tech_inv_y*_t1_*` -> `"inv_tech_1"`; see [LP-Level Auto-Detection](#lp-level-auto-detection)). Parameters whose `key` matches no group are ignored.
-3. For each sample, multiply the relevant objective coefficients or RHS values by the sample multiplier.
-4. Re-solve the perturbed LP using `scipy.optimize.linprog` with HiGHS.
-5. Extract KPIs from the solution.
-6. Compute Sobol indices using `SALib.analyze.sobol`.
+1. HiGHS reads the LP file into an `LPModel`.
+2. The variables and rows are grouped by the master's names (e.g., `tech_inv_y*_t1_*` -> `"inv_tech_1"`; see [LP-Level Auto-Detection](#lp-level-auto-detection)).
+3. For each sample, the costs of an objective group or the limits of a right-hand-side group are the file's values times the sample's multiplier.
+4. HiGHS re-solves the model.
+5. The KPIs are read from the solution.
+6. Sobol indices are computed with `SALib.analyze.sobol`.
+
+**Raises:** `ValueError` for a KPI the LP mode does not give (`curtailment`) and for a parameter whose `key` is not a group of the file: either would come out with no sensitivity at all.
 
 ### run_config_analysis
 
@@ -244,10 +246,10 @@ Export Sobol indices to a CSV file with columns: `KPI, Parameter, S1, S1_conf, S
 | KPI Name | LP mode | Config mode |
 |----------|---------|-------------|
 | `total_cost` | Objective value of the perturbed LP | Sum of `summary_results/total_cost` over years |
-| `inv_gen_total` | Sum of all `tech_inv_*` variables (MW) | Sum of the `investment_tech_investment_power_*` attributes over the year groups (MW of new technology capacity) |
-| `inv_bat_total` | Sum of all `bat_tech_pow_inv_*` variables (MW) | Sum of the `investment_bat_tech_investment_power_*` attributes (MW); battery energy (MWh) is not included |
-| `curtailment` | Sum of variables whose name contains `curtail` | Sum of `detailed_results/*/curtailment` (MWh) |
-| `load_shedding` | Sum of `op_ll_*` variables | Sum of `summary_results/loss_of_load` (MWh) |
+| `inv_gen_total` | Sum of the `tech_inv_*` variables (MW) | Sum of the `investment_tech_investment_power_*` attributes over the year groups (MW of new technology capacity) |
+| `inv_bat_total` | Sum of the `bat_tech_pow_inv_*` variables (MW); battery energy (MWh) is not included | Sum of the `investment_bat_tech_investment_power_*` attributes (MW); battery energy (MWh) is not included |
+| `curtailment` | Not given: the master has no curtailment variable (it is what is available less what is generated) | Sum of `detailed_results/*/curtailment` (MWh) |
+| `load_shedding` | Sum of the load-shedding variables `op_y*_d*_ll_*`: the MW shed in the modelled steps of the representative days, not weighted to the year | Sum of `summary_results/loss_of_load` (MWh) |
 
 Sobol indices need every evaluation of the Saltelli design, so a KPI with any non-finite value (a failed or timed-out run, an infeasible LP perturbation) gets NaN indices instead of being analysed with a stand-in value, and `n_failed[kpi]` counts those evaluations; a warning is logged and the Studio chart says how many failed. A KPI with zero variance gets all-zero indices.
 
@@ -298,44 +300,46 @@ Returns `SensitivityParameter` objects for each detected group. Objective groups
 | `trans_inv_y*_*` | `inv_trans` | Transmission investment cost |
 | `bat_tech_pow_inv_y*_btN_*` | `inv_bat_pow_N` | Power investment cost of battery technology N |
 | `bat_tech_cap_inv_y*_btN_*` | `inv_bat_cap_N` | Energy investment cost of battery technology N |
-| `op_ll_*` | `op_load_shedding` | Load shedding penalty |
+| `op_y*_d*_ll_*`, `op_y*_d*_lol_*` | `op_load_shedding` | Value of lost load (the buses' load shed and their sectors' criticality premium) |
 
 **RHS groups (from constraint name patterns):**
 
 | Pattern | Group Name | Description |
 |---------|-----------|-------------|
-| `demand_bal_*`, `power_balance_*` | `demand` | Demand balance RHS |
-| `re_target_*`, `re_ratio_*` | `re_target` | RE target RHS |
-| `max_curtailment_*`, `curtailment_lim*` | `curtailment_limit` | Curtailment limit RHS |
-| `co2_*`, `carbon_*` | `co2_budget` | CO2 budget RHS |
-| `budget_*` | `cost_budget` | Budget constraint RHS |
+| `budget_y*` | `cost_budget` | Annual investment budget |
+| `co2_budget_y*_*` | `co2_budget` | Annual CO2 budget of each system |
 
-Groups only appear if the LP file contains matching names. The master problem's nodal power-balance constraints are unnamed in the exported LP, so the `demand` group is usually absent; the named RHS groups in the master are `re_target_*` (whose right side is 0, so perturbing it has no effect), `max_curtailment_*` and `budget_*`.
+A name as JuMP writes it in the file: `tech_inv_y1_t2[3]` is `tech_inv_y1_t2_3_`. Groups only appear if the file has matching names with something to multiply (a cost that is not zero, a finite limit).
+
+The renewable target, the curtailment limit and the demand are not LP parameters. The target and the limit are coefficients of their rows (`re_target_*`, `max_curtailment_*`), whose right-hand side is zero, and the demand is spread over the power-balance rows, which have no name. The config mode varies the demand level.
+
+!!! note "The file is the master before its solve"
+    The LP file is written before the master is solved. With piecewise-linear line losses the master's solve goes on from there: it re-solves with the loss blocks that overstate their losses linearised, so its plan can cost more than the file's optimum (0.8 % in a two-node test). The LP mode perturbs the model of the file. With `loss_model: none` the two are the same.
 
 ---
 
-## LPModel (LP Parser)
+## LPModel
 
-Parses CPLEX LP format files (exported by JuMP) into scipy-compatible structures for fast re-solving.
+The master's LP file, read and solved by HiGHS, with the groups that can be perturbed in it.
 
 ```python
-from esfex.sensitivity.lp_parser import parse_lp_file, solve_lp, perturb_and_solve
+from esfex.sensitivity.lp_model import read_lp_file
 
-model = parse_lp_file("master_problem.lp")
+model = read_lp_file("results/logs/master_problem_debug.lp")
 print(f"Variables: {model.n_vars}, Constraints: {model.n_constraints}")
+print(sorted(model.objective_groups()), sorted(model.rhs_groups()))
 
-# Solve baseline
-obj_val, solution = solve_lp(model)
+# The file as it is
+kpis = model.solve()
 
-# Perturb and re-solve
-kpis = perturb_and_solve(
-    model,
+# Costs and limits multiplied
+kpis = model.solve(
     obj_multipliers={"inv_tech_1": 1.5, "op_load_shedding": 0.8},
-    rhs_multipliers={"re_target": 1.1},
+    rhs_multipliers={"cost_budget": 0.9},
 )
 ```
 
-Reads CPLEX LP format sections (minimize/maximize, subject to, bounds, end) and builds sparse scipy matrices for efficient re-solving. Each perturbation creates modified coefficient/RHS arrays without re-parsing.
+`solve()` returns the LP mode's KPIs (`lp_model.LP_KPI_NAMES`). A group not given keeps the file's values, so each call stands on its own; a group the file does not have is a `ValueError`. Without an optimal solution `total_cost` is infinite and the other KPIs are NaN. A file HiGHS finds no model in is a `ValueError`.
 
 ---
 

@@ -256,7 +256,7 @@ ESFEX/
 │   ├── io/                      # demand.py, exporter.py
 │   ├── models/                  # EV, rooftop PV, demand models, TSAM, climate, finance, …
 │   ├── plugins/                 # protocol.py, manager.py, availability_generator/ (built-in)
-│   ├── sensitivity/             # engine.py (Sobol), worker.py, lp_parser.py
+│   ├── sensitivity/             # engine.py (Sobol), worker.py, lp_model.py
 │   ├── utils/                   # helpers.py, temporal.py, paths.py
 │   ├── julia/
 │   │   ├── Project.toml         # Julia dependencies

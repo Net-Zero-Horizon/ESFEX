@@ -70,6 +70,8 @@ dependencies = [
     "kaleido>=0.2.1",
     # Sensitivity analysis (former [sensitivity]; matplotlib above):
     "SALib>=1.4.7",
+    # HiGHS reads and solves the master's LP file of the LP mode:
+    "highspy>=1.7.1",
     # Benchmarking against other tools (former [benchmark]):
     "pypsa>=0.28.0",
     "pandapower>=2.14.0",

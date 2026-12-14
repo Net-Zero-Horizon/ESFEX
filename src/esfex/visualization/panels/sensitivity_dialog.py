@@ -38,6 +38,7 @@ from esfex.sensitivity.engine import (
     get_config_parameters,
     get_lp_parameters,
 )
+from esfex.sensitivity.lp_model import LP_KPI_NAMES
 from esfex.sensitivity.worker import SensitivityWorker
 from esfex.utils.temporal import DEFAULT_RUN_YEARS
 from esfex.visualization.i18n import tr
@@ -311,13 +312,16 @@ class SensitivityDialog(QDialog):
         self._lp_browse_btn.setEnabled(is_lp)
         self._years_label.setEnabled(not is_lp)
         self._years_spin.setEnabled(not is_lp)
+        # The master's LP has no variable for some indicators (curtailment)
+        for kpi, check in self._kpi_checks.items():
+            check.setEnabled(not is_lp or kpi in LP_KPI_NAMES)
 
         if is_lp:
             if self._lp_path:
                 try:
                     params = get_lp_parameters(self._lp_path)
                 except Exception as e:
-                    logger.warning(f"Failed to parse LP file: {e}")
+                    logger.warning(f"Failed to read LP file: {e}")
                     params = []
             else:
                 params = []
@@ -378,7 +382,7 @@ class SensitivityDialog(QDialog):
         return selected
 
     def _get_selected_kpis(self) -> list[str]:
-        return [k for k, cb in self._kpi_checks.items() if cb.isChecked()]
+        return [k for k, cb in self._kpi_checks.items() if cb.isChecked() and cb.isEnabled()]
 
     def _update_eval_count(self):
         n_params = sum(
