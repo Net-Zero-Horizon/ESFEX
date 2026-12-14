@@ -4622,10 +4622,11 @@ class MasterProblemAdapter:
 
     def get_retirement_decisions(self) -> Dict[str, Any]:
         """
-        Get retirement and life extension decisions.
+        Get the life extension decisions of existing generators and batteries.
 
         Returns:
-            Dictionary with life extension decisions by year (1-indexed year keys)
+            Dictionary with 'gen_life_extension' and 'bat_life_extension', each
+            by year (1-indexed year keys)
         """
         result = self.get_solution_values()
         return {
@@ -4674,9 +4675,13 @@ class MasterProblemAdapter:
             year: Actual year (e.g., 2025, 2026, ...)
 
         Returns:
-            Dictionary with cumulative capacities:
+            Dictionary with cumulative capacities (empty for a year outside the
+            horizon):
             - 'gen': {gen_idx (1-indexed): np.array per node}
             - 'bat': {bat_idx (1-indexed): np.array per node}
+            - 'tech': {tech_idx (1-indexed): np.array per node}
+            - 'bat_tech_power': {bat_tech_idx (1-indexed): np.array per node}
+            - 'bat_tech_capacity': {bat_tech_idx (1-indexed): np.array per node}
         """
         result = self.get_solution_values()
 
