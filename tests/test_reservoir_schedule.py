@@ -87,7 +87,7 @@ def _orch(tmp_path, hours=96, window=48, overlap=24, reservoir=True, rolling=Tru
     t.use_rolling_horizon = rolling
     t.rolling_horizon_hours, t.overlap_hours = window, overlap
     orch.state = SimulationState(year=2025, base_year=2025, units_config={})
-    orch._sectoral_demand = {}
+    orch._sector_shares = {}
     orch._total_hours = hours
     orch._rooftop_generation = None
     orch._ev_charging_profiles = None

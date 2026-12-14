@@ -23,7 +23,7 @@ def _rolling_orch(tmp_path, hours=96):
     orch = _create_orchestrator(tmp_path=tmp_path)
     orch.config.temporal.use_rolling_horizon = True
     orch.state = SimulationState(year=2025, base_year=2025, units_config={})
-    orch._sectoral_demand = {}
+    orch._sector_shares = {}
     orch._total_hours = hours
     orch._rooftop_generation = None
     orch._ev_charging_profiles = None

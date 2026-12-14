@@ -57,7 +57,7 @@ from esfex.models.ev import (
 )
 from esfex.api._common import ApiError
 from esfex.io.checkpoint import PHASE_COMPLETE, PHASE_DISPATCH, PHASE_MASTER, ResumeError
-from esfex.io.demand import _read_tabular, create_sectoral_demand, read_hourly_table
+from esfex.io.demand import _read_tabular, read_hourly_table, sector_shares
 from esfex.utils import aggregate_demand_to_resolution
 from esfex.utils.per_unit import derived_reactance_pu, line_reactance_pu, system_s_base
 from esfex.utils.profiles import columnwise, uniform_column, uniform_profile, with_nodes
@@ -2546,15 +2546,9 @@ class Orchestrator:
             total_demand = demand_overrides[-1]
             logger.debug(f"Plugin modified total demand: {np.sum(total_demand):.0f} MWh")
 
-        # Create sectoral demand from total demand (including EV)
-        sectoral_demand = self._create_sectoral_demand(total_demand)
-        if sectoral_demand:
-            logger.debug(f"Created sectoral demand for {len(sectoral_demand)} sectors")
-
         # Store for later use
         self._base_demand = base_demand
         self._ev_demand = ev_demand
-        self._sectoral_demand = sectoral_demand
         self._ev_charging_profiles = ev_charging_profiles
         self._v2g_availability_profiles = v2g_availability_profiles
         self._time_index = time_index
@@ -2701,6 +2695,10 @@ class Orchestrator:
                 f"({num_zone_nodes} zones: "
                 f"{', '.join(m.zone_name for m in self._zone_mappings)})"
             )
+
+        # Each sector's share of the demand at each node (zone nodes
+        # included): a window's sectoral demand is its demand times the share
+        self._sector_shares = self._create_sector_shares(num_nodes)
 
         # ── Rooftop solar generation ──
         self._rooftop_generation = None  # (total_hours × num_nodes) or None
@@ -3401,17 +3399,14 @@ class Orchestrator:
 
         return ev_demand, ev_charging, v2g_availability
 
-    def _create_sectoral_demand(
-        self,
-        total_demand: np.ndarray,
-    ) -> Dict[str, np.ndarray]:
-        """Create sectoral demand distribution from total demand.
+    def _create_sector_shares(self, num_nodes: int) -> Dict[str, np.ndarray]:
+        """Each sector's share of the demand at each node, ``{sector:
+        array(num_nodes)}``, or ``{}`` without a sector distribution.
 
-        Args:
-            total_demand: Total demand array (hours, nodes)
-
-        Returns:
-            Dictionary of sectoral demands {sector: array(hours, nodes)}
+        The shares are fixed in time, so a sector's demand is the demand
+        times its share: each window takes it from its own demand
+        (:meth:`_sectoral_of`) instead of the run holding hours × nodes per
+        sector for the whole horizon.
         """
         sys = self.primary_system
 
@@ -3425,18 +3420,19 @@ class Orchestrator:
             node_key = int(key) if isinstance(key, str) else key
             sector_dist[node_key] = value
 
-        # Get sectors list
         sectors_list = list(sys.electric_demand.keys())
+        logger.debug(f"Sectoral demand for {len(sectors_list)} sectors: {sectors_list}")
+        return sector_shares(sector_dist, sectors_list, num_nodes)
 
-        logger.debug(f"Creating sectoral demand for {len(sectors_list)} sectors: {sectors_list}")
-
-        sectoral_demand = create_sectoral_demand(
-            base_demand=total_demand,
-            sector_distribution=sector_dist,
-            sectors_list=sectors_list,
-        )
-
-        return sectoral_demand
+    def _sectoral_of(self, demand: np.ndarray) -> Dict[str, np.ndarray]:
+        """Each sector's part of *demand* (steps × nodes): the demand times
+        the sector's share at each node. ``{}`` without sectors."""
+        shares = getattr(self, "_sector_shares", None) or {}
+        if not shares:
+            return {}
+        demand = np.asarray(demand, dtype=float)
+        demand = demand.reshape(len(demand), -1)
+        return {sector: demand * share for sector, share in shares.items()}
 
     # ── Fuel infrastructure and electrolyzers built by the master (#89) ──
 
@@ -6916,7 +6912,6 @@ class Orchestrator:
         year: int,
         year_idx: int,
         demand: np.ndarray,
-        year_sectoral_demand: Dict[str, np.ndarray],
         year_rooftop: Optional[np.ndarray],
         num_nodes: int,
         boundary_conditions: dict,
@@ -6934,8 +6929,9 @@ class Orchestrator:
         levels are the schedule the windows follow: each window ends at or
         above the scheduled level of its last step, look-ahead included.
 
-        ``demand``, ``year_sectoral_demand`` and ``year_rooftop`` are the
-        year's series at the dispatch's time step.
+        ``demand`` and ``year_rooftop`` are the year's series at the
+        dispatch's time step; each sector's demand is the net demand times
+        its share, as in the windows.
 
         Returns ``(levels, step_hours)``, the levels as unit × bus ×
         (steps + 1) in MWh-eq (start of each step, then the end of the
@@ -6948,23 +6944,16 @@ class Orchestrator:
         factor = max(1, min(factor, len(demand) // 2))
         step_hours = factor * max(1, resolution_hours)
 
-        # Net demand as the windows see it: rooftop generation taken off,
-        # the sectoral series scaled by the same ratio
+        # Net demand as the windows see it: rooftop generation taken off
         net = np.asarray(demand, dtype=float)
-        sectoral = dict(year_sectoral_demand or {})
         if year_rooftop is not None and len(year_rooftop) >= len(net):
             rooftop = np.asarray(year_rooftop[:len(net)], dtype=float)
-            with np.errstate(divide='ignore', invalid='ignore'):
-                ratio = np.where(net > 0, np.maximum(net - rooftop, 0.0) / net, 1.0)
             net = np.maximum(net - rooftop, 0.0)
-            sectoral = {k: v[:len(net)] * ratio for k, v in sectoral.items()
-                        if len(v) >= len(net)}
         net = aggregate_to_resolution(net, target_hours=factor)
         steps = len(net)
         if steps < 2:
             return None
-        sectoral = {k: aggregate_to_resolution(v, target_hours=factor)[:steps]
-                    for k, v in sectoral.items()}
+        sectoral = self._sectoral_of(net)
 
         ev_config_data = None
         if self._ev_charging_profiles is not None and self._v2g_availability_profiles is not None:
@@ -7174,25 +7163,6 @@ class Orchestrator:
         # Battery SOC at the start of the year (battery × bus, MWh), from window 1.
         year_start_soc = None
 
-        # Extract year-specific sectoral demand (self._sectoral_demand covers full horizon)
-        year_sectoral_demand = {}
-        if self._sectoral_demand:
-            hours_per_year = HOURS_STD_YEAR
-            year_start = year_idx * hours_per_year
-            year_end = min(year_start + hours_per_year, self._total_hours)
-            for sector, full_arr in self._sectoral_demand.items():
-                if year_end <= full_arr.shape[0]:
-                    year_sectoral_demand[sector] = full_arr[year_start:year_end]
-                else:
-                    year_sectoral_demand[sector] = full_arr[:hours_per_year]
-            # Aggregate sectoral demand to temporal resolution using MEAN
-            # (matches legacy main.py line 1730)
-            if resolution_hours > 1:
-                for sector in year_sectoral_demand:
-                    year_sectoral_demand[sector] = aggregate_to_resolution(
-                        year_sectoral_demand[sector], target_hours=resolution_hours
-                    )
-
         # Extract year-specific rooftop generation
         year_rooftop = None
         if self._rooftop_generation is not None:
@@ -7217,8 +7187,7 @@ class Orchestrator:
                     description=f"[cyan]Year {year}[/cyan] ({year_idx+1}/{num_years}) → mid-term schedule")
             mid_term_start = time.time()
             reservoir_schedule = self._mid_term_reservoir_schedule(
-                year=year, year_idx=year_idx, demand=demand,
-                year_sectoral_demand=year_sectoral_demand, year_rooftop=year_rooftop,
+                year=year, year_idx=year_idx, demand=demand, year_rooftop=year_rooftop,
                 num_nodes=num_nodes, boundary_conditions=boundary_conditions,
                 units_config=units_config, re_penetration_target=re_penetration_target,
                 resolution_hours=resolution_hours)
@@ -7264,12 +7233,6 @@ class Orchestrator:
             # Extract window demand
             window_demand = demand[start_hour:end_hour]
 
-            # Extract window-specific sectoral demand
-            window_sectoral = {}
-            for sector, year_arr in year_sectoral_demand.items():
-                if end_hour <= year_arr.shape[0]:
-                    window_sectoral[sector] = year_arr[start_hour:end_hour]
-
             # Behind-the-meter rooftop solar: subtract from demand before
             # passing to Julia.  Rooftop distributed generation reduces the
             # net demand seen by the grid; it is NOT dispatched by the operator.
@@ -7279,19 +7242,8 @@ class Orchestrator:
             if year_rooftop is not None and end_hour <= year_rooftop.shape[0]:
                 window_rooftop_raw = year_rooftop[start_hour:end_hour]
                 gross_demand = demand[start_hour:end_hour].copy()
-                # Compute reduction ratio per (timestep, node) for sectoral scaling
-                # ratio = net / gross (0 where gross is 0)
-                with np.errstate(divide='ignore', invalid='ignore'):
-                    demand_ratio = np.where(
-                        gross_demand > 0,
-                        np.maximum(gross_demand - window_rooftop_raw, 0.0) / gross_demand,
-                        1.0,
-                    )
                 # Subtract rooftop from demand (cap at zero: excess is self-curtailed)
                 window_demand = np.maximum(window_demand - window_rooftop_raw, 0.0)
-                # Scale sectoral demand by the same ratio so constraints stay consistent
-                for sector in window_sectoral:
-                    window_sectoral[sector] = window_sectoral[sector] * demand_ratio
                 rooftop_curtailed = np.maximum(window_rooftop_raw - gross_demand, 0.0)
                 rooftop_used = window_rooftop_raw - rooftop_curtailed
                 if window == 0:
@@ -7300,6 +7252,9 @@ class Orchestrator:
                         f"rooftop={np.sum(window_rooftop_raw):.1f}, "
                         f"net_demand={np.sum(window_demand):.1f} MW×steps"
                     )
+
+            # Each sector's part of the net demand
+            window_sectoral = self._sectoral_of(window_demand)
 
             # Build EV config for this window (if EV data available)
             # EV profiles are stored at hourly resolution, so convert back to hourly indices
