@@ -543,6 +543,18 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
 
 ### Fixed
 
+- **Two AC areas joined by a DC line are two synchronous areas for the
+  investment zones.** The areas follow PyPSA's rule (AC lines and
+  transformers join nodes, DC lines and converters do not), but a positive
+  entry of the node adjacency matrix joined two nodes too, and the matrix
+  holds the MW of every line, DC ones included (the Studio saves it so, and
+  the node-level model transfers through it). Two areas joined by an HVDC
+  line came out as one, so an automatic zone could lie on both sides of the
+  link, and the Studio offered and accepted such a zone. A pair of nodes
+  joined by a line or transformer now takes its area from them; the matrix
+  joins only the pairs no branch joins (a case given by its nodes alone, or
+  a development zone's node). The matrix does not change, and links
+  between systems, which the model treats as AC lines, still join.
 - **With development zones, the master takes the reservoir inflows of a
   multi-system run from the run's profiles, each system's at its own
   nodes.** The zone nodes widened the run's availability profiles but not

@@ -32,10 +32,14 @@ def network_islands(system) -> list[list[int]]:
     """The synchronous areas of ``system``'s network, each the sorted list
     of its nodes (0-based), in the order of their first nodes.
 
-    Two nodes are in one area when a path of AC lines, transformers or
-    positive entries of the node adjacency matrix joins them. DC lines and
-    converters carry power between areas without joining them (PyPSA's
-    ``sub_network``: the buses joined by passive branches).
+    Two nodes are in one area when a path of AC lines or transformers joins
+    them. DC lines and converters carry power between areas without joining
+    them (PyPSA's ``sub_network``: the buses joined by passive branches).
+    A positive entry of the node adjacency matrix joins a pair of nodes
+    only when no line or transformer of the configuration joins that pair:
+    the matrix holds the MW of every line, DC ones too, and says nothing of
+    their kind (a case given by its nodes alone, or the connection of a
+    development zone's node).
     """
     n = int(system.num_nodes)
     parent = list(range(n))
@@ -52,20 +56,28 @@ def network_islands(system) -> list[list[int]]:
             if a != b:
                 parent[max(a, b)] = min(a, b)
 
-    adjacency = list(getattr(system.nodes, "nodes_connections", None) or [])
-    if len(adjacency) == n * n:
-        for i in range(n):
-            for j in range(i + 1, n):
-                if adjacency[i * n + j] > 0 or adjacency[j * n + i] > 0:
-                    join(i, j)
+    # Pairs of nodes some branch joins: their branches decide
+    branch_pairs: set[tuple[int, int]] = set()
     for line in getattr(system, "transmission_lines_geo", None) or []:
+        i, j = int(line.from_node), int(line.to_node)
+        branch_pairs.add((min(i, j), max(i, j)))
         if getattr(line, "current_type", "AC") != "AC":
             continue
         capacity = getattr(line, "capacity_mw", None)
         if capacity is None or capacity > 0:
-            join(int(line.from_node), int(line.to_node))
+            join(i, j)
     for transformer in getattr(system, "transformers", None) or []:
-        join(int(transformer.from_node), int(transformer.to_node))
+        i, j = int(transformer.from_node), int(transformer.to_node)
+        branch_pairs.add((min(i, j), max(i, j)))
+        join(i, j)
+    adjacency = list(getattr(system.nodes, "nodes_connections", None) or [])
+    if len(adjacency) == n * n:
+        for i in range(n):
+            for j in range(i + 1, n):
+                if (i, j) in branch_pairs:
+                    continue
+                if adjacency[i * n + j] > 0 or adjacency[j * n + i] > 0:
+                    join(i, j)
 
     islands: dict[int, list[int]] = {}
     for node in range(n):
