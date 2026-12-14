@@ -247,11 +247,13 @@ def test_the_studio_keeps_both_forms():
     out: dict = {}
     global_settings_to_config_dict(g, out)
     assert out["master_problem"]["investment_zones"] == 7
+    # The lists become a zone per node and are written back by node name
     state = next(iter(config_to_gui_states(cfg).values()))
-    assert state.investment_zones == [[0, 1]]
+    assert state.investment_zones_mode == "manual"
+    assert [n.investment_zone for n in state.nodes] == [1, 1]
     sys_dict: dict = {}
     _apply_gui_state_to_dict(state, sys_dict)
-    assert sys_dict["investment_zones"] == [[0, 1]]
+    assert sys_dict["investment_zones"] == [[n.name for n in state.nodes]]
     # A system without lists of its own writes none
     sys_dict = {}
     _apply_gui_state_to_dict(GuiSystemState(name="S"), sys_dict)

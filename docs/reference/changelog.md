@@ -35,7 +35,12 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
   run starts; they take the place of the automatic zones in that system.
   The virtual node of a development zone joins no investment zone. The
   default, 0, keeps every node alone. The Studio has the number among the
-  master's settings and keeps a system's lists. Five-year master of Cuba
+  master's settings and edits a system's own zones: the system form says
+  where they come from (automatic, none or by hand) and, with zones by
+  hand, each node's form sets its zone, for one node or several at once,
+  among the zones of its synchronous area. The project is saved with one
+  list of node names per zone, and the validation reports a zone that
+  lies in two synchronous areas. Five-year master of Cuba
   (136 nodes, 132 of them in one area; Gurobi's barrier and HiGHS's HiPO
   without crossover, several solves at a time, so the times are
   indicative): per node, 1,894,800 variables, Gurobi 1501 s, and HiPO

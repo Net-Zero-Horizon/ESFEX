@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 )
 
 from esfex.visualization.data.gui_model import GuiModel
+from esfex.visualization.data.investment_zone_edit import ZONE_MODES, ZONES_AUTO
 from esfex.visualization.i18n import tr
 from esfex.visualization.ui_scale import scaled
 
@@ -195,6 +196,15 @@ class SystemForm(QWidget):
         self._life_ext_factor.editingFinished.connect(self._on_changed)
         cl.addRow(tr("system_form.life_ext_factor"), self._life_ext_factor)
 
+        # Where the system's investment zones come from; with "by hand" each
+        # node's form sets its zone
+        self._investment_zones = QComboBox()
+        for mode in ZONE_MODES:
+            self._investment_zones.addItem(tr(f"system_form.investment_zones_{mode}"), mode)
+        self._investment_zones.setToolTip(tr("system_form.investment_zones_tip"))
+        self._investment_zones.currentIndexChanged.connect(self._on_changed)
+        cl.addRow(tr("system_form.investment_zones"), self._investment_zones)
+
         scroll_layout.addWidget(grp_costs)
 
         # ── Section 3: Penalties ──
@@ -281,6 +291,8 @@ class SystemForm(QWidget):
         self._max_annual_operating.setValue(s.max_annual_operating_cost or 0.0)
         self._life_extension.setChecked(s.life_extension)
         self._life_ext_factor.setValue(s.life_extension_cost_factor)
+        i = self._investment_zones.findData(self._model.state.investment_zones_mode)
+        self._investment_zones.setCurrentIndex(max(i, 0))
 
         # Penalties
         for field_name, spin in self._penalty_widgets.items():
@@ -337,6 +349,8 @@ class SystemForm(QWidget):
         s.max_annual_operating_cost = self._max_annual_operating.value() or None
         s.life_extension = self._life_extension.isChecked()
         s.life_extension_cost_factor = self._life_ext_factor.value()
+        self._model.state.investment_zones_mode = (
+            self._investment_zones.currentData() or ZONES_AUTO)
 
         # Penalties
         for field_name, spin in self._penalty_widgets.items():

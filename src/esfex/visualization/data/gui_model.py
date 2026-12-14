@@ -9,6 +9,7 @@ from typing import Any, Optional
 
 from PySide6.QtCore import QObject, Signal
 
+from esfex.visualization.data.investment_zone_edit import assign_zone, renumber_zones
 from esfex.visualization.data.undo import UndoStack
 from esfex.utils.temporal import HOURS_STD_YEAR
 
@@ -83,6 +84,10 @@ class GuiNode:
     losses: float = 0.0
     transference_invest_cost: float = 0.0
     transference_invest_max: float = 0.0
+    # The node's investment zone among its system's own: 0 = it decides its
+    # candidates alone, k = zone k (``investment_zone_edit``). Written to the
+    # configuration only while the system's mode is "manual".
+    investment_zone: int = 0
     style: VisualStyle = field(default_factory=VisualStyle)
     demand: GuiNodeDemand = field(default_factory=GuiNodeDemand)
     technologies: list[NodeTechnology] = field(default_factory=list)
@@ -1079,9 +1084,10 @@ class GuiSystemState:
     development_zones: list[GuiDevelopmentZone] = field(default_factory=list)
     custom_constraints: list[GuiCustomConstraint] = field(default_factory=list)
     outage_schedule: list[GuiOutageWindow] = field(default_factory=list)
-    # The system's own investment zones (lists of node indices or names), kept
-    # as the configuration gives them; None = none of its own
-    investment_zones: Optional[list[list]] = None
+    # Where the system's investment zones come from: "auto" (the zones
+    # master_problem.investment_zones forms), "none" (every node alone) or
+    # "manual" (the zones of the nodes' own ``investment_zone``)
+    investment_zones_mode: str = "auto"
     fuel_entry_points: list[GuiFuelEntryPoint] = field(default_factory=list)
     fuel_storages: dict[str, GuiFuelStorage] = field(default_factory=dict)
     fuel_transport_routes: list[GuiFuelTransportRoute] = field(default_factory=list)
@@ -1508,6 +1514,8 @@ class GuiModel(QObject):
             # Reindex remaining nodes
             for i, n in enumerate(self.state.nodes):
                 n.index = i
+            # The node may have been the last of its investment zone
+            renumber_zones(self.state.nodes)
 
             # Collect bus_ids belonging to this node
             buses_at_node = {
@@ -1668,6 +1676,18 @@ class GuiModel(QObject):
         if 0 <= index < len(self.state.nodes):
             return self.state.nodes[index]
         return None
+
+    def set_investment_zone(self, indices: list[int], zone: int) -> None:
+        """Put the nodes *indices* of the active system in investment zone
+        *zone* (0 = each alone, a zone's number, or ``NEW_ZONE``), as one
+        undo step. The zones are renumbered without gaps, so other nodes'
+        numbers may change too."""
+        before = [n.investment_zone for n in self.state.nodes]
+        self.checkpoint()
+        assign_zone(self.state.nodes, indices, zone)
+        for i, node in enumerate(self.state.nodes):
+            if node.investment_zone != before[i]:
+                self.nodeUpdated.emit(i)
 
     # ------------------------------------------------------------------
     # Generator operations (instance-based)
