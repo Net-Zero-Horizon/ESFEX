@@ -89,6 +89,16 @@ Per-release notes are also published on the
 
 ### Changed
 
+- **Reservoir rows are HYD-1 to HYD-7, the sections of the reservoir
+  formulation.** The constraint catalog numbered them RES-1 to RES-10 on
+  its own (its RES-1 was the initial level, the formulation's RES-1 the
+  water balance), and the reserves used RES-1 to RES-3 as well. The
+  reservoir formulation, the catalog and the `code` column of the master's
+  diagnostics now use HYD- with the formulation's numbers (water balance
+  HYD-1, level band and pump limit HYD-2, initial and end level HYD-3,
+  minimum release HYD-4, cascade HYD-5, head limit HYD-6, mid-term
+  schedule HYD-7); RES- is the reserve only.
+
 - **A transmission corridor has one investment variable in the master.**
   It had one per direction, held equal by a symmetry row (`trans_sym_*`,
   TXN-1), each with its own capacity state, definition row and cumulative
