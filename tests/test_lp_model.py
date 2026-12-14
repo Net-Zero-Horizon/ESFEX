@@ -194,6 +194,29 @@ def test_the_dialog_offers_the_lp_mode_its_own_indicators(qapp, tmp_path):
     assert dialog._get_selected_kpis() == list(KPI_NAMES)
 
 
+@pytest.mark.parametrize("files, picked", [
+    (["benders_master_failed_iter3.lp", "master_problem_debug.lp"], "master_problem_debug.lp"),
+    (["window_infeasible_y2025_w4.lp", "mid_term_infeasible_y2025.lp"], None),
+    ([], None),
+])
+def test_the_dialog_takes_only_the_masters_file(qapp, tmp_path, files, picked):
+    """The first LP file of logs/ by name was taken: a failed Benders model
+    before the master's, a window that is not optimal when it was alone."""
+    from esfex.visualization.i18n import tr
+    from esfex.visualization.panels.sensitivity_dialog import SensitivityDialog
+
+    (tmp_path / "logs").mkdir()
+    for name in files:
+        (tmp_path / "logs" / name).write_text("minimize\nobj: x\nEnd\n")
+    dialog = SensitivityDialog(str(tmp_path / "config.yaml"), str(tmp_path))
+    if picked:
+        assert dialog._lp_path == str(tmp_path / "logs" / picked)
+        assert dialog._lp_label.text() == picked
+    else:
+        assert dialog._lp_path == ""
+        assert dialog._lp_label.text() == tr("sensitivity.no_master_lp")
+
+
 @pytest.mark.julia
 def test_the_file_of_a_master_has_every_group(tmp_path):
     """The names the module looks for are those the master writes, and HiGHS

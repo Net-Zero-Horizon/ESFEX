@@ -1534,7 +1534,7 @@
     "group_sampling": "Sampling",
     "group_parameters": "Parameters",
     "group_kpis": "Output KPIs",
-    "auto_detected": "(auto-detected)",
+    "no_master_lp": "(none: a run writes logs/master_problem_debug.lp with ESFEX_MASTER_DEBUG_LP=1)",
     "lp_file": "LP file:",
     "base_samples": "Base samples (N):",
     "total_evals": "Total evals:",

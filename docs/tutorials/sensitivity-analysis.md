@@ -104,7 +104,7 @@ custom_params = [
 2. Click the **Sensitivity** button in the toolbar. The Sensitivity Analysis Dialog opens.
 3. In the dialog:
    - **Mode**: Choose "LP-level" (fast) or "Config-level" (accurate)
-   - **LP File**: For LP-level, browse to the exported `.lp` file from your simulation
+   - **LP File**: For LP-level, the dialog takes the run's `logs/master_problem_debug.lp` (written with `ESFEX_MASTER_DEBUG_LP=1`). Without it the label says so and no file is taken; **Browse** picks another master's `.lp` file. The other `.lp` files of `logs/` (a failed Benders model, a window that is not optimal) are not the master and are not taken.
    - **Parameters**: Check/uncheck parameters to include. Adjust bounds using the spin boxes.
    - **Samples (N)**: Set the base sample count (16-2048, default 64; higher = more accurate but slower)
    - **KPIs**: Select which output metrics to analyze

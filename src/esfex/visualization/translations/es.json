@@ -1534,7 +1534,7 @@
     "group_sampling": "Muestreo",
     "group_parameters": "Parámetros",
     "group_kpis": "KPIs de Salida",
-    "auto_detected": "(auto-detectado)",
+    "no_master_lp": "(ninguno: una corrida escribe logs/master_problem_debug.lp con ESFEX_MASTER_DEBUG_LP=1)",
     "lp_file": "Archivo LP:",
     "base_samples": "Muestras base (N):",
     "total_evals": "Evaluaciones totales:",

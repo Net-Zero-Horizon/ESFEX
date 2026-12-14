@@ -1534,7 +1534,7 @@
     "group_sampling": "サンプリング",
     "group_parameters": "パラメータ",
     "group_kpis": "出力KPI",
-    "auto_detected": "（自動検出）",
+    "no_master_lp": "（なし：ESFEX_MASTER_DEBUG_LP=1 で実行すると logs/master_problem_debug.lp が書き出されます）",
     "lp_file": "LPファイル:",
     "base_samples": "基本サンプル数 (N):",
     "total_evals": "合計評価数:",
