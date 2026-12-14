@@ -548,6 +548,16 @@ Per-release notes are also published on the
 
 ### Fixed
 
+- **The Studio's sensitivity dialog takes only the master's LP file.** It
+  took the first `.lp` file of the run's `logs/` folder by name: a failed
+  Benders model (`benders_*.lp`) before the master's
+  `master_problem_debug.lp`, or a dispatch window that is not optimal
+  (`window_infeasible_*.lp`) when the master's file was missing, and the LP
+  mode then perturbed that model. It now takes only
+  `logs/master_problem_debug.lp`; without it the label says that a run
+  writes it with `ESFEX_MASTER_DEBUG_LP=1`, where it said "(auto-detected)"
+  with no file taken. **Browse** still picks any file.
+
 - **Two AC areas joined by a DC line are two synchronous areas for the
   investment zones.** The areas follow PyPSA's rule (AC lines and
   transformers join nodes, DC lines and converters do not), but a positive
