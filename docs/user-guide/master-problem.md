@@ -464,7 +464,7 @@ The master's decisions show up in the yearly results that operational dispatch w
 
 - Technology investments become extra units named `inv_<technology key>` (display name "Investment &lt;name&gt;"). They appear in each year's generation and storage results alongside the existing units.
 - Each year group `detailed_results/year_<YYYY>_threshold_0` carries the attributes `master_re_target` (the master's RE path for that year) and `renewable_penetration` (what dispatch achieved).
-- In `perfect_foresight` mode with the monolithic solver and without MGA, setting the environment variable `ESFEX_MASTER_DEBUG_LP=1` writes the master LP to `<output>/logs/master_problem_debug.lp` for inspection. It is not written otherwise.
+- In `perfect_foresight` mode with the monolithic solver and without MGA, setting the environment variable `ESFEX_MASTER_DEBUG_LP=1` writes the master LP to `<output>/logs/master_problem_debug.lp` for inspection. It is not written otherwise. The file is the master as built, before its solve. With piecewise-linear line losses the solve goes on from there: it re-solves with the loss blocks that overstate their losses linearised, so the plan can cost more than the file's optimum (0.8 % in a two-node test); with `loss_model: none` the two are the same.
 
 See [Results Export](results-export.md) and the [HDF5 Output Schema](../reference/hdf5-output-schema.md) for the file layout.
 
