@@ -2686,10 +2686,15 @@ class Orchestrator:
             self._ev_demand = ev_demand
 
             # Each zone node takes the availability of its nearest bus's
-            # parent node
+            # parent node. The reservoir inflows get the zone columns too (a
+            # zone node has no reservoir, so nothing reads them): a cache
+            # narrower than the nodes made the master read the files again,
+            # without placing each system's columns at its own nodes.
+            ref_nodes = [m.nearest_bus_parent_node for m in self._zone_mappings]
             self._availability_cache = _profiles_with_zone_nodes(
-                self._availability_cache, old_num_nodes,
-                [m.nearest_bus_parent_node for m in self._zone_mappings])
+                self._availability_cache, old_num_nodes, ref_nodes)
+            self._inflow_cache = _profiles_with_zone_nodes(
+                self._inflow_cache, old_num_nodes, ref_nodes)
 
             logger.debug(
                 f"Zone expansion: {old_num_nodes} → {num_nodes} nodes "

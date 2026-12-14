@@ -543,6 +543,17 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
 
 ### Fixed
 
+- **With development zones, the master takes the reservoir inflows of a
+  multi-system run from the run's profiles, each system's at its own
+  nodes.** The zone nodes widened the run's availability profiles but not
+  its inflow profiles. The master takes a unit's profile from the run only
+  when it has a column per node, so it read the inflow files again, each as
+  if it covered the merged nodes: a reservoir of the second system got
+  that system's last column at all of its nodes (two systems with inflows
+  [5, 6] and [7, 8] and one zone: [8, 8] instead of [7, 8]). The inflows
+  now get the zone columns too, as the availabilities do (a zone node has
+  no reservoir, so nothing reads them). The dispatch was right, and a
+  single-system run gave the same plan either way.
 - **The LP mode of the sensitivity analysis solves the master's model,
   read by HiGHS.** The module read the LP file with a reader of its own,
   which took the exponent of a number such as `1.38e-5` for a coefficient
