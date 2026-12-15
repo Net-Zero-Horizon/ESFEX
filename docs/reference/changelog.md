@@ -6,6 +6,19 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
 
 ### Added
 
+- **`max_annual_investment: null` switches the master's annual investment
+  budget off.** There was no way to have no budget: a configuration that
+  wanted none wrote a huge number (1e15), and the master still built one
+  budget row and one slack per year, whose bound HiGHS reported as
+  excessively large; the interior point of a 136-bus master started
+  with a dual objective of -1.3e15. With `null` neither is built, as for
+  the dispatch's `max_annual_operating_cost` and as PyPSA builds a global
+  constraint only when one is given. The default stays 20e9. Systems
+  merged into one master sum their budgets; when one of them sets `null`
+  the merged master has none (a warning names the systems that set one).
+  The Studio shows 0 as Off. Julia: `max_annual_investment = Inf`,
+  `has_budget(input)`.
+
 - **The tests run in parallel with `pytest -n` (pytest-xdist, now in the
   `dev` extra).** On a 40-core workstation the suite without Julia takes
   about 2 minutes with 8 workers instead of 10.5 in one process, and the

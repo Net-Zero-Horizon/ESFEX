@@ -259,7 +259,7 @@ Investment variables are per technology and battery technology and per site, the
 
 | Label Pattern | Family | Description |
 |---------------|--------|-------------|
-| `budget_y{y}` | BUD-1 | Technology, battery-technology, transmission (once per corridor, at `max(c_i, c_j)`) and reservoir investment <= budget + slack, per period start |
+| `budget_y{y}` | BUD-1 | Technology, battery-technology, transmission (once per corridor, at `max(c_i, c_j)`) and reservoir investment <= budget + slack, per period start; not built with `max_annual_investment: null` |
 
 ### Capacity Adequacy
 

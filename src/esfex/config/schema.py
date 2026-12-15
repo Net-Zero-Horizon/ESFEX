@@ -2134,14 +2134,15 @@ class SystemConfig(BaseModel):
     target_re_penetration: float = Field(default=1.0, ge=0, le=1, alias="TARGET_RE_PENETRATION")
     min_annual_increment: float = Field(default=0.01, ge=0, alias="MIN_ANNUAL_INCREMENT")
     max_annual_increment: float = Field(default=0.10, ge=0, alias="MAX_ANNUAL_INCREMENT")
-    max_annual_investment: float = Field(
+    max_annual_investment: Optional[float] = Field(
         default=20e9,
         description="Annual investment budget ($/yr): in every master mode "
                     "it limits the overnight cost of the technologies, battery "
                     "technologies, transmission and reservoirs built in each "
                     "investment period (soft, 10 $ per $ over it). With "
                     "budget_scope 'total' the year's operating cost counts "
-                    "against it too. The old key max_annual_system_cost "
+                    "against it too. null: no budget (the master builds no "
+                    "budget row). The old key max_annual_system_cost "
                     "(MAX_ANNUAL_SYSTEM_COST) is read as this one",
     )
     max_annual_operating_cost: Optional[float] = Field(

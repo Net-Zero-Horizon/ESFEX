@@ -825,7 +825,7 @@ function create_benders_master(
     add_investment_constraints!(model, vars, input)
     # Investment budget only: the operation lives in the subproblems (the
     # Python adapter solves the monolithic master for budget_scope: total)
-    input.budget_total &&
+    budget_counts_operation(input) &&
         @warn "Benders: the annual budget covers the investment only (budget_scope: total is ignored)"
     add_budget_constraints!(model, vars, input)
     add_retirement_cascade_constraints!(model, vars, input)

@@ -113,7 +113,7 @@ class SystemConfig(BaseModel):
     discount_rate: float = 0.05
     life_extension: bool = False                 # the master may keep existing units past their life_time
     life_extension_cost_factor: float = 0.20     # yearly cost of an extended MW, as a fraction of invest_cost
-    max_annual_investment: float = 20e9          # old key max_annual_system_cost / MAX_ANNUAL_SYSTEM_COST
+    max_annual_investment: Optional[float] = 20e9  # None: no budget; old key max_annual_system_cost / MAX_ANNUAL_SYSTEM_COST
     budget_scope: Literal["investment", "total"] = "investment"
     max_annual_operating_cost: Optional[float] = None   # dispatch operating budget, off when None
     power_flow_mode: Literal["dcopf", "dcopf_ac_verify", "acopf_soc", "acopf_qc",

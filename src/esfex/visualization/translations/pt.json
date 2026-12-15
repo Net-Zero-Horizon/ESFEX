@@ -841,6 +841,8 @@
     "max_annual_investment": "Investimento anual máx. ($/ano):",
     "max_annual_operating_cost": "Custo operacional anual máx. ($/ano):",
     "operating_cost_off": "Desativado",
+    "investment_budget_off": "Desativado",
+    "max_annual_investment_tip": "Orçamento anual do problema mestre para o custo de investimento do que ele constrói em cada ano. Cada $ acima dele custa 10 $. 0 = desativado: sem orçamento",
     "budget_scope": "Âmbito do orçamento:",
     "budget_scope_investment": "Só investimento",
     "budget_scope_total": "Investimento + operação",

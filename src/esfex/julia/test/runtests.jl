@@ -1358,6 +1358,36 @@ import Ipopt
             @test extract_master_solution(bsm, bsv, binp).total_investment_by_year ≈
                   fill(4.0e6, 3) rtol = 1e-6
 
+            # No budget (max_annual_investment = Inf, the configuration's
+            # null): no budget row and no slack in any master, and the plan
+            # of a budget that never binds
+            ninp = g20(max_re_increment = 1.0, max_annual_investment = Inf)
+            @test !ESFEX.has_budget(ninp) && ESFEX.has_budget(binp)
+            nm, nv, nres = solve_g20(ninp)
+            @test isempty(nv.slack_budget)
+            @test constraint_by_name(nm, "budget_y1") === nothing
+            hm, _, hres = solve_g20(g20(max_re_increment = 1.0, max_annual_investment = 1.0e15))
+            @test objective_value(nm) ≈ objective_value(hm) rtol = 1e-9
+            @test nres.total_investment_by_year ≈ hres.total_investment_by_year rtol = 1e-6
+            nbr = run_benders_decomposition(ninp; max_iterations = 60, tolerance = 1e-7,
+                                            verbose_benders = false)
+            @test nbr.objective ≈ objective_value(nm) rtol = 1e-6
+            nsm, nsv, _, _ = create_stochastic_master_problem(StochasticMasterInput(ninp, sc, true))
+            @test isempty(nsv.slack_budget)
+            @test constraint_by_name(nsm, "budget_y1") === nothing
+
+            # budget_scope: total without a budget: no row, and the years'
+            # operating cost is not recorded for it
+            ntinp = g20(max_re_increment = 1.0, max_annual_investment = Inf, budget_total = true,
+                        generators = [mkgen("Gas", "Non-renewable", "Gas", [100.0], [200.0],
+                                            ones(Hy, 1); nb = 1, H = Hy)],
+                        reserve_static_default_ratio = 0.0)
+            @test !ESFEX.budget_counts_operation(ntinp)
+            ntm, ntv, _ = solve_g20(ntinp)
+            @test isempty(ntv.slack_budget)
+            @test constraint_by_name(ntm, "budget_y1") === nothing
+            @test !haskey(ntm.ext, :year_operating_cost)
+
             # budget_scope total (round 41): the year's operating cost counts
             # against the same budget. Gas at 200 $/MWh: a MW of PV (1 M$)
             # saves 1.75 M$ of fuel in its first year, so building lowers the

@@ -2508,7 +2508,8 @@ Input configuration for the Master Problem (capacity expansion planning).
 
 ## Economic Parameters
 - `discount_rate::Float64`: Discount rate for NPV calculations
-- `max_annual_investment::Float64`: Maximum annual investment budget (\$)
+- `max_annual_investment::Float64`: Maximum annual investment budget (\$);
+  `Inf` = no budget (`has_budget`: no row, no slack)
 - `budget_total::Bool`: The budget also covers each budget year's operating
   cost (`budget_scope: total`, `budget_operating_cost`), not only its
   overnight investment

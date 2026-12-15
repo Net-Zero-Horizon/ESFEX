@@ -841,6 +841,8 @@
     "max_annual_investment": "Investissement annuel max. ($/an) :",
     "max_annual_operating_cost": "Coût d'exploitation annuel max. ($/an) :",
     "operating_cost_off": "Désactivé",
+    "investment_budget_off": "Désactivé",
+    "max_annual_investment_tip": "Budget annuel du problème maître pour le coût d'investissement de ce qu'il construit chaque année. Chaque $ au-delà coûte 10 $. 0 = désactivé : pas de budget",
     "budget_scope": "Portée du budget :",
     "budget_scope_investment": "Investissement seul",
     "budget_scope_total": "Investissement + exploitation",

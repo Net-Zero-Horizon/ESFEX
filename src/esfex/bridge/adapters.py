@@ -2908,7 +2908,7 @@ class MasterProblemAdapter:
         demand: np.ndarray,
         demand_growth: float = 0.0,
         discount_rate: float = 0.05,
-        max_annual_investment: float = 1e9,
+        max_annual_investment: Optional[float] = 1e9,
         budget_scope: str = "investment",
         target_re_penetration: float = 0.5,
         initial_re_penetration: float = 0.1,
@@ -3002,7 +3002,8 @@ class MasterProblemAdapter:
             demand_growth: Extra annual growth applied on top of each year's
                 demand (default 0: the demand array already holds every year)
             discount_rate: Discount rate for NPV
-            max_annual_investment: Maximum annual investment budget
+            max_annual_investment: Maximum annual investment budget;
+                ``None``: no budget (the master builds no budget row)
             budget_scope: "investment" (the budget caps each build year's
                 overnight investment) or "total" (that investment plus the
                 money the year spends on operation, no penalties and no
@@ -3575,7 +3576,9 @@ class MasterProblemAdapter:
             base_demand=py_to_julia_matrix(self.demand),
             demand_growth=self.demand_growth,
             discount_rate=self.discount_rate,
-            max_annual_investment=self.max_annual_investment,
+            # No budget (None): Inf, which builds no row (Julia has_budget)
+            max_annual_investment=(float("inf") if self.max_annual_investment is None
+                                   else float(self.max_annual_investment)),
             budget_total=self.budget_scope == "total",
             target_re_penetration=self.target_re_penetration,
             initial_re_penetration=self.initial_re_penetration,
@@ -3739,7 +3742,7 @@ class MasterProblemAdapter:
                 unsupported.append("TSAM periods (use_tsam)")
             if inv_specs:
                 unsupported.append("user investment constraints (custom_constraints)")
-            if self.budget_scope == "total":
+            if self.budget_scope == "total" and self.max_annual_investment is not None:
                 unsupported.append("an investment-and-operation budget (budget_scope: total)")
             if unsupported:
                 logger.warning(

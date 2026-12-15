@@ -163,9 +163,12 @@ class SystemForm(QWidget):
         cl.setContentsMargins(6, 6, 6, 6)
         cl.setSpacing(4)
 
+        # 0 = no investment budget (null in the configuration, shown as "Off")
         self._max_annual_investment = QDoubleSpinBox()
         self._max_annual_investment.setRange(0, 1e15)
         self._max_annual_investment.setDecimals(0)
+        self._max_annual_investment.setSpecialValueText(tr("system_form.investment_budget_off"))
+        self._max_annual_investment.setToolTip(tr("system_form.max_annual_investment_tip"))
         self._max_annual_investment.editingFinished.connect(self._on_changed)
         cl.addRow(tr("system_form.max_annual_investment"), self._max_annual_investment)
 
@@ -285,7 +288,7 @@ class SystemForm(QWidget):
         self._co2_annual.setValue(s.co2_annual_budget)
 
         # Cost Limits
-        self._max_annual_investment.setValue(s.max_annual_investment)
+        self._max_annual_investment.setValue(s.max_annual_investment or 0.0)
         i = self._budget_scope.findData(s.budget_scope)
         self._budget_scope.setCurrentIndex(max(i, 0))
         self._max_annual_operating.setValue(s.max_annual_operating_cost or 0.0)
@@ -344,7 +347,7 @@ class SystemForm(QWidget):
         s.co2_annual_budget = self._co2_annual.value()
 
         # Cost Limits
-        s.max_annual_investment = self._max_annual_investment.value()
+        s.max_annual_investment = self._max_annual_investment.value() or None
         s.budget_scope = self._budget_scope.currentData() or "investment"
         s.max_annual_operating_cost = self._max_annual_operating.value() or None
         s.life_extension = self._life_extension.isChecked()
