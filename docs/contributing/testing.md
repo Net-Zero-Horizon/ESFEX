@@ -18,6 +18,17 @@ pytest -m "not julia"
 
 Tests that build and solve optimization models are marked `julia`. When `juliacall` cannot be imported, `tests/conftest.py` skips them automatically. CI runs the suite with `-m "not julia"`.
 
+### In Parallel
+
+`pytest-xdist` (in the `dev` extra) spreads the tests over several processes:
+
+```bash
+pytest -m "not julia" -n 8
+pytest -m julia -n 4
+```
+
+On a 40-core workstation the suite without Julia takes about 2 minutes with 8 workers instead of 10.5 in one process. The `julia` tests gain less (8.6 to 5.6 minutes with 4 workers): every worker starts its own Julia, compiles ESFEX again and holds a few GB of memory, so give them fewer workers. In a parallel run `tests/conftest.py` sets `OMP_NUM_THREADS=1` for the workers (unless it is already set), because XGBoost and BLAS would start a thread per core in each of them. The workers must collect the same tests in the same order, so a parametrization must not iterate over a set: sort it.
+
 ### With Coverage
 
 ```bash
