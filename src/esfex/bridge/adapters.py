@@ -4246,6 +4246,36 @@ class MasterProblemAdapter:
             logger.warning(f"Master diagnostics skipped: {e}")
             return None
 
+    def master_operation(self) -> Optional[Dict[str, Any]]:
+        """The solved master's operation on the days it models (Julia
+        ``extract_master_operation``), per unit and node, in the layout of
+        :mod:`esfex.io.master_operation` (without dates). ``None`` under
+        Benders (its days are subproblems), before a solve or without
+        values."""
+        if self._jl_model is None or self.solver_method == "benders":
+            return None
+        from esfex.io.master_operation import operation_from_julia
+        ESFEX = get_esfex_module()
+        if not bool(ESFEX.JuMP.has_values(self._jl_model)):
+            return None
+        ops = ESFEX.extract_master_operation(self._jl_model, self._jl_input)
+        if len(ops) == 0:
+            return None
+        inp = self._jl_input
+        scenarios = ([(str(s.get("name", f"scenario_{k + 1}")), float(s.get("probability", 0.0)))
+                      for k, s in enumerate(self.stochastic_scenarios)]
+                     if self.use_stochastic else [])
+        return operation_from_julia(
+            ops,
+            generators=[str(g.name) for g in inp.generators],
+            technologies=[str(t.name) for t in inp.technologies],
+            batteries=[str(b.name) for b in inp.batteries],
+            battery_technologies=[str(b.name) for b in inp.battery_technologies],
+            years=[int(y) for y in self.years],
+            steps_per_year=HOURS_STD_YEAR // max(1, int(self.temporal_resolution_hours)),
+            scenarios=scenarios,
+        )
+
     def _solve_benders(self) -> int:
         """Solve the master problem by Benders decomposition.
 

@@ -51,7 +51,9 @@ def cfg(tmp_path_factory):
 
 def test_solve_master_returns_plan(cfg, tmp_path):
     sol = ESFEXAPI.solve_master(cfg, years=2, output_dir=tmp_path)
-    assert set(sol) == {"investments", "retirements", "cumulative_capacities", "re_targets"}
+    assert set(sol) == {"investments", "retirements", "cumulative_capacities", "re_targets",
+                        "operation"}
+    assert sorted(sol["operation"]["years"]) == [2025, 2026]
     assert sorted(sol["investments"]) == [2025, 2026]
     # The 60 MW base plant cannot meet the 80 MW evening peak: new gas is built
     assert sol["investments"][2025]["tech_investment_power_0_0"] > 20.0

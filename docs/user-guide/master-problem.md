@@ -468,6 +468,10 @@ The master's decisions show up in the yearly results that operational dispatch w
 
 See [Results Export](results-export.md) and the [HDF5 Output Schema](../reference/hdf5-output-schema.md) for the file layout.
 
+### The master's own operation
+
+The master's plan, costs, RE share and curtailment limit come from its operation on the days it models, not from the hourly dispatch. The results file keeps that operation under [`master/`](../reference/hdf5-output-schema.md#master), also in a `master_only` run: per year, the same groups as the dispatch (`generation/` with the candidate technologies as `Investment <name>`, `battery_charge/`, `battery_discharge/`, `battery_soc/`, `reservoir_level/`, `reservoir_spillage/`, `reservoir_pump/`, and `curtailment`, `loss_load`, `demand`), shape `(nodes, steps)` with the year's days one after another. `master/days/` gives each day's date, kind (representative, critical or TSAM period) and weight, the days of the year it stands for: a year's energy is the sum over steps of value × weight × `resolution_hours`. From Python, `Orchestrator.master_solution["operation"]` holds the same arrays after `run(master_only=True)`. Comparing it with the dispatch shows where the master's days miss the year: load shed or curtailment in the dispatch that the master's days do not have. Benders and MGA runs do not write it.
+
 
 ### What to Look For
 

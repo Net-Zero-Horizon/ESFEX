@@ -54,6 +54,9 @@ The runner writes one HDF5 file per run, named `<config_stem>_<ddmmyyyy>_<HHMM>.
 │   └── detailed_results/
 │       └── year_YYYY_threshold_0/
 │           └── power_flow/{A}_to_{B}  # Multi-system runs only
+├── master/                        # The master's operation on the days it models (development runs)
+│   ├── days/                      # One row per modelled day: year, start_step, steps, weight, kind, date
+│   └── year_YYYY/                 # generation/, battery_*/, reservoir_*/, curtailment, loss_load, demand
 ├── npv_retirements/               # Only when npv_retirement is on
 ├── mga/                           # Only when MGA / SPORES is enabled
 ├── diagnostics/
@@ -706,6 +709,43 @@ with one set of adjustments per generator and node for the year:
 Battery VALLCOE uses the same energy and capacity adjustments (on discharge) and a fixed \(a^{flex} = -0.05\).
 
 ---
+
+## master/
+
+Written by `development` runs, also with `master_only`, once the master problem is solved: its operation on the days it models (the representative and critical days, or the TSAM periods), each standing for `weight` days of its year. It is the master's own solution, what its costs, RE share and curtailment limit are computed from, not the hourly dispatch of `detailed_results/`. Not written under Benders (the master has no operation of its own: its days are subproblems solved apart) nor with MGA. In a myopic run each year's master gives its year, written with the year's checkpoint, so a resumed run keeps the years it restores.
+
+### master/days/
+
+One row per modelled day, in the order the days are laid out in the `year_YYYY/` datasets; all datasets have the same length.
+
+| Dataset | Type | Description |
+|---------|------|-------------|
+| `year` | int | Year |
+| `start_step` | int | The day's first step within its year, 0-based (steps of `temporal_resolution_hours`) |
+| `steps` | int | The day's steps (24 at hourly resolution) |
+| `weight` | float | Days of the year the day stands for; a year's weights sum to 365 |
+| `kind` | str | `representative`, `critical` or `period` (TSAM) |
+| `date` | str | Date and hour of its first step, `YYYY-MM-DD HH:MM`, in the data's own calendar: year `y` is the (`y` − first year)-th 8760-h block from `date_start`, 29 February skipped |
+| `scenario` | str | Stochastic master only: the scenario |
+
+Attribute of `master/`: `temporal_resolution_hours`, the master's step.
+
+### master/year_YYYY/
+
+The same groups and datasets as `detailed_results/year_YYYY_threshold_0/`, shape `(num_nodes, steps)`: the year's days one after another, in the order of `master/days/`. A value on several buses of a node is their sum. A year's energy is `Σ_steps value × weight of its day × temporal_resolution_hours`.
+
+| Group or dataset | Units | Description |
+|------------------|-------|-------------|
+| `generation/{name}` | MW | Output of each existing generator and of each candidate technology the master can build (`Investment <technology>`, as in the dispatch) |
+| `battery_charge/{name}`, `battery_discharge/{name}` | MW | Charge and discharge of each existing battery and battery technology |
+| `battery_soc/{name}` | MWh | State of charge at the start of each step |
+| `reservoir_level/{name}` | MWh-eq | Reservoir level at the start of each step |
+| `reservoir_spillage/{name}`, `reservoir_pump/{name}` | MW-eq, MW | Spillage and pump-back, where the reservoir has them |
+| `curtailment` | MW | Curtailment of the existing variable renewables and of the candidate ones (capacity in service × availability less output, as the annual curtailment limit counts it) |
+| `loss_load` | MW | Load shedding |
+| `demand` | MW | The demand the master served |
+
+A unit that has no variable in a year (retired, or a candidate with no site) has no dataset in it. A stochastic master writes `master/scenario_<name>/year_YYYY/` (attribute `probability`) instead of `master/year_YYYY/`. The same arrays are in `Orchestrator.master_solution["operation"]` after `run(master_only=True)` (`esfex.io.master_operation`).
 
 ## npv_retirements/
 

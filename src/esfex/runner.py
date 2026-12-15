@@ -1243,6 +1243,12 @@ class Orchestrator:
         self.results: list[YearResults] = []
         # Line-loss repair bounds of the master solve, per planned year
         self._master_loss_repair: dict[int, dict] = {}
+        # The master's operation on the days it models
+        # (esfex.io.master_operation), its step (h) and first year
+        self._master_operation: dict = {}
+        self._master_operation_written: set[int] = set()
+        self._master_operation_step = 1
+        self._master_first_year = 0
         self.master_solution: Optional[dict] = None  # set by run(master_only=True)
         # Myopic runs: {year: {"objective", "earlier_annuities", "total"}} ($)
         self.myopic_year_costs: dict = {}
@@ -2323,8 +2329,9 @@ class Orchestrator:
                 the Feb 29 rows dropped are those of the data's own calendar
                 (``date_start``).
             master_only: Stop after step 1 (development mode only). The
-                decisions are left in ``self.master_solution`` and no year
-                results are returned.
+                decisions, and the master's operation on the days it models
+                (``operation``), are left in ``self.master_solution`` and no
+                year results are returned.
             dispatch_years: Run the operational dispatch only for these years
                 of the horizon (labels); the others are skipped, while every
                 year keeps its own data block (year index x 8760 h) and the
@@ -2822,6 +2829,7 @@ class Orchestrator:
 
             self._write_npv_retirements(hdf5_path)
             self._write_master_diagnostics(hdf5_path)
+            self._write_master_operation(hdf5_path)
             self._master_plan = (master_investments, master_retirements,
                                  master_cumulative_caps, master_re_targets)
             self._write_checkpoint(PHASE_DISPATCH, run_years[0])
@@ -2837,6 +2845,9 @@ class Orchestrator:
                     "retirements": master_retirements,
                     "cumulative_capacities": master_cumulative_caps,
                     "re_targets": master_re_targets,
+                    # Its operation on the days it models
+                    # (esfex.io.master_operation); empty under Benders and MGA
+                    "operation": self._master_operation,
                 }
                 self._finalize_hdf5(hdf5_path)
                 self._pm.teardown_all()
@@ -4399,6 +4410,9 @@ class Orchestrator:
 
         self._npv_retirements = []
         self._master_loss_repair = {}
+        self._master_operation = {}
+        self._master_operation_written = set()
+        self._master_first_year = int(years_range[0])
         solve = (self._solve_master_problem_myopic if planning_mode == "myopic"
                  else self._solve_master_problem_foresight)
         result = solve(years_range, demand, hours, num_nodes,
@@ -4732,6 +4746,7 @@ class Orchestrator:
                     return None, None, None, None
 
                 self._record_master_diagnostics(master, f"Master {year}")
+                self._record_master_operation(master, [year])
                 result = master.get_solution_values()
                 if isinstance(getattr(master, "loss_repair", None), dict):
                     self._master_loss_repair[year] = master.loss_repair
@@ -4795,7 +4810,9 @@ class Orchestrator:
                     f"RE achieved: {current_re:.2%}{re_sys_str}"
                 )
 
-                # 13. Checkpoint: what the next year starts from
+                # 13. Checkpoint: what the next year starts from, with the
+                # year's master operation in the file (a resume keeps it)
+                self._write_master_operation(getattr(self, "_hdf5_path", None))
                 last = y_idx + 1 == num_years
                 self._write_checkpoint(
                     PHASE_MASTER, None if last else years_range[y_idx + 1],
@@ -5752,6 +5769,7 @@ class Orchestrator:
                     return None, None
 
                 self._record_master_diagnostics(master, "Master")
+                self._record_master_operation(master)
                 # Extract investment decisions for each year
                 result = master.get_solution_values()
                 # One solve plans every year (MGA's alternatives record none)
@@ -6295,6 +6313,43 @@ class Orchestrator:
         self.master_diagnostics.update(groups)
         for line in digest_lines(groups, prefix=prefix):
             logger.info(line)
+
+    def _record_master_operation(self, master, years: Optional[list[int]] = None) -> None:
+        """Keep the solved master's operation on the days it models
+        (``master.master_operation()``) in ``self._master_operation``, only
+        its *years* when given (a myopic master plans one), with each day's
+        date. Never fails the run."""
+        get = getattr(master, "master_operation", None)
+        if get is None:
+            return
+        from esfex.io.master_operation import add_dates, add_operation
+        try:
+            add_operation(self._master_operation, get(), keep_years=years)
+            self._master_operation_step = max(1, int(getattr(master, "temporal_resolution_hours", 1)))
+            add_dates(self._master_operation, self._data_start(), self._master_first_year,
+                      self._master_operation_step)
+        except Exception as e:  # output only: never fail the run
+            logger.warning(f"The master's operation was not extracted: {e}")
+
+    def _write_master_operation(self, path: Optional[Path]) -> None:
+        """Write the years of the master's operation not written yet to
+        ``/master`` of the results file (``esfex.io.master_operation``): a
+        myopic run writes each year with its checkpoint, so the file holds
+        the years a resume restores. Nothing without any."""
+        if path is None or not self._master_operation:
+            return
+        from esfex.io.master_operation import add_operation, write_master_operation
+        years = sorted({int(y) for y in self._master_operation.get("days", {}).get("year", [])}
+                       - self._master_operation_written)
+        if not years:
+            return
+        part: dict = {}
+        add_operation(part, self._master_operation, keep_years=years)
+        try:
+            write_master_operation(path, part, self._master_operation_step)
+            self._master_operation_written.update(years)
+        except Exception as e:  # output only: never fail the run
+            logger.warning(f"Writing the master's operation failed: {e}")
 
     def _write_master_diagnostics(self, path: Optional[Path]) -> None:
         """Write ``master_diagnostics`` under ``/diagnostics/master`` of the
