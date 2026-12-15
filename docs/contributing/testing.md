@@ -16,7 +16,7 @@ pytest
 pytest -m "not julia"
 ```
 
-Tests that build and solve optimization models are marked `julia`. When `juliacall` cannot be imported, `tests/conftest.py` skips them automatically. CI runs the suite with `-m "not julia"`.
+Tests that build and solve optimization models are marked `julia`. When `juliacall` cannot be imported, `tests/conftest.py` skips them automatically. CI runs the suite with `-m "not julia"`, in parallel (`-n logical`).
 
 ### In Parallel
 
@@ -250,7 +250,7 @@ Coverage is informational: `codecov.yml` marks both the project and patch status
 | Job | What it does |
 |-----|--------------|
 | `lint` | `ruff check --exit-zero src tests` on Python 3.11. Informational: findings appear as annotations but never fail the build. No mypy step. |
-| `test` | Ubuntu, Python 3.10, 3.11 and 3.12. Installs Qt system libraries and Xvfb, runs `pip install ".[dev]"` (non-editable), then `xvfb-run -a pytest tests/ -m "not julia" --cov=esfex`. Coverage from 3.11 is uploaded to Codecov. |
+| `test` | Ubuntu, Python 3.10, 3.11 and 3.12. Installs Qt system libraries and Xvfb, runs `pip install ".[dev]"` (non-editable), loads ESFEX's Julia module once (some tests outside the `julia` marker use it, and the workers would otherwise all install and compile it at the same time), then runs `xvfb-run -a pytest tests/ -m "not julia" -n logical --cov=esfex`: one worker per CPU of the runner. `-n auto` counts physical cores, which can be half the runner's CPUs. Coverage from 3.11 is uploaded to Codecov. |
 | `julia` | Julia 1.11: builds `src/esfex/julia` and runs its `Pkg.test` suite with coverage. |
 | `build` | Builds sdist and wheel and checks them with `twine check` (after `test`). |
 | `publish` | On a published GitHub release only: publishes to PyPI with trusted publishing. |
