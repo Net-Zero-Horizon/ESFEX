@@ -89,6 +89,25 @@ Per-release notes are also published on the
 
 ### Changed
 
+- **A battery's maximum SOC is a firm limit in the dispatch
+  (`penalties.soc_violation` removed).** The SOC could exceed
+  `soc_max` × capacity through a slack priced at `soc_violation`
+  (10⁶ $/MWh), one per battery, bus and step. The master holds the limit
+  firm, as PyPSA (`max_hours`) and GenX do; the dispatch now does too
+  (BAT-4b), and the energy a window starts with, from `soc_initial` or the
+  previous window, is clamped to `soc_max` × capacity (it was clamped to
+  the capacity), so the limit can always be met: no row forces a battery
+  to charge, and without charging the SOC only falls. A `soc_max` below
+  `soc_min` counts as `soc_min`, as in the master. The slack was never
+  used, but it made the row two columns that presolve keeps instead of a
+  bound on the SOC. On a 136-bus system with a battery at every bus, over
+  26 years of hourly dispatch, its cost summed to about 10⁻⁹ $ a year; the
+  mid-term reservoir schedule of one year solved in 59 s instead of 132 s
+  with the same optimum, and a 48-hour window 5 % faster. A configuration
+  that still sets `penalties.soc_violation` loads, and the key is reported
+  as unknown. `soc_violation_cost` in the results keeps the end-level
+  shortfalls of batteries (BAT-5) and reservoirs (HYD-7).
+
 - **Reservoir rows are HYD-1 to HYD-7, the sections of the reservoir
   formulation.** The constraint catalog numbered them RES-1 to RES-10 on
   its own (its RES-1 was the initial level, the formulation's RES-1 the

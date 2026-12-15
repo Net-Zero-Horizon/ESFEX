@@ -421,7 +421,6 @@ class PenaltiesConfig(BaseModel):
     ev_loss: Optional[float] = None          # None -> loss_of_load
     loss_of_fuel_supply: float = 100
     non_electric_demand_loss: float = 100
-    soc_violation: float = 1e6
 ```
 
 The loader reads every field, with keys matched case-insensitively; any other key under `penalties` is reported as an unknown configuration key.

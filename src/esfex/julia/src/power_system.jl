@@ -366,8 +366,6 @@ function build_variables!(model, input::PowerSystemInput)
     bat_discharge = @variable(model, [bi=1:n_bat, b=buses_of_bat[bi], t=1:hours], lower_bound=0, base_name="bat_discharge")
     # bat_soc has hours+1 elements: index 1 = initial state, indices 2:(hours+1) = state after each hour
     bat_soc = @variable(model, [bi=1:n_bat, b=buses_of_bat[bi], t=1:(hours+1)], lower_bound=0, base_name="bat_soc")
-    # SOC violation slack variable — SparseAxisArray
-    soc_violation = @variable(model, [bi=1:n_bat, b=buses_of_bat[bi], t=1:hours], lower_bound=0, base_name="soc_viol")
 
     # Battery spillage variables — SparseAxisArray for batteries that allow spillage
     bat_spillage = nothing
@@ -559,7 +557,6 @@ function build_variables!(model, input::PowerSystemInput)
         buses_of_gen, gens_at_bus, buses_of_bat, bats_at_bus;
         re_target_shortfall = re_target_shortfall,
         co2_emissions = co2_emissions,
-        soc_violation = soc_violation,
         bat_spillage = bat_spillage,
         ev_charging = ev_charging,
         ev_v2g = ev_v2g,
@@ -822,18 +819,10 @@ function build_objective!(model, vars::PowerSystemVariables, input::PowerSystemI
     end
 
     # ==========================================================================
-    # SOC Violation Penalty
-    # Very high penalty (1e6) to enforce SOC limits as soft constraint
+    # End-level shortfalls: the batteries' year-end SOC floor (BAT-5) and the
+    # reservoirs' end target, added where their rows are built
     # ==========================================================================
     soc_violation_cost = AffExpr(0.0)
-    if n_bat > 0 && vars.soc_violation !== nothing
-        SOC_VIOLATION_PENALTY = input.soc_violation_penalty
-        for bi in 1:n_bat
-            for b in vars.buses_of_bat[bi], t in 1:hours
-                add_to_expression!(soc_violation_cost, SOC_VIOLATION_PENALTY, vars.soc_violation[bi, b, t])
-            end
-        end
-    end
 
     # ==========================================================================
     # V2G Compensation
@@ -1850,23 +1839,24 @@ function add_battery_constraints!(model, vars::PowerSystemVariables, input;
                     η_charge = 1.0
                 end
                 self_discharge = bat.self_discharge[b]
-                # Ensure initial SOC respects minimum SOC bound.
-                # When soc_initial=0 but soc_min>0 (max_DoD<1), a zero initial SOC
-                # makes the end-of-horizon constraint (soc[end] ≈ soc_init) conflict
-                # with soc_min. Fix: clamp initial SOC to at least soc_min.
-                soc_init_frac = bat.soc_initial[b]
-                if soc_init_frac < bat.soc_min[b] && capacity > 0
-                    soc_init_frac = bat.soc_min[b]
-                end
-                soc_init = soc_init_frac * capacity
+                # The SOC limits of the energy in service (soc_max never below
+                # soc_min), as in the master's path above
+                soc_min_b = bat.soc_min[b]
+                soc_max_b = max(b <= length(bat.soc_max) ? bat.soc_max[b] : 1.0, soc_min_b)
+                # The initial SOC within them: soc_initial = 0 with soc_min > 0
+                # (max_DoD < 1) would conflict with the floor and with the end
+                # condition (soc[end] ≈ soc_init), one above soc_max with the
+                # upper limit
+                soc_init = clamp(bat.soc_initial[b], soc_min_b, soc_max_b) * capacity
                 # Rolling horizon: start from the energy the previous window
-                # left (MWh), kept within this window's SOC bounds. Carrying
-                # energy rather than a fraction keeps it exact when the
-                # capacity is degraded.
+                # left (MWh), kept within this window's SOC limits, so the
+                # upper limit can always be met (with no charge the SOC only
+                # falls). Carrying energy rather than a fraction keeps it
+                # exact when the capacity is degraded.
                 prev_soc = hasproperty(input, :battery_soc_prev) ?
                     get(get(input.battery_soc_prev, bi, Dict{Int,Float64}()), b, NaN) : NaN
                 if !isnan(prev_soc)
-                    soc_init = clamp(prev_soc, bat.soc_min[b] * capacity, capacity)
+                    soc_init = clamp(prev_soc, soc_min_b * capacity, soc_max_b * capacity)
                 end
 
                 @constraint(model,
@@ -1885,9 +1875,9 @@ function add_battery_constraints!(model, vars::PowerSystemVariables, input;
                 # A battery that can charge at least its self-discharge keeps
                 # the plain soc_min·cap floor.
                 soc_floor = Vector{Float64}(undef, hours + 1)
-                soc_floor[1] = bat.soc_min[b] * capacity
+                soc_floor[1] = soc_min_b * capacity
                 for t in 1:hours
-                    soc_floor[t+1] = min(bat.soc_min[b] * capacity,
+                    soc_floor[t+1] = min(soc_min_b * capacity,
                         (1 - self_discharge) * soc_floor[t] + η_charge * charge_limit[t] * tres)
                 end
 
@@ -1902,10 +1892,10 @@ function add_battery_constraints!(model, vars::PowerSystemVariables, input;
                             max_discharge * omask[t])
                     end
 
-                    # SOC bounds
+                    # SOC limits (BAT-4): the upper one firm, as in the
+                    # master, PyPSA and GenX
                     @constraint(model, vars.bat_soc[bi, b, t+1] >= soc_floor[t+1])
-                    @constraint(model, vars.bat_soc[bi, b, t+1] <=
-                        bat.soc_max[b] * capacity + vars.soc_violation[bi, b, t])
+                    @constraint(model, vars.bat_soc[bi, b, t+1] <= soc_max_b * capacity)
 
                     # SOC dynamics
                     # bat_charge/bat_discharge are in MW; multiply by tres to get MWh per timestep
@@ -1963,7 +1953,7 @@ function add_battery_constraints!(model, vars::PowerSystemVariables, input;
                     # charge power, e.g. through a long outage)
                     reach = soc_init
                     for t in 1:hours
-                        reach = min(bat.soc_max[b] * capacity,
+                        reach = min(soc_max_b * capacity,
                             (1 - self_discharge) * reach + η_charge * charge_limit[t] * tres)
                     end
                     @constraint(model,

@@ -2373,7 +2373,6 @@ class PowerSystemAdapter:
             reserve_dynamic_requirement=_build_reserve_requirement_dict(
                 list(getattr(sys.nodes, 'reserve_dynamic', []) or [])
             ),
-            soc_violation_penalty=float(getattr(sys.penalties, 'soc_violation', 1e6)),
             demand_shift_cost_rate=float(getattr(sys, 'demand_shift_cost_rate', 0.1)),
             dynamic_reserve_contribution=float(getattr(sys, 'dynamic_reserve_contribution', 0.5)),
             # PWL transmission loss model
