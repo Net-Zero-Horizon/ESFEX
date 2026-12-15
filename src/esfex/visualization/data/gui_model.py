@@ -566,7 +566,7 @@ class GuiSystemSettings:
     min_annual_increment: float = 0.01
     max_annual_increment: float = 0.10
     # Annual investment budget ($/yr); "total" scope adds the year's operation
-    max_annual_investment: float = 20e9
+    max_annual_investment: Optional[float] = 20e9   # None: no budget
     budget_scope: str = "investment"
     # Annual operating budget of the dispatch ($/yr); None = off
     max_annual_operating_cost: Optional[float] = None

@@ -230,6 +230,24 @@ def _fuel_link_routes(links, offsets: dict[str, int]) -> list[dict]:
     return routes
 
 
+def _merged_investment_budget(systems) -> Optional[float]:
+    """The annual investment budget of systems merged into one master: the
+    sum of theirs. A system without one (``max_annual_investment: null``)
+    can build without limit, so neither has the merged master (with a
+    warning when the others set one)."""
+    budgets = [s.max_annual_investment for s in systems]
+    if any(b is None for b in budgets):
+        if any(b is not None for b in budgets):
+            logger.warning(
+                "max_annual_investment is null (no budget) for %s; the merged "
+                "master has one budget over every system, so none is applied "
+                "(the budgets of %s are not).",
+                ", ".join(s.name for s, b in zip(systems, budgets) if b is None),
+                ", ".join(s.name for s, b in zip(systems, budgets) if b is not None))
+        return None
+    return float(sum(budgets))
+
+
 def _merged_operating_budget(systems) -> Optional[float]:
     """The operating budget of systems merged into one dispatch: the sum of
     theirs when every system sets ``max_annual_operating_cost``. The merged
@@ -2183,7 +2201,7 @@ class Orchestrator:
             target_re_penetration=min(s.target_re_penetration for s in systems),
             min_annual_increment=min(s.min_annual_increment for s in systems),
             max_annual_increment=max(s.max_annual_increment for s in systems),
-            max_annual_investment=sum(s.max_annual_investment for s in systems),
+            max_annual_investment=_merged_investment_budget(systems),
             max_annual_operating_cost=_merged_operating_budget(systems),
             budget_scope=_merged_budget_scope(systems),
             discount_rate=base.discount_rate,

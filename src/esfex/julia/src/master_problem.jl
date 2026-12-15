@@ -1295,11 +1295,11 @@ function build_master_variables!(
             )
         end
 
-        # Slack variables
-        slack_budget[y_idx] = @variable(model,
+        # Slack variables (the budget's only with a budget, has_budget)
+        has_budget(input) && (slack_budget[y_idx] = @variable(model,
             lower_bound = 0,
             base_name = "slack_budget_y$(y_idx)"
-        )
+        ))
 
         # Slack capacity per NODE (not per bus) — generators on different buses
         # of the same node can serve demand on any bus via internal transmission
@@ -2018,6 +2018,25 @@ function corridor_cost_terms(inv::AbstractDict, costs::AbstractVector)
 end
 
 """
+    has_budget(input) -> Bool
+
+Whether the master has an annual budget: `max_annual_investment` is finite.
+`Inf` (the configuration's `max_annual_investment: null`) is none: no
+`budget_y` row and no `slack_budget` variable, as PyPSA builds a global
+constraint only when one is given.
+"""
+has_budget(input::MasterProblemInput) = isfinite(input.max_annual_investment)
+
+"""
+    budget_counts_operation(input) -> Bool
+
+`budget_scope: total` with a budget (`has_budget`): the years' operating cost
+counts against it, so the master records it (`year_day_spend`,
+`budget_operating_cost`).
+"""
+budget_counts_operation(input::MasterProblemInput) = input.budget_total && has_budget(input)
+
+"""
     add_budget_constraints!(model, vars, input; operating=nothing)
 
 Annual budget, at each investment-period start: the overnight cost of the
@@ -2030,7 +2049,7 @@ expression, `budget_operating_cost`; `budget_scope: total`) the year's
 operating cost counts against the same budget. The slack is priced at
 `BUDGET_SLACK_PENALTY` per unit over the budget (`master_slack_cost`), so
 the budget binds unless keeping it would cost more than that, and never
-makes the master infeasible.
+makes the master infeasible. Nothing without a budget (`has_budget`).
 """
 function add_budget_constraints!(
     model::Model,
@@ -2038,6 +2057,7 @@ function add_budget_constraints!(
     input::MasterProblemInput;
     operating::Union{Nothing, AbstractDict} = nothing
 )
+    has_budget(input) || return nothing
     annual_cost = Dict{Int, AffExpr}(y => AffExpr(0.0)
         for y in 1:vars.years_per_inv_period:length(input.years))
     for t in master_investment_terms(vars, input)
@@ -5313,7 +5333,7 @@ function add_representative_days_validation!(
                 extra = k -> master_fuel_capacity(vars, input, y_idx, k))
             add_to_expression!(day_cost, fuel_day, weight)
             push!(vars.operational_costs[y_idx], day_cost)
-            input.budget_total && push!(day_spends,
+            budget_counts_operation(input) && push!(day_spends,
                 year_day_spend(model, ps_vars, input, hours, scale, weight,
                                tech_output, tech_spend, fuel_day))
             record_master_day!(model, scenario_idx, y_idx, ps_vars, input, hours, scale;
@@ -5329,7 +5349,7 @@ function add_representative_days_validation!(
                         start_hour, hours, scale)
         end
 
-        input.budget_total && record_year_operating_cost!(model, scenario_idx, y_idx, day_spends)
+        budget_counts_operation(input) && record_year_operating_cost!(model, scenario_idx, y_idx, day_spends)
         push!(vars.operational_costs[y_idx],
             add_curtailment_limit!(model, input, curt_year, y_idx; scenario_idx))
         push!(vars.operational_costs[y_idx],
@@ -5659,7 +5679,7 @@ function add_tsam_periods_validation!(
                 extra = key -> master_fuel_capacity(vars, input, y_idx, key))
             add_to_expression!(day_cost, fuel_day, weight)
             push!(vars.operational_costs[y_idx], day_cost)
-            input.budget_total && push!(day_spends,
+            budget_counts_operation(input) && push!(day_spends,
                 year_day_spend(model, ps_vars, input, hours,
                                max(1.0, input.temporal_resolution_hours) * weight, weight,
                                tech_output, tech_spend, fuel_day))
@@ -5727,7 +5747,7 @@ function add_tsam_periods_validation!(
             end
         end
 
-        input.budget_total && record_year_operating_cost!(model, scenario_idx, y_idx, day_spends)
+        budget_counts_operation(input) && record_year_operating_cost!(model, scenario_idx, y_idx, day_spends)
         push!(vars.operational_costs[y_idx],
             add_curtailment_limit!(model, input, curt_year, y_idx; scenario_idx))
         push!(vars.operational_costs[y_idx],
@@ -5817,7 +5837,7 @@ function create_master_problem(
 
     # Investment and operating cost of each year against one budget
     # (budget_scope: total); a stochastic master adds it over its scenarios
-    if input.budget_total && !defer_budget
+    if budget_counts_operation(input) && !defer_budget
         add_budget_constraints!(model, vars, input;
             operating = budget_operating_cost(model, vars, input))
     end
@@ -6262,7 +6282,7 @@ function create_stochastic_master_problem(input::StochasticMasterInput;
         end
     end
 
-    if base_input.budget_total
+    if budget_counts_operation(base_input)
         add_budget_constraints!(model, vars, base_input;
             operating = budget_operating_cost(model, vars, base_input;
                                               scenarios = input.scenarios))
@@ -7209,6 +7229,7 @@ function diagnose_infeasibility(
         end
 
         for y_idx in 1:num_years
+            haskey(vars.slack_budget, y_idx) || continue   # no budget
             budget_slack_val = value(vars.slack_budget[y_idx])
             if budget_slack_val > 1.0   # \$: below a dollar is the solver's tolerance
                 total_budget_slack += budget_slack_val

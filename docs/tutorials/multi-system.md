@@ -326,7 +326,7 @@ System-level settings are combined as follows:
 | Setting | Merged value |
 |---------|--------------|
 | `TARGET_RE_PENETRATION` | The lowest of the systems' targets. Each system reaches it on its own path, from its own starting share and with its own generation, in the master and in the dispatch |
-| `max_annual_investment` | Sum over the systems |
+| `max_annual_investment` | Sum over the systems; none (no budget row) when a system sets `null`, with a warning if others set one |
 | `max_annual_operating_cost` | Sum over the systems when every system sets it; when only some do, none is applied (with a warning), since the merged dispatch has one operating budget |
 | `budget_scope` | The first system's (a warning when the systems differ) |
 | `co2_budget` and `penalties.co2_budget_violation` | Kept per system: the dispatch adds one CO2 budget constraint per system, over that system's nodes (development-zone nodes included, by the bus they connect to), with its own budget and violation penalty |

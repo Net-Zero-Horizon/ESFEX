@@ -841,6 +841,8 @@
     "max_annual_investment": "最大年間投資額 ($/年):",
     "max_annual_operating_cost": "最大年間運用コスト ($/年):",
     "operating_cost_off": "オフ",
+    "investment_budget_off": "オフ",
+    "max_annual_investment_tip": "マスター問題が各年に建設する設備の投資費用の年間予算。超過1ドルごとに10ドルのコストがかかります。0 = オフ（予算なし）",
     "budget_scope": "予算の範囲:",
     "budget_scope_investment": "投資のみ",
     "budget_scope_total": "投資 + 運用",

@@ -841,6 +841,8 @@
     "max_annual_investment": "Max Annual Investment ($/yr):",
     "max_annual_operating_cost": "Max Annual Operating Cost ($/yr):",
     "operating_cost_off": "Off",
+    "investment_budget_off": "Off",
+    "max_annual_investment_tip": "Annual budget of the master for the investment cost of what it builds each year. Each $ over it costs 10 $. 0 = off: no budget",
     "budget_scope": "Budget Scope:",
     "budget_scope_investment": "Investment only",
     "budget_scope_total": "Investment + operation",

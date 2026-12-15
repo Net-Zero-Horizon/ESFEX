@@ -415,7 +415,7 @@ Each period's variable keeps the same bound. Earlier versions bounded only each 
 
 **Julia function**: `add_budget_constraints!(model, vars, input; operating)`
 
-The budget \(\bar{B}\) is the system's `max_annual_investment` (\$/yr; files may still call it `max_annual_system_cost`). For each investment-period start year, the overnight cost of that year's builds must not exceed it (with slack, priced at \(\pi^{bud}\) in OBJ-7), `budget_y{y}`:
+The budget \(\bar{B}\) is the system's `max_annual_investment` (\$/yr; files may still call it `max_annual_system_cost`). For each investment-period start year, the overnight cost of that year's builds must not exceed it (with slack, priced at \(\pi^{bud}\) in OBJ-7), `budget_y{y}`. With `max_annual_investment: null` there is no budget: neither the row nor its slack is built (`has_budget`), as PyPSA builds a global constraint only when one is given.
 
 \[
 \sum_{k,n} c^{inv}_{k,n} I^{tech}_{y,k,n} + \sum_{k,n} \left( c^{inv,P}_{k,n} I^{bat,P}_{y,k,n} + c^{inv,E}_{k,n} I^{bat,E}_{y,k,n} \right) + \sum_{\{i,j\}} \max(c^{tr}_i, c^{tr}_j) I^{tr}_{y,\{i,j\}} + \sum_{g,n} c^{res}_{g,n} I^{res}_{y,g,n} \leq \bar{B} + s^{bud}_y \tag{BUD-1}

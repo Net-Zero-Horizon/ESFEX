@@ -862,6 +862,8 @@
     "max_annual_investment": "Inversión Anual Máx. ($/año):",
     "max_annual_operating_cost": "Costo Operativo Anual Máx. ($/año):",
     "operating_cost_off": "Desactivado",
+    "investment_budget_off": "Desactivado",
+    "max_annual_investment_tip": "Presupuesto anual del maestro para el costo de inversión de lo que construye cada año. Cada $ por encima cuesta 10 $. 0 = desactivado: sin presupuesto",
     "budget_scope": "Alcance del Presupuesto:",
     "budget_scope_investment": "Solo inversión",
     "budget_scope_total": "Inversión + operación",
