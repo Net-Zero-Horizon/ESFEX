@@ -3723,9 +3723,11 @@ def _apply_gui_state_to_dict(state: GuiSystemState, sys_dict: dict):
     # Power flow mode
     sys_dict["power_flow_mode"] = state.power_flow_mode
 
-    # DC Power Flow (system-level: angle limits + slack bus)
+    # DC Power Flow (system-level: angle limits + slack bus); the settings
+    # the Studio does not edit (loss_model, ...) are kept as loaded
     dc = state.dc_power_flow
     sys_dict["dc_power_flow"] = {
+        **(sys_dict.get("dc_power_flow") or {}),
         "max_angle_diff_deg": dc.max_angle_diff_deg,
         "slack_bus": dc.slack_bus,
     }

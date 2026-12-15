@@ -399,6 +399,28 @@ class _ProjectImportWorker(QThread):
             self.failed.emit(str(exc))
 
 
+class _PypsaWorker(QThread):
+    """Run one step of a PyPSA import off the GUI thread: reading and
+    inspecting the network, a preview or the import itself."""
+
+    done = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, fn, parent=None):
+        super().__init__(parent)
+        self._fn = fn
+
+    def run(self):
+        try:
+            from esfex.api.importers import PypsaImportError
+            try:
+                self.done.emit(self._fn())
+            except PypsaImportError as exc:
+                self.failed.emit(f"{exc.message}\n{exc.fix}".strip())
+        except Exception as exc:
+            self.failed.emit(f"{type(exc).__name__}: {exc}")
+
+
 class MainWindow(QMainWindow):
     """Three-pane editor: element tree | map | properties."""
 
@@ -1930,6 +1952,10 @@ class MainWindow(QMainWindow):
         self._act_import_project.triggered.connect(self._on_import_project)
         file_menu.addAction(self._act_import_project)
 
+        self._act_import_pypsa = QAction(tr("menu.import_pypsa"), self)
+        self._act_import_pypsa.triggered.connect(self._on_import_pypsa)
+        file_menu.addAction(self._act_import_pypsa)
+
         file_menu.addSeparator()
 
         self._act_save = QAction(tr("menu.save"), self)
@@ -2087,6 +2113,7 @@ class MainWindow(QMainWindow):
         self._act_import_system.setText(tr("menu.import_system"))
         self._act_import_geo.setText(tr("menu.import_geo"))
         self._act_import_project.setText(tr("menu.import_project"))
+        self._act_import_pypsa.setText(tr("menu.import_pypsa"))
         self._act_save.setText(tr("menu.save"))
         self._act_export.setText(tr("menu.export_as"))
         self._act_export_project.setText(tr("menu.export_project"))
@@ -3571,6 +3598,124 @@ class MainWindow(QMainWindow):
         )
         if not path:
             return
+        self._open_project_bundle(path)
+
+    def _run_pypsa_step(self, fn, title: str, label: str) -> dict:
+        """Run *fn* on a :class:`_PypsaWorker` behind a progress dialog;
+        ``{"result": ...}`` or ``{"error": message}``."""
+        from PySide6.QtCore import QEventLoop
+
+        progress = self._make_progress_dialog(title, label)
+        out: dict = {}
+        try:
+            worker = _PypsaWorker(fn, self)
+            worker.done.connect(lambda r: out.update(result=r))
+            worker.failed.connect(lambda m: out.update(error=m))
+            loop = QEventLoop()
+            worker.done.connect(loop.quit)
+            worker.failed.connect(loop.quit)
+            worker.start()
+            loop.exec()
+            worker.wait()
+        finally:
+            progress.close()
+        return out
+
+    def _on_import_pypsa(self):
+        """Read a PyPSA network (netCDF, HDF5 or a CSV folder, picked by one
+        of its files), let the user decide each friction point in the
+        import window, write the ``.esfexp`` project and open it."""
+        from PySide6.QtWidgets import QDialog, QFileDialog
+
+        from esfex.api.importers import (
+            PypsaImportError,
+            import_pypsa,
+            inspect_pypsa,
+            load_network,
+        )
+        from esfex.visualization.data.project_bundle import PROJECT_SUFFIX
+        from esfex.visualization.panels.pypsa_import_dialog import (
+            PypsaImportDialog,
+            report_text,
+        )
+
+        if self._modified:
+            ret = QMessageBox.question(
+                self, tr("messages.unsaved_title"), tr("messages.unsaved_open_other"),
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+            if ret != QMessageBox.Yes:
+                return
+        src, _ = QFileDialog.getOpenFileName(
+            self, tr("menu.import_pypsa"), "", tr("messages.filter_pypsa"))
+        if not src:
+            return
+        title = tr("messages.importing_pypsa_title")
+
+        def read():
+            n = load_network(src)
+            return n, inspect_pypsa(src, network=n).to_dict()
+
+        out = self._run_pypsa_step(read, title,
+                                   tr("messages.reading_pypsa_msg", path=Path(src).name))
+        if "result" not in out:
+            QMessageBox.critical(self, tr("common.error"),
+                                 tr("messages.import_pypsa_error", e=out.get("error", "")))
+            return
+        network, inspection = out["result"]
+        base = Path(src).parent if Path(src).suffix.lower() == ".csv" else Path(src)
+        dlg = PypsaImportDialog(inspection, src, str(base.with_suffix(PROJECT_SUFFIX)), self)
+
+        def preview():
+            try:
+                opt = dlg.options()
+            except PypsaImportError as exc:
+                dlg.set_preview(exc.message)
+                return
+            dlg.set_busy(True)
+            res = self._run_pypsa_step(
+                lambda: import_pypsa(src, options=opt, system=dlg.system_name() or None,
+                                     network=network, dry_run=True),
+                title, tr("messages.importing_pypsa_msg", path=Path(src).name))
+            dlg.set_busy(False)
+            dlg.set_preview(report_text(res["result"]) if "result" in res
+                            else res.get("error", ""))
+
+        dlg.preview_requested.connect(preview)
+        while True:
+            if dlg.exec() != QDialog.DialogCode.Accepted:
+                return
+            try:
+                opt = dlg.options()
+            except PypsaImportError as exc:
+                QMessageBox.warning(self, tr("menu.import_pypsa"), exc.message)
+                continue
+            break
+        dest = dlg.destination()
+        out = self._run_pypsa_step(
+            lambda: import_pypsa(src, dest, options=opt, system=dlg.system_name() or None,
+                                 network=network),
+            title, tr("messages.importing_pypsa_msg", path=Path(src).name))
+        if "result" not in out:
+            QMessageBox.critical(self, tr("common.error"),
+                                 tr("messages.import_pypsa_error", e=out.get("error", "")))
+            return
+        rep = out["result"]
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Information)
+        box.setWindowTitle(tr("menu.import_pypsa"))
+        box.setText(tr("messages.import_pypsa_done", path=rep.dest,
+                       skipped=len(rep.not_imported), approx=len(rep.approximated)))
+        box.setDetailedText(report_text(rep))
+        box.setStandardButtons(QMessageBox.StandardButton.Open
+                               | QMessageBox.StandardButton.Close)
+        if box.exec() == QMessageBox.StandardButton.Open:
+            self._open_project_bundle(rep.dest)
+
+    def _open_project_bundle(self, path):
+        """Extract the ``.esfexp`` at *path* into a folder the user picks and
+        load it."""
+        from PySide6.QtWidgets import QFileDialog
+
         dest = QFileDialog.getExistingDirectory(
             self, tr("messages.import_project_dest"))
         if not dest:

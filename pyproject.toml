@@ -72,8 +72,10 @@ dependencies = [
     "SALib>=1.4.7",
     # HiGHS reads and solves the master's LP file of the LP mode:
     "highspy>=1.7.1",
-    # Benchmarking against other tools (former [benchmark]):
+    # Benchmarking against other tools (former [benchmark]) and the PyPSA
+    # importer, which reads netCDF networks through h5py (h5netcdf):
     "pypsa>=0.28.0",
+    "h5netcdf>=1.0",
     "pandapower>=2.14.0",
     "pypower>=5.1.0",
     "matpower>=7.1.0",

@@ -744,6 +744,8 @@ def _convert_system(system_data: dict[str, Any]) -> SystemConfig:
             # present — the non-fuel portion is separate from fuel cost.
             # Only adds where fuel_cost > 0 (active nodes), not where padding
             # leaves 0.
+            if not system_data.get("non_fuel_om_adder", True):
+                continue
             _adder = _non_fuel_om_adder(_fuel_name, _fuel)
             if _adder <= 0:
                 continue

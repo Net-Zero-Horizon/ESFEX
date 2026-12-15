@@ -12,6 +12,7 @@ All commands are accessed through the `esfex` entry point, built with [Typer](ht
 | `esfex export` | Export an HDF5 results file to CSV, Excel or JSON |
 | `esfex studio` | Launch the GIS-based Studio |
 | `esfex grid` | Build a system from open grid data without the Studio (fetch, build, demand, availability, export) |
+| `esfex import pypsa` | Write a PyPSA network as an ESFEX project, with a report of what was not translated |
 | `esfex precompile` | Build a Julia sysimage for faster startup |
 | `esfex info` | Show version, Julia and sysimage status, solvers and data |
 | `esfex add-solver` | Install an optional solver (Gurobi, CPLEX, CBC, SCIP, Xpress) |
@@ -21,7 +22,7 @@ All commands are accessed through the `esfex` entry point, built with [Typer](ht
 | `esfex train-demand-model` | Train the demand-estimation ML model |
 | `esfex build-demand-dataset` | Download and consolidate hourly demand data |
 
-`run`, `validate`, `summary`, `info` and the `grid` commands take `--json` to print one JSON object for scripts and agents instead of text; see [Using ESFEX from Scripts and Agents](scripts-and-agents.md).
+`run`, `validate`, `summary`, `info`, the `grid` commands and `import pypsa` take `--json` to print one JSON object for scripts and agents instead of text; see [Using ESFEX from Scripts and Agents](scripts-and-agents.md).
 
 `pip install esfex` also creates `esfex-studio`, a launcher equivalent to `esfex studio` with no options. On Windows it opens the Studio without a console window.
 
@@ -478,6 +479,31 @@ esfex grid demand -p malta -s Malta
 esfex validate -c malta/config.yaml
 esfex run -c malta/config.yaml -y 5
 ```
+
+
+---
+
+
+## `esfex import pypsa`
+
+Writes a [PyPSA](https://pypsa.org) network (a `.nc` or `.h5` file, or a folder of PyPSA CSV files) as an ESFEX project, as the Studio's **File → Import PyPSA Network...** does. Where PyPSA and ESFEX differ, an options file decides; see [Importing a PyPSA Network](pypsa-import.md) for the rules, the options and the report.
+
+```bash
+esfex import pypsa NETWORK --inspect [--json]
+esfex import pypsa NETWORK -o PROJECT.esfexp [--options FILE] [--system NAME] [--json]
+```
+
+### Options
+
+| Option | Description |
+|---|---|
+| `-o, --out` | The `.esfexp` project to write |
+| `--options` | YAML or JSON file of import options (a key left out keeps its starting value) |
+| `--inspect` | Write nothing: say what the network holds, which friction points concern it and its starting options |
+| `-s, --system` | Name of the project's system (default: the network's name, else the file's) |
+| `--json` | One JSON object (schema `esfex.import-pypsa/1`) |
+
+Exit code 0 when the project was written (or the network inspected), 1 when it could not be (the message says why).
 
 
 ---
