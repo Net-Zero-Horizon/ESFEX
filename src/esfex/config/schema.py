@@ -73,7 +73,6 @@ class PenaltiesConfig(BaseModel):
     )
     loss_of_fuel_supply: float = Field(default=100, description="$/unit fuel deficit (at least 10 × the fuel's price plus its largest import cost) and excess supply")
     non_electric_demand_loss: float = Field(default=100, description="$/unit fuel demand unmet")
-    soc_violation: float = Field(default=1e6, description="$/MWh SOC limit violation")
 
     @model_validator(mode="after")
     def _default_ev_loss(self) -> "PenaltiesConfig":

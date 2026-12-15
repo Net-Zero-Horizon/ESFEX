@@ -195,7 +195,7 @@ class TestPenaltiesConfig:
         assert p.loss_of_load == 10e6
         assert p.max_curtailment_ratio == 0.05
         assert p.co2_cost == 10
-        assert p.soc_violation == 1e6
+        assert not hasattr(p, "soc_violation")
 
     def test_max_curtailment_ratio_zero(self):
         p = PenaltiesConfig(max_curtailment_ratio=0)

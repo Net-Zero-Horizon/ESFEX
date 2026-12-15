@@ -200,7 +200,7 @@ This group is present when the optimizer exports per-component cost data. The [F
 | `co2_emission_cost` | float | $ | Carbon emission cost |
 | `fre_penetration_cost` | float | $ | RE penetration shortfall penalty |
 | `inertia_cost` | float | $ | System inertia deficit penalty |
-| `soc_violation_cost` | float | $ | Battery SOC violation penalty, the year-end SOC shortfall (BAT-5) included |
+| `soc_violation_cost` | float | $ | End-level shortfalls: the batteries' year-end SOC floor (BAT-5) and the reservoirs' end target (HYD-7) |
 | `v2g_compensation` | float | $ | V2G payment to EV owners: a transfer between agents, reported only, not part of `total` |
 | `electrolyzer_cost` | float | $ | Electrolyzer variable and water cost, and the window's share of its fixed O&M |
 | `converter_cost` | float | $ | AC/DC converter cost |

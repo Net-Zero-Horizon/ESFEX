@@ -3508,6 +3508,56 @@ import Ipopt
             @test start_soc(Dict{Int, Dict{Int, Float64}}()) ≈ 0.5 * 40.0 * 0.98^10 atol = 1e-6
         end
 
+        @testset "maximum SOC is a firm limit" begin
+            # SOC <= soc_max · capacity with no slack (BAT-4b), as in the
+            # master: the start is clamped to soc_max, and the battery never
+            # stores above it, even when load is shed for want of energy.
+            H = 4
+            bus = BusData(1, 1, 220.0, 50.0, "AC", "slack", "mixed", 1.0)
+            net = NetworkConfig(1, 1, [bus], [1], zeros(1, 1), zeros(1, 1),
+                                100.0, 0.4, 220.0, 0.5, 1, [0.0], [0.0],
+                                TransmissionLineData[], TransformerData[],
+                                ACDCConverterData[], FrequencyConverterData[], 0.1)
+            mkbat(soc_min, soc_max, soc_init) = BatteryConfig("Li1", [40.0], [20.0], [20.0],
+                [0.95], [0.95], [soc_min], [soc_max], [soc_init], [0.0], [0.0], [0.0],
+                [30.0], [0.0], [0.0], 0.0, 100.0, [0.0],
+                [0.0], false, "AC", [0.0], [0.0], [0.0])
+            # 60 MW of gas for 10 MW and then 80 MW of load: the last two
+            # hours need 40 MWh more than the gas, more than the battery holds
+            gen = mkgen("GasCC", "Non-renewable", "Gas", [60.0],
+                        [3.0e-5], ones(H, 1); nb = 1, H = H)
+            function solve_soc(bat; prev = Dict{Int, Dict{Int, Float64}}())
+                input = PowerSystemInput(
+                    name = "socmax", year = 2025, base_year = 2025, network = net,
+                    generators = [gen], batteries = [bat],
+                    demand = reshape([10.0, 10.0, 80.0, 80.0], H, 1),
+                    temporal = TemporalConfig(H, 1, H, 0, H, H, 1, 1, 1),
+                    # No reserve: its shortfall costs as much as load shed
+                    # here, and held reserve would take battery power
+                    reserve_static_default_ratio = 0.0,
+                    cyclic_end_soc = false, battery_soc_prev = prev,
+                    mode = "economic_dispatch", solver_name = "highs", verbose = false)
+                model, vars = create_power_system(input)
+                optimize!(model)
+                @test string(termination_status(model)) == "OPTIMAL"
+                @test !any(startswith(name(v), "soc_viol") for v in all_variables(model))
+                return extract_solution(model, vars, input)
+            end
+            # soc_initial 0.9 above soc_max 0.8: starts at 0.8 × 40 = 32 MWh
+            # and stays at or below it; the energy short is shed
+            res = solve_soc(mkbat(0.0, 0.8, 0.9))
+            @test res.bat_soc[1, 1, 1] ≈ 32.0 atol = 1e-6
+            @test maximum(res.bat_soc[1, 1, :]) ≤ 32.0 + 1e-6
+            @test res.load_shed_total ≈ 40.0 - 32.0 * 0.95 atol = 1e-4
+            # The previous window's energy is clamped to soc_max too
+            res = solve_soc(mkbat(0.0, 0.8, 0.5); prev = Dict(1 => Dict(1 => 38.0)))
+            @test res.bat_soc[1, 1, 1] ≈ 32.0 atol = 1e-6
+            # soc_max below soc_min counts as soc_min (as in the master)
+            res = solve_soc(mkbat(0.5, 0.3, 0.5))
+            @test res.bat_soc[1, 1, 1] ≈ 20.0 atol = 1e-6
+            @test maximum(res.bat_soc[1, 1, :]) ≤ 20.0 + 1e-6
+        end
+
         @testset "ramp rate is per hour, scaled to the time step" begin
             # ramp_up = 0.2/h on 100 MW: 20 MW per 1 h step, 40 MW per 2 h step.
             H = 2

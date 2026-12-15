@@ -53,7 +53,6 @@ Generator and battery variables exist only for the (unit, bus) pairs with instal
 | \(p^{\text{ch}}_{b,n,t}\) | \(b,n,t\) | \(\geq 0\) | MW | Charge power (`bat_charge`) |
 | \(p^{\text{dis}}_{b,n,t}\) | \(b,n,t\) | \(\geq 0\) | MW | Discharge power (`bat_discharge`) |
 | \(E_{b,n,t}\) | \(b,n,t\) | \(\geq 0\) | MWh | State of charge (`bat_soc`); index 1 = initial |
-| \(\sigma_{b,n,t}\) | \(b,n,t\) | \(\geq 0\) | MWh | SOC violation slack (`soc_violation`) |
 | \(\text{spill}_{b,n,t}\) | \(b,n,t\) | \(\geq 0\) | MW | Battery spillage (`bat_spillage`); optional per battery |
 
 ### 2.3 Network Variables
@@ -225,7 +224,7 @@ Z^{\text{pen}} = \underbrace{C^{\text{VOLL}} \sum_{i,t} m_{i,t} \Big(\sum_{n \in
 \]
 
 \[
-+ \underbrace{C^{\text{ine}} \sum_t H_t}_{\text{inertia}} + \underbrace{C^{\text{ev}} \sum_{n,t} \ell^{\text{ev}}_{n,t}}_{\text{EV loss}} + \underbrace{C^{\text{FRE}} \, \phi}_{\text{RE target}} + \underbrace{C^{\text{SOC}} \sum_{b,n,t} \sigma_{b,n,t}}_{\text{SOC violation}} \tag{OBJ-4b}
++ \underbrace{C^{\text{ine}} \sum_t H_t}_{\text{inertia}} + \underbrace{C^{\text{ev}} \sum_{n,t} \ell^{\text{ev}}_{n,t}}_{\text{EV loss}} + \underbrace{C^{\text{FRE}} \, \phi}_{\text{RE target}} \tag{OBJ-4b}
 \]
 
 \[
@@ -493,16 +492,16 @@ where:
 E_{b,n,1} = E^{0}_{b,n} \quad \forall b, n \tag{BAT-3}
 \]
 
-where \(E^{0}_{b,n} = \max(\text{soc\_initial}_{b,n}, \underline{E}_b) \times \bar{E}^{\text{eff}}_{b,n}\) is the initial energy stored, given as a fraction of capacity and raised to `soc_min` if below it. In rolling-horizon dispatch every window after the first starts instead from the energy (MWh) the previous window left, clamped to \([\underline{E}_b \bar{E}^{\text{eff}}_{b,n}, \bar{E}^{\text{eff}}_{b,n}]\) (§10.2).
+where \(E^{0}_{b,n} = \min(\max(\text{soc\_initial}_{b,n}, \underline{E}_b), \overline{E}_b) \times \bar{E}^{\text{eff}}_{b,n}\) is the initial energy stored, given as a fraction of capacity and kept within `soc_min` and `soc_max`. In rolling-horizon dispatch every window after the first starts instead from the energy (MWh) the previous window left, clamped to \([\underline{E}_b \bar{E}^{\text{eff}}_{b,n}, \overline{E}_b \bar{E}^{\text{eff}}_{b,n}]\) (§10.2).
 
-#### BAT-4: SOC Bounds (Soft Upper)
+#### BAT-4: SOC Bounds
 
 \[
 E_{b,n,t+1} \geq F_{b,n,t+1} \quad \forall b, n, t \tag{BAT-4a}
 \]
 
 \[
-E_{b,n,t+1} \leq \overline{E}_b \cdot \bar{E}^{\text{eff}}_{b,n} + \sigma_{b,n,t} \quad \forall b, n, t \tag{BAT-4b}
+E_{b,n,t+1} \leq \overline{E}_b \cdot \bar{E}^{\text{eff}}_{b,n} \quad \forall b, n, t \tag{BAT-4b}
 \]
 
 where \(\underline{E}_b\) and \(\overline{E}_b\) are the minimum and maximum SOC fractions (`soc_min[n]`, `soc_max[n]`), and \(\bar{E}^{\text{eff}}_{b,n}\) is the effective capacity (including investment). The floor is \(F_{b,n,t} = \underline{E}_b \bar{E}^{\text{eff}}_{b,n}\) as long as the battery can charge at least its self-discharge. In steps where it cannot (an outage, zero availability), self-discharge takes it below that floor, and the floor is what charging at full power can hold:
@@ -510,13 +509,14 @@ where \(\underline{E}_b\) and \(\overline{E}_b\) are the minimum and maximum SOC
 \[
 F_{b,n,1} = \underline{E}_b \bar{E}^{\text{eff}}_{b,n}, \qquad
 F_{b,n,t+1} = \min\left( \underline{E}_b \bar{E}^{\text{eff}}_{b,n},\; (1 - \rho_b) F_{b,n,t} + \eta^{\text{ch}}_b \bar{P}^{\text{ch}}_{b,n} o_{b,t} \Delta t \right)
-\] The slack variable \(\sigma_{b,n,t}\) allows soft violation of the upper bound, penalized heavily in the objective (\(C^{\text{SOC}}\)).
+\]
+
+The upper limit is firm, as in the master problem, PyPSA (`max_hours`) and GenX. It can always be met: the energy a window starts with is at most \(\overline{E}_b \bar{E}^{\text{eff}}_{b,n}\) (BAT-3), no row forces a battery to charge, and without charging the SOC only falls. Earlier versions let the SOC exceed it through a slack priced at `penalties.soc_violation` (10⁶ \$/MWh); the slack was never used, and it kept presolve from turning the row into a bound on the SOC variable, which made the mid-term reservoir schedule (HYD-7) over twice as slow on a system with many batteries.
 
 **Configuration parameters:**
 
 - `batteries[b].soc_min[n]` -- minimum SOC as fraction of capacity
-- `batteries[b].soc_max[n]` -- maximum SOC as fraction of capacity
-- `soc_violation_penalty` -- penalty coefficient for SOC upper bound violation
+- `batteries[b].soc_max[n]` -- maximum SOC as fraction of capacity (never below `soc_min`)
 
 #### BAT-5: End-of-Year SOC Floor
 
@@ -1055,7 +1055,6 @@ Penalty coefficients and their YAML keys. Keys under `penalties:` belong to each
 | \(C^{\text{ine}}\) | `penalties.loss_of_inertia` | 200 | Inertia shortfall penalty |
 | \(C^{\text{ev}}\) | `penalties.ev_loss` | = `loss_of_load` | Unserved EV driving energy (\$/MWh) |
 | \(C^{\text{FRE}}\) | `penalties.fre_penetration_loss` | 100 | RE target shortfall (\$/MWh); 100 also when the value is 0 or less, as in the master |
-| \(C^{\text{SOC}}\) | `penalties.soc_violation` | 1 000 000 | SOC upper-limit violation (\$/MWh) |
 | \(C^{\text{CO2}}\) | `penalties.co2_cost` | 10 | Carbon price (\$/t) |
 | \(C^{\text{CO2,bud}}\) | `penalties.co2_budget_violation` | 500 | CO2 budget excess (\$/t) |
 | \(C^{\text{RC}}\) | `penalties.rooftop_curtailment` | 5 | Rooftop solar curtailment (\$/MWh) |
@@ -1122,7 +1121,7 @@ Each window (except the first) receives initial conditions from the previous win
 
 | State Variable | Initial Condition |
 |----------------|-------------------|
-| Battery SOC | Energy (MWh) at the end of the previous window's last kept hour, per battery and bus, clamped to this window's SOC bounds (carried as energy, so it stays exact when the capacity is degraded) |
+| Battery SOC | Energy (MWh) at the end of the previous window's last kept hour, per battery and bus, clamped to this window's SOC bounds, `soc_min` to `soc_max` of the capacity (carried as energy, so it stays exact when the capacity is degraded) |
 | Generator status (UC) | On/off status at last kept hour |
 | Generator output | Output at the last kept hour; GEN-3 applies between it and the window's first step (`ramp_up_seam_*`, `ramp_down_seam_*`) |
 | Reservoir level | Water level at the end of the last kept hour |

@@ -1387,7 +1387,6 @@ struct PowerSystemInput
     min_cycling_ratio::Float64              # Min battery cycling as fraction of capacity
     min_cycling_period_days::Float64        # Period for min cycling calculation (days)
     reserve_static_default_ratio::Float64   # Default static reserve as fraction of demand
-    soc_violation_penalty::Float64          # Penalty for SOC limit violation
     demand_shift_cost_rate::Float64         # Cost rate per hour of shift distance
     dynamic_reserve_contribution::Float64   # Fraction of rated_power for dynamic reserve
 
@@ -1525,7 +1524,6 @@ function PowerSystemInput(;
     min_cycling_ratio::Float64 = 0.8,
     min_cycling_period_days::Float64 = 7.0,
     reserve_static_default_ratio::Float64 = 0.15,
-    soc_violation_penalty::Float64 = 1.0e6,
     demand_shift_cost_rate::Float64 = 0.1,
     dynamic_reserve_contribution::Float64 = 0.5,
     hours_per_year::Int = hours_in_year(year),
@@ -1605,7 +1603,6 @@ function PowerSystemInput(;
         min_cycling_ratio,
         min_cycling_period_days,
         reserve_static_default_ratio,
-        soc_violation_penalty,
         demand_shift_cost_rate,
         dynamic_reserve_contribution,
         hours_per_year,
@@ -1691,7 +1688,6 @@ mutable struct PowerSystemVariables
     bat_charge::Any
     bat_discharge::Any
     bat_soc::Any
-    soc_violation::Any           # Nothing if not needed
     bat_spillage::Any            # Nothing if not needed
 
     # Transmission: (from_bus, to_bus) pair → indices into power_flow_by_line
@@ -1790,7 +1786,6 @@ function PowerSystemVariables(
     power_flow_by_line = nothing,
     re_target_shortfall = nothing,
     co2_emissions = nothing,
-    soc_violation = nothing,
     bat_spillage = nothing,
     ev_charging = nothing,
     ev_v2g = nothing,
@@ -1818,7 +1813,7 @@ function PowerSystemVariables(
     return PowerSystemVariables(
         gen_output, gen_status, gen_startup, gen_shutdown,
         curtailment, re_target_shortfall, co2_emissions,
-        bat_charge, bat_discharge, bat_soc, soc_violation, bat_spillage,
+        bat_charge, bat_discharge, bat_soc, bat_spillage,
         pair_lines, power_flow_by_line, nothing,
         reserve_static, reserve_dynamic, reserve_static_loss, reserve_dynamic_loss,
         load_shed,

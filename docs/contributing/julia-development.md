@@ -325,7 +325,7 @@ Fields of `PowerSystemVariables` (`types.jl`):
 | `gen_status`, `gen_startup` | generator, bus, time | `SparseAxisArray` over the committed pairs only (`committed_buses`: no variable renewable and no hydro, see `is_committed`); `nothing` outside UC |
 | `gen_shutdown` | — | Always `nothing` (field kept for compatibility; no shutdown variable is built) |
 | `bat_charge`, `bat_discharge`, `bat_soc` | battery, bus, time | `SparseAxisArray` |
-| `bat_spillage`, `soc_violation` | battery, bus, time | `nothing` when not needed |
+| `bat_spillage` | battery, bus, time | `nothing` when not needed |
 | `curtailment[n, t]` | node, time | `SparseAxisArray` over the nodes with a variable renewable (`curtailment_variables`) |
 | `load_shed[b, t]` | bus, time | `Array` |
 | `reserve_static`, `reserve_dynamic` (+ `_loss`) | node, time | `SparseAxisArray` where the node requires the reserve (`static_reserve_variables`, `dynamic_reserve_variables`); read them with `node_hour_term` and `node_hour_values` |

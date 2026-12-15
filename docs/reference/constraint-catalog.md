@@ -61,7 +61,7 @@ The HYD- numbers are the sections of [Reservoir Hydropower](../formulation/reser
 | `discharge <= MaxDischargePower * outage_factor * availability` | BAT-1b | Maximum discharge rate |
 | `soc[t+1] = soc[t]*(1-self_discharge) + (eta_c*charge - discharge/eta_d - spillage)*Δt` | BAT-2 | SOC dynamics |
 | `soc >= soc_min * capacity` | BAT-4a | Minimum SOC; after steps where the battery cannot charge (outage, zero availability) the floor is what full charging can hold against self-discharge |
-| `soc <= soc_max * capacity + soc_violation` | BAT-4b | Soft maximum SOC |
+| `soc <= soc_max * capacity` | BAT-4b | Maximum SOC (firm) |
 | `bat_soc_initial_{bi}_{b}` | BAT-3 | Initial SOC (config, or the previous window's energy in MWh) |
 | `bat_soc_end_lower_{bi}_{b}` | BAT-5a | End-of-horizon SOC lower bound (only with `cyclic_end_soc = true`, the Julia default; the Python runner turns it off), at most the SOC that charging at every step can reach |
 | `bat_soc_end_upper_{bi}_{b}` | BAT-5b | End-of-horizon SOC upper bound (same) |
