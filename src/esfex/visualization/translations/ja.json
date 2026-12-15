@@ -224,7 +224,6 @@
     "add_electrolyzer": "電解槽を追加",
     "add_acdc": "AC/DC変換器を追加",
     "add_freq": "周波数変換器を追加",
-    "add_transmission": "送電線を追加",
     "add_fuel_storage": "燃料貯蔵を追加",
     "parse_to_elements": "システム要素に変換...",
     "change_target_system": "対象システムを変更...",
@@ -739,7 +738,6 @@
     "tech_electrolyzer": "電解槽",
     "tech_acdc": "AC/DC変換器",
     "tech_freq": "周波数変換器",
-    "tech_transmission": "送電",
     "tech_fuel_storage": "燃料貯蔵",
     "tech_fuel_transport": "燃料輸送"
   },

@@ -1056,7 +1056,8 @@ class GuiInvestmentEntry:
     name: str                     # Display name, e.g. "Solar PV"
     technology_type: str           # "generator", "battery", "electrolyzer",
                                    # "acdc_converter", "freq_converter",
-                                   # "transmission", "fuel_storage"
+                                   # "fuel_storage" (transmission investment
+                                   # is the nodes': GuiNode)
     target_key: str = ""           # Links to existing unit_key or element_id
     technology_id: str = ""         # References GuiTechnology.tech_id
     # Per-node investment data

@@ -656,6 +656,16 @@ Per-release notes are also published on the
 
 ### Fixed
 
+- **The Studio reads and saves each node's transmission investment.**
+  `nodes.transference_invest_cost` and `transference_invest_max` hold one
+  value per node, but the Studio read them as the diagonal of a node
+  matrix, so every node but the first showed 0, and it never wrote them:
+  a saved project kept the values of its file whatever the node form said,
+  and a project built in the Studio had no transmission investment. The
+  node form is now their only editor and saving writes them from the
+  nodes; the Investment Portfolio no longer offers a Transmission type,
+  whose entries were never saved.
+
 - **The master leaves out a converter with both ends in one node.**
   The master has one bus per node, so the converter between the AC and the
   DC bus of an HVDC terminal had both ends on that bus, and the node's

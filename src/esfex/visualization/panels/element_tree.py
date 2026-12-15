@@ -978,7 +978,6 @@ class ElementTreePanel(QWidget):
                 ("electrolyzer", tr("tree_ctx.add_electrolyzer")),
                 ("acdc_converter", tr("tree_ctx.add_acdc")),
                 ("freq_converter", tr("tree_ctx.add_freq")),
-                ("transmission", tr("tree_ctx.add_transmission")),
                 ("fuel_storage", tr("tree_ctx.add_fuel_storage")),
             ]
             action_map = {}

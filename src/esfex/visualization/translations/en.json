@@ -224,7 +224,6 @@
     "add_electrolyzer": "Add Electrolyzer",
     "add_acdc": "Add AC/DC Converter",
     "add_freq": "Add Freq. Converter",
-    "add_transmission": "Add Transmission",
     "add_fuel_storage": "Add Fuel Storage",
     "parse_to_elements": "Parse to System Elements...",
     "change_target_system": "Change Target System...",
@@ -739,7 +738,6 @@
     "tech_electrolyzer": "Electrolyzer",
     "tech_acdc": "AC/DC Converter",
     "tech_freq": "Freq. Converter",
-    "tech_transmission": "Transmission",
     "tech_fuel_storage": "Fuel Storage",
     "tech_fuel_transport": "Fuel Transport"
   },

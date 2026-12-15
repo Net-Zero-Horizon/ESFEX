@@ -169,9 +169,9 @@ Each generator appears under **Generators** in the Element Tree.
 
 ## Step 8: Define Investment Candidates
 
-Investment options live in the **Investment Portfolio**, not in the equipment forms.
+Investment options live in the **Investment Portfolio**, not in the equipment forms. Transmission investment is the exception: each node's form sets its **Trans. Invest Cost** and **Trans. Invest Max**.
 
-1. Right-click **Investment Portfolio** and select **Add Generator** (or **Add Battery**, **Add Transmission**, ...). A new entry is created with one row per node.
+1. Right-click **Investment Portfolio** and select **Add Generator** (or **Add Battery**, **Add AC/DC Converter**, ...). A new entry is created with one row per node.
 2. In the entry form, set the **Name**, the **Type**, and optionally a **Technology** (define technologies under **Technologies** with right-click **Add Technology**).
 3. In the **Investment per Node** table, set the investment cost ($/MW) and the maximum new capacity (MW) for each node. Battery entries also have energy cost ($/MWh) and energy maximum (MWh) columns.
 

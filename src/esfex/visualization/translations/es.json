@@ -224,7 +224,6 @@
     "add_electrolyzer": "Agregar Electrolizador",
     "add_acdc": "Agregar Convertidor AC/DC",
     "add_freq": "Agregar Conv. de Frecuencia",
-    "add_transmission": "Agregar Transmisión",
     "add_fuel_storage": "Agregar Almac. Combustible",
     "parse_to_elements": "Convertir a Elementos del Sistema...",
     "change_target_system": "Cambiar Sistema Objetivo...",
@@ -739,7 +738,6 @@
     "tech_electrolyzer": "Electrolizador",
     "tech_acdc": "Convertidor AC/DC",
     "tech_freq": "Conv. de Frecuencia",
-    "tech_transmission": "Transmisión",
     "tech_fuel_storage": "Almac. de Combustible",
     "tech_fuel_transport": "Transporte de Combustible"
   },
