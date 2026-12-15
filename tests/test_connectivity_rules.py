@@ -19,9 +19,12 @@ ALL_ELEMENT_TYPES = list(CONNECTION_RULES.keys())
 
 
 def _all_valid_pairs():
-    """Yield every (from_type, to_type) pair that should be valid."""
+    """Yield every (from_type, to_type) pair that should be valid, in a fixed
+    order: the targets are a set, whose order changes from one process to the
+    next, and the workers of a parallel run (pytest -n) must collect the same
+    tests."""
     for from_type, targets in CONNECTION_RULES.items():
-        for to_type in targets:
+        for to_type in sorted(targets):
             yield from_type, to_type
 
 

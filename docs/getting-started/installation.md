@@ -86,6 +86,7 @@ The `dev` extras include:
 |---------|---------|
 | pytest >= 7.0 | Test runner |
 | pytest-cov >= 4.0 | Code coverage reporting |
+| pytest-xdist >= 3.0 | Parallel test runs (`pytest -n 8`) |
 | black >= 23.0 | Code formatting |
 | ruff >= 0.1 | Fast linting |
 | mypy >= 1.0 | Static type checking |

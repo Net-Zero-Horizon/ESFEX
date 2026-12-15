@@ -5,11 +5,18 @@ import pytest
 
 
 def pytest_configure(config):
-    """Register custom markers; keep tests off the network."""
+    """Register custom markers; keep tests off the network; one OpenMP
+    thread per worker of a parallel run."""
     import os
     # Tests never download datasets from the data release (esfex.data_assets):
     # a missing raster stays missing unless a test points this at a mirror.
     os.environ.setdefault("ESFEX_ASSETS_URL", "file:///nonexistent/esfex-test-assets")
+    # A parallel run (pytest -n, pytest-xdist): XGBoost and BLAS start one
+    # thread per core in every worker, and the workers' threads then wait on
+    # each other (a 0.9 s XGBoost training took 170 s with 8 workers on 40
+    # cores). The workers start after this hook and inherit the variable.
+    if getattr(config.option, "numprocesses", None):
+        os.environ.setdefault("OMP_NUM_THREADS", "1")
     config.addinivalue_line(
         "markers", "julia: marks tests as requiring Julia (skip if Julia unavailable)"
     )

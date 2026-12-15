@@ -11,6 +11,16 @@ Per-release notes are also published on the
 
 ### Added
 
+- **The tests run in parallel with `pytest -n` (pytest-xdist, now in the
+  `dev` extra).** On a 40-core workstation the suite without Julia takes
+  about 2 minutes with 8 workers instead of 10.5 in one process, and the
+  `julia` tests 5.6 instead of 8.6 with 4 workers. Two things stopped it:
+  a test parametrized over a set collected its cases in a different order
+  in each worker, and XGBoost started a thread per core in every worker
+  (a 0.9 s training took 170 s); the cases are now sorted and a parallel
+  run sets `OMP_NUM_THREADS=1` for its workers (testing guide, "In
+  Parallel").
+
 - **The master's operation on the days it models is kept and written
   (`master/` of the results file, `master_solution["operation"]`).** The
   master plans with a few days per year (the representative and critical
