@@ -158,8 +158,8 @@ def _rich_system(name="Rich"):
         reserve_dynamic=[3.0, 3.0],
         reserve_duration=[2, 2],
         losses=[0.01, 0.01],
-        transference_invest_cost=[1.0, 2.0, 3.0, 4.0],
-        transference_invest_max=[10.0, 20.0, 30.0, 40.0],
+        transference_invest_cost=[1.0, 2.0],
+        transference_invest_max=[10.0, 20.0],
         node_coordinates=coords,
         node_names=["North", "South"],
     )
@@ -355,8 +355,10 @@ def test_rich_config_to_gui_state_components():
     states = S.config_to_gui_states(_rich_config())
     st = states["Rich"]
 
-    # nodes carry names + coordinates + reserves
+    # nodes carry names + coordinates + reserves + transmission investment
     assert [nd.name for nd in st.nodes] == ["North", "South"]
+    assert [(nd.transference_invest_cost, nd.transference_invest_max)
+            for nd in st.nodes] == [(1.0, 10.0), (2.0, 20.0)]
     assert st.nodes[0].centroid_lat == 10.0
     assert st.nodes[0].reserve_static == 5.0
 

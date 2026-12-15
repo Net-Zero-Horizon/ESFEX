@@ -1347,6 +1347,9 @@ class _Importer:
                 self.r.approx(comp, name, "expandable_in_esfex",
                               "Not extendable in PyPSA, but both its nodes allow transmission "
                               "investment, so ESFEX may expand it.")
+        # The Studio writes each node's values (node form)
+        for k, node in enumerate(self.state.nodes):
+            node.transference_invest_cost, node.transference_invest_max = cost[k], room[k]
         return cost, room
 
     # -- policies ------------------------------------------------------

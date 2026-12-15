@@ -553,15 +553,14 @@ def _system_to_gui_state(sys: SystemConfig,
                 reserve_dynamic=sys.nodes.reserve_dynamic[i] if i < len(sys.nodes.reserve_dynamic) else 0,
                 reserve_duration=sys.nodes.reserve_duration[i] if i < len(sys.nodes.reserve_duration) else 1,
                 losses=sys.nodes.losses[i] if i < len(sys.nodes.losses) else 0,
+                # One value per node (NodeConfig)
                 transference_invest_cost=(
-                    sys.nodes.transference_invest_cost[i * n + i]
-                    if i * n + i < len(sys.nodes.transference_invest_cost)
-                    else 0
+                    sys.nodes.transference_invest_cost[i]
+                    if i < len(sys.nodes.transference_invest_cost) else 0
                 ),
                 transference_invest_max=(
-                    sys.nodes.transference_invest_max[i * n + i]
-                    if i * n + i < len(sys.nodes.transference_invest_max)
-                    else 0
+                    sys.nodes.transference_invest_max[i]
+                    if i < len(sys.nodes.transference_invest_max) else 0
                 ),
             )
         )
@@ -1619,27 +1618,7 @@ def _system_to_gui_state(sys: SystemConfig,
                     node_data=[GuiInvestmentNodeData(node_index=fst.node, invest_cost=ic_val, invest_max=im_val)],
                 )
 
-    # Transmission (from NodeConfig.transference_invest_cost/max)
-    tic = getattr(sys.nodes, 'transference_invest_cost', [])
-    tim = getattr(sys.nodes, 'transference_invest_max', [])
-    has_trans_invest = any(v > 0 for v in tic) or any(v > 0 for v in tim)
-    if has_trans_invest:
-        entry_id = f"inv_{inv_counter}"
-        inv_counter += 1
-        nd_list = []
-        for i in range(n):
-            # Diagonal element = self-investment at node i
-            cost_val = tic[i * n + i] if i * n + i < len(tic) else 0.0
-            max_val = tim[i * n + i] if i * n + i < len(tim) else 0.0
-            if cost_val > 0 or max_val > 0:
-                nd_list.append(GuiInvestmentNodeData(
-                    node_index=i, invest_cost=cost_val, invest_max=max_val,
-                ))
-        investment_portfolio[entry_id] = GuiInvestmentEntry(
-            entry_id=entry_id, name="Transmission",
-            technology_type="transmission", target_key="",
-            node_data=nd_list,
-        )
+    # Transmission investment is the nodes' (node form), not a portfolio entry
 
     # Load technologies from _technologies key
     technologies: dict[str, GuiTechnology] = {}
@@ -3016,6 +2995,11 @@ def _apply_gui_state_to_dict(state: GuiSystemState, sys_dict: dict):
     sys_dict["nodes"]["reserve_dynamic"] = [nd.reserve_dynamic for nd in state.nodes]
     sys_dict["nodes"]["reserve_duration"] = [nd.reserve_duration for nd in state.nodes]
     sys_dict["nodes"]["losses"] = [nd.losses for nd in state.nodes]
+    # Transmission investment of each node (node form)
+    sys_dict["nodes"]["transference_invest_cost"] = [
+        nd.transference_invest_cost for nd in state.nodes]
+    sys_dict["nodes"]["transference_invest_max"] = [
+        nd.transference_invest_max for nd in state.nodes]
 
     # --- Generators: aggregate instances back to per-node arrays ---
     # Remove old unit_* top-level keys (legacy format)
