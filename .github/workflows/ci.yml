@@ -85,6 +85,9 @@ jobs:
   # juliacall auto-provisions its private Julia on import, so the       #
   # heavy JuMP/Ipopt/HiGHS solves are skipped to keep CI fast. The GUI  #
   # (PySide6 + QtWebEngine) runs under a virtual X server via xvfb.     #
+  # pytest-xdist spreads the suite over the runner's CPUs (-n logical,  #
+  # one worker each); Julia is installed and ESFEX compiled once before #
+  # so that the workers do not all do it at the same time.              #
   # ------------------------------------------------------------------ #
   test:
     name: Test (py${{ matrix.python-version }})
@@ -119,8 +122,12 @@ jobs:
           python -m pip install --upgrade pip
           pip install ".[dev]"
 
+      # Some tests outside the julia marker load ESFEX's Julia module
+      - name: Prepare Julia (install and compile ESFEX once)
+        run: python -c "from esfex.bridge.julia_setup import get_julia; get_julia()"
+
       - name: Run tests (excluding Julia optimization)
-        run: xvfb-run -a pytest tests/ -m "not julia" --cov=esfex --cov-report=xml
+        run: xvfb-run -a pytest tests/ -m "not julia" -n logical --cov=esfex --cov-report=xml
 
       - name: Upload coverage to Codecov
         if: matrix.python-version == '3.11'

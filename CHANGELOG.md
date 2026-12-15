@@ -62,7 +62,8 @@ Per-release notes are also published on the
   in each worker, and XGBoost started a thread per core in every worker
   (a 0.9 s training took 170 s); the cases are now sorted and a parallel
   run sets `OMP_NUM_THREADS=1` for its workers (testing guide, "In
-  Parallel").
+  Parallel"). CI runs its test job with `-n logical`, one worker per CPU
+  of the runner, after loading ESFEX's Julia module once.
 
 - **The master's operation on the days it models is kept and written
   (`master/` of the results file, `master_solution["operation"]`).** The
