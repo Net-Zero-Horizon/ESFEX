@@ -6,6 +6,32 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
 
 ### Added
 
+- **The master's operation on the days it models is kept and written
+  (`master/` of the results file, `master_solution["operation"]`).** The
+  master plans with a few days per year (the representative and critical
+  days, or the TSAM periods), each standing for some days of its year;
+  its plan, costs, RE share and curtailment limit come from its own
+  operation on them, which no output kept: only its investments,
+  retirements and capacities were. A `development` run, also with
+  `master_only`, now writes it under `master/` in the dispatch's layout:
+  per unit and node, `(num_nodes, steps)` with the year's days one after
+  another, in `master/year_YYYY/` the groups `generation/` (existing
+  generators and the candidate technologies, `Investment <technology>`
+  as in the dispatch), `battery_charge/`, `battery_discharge/`,
+  `battery_soc/`, `reservoir_level/`, `reservoir_spillage/` and
+  `reservoir_pump/`, and the datasets `curtailment` (existing and
+  candidate renewables, as the curtailment limit counts it), `loss_load`
+  and `demand`; `master/days/` gives each day's year, first step, steps,
+  weight (days of the year it stands for), kind (representative,
+  critical, period) and date. `Orchestrator.master_solution["operation"]`
+  holds the same arrays after `run(master_only=True)`. A stochastic master
+  writes one group per scenario; a myopic run, each year from its own
+  master, written with the year's checkpoint (a resumed run keeps the years
+  it restores). Not under Benders (its days are subproblems solved apart)
+  nor MGA. Julia: `extract_master_operation(model, input)`. On a 136-bus
+  system with 15 days a year, about 18 MB a year in `master_solution` and
+  9 MB in the results file. `esfex.solve_master()` returns it too.
+
 - **Investment zones: the candidates of several nodes decided together
   (`master_problem.investment_zones`, a system's `investment_zones`).**
   Deciding each candidate once per node (see Changed) leaves one case

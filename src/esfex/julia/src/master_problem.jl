@@ -4356,6 +4356,12 @@ function add_day_operational_constraints!(
             (bt, s) -> bat_tech_site_energy(vars, input, bt, s, year_idx),
             start_hour, hours; suffix = "_y$(year_idx)_d$(day_idx)")
     end
+    # The day's candidate units, for its operation in the results
+    # (record_master_day!, extract_master_operation)
+    get!(() -> Dict{Tuple{Int,Int}, Any}(), model.ext, :master_day_candidates)[(year_idx, day_idx)] =
+        (tech_output = tech_output, tech_cap = tech_cap,
+         bat_tech_discharge = bat_tech_discharge, bat_tech_charge = bat_tech_charge,
+         bat_tech_soc = bat_tech_soc)
 
     # =========================================================================
     # Build day input NamedTuple for power_system.jl / transmission_dc.jl
@@ -5310,7 +5316,9 @@ function add_representative_days_validation!(
             input.budget_total && push!(day_spends,
                 year_day_spend(model, ps_vars, input, hours, scale, weight,
                                tech_output, tech_spend, fuel_day))
-            record_master_day!(model, scenario_idx, y_idx, ps_vars, input, hours, scale)
+            record_master_day!(model, scenario_idx, y_idx, ps_vars, input, hours, scale;
+                day_idx = day_idx + day_offset, start_hour = start_hour, demand = day_demand,
+                kind = day_idx <= n_rep ? "representative" : "critical")
 
             # The day's CO2, renewable output and demand, scaled to the
             # year like its cost
@@ -5656,7 +5664,9 @@ function add_tsam_periods_validation!(
                                max(1.0, input.temporal_resolution_hours) * weight, weight,
                                tech_output, tech_spend, fuel_day))
             record_master_day!(model, scenario_idx, y_idx, ps_vars, input, hours,
-                max(1.0, input.temporal_resolution_hours) * weight)
+                max(1.0, input.temporal_resolution_hours) * weight;
+                day_idx = k + day_offset, start_hour = start_hour, demand = day_demand,
+                kind = "period")
 
             # The period's CO2, renewable output and demand, weighted to
             # the year like its cost
@@ -6430,20 +6440,227 @@ end
 # =============================================================================
 
 """
-    record_master_day!(model, scenario_idx, year_idx, ps_vars, input, hours, scale)
+    record_master_day!(model, scenario_idx, year_idx, ps_vars, input, hours, scale;
+                       day_idx = 0, start_hour = 0, demand = nothing, kind = "")
 
 Keep a representative day's (or TSAM period's) operation variables on the
 model (`model.ext[:master_days]`), with the input it runs on (a stochastic
 scenario's) and `scale`, the factor that takes its per-step MW to the year
-(step length × the days it stands for), for the units' NPV.
+(step length × the days it stands for), for the units' NPV and the
+operation in the results (`extract_master_operation`). `day_idx` is the
+day's name in the model (`op_y{year}_d{day_idx}`), with its candidate units
+(`model.ext[:master_day_candidates]`); `start_hour` its first master step,
+`demand` its demand `[step × node]` and `kind` `"representative"`,
+`"critical"` or `"period"` (TSAM).
 """
 function record_master_day!(model::Model, scenario_idx::Int, year_idx::Int,
                             ps_vars::PowerSystemVariables, input::MasterProblemInput,
-                            hours::Int, scale::Float64)
+                            hours::Int, scale::Float64;
+                            day_idx::Int = 0, start_hour::Int = 0,
+                            demand = nothing, kind::String = "")
+    candidates = get(get(model.ext, :master_day_candidates, Dict{Tuple{Int,Int}, Any}()),
+                     (year_idx, day_idx), nothing)
     push!(get!(() -> Any[], model.ext, :master_days),
           (scenario_idx = scenario_idx, year_idx = year_idx, ps_vars = ps_vars,
-           input = input, hours = hours, scale = scale))
+           input = input, hours = hours, scale = scale, day_idx = day_idx,
+           start_hour = start_hour, demand = demand, kind = kind,
+           candidates = candidates))
     return nothing
+end
+
+"""
+    extract_master_operation(model, input) -> Vector
+
+The solved master's operation on the days it models (`record_master_day!`),
+per scenario (0 = deterministic) and year: one `NamedTuple` each, in the
+order the days were built, with
+
+- `scenario_idx`, `year` (the calendar year) and `days`: per day its
+  `start_hour` (first master step, 1-based, counted from the first step of
+  the horizon), `hours` (steps), `weight` (days of the year it stands for:
+  `scale` / step length) and `kind`;
+- per unit, `[node × step]` matrices of the days' steps one after another:
+  `generation` (existing generators by index, candidate technologies by
+  index in `technology_generation`), `battery_charge`, `battery_discharge`,
+  `battery_soc` (existing batteries; `battery_technology_*` for the battery
+  technologies), `reservoir_level`, `reservoir_spillage`, `reservoir_pump`
+  (generators with a reservoir); MW, MWh for the SOC and MWh-eq for the
+  level, which is the one at the start of each step, as in the dispatch;
+- `curtailment`, `loss_load` and `demand`, `[node × step]` MW:
+  curtailment of the existing variable renewables and of the candidate
+  ones (capacity × availability less output, as the curtailment limit
+  counts it), load shed and the demand the master served.
+
+Nodes are the master network's (`bus_to_node`): a value on several buses of
+a node is their sum. Empty when the model has no recorded day or no values
+(Benders' master has none: its days are subproblems).
+"""
+function extract_master_operation(model::Model, input::MasterProblemInput)
+    days = get(model.ext, :master_days, Any[])
+    (isempty(days) || !has_values(model)) && return Any[]
+    groups = Dict{Tuple{Int,Int}, Vector{Any}}()
+    order = Tuple{Int,Int}[]
+    for d in days
+        key = (d.scenario_idx, d.year_idx)
+        haskey(groups, key) || (groups[key] = Any[]; push!(order, key))
+        push!(groups[key], master_day_operation(d))
+    end
+    out = Any[]
+    for key in order
+        ops = groups[key]
+        steps = sum(op.hours for op in ops)
+        nn = input.network.num_nodes
+        # A unit's matrix over the year's days, zero on a day without it
+        function join(field)
+            units = sort!(unique(vcat([collect(keys(getfield(op, field))) for op in ops]...)))
+            res = Dict{Int, Matrix{Float64}}()
+            for u in units
+                m = zeros(nn, steps)
+                c = 0
+                for op in ops
+                    part = get(getfield(op, field), u, nothing)
+                    part === nothing || (m[:, (c + 1):(c + op.hours)] .= part)
+                    c += op.hours
+                end
+                res[u] = m
+            end
+            return res
+        end
+        series(field) = reduce(hcat, [getfield(op, field) for op in ops])
+        push!(out, (
+            scenario_idx = key[1],
+            year = input.years[key[2]],
+            days = [(start_hour = op.start_hour, hours = op.hours, weight = op.weight,
+                     kind = op.kind) for op in ops],
+            generation = join(:generation),
+            technology_generation = join(:technology_generation),
+            battery_charge = join(:battery_charge),
+            battery_discharge = join(:battery_discharge),
+            battery_soc = join(:battery_soc),
+            battery_technology_charge = join(:battery_technology_charge),
+            battery_technology_discharge = join(:battery_technology_discharge),
+            battery_technology_soc = join(:battery_technology_soc),
+            reservoir_level = join(:reservoir_level),
+            reservoir_spillage = join(:reservoir_spillage),
+            reservoir_pump = join(:reservoir_pump),
+            curtailment = series(:curtailment),
+            loss_load = series(:loss_load),
+            demand = series(:demand),
+        ))
+    end
+    return out
+end
+
+"""
+    master_day_operation(d) -> NamedTuple
+
+One recorded day's (`record_master_day!`) solved operation, per unit and
+node `[node × step]` (see `extract_master_operation`).
+"""
+function master_day_operation(d)
+    input = d.input
+    ps = d.ps_vars
+    H = d.hours
+    nn = input.network.num_nodes
+    node = input.network.bus_to_node
+    nb = input.network.num_buses
+    tres = max(1.0, input.temporal_resolution_hours)
+    # Per-unit matrices of a (unit, bus, step) SparseAxisArray, summed over
+    # the buses of each node; steps past H (the SOC's and the level's end
+    # state) are left out, so index t is the state at the start of step t
+    function per_unit(A)
+        res = Dict{Int, Matrix{Float64}}()
+        A === nothing && return res
+        for ((u, b, t), v) in A.data
+            t <= H || continue
+            m = get!(() -> zeros(nn, H), res, u)
+            m[node[b], t] += value(v)
+        end
+        return res
+    end
+    generation = per_unit(ps.gen_output)
+    battery_charge = per_unit(ps.bat_charge)
+    battery_discharge = per_unit(ps.bat_discharge)
+    battery_soc = per_unit(ps.bat_soc)
+    reservoir_level = per_unit(ps.reservoir_level)
+    reservoir_spillage = per_unit(ps.reservoir_spillage)
+    reservoir_pump = per_unit(ps.reservoir_pump)
+
+    curtailment = zeros(nn, H)
+    if ps.curtailment !== nothing
+        for ((n, t), v) in ps.curtailment.data
+            curtailment[n, t] += value(v)
+        end
+    end
+    loss_load = zeros(nn, H)
+    for b in 1:nb, t in 1:H
+        loss_load[node[b], t] += value(ps.load_shed[b, t])
+    end
+    demand = zeros(nn, H)
+    if d.demand !== nothing
+        k = min(nn, size(d.demand, 2))
+        demand[1:k, :] .= permutedims(d.demand[:, 1:k])
+    end
+
+    # Candidate units: per site, shared among its buses (BusShares)
+    function per_candidate(v)
+        res = Dict{Int, Matrix{Float64}}()
+        v === nothing && return res
+        for i in 1:size(v, 1)
+            sites = v.sites[i]
+            isempty(sites) && continue
+            x = value.(v.x[i])
+            m = zeros(nn, H)
+            for b in 1:nb
+                s = sites.site_of_bus[b]
+                s == 0 && continue
+                for t in 1:H
+                    m[node[b], t] += sites.share_of_bus[b] * x[s, t]
+                end
+            end
+            res[i] = m
+        end
+        return res
+    end
+    c = d.candidates
+    technology_generation = Dict{Int, Matrix{Float64}}()
+    battery_technology_charge = Dict{Int, Matrix{Float64}}()
+    battery_technology_discharge = Dict{Int, Matrix{Float64}}()
+    battery_technology_soc = Dict{Int, Matrix{Float64}}()
+    if c !== nothing
+        technology_generation = per_candidate(c.tech_output)
+        battery_technology_charge = per_candidate(c.bat_tech_charge)
+        battery_technology_discharge = per_candidate(c.bat_tech_discharge)
+        # The SOC variables run over steps 0..H: the start of step t is t - 1
+        battery_technology_soc = per_candidate(c.bat_tech_soc)
+        # Candidate variable renewables' curtailment: capacity × availability
+        # less output, as system_day_curtailment counts it
+        if c.tech_output !== nothing
+            for (tc, tech) in enumerate(input.technologies)
+                is_variable_renewable(tech, 1) || continue
+                out_m = get(technology_generation, tc, nothing)
+                for b in 1:nb
+                    cap = value(c.tech_cap(tc, b))
+                    cap > 0 || continue
+                    for t in 1:H
+                        curtailment[node[b], t] +=
+                            tech_availability_at(tech, d.start_hour + t - 1, b) * cap
+                    end
+                end
+                out_m === nothing || (curtailment .-= out_m)
+            end
+        end
+    end
+    return (start_hour = d.start_hour, hours = H, weight = d.scale / tres, kind = d.kind,
+            generation = generation, technology_generation = technology_generation,
+            battery_charge = battery_charge, battery_discharge = battery_discharge,
+            battery_soc = battery_soc,
+            battery_technology_charge = battery_technology_charge,
+            battery_technology_discharge = battery_technology_discharge,
+            battery_technology_soc = battery_technology_soc,
+            reservoir_level = reservoir_level, reservoir_spillage = reservoir_spillage,
+            reservoir_pump = reservoir_pump,
+            curtailment = curtailment, loss_load = loss_load, demand = demand)
 end
 
 """

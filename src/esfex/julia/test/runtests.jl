@@ -5628,6 +5628,77 @@ import Ipopt
             end
         end
 
+        @testset "master's operation on its days" begin
+            # extract_master_operation: per unit and node, the steps of the
+            # days the master models, with the days' start, weight and kind.
+            # PV is the only renewable and the RE target asks for half the
+            # energy, so the master builds it; the battery shifts it.
+            H = 24
+            bus = BusData(1, 1, 220.0, 50.0, "AC", "slack", "mixed", 1.0)
+            net = NetworkConfig(1, 1, [bus], [1], zeros(1, 1), zeros(1, 1),
+                                100.0, 0.4, 220.0, 0.5, 1, [0.0], [0.0],
+                                TransmissionLineData[], TransformerData[],
+                                ACDCConverterData[], FrequencyConverterData[], 0.1)
+            gas = mkgen("Gas", "Non-renewable", "Gas", [100.0], [1.0e-5],
+                        ones(H, 1); nb = 1, H = H)
+            bat = BatteryConfig("Li1", [40.0], [20.0], [20.0], [0.95], [0.95],
+                                [0.0], [1.0], [0.5], [0.0], [0.0], [0.0],
+                                [10.0], [0.0], [0.0], 0.0, 100.0, [2.0e-6],
+                                [0.0], false, "AC", [0.0], [0.0], [0.0])
+            o = [0.0]
+            sun = reshape([7 <= t <= 18 ? 1.0 : 0.0 for t in 1:H], H, 1)
+            pv = TechnologyConfig("PV", "Renewable", "Sun", [1.0], [200.0], sun,
+                                  [1.0], [1.0], [1.0], [1.0], o, o, o, o, o, o, o, o,
+                                  [25.0], o, o, 50.0, "AC", false, [1.0])
+            li = BatteryTechnologyConfig("LiNew", [1.0], [1.0], [10.0], [40.0], 1.0, 8.0,
+                                         [0.95], [0.95], o, [15.0], [0.5], [0.0], [1.0],
+                                         [3.0e-6], o, [4.0e-6], false, "AC", o, [1.0])
+            dem = reshape([40.0 + 20.0 * (12 <= t <= 20) for t in 1:H], H, 1)
+            for tsam in (false, true)
+                inp = MasterProblemInput(
+                    years = [2025], network = net, generators = [gas],
+                    batteries = [bat], technologies = [pv], battery_technologies = [li],
+                    base_demand = dem,
+                    target_re_penetration = 0.5, initial_re_penetration = 0.5,
+                    representative_days_per_year = 1, min_day_separation = 1,
+                    max_curtailment_ratio = 1.0, reserve_static_default_ratio = 0.0,
+                    use_tsam = tsam,
+                    tsam_period_start_hours = tsam ? [[1]] : Vector{Int}[],
+                    tsam_period_weights = tsam ? [[365.0]] : Vector{Float64}[],
+                    verbose = false)
+                model, mvars, _ = create_master_problem(inp; use_representative_days = true)
+                optimize!(model)
+                @test string(termination_status(model)) == "OPTIMAL"
+                res = extract_master_solution(model, mvars, inp)
+                op = only(ESFEX.extract_master_operation(model, inp))
+                @test op.scenario_idx == 0
+                @test op.year == 2025
+                day = only(op.days)
+                @test day.start_hour == 1
+                @test day.hours == H
+                @test day.weight ≈ 365.0
+                @test day.kind == (tsam ? "period" : "representative")
+                @test op.demand ≈ permutedims(dem)
+                # Every step balances on the single node
+                supply = op.generation[1] .+ op.technology_generation[1] .+
+                         op.battery_discharge[1] .- op.battery_charge[1] .+
+                         op.battery_technology_discharge[1] .-
+                         op.battery_technology_charge[1] .+ op.loss_load
+                @test supply ≈ op.demand atol = 1e-5
+                # PV built and run, curtailment = capacity × availability − output
+                cap = res.cumulative_tech_capacity[1][1][1]
+                @test cap > 1.0
+                @test op.curtailment ≈ cap .* permutedims(sun) .- op.technology_generation[1] atol = 1e-5
+                @test all(op.curtailment .>= -1e-6)
+                # SOC at the start of each step: a representative day starts
+                # at the initial SOC (a TSAM period at its linked level)
+                tsam || @test op.battery_soc[1][1, 1] ≈ 0.5 * 40.0 atol = 1e-6
+                @test size(op.battery_technology_soc[1]) == (1, H)
+                # No reservoir in this system
+                @test isempty(op.reservoir_level)
+            end
+        end
+
         @testset "master prices candidate technologies with their offer curve" begin
             # 100 MW of load, 100 MW of diesel at 5e-5 and up to 100 MW of a
             # cheap-to-build gas technology. Its flat fuel_cost is 1e-5, but

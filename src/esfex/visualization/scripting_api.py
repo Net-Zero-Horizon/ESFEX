@@ -967,8 +967,10 @@ class ESFEXAPI:
         dict
             ``investments`` and ``retirements`` ({year: {key: value}}, keys
             as in the HDF5 ``investment_*`` / ``retirement_*`` attributes),
-            ``cumulative_capacities`` ({year: {...}}) and ``re_targets``
-            ({year: fraction}).
+            ``cumulative_capacities`` ({year: {...}}), ``re_targets``
+            ({year: fraction}) and ``operation``, the master's operation on
+            the days it models (``esfex.io.master_operation``; empty under
+            Benders and MGA).
 
         Example
         -------
