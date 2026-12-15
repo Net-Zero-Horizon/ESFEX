@@ -762,7 +762,7 @@ AC/DC and frequency converters enter the day's bus balances as in the dispatch (
 P^{c,1}_{c,t} + P^{c,2}_{c,t} \leq \bar{P}^{conv}_{c} + \sum_{y' \leq y} I^{conv}_{y',c} \tag{CONV-1}
 \]
 
-The master network has one bus per node, so a converter joins its `from_node` and `to_node`.
+The master network has one bus per node, so a converter joins the nodes of its buses (`from_node` and `to_node` when it names no bus). A converter with both ends in one node, such as the one between the AC and the DC bus of an HVDC terminal, joins nothing there and is left out of the master (`master_converter_index`), as the lines and transformers inside a node are; the dispatch keeps it on its buses, and what the master builds on a converter between two nodes reaches the same converter in the dispatch. PyPSA's clustering drops a link whose two buses fall in one cluster by the same rule. Earlier versions kept it, and the node's balance counted only its first end: its second-direction flow injected power that nothing had taken, so the master served load with it for free. A master that solves on buses (a one-node system) keeps every converter between two buses.
 
 #### 8.3.9 Flow Cost of Inter-System Links
 

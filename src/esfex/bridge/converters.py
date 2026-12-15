@@ -792,18 +792,22 @@ def convert_transformer_data(trafo: TransformerConfig,
     )
 
 
+def converter_ends(conv) -> tuple[int, int]:
+    """0-based ends of an AC/DC or frequency converter in the network it is
+    handed to: its buses, or its nodes when it names no bus."""
+    from_idx = getattr(conv, 'from_bus', None)
+    to_idx = getattr(conv, 'to_bus', None)
+    return (conv.from_node if from_idx is None else from_idx,
+            conv.to_node if to_idx is None else to_idx)
+
+
 def convert_acdc_converter_data(conv) -> Any:
     """Convert a Python ACDCConverterConfig to Julia ACDCConverterData struct."""
     from esfex.bridge.julia_setup import get_esfex_module
 
     ESFEX = get_esfex_module()
 
-    from_idx = getattr(conv, 'from_bus', None)
-    if from_idx is None:
-        from_idx = conv.from_node
-    to_idx = getattr(conv, 'to_bus', None)
-    if to_idx is None:
-        to_idx = conv.to_node
+    from_idx, to_idx = converter_ends(conv)
 
     return ESFEX.ACDCConverterData(
         str(conv.name),
@@ -838,12 +842,7 @@ def convert_freq_converter_data(conv) -> Any:
 
     ESFEX = get_esfex_module()
 
-    from_idx = getattr(conv, 'from_bus', None)
-    if from_idx is None:
-        from_idx = conv.from_node
-    to_idx = getattr(conv, 'to_bus', None)
-    if to_idx is None:
-        to_idx = conv.to_node
+    from_idx, to_idx = converter_ends(conv)
 
     return ESFEX.FrequencyConverterData(
         str(conv.name),

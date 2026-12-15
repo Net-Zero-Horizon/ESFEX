@@ -2293,10 +2293,18 @@ class Orchestrator:
                     ))
                     line_idx += 1
 
-        # The master has one bus per node: a converter joins its nodes, not
-        # the dispatch-network buses
+        # The master has one bus per node: a converter joins the nodes of its
+        # buses (its nodes when it names no bus), not the dispatch-network
+        # buses. One with both ends in one node joins nothing there and the
+        # master adapter leaves it out (master_converter_index).
+        def _node_of(bus, node):
+            return (merged_buses[bus].parent_node
+                    if bus is not None and bus < len(merged_buses) else node)
+
         def _node_ends(convs):
-            return [c.model_copy(update={"from_bus": None, "to_bus": None}) for c in convs]
+            return [c.model_copy(update={"from_node": _node_of(c.from_bus, c.from_node),
+                                         "to_node": _node_of(c.to_bus, c.to_node),
+                                         "from_bus": None, "to_bus": None}) for c in convs]
 
         merged_master = SystemConfig(**{**common_kwargs,
             "acdc_converters": _node_ends(merged_acdc),

@@ -47,6 +47,7 @@ from esfex.bridge.converters import (
     convert_power_system_result,
     convert_technology_config,
     convert_temporal_config,
+    converter_ends,
     expand_node_to_bus_array,
     expand_node_to_bus_matrix,
     py_to_julia_matrix,
@@ -1165,6 +1166,17 @@ def life_extension_summary(sys, num_years: int) -> dict:
             if not extendable:
                 group["mw_first_year"] += first_year
     return out
+
+
+def master_converter_index(converters) -> List[int]:
+    """Index of each converter the master models: those whose two ends are
+    two buses of its network (``converter_ends``). On a master with one bus
+    per node a converter with both ends in one node, as the AC and DC buses
+    of an HVDC terminal, joins nothing: it is left out, as are the lines and
+    transformers inside a node, and as PyPSA's clustering drops a link whose
+    two buses fall in one cluster. The dispatch keeps it on its buses."""
+    return [k for k, c in enumerate(converters or [])
+            if converter_ends(c)[0] != converter_ends(c)[1]]
 
 
 def life_extension_invest_costs(sys) -> tuple[dict, dict]:
@@ -3224,6 +3236,9 @@ class MasterProblemAdapter:
                                 if npv_horizon_end is not None and years else 0)
         self.npv_retirements: List[Dict[str, Any]] = []
         self._last_status = ""
+        # Index in the system's list of each converter the master models
+        # ("acdc" / "freq"), set by _create_input (master_converter_index)
+        self._master_converters: Dict[str, List[int]] = {}
 
         # Get solver config
         self._solver = self.esfex_config.solver if self.esfex_config else SolverConfig()
@@ -3525,13 +3540,22 @@ class MasterProblemAdapter:
             all_buses_of_node=True,
         )
 
-        # Convert network (pass per-line data + transformers + buses)
+        # Convert network (pass per-line data + transformers + buses), with
+        # the converters the master models
+        convs = {kind: getattr(sys, f"{kind}_converters", None) or []
+                 for kind in ("acdc", "freq")}
+        self._master_converters = {kind: master_converter_index(c) for kind, c in convs.items()}
+        left_out = [c.name for kind, c_list in convs.items() for k, c in enumerate(c_list)
+                    if k not in self._master_converters[kind]]
+        if left_out:
+            logger.info("Master: %d converter(s) with both ends in one node left out "
+                        "(the dispatch models them): %s", len(left_out), ", ".join(left_out))
         jl_network = convert_network_config(
             sys.nodes, sys.dc_power_flow, sys.fuel_transport_distances,
             transmission_lines_geo=sys.transmission_lines_geo or None,
             transformers=sys.transformers or None,
-            acdc_converters=getattr(sys, 'acdc_converters', None) or None,
-            freq_converters=getattr(sys, 'freq_converters', None) or None,
+            acdc_converters=[convs["acdc"][k] for k in self._master_converters["acdc"]] or None,
+            freq_converters=[convs["freq"][k] for k in self._master_converters["freq"]] or None,
             buses=sys.buses or None,
             s_base_mva=system_s_base(sys),
         )
@@ -4440,11 +4464,14 @@ class MasterProblemAdapter:
                     trans_key = f"transfer_investment_{i_py}_{j_py}"
                     solution[year]['transfer_investment'][trans_key] = value
 
-            # Converter investments: ("acdc" | "freq", 1-indexed) → 0-indexed keys
+            # Converter investments: ("acdc" | "freq", 1-indexed in the
+            # master's list) → 0-indexed keys in the system's list
             for key, val in jl_result.converter_investment[y_idx].items():
                 value = float(val)
                 if value > 1e-6:
-                    conv_key = f"converter_investment_{key[0]}_{int(key[1]) - 1}"
+                    kind, c = str(key[0]), int(key[1]) - 1
+                    index = self._master_converters.get(kind)
+                    conv_key = f"converter_investment_{kind}_{index[c] if index else c}"
                     solution[year]['converter_investment'][conv_key] = value
 
             # Reservoir capacity built (MWh) per generator and location

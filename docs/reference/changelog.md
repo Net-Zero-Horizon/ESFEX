@@ -651,6 +651,19 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
 
 ### Fixed
 
+- **The master leaves out a converter with both ends in one node.**
+  The master has one bus per node, so the converter between the AC and the
+  DC bus of an HVDC terminal had both ends on that bus, and the node's
+  balance counted only its AC side: its inverter injected power that no
+  rectifier had taken, and the master served load with it for free (on a
+  three-node network with an HVDC link it built no solar and no storage).
+  Such a converter is now
+  left out of the master, as the lines and transformers inside a node are
+  and as PyPSA's clustering drops a link whose buses fall in one cluster;
+  the dispatch keeps it, and what the master builds on a converter between
+  two nodes reaches the same converter in the dispatch. A converter's master
+  ends are the nodes of its buses.
+
 - **The Studio keeps a system's `dc_power_flow.loss_model` on save.**
   The Studio writes the angle limit and the slack bus it edits, and wrote
   only those two, so a project saved by the Studio went back to the
