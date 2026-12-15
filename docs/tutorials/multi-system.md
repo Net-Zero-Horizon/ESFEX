@@ -325,7 +325,7 @@ System-level settings are combined as follows:
 
 | Setting | Merged value |
 |---------|--------------|
-| `TARGET_RE_PENETRATION` | The lowest of the systems' targets. Each system reaches it on its own path, from its own starting share and with its own generation, in the master and in the dispatch |
+| `TARGET_RE_PENETRATION`, `MIN_ANNUAL_INCREMENT`, `MAX_ANNUAL_INCREMENT` | Kept per system: each system goes to its own target on its own path, from its own starting share, within its own yearly increments and over its own generation, in the master and in the dispatch. The results file keeps each system's target beside their mean (`master_re_target_by_system`) |
 | `max_annual_investment` | Sum over the systems; none (no budget row) when a system sets `null`, with a warning if others set one |
 | `max_annual_operating_cost` | Sum over the systems when every system sets it; when only some do, none is applied (with a warning), since the merged dispatch has one operating budget |
 | `budget_scope` | The first system's (a warning when the systems differ) |
