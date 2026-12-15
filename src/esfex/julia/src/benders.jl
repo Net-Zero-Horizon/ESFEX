@@ -212,14 +212,15 @@ function benders_line_ends(input::MasterProblemInput)
 end
 
 """
-    benders_re_capped(input) -> Bool
+    benders_re_capped(input, s) -> Bool
 
-Whether the RE growth cap is active (`max_re_increment` < 1): each year's
-renewable generation (over its demand, `re_energy_ratio`) is then a master
-variable, which the next year's cap is measured from
-(`create_benders_year_subproblem`).
+Whether system `s`'s RE growth cap is active (its `max_re_increment` < 1,
+`master_systems`): each year's renewable generation of the system (over its
+demand, `re_energy_ratio`) is then a master variable, which the next year's
+cap is measured from (`create_benders_year_subproblem`).
 """
-benders_re_capped(input::MasterProblemInput) = input.max_re_increment < 1.0
+benders_re_capped(input::MasterProblemInput, s::Int) =
+    master_systems(input)[s].max_re_increment < 1.0
 
 """
     benders_year_demand(input, y_idx, days) -> Vector{Float64}
@@ -251,12 +252,13 @@ fixed to 0.
 function benders_re_share_years(input::MasterProblemInput,
                                 rep_days_by_year::Dict{Int, Vector{Int}})
     out = Set{Tuple{Int,Int}}()
-    benders_re_capped(input) || return out
+    capped = [benders_re_capped(input, s) for s in eachindex(master_systems(input))]
+    any(capped) || return out
     num_years = length(input.years)
     for y_idx in 1:(num_years - 1)
         demand = benders_year_demand(input, y_idx, get(rep_days_by_year, y_idx, Int[]))
         for s in eachindex(demand)
-            demand[s] > 0 && push!(out, (s, y_idx))
+            demand[s] > 0 && capped[s] && push!(out, (s, y_idx))
         end
     end
     return out
@@ -764,13 +766,13 @@ function add_benders_operating_bound!(model::Model, vars::MasterProblemVariables
                 @constraint(model, energy[s] + slack >= required * generation[s])
                 add_to_expression!(cost, re_shortfall_penalty(input) / w, slack)
             end
-            benders_re_capped(input) || continue
+            benders_re_capped(input, s) || continue
             allowance = (s, y_idx - 1) in share_years ?
                 demand[s] * vars.re_energy_ratio[(s, y_idx - 1)] :
                 re_cap_prev_allowance(re_share_anchor(input, s), generation[s], demand[s])
             over = @variable(model, lower_bound = 0, base_name = "op_bound_re_over_y$(y_idx)_s$(s)")
-            @constraint(model,
-                energy[s] - allowance <= input.max_re_increment * generation[s] + over)
+            @constraint(model, energy[s] - allowance <=
+                master_systems(input)[s].max_re_increment * generation[s] + over)
             add_to_expression!(cost, re_cap_penalty(input) / w, over)
             if (s, y_idx) in share_years
                 under = @variable(model, lower_bound = 0,
@@ -1551,7 +1553,7 @@ function create_benders_year_subproblem(
                 base_name = "re_target_s$(s)_y$(year_idx)")
             add_to_expression!(cost, re_shortfall_penalty(input), slack)
         end
-        benders_re_capped(input) || continue
+        benders_re_capped(input, s) || continue
         allowance = (s, year_idx - 1) in share_years ?
             demand[s] * share_copy(s, year_idx - 1) :
             re_cap_prev_allowance(re_share_anchor(input, s), generation[s], demand[s])

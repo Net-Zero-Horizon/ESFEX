@@ -79,41 +79,24 @@ end
 """
     calculate_target_ratios(input::MasterProblemInput)
 
-Calculate progressive RE penetration targets for each year
-(`_compute_year_target`): a linear path from the initial share in year 0 to
-the target in the last year, each step clamped to the min/max increments,
-never above 1; all 0 (nothing asked, no `re_target` row) without a target
-and without a minimum increment. Entries of `input.re_target_override`
-replace the computed targets.
+Calculate progressive RE penetration targets for each system and year
+(`_compute_year_target`): a linear path from the system's initial share in
+year 0 to its own target in the last year, each step clamped to its own
+min/max increments (`master_systems`), never above 1; all 0 (nothing asked,
+no `re_target` row) without a target and without a minimum increment.
+Entries of `input.re_target_override` replace the computed targets.
 """
 function calculate_target_ratios(input::MasterProblemInput)::Dict{Tuple{Int,Int}, Float64}
     num_years = length(input.years)
     targets = Dict{Tuple{Int,Int}, Float64}()
-    n_sys = length(input.system_node_ranges)
-
-    if n_sys == 0
-        # Single global system — use global initial_re_penetration
-        for y_idx in 1:num_years
-            targets[(1, y_idx)] = _compute_year_target(
-                y_idx, num_years, input.initial_re_penetration,
-                input.target_re_penetration, input.min_re_increment,
-                input.max_re_increment,
-                y_idx > 1 ? targets[(1, y_idx - 1)] : input.initial_re_penetration
-            )
-        end
-    else
-        # Per-system targets using each system's initial_re
-        for s_idx in 1:n_sys
-            sys_initial = input.system_node_ranges[s_idx].initial_re
-            for y_idx in 1:num_years
-                targets[(s_idx, y_idx)] = _compute_year_target(
-                    y_idx, num_years, sys_initial,
-                    input.target_re_penetration, input.min_re_increment,
-                    input.max_re_increment,
-                    y_idx > 1 ? targets[(s_idx, y_idx - 1)] : sys_initial
-                )
-            end
-        end
+    # Each system on its own path: from its initial share to its own target,
+    # within its own increments (master_systems)
+    for (s_idx, sys) in enumerate(master_systems(input)), y_idx in 1:num_years
+        targets[(s_idx, y_idx)] = _compute_year_target(
+            y_idx, num_years, sys.initial_re,
+            sys.target_re, sys.min_re_increment, sys.max_re_increment,
+            y_idx > 1 ? targets[(s_idx, y_idx - 1)] : sys.initial_re
+        )
     end
 
     merge!(targets, input.re_target_override)
@@ -2191,11 +2174,20 @@ end
     master_systems(input) -> Vector{SystemNodeRange}
 
 The systems an RE target holds for: `input.system_node_ranges` (one per
-system of a merged run), or one system over all buses.
+system of a merged run, each with its own target and increments; a NaN one
+takes the input's), or one system over all buses with the input's.
 """
-master_systems(input::MasterProblemInput) = isempty(input.system_node_ranges) ?
-    [SystemNodeRange("global", 1, input.network.num_buses, input.initial_re_penetration)] :
-    input.system_node_ranges
+function master_systems(input::MasterProblemInput)
+    isempty(input.system_node_ranges) && return [SystemNodeRange(
+        "global", 1, input.network.num_buses, input.initial_re_penetration,
+        input.target_re_penetration, input.min_re_increment, input.max_re_increment)]
+    own(v, default) = isnan(v) ? default : v
+    return [SystemNodeRange(r.name, r.first_bus, r.num_buses, r.initial_re,
+                            own(r.target_re, input.target_re_penetration),
+                            own(r.min_re_increment, input.min_re_increment),
+                            own(r.max_re_increment, input.max_re_increment))
+            for r in input.system_node_ranges]
+end
 
 """
     system_day_demand(input, year_idx, start_hour, hours) -> Vector{Float64}
@@ -2600,9 +2592,9 @@ system's initial share (RE-3), whichever is higher.
 function re_required_share(input::MasterProblemInput,
                            targets::Dict{Tuple{Int,Int}, Float64}, s::Int, y_idx::Int)
     required = targets[(s, y_idx)]
-    input.min_re_increment > 0 || return required
-    return max(required, re_increment_floor(master_systems(input)[s].initial_re,
-                                            input.min_re_increment, y_idx))
+    sys = master_systems(input)[s]
+    sys.min_re_increment > 0 || return required
+    return max(required, re_increment_floor(sys.initial_re, sys.min_re_increment, y_idx))
 end
 
 """
@@ -2675,7 +2667,8 @@ returned as `floor` for the next year. θ is 0 without a growth cap
 function re_cap_exemption(input::MasterProblemInput,
                           targets::Dict{Tuple{Int,Int}, Float64}, y_idx::Int,
                           periods, prev_floor)
-    n_sys = length(master_systems(input))
+    systems = master_systems(input)
+    n_sys = length(systems)
     avail = zeros(n_sys)
     demand = zeros(n_sys)
     for (start_hour, hours, scale) in periods
@@ -2684,13 +2677,14 @@ function re_cap_exemption(input::MasterProblemInput,
         demand .+= scale .* system_day_demand(input, y_idx, start_hour, hours)
     end
     ratio = input.max_curtailment_ratio
-    active = input.max_re_increment < 1.0 && ratio < 1.0
     θ = zeros(n_sys)
     floor = zeros(n_sys)
     for s in 1:n_sys
+        max_inc = systems[s].max_re_increment
+        active = max_inc < 1.0 && ratio < 1.0
         prev = prev_floor === nothing || y_idx == 1 ? re_share_anchor(input, s) :
             max(re_required_share(input, targets, s, y_idx - 1), prev_floor[s])
-        k = min(prev + max(input.max_re_increment, 0.0), 1.0)
+        k = min(prev + max(max_inc, 0.0), 1.0)
         demand[s] > 0 || continue
         floor[s] = min(avail[s] / ((1.0 + max(ratio, 0.0)) * demand[s]), k)
         if active && avail[s] > 0
@@ -2760,10 +2754,11 @@ above the cap are curtailed instead, beyond the curtailment limit
 function add_re_growth_cap!(model::Model, input::MasterProblemInput, s::Int, y_idx::Int,
                             energy, generation, allowance; scenario_idx::Int = 0)
     cost = AffExpr(0.0)
-    input.max_re_increment < 1.0 || return cost
+    max_inc = master_systems(input)[s].max_re_increment
+    max_inc < 1.0 || return cost
     tag = scenario_idx > 0 ? "_sc$(scenario_idx)" : ""
     over = @variable(model, lower_bound = 0, base_name = "slack_re_cap$(tag)_s$(s)_y$(y_idx)")
-    @constraint(model, energy - allowance <= input.max_re_increment * generation + over,
+    @constraint(model, energy - allowance <= max_inc * generation + over,
         base_name = "re_max_increment$(tag)_s$(s)_y$(y_idx)")
     get!(() -> Dict{Tuple{Int,Int,Int}, VariableRef}(), model.ext,
          :re_cap_slack)[(scenario_idx, s, y_idx)] = over

@@ -238,7 +238,7 @@ struct MasterProblemInput
     initial_re_penetration::Float64
     min_re_increment::Float64                   # Floor initial + y × min (RE-3a)
     max_re_increment::Float64                   # Cap on the actual share's yearly growth (RE-3b)
-    system_node_ranges::Vector{SystemNodeRange} # Per-system RE targets
+    system_node_ranges::Vector{SystemNodeRange} # Per system: buses, initial RE share, own target and yearly increments
     # Representative days
     temporal_resolution_hours::Int
     representative_days_per_year::Int

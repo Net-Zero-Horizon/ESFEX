@@ -1447,6 +1447,67 @@ import Ipopt
                         all_constraints(tsm; include_variable_in_set_constraints = false)) == 3
         end
 
+        @testset "master: each system keeps its own RE target and increments" begin
+            # Two one-bus systems apart, gas nearly free, so PV is built only
+            # for the targets. A asks 60 % with no growth cap, B 20 % at most
+            # 4 points a year. A merged run gave both the lowest target (20 %),
+            # the lowest minimum and the highest maximum increment.
+            years = [2025, 2026, 2027]
+            Hy = length(years) * 8760
+            buses2 = [BusData(1, 1, 220.0, 50.0, "AC", "slack", "mixed", 1.0),
+                      BusData(2, 2, 220.0, 50.0, "AC", "slack", "mixed", 1.0)]
+            net2 = NetworkConfig(2, 2, buses2, [1, 2], zeros(2, 2), zeros(2, 2), 100.0,
+                0.4, 220.0, 0.5, 1, [0.0, 0.0], [0.0, 0.0], TransmissionLineData[],
+                TransformerData[], ACDCConverterData[], FrequencyConverterData[], 0.1)
+            gas = mkgen("Gas", "Non-renewable", "Gas", [100.0, 100.0], [1.0e-3, 1.0e-3],
+                        ones(Hy, 2); nb = 2, H = Hy)
+            o = [0.0, 0.0]
+            pv = TechnologyConfig("PV", "Renewable", "Sun", [1.0e6, 1.0e6], [500.0, 500.0],
+                                  ones(Hy, 2), [1.0, 1.0], [1.0, 1.0], [1.0, 1.0], [1.0, 1.0],
+                                  o, o, o, o, o, o, o, o, [25.0, 25.0], o, o, 50.0, "AC", false,
+                                  [1.0, 1.0])
+            two(ranges) = MasterProblemInput(; years = years, network = net2,
+                generators = [gas], batteries = BatteryConfig[], technologies = [pv],
+                base_demand = fill(50.0, Hy, 2),
+                # The input's own policy, which the ranges replace
+                target_re_penetration = 0.3, initial_re_penetration = 0.0,
+                min_re_increment = 0.0, max_re_increment = 1.0,
+                system_node_ranges = ranges,
+                representative_days_per_year = 1, min_day_separation = 1,
+                reserve_static_default_ratio = 0.0, max_curtailment_ratio = 0.05,
+                loss_of_load_penalty = 1.0e4, verbose = false)
+            inp = two([SystemNodeRange("A", 1, 1, 0.0, 0.6, 0.0, 1.0),
+                       SystemNodeRange("B", 2, 1, 0.0, 0.2, 0.0, 0.04)])
+            t = ESFEX.calculate_target_ratios(inp)
+            @test [t[(1, y)] for y in 1:3] ≈ [0.2, 0.4, 0.6] atol = 1e-12
+            @test [t[(2, y)] for y in 1:3] ≈ [0.04, 0.08, 0.12] atol = 1e-12
+            m, v, _ = create_master_problem(inp; use_representative_days = true)
+            ESFEX.set_silent(m)
+            optimize!(m)
+            @test string(termination_status(m)) == "OPTIMAL"
+            res = extract_master_solution(m, v, inp)
+            @test res.re_penetration_by_system["A"] ≈ [0.2, 0.4, 0.6] atol = 1e-6
+            @test res.re_penetration_by_system["B"] ≈ [0.04, 0.08, 0.12] atol = 1e-6
+            # Only B has a growth cap
+            @test constraint_by_name(m, "re_max_increment_s1_y1") === nothing
+            @test constraint_by_name(m, "re_max_increment_s2_y1") !== nothing
+            # A minimum increment of B's own: its floor, not A's
+            fl = two([SystemNodeRange("A", 1, 1, 0.0, 0.0, 0.0, 1.0),
+                      SystemNodeRange("B", 2, 1, 0.0, 0.0, 0.05, 1.0)])
+            ft = ESFEX.calculate_target_ratios(fl)
+            @test ESFEX.re_required_share(fl, ft, 1, 2) == 0.0
+            @test ESFEX.re_required_share(fl, ft, 2, 2) ≈ 0.10 atol = 1e-12
+            # A range without its own policy takes the input's
+            dflt = two([SystemNodeRange("A", 1, 1, 0.0), SystemNodeRange("B", 2, 1, 0.0)])
+            @test ESFEX.calculate_target_ratios(dflt)[(2, 3)] ≈ 0.3 atol = 1e-12
+            @test ESFEX.master_systems(dflt)[1].max_re_increment == 1.0
+            # Benders: the same plan and cost
+            br = run_benders_decomposition(inp; max_iterations = 60, tolerance = 1e-7,
+                                           verbose_benders = false)
+            @test br.objective ≈ objective_value(m) rtol = 1e-6
+            @test br.solution.re_penetration_by_system["B"] ≈ [0.04, 0.08, 0.12] atol = 1e-4
+        end
+
         @testset "master diagnostics: binding constraints, duals, paid slacks" begin
             # One bus, 50 MW of load, a gas unit and a PV candidate. Each case
             # makes one known family bind and checks its dual (the cost of

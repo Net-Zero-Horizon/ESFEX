@@ -626,6 +626,23 @@ Per-release notes are also published on the
 
 ### Fixed
 
+- **Each system of a multi-system run keeps its own RE target and yearly
+  increments.** A merged run gave every system the lowest
+  `target_re_penetration` of all systems, the lowest
+  `min_annual_increment` and the highest `max_annual_increment`: a
+  system with a 100 % target run beside one with 50 % was asked 50 %, and
+  a system's own floor and cap on the yearly growth were lost. Each
+  system now goes to its own target within its own increments, in the
+  master (perfect foresight, myopic, stochastic and Benders) and in the
+  dispatch, as GenX's energy share requirement holds per zone and as the
+  CO2 budget already is per system. The results file keeps each
+  system's target beside their mean (`master_re_target_systems`,
+  `master_re_target_by_system`), the results API returns it as
+  `re.target_by_system`, and the master's summary table has a target
+  column per system. Single-system runs are unchanged. Julia:
+  `SystemNodeRange` carries the system's `target_re`,
+  `min_re_increment` and `max_re_increment` (NaN: the input's).
+
 - **The Studio's sensitivity dialog takes only the master's LP file.** It
   took the first `.lp` file of the run's `logs/` folder by name: a failed
   Benders model (`benders_*.lp`) before the master's

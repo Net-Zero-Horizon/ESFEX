@@ -2947,8 +2947,9 @@ class MasterProblemAdapter:
         # Stochastic parameters
         use_stochastic: bool = False,
         stochastic_scenarios: Optional[List[dict]] = None,
-        # Per-system node ranges for per-system RE constraints
-        # List of (name, first_bus_1indexed, num_buses, initial_re)
+        # Per-system node ranges for per-system RE constraints: (name,
+        # first_bus_1indexed, num_buses, initial_re[, target_re, min_inc,
+        # max_inc]); without the last three the system takes the arguments'
         system_node_ranges: Optional[List[tuple]] = None,
         # RE targets {(system_1idx, year_1idx): share} replacing the RE-1
         # trajectory (myopic mode: each year's target from the full horizon)
@@ -3283,12 +3284,17 @@ class MasterProblemAdapter:
                                 self.transmission_capacities.append(float(connections[i, j]))
 
     def _build_jl_system_node_ranges(self, jl: Any) -> Any:
-        """Convert system_node_ranges to Julia Vector{SystemNodeRange}."""
+        """Convert system_node_ranges to Julia Vector{SystemNodeRange}: each
+        system's buses, initial RE share and own RE policy (target of the
+        last year, least and most yearly increment), NaN (the arguments'
+        value) when a range has only the first four entries."""
         ESFEX = get_esfex_module()
         jl_ranges = jl.seval("SystemNodeRange[]")
-        for name, first_bus, num_buses, initial_re in self.system_node_ranges:
+        for rng in self.system_node_ranges:
+            name, first_bus, num_buses, initial_re = rng[:4]
+            policy = [float(v) for v in rng[4:7]] or [float("nan")] * 3
             jl.seval("push!")(jl_ranges, ESFEX.SystemNodeRange(
-                str(name), int(first_bus), int(num_buses), float(initial_re)
+                str(name), int(first_bus), int(num_buses), float(initial_re), *policy
             ))
         return jl_ranges
 

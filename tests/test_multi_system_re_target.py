@@ -150,12 +150,56 @@ def test_development_run_asks_each_system_its_own_target(tmp_path, monkeypatch):
                   temporal=TemporalConfig(resolution_hours=24, rolling_horizon_hours=720,
                                           overlap_hours=0),
                   master_problem=MasterProblemConfig())
-    res = Orchestrator(cfg, output_dir=tmp_path / "out").run(years=1)[0]
+    orch = Orchestrator(cfg, output_dir=tmp_path / "out")
+    res = orch.run(years=1)[0]
     # The year's path asks 50 % of A (from 40 %, one step of 10 points) and
     # 90 % of B; each is capped at what its own renewables deliver for its
     # own load, 40 % and 80 %. The whole network got A's 50 %.
     assert asked and all(t == pytest.approx([0.4, 0.8]) for t in asked)
-    # Reported for the year: the two, weighted by demand
+    # Reported for the year: the two, weighted by demand, and each system's
     assert res.master_re_target == pytest.approx(0.6)
+    assert res.master_re_target_by_system == pytest.approx({"A": 0.4, "B": 0.8})
+    from esfex.api.results import summary
+    re = summary(orch._hdf5_path, sections=["re"]).years[0]["re"]
+    assert re["target"] == pytest.approx(0.6)
+    assert re["target_by_system"] == pytest.approx({"A": 0.4, "B": 0.8})
     assert res.re_penetration == pytest.approx(0.6, abs=1e-6)
     assert res.cost_breakdown.get("fre_penetration_cost", 0.0) == pytest.approx(0.0, abs=1e-3)
+
+
+@pytest.mark.julia
+def test_each_system_keeps_its_own_target_and_increments(tmp_path, monkeypatch):
+    """A merged run gave every system the lowest target, the lowest minimum
+    and the highest maximum increment of all systems. A asks 50 % from its
+    40 %, B 100 % from its 80 % at most 5 points a year."""
+    from esfex.bridge import adapters
+
+    ranges = []
+    init = adapters.MasterProblemAdapter.__init__
+
+    def spy(self, *args, **kwargs):
+        ranges.append(kwargs.get("system_node_ranges"))
+        init(self, *args, **kwargs)
+
+    monkeypatch.setattr(adapters.MasterProblemAdapter, "__init__", spy)
+    a = _system("A", 40.0, tmp_path).model_copy(update={"target_re_penetration": 0.5})
+    b = _system("B", 80.0, tmp_path).model_copy(update={"target_re_penetration": 1.0,
+                                                        "max_annual_increment": 0.05})
+    cfg = _make_esfex_config(a, systems={"A": a, "B": b},
+                             meta_network=MetaNetworkConfig(systems=["A", "B"]),
+                             simulation_mode="development",
+                             temporal=TemporalConfig(resolution_hours=24,
+                                                     rolling_horizon_hours=720, overlap_hours=0),
+                             master_problem=MasterProblemConfig())
+    orch = Orchestrator(cfg, output_dir=tmp_path / "out")
+    orch.run(years=2, master_only=True)
+    # The master got each system's own policy
+    assert [r[4:] for r in ranges[0]] == [(0.5, 0.01, 0.10), (1.0, 0.01, 0.05)]
+    # A: 40 % -> 45 % -> 50 %. B: steps of at most 5 points toward 100 %;
+    # with the lowest target (50 %) B was asked 81 % and 82 %
+    targets = orch.master_solution["re_targets"]
+    first = min(targets)
+    assert targets[first] == pytest.approx([0.45, 0.85])
+    assert targets[first + 1] == pytest.approx([0.50, 0.90])
+    # The summary table shows a target column per system
+    assert [r[0] for r in orch._master_re_ranges] == ["A", "B"]

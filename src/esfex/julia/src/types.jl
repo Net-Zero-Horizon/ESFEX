@@ -2520,7 +2520,8 @@ Input configuration for the Master Problem (capacity expansion planning).
 - `min_re_increment`, `max_re_increment`: RE-3 bounds. The minimum sets a
   floor `initial + y × min` on the share (`re_required_share`); the maximum
   caps the growth of the ACTUAL share over the previous year's
-  (`add_re_growth_cap!`)
+  (`add_re_growth_cap!`). With `system_node_ranges`, each system's own
+  target and increments (`SystemNodeRange`) replace these three
 - `re_share_anchor::Vector{Float64}`: actual RE share per system the year
   before the first modelled year (a myopic year: the share achieved the year
   before); empty = each system's initial share (`re_share_anchor`)
@@ -2624,14 +2625,24 @@ end
 """
     SystemNodeRange
 
-Defines which buses belong to a subsystem for per-system RE constraints.
+The buses of one system of a merged run, for its own RE constraints, and
+its own RE policy, as the system's configuration sets it: the target of the
+last year (`target_re_penetration`) and the least and most its share may
+grow a year (`min_annual_increment`, `max_annual_increment`). A policy field
+that is NaN (the four-argument constructor) takes the master input's value
+(`master_systems`).
 """
 struct SystemNodeRange
     name::String
     first_bus::Int      # 1-indexed
     num_buses::Int
     initial_re::Float64  # Per-system initial RE penetration
+    target_re::Float64          # NaN: the input's target_re_penetration
+    min_re_increment::Float64   # NaN: the input's min_re_increment
+    max_re_increment::Float64   # NaN: the input's max_re_increment
 end
+SystemNodeRange(name, first_bus, num_buses, initial_re) =
+    SystemNodeRange(name, first_bus, num_buses, initial_re, NaN, NaN, NaN)
 
 struct MasterProblemInput
     # Planning horizon
