@@ -184,6 +184,25 @@ esfex validate -c island/config.yaml --json
 
 From Python, `esfex.api.grid` has the same steps (`open_project`, `fetch`, `build`, `demand`, `availability`, `export`, and `resolve_region` with `region_from_country`, `region_from_geojson`, `region_from_bbox`); each returns the dict the command prints and raises `GridError` (its `error` is the `errors` entry). They use the Studio's data model, so PySide6 must be installed, but no display, Qt application or event loop: unlike the rest of `esfex.api`, this module imports Qt.
 
+## Importing a PyPSA Network: `esfex import pypsa`
+
+An agent first inspects the network, then imports it with the options it chose ([CLI reference](cli.md#esfex-import-pypsa), [the options](pypsa-import.md#friction-points)). Both documents have schema `esfex.import-pypsa/1`:
+
+| Call | Fields |
+|------|--------|
+| `--inspect` | `name`, `snapshots`, `step_hours`, `start`, `investment_periods`, `scenarios`, `electric_buses`, `other_buses`, `components`, `carriers` (`carrier`, `co2_emissions`, `type`, `fuel`, `units`, `inertia_s`), `solved`, `committable`, `load_shedding`, `discount_rate`, `unlimited`, `lifetime_missing`, `build_years`, `pumped_hydro`, `co2_limit`, `frictions` (`point`, `key`, `why`: the friction points that concern this network), `options` (the starting options) |
+| `-o PROJECT.esfexp` | `source`, `dest`, `system`, `snapshots`, `hours`, `date_start`, `discount_rate`, `created`, `carriers`, `not_imported` and `approximated` (`component`, `name`, `code`, `message`), `settings` (`key`, `value`), `options` |
+
+Error codes: `missing_file`, `unknown_format`, `unreadable`, `empty`, `no_electric_bus`, `bad_options`, `missing_dest`, `invalid_project`, `failed`.
+
+```bash
+esfex import pypsa network.nc --inspect --json > inspect.json
+# edit inspect.json's "options" into options.json
+esfex import pypsa network.nc -o case.esfexp --options options.json --json
+```
+
+From Python, `esfex.api.importers` has `inspect_pypsa`, `import_pypsa` (with `dry_run=True` for the report alone) and `PypsaImportOptions`; like `esfex.api.grid`, it imports Qt but needs no display.
+
 ## The Run's Warnings
 
 Every run (`esfex run`, the Studio's Run button, `Orchestrator.run()` from Python) collects the warnings and errors it logs, ESFEX's own and the Julia models' `@warn` lines, and groups them by kind: the logger plus the message with its numbers and quoted names taken out, so `Generator 'pv' has 3 hours ...` and `Generator 'wind' has 7 hours ...` count as one kind. At the end it logs a summary, shown in the `basic` console mode too (which hides the warnings themselves):

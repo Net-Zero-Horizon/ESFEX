@@ -118,6 +118,7 @@ nav:
     - Demand Data: user-guide/demand-data.md
     - Availability Profiles: user-guide/availability-profiles.md
     - Results Export: user-guide/results-export.md
+    - Importing a PyPSA Network: user-guide/pypsa-import.md
     - Solver Guide: user-guide/solver-guide.md
     - Development Zones: user-guide/development-zones.md
     - Custom Constraints: user-guide/custom-constraints.md

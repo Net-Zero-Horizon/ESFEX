@@ -2166,6 +2166,15 @@ class SystemConfig(BaseModel):
                     "the monolithic master is solved)",
     )
     discount_rate: float = Field(default=0.05, ge=0, le=1)
+    non_fuel_om_adder: bool = Field(
+        default=True,
+        description="Add the non-fuel O&M of its fuel family to each gas, fuel oil, "
+                    "diesel or biomass generator when the configuration is loaded "
+                    "(60, 55, 60 and 20 $/MWh to maintenance_cost; not to a unit with a "
+                    "fixed_cost or with a maintenance_cost of at least half of it). Off "
+                    "for systems whose costs are already complete, such as an imported "
+                    "PyPSA network, where marginal_cost is the full variable cost",
+    )
     base_lcoe: float = Field(
         default=93.0, ge=0,
         description="Revenue per MWh an existing generator produces in its NPV "

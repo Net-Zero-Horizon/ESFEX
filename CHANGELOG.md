@@ -11,6 +11,36 @@ Per-release notes are also published on the
 
 ### Added
 
+- **PyPSA networks import as ESFEX projects (File → Import PyPSA
+  Network..., `esfex import pypsa`, `esfex.api.importers`).** A netCDF,
+  HDF5 or CSV-folder network becomes an `.esfexp` project: each electric
+  bus a node, loads its demand, generators units with their availability
+  and, where PyPSA may extend them, candidate technologies of the master;
+  storage units batteries or reservoirs, a store with its charging and
+  discharging links a battery, lines and transformers with their
+  impedance on ESFEX's base, AC/DC links converters and HVDC links a DC
+  line between two converters, and the CO2 limit the CO2 budget. PyPSA's
+  periodic costs become the overnight costs whose annuity equals them.
+  Where the two models differ and more than one translation is reasonable
+  (27 friction points: the non-fuel O&M, the CO2 price, the discount rate,
+  lifetimes, ESFEX's policies, the time step, the investment period or
+  scenario, the carriers' type and fuel, installed capacity, ages,
+  unlimited bounds, unit commitment, pumped hydro, depth of discharge,
+  losses, line rating, investment zones) the choice is the user's: the
+  import window shows each one with a starting value from the network or
+  ESFEX's defaults, the command reads them from `--options FILE`, and
+  `--inspect` says what a network holds and which points concern it.
+  The report names every element not imported or translated with a
+  difference, with a reason code, and every setting written (user guide,
+  "Importing a PyPSA Network"). `h5netcdf` joins the dependencies: once
+  h5py is loaded, the netCDF4 library cannot open a file.
+
+- **`non_fuel_om_adder` (per system, default `true`) switches off the
+  non-fuel O&M the loader adds to gas, fuel oil, diesel and biomass
+  units.** The 60, 55, 60 and 20 $/MWh were added even to a unit with
+  explicit costs, which charges part of them twice for a system whose
+  costs are already complete, such as an imported PyPSA network.
+
 - **`max_annual_investment: null` switches the master's annual investment
   budget off.** There was no way to have no budget: a configuration that
   wanted none wrote a huge number (1e15), and the master still built one
@@ -625,6 +655,11 @@ Per-release notes are also published on the
   they used (about 2,300 lines with the reconnection).
 
 ### Fixed
+
+- **The Studio keeps a system's `dc_power_flow.loss_model` on save.**
+  The Studio writes the angle limit and the slack bus it edits, and wrote
+  only those two, so a project saved by the Studio went back to the
+  default loss model; the settings it does not edit are now kept.
 
 - **Each system of a multi-system run keeps its own RE target and yearly
   increments.** A merged run gave every system the lowest

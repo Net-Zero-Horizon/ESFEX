@@ -1542,6 +1542,118 @@ def grid_export(
     _grid_step("export", json_out, run, show)
 
 
+import_app = typer.Typer(
+    name="import",
+    help="Write another model's files as an ESFEX project (.esfexp).",
+)
+app.add_typer(import_app, name="import")
+
+
+def _show_import_notes(title: str, notes: list[dict]) -> None:
+    """Notes grouped by component and reason: count, message, a few names."""
+    if not notes:
+        return
+    console.print(f"[yellow]{title}:[/yellow]", highlight=False)
+    groups: dict[tuple, list[dict]] = {}
+    for note in notes:
+        groups.setdefault((note["component"], note["code"]), []).append(note)
+    for (comp, code), items in groups.items():
+        names = [i["name"] for i in items if i["name"]]
+        shown = ", ".join(names[:3]) + (f", … ({len(names)} in all)" if len(names) > 3 else "")
+        console.print(f"  {comp} · {code} · {len(items)}: {items[0]['message']}",
+                      markup=False, highlight=False)
+        if shown:
+            console.print(f"    {shown}", markup=False, highlight=False)
+
+
+@import_app.command("pypsa")
+def import_pypsa_cmd(
+    source: Path = typer.Argument(..., help="PyPSA network: a .nc or .h5 file, or a CSV folder"),
+    out: Optional[Path] = typer.Option(None, "--out", "-o", help="The .esfexp project to write"),
+    options: Optional[Path] = typer.Option(
+        None, "--options",
+        help="YAML or JSON file of import options, one per friction point (see --inspect)"),
+    inspect: bool = typer.Option(
+        False, "--inspect",
+        help="Write nothing: say what the network holds, which friction points concern "
+             "it and its starting options"),
+    system: Optional[str] = typer.Option(None, "--system", "-s",
+                                         help="Name of the project's system (default: the network's)"),
+    json_out: bool = _JSON_OPT,
+):
+    """Write a PyPSA network as an ESFEX project, with a report of every
+    element left out or translated with a difference.
+
+    Where the two models differ, the options file decides (its keys are
+    the "options" of --inspect; a key left out keeps its starting value)."""
+    import json
+
+    from esfex.api import ApiError, envelope
+    from esfex.api.importers import (
+        PypsaImportError,
+        import_pypsa,
+        inspect_pypsa,
+        load_options,
+    )
+
+    def progress(text: str) -> None:
+        if not json_out:
+            console.print(f"  {text}", markup=False, highlight=False)
+
+    def fail(err: "ApiError", fix: str = "") -> None:
+        if json_out:
+            _write_json(envelope("import-pypsa", False, errors=[err]))
+        else:
+            console.print(f"[red]{err.message}[/red]", highlight=False)
+            if fix:
+                console.print(f"  {fix}", markup=False)
+        raise typer.Exit(code=1)
+
+    def work():
+        if inspect:
+            return inspect_pypsa(source)
+        if out is None:
+            raise PypsaImportError("missing_dest", "No project to write.",
+                                   "Give -o PROJECT.esfexp, or --inspect.")
+        opt = load_options(options) if options else None
+        return import_pypsa(source, out, options=opt, system=system, progress=progress)
+
+    try:
+        if json_out:
+            with _StdoutToStderr():
+                result = work()
+        else:
+            result = work()
+    except PypsaImportError as exc:
+        fail(ApiError(exc.code, exc.message, fix=exc.fix), exc.fix)
+    except Exception as exc:
+        fail(ApiError("failed", f"{type(exc).__name__}: {exc}"))
+    data = result.to_dict()
+    if json_out:
+        _write_json(envelope("import-pypsa", True, **data))
+        return
+    if inspect:
+        console.print(f"[green]{data['name'] or source}[/green]: {data['snapshots']} snapshots, "
+                      f"{data['electric_buses']} electric buses", highlight=False)
+        console.print("Friction points that concern this network:", highlight=False)
+        for f in data["frictions"]:
+            console.print(f"  {f['point']:>2}. {f['key']}: {f['why']}", markup=False,
+                          highlight=False)
+        console.print("Starting options (write them to a file, edit, pass --options):",
+                      highlight=False)
+        console.print(json.dumps(data["options"], indent=2), markup=False, highlight=False)
+        return
+    made = ", ".join(f"{v} {k.replace('_', ' ')}" for k, v in data["created"].items() if v)
+    console.print(f"[green]{data['dest']}[/green]: system {data['system']}, "
+                  f"{data['hours']} h from {data['date_start']}", highlight=False)
+    console.print(f"  {made}", markup=False, highlight=False)
+    _show_import_notes("Not imported", data["not_imported"])
+    _show_import_notes("Imported with a difference", data["approximated"])
+    console.print("ESFEX settings written:", highlight=False)
+    for d in data["settings"]:
+        console.print(f"  {d['key']} = {d['value']}", markup=False, highlight=False)
+
+
 def _register_plugin_cli(args: Optional[list[str]] = None) -> None:
     """Load the enabled, trusted plugins and mount their CLI sub-commands.
 
