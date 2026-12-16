@@ -329,7 +329,7 @@ These derived values are for the run only. The Studio shows and saves the file's
 
 #### Age, lifetime and retirement
 
-A unit's age in planning year `y` (1-based) is `initial_age + y − 1`. Once the age reaches `life_time` the capacity retires. Where life extension is on (`life_extension: true` on the system, or on the unit, whose own setting overrides the system's), the master problem can keep the capacity through a paid life extension, costing `invest_cost × life_extension_cost_factor` per MW per year. Setting `initial_age: [20]` with `life_time: [25]` makes the unit reach end of life in year 6. See [Master Problem](master-problem.md).
+A unit's age in planning year `y` (1-based) is `initial_age + y − 1`. Once the age reaches `life_time` the capacity retires. Where life extension is on (`life_extension: true` on the system, or on the unit, whose own setting overrides the system's), the master problem can keep the capacity through a paid life extension, costing `invest_cost × life_extension_cost_factor` per MW per year. Setting `initial_age: [20]` with `life_time: [25]` makes the unit reach end of life in year 6. See [Master Problem](master-problem.md). A unit that leaves service for good during the horizon is retired the same way, with a `life_time` that ends its service in the year after it leaves, not with an outage window: see [Scheduled Interruptions](scheduled-interruptions.md#a-unit-that-leaves-for-good).
 
 #### Reservoir hydro
 
