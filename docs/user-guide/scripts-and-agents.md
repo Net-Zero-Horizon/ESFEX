@@ -203,6 +203,26 @@ esfex import pypsa network.nc -o case.esfexp --options options.json --json
 
 From Python, `esfex.api.importers` has `inspect_pypsa`, `import_pypsa` (with `dry_run=True` for the report alone) and `PypsaImportOptions`; like `esfex.api.grid`, it imports Qt but needs no display.
 
+## Importing an OSeMOSYS Model: `esfex import osemosys`
+
+The same two steps, for an OSeMOSYS model ([CLI reference](cli.md#esfex-import-osemosys), [the options](osemosys-import.md#friction-points)). Both documents have schema `esfex.import-osemosys/1`:
+
+| Call | Fields |
+|------|--------|
+| `--inspect` | `source`, `format`, `regions`, `years`, `timeslices`, `time_structure`, `season_names`, `seasons`, `daytypes`, `brackets`, `electricity_fuels`, `nodes`, `technologies` (`region`, `technology`, `role`; a generator's `node`, `mode`, `type`, `fuel`, `efficiency`, `residual_mw`, `variable_cost`, `backstop_like`; a line's `input`, `output`, `efficiency`), `storages` (`storage`, `charge`, `discharge`, `kind`), `fuels` (`fuel`, `price_first_year`, `co2_t_per_mwh`, `suppliers`), `trade_routes`, `emissions`, `co2_emission`, `discount_rates`, `capacity_to_activity`, `policies`, `frictions` (`point`, `key`, `why`), `options` (the starting options) |
+| `-o PROJECT.esfexp` | `source`, `dest`, `systems`, `years`, `hours`, `date_start`, `timeslices`, `discount_rates`, `units`, `created`, `technologies`, `not_imported` and `approximated` (`component`, `name`, `code`, `message`), `settings` (`key`, `value`), `options`, `run` (the command that runs the project with all its years) |
+
+Error codes: `missing_file`, `unreadable`, `bad_config`, `missing_dependency`, `empty`, `no_timeslices`, `no_demand`, `bad_hour_map`, `bad_profiles`, `bad_coordinates`, `bad_options`, `missing_dest`, `invalid_project`, `failed`.
+
+```bash
+esfex import osemosys model.txt --inspect --json > inspect.json
+# edit inspect.json's "options" into options.json
+esfex import osemosys model.txt -o case.esfexp --options options.json --json
+esfex run -c case/config.yaml --years 26 --json   # the report's "run"
+```
+
+From Python, `esfex.api.importers` has `inspect_osemosys`, `import_osemosys` and `OsemosysImportOptions`.
+
 ## The Run's Warnings
 
 Every run (`esfex run`, the Studio's Run button, `Orchestrator.run()` from Python) collects the warnings and errors it logs, ESFEX's own and the Julia models' `@warn` lines, and groups them by kind: the logger plus the message with its numbers and quoted names taken out, so `Generator 'pv' has 3 hours ...` and `Generator 'wind' has 7 hours ...` count as one kind. At the end it logs a summary, shown in the `basic` console mode too (which hides the warnings themselves):
@@ -249,10 +269,12 @@ For a client configured with a JSON file (Claude Desktop, IDEs):
 | `validate` | `esfex validate -c CASE --json` | `esfex.validate/1` |
 | `summary` | `esfex summary RESULTS --json [--year] [--section]` | `esfex.summary/1` |
 | `pypsa_inspect` | `esfex import pypsa NETWORK --inspect --json` | `esfex.import-pypsa/1` |
+| `osemosys_inspect` | `esfex import osemosys MODEL --inspect --json [--otoole-config]` | `esfex.import-osemosys/1` |
 | `grid_export` | `esfex grid export --json` | `esfex.grid-export/1` |
 | `run` | `esfex run -c CASE --json` and its options | a job (`esfex.job/1`) |
 | `grid_fetch`, `grid_build`, `grid_demand`, `grid_availability` | `esfex grid <step> --json` and its options | a job |
 | `pypsa_import` | `esfex import pypsa NETWORK -o PROJECT --json`; `options` is the dict of `--options` | a job |
+| `osemosys_import` | `esfex import osemosys MODEL -o PROJECT --json`; `options` is the dict of `--options` (its files, such as `config` or `hour_map`, inside the roots) | a job |
 | `job_status` | | `esfex.job/1`: the job's state and, once it ended, the command's document in `result` |
 | `list_jobs` | | `esfex.jobs/1`: the jobs, newest first |
 | `cancel_job` | | `esfex.job/1` |
@@ -261,7 +283,7 @@ The arguments are the command's options (`years`, `mode`, `solver`, `output`, `d
 
 ### Jobs
 
-A run, a Grid Builder step that downloads or builds, and a PyPSA import can take minutes to hours, longer than a client waits for one tool call. Their tool starts the command in its own process and returns at once with the job:
+A run, a Grid Builder step that downloads or builds, and an import can take minutes to hours, longer than a client waits for one tool call. Their tool starts the command in its own process and returns at once with the job:
 
 ```json
 {

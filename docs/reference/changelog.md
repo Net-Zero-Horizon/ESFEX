@@ -7,18 +7,44 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
 ### Added
 
 - **An MCP server for AI agents: `esfex mcp`.** An agent's client (Claude
-  Code, Claude Desktop, an IDE) starts it over stdio and calls the `--json`
-  commands as tools: `info`, `validate`, `summary`, `run`, the Grid
-  Builder's steps and the PyPSA importer, each returning the command's
-  document with the same schema and error codes. Runs, the Grid Builder's
-  fetch, build, demand and availability steps and PyPSA imports are jobs:
-  the tool returns at once, `job_status` gives the state, the log's last
-  lines and the document when the job ends, `cancel_job` stops it; a job
-  keeps its files in `.esfex-mcp/jobs/` and outlives the server. The server
-  reads and writes only under its `--root` folders (default: the folder it
-  starts in) and starts neither Julia nor Qt itself. Needs
-  `pip install "esfex[mcp]"` (the official MCP SDK, `mcp>=2.3`); see "Using
-  ESFEX from Scripts and Agents", "The MCP Server".
+  Code, Claude Desktop, an IDE) starts it over stdio and calls the
+  `--json` commands as tools: `info`, `validate`, `summary`, `run`, the
+  Grid Builder's steps and the PyPSA and OSeMOSYS importers, each
+  returning the command's document with the same schema and error codes.
+  Runs, the Grid Builder's fetch, build, demand and availability steps and
+  the imports are jobs: the tool returns at once, `job_status` gives the
+  state, the log's last lines and the document when the job ends,
+  `cancel_job` stops it; a job keeps its files in `.esfex-mcp/jobs/` and
+  outlives the server. The server reads and writes only under its `--root`
+  folders (default: the folder it starts in) and starts neither Julia nor
+  Qt itself. Needs `pip install "esfex[mcp]"` (the official MCP SDK,
+  `mcp>=2.3`); see "Using ESFEX from Scripts and Agents", "The MCP
+  Server".
+
+- **OSeMOSYS models import as ESFEX projects (File → Import OSeMOSYS
+  Model..., `esfex import osemosys`, `esfex.api.importers`).** otoole,
+  OSeMOSYS's own reader, reads a MathProg data file, a CSV folder or an
+  Excel workbook (with OSeMOSYS's standard parameter list or the model's
+  own), and its electricity part is translated by one rule per element:
+  each region is a system and each electricity fuel a node; a technology
+  from one electricity fuel to another is a line when it works both ways
+  and a loss stage when it works one way (its two fuels are one node, the
+  demand after it divided by its efficiency); `TradeRoute` joins the
+  regions. Timeslices become the 8760 hours of each year from OSeMOSYS's
+  own seasons, day types and daily brackets (or an hour map), each keeping
+  its energy. `ResidualCapacity` gives existing units, one per step of its
+  trajectory, retired by age when the step ends; where OSeMOSYS may build,
+  a candidate technology of the master. A fuel's price and CO2 come from
+  the technologies that supply it. Electric storage is a battery, storage
+  charged with water the reservoir of its plant. The CO2 price and cap,
+  the RE target, the reserve margin and the capacity limits are the
+  system's; yearly investment limits are custom constraints of the master.
+  What has no ESFEX counterpart (other sectors, activity limits, ...) is
+  named in the report with a reason code, and every friction point is an
+  option of the window, the command (`--options`) and the API, with
+  `--inspect` to see them first. The MCP server has `osemosys_inspect` and
+  `osemosys_import`. `otoole>=1.1.5` joins the dependencies. See
+  "Importing an OSeMOSYS Model".
 
 - **A wind farm's observed capacity factor corrects its weather profile.**
   Reanalysis wind misses the speed-up on the ridges and capes where wind

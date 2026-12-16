@@ -180,10 +180,11 @@ def test_the_tools(server):
 
     tools = {t.name: t for t in anyio.run(go)}
     assert set(tools) == {
-        "info", "validate", "summary", "pypsa_inspect", "grid_export", "run", "grid_fetch",
-        "grid_build", "grid_demand", "grid_availability", "pypsa_import", "job_status",
-        "list_jobs", "cancel_job"}
-    for name in ("info", "validate", "summary", "pypsa_inspect", "job_status", "list_jobs"):
+        "info", "validate", "summary", "pypsa_inspect", "osemosys_inspect", "grid_export",
+        "run", "grid_fetch", "grid_build", "grid_demand", "grid_availability", "pypsa_import",
+        "osemosys_import", "job_status", "list_jobs", "cancel_job"}
+    for name in ("info", "validate", "summary", "pypsa_inspect", "osemosys_inspect",
+                 "job_status", "list_jobs"):
         assert tools[name].annotations.read_only_hint is True
     assert tools["cancel_job"].annotations.destructive_hint is True
 
@@ -202,6 +203,14 @@ def test_a_path_outside_the_roots_is_refused(server):
     doc = _call(server, "run", {"config": "case.yaml", "output": "../elsewhere"})
     assert doc["schema"] == "esfex.job/1" and doc["job"] is None
     assert doc["errors"][0]["key"] == "output"
+
+
+def test_an_osemosys_option_naming_a_file_outside_the_roots_is_refused(server):
+    doc = _call(server, "osemosys_import", {"source": "model.txt", "out": "p.esfexp",
+                                            "options": {"hour_map": "/etc/hostname"}})
+    assert doc["schema"] == "esfex.job/1" and doc["job"] is None
+    assert doc["errors"][0]["code"] == "path_outside_root"
+    assert doc["errors"][0]["key"] == "hour_map"
 
 
 def test_a_command_s_usage_error_is_a_document(server):

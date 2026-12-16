@@ -76,6 +76,8 @@ dependencies = [
     # importer, which reads netCDF networks through h5py (h5netcdf):
     "pypsa>=0.28.0",
     "h5netcdf>=1.0",
+    # The OSeMOSYS importer reads models with otoole, OSeMOSYS's own reader:
+    "otoole>=1.1.5",
     "pandapower>=2.14.0",
     "pypower>=5.1.0",
     "matpower>=7.1.0",
