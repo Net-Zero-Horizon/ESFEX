@@ -4402,6 +4402,9 @@ function add_day_operational_constraints!(
         year = input.base_year + year_idx - 1,
         base_year = input.base_year,
         mode = "economic_dispatch",
+        # The day's rows and variables built by the dispatch's functions carry
+        # its year and day, as the master's own (name_suffix)
+        name_suffix = "_y$(year_idx)_d$(day_idx)",
         reserve_static_requirement = input.reserve_static_requirement,
         reserve_static_default_ratio = input.reserve_static_default_ratio,
         reserve_dynamic_requirement = input.reserve_dynamic_requirement,

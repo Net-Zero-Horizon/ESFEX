@@ -6,6 +6,12 @@ the master's binding report put them all in one family ``unnamed`` (1.21 M of
 the 1.97 M rows of a Cuba master): it could not say whether a line or a
 balance bound. Each row now has a name after the constraint catalogue, in
 the master and in the dispatch, which share the functions that build them.
+
+On a master's representative day those functions end every name in the
+day's ``_y{y}_d{d}``, as the master's own rows: without it, a
+perfect-foresight master's report put the days' rows (58 % of a 2-year
+master's) in the group ``all`` instead of their year, and each name came
+back once per day.
 """
 
 import re
@@ -175,3 +181,47 @@ def test_the_binding_report_names_the_network_and_unit_families(solved_master):
     assert {"power_balance", "line_capacity", "gen_capacity", "gen_ramp",
             "master_commitment", "battery_power", "battery_energy", "battery_soc",
             "storage_ramp"} <= families
+
+
+@pytest.mark.julia
+def test_every_row_of_a_master_day_carries_its_year_and_day(solved_master):
+    """Only the rows over the whole horizon (the cumulative build limits)
+    have no year, and no row name is used twice."""
+    from esfex.bridge.julia_setup import get_julia
+
+    jl = get_julia()
+    kinds, dup = jl.seval("""m -> begin
+        kinds = Set{String}(); seen = Set{String}(); dup = String[]
+        for (F, S) in JuMP.list_of_constraint_types(m)
+            F == JuMP.VariableRef && continue
+            for c in JuMP.all_constraints(m, F, S)
+                nm = JuMP.name(c)
+                nm in seen ? push!(dup, nm) : push!(seen, nm)
+                ESFEX.name_year(nm) == 0 || continue
+                push!(kinds, ESFEX.constraint_family(nm, ESFEX.CONSTRAINT_FAMILY_INDEX).kind)
+            end
+        end
+        (collect(kinds), dup[1:min(end, 5)])
+    end""")(solved_master._jl_model)
+    assert set(kinds) <= {"build_limit"}
+    assert list(dup) == []
+
+
+@pytest.mark.julia
+def test_the_binding_report_puts_a_day_s_rows_in_its_year(solved_master):
+    groups = solved_master.diagnostics()
+    assert {r["kind"] for r in groups["all"]["binding"]} <= {"build_limit"}
+    years = [g for k, g in groups.items() if k != "all"]
+    assert len(years) == 2
+    for g in years:
+        assert {"power_balance", "line_capacity", "gen_capacity", "battery_power",
+                "storage_ramp"} <= {r["family"] for r in g["binding"]}
+
+
+@pytest.mark.julia
+def test_the_dispatch_names_carry_no_suffix():
+    from esfex.bridge.julia_setup import get_julia
+
+    jl = get_julia()
+    assert str(jl.seval('ESFEX.name_suffix((mode = "economic_dispatch",))')) == ""
+    assert str(jl.seval('ESFEX.name_suffix((name_suffix = "_y2_d3",))')) == "_y2_d3"

@@ -63,7 +63,7 @@ The runner writes one HDF5 file per run, named `<config_stem>_<ddmmyyyy>_<HHMM>.
 │   ├── warnings/                  # The run's warnings, grouped by kind
 │   └── master/                    # Binding constraints, duals, paid slacks per master solve
 │       ├── year_YYYY/{binding,top,slacks}
-│       └── all/{binding,top,slacks}   # Perfect foresight: rows without a year
+│       └── all/{binding,top,slacks}   # Perfect foresight: rows over the whole horizon
 └── plugins/{name}/                # Optional, written by plugins in post_year
 ```
 
@@ -798,7 +798,7 @@ Text that Julia or a solver prints directly (the solver log) is not a log record
 
 ### diagnostics/master
 
-Written after the master problem (development mode, monolithic solver, not with MGA/SPORES or Benders): which constraint families bind in each master solve, what they cost at the margin and which slack or penalty variables the plan pays for. A myopic run has one group per year (`year_YYYY`, each from that year's master); a perfect-foresight run splits its single solve by the year in the rows' names (`..._y{y}`), and puts the rows without one (the operational rows of the representative days, the horizon-wide build limits) in `all`. Files written before this group existed, and runs that do not write it, simply lack it: readers must tolerate its absence. See [Why did the master build this?](../user-guide/master-problem.md#why-did-the-master-build-this-binding-constraints-and-duals) for how to read it.
+Written after the master problem (development mode, monolithic solver, not with MGA/SPORES or Benders): which constraint families bind in each master solve, what they cost at the margin and which slack or penalty variables the plan pays for. A myopic run has one group per year (`year_YYYY`, each from that year's master); a perfect-foresight run splits its single solve by the year in the rows' names (`..._y{y}`, every row of a representative day included), and puts the rows without one (the build limits over the whole horizon) in `all`. Files written before this group existed, and runs that do not write it, simply lack it: readers must tolerate its absence. See [Why did the master build this?](../user-guide/master-problem.md#why-did-the-master-build-this-binding-constraints-and-duals) for how to read it.
 
 Attributes of `diagnostics/master`: `schema` (`esfex.master_diagnostics/1`), `planning_mode`, `description`. Attributes of each year group: `year` (absent on `all`), `duals_available` (false when the solver returned no duals, e.g. a MIP: the binding counts then come from the tight rows alone and the dual columns are NaN) and `status` (the solver's termination status).
 
