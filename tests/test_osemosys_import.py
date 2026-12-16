@@ -281,6 +281,17 @@ def test_the_model_is_read_with_osemosys_defaults(tmp_path):
     assert err.value.code == "missing_file"
 
 
+def test_reading_a_model_does_not_flood_the_log(tmp_path, caplog):
+    import logging
+
+    src = _write(tmp_path / "m.txt", *_two_nodes())
+    with caplog.at_level(logging.DEBUG):
+        logging.getLogger().info("before")
+        read_model(src)
+        logging.getLogger().info("after")
+    assert [r.getMessage() for r in caplog.records] == ["before", "after"]
+
+
 def test_the_inspection_names_the_roles_and_frictions(tmp_path):
     ins = inspect_osemosys(_write(tmp_path / "m.txt", *_two_nodes())).to_dict()
     assert ins["electricity_fuels"] == {R: ["ELA", "ELB"]}
