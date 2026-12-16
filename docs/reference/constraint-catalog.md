@@ -1,6 +1,6 @@
 # Constraint Catalog
 
-Constraint names as they appear in the JuMP model (and in an LP file written by the solver). `{g}` generator, `{bi}` battery, `{b}` bus, `{ni}` node, `{t}` time step, `{y}` year, `{d}` representative day, `{s}` system, `{l}`/`{ℓ}` line. Rows whose pattern is a formula are constraints JuMP leaves unnamed. The formulation pages explain each family: [Operational Dispatch](../formulation/operational-dispatch.md), [Capacity Expansion](../formulation/capacity-expansion.md), [DC Power Flow](../formulation/dc-power-flow.md), [AC OPF](../formulation/ac-power-flow.md).
+Constraint names as they appear in the JuMP model (and in an LP file written by the solver). `{g}` generator, `{bi}` battery, `{b}` bus, `{ni}` node, `{t}` time step, `{y}` year, `{d}` representative day, `{s}` system, `{l}`/`{ℓ}` line. Every row has a name; where a row's description starts with a formula, the formula is the row. The formulation pages explain each family: [Operational Dispatch](../formulation/operational-dispatch.md), [Capacity Expansion](../formulation/capacity-expansion.md), [DC Power Flow](../formulation/dc-power-flow.md), [AC OPF](../formulation/ac-power-flow.md).
 
 Generator and battery variables exist only for (unit, bus) pairs with capacity or investment potential, so there are no zero-capacity constraints. `bat_spillage_{bi}_{b}_{t}` is a variable name, not a constraint.
 
@@ -10,20 +10,20 @@ Generator and battery variables exist only for (unit, bus) pairs with capacity o
 
 | Label Pattern | Family | Description |
 |---------------|--------|-------------|
-| `gen_output <= (rated_eff + invest + delay_cap) * availability` | GEN-1a | Capacity × availability (renewable profile, 1 otherwise, × scheduled-outage factor), for every generator |
-| `gen_output <= M_gb * status` | GEN-1b | Unit commitment only, committed units (every unit but a variable renewable and hydro); `M_gb = max(1.1·max D, 1e4, 1.1·(rated + invest_max))` |
-| `gen_output >= min_power * rated * status` | GEN-2 | Minimum stable generation (unit commitment) |
-| `gen_output[t] - gen_output[t-1] <= cap * min(1, ramp_up * Δt)` | GEN-3a | Ramp-up limit (omitted when `ramp_up <= 0`) |
-| `gen_output[t-1] - gen_output[t] <= cap * min(1, ramp_down * Δt)` | GEN-3b | Ramp-down limit |
+| `gen_max_g{g}_b{b}_t{t}` | GEN-1a | `gen_output <= (rated_eff + invest + delay_cap) * availability`: capacity × availability (renewable profile, 1 otherwise, × scheduled-outage factor), for every generator |
+| `gen_online_max_g{g}_b{b}_t{t}` | GEN-1b | `gen_output <= M_gb * status`; unit commitment only, committed units (every unit but a variable renewable and hydro); `M_gb = max(1.1·max D, 1e4, 1.1·(rated + invest_max))` |
+| `gen_min_stable_g{g}_b{b}_t{t}` | GEN-2 | `gen_output >= min_power * rated * status`: minimum stable generation (unit commitment) |
+| `ramp_up_g{g}_b{b}_t{t}` | GEN-3a | `gen_output[t] - gen_output[t-1] <= cap * min(1, ramp_up * Δt)`: ramp-up limit (omitted when `ramp_up <= 0`) |
+| `ramp_down_g{g}_b{b}_t{t}` | GEN-3b | `gen_output[t-1] - gen_output[t] <= cap * min(1, ramp_down * Δt)`: ramp-down limit |
 | `ramp_up_seam_g{g}_b{b}`, `ramp_down_seam_g{g}_b{b}` | GEN-3s | Ramp limits between the previous window's last kept output and step 1 |
 | `startup_detect_g{g}_b{b}_t{t}` | GEN-4 | Startup detection: `startup >= status[t] - status[t-1]` |
 | `min_up_g{g}_b{b}_t{t}_tau{τ}` | GEN-5a | Minimum up time (in steps: `ceil(hours / Δt)`) |
 | `min_down_g{g}_b{b}_t{t}_tau{τ}` | GEN-5b | Minimum down time |
-| `gen_output <= rated / N * status`, `gen_output >= min_power * rated / N * status` | GEN-6a | Plant of `num_units` N > 1 (unit commitment): `status` = units online (integer 0..N), replaces GEN-1b and GEN-2 |
+| `gen_online_max_g{g}_b{b}_t{t}`, `gen_min_stable_g{g}_b{b}_t{t}` | GEN-6a | `gen_output <= rated / N * status`, `gen_output >= min_power * rated / N * status`: plant of `num_units` N > 1 (unit commitment): `status` = units online (integer 0..N), replaces GEN-1b and GEN-2 |
 | `units_available_g{g}_b{b}_t{t}` | GEN-6b | `status <= ceil(N * availability)`, steps where fewer than N units are available |
 | `min_up_g{g}_b{b}_t{t}` | GEN-6c | Units started in the last min-up steps `<= status[t]` (N > 1, replaces GEN-5a) |
 | `min_down_g{g}_b{b}_t{t}` | GEN-6d | Units shut down in the last min-down steps `<= N - status[t]` (N > 1, replaces GEN-5b) |
-| `gen_online_cap_g{g}_b{b}_t{t}` (variable) | RES-3 | Capacity of the units online, `<= rated / N * status` and `<= rated * availability`; spinning reserve and N-1 headroom of a plant of N > 1 units |
+| `gen_online_cap_g{g}_b{b}_t{t}` (variable) | RES-3 | Capacity of the units online, `<= rated / N * status` (`gen_online_cap_max_g{g}_b{b}_t{t}`) and `<= rated * availability`; spinning reserve and N-1 headroom of a plant of N > 1 units |
 
 ### PWL Cost Curve Constraints (Generators)
 
@@ -31,8 +31,8 @@ Generators with a PWL cost curve (several segments, or a flat curve whose `flat_
 
 | Label Pattern | Family | Description |
 |---------------|--------|-------------|
-| `gen_output[g,b,t] == sum(gseg_{g}_{b}[k,t] for k)` | PWL-G1 | Segment output summation |
-| `gseg_{g}_{b}[k,t] <= fraction_k * total_capacity * availability` | PWL-G2 | Segment upper bound |
+| `gseg_sum_g{g}_b{b}_t{t}` | PWL-G1 | `gen_output[g,b,t] == sum(gseg_{g}_{b}[k,t] for k)`: segment output summation |
+| `gseg_cap_g{g}_b{b}_k{k}_t{t}` | PWL-G2 | `gseg_{g}_{b}[k,t] <= fraction_k * total_capacity * availability`: segment upper bound |
 
 The objective applies per-segment marginal costs: `cost += marginal_cost_k * gseg[k,t]`, replacing the flat `fuel_cost * gen_output` term.
 
@@ -57,19 +57,19 @@ The HYD- numbers are the sections of [Reservoir Hydropower](../formulation/reser
 
 | Label Pattern | Family | Description |
 |---------------|--------|-------------|
-| `charge <= MaxChargePower * outage_factor * availability` | BAT-1a | Maximum charge rate (degraded rating + investment) |
-| `discharge <= MaxDischargePower * outage_factor * availability` | BAT-1b | Maximum discharge rate |
-| `soc[t+1] = soc[t]*(1-self_discharge) + (eta_c*charge - discharge/eta_d - spillage)*Δt` | BAT-2 | SOC dynamics |
-| `soc >= soc_min * capacity` | BAT-4a | Minimum SOC; after steps where the battery cannot charge (outage, zero availability) the floor is what full charging can hold against self-discharge |
-| `soc <= soc_max * capacity` | BAT-4b | Maximum SOC (firm) |
+| `bat_charge_max_bi{bi}_b{b}_t{t}` | BAT-1a | `charge <= MaxChargePower * outage_factor * availability`: maximum charge rate (degraded rating + investment) |
+| `bat_discharge_max_bi{bi}_b{b}_t{t}` | BAT-1b | `discharge <= MaxDischargePower * outage_factor * availability`: maximum discharge rate |
+| `bat_soc_dyn_bi{bi}_b{b}_t{t}` | BAT-2 | `soc[t+1] = soc[t]*(1-self_discharge) + (eta_c*charge - discharge/eta_d - spillage)*Δt`: SOC dynamics |
+| `bat_soc_min_bi{bi}_b{b}_t{t}` | BAT-4a | `soc >= soc_min * capacity`: minimum SOC; after steps where the battery cannot charge (outage, zero availability) the floor is what full charging can hold against self-discharge |
+| `bat_soc_max_bi{bi}_b{b}_t{t}` | BAT-4b | `soc <= soc_max * capacity`: maximum SOC (firm) |
 | `bat_soc_initial_{bi}_{b}` | BAT-3 | Initial SOC (config, or the previous window's energy in MWh) |
 | `bat_soc_end_lower_{bi}_{b}` | BAT-5a | End-of-horizon SOC lower bound (only with `cyclic_end_soc = true`, the Julia default; the Python runner turns it off), at most the SOC that charging at every step can reach |
 | `bat_soc_end_upper_{bi}_{b}` | BAT-5b | End-of-horizon SOC upper bound (same) |
 | `bat_soc_end_floor_{bi}_{b}` | BAT-5c | Soft floor at the year-start SOC on the year's last window; shortfall `bat_soc_end_short_{bi}_{b}` priced at 10 % of VOLL per time step |
-| `charge/P_ch + discharge/P_dis <= o` | BAT-6 | Charge and discharge share the converter (`add_shared_power_limit!`) |
+| `bat_power_bi{bi}_b{b}_t{t}` | BAT-6 | `charge/P_ch + discharge/P_dis <= o`: charge and discharge share the converter (`add_shared_power_limit!`) |
 | `bat_min_cycling_{bi}_{b}` | BAT-7 | Minimum cycling requirement over period, capped at what the battery can charge in the window (none when it cannot charge); shortfall `bat_min_cycling_short_{bi}_{b}` priced at 10 % of VOLL per MWh |
-| `spillage <= MaxDischargePower` | BAT-8 | Spillage power limit (batteries with `spillage = true`) |
-| `±(charge[t] - charge[t-1]) <= ramp × Δt × MaxChargePower`, likewise discharge | BAT-9 | Ramp limits (`ramp_up` rising, `ramp_down` falling; none when 0 or ramp × Δt ≥ 1); at t = 1 from the previous window, `bat_charge_bi{bi}_b{b}_ramp_{up,down}_seam`, `bat_discharge_bi{bi}_b{b}_ramp_{up,down}_seam` |
+| `bat_spill_max_bi{bi}_b{b}_t{t}` | BAT-8 | `spillage <= MaxDischargePower`: spillage power limit (batteries with `spillage = true`) |
+| `bat_charge_bi{bi}_b{b}_ramp_{up,down}_t{t}`, `bat_discharge_bi{bi}_b{b}_ramp_{up,down}_t{t}` | BAT-9 | `±(charge[t] - charge[t-1]) <= ramp × Δt × MaxChargePower`, likewise discharge: ramp limits (`ramp_up` rising, `ramp_down` falling; none when 0 or ramp × Δt ≥ 1); at t = 1 from the previous window, `bat_charge_bi{bi}_b{b}_ramp_{up,down}_seam`, `bat_discharge_bi{bi}_b{b}_ramp_{up,down}_seam` |
 | `bat_soc_link_{bi}_{b}` | BAT-M1 | Master/TSAM: end SOC equals the period's start level plus its intra-period change (TSAM-SOC1) |
 | `bat_soc_cyclic_{bi}_{b}` | BAT-M2 | Master: end SOC equals initial SOC on each representative day |
 
@@ -79,8 +79,8 @@ Batteries with a discharge cost curve (also a single segment whose price differs
 
 | Label Pattern | Family | Description |
 |---------------|--------|-------------|
-| `bat_discharge[bi,b,t] == sum(bseg_{bi}_{b}[k,t] for k)` | PWL-B1 | Segment discharge summation |
-| `bseg_{bi}_{b}[k,t] <= fraction_k * MaxDischargePower` | PWL-B2 | Segment upper bound |
+| `bseg_sum_bi{bi}_b{b}_t{t}` | PWL-B1 | `bat_discharge[bi,b,t] == sum(bseg_{bi}_{b}[k,t] for k)`: segment discharge summation |
+| `bseg_cap_bi{bi}_b{b}_k{k}_t{t}` | PWL-B2 | `bseg_{bi}_{b}[k,t] <= fraction_k * MaxDischargePower`: segment upper bound |
 
 The objective applies per-segment marginal costs: `cost += marginal_cost_k * bseg[k,t]`, replacing the flat throughput degradation cost term.
 
@@ -101,10 +101,10 @@ A node without a dynamic requirement has no dynamic reserve variable and no row 
 
 | Label Pattern | Family | Description |
 |---------------|--------|-------------|
-| Single-bus: `gen + discharge + v2g + load_shed + rooftop = demand + electrolyzer + charge + pump + ev_charge + rooftop_curt` | PB-1 | Power balance (single bus); reserves and flexible curtailment are not in it |
+| `balance_b{b}_t{t}` | PB-1 | Power balance of a single-bus model: `gen + discharge + v2g + load_shed + rooftop = demand + electrolyzer + charge + pump + ev_charge + rooftop_curt`; reserves and flexible curtailment are not in it |
 | `max_load_shed_b{b}_t{t}` | PB-1b | `load_shed <= max(bus demand, 0)` (0 on connection buses) |
 | `rooftop_curt_limit_n{ni}_t{t}` | PB-1c | Rooftop curtailment at most the node's rooftop generation |
-| Multi-bus via DC power flow (see `transmission_dc.jl`) | DC-1 | Network power balance |
+| `kcl_b{b}_t{t}` | DC-1 | Network power balance of a multi-bus model (DC power flow, below) |
 
 ### N-1 Security
 
@@ -114,7 +114,7 @@ A node without a dynamic requirement has no dynamic reserve variable and no row 
 | `n1_trans_reserve_l{l}_t{t}_pos`, `_neg` | N1-2 | Per physical line: `±flow <= reserve_factor * capacity + n1_trans_over_l{l}_t{t}` |
 | `scopf_line{l}_outage{k}_t{t}_pos`, `_neg` | N1-3 | SCOPF: `|f_l + LODF[l,k]·f_k| <= cap_l + scopf_over_l{l}_t{t}` |
 | `scopf_n1_gen_reserve_t{t}` | N1-1 | SCOPF: same headroom test as `n1_gen_reserve_system_t{t}`, slack `scopf_n1_gen_reserve_shortfall_t{t}` |
-| `n1_corrective_gen_t{t}` | N1-4 | SCOPF + corrective: ramp-limited headroom of all non-renewable units (`n1_corrective_gen_response_*`) + battery headroom + shortfall >= output of the largest unit |
+| `n1_corrective_gen_t{t}` | N1-4 | SCOPF + corrective: ramp-limited headroom of all non-renewable units (`n1_corrective_gen_response_*`, each at most the unit's headroom, `n1_corrective_gen_response_max_g{g}_b{b}_t{t}`) + battery headroom + shortfall >= output of the largest unit |
 
 The N-1 slacks are priced at `loss_of_reserve_static` × Δt; they are added to the objective after the constraints are built (`n1_security_shortfall_cost`). With `compute_security_cost`, a copy of the solved window is re-solved with these slacks free (`compute_n1_security_cost!`) to report the cost of N-1 security.
 
@@ -122,7 +122,7 @@ The N-1 slacks are priced at `loss_of_reserve_static` × Δt; they are added to 
 
 | Label Pattern | Family | Description |
 |---------------|--------|-------------|
-| `curtailment[ni,t] == available_RE - used_RE` | CUR-1 | Node curtailment of variable renewables (reservoir hydro excluded) |
+| `curtailment_def_n{ni}_t{t}` | CUR-1 | `curtailment[ni,t] == available_RE - used_RE`: node curtailment of variable renewables (reservoir hydro excluded) |
 | `curtailment[ni,t] <= available_RE` | CUR-2 | Upper bound |
 
 The `max_curtailment_ratio` cap is not in the dispatch; see `max_curtailment_s*_y*` in the master.
@@ -198,7 +198,7 @@ Constraints from `custom_constraints` and plugins (`user_constraints.jl`) carry 
 
 | Label Pattern | Family | Description |
 |---------------|--------|-------------|
-| `net_inj == flow_sum` | DC-1 | Kirchhoff's Current Law at each bus (same terms as PB-1, plus converter injections and master extras) |
+| `kcl_b{b}_t{t}` | DC-1 | `net_inj == flow_sum`: Kirchhoff's Current Law at each bus (same terms as PB-1, plus converter injections and master extras) |
 | `max_load_shed_dc_b{b}_t{t}` | DC-1b | `load_shed <= max(bus demand, 0)` |
 | `rooftop_curt_limit_dc_n{ni}_t{t}` | DC-1c | Rooftop curtailment limit |
 
@@ -206,11 +206,11 @@ Constraints from `custom_constraints` and plugins (`user_constraints.jl`) carry 
 
 | Label Pattern | Family | Description |
 |---------------|--------|-------------|
-| `pf == fpos - fneg` | LOSS-1 | Flow direction decomposition (`fpos_{ℓ}_{t}`, `fneg_{ℓ}_{t}`) |
-| `fpos == sum_k(dp_k)`, `fneg == sum_k(dn_k)` | LOSS-2 | Segment sums |
+| `loss_split_l{ℓ}_t{t}` | LOSS-1 | `pf == fpos - fneg`: flow direction decomposition (`fpos_{ℓ}_{t}`, `fneg_{ℓ}_{t}`) |
+| `loss_sum_pos_l{ℓ}_t{t}`, `loss_sum_neg_l{ℓ}_t{t}` | LOSS-2 | `fpos == sum_k(dp_k)`, `fneg == sum_k(dn_k)`: segment sums |
 | `0 <= dp_k, dn_k <= f_k - f_{k-1}` | LOSS-3 | Segment widths: breakpoints by error tolerance (`pwl_loss_tolerance_mw`, LOSS-BP); on a line the master can expand the last segment also spans the most MW the corridor can gain by that year (unbounded only when its investment has no limit, and on Benders' expandable lines) |
-| `ploss == sum_k(m_k * (dp_k + dn_k))` | LOSS-4 | PWL loss, `m_k = min(R_pu, 50)·(f_{k-1} + f_k) / S_base` (the secant) |
-| `net_inj == sum_l(K * pf + 0.5 * abs(K) * ploss)` | LOSS-5 | KCL with half-loss split: each end supplies half the loss |
+| `loss_pwl_l{ℓ}_t{t}` | LOSS-4 | `ploss == sum_k(m_k * (dp_k + dn_k))`: PWL loss, `m_k = min(R_pu, 50)·(f_{k-1} + f_k) / S_base` (the secant) |
+| `kcl_b{b}_t{t}` | LOSS-5 | `net_inj == sum_l(K * pf + 0.5 * abs(K) * ploss)`: KCL with half-loss split: each end supplies half the loss |
 
 Dispatch, master and Benders all use these rows, with segments placed by `pwl_loss_tolerance_mw` (a different number per line, at most 20). `loss_model: linear` is the same with one segment of slope `m_1 = clamp(R_pu, 0, 1)`; `none` drops them.
 
@@ -227,17 +227,17 @@ There is no DC angle-difference limit; `max_angle_diff_deg` applies to AC-OPF on
 
 | Label Pattern | Family | Description |
 |---------------|--------|-------------|
-| `flow <= (capacity + investment) * outage_factor` | DC-5a | Line/transformer capacity (positive direction) |
-| `flow >= -(capacity + investment) * outage_factor` | DC-5b | Line/transformer capacity (negative direction) |
-| `line_flow_abs_l{l}_t{t}_pos`, `_neg` | OBJ-17 | Lines with a `cost_per_mw_km` (inter-system links): `line_flow_abs_l{l}_t{t} >= ±flow`, charged length × `cost_per_mw_km` per MWh |
+| `line_cap_pos_l{ℓ}_t{t}` | DC-5a | `flow <= (capacity + investment) * outage_factor`: line/transformer capacity (positive direction) |
+| `line_cap_neg_l{ℓ}_t{t}` | DC-5b | `flow >= -(capacity + investment) * outage_factor`: line/transformer capacity (negative direction) |
+| `line_flow_abs_l{l}_t{t}_pos`, `_neg` | OBJ-17 | Lines with a `cost_per_mw_km` (inter-system links): `line_flow_abs_l{l}_t{t} >= ±flow`, charged length × `cost_per_mw_km` per MWh; on a master day `line_flow_abs_l{l}_t{t}_y{y}_d{d}` and its rows `…_pos`, `…_neg` |
 
 ### Devices
 
 | Label Pattern | Family | Description |
 |---------------|--------|-------------|
-| `rectify + invert <= rated_power * outage_factor` | DC-6a | AC/DC converter power limit |
-| `freq_ab + freq_ba <= rated_power * outage_factor` | DC-6b | Frequency converter power limit |
-| `on_f + on_b <= 1`, `min_power_mva * on <= flow <= rated_power * outage_factor * on` | DC-6c | Unit commitment dispatch only, converters with `min_power_mva > 0`: binaries `acdc_on_rectify_c{c}`/`acdc_on_invert_c{c}`, `freq_on_a_to_b_c{c}`/`freq_on_b_to_a_c{c}` per step |
+| `acdc_cap_c{c}_t{t}` | DC-6a | `rectify + invert <= rated_power * outage_factor`: AC/DC converter power limit |
+| `freq_cap_c{c}_t{t}` | DC-6b | `freq_ab + freq_ba <= rated_power * outage_factor`: frequency converter power limit |
+| `acdc_one_way_c{c}_t{t}`, `freq_one_way_c{c}_t{t}`; `{on}_max_c{c}_t{t}`, `{on}_min_c{c}_t{t}` | DC-6c | `on_f + on_b <= 1`, `min_power_mva * on <= flow <= rated_power * outage_factor * on`; unit commitment dispatch only, converters with `min_power_mva > 0`: binaries `{on}` = `acdc_on_rectify_c{c}`/`acdc_on_invert_c{c}`, `freq_on_a_to_b_c{c}`/`freq_on_b_to_a_c{c}` per step |
 
 ---
 
@@ -291,12 +291,13 @@ The days reuse the dispatch constraints above (generators and batteries with cap
 | Label Pattern | Family | Description |
 |---------------|--------|-------------|
 | `tech_cap_t{t}_n{n}_ts{ts}_y{y}_d{d}` | OP-1 | Technology output <= cumulative capacity `cap_tech_y{y}_t{t}_n{n}` (× availability for renewables) |
-| `tech_seg_cap_t{t}_n{n}_k{k}_ts{ts}_y{y}_d{d}` | OP-1b | Technology with a `fuel_cost_curve`: segment `k` <= `fraction_k` × cumulative capacity (× availability); the segments sum to the output and are charged their marginal costs instead of `fuel_cost` |
-| `bt_pow_cap_*`, `bt_soc_cap_*` | OP-2a | Battery-technology power (charge + discharge <= power built × availability, one converter) and energy limits; unnamed BAT-9 ramp limits on the power built |
+| `tech_seg_cap_t{t}_n{n}_k{k}_ts{ts}_y{y}_d{d}` | OP-1b | Technology with a `fuel_cost_curve`: segment `k` <= `fraction_k` × cumulative capacity (× availability); the segments sum to the output (`tech_seg_sum_t{t}_n{n}_ts{ts}_y{y}_d{d}`) and are charged their marginal costs instead of `fuel_cost` |
+| `bt_pow_cap_*`, `bt_soc_cap_*` | OP-2a | Battery-technology power (charge + discharge <= power built × availability, one converter) and energy limits; BAT-9 ramp limits on the power built (`bt_charge_bt{bt}_n{n}_ramp_{up,down}_t{t}_y{y}_d{d}`, likewise `bt_discharge_*`) |
 | `bt_soc_init_*`, `bt_soc_dyn_*`, `bt_soc_cyc_*` | OP-2b | Battery-technology SOC: initial, dynamics (`× Δt`), cyclic |
 | `bt_soc_zero_*`, `bt_dis_zero_*`, `bt_ch_zero_*` | OP-2c | Battery technology fixed to 0 where its efficiency is 0 |
 | `lol_sec_ub_{sector}_y{y}_d{d}_n{n}_t{t}` | OP-5 | Sectoral LOL <= sector demand at the bus |
 | `lol_sec_sum_y{y}_d{d}_n{n}_t{t}`, `lol_sec_residual_y{y}_d{d}_n{n}_t{t}` | OP-5 | Bus load shed minus sectoral LOL is in [0, bus demand not covered by any sector] (the sectoral LOL is part of the load shed) |
+| `uc_online_max_*`, `uc_out_max_*`, `uc_out_min_*`, `uc_startup_def_*` (`…_g{g}_b{b}_t{t}_y{y}_d{d}`) | SU-1 | With `use_uc_in_dispatch`: online capacity `uc_online_g{g}_b{b}_y{y}_d{d}[t]` at most the unit's capacity that year, output between `min_power` × it and it, start-ups `uc_startup_g{g}_b{b}_y{y}_d{d}[t]` at least its rise (cyclic over the day) ([capacity expansion §8.3.10](../formulation/capacity-expansion.md#8310-start-ups-lp)) |
 | `max_curtailment_s{σ}_y{y}` | CURT-1 | Annual, per system: curtailment (existing + technologies) over the year <= `max_curtailment_ratio` × RE generation over the year (+ the RE-3c exemption) + the excess `curtailment_excess_s{σ}_y{y}` (MWh/yr, at max(10⁴, 100 × the dearer of the RE shortfall price and the curtailment cost) $/MWh); a stochastic scenario's `max_curtailment_sc{k}_s{σ}_y{y}` |
 
 ### TSAM Inter-Period Linking
@@ -305,10 +306,10 @@ Seasonal storage by the superposition of inter- and intra-period states (Kotzur 
 
 | Label Pattern | Family | Description |
 |---------------|--------|-------------|
-| unnamed rows on `soc_intra_max_y{y}_b{b}_n{n}_p{p}`, `soc_intra_min_y{y}_b{b}_n{n}_p{p}` | TSAM-SOC2 | The period's highest and lowest SOC relative to its start (`soc_start_*`; its change `soc_delta_*`) |
+| `soc_intra_hi_y{y}_b{b}_n{n}_p{p}_t{t}`, `soc_intra_lo_y{y}_b{b}_n{n}_p{p}_t{t}` (on the variables `soc_intra_max_y{y}_b{b}_n{n}_p{p}`, `soc_intra_min_y{y}_b{b}_n{n}_p{p}`) | TSAM-SOC2 | The period's highest and lowest SOC relative to its start (`soc_start_*`; its change `soc_delta_*`) |
 | `soc_inter_y{y}_b{b}_n{n}_chain_d{d}` | TSAM-CHAIN | Inter-day SOC: start of day d+1 = start of day d + the change of day d's period (year-cyclic, d = 0…364) |
 | `soc_inter_y{y}_b{b}_n{n}_max_d{d}`, `soc_inter_y{y}_b{b}_n{n}_min_d{d}` | TSAM-CAP | Day d's SOC within [0, the battery's energy in service that year] (life-extended energy included, as the period's SOC bound) |
-| unnamed rows on `reslvl_intra_max_y{y}_g{g}_n{n}_p{p}`, `reslvl_intra_min_y{y}_g{g}_n{n}_p{p}` | TSAM-SOC2 | The period's highest and lowest reservoir level relative to its (evaporating) start (`reslvl_start_*`; its change `reslvl_delta_*`) |
+| `reslvl_intra_hi_y{y}_g{g}_n{n}_p{p}_t{t}`, `reslvl_intra_lo_y{y}_g{g}_n{n}_p{p}_t{t}` (on the variables `reslvl_intra_max_y{y}_g{g}_n{n}_p{p}`, `reslvl_intra_min_y{y}_g{g}_n{n}_p{p}`) | TSAM-SOC2 | The period's highest and lowest reservoir level relative to its (evaporating) start (`reslvl_start_*`; its change `reslvl_delta_*`) |
 | `reslvl_inter_y{y}_g{g}_n{n}_chain_d{d}` | TSAM-CHAIN | Inter-day reservoir level, decayed by the period's evaporation, plus the change of day d's period (year-cyclic) |
 | `reslvl_inter_y{y}_g{g}_n{n}_max_d{d}`, `reslvl_inter_y{y}_g{g}_n{n}_min_d{d}` | TSAM-CAP | Day d's levels within [min level, max level] × the in-service reservoir capacity |
 | `reslvl_inter_y{y}_g{g}_n{n}_head_d{d}` | TSAM-HEAD | With head dependence: the period's start level ≤ the inter-day level of each of its days |
@@ -317,7 +318,7 @@ In the stochastic master these names carry a scenario tag.
 
 ### Families in the binding report
 
-After each master solve the rows are grouped into these families for the binding-constraint report (`master_diagnostics.jl`, written to [`/diagnostics/master`](hdf5-output-schema.md#diagnosticsmaster); see [Why did the master build this?](../user-guide/master-problem.md#why-did-the-master-build-this-binding-constraints-and-duals)). A row belongs to the family with the longest matching name prefix; a build limit counts both as a row over the horizon and as the upper bound of the year's investment variable (a one-year master holds it twice, and either may carry the dual). The kind decides how the report shows it: `policy` and `build_limit` families are named in the log digest, `operation` families are summarised by the number of rows they bind, `structural` ones (definitions and dynamics, always tight) are counted but left out of the top rows. Other rows fall back to a family named after the row without its index tokens (`s1`, `y2`, `ts5`…), kind `other`; a user-defined constraint is its own family `user:<name>`; rows without a name (the power balance, the DC line capacities, the unit-commitment relaxation rows) are family `unnamed`.
+After each master solve the rows are grouped into these families for the binding-constraint report (`master_diagnostics.jl`, written to [`/diagnostics/master`](hdf5-output-schema.md#diagnosticsmaster); see [Why did the master build this?](../user-guide/master-problem.md#why-did-the-master-build-this-binding-constraints-and-duals)). A row belongs to the family with the longest matching name prefix; a build limit counts both as a row over the horizon and as the upper bound of the year's investment variable (a one-year master holds it twice, and either may carry the dual). The kind decides how the report shows it: `policy` and `build_limit` families are named in the log digest, `operation` families are summarised by the number of rows they bind, `structural` ones (definitions and dynamics, always tight) are counted but left out of the top rows. Other rows fall back to a family named after the row without its index tokens (`s1`, `y2`, `ts5`…), kind `other`; a user-defined constraint is its own family `user:<name>`; every row has a name, and a row without one would be family `unnamed`.
 
 | Family | Label | Rows | Catalogue | Kind | Dual unit |
 |--------|-------|------|-----------|------|-----------|
@@ -356,16 +357,31 @@ After each master solve the rows are grouped into these families for the binding
 | `fuel_supply` | Fuel supply limit | `pp_max_supply*` | PE-1 | operation | $/unit |
 | `fuel_transport` | Fuel transport capacity | `pp_transport_cap*` | PE-2 | operation | $/unit |
 | `fuel_tank` | Fuel tank capacity | `hr_storage_max*` | PE-5 | operation | $/unit |
+| `gen_capacity` | Generator capacity (hourly) | `gen_max*`, `gseg_cap*` | GEN-1a, PWL-G2 | operation | $/MW |
+| `gen_ramp` | Generator ramp limit | `ramp_up*`, `ramp_down*` | GEN-3a, GEN-3b | operation | $/MW |
+| `master_commitment` | Start-ups (LP relaxation) | `uc_*` | SU-1 | operation | $/MW |
+| `battery_power` | Battery power (hourly) | `bat_charge_max*`, `bat_discharge_max*`, `bat_power*`, `bseg_cap*` | BAT-1a, BAT-1b, BAT-6, PWL-B2 | operation | $/MW |
+| `battery_energy` | Battery energy (hourly) | `bat_soc_max*`, `bat_soc_min*` | BAT-4b, BAT-4a | operation | $/MWh |
+| `storage_ramp` | Storage ramp limit | `bat_charge_bi*`, `bat_discharge_bi*`, `bt_charge_bt*`, `bt_discharge_bt*` | BAT-9 | operation | $/MW |
+| `line_capacity` | Line capacity (hourly) | `line_cap_pos*`, `line_cap_neg*` | DC-5a, DC-5b | operation | $/MW |
+| `converter_capacity` | Converter capacity (hourly) | `acdc_cap*`, `freq_cap*` | DC-6a, DC-6b | operation | $/MW |
+| `electrolyzer_power` | Electrolyzer power (hourly) | `electrolyzer_max*`, `electrolyzer_ramp*` | ELZ-1, ELZ-2 | operation | $/MW |
 | `capacity_state` | Capacity state definitions | `def_*` | CUM-5 | structural | $/MW |
 | `storage_soc` | Storage SOC (initial, dynamics, cyclic) | `bt_soc_init*`, `bt_soc_dyn*`, `bt_soc_cyc*` | OP-2b | structural | $/MWh |
 | `storage_zero` | Storage fixed to 0 | `bt_soc_zero*`, `bt_dis_zero*`, `bt_ch_zero*` | OP-2c | structural | $/unit |
-| `battery_soc` | Battery SOC links | `bat_soc*` | BAT-M | structural | $/MWh |
+| `battery_soc` | Battery SOC (dynamics, initial, links) | `bat_soc_dyn*`, other `bat_soc*` | BAT-2, BAT-M | structural | $/MWh |
 | `sector_load_shed_split` | Sectoral load shed split | `lol_sec_sum*`, `lol_sec_residual*` | OP-5 | structural | $/MW |
 | `reserve_share` | Reserve held per node | `reserve_static_held*`, `reserve_dynamic_held*` | RES-1, RES-2b | structural | $/MW |
 | `kvl` | Kirchhoff's voltage law | `kvl*` | DC-2 | structural | $/unit |
 | `flow_zero` | Branch flow fixed to 0 | `flow_zero*` | DC-2z | structural | $/MW |
 | `reservoir_dynamics` | Reservoir water balance | `res_dynamics*` | HYD-1 | structural | $/MWh |
 | `fuel_tank_balance` | Fuel tank balance | `hr_storage_balance*` | PE-4 | structural | $/unit |
+| `power_balance` | Power balance | `balance*`, `kcl*` | PB-1, DC-1 | structural | $/MWh |
+| `line_losses` | Line losses | `loss_split*`, `loss_sum*`, `loss_pwl*` | LOSS-1, LOSS-2, LOSS-4 | structural | $/MW |
+| `line_flow_abs` | Line flow for its cost (absolute value) | `line_flow_abs*` | OBJ-17 | structural | $/MW |
+| `curtailment_definition` | Curtailment definition | `curtailment_def*` | CUR-1 | structural | $/MWh |
+| `cost_curve_segments` | Cost-curve segments | `gseg_sum*`, `bseg_sum*`, `tech_seg_sum*` | PWL-G1, PWL-B1, OP-1b | structural | $/MW |
+| `intra_period_range` | Intra-period level range | `soc_intra_hi*`, `soc_intra_lo*`, `reslvl_intra_hi*`, `reslvl_intra_lo*` | TSAM-SOC2 | structural | $/MWh |
 | `transmission_build_limit` | Transmission build limit | `cumul_trans*`; upper bound of `trans_inv*` | TECH-6 | build_limit | $/MW |
 | `life_extension_limit` | Life extension up to the rating | upper bound of `gen_life_ext*`, `bat_life_ext*` | RET-1 | build_limit | $/MW |
 

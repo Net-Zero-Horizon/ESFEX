@@ -50,8 +50,8 @@ CF(prefix, id, code, label, units, kind; slack = "") =
 """
 The master's constraint families (rows), longest prefix first. Rows of
 other names fall back to a generic family (their name without the index
-tokens); unnamed rows (the power balance, line capacities…) are family
-`unnamed`.
+tokens). Every row the master builds has a name; a row without one would be
+family `unnamed`.
 """
 const CONSTRAINT_FAMILIES = sort!([
     # Policy rows and their slacks
@@ -125,7 +125,63 @@ const CONSTRAINT_FAMILIES = sort!([
     CF("pp_transport_cap", "fuel_transport", "PE-2", "Fuel transport capacity", "\$/unit",
        "operation"),
     CF("hr_storage_max", "fuel_tank", "PE-5", "Fuel tank capacity", "\$/unit", "operation"),
+    # The dispatch's rows on the representative days: existing units, network
+    CF("gen_max", "gen_capacity", "GEN-1a", "Generator capacity (hourly)", "\$/MW", "operation"),
+    CF("gseg_cap", "gen_capacity", "PWL-G2", "Generator capacity (hourly)", "\$/MW",
+       "operation"),
+    CF("ramp_up", "gen_ramp", "GEN-3a", "Generator ramp limit", "\$/MW", "operation"),
+    CF("ramp_down", "gen_ramp", "GEN-3b", "Generator ramp limit", "\$/MW", "operation"),
+    CF("uc_", "master_commitment", "SU-1", "Start-ups (LP relaxation)", "\$/MW", "operation"),
+    CF("bat_charge_max", "battery_power", "BAT-1a", "Battery power (hourly)", "\$/MW",
+       "operation"),
+    CF("bat_discharge_max", "battery_power", "BAT-1b", "Battery power (hourly)", "\$/MW",
+       "operation"),
+    CF("bat_power", "battery_power", "BAT-6", "Battery power (hourly)", "\$/MW", "operation"),
+    CF("bseg_cap", "battery_power", "PWL-B2", "Battery power (hourly)", "\$/MW", "operation"),
+    CF("bat_soc_max", "battery_energy", "BAT-4b", "Battery energy (hourly)", "\$/MWh",
+       "operation"),
+    CF("bat_soc_min", "battery_energy", "BAT-4a", "Battery energy (hourly)", "\$/MWh",
+       "operation"),
+    CF("bat_charge_bi", "storage_ramp", "BAT-9", "Storage ramp limit", "\$/MW", "operation"),
+    CF("bat_discharge_bi", "storage_ramp", "BAT-9", "Storage ramp limit", "\$/MW", "operation"),
+    CF("bt_charge_bt", "storage_ramp", "BAT-9", "Storage ramp limit", "\$/MW", "operation"),
+    CF("bt_discharge_bt", "storage_ramp", "BAT-9", "Storage ramp limit", "\$/MW", "operation"),
+    CF("line_cap_pos", "line_capacity", "DC-5a", "Line capacity (hourly)", "\$/MW", "operation"),
+    CF("line_cap_neg", "line_capacity", "DC-5b", "Line capacity (hourly)", "\$/MW", "operation"),
+    CF("acdc_cap", "converter_capacity", "DC-6a", "Converter capacity (hourly)", "\$/MW",
+       "operation"),
+    CF("freq_cap", "converter_capacity", "DC-6b", "Converter capacity (hourly)", "\$/MW",
+       "operation"),
+    CF("electrolyzer_max", "electrolyzer_power", "ELZ-1", "Electrolyzer power (hourly)",
+       "\$/MW", "operation"),
+    CF("electrolyzer_ramp", "electrolyzer_power", "ELZ-2", "Electrolyzer power (hourly)",
+       "\$/MW", "operation"),
     # Structural: definitions and dynamics (always tight)
+    CF("balance", "power_balance", "PB-1", "Power balance", "\$/MWh", "structural"),
+    CF("kcl", "power_balance", "DC-1", "Power balance", "\$/MWh", "structural"),
+    CF("loss_split", "line_losses", "LOSS-1", "Line losses", "\$/MW", "structural"),
+    CF("loss_sum", "line_losses", "LOSS-2", "Line losses", "\$/MW", "structural"),
+    CF("loss_pwl", "line_losses", "LOSS-4", "Line losses", "\$/MW", "structural"),
+    CF("line_flow_abs", "line_flow_abs", "OBJ-17", "Line flow for its cost (absolute value)",
+       "\$/MW", "structural"),
+    CF("curtailment_def", "curtailment_definition", "CUR-1", "Curtailment definition",
+       "\$/MWh", "structural"),
+    CF("gseg_sum", "cost_curve_segments", "PWL-G1", "Cost-curve segments", "\$/MW",
+       "structural"),
+    CF("bseg_sum", "cost_curve_segments", "PWL-B1", "Cost-curve segments", "\$/MW",
+       "structural"),
+    CF("tech_seg_sum", "cost_curve_segments", "OP-1b", "Cost-curve segments", "\$/MW",
+       "structural"),
+    CF("bat_soc_dyn", "battery_soc", "BAT-2", "Battery SOC (dynamics, initial, links)",
+       "\$/MWh", "structural"),
+    CF("soc_intra_hi", "intra_period_range", "TSAM-SOC2", "Intra-period level range",
+       "\$/MWh", "structural"),
+    CF("soc_intra_lo", "intra_period_range", "TSAM-SOC2", "Intra-period level range",
+       "\$/MWh", "structural"),
+    CF("reslvl_intra_hi", "intra_period_range", "TSAM-SOC2", "Intra-period level range",
+       "\$/MWh", "structural"),
+    CF("reslvl_intra_lo", "intra_period_range", "TSAM-SOC2", "Intra-period level range",
+       "\$/MWh", "structural"),
     CF("def_", "capacity_state", "CUM-5", "Capacity state definitions", "\$/MW", "structural"),
     CF("bt_soc_init", "storage_soc", "OP-2b", "Storage SOC (initial, dynamics, cyclic)",
        "\$/MWh", "structural"),
@@ -136,7 +192,8 @@ const CONSTRAINT_FAMILIES = sort!([
     CF("bt_soc_zero", "storage_zero", "OP-2c", "Storage fixed to 0", "\$/unit", "structural"),
     CF("bt_dis_zero", "storage_zero", "OP-2c", "Storage fixed to 0", "\$/unit", "structural"),
     CF("bt_ch_zero", "storage_zero", "OP-2c", "Storage fixed to 0", "\$/unit", "structural"),
-    CF("bat_soc", "battery_soc", "BAT-M", "Battery SOC links", "\$/MWh", "structural"),
+    CF("bat_soc", "battery_soc", "BAT-M", "Battery SOC (dynamics, initial, links)", "\$/MWh",
+       "structural"),
     CF("lol_sec_sum", "sector_load_shed_split", "OP-5", "Sectoral load shed split", "\$/MW",
        "structural"),
     CF("lol_sec_residual", "sector_load_shed_split", "OP-5", "Sectoral load shed split", "\$/MW",
@@ -181,8 +238,7 @@ const BOUND_FAMILIES = sort!([
        "\$/MW", "build_limit"),
 ], by = f -> -length(f.prefix))
 
-const UNNAMED_FAMILY = CF("", "unnamed", "", "Unnamed rows (power balance, line capacity…)",
-                          "\$/unit", "structural")
+const UNNAMED_FAMILY = CF("", "unnamed", "", "Unnamed rows", "\$/unit", "structural")
 
 # Prefix tables keyed by the name's first token, for a cheap lookup per row
 function family_index(families)

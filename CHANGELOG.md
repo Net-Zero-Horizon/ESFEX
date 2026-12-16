@@ -670,6 +670,20 @@ Per-release notes are also published on the
 
 ### Fixed
 
+- **Every row of the master and the dispatch has a name, so the master's
+  binding report says which kind of row binds.** The power balance, the
+  line capacities, the line losses, the limits of the existing generators,
+  batteries and converters, their ramps, the curtailment definition, the
+  cost-curve segments, the master's start-up relaxation and the TSAM
+  intra-period ranges were built without a name, and the report put them
+  all in one family `unnamed` (in a master of a 136-bus system, about six
+  rows in ten). They are now named after the constraint catalogue
+  (`balance_b{b}_t{t}`, `kcl_b{b}_t{t}`, `line_cap_pos_l{l}_t{t}`,
+  `gen_max_g{g}_b{b}_t{t}`, …) and reported as their families
+  (`power_balance`, `line_capacity`, `gen_capacity`, `battery_power`, …);
+  an LP file shows the names. The names cost about 2 µs per row when the
+  model is built; the solve is unchanged.
+
 - **The Studio's availability dialog generates the profiles it lists.**
   It listed one row per node of a generator (`wind_n0`, `wind_n1`, ...)
   and asked the generator for those names, which no generator of the

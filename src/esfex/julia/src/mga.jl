@@ -475,7 +475,7 @@ function set_tech_equity_objective!(
         end
         # If a tech has no positive invest_max anywhere its `total` is empty
         # → constraint reduces to `0 ≤ M`, which is trivially satisfied.
-        c = @constraint(model, total <= M)
+        c = @constraint(model, total <= M, base_name = "mga_tech_equity_t$(t)")
         push!(aux_refs, c)
     end
 
@@ -541,7 +541,7 @@ function set_regional_equity_objective!(
         end
     end
     for node in sort!(collect(keys(totals)))
-        c = @constraint(model, totals[node] <= M)
+        c = @constraint(model, totals[node] <= M, base_name = "mga_region_equity_n$(node)")
         push!(aux_refs, c)
     end
 
@@ -589,7 +589,8 @@ function set_evolutionary_distance_objective!(
         d_pos = @variable(model, lower_bound = 0.0)
         d_neg = @variable(model, lower_bound = 0.0)
         push!(aux_refs, d_pos); push!(aux_refs, d_neg)
-        c = @constraint(model, v - ref_value == d_pos - d_neg)
+        c = @constraint(model, v - ref_value == d_pos - d_neg,
+                        base_name = "mga_distance_$(name(v))")
         push!(aux_refs, c)
         add_to_expression!(obj, d_pos, coeff)
         add_to_expression!(obj, d_neg, coeff)
