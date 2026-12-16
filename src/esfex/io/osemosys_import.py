@@ -436,9 +436,19 @@ def read_model(source: Union[str, Path], config: Union[str, Path, None] = None) 
     except ImportError as exc:  # pragma: no cover - otoole is a dependency
         raise OsemosysImportError("missing_dependency", "otoole is not installed.",
                                   "pip install otoole") from exc
-    otoole_log = logging.getLogger("otoole")
+    # otoole reports every column's type, partly on the root logger
+    # (otoole.preprocess.longify_data): keep only its errors
+    import otoole
+
+    package = str(Path(otoole.__file__).parent)
+
+    def quiet(record: logging.LogRecord) -> bool:
+        return record.levelno >= logging.ERROR or not record.pathname.startswith(package)
+
+    otoole_log, root = logging.getLogger("otoole"), logging.getLogger()
     level = otoole_log.level
     otoole_log.setLevel(logging.ERROR)
+    root.addFilter(quiet)
     try:
         data, defaults = read(str(cfg_path), source_format(p), str(p))
     except Exception as exc:
@@ -447,6 +457,7 @@ def read_model(source: Union[str, Path], config: Union[str, Path, None] = None) 
             "Check the format, or give the model's own otoole configuration (option config).") from exc
     finally:
         otoole_log.setLevel(level)
+        root.removeFilter(quiet)
     d = _Data(data, defaults or {}, cfg)
     if not d.members("REGION") or not d.years() or not d.members("TECHNOLOGY"):
         raise OsemosysImportError("empty", f"{p.name} has no regions, years or technologies.")
