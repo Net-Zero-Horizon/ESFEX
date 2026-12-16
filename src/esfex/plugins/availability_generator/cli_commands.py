@@ -65,6 +65,13 @@ def generate(
     hub_height: int = typer.Option(
         80, "--hub-height", help="Hub height in meters.",
     ),
+    annual_cf_str: Optional[str] = typer.Option(
+        None, "--annual-cf",
+        help="Observed annual capacity factor of wind generators, KEY=VALUE "
+        "comma-separated (e.g. farm_a=0.30,farm_b=0.28): the hourly wind speed "
+        "is multiplied by the one factor that gives it over the years. Needs "
+        "--source open_meteo or nasa_power.",
+    ),
 ) -> None:
     """Generate hourly availability CSV profiles for renewable generators."""
     from esfex.config.loader import load_config
@@ -85,6 +92,8 @@ def generate(
     gen_filter = None
     if generators_str:
         gen_filter = [g.strip() for g in generators_str.split(",")]
+
+    annual_cf = parse_annual_cf(annual_cf_str) if annual_cf_str else None
 
     # Build parameter dicts
     solar_params = {
@@ -127,6 +136,7 @@ def generate(
         generator_filter=gen_filter,
         progress_callback=progress_cb,
         model_clock=clock,
+        annual_cf=annual_cf,
     )
 
     if not result_map:
@@ -144,6 +154,25 @@ def generate(
         typer.echo(
             f"\nThe profiles are on {clock.label}: set temporal.model_clock: "
             f"{clock.zone} in {config} (or pass --update-config).")
+
+
+def parse_annual_cf(text: str) -> dict[str, float]:
+    """``"farm_a=0.30,farm_b=0.28"`` -> ``{"farm_a": 0.30, "farm_b": 0.28}``."""
+    out: dict[str, float] = {}
+    for item in filter(None, (part.strip() for part in text.split(","))):
+        key, sep, value = item.partition("=")
+        try:
+            number = float(value)
+        except ValueError:
+            number = None
+        if not sep or not key.strip() or number is None:
+            raise typer.BadParameter(
+                f"{item!r}: write KEY=VALUE, e.g. farm_a=0.30", param_hint="--annual-cf")
+        if not 0.0 < number < 1.0:
+            raise typer.BadParameter(
+                f"{item!r}: a capacity factor is between 0 and 1", param_hint="--annual-cf")
+        out[key.strip()] = number
+    return out
 
 
 def _default_years(cfg) -> list[int]:

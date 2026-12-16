@@ -11,6 +11,19 @@ Per-release notes are also published on the
 
 ### Added
 
+- **A wind farm's observed capacity factor corrects its weather profile.**
+  Reanalysis wind misses the speed-up on the ridges and capes where wind
+  farms stand, and gave real farms 4-8 % against about 30 % produced. The
+  `availability_generator` plugin takes the observed annual capacity
+  factor of a wind generator (`--annual-cf farm=0.30`, the *Observed CF*
+  column of the Studio's dialog, `annual_cf=` in Python) and multiplies
+  the hourly wind speed by the one factor that gives it over the generated
+  years. As in Renewables.ninja's calibration, the correction is on the
+  wind speed, so the weather's hourly shape is kept; it is one factor, the
+  speed-up of the site, not Renewables.ninja's scale and offset, whose
+  scale was fitted where reanalysis overestimates the output. Needs the
+  `open_meteo` or `nasa_power` source.
+
 - **PyPSA networks import as ESFEX projects (File → Import PyPSA
   Network..., `esfex import pypsa`, `esfex.api.importers`).** A netCDF,
   HDF5 or CSV-folder network becomes an `.esfexp` project: each electric
@@ -656,6 +669,12 @@ Per-release notes are also published on the
   they used (about 2,300 lines with the reconnection).
 
 ### Fixed
+
+- **The Studio's availability dialog generates the profiles it lists.**
+  It listed one row per node of a generator (`wind_n0`, `wind_n1`, ...)
+  and asked the generator for those names, which no generator of the
+  configuration has, so *Generate* wrote no profile. It lists one row per
+  generator, with its nodes.
 
 - **A bus whose generator is its only use is saved as `connection`, not
   `mixed`.** On every save the Studio set the role of each bus it had not
