@@ -488,7 +488,7 @@ esfex run -c malta/config.yaml -y 5
 
 ## `esfex import pypsa`
 
-Writes a [PyPSA](https://pypsa.org) network (a `.nc` or `.h5` file, or a folder of PyPSA CSV files) as an ESFEX project, as the Studio's **File → Import PyPSA Network...** does. Where PyPSA and ESFEX differ, an options file decides; see [Importing a PyPSA Network](pypsa-import.md) for the rules, the options and the report.
+Writes a [PyPSA](https://pypsa.org) network (a `.nc` or `.h5` file, or a folder of PyPSA CSV files) as an ESFEX project, as the Studio's **File → Import from Another Tool...** does with a PyPSA network. Where PyPSA and ESFEX differ, an options file decides; see [Importing a PyPSA Network](pypsa-import.md) for the rules, the options and the report.
 
 ```bash
 esfex import pypsa NETWORK --inspect [--json]
@@ -513,7 +513,7 @@ Exit code 0 when the project was written (or the network inspected), 1 when it c
 
 ## `esfex import osemosys`
 
-Writes the electricity part of an [OSeMOSYS](https://osemosys.org) model (a MathProg data file, a folder of otoole CSV files or an Excel workbook, read by [otoole](https://otoole.readthedocs.io)) as an ESFEX project, as the Studio's **File → Import OSeMOSYS Model...** does. Where OSeMOSYS and ESFEX differ, an options file decides; see [Importing an OSeMOSYS Model](osemosys-import.md) for the rules, the options and the report.
+Writes the electricity part of an [OSeMOSYS](https://osemosys.org) model (a MathProg data file, a folder of otoole CSV files or an Excel workbook, read by [otoole](https://otoole.readthedocs.io)) as an ESFEX project, as the Studio's **File → Import from Another Tool...** does with an OSeMOSYS model. Where OSeMOSYS and ESFEX differ, an options file decides; see [Importing an OSeMOSYS Model](osemosys-import.md) for the rules, the options and the report.
 
 ```bash
 esfex import osemosys MODEL --inspect [--otoole-config FILE] [--json]

@@ -1,4 +1,4 @@
-"""The window of File > Import PyPSA Network.
+"""The window of File > Import from Another Tool, PyPSA network.
 
 It shows what the network holds and puts every friction point between
 PyPSA and ESFEX in front of the user as a choice, filled with the

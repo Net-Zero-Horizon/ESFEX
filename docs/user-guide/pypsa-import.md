@@ -6,7 +6,7 @@ Where the two models differ and more than one translation is reasonable (the *fr
 
 | Where | How |
 |---|---|
-| Studio | **File → Import PyPSA Network...** |
+| Studio | **File → Import from Another Tool...**, tool *PyPSA network* |
 | Command line | `esfex import pypsa NETWORK -o PROJECT.esfexp [--options FILE]` |
 | Python | `esfex.api.importers.import_pypsa(source, dest, options=...)` |
 
@@ -46,7 +46,9 @@ Snapshots with a weighting are repeated to whole hours. The project holds one ye
 
 ## The Import Window
 
-The window reads the network and shows what it holds: snapshots, electric buses, components, buses of other carriers, and whether the network is solved. Each friction point is then a field, grouped in tabs, filled with its starting value. **Preview** translates the network without writing anything and shows the report; **Import** writes the project, after which ESFEX can open it.
+**File → Import from Another Tool...** asks first for the tool (*PyPSA network*) and the network's file; for a CSV folder, pick one of its files. **Next** reads the network and opens the import window.
+
+The window shows what it holds: snapshots, electric buses, components, buses of other carriers, and whether the network is solved. Each friction point is then a field, grouped in tabs, filled with its starting value. **Preview** translates the network without writing anything and shows the report; **Import** writes the project, after which ESFEX can open it.
 
 The starting values follow the network where it gives one (its discount rate, its load-shedding cost, its CO2 limit, its time step, its carriers) and ESFEX's own defaults for a new system otherwise.
 
