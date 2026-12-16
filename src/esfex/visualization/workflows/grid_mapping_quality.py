@@ -938,14 +938,15 @@ def repair_bus_roles_and_demand(state) -> dict[str, int]:
 
     Physical heuristic (PowerFactory / ETAP convention):
 
-    * **mixed** — bus has any supply-side equipment connected (generator,
-      battery, electrolyzer, fuel entry point). It both injects supply
-      and may host load; it gets a non-zero demand_fraction.
+    * **mixed** — bus with supply-side equipment (generator, battery,
+      electrolyzer) that also takes demand: a node without a ``load`` bus
+      puts its demand there.
     * **load** — bus is a feeder terminal: low-voltage (< ``HV_THRESHOLD``)
       OR is the *to_bus* of a step-down transformer. Hosts demand only.
-    * **connection** — pure transmission junction. No equipment, no
-      transformer terminal pointing to it (or HV with only line
-      connections). Carries no demand_fraction.
+    * **connection** — junction that takes no demand: a transmission bus
+      without equipment, or a bus whose generator or battery is its only
+      use (``BusConfig``: a connection bus connects generators, batteries,
+      transformers or lines; a mixed bus has generation and demand).
 
     After role assignment the function redistributes ``demand_fraction``
     across each node's ``load`` + ``mixed`` buses, weighted by the
@@ -970,6 +971,7 @@ def repair_bus_roles_and_demand(state) -> dict[str, int]:
     }
     if not state.buses:
         return counts
+    roles_before = {bid: b.role for bid, b in state.buses.items()}
 
     def _fixed(b) -> bool:
         return bool(getattr(b, "role_user_set", False))
@@ -1033,7 +1035,9 @@ def repair_bus_roles_and_demand(state) -> dict[str, int]:
         is_xfm_from = bid in transformer_from_bus
 
         if has_supply:
-            # Bus hosts generation / storage — mixed (also serves load).
+            # Bus hosts generation / storage: a demand carrier only when the
+            # node has no load bus (Phase 3); without demand it ends as a
+            # connection bus (Phase 4).
             role = "mixed"
         elif _buses_per_node.get(bus.parent_node, 0) <= 1:
             # Sole bus of its node — the only demand sink, so it must carry
@@ -1059,9 +1063,7 @@ def repair_bus_roles_and_demand(state) -> dict[str, int]:
     # equal-split would destroy.  Phase 3 only touches nodes whose
     # current demand_fraction sum does not reconcile to 1.0.
     for bid, bus in state.buses.items():
-        if bus.role != new_roles[bid]:
-            bus.role = new_roles[bid]
-            counts["buses_role_changed"] += 1
+        bus.role = new_roles[bid]
         # A user "connection" bus carries no demand (schema invariant).
         if _fixed(bus) and bus.role == "connection" and bus.demand_fraction != 0.0:
             bus.demand_fraction = 0.0
@@ -1092,7 +1094,6 @@ def repair_bus_roles_and_demand(state) -> dict[str, int]:
                 if (b.demand_fraction > 0 and b.role not in ("load", "mixed")
                         and not _fixed(b)):
                     b.role = "mixed" if b.bus_id in supply_buses else "load"
-                    counts["buses_role_changed"] += 1
             continue
 
         # Demand only goes to true load buses (feeders / distribution
@@ -1132,7 +1133,6 @@ def repair_bus_roles_and_demand(state) -> dict[str, int]:
                 if abs(fallback.demand_fraction - 1.0) > 1e-9:
                     fallback.demand_fraction = 1.0
                     counts["buses_demand_changed"] += 1
-                counts["buses_role_changed"] += 1
                 counts["nodes_redistributed"] += 1
             continue
 
@@ -1178,4 +1178,15 @@ def repair_bus_roles_and_demand(state) -> dict[str, int]:
                 counts["buses_demand_changed"] += 1
         counts["nodes_redistributed"] += 1
 
+    # ── Phase 4: a supply bus that takes no demand is a connection bus ──
+    # (finding 28 of the Caribbean case: Jamaica's 138 kV buses of Old
+    # Harbour and Parnassus, set to "connection" with their plants on them,
+    # were saved as "mixed", which offers them to the demand distribution.)
+    for b in state.buses.values():
+        if b.role == "mixed" and not _fixed(b) and not b.demand_fraction > 0:
+            b.role = "connection"
+            b.demand_fraction = 0.0
+
+    counts["buses_role_changed"] = sum(
+        b.role != roles_before[bid] for bid, b in state.buses.items())
     return counts
