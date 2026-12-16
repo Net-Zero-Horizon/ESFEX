@@ -652,6 +652,16 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
 
 ### Fixed
 
+- **A window on a whole unit is saved once, not once per node.** The
+  interruptions calendar shows one row per unit and node, so loading a
+  project spread a window on a whole generator or battery over every row
+  of the unit, and saving wrote one window per node: a project of 62
+  windows held 692 after one save. For a battery it also changed the
+  result: a battery window cuts the whole battery and overlapping windows
+  multiply, so a 50 % derate of a battery at three nodes became 12.5 %.
+  The same window on every node of a unit, or on several nodes of a
+  battery, is now written once, without a node.
+
 - **Docs: a unit that leaves for good is retired, not given an outage
   window to the end.** A window gives the unit back when it ends, so one
   drawn to the end of its year or of the 25-year calendar returns the unit

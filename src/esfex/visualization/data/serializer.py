@@ -2955,6 +2955,57 @@ def _sync_nominal_frequency(state: GuiSystemState, sys_dict: dict) -> None:
     sys_dict["frequency_nadir_limit"] = nadir + (f_bus - f_old)
 
 
+def _unit_outage_windows(windows: list, instances: dict) -> list:
+    """The calendar's outage windows as the config writes them.
+
+    ``windows`` holds ``(window dict, on an instance)`` pairs; an instance
+    window names its unit key and node. The calendar shows one row per unit
+    and node, so loading a project spreads a window on a whole generator or
+    battery over every row of the unit. Identical windows (same unit, hours,
+    availability, note and recurrence) on the instances of a unit at several
+    nodes are written once, without a node:
+    - a generator's, when they are on every node of the unit;
+    - a battery's, on any of its nodes: a battery window cuts the whole
+      battery, and overlapping windows multiply, so one per node would cut
+      it again for each node.
+    The other windows are written as they are, in their order.
+    """
+    nodes_of = {kind: defaultdict(set) for kind in instances}
+    for kind, insts in instances.items():
+        for inst in insts.values():
+            nodes_of[kind][inst.unit_key].add(int(inst.node))
+
+    def content(od):
+        return tuple(sorted((k, v) for k, v in od.items() if k != "node"))
+
+    groups: dict = {}
+    for i, (od, on_instance) in enumerate(windows):
+        if on_instance:
+            groups.setdefault(content(od), []).append(i)
+    out = [od for od, _ in windows]
+    drop: set = set()
+    for idx in groups.values():
+        first = windows[idx[0]][0]
+        kind, unit = first["element_type"], first["element_id"]
+        per_node = defaultdict(list)  # node -> the group's windows on it, in order
+        for i in idx:
+            per_node[windows[i][0]["node"]].append(i)
+        # Windows drawn twice on one row stay twice: one unit window per layer
+        if len(nodes_of[kind][unit]) < 2:
+            layers = 0  # one row: its window keeps its node, as written
+        elif kind == "battery":
+            layers = max(len(v) for v in per_node.values())
+        elif set(per_node) == nodes_of[kind][unit]:
+            layers = min(len(v) for v in per_node.values())
+        else:
+            layers = 0
+        for layer in range(layers):
+            members = [v[layer] for v in per_node.values() if layer < len(v)]
+            out[min(members)] = {k: v for k, v in first.items() if k != "node"}
+            drop.update(m for m in members if m != min(members))
+    return [od for i, od in enumerate(out) if i not in drop]
+
+
 def _apply_gui_state_to_dict(state: GuiSystemState, sys_dict: dict):
     """Mutate *sys_dict* to reflect *state*."""
     n = len(state.nodes)
@@ -3448,7 +3499,7 @@ def _apply_gui_state_to_dict(state: GuiSystemState, sys_dict: dict):
     # Deterministic scheduled interruptions (outage calendar)
     if getattr(state, "outage_schedule", None):
         _instances = {"generator": state.generators, "battery": state.batteries}
-        sys_dict["outage_schedule"] = []
+        windows = []
         for ow in state.outage_schedule:
             od = {
                 "element_type": ow.element_type,
@@ -3467,7 +3518,8 @@ def _apply_gui_state_to_dict(state: GuiSystemState, sys_dict: dict):
                 od["node"] = int(inst.node)
             elif getattr(ow, "node", None) is not None:
                 od["node"] = int(ow.node)
-            sys_dict["outage_schedule"].append(od)
+            windows.append((od, inst is not None))
+        sys_dict["outage_schedule"] = _unit_outage_windows(windows, _instances)
 
     # Development zones
     if state.development_zones:

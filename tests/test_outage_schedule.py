@@ -297,14 +297,13 @@ class TestGuiRoundTrip:
         sys_dict: dict = {}
         _apply_gui_state_to_dict(state, sys_dict)
         got = sys_dict["outage_schedule"]
-        assert len(got) == 3
-        # Written back as unit key + node, which the adapter matches.
+        # Written back as it was: one window on the whole unit, by its key
         assert [(d["element_id"], d.get("node")) for d in got] == [
-            ("gas_turbine", 0), ("gas_turbine", 1), ("L1", None)]
+            ("gas_turbine", None), ("L1", None)]
         assert got[0]["element_type"] == "generator" and got[0]["end_hour"] == 340
-        assert got[2]["availability"] == 0.5
+        assert got[1]["availability"] == 0.5
         # Re-validates against the schema.
-        assert [OutageWindow(**d).start_hour for d in got] == [100, 100, 0]
+        assert [OutageWindow(**d).start_hour for d in got] == [100, 0]
 
     def test_calendar_instance_exported_as_unit_and_node(self):
         """A unit created in the Studio has a non-canonical instance id; the
@@ -320,6 +319,10 @@ class TestGuiRoundTrip:
         state.generators["unit_1_bus_3"] = GuiGeneratorInstance(
             instance_id="unit_1_bus_3", unit_key="unit_1", name="Diesel",
             gen_type="Non-renewable", fuel="Diesel", node=2)
+        # The unit has a second node, which the window does not cut
+        state.generators["unit_1_bus_0"] = GuiGeneratorInstance(
+            instance_id="unit_1_bus_0", unit_key="unit_1", name="Diesel",
+            gen_type="Non-renewable", fuel="Diesel", node=0)
         state.outage_schedule = [GuiOutageWindow(
             element_type="generator", element_id="unit_1_bus_3",
             start_hour=5, end_hour=10)]
