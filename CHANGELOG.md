@@ -81,6 +81,14 @@ Per-release notes are also published on the
   The Studio shows 0 as Off. Julia: `max_annual_investment = Inf`,
   `has_budget(input)`.
 
+- **CI runs the `julia`-marked Python tests.** They build and solve the
+  models (dispatch, master, Benders, a whole run) and never ran in CI: a
+  change that broke a model passed it. A new job, `test-julia`, runs them
+  on Python 3.11 with `-n logical` on every push and pull request, in
+  parallel with the others, and the build (so the PyPI release) waits for
+  it. On a machine the size of a runner (4 CPUs, 16 GB) they take about 6
+  minutes after Julia is installed and peak near 8 GB.
+
 - **The tests run in parallel with `pytest -n` (pytest-xdist, now in the
   `dev` extra).** On a 40-core workstation the suite without Julia takes
   about 2 minutes with 8 workers instead of 10.5 in one process, and the

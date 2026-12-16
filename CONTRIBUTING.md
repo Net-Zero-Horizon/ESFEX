@@ -50,6 +50,7 @@ A contribution is acceptable when it meets **all** of the following.
   ```bash
   pytest -m "not julia"        # Python suite (enforced in CI)
   pytest -m "not julia" -n 8   # the same on 8 processes (pytest-xdist)
+  pytest -m julia -n 4         # tests that solve the models (enforced in CI)
   ```
   Changes to the Julia optimization core must also pass its tests:
   ```bash

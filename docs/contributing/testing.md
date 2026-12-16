@@ -16,7 +16,7 @@ pytest
 pytest -m "not julia"
 ```
 
-Tests that build and solve optimization models are marked `julia`. When `juliacall` cannot be imported, `tests/conftest.py` skips them automatically. CI runs the suite with `-m "not julia"`, in parallel (`-n logical`).
+Tests that build and solve optimization models are marked `julia`. When `juliacall` cannot be imported, `tests/conftest.py` skips them automatically. CI runs both: the suite with `-m "not julia"` on each Python version and the `julia` tests on Python 3.11, each in parallel (`-n logical`).
 
 ### In Parallel
 
@@ -252,11 +252,12 @@ Coverage is informational: `codecov.yml` marks both the project and patch status
 |-----|--------------|
 | `lint` | `ruff check --exit-zero src tests` on Python 3.11. Informational: findings appear as annotations but never fail the build. No mypy step. |
 | `test` | Ubuntu, Python 3.10, 3.11 and 3.12. Installs Qt system libraries and Xvfb, runs `pip install ".[dev]"` (non-editable), loads ESFEX's Julia module once (some tests outside the `julia` marker use it, and the workers would otherwise all install and compile it at the same time), then runs `xvfb-run -a pytest tests/ -m "not julia" -n logical --cov=esfex`: one worker per CPU of the runner. `-n auto` counts physical cores, which can be half the runner's CPUs. Coverage from 3.11 is uploaded to Codecov. |
+| `test-julia` | Ubuntu, Python 3.11, the same setup as `test`, then `xvfb-run -a pytest tests/ -m julia -n logical --cov=esfex`: the tests that build and solve the models through juliacall (HiGHS, GLPK, Ipopt). On a runner-sized machine (4 CPUs, 16 GB) they take about 6 minutes after Julia is installed and peak near 8 GB with four workers. Its coverage is uploaded to Codecov with the `python` flag. |
 | `julia` | Julia 1.11: builds `src/esfex/julia` and runs its `Pkg.test` suite with coverage. |
-| `build` | Builds sdist and wheel and checks them with `twine check` (after `test`). |
+| `build` | Builds sdist and wheel and checks them with `twine check`, after `test` and `test-julia`, so a release whose tests fail is not published. |
 | `publish` | On a published GitHub release only: publishes to PyPI with trusted publishing. |
 
-There are no macOS or Windows jobs, and the `julia`-marked Python tests do not run in CI. Run `pytest -m julia` locally before changing model code.
+There are no macOS or Windows jobs.
 
 ### Troubleshooting CI Failures
 
