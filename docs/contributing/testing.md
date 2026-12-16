@@ -132,14 +132,15 @@ The plugins-dialog tests (`tests/test_plugins.py::TestPluginsDialog`) mock the Q
 
 Defined in `tests/conftest.py`:
 
-| Fixture | Returns |
-|---------|---------|
-| `project_root` | Repository root |
-| `sample_demand` | 24 h × 2 nodes demand array |
-| `sample_solar_availability` | 24 h × 2 nodes solar profile |
-| `sample_wind_availability` | 24 h × 2 nodes wind profile (seeded random) |
+| Fixture | Scope | What it does |
+|---------|-------|--------------|
+| `qapp` | session | The process's `QApplication`, created on first use (QtWebEngine loaded first). |
+| `_studio_language_back_to_english` | every test (autouse) | Puts the Studio's language back to English after a test that switched it. |
+| `_delete_widgets_left_open` | every test (autouse) | Closes and deletes the parentless widgets the test opened; widgets open before the test (module or session fixtures) are kept. |
 
-`configs_dir`, `fixtures_dir` and `small_system_config` point to directories that do not exist in the repository and are not used by any test.
+A widget a test leaves open would otherwise live until Python shuts down, and PySide's own clean-up at exit (`destroyQCoreApplication`) deletes it there; with PySide6 6.12 that crashed the test process after the summary (exit code 139), on every CI runner. A fixture that keeps a widget for several tests gives it module or session scope; `pytest_sessionfinish` deletes those widgets at the end of the session, so none is left for the shutdown.
+
+The hooks register the `julia` marker (its tests are skipped when `juliacall` is missing), keep the tests off the data release (`ESFEX_ASSETS_URL`) and give a parallel run's workers one OpenMP thread.
 
 
 ---
@@ -261,4 +262,5 @@ There are no macOS or Windows jobs, and the `julia`-marked Python tests do not r
 
 - **Solver results differ across machines**: use tolerance-based assertions instead of exact equality.
 - **GUI tests fail locally on a headless machine**: run them under `xvfb-run -a`.
+- **Exit code 139 (segmentation fault) after the test summary, with every test passed**: a widget outlived its test and PySide deleted it at shutdown. `tests/conftest.py` deletes the widgets each test opens after the test, and the remaining ones at the end of the session; a widget that still outlives them was opened outside a test (at import, by a module-level global).
 - **Import errors only under pytest**: see [Editable installs](#editable-installs).

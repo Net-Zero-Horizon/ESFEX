@@ -61,26 +61,54 @@ def qapp():
     return app
 
 
-def pytest_sessionfinish(session, exitstatus):
-    session.config._esfex_exitstatus = int(exitstatus)
+def _open_widgets():
+    """C++ address -> widget, for each top-level widget without a parent."""
+    import sys
+    if "PySide6.QtWidgets" not in sys.modules:
+        return {}
+    import shiboken6
+    from PySide6.QtWidgets import QApplication
+    if not isinstance(QApplication.instance(), QApplication):
+        return {}
+    return {shiboken6.getCppPointer(w)[0]: w for w in QApplication.topLevelWidgets()
+            if w.parent() is None}
+
+
+def delete_widgets_opened_since(before):
+    """Close and delete the parentless widgets that are not in *before*
+    (addresses from ``_open_widgets``), as pytest-qt does with the widgets
+    a test registers."""
+    left = [w for ptr, w in _open_widgets().items() if ptr not in before]
+    if not left:
+        return
+    from PySide6.QtCore import QCoreApplication, QEvent
+    for w in left:
+        w.close()
+        w.deleteLater()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
+@pytest.fixture(autouse=True)
+def _delete_widgets_left_open():
+    """A test's widgets end with the test.
+
+    A form built without a parent and kept alive by its model's signals
+    outlived the test, and PySide deleted it only when Python shut down
+    (``destroyQCoreApplication``); with PySide6 6.12 that deletion crashed
+    the process after the test summary (exit code 139). Widgets that were
+    open before the test (module or session fixtures) are kept.
+    """
+    before = set(_open_widgets())
+    yield
+    delete_widgets_opened_since(before)
 
 
 @pytest.hookimpl(trylast=True)
-def pytest_unconfigure(config):
-    """On CI, end the process without the interpreter's shutdown.
-
-    Since November 2026 the CI runners segfault after the test summary and
-    the coverage report, while Python tears down Qt and the other extension
-    modules (exit code 139 with every test passed, on 0.3.0's code too).
-    Everything is written by then, so pytest's own exit status is returned.
-    """
-    import os
-    import sys
-    if not os.environ.get("CI") or not hasattr(config, "_esfex_exitstatus"):
-        return
-    sys.stdout.flush()
-    sys.stderr.flush()
-    os._exit(config._esfex_exitstatus)
+def pytest_sessionfinish(session, exitstatus):
+    """Nothing is left for PySide to delete when Python shuts down: the
+    widgets of module and session fixtures are deleted here, after the
+    fixtures' own teardown."""
+    delete_widgets_opened_since(set())
 
 
 @pytest.fixture(autouse=True)
