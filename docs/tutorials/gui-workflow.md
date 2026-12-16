@@ -68,7 +68,7 @@ Buses are the electrical connection points. Lines, transformers, and equipment c
 3. In the bus form, set **Voltage (kV)** (new buses default to 220 kV), and set **Bus Type** to *slack* on one bus of the system (the others stay *PQ*).
 4. Press **Escape** to return to selection mode.
 
-**Role** (connection, load, or mixed) and **Demand Fraction** decide which buses carry the node's demand. When you save or run, ESFEX reassigns roles from the topology (buses with generation become *mixed*, the only bus of a node or a low-voltage bus becomes *load*) and spreads the node demand over its load and mixed buses if the fractions do not add up to 1.
+**Role** (connection, load, or mixed) and **Demand Fraction** decide which buses carry the node's demand. When you save or run, ESFEX reassigns roles from the topology (the only bus of a node or a low-voltage bus becomes *load*; a bus with generation becomes *mixed* if it takes demand and *connection* if it does not) and spreads the node demand over its load and mixed buses if the fractions do not add up to 1.
 
 ---
 

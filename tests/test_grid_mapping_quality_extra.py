@@ -560,7 +560,7 @@ def test_repair_bus_roles_empty():
         "nodes_redistributed": 0, "nodes_without_demand_bus": 0}
 
 
-def test_repair_bus_roles_supply_makes_mixed():
+def test_repair_bus_roles_supply_without_demand_is_connection():
     b = bus("bus_0", parent_node=0, voltage_kv=220.0, role="connection")
     g = Gen(fuel="coal", rated_power=100, bus="bus_0")
     # second load bus so redistribution path runs
@@ -568,9 +568,10 @@ def test_repair_bus_roles_supply_makes_mixed():
     state = make_state(buses={"bus_0": b, "bus_1": bl},
                        generators={"g": g})
     counts = Q.repair_bus_roles_and_demand(state)
-    assert b.role == "mixed"
-    assert bl.role == "load"
-    assert counts["buses_role_changed"] >= 2
+    # The 33 kV bus takes the demand; the plant bus takes none
+    assert (bl.role, bl.demand_fraction) == ("load", 1.0)
+    assert (b.role, b.demand_fraction) == ("connection", 0.0)
+    assert counts["buses_role_changed"] == 1
 
 
 def test_repair_bus_roles_lv_becomes_load_and_redistributes():

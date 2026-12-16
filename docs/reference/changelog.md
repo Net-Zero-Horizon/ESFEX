@@ -652,6 +652,16 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
 
 ### Fixed
 
+- **A bus whose generator is its only use is saved as `connection`, not
+  `mixed`.** On every save the Studio set the role of each bus it had not
+  been told about, and called every bus with a generator or battery
+  `mixed`, even without demand: a plant bus set to `connection` by a script
+  came back `mixed`, and the demand distribution offers `mixed` buses the
+  node's demand. A `connection` bus connects generators, batteries,
+  transformers or lines and takes no demand; a `mixed` bus has generation
+  and demand. Such a bus is now `mixed` only when it takes demand. The
+  models do not change: they read the role only with `demand_fraction`.
+
 - **A window on a whole unit is saved once, not once per node.** The
   interruptions calendar shows one row per unit and node, so loading a
   project spread a window on a whole generator or battery over every row
