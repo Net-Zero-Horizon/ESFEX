@@ -3829,7 +3829,8 @@ function create_day_ps_vars!(
                 gen_seg_output[(g, b)] = sv
                 for t in 1:hours
                     @constraint(model, gen_output[g, b, t] ==
-                        sum(sv[k, t] for k in 1:n_seg))
+                        sum(sv[k, t] for k in 1:n_seg),
+                        base_name = "gseg_sum_g$(g)_b$(b)_t$(t)_y$(year_idx)_d$(day_idx)")
                 end
             end
         end
@@ -3845,7 +3846,8 @@ function create_day_ps_vars!(
                 bat_seg_discharge[(bi, b)] = sv
                 for t in 1:hours
                     @constraint(model, bat_discharge[bi, b, t] ==
-                        sum(sv[k, t] for k in 1:n_seg))
+                        sum(sv[k, t] for k in 1:n_seg),
+                        base_name = "bseg_sum_bi$(bi)_b$(b)_t$(t)_y$(year_idx)_d$(day_idx)")
                 end
             end
         end
@@ -4200,10 +4202,11 @@ function add_battery_tech_day!(model::Model, input::MasterProblemInput,
                 rec("bt_cap", c, lo_frac, bt, s)
             end
         end
-        for flow in (c_, d)
+        for (flow, fname) in ((c_, "bt_charge"), (d, "bt_discharge"))
             for (c, coef) in add_storage_ramp_constraints!(model, flow,
                     P, NaN, site_value(site, btech.ramp_up),
-                    site_value(site, btech.ramp_down), tres, hours)
+                    site_value(site, btech.ramp_down), tres, hours;
+                    name = "$(fname)_$(tag)", suffix = suffix)
                 rec("bt_pow", c, coef, bt, s)
             end
         end
@@ -4523,7 +4526,8 @@ function add_day_operational_constraints!(
             expansion_max=expansion)
         add_line_capacity_constraints!(model, transmission, ps_vars, day_input;
             capacity_override=line_cap_override)
-        line_flow_cost = add_line_flow_cost!(model, transmission, ps_vars, input, hours)
+        line_flow_cost = add_line_flow_cost!(model, transmission, ps_vars, input, hours;
+            suffix = "_y$(year_idx)_d$(day_idx)")
     else
         add_demand_constraints!(model, ps_vars, day_input;
             extra_injections_fn=extra_fn)
@@ -4587,7 +4591,8 @@ function add_day_operational_constraints!(
     # Converter variable cost, flow cost of lines with a per-MW·km cost and
     # (LP-relaxed) start-ups, as the dispatch charges them
     converter_cost = add_converter_objective_terms(ps_vars, day_input)
-    startup_cost = add_day_commitment!(model, ps_vars, input, total_cap_gen, year_idx, hours)
+    startup_cost = add_day_commitment!(model, ps_vars, input, total_cap_gen, year_idx, hours;
+        suffix = "_y$(year_idx)_d$(day_idx)")
     add_to_expression!(tech_day_cost, converter_cost)
     add_to_expression!(tech_day_cost, line_flow_cost)
     add_to_expression!(tech_day_cost, startup_cost)
@@ -4606,25 +4611,28 @@ function add_day_operational_constraints!(
 end
 
 """
-    add_line_flow_cost!(model, transmission, ps_vars, input, hours) -> AffExpr
+    add_line_flow_cost!(model, transmission, ps_vars, input, hours; suffix="") -> AffExpr
 
 Unscaled cost of the flow on the lines that charge one per MWh (their
 `flow_cost`, e.g. distance × cost per MW·km of an inter-system link):
 `flow_cost × |flow|` per line and step, with `|flow|` an auxiliary variable
 above `±flow` (the objective keeps it tight). Each line pays its own cost,
-as in the dispatch (`add_line_flow_costs!`); transformers pay none.
+as in the dispatch (`add_line_flow_costs!`), with its names
+(`line_flow_abs_l{l}_t{t}{suffix}`, rows `…_pos`, `…_neg`); transformers pay
+none.
 """
 function add_line_flow_cost!(model::Model, transmission::TransmissionDC,
                              ps_vars::PowerSystemVariables,
-                             input::MasterProblemInput, hours::Int)
+                             input::MasterProblemInput, hours::Int; suffix::String = "")
     cost = AffExpr(0.0)
     for (l, c) in enumerate(line_flow_costs(transmission, input.network))
         c > 0 || continue
         for t in 1:hours
             pf = ps_vars.power_flow_by_line[l][t]
-            a = @variable(model, lower_bound = 0)
-            @constraint(model, a >= pf)
-            @constraint(model, a >= -pf)
+            nm = "line_flow_abs_l$(l)_t$(t)$(suffix)"
+            a = @variable(model, lower_bound = 0, base_name = nm)
+            @constraint(model, a >= pf, base_name = "$(nm)_pos")
+            @constraint(model, a >= -pf, base_name = "$(nm)_neg")
             add_to_expression!(cost, c, a)
         end
     end
@@ -4652,7 +4660,8 @@ function line_flow_costs(transmission::TransmissionDC, network::NetworkConfig)
 end
 
 """
-    add_day_commitment!(model, ps_vars, input, total_cap_gen, year_idx, hours) -> AffExpr
+    add_day_commitment!(model, ps_vars, input, total_cap_gen, year_idx, hours;
+                        suffix="") -> AffExpr
 
 LP-relaxed unit commitment of a representative day, when the dispatch
 commits units (`input.unit_commitment`). Each thermal (or reservoir) unit
@@ -4661,6 +4670,10 @@ with a start-up cost or a minimum power gets an online capacity `u[t]`
 
     gen_output[t] ≤ u[t],   gen_output[t] ≥ min_power × u[t],
     startup[t] ≥ u[t] − u[t−1]   (cyclic over the day)
+
+Variables `uc_online_g{g}_b{b}{suffix}[t]`, `uc_startup_g{g}_b{b}{suffix}[t]`;
+rows `uc_online_max_*`, `uc_out_max_*`, `uc_out_min_*`, `uc_startup_def_*`
+(`…_g{g}_b{b}_t{t}{suffix}`).
 
 A start of the whole unit (startup = its rated power) costs `start_up_cost`,
 so a MW started costs `start_up_cost / rated`, with `rated` the unit's
@@ -4674,7 +4687,7 @@ event, not energy. Each unit's share is kept in
 """
 function add_day_commitment!(model::Model, ps_vars::PowerSystemVariables,
                              input::MasterProblemInput, total_cap_gen::AbstractDict,
-                             year_idx::Int, hours::Int)
+                             year_idx::Int, hours::Int; suffix::String = "")
     cost = AffExpr(0.0)
     input.unit_commitment || return cost
     tres = max(1.0, input.temporal_resolution_hours)
@@ -4687,15 +4700,20 @@ function add_day_commitment!(model::Model, ps_vars::PowerSystemVariables,
                 (1.0 - gen.degradation_rate[b])^(gen.initial_age[b] + year_idx - 1)
             (rated > 0 && (suc > 0 || pmin > 0)) || continue
             cap = total_cap_gen[(g, b)]
-            u = @variable(model, [1:hours], lower_bound = 0)
-            su = @variable(model, [1:hours], lower_bound = 0)
+            u = @variable(model, [1:hours], lower_bound = 0,
+                          base_name = "uc_online_g$(g)_b$(b)$(suffix)")
+            su = @variable(model, [1:hours], lower_bound = 0,
+                           base_name = "uc_startup_g$(g)_b$(b)$(suffix)")
             unit_cost = AffExpr(0.0)
             for t in 1:hours
                 out = ps_vars.gen_output[g, b, t]
-                @constraint(model, u[t] <= cap)
-                @constraint(model, out <= u[t])
-                pmin > 0 && @constraint(model, out >= pmin * u[t])
-                @constraint(model, su[t] >= u[t] - u[t == 1 ? hours : t - 1])
+                idx = "_g$(g)_b$(b)_t$(t)$(suffix)"
+                @constraint(model, u[t] <= cap, base_name = "uc_online_max$(idx)")
+                @constraint(model, out <= u[t], base_name = "uc_out_max$(idx)")
+                pmin > 0 && @constraint(model, out >= pmin * u[t],
+                                        base_name = "uc_out_min$(idx)")
+                @constraint(model, su[t] >= u[t] - u[t == 1 ? hours : t - 1],
+                            base_name = "uc_startup_def$(idx)")
                 if suc > 0
                     add_to_expression!(cost, suc / rated / tres, su[t])
                     add_to_expression!(unit_cost, suc / rated / tres, su[t])
@@ -4878,7 +4896,8 @@ function add_tech_curve_segments!(model::Model, input::MasterProblemInput,
     sv = @variable(model, [k=1:n_seg, ts=1:length(avails)], lower_bound = 0,
                    base_name = "tech_seg_t$(tc)_n$(site.node)$(suffix)")
     for ts in eachindex(avails)
-        @constraint(model, site_var(tech_output, tc, s, ts) == sum(sv[k, ts] for k in 1:n_seg))
+        @constraint(model, site_var(tech_output, tc, s, ts) == sum(sv[k, ts] for k in 1:n_seg),
+                    base_name = "tech_seg_sum_t$(tc)_n$(site.node)_ts$(ts)$(suffix)")
         for k in 1:n_seg
             cname = "tech_seg_cap_t$(tc)_n$(site.node)_k$(k)_ts$(ts)"
             coef = segs[k].fraction * avails[ts]
@@ -5639,8 +5658,10 @@ function add_tsam_periods_validation!(
                 u = @variable(model, lower_bound = 0, base_name = "soc_intra_max$(tag)")
                 l = @variable(model, upper_bound = 0, base_name = "soc_intra_min$(tag)")
                 for t in 2:(hours + 1)
-                    @constraint(model, ps_vars.bat_soc[b, n, t] - st.s0[k] <= u)
-                    @constraint(model, ps_vars.bat_soc[b, n, t] - st.s0[k] >= l)
+                    @constraint(model, ps_vars.bat_soc[b, n, t] - st.s0[k] <= u,
+                                base_name = "soc_intra_hi$(tag)_t$(t - 1)")
+                    @constraint(model, ps_vars.bat_soc[b, n, t] - st.s0[k] >= l,
+                                base_name = "soc_intra_lo$(tag)_t$(t - 1)")
                 end
                 st.u[k] = 1.0 * u
                 st.l[k] = 1.0 * l
@@ -5655,8 +5676,8 @@ function add_tsam_periods_validation!(
                 l = @variable(model, upper_bound = 0, base_name = "reslvl_intra_min$(tag)")
                 for t in 2:(hours + 1)
                     rel = ps_vars.reservoir_level[g, n, t] - keep^(t - 1) * st.s0[k]
-                    @constraint(model, rel <= u)
-                    @constraint(model, rel >= l)
+                    @constraint(model, rel <= u, base_name = "reslvl_intra_hi$(tag)_t$(t - 1)")
+                    @constraint(model, rel >= l, base_name = "reslvl_intra_lo$(tag)_t$(t - 1)")
                 end
                 st.u[k] = 1.0 * u
                 st.l[k] = 1.0 * l

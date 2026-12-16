@@ -272,17 +272,22 @@ function add_master_fuel_day!(model::Model, ps_vars::PowerSystemVariables,
             rated = _elz_value(ec.rated_power, b)
             can_build = _elz_value(ec.invest_max_power, b) > 0
             cap = can_build ? rated + built((:electrolyzer, string(e), b)) : rated
+            # The dispatch's names (add_electrolyzer_dispatch_constraints!)
+            sfx = e == 1 ? "" : "_e$(e)"
             for t in 1:hours
-                @constraint(model, P[e, b, t] <= cap)
+                @constraint(model, P[e, b, t] <= cap,
+                            base_name = "electrolyzer_max$(sfx)_b$(b)_t$(t)")
             end
             (rated > 0 || can_build) || continue
             up = _elz_value(ec.ramp_up, b)
             down = _elz_value(ec.ramp_down, b)
             for t in 2:hours
                 up > 0 && @constraint(model,
-                    P[e, b, t] - P[e, b, t-1] <= min(1.0, up * tres) * cap)
+                    P[e, b, t] - P[e, b, t-1] <= min(1.0, up * tres) * cap,
+                    base_name = "electrolyzer_ramp_up$(sfx)_b$(b)_t$(t)")
                 down > 0 && @constraint(model,
-                    P[e, b, t-1] - P[e, b, t] <= min(1.0, down * tres) * cap)
+                    P[e, b, t-1] - P[e, b, t] <= min(1.0, down * tres) * cap,
+                    base_name = "electrolyzer_ramp_down$(sfx)_b$(b)_t$(t)")
             end
             vc = _elz_value(ec.variable_cost, b)
             b <= length(ec.eff_at_rated) && (vc += ec.water_cost * electrolyzer_h2_per_mwh(ec, b))

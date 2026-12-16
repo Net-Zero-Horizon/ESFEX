@@ -808,7 +808,7 @@ Each group holds three compound datasets (one row per record; strings are UTF-8)
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `family` | str | Family id (`re_target`, `budget`, `curtailment_cap`, `adequacy`, `co2_budget`, `tech_build_limit`, `tech_capacity`, `unnamed`, `user:<name>`, …; see the [Constraint Catalog](constraint-catalog.md#families-in-the-binding-report)) |
+| `family` | str | Family id (`re_target`, `budget`, `curtailment_cap`, `adequacy`, `co2_budget`, `tech_build_limit`, `tech_capacity`, `power_balance`, `line_capacity`, `user:<name>`, …; see the [Constraint Catalog](constraint-catalog.md#families-in-the-binding-report)) |
 | `label` | str | Readable name ("RE target", "Annual budget (investment)", …) |
 | `code` | str | The [Constraint Catalog](constraint-catalog.md) family code (`RE-2`, `BUD-1`, …; empty when none) |
 | `kind` | str | `policy`, `build_limit`, `operation`, `structural` (definitions and dynamics, always tight) or `other` |
