@@ -4,7 +4,8 @@
 folder) as an ESFEX project (``.esfexp``) and returns what it imported:
 the elements created, the carriers' ESFEX type and fuel, every element
 left out or translated with a difference (by name, with a reason code),
-the ESFEX settings it wrote and the options it used.
+the ESFEX settings it wrote and the options it used; :func:`load_network`
+reads the network once for both (``network=``).
 :func:`import_osemosys` does the same for an OSeMOSYS model (a MathProg
 data file, a CSV folder or an Excel workbook, read by otoole).
 
@@ -42,11 +43,12 @@ from esfex.io.pypsa_import import (
     PypsaInspection,
     import_pypsa,
     inspect_pypsa,
+    load_network,
     load_options,
 )
 
 __all__ = ["ImportNote", "OsemosysImportError", "OsemosysImportOptions",
            "OsemosysImportReport", "OsemosysInspection", "PypsaImportError",
            "PypsaImportOptions", "PypsaImportReport", "PypsaInspection", "import_osemosys",
-           "import_pypsa", "inspect_osemosys", "inspect_pypsa", "load_options",
-           "load_osemosys_options"]
+           "import_pypsa", "inspect_osemosys", "inspect_pypsa", "load_network",
+           "load_options", "load_osemosys_options"]
