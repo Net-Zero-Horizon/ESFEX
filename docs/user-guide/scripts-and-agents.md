@@ -10,7 +10,7 @@ Everything a study needs can be done from the command line, without the Studio o
 | `esfex info --json` | `esfex.info/1` | ESFEX, Python and Julia versions, solvers installed and licensed, data assets, paths |
 | `esfex grid <step> --json` | `esfex.grid-<step>/1` | A system built from open grid data: the fetch, the network, the demand forecast, the availability profiles (see [below](#building-a-system-esfex-grid)) |
 
-The same functions are available from Python in `esfex.api` (no Qt; importing it does not start Julia):
+An agent can also reach them through an [MCP server](#the-mcp-server-esfex-mcp) (`esfex mcp`), as tools that return the same documents. The same functions are available from Python in `esfex.api` (no Qt; importing it does not start Julia):
 
 ```python
 from esfex.api import validate_case, summary, system_info
@@ -217,6 +217,74 @@ The run logged 9 warnings in 7 kinds:
 
 and writes the groups to [`/diagnostics/warnings`](../reference/hdf5-output-schema.md#diagnosticswarnings) in the results file, also when the run fails. From Python, `Orchestrator.warnings_summary` holds them after `run()`. `esfex run` counts the configuration load's warnings too. Text that Julia or a solver prints directly (the solver log, `println`) is not a log record and is not collected.
 
+## The MCP Server: `esfex mcp`
+
+`esfex mcp` serves the commands above to an AI agent over the [Model Context Protocol](https://modelcontextprotocol.io) (stdio): the agent's client starts it and calls its tools, and each tool returns the document of its `--json` command, with the same schema, fields and error codes. It needs the `mcp` package:
+
+```bash
+pip install "esfex[mcp]"
+```
+
+Register it with the client, giving the folders it may use. For Claude Code:
+
+```bash
+claude mcp add esfex -- esfex mcp --root /path/to/study
+```
+
+For a client configured with a JSON file (Claude Desktop, IDEs):
+
+```json
+{
+  "mcpServers": {
+    "esfex": {"command": "esfex", "args": ["mcp", "--root", "/path/to/study"]}
+  }
+}
+```
+
+### Tools
+
+| Tool | Command | Returns |
+|------|---------|---------|
+| `info` | `esfex info --json [--probe]` | `esfex.info/1` |
+| `validate` | `esfex validate -c CASE --json` | `esfex.validate/1` |
+| `summary` | `esfex summary RESULTS --json [--year] [--section]` | `esfex.summary/1` |
+| `pypsa_inspect` | `esfex import pypsa NETWORK --inspect --json` | `esfex.import-pypsa/1` |
+| `grid_export` | `esfex grid export --json` | `esfex.grid-export/1` |
+| `run` | `esfex run -c CASE --json` and its options | a job (`esfex.job/1`) |
+| `grid_fetch`, `grid_build`, `grid_demand`, `grid_availability` | `esfex grid <step> --json` and its options | a job |
+| `pypsa_import` | `esfex import pypsa NETWORK -o PROJECT --json`; `options` is the dict of `--options` | a job |
+| `job_status` | | `esfex.job/1`: the job's state and, once it ended, the command's document in `result` |
+| `list_jobs` | | `esfex.jobs/1`: the jobs, newest first |
+| `cancel_job` | | `esfex.job/1` |
+
+The arguments are the command's options (`years`, `mode`, `solver`, `output`, `dry_run`, `resume`, ... for `run`); one left out keeps the command's default. The tools that only read are marked read-only for the client.
+
+### Jobs
+
+A run, a Grid Builder step that downloads or builds, and a PyPSA import can take minutes to hours, longer than a client waits for one tool call. Their tool starts the command in its own process and returns at once with the job:
+
+```json
+{
+  "schema": "esfex.job/1",
+  "ok": true,
+  "errors": [],
+  "job": {
+    "id": "run-20261216-193259-63ef", "kind": "run",
+    "command": "esfex run -c /study/island.yaml --json -y 1", "state": "running",
+    "started": "2026-12-16T10:32:59+00:00", "finished": null, "elapsed_s": 12.0,
+    "returncode": null, "result": null, "log_tail": ["..."],
+    "log_file": "/study/.esfex-mcp/jobs/run-20261216-193259-63ef/log.txt",
+    "result_file": "/study/.esfex-mcp/jobs/run-20261216-193259-63ef/result.json"
+  }
+}
+```
+
+`job_status` gives the same with the log's last lines (`log_lines`, default 30). `state` is `running`, `finished` (the command printed its document: read `result.ok` and `result.status`), `failed` (it ended without one: a crash, a kill, a usage error; `log_tail` says why) or `cancelled`. Each job keeps its files in `.esfex-mcp/jobs/<id>/` of the first root: `job.json`, `result.json` (the document) and `log.txt` (stderr: progress, log lines, the solver). A job runs in its own session, so it goes on when the client closes the server, and a server started later lists it. `cancel_job` asks the process to end and kills it after 10 s; a myopic run stopped that way can go on with `run(resume=True)`.
+
+### Paths
+
+The server reads and writes only under its roots: the `--root` folders, or the folder it starts in. A relative path starts at the first root, where a run writes `results/` by default. Any other path is refused with error `path_outside_root` (its `key` names the argument). The rule covers the paths the tools receive, not the files a case refers to: `validate` reports a data file outside the case's folder (`path_outside_case`). The client's MCP "roots" are not used: the 2026-07-28 specification deprecates them in favour of server configuration.
+
 ## A Typical Agent Loop
 
 ```bash
@@ -227,6 +295,8 @@ esfex summary "$(jq -r .output_file run.json)" --section costs,re,shedding,warni
 ```
 
 Read `checks` and `warnings` before trusting the numbers, and `binding` to see what constrained the plan (an RE target, a budget, a build limit).
+
+Through the MCP server the loop is the same: `info`, `validate`, `run` (a job: `job_status` until `state` is not `running`), then `summary` of `result.output_file`.
 
 A myopic run that stopped before the end (killed, a crash, a lost licence, a time limit: `status` other than `complete` and `output_file` set) need not start over:
 

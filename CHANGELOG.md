@@ -11,6 +11,20 @@ Per-release notes are also published on the
 
 ### Added
 
+- **An MCP server for AI agents: `esfex mcp`.** An agent's client (Claude
+  Code, Claude Desktop, an IDE) starts it over stdio and calls the `--json`
+  commands as tools: `info`, `validate`, `summary`, `run`, the Grid
+  Builder's steps and the PyPSA importer, each returning the command's
+  document with the same schema and error codes. Runs, the Grid Builder's
+  fetch, build, demand and availability steps and PyPSA imports are jobs:
+  the tool returns at once, `job_status` gives the state, the log's last
+  lines and the document when the job ends, `cancel_job` stops it; a job
+  keeps its files in `.esfex-mcp/jobs/` and outlives the server. The server
+  reads and writes only under its `--root` folders (default: the folder it
+  starts in) and starts neither Julia nor Qt itself. Needs
+  `pip install "esfex[mcp]"` (the official MCP SDK, `mcp>=2.3`); see "Using
+  ESFEX from Scripts and Agents", "The MCP Server".
+
 - **A wind farm's observed capacity factor corrects its weather profile.**
   Reanalysis wind misses the speed-up on the ridges and capes where wind
   farms stand, and gave real farms 4-8 % against about 30 % produced. The

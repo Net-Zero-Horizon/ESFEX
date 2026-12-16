@@ -19,10 +19,11 @@ All commands are accessed through the `esfex` entry point, built with [Typer](ht
 | `esfex remove-solver` | Remove an optional solver installed with `add-solver` |
 | `esfex list-solvers` | Show which solvers ESFEX can use |
 | `esfex plugin` | Manage plugins (list, install, trust, uninstall, enable, disable) |
+| `esfex mcp` | Serve ESFEX to AI agents over MCP: the `--json` commands as tools, runs as jobs |
 | `esfex train-demand-model` | Train the demand-estimation ML model |
 | `esfex build-demand-dataset` | Download and consolidate hourly demand data |
 
-`run`, `validate`, `summary`, `info`, the `grid` commands and `import pypsa` take `--json` to print one JSON object for scripts and agents instead of text; see [Using ESFEX from Scripts and Agents](scripts-and-agents.md).
+`run`, `validate`, `summary`, `info`, the `grid` commands and `import pypsa` take `--json` to print one JSON object for scripts and agents instead of text; see [Using ESFEX from Scripts and Agents](scripts-and-agents.md). `esfex mcp` offers the same commands to an agent as MCP tools.
 
 `pip install esfex` also creates `esfex-studio`, a launcher equivalent to `esfex studio` with no options. On Windows it opens the Studio without a console window.
 
@@ -504,6 +505,24 @@ esfex import pypsa NETWORK -o PROJECT.esfexp [--options FILE] [--system NAME] [-
 | `--json` | One JSON object (schema `esfex.import-pypsa/1`) |
 
 Exit code 0 when the project was written (or the network inspected), 1 when it could not be (the message says why).
+
+
+---
+
+
+## `esfex mcp`
+
+Serves ESFEX to an AI agent over the [Model Context Protocol](https://modelcontextprotocol.io) on stdin/stdout: the MCP client (Claude Code, Claude Desktop, an IDE) starts it and calls its tools, the `--json` commands. Runs and the Grid Builder's long steps are jobs. Needs `pip install "esfex[mcp]"`; see [The MCP Server](scripts-and-agents.md#the-mcp-server-esfex-mcp).
+
+```bash
+esfex mcp [--root DIR ...]
+```
+
+| Option | Description |
+|---|---|
+| `--root` | A folder the server may read and write (repeatable). Default: the folder it starts in. Relative paths start at the first, where the jobs are kept (`.esfex-mcp/jobs/`) |
+
+Without the `mcp` package it prints how to install it and exits with code 1.
 
 
 ---

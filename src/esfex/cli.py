@@ -1280,6 +1280,32 @@ def _show_config_summary(cfg):
     console.print(table)
 
 
+@app.command("mcp")
+def mcp_server(
+    root: Optional[list[Path]] = typer.Option(
+        None, "--root",
+        help="A folder the server may read and write (repeatable; default: the current "
+             "folder). Relative paths start at the first one, where the jobs are kept",
+        exists=True, file_okay=False, dir_okay=True,
+    ),
+):
+    """
+    Serve ESFEX to AI agents over MCP (stdio): the --json commands as tools,
+    runs and Grid Builder steps as jobs. Needs pip install "esfex[mcp]".
+    """
+    import importlib.util
+
+    if importlib.util.find_spec("mcp") is None:
+        from esfex.mcp_server import MISSING_MCP
+
+        typer.echo(MISSING_MCP, err=True)
+        raise typer.Exit(code=1)
+    from esfex.mcp_server.paths import Roots
+    from esfex.mcp_server.server import serve
+
+    serve(Roots(root or [Path.cwd()]))
+
+
 # ── Grid Builder sub-commands ─────────────────────────────────────────
 
 grid_app = typer.Typer(
