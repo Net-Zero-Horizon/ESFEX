@@ -286,6 +286,7 @@ def test_reading_a_model_does_not_flood_the_log(tmp_path, caplog):
 
     src = _write(tmp_path / "m.txt", *_two_nodes())
     with caplog.at_level(logging.DEBUG):
+        caplog.clear()                      # only what reading the model logs
         logging.getLogger().info("before")
         read_model(src)
         logging.getLogger().info("after")
