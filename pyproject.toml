@@ -114,6 +114,11 @@ dev = [
     "black>=23.0.0",
     "ruff>=0.1.0",
     "mypy>=1.0.0",
+    "mcp>=2.3",
+]
+# The MCP server for AI agents (esfex mcp)
+mcp = [
+    "mcp>=2.3",
 ]
 
 [project.scripts]

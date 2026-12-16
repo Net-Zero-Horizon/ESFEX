@@ -26,7 +26,7 @@ Install the package from PyPI:
 pip install esfex
 ```
 
-All runtime functionality ships as **core dependencies**; there are no feature extras to choose. The core dependencies include:
+All runtime functionality ships as **core dependencies**. The one extra is `mcp`, for the [MCP server](../user-guide/scripts-and-agents.md#the-mcp-server-esfex-mcp) that AI agents use (`pip install "esfex[mcp]"`). The core dependencies include:
 
 | Package | Purpose |
 |---------|---------|
@@ -90,6 +90,7 @@ The `dev` extras include:
 | black >= 23.0 | Code formatting |
 | ruff >= 0.1 | Fast linting |
 | mypy >= 1.0 | Static type checking |
+| mcp >= 2.3 | The MCP server's tests (also the `mcp` extra) |
 
 ### Running Tests
 
