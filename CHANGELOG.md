@@ -670,6 +670,16 @@ Per-release notes are also published on the
 
 ### Fixed
 
+- **The test process no longer crashes when it ends, and CI lets it end
+  normally.** Forms built without a parent outlived their tests, kept
+  alive by their model's signals, and PySide deleted them only when Python
+  shut down; with PySide6 6.12 that deletion crashed the process after the
+  test summary (exit code 139 on every CI runner since November, with
+  every test passed), and CI ended the process early to get past it.
+  `tests/conftest.py` now deletes the widgets a test opens after the test,
+  and the remaining ones at the end of the session (testing guide, "Pytest
+  Fixtures"). The Studio closes cleanly: its forms belong to its window.
+
 - **Every row of the master and the dispatch has a name, so the master's
   binding report says which kind of row binds.** The power balance, the
   line capacities, the line losses, the limits of the existing generators,
