@@ -1,4 +1,4 @@
-"""The window of File > Import OSeMOSYS Model.
+"""The window of File > Import from Another Tool, OSeMOSYS model.
 
 It shows what the model holds and puts every friction point between
 OSeMOSYS and ESFEX in front of the user as a choice, filled with the

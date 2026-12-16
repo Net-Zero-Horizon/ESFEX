@@ -23,8 +23,7 @@
     "export_as": "Exportar Como...",
     "export_project": "Exportar Proyecto...",
     "import_project": "Importar Proyecto...",
-    "import_pypsa": "Importar red PyPSA...",
-    "import_osemosys": "Importar modelo OSeMOSYS...",
+    "import_external": "Importar de otra herramienta...",
     "load_results": "Cargar Resultados…",
     "preferences": "Preferencias...",
     "workflows": "&Flujos de Trabajo",
@@ -5362,6 +5361,15 @@
     "system": "Según el sistema",
     "on": "Sí",
     "off": "No"
+  },
+  "external_import": {
+    "title": "Importar de otra herramienta",
+    "tool": "Herramienta",
+    "tool_pypsa": "Red PyPSA",
+    "tool_osemosys": "Modelo OSeMOSYS",
+    "model": "Modelo",
+    "model_tip": "El archivo del modelo; para una carpeta de archivos CSV, elija uno de ellos.",
+    "next": "Siguiente"
   },
   "pypsa_import": {
     "title": "Importar red PyPSA",

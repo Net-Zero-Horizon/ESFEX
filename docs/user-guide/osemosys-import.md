@@ -6,7 +6,7 @@ Where the two models differ and more than one translation is reasonable (the *fr
 
 | Where | How |
 |---|---|
-| Studio | **File → Import OSeMOSYS Model...** |
+| Studio | **File → Import from Another Tool...**, tool *OSeMOSYS model* |
 | Command line | `esfex import osemosys MODEL -o PROJECT.esfexp [--options FILE]` |
 | Python | `esfex.api.importers.import_osemosys(source, dest, options=...)` |
 
@@ -52,7 +52,9 @@ Run the project with as many years as it holds: the import ends with the command
 
 ## The Import Window
 
-The window reads the model and shows what it holds: regions, years, timeslices and how their hours are found, the electricity nodes, and the technologies of other sectors. If otoole cannot read the model with OSeMOSYS's standard parameter list, the window asks for the model's own otoole configuration. Each friction point is then a field, grouped in tabs, filled with its starting value. **Preview** translates the model without writing anything and shows the report; **Import** writes the project, after which ESFEX can open it.
+**File → Import from Another Tool...** asks first for the tool (*OSeMOSYS model*) and the model's file; for a CSV folder, pick one of its files. **Next** reads the model and opens the import window.
+
+The window shows what it holds: regions, years, timeslices and how their hours are found, the electricity nodes, and the technologies of other sectors. If otoole cannot read the model with OSeMOSYS's standard parameter list, the window asks for the model's own otoole configuration. Each friction point is then a field, grouped in tabs, filled with its starting value. **Preview** translates the model without writing anything and shows the report; **Import** writes the project, after which ESFEX can open it.
 
 The starting values follow the model where it gives one (its electricity fuels, its units, its discount rate, its CO2 cap and target, its links) and ESFEX's own defaults for a new system otherwise.
 

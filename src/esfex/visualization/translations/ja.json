@@ -23,8 +23,7 @@
     "export_as": "名前を付けてエクスポート...",
     "export_project": "プロジェクトをエクスポート...",
     "import_project": "プロジェクトをインポート...",
-    "import_pypsa": "PyPSA ネットワークをインポート...",
-    "import_osemosys": "OSeMOSYSモデルをインポート...",
+    "import_external": "他のツールからインポート...",
     "load_results": "結果を読み込み…",
     "preferences": "環境設定...",
     "workflows": "&ワークフロー",
@@ -5362,6 +5361,15 @@
     "system": "システムに従う",
     "on": "はい",
     "off": "いいえ"
+  },
+  "external_import": {
+    "title": "他のツールからインポート",
+    "tool": "ツール",
+    "tool_pypsa": "PyPSA ネットワーク",
+    "tool_osemosys": "OSeMOSYS モデル",
+    "model": "モデル",
+    "model_tip": "モデルのファイル。CSV ファイルのフォルダーの場合は、その中の1つを選びます。",
+    "next": "次へ"
   },
   "pypsa_import": {
     "title": "PyPSA ネットワークのインポート",

@@ -21,8 +21,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
   `mcp>=2.3`); see "Using ESFEX from Scripts and Agents", "The MCP
   Server".
 
-- **OSeMOSYS models import as ESFEX projects (File → Import OSeMOSYS
-  Model..., `esfex import osemosys`, `esfex.api.importers`).** otoole,
+- **OSeMOSYS models import as ESFEX projects (File → Import from Another
+  Tool..., `esfex import osemosys`, `esfex.api.importers`).** otoole,
   OSeMOSYS's own reader, reads a MathProg data file, a CSV folder or an
   Excel workbook (with OSeMOSYS's standard parameter list or the model's
   own), and its electricity part is translated by one rule per element:
@@ -59,29 +59,29 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
   scale was fitted where reanalysis overestimates the output. Needs the
   `open_meteo` or `nasa_power` source.
 
-- **PyPSA networks import as ESFEX projects (File → Import PyPSA
-  Network..., `esfex import pypsa`, `esfex.api.importers`).** A netCDF,
-  HDF5 or CSV-folder network becomes an `.esfexp` project: each electric
-  bus a node, loads its demand, generators units with their availability
-  and, where PyPSA may extend them, candidate technologies of the master;
+- **PyPSA networks import as ESFEX projects (File → Import from Another
+  Tool..., `esfex import pypsa`, `esfex.api.importers`).** A netCDF, HDF5
+  or CSV-folder network becomes an `.esfexp` project: each electric bus a
+  node, loads its demand, generators units with their availability and,
+  where PyPSA may extend them, candidate technologies of the master;
   storage units batteries or reservoirs, a store with its charging and
-  discharging links a battery, lines and transformers with their
-  impedance on ESFEX's base, AC/DC links converters and HVDC links a DC
-  line between two converters, and the CO2 limit the CO2 budget. PyPSA's
-  periodic costs become the overnight costs whose annuity equals them.
-  Where the two models differ and more than one translation is reasonable
-  (27 friction points: the non-fuel O&M, the CO2 price, the discount rate,
-  lifetimes, ESFEX's policies, the time step, the investment period or
-  scenario, the carriers' type and fuel, installed capacity, ages,
-  unlimited bounds, unit commitment, pumped hydro, depth of discharge,
-  losses, line rating, investment zones) the choice is the user's: the
-  import window shows each one with a starting value from the network or
-  ESFEX's defaults, the command reads them from `--options FILE`, and
-  `--inspect` says what a network holds and which points concern it.
-  The report names every element not imported or translated with a
-  difference, with a reason code, and every setting written (user guide,
-  "Importing a PyPSA Network"). `h5netcdf` joins the dependencies: once
-  h5py is loaded, the netCDF4 library cannot open a file.
+  discharging links a battery, lines and transformers with their impedance
+  on ESFEX's base, AC/DC links converters and HVDC links a DC line between
+  two converters, and the CO2 limit the CO2 budget. PyPSA's periodic costs
+  become the overnight costs whose annuity equals them. Where the two
+  models differ and more than one translation is reasonable (27 friction
+  points: the non-fuel O&M, the CO2 price, the discount rate, lifetimes,
+  ESFEX's policies, the time step, the investment period or scenario, the
+  carriers' type and fuel, installed capacity, ages, unlimited bounds,
+  unit commitment, pumped hydro, depth of discharge, losses, line rating,
+  investment zones) the choice is the user's: the import window shows each
+  one with a starting value from the network or ESFEX's defaults, the
+  command reads them from `--options FILE`, and `--inspect` says what a
+  network holds and which points concern it. The report names every
+  element not imported or translated with a difference, with a reason
+  code, and every setting written (user guide, "Importing a PyPSA
+  Network"). `h5netcdf` joins the dependencies: once h5py is loaded, the
+  netCDF4 library cannot open a file.
 
 - **`non_fuel_om_adder` (per system, default `true`) switches off the
   non-fuel O&M the loader adds to gas, fuel oil, diesel and biomass
