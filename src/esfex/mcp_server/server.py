@@ -52,6 +52,10 @@ _WEB_JOB = ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldH
 
 Path_ = Annotated[str, Field(description="A path, relative to the server's first root")]
 
+# The OSeMOSYS import options that name a file: under the roots, as every path
+_OSEMOSYS_FILE_OPTIONS = ("config", "hour_map", "demand_profiles", "availability_profiles",
+                          "coordinates")
+
 
 def _job_doc(ok: bool, errors: Optional[list] = None, **data) -> dict:
     return envelope("job", ok, errors=errors, **data)
@@ -147,6 +151,25 @@ def build_server(roots: Roots) -> MCPServer:
                                                 "--inspect", "--json"])
         except PathOutsideRootError as exc:
             return refused("import-pypsa", exc)
+
+    @server.tool(annotations=_READ)
+    async def osemosys_inspect(
+        source: Annotated[str, Field(description="OSeMOSYS model: a MathProg data file, a CSV "
+                                                 "folder or an Excel workbook")],
+        otoole_config: Annotated[Optional[str], Field(
+            description="otoole's parameter list of the model (default: OSeMOSYS's "
+                        "standard one)")] = None,
+    ) -> dict[str, Any]:
+        """What an OSeMOSYS model holds, the friction points that concern it and its
+        starting import options, to edit and pass to osemosys_import (schema
+        esfex.import-osemosys/1)."""
+        try:
+            args = ["import", "osemosys", path(source, "source"), "--inspect", "--json"]
+            if otoole_config is not None:
+                args += ["--otoole-config", path(otoole_config, "otoole_config")]
+        except PathOutsideRootError as exc:
+            return refused("import-osemosys", exc)
+        return await quick("import-osemosys", args)
 
     @server.tool(annotations=_JOB)
     async def grid_export(
@@ -359,6 +382,37 @@ def build_server(roots: Roots) -> MCPServer:
         if system is not None:
             args += ["-s", system]
         return start("import-pypsa", args, files)
+
+    @server.tool(annotations=_JOB)
+    async def osemosys_import(
+        source: Annotated[str, Field(description="OSeMOSYS model: a MathProg data file, a CSV "
+                                                 "folder or an Excel workbook")],
+        out: Annotated[str, Field(description="The .esfexp project to write")],
+        options: Annotated[Optional[dict[str, Any]], Field(
+            description="Import options, one per friction point (the \"options\" of "
+                        "osemosys_inspect; a key left out keeps its starting value)")] = None,
+        system: Annotated[Optional[str], Field(
+            description="Name of the project's system when all regions are one")] = None,
+    ) -> dict[str, Any]:
+        """Import an OSeMOSYS model's electricity system as an ESFEX project, as a job:
+        its document lists every element left out or approximated and the --years to run
+        it with (esfex.import-osemosys/1)."""
+        try:
+            args = ["import", "osemosys", path(source, "source"), "-o", path(out, "out"),
+                    "--json"]
+            options = dict(options) if options is not None else None
+            for key in _OSEMOSYS_FILE_OPTIONS:
+                if options and options.get(key):
+                    options[key] = path(options[key], key)
+        except PathOutsideRootError as exc:
+            return _job_doc(False, errors=[exc.error], job=None)
+        files = None
+        if options is not None:
+            files = {"options.json": json.dumps(options)}
+            args += ["--options", "{job}/options.json"]
+        if system is not None:
+            args += ["-s", system]
+        return start("import-osemosys", args, files)
 
     @server.tool(annotations=_READ)
     async def job_status(

@@ -400,8 +400,8 @@ class _ProjectImportWorker(QThread):
 
 
 class _PypsaWorker(QThread):
-    """Run one step of a PyPSA import off the GUI thread: reading and
-    inspecting the network, a preview or the import itself."""
+    """Run one step of an import (PyPSA, OSeMOSYS) off the GUI thread:
+    reading and inspecting the model, a preview or the import itself."""
 
     done = Signal(object)
     failed = Signal(str)
@@ -412,10 +412,10 @@ class _PypsaWorker(QThread):
 
     def run(self):
         try:
-            from esfex.api.importers import PypsaImportError
+            from esfex.api.importers import OsemosysImportError, PypsaImportError
             try:
                 self.done.emit(self._fn())
-            except PypsaImportError as exc:
+            except (PypsaImportError, OsemosysImportError) as exc:
                 self.failed.emit(f"{exc.message}\n{exc.fix}".strip())
         except Exception as exc:
             self.failed.emit(f"{type(exc).__name__}: {exc}")
@@ -1956,6 +1956,10 @@ class MainWindow(QMainWindow):
         self._act_import_pypsa.triggered.connect(self._on_import_pypsa)
         file_menu.addAction(self._act_import_pypsa)
 
+        self._act_import_osemosys = QAction(tr("menu.import_osemosys"), self)
+        self._act_import_osemosys.triggered.connect(self._on_import_osemosys)
+        file_menu.addAction(self._act_import_osemosys)
+
         file_menu.addSeparator()
 
         self._act_save = QAction(tr("menu.save"), self)
@@ -2114,6 +2118,7 @@ class MainWindow(QMainWindow):
         self._act_import_geo.setText(tr("menu.import_geo"))
         self._act_import_project.setText(tr("menu.import_project"))
         self._act_import_pypsa.setText(tr("menu.import_pypsa"))
+        self._act_import_osemosys.setText(tr("menu.import_osemosys"))
         self._act_save.setText(tr("menu.save"))
         self._act_export.setText(tr("menu.export_as"))
         self._act_export_project.setText(tr("menu.export_project"))
@@ -3705,6 +3710,112 @@ class MainWindow(QMainWindow):
         box.setWindowTitle(tr("menu.import_pypsa"))
         box.setText(tr("messages.import_pypsa_done", path=rep.dest,
                        skipped=len(rep.not_imported), approx=len(rep.approximated)))
+        box.setDetailedText(report_text(rep))
+        box.setStandardButtons(QMessageBox.StandardButton.Open
+                               | QMessageBox.StandardButton.Close)
+        if box.exec() == QMessageBox.StandardButton.Open:
+            self._open_project_bundle(rep.dest)
+
+    def _on_import_osemosys(self):
+        """Read an OSeMOSYS model (a MathProg data file, an Excel workbook or
+        a CSV folder, picked by one of its files), let the user decide each
+        friction point in the import window, write the ``.esfexp`` project
+        and open it. A model otoole cannot read with OSeMOSYS's standard
+        parameter list is read again with the one the user picks."""
+        from PySide6.QtWidgets import QDialog, QFileDialog
+
+        from esfex.api.importers import (
+            OsemosysImportError,
+            import_osemosys,
+            inspect_osemosys,
+        )
+        from esfex.io.osemosys_import import read_model
+        from esfex.visualization.data.project_bundle import PROJECT_SUFFIX
+        from esfex.visualization.panels.osemosys_import_dialog import (
+            OsemosysImportDialog,
+            report_text,
+        )
+
+        if self._modified:
+            ret = QMessageBox.question(
+                self, tr("messages.unsaved_title"), tr("messages.unsaved_open_other"),
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+            if ret != QMessageBox.Yes:
+                return
+        src, _ = QFileDialog.getOpenFileName(
+            self, tr("menu.import_osemosys"), "", tr("messages.filter_osemosys"))
+        if not src:
+            return
+        if Path(src).suffix.lower() == ".csv":
+            src = str(Path(src).parent)
+        title = tr("messages.importing_osemosys_title")
+        config = None
+        while True:
+            def read(config=config):
+                data = read_model(src, config)
+                opts = {"config": config} if config else None
+                return data, inspect_osemosys(src, options=opts, data=data).to_dict()
+
+            out = self._run_pypsa_step(read, title,
+                                       tr("messages.reading_osemosys_msg", path=Path(src).name))
+            if "result" in out:
+                break
+            ret = QMessageBox.question(
+                self, tr("common.error"),
+                tr("messages.import_osemosys_config", e=out.get("error", "")),
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes)
+            if ret != QMessageBox.Yes:
+                return
+            config, _ = QFileDialog.getOpenFileName(
+                self, tr("messages.osemosys_config_title"), str(Path(src).parent),
+                tr("osemosys_import.filter_yaml"))
+            if not config:
+                return
+        data, inspection = out["result"]
+        base = Path(src).parent / Path(src).stem if Path(src).is_file() else Path(src)
+        dlg = OsemosysImportDialog(inspection, src, str(base.with_suffix(PROJECT_SUFFIX)), self)
+
+        def preview():
+            try:
+                opt = dlg.options()
+            except OsemosysImportError as exc:
+                dlg.set_preview(exc.message)
+                return
+            dlg.set_busy(True)
+            res = self._run_pypsa_step(
+                lambda: import_osemosys(src, options=opt, system=dlg.system_name(),
+                                        data=data, dry_run=True),
+                title, tr("messages.importing_osemosys_msg", path=Path(src).name))
+            dlg.set_busy(False)
+            dlg.set_preview(report_text(res["result"]) if "result" in res
+                            else res.get("error", ""))
+
+        dlg.preview_requested.connect(preview)
+        while True:
+            if dlg.exec() != QDialog.DialogCode.Accepted:
+                return
+            try:
+                opt = dlg.options()
+            except OsemosysImportError as exc:
+                QMessageBox.warning(self, tr("menu.import_osemosys"), exc.message)
+                continue
+            break
+        dest = dlg.destination()
+        out = self._run_pypsa_step(
+            lambda: import_osemosys(src, dest, options=opt, system=dlg.system_name(),
+                                    data=data),
+            title, tr("messages.importing_osemosys_msg", path=Path(src).name))
+        if "result" not in out:
+            QMessageBox.critical(self, tr("common.error"),
+                                 tr("messages.import_osemosys_error", e=out.get("error", "")))
+            return
+        rep = out["result"]
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Information)
+        box.setWindowTitle(tr("menu.import_osemosys"))
+        box.setText(tr("messages.import_osemosys_done", path=rep.dest,
+                       skipped=len(rep.not_imported), approx=len(rep.approximated),
+                       years=rep.years[1] - rep.years[0] + 1))
         box.setDetailedText(report_text(rep))
         box.setStandardButtons(QMessageBox.StandardButton.Open
                                | QMessageBox.StandardButton.Close)

@@ -1680,6 +1680,113 @@ def import_pypsa_cmd(
         console.print(f"  {d['key']} = {d['value']}", markup=False, highlight=False)
 
 
+@import_app.command("osemosys")
+def import_osemosys_cmd(
+    source: Path = typer.Argument(
+        ..., help="OSeMOSYS model: a MathProg data file, a CSV folder or an Excel workbook"),
+    out: Optional[Path] = typer.Option(None, "--out", "-o", help="The .esfexp project to write"),
+    options: Optional[Path] = typer.Option(
+        None, "--options",
+        help="YAML or JSON file of import options, one per friction point (see --inspect)"),
+    otoole_config: Optional[Path] = typer.Option(
+        None, "--otoole-config",
+        help="otoole's parameter list of the model (default: OSeMOSYS's standard one)"),
+    inspect: bool = typer.Option(
+        False, "--inspect",
+        help="Write nothing: say what the model holds, which friction points concern it "
+             "and its starting options"),
+    system: Optional[str] = typer.Option(
+        None, "--system", "-s",
+        help="Name of the project's system when all regions are one (default: the model's "
+             "file name)"),
+    json_out: bool = _JSON_OPT,
+):
+    """Write an OSeMOSYS model's electricity system as an ESFEX project,
+    with a report of every element left out or translated with a
+    difference.
+
+    Where the two models differ, the options file decides (its keys are
+    the "options" of --inspect; a key left out keeps its starting value).
+    The project holds the model's years: run it with the --years the
+    report gives."""
+    import json
+
+    from esfex.api import ApiError, envelope
+    from esfex.api.importers import (
+        OsemosysImportError,
+        OsemosysImportOptions,
+        import_osemosys,
+        inspect_osemosys,
+        load_osemosys_options,
+    )
+
+    def progress(text: str) -> None:
+        if not json_out:
+            console.print(f"  {text}", markup=False, highlight=False)
+
+    def fail(err: "ApiError", fix: str = "") -> None:
+        if json_out:
+            _write_json(envelope("import-osemosys", False, errors=[err]))
+        else:
+            console.print(f"[red]{err.message}[/red]", highlight=False)
+            if fix:
+                console.print(f"  {fix}", markup=False)
+        raise typer.Exit(code=1)
+
+    def work():
+        opt = load_osemosys_options(options) if options else OsemosysImportOptions()
+        if otoole_config is not None:
+            opt.config = str(otoole_config)
+        if inspect:
+            given = opt.to_dict() if options or otoole_config else None
+            if given is not None and not options:
+                given = {"config": opt.config}
+            return inspect_osemosys(source, options=given)
+        if out is None:
+            raise OsemosysImportError("missing_dest", "No project to write.",
+                                      "Give -o PROJECT.esfexp, or --inspect.")
+        return import_osemosys(source, out, options=opt, system=system, progress=progress)
+
+    try:
+        if json_out:
+            with _StdoutToStderr():
+                result = work()
+        else:
+            result = work()
+    except OsemosysImportError as exc:
+        fail(ApiError(exc.code, exc.message, fix=exc.fix), exc.fix)
+    except Exception as exc:
+        fail(ApiError("failed", f"{type(exc).__name__}: {exc}"))
+    data = result.to_dict()
+    if json_out:
+        _write_json(envelope("import-osemosys", True, **data))
+        return
+    if inspect:
+        nodes = len(data["nodes"])
+        console.print(f"[green]{source}[/green]: {len(data['regions'])} region(s), years "
+                      f"{data['years'][0]}-{data['years'][1]}, {data['timeslices']} timeslices "
+                      f"({data['time_structure']}), {nodes} electricity node(s)", highlight=False)
+        console.print("Friction points that concern this model:", highlight=False)
+        for f in data["frictions"]:
+            console.print(f"  {f['point']:>2}. {f['key']}: {f['why']}", markup=False,
+                          highlight=False)
+        console.print("Starting options (write them to a file, edit, pass --options):",
+                      highlight=False)
+        console.print(json.dumps(data["options"], indent=2), markup=False, highlight=False)
+        return
+    made = ", ".join(f"{v} {k.replace('_', ' ')}" for k, v in data["created"].items() if v)
+    console.print(f"[green]{data['dest']}[/green]: system(s) {', '.join(data['systems'])}, "
+                  f"years {data['years'][0]}-{data['years'][1]}, {data['hours']} h from "
+                  f"{data['date_start']}", highlight=False)
+    console.print(f"  {made}", markup=False, highlight=False)
+    _show_import_notes("Not imported", data["not_imported"])
+    _show_import_notes("Imported with a difference", data["approximated"])
+    console.print("ESFEX settings written:", highlight=False)
+    for d in data["settings"]:
+        console.print(f"  {d['key']} = {d['value']}", markup=False, highlight=False)
+    console.print(f"Run it with: {data['run']}", markup=False, highlight=False)
+
+
 def _register_plugin_cli(args: Optional[list[str]] = None) -> None:
     """Load the enabled, trusted plugins and mount their CLI sub-commands.
 

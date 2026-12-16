@@ -13,6 +13,7 @@ All commands are accessed through the `esfex` entry point, built with [Typer](ht
 | `esfex studio` | Launch the GIS-based Studio |
 | `esfex grid` | Build a system from open grid data without the Studio (fetch, build, demand, availability, export) |
 | `esfex import pypsa` | Write a PyPSA network as an ESFEX project, with a report of what was not translated |
+| `esfex import osemosys` | Write an OSeMOSYS model's electricity part as an ESFEX project, with a report of what was not translated |
 | `esfex precompile` | Build a Julia sysimage for faster startup |
 | `esfex info` | Show version, Julia and sysimage status, solvers and data |
 | `esfex add-solver` | Install an optional solver (Gurobi, CPLEX, CBC, SCIP, Xpress) |
@@ -23,7 +24,7 @@ All commands are accessed through the `esfex` entry point, built with [Typer](ht
 | `esfex train-demand-model` | Train the demand-estimation ML model |
 | `esfex build-demand-dataset` | Download and consolidate hourly demand data |
 
-`run`, `validate`, `summary`, `info`, the `grid` commands and `import pypsa` take `--json` to print one JSON object for scripts and agents instead of text; see [Using ESFEX from Scripts and Agents](scripts-and-agents.md). `esfex mcp` offers the same commands to an agent as MCP tools.
+`run`, `validate`, `summary`, `info`, the `grid` commands and the `import` commands take `--json` to print one JSON object for scripts and agents instead of text; see [Using ESFEX from Scripts and Agents](scripts-and-agents.md). `esfex mcp` offers the same commands to an agent as MCP tools.
 
 `pip install esfex` also creates `esfex-studio`, a launcher equivalent to `esfex studio` with no options. On Windows it opens the Studio without a console window.
 
@@ -505,6 +506,32 @@ esfex import pypsa NETWORK -o PROJECT.esfexp [--options FILE] [--system NAME] [-
 | `--json` | One JSON object (schema `esfex.import-pypsa/1`) |
 
 Exit code 0 when the project was written (or the network inspected), 1 when it could not be (the message says why).
+
+
+---
+
+
+## `esfex import osemosys`
+
+Writes the electricity part of an [OSeMOSYS](https://osemosys.org) model (a MathProg data file, a folder of otoole CSV files or an Excel workbook, read by [otoole](https://otoole.readthedocs.io)) as an ESFEX project, as the Studio's **File → Import OSeMOSYS Model...** does. Where OSeMOSYS and ESFEX differ, an options file decides; see [Importing an OSeMOSYS Model](osemosys-import.md) for the rules, the options and the report.
+
+```bash
+esfex import osemosys MODEL --inspect [--otoole-config FILE] [--json]
+esfex import osemosys MODEL -o PROJECT.esfexp [--options FILE] [--otoole-config FILE] [--system NAME] [--json]
+```
+
+### Options
+
+| Option | Description |
+|---|---|
+| `-o, --out` | The `.esfexp` project to write |
+| `--options` | YAML or JSON file of import options (a key left out keeps its starting value) |
+| `--otoole-config` | otoole's parameter list of the model (default: OSeMOSYS's standard one) |
+| `--inspect` | Write nothing: say what the model holds, which friction points concern it and its starting options |
+| `-s, --system` | Name of the project's system when all regions are one system |
+| `--json` | One JSON object (schema `esfex.import-osemosys/1`) |
+
+Exit code 0 when the project was written (or the model inspected), 1 when it could not be (the message says why). The project holds every year it imported: run it with `--years` set to that number (the report's `run` gives the command).
 
 
 ---
