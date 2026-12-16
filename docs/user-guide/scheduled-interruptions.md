@@ -25,6 +25,35 @@ Each interruption is one record, an *outage window*, that applies an **availabil
 - **Dispatch and master problem.** The dispatch applies every window. The master problem (perfect foresight, stochastic, MGA, Benders and each year of a myopic run) applies the generator and battery windows on the representative days or TSAM periods it models, with the same hours, recurrence, node and partial-step rules, and in the capacity-adequacy credit at the peak; so a plant out for months, or not yet commissioned, does not count in the plan for the energy it cannot deliver. The other element types (lines, converters, electrolyzers, fuel elements) are dispatch only, apart from the fuel-source window the master's fuel block sees (below).
 - **Persisted.** The schedule is saved with the project and travels inside `.esfexp` bundles.
 
+### A unit that leaves for good
+
+A window gives the element back when it ends, also when it ends with a year or with the calendar. A window drawn to the end of the 25-year calendar ends at hour 219,000, and a longer run has the unit back from its 26th year. A unit that leaves for good (sold, moved away, dismantled) is retired instead, as PyPSA (`lifetime`), GenX and OSeMOSYS (`ResidualCapacity`) retire a plant, by the year:
+
+- **Retire it by its age.** In year *y* of the horizon (1 = the base year) a unit is in service while `initial_age + y − 1 < life_time` (see [Configuration](configuration.md#generators)). To take it out from year *k* on, set its `life_time` to `initial_age + k − 1` at each of its nodes; a unit that leaves during the base year has `life_time = initial_age + 1`.
+- **Keep the master from extending it.** Where the system allows life extension, set the unit's own `life_extension: false`.
+- **Cover the rest of its last year with a window**, availability 0, from the day it leaves to the end of that year (`end_hour = k × 8760`).
+
+From the year it retires, the unit pays no fixed O&M, gives no firm capacity and is out of the master's days. Its `decommissioning_cost` is charged in that year; leave it at 0 when there is nothing to decommission. A window alone keeps the unit in service: it still pays its fixed O&M, which is charged on the power in service whether or not the unit runs.
+
+```yaml
+systems:
+  MySystem:
+    generators:
+      barge_1:
+        initial_age: [8.0]
+        life_time: [9.0]          # out of service from year 2 on
+        life_extension: false     # the master may not keep it
+        decommissioning_cost: [0.0]
+    outage_schedule:
+      # Out from 2 August of the base year to the end of that year
+      - element_type: generator
+        element_id: barge_1
+        start_hour: 5112          # 2 August, 00:00
+        end_hour: 8760            # end of year 1
+        availability: 0.0
+        label: "Leaves on 2 August"
+```
+
 ---
 
 ## From the Studio
@@ -50,6 +79,8 @@ Each interruption is one record, an *outage window*, that applies an **availabil
 | **Repeat every year** | Repeat the window in every simulated year (`recurring`); unchecked, it happens once, at its hours of the horizon |
 
 Use **Add** / **Delete** to manage windows directly. Windows with `end <= start` are dropped when you apply.
+
+A unit that leaves for good is retired through its **Life Time** and **Initial Age**, not with a window to the end of the calendar: see [A unit that leaves for good](#a-unit-that-leaves-for-good).
 
 ### Planned maintenance of thermal units
 

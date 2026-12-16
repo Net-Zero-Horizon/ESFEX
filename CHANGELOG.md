@@ -657,6 +657,14 @@ Per-release notes are also published on the
 
 ### Fixed
 
+- **Docs: a unit that leaves for good is retired, not given an outage
+  window to the end.** A window gives the unit back when it ends, so one
+  drawn to the end of its year or of the 25-year calendar returns the unit
+  in a longer run. The scheduled-interruptions and configuration guides now
+  say how to retire it by its `life_time` (as PyPSA's `lifetime`), with a
+  window for the rest of the year it leaves; a window alone also kept its
+  fixed O&M.
+
 - **The Studio reads and saves each node's transmission investment.**
   `nodes.transference_invest_cost` and `transference_invest_max` hold one
   value per node, but the Studio read them as the diagonal of a node
