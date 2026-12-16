@@ -6332,7 +6332,7 @@ import Ipopt
                   sum(rect) * 2.0 rtol = 1e-6
             obj = objective_function(model)
             @test coefficient(obj, only(v for v in all_variables(model)
-                                        if name(v) == "acdc_rectify[1,1]")) ≈ 365 * 2.0
+                                        if name(v) == "acdc_rectify_y1_d1[1,1]")) ≈ 365 * 2.0
             # Its annuity over its 30-year life_time, paid in the one year
             @test coefficient(obj, mvars.converter_investment[1][("acdc", 1)]) ≈
                   1000.0 * ESFEX.capital_recovery_factor(inp.discount_rate, 30)
@@ -6422,7 +6422,7 @@ import Ipopt
             hm, _, _ = create_master_problem(hinp; use_representative_days = true)
             built = variable_by_name(hm, "cap_res_y1_g1_b1")   # built up to year 1
             con = first(c for c in all_constraints(hm; include_variable_in_set_constraints = false)
-                        if name(c) == "res_head_limit_g1_b1_t1")
+                        if name(c) == "res_head_limit_g1_b1_t1_y1_d1")
             @test ESFEX.JuMP.normalized_coefficient(con, built) ≈ 35.0 * 0.2 / 80.0
             @test ESFEX.JuMP.normalized_rhs(con) ≈ 15.0 - 35.0 * 0.2 * 100.0 / 80.0
         end

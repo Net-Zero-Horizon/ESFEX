@@ -1368,6 +1368,7 @@ function add_dc_constraints!(model, transmission::TransmissionDC,
                              extra_injections_fn::Union{Nothing, Function} = nothing,
                              expandable_lines::Set{Int} = Set{Int}(),
                              expansion_max::AbstractDict{Int, Float64} = Dict{Int, Float64}())
+    sfx = name_suffix(input)
     n_bus = transmission.num_buses
     n_line = length(transmission.lines)
     hours = input.temporal.hours
@@ -1376,7 +1377,7 @@ function add_dc_constraints!(model, transmission::TransmissionDC,
     # Create power flow variables per physical line
     pf_by_line = Vector{Vector{VariableRef}}(undef, n_line)
     for (ℓ, (i, j)) in enumerate(transmission.lines)
-        pf_by_line[ℓ] = @variable(model, [1:hours], base_name="pf_$(ℓ)_$(i)_$(j)")
+        pf_by_line[ℓ] = @variable(model, [1:hours], base_name="pf_$(ℓ)_$(i)_$(j)$(sfx)")
     end
     vars.power_flow_by_line = pf_by_line
 
@@ -1427,18 +1428,18 @@ function add_dc_constraints!(model, transmission::TransmissionDC,
                 if g_l <= 0 || (cap_ℓ < 0.1 && !(ℓ in expandable_lines))  # lossless or negligible capacity
                     # Lossless line: loss = 0
                     ploss = @variable(model, lower_bound=0, upper_bound=0,
-                        base_name="ploss_$(ℓ)_$(t)")
+                        base_name="ploss_$(ℓ)_$(t)$(sfx)")
                     pwl_loss_by_line[ℓ][t] = ploss
                     continue
                 end
 
                 # Direction decomposition: pf = f_pos - f_neg
                 f_pos = @variable(model, lower_bound=0,
-                    base_name="fpos_$(ℓ)_$(t)")
+                    base_name="fpos_$(ℓ)_$(t)$(sfx)")
                 f_neg = @variable(model, lower_bound=0,
-                    base_name="fneg_$(ℓ)_$(t)")
+                    base_name="fneg_$(ℓ)_$(t)$(sfx)")
                 @constraint(model, pf_by_line[ℓ][t] == f_pos - f_neg,
-                            base_name = "loss_split_l$(ℓ)_t$(t)")
+                            base_name = "loss_split_l$(ℓ)_t$(t)$(sfx)")
 
                 # Incremental segment variables with PWL loss accumulation.
                 # Segments span the base capacity; on a line that investment can
@@ -1461,9 +1462,9 @@ function add_dc_constraints!(model, transmission::TransmissionDC,
                     w = widths[k]
                     m = pwl.slopes[ℓ][k]
                     dp = @variable(model, lower_bound=0,
-                        base_name="dp_$(ℓ)_$(k)_$(t)")
+                        base_name="dp_$(ℓ)_$(k)_$(t)$(sfx)")
                     dn = @variable(model, lower_bound=0,
-                        base_name="dn_$(ℓ)_$(k)_$(t)")
+                        base_name="dn_$(ℓ)_$(k)_$(t)$(sfx)")
                     if k < N || !open_last
                         set_upper_bound(dp, w)
                         set_upper_bound(dn, w)
@@ -1475,14 +1476,14 @@ function add_dc_constraints!(model, transmission::TransmissionDC,
                     add_to_expression!(loss_expr, m, dp)
                     add_to_expression!(loss_expr, m, dn)
                 end
-                @constraint(model, f_pos == fpos_sum, base_name = "loss_sum_pos_l$(ℓ)_t$(t)")
-                @constraint(model, f_neg == fneg_sum, base_name = "loss_sum_neg_l$(ℓ)_t$(t)")
+                @constraint(model, f_pos == fpos_sum, base_name = "loss_sum_pos_l$(ℓ)_t$(t)$(sfx)")
+                @constraint(model, f_neg == fneg_sum, base_name = "loss_sum_neg_l$(ℓ)_t$(t)$(sfx)")
 
                 # Store loss variable for KCL half-loss split
                 ploss = @variable(model, lower_bound=0,
-                    base_name="ploss_$(ℓ)_$(t)")
+                    base_name="ploss_$(ℓ)_$(t)$(sfx)")
                 loss_con = @constraint(model, ploss == loss_expr,
-                                       base_name = "loss_pwl_l$(ℓ)_t$(t)")
+                                       base_name = "loss_pwl_l$(ℓ)_t$(t)$(sfx)")
                 pwl_loss_by_line[ℓ][t] = ploss
                 push!(loss_repair.blocks, LossBlock(loss_con, ploss, pf_by_line[ℓ][t],
                     dps, dns, widths, pwl.slopes[ℓ], open_last,
@@ -1591,7 +1592,7 @@ function add_dc_constraints!(model, transmission::TransmissionDC,
             # same rule: nothing to leave unserved where there is no load.
             @constraint(model,
                 vars.load_shed[i, t] <= max(bus_demand, 0.0),
-                base_name = "max_load_shed_dc_b$(i)_t$(t)")
+                base_name = "max_load_shed_dc_b$(i)_t$(t)$(sfx)")
 
             # Reservoir pump power (demand side — pumping consumes electricity)
             reservoir_pump_term = AffExpr(0.0)
@@ -1662,7 +1663,7 @@ function add_dc_constraints!(model, transmission::TransmissionDC,
                 end
             end
 
-            con = @constraint(model, net_inj == flow_sum, base_name = "kcl_b$(i)_t$(t)")
+            con = @constraint(model, net_inj == flow_sum, base_name = "kcl_b$(i)_t$(t)$(sfx)")
 
             # Store constraint reference for dual extraction
             if vars.balance_constraints !== nothing
@@ -1678,7 +1679,7 @@ function add_dc_constraints!(model, transmission::TransmissionDC,
             if vars.rooftop_curtailment !== nothing && hasproperty(input, :rooftop_generation) && input.rooftop_generation !== nothing
                 @constraint(model,
                     vars.rooftop_curtailment[ni, t] <= input.rooftop_generation[t, ni],
-                    base_name = "rooftop_curt_limit_dc_n$(ni)_t$(t)")
+                    base_name = "rooftop_curt_limit_dc_n$(ni)_t$(t)$(sfx)")
             end
 
         end
@@ -1694,7 +1695,7 @@ function add_dc_constraints!(model, transmission::TransmissionDC,
         for (c, cycle) in enumerate(pattern_cycles[step_pattern[t]])
             @constraint(model,
                 sum(sgn * kvl_x[ℓ] * pf_by_line[ℓ][t] for (ℓ, sgn) in cycle) == 0,
-                base_name = "kvl_$(c)_$(t)")
+                base_name = "kvl_$(c)_$(t)$(sfx)")
         end
         # A branch of negligible capacity adds rows without meaningful
         # transfer: its flow is fixed to 0, unless investment can expand it
@@ -1702,7 +1703,7 @@ function add_dc_constraints!(model, transmission::TransmissionDC,
         for ℓ in 1:n_line
             carries[ℓ] && continue
             @constraint(model, pf_by_line[ℓ][t] == 0,
-                base_name = "flow_zero_$(ℓ)_$(t)")
+                base_name = "flow_zero_$(ℓ)_$(t)$(sfx)")
         end
 
         # NOTE: the DC model has no limit on the angle difference across a
@@ -1811,6 +1812,7 @@ by scheduled outages. The master passes its investment-augmented capacities in
 function add_line_capacity_constraints!(model, transmission::TransmissionDC,
                                         vars::PowerSystemVariables, input;
                                         capacity_override::Union{Dict{Int, Any}, Nothing} = nothing)
+    sfx = name_suffix(input)
     hours = input.temporal.hours
     pf_by_line = vars.power_flow_by_line
 
@@ -1822,9 +1824,9 @@ function add_line_capacity_constraints!(model, transmission::TransmissionDC,
             # Bidirectional flow limits per physical line (× outage factor)
             om = branch_outage_factor(input, transmission.line_ids[ℓ], t)
             @constraint(model, pf_by_line[ℓ][t] <= total_cap * om,
-                        base_name = "line_cap_pos_l$(ℓ)_t$(t)")
+                        base_name = "line_cap_pos_l$(ℓ)_t$(t)$(sfx)")
             @constraint(model, pf_by_line[ℓ][t] >= -total_cap * om,
-                        base_name = "line_cap_neg_l$(ℓ)_t$(t)")
+                        base_name = "line_cap_neg_l$(ℓ)_t$(t)$(sfx)")
         end
     end
 end
@@ -1857,6 +1859,7 @@ place of `rated_power_mva`.
 function add_converter_constraints!(model, vars::PowerSystemVariables,
                                      input;
                                      capacity_override::Union{Nothing, AbstractDict} = nothing)
+    sfx = name_suffix(input)
     hours = input.temporal.hours
     network = input.network
     rated(kind, c, conv) = capacity_override === nothing ? conv.rated_power_mva :
@@ -1875,9 +1878,9 @@ function add_converter_constraints!(model, vars::PowerSystemVariables,
     n_acdc = length(network.acdc_converters)
     if n_acdc > 0
         acdc_rect = @variable(model, [1:n_acdc, 1:hours], lower_bound=0,
-                              base_name="acdc_rectify")
+                              base_name="acdc_rectify$(sfx)")
         acdc_inv = @variable(model, [1:n_acdc, 1:hours], lower_bound=0,
-                             base_name="acdc_invert")
+                             base_name="acdc_invert$(sfx)")
         vars.acdc_rectify = acdc_rect
         vars.acdc_invert = acdc_inv
 
@@ -1887,12 +1890,12 @@ function add_converter_constraints!(model, vars::PowerSystemVariables,
                 @constraint(model,
                     acdc_rect[c, t] + acdc_inv[c, t] <=
                         rated("acdc", c, conv) * conv_om(acdc_masks, conv.name, t),
-                    base_name = "acdc_cap_c$(c)_t$(t)")
+                    base_name = "acdc_cap_c$(c)_t$(t)$(sfx)")
             end
             uc && conv.min_power_mva > 0 && add_converter_commitment!(model,
                 acdc_rect, acdc_inv, c, conv, hours,
                 t -> rated("acdc", c, conv) * conv_om(acdc_masks, conv.name, t),
-                "acdc_on_rectify", "acdc_on_invert")
+                "acdc_on_rectify", "acdc_on_invert"; suffix = sfx)
         end
     end
 
@@ -1900,9 +1903,9 @@ function add_converter_constraints!(model, vars::PowerSystemVariables,
     n_freq = length(network.freq_converters)
     if n_freq > 0
         freq_ab = @variable(model, [1:n_freq, 1:hours], lower_bound=0,
-                            base_name="freq_a_to_b")
+                            base_name="freq_a_to_b$(sfx)")
         freq_ba = @variable(model, [1:n_freq, 1:hours], lower_bound=0,
-                            base_name="freq_b_to_a")
+                            base_name="freq_b_to_a$(sfx)")
         vars.freq_flow_a_to_b = freq_ab
         vars.freq_flow_b_to_a = freq_ba
 
@@ -1911,18 +1914,19 @@ function add_converter_constraints!(model, vars::PowerSystemVariables,
                 @constraint(model,
                     freq_ab[c, t] + freq_ba[c, t] <=
                         rated("freq", c, conv) * conv_om(freq_masks, conv.name, t),
-                    base_name = "freq_cap_c$(c)_t$(t)")
+                    base_name = "freq_cap_c$(c)_t$(t)$(sfx)")
             end
             uc && conv.min_power_mva > 0 && add_converter_commitment!(model,
                 freq_ab, freq_ba, c, conv, hours,
                 t -> rated("freq", c, conv) * conv_om(freq_masks, conv.name, t),
-                "freq_on_a_to_b", "freq_on_b_to_a")
+                "freq_on_a_to_b", "freq_on_b_to_a"; suffix = sfx)
         end
     end
 end
 
 """
-    add_converter_commitment!(model, fwd, bwd, c, conv, hours, cap, fwd_name, bwd_name)
+    add_converter_commitment!(model, fwd, bwd, c, conv, hours, cap, fwd_name, bwd_name;
+                              suffix="")
 
 On/off commitment of converter `c` (`min_power_mva` > 0, unit commitment
 dispatch): a binary per direction and step, at most one of them on, and each
@@ -1930,15 +1934,17 @@ direction's flow either 0 or between `min_power_mva` and `cap(t)` (rated
 power × outage factor). The binaries are listed in
 `model.ext[:converter_commitment]`, so the UC dual recovery fixes them with
 the generators' commitment. The rows are `{kind}_one_way_c{c}_t{t}` (`kind`
-the first word of `fwd_name`) and `{fwd_name|bwd_name}_{max|min}_c{c}_t{t}`.
+the first word of `fwd_name`) and `{fwd_name|bwd_name}_{max|min}_c{c}_t{t}`, each
+name ending in `suffix`.
 """
 function add_converter_commitment!(model, fwd, bwd, c::Int, conv, hours::Int,
-                                   cap::Function, fwd_name::String, bwd_name::String)
-    on_f = @variable(model, [1:hours], Bin, base_name = "$(fwd_name)_c$(c)")
-    on_b = @variable(model, [1:hours], Bin, base_name = "$(bwd_name)_c$(c)")
+                                   cap::Function, fwd_name::String, bwd_name::String;
+                                   suffix::String = "")
+    on_f = @variable(model, [1:hours], Bin, base_name = "$(fwd_name)_c$(c)$(suffix)")
+    on_b = @variable(model, [1:hours], Bin, base_name = "$(bwd_name)_c$(c)$(suffix)")
     kind = first(split(fwd_name, '_'))
     for t in 1:hours
-        idx = "_c$(c)_t$(t)"
+        idx = "_c$(c)_t$(t)$(suffix)"
         @constraint(model, on_f[t] + on_b[t] <= 1, base_name = "$(kind)_one_way$(idx)")
         @constraint(model, fwd[c, t] <= cap(t) * on_f[t], base_name = "$(fwd_name)_max$(idx)")
         @constraint(model, bwd[c, t] <= cap(t) * on_b[t], base_name = "$(bwd_name)_max$(idx)")

@@ -1069,6 +1069,17 @@ function build_objective!(model, vars::PowerSystemVariables, input::PowerSystemI
 end
 
 """
+    name_suffix(input) -> String
+
+What the names of the rows and variables a shared builder adds end in:
+`input.name_suffix` when the input has one (a master's representative day
+or period, `_y{y}_d{d}`, so that the master's binding report can tell its
+year and each day's rows have their own names), else nothing (the
+dispatch).
+"""
+name_suffix(input) = hasproperty(input, :name_suffix) ? String(input.name_suffix) : ""
+
+"""
     add_demand_constraints!(model, vars::PowerSystemVariables, input::PowerSystemInput)
 
 Add power balance (demand satisfaction) constraints at each node.
@@ -1083,6 +1094,7 @@ transmission flows, so we skip the simple balance here.
 """
 function add_demand_constraints!(model, vars::PowerSystemVariables, input;
     extra_injections_fn::Union{Nothing, Function} = nothing)
+    sfx = name_suffix(input)
     n_gen = length(input.generators)
     n_bat = length(input.batteries)
     n_bus = input.network.num_buses
@@ -1187,7 +1199,7 @@ function add_demand_constraints!(model, vars::PowerSystemVariables, input;
                 total_gen + bat_discharge + ev_v2g_term + vars.load_shed[b, t] + rooftop_gen_term + extra_term ==
                 bus_demand + shift_term + electrolyzer_term + bat_charge_sum + reservoir_pump_term +
                 ev_charging_term + rooftop_curt_term,
-                base_name = "balance_b$(b)_t$(t)"
+                base_name = "balance_b$(b)_t$(t)$(sfx)"
             )
 
             # Store constraint reference for dual extraction
@@ -1203,7 +1215,7 @@ function add_demand_constraints!(model, vars::PowerSystemVariables, input;
             if vars.rooftop_curtailment !== nothing && hasproperty(input, :rooftop_generation) && input.rooftop_generation !== nothing
                 @constraint(model,
                     vars.rooftop_curtailment[ni, t] <= input.rooftop_generation[t, ni],
-                    base_name = "rooftop_curt_limit_n$(ni)_t$(t)"
+                    base_name = "rooftop_curt_limit_n$(ni)_t$(t)$(sfx)"
                 )
             end
         end
@@ -1228,7 +1240,7 @@ function add_demand_constraints!(model, vars::PowerSystemVariables, input;
             bus_demand_t = input.demand[t, ni] * bus_df
             @constraint(model,
                 vars.load_shed[b, t] <= max(bus_demand_t, 0.0),
-                base_name = "max_load_shed_b$(b)_t$(t)")
+                base_name = "max_load_shed_b$(b)_t$(t)$(sfx)")
         end
     end
 end
@@ -1258,6 +1270,7 @@ With N = 1 the binary formulation is unchanged.
 """
 function add_generator_constraints!(model, vars::PowerSystemVariables, input;
     capacity_override::Union{Dict{Tuple{Int,Int}, Any}, Nothing} = nothing)
+    sfx = name_suffix(input)
     n_gen = length(input.generators)
     n_bus = input.network.num_buses
     hours = input.temporal.hours
@@ -1307,7 +1320,7 @@ function add_generator_constraints!(model, vars::PowerSystemVariables, input;
                     # dispatchable units are unaffected unless an outage applies.
                     avail = gen.availability[t, b]
                     @constraint(model, seg_vars[k, t] <= seg_cap * avail,
-                                base_name = "gseg_cap_g$(g)_b$(b)_k$(k)_t$(t)")
+                                base_name = "gseg_cap_g$(g)_b$(b)_k$(k)_t$(t)$(sfx)")
                 end
             end
 
@@ -1326,7 +1339,7 @@ function add_generator_constraints!(model, vars::PowerSystemVariables, input;
                 avail = gen.availability[t, b]
                 @constraint(model,
                     vars.gen_output[g, b, t] <= total_capacity * avail,
-                    base_name = "gen_max_g$(g)_b$(b)_t$(t)")
+                    base_name = "gen_max_g$(g)_b$(b)_t$(t)$(sfx)")
 
                 # gen_status big-M only for a committed unit (UC dispatch, not
                 # the master). In economic dispatch there is no gen_status: the
@@ -1337,15 +1350,15 @@ function add_generator_constraints!(model, vars::PowerSystemVariables, input;
                     # the units still available can be committed
                     @constraint(model,
                         vars.gen_output[g, b, t] <= (rated / N) * vars.gen_status[g, b, t],
-                        base_name = "gen_online_max_g$(g)_b$(b)_t$(t)")
+                        base_name = "gen_online_max_g$(g)_b$(b)_t$(t)$(sfx)")
                     n_avail = units_available(N, avail)
                     n_avail < N && @constraint(model,
                         vars.gen_status[g, b, t] <= n_avail,
-                        base_name = "units_available_g$(g)_b$(b)_t$(t)")
+                        base_name = "units_available_g$(g)_b$(b)_t$(t)$(sfx)")
                 elseif committed
                     @constraint(model,
                         vars.gen_output[g, b, t] <= M_gb * vars.gen_status[g, b, t],
-                        base_name = "gen_online_max_g$(g)_b$(b)_t$(t)"
+                        base_name = "gen_online_max_g$(g)_b$(b)_t$(t)$(sfx)"
                     )
                 end
 
@@ -1355,7 +1368,7 @@ function add_generator_constraints!(model, vars::PowerSystemVariables, input;
                     clustered && (min_out /= N)
                     @constraint(model,
                         vars.gen_output[g, b, t] >= min_out * vars.gen_status[g, b, t],
-                        base_name = "gen_min_stable_g$(g)_b$(b)_t$(t)"
+                        base_name = "gen_min_stable_g$(g)_b$(b)_t$(t)$(sfx)"
                     )
                 end
             end
@@ -1376,19 +1389,19 @@ function add_generator_constraints!(model, vars::PowerSystemVariables, input;
             if !isnan(prev_out)
                 has_ramp_up && @constraint(model,
                     vars.gen_output[g, b, 1] - prev_out <= ramp_up_limit,
-                    base_name = "ramp_up_seam_g$(g)_b$(b)")
+                    base_name = "ramp_up_seam_g$(g)_b$(b)$(sfx)")
                 has_ramp_down && @constraint(model,
                     prev_out - vars.gen_output[g, b, 1] <= ramp_down_limit,
-                    base_name = "ramp_down_seam_g$(g)_b$(b)")
+                    base_name = "ramp_down_seam_g$(g)_b$(b)$(sfx)")
             end
             for t in 2:hours
                 has_ramp_up && @constraint(model,
                     vars.gen_output[g, b, t] - vars.gen_output[g, b, t-1] <= ramp_up_limit,
-                    base_name = "ramp_up_g$(g)_b$(b)_t$(t)"
+                    base_name = "ramp_up_g$(g)_b$(b)_t$(t)$(sfx)"
                 )
                 has_ramp_down && @constraint(model,
                     vars.gen_output[g, b, t-1] - vars.gen_output[g, b, t] <= ramp_down_limit,
-                    base_name = "ramp_down_g$(g)_b$(b)_t$(t)"
+                    base_name = "ramp_down_g$(g)_b$(b)_t$(t)$(sfx)"
                 )
             end
 
@@ -1411,7 +1424,7 @@ function add_generator_constraints!(model, vars::PowerSystemVariables, input;
 
                     @constraint(model,
                         vars.gen_startup[g, b, t] >= vars.gen_status[g, b, t] - prev_status,
-                        base_name = "startup_detect_g$(g)_b$(b)_t$(t)"
+                        base_name = "startup_detect_g$(g)_b$(b)_t$(t)$(sfx)"
                     )
 
                     for τ in max(1, t - min_up + 1):t
@@ -1422,7 +1435,7 @@ function add_generator_constraints!(model, vars::PowerSystemVariables, input;
                         end
                         @constraint(model,
                             vars.gen_status[g, b, t] >= vars.gen_status[g, b, τ] - τ_prev,
-                            base_name = "min_up_g$(g)_b$(b)_t$(t)_tau$(τ)"
+                            base_name = "min_up_g$(g)_b$(b)_t$(t)_tau$(τ)$(sfx)"
                         )
                     end
 
@@ -1434,7 +1447,7 @@ function add_generator_constraints!(model, vars::PowerSystemVariables, input;
                         end
                         @constraint(model,
                             1 - vars.gen_status[g, b, t] >= τ_prev - vars.gen_status[g, b, τ],
-                            base_name = "min_down_g$(g)_b$(b)_t$(t)_tau$(τ)"
+                            base_name = "min_down_g$(g)_b$(b)_t$(t)_tau$(τ)$(sfx)"
                         )
                     end
                 end
@@ -1470,6 +1483,7 @@ cannot be online again. `startup` only has a lower bound: a larger value
 costs more and tightens both sums, so it equals the units started.
 """
 function add_clustered_commitment!(model, vars, input, g::Int, b::Int, N::Int, tres)
+    sfx = name_suffix(input)
     gen = input.generators[g]
     hours = input.temporal.hours
     min_up = ceil(Int, gen.min_up_time[b] / tres)
@@ -1482,7 +1496,7 @@ function add_clustered_commitment!(model, vars, input, g::Int, b::Int, N::Int, t
 
     for t in 1:hours
         @constraint(model, su(t) >= u(t) - prev(t),
-            base_name = "startup_detect_g$(g)_b$(b)_t$(t)")
+            base_name = "startup_detect_g$(g)_b$(b)_t$(t)$(sfx)")
     end
     if min_up > 1
         for t in 1:hours
@@ -1490,7 +1504,7 @@ function add_clustered_commitment!(model, vars, input, g::Int, b::Int, N::Int, t
             for τ in max(1, t - min_up + 1):t
                 add_to_expression!(started, su(τ))
             end
-            @constraint(model, started <= u(t), base_name = "min_up_g$(g)_b$(b)_t$(t)")
+            @constraint(model, started <= u(t), base_name = "min_up_g$(g)_b$(b)_t$(t)$(sfx)")
         end
     end
     if min_down > 1
@@ -1501,7 +1515,7 @@ function add_clustered_commitment!(model, vars, input, g::Int, b::Int, N::Int, t
                 add_to_expression!(stopped, -1.0, u(τ))
                 add_to_expression!(stopped, prev(τ))
             end
-            @constraint(model, stopped <= N - u(t), base_name = "min_down_g$(g)_b$(b)_t$(t)")
+            @constraint(model, stopped <= N - u(t), base_name = "min_down_g$(g)_b$(b)_t$(t)$(sfx)")
         end
     end
 end
@@ -1725,6 +1739,7 @@ function add_battery_constraints!(model, vars::PowerSystemVariables, input;
     capacity_override_energy::Union{Dict{Tuple{Int,Int}, Any}, Nothing} = nothing,
     initial_soc_overrides::Union{Nothing, Dict{Tuple{Int,Int}, Any}} = nothing,
     final_soc_targets::Union{Nothing, Dict{Tuple{Int,Int}, Any}} = nothing)
+    sfx = name_suffix(input)
     n_bat = length(input.batteries)
     if n_bat == 0
         return  # No batteries to constrain
@@ -1788,27 +1803,27 @@ function add_battery_constraints!(model, vars::PowerSystemVariables, input;
                 end
                 @constraint(model,
                     vars.bat_soc[bi, b, 1] == soc_init,
-                    base_name = "bat_soc_initial_$(bi)_$(b)")
+                    base_name = "bat_soc_initial_$(bi)_$(b)$(sfx)")
 
                 for t in 1:hours
                     avail = storage_availability(bat.availability, t, b)
                     @constraint(model, vars.bat_charge[bi, b, t] <= effective_max_charge * avail,
-                                base_name = "bat_charge_max_bi$(bi)_b$(b)_t$(t)")
+                                base_name = "bat_charge_max_bi$(bi)_b$(b)_t$(t)$(sfx)")
                     @constraint(model, vars.bat_discharge[bi, b, t] <= effective_max_discharge * avail,
-                                base_name = "bat_discharge_max_bi$(bi)_b$(b)_t$(t)")
+                                base_name = "bat_discharge_max_bi$(bi)_b$(b)_t$(t)$(sfx)")
                     # One converter for both flows, as in the dispatch
                     # (BAT-6); each flow's own limit above stays
                     if charge_ratio > 0 && avail > 0
                         add_shared_power_limit!(model, vars.bat_charge[bi, b, t],
                             vars.bat_discharge[bi, b, t], charge_ratio,
                             effective_max_discharge * avail;
-                            base_name = "bat_power_bi$(bi)_b$(b)_t$(t)")
+                            base_name = "bat_power_bi$(bi)_b$(b)_t$(t)$(sfx)")
                     end
                     @constraint(model, vars.bat_soc[bi, b, t+1] <= soc_max_b * effective_capacity,
-                                base_name = "bat_soc_max_bi$(bi)_b$(b)_t$(t)")
+                                base_name = "bat_soc_max_bi$(bi)_b$(b)_t$(t)$(sfx)")
                     soc_min_b > 0 && @constraint(model,
                         vars.bat_soc[bi, b, t+1] >= soc_min_b * effective_capacity,
-                        base_name = "bat_soc_min_bi$(bi)_b$(b)_t$(t)")
+                        base_name = "bat_soc_min_bi$(bi)_b$(b)_t$(t)$(sfx)")
 
                     # SOC dynamics (simplified: no self-discharge, no spillage in master LP)
                     # bat_charge/bat_discharge are in MW; multiply by tres to get MWh per timestep
@@ -1816,15 +1831,15 @@ function add_battery_constraints!(model, vars::PowerSystemVariables, input;
                         vars.bat_soc[bi, b, t+1] == vars.bat_soc[bi, b, t] +
                         η_charge * vars.bat_charge[bi, b, t] * tres -
                         vars.bat_discharge[bi, b, t] * tres / η_discharge,
-                        base_name = "bat_soc_dyn_bi$(bi)_b$(b)_t$(t)")
+                        base_name = "bat_soc_dyn_bi$(bi)_b$(b)_t$(t)$(sfx)")
                 end
                 # Ramp limits, as in the dispatch (each day starts fresh)
                 add_storage_ramp_constraints!(model, t -> vars.bat_charge[bi, b, t],
                     effective_max_charge, NaN, bat.ramp_up[b], bat.ramp_down[b], tres, hours;
-                    name = "bat_charge_bi$(bi)_b$(b)")
+                    name = "bat_charge_bi$(bi)_b$(b)", suffix = sfx)
                 add_storage_ramp_constraints!(model, t -> vars.bat_discharge[bi, b, t],
                     effective_max_discharge, NaN, bat.ramp_up[b], bat.ramp_down[b], tres, hours;
-                    name = "bat_discharge_bi$(bi)_b$(b)")
+                    name = "bat_discharge_bi$(bi)_b$(b)", suffix = sfx)
 
                 # Segment upper bounds for PWL discharge cost decomposition
                 if haskey(vars.bat_seg_discharge, (bi, b))
@@ -1832,7 +1847,7 @@ function add_battery_constraints!(model, vars::PowerSystemVariables, input;
                     seg_vars = vars.bat_seg_discharge[(bi, b)]
                     for k in 1:length(segs), t in 1:hours
                         @constraint(model, seg_vars[k, t] <= segs[k].fraction * effective_max_discharge,
-                                    base_name = "bseg_cap_bi$(bi)_b$(b)_k$(k)_t$(t)")
+                                    base_name = "bseg_cap_bi$(bi)_b$(b)_k$(k)_t$(t)$(sfx)")
                     end
                 end
 
@@ -1840,12 +1855,12 @@ function add_battery_constraints!(model, vars::PowerSystemVariables, input;
                 if final_soc_targets !== nothing && haskey(final_soc_targets, (bi, b))
                     @constraint(model,
                         vars.bat_soc[bi, b, hours+1] == final_soc_targets[(bi, b)],
-                        base_name = "bat_soc_link_$(bi)_$(b)")
+                        base_name = "bat_soc_link_$(bi)_$(b)$(sfx)")
                 else
                     # Cyclic: SOC at end == initial SOC
                     @constraint(model,
                         vars.bat_soc[bi, b, hours+1] == soc_init,
-                        base_name = "bat_soc_cyclic_$(bi)_$(b)")
+                        base_name = "bat_soc_cyclic_$(bi)_$(b)$(sfx)")
                 end
             else
                 # === Standard operational dispatch path ===
@@ -1884,7 +1899,7 @@ function add_battery_constraints!(model, vars::PowerSystemVariables, input;
 
                 @constraint(model,
                     vars.bat_soc[bi, b, 1] == soc_init,
-                    base_name = "bat_soc_initial_$(bi)_$(b)"
+                    base_name = "bat_soc_initial_$(bi)_$(b)$(sfx)"
                 )
 
                 # Scheduled outage × availability profile, per step
@@ -1906,24 +1921,24 @@ function add_battery_constraints!(model, vars::PowerSystemVariables, input;
 
                 for t in 1:hours
                     @constraint(model, vars.bat_charge[bi, b, t] <= charge_limit[t],
-                                base_name = "bat_charge_max_bi$(bi)_b$(b)_t$(t)")
+                                base_name = "bat_charge_max_bi$(bi)_b$(b)_t$(t)$(sfx)")
                     @constraint(model, vars.bat_discharge[bi, b, t] <= max_discharge * omask[t],
-                                base_name = "bat_discharge_max_bi$(bi)_b$(b)_t$(t)")
+                                base_name = "bat_discharge_max_bi$(bi)_b$(b)_t$(t)$(sfx)")
                     # One converter for both flows (BAT-6); each flow's
                     # own limit above stays (add_shared_power_limit!)
                     if max_charge > 0 && max_discharge > 0 && omask[t] > 0
                         add_shared_power_limit!(model, vars.bat_charge[bi, b, t],
                             vars.bat_discharge[bi, b, t], max_charge / max_discharge,
                             max_discharge * omask[t];
-                            base_name = "bat_power_bi$(bi)_b$(b)_t$(t)")
+                            base_name = "bat_power_bi$(bi)_b$(b)_t$(t)$(sfx)")
                     end
 
                     # SOC limits (BAT-4): the upper one firm, as in the
                     # master, PyPSA and GenX
                     @constraint(model, vars.bat_soc[bi, b, t+1] >= soc_floor[t+1],
-                                base_name = "bat_soc_min_bi$(bi)_b$(b)_t$(t)")
+                                base_name = "bat_soc_min_bi$(bi)_b$(b)_t$(t)$(sfx)")
                     @constraint(model, vars.bat_soc[bi, b, t+1] <= soc_max_b * capacity,
-                                base_name = "bat_soc_max_bi$(bi)_b$(b)_t$(t)")
+                                base_name = "bat_soc_max_bi$(bi)_b$(b)_t$(t)$(sfx)")
 
                     # SOC dynamics
                     # bat_charge/bat_discharge are in MW; multiply by tres to get MWh per timestep
@@ -1937,13 +1952,13 @@ function add_battery_constraints!(model, vars::PowerSystemVariables, input;
                         η_charge * vars.bat_charge[bi, b, t] * tres -
                         vars.bat_discharge[bi, b, t] * tres / η_discharge -
                         spillage_term,
-                        base_name = "bat_soc_dyn_bi$(bi)_b$(b)_t$(t)"
+                        base_name = "bat_soc_dyn_bi$(bi)_b$(b)_t$(t)$(sfx)"
                     )
 
                     # Spillage power limit
                     if vars.bat_spillage !== nothing && bat.spillage && vars.bat_spillage[bi, b, t] !== nothing
                         @constraint(model, vars.bat_spillage[bi, b, t] <= max_discharge,
-                                    base_name = "bat_spill_max_bi$(bi)_b$(b)_t$(t)")
+                                    base_name = "bat_spill_max_bi$(bi)_b$(b)_t$(t)$(sfx)")
                     end
                 end
 
@@ -1954,11 +1969,11 @@ function add_battery_constraints!(model, vars::PowerSystemVariables, input;
                 add_storage_ramp_constraints!(model, t -> vars.bat_charge[bi, b, t],
                     max_charge, prev_of(:battery_charge_prev),
                     bat.ramp_up[b], bat.ramp_down[b], tres, hours;
-                    name = "bat_charge_bi$(bi)_b$(b)")
+                    name = "bat_charge_bi$(bi)_b$(b)", suffix = sfx)
                 add_storage_ramp_constraints!(model, t -> vars.bat_discharge[bi, b, t],
                     max_discharge, prev_of(:battery_discharge_prev),
                     bat.ramp_up[b], bat.ramp_down[b], tres, hours;
-                    name = "bat_discharge_bi$(bi)_b$(b)")
+                    name = "bat_discharge_bi$(bi)_b$(b)", suffix = sfx)
 
                 # Segment upper bounds for PWL discharge cost decomposition
                 if haskey(vars.bat_seg_discharge, (bi, b))
@@ -1966,7 +1981,7 @@ function add_battery_constraints!(model, vars::PowerSystemVariables, input;
                     seg_vars = vars.bat_seg_discharge[(bi, b)]
                     for k in 1:length(segs), t in 1:hours
                         @constraint(model, seg_vars[k, t] <= segs[k].fraction * max_discharge,
-                                    base_name = "bseg_cap_bi$(bi)_b$(b)_k$(k)_t$(t)")
+                                    base_name = "bseg_cap_bi$(bi)_b$(b)_k$(k)_t$(t)$(sfx)")
                     end
                 end
 
@@ -1990,11 +2005,11 @@ function add_battery_constraints!(model, vars::PowerSystemVariables, input;
                     @constraint(model,
                         vars.bat_soc[bi, b, hours+1] >=
                             min(initial_soc_energy * (1.0 - soc_tol), reach),
-                        base_name = "bat_soc_end_lower_$(bi)_$(b)"
+                        base_name = "bat_soc_end_lower_$(bi)_$(b)$(sfx)"
                     )
                     @constraint(model,
                         vars.bat_soc[bi, b, hours+1] <= initial_soc_energy * (1.0 + soc_tol),
-                        base_name = "bat_soc_end_upper_$(bi)_$(b)"
+                        base_name = "bat_soc_end_upper_$(bi)_$(b)$(sfx)"
                     )
                 elseif hasproperty(input, :bat_soc_end_min)
                     # Soft end-of-year floor (last rolling window, or the single
@@ -2012,11 +2027,11 @@ function add_battery_constraints!(model, vars::PowerSystemVariables, input;
                     end
                     if end_floor > 0
                         shortfall = @variable(model, lower_bound = 0.0,
-                            base_name = "bat_soc_end_short_$(bi)_$(b)")
+                            base_name = "bat_soc_end_short_$(bi)_$(b)$(sfx)")
                         @constraint(model,
                             vars.bat_soc[bi, b, hours+1] + shortfall >=
                             end_floor * (1.0 - input.soc_end_tolerance),
-                            base_name = "bat_soc_end_floor_$(bi)_$(b)")
+                            base_name = "bat_soc_end_floor_$(bi)_$(b)$(sfx)")
                         penalty = input.bat_soc_end_penalty > 0 ? input.bat_soc_end_penalty :
                             0.1 * input.loss_of_load_penalty / tres
                         JuMP.set_objective_coefficient(model, shortfall, penalty)
@@ -2042,10 +2057,10 @@ function add_battery_constraints!(model, vars::PowerSystemVariables, input;
                     sum(charge_limit))
                 if min_cycling > 0 && capacity > 0
                     shortfall = @variable(model, lower_bound = 0.0,
-                        base_name = "bat_min_cycling_short_$(bi)_$(b)")
+                        base_name = "bat_min_cycling_short_$(bi)_$(b)$(sfx)")
                     @constraint(model,
                         sum(vars.bat_charge[bi, b, t] for t in 1:hours) + shortfall >= min_cycling,
-                        base_name = "bat_min_cycling_$(bi)_$(b)"
+                        base_name = "bat_min_cycling_$(bi)_$(b)$(sfx)"
                     )
                     JuMP.set_objective_coefficient(model, shortfall,
                         0.1 * input.loss_of_load_penalty * tres)
@@ -2223,6 +2238,7 @@ function add_reservoir_constraints!(model, vars::PowerSystemVariables, input;
     # Total reservoir capacity (MWh) per (g, b) where the caller adds its own
     # builds (the master's reservoir investment).
     capacity_override::Union{Nothing, Dict{Tuple{Int,Int}, Any}} = nothing)
+    sfx = name_suffix(input)
     if vars.reservoir_level === nothing
         return  # No reservoir generators
     end
@@ -2313,21 +2329,21 @@ function add_reservoir_constraints!(model, vars::PowerSystemVariables, input;
             if seasonal_init !== nothing
                 @constraint(model,
                     vars.reservoir_level[g, b, 1] == seasonal_init,
-                    base_name = "res_initial_g$(g)_b$(b)")
+                    base_name = "res_initial_g$(g)_b$(b)$(sfx)")
             else
                 @constraint(model,
                     vars.reservoir_level[g, b, 1] == initial_level_energy,
-                    base_name = "res_initial_g$(g)_b$(b)")
+                    base_name = "res_initial_g$(g)_b$(b)$(sfx)")
             end
 
             for t in 1:hours
                 # Level bounds
                 @constraint(model,
                     vars.reservoir_level[g, b, t+1] >= min_level_frac * total_res_cap,
-                    base_name = "res_min_level_g$(g)_b$(b)_t$(t)")
+                    base_name = "res_min_level_g$(g)_b$(b)_t$(t)$(sfx)")
                 @constraint(model,
                     vars.reservoir_level[g, b, t+1] <= max_level_frac * total_res_cap,
-                    base_name = "res_max_level_g$(g)_b$(b)_t$(t)")
+                    base_name = "res_max_level_g$(g)_b$(b)_t$(t)$(sfx)")
 
                 # Inflow (MW-eq for this hour)
                 inflow_t = t <= size(gen.reservoir_inflow, 1) ? gen.reservoir_inflow[t, b] : 0.0
@@ -2335,7 +2351,7 @@ function add_reservoir_constraints!(model, vars::PowerSystemVariables, input;
                 # Pump term (a pump variable only where there is pump capacity)
                 pump_term = if pump_cap > 0
                     @constraint(model, vars.reservoir_pump[g, b, t] <= pump_cap,
-                        base_name = "res_pump_limit_g$(g)_b$(b)_t$(t)")
+                        base_name = "res_pump_limit_g$(g)_b$(b)_t$(t)$(sfx)")
                     vars.reservoir_pump[g, b, t] * η_pump
                 else
                     AffExpr(0.0)
@@ -2381,7 +2397,7 @@ function add_reservoir_constraints!(model, vars::PowerSystemVariables, input;
                             vars.gen_output[g, b, t] / η_turbine +
                             pump_term -
                             spillage_term),
-                    base_name = "res_dynamics_g$(g)_b$(b)_t$(t)")
+                    base_name = "res_dynamics_g$(g)_b$(b)_t$(t)$(sfx)")
 
                 # Minimum environmental / ecological release: the water leaving
                 # the reservoir (turbined + spilled) must meet the mandatory
@@ -2390,7 +2406,7 @@ function add_reservoir_constraints!(model, vars::PowerSystemVariables, input;
                     @constraint(model,
                         vars.gen_output[g, b, t] / η_turbine + spillage_term >=
                         min_release_b,
-                        base_name = "res_min_release_g$(g)_b$(b)_t$(t)")
+                        base_name = "res_min_release_g$(g)_b$(b)_t$(t)$(sfx)")
                 end
 
                 # Head dependence: a low reservoir means low head means reduced
@@ -2406,7 +2422,7 @@ function add_reservoir_constraints!(model, vars::PowerSystemVariables, input;
                         rated_b * (1.0 - head_min_factor_b) *
                         (vars.reservoir_level[g, b, t] - min_level_frac * total_res_cap) /
                         head_span,
-                        base_name = "res_head_limit_g$(g)_b$(b)_t$(t)")
+                        base_name = "res_head_limit_g$(g)_b$(b)_t$(t)$(sfx)")
                 end
             end
 
@@ -2426,17 +2442,17 @@ function add_reservoir_constraints!(model, vars::PowerSystemVariables, input;
             if seasonal_final !== nothing
                 @constraint(model,
                     vars.reservoir_level[g, b, hours+1] == seasonal_final,
-                    base_name = "res_end_seasonal_g$(g)_b$(b)")
+                    base_name = "res_end_seasonal_g$(g)_b$(b)$(sfx)")
             elseif scheduled !== nothing
                 # Never above what the reservoir holds
                 target = min(get(get(scheduled, g, Dict{Int,Float64}()), b, 0.0),
                              max_level_frac * res_cap)
                 if target > 0
                     shortfall = @variable(model, lower_bound = 0.0,
-                        base_name = "res_end_short_g$(g)_b$(b)")
+                        base_name = "res_end_short_g$(g)_b$(b)$(sfx)")
                     @constraint(model,
                         vars.reservoir_level[g, b, hours+1] + shortfall >= target,
-                        base_name = "res_end_target_g$(g)_b$(b)")
+                        base_name = "res_end_target_g$(g)_b$(b)$(sfx)")
                     penalty = input.bat_soc_end_penalty > 0 ? input.bat_soc_end_penalty :
                         0.1 * input.loss_of_load_penalty / tres
                     JuMP.set_objective_coefficient(model, shortfall, penalty)
@@ -2449,10 +2465,10 @@ function add_reservoir_constraints!(model, vars::PowerSystemVariables, input;
                 soc_tol = input.soc_end_tolerance
                 @constraint(model,
                     vars.reservoir_level[g, b, hours+1] >= initial_level_energy * (1.0 - soc_tol),
-                    base_name = "res_end_lower_g$(g)_b$(b)")
+                    base_name = "res_end_lower_g$(g)_b$(b)$(sfx)")
                 @constraint(model,
                     vars.reservoir_level[g, b, hours+1] <= initial_level_energy * (1.0 + soc_tol),
-                    base_name = "res_end_upper_g$(g)_b$(b)")
+                    base_name = "res_end_upper_g$(g)_b$(b)$(sfx)")
             end
         end
     end
@@ -2503,6 +2519,7 @@ function add_reserve_constraints!(model, vars::PowerSystemVariables, input;
     battery_capacity_override::Union{Dict{Tuple{Int,Int}, Any}, Nothing} = nothing,
     demand_scale::Float64 = 1.0,
     extra_headroom::Union{Function, Nothing} = nothing)
+    sfx = name_suffix(input)
     n_bus = input.network.num_buses
     n_node = input.network.num_nodes
     b2n = input.network.bus_to_node
@@ -2548,7 +2565,7 @@ function add_reserve_constraints!(model, vars::PowerSystemVariables, input;
             if haskey(vars.reserve_static.data, (ni, t))
                 @constraint(model,
                     vars.reserve_static[ni, t] + vars.reserve_static_loss[ni, t] >= req_static[ni],
-                    base_name = "reserve_static_$(ni)_$(t)"
+                    base_name = "reserve_static_$(ni)_$(t)$(sfx)"
                 )
             elseif req_static[ni] > 0
                 error("Static reserve is required at node $(ni), step $(t), where the " *
@@ -2557,7 +2574,7 @@ function add_reserve_constraints!(model, vars::PowerSystemVariables, input;
             if req_dynamic[ni] > 0
                 @constraint(model,
                     vars.reserve_dynamic[ni, t] + vars.reserve_dynamic_loss[ni, t] >= req_dynamic[ni],
-                    base_name = "reserve_dynamic_req_$(ni)_$(t)")
+                    base_name = "reserve_dynamic_req_$(ni)_$(t)$(sfx)")
             end
         end
 
@@ -2572,21 +2589,21 @@ function add_reserve_constraints!(model, vars::PowerSystemVariables, input;
 
             if !isempty(static_nodes)
                 share = @variable(model, lower_bound = 0, upper_bound = 1,
-                                  base_name = "reserve_static_share_s$(k)_t$(t)")
+                                  base_name = "reserve_static_share_s$(k)_t$(t)$(sfx)")
                 for ni in static_nodes
                     @constraint(model, vars.reserve_static[ni, t] == req_static[ni] * share,
-                        base_name = "reserve_static_held_$(ni)_$(t)")
+                        base_name = "reserve_static_held_$(ni)_$(t)$(sfx)")
                 end
             end
             # Dynamic reserve exists only at the nodes that require it
             # (`dynamic_reserve_variables`): elsewhere it is zero
             if has_dynamic
                 share_dynamic = @variable(model, lower_bound = 0, upper_bound = 1,
-                                          base_name = "reserve_dynamic_share_s$(k)_t$(t)")
+                                          base_name = "reserve_dynamic_share_s$(k)_t$(t)$(sfx)")
                 for ni in nodes
                     req_dynamic[ni] > 0 || continue
                     @constraint(model, vars.reserve_dynamic[ni, t] == req_dynamic[ni] * share_dynamic,
-                        base_name = "reserve_dynamic_held_$(ni)_$(t)")
+                        base_name = "reserve_dynamic_held_$(ni)_$(t)$(sfx)")
                 end
             end
 
@@ -2634,7 +2651,7 @@ function add_reserve_constraints!(model, vars::PowerSystemVariables, input;
 
             # Static and dynamic reserve are held in the same free headroom
             c_headroom = @constraint(model, held <= available_reserve,
-                base_name = "reserve_headroom_s$(k)_t$(t)")
+                base_name = "reserve_headroom_s$(k)_t$(t)$(sfx)")
             refs[(k, t)] = (c_headroom, nothing)
 
             # Dynamic reserve: limited to the share of rated power that can respond
@@ -2675,7 +2692,7 @@ function add_reserve_constraints!(model, vars::PowerSystemVariables, input;
                 end
             end
             c_dynamic = @constraint(model, held_dynamic <= available_dynamic,
-                base_name = "reserve_dynamic_avail_s$(k)_t$(t)")
+                base_name = "reserve_dynamic_avail_s$(k)_t$(t)$(sfx)")
             refs[(k, t)] = (c_headroom, c_dynamic)
         end
     end
@@ -2762,6 +2779,7 @@ Inertia is provided by:
 - Storage systems (batteries): (charge + discharge power) * inertia constant
 """
 function add_inertia_constraints!(model, vars::PowerSystemVariables, input)
+    sfx = name_suffix(input)
     # Skip if no inertia constraint
     if vars.loss_of_inertia === nothing
         return
@@ -2807,7 +2825,7 @@ function add_inertia_constraints!(model, vars::PowerSystemVariables, input)
         # Inertia constraint: conv_inertia + storage_inertia + loss_of_inertia >= inertia_limit
         @constraint(model,
             conv_inertia + storage_inertia + vars.loss_of_inertia[t] >= inertia_limit,
-            base_name = "inertia_$(t)"
+            base_name = "inertia_$(t)$(sfx)"
         )
     end
 end
@@ -3025,6 +3043,7 @@ exceed what is available, so that needs no row of its own.
 """
 function add_curtailment_constraints!(model, vars::PowerSystemVariables, input;
     capacity_override::Union{Dict{Tuple{Int,Int}, Any}, Nothing} = nothing)
+    sfx = name_suffix(input)
     n_gen = length(input.generators)
     n_bus = input.network.num_buses
     n_node = input.network.num_nodes
@@ -3067,7 +3086,7 @@ function add_curtailment_constraints!(model, vars::PowerSystemVariables, input;
 
             @constraint(model,
                 vars.curtailment[ni, t] == available_renewable - used_renewable,
-                base_name = "curtailment_def_n$(ni)_t$(t)")
+                base_name = "curtailment_def_n$(ni)_t$(t)$(sfx)")
         end
     end
 end

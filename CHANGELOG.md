@@ -692,6 +692,17 @@ Per-release notes are also published on the
 
 ### Fixed
 
+- **A perfect-foresight master's binding report puts the rows of its
+  representative days in their year.** The master builds a day's power
+  balance, line limits, units, ramps, batteries and reserves with the
+  dispatch's functions, which named them without a year or a day
+  (`balance_b3_t5`): the report put them in the group `all` (58 % of the
+  rows of a 2-year master), and every name came back once per day. On a
+  master day those functions now end each name in the day's `_y{y}_d{d}`,
+  as the master's own day rows (`balance_b3_t5_y2_d4`); only the build
+  limits over the whole horizon stay in `all`, and no name repeats. The
+  dispatch's names do not change.
+
 - **The test process no longer crashes when it ends, and CI lets it end
   normally.** Forms built without a parent outlived their tests, kept
   alive by their model's signals, and PySide deleted them only when Python
