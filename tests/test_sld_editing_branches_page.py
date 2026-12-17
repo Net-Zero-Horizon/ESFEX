@@ -1,5 +1,6 @@
 """Editing in the single-line diagram, the page's side (GIS <-> SLD,
-stage 2): bars, transformers and converters inside a substation.
+stages 2 and 3): bars, transformers and converters inside a substation,
+lines between substations.
 
 In a transformer or converter mode the first bar clicked highlights the
 bars of its substation that can be the other end (AC bars for a
@@ -7,7 +8,10 @@ transformer, the other current type for an AC/DC converter); the second
 click asks Python for the element. In the bar mode a click in a substation
 asks for a bar there. A transformer's right-click menu offers "Move end"
 for each end, naming its bar, and then only the other suitable bars of
-that end's substation can be picked. The diagram sent after an edit keeps
+that end's substation can be picked. In the line mode the first bar
+highlights the bars of the other substations at its voltage and current
+type; a line's ends move to a bar of their own substation at the level of
+the other end. The diagram sent after an edit keeps
 the open substation even when a new bar renames it. The page is loaded in
 an offscreen QtWebEngine view, in a subprocess, with a stand-in bridge that
 records the calls (as ``test_sld_drilldown.py``).
@@ -39,8 +43,8 @@ _SCRIPT = textwrap.dedent(r'''
     from esfex.visualization.sld.graph_builder import build_elk_graph
     import esfex.visualization as vis_pkg
 
-    # Substation A: 220, 110 and 66 kV AC bars and a 320 kV DC bar, a
-    # transformer a1 -> a2. Substation B, 100 km away: one 220 kV bar with
+    # Substation A: two 220, a 110 and a 66 kV AC bars and a 320 kV DC bar,
+    # a transformer a1 -> a2. Substation B, 100 km away: one 220 kV bar with
     # a generator. A line joins a1 and b1.
     def bus(bid, kv, name, lon=-80.0, dc=False):
         return GuiBus(bus_id=bid, parent_node=0, voltage_kv=kv, name=name,
@@ -52,6 +56,7 @@ _SCRIPT = textwrap.dedent(r'''
         st.nodes = [GuiNode(index=0, name="N")]
         st.buses = {
             "a1": bus("a1", 220, "A 220"), "a2": bus("a2", 110, "A 110"),
+            "a5": bus("a5", 220, "A 220 II"),
             "a4": bus("a4", 66, "A 66"), "a3": bus("a3", 320, "A DC", dc=True),
             "b1": bus("b1", 220, "B 220", lon=-79.0),
         }
@@ -194,6 +199,15 @@ _SCRIPT = textwrap.dedent(r'''
     step("__calls.length = 0; __ctx('generator:g2');", "unit_menu")
     step("document.dispatchEvent(new MouseEvent('mousedown', {bubbles: true}));"
          "__calls.length = 0; __ctx('line:L1');", "line_menu")
+    step("__itemEnd(0);", "line_end_moving")
+    step("__click('bus:a5');", "line_end_moved")
+    # Line: a bar, then a bar of another substation at its level.
+    step("__calls.length = 0; setEditMode('add_line'); __click('bus:a1');", "line1")
+    step("__click('bus:a5');", "line_same_site")
+    step("__click('bus:a2');", "line_no_target")
+    step("__click('bus:b1');", "line_restart")
+    step("__click('bus:a1');", "line_done")
+    step("__calls.length = 0; __esc();", "line_off")
     # A new bar renames substation A: the open view follows it.
     step("document.dispatchEvent(new MouseEvent('mousedown', {bubbles: true}));"
          "openSite(_groupKey(currentData.nodeGroups.filter(function(g) {"
@@ -234,14 +248,15 @@ def result():
 def test_bars_know_their_current_type(result):
     r = result["link1"]
     assert dict(zip(r["bars"], r["types"])) == {
-        "bus_a1": "AC", "bus_a2": "AC", "bus_a3": "DC", "bus_a4": "AC", "bus_b1": "AC"}
+        "bus_a1": "AC", "bus_a2": "AC", "bus_a3": "DC", "bus_a4": "AC", "bus_a5": "AC",
+        "bus_b1": "AC"}
 
 
 def test_transformer_first_bar_highlights_the_ac_bars_of_its_substation(result):
     r = result["link1"]
     assert r["calls"] == [] and r["linking"]
     assert r["sources"] == ["bus:a1"]
-    assert r["targets"] == ["bus:a2", "bus:a4"]      # not the DC bar, not B
+    assert r["targets"] == ["bus:a2", "bus:a4", "bus:a5"]   # not the DC bar, not B
     assert r["hint"].startswith("Click the other bus")
 
 
@@ -250,7 +265,7 @@ def test_a_bar_alone_in_its_substation_has_no_other_end(result):
     assert r["sources"] == ["bus:b1"] and r["targets"] == []
     assert r["hint"].startswith("No other bus of this substation")
     r = result["link_restart"]
-    assert r["sources"] == ["bus:a2"] and r["targets"] == ["bus:a1", "bus:a4"]
+    assert r["sources"] == ["bus:a2"] and r["targets"] == ["bus:a1", "bus:a4", "bus:a5"]
 
 
 def test_the_second_bar_asks_for_the_transformer(result):
@@ -273,7 +288,7 @@ def test_escape_ends_the_link_then_the_mode(result):
 
 def test_bar_mode_adds_to_the_substation_clicked(result):
     (call,) = result["bar_frame"]["calls"]
-    assert call[0] == "add_bar" and call[1] in {"a1", "a2", "a3", "a4"}
+    assert call[0] == "add_bar" and call[1] in {"a1", "a2", "a3", "a4", "a5"}
     assert result["outside_frame"] is None
     assert result["bar_outside"]["calls"] == []
     assert result["bar_on_bar"]["calls"] == [["add_bar", "b1"]]
@@ -295,18 +310,45 @@ def test_branch_menu_offers_moving_each_end(result):
 
 def test_moving_an_end_takes_only_a_suitable_bar_of_its_substation(result):
     r = result["end_moving"]
-    assert r["moving"] and r["targets"] == ["bus:a4"]   # not the other end, not DC
+    assert r["moving"] and r["targets"] == ["bus:a4", "bus:a5"]   # not the other end, not DC
     assert r["hint"].startswith("Click the new bus for this end")
     assert result["end_other"]["calls"] == [] and result["end_other"]["moving"]
     r = result["end_moved"]
     assert r["calls"] == [["end", "transformer", "0", "a1", "a4"]] and not r["moving"]
 
 
-def test_units_and_lines_have_no_end_items(result):
+def test_units_have_no_end_items(result):
     r = result["unit_menu"]
     assert r["menu"] == "block" and r["moveShown"]
     assert not any(e["shown"] for e in r["ends"])
-    assert result["line_menu"]["menu"] == "none"
+
+
+def test_a_line_end_moves_to_a_bar_of_its_substation_at_the_other_ends_level(result):
+    r = result["line_menu"]
+    assert r["menu"] == "block" and not r["moveShown"]
+    assert r["ends"] == [
+        {"shown": True, "text": "Move end «A 220»", "disabled": False},
+        {"shown": True, "text": "Move end «B 220»", "disabled": True},   # alone in B
+    ]
+    r = result["line_end_moving"]
+    assert r["moving"] and r["targets"] == ["bus:a5"]    # 220 kV, not 110/66/DC
+    assert result["line_end_moved"]["calls"] == [["end", "line", "L1", "a1", "a5"]]
+
+
+def test_line_mode_highlights_the_other_substations_bars_at_its_level(result):
+    r = result["line1"]
+    assert r["calls"] == [] and r["sources"] == ["bus:a1"]
+    assert r["targets"] == ["bus:b1"]                     # not A's own 220 kV bar
+    assert r["hint"].startswith("Click the other bus")
+    r = result["line_same_site"]                          # a5: starts again from it
+    assert r["calls"] == [] and r["sources"] == ["bus:a5"] and r["targets"] == ["bus:b1"]
+    r = result["line_restart"]
+    assert r["sources"] == ["bus:b1"] and r["targets"] == ["bus:a1", "bus:a5"]
+    assert result["line_done"]["calls"] == [["connect", "add_line", "b1", "a1"]]
+    r = result["line_no_target"]
+    assert r["sources"] == ["bus:a2"] and r["targets"] == []
+    assert r["hint"].startswith("No bus of another substation shown has this voltage")
+    assert result["line_off"]["calls"] == [["reset"]]
 
 
 def test_the_open_substation_follows_a_new_bar(result):

@@ -280,19 +280,9 @@ class LineForm(QWidget):
         new_bus_id = combo.currentData()
         if not new_bus_id:
             return
-        bus = self._model.state.buses.get(new_bus_id)
-        if bus is None:
+        # The same change as the single-line diagram's "Move end".
+        if not self._model.set_branch_bus("line", self._current_id, side, new_bus_id):
             return
-        self._model.checkpoint()
-        from esfex.visualization.data.gui_model import EndpointRef
-        if side == "from":
-            line.from_bus = new_bus_id
-            line.from_node = bus.parent_node
-            line.from_endpoint = EndpointRef("bus", new_bus_id)
-        else:
-            line.to_bus = new_bus_id
-            line.to_node = bus.parent_node
-            line.to_endpoint = EndpointRef("bus", new_bus_id)
         self.lineChanged.emit(self._current_id)
 
     def stop_editing(self):
