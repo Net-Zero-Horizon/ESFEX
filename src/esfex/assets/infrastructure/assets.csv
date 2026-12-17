@@ -466,6 +466,9 @@ ge-black-sea-submarine-cable-anaklia,hvdc_converter_station,"Anaklia HVDC conver
 gr-crete-attica,hvdc_link,Crete–Attica HVDC interconnection (Ariadne),Ηλεκτρική διασύνδεση Κρήτης–Αττικής,GR,,,,
 gr-crete-attica-damasta,hvdc_converter_station,Crete–Attica Damasta converter station,Σταθμός Μετατροπής Δαμάστας,GR,gr-crete-attica,35.363751,24.936747,osm way/1489283728
 gr-crete-attica-koumoundourou,hvdc_converter_station,Crete–Attica Koumoundourou (Attica) converter station,Σταθμός Μετατροπής Κουμουνδούρου,GR,gr-crete-attica,38.034775,23.620032,osm way/1305933242
+gr-cy-great-sea-interconnector,hvdc_link,"Great Sea Interconnector, Crete–Cyprus section (PCI 2.6.2)",Ηλεκτρική διασύνδεση Ελλάδας (Κρήτη) – Κύπρου (Great Sea Interconnector),GR;CY,,,,
+gr-cy-great-sea-interconnector-crete,hvdc_converter_station,"Great Sea Interconnector converter station, Crete (expansion of Damasta converter station)",Επέκταση Σταθμού μετατροπής ΕΡ/ΣΡ Κρήτης (Δαμάστα),GR,gr-cy-great-sea-interconnector,35.3637509,24.9367466,osm way/1489283728 'Damasta Converter Station' (the existing Crete–Attica converter); ADMIE TYDP 2027-2036 places the GSI Crete converter as an expansion of this station; the expansion itself is not mapped
+gr-cy-great-sea-interconnector-kofinou,hvdc_converter_station,"Great Sea Interconnector converter station, Kofinou (Cyprus)",Σταθμός μετατροπής ΕΡ/ΣΡ Κύπρου (Κοφίνου),CY,gr-cy-great-sea-interconnector,,,
 gr-grita-arachthos,hvdc_converter_station,Arachthos converter station (Italy–Greece),Σταθμός μετατροπής Αράχθου,GR,gr-it-grita,39.183429,20.963423,osm way/140248155
 gr-it-grita,hvdc_link,"HVDC Italy–Greece (GRITA, Galatina–Arachthos)",Collegamento HVDC Italia-Grecia (GR.ITA. 1),GR;IT,,,,
 ie-celtic-ballyadam,hvdc_converter_station,Ballyadam HVDC converter station (Celtic Interconnector),,IE,fr-ie-celtic,51.9158,-8.2302,"wikidata Q122969878 (P625); OSM has only an unnamed landuse=construction area, way/762991091, about 100 m away"
@@ -524,6 +527,7 @@ in-vindhyachal-btb,back_to_back_station,Vindhyachal HVDC Back-to-Back Station,,I
 it-adriatic-link,hvdc_link,Adriatic Link (Fano–Cepagatti),Adriatic Link (collegamento HVDC Centro Sud – Centro Nord),IT,,,,
 it-adriatic-link-cepagatti,hvdc_converter_station,Adriatic Link Cepagatti converter station,Stazione di conversione Adriatic Link di Cepagatti,IT,it-adriatic-link,42.403589,14.129235,osm relation/13844905 (approximate: existing Cepagatti (Villanova) 380 kV substation; per Terna the converter station is built nearby and is not yet mapped in OSM)
 it-adriatic-link-fano,hvdc_converter_station,Adriatic Link Fano converter station,Stazione di conversione Adriatic Link di Fano,IT,it-adriatic-link,43.787528,12.955879,osm way/74943205 (approximate: existing Terna Fano 380 kV substation; per Terna the converter station is built nearby and is not yet mapped in OSM)
+it-elmed-partanna,hvdc_converter_station,"ELMED converter station, Partanna (Italy)",Stazione di conversione di Partanna,IT,tn-elmed,,,
 it-grita-galatina,hvdc_converter_station,Galatina converter station (Italy–Greece),Stazione di conversione di Galatina,IT,gr-it-grita,40.164579,18.13076,osm way/103386958
 it-me-monita,hvdc_link,MONITA Italy–Montenegro interconnection (Villanova/Cepagatti–Lastva/Kotor),Collegamento HVDC Italia-Montenegro (MON.ITA.),IT;ME,,,,
 it-monita-villanova,hvdc_converter_station,Villanova (Cepagatti) converter station (MONITA),Stazione di conversione di Villanova (Cepagatti),IT,it-me-monita,42.39493,14.125122,osm way/577074555

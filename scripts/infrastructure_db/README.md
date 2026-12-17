@@ -57,6 +57,25 @@ the repository gives the attribution and the status of the quotes.
   confirmed but their source does not say sea or land, and 10 are not
   confirmed (3 of them are distances, not lengths; 2 are AC connections).
 
+## Added 2026-12-17
+
+- One extraction pass added ELMED's Italian converter station at Partanna
+  (the link and its Tunisian station were already in `stage/`) and the
+  Great Sea Interconnector's Crete–Cyprus section with its two stations: 4
+  records and 19 facts at the end of `stage/rest_of_world.jsonl`, so the
+  stage holds 726 records and 4,725 facts. The facts already there keep
+  their ids and their results.
+- Check 1 verified 18 of the 19; the one it did not is an underground
+  length the source gives in two sections, stored as their sum.
+- Check 2 read all 19 blind (a third round, `$W/blind3/`; the tasks give
+  no value in a qualifier or locator). 18 agree and ship. The link's status
+  does not: its source says a survey vessel left for the seabed surveys,
+  which `SPEC.md` counts as planned and the reader read as under
+  construction.
+- The archive lookup found a copy of 2 of the 8 new sources, and of 1 of
+  the earlier sources that had none; 148 of the 517 shipped sources have
+  no copy.
+
 ## Running the checks
 
 Both scripts work in a folder outside the repository, because the sources
