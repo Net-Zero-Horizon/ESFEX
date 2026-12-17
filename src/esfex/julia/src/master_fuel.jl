@@ -238,6 +238,31 @@ function master_fuel_day_input(input::MasterProblemInput, year_idx::Int,
 end
 
 """
+    master_fuel_unit_nodes(ps_vars, pe_day, tech_output, bus_to_node, n_gen)
+        -> Dict{Int, Vector{Int}}
+
+The nodes at which each fuel-coupled unit of a master day can burn its fuel
+(`generator_nodes` of `create_primary_energy_model`): an existing unit (index
+≤ `n_gen`) at the nodes of its buses in the day (`pe_generator_nodes`), a
+candidate technology (index `n_gen + tc`) at the nodes of its sites
+(`tech_output`, a `BusShares`; none without candidates).
+"""
+function master_fuel_unit_nodes(ps_vars::PowerSystemVariables, pe_day::PrimaryEnergyInput,
+                                tech_output, bus_to_node::AbstractVector{<:Integer},
+                                n_gen::Int)
+    nodes = pe_generator_nodes(ps_vars, collect(Int, bus_to_node))
+    tech_output === nothing && return nodes
+    for k in keys(pe_day.generator_fuel_map)
+        tc = k - n_gen
+        1 <= tc <= length(tech_output.sites) || continue
+        site_of_bus = tech_output.sites[tc].site_of_bus
+        nodes[k] = unique!([bus_to_node[b] for b in eachindex(site_of_bus)
+                            if site_of_bus[b] != 0])
+    end
+    return nodes
+end
+
+"""
     add_master_fuel_day!(model, ps_vars, input, year_idx, start_hour, hours,
                          tech_output; extra) -> AffExpr
 
@@ -298,12 +323,14 @@ function add_master_fuel_day!(model::Model, ps_vars::PowerSystemVariables,
         end
     end
 
-    # The dispatch's fuel model on this day, with the master's builds
+    # The dispatch's fuel model on this day, with the master's builds, at the
+    # nodes where each fuel can be (pe_node_roles)
     pe_day = master_fuel_day_input(input, year_idx, start_hour, hours)
+    unit_nodes = master_fuel_unit_nodes(ps_vars, pe_day, tech_output, b2n, n_gen)
     pe_vars, temporal, prices = create_primary_energy_model(model, pe_day;
         storage_extra = (f, n) -> built((:storage, f, n)),
         transport_extra = (f, r) -> built((:transport, f, r)),
-        cyclic = true)
+        cyclic = true, generator_nodes = unit_nodes)
     couple_primary_energy_to_power_system!(model, pe_vars, ps_vars, pe_day;
         bus_to_node = collect(Int, b2n), resolution_hours = tres,
         electrolyzers = P === nothing ? nothing : mf.electrolyzers)
@@ -334,13 +361,14 @@ function add_master_fuel_day!(model::Model, ps_vars::PowerSystemVariables,
             end
         elseif tech_output !== nothing && k - n_gen <= size(tech_output, 1)
             # Candidate technology tc: its output at a node burns that node's
-            # fuel, like the dispatch's virtual generator for it
+            # fuel, like the dispatch's virtual generator for it; it has
+            # output only at the nodes of its sites
             tc = k - n_gen
             tech = input.technologies[tc]
             ffp = pe_vars.fuel_for_power_hourly[k]
-            for node in 1:n_nodes
+            for node in get(unit_nodes, k, Int[])
+                1 <= node <= n_nodes || continue
                 buses = [b for b in 1:n_buses if b2n[b] == node]
-                isempty(buses) && continue
                 for t in 1:hours
                     @constraint(model,
                         sum(tres * tech_output[tc, b, t] for b in buses) == ffp[node, t] * mwhe,

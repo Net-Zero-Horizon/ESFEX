@@ -268,6 +268,25 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
 
 ### Changed
 
+- **The master's fuel block exists only where each fuel can be.** Each
+  representative day built every fuel at every node, and each unit's and
+  candidate technology's fuel at every node, as the dispatch did before it
+  learnt what each node does with each fuel. The master now uses the
+  dispatch's rule: a fuel's balance where it reaches (a tank, a route end,
+  a unit or a candidate's site that burns it, a non-electric demand), its
+  level where there is a tank, its coverage where it is burnt; a candidate
+  burns fuel only at the nodes of its sites. The master builds tanks only
+  where one is configured and route capacity only on the routes, so no
+  build needs another node. A tank's starting share (`initial_level`, 0.5
+  by default at every node) also counted as a tank at nodes without one,
+  in the master and in the dispatch windows; a share of no tank is now no
+  level. On Cuba (136 nodes, 7 fuels, 8 days of 24 h) the fuel block added
+  746,439 rows and 1,409,686 columns to the master, now 292,287 and
+  288,527, with the same optimum. Presolve had removed them already, so
+  the solver's model and its barrier time (63 s) are the same; the time
+  outside the solver (building the model, writing its LP file, reading the
+  results) fell from 162 s to 134 s.
+
 - **A battery's maximum SOC is a firm limit in the dispatch
   (`penalties.soc_violation` removed).** The SOC could exceed
   `soc_max` × capacity through a slack priced at `soc_violation`
