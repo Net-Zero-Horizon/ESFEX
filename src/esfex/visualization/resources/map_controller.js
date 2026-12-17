@@ -102,7 +102,7 @@ var _SNAP_PIXELS = 15;        // proximity threshold in screen pixels
 var _ELEMENT_PLACEMENT_MODES = [
     'add_generator', 'add_battery', 'add_bus', 'add_transformer',
     'add_electrolyzer', 'add_acdc_converter', 'add_freq_converter',
-    'add_fuel_entry', 'add_fuel_storage', 'pick_centroid'
+    'add_fuel_entry', 'add_fuel_storage', 'pick_centroid', 'pick_substation'
 ];
 
 function _isElementPlacementMode(mode) {
@@ -803,8 +803,10 @@ function initializeMap() {
     map.on('click', function(e) {
         _hideContextMenu();
         if (_isElementPlacementMode(currentMode)) {
-            // pick_centroid is a simple coordinate pick — skip line-split logic
-            if (currentMode === 'pick_centroid') {
+            // pick_centroid and pick_substation (a new substation for the
+            // single-line diagram) are simple coordinate picks — skip
+            // line-split logic
+            if (currentMode === 'pick_centroid' || currentMode === 'pick_substation') {
                 bridge.on_element_placed(currentMode, e.latlng.lat, e.latlng.lng);
             // Check if clicking near an existing line → auto-split
             } else {
@@ -913,6 +915,7 @@ var _MODE_HINT_KEYS = {
     'add_acdc_converter': 'web.map.mode_add_acdc_converter',
     'add_freq_converter': 'web.map.mode_add_freq_converter',
     'pick_centroid':      'web.map.mode_pick_centroid',
+    'pick_substation':    'web.map.mode_pick_substation',
     'draw_zone':          'web.map.mode_draw_zone',
     'draw_rectangle':     'web.map.mode_draw_rectangle',
 };

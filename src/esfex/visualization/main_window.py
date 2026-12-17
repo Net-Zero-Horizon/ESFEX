@@ -616,6 +616,8 @@ class MainWindow(QMainWindow):
         # Eager forms are materialized immediately after registration.
         _m = self.model
         self._pick_centroid_node: int | None = None
+        # The map is picking the place of a substation made in the SLD.
+        self._sld_new_site_pick = False
 
         # Initialise form references (set by post_create callbacks)
         self._node_form = None
@@ -900,6 +902,7 @@ class MainWindow(QMainWindow):
     def _on_view_tab_changed(self, index: int):
         """Switch between Geographic View and Single-Line Diagram."""
         self._view_stack.setCurrentIndex(index)
+        self._sld_new_site_pick = False
         if index == 1:
             # Switching to SLD → only rebuild if state changed since last render.
             # Defer the render call so Qt finishes laying out the widget first
@@ -2242,6 +2245,7 @@ class MainWindow(QMainWindow):
         bridge.addBar.connect(self._on_sld_add_bar)
         bridge.connectBars.connect(self._on_sld_connect_bars)
         bridge.branchEndMoved.connect(self._on_sld_branch_end_moved)
+        bridge.newSubstation.connect(self._on_sld_new_substation)
 
     def _connect_tree(self):
         self.element_tree.elementSelected.connect(self._on_tree_element_selected)
@@ -2390,6 +2394,7 @@ class MainWindow(QMainWindow):
         if self._sld_visible():
             self.sld_widget.set_edit_mode(mode)
             return
+        self._sld_new_site_pick = False      # another tool ends the pick
         if mode == "draw_zone":
             self.map_widget.enable_polygon_draw()
         else:
@@ -2397,8 +2402,12 @@ class MainWindow(QMainWindow):
             self.map_widget.set_mode(mode)
 
     def _on_mode_reset_from_js(self):
-        """ESC pressed in the map — reset toolbar back to Select."""
+        """ESC pressed in the map — reset toolbar back to Select. While
+        the map picks a substation for the SLD, back to the diagram."""
+        back = self._sld_new_site_pick
         self.toolbar.reset_mode()
+        if back:
+            self._sld_return()
 
     def eventFilter(self, obj, event):
         """Reposition the floating results overlay when the map resizes."""
@@ -4461,6 +4470,41 @@ class MainWindow(QMainWindow):
         self._on_element_selected(element_type, element_id)
         self.sld_widget.select_element(element_type, element_id)
 
+    def _on_sld_new_substation(self):
+        """A click outside every substation in the SLD's bar mode: the map
+        takes one click for the new substation's place, then the diagram
+        comes back with its bar selected. Esc on the map goes back to the
+        diagram without one."""
+        self._view_tab_bar.setCurrentIndex(0)      # resets the toolbar
+        self._sld_new_site_pick = True
+        self.map_widget.set_mode("pick_substation")
+
+    def _finish_sld_new_substation(self, lat: float, lng: float):
+        """The map click of a new SLD substation: a bus there, in the
+        nearest node, at the map's default voltage (its form opens)."""
+        if not self._sld_new_site_pick:
+            return
+        self.toolbar.reset_mode()                  # the map back to Select
+        self._ensure_system_exists()
+        bus_id = None
+        try:
+            _etype, bus_id = self._create_element_for_mode("add_bus", lat, lng)
+        except Exception as e:
+            logger.exception("SLD substation failed")
+            QMessageBox.warning(self, tr("common.error"), tr("messages.failed_add_element", e=e))
+        self._sld_return(bus_id)
+
+    def _sld_return(self, bus_id: str | None = None):
+        """Back to the diagram, drawn at the zoom it was left with; a new
+        substation's bar is selected and brought into view."""
+        self._sld_new_site_pick = False
+        self._sld_dirty = False                    # drawn here, keeping the view
+        self._view_tab_bar.setCurrentIndex(1)
+        self._rebuild_sld(keep_view=True)
+        if bus_id:
+            self._on_element_selected("bus", bus_id)
+            self.sld_widget.reveal_element("bus", bus_id)
+
     def _on_sld_add_bar(self, anchor_bus: str):
         """A click in a substation in the bar mode: a new bar there.
 
@@ -4620,6 +4664,11 @@ class MainWindow(QMainWindow):
 
             equipment → line → bus_lv → line → transformer → line → bus_hv
         """
+        # ── The place of a substation made in the SLD ──
+        if mode == "pick_substation":
+            self._finish_sld_new_substation(lat, lng)
+            return
+
         # ── Centroid pick mode ──
         if mode == "pick_centroid":
             node_idx = self._pick_centroid_node

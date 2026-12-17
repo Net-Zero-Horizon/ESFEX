@@ -12,7 +12,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
   new unit to it, whatever its voltage, with the busbar's node and map
   coordinates (no low-voltage bus or step-up transformer is added, unlike
   on the map). With **Bus**, a click in a substation adds a busbar to it,
-  at its coordinates. With **Transformer**, **AC/DC Conv.** or **Freq.
+  at its coordinates; a click outside every substation switches to the
+  map for one click at a new substation's place and comes back to the
+  diagram with its busbar selected (a busbar with nothing connected is now
+  drawn as a substation, with its name, not as a line junction). With **Transformer**, **AC/DC Conv.** or **Freq.
   Conv.**, a click on a busbar and then on another busbar of the same
   substation (outlined) joins them: a transformer's from (HV) end is the
   higher-voltage busbar, an AC/DC converter joins an AC and a DC busbar.

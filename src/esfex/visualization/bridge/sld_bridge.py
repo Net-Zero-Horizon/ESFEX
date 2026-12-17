@@ -29,6 +29,7 @@ class SldBridge(QObject):
     addBar = Signal(str)                     # a bus of the substation that gets it
     connectBars = Signal(str, str, str)      # toolbar mode, first bus, second bus
     branchEndMoved = Signal(str, str, str, str)  # type, id, old bus, new bus
+    newSubstation = Signal()                 # bar mode, a click outside every substation
 
     # ------------------------------------------------------------------
     # Slots callable from JavaScript
@@ -83,6 +84,12 @@ class SldBridge(QObject):
     def on_add_bar(self, bus_id: str):
         """A click in a substation in the bar mode: a new bar beside *bus_id*."""
         self.addBar.emit(bus_id)
+
+    @Slot()
+    def on_new_substation(self):
+        """A click outside every substation in the bar mode: a new
+        substation, whose place is picked on the map."""
+        self.newSubstation.emit()
 
     @Slot(str, str, str)
     def on_connect_bars(self, mode: str, first_bus: str, second_bus: str):
