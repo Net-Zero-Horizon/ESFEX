@@ -2560,10 +2560,11 @@ re_cap_penalty(input::MasterProblemInput) =
 """
     re_share_anchor(input, s) -> Float64
 
-Actual RE share of system `s` in the year before the first modelled year,
-from which year 1's growth cap is measured: `input.re_share_anchor[s]` when
-given (a myopic year: the share the previous year achieved), otherwise the
-system's initial share; clamped to [0, 1].
+Renewable generation over demand of system `s` in the year before the
+first modelled year, from which year 1's growth cap is measured:
+`input.re_share_anchor[s]` when given (a myopic year: what the previous
+year achieved), otherwise the system's initial share (usable renewable
+energy over demand); clamped to [0, 1].
 """
 function re_share_anchor(input::MasterProblemInput, s::Int)
     a = s <= length(input.re_share_anchor) ? input.re_share_anchor[s] :
@@ -2648,11 +2649,9 @@ energy is exempt.
 `periods` are the year's representative days (or TSAM periods) as
 `(start_hour, hours, scale)`, `scale` taking a step to the year. With `A`
 the existing variable renewables' available energy and `D` the demand of
-system `s` over them, both scaled to the year (`D` stands for the total
-generation the share is measured on, which it is but for losses and load
-shed), and `k` the cap's estimate (the previous year's share plus
-`max_re_increment`, at most 1), the system may curtail beyond the limit the
-share
+system `s` over them, both scaled to the year (the cap's base), and `k` the
+cap's estimate (the previous year's share plus `max_re_increment`, at most
+1), the system may curtail beyond the limit the share
 
     θ[s] = max(0, 1 − (1 + max_curtailment_ratio) × k × D / A)
 
@@ -2713,52 +2712,52 @@ function re_cap_exempt_energy(input::MasterProblemInput, θ::Vector{Float64},
 end
 
 """
-    re_cap_prev_allowance(prev, generation, demand) -> AffExpr
+    re_cap_prev_allowance(prev, demand) -> AffExpr
 
-Renewable generation (MWh/year) the previous year's RE share allows a
-system this year before the growth cap's increment (`add_re_growth_cap!`),
-with `generation` and `demand` this year's (MWh/year):
+Renewable generation (MWh/year) the previous year's renewable share of
+demand allows a system this year before the growth cap's increment
+(`add_re_growth_cap!`), with `demand` this year's (MWh/year):
 
 - `prev` a number, the share itself (year 1: `re_share_anchor`; a myopic
-  year: the share last year achieved): `prev × generation`, exact;
+  year: last year's renewable generation over its demand): `prev × demand`;
 - `prev = (E, D_prev)`, last year's renewable generation `E` (an expression,
   or `D_prev ×` a copy of `re_energy_ratio`) and demand: `E × demand /
-  D_prev`, last year's share × this year's generation with generation taken
-  to grow like demand. Both generations are decided by the model; this
-  keeps the cap linear and is exact when the ratio of generation to demand
-  (losses, load shed) is the same in both years.
+  D_prev`.
+
+Both are exact: the demand is data.
 """
-re_cap_prev_allowance(prev::Real, generation, demand::Float64) =
-    Float64(prev) * generation
-re_cap_prev_allowance(prev::Tuple, generation, demand::Float64) =
-    (demand / prev[2]) * prev[1]
+re_cap_prev_allowance(prev::Real, demand::Float64) = Float64(prev) * demand
+re_cap_prev_allowance(prev::Tuple, demand::Float64) = (demand / prev[2]) * prev[1]
 
 """
-    add_re_growth_cap!(model, input, s, y_idx, energy, generation, allowance;
+    add_re_growth_cap!(model, input, s, y_idx, energy, demand, allowance;
                        scenario_idx=0) -> AffExpr
 
-Maximum annual increment (RE-3) of system `s`'s ACTUAL RE share (renewable
-over total generation, `is_renewable_unit`) in year `y_idx`. With `energy`
-the system's renewable generation (MWh/year, after curtailment),
-`generation` its total generation (MWh/year) and `allowance` the renewable
-generation the share of the year before allows (`re_cap_prev_allowance`):
+Maximum annual increment (RE-3) of system `s`'s renewable generation
+(`is_renewable_unit`) as a share of its demand in year `y_idx`. With
+`energy` the system's renewable generation (MWh/year, after curtailment),
+`demand` its demand (MWh/year) and `allowance` the renewable generation the
+share of the year before allows (`re_cap_prev_allowance`):
 
-    energy ≤ allowance + Δmax × generation + over        (re_max_increment)
+    energy ≤ allowance + Δmax × demand + over        (re_max_increment)
 
-`over` (MWh/year, `slack_re_cap…`) is priced at `re_cap_penalty`; the
-returned cost goes with the year's operating cost. Existing renewables
-above the cap are curtailed instead, beyond the curtailment limit
-(`re_cap_exemption`), so the slack is a last resort. Nothing when
-`max_re_increment` ≥ 1.
+The demand is data, as the base of GenX's energy share requirement and of
+the renewable shares of PyPSA-Earth and Switch: on total generation, which
+the model decides, energy burnt in the lines' loss relaxation raised the
+cap, so the master lost energy it did not need to. `over` (MWh/year,
+`slack_re_cap…`) is priced at `re_cap_penalty`; the returned cost goes with
+the year's operating cost. Existing renewables above the cap are curtailed
+instead, beyond the curtailment limit (`re_cap_exemption`), so the slack is
+a last resort. Nothing when `max_re_increment` ≥ 1.
 """
 function add_re_growth_cap!(model::Model, input::MasterProblemInput, s::Int, y_idx::Int,
-                            energy, generation, allowance; scenario_idx::Int = 0)
+                            energy, demand::Real, allowance; scenario_idx::Int = 0)
     cost = AffExpr(0.0)
     max_inc = master_systems(input)[s].max_re_increment
     max_inc < 1.0 || return cost
     tag = scenario_idx > 0 ? "_sc$(scenario_idx)" : ""
     over = @variable(model, lower_bound = 0, base_name = "slack_re_cap$(tag)_s$(s)_y$(y_idx)")
-    @constraint(model, energy - allowance <= max_inc * generation + over,
+    @constraint(model, energy - allowance <= max_inc * demand + over,
         base_name = "re_max_increment$(tag)_s$(s)_y$(y_idx)")
     get!(() -> Dict{Tuple{Int,Int,Int}, VariableRef}(), model.ext,
          :re_cap_slack)[(scenario_idx, s, y_idx)] = over
@@ -2782,9 +2781,9 @@ energy missing (MWh/year):
 the RE-1 target or the RE-3 minimum-increment floor, whichever is higher,
 on the RE share (renewable over total generation: at 100 % no fossil unit
 runs); no row and no slack where that share is 0 (no target and no minimum
-increment). And the growth cap on the actual share (`add_re_growth_cap!`),
-measured from the same scenario's year before (year 1: `re_share_anchor`;
-`re_cap_prev_allowance`). The target is annual: a sunny day may make up for
+increment). And the growth cap on the renewable share of demand
+(`add_re_growth_cap!`), measured from the same scenario's year before
+(year 1: `re_share_anchor`; `re_cap_prev_allowance`). The target is annual: a sunny day may make up for
 a cloudy one, as over a dispatch window. Returns the cost of the slacks
 (`re_shortfall_penalty` and `re_cap_penalty` per MWh), which the caller adds
 to the year's operating cost (discounted and, in a stochastic master,
@@ -2825,10 +2824,9 @@ function add_re_target_constraints!(
         end
         prev = get(record, (scenario_idx, s, y_idx - 1), nothing)
         allowance = re_cap_prev_allowance(
-            prev === nothing ? re_share_anchor(input, s) : (prev[1], prev[3]),
-            re_generation[s], demand)
+            prev === nothing ? re_share_anchor(input, s) : (prev[1], prev[3]), demand)
         add_to_expression!(cost, add_re_growth_cap!(model, input, s, y_idx, re_energy[s],
-                                                    re_generation[s], allowance; scenario_idx))
+                                                    demand, allowance; scenario_idx))
         record[(scenario_idx, s, y_idx)] = (re_energy[s], re_generation[s], demand)
     end
     return cost
@@ -6146,8 +6144,27 @@ function extract_master_solution(
         extract_master_fuel_solution(vars, input),  # M2 (#89)
         unit_operation ? extract_unit_operation(model, vars, input) : UnitOperation[],
         annuity_by_year,
-        sort!([(y, life, a) for ((y, life), a) in streams])
+        sort!([(y, life, a) for ((y, life), a) in streams]),
+        master_re_demand_shares(vars, input)
     )
+end
+
+"""
+    master_re_demand_shares(vars, input) -> Dict{String, Vector{Float64}}
+
+Each system's renewable generation over its demand per year, by system name
+(`master_systems`): the value of `re_energy_ratio`, the share the growth
+cap is measured on (`add_re_growth_cap!`). 0 where the master has none.
+"""
+function master_re_demand_shares(vars::MasterProblemVariables, input::MasterProblemInput)
+    systems = master_systems(input)
+    num_years = length(input.years)
+    out = Dict{String, Vector{Float64}}(sr.name => zeros(num_years) for sr in systems)
+    for ((s, y), v) in vars.re_energy_ratio
+        1 <= s <= length(systems) && 1 <= y <= num_years || continue
+        out[systems[s].name][y] = value(v)
+    end
+    return out
 end
 
 """

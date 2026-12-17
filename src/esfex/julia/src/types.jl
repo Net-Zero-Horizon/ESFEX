@@ -2519,12 +2519,13 @@ Input configuration for the Master Problem (capacity expansion planning).
 - `initial_re_penetration::Float64`: Initial RE penetration (first year)
 - `min_re_increment`, `max_re_increment`: RE-3 bounds. The minimum sets a
   floor `initial + y × min` on the share (`re_required_share`); the maximum
-  caps the growth of the ACTUAL share over the previous year's
-  (`add_re_growth_cap!`). With `system_node_ranges`, each system's own
-  target and increments (`SystemNodeRange`) replace these three
-- `re_share_anchor::Vector{Float64}`: actual RE share per system the year
-  before the first modelled year (a myopic year: the share achieved the year
-  before); empty = each system's initial share (`re_share_anchor`)
+  caps the growth of the renewable generation as a share of demand over the
+  previous year's (`add_re_growth_cap!`). With `system_node_ranges`, each
+  system's own target and increments (`SystemNodeRange`) replace these three
+- `re_share_anchor::Vector{Float64}`: renewable generation over demand per
+  system the year before the first modelled year (a myopic year: what the
+  year before achieved, `re_demand_share_by_system`); empty = each system's
+  initial share (`re_share_anchor`)
 
 ## Scheduled outages
 - `gen_outage_factors`, `bat_outage_factors`: the `outage_schedule` windows
@@ -2781,10 +2782,10 @@ struct MasterProblemInput
     # already 0 in `generators` / `batteries`; this charges their
     # decommissioning in the first year (build_annual_asset_cost)
     npv_retired_units::Vector{RetiredUnit}
-    # Actual RE share per system the year before the first modelled year,
-    # from which year 1's growth cap is measured (re_share_anchor); a myopic
-    # year passes the share the previous year achieved. Empty = each
-    # system's initial share.
+    # Renewable generation over demand per system the year before the first
+    # modelled year, from which year 1's growth cap is measured
+    # (re_share_anchor); a myopic year passes what the previous year
+    # achieved. Empty = each system's initial share.
     re_share_anchor::Vector{Float64}
     # First step (0-based, within a year) of each representative day, the
     # same for every year (master_rep_days); empty = chosen from the
@@ -3184,6 +3185,10 @@ Solution output from the Master Problem.
     generation (`is_renewable_unit`), both scaled to the year (all systems
     together; the expected value in a stochastic master)
 - `re_penetration_by_system`: the same per system
+- `re_demand_share_by_system`: each system's renewable generation over its
+    demand per year (`re_energy_ratio`), the share the growth cap is
+    measured on (`add_re_growth_cap!`): the myopic runner measures the next
+    year's cap from it
 - `cumulative_capacity_by_year`: Cumulative capacity by technology and year
 
 ## Units' operation
@@ -3250,6 +3255,8 @@ struct MasterProblemResult
     # The annuity streams behind them: (build year, life in years, annuity
     # per year), summed over the builds of a year with the same life
     annuity_streams::Vector{Tuple{Int, Float64, Float64}}
+    # Renewable generation over demand per system and year (re_energy_ratio)
+    re_demand_share_by_system::Dict{String, Vector{Float64}}
 end
 
 # Without the fuel builds (no primary energy)
@@ -3264,6 +3271,9 @@ MasterProblemResult(args::Vararg{Any, 23}) =
 # Without the annuity streams
 MasterProblemResult(args::Vararg{Any, 24}) =
     MasterProblemResult(args..., Tuple{Int, Float64, Float64}[])
+# Without the renewable share of demand
+MasterProblemResult(args::Vararg{Any, 25}) =
+    MasterProblemResult(args..., Dict{String, Vector{Float64}}())
 
 """
     BendersResult

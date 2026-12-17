@@ -273,6 +273,30 @@ Per-release notes are also published on the
 
 ### Changed
 
+- **The RE growth cap is measured on demand.** `max_annual_increment`
+  capped the growth of renewable generation as a share of total
+  generation, which the model decides: energy lost in the lines raised the
+  cap, so wherever the cap bound the master lost energy it did not need
+  to. On Cuba (one year, piecewise line losses), 3,492 of the 4,249 MW·step
+  the lines lost were beyond their flows' losses, and the repair round
+  solved the master twice (245 s + 123 s, 0.42 % apart); with the RE
+  target alone there was none. The cap now holds renewable generation to
+  the previous year's share of demand plus `max_annual_increment` × demand
+  (RE-3b), the base of GenX's energy share requirement and of the
+  renewable shares of PyPSA-Earth and Switch. Demand is data, so the cap's
+  later years in a multi-year master are exact too (they took generation
+  to grow like demand). The starting share was already usable renewable
+  energy over demand; a myopic year now measures its cap from the
+  renewable share of demand the year before achieved,
+  `re_demand_share_by_system` in the master's results. The RE target stays
+  a share of total generation. On the same case the master solves once
+  (355 s instead of 479 s) with no energy lost beyond the loss curve. Load
+  shed no longer lowers the cap either: where only new renewables above
+  the cap could serve the load, the master exceeded the cap at
+  `re_cap_penalty` less the room its own generation gave (3.4 TWh); it now
+  sheds that load, at the same price per MWh (3.45 TWh, objective 36.56
+  instead of 38.86 billion $).
+
 - **The master's fuel block exists only where each fuel can be.** Each
   representative day built every fuel at every node, and each unit's and
   candidate technology's fuel at every node, as the dispatch did before it
