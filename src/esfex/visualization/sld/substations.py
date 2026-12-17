@@ -11,9 +11,10 @@ instead — the buses an engineer would draw inside one substation frame:
 * buses within ``site_km`` of each other, whatever joins them (double
   busbars, a solar farm's collector bus next to the substation, ...).
 
-A site holding a single bare bus (no equipment, no transformer) is a line
-junction — a tee or a tap point of a transmission corridor — and is drawn as
-a compact junction instead of a substation frame.
+A site holding a single bare bus (no equipment, no transformer) on a line
+is a line junction — a tee or a tap point of a transmission corridor — and
+is drawn as a compact junction instead of a substation frame. A bus with
+nothing on it at all (a substation just made) is a substation.
 
 Pure Python (no Qt), so it is unit-testable.
 """
@@ -175,7 +176,10 @@ def detect_sites(
     node_names = node_names or {}
     dsu = _DSU(sorted(bus_meta))
     has_xfmr: set[str] = set()
+    on_line: set[str] = set()
     for s, t, kind in edges:
+        if kind == "transmission":
+            on_line.update((s, t))
         if kind == "transmission" or s not in bus_meta or t not in bus_meta:
             continue
         has_xfmr.add(s)
@@ -208,7 +212,8 @@ def detect_sites(
             name = node_names[node]
         else:
             name = bus_meta[hv].get("name") or hv
-        bare = (len(gids) == 1 and hv not in equipped and hv not in has_xfmr)
+        bare = (len(gids) == 1 and hv not in equipped and hv not in has_xfmr
+                and hv in on_line)
         sites.append(Site(
             sid=f"site_{root}",
             bus_gids=gids,

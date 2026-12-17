@@ -77,6 +77,15 @@ def test_bare_single_bus_is_a_junction():
     assert sites["s"].kind == "substation"
 
 
+def test_a_bus_with_nothing_on_it_is_a_substation_not_a_junction():
+    # A substation just made (in the map or from the single-line diagram)
+    # has its frame and name before anything is connected to it.
+    meta = {"new": _meta(220), "s": _meta(220)}
+    pos = {"new": (22.0, -80.0), "s": (23.0, -80.0)}
+    sites = {s.bus_gids[0]: s for s in detect_sites(meta, [], pos, equipped={"s"})}
+    assert sites["new"].kind == "substation"
+
+
 def test_site_that_is_a_whole_node_takes_the_node_name():
     meta = {"a": _meta(220, node=3, name="Bus A"), "b": _meta(110, node=3, name="Bus B")}
     pos = {"a": (22.0, -80.0), "b": (22.0, -80.0)}

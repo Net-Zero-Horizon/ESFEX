@@ -1,12 +1,14 @@
 """Editing in the single-line diagram, the page's side (GIS <-> SLD,
-stages 2 and 3): bars, transformers and converters inside a substation,
-lines between substations.
+stages 2 to 4): bars, transformers and converters inside a substation,
+lines between substations, a new substation.
 
 In a transformer or converter mode the first bar clicked highlights the
 bars of its substation that can be the other end (AC bars for a
 transformer, the other current type for an AC/DC converter); the second
 click asks Python for the element. In the bar mode a click in a substation
-asks for a bar there. A transformer's right-click menu offers "Move end"
+asks for a bar there, and a click outside every substation of the whole
+system's view for a new substation (shown afterwards, centred if outside
+the view). A transformer's right-click menu offers "Move end"
 for each end, naming its bar, and then only the other suitable bars of
 that end's substation can be picked. In the line mode the first bar
 highlights the bars of the other substations at its voltage and current
@@ -96,6 +98,7 @@ _SCRIPT = textwrap.dedent(r'''
         on_equipment_moved: function(t, i, b) { __calls.push(['move', t, i, b]); },
         on_context_action: function(a, t, i) { __calls.push(['ctx', a, t, i]); },
         on_add_bar: function(b) { __calls.push(['add_bar', b]); },
+        on_new_substation: function() { __calls.push(['new_site']); },
         on_connect_bars: function(m, a, b) { __calls.push(['connect', m, a, b]); },
         on_branch_end_moved: function(t, i, a, b) { __calls.push(['end', t, i, a, b]); },
         on_mode_reset: function() { __calls.push(['reset']); setEditMode('select'); },
@@ -208,18 +211,33 @@ _SCRIPT = textwrap.dedent(r'''
     step("__click('bus:b1');", "line_restart")
     step("__click('bus:a1');", "line_done")
     step("__calls.length = 0; __esc();", "line_off")
+    # A new substation is brought into view at the same zoom.
+    step("setEditMode('select'); var bl = busLayout['bus_b1'];"
+         "var cx = bl.x + bl.w / 2, cy = bl.y + bl.h / 2;"
+         "svg.call(zoomBehavior.transform,"
+         "  d3.zoomIdentity.translate(-400 - 2 * cx, -400 - 2 * cy).scale(2));"
+         "window.__pre = d3.zoomTransform(svg.node()).apply([cx, cy]);"
+         "revealElement('bus', 'b1');"
+         "var t = d3.zoomTransform(svg.node());"
+         "window.__rev = {k: t.k, pre: __pre, p: t.apply([cx, cy]),"
+         "  w: svg.node().clientWidth, h: svg.node().clientHeight, sel: selectedKey};"
+         "fitView(false);", "reveal")
     # A new bar renames substation A: the open view follows it.
     step("document.dispatchEvent(new MouseEvent('mousedown', {bubbles: true}));"
          "openSite(_groupKey(currentData.nodeGroups.filter(function(g) {"
          "  return g.busIds.indexOf('bus_a1') >= 0; })[0]));", "before")
+    # Inside an open substation, a click outside it makes no new one.
+    step("setEditMode('add_bus'); __calls.length = 0; __bg(-5000, -5000);"
+         "setEditMode('select');", "site_outside")
     step("updateGraph(" + json.dumps(data2) + ");", "after", ms=400)
 
     def nxt():
         if steps:
             steps.pop(0)()
         else:
-            js("JSON.stringify(window.__outside)",
-               lambda r: (out.__setitem__("outside_frame", json.loads(r)),
+            js("JSON.stringify([window.__outside, window.__rev])",
+               lambda r: (out.__setitem__("outside_frame", json.loads(r)[0]),
+                          out.__setitem__("revealed", json.loads(r)[1]),
                           print("RESULT " + json.dumps(out)), app.quit()))
 
     def ready():
@@ -290,8 +308,20 @@ def test_bar_mode_adds_to_the_substation_clicked(result):
     (call,) = result["bar_frame"]["calls"]
     assert call[0] == "add_bar" and call[1] in {"a1", "a2", "a3", "a4", "a5"}
     assert result["outside_frame"] is None
-    assert result["bar_outside"]["calls"] == []
     assert result["bar_on_bar"]["calls"] == [["add_bar", "b1"]]
+
+
+def test_bar_mode_outside_the_substations_asks_for_a_new_one(result):
+    assert result["bar_outside"]["calls"] == [["new_site"]]
+    assert result["site_outside"]["calls"] == []       # not from an open substation
+
+
+def test_a_new_substation_is_brought_into_view_at_the_same_zoom(result):
+    r = result["revealed"]
+    assert r["pre"][0] < 0 and r["pre"][1] < 0           # it was out of view
+    assert r["k"] == 2
+    assert 0 <= r["p"][0] <= r["w"] and 0 <= r["p"][1] <= r["h"]
+    assert r["sel"] == "bus:b1"
 
 
 def test_edges_select_their_element(result):

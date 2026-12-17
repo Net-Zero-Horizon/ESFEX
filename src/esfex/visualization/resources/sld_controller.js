@@ -1941,6 +1941,20 @@ function clearSelection() {
     selectedKey = null;
 }
 
+/** Select an element and, when it is outside the view, centre the view
+ *  on it at the same zoom (a new substation, drawn anywhere). */
+function revealElement(type, id) {
+    highlightElement(type, id);
+    var bl = type === 'bus' ? busLayout['bus_' + id] : null;
+    if (!bl || !svg) return;
+    var cx = bl.x + bl.w / 2, cy = bl.y + bl.h / 2;
+    var t = d3.zoomTransform(svg.node()), p = t.apply([cx, cy]);
+    var cw = svg.node().clientWidth, ch = svg.node().clientHeight;
+    if (p[0] < 0 || p[1] < 0 || p[0] > cw || p[1] > ch) {
+        svg.call(zoomBehavior.translateTo, cx, cy);
+    }
+}
+
 function highlightElement(type, id) {
     clearSelection();
     var key = type + ':' + id;
@@ -4118,7 +4132,8 @@ function exportSvg() {
 //   * Units (generator, battery, electrolyzer): a click on a bar asks
 //     Python for a new unit on it.
 //   * Bar: a click inside a substation frame (or on a bar) adds a bar to
-//     that substation.
+//     that substation; a click outside every substation, in the whole
+//     system's view, asks Python for a new substation, placed on the map.
 //   * Transformer, AC/DC and frequency converter: a click on a bar, then
 //     on another bar of the same substation (highlighted) joins them.
 //   * Line: a click on a bar, then on a bar of another substation with the
@@ -4210,7 +4225,10 @@ function _onBackgroundEditClick(event) {
     var pt = d3.zoomTransform(svg.node()).invert(d3.pointer(event, svg.node()));
     var f = _frameAt(pt[0], pt[1]);
     var anchor = f ? _anchorBar(f.key) : null;
-    if (anchor && sldBridge) sldBridge.on_add_bar(anchor);
+    if (!sldBridge) return true;
+    if (anchor) sldBridge.on_add_bar(anchor);
+    // Outside every substation: a new one (its place is picked on the map).
+    else if (!f && !_site) sldBridge.on_new_substation();
     return true;
 }
 
