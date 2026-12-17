@@ -803,7 +803,8 @@ def myopic_re_anchor(initial: float, min_inc: float, y_idx: int) -> float:
     (the Julia ``re_increment_floor``). The share reached in earlier years
     does not move it, so each one-year master gets the floor perfect
     foresight places on that year. (The maximum increment is measured from
-    the share the previous year achieved: ``re_share_anchor``.)"""
+    the renewable share of demand the previous year achieved:
+    ``re_share_anchor``.)"""
     start = min(max(float(initial), 0.0), 1.0)
     return min(start + y_idx * max(float(min_inc), 0.0), 1.0)
 
@@ -4564,6 +4565,12 @@ class Orchestrator:
             # Achieved RE share per system, for the log
             current_re_per_system: dict[str, float] = {
                 rng[0]: rng[3] for rng in system_node_ranges}
+            # Renewable generation over demand the year before, per system
+            # (one system: "global"), from which the year's growth cap is
+            # measured (year 0: the initial share)
+            cap_anchor: dict[str, float] = (
+                {rng[0]: rng[3] for rng in system_node_ranges}
+                if system_node_ranges else {"global": overall_initial_re})
 
             # Each year's RE target follows the perfect-foresight trajectory
             # (RE-1: initial -> TARGET_RE_PENETRATION over the horizon, steps
@@ -4628,6 +4635,9 @@ class Orchestrator:
                 elz_builds = carried["elz_builds"]
                 current_re = carried["current_re"]
                 current_re_per_system = carried["current_re_per_system"]
+                cap_anchor = carried.get("re_cap_anchor") or (
+                    dict(current_re_per_system) if system_node_ranges
+                    else {"global": current_re})
                 npv_retired = list(carried["npv_retired"])
                 annuity_streams = list(carried["annuity_streams"])
                 self.myopic_year_costs = carried["myopic_year_costs"]
@@ -4650,12 +4660,10 @@ class Orchestrator:
                 # on this year: anchored where its chain stands the year
                 # before (initial share + y_idx minimum steps, at most 100 %)
                 year_anchor = myopic_re_anchor(overall_initial_re, min_inc, y_idx)
-                # The maximum increment caps the growth over the share the
-                # previous year achieved (year 0: the initial share), in [0, 1]
-                share_anchor = ([min(max(current_re_per_system[name], 0.0), 1.0)
-                                 for name, *_ in system_node_ranges]
-                                if system_node_ranges else
-                                [min(max(current_re, 0.0), 1.0)])
+                # The maximum increment caps the growth over the renewable
+                # share of demand the previous year achieved (year 0: the
+                # initial share), in [0, 1]
+                share_anchor = [min(max(a, 0.0), 1.0) for a in cap_anchor.values()]
                 logger.debug(f"  RE target: {year_target_re:.2%} (achieved last year: "
                              f"{current_re:.2%}, floor anchor: {year_anchor:.2%})")
 
@@ -4849,13 +4857,18 @@ class Orchestrator:
                 # 11. Accumulate investments for next year
                 self._accumulate_myopic_investments(year_inv, y_idx, built)
 
-                # 12. Achieved RE share (global + per system), for the log
+                # 12. Achieved RE share (global + per system), for the log,
+                # and the renewable share of demand next year's cap starts from
                 re_pen = np.atleast_1d(result.get('re_penetration_by_year', []))
                 current_re = float(re_pen[0]) if re_pen.size else year_target_re
                 for sname, re_vals in result.get('re_penetration_by_system', {}).items():
                     re_vals = np.atleast_1d(re_vals)
                     if sname in current_re_per_system and re_vals.size:
                         current_re_per_system[sname] = float(re_vals[0])
+                for sname, vals in result.get('re_demand_share_by_system', {}).items():
+                    vals = np.atleast_1d(vals)
+                    if sname in cap_anchor and vals.size:
+                        cap_anchor[sname] = float(vals[0])
 
                 total_year_inv = sum(year_inv.values())
                 re_sys_str = ""
@@ -4883,6 +4896,7 @@ class Orchestrator:
                         "built": built, "elz_builds": elz_builds,
                         "current_re": current_re,
                         "current_re_per_system": current_re_per_system,
+                        "re_cap_anchor": cap_anchor,
                         "npv_retired": npv_retired, "annuity_streams": annuity_streams,
                         "myopic_year_costs": self.myopic_year_costs,
                         "master_fuel_by_year": getattr(self, "_master_fuel_by_year", None) or {},

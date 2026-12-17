@@ -1194,7 +1194,7 @@ import Ipopt
             @test isempty(ESFEX.master_conflict(ok))
         end
 
-        @testset "master: RE growth capped on the actual share (RE-3)" begin
+        @testset "master: RE growth capped on the renewable share of demand (RE-3)" begin
             # Cheap PV against 100 $/MWh gas, initial share 5 %, at most
             # +10 points a year. The increments bounded only the credited
             # share (≤ renewable energy + shortfall), never the renewable
@@ -1238,7 +1238,19 @@ import Ipopt
             m, v, res = solve_g20(inp)
             @test res.re_penetration_by_year ≈ cap atol = 1e-6
             @test [value(v.re_energy_ratio[(1, y)]) for y in 1:3] ≈ cap atol = 1e-6
+            @test res.re_demand_share_by_system["global"] ≈ cap atol = 1e-6
             @test all(value(x) < 1e-6 for x in values(m.ext[:re_cap_slack]))
+            # Measured on demand, which is data: only the renewables'
+            # generation and the slack are in the row, E ≤ (5 % + 10 %) × D
+            # in year 1, E₂ ≤ E₁ × D₂/D₁ + 10 % × D₂ after. On total
+            # generation, energy lost in the lines raised the cap
+            D = 50.0 * 8760
+            c1 = constraint_by_name(m, "re_max_increment_s1_y1")
+            @test normalized_rhs(c1) ≈ 0.15 * D rtol = 1e-9
+            @test normalized_rhs(constraint_by_name(m, "re_max_increment_s1_y2")) ≈
+                  0.10 * D rtol = 1e-9
+            @test all(startswith(name(x), "tech_out_") || startswith(name(x), "slack_re_cap_")
+                      for x in keys(constraint_object(c1).func.terms))
             # The cap is measured from the previous year's actual share: no
             # sun in 2025 (share 0) lets 2026 reach 10 %, not 25 %
             dark = vcat(zeros(8760, 1), ones(2 * 8760, 1))
@@ -8857,11 +8869,10 @@ import Ipopt
                 @test extract_solution(dm, dv, dinp).re_penetration ≈ share atol = 1e-6
                 @test value(dv.re_target_shortfall[1]) ≈ short * H24 atol = 1e-6
             end
-            # The growth cap's allowance: a share times this year's
-            # generation, or last year's renewable generation scaled by the
-            # demand growth
-            @test ESFEX.re_cap_prev_allowance(0.3, 200.0, 100.0) ≈ 60.0
-            @test ESFEX.re_cap_prev_allowance((50.0, 80.0), 200.0, 100.0) ≈ 62.5
+            # The growth cap's allowance: a share times this year's demand,
+            # or last year's renewable generation scaled by the demand growth
+            @test ESFEX.re_cap_prev_allowance(0.3, 100.0) ≈ 30.0
+            @test ESFEX.re_cap_prev_allowance((50.0, 80.0), 100.0) ≈ 62.5
         end
 
         @testset "master: scheduled outages on the representative days (R27)" begin

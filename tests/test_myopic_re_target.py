@@ -137,8 +137,11 @@ def _gas_only_myopic(tmp_path, solve_status, re_achieved=1.0748):
             return solve_status(len(captured))
 
         def get_solution_values(self):
-            # Renewables charging storage: the achieved share passes 100 %
-            return {"solution": {}, "re_penetration_by_year": np.array([re_achieved])}
+            # Renewables charging storage: the achieved share passes 100 %.
+            # Over generation (losses included) the share is lower than over
+            # demand
+            return {"solution": {}, "re_penetration_by_year": np.array([re_achieved - 0.04]),
+                    "re_demand_share_by_system": {"global": [re_achieved]}}
 
         def conflict(self):
             return ["re_min_increment_s1_y1 : re_ratio_s1_y1 >= 1.08", "re_ratio_s1_y1 <= 1"]
@@ -165,7 +168,9 @@ def test_increment_bounds_follow_the_perfect_foresight_chain(tmp_path):
 def test_max_increment_is_measured_from_the_share_achieved(tmp_path):
     """The maximum increment capped only a credited share, never the
     renewable energy: each myopic year now caps the growth over the share
-    the year before achieved (year 1: the initial share), clamped to 1."""
+    the year before achieved (year 1: the initial share), clamped to 1. The
+    share is renewable generation over demand, the cap's base, not over
+    total generation."""
     out, captured = _gas_only_myopic(tmp_path, lambda _: 1, re_achieved=0.34)
     assert out[0] is not None
     assert [c["re_share_anchor"] for c in captured] == [

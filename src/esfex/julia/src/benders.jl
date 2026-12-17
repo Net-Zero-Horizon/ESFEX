@@ -769,10 +769,10 @@ function add_benders_operating_bound!(model::Model, vars::MasterProblemVariables
             benders_re_capped(input, s) || continue
             allowance = (s, y_idx - 1) in share_years ?
                 demand[s] * vars.re_energy_ratio[(s, y_idx - 1)] :
-                re_cap_prev_allowance(re_share_anchor(input, s), generation[s], demand[s])
+                re_cap_prev_allowance(re_share_anchor(input, s), demand[s])
             over = @variable(model, lower_bound = 0, base_name = "op_bound_re_over_y$(y_idx)_s$(s)")
             @constraint(model, energy[s] - allowance <=
-                master_systems(input)[s].max_re_increment * generation[s] + over)
+                master_systems(input)[s].max_re_increment * demand[s] + over)
             add_to_expression!(cost, re_cap_penalty(input) / w, over)
             if (s, y_idx) in share_years
                 under = @variable(model, lower_bound = 0,
@@ -1464,9 +1464,10 @@ emissions, each scaled to the year:
   penalty (`co2_budget_y{y}_{group}`);
 - each system's RE target or floor: `E_σ + shortfall ≥ re_required_share × G_σ`,
   the shortfall at `re_shortfall_penalty` (`re_target_s{σ}_y{y}`);
-- with a growth cap (`benders_re_capped`), the cap on the share over the
-  year before (`add_re_growth_cap!`, its allowance `D_σ × ρ_σ,y-1` from a
-  copy of the master's ratio of that year, or `re_share_anchor × G_σ`), and,
+- with a growth cap (`benders_re_capped`), the cap on the renewable share
+  of demand over the year before (`add_re_growth_cap!`, its allowance
+  `D_σ × ρ_σ,y-1` from a copy of the master's ratio of that year, or
+  `re_share_anchor × D_σ`), and,
   for a year the next one is measured from (`share_years`),
   `E_σ + under ≥ ρ_σ,y × D_σ` with `ρ_σ,y` a copy of the master's
   renewable generation over demand (`re_energy_ratio`) and `under` at
@@ -1556,9 +1557,9 @@ function create_benders_year_subproblem(
         benders_re_capped(input, s) || continue
         allowance = (s, year_idx - 1) in share_years ?
             demand[s] * share_copy(s, year_idx - 1) :
-            re_cap_prev_allowance(re_share_anchor(input, s), generation[s], demand[s])
+            re_cap_prev_allowance(re_share_anchor(input, s), demand[s])
         add_to_expression!(cost,
-            add_re_growth_cap!(model, input, s, year_idx, energy[s], generation[s], allowance))
+            add_re_growth_cap!(model, input, s, year_idx, energy[s], demand[s], allowance))
         if (s, year_idx) in share_years
             under = @variable(model, lower_bound = 0,
                 base_name = "re_share_short_s$(s)_y$(year_idx)")
@@ -2925,6 +2926,7 @@ function extract_master_solution_from_benders(
         result.fuel_investment,  # M2 (#89)
         unit_operation,
         result.annuity_cost_by_year,
-        result.annuity_streams
+        result.annuity_streams,
+        result.re_demand_share_by_system
     )
 end

@@ -3027,9 +3027,10 @@ class MasterProblemAdapter:
             max_re_increment: Maximum annual RE penetration increment
             re_target_override: RE targets {(system, year): share}, both
                 1-based, that replace the RE-1 trajectory (myopic mode)
-            re_share_anchor: actual RE share per system the year before the
-                first modelled year, from which max_re_increment caps the
-                growth (myopic mode: the share the previous year achieved);
+            re_share_anchor: renewable generation over demand per system the
+                year before the first modelled year, from which
+                max_re_increment caps the growth (myopic mode: what the
+                previous year achieved, ``re_demand_share_by_system``);
                 None = each system's initial share
             fuel_price_base_year: year the ``fuels`` prices are given for,
                 from which ``price_growth_rate`` grows them (default
@@ -4602,6 +4603,11 @@ class MasterProblemAdapter:
             're_penetration_by_year': np.array(jl_result.re_penetration_by_year),
             're_penetration_by_system': {
                 str(k): list(v) for k, v in dict(jl_result.re_penetration_by_system).items()
+            },
+            # Renewable generation over demand, the growth cap's base
+            're_demand_share_by_system': {
+                str(k): list(v) for k, v in
+                dict(getattr(jl_result, 're_demand_share_by_system', {})).items()
             },
             # Structured format (1-indexed, for detailed analysis)
             'tech_investment': tech_investment,
