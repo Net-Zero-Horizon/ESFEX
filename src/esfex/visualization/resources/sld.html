@@ -124,6 +124,7 @@
         fill: rgba(46, 134, 222, 0.18); stroke: #2E86DE; stroke-width: 1.5px;
         stroke-dasharray: 4 3;
     }
+    .bus-bar.sld-source .bus-bar-rect { stroke: #2E86DE; stroke-width: 3px; }
     #sld-ctx-menu {
         display: none;
         position: fixed; z-index: 9999;
@@ -159,6 +160,8 @@
         <li data-action="copy" data-i18n="web.map.ctx_copy_attributes">Copy attributes</li>
         <li data-action="paste" data-i18n="web.map.ctx_paste_attributes">Paste attributes</li>
         <li data-action="move" data-i18n="web.sld.ctx_move_to_bus">Move to another bus</li>
+        <li data-action="move-end" data-end="0"></li>
+        <li data-action="move-end" data-end="1"></li>
         <li class="ctx-separator"></li>
         <li data-action="delete" class="ctx-delete" data-i18n="web.map.ctx_delete">Delete</li>
     </ul>

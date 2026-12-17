@@ -5217,7 +5217,16 @@
       "mode_add_generator": "Clique num barramento para lhe ligar um gerador (ESC para parar)",
       "mode_add_battery": "Clique num barramento para lhe ligar uma unidade de armazenamento de energia (ESC para parar)",
       "mode_add_electrolyzer": "Clique num barramento para lhe ligar um eletrolisador (ESC para parar)",
-      "mode_move": "Clique noutro barramento da mesma subestação (ESC para cancelar)"
+      "mode_move": "Clique noutro barramento da mesma subestação (ESC para cancelar)",
+      "mode_add_bus": "Clique numa subestação para lhe acrescentar um barramento (ESC para parar)",
+      "mode_add_transformer": "Clique num barramento e depois noutro da mesma subestação para os ligar com um transformador (ESC para parar)",
+      "mode_add_acdc_converter": "Clique num barramento AC e num barramento DC da mesma subestação para os ligar com um conversor AC/DC (ESC para parar)",
+      "mode_add_freq_converter": "Clique num barramento e depois noutro da mesma subestação para os ligar com um conversor de frequência (ESC para parar)",
+      "link_second": "Clique no outro barramento (realçado) (ESC para cancelar)",
+      "link_no_target": "Nenhum outro barramento desta subestação pode ser a outra extremidade: clique noutro barramento (ESC para cancelar)",
+      "ctx_move_end": "Mover extremidade «{name}»",
+      "mode_move_end": "Clique no novo barramento desta extremidade (realçado) (ESC para cancelar)",
+      "move_end_no_bar": "Nenhum outro barramento desta subestação aceita esta extremidade"
     },
     "dashboard": {
       "system": "Sistema",

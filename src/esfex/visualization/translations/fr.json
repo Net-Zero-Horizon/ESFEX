@@ -5217,7 +5217,16 @@
       "mode_add_generator": "Cliquez sur un jeu de barres pour y raccorder un générateur (ÉCHAP pour arrêter)",
       "mode_add_battery": "Cliquez sur un jeu de barres pour y raccorder une unité de stockage d'énergie (ÉCHAP pour arrêter)",
       "mode_add_electrolyzer": "Cliquez sur un jeu de barres pour y raccorder un électrolyseur (ÉCHAP pour arrêter)",
-      "mode_move": "Cliquez sur un autre jeu de barres du même poste (ÉCHAP pour annuler)"
+      "mode_move": "Cliquez sur un autre jeu de barres du même poste (ÉCHAP pour annuler)",
+      "mode_add_bus": "Cliquez dans un poste pour y ajouter un jeu de barres (ÉCHAP pour arrêter)",
+      "mode_add_transformer": "Cliquez sur un jeu de barres, puis sur un autre du même poste, pour les relier par un transformateur (ÉCHAP pour arrêter)",
+      "mode_add_acdc_converter": "Cliquez sur un jeu de barres AC et un jeu de barres DC du même poste pour les relier par un convertisseur AC/DC (ÉCHAP pour arrêter)",
+      "mode_add_freq_converter": "Cliquez sur un jeu de barres, puis sur un autre du même poste, pour les relier par un convertisseur de fréquence (ÉCHAP pour arrêter)",
+      "link_second": "Cliquez sur l'autre jeu de barres (en surbrillance) (ÉCHAP pour annuler)",
+      "link_no_target": "Aucun autre jeu de barres de ce poste ne peut être l'autre extrémité : cliquez sur un autre jeu de barres (ÉCHAP pour annuler)",
+      "ctx_move_end": "Déplacer l'extrémité « {name} »",
+      "mode_move_end": "Cliquez sur le nouveau jeu de barres de cette extrémité (en surbrillance) (ÉCHAP pour annuler)",
+      "move_end_no_bar": "Aucun autre jeu de barres de ce poste ne peut recevoir cette extrémité"
     },
     "dashboard": {
       "system": "Système",

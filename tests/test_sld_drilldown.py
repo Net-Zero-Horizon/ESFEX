@@ -143,7 +143,7 @@ _SCRIPT = textwrap.dedent(r'''
     steps += [lambda: (js("""updateOperationalData(JSON.stringify({lines: (function() {
             var o = {};
             currentLayouted.edges.forEach(function(e) {
-                if ((e.properties || {}).elementType === 'transmission')
+                if ((e.properties || {}).elementType === 'line')
                     o['edge_' + e.properties.elementId] = {flow_mw: 50, capacity_mw: 200,
                                                           utilization_pct: 25};
             });

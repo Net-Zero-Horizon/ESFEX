@@ -1188,14 +1188,17 @@ class GuiModel(QObject):
     # Transformer signals
     transformerAdded = Signal(int)
     transformerRemoved = Signal(int)
+    transformerUpdated = Signal(int)  # an end moved to another bus
 
     # AC/DC converter signals
     acdcConverterAdded = Signal(int)
     acdcConverterRemoved = Signal(int)
+    acdcConverterUpdated = Signal(int)
 
     # Frequency converter signals
     freqConverterAdded = Signal(int)
     freqConverterRemoved = Signal(int)
+    freqConverterUpdated = Signal(int)
 
     # Fuel storage signals
     fuelStorageAdded = Signal(str)
@@ -2204,10 +2207,20 @@ class GuiModel(QObject):
     def resolve_transformer_side_voltages(
         self, transformer_idx: int
     ) -> tuple[float | None, float | None]:
-        """Resolve voltages on each side of a transformer from connected elements.
+        """Resolve voltages on each side of a transformer.
 
-        Returns (from_side_kv, to_side_kv).
+        Returns (from_side_kv, to_side_kv): the voltages of its
+        ``from_bus`` and ``to_bus`` when it joins two buses (what is saved
+        and what a loaded project takes, so its form must not swap them);
+        otherwise, while it still sits on one bus, the highest voltage of
+        what the lines drawn out of it and into it reach.
         """
+        trs = self.state.transformers
+        tr = trs[transformer_idx] if 0 <= transformer_idx < len(trs) else None
+        buses = self.state.buses
+        if (tr is not None and tr.from_bus != tr.to_bus
+                and tr.from_bus in buses and tr.to_bus in buses):
+            return buses[tr.from_bus].voltage_kv, buses[tr.to_bus].voltage_kv
         connections = self.get_connected_elements("transformer", str(transformer_idx))
 
         def _max_voltage(side_connections: list) -> float | None:
@@ -3061,6 +3074,144 @@ class GuiModel(QObject):
         for lid in moved_lines:
             self.lineUpdated.emit(lid)
         return True
+
+    _BRANCH_STORES = {
+        "transformer": ("transformers", "transformerUpdated"),
+        "acdc_converter": ("acdc_converters", "acdcConverterUpdated"),
+        "freq_converter": ("freq_converters", "freqConverterUpdated"),
+    }
+
+    def _branch(self, element_type: str, element_id):
+        """The transformer or converter at index *element_id*, or None."""
+        store, _sig = self._BRANCH_STORES[element_type]
+        items = getattr(self.state, store)
+        try:
+            i = int(element_id)
+        except (TypeError, ValueError):
+            return None
+        return items[i] if 0 <= i < len(items) else None
+
+    def add_branch_wires(self, element_type: str, element_id) -> list[str]:
+        """Draw a transformer or converter joined to its two buses on the map.
+
+        Two wire lines, as a loaded project gets for a transformer: from
+        ``from_bus`` to the element and from the element to ``to_bus``.
+        They are drawing only (``decorative``): the solver and the saved
+        file leave them out.
+        """
+        br = self._branch(element_type, element_id)
+        if br is None:
+            return []
+        key = str(int(element_id))
+        rating = float(getattr(br, "rated_power_mva", 0) or 0)
+        made = []
+        # Each wire its own endpoint objects: renumbering after a delete
+        # changes them one by one.
+        for bus_id, a, b in (
+                (br.from_bus, EndpointRef("bus", br.from_bus), EndpointRef(element_type, key)),
+                (br.to_bus, EndpointRef(element_type, key), EndpointRef("bus", br.to_bus))):
+            bus = self.state.buses.get(bus_id)
+            if bus is None:
+                continue
+            line_id = self.add_line(
+                from_bus=bus_id, to_bus=bus_id, capacity_mw=rating,
+                from_endpoint=a, to_endpoint=b,
+            )
+            for ln in self.state.transmission_lines:
+                if ln.line_id == line_id:
+                    ln.decorative = True
+                    ln.voltage_kv = bus.voltage_kv or None
+            made.append(line_id)
+        return made
+
+    def set_branch_bus(self, element_type: str, element_id, side: str,
+                       bus_id: str) -> bool:
+        """Connect end *side* (``"from"`` or ``"to"``) of a transformer or
+        converter to another bus.
+
+        The end takes the bus's node and its voltage (a converter's DC end
+        its DC voltage, a frequency converter's end its frequency). The
+        line drawn from that end to its bus on the map follows. The
+        transformer form and the single-line diagram both change ends
+        through here. One undo step.
+        """
+        br = self._branch(element_type, element_id)
+        bus = self.state.buses.get(bus_id)
+        if br is None or bus is None or side not in ("from", "to"):
+            return False
+        old_bus = getattr(br, f"{side}_bus")
+        if old_bus == bus_id:
+            return False
+        self.checkpoint()
+        setattr(br, f"{side}_bus", bus_id)
+        setattr(br, f"{side}_node", bus.parent_node)
+        if element_type == "freq_converter":
+            if bus.frequency_hz:
+                setattr(br, f"{side}_frequency_hz", bus.frequency_hz)
+        elif element_type == "acdc_converter" and side == "to":
+            if bus.voltage_kv:
+                br.dc_voltage_kv = bus.voltage_kv
+        elif bus.voltage_kv:
+            setattr(br, f"{side}_voltage_kv", bus.voltage_kv)
+        wire, near = self._branch_wire(element_type, str(int(element_id)), side, old_bus)
+        if wire is not None:
+            far = "to" if near == "from" else "from"
+            if getattr(wire, f"{near}_bus") == getattr(wire, f"{far}_bus"):
+                setattr(wire, f"{near}_bus", bus_id)       # a wire on one bus
+                setattr(wire, f"{near}_node", bus.parent_node)
+            setattr(wire, f"{far}_bus", bus_id)
+            setattr(wire, f"{far}_node", bus.parent_node)
+            far_ep = getattr(wire, f"{far}_endpoint")
+            if far_ep is not None and far_ep.element_type == "bus":
+                far_ep.element_id = bus_id
+            if wire.decorative:
+                wire.voltage_kv = bus.voltage_kv or wire.voltage_kv
+        getattr(self, self._BRANCH_STORES[element_type][1]).emit(int(element_id))
+        if wire is not None:
+            self.lineUpdated.emit(wire.line_id)
+        return True
+
+    def _branch_wire(self, element_type: str, element_id: str, side: str,
+                     bus_id: str):
+        """The line drawn from end *side* of a branch to its bus *bus_id*,
+        and which of its ends (``"from"``/``"to"``) is at the element;
+        ``(None, None)`` when there is none.
+
+        A wire ends at the element on one side and at the bus on the other;
+        when both ends' wires sit on one bus, the one drawn the way a
+        loaded project draws that end (``bus → element`` for the from end)
+        is taken.
+        """
+        found = []
+        for ln in self.state.transmission_lines:
+            for near, far in (("from", "to"), ("to", "from")):
+                ep = getattr(ln, f"{near}_endpoint")
+                if (ep is not None and ep.element_type == element_type
+                        and ep.element_id == element_id
+                        and getattr(ln, f"{far}_bus") == bus_id):
+                    found.append((ln, near))
+        if not found:
+            return None, None
+        usual = "to" if side == "from" else "from"
+        for ln, near in found:
+            if near == usual:
+                return ln, near
+        return found[0]
+
+    def move_branch_end(self, element_type: str, element_id, old_bus: str,
+                        new_bus: str) -> bool:
+        """Move the end of a transformer or converter that is on *old_bus*
+        to *new_bus* (the single-line diagram's "Move end")."""
+        br = self._branch(element_type, element_id)
+        if br is None:
+            return False
+        if br.from_bus == old_bus:
+            side = "from"
+        elif br.to_bus == old_bus:
+            side = "to"
+        else:
+            return False
+        return self.set_branch_bus(element_type, element_id, side, new_bus)
 
     def update_bus(self, bus_id: str, **kwargs):
         """Update bus properties."""
