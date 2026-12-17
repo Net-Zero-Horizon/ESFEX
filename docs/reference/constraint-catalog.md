@@ -422,7 +422,7 @@ The dispatch builds no fuel infrastructure. The master's build limits are `fuel_
 | `pp_transport_steps_{f}_r{r}_{p}` | PE-3b | The period's steps' shipments `hr_transport_{f}_r{r}[t]` add up to its shipment `T[r, p]` |
 | `pp_ne_max_{f}_{s}_{n}_{p}`, `pp_ne_satisfy_{f}_{s}_{n}_{p}` | PE-6 | Non-electric demand |
 
-Each step's shipment `hr_transport_{f}_r{r}[t]` leaves its origin in that step and reaches the destination tank `τ` steps later, times `(1 − losses_fraction * distance_km / 100)` (PE-3, PE-3b); these arrivals and departures enter the tank balance below. In rolling-horizon dispatch, fuel shipped in a window's committed steps that arrives after them is a fixed arrival of the next window (`scheduled_arrivals`). There are no periodic storage levels. In a dispatch window a fuel's rows exist only at the nodes that need them: its balance where the fuel reaches (a tank, a route end, a user, fuel in transit), its level limits where it is held, its coverage where a unit or a non-electric demand burns it; the fuel's variables elsewhere are all 0.
+Each step's shipment `hr_transport_{f}_r{r}[t]` leaves its origin in that step and reaches the destination tank `τ` steps later, times `(1 − losses_fraction * distance_km / 100)` (PE-3, PE-3b); these arrivals and departures enter the tank balance below. In rolling-horizon dispatch, fuel shipped in a window's committed steps that arrives after them is a fixed arrival of the next window (`scheduled_arrivals`). There are no periodic storage levels. In a dispatch window and in each day of the master a fuel's rows exist only at the nodes that need them: its balance where the fuel reaches (a tank, a route end, a user, fuel in transit), its level limits where it is held, its coverage where a unit, a candidate technology's site or a non-electric demand burns it; the fuel's variables elsewhere are all 0.
 
 ### Tanks and Hourly Use
 
@@ -440,7 +440,7 @@ Each step's shipment `hr_transport_{f}_r{r}[t]` leaves its origin in that step a
 | `hr_ne_limit_{f}_{s}_{n}_{t}` | PE-H6 | Hourly non-electric use limit |
 | `link_supply_storage_in_*`, `link_ne_*` | PE-LINK | A period's local supply and non-electric use add up over its steps |
 | `pe_coupling_gen{g}_n{n}_{t}` | PE-8 | `Σ_b∈n gen_output[g, b, t] * Δt = fuel_for_power[n, t] * mwhe_per_unit` (equality, per unit and node) |
-| `pe_coupling_tech{k}_n{n}_{t}` | PE-8 | The same for candidate technology k in the master: `Σ_b∈n tech_output[k, b, t] * Δt = fuel_for_power[n, t] * mwhe_per_unit` |
+| `pe_coupling_tech{k}_n{n}_{t}` | PE-8 | The same for candidate technology k in the master, at the nodes of its sites: `Σ_b∈n tech_output[k, b, t] * Δt = fuel_for_power[n, t] * mwhe_per_unit` |
 
 The dispatch electrolyzers (ELZ-1/ELZ-2 in `power_system.jl`) have no constraint of their own here: their hydrogen is a term of the `Hydrogen` tank balance (PE-H2). `electrolyzer.jl` defines its own electrolyzer constraints, which the runner does not use.
 

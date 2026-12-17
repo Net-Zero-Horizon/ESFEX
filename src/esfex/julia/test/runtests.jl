@@ -5026,8 +5026,10 @@ import Ipopt
                     loss_of_load_penalty = 1.0e6,
                     mode = "economic_dispatch", solver_name = "highs", verbose = false)
                 model, vars = create_power_system(input)
+                # Each tank starts half full, as the runner sets it, but
+                # there is none: a share of no tank is no level
                 fuel = FuelConfig("Gas", 10.0, 0.0, 10.0, 0.0, [87600.0, 0.0, 87600.0],
-                                  [0.0, 0.0, 0.0], [0.0, 0.0, 0.0], 0.0, [0.0, 0.0, 0.0],
+                                  [0.0, 0.0, 0.0], [0.5, 0.5, 0.5], 0.0, [0.0, 0.0, 0.0],
                                   0.0, 0.0, 0.0)
                 route = TransportRoute("r", 1, 2, 100.0,
                     Dict("Gas" => FuelRouteParams(50.0, 0.0, 0.0)))
@@ -5421,7 +5423,9 @@ import Ipopt
             @test n_of("pp_ne_short_Hydrogen_Industrial") == 2      # node 1, a day per year
             @test !any(n -> occursin("_Gas_Industrial", n) ||
                             startswith(n, "pp_transport_Hydrogen"), names)
-            @test isempty(rowless(model))
+            # Outside every row only the one stand-in fixed at 0, shared by
+            # the days, for what node 2 cannot do with gas (no level: no tank)
+            @test rowless(model) == ["pe_unused"]
             # The results keep every node and route
             @test length(fi["storage"][1]["Gas"]) == 2
             @test fi["storage"][1]["Gas"][2] == 0.0
@@ -5489,6 +5493,79 @@ import Ipopt
                 pv, _ = tm.ext[:master_fuel_last_day]
                 @test sum(value.(pv.fuel_loss_of_supply_hourly["Gas"])) ≈ 0.0 atol = 1e-6
             end
+        end
+
+        @testset "master's fuel block only where each fuel can be" begin
+            # Two one-bus nodes, no line: a gas unit at node 1, a gas
+            # candidate that may be built only at node 2, and diesel that
+            # nothing holds, ships or burns. Each day's fuel block used to
+            # have every fuel at every node and every unit's fuel at every
+            # node, with candidate coupling rows at nodes without a site.
+            # No node has a tank, but each starts its tank half full, as the
+            # runner sets it: a share of no tank, which counted as a tank
+            # (a level and its limits at every node, in the dispatch too).
+            H = 24
+            buses = [BusData(1, 1, 220.0, 50.0, "AC", "slack", "mixed", 1.0),
+                     BusData(2, 2, 220.0, 50.0, "AC", "slack", "mixed", 1.0)]
+            net = NetworkConfig(2, 2, buses, [1, 2], zeros(2, 2), zeros(2, 2), 100.0,
+                0.4, 220.0, 0.5, 1, [0.0, 0.0], [0.0, 0.0], TransmissionLineData[],
+                TransformerData[], ACDCConverterData[], FrequencyConverterData[], 0.1)
+            gas = mkgen("Gas", "Non-renewable", "Gas", [100.0, 0.0], [0.0, 0.0],
+                        ones(H, 2); nb = 2, H = H)
+            o = [0.0, 0.0]
+            gt = TechnologyConfig("GT", "Non-renewable", "Gas", [1.0, 1.0], [0.0, 100.0],
+                                  ones(H, 2), [1.0, 1.0], [1.0, 1.0], [1.0, 1.0], [1.0, 1.0],
+                                  o, o, o, o, o, o, o, o, [25.0, 25.0], o, o, 50.0, "AC",
+                                  false, [1.0, 1.0])
+            fuel(name, price) = FuelConfig(name, price, 0.0, 10.0, 0.0, [1.0e6, 1.0e6],
+                                           o, [0.5, 0.5], 0.0, o, 0.0, 0.0, 0.0)
+            function solve_master(fuels)
+                pe = PrimaryEnergyInput(2025, 2025, 2, H, fuels,
+                    Dict{String, FuelInfrastructureConfig}(), NonElectricDemandConfig[],
+                    TransportRoute[],
+                    Dict(1 => ("Gas", 5.0, 10.0, 0.5), 2 => ("Gas", 5.0, 10.0, 0.5)),
+                    H, H, 0.05, 1.0e6, "economic_dispatch", Dict{String, Any}(), nothing,
+                    Dict{Int, Vector{Float64}}(), 1.0e6, 1, 0)
+                inp = MasterProblemInput(years = [2025], network = net, generators = [gas],
+                    batteries = BatteryConfig[], technologies = [gt],
+                    base_demand = repeat([50.0 30.0], H), target_re_penetration = 0.0,
+                    initial_re_penetration = 0.0, representative_days_per_year = 1,
+                    min_day_separation = 1, hours_per_year = [H],
+                    reserve_static_default_ratio = 0.0, loss_of_load_penalty = 1.0e4,
+                    verbose = false, primary_energy = MasterFuelInput(pe, ElectrolyzerConfig[]))
+                model, mv, _ = create_master_problem(inp; use_representative_days = true)
+                ESFEX.set_silent(model)
+                optimize!(model)
+                @test string(termination_status(model)) == "OPTIMAL"
+                return model, mv, inp
+            end
+            model, mv, inp = solve_master([fuel("Gas", 30.0), fuel("Diesel", 50.0)])
+            names = name.(all_variables(model))
+            rows = name.(all_constraints(model; include_variable_in_set_constraints = false))
+            pv, _ = model.ext[:master_fuel_last_day]
+            @test pv.nodes.reach["Diesel"] == [false, false]
+            @test pv.nodes.uses["Gas"] == [true, true]      # the unit, the candidate's site
+            @test pv.nodes.holds["Gas"] == [false, false]   # no tank
+            @test !any(startswith("hr_storage_Gas["), names)
+            @test !any(occursin("Diesel"), names)
+            @test !any(occursin("Diesel"), rows)
+            # The unit's fuel at node 1, the candidate's at node 2
+            @test pv.fuel_for_power_hourly[1][2, 1] === pv.unused
+            @test pv.fuel_for_power_hourly[2][1, 1] === pv.unused
+            @test pv.fuel_for_power_hourly[1][1, 1] !== pv.unused
+            @test pv.fuel_for_power_hourly[2][2, 1] !== pv.unused
+            @test count(startswith("pe_coupling_tech1_n2_"), rows) == H
+            @test !any(startswith("pe_coupling_tech1_n1_"), rows)
+            @test count(==("pe_unused"), names) == 1
+            # The candidate is built at node 2 and burns node 2's gas
+            gas_n2 = sum(value.(pv.fuel_supply_periodic["Gas"][2, :]))
+            @test gas_n2 ≈ 30.0 * H / 5.0 rtol = 1e-6
+            @test sum(value.(pv.fuel_supply_periodic["Gas"][1, :])) ≈ 50.0 * H / 5.0 rtol = 1e-6
+            @test sum(value.(pv.fuel_loss_of_supply_hourly["Gas"])) ≈ 0.0 atol = 1e-6
+            # Diesel at no node changes nothing
+            m0, _, _ = solve_master([fuel("Gas", 30.0)])
+            @test objective_value(model) ≈ objective_value(m0) rtol = 1e-9
+            @test length(all_variables(model)) == length(all_variables(m0))
         end
 
         @testset "no fuel leaves a tank unused" begin
