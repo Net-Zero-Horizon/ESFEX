@@ -92,15 +92,24 @@ function initSld() {
     // Double-click opens the substation under the pointer (zooms elsewhere).
     svg.on('dblclick.zoom', null).on('dblclick', _onDoubleClick);
     document.addEventListener('keydown', function(event) {
+        // Escape ends a move first, then a toolbar mode, then the substation.
+        if (event.key === 'Escape' && _ctxTarget) { _hideCtxMenu(); return; }
+        if (event.key === 'Escape' && _moving) { _endMove(); return; }
+        if (event.key === 'Escape' && _editMode !== 'select') {
+            if (sldBridge) sldBridge.on_mode_reset();
+            return;
+        }
         if (_site && (event.key === 'Escape' || event.key === 'Backspace')) {
             event.preventDefault();
             closeSite();
         }
     });
     document.getElementById('sld-bc-system').addEventListener('click', closeSite);
+    _initCtxMenu();
 
     svg.on('click', function(event) {
         if (event.target === svg.node() || event.target.tagName === 'svg') {
+            if (_moving) _endMove();
             clearSelection();
             if (sldBridge) sldBridge.on_element_deselected();
         }
@@ -350,6 +359,7 @@ function render(data, layouted) {
     _frames.sort(function(a, b) { return b.prio - a.prio; });
     _buildCullIndex();
     _scheduleViewUpdate(true);
+    _markTargets();
 }
 
 
@@ -932,7 +942,7 @@ function _drawBus(gBuses, gStubs, gEquip, bid, busH, stubLen, eqSize, eqSpace) {
                         .attr('fill', T.labelText).text(eq.sublabel);
                 }
 
-                _wireEquipInteraction(eqG, eq);
+                _wireEquipInteraction(eqG, eq, bid);
                 elementRegistry[eq.elementType + ':' + eq.elementId] = { group: eqG, props: eq };
             });
         }
@@ -1047,7 +1057,7 @@ function _drawBus(gBuses, gStubs, gEquip, bid, busH, stubLen, eqSize, eqSpace) {
                         .attr('fill', T.labelText).text(eq.sublabel);
                 }
 
-                _wireEquipInteraction(eqG, eq);
+                _wireEquipInteraction(eqG, eq, bid);
                 elementRegistry[eq.elementType + ':' + eq.elementId] = { group: eqG, props: eq };
             });
         }
@@ -1056,7 +1066,10 @@ function _drawBus(gBuses, gStubs, gEquip, bid, busH, stubLen, eqSize, eqSpace) {
     // ── Common: interaction ──
     busG.on('click', function(event) {
         event.stopPropagation();
+        if (_onBarEditClick(bid, bl)) return;
         _selectElement('bus', bl.elementId, busG);
+    }).on('contextmenu', function(event) {
+        _showCtxMenu('bus', bl.elementId, bid, event);
     }).on('mouseenter', function(event) {
         _showTooltip(event, bl.label, bl.voltageKv ? bl.voltageKv + ' kV' : '');
     }).on('mouseleave', _hideTooltip);
@@ -1080,11 +1093,13 @@ function _drawSymbol(eqG, eq, eqSize, stubDir) {
     }
 }
 
-/** Wire click/hover events for an equipment symbol. */
-function _wireEquipInteraction(eqG, eq) {
+/** Wire click/hover events for an equipment symbol on bar ``bid``. */
+function _wireEquipInteraction(eqG, eq, bid) {
     eqG.on('click', function(event) {
         event.stopPropagation();
         _selectElement(eq.elementType, eq.elementId, eqG);
+    }).on('contextmenu', function(event) {
+        if (_CTX_TYPES[eq.elementType]) _showCtxMenu(eq.elementType, eq.elementId, bid, event);
     }).on('mouseenter', function(event) {
         var sub = eq.sublabel || '';
         if (eq.fuel) sub = eq.fuel + (sub ? ' \u00b7 ' + sub : '');
@@ -2683,6 +2698,7 @@ function updateTheme(json) {
  *  Static HTML is refilled by _applyI18n. The N-1 badge text comes from
  *  Python, which re-runs the selected contingency. */
 window.onEsfexLanguageChanged = function() {
+    _setHint(_hintKey);
     if (!svg || !currentData || !currentLayouted) return;
     // Equipment whose label is a translated text (loads) carries its key.
     var relabeled = false;
@@ -4083,6 +4099,170 @@ function exportSvg() {
     var markup = serializer.serializeToString(svgNode);
     _scheduleViewUpdate(true);
     if (sldBridge) sldBridge.on_svg_exported(markup);
+}
+
+
+// ══════════════════════════════════════════════════════════════════
+// Editing: equipment on bars
+// ══════════════════════════════════════════════════════════════════
+//
+// The Studio's toolbar mode reaches the page through setEditMode(). In a
+// placing mode a click on a bar asks Python for a new unit of that kind on
+// it. The right-click menu of a unit or a bar is the map's (duplicate, copy
+// and paste attributes, delete); a unit's also offers "Move to another
+// bar", after which a click on another bar of the same substation moves it
+// there. Python changes the model and sends the new diagram through
+// updateGraph(), which keeps the zoom and the open substation.
+
+var _editMode = 'select';
+var _PLACE_MODES = { add_generator: true, add_battery: true, add_electrolyzer: true };
+var _MOVABLE = { generator: true, battery: true, electrolyzer: true };
+var _CTX_TYPES = { generator: true, battery: true, electrolyzer: true, bus: true };
+var _ctxTarget = null;     // {type, id, bid} of the open menu
+var _moving = null;        // {type, id, targets: {bid: true}} while a bar is chosen
+var _hintKey = null;
+
+/** Toolbar mode from the Studio: 'select' or a placing mode. */
+function setEditMode(mode) {
+    _editMode = mode || 'select';
+    _moving = null;
+    _hideCtxMenu();
+    _setHint(_PLACE_MODES[_editMode] ? 'web.sld.mode_' + _editMode : null);
+    _markTargets();
+}
+
+/** A click on a bar while placing or moving. True when it was used. */
+function _onBarEditClick(bid, bl) {
+    if (_moving) {
+        if (_moving.targets[bid]) {
+            if (sldBridge) sldBridge.on_equipment_moved(_moving.type, _moving.id, bl.elementId);
+            _endMove();
+        }
+        return true;            // another bar: keep waiting for a valid one
+    }
+    if (_PLACE_MODES[_editMode]) {
+        if (sldBridge) sldBridge.on_place_on_bus(_editMode, bl.elementId);
+        return true;
+    }
+    return false;
+}
+
+/** The other bars of the substation (frame) that holds bar ``bid``. */
+function _sameSiteBars(bid) {
+    var groups = (currentData && currentData.nodeGroups) || [];
+    for (var i = 0; i < groups.length; i++) {
+        var ids = groups[i].busIds || [];
+        if (ids.indexOf(bid) >= 0) return ids.filter(function(b) { return b !== bid; });
+    }
+    return [];
+}
+
+function _startMove(t) {
+    var targets = {};
+    _sameSiteBars(t.bid).forEach(function(b) { targets[b] = true; });
+    _moving = { type: t.type, id: t.id, targets: targets };
+    _setHint('web.sld.mode_move');
+    _markTargets();
+}
+
+function _endMove() {
+    _moving = null;
+    _setHint(_PLACE_MODES[_editMode] ? 'web.sld.mode_' + _editMode : null);
+    _markTargets();
+}
+
+/** Cursor for the mode; while moving, the bars a unit can go to. */
+function _markTargets() {
+    if (!svg) return;
+    svg.classed('sld-placing', !!_PLACE_MODES[_editMode] && !_moving);
+    svg.classed('sld-moving', !!_moving);
+    Object.keys(busLayout).forEach(function(bid) {
+        var e = elementRegistry['bus:' + busLayout[bid].elementId];
+        if (e) e.group.classed('sld-target', !!(_moving && _moving.targets[bid]));
+    });
+}
+
+function _setHint(key) {
+    _hintKey = key;
+    var el = document.getElementById('sld-hint');
+    if (!el) return;
+    el.textContent = key ? _t(key) : '';
+    el.style.display = key ? 'block' : 'none';
+}
+
+function _initCtxMenu() {
+    var menu = document.getElementById('sld-ctx-menu');
+    if (!menu) return;
+    menu.querySelectorAll('[data-action]').forEach(function(item) {
+        item.addEventListener('click', function(event) {
+            event.stopPropagation();
+            if (this.classList.contains('ctx-disabled')) return;
+            var t = _ctxTarget, action = this.getAttribute('data-action');
+            _hideCtxMenu();
+            if (!t) return;
+            if (action === 'move') _startMove(t);
+            else if (sldBridge) sldBridge.on_context_action(action, t.type, t.id);
+        });
+    });
+    document.addEventListener('mousedown', function(event) {
+        if (_ctxTarget && !menu.contains(event.target)) _hideCtxMenu();
+    });
+    // The page's own menu replaces the browser's everywhere in the diagram.
+    document.addEventListener('contextmenu', function(event) { event.preventDefault(); });
+}
+
+function _showCtxMenu(type, id, bid, event) {
+    event.preventDefault();
+    event.stopPropagation();
+    if (_moving) _endMove();
+    _hideTooltip();
+    var menu = document.getElementById('sld-ctx-menu');
+    if (!menu) return;
+    _ctxTarget = { type: type, id: id, bid: bid };
+    var mv = menu.querySelector('[data-action="move"]');
+    var canMove = !!_MOVABLE[type] && _sameSiteBars(bid).length > 0;
+    mv.style.display = _MOVABLE[type] ? '' : 'none';
+    mv.classList.toggle('ctx-disabled', !canMove);
+    mv.title = canMove ? '' : _t('web.sld.move_no_other_bar');
+    menu.style.display = 'block';
+    var w = menu.offsetWidth, h = menu.offsetHeight;
+    var x = event.clientX, y = event.clientY;
+    menu.style.left = (x + w > window.innerWidth ? Math.max(0, x - w) : x + 2) + 'px';
+    menu.style.top = (y + h > window.innerHeight ? Math.max(0, y - h) : y + 2) + 'px';
+}
+
+function _hideCtxMenu() {
+    var menu = document.getElementById('sld-ctx-menu');
+    if (menu) menu.style.display = 'none';
+    _ctxTarget = null;
+}
+
+/** The diagram after an edit: redrawn at the same zoom, in the same
+ *  substation, with the same element selected. */
+function updateGraph(jsonStr) {
+    var data;
+    try { data = JSON.parse(jsonStr); } catch (e) {
+        console.error('SLD: bad JSON', e); return;
+    }
+    var g = data.elkGraph;
+    if (!currentLayouted || !diagramBounds || !g || !g.precomputedLayout ||
+            !g.children || !g.children.length) {
+        layoutAndRender(jsonStr);
+        return;
+    }
+    _showEmpty(false);
+    var sel = selectedKey, hadSite = !!_site, sysView = _systemView;
+    currentData = data;
+    currentLayouted = g;
+    _rerenderKeepingView();
+    if (hadSite && !_site) {     // the substation is gone: the system's zoom
+        fitView(false);
+        if (sysView) svg.call(zoomBehavior.transform, sysView);
+    }
+    if (sel && elementRegistry[sel]) {
+        var i = sel.indexOf(':');
+        highlightElement(sel.slice(0, i), sel.slice(i + 1));
+    }
 }
 
 

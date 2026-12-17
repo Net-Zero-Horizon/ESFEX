@@ -2210,7 +2210,11 @@
     "import_osemosys_error": "Falló la importación del modelo OSeMOSYS:\n{e}",
     "import_osemosys_config": "otoole no pudo leer el modelo con la lista de parámetros estándar de OSeMOSYS:\n{e}\n\n¿Elegir la configuración de otoole del propio modelo (YAML)?",
     "osemosys_config_title": "Configuración de otoole del modelo",
-    "import_osemosys_done": "Proyecto escrito en {path}.\n{skipped} elemento(s) sin importar y {approx} importados con diferencias (ver Detalles). Tiene {years} años: córralo con esa cantidad de años. ¿Abrirlo ahora?"
+    "import_osemosys_done": "Proyecto escrito en {path}.\n{skipped} elemento(s) sin importar y {approx} importados con diferencias (ver Detalles). Tiene {years} años: córralo con esa cantidad de años. ¿Abrirlo ahora?",
+    "delete_bus_title": "Eliminar barra",
+    "delete_bus_one": "La barra '{name}' tiene elementos conectados, que se eliminan con ella:",
+    "delete_bus_many": "Las {n} barras tienen elementos conectados, que se eliminan con ellas:",
+    "delete_bus_confirm": "¿Eliminar? Ctrl+Z lo deshace."
   },
   "wizard_solar": {
     "title": "Análisis Solar de Tejados",
@@ -5207,7 +5211,13 @@
       "info_demand": "Demanda: {power}",
       "info_gen": "Gen.: {power}",
       "info_v_viol": "Viol. V: {n}",
-      "load_label": "Carga {node}"
+      "load_label": "Carga {node}",
+      "ctx_move_to_bus": "Mover a otra barra",
+      "move_no_other_bar": "Esta subestación no tiene otra barra",
+      "mode_add_generator": "Haga clic en una barra para conectarle un generador (ESC para terminar)",
+      "mode_add_battery": "Haga clic en una barra para conectarle una unidad de almacenamiento de energía (ESC para terminar)",
+      "mode_add_electrolyzer": "Haga clic en una barra para conectarle un electrolizador (ESC para terminar)",
+      "mode_move": "Haga clic en otra barra de la misma subestación (ESC para cancelar)"
     },
     "dashboard": {
       "system": "Sistema",

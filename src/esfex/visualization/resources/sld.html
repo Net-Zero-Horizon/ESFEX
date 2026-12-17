@@ -105,6 +105,45 @@
     #sld-bc-site { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .stub-link { cursor: pointer; }
     .stub-link:hover { fill: #2E86DE; text-decoration: underline; }
+
+    /* Editing: the toolbar mode's hint, the cursor while placing, the bars
+       a unit can move to, and the right-click menu (the map's). */
+    #sld-hint {
+        display: none;
+        position: absolute; top: 10px; left: 50%; transform: translateX(-50%);
+        z-index: 450; max-width: 70%;
+        padding: 6px 16px; border-radius: 4px;
+        background: rgba(0, 0, 0, 0.75); color: #FFFFFF;
+        font: 13px 'Segoe UI', Roboto, sans-serif;
+        pointer-events: none;
+    }
+    svg.sld-placing .bus-bar { cursor: crosshair !important; }
+    svg.sld-moving .bus-bar { cursor: not-allowed !important; }
+    svg.sld-moving .bus-bar.sld-target { cursor: crosshair !important; }
+    .bus-bar.sld-target .bus-bar-rect {
+        fill: rgba(46, 134, 222, 0.18); stroke: #2E86DE; stroke-width: 1.5px;
+        stroke-dasharray: 4 3;
+    }
+    #sld-ctx-menu {
+        display: none;
+        position: fixed; z-index: 9999;
+        min-width: 150px;
+        background: #FFFFFF; border: 1px solid #CCCCCC; border-radius: 4px;
+        box-shadow: 2px 4px 12px rgba(0, 0, 0, 0.25);
+        font: 13px 'Segoe UI', Roboto, sans-serif;
+        user-select: none;
+    }
+    #sld-ctx-menu ul { list-style: none; margin: 0; padding: 4px 0; }
+    #sld-ctx-menu li { padding: 7px 16px; cursor: pointer; color: #222222; white-space: nowrap; }
+    #sld-ctx-menu li:hover { background: #E8F0FE; color: #1A73E8; }
+    #sld-ctx-menu li.ctx-disabled, #sld-ctx-menu li.ctx-disabled:hover {
+        color: #A0A7AE; background: none; cursor: default;
+    }
+    #sld-ctx-menu li.ctx-separator {
+        height: 1px; padding: 0; margin: 4px 0; background: #E0E0E0; cursor: default;
+    }
+    #sld-ctx-menu li.ctx-delete { color: #C0392B; }
+    #sld-ctx-menu li.ctx-delete:hover { background: #FDECEA; color: #C0392B; }
 </style>
 </head>
 <body>
@@ -113,6 +152,17 @@
 <div id="empty-message"><span data-i18n="web.sld.empty_title">No elements to display.</span><br><span data-i18n="web.sld.empty_hint">Add nodes and equipment in the Geographic View.</span></div>
 <div id="sld-loading"><div class="spinner"></div><div class="spinner-text" data-i18n="web.sld.laying_out">Laying out diagram...</div></div>
 <div id="sld-tooltip"><span class="tt-label"></span><div class="tt-sub"></div></div>
+<div id="sld-hint"></div>
+<div id="sld-ctx-menu">
+    <ul>
+        <li data-action="duplicate" data-i18n="web.map.ctx_duplicate">Duplicate</li>
+        <li data-action="copy" data-i18n="web.map.ctx_copy_attributes">Copy attributes</li>
+        <li data-action="paste" data-i18n="web.map.ctx_paste_attributes">Paste attributes</li>
+        <li data-action="move" data-i18n="web.sld.ctx_move_to_bus">Move to another bus</li>
+        <li class="ctx-separator"></li>
+        <li data-action="delete" class="ctx-delete" data-i18n="web.map.ctx_delete">Delete</li>
+    </ul>
+</div>
 
 <!-- D3.js (vendored) -->
 <script src="d3.v7.min.js"></script>

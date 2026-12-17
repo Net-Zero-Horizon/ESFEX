@@ -1,7 +1,8 @@
 """Python object exposed to JavaScript via QWebChannel for the SLD view.
 
-This is a simplified bridge compared to MapBridge since the SLD is
-view-only (no drawing, dragging, or polyline tracing).
+A smaller bridge than MapBridge: the SLD selects elements, places units on
+a bar, moves a unit to another bar and has the map's right-click menu; it
+has no dragging or polyline tracing.
 """
 
 from PySide6.QtCore import QObject, Signal, Slot
@@ -20,6 +21,10 @@ class SldBridge(QObject):
     elementHovered = Signal(str, str)        # element_type, element_id
     elementDeselected = Signal()
     svgExported = Signal(str)                # SVG markup string
+    placeOnBus = Signal(str, str)            # toolbar mode, bus_id
+    equipmentMoved = Signal(str, str, str)   # element_type, element_id, bus_id
+    contextAction = Signal(str, str, str)    # action, element_type, element_id
+    modeReset = Signal()                     # Escape in a toolbar mode
 
     # ------------------------------------------------------------------
     # Slots callable from JavaScript
@@ -49,3 +54,23 @@ class SldBridge(QObject):
     def on_svg_exported(self, svg_markup: str):
         """Called by JS with serialized SVG for export."""
         self.svgExported.emit(svg_markup)
+
+    @Slot(str, str)
+    def on_place_on_bus(self, mode: str, bus_id: str):
+        """A click on a bar in a placing mode (add_generator, ...)."""
+        self.placeOnBus.emit(mode, bus_id)
+
+    @Slot(str, str, str)
+    def on_equipment_moved(self, element_type: str, element_id: str, bus_id: str):
+        """A unit was moved to another bar of its substation."""
+        self.equipmentMoved.emit(element_type, element_id, bus_id)
+
+    @Slot(str, str, str)
+    def on_context_action(self, action: str, element_type: str, element_id: str):
+        """An item of the right-click menu (duplicate, copy, paste, delete)."""
+        self.contextAction.emit(action, element_type, element_id)
+
+    @Slot()
+    def on_mode_reset(self):
+        """Escape pressed in a toolbar mode: back to Select."""
+        self.modeReset.emit()

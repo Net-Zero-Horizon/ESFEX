@@ -2210,7 +2210,11 @@
     "import_osemosys_error": "A importação do modelo OSeMOSYS falhou:\n{e}",
     "import_osemosys_config": "O otoole não conseguiu ler o modelo com a lista de parâmetros padrão do OSeMOSYS:\n{e}\n\nEscolher a configuração otoole do próprio modelo (YAML)?",
     "osemosys_config_title": "Configuração otoole do modelo",
-    "import_osemosys_done": "Projeto gravado em {path}.\n{skipped} elemento(s) não importado(s) e {approx} importado(s) com diferenças (ver Detalhes). Contém {years} anos: execute-o com esse número de anos. Abrir agora?"
+    "import_osemosys_done": "Projeto gravado em {path}.\n{skipped} elemento(s) não importado(s) e {approx} importado(s) com diferenças (ver Detalhes). Contém {years} anos: execute-o com esse número de anos. Abrir agora?",
+    "delete_bus_title": "Eliminar barramento",
+    "delete_bus_one": "O barramento \"{name}\" tem elementos ligados, que são eliminados com ele:",
+    "delete_bus_many": "Os {n} barramentos têm elementos ligados, que são eliminados com eles:",
+    "delete_bus_confirm": "Eliminar? Ctrl+Z desfaz."
   },
   "wizard_solar": {
     "title": "Análise de solar em telhado",
@@ -5207,7 +5211,13 @@
       "info_demand": "Procura: {power}",
       "info_gen": "Prod.: {power}",
       "info_v_viol": "Viol. V: {n}",
-      "load_label": "Carga {node}"
+      "load_label": "Carga {node}",
+      "ctx_move_to_bus": "Mover para outro barramento",
+      "move_no_other_bar": "Esta subestação não tem outro barramento",
+      "mode_add_generator": "Clique num barramento para lhe ligar um gerador (ESC para parar)",
+      "mode_add_battery": "Clique num barramento para lhe ligar uma unidade de armazenamento de energia (ESC para parar)",
+      "mode_add_electrolyzer": "Clique num barramento para lhe ligar um eletrolisador (ESC para parar)",
+      "mode_move": "Clique noutro barramento da mesma subestação (ESC para cancelar)"
     },
     "dashboard": {
       "system": "Sistema",
