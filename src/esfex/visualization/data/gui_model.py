@@ -2017,7 +2017,14 @@ class GuiModel(QObject):
     def get_connected_elements(
         self, element_type: str, element_id: str
     ) -> dict[str, list[tuple[str, str, str]]]:
-        """Return elements connected to a given element via transmission lines.
+        """Return elements connected to a given element via transmission lines,
+        by the element's side.
+
+        A line whose far end is the element's ``from_bus`` or ``to_bus`` (a
+        transformer's or converter's two buses) is on that side. Any other
+        line follows the way the Studio draws a branch, from bus -> element
+        -> to bus: a line drawn into the element is on its "from" side, a
+        line drawn out of it on its "to" side.
 
         Args:
             element_type: Type of element (e.g., "transformer", "acdc_converter")
@@ -2030,40 +2037,24 @@ class GuiModel(QObject):
         Example:
             >>> connections = model.get_connected_elements("transformer", "0")
             >>> connections["from"]
-            [("generator", "unit_1_bus_0", "line_0"), ("bus", "bus_1", "line_3")]
+            [("bus", "bus_1", "line_3")]
         """
         connections: dict[str, list[tuple[str, str, str]]] = {"from": [], "to": []}
+        br = (self._branch(element_type, element_id)
+              if element_type in self._BRANCH_STORES else None)
+        side_of_bus = ({br.from_bus: "from", br.to_bus: "to"}
+                       if br is not None and br.from_bus != br.to_bus else {})
 
         for ln in self.state.transmission_lines:
-            # Check if line originates from this element
-            if (
-                ln.from_endpoint
-                and ln.from_endpoint.element_type == element_type
-                and ln.from_endpoint.element_id == element_id
-            ):
-                if ln.to_endpoint:
-                    connections["from"].append(
-                        (
-                            ln.to_endpoint.element_type,
-                            ln.to_endpoint.element_id,
-                            ln.line_id,
-                        )
-                    )
-
-            # Check if line terminates at this element
-            if (
-                ln.to_endpoint
-                and ln.to_endpoint.element_type == element_type
-                and ln.to_endpoint.element_id == element_id
-            ):
-                if ln.from_endpoint:
-                    connections["to"].append(
-                        (
-                            ln.from_endpoint.element_type,
-                            ln.from_endpoint.element_id,
-                            ln.line_id,
-                        )
-                    )
+            # (end at the element, far end, side when the far end decides nothing)
+            for here, far, drawn in ((ln.to_endpoint, ln.from_endpoint, "from"),
+                                     (ln.from_endpoint, ln.to_endpoint, "to")):
+                if not (here and far and here.element_type == element_type
+                        and here.element_id == element_id):
+                    continue
+                side = (side_of_bus.get(far.element_id, drawn)
+                        if far.element_type == "bus" else drawn)
+                connections[side].append((far.element_type, far.element_id, ln.line_id))
 
         return connections
 
@@ -2213,7 +2204,8 @@ class GuiModel(QObject):
         ``from_bus`` and ``to_bus`` when it joins two buses (what is saved
         and what a loaded project takes, so its form must not swap them);
         otherwise, while it still sits on one bus, the highest voltage of
-        what the lines drawn out of it and into it reach.
+        what the lines drawn into it (from side) and out of it (to side)
+        reach.
         """
         trs = self.state.transformers
         tr = trs[transformer_idx] if 0 <= transformer_idx < len(trs) else None

@@ -327,6 +327,34 @@ def test_opening_the_transformer_form_keeps_each_ends_voltage(qapp):
     form.deleteLater()
 
 
+def test_each_side_of_the_branch_forms_lists_its_own_bus(qapp):
+    """The forms listed the to bus under the from (HV) side and the
+    from bus under the to side: the connections were split by the way the
+    lines leave the element, the other way round from how the Studio draws
+    them."""
+    from esfex.visualization.panels.acdc_converter_form import ACDCConverterForm
+    from esfex.visualization.panels.freq_converter_form import FreqConverterForm
+    from esfex.visualization.panels.transformer_form import TransformerForm
+
+    m = _model(qapp)
+    w = _Window(m)
+    w._on_sld_connect_bars("add_acdc_converter", "a1", "a3")
+    w._on_sld_connect_bars("add_freq_converter", "a1", "a4")
+    for cls, idx, frm, to in ((TransformerForm, "0", "A 220", "A 110"),
+                              (ACDCConverterForm, "0", "A 220", "A DC"),
+                              (FreqConverterForm, "0", "A 220", "A 66")):
+        form = cls(m)
+        form.load_element(idx)
+        assert frm in form._from_connections_label.text(), cls.__name__
+        assert to in form._to_connections_label.text(), cls.__name__
+        assert to not in form._from_connections_label.text(), cls.__name__
+        form.deleteLater()
+    tf = TransformerForm(m)
+    tf.load_element("0")
+    assert "220" in tf._from_row_label.text() and "110" in tf._to_row_label.text()
+    tf.deleteLater()
+
+
 # ── Right-click menu: duplicate and delete ──
 
 def test_a_duplicate_in_the_diagram_joins_the_same_bars(qapp):

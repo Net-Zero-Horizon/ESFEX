@@ -769,6 +769,14 @@ Per-release notes are also published on the
   the voltages of the transformer's own two buses, as loading a project
   does; the lines count only while it still sits on one bus.
 
+- **The transformer and converter forms list each bus on its own side.**
+  Their **Connected From** and **Connected To** lists split the lines by
+  the way they leave the element, the other way round from how the Studio
+  draws them (from bus, element, to bus): a 400/110 kV transformer showed
+  its 110 kV bus beside **HV Side (400 kV)**. A line to one of the
+  element's two buses is now listed on that bus's side; any other line by
+  the way the Studio draws it, into the element on the from side.
+
 - **Changing a transformer's or converter's bus in its form also moves the
   line drawn from that end on the map,** so the single-line diagram, which
   draws a transformer from those lines, shows it on the new bus. Deleting a
