@@ -3038,6 +3038,21 @@ rest_of_world:ge-black-sea-submarine-cable:4,full_check,agree,poles,bipole
 rest_of_world:ge-black-sea-submarine-cable:5,full_check,agree,length,1155
 rest_of_world:ge-black-sea-submarine-cable:6,full_check,agree,length,1115
 rest_of_world:ge-black-sea-submarine-cable:7,full_check,agree,status,planned
+rest_of_world:gr-cy-great-sea-interconnector-crete:0,full_check,agree,status,planned
+rest_of_world:gr-cy-great-sea-interconnector-kofinou:0,full_check,agree,status,planned
+rest_of_world:gr-cy-great-sea-interconnector:0,full_check,agree,rated_power,1000
+rest_of_world:gr-cy-great-sea-interconnector:1,full_check,agree,dc_voltage,525
+rest_of_world:gr-cy-great-sea-interconnector:10,full_check,agree,length,898
+rest_of_world:gr-cy-great-sea-interconnector:11,full_check,agree,length,900
+rest_of_world:gr-cy-great-sea-interconnector:12,full_check,disagree,status,planned
+rest_of_world:gr-cy-great-sea-interconnector:2,full_check,agree,dc_voltage,525
+rest_of_world:gr-cy-great-sea-interconnector:3,full_check,agree,dc_voltage,500
+rest_of_world:gr-cy-great-sea-interconnector:4,full_check,agree,poles,bipole
+rest_of_world:gr-cy-great-sea-interconnector:5,full_check,agree,poles,bipole
+rest_of_world:gr-cy-great-sea-interconnector:6,full_check,agree,length,900
+rest_of_world:gr-cy-great-sea-interconnector:7,full_check,agree,length,900
+rest_of_world:gr-cy-great-sea-interconnector:8,full_check,agree,length,900
+rest_of_world:gr-cy-great-sea-interconnector:9,step1_failed,agree,length,24
 rest_of_world:in-balia-bhiwadi-balia:2,step1_failed,agree,manufacturer,Siemens
 rest_of_world:in-balia-bhiwadi-bhiwadi:2,step1_failed,agree,manufacturer,Siemens
 rest_of_world:in-balia-bhiwadi-bhiwadi:3,step1_failed,agree,operator,Power Grid Corporation of India Ltd (POWERGRID)
@@ -3248,6 +3263,10 @@ rest_of_world:in-vindhyachal-btb:6,full_check,agree,commissioned,1989
 rest_of_world:in-vindhyachal-btb:7,full_check,agree,commissioned,2021
 rest_of_world:in-vindhyachal-btb:8,full_check,agree,topology,back_to_back
 rest_of_world:in-vindhyachal-btb:9,full_check,agree,technology,LCC
+rest_of_world:it-elmed-partanna:0,full_check,agree,status,planned
+rest_of_world:it-elmed-partanna:1,full_check,agree,status,under_construction
+rest_of_world:it-elmed-partanna:2,full_check,agree,ac_voltage,220
+rest_of_world:it-elmed-partanna:3,full_check,agree,frequency,50
 rest_of_world:ke-ethiopia-kenya-suswa:2,full_check,agree,commissioned,2021-01-11
 rest_of_world:ke-ethiopia-kenya-suswa:4,full_check,agree,ac_voltage,400
 rest_of_world:ke-ethiopia-kenya-suswa:5,sample,agree,technology,LCC

@@ -11,6 +11,19 @@ Per-release notes are also published on the
 
 ### Added
 
+- **A database of converter stations and HVDC links ships with ESFEX**
+  (`src/esfex/assets/infrastructure/`, ODbL 1.0). It holds 726 back-to-back
+  stations, variable-frequency transformers, HVDC links and their converter
+  stations, with 3,071 facts: ratings, voltages, frequencies, lengths by
+  kind (overhead, submarine, underground), commissioning dates and dated
+  status. Each fact cites a primary source (an operator, regulator,
+  government or manufacturer) with its page or table, a quote of at most 25
+  words and the date it was checked. It ships only when a reader who did
+  not see its value read the same from the source. The database is a
+  Frictionless Data Package; `DATA_SOURCES.md` gives its licence and
+  attribution, and `scripts/infrastructure_db/README.md` the extraction and
+  the checks. No part of ESFEX reads it yet.
+
 - **An MCP server for AI agents: `esfex mcp`.** An agent's client (Claude
   Code, Claude Desktop, an IDE) starts it over stdio and calls the
   `--json` commands as tools: `info`, `validate`, `summary`, `run`, the

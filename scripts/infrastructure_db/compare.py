@@ -2,8 +2,9 @@
 
 usage: python3 -I compare.py VERIFY_DIR
 Reads VERIFY_DIR/stage_snapshot, VERIFY_DIR/out/facts.jsonl (step 1),
-VERIFY_DIR/out/sample_ids.json and VERIFY_DIR/blind/result_*.jsonl;
-writes VERIFY_DIR/out/blind_compare.jsonl and prints a summary.
+VERIFY_DIR/out/sample_ids.json and VERIFY_DIR/blind*/result_*.jsonl (one
+folder per round); writes VERIFY_DIR/out/blind_compare.jsonl and prints a
+summary.
 """
 import glob
 import json
@@ -30,11 +31,11 @@ for fn in os.listdir(os.path.join(V, "stage_snapshot")):
 step1 = {r["id"]: r for r in map(json.loads, open(os.path.join(V, "out", "facts.jsonl"), encoding="utf-8"))}
 sample = set(json.load(open(os.path.join(V, "out", "sample_ids.json"))))
 tasks = {}
-for p in sorted(glob.glob(os.path.join(V, "blind", "batch_*.json")) + glob.glob(os.path.join(V, "blind2", "batch_*.json"))):
+for p in sorted(glob.glob(os.path.join(V, "blind*", "batch_*.json"))):
     for t in json.load(open(p, encoding="utf-8")):
         tasks[t["id"]] = t
 blind = {}
-for p in sorted(glob.glob(os.path.join(V, "blind", "result_*.jsonl")) + glob.glob(os.path.join(V, "blind2", "result_*.jsonl"))):
+for p in sorted(glob.glob(os.path.join(V, "blind*", "result_*.jsonl"))):
     for line in open(p, encoding="utf-8"):
         try:
             b = json.loads(line)
