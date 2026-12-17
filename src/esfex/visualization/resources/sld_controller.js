@@ -4121,21 +4121,27 @@ function exportSvg() {
 //     that substation.
 //   * Transformer, AC/DC and frequency converter: a click on a bar, then
 //     on another bar of the same substation (highlighted) joins them.
+//   * Line: a click on a bar, then on a bar of another substation with the
+//     same voltage and current type (highlighted) joins them.
 // The right-click menu of an element is the map's (duplicate, copy and
 // paste attributes, delete); a unit's also offers "Move to another bar"
-// and a branch's one "Move end" per end, after which a click on a
-// highlighted bar of the same substation reconnects it. Python changes the
+// and a branch's (transformer, converter, line) one "Move end" per end,
+// after which a click on a highlighted bar of that end's substation
+// reconnects it. Python changes the
 // model and sends the new diagram through updateGraph(), which keeps the
 // zoom and the open substation.
 
 var _editMode = 'select';
 var _PLACE_MODES = { add_generator: true, add_battery: true, add_electrolyzer: true };
-// Modes that join two bars of one substation.
-var _LINK_MODES = { add_transformer: true, add_acdc_converter: true, add_freq_converter: true };
+// Modes that join two bars: of one substation ('site') or of two ('other').
+var _LINK_MODES = { add_transformer: 'site', add_acdc_converter: 'site',
+                    add_freq_converter: 'site', add_line: 'other' };
 var _MOVABLE = { generator: true, battery: true, electrolyzer: true };
-var _BRANCHES = { transformer: true, acdc_converter: true, freq_converter: true };
+var _BRANCHES = { transformer: true, acdc_converter: true, freq_converter: true,
+                  line: true };
 var _CTX_TYPES = { generator: true, battery: true, electrolyzer: true, bus: true,
-                   transformer: true, acdc_converter: true, freq_converter: true };
+                   transformer: true, acdc_converter: true, freq_converter: true,
+                   line: true };
 var _ctxTarget = null;     // {type, id, bid, ends} of the open menu
 var _moving = null;        // {type, id, fromBar, targets} while the new bar is chosen
 var _linking = null;       // {bid, targets} after the first bar of a two-bar mode
@@ -4233,6 +4239,21 @@ function _sameSiteBars(bid) {
     return [];
 }
 
+/** The substation (frame) of bar ``bid``; a junction bar is its own. */
+function _siteKeyOf(bid) {
+    var groups = (currentData && currentData.nodeGroups) || [];
+    for (var i = 0; i < groups.length; i++) {
+        if ((groups[i].busIds || []).indexOf(bid) >= 0) return _groupKey(groups[i]);
+    }
+    return 'bar:' + bid;
+}
+
+/** Same voltage and current type: the two ends of a line. */
+function _sameLevel(a, b) {
+    var la = busLayout[a], lb = busLayout[b];
+    return !!(la && lb) && la.voltageKv === lb.voltageKv && _barType(a) === _barType(b);
+}
+
 function _barType(bid) {
     var bl = busLayout[bid];
     return (bl && bl.currentType) === 'DC' ? 'DC' : 'AC';
@@ -4248,11 +4269,23 @@ function _linkAllowed(mode, a, b) {
 
 function _startLink(bid) {
     var targets = {}, n = 0;
-    _sameSiteBars(bid).forEach(function(b) {
-        if (_linkAllowed(_editMode, bid, b)) { targets[b] = true; n++; }
-    });
+    if (_LINK_MODES[_editMode] === 'other') {
+        // A line: the bars of the other substations at this bar's level.
+        var site = _siteKeyOf(bid);
+        Object.keys(busLayout).forEach(function(b) {
+            if (b !== bid && _sameLevel(bid, b) && _siteKeyOf(b) !== site) {
+                targets[b] = true; n++;
+            }
+        });
+    } else {
+        _sameSiteBars(bid).forEach(function(b) {
+            if (_linkAllowed(_editMode, bid, b)) { targets[b] = true; n++; }
+        });
+    }
     _linking = { bid: bid, targets: targets };
-    _setHint(n ? 'web.sld.link_second' : 'web.sld.link_no_target');
+    _setHint(n ? 'web.sld.link_second'
+               : (_LINK_MODES[_editMode] === 'other' ? 'web.sld.link_no_target_line'
+                                                     : 'web.sld.link_no_target'));
     _markTargets();
 }
 
@@ -4271,13 +4304,17 @@ function _startMove(t) {
 }
 
 /** The bars end ``endBid`` of a branch may move to: the others of its
- *  substation, of the kind that end needs, not the branch's other end. */
+ *  substation, of the kind that end needs (a line's: the level of its other
+ *  end, or of this end when the other is not drawn), not the branch's other
+ *  end. */
 function _endTargets(type, endBid, otherBid) {
     var targets = {}, n = 0;
+    var ref = busLayout[otherBid] ? otherBid : endBid;
     _sameSiteBars(endBid).forEach(function(b) {
         if (b === otherBid) return;
-        var ok = (type === 'acdc_converter') ? _barType(b) === _barType(endBid)
-                                             : _barType(b) === 'AC';
+        var ok = (type === 'line') ? _sameLevel(ref, b)
+               : (type === 'acdc_converter') ? _barType(b) === _barType(endBid)
+               : _barType(b) === 'AC';
         if (ok) { targets[b] = true; n++; }
     });
     return n ? targets : null;

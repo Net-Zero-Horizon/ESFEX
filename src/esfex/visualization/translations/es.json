@@ -5226,7 +5226,9 @@
       "link_no_target": "Ninguna otra barra de esta subestación sirve de otro extremo: haga clic en otra barra (ESC para cancelar)",
       "ctx_move_end": "Mover extremo «{name}»",
       "mode_move_end": "Haga clic en la nueva barra de este extremo (resaltada) (ESC para cancelar)",
-      "move_end_no_bar": "Ninguna otra barra de esta subestación admite este extremo"
+      "move_end_no_bar": "Ninguna otra barra de esta subestación admite este extremo",
+      "mode_add_line": "Haga clic en una barra y luego en una barra de otra subestación de la misma tensión para unirlas con una línea (ESC para terminar)",
+      "link_no_target_line": "Ninguna barra de otra subestación a la vista tiene esta tensión: haga clic en otra barra (ESC para cancelar)"
     },
     "dashboard": {
       "system": "Sistema",

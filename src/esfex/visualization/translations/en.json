@@ -5226,7 +5226,9 @@
       "link_no_target": "No other bus of this substation can be the other end: click another bus (ESC to cancel)",
       "ctx_move_end": "Move end «{name}»",
       "mode_move_end": "Click the new bus for this end (highlighted) (ESC to cancel)",
-      "move_end_no_bar": "No other bus of this substation can take this end"
+      "move_end_no_bar": "No other bus of this substation can take this end",
+      "mode_add_line": "Click a bus, then a bus of another substation with the same voltage, to join them with a line (ESC to stop)",
+      "link_no_target_line": "No bus of another substation shown has this voltage: click another bus (ESC to cancel)"
     },
     "dashboard": {
       "system": "System",

@@ -4430,7 +4430,7 @@ class MainWindow(QMainWindow):
     # Modes that join two bars of one substation.
     _SLD_LINK_MODES = ("add_transformer", "add_acdc_converter", "add_freq_converter")
     # The toolbar modes the single-line diagram takes.
-    _SLD_EDIT_MODES = _SLD_PLACE_MODES + ("add_bus",) + _SLD_LINK_MODES
+    _SLD_EDIT_MODES = _SLD_PLACE_MODES + ("add_bus",) + _SLD_LINK_MODES + ("add_line",)
 
     def _branch_ends(self, mode: str, from_bus: str | None,
                      to_bus: str | None) -> dict:
@@ -4479,18 +4479,25 @@ class MainWindow(QMainWindow):
         self._sld_show_new("bus", bus_id)
 
     def _on_sld_connect_bars(self, mode: str, bus_a: str, bus_b: str):
-        """Two bars of one substation clicked in a transformer or converter
-        mode: the element that joins them.
+        """Two bars clicked in a transformer, converter or line mode: the
+        element that joins them.
 
         A transformer's from (HV) end is the higher-voltage bar; an AC/DC
         converter's from end is the AC bar and its to end the DC bar; a
         frequency converter goes from the first bar to the second. The
         element sits at its from bar's place and is drawn joined to both
-        bars on the map.
+        bars on the map. A line (two substations) goes from the first bar
+        to the second, as the map's default 100 MW line, straight on the
+        map with the straight-line length until a route is traced.
         """
         st = self.model.state
         a, b = st.buses.get(bus_a), st.buses.get(bus_b)
-        if mode not in self._SLD_LINK_MODES or a is None or b is None or bus_a == bus_b:
+        if a is None or b is None or bus_a == bus_b:
+            return
+        if mode == "add_line":
+            self._sld_add_line(bus_a, bus_b)
+            return
+        if mode not in self._SLD_LINK_MODES:
             return
         if mode == "add_transformer" and (b.voltage_kv or 0) > (a.voltage_kv or 0):
             bus_a, bus_b, a, b = bus_b, bus_a, b, a
@@ -4512,9 +4519,22 @@ class MainWindow(QMainWindow):
             logger.exception("SLD connection failed")
             QMessageBox.warning(self, tr("common.error"), tr("messages.failed_add_element", e=e))
 
+    def _sld_add_line(self, from_bus: str, to_bus: str):
+        try:
+            line_id = self.model.add_line(
+                from_bus=from_bus, to_bus=to_bus, capacity_mw=100.0)
+            # Voltage, frequency and current type of its buses.
+            self.model.propagate_bus_to_element("transmission_line", line_id)
+            self._auto_update_line_length(line_id)
+            self._sld_show_new("line", line_id)
+        except Exception as e:
+            logger.exception("SLD line failed")
+            QMessageBox.warning(self, tr("common.error"), tr("messages.failed_add_element", e=e))
+
     def _on_sld_branch_end_moved(self, element_type: str, element_id: str,
                                  old_bus: str, new_bus: str):
-        """'Move end' of a transformer or converter, then a click on a bar."""
+        """'Move end' of a transformer, converter or line, then a click on
+        a bar. A line keeps its length and traced route."""
         if self.model.move_branch_end(element_type, element_id, old_bus, new_bus):
             self._rebuild_sld(keep_view=True)
             self.properties_panel.show_element(element_type, element_id)
@@ -6188,9 +6208,9 @@ class MainWindow(QMainWindow):
         A duplicated unit (generator, battery, electrolyzer), bus,
         transformer or converter is left unconnected, 0.03° away, to be
         placed on the map; with *keep_bus* (the single-line diagram) a unit
-        stays on the original's bus, a transformer or converter joins the
-        original's two buses, and a bus stays at the original's place, in
-        the same substation.
+        stays on the original's bus, a transformer, converter or line joins
+        the original's two buses, and a bus stays at the original's place,
+        in the same substation.
         """
         from copy import deepcopy
 
@@ -6383,9 +6403,12 @@ class MainWindow(QMainWindow):
                     clone.line_id = f"line_{state._next_line_id}"
                     state._next_line_id += 1
                     # Clear endpoint refs so the clone doesn't share connections
-                    # with the original (which caused both lines to move together)
-                    clone.from_endpoint = None
-                    clone.to_endpoint = None
+                    # with the original (which caused both lines to move
+                    # together); the diagram's copy ends at the same two buses.
+                    clone.from_endpoint = (EndpointRef("bus", clone.from_bus)
+                                           if keep_bus else None)
+                    clone.to_endpoint = (EndpointRef("bus", clone.to_bus)
+                                         if keep_bus else None)
                     state.transmission_lines.append(clone)
                     self.model.lineAdded.emit(clone.line_id)
                     break
@@ -7585,7 +7608,8 @@ class MainWindow(QMainWindow):
             if ln.line_id == line_id:
                 km = self._compute_line_length(ln)
                 ln.length_km = km if km > 0 else None
-                self._line_form.set_length_km(km)
+                if self._line_form is not None:     # made when first shown
+                    self._line_form.set_length_km(km)
                 return
 
     def _compute_islink_length(self, lk) -> float:

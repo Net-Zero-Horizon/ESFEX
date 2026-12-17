@@ -5226,7 +5226,9 @@
       "link_no_target": "Aucun autre jeu de barres de ce poste ne peut être l'autre extrémité : cliquez sur un autre jeu de barres (ÉCHAP pour annuler)",
       "ctx_move_end": "Déplacer l'extrémité « {name} »",
       "mode_move_end": "Cliquez sur le nouveau jeu de barres de cette extrémité (en surbrillance) (ÉCHAP pour annuler)",
-      "move_end_no_bar": "Aucun autre jeu de barres de ce poste ne peut recevoir cette extrémité"
+      "move_end_no_bar": "Aucun autre jeu de barres de ce poste ne peut recevoir cette extrémité",
+      "mode_add_line": "Cliquez sur un jeu de barres, puis sur un jeu de barres d'un autre poste de même tension, pour les relier par une ligne (ÉCHAP pour arrêter)",
+      "link_no_target_line": "Aucun jeu de barres d'un autre poste affiché n'a cette tension : cliquez sur un autre jeu de barres (ÉCHAP pour annuler)"
     },
     "dashboard": {
       "system": "Système",

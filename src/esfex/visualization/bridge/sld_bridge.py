@@ -86,11 +86,11 @@ class SldBridge(QObject):
 
     @Slot(str, str, str)
     def on_connect_bars(self, mode: str, first_bus: str, second_bus: str):
-        """Two bars clicked in a transformer or converter mode."""
+        """Two bars clicked in a transformer, converter or line mode."""
         self.connectBars.emit(mode, first_bus, second_bus)
 
     @Slot(str, str, str, str)
     def on_branch_end_moved(self, element_type: str, element_id: str,
                             old_bus: str, new_bus: str):
-        """'Move end' of a transformer or converter, then a click on a bar."""
+        """'Move end' of a transformer, converter or line, then a click on a bar."""
         self.branchEndMoved.emit(element_type, element_id, old_bus, new_bus)

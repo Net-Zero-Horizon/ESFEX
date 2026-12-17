@@ -5226,7 +5226,9 @@
       "link_no_target": "Nenhum outro barramento desta subestação pode ser a outra extremidade: clique noutro barramento (ESC para cancelar)",
       "ctx_move_end": "Mover extremidade «{name}»",
       "mode_move_end": "Clique no novo barramento desta extremidade (realçado) (ESC para cancelar)",
-      "move_end_no_bar": "Nenhum outro barramento desta subestação aceita esta extremidade"
+      "move_end_no_bar": "Nenhum outro barramento desta subestação aceita esta extremidade",
+      "mode_add_line": "Clique num barramento e depois num barramento de outra subestação com a mesma tensão para os ligar com uma linha (ESC para parar)",
+      "link_no_target_line": "Nenhum barramento de outra subestação visível tem esta tensão: clique noutro barramento (ESC para cancelar)"
     },
     "dashboard": {
       "system": "Sistema",

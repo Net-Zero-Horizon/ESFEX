@@ -1,12 +1,15 @@
 """Editing in the single-line diagram: bars, transformers and converters
-inside a substation (GIS <-> SLD, stage 2).
+inside a substation (GIS <-> SLD, stage 2) and lines between substations
+(stage 3).
 
 In the bar mode a click in a substation adds a bar there; in a transformer
 or converter mode two bars of one substation are joined (a transformer's
 HV end on the higher-voltage bar, an AC/DC converter's from end on the AC
 bar); "Move end" reconnects one end of a transformer or converter, and the
 transformer form's bus selector goes through the same model method, so
-the line drawn from that end to its bus follows. These tests drive the
+the line drawn from that end to its bus follows. A line joins bars of two
+substations, straight on the map with the straight-line length; moving
+its end keeps its length and route. These tests drive the
 model and the main window's handlers on a stand-in window; the page's side
 is in ``test_sld_editing_branches_page.py``.
 """
@@ -86,6 +89,12 @@ class _Window:
     _on_sld_add_bar = _MW._on_sld_add_bar
     _on_sld_connect_bars = _MW._on_sld_connect_bars
     _on_sld_branch_end_moved = _MW._on_sld_branch_end_moved
+    _sld_add_line = _MW._sld_add_line
+    _auto_update_line_length = _MW._auto_update_line_length
+    _compute_line_length = _MW._compute_line_length
+    _build_line_coords = _MW._build_line_coords
+    _resolve_endpoint_position = _MW._resolve_endpoint_position
+    _haversine_km = staticmethod(_MW._haversine_km)
     _on_sld_context_action = _MW._on_sld_context_action
     _on_marker_context_action = _MW._on_marker_context_action
     _on_tree_duplicate_requested = _MW._on_tree_duplicate_requested
@@ -97,6 +106,7 @@ class _Window:
     def __init__(self, model):
         self.model = model
         self.calls = []
+        self._line_form = None           # not shown yet
         win = self
 
         class _Sld:
@@ -366,3 +376,78 @@ def test_edges_name_their_element_as_the_studio_does(qapp):
                      ("transformer", "0", "transformer")]
     bars = {c["id"]: c["properties"]["currentType"] for c in out["elkGraph"]["children"]}
     assert bars["bus_a3"] == "DC" and bars["bus_a1"] == "AC"
+
+
+# ── Lines between substations (stage 3) ──
+
+def test_a_line_joins_two_substations_straight(qapp):
+    m = _model(qapp)
+    w = _Window(m)
+    w._on_sld_connect_bars("add_line", "a1", "b1")
+    ln = m.state.transmission_lines[-1]
+    assert (ln.from_bus, ln.to_bus, ln.from_node, ln.to_node) == ("a1", "b1", 0, 1)
+    assert (ln.from_endpoint.element_type, ln.from_endpoint.element_id) == ("bus", "a1")
+    assert (ln.to_endpoint.element_type, ln.to_endpoint.element_id) == ("bus", "b1")
+    assert ln.capacity_mw == 100.0 and ln.voltage_kv == 220.0 and ln.waypoints == []
+    # 1 degree of latitude and of longitude at 22-23 N: about 151 km.
+    assert ln.length_km == pytest.approx(150.6, abs=1.0)
+    assert not ln.decorative
+    assert ("selected", "line", ln.line_id) in w.calls
+    out = build_elk_graph(m.state)
+    assert any(e["properties"]["elementType"] == "line"
+               and e["properties"]["elementId"] == ln.line_id
+               for e in out["elkGraph"]["edges"])
+
+
+def test_moving_a_line_end_keeps_its_length_and_route(qapp):
+    from esfex.visualization.data.gui_model import GeoPoint
+
+    m = _model(qapp)
+    st = m.state
+    st.buses["b2"] = _bus("b2", 220.0, "B 220 II", node=1, lat=23.0, lon=-79.0)
+    w = _Window(m)
+    w._on_sld_connect_bars("add_line", "a1", "b1")
+    ln = st.transmission_lines[-1]
+    ln.waypoints = [GeoPoint(22.5, -79.5)]
+    ln.length_km = 160.0
+    m._last_checkpoint = 0.0
+    w.calls.clear()
+    w._on_sld_branch_end_moved("line", ln.line_id, "b1", "b2")
+    assert (ln.to_bus, ln.to_node) == ("b2", 1)
+    assert (ln.to_endpoint.element_type, ln.to_endpoint.element_id) == ("bus", "b2")
+    assert ln.length_km == 160.0 and len(ln.waypoints) == 1
+    assert w.calls == [("rebuild", True), ("panel", "line", ln.line_id)]
+    m.undo()
+    assert m.state.transmission_lines[-1].to_bus == "b1"
+
+
+def test_a_line_duplicate_in_the_diagram_joins_the_same_bars(qapp):
+    m = _model(qapp)
+    w = _Window(m)
+    w._on_sld_connect_bars("add_line", "a1", "b1")
+    lid = m.state.transmission_lines[-1].line_id
+    w._on_sld_context_action("duplicate", "line", lid)
+    dup = m.state.transmission_lines[-1]
+    assert dup.line_id != lid and (dup.from_bus, dup.to_bus) == ("a1", "b1")
+    assert (dup.from_endpoint.element_id, dup.to_endpoint.element_id) == ("a1", "b1")
+
+
+def test_the_line_forms_bus_selector_goes_through_the_model(qapp):
+    from esfex.visualization.panels.line_form import LineForm
+
+    m = _model(qapp)
+    st = m.state
+    st.buses["b2"] = _bus("b2", 220.0, "B 220 II", node=1, lat=23.0, lon=-79.0)
+    st.transmission_lines.append(GuiTransmissionLine(
+        line_id="L1", from_bus="a1", to_bus="b1", capacity_mw=200.0,
+        from_endpoint=EndpointRef("bus", "a1"), to_endpoint=EndpointRef("bus", "b1")))
+    got = []
+    m.lineUpdated.connect(got.append)
+    form = LineForm(m)
+    form.load_element("L1")
+    combo = form._to_bus_combo
+    combo.setCurrentIndex(combo.findData("b2"))
+    ln = st.transmission_lines[-1]
+    assert (ln.to_bus, ln.to_node, ln.to_endpoint.element_id) == ("b2", 1, "b2")
+    assert got == ["L1"]
+    form.deleteLater()

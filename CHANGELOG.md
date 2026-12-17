@@ -11,8 +11,8 @@ Per-release notes are also published on the
 
 ### Added
 
-- **Units, busbars, transformers and converters can be edited in the
-  single-line diagram.** With **Generator**, **Storage** or
+- **Units, busbars, transformers, converters and lines can be edited in
+  the single-line diagram.** With **Generator**, **Storage** or
   **Electrolyzer** chosen in the toolbar, a click on a busbar connects a
   new unit to it, whatever its voltage, with the busbar's node and map
   coordinates (no low-voltage bus or step-up transformer is added, unlike
@@ -21,13 +21,17 @@ Per-release notes are also published on the
   Conv.**, a click on a busbar and then on another busbar of the same
   substation (outlined) joins them: a transformer's from (HV) end is the
   higher-voltage busbar, an AC/DC converter joins an AC and a DC busbar.
-  A right-click on an element opens the map's menu (Duplicate, Copy and
-  Paste attributes, Delete); a unit's also has **Move to another bus**,
-  and a transformer's or converter's **Move end** for each end, which
-  connects that end to another suitable busbar of its substation. The
-  diagram is drawn again after each change at the same zoom and in the
-  same open substation, and Ctrl+Z undoes it. The other drawing tools stay
-  map-only. Deleting a busbar that carries elements now lists them by kind
+  With **Line**, a click on a busbar and then on a busbar of another
+  substation at the same voltage and current type (outlined) joins them
+  with the map's default 100 MW line, straight on the map with the
+  straight-line length until a route is traced. A right-click on an
+  element opens the map's menu (Duplicate, Copy and Paste attributes,
+  Delete); a unit's also has **Move to another bus**, and a transformer's,
+  converter's or line's **Move end** for each end, which connects that end
+  to another suitable busbar of its substation (a line keeps its length
+  and route). The diagram is drawn again after each change at the same
+  zoom and in the same open substation, and Ctrl+Z undoes it. The other
+  drawing tools stay map-only. Deleting a busbar that carries elements now lists them by kind
   with their number and asks first, on the map, in the Element Tree and in
   the diagram; a duplicate made from a right-click menu can be undone. A
   click on a line or a converter in the diagram now opens its form, and a

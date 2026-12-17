@@ -3134,7 +3134,12 @@ class GuiModel(QObject):
         line drawn from that end to its bus on the map follows. The
         transformer form and the single-line diagram both change ends
         through here. One undo step.
+
+        A line (``element_type == "line"``, *element_id* its line id) ends
+        at the bus itself; its length and traced route stay.
         """
+        if element_type == "line":
+            return self._set_line_bus(element_id, side, bus_id)
         br = self._branch(element_type, element_id)
         bus = self.state.buses.get(bus_id)
         if br is None or bus is None or side not in ("from", "to"):
@@ -3198,11 +3203,30 @@ class GuiModel(QObject):
                 return ln, near
         return found[0]
 
+    def _set_line_bus(self, line_id: str, side: str, bus_id: str) -> bool:
+        line = next((ln for ln in self.state.transmission_lines
+                     if ln.line_id == line_id), None)
+        bus = self.state.buses.get(bus_id)
+        if line is None or bus is None or side not in ("from", "to"):
+            return False
+        if getattr(line, f"{side}_bus") == bus_id:
+            return False
+        self.checkpoint()
+        setattr(line, f"{side}_bus", bus_id)
+        setattr(line, f"{side}_node", bus.parent_node)
+        setattr(line, f"{side}_endpoint", EndpointRef("bus", bus_id))
+        self.lineUpdated.emit(line_id)
+        return True
+
     def move_branch_end(self, element_type: str, element_id, old_bus: str,
                         new_bus: str) -> bool:
-        """Move the end of a transformer or converter that is on *old_bus*
-        to *new_bus* (the single-line diagram's "Move end")."""
-        br = self._branch(element_type, element_id)
+        """Move the end of a transformer, converter or line that is on
+        *old_bus* to *new_bus* (the single-line diagram's "Move end")."""
+        if element_type == "line":
+            br = next((ln for ln in self.state.transmission_lines
+                       if ln.line_id == element_id), None)
+        else:
+            br = self._branch(element_type, element_id)
         if br is None:
             return False
         if br.from_bus == old_bus:
