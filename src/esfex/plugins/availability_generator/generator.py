@@ -16,6 +16,12 @@ import numpy as np
 from solarex import compute_solar_hourly_cf
 from windrex import compute_wind_hourly_cf
 
+from esfex.plugins.availability_generator.sources import (
+    check_source,
+    solarex_source,
+    windrex_source,
+)
+
 from esfex.utils.model_clock import (
     ModelClock,
     resolve_model_clock,
@@ -206,6 +212,7 @@ def generate_availability_profiles(
     dict[str, Path]
         Mapping of ``"system_name/gen_key"`` to output CSV file path.
     """
+    check_source(data_source)
     output_dir.mkdir(parents=True, exist_ok=True)
     solar_params = solar_params or {}
     wind_params = wind_params or {}
@@ -291,7 +298,7 @@ def generate_availability_profiles(
 
                 if profile_type == "Solar":
                     cf = compute_solar_hourly_cf(
-                        lat, lon, year, data_source,
+                        lat, lon, year, solarex_source(data_source),
                         efficiency=solar_params.get("efficiency", 0.20),
                         gamma_pmax=solar_params.get("gamma_pmax", -0.40),
                         t_noct=solar_params.get("t_noct", 45.0),
@@ -301,7 +308,7 @@ def generate_availability_profiles(
                     )
                 elif profile_type == "Wind":
                     cf = compute_wind_hourly_cf(
-                        lat, lon, year, data_source,
+                        lat, lon, year, windrex_source(data_source),
                         wind_speeds=wind_params.get("wind_speeds"),
                         power_curve=wind_params.get("power_curve"),
                         rated_power_mw=wind_params.get("rated_power_mw", 3.0),

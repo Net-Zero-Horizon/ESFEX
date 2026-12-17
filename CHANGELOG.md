@@ -718,6 +718,15 @@ Per-release notes are also published on the
 
 ### Fixed
 
+- **ERA5 (atlite) wind profiles come from ERA5.** The availability
+  generator (the Studio's dialog, its command and the Grid Builder's
+  availability step) and the advanced wind wizard passed the source name
+  `era5_atlite` to windrex, which knows ERA5 through atlite as `era5` and
+  takes any other name for Open-Meteo: with that source, solar profiles
+  came from ERA5 and wind profiles, silently, from Open-Meteo. Each package
+  now gets the name it knows, and an unknown source name is an error
+  instead of Open-Meteo.
+
 - **A perfect-foresight master's binding report puts the rows of its
   representative days in their year.** The master builds a day's power
   balance, line limits, units, ramps, batteries and reserves with the

@@ -187,6 +187,10 @@ def generate_for_grid_build(
         Mapping ``instance_id → csv_path``.  ``state.generators[id]
         .availability_file`` is also updated in place.
     """
+    from esfex.plugins.availability_generator.sources import check_source
+
+    if use_weather_data:
+        check_source(weather_source)
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
 
@@ -559,6 +563,8 @@ def _fetch_one_weather_cf(
     attempt fails the exception propagates so the caller skips that generator.
     Runs on a worker thread; must not touch Qt or shared mutable state.
     """
+    from esfex.plugins.availability_generator.sources import solarex_source, windrex_source
+
     if kind == "solar":
         try:
             from solarex import compute_solar_hourly_cf
@@ -566,7 +572,7 @@ def _fetch_one_weather_cf(
             logger.debug("solarex unavailable — using flat default")
             return None
         query = lambda: np.asarray(compute_solar_hourly_cf(  # noqa: E731
-            gen.latitude, gen.longitude, weather_year, weather_source,
+            gen.latitude, gen.longitude, weather_year, solarex_source(weather_source),
         ))
     elif kind == "wind":
         try:
@@ -575,7 +581,7 @@ def _fetch_one_weather_cf(
             logger.debug("windrex unavailable — using flat default")
             return None
         query = lambda: np.asarray(compute_wind_hourly_cf(  # noqa: E731
-            gen.latitude, gen.longitude, weather_year, weather_source,
+            gen.latitude, gen.longitude, weather_year, windrex_source(weather_source),
             rated_power_mw=max(gen.rated_power, 1.0),
         ))
     else:
