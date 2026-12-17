@@ -5217,7 +5217,16 @@
       "mode_add_generator": "母線をクリックして発電機を接続します（ESCで終了）",
       "mode_add_battery": "母線をクリックして蓄電設備を接続します（ESCで終了）",
       "mode_add_electrolyzer": "母線をクリックして電解槽を接続します（ESCで終了）",
-      "mode_move": "同じ変電所の別の母線をクリックします（ESCで取消）"
+      "mode_move": "同じ変電所の別の母線をクリックします（ESCで取消）",
+      "mode_add_bus": "変電所内をクリックして母線を追加します（ESCで終了）",
+      "mode_add_transformer": "母線をクリックし、次に同じ変電所の別の母線をクリックして変圧器で接続します（ESCで終了）",
+      "mode_add_acdc_converter": "同じ変電所のAC母線とDC母線をクリックしてAC/DC変換器で接続します（ESCで終了）",
+      "mode_add_freq_converter": "母線をクリックし、次に同じ変電所の別の母線をクリックして周波数変換器で接続します（ESCで終了）",
+      "link_second": "もう一方の母線（強調表示）をクリックします（ESCで取消）",
+      "link_no_target": "この変電所の他の母線はもう一方の端になれません。別の母線をクリックしてください（ESCで取消）",
+      "ctx_move_end": "端「{name}」を移動",
+      "mode_move_end": "この端の新しい母線（強調表示）をクリックします（ESCで取消）",
+      "move_end_no_bar": "この変電所の他の母線はこの端を受け入れられません"
     },
     "dashboard": {
       "system": "システム",

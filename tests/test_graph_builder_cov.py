@@ -407,8 +407,8 @@ def test_acdc_converter_edge():
     assert p["label"] == "400 MVA"
 
 
-def test_freq_converter_edge_and_same_substation_guard():
-    # same node -> kept
+def test_freq_converter_edge_in_one_node_and_across_nodes():
+    # same node -> drawn
     state = GuiSystemState()
     state.nodes = [GuiNode(index=0, name="N")]
     state.buses = {"a": _bus("a", 0, 220.0), "b": _bus("b", 0, 110.0)}
@@ -419,12 +419,16 @@ def test_freq_converter_edge_and_same_substation_guard():
     assert len(edges) == 1
     assert edges[0]["properties"]["edgeType"] == "converter"
 
-    # different nodes -> dropped by guard
+    # different nodes -> drawn too, as a transformer across nodes is (a
+    # converter made in the diagram between two bars of one substation
+    # whose buses sit in two nodes must not vanish)
     state2 = _state_two_nodes()
     state2.freq_converters = [GuiFrequencyConverter(
         name="F", from_bus="b0", to_bus="b1", rated_power_mva=80.0)]
     out2 = gb.build_elk_graph(state2)
-    assert out2["elkGraph"]["edges"] == []
+    edges2 = out2["elkGraph"]["edges"]
+    assert len(edges2) == 1
+    assert edges2[0]["properties"]["elementType"] == "freq_converter"
 
 
 def test_converter_theme_color_override():

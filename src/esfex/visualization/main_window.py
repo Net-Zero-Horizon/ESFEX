@@ -908,7 +908,7 @@ class MainWindow(QMainWindow):
                 from PySide6.QtCore import QTimer
                 QTimer.singleShot(50, self._rebuild_sld)
             # In the SLD only the modes it can place stay enabled
-            self.toolbar.setDrawingActionsEnabled(False, keep=self._SLD_PLACE_MODES)
+            self.toolbar.setDrawingActionsEnabled(False, keep=self._SLD_EDIT_MODES)
             # Show SLD operational toolbar
             self._sld_ops_bar.setVisible(True)
         else:
@@ -2239,6 +2239,9 @@ class MainWindow(QMainWindow):
         bridge.equipmentMoved.connect(self._on_sld_unit_moved)
         bridge.contextAction.connect(self._on_sld_context_action)
         bridge.modeReset.connect(self.toolbar.reset_mode)
+        bridge.addBar.connect(self._on_sld_add_bar)
+        bridge.connectBars.connect(self._on_sld_connect_bars)
+        bridge.branchEndMoved.connect(self._on_sld_branch_end_moved)
 
     def _connect_tree(self):
         self.element_tree.elementSelected.connect(self._on_tree_element_selected)
@@ -2341,6 +2344,7 @@ class MainWindow(QMainWindow):
             # Attribute/property changes
             m.nodeUpdated, m.generatorUpdated, m.batteryUpdated,
             m.lineUpdated, m.busUpdated, m.electrolyzerUpdated,
+            m.transformerUpdated, m.acdcConverterUpdated, m.freqConverterUpdated,
             m.fuelUpdated, m.technologyUpdated, m.investmentEntryUpdated,
             m.systemSettingsUpdated, m.globalSettingsUpdated,
         ):
@@ -2355,11 +2359,15 @@ class MainWindow(QMainWindow):
             m.batteryAdded, m.batteryRemoved, m.batteryUpdated,
             m.electrolyzerAdded, m.electrolyzerRemoved, m.electrolyzerUpdated,
             m.lineAdded, m.lineRemoved, m.lineUpdated,
-            m.transformerAdded, m.transformerRemoved,
-            m.acdcConverterAdded, m.acdcConverterRemoved,
-            m.freqConverterAdded, m.freqConverterRemoved,
+            m.transformerAdded, m.transformerRemoved, m.transformerUpdated,
+            m.acdcConverterAdded, m.acdcConverterRemoved, m.acdcConverterUpdated,
+            m.freqConverterAdded, m.freqConverterRemoved, m.freqConverterUpdated,
         ):
             sig.connect(self._on_model_changed_for_sld)
+        # An end moved (form or diagram): the map marker and the tree label.
+        m.transformerUpdated.connect(self._on_transformer_form_changed)
+        m.acdcConverterUpdated.connect(self._on_acdc_converter_form_changed)
+        m.freqConverterUpdated.connect(self._on_freq_converter_form_changed)
 
         # Keep the strip's system summary in sync. Cardinality-changing
         # events trigger a refresh; ``stateLoaded`` covers full reloads
@@ -4237,12 +4245,14 @@ class MainWindow(QMainWindow):
 
     def _create_element_for_mode(
         self, mode: str, lat: float, lng: float, bus: str | None = None,
+        to_bus: str | None = None,
     ) -> tuple[str, str] | tuple[None, None]:
         """Create an element for *mode* at *(lat, lng)*.
 
         *bus* (generators, batteries and electrolyzers) connects the unit
         to that bus and its node; without it the unit goes to the nearest
-        node's first bus.
+        node's first bus. *bus* and *to_bus* join a transformer or a
+        converter to those two buses (see ``_branch_ends``).
 
         Returns ``(element_type, element_id)`` on success,
         ``(None, None)`` on failure.
@@ -4320,6 +4330,7 @@ class MainWindow(QMainWindow):
             idx = self.model.add_transformer(
                 name=name, from_node=nearest, to_node=nearest,
                 latitude=lat, longitude=lng,
+                **self._branch_ends(mode, bus, to_bus),
             )
             return "transformer", str(idx)
 
@@ -4356,6 +4367,7 @@ class MainWindow(QMainWindow):
             idx = self.model.add_acdc_converter(
                 name=name, from_node=nearest, to_node=nearest,
                 latitude=lat, longitude=lng,
+                **self._branch_ends(mode, bus, to_bus),
             )
             return "acdc_converter", str(idx)
 
@@ -4369,6 +4381,7 @@ class MainWindow(QMainWindow):
             idx = self.model.add_freq_converter(
                 name=name, from_node=nearest, to_node=nearest,
                 latitude=lat, longitude=lng,
+                **self._branch_ends(mode, bus, to_bus),
             )
             return "freq_converter", str(idx)
 
@@ -4414,8 +4427,97 @@ class MainWindow(QMainWindow):
 
     # Toolbar modes the single-line diagram places: a click on a bar
     _SLD_PLACE_MODES = ("add_generator", "add_battery", "add_electrolyzer")
+    # Modes that join two bars of one substation.
+    _SLD_LINK_MODES = ("add_transformer", "add_acdc_converter", "add_freq_converter")
+    # The toolbar modes the single-line diagram takes.
+    _SLD_EDIT_MODES = _SLD_PLACE_MODES + ("add_bus",) + _SLD_LINK_MODES
+
+    def _branch_ends(self, mode: str, from_bus: str | None,
+                     to_bus: str | None) -> dict:
+        """Keyword arguments that join a new transformer or converter to two
+        buses: the buses and each end's voltage (a frequency converter's
+        frequencies, an AC/DC converter's AC and DC voltages). Empty when
+        the buses are not both given (the map's placement)."""
+        st = self.model.state
+        if from_bus not in st.buses or to_bus not in st.buses:
+            return {}
+        fb, tb = st.buses[from_bus], st.buses[to_bus]
+        ends = {"from_bus": from_bus, "to_bus": to_bus}
+        if mode == "add_freq_converter":
+            ends.update(from_frequency_hz=fb.frequency_hz,
+                        to_frequency_hz=tb.frequency_hz)
+        elif mode == "add_acdc_converter":
+            ends.update(from_voltage_kv=fb.voltage_kv, dc_voltage_kv=tb.voltage_kv)
+        else:
+            ends.update(from_voltage_kv=fb.voltage_kv, to_voltage_kv=tb.voltage_kv)
+        return ends
 
     # ── Editing in the single-line diagram ──
+
+    def _sld_show_new(self, element_type: str, element_id: str):
+        """Redraw the diagram with a new element and select it (its form
+        opens)."""
+        self._rebuild_sld(keep_view=True)
+        self._on_element_selected(element_type, element_id)
+        self.sld_widget.select_element(element_type, element_id)
+
+    def _on_sld_add_bar(self, anchor_bus: str):
+        """A click in a substation in the bar mode: a new bar there.
+
+        The bar takes the node and the coordinates of *anchor_bus* (a bar
+        of that substation, or the bar clicked), so it is drawn in the same
+        substation. Its voltage is the map's default for a new bus; its
+        form opens to set it.
+        """
+        anchor = self.model.state.buses.get(anchor_bus)
+        if anchor is None:
+            return
+        bus_id = self.model.add_bus(
+            parent_node=anchor.parent_node,
+            latitude=anchor.latitude, longitude=anchor.longitude,
+        )
+        self._sld_show_new("bus", bus_id)
+
+    def _on_sld_connect_bars(self, mode: str, bus_a: str, bus_b: str):
+        """Two bars of one substation clicked in a transformer or converter
+        mode: the element that joins them.
+
+        A transformer's from (HV) end is the higher-voltage bar; an AC/DC
+        converter's from end is the AC bar and its to end the DC bar; a
+        frequency converter goes from the first bar to the second. The
+        element sits at its from bar's place and is drawn joined to both
+        bars on the map.
+        """
+        st = self.model.state
+        a, b = st.buses.get(bus_a), st.buses.get(bus_b)
+        if mode not in self._SLD_LINK_MODES or a is None or b is None or bus_a == bus_b:
+            return
+        if mode == "add_transformer" and (b.voltage_kv or 0) > (a.voltage_kv or 0):
+            bus_a, bus_b, a, b = bus_b, bus_a, b, a
+        elif mode == "add_acdc_converter":
+            if (a.current_type == "DC") == (b.current_type == "DC"):
+                return                       # needs one AC and one DC bar
+            if a.current_type == "DC":
+                bus_a, bus_b, a, b = bus_b, bus_a, b, a
+        try:
+            etype, eid = self._create_element_for_mode(
+                mode, a.latitude or 0.0, a.longitude or 0.0,
+                bus=bus_a, to_bus=bus_b,
+            )
+            if etype is None:
+                return
+            self.model.add_branch_wires(etype, eid)
+            self._sld_show_new(etype, eid)
+        except Exception as e:
+            logger.exception("SLD connection failed")
+            QMessageBox.warning(self, tr("common.error"), tr("messages.failed_add_element", e=e))
+
+    def _on_sld_branch_end_moved(self, element_type: str, element_id: str,
+                                 old_bus: str, new_bus: str):
+        """'Move end' of a transformer or converter, then a click on a bar."""
+        if self.model.move_branch_end(element_type, element_id, old_bus, new_bus):
+            self._rebuild_sld(keep_view=True)
+            self.properties_panel.show_element(element_type, element_id)
 
     def _on_sld_place_on_bus(self, mode: str, bus_id: str):
         """A click on a bar in a placing mode: a new unit on that bar.
@@ -5389,6 +5491,7 @@ class MainWindow(QMainWindow):
             self.element_tree.update_fuel_entry(str(index), fe.name, fuels_str)
 
     def _on_transformer_form_changed(self, index: int):
+        self._on_model_changed_for_sld()      # its label in a shown diagram
         if index < len(self.model.state.transformers):
             tr = self.model.state.transformers[index]
             mva = getattr(tr, 'rated_power_mva', 0) or 0
@@ -5577,6 +5680,7 @@ class MainWindow(QMainWindow):
         self.map_widget.reindex_marker_registry("acdc_converter")
 
     def _on_acdc_converter_form_changed(self, index: int):
+        self._on_model_changed_for_sld()      # its label in a shown diagram
         if index < len(self.model.state.acdc_converters):
             conv = self.model.state.acdc_converters[index]
             estyle = self._effective_style(conv.style, auto_size=self._auto_electrical_marker(conv.rated_power_mva))
@@ -5613,6 +5717,7 @@ class MainWindow(QMainWindow):
         self.map_widget.reindex_marker_registry("freq_converter")
 
     def _on_freq_converter_form_changed(self, index: int):
+        self._on_model_changed_for_sld()      # its label in a shown diagram
         if index < len(self.model.state.freq_converters):
             conv = self.model.state.freq_converters[index]
             estyle = self._effective_style(conv.style, auto_size=self._auto_electrical_marker(conv.rated_power_mva))
@@ -5860,6 +5965,7 @@ class MainWindow(QMainWindow):
             self.model.remove_zone(int(element_id))
         elif element_type == "transformer":
             idx = int(element_id)
+            self.model.checkpoint()      # undo gets the lines' ends back too
             self._reindex_line_endpoints("transformer", idx)
             self.model.remove_transformer(idx)
         elif element_type == "fuel_entry":
@@ -5874,10 +5980,15 @@ class MainWindow(QMainWindow):
             self.model.remove_fuel(element_id)
         elif element_type == "electrolyzer":
             self.model.remove_electrolyzer(element_id)
-        elif element_type == "acdc_converter":
-            self.model.remove_acdc_converter(int(element_id))
-        elif element_type == "freq_converter":
-            self.model.remove_freq_converter(int(element_id))
+        elif element_type in ("acdc_converter", "freq_converter"):
+            # Lines drawn to a later converter keep pointing at it.
+            idx = int(element_id)
+            self.model.checkpoint()
+            self._reindex_line_endpoints(element_type, idx)
+            if element_type == "acdc_converter":
+                self.model.remove_acdc_converter(idx)
+            else:
+                self.model.remove_freq_converter(idx)
         elif element_type == "bus":
             if confirm and not self._confirm_bus_delete([element_id]):
                 return
@@ -6074,10 +6185,12 @@ class MainWindow(QMainWindow):
     ):
         """Duplicate an element via the context menu.
 
-        A duplicated unit (generator, battery, electrolyzer) or bus is left
-        unconnected, 0.03° away, to be placed on the map; with *keep_bus*
-        (the single-line diagram) a unit stays on the original's bus and a
-        bus at the original's place, in the same substation.
+        A duplicated unit (generator, battery, electrolyzer), bus,
+        transformer or converter is left unconnected, 0.03° away, to be
+        placed on the map; with *keep_bus* (the single-line diagram) a unit
+        stays on the original's bus, a transformer or converter joins the
+        original's two buses, and a bus stays at the original's place, in
+        the same substation.
         """
         from copy import deepcopy
 
@@ -6244,6 +6357,13 @@ class MainWindow(QMainWindow):
                     clone = deepcopy(state.transformers[idx])
                     names = {t.name for t in state.transformers}
                     clone.name = self._unique_name(clone.name, names)
+                    if keep_bus:
+                        # The diagram's copy joins the same two bars.
+                        state.transformers.append(clone)
+                        new_idx = len(state.transformers) - 1
+                        self.model.transformerAdded.emit(new_idx)
+                        self.model.add_branch_wires("transformer", new_idx)
+                        return
                     # Disconnect from network so user can reposition freely
                     clone.from_bus = ""
                     clone.to_bus = ""
@@ -6277,6 +6397,13 @@ class MainWindow(QMainWindow):
                     clone = deepcopy(state.acdc_converters[idx])
                     names = {c.name for c in state.acdc_converters}
                     clone.name = self._unique_name(clone.name, names)
+                    if keep_bus:
+                        # The diagram's copy joins the same two bars.
+                        state.acdc_converters.append(clone)
+                        new_idx = len(state.acdc_converters) - 1
+                        self.model.acdcConverterAdded.emit(new_idx)
+                        self.model.add_branch_wires("acdc_converter", new_idx)
+                        return
                     # Disconnect from network so user can reposition freely
                     clone.from_bus = ""
                     clone.to_bus = ""
@@ -6296,6 +6423,13 @@ class MainWindow(QMainWindow):
                     clone = deepcopy(state.freq_converters[idx])
                     names = {c.name for c in state.freq_converters}
                     clone.name = self._unique_name(clone.name, names)
+                    if keep_bus:
+                        # The diagram's copy joins the same two bars.
+                        state.freq_converters.append(clone)
+                        new_idx = len(state.freq_converters) - 1
+                        self.model.freqConverterAdded.emit(new_idx)
+                        self.model.add_branch_wires("freq_converter", new_idx)
+                        return
                     # Disconnect from network so user can reposition freely
                     clone.from_bus = ""
                     clone.to_bus = ""

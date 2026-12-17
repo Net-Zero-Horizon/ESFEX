@@ -6,20 +6,28 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
 
 ### Added
 
-- **Generators, batteries and electrolyzers can be edited in the
+- **Units, busbars, transformers and converters can be edited in the
   single-line diagram.** With **Generator**, **Storage** or
   **Electrolyzer** chosen in the toolbar, a click on a busbar connects a
   new unit to it, whatever its voltage, with the busbar's node and map
   coordinates (no low-voltage bus or step-up transformer is added, unlike
-  on the map). A right-click on a unit or a busbar opens the map's menu
-  (Duplicate, Copy and Paste attributes, Delete); a unit's also has
-  **Move to another bus**, which connects it to another busbar of its
-  substation. The diagram is drawn again after each change at the same
-  zoom and in the same open substation, and Ctrl+Z undoes it. The other
-  drawing tools stay map-only. Deleting a busbar that carries elements now
-  lists them by kind with their number and asks first, on the map, in the
-  Element Tree and in the diagram; a duplicate made from a right-click menu
-  can be undone.
+  on the map). With **Bus**, a click in a substation adds a busbar to it,
+  at its coordinates. With **Transformer**, **AC/DC Conv.** or **Freq.
+  Conv.**, a click on a busbar and then on another busbar of the same
+  substation (outlined) joins them: a transformer's from (HV) end is the
+  higher-voltage busbar, an AC/DC converter joins an AC and a DC busbar.
+  A right-click on an element opens the map's menu (Duplicate, Copy and
+  Paste attributes, Delete); a unit's also has **Move to another bus**,
+  and a transformer's or converter's **Move end** for each end, which
+  connects that end to another suitable busbar of its substation. The
+  diagram is drawn again after each change at the same zoom and in the
+  same open substation, and Ctrl+Z undoes it. The other drawing tools stay
+  map-only. Deleting a busbar that carries elements now lists them by kind
+  with their number and asks first, on the map, in the Element Tree and in
+  the diagram; a duplicate made from a right-click menu can be undone. A
+  click on a line or a converter in the diagram now opens its form, and a
+  converter whose two buses are in two nodes is drawn, as a transformer
+  already was.
 
 - **A database of converter stations and HVDC links ships with ESFEX**
   (`src/esfex/assets/infrastructure/`, ODbL 1.0). It holds 726 back-to-back
@@ -740,6 +748,21 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
   they used (about 2,300 lines with the reconnection).
 
 ### Fixed
+
+- **Opening a transformer's form no longer swaps its two voltages.** The
+  form took each side's voltage from the lines drawn out of and into the
+  transformer, the other way round from how the Studio draws them (from
+  bus, transformer, to bus), and wrote the to bus's voltage into
+  `from_voltage_kv`, which is saved and sets the tap ratio. It now takes
+  the voltages of the transformer's own two buses, as loading a project
+  does; the lines count only while it still sits on one bus.
+
+- **Changing a transformer's or converter's bus in its form also moves the
+  line drawn from that end on the map,** so the single-line diagram, which
+  draws a transformer from those lines, shows it on the new bus. Deleting a
+  converter now renumbers the lines drawn to the converters after it, as
+  deleting a transformer did, and undoing the deletion of a transformer or
+  converter brings those lines back as they were.
 
 - **ERA5 (atlite) wind profiles come from ERA5.** The availability
   generator (the Studio's dialog, its command and the Grid Builder's

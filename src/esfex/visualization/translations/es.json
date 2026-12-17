@@ -5217,7 +5217,16 @@
       "mode_add_generator": "Haga clic en una barra para conectarle un generador (ESC para terminar)",
       "mode_add_battery": "Haga clic en una barra para conectarle una unidad de almacenamiento de energía (ESC para terminar)",
       "mode_add_electrolyzer": "Haga clic en una barra para conectarle un electrolizador (ESC para terminar)",
-      "mode_move": "Haga clic en otra barra de la misma subestación (ESC para cancelar)"
+      "mode_move": "Haga clic en otra barra de la misma subestación (ESC para cancelar)",
+      "mode_add_bus": "Haga clic en una subestación para añadirle una barra (ESC para terminar)",
+      "mode_add_transformer": "Haga clic en una barra y luego en otra de la misma subestación para unirlas con un transformador (ESC para terminar)",
+      "mode_add_acdc_converter": "Haga clic en una barra AC y en una barra DC de la misma subestación para unirlas con un convertidor AC/DC (ESC para terminar)",
+      "mode_add_freq_converter": "Haga clic en una barra y luego en otra de la misma subestación para unirlas con un convertidor de frecuencia (ESC para terminar)",
+      "link_second": "Haga clic en la otra barra (resaltada) (ESC para cancelar)",
+      "link_no_target": "Ninguna otra barra de esta subestación sirve de otro extremo: haga clic en otra barra (ESC para cancelar)",
+      "ctx_move_end": "Mover extremo «{name}»",
+      "mode_move_end": "Haga clic en la nueva barra de este extremo (resaltada) (ESC para cancelar)",
+      "move_end_no_bar": "Ninguna otra barra de esta subestación admite este extremo"
     },
     "dashboard": {
       "system": "Sistema",
