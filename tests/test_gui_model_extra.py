@@ -704,9 +704,39 @@ class TestConnectedElements:
             from_endpoint=EndpointRef("bus", bus_id),
             to_endpoint=EndpointRef("transformer", "0"),
         )
+        # On one bus, a line's side is the way it is drawn: from bus ->
+        # transformer -> to bus.
         conn = model.get_connected_elements("transformer", "0")
-        assert ("bus", bus_id, "line_0") in conn["from"]
-        assert ("bus", bus_id, "line_1") in conn["to"]
+        assert conn["to"] == [("bus", bus_id, "line_0")]
+        assert conn["from"] == [("bus", bus_id, "line_1")]
+
+    def test_a_line_to_one_of_its_buses_is_on_that_buses_side(self, model):
+        idx, lv = _node_with_bus(model)
+        hv = model.add_bus(parent_node=idx, voltage_kv=400.0)
+        # A step-up transformer: from the LV bus to the HV bus.
+        model.add_transformer("T", from_bus=lv, to_bus=hv)
+        model.add_line(from_bus=lv, to_bus=lv,           # drawn as the Studio does
+                       from_endpoint=EndpointRef("bus", lv),
+                       to_endpoint=EndpointRef("transformer", "0"))
+        model.add_line(from_bus=hv, to_bus=hv,           # drawn by hand, reversed
+                       from_endpoint=EndpointRef("bus", hv),
+                       to_endpoint=EndpointRef("transformer", "0"))
+        gid = model.add_generator_instance("u1", "G", "Renewable", "Sun", bus=lv)
+        model.add_line(from_bus=lv, to_bus=lv,           # not a bus: as drawn
+                       from_endpoint=EndpointRef("transformer", "0"),
+                       to_endpoint=EndpointRef("generator", gid))
+        conn = model.get_connected_elements("transformer", "0")
+        assert conn["from"] == [("bus", lv, "line_0")]
+        assert conn["to"] == [("bus", hv, "line_1"), ("generator", gid, "line_2")]
+
+    def test_converters_list_their_buses_on_their_own_side(self, model):
+        idx, ac = _node_with_bus(model)
+        dc = model.add_bus(parent_node=idx, voltage_kv=320.0, current_type="DC")
+        model.add_acdc_converter("C", from_bus=ac, to_bus=dc)
+        model.add_branch_wires("acdc_converter", 0)
+        conn = model.get_connected_elements("acdc_converter", "0")
+        assert [c[:2] for c in conn["from"]] == [("bus", ac)]
+        assert [c[:2] for c in conn["to"]] == [("bus", dc)]
 
     def test_format_connected_element(self, model):
         idx, bus_id = _node_with_bus(model)
@@ -795,12 +825,12 @@ class TestResolveTransformerSideVoltages:
         model.add_transformer("T", from_bus=bus_id, to_bus=bus_id)
         model.add_line(
             from_bus=bus_id, to_bus=bus_id,
-            from_endpoint=EndpointRef("transformer", "0"),
-            to_endpoint=EndpointRef("bus", bus_id),
+            from_endpoint=EndpointRef("bus", bus_id),
+            to_endpoint=EndpointRef("transformer", "0"),
         )
         from_kv, to_kv = model.resolve_transformer_side_voltages(0)
-        assert from_kv == 275.0
-        assert to_kv is None   # no incoming connections
+        assert from_kv == 275.0   # the line drawn into it: its from side
+        assert to_kv is None      # nothing drawn out of it
 
 
 # ======================================================================
