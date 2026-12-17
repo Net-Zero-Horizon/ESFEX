@@ -64,7 +64,7 @@ Each category displays an element count in parentheses, e.g. "Generators (12)". 
 Two tabbed views:
 
 - **Geographic View** -- The interactive Leaflet.js map where you place, edit, and connect elements. Supports several base maps and layer filtering.
-- **Single-Line Diagram** -- An auto-generated electrical schematic of the current system, with an analysis mode for stepping through dispatch results. See [Single-Line Diagram](sld-dynamic-analysis.md).
+- **Single-Line Diagram** -- An auto-generated electrical schematic of the current system, where generators, batteries and electrolyzers can be added to a busbar, moved to another busbar of their substation or deleted, with an analysis mode for stepping through dispatch results. See [Single-Line Diagram](sld-dynamic-analysis.md).
 
 Below the map/SLD tabs, a horizontal splitter divides:
 

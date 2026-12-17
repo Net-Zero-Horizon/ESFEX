@@ -2210,7 +2210,11 @@
     "import_osemosys_error": "OSeMOSYSモデルのインポートに失敗しました:\n{e}",
     "import_osemosys_config": "otoole は OSeMOSYS の標準パラメータ一覧でモデルを読み込めませんでした:\n{e}\n\nモデル独自の otoole 設定 (YAML) を選びますか?",
     "osemosys_config_title": "モデルの otoole 設定",
-    "import_osemosys_done": "プロジェクトを {path} に書き出しました。\n{skipped} 件の要素はインポートされず、{approx} 件は差異ありでインポートされました（詳細を参照）。{years} 年分を含みます。その年数で実行してください。今すぐ開きますか?"
+    "import_osemosys_done": "プロジェクトを {path} に書き出しました。\n{skipped} 件の要素はインポートされず、{approx} 件は差異ありでインポートされました（詳細を参照）。{years} 年分を含みます。その年数で実行してください。今すぐ開きますか?",
+    "delete_bus_title": "母線の削除",
+    "delete_bus_one": "母線 '{name}' には接続された要素があり、母線と一緒に削除されます：",
+    "delete_bus_many": "{n} 本の母線には接続された要素があり、母線と一緒に削除されます：",
+    "delete_bus_confirm": "削除しますか？ Ctrl+Z で元に戻せます。"
   },
   "wizard_solar": {
     "title": "太陽光屋根上分析",
@@ -5207,7 +5211,13 @@
       "info_demand": "需要: {power}",
       "info_gen": "発電: {power}",
       "info_v_viol": "電圧逸脱: {n}",
-      "load_label": "負荷 {node}"
+      "load_label": "負荷 {node}",
+      "ctx_move_to_bus": "別の母線へ移動",
+      "move_no_other_bar": "この変電所には他の母線がありません",
+      "mode_add_generator": "母線をクリックして発電機を接続します（ESCで終了）",
+      "mode_add_battery": "母線をクリックして蓄電設備を接続します（ESCで終了）",
+      "mode_add_electrolyzer": "母線をクリックして電解槽を接続します（ESCで終了）",
+      "mode_move": "同じ変電所の別の母線をクリックします（ESCで取消）"
     },
     "dashboard": {
       "system": "システム",

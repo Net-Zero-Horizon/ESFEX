@@ -9,7 +9,7 @@ The **Single-Line Diagram** tab draws the electrical schematic of the current sy
 ## Prerequisites
 
 1. Build the system in the **Geographic View** with buses, generators and (optionally) lines and transformers.
-2. Switch to the **Single-Line Diagram** tab. The drawing tools are disabled there (the view is read-only) and the operational toolbar appears above the diagram.
+2. Switch to the **Single-Line Diagram** tab. Of the drawing tools, those that work in the diagram stay enabled (see [Edit in the Diagram](#edit-in-the-diagram)), and the operational toolbar appears above the diagram.
 3. Either click **Load Results** and pick an HDF5 results file from a completed simulation, or click **Analysis** (see [Real-Time Analysis Mode](#real-time-analysis-mode)).
 
 ### Operational Toolbar
@@ -66,6 +66,20 @@ Each line to another substation is cut to a short straight stub that leaves its 
 The breadcrumb at the top left shows where you are (**System › Bayamo 220 kV**). Click **System**, or press Esc or Backspace, to go back to the whole system at the zoom you left it at. Selecting an element in the Element Tree that is not in the open substation also goes back.
 
 Selection, the results overlays and the contingency overlay work the same in a substation as in the whole system. **Export SVG** in a substation saves only that substation.
+
+### Edit in the Diagram
+
+The diagram and the map show the same model: a change made in one is in the other. The diagram is drawn again after each change, at the same zoom and in the same open substation; neighbouring substations may move, because the layout is always computed from the model and the map coordinates.
+
+**Add a generator, battery or electrolyzer.** Click **Generator**, **Storage** or **Electrolyzer** in the toolbar, then click a busbar. The unit is connected to that busbar, whatever its voltage, takes the busbar's node and its map coordinates, and its form opens in the Properties panel. Unlike on the map, no low-voltage bus or step-up transformer is added: for a step-up, connect the unit to a lower-voltage busbar with a transformer to the higher one. The unit stays on the busbar's coordinates until you drag it on the map to its own site, for example a solar farm to the place its weather profile should come from. Each click adds another unit; press Esc to stop. The other drawing tools are map-only and are disabled while the diagram is shown.
+
+**Right-click menu.** Right-click a unit or a busbar for the map's menu: **Duplicate**, **Copy attributes**, **Paste attributes** and **Delete**. In the diagram a duplicate stays on the original's busbar (a duplicated busbar stays in the same substation); on the map it is left unconnected, to be placed.
+
+**Move to another bus.** In a unit's menu, **Move to another bus** outlines the other busbars of its substation; click one to connect the unit there. Busbars of other substations cannot be picked. The unit keeps its map coordinates. Esc, or a click on an empty part of the diagram, cancels. The item is greyed out when the substation has only one busbar.
+
+**Delete a busbar.** Deleting a busbar deletes everything connected to it: its units, lines, transformers and converters. When there is any, the Studio first lists them by kind with their number and asks to confirm; a busbar with nothing on it is deleted without asking. The same applies on the map and in the Element Tree, where several selected busbars are confirmed together.
+
+Every change can be undone with **Ctrl+Z**.
 
 
 ---

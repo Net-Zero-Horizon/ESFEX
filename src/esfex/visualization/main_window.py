@@ -862,6 +862,12 @@ class MainWindow(QMainWindow):
         self._sld_page_ready = False   # True once JS page signals ready
         self._sld_dirty = True         # True when state changed since last SLD render
         self._sld_pending_json = None  # Queued graph JSON if page not ready yet
+        # Redraw of the shown SLD after a burst of model changes
+        self._sld_refresh_timer = QTimer(self)
+        self._sld_refresh_timer.setSingleShot(True)
+        self._sld_refresh_timer.setInterval(150)
+        self._sld_refresh_timer.timeout.connect(lambda: self._rebuild_sld(keep_view=True))
+        self._sld_keep_view = False    # the next stateLoaded is an undo/redo
         self._view_stack.addWidget(self.map_widget)
 
         # SLD + analysis panel in a horizontal splitter
@@ -901,8 +907,8 @@ class MainWindow(QMainWindow):
             if self._sld_dirty:
                 from PySide6.QtCore import QTimer
                 QTimer.singleShot(50, self._rebuild_sld)
-            # Disable toolbar drawing-mode actions (SLD is view-only)
-            self.toolbar.setDrawingActionsEnabled(False)
+            # In the SLD only the modes it can place stay enabled
+            self.toolbar.setDrawingActionsEnabled(False, keep=self._SLD_PLACE_MODES)
             # Show SLD operational toolbar
             self._sld_ops_bar.setVisible(True)
         else:
@@ -916,10 +922,15 @@ class MainWindow(QMainWindow):
                 self._sld_btn_play.setChecked(False)
                 self._sld_btn_play.setText("\u25B6")
 
-    def _rebuild_sld(self):
-        """Regenerate the single-line diagram from the current GuiSystemState."""
+    def _rebuild_sld(self, keep_view: bool = False):
+        """Regenerate the single-line diagram from the current GuiSystemState.
+
+        *keep_view* (after an edit) keeps the zoom, the open substation and
+        the selection; otherwise the diagram is fitted to the panel.
+        """
         from esfex.visualization.sld.graph_builder import build_elk_graph
 
+        self._sld_refresh_timer.stop()
         state = self.model.state
         colors = self._get_sld_theme_colors()
         elk_graph = build_elk_graph(state, colors)
@@ -930,8 +941,21 @@ class MainWindow(QMainWindow):
             self._sld_pending_json = graph_json
             return
 
-        self.sld_widget.render_graph(graph_json)
+        if keep_view:
+            self.sld_widget.update_graph(graph_json)
+        else:
+            self.sld_widget.render_graph(graph_json)
         self._sld_dirty = False
+
+    def _sld_visible(self) -> bool:
+        return hasattr(self, "_view_stack") and self._view_stack.currentIndex() == 1
+
+    def _on_model_changed_for_sld(self, *_args):
+        """A change while the SLD is shown redraws it, once per burst of
+        changes. A batch (bulk update) ends with ``stateLoaded``, which
+        rebuilds it; a hidden SLD is rebuilt when its tab is opened."""
+        if self._sld_visible() and not self.model._bulk_depth:
+            self._sld_refresh_timer.start()
 
     def _get_sld_theme_colors(self) -> dict:
         """Collect theme colors for the SLD graph builder (electrical only)."""
@@ -2211,6 +2235,10 @@ class MainWindow(QMainWindow):
         bridge.sldReady.connect(self._on_sld_ready)
         bridge.elementSelected.connect(self._on_sld_element_selected)
         bridge.elementDeselected.connect(self._on_element_deselected)
+        bridge.placeOnBus.connect(self._on_sld_place_on_bus)
+        bridge.equipmentMoved.connect(self._on_sld_unit_moved)
+        bridge.contextAction.connect(self._on_sld_context_action)
+        bridge.modeReset.connect(self.toolbar.reset_mode)
 
     def _connect_tree(self):
         self.element_tree.elementSelected.connect(self._on_tree_element_selected)
@@ -2318,6 +2346,21 @@ class MainWindow(QMainWindow):
         ):
             sig.connect(self._invalidate_validation)
 
+        # A shown single-line diagram follows the elements it draws
+        # (stateLoaded rebuilds it in _on_state_loaded).
+        for sig in (
+            m.nodeAdded, m.nodeRemoved, m.nodeUpdated,
+            m.busAdded, m.busRemoved, m.busUpdated,
+            m.generatorAdded, m.generatorRemoved, m.generatorUpdated,
+            m.batteryAdded, m.batteryRemoved, m.batteryUpdated,
+            m.electrolyzerAdded, m.electrolyzerRemoved, m.electrolyzerUpdated,
+            m.lineAdded, m.lineRemoved, m.lineUpdated,
+            m.transformerAdded, m.transformerRemoved,
+            m.acdcConverterAdded, m.acdcConverterRemoved,
+            m.freqConverterAdded, m.freqConverterRemoved,
+        ):
+            sig.connect(self._on_model_changed_for_sld)
+
         # Keep the strip's system summary in sync. Cardinality-changing
         # events trigger a refresh; ``stateLoaded`` covers full reloads
         # and system switches.
@@ -2336,6 +2379,9 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------
 
     def _on_mode_changed(self, mode: str):
+        if self._sld_visible():
+            self.sld_widget.set_edit_mode(mode)
+            return
         if mode == "draw_zone":
             self.map_widget.enable_polygon_draw()
         else:
@@ -2670,10 +2716,18 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------
 
     def _on_undo(self):
-        self.model.undo()
+        self._sld_keep_view = True     # the SLD redraws at its zoom
+        try:
+            self.model.undo()
+        finally:
+            self._sld_keep_view = False
 
     def _on_redo(self):
-        self.model.redo()
+        self._sld_keep_view = True
+        try:
+            self.model.redo()
+        finally:
+            self._sld_keep_view = False
 
     def _on_custom_constraints(self):
         """Open the user-defined optimization constraints editor for the
@@ -4182,9 +4236,13 @@ class MainWindow(QMainWindow):
         return best_idx
 
     def _create_element_for_mode(
-        self, mode: str, lat: float, lng: float
+        self, mode: str, lat: float, lng: float, bus: str | None = None,
     ) -> tuple[str, str] | tuple[None, None]:
         """Create an element for *mode* at *(lat, lng)*.
+
+        *bus* (generators, batteries and electrolyzers) connects the unit
+        to that bus and its node; without it the unit goes to the nearest
+        node's first bus.
 
         Returns ``(element_type, element_id)`` on success,
         ``(None, None)`` on failure.
@@ -4220,6 +4278,7 @@ class MainWindow(QMainWindow):
                 gen_type="Renewable",
                 fuel="None",
                 node=nearest,
+                bus=bus,
                 rated_power=0.0,
                 latitude=lat,
                 longitude=lng,
@@ -4241,6 +4300,7 @@ class MainWindow(QMainWindow):
                 unit_key=f"unit_{idx}",
                 name=name,
                 node=nearest,
+                bus=bus,
                 rated_power=0.0,
                 capacity=0.0,
                 MaxChargePower=0.0,
@@ -4280,6 +4340,7 @@ class MainWindow(QMainWindow):
                 unit_key=f"electrolyzer_{idx}",
                 name=name,
                 node=nearest,
+                bus=bus,
                 latitude=lat,
                 longitude=lng,
             )
@@ -4350,6 +4411,50 @@ class MainWindow(QMainWindow):
         "generator", "battery", "electrolyzer",
         "acdc_converter", "freq_converter",
     }
+
+    # Toolbar modes the single-line diagram places: a click on a bar
+    _SLD_PLACE_MODES = ("add_generator", "add_battery", "add_electrolyzer")
+
+    # ── Editing in the single-line diagram ──
+
+    def _on_sld_place_on_bus(self, mode: str, bus_id: str):
+        """A click on a bar in a placing mode: a new unit on that bar.
+
+        The unit hangs on the bar itself, whatever its voltage (no chain of
+        LV bus and transformer, as on the map), and takes the bar's node and
+        coordinates; it can be dragged to its own site on the map later.
+        """
+        bus = self.model.state.buses.get(bus_id)
+        if mode not in self._SLD_PLACE_MODES or bus is None:
+            return
+        try:
+            etype, eid = self._create_element_for_mode(
+                mode, bus.latitude or 0.0, bus.longitude or 0.0, bus=bus_id,
+            )
+            if etype is None:
+                return
+            self.model.add_unit_wire(etype, eid)
+            self._rebuild_sld(keep_view=True)
+            self._on_element_selected(etype, eid)
+            self.sld_widget.select_element(etype, eid)
+        except Exception as e:
+            logger.exception("SLD placement failed")
+            QMessageBox.warning(self, tr("common.error"), tr("messages.failed_add_element", e=e))
+
+    def _on_sld_unit_moved(self, element_type: str, element_id: str, bus_id: str):
+        """'Move to another bus' in the SLD, then a click on the new bar."""
+        if self.model.move_unit_to_bus(element_type, element_id, bus_id):
+            self._rebuild_sld(keep_view=True)
+            self.properties_panel.show_element(element_type, element_id)
+
+    def _on_sld_context_action(self, action: str, element_type: str, element_id: str):
+        """The SLD's right-click menu: the map's, except that a duplicate
+        stays on the original's bar (the diagram has no free place to put
+        it)."""
+        if action == "duplicate":
+            self._on_tree_duplicate_requested(element_type, element_id, keep_bus=True)
+        else:
+            self._on_marker_context_action(action, element_type, element_id)
 
     def _on_centroid_pick_requested(self, node_index: int):
         """User clicked 'Place' in the node form."""
@@ -5712,8 +5817,37 @@ class MainWindow(QMainWindow):
     # Unified tree delete handler
     # ------------------------------------------------------------------
 
-    def _on_tree_delete_requested(self, element_type: str, element_id: str):
-        """Handle delete button from the element tree panel."""
+    def _confirm_bus_delete(self, bus_ids: list[str]) -> bool:
+        """Ask before deleting buses that carry other elements.
+
+        The elements deleted with them are listed by kind with their
+        number; a bus with nothing on it is deleted without asking. True
+        to go on.
+        """
+        counts = self.model.bus_dependents(bus_ids)
+        if not counts:
+            return True
+        if len(bus_ids) == 1:
+            bus = self.model.state.buses.get(bus_ids[0])
+            head = tr("messages.delete_bus_one", name=(bus.name if bus else "") or bus_ids[0])
+        else:
+            head = tr("messages.delete_bus_many", n=len(bus_ids))
+        lines = "\n".join(f"{tr('tree.' + kind)}: {n}" for kind, n in counts.items())
+        ret = QMessageBox.question(
+            self, tr("messages.delete_bus_title"),
+            f"{head}\n\n{lines}\n\n{tr('messages.delete_bus_confirm')}",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+        )
+        return ret == QMessageBox.Yes
+
+    def _on_tree_delete_requested(
+        self, element_type: str, element_id: str, confirm: bool = True,
+    ):
+        """Delete an element: tree, map or SLD (Delete, right-click menu).
+
+        Deleting a bus deletes what is on it and asks first when that is
+        anything (*confirm*; a batch asks once for all its buses).
+        """
         if element_type == "node":
             self.model.remove_node(int(element_id))
         elif element_type == "generator":
@@ -5745,6 +5879,8 @@ class MainWindow(QMainWindow):
         elif element_type == "freq_converter":
             self.model.remove_freq_converter(int(element_id))
         elif element_type == "bus":
+            if confirm and not self._confirm_bus_delete([element_id]):
+                return
             self.model.remove_bus(element_id)
         elif element_type == "technology":
             self.model.remove_technology(element_id)
@@ -5796,6 +5932,9 @@ class MainWindow(QMainWindow):
                 -int(x[1]) if x[1].lstrip("-").isdigit() else 0,
             ),
         )
+        bus_ids = [eid for etype, eid in items if etype == "bus"]
+        if bus_ids and not self._confirm_bus_delete(bus_ids):
+            return
         total = len(items)
         if total <= 3:
             # Small batch — no overlay needed
@@ -5803,7 +5942,7 @@ class MainWindow(QMainWindow):
             try:
                 for etype, eid in items:
                     if self._element_still_exists(etype, eid):
-                        self._on_tree_delete_requested(etype, eid)
+                        self._on_tree_delete_requested(etype, eid, confirm=False)
             finally:
                 self.model.end_bulk_update()
             return
@@ -5828,7 +5967,7 @@ class MainWindow(QMainWindow):
         for i in range(self._batch_idx, end):
             etype, eid = items[i]
             if self._element_still_exists(etype, eid):
-                self._on_tree_delete_requested(etype, eid)
+                self._on_tree_delete_requested(etype, eid, confirm=False)
 
         self._batch_idx = end
         self._busy_overlay.update_progress(
@@ -5930,11 +6069,20 @@ class MainWindow(QMainWindow):
                 return candidate
             n += 1
 
-    def _on_tree_duplicate_requested(self, element_type: str, element_id: str):
-        """Duplicate an element via the context menu."""
+    def _on_tree_duplicate_requested(
+        self, element_type: str, element_id: str, keep_bus: bool = False,
+    ):
+        """Duplicate an element via the context menu.
+
+        A duplicated unit (generator, battery, electrolyzer) or bus is left
+        unconnected, 0.03° away, to be placed on the map; with *keep_bus*
+        (the single-line diagram) a unit stays on the original's bus and a
+        bus at the original's place, in the same substation.
+        """
         from copy import deepcopy
 
         state = self.model.state
+        self.model.checkpoint()
 
         if element_type == "generator":
             orig = state.generators.get(element_id)
@@ -5950,13 +6098,16 @@ class MainWindow(QMainWindow):
             clone.unit_key = clone.instance_id
             names = {g.name for g in state.generators.values()}
             clone.name = self._unique_name(orig.name, names)
-            # Disconnect from bus so user can reposition freely
-            clone.bus = ""
-            clone.node = 0
-            clone.latitude += 0.03
-            clone.longitude += 0.03
+            if not keep_bus:
+                # Disconnect from bus so user can reposition freely
+                clone.bus = ""
+                clone.node = 0
+                clone.latitude += 0.03
+                clone.longitude += 0.03
             state.generators[clone.instance_id] = clone
             self.model.generatorAdded.emit(clone.instance_id)
+            if keep_bus:
+                self.model.add_unit_wire("generator", clone.instance_id)
 
         elif element_type == "battery":
             orig = state.batteries.get(element_id)
@@ -5972,13 +6123,16 @@ class MainWindow(QMainWindow):
             clone.unit_key = clone.instance_id
             names = {b.name for b in state.batteries.values()}
             clone.name = self._unique_name(orig.name, names)
-            # Disconnect from bus so user can reposition freely
-            clone.bus = ""
-            clone.node = 0
-            clone.latitude += 0.03
-            clone.longitude += 0.03
+            if not keep_bus:
+                # Disconnect from bus so user can reposition freely
+                clone.bus = ""
+                clone.node = 0
+                clone.latitude += 0.03
+                clone.longitude += 0.03
             state.batteries[clone.instance_id] = clone
             self.model.batteryAdded.emit(clone.instance_id)
+            if keep_bus:
+                self.model.add_unit_wire("battery", clone.instance_id)
 
         elif element_type == "node":
             node_idx = int(element_id)
@@ -6000,8 +6154,9 @@ class MainWindow(QMainWindow):
             clone.bus_id = new_id
             names = {b.name for b in state.buses.values()}
             clone.name = self._unique_name(orig.name, names)
-            clone.latitude += 0.03
-            clone.longitude += 0.03
+            if not keep_bus:
+                clone.latitude += 0.03
+                clone.longitude += 0.03
             state.buses[new_id] = clone
             self.model.busAdded.emit(new_id)
 
@@ -6071,13 +6226,16 @@ class MainWindow(QMainWindow):
             clone.unit_key = new_id
             names = {e.name for e in state.electrolyzers.values()}
             clone.name = self._unique_name(orig.name, names)
-            # Disconnect from bus so user can reposition freely
-            clone.bus = ""
-            clone.node = 0
-            clone.latitude += 0.03
-            clone.longitude += 0.03
+            if not keep_bus:
+                # Disconnect from bus so user can reposition freely
+                clone.bus = ""
+                clone.node = 0
+                clone.latitude += 0.03
+                clone.longitude += 0.03
             state.electrolyzers[new_id] = clone
             self.model.electrolyzerAdded.emit(new_id)
+            if keep_bus:
+                self.model.add_unit_wire("electrolyzer", new_id)
 
         elif element_type == "transformer":
             try:
@@ -6994,11 +7152,11 @@ class MainWindow(QMainWindow):
         # SLD tab is currently active, immediately) rebuilds from the
         # newly-loaded state. Without this, switching systems leaves
         # the SLD frozen on the previous system's diagram.
+        # An undo or redo keeps the SLD's zoom and open substation.
         self._sld_dirty = True
-        if (hasattr(self, "_view_stack")
-                and self._view_stack.currentIndex() == 1):
-            from PySide6.QtCore import QTimer
-            QTimer.singleShot(50, self._rebuild_sld)
+        if self._sld_visible():
+            keep = self._sld_keep_view
+            QTimer.singleShot(50, lambda: self._rebuild_sld(keep_view=keep))
 
     # ------------------------------------------------------------------
     # Add element dialogs

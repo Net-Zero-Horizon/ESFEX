@@ -2210,7 +2210,11 @@
     "import_osemosys_error": "L'importation du modèle OSeMOSYS a échoué :\n{e}",
     "import_osemosys_config": "otoole n'a pas pu lire le modèle avec la liste de paramètres standard d'OSeMOSYS :\n{e}\n\nChoisir la configuration otoole du modèle (YAML) ?",
     "osemosys_config_title": "Configuration otoole du modèle",
-    "import_osemosys_done": "Projet écrit dans {path}.\n{skipped} élément(s) non importé(s) et {approx} importé(s) avec des différences (voir Détails). Il contient {years} ans : lancez-le avec ce nombre d'années. L'ouvrir maintenant ?"
+    "import_osemosys_done": "Projet écrit dans {path}.\n{skipped} élément(s) non importé(s) et {approx} importé(s) avec des différences (voir Détails). Il contient {years} ans : lancez-le avec ce nombre d'années. L'ouvrir maintenant ?",
+    "delete_bus_title": "Supprimer le jeu de barres",
+    "delete_bus_one": "Le jeu de barres « {name} » porte des éléments raccordés, supprimés avec lui :",
+    "delete_bus_many": "Les {n} jeux de barres portent des éléments raccordés, supprimés avec eux :",
+    "delete_bus_confirm": "Supprimer ? Ctrl+Z l'annule."
   },
   "wizard_solar": {
     "title": "Analyse du solaire en toiture",
@@ -5207,7 +5211,13 @@
       "info_demand": "Demande : {power}",
       "info_gen": "Prod. : {power}",
       "info_v_viol": "Viol. V : {n}",
-      "load_label": "Charge {node}"
+      "load_label": "Charge {node}",
+      "ctx_move_to_bus": "Déplacer vers un autre jeu de barres",
+      "move_no_other_bar": "Ce poste n'a pas d'autre jeu de barres",
+      "mode_add_generator": "Cliquez sur un jeu de barres pour y raccorder un générateur (ÉCHAP pour arrêter)",
+      "mode_add_battery": "Cliquez sur un jeu de barres pour y raccorder une unité de stockage d'énergie (ÉCHAP pour arrêter)",
+      "mode_add_electrolyzer": "Cliquez sur un jeu de barres pour y raccorder un électrolyseur (ÉCHAP pour arrêter)",
+      "mode_move": "Cliquez sur un autre jeu de barres du même poste (ÉCHAP pour annuler)"
     },
     "dashboard": {
       "system": "Système",

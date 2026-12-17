@@ -2971,6 +2971,97 @@ class GuiModel(QObject):
         del self.state.buses[bus_id]
         self.busRemoved.emit(bus_id)
 
+    def bus_dependents(self, bus_ids) -> dict[str, int]:
+        """What ``remove_bus`` would delete with these buses, by kind.
+
+        Keys: ``generators``, ``batteries``, ``electrolyzers``, ``lines``,
+        ``transformers``, ``acdc_converters``, ``freq_converters``; only the
+        kinds present. The map's wire lines (a unit or a transformer drawn
+        joined to its own bus) are drawing, not lines, and are not counted.
+        """
+        ids = set(bus_ids)
+        st = self.state
+        counts = {
+            "generators": sum(g.bus in ids for g in st.generators.values()),
+            "batteries": sum(b.bus in ids for b in st.batteries.values()),
+            "electrolyzers": sum(e.bus in ids for e in st.electrolyzers.values()),
+            "lines": sum(
+                (ln.from_bus in ids or ln.to_bus in ids)
+                and ln.from_bus != ln.to_bus and not ln.decorative
+                for ln in st.transmission_lines
+            ),
+            "transformers": sum(
+                t.from_bus in ids or t.to_bus in ids for t in st.transformers),
+            "acdc_converters": sum(
+                c.from_bus in ids or c.to_bus in ids for c in st.acdc_converters),
+            "freq_converters": sum(
+                c.from_bus in ids or c.to_bus in ids for c in st.freq_converters),
+        }
+        return {k: n for k, n in counts.items() if n}
+
+    _UNIT_STORES = {
+        "generator": ("generators", "generatorUpdated"),
+        "battery": ("batteries", "batteryUpdated"),
+        "electrolyzer": ("electrolyzers", "electrolyzerUpdated"),
+    }
+
+    def add_unit_wire(self, element_type: str, element_id: str) -> str | None:
+        """Draw a unit joined to its bus on the map, as a project load does.
+
+        The wire line is drawing only (``decorative``): the solver and the
+        saved file leave it out, and loading a project makes it again.
+        """
+        store, _sig = self._UNIT_STORES[element_type]
+        unit = getattr(self.state, store).get(element_id)
+        if unit is None or unit.bus not in self.state.buses:
+            return None
+        line_id = self.add_line(
+            from_bus=unit.bus, to_bus=unit.bus, capacity_mw=0.0,
+            from_endpoint=EndpointRef(element_type, element_id),
+            to_endpoint=EndpointRef("bus", unit.bus),
+        )
+        for ln in self.state.transmission_lines:
+            if ln.line_id == line_id:
+                ln.decorative = True
+        return line_id
+
+    def move_unit_to_bus(self, element_type: str, element_id: str, bus_id: str) -> bool:
+        """Connect a generator, battery or electrolyzer to another bus.
+
+        The unit takes the bus's node and keeps its own coordinates. Lines
+        that end at the unit follow it; its wire line (drawn from the unit
+        to its own bus) is joined to the new bus. One undo step.
+        """
+        store, sig = self._UNIT_STORES[element_type]
+        unit = getattr(self.state, store).get(element_id)
+        if unit is None or bus_id not in self.state.buses or unit.bus == bus_id:
+            return False
+        self.checkpoint()
+        old_bus = unit.bus
+        unit.bus = bus_id
+        unit.node = self.state.buses[bus_id].parent_node
+        moved_lines = []
+        for ln in self.state.transmission_lines:
+            ends = (ln.from_endpoint, ln.to_endpoint)
+            if not any(ep and ep.element_type == element_type
+                       and ep.element_id == element_id for ep in ends):
+                continue
+            wire = ln.from_bus == ln.to_bus == old_bus
+            for side, ep in (("from", ln.from_endpoint), ("to", ln.to_endpoint)):
+                if ep is None:
+                    continue
+                on_unit = ep.element_type == element_type and ep.element_id == element_id
+                if on_unit or (wire and ep.element_type == "bus"):
+                    setattr(ln, f"{side}_bus", bus_id)
+                    setattr(ln, f"{side}_node", unit.node)
+                    if not on_unit:
+                        ep.element_id = bus_id
+            moved_lines.append(ln.line_id)
+        getattr(self, sig).emit(element_id)
+        for lid in moved_lines:
+            self.lineUpdated.emit(lid)
+        return True
+
     def update_bus(self, bus_id: str, **kwargs):
         """Update bus properties."""
         self.checkpoint()

@@ -11,6 +11,21 @@ Per-release notes are also published on the
 
 ### Added
 
+- **Generators, batteries and electrolyzers can be edited in the
+  single-line diagram.** With **Generator**, **Storage** or
+  **Electrolyzer** chosen in the toolbar, a click on a busbar connects a
+  new unit to it, whatever its voltage, with the busbar's node and map
+  coordinates (no low-voltage bus or step-up transformer is added, unlike
+  on the map). A right-click on a unit or a busbar opens the map's menu
+  (Duplicate, Copy and Paste attributes, Delete); a unit's also has
+  **Move to another bus**, which connects it to another busbar of its
+  substation. The diagram is drawn again after each change at the same
+  zoom and in the same open substation, and Ctrl+Z undoes it. The other
+  drawing tools stay map-only. Deleting a busbar that carries elements now
+  lists them by kind with their number and asks first, on the map, in the
+  Element Tree and in the diagram; a duplicate made from a right-click menu
+  can be undone.
+
 - **A database of converter stations and HVDC links ships with ESFEX**
   (`src/esfex/assets/infrastructure/`, ODbL 1.0). It holds 726 back-to-back
   stations, variable-frequency transformers, HVDC links and their converter

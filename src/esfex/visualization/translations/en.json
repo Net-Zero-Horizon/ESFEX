@@ -2210,7 +2210,11 @@
     "import_osemosys_error": "The OSeMOSYS import failed:\n{e}",
     "import_osemosys_config": "otoole could not read the model with OSeMOSYS's standard parameter list:\n{e}\n\nPick the model's own otoole configuration (YAML)?",
     "osemosys_config_title": "otoole configuration of the model",
-    "import_osemosys_done": "Project written to {path}.\n{skipped} element(s) not imported and {approx} imported with differences (see Details). It holds {years} years: run it with that many years. Open it now?"
+    "import_osemosys_done": "Project written to {path}.\n{skipped} element(s) not imported and {approx} imported with differences (see Details). It holds {years} years: run it with that many years. Open it now?",
+    "delete_bus_title": "Delete bus",
+    "delete_bus_one": "Bus '{name}' has elements connected to it, which are deleted with it:",
+    "delete_bus_many": "The {n} buses have elements connected to them, which are deleted with them:",
+    "delete_bus_confirm": "Delete? Ctrl+Z undoes it."
   },
   "wizard_solar": {
     "title": "Solar Rooftop Analysis",
@@ -5207,7 +5211,13 @@
       "info_demand": "Demand: {power}",
       "info_gen": "Gen: {power}",
       "info_v_viol": "V viol: {n}",
-      "load_label": "Load {node}"
+      "load_label": "Load {node}",
+      "ctx_move_to_bus": "Move to another bus",
+      "move_no_other_bar": "This substation has no other bus",
+      "mode_add_generator": "Click a bus to connect a generator to it (ESC to stop)",
+      "mode_add_battery": "Click a bus to connect an energy storage unit to it (ESC to stop)",
+      "mode_add_electrolyzer": "Click a bus to connect an electrolyzer to it (ESC to stop)",
+      "mode_move": "Click another bus of the same substation (ESC to cancel)"
     },
     "dashboard": {
       "system": "System",
