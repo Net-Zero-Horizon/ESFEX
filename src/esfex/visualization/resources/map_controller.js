@@ -726,9 +726,17 @@ function initializeMap() {
         Terrain: L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', {
             maxZoom: 17, noWrap: true, subdomains: 'abc', attribution: '&copy; OpenTopoMap'
         }),
-        Dark: L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
-            maxZoom: 19, noWrap: true, subdomains: 'abcd', attribution: '&copy; CartoDB'
-        }),
+        // Esri's dark gray canvas, with its place names on a second layer.
+        // Tiles exist up to zoom 16; Leaflet enlarges them beyond.
+        Dark: L.layerGroup([
+            L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}', {
+                maxZoom: 19, maxNativeZoom: 16, noWrap: true,
+                attribution: '&copy; Esri, HERE, Garmin, <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
+            }),
+            L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}', {
+                maxZoom: 19, maxNativeZoom: 16, noWrap: true
+            })
+        ]),
         // Offline: vector world countries (Natural Earth 1:110m) bundled
         // locally. No network requests, just country polygons over a
         // water-blue background. Geometry only, ~260 KB.

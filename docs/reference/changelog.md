@@ -799,6 +799,11 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
 
 ### Fixed
 
+- **The Dark base map shows a map again.** CARTO's dark tiles now ask for
+  an API key and came back as gray squares saying "API KEY REQUIRED". The
+  Dark base map now draws Esri's dark gray canvas and its place names,
+  from the server the Satellite base map already uses, with no key.
+
 - **Opening a transformer's form no longer swaps its two voltages.** The
   form took each side's voltage from the lines drawn out of and into the
   transformer, the other way round from how the Studio draws them (from
