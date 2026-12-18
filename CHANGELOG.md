@@ -846,6 +846,16 @@ Per-release notes are also published on the
 
 ### Fixed
 
+- **A first install no longer ends with a segmentation fault.** When
+  ESFEX's Julia packages were missing, ESFEX installed them
+  (`Pkg.instantiate()`) inside juliacall's Julia, which runs several threads
+  (`JULIA_NUM_THREADS`, 4 by default) without Julia's own signal handling.
+  Julia's garbage collector stops threads with a deliberate segmentation
+  fault, and the install ended the Python process with SIGSEGV, with Julia
+  1.12 and 1.13 alike, on a fresh depot as on CI. The install, and the
+  opt-in re-resolve, now run in a separate `julia` process, the Julia
+  juliacall runs, on the same depots, as juliapkg installs PythonCall.
+
 - **The Dark base map shows a map again.** CARTO's dark tiles now ask for
   an API key and came back as gray squares saying "API KEY REQUIRED". The
   Dark base map now draws Esri's dark gray canvas and its place names,
