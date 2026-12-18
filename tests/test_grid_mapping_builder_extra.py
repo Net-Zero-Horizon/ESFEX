@@ -1696,7 +1696,9 @@ def test_build_scales_subquadratically():
     """The build must not be O(features x buses): a country-scale feature set
     (which used to take 30+ minutes / appeared hung at 'Building network…')
     completes in seconds thanks to the spatial bus grid + node KD-tree.
-    Generous bound to stay robust on slow CI; the real time is ~1 s."""
+    The bound only has to catch that regression: about 5 s on a
+    workstation, 17 s on CI's Python 3.11 runners and 25-34 s on 3.10 with
+    the other test workers running."""
     import time
     import random
     from esfex.visualization.data.gui_model import GuiNode
@@ -1721,7 +1723,7 @@ def test_build_scales_subquadratically():
     res = gmb.build_grid_from_features(model, feats)
     elapsed = time.time() - t0
     assert res.buses_added > 0
-    assert elapsed < 20.0, f"build too slow ({elapsed:.1f}s) — O(n^2) regression?"
+    assert elapsed < 120.0, f"build too slow ({elapsed:.1f}s) — O(n^2) regression?"
 
 
 def test_spatial_bus_index_matches_linear_scan():

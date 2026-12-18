@@ -305,6 +305,8 @@ def test_one_investment_period_is_imported(tmp_path):
     assert err.value.code == "bad_options"
 
 
+@pytest.mark.skipif(not hasattr(pypsa.Network, "set_scenarios"),
+                    reason="stochastic scenarios need PyPSA >= 1.0")
 def test_one_scenario_is_imported():
     n = _toy()
     n.set_scenarios({"low": 0.5, "high": 0.5})
