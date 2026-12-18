@@ -284,6 +284,9 @@ class _WorkflowsNamespace:
                               assumptions=None):
         """Monte Carlo financial risk analysis.
 
+        ``n_simulations`` is the number of samples (``run_monte_carlo``'s
+        ``n_samples``).
+
         Returns
         -------
         MonteCarloResult
@@ -294,7 +297,7 @@ class _WorkflowsNamespace:
         )
         return run_monte_carlo(
             h5_path, assumptions or FinancialAssumptions(),
-            n_simulations=n_simulations, seed=seed,
+            n_samples=n_simulations, seed=seed,
         )
 
     # ── Hazard Assessment ─────────────────────────────────────
@@ -471,29 +474,42 @@ class _WorkflowsNamespace:
     # ── OTEC ──────────────────────────────────────────────────
 
     @staticmethod
-    def otec_capacity_factors(t_warm, t_cold, gross_power_kw=10000.0):
+    def otec_capacity_factors(t_warm, t_cold, cf_nominal=0.914,
+                              delta_t_design=None):
         """Compute daily OTEC capacity factors from temperature profiles.
+
+        The capacity factor scales with the day's warm-cold temperature
+        difference relative to the design one (``compute_daily_cf``).
 
         Parameters
         ----------
         t_warm, t_cold : array
             Daily warm/cold water temperatures (°C).
-        gross_power_kw : float
-            Gross plant power.
+        cf_nominal : float
+            Capacity factor at the design temperature difference (default
+            0.914, the availability generator's).
+        delta_t_design : float, optional
+            Design temperature difference (°C). None: the median of the
+            series' daily differences, as the availability generator
+            takes it.
 
         Returns
         -------
         np.ndarray
-            Daily capacity factors (0-1).
+            Daily capacity factors, between 0 and 1.2 × ``cf_nominal``.
         """
         from esfex.models.otec_models import DailyOTECData, compute_daily_cf
         import numpy as np
+        t_warm = np.asarray(t_warm, dtype=float)
+        t_cold = np.asarray(t_cold, dtype=float)
+        if delta_t_design is None:
+            delta_t_design = float(np.nanmedian(t_warm - t_cold))
         data = DailyOTECData(
             timestamps=[f"day_{i}" for i in range(len(t_warm))],
-            t_warm=np.asarray(t_warm),
-            t_cold=np.asarray(t_cold),
+            t_warm=t_warm,
+            t_cold=t_cold,
         )
-        return compute_daily_cf(data, gross_power_kw)
+        return compute_daily_cf(data, cf_nominal, delta_t_design)
 
     # ── TSAM (Time Series Aggregation) ────────────────────────
 
