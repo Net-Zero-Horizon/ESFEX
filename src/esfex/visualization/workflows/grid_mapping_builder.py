@@ -2221,6 +2221,27 @@ def _connect_colocated_voltage_levels(
         ba, bb = state.buses[a], state.buses[b]
         return _haversine_km(ba.latitude, ba.longitude, bb.latitude, bb.longitude)
 
+    def _near_pairs(bids, km):
+        """Index pairs of ``bids`` that may lie within ``km``: a KD-tree over
+        the buses' points on the sphere (the radius ``_haversine_km`` uses)
+        finds those whose chord is within the chord of ``km``, with a margin
+        so that rounding drops none. The chord grows with the great-circle
+        distance, so no pair within ``km`` is missed, and only these pairs
+        are measured instead of every pair of the node's buses."""
+        if len(bids) < 2:
+            return []
+        import numpy as np
+        from scipy.spatial import cKDTree
+
+        r = 6371.0
+        lat = np.radians([state.buses[b].latitude for b in bids])
+        lng = np.radians([state.buses[b].longitude for b in bids])
+        pts = r * np.column_stack(
+            (np.cos(lat) * np.cos(lng), np.cos(lat) * np.sin(lng), np.sin(lat)))
+        chord = 2 * r * math.sin(min(km / (2 * r), math.pi / 2))
+        return cKDTree(pts).query_pairs(
+            chord * (1 + 1e-6) + 1e-9, output_type="ndarray").tolist()
+
     def _clusters(bids, km):
         parent = {bid: bid for bid in bids}
 
@@ -2230,10 +2251,11 @@ def _connect_colocated_voltage_levels(
                 x = parent[x]
             return x
 
-        for i in range(len(bids)):
-            for j in range(i + 1, len(bids)):
-                if _dist(bids[i], bids[j]) <= km:
-                    parent[_find(bids[i])] = _find(bids[j])
+        # The same rule as measuring every pair: buses within ``km`` of each
+        # other, chained
+        for i, j in _near_pairs(bids, km):
+            if _dist(bids[i], bids[j]) <= km:
+                parent[_find(bids[i])] = _find(bids[j])
         out: dict[str, list[str]] = {}
         for bid in bids:
             out.setdefault(_find(bid), []).append(bid)
