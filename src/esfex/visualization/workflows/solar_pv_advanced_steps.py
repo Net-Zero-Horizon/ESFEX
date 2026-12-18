@@ -364,7 +364,8 @@ class _SolarSensitivityWorker(QThread):
         self._max_workers = max_workers
 
     def run(self):
-        from solarex import compute_pv_lcoe_sensitivity
+        # Not exported from the released solarex's package root
+        from solarex.economics.sensitivity import compute_pv_lcoe_sensitivity
         lcoes = compute_pv_lcoe_sensitivity(
             self._inputs, self._param_name, self._sweep.tolist(),
             max_workers=self._max_workers,

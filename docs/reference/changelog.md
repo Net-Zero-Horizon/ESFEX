@@ -841,6 +841,16 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
 
 ### Fixed
 
+- **The Studio's solar PV workflow loads with the solarex on PyPI.** Its
+  steps imported `CriterionConfig`, `DEFAULT_LULC_SCORES`, `MCDAConfig`,
+  `ModuleSpec`, `load_module_database` and `compute_pv_lcoe_sensitivity`
+  from solarex's package root, which the released solarex (0.1.1) does not
+  export: with solarex installed from PyPI the module of the workflow's
+  steps failed with an ImportError (it loaded only with a development copy
+  of solarex). ESFEX now imports them from solarex's submodules
+  (`solarex.config`, `solarex.data.module_db`,
+  `solarex.economics.sensitivity`).
+
 - **A first install no longer ends with a segmentation fault.** When
   ESFEX's Julia packages were missing, ESFEX installed them
   (`Pkg.instantiate()`) inside juliacall's Julia, which runs several threads
