@@ -841,6 +841,16 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
 
 ### Fixed
 
+- **`esfex.workflows.financial_monte_carlo` and
+  `esfex.workflows.otec_capacity_factors` run.** Both ended with a
+  TypeError on every call: the first passed `n_simulations=` to
+  `run_monte_carlo`, which takes `n_samples=`; the second passed
+  `gross_power_kw` to `compute_daily_cf`, which takes the nominal capacity
+  factor and the design temperature difference. `otec_capacity_factors`
+  now takes `cf_nominal` (default 0.914) and `delta_t_design` (default: the
+  median of the series' daily differences), the availability generator's
+  values; `gross_power_kw`, which the model never used, is gone.
+
 - **The Studio's solar PV workflow loads with the solarex on PyPI.** Its
   steps imported `CriterionConfig`, `DEFAULT_LULC_SCORES`, `MCDAConfig`,
   `ModuleSpec`, `load_module_database` and `compute_pv_lcoe_sensitivity`
