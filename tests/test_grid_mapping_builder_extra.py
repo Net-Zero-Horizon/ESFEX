@@ -1901,6 +1901,86 @@ class TestVoltageConsistency:
         assert added == 1
         assert {(t.from_bus, t.to_bus) for t in state.transformers} == {("y230", "s138")}
 
+    @staticmethod
+    def _random_sites(seed):
+        """Stations of several voltage levels, buses 0-3 km apart (around
+        the 0.3 km and 1 km rules), at any latitude, some across the
+        antimeridian, and a few lines between buses of one level."""
+        import math
+        import random
+
+        from esfex.visualization.data.gui_model import GuiTransmissionLine
+        rng = random.Random(seed)
+        lat0 = rng.choice([rng.uniform(-60, 60), 69.9, -54.8])
+        lng0 = rng.choice([rng.uniform(-179, 179), 179.9995])
+        buses = {}
+        for i in range(rng.randint(2, 50)):
+            st = rng.randint(0, 10)
+            lat = lat0 + st * 0.004
+            lng = lng0 + (st % 3) * 0.004
+            km = rng.choice([0.0, rng.uniform(0, 0.35), rng.uniform(0.25, 1.1),
+                             0.3, 1.0, rng.uniform(1, 3)])
+            ang = rng.uniform(0, 2 * math.pi)
+            lat += km * math.cos(ang) / 111.195
+            lng += km * math.sin(ang) / (111.195 * math.cos(math.radians(lat)))
+            lng = (lng + 180) % 360 - 180
+            buses[f"b{i}"] = GuiBus(
+                bus_id=f"b{i}", parent_node=rng.randrange(3),
+                voltage_kv=rng.choice([400.0, 220.0, 132.0, 66.0]),
+                latitude=lat, longitude=lng)
+        state = _make_state(buses=buses)
+        ids = list(buses)
+        for k in range(len(ids) // 3):
+            u, v = rng.sample(ids, 2)
+            if buses[u].voltage_kv == buses[v].voltage_kv:
+                state.transmission_lines.append(
+                    GuiTransmissionLine(line_id=f"l{k}", from_bus=u, to_bus=v))
+        return state
+
+    def test_near_pairs_add_what_every_pair_adds(self, monkeypatch):
+        # The KD-tree only chooses which pairs to measure. A tree that
+        # returns every pair is the old rule (each pair of a node's buses
+        # measured): both must add the same transformers.
+        import copy
+
+        import numpy as np
+        import scipy.spatial
+
+        class _EveryPair:
+            def __init__(self, pts):
+                self.n = len(pts)
+
+            def query_pairs(self, r, output_type="set"):
+                return np.array([(i, j) for i in range(self.n)
+                                 for j in range(i + 1, self.n)], dtype=int)
+
+        added = 0
+        for seed in range(120):
+            state = self._random_sites(seed)
+            for radius in (1.0, 2.0):
+                fast = copy.deepcopy(state)
+                n_fast = gmb._connect_colocated_voltage_levels(fast, ParseResult(), radius)
+                every = copy.deepcopy(state)
+                with monkeypatch.context() as m:
+                    m.setattr(scipy.spatial, "cKDTree", _EveryPair)
+                    n_every = gmb._connect_colocated_voltage_levels(
+                        every, ParseResult(), radius)
+                assert n_fast == n_every, (seed, radius)
+                assert ([(t.from_bus, t.to_bus) for t in fast.transformers]
+                        == [(t.from_bus, t.to_bus) for t in every.transformers]), (seed, radius)
+                added += n_fast
+        assert added > 500     # the cases do join levels
+
+    def test_near_pairs_reach_across_the_antimeridian(self):
+        # 179.999° E and 179.999° W are 22 m apart at the equator
+        state = _make_state(buses={
+            "e220": GuiBus(bus_id="e220", parent_node=0, voltage_kv=220.0,
+                           latitude=0.0, longitude=179.9999),
+            "w132": GuiBus(bus_id="w132", parent_node=0, voltage_kv=132.0,
+                           latitude=0.0, longitude=-179.9999),
+        })
+        assert gmb._connect_colocated_voltage_levels(state, ParseResult(), 1.0) == 1
+
     def test_three_levels_chain_not_mesh(self):
         # 220/132/110 co-located → adjacent-level chain (2 TR), not a mesh (3).
         state = _make_state(buses={

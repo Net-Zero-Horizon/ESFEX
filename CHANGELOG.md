@@ -9,6 +9,19 @@ Per-release notes are also published on the
 
 ## [Unreleased]
 
+### Performance
+
+- **The Grid Builder ties a substation's voltage levels without measuring
+  every pair of a node's buses.** The step that adds the transformer
+  between co-located voltage levels measured the distance between every
+  two buses of a node, twice since 0.4.5 added the same-site rule, so a
+  node of k buses cost k² distances. A KD-tree over the buses' points on
+  the sphere (scipy's `cKDTree`, which the builder already uses to merge
+  coincident buses) now finds the pairs within the radius, and each is
+  decided by the same distance as before: the same transformers are added.
+  A build of 8000 substations and lines in 200 nodes went from 5.0 s to
+  1.9 s (3.3 s in 0.4.0).
+
 ## [0.4.5] — 2026-12-18
 
 ### Highlights
