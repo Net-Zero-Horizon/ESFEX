@@ -181,11 +181,39 @@ def _backup_manifest(manifest: Path) -> Optional[Path]:
     return backup
 
 
+def _run_pkg_in_julia(jl: Any, julia_path: Path, code: str) -> None:
+    """Run the Pkg statements ``code`` on the ESFEX project in a separate
+    ``julia`` process, the Julia juliacall runs, on the same depots.
+
+    juliacall's Julia runs several threads (``JULIA_NUM_THREADS``) without
+    Julia's own signal handling (``PYTHON_JULIACALL_HANDLE_SIGNALS``), and
+    the garbage collector stops threads with a deliberate segmentation
+    fault: a package install there, which spreads its work over the
+    threads, ended the Python process with SIGSEGV on a first install. A
+    plain ``julia`` handles those signals itself; juliapkg installs
+    PythonCall the same way. The output goes to the console, as the
+    install's progress did before.
+    """
+    exe = str(jl.seval("joinpath(Sys.BINDIR, Base.julia_exename())"))
+    depots = str(jl.seval("join(DEPOT_PATH, Sys.iswindows() ? ';' : ':')"))
+    result = subprocess.run(
+        [exe, "--startup-file=no", f"--project={julia_path}",
+         "-e", f"using Pkg; {code}"],
+        env={**os.environ, "JULIA_DEPOT_PATH": depots},
+    )
+    if result.returncode != 0:
+        raise RuntimeError(
+            f"`{code}` in {exe} ended with exit code {result.returncode} "
+            "(its output is above)"
+        )
+
+
 def _repair_julia_dependencies(jl: Any, julia_path: Path, err_str: str) -> None:
     """Install the ESFEX project's missing Julia dependencies.
 
     Runs ``Pkg.instantiate()``, which installs the versions the Manifest
-    records. Manifest.toml is never deleted: it is backed up first, and a
+    records, in a separate ``julia`` process (:func:`_run_pkg_in_julia`).
+    Manifest.toml is never deleted: it is backed up first, and a
     re-resolve (``Pkg.resolve()``, which may pick other package versions)
     runs only when the ``ESFEX_JULIA_RESOLVE`` environment variable is set.
     """
@@ -213,7 +241,7 @@ def _repair_julia_dependencies(jl: Any, julia_path: Path, err_str: str) -> None:
         return False
 
     try:
-        jl.seval("Pkg.instantiate()")
+        _run_pkg_in_julia(jl, julia_path, "Pkg.instantiate()")
     except Exception as pkg_err:
         if os.environ.get(RESOLVE_ENV_VAR, "").strip().lower() not in (
             "1", "true", "yes", "on",
@@ -235,7 +263,7 @@ def _repair_julia_dependencies(jl: Any, julia_path: Path, err_str: str) -> None:
             "project with Pkg.resolve()%s", pkg_err, RESOLVE_ENV_VAR,
             f" (previous Manifest kept at {backup})" if backup else "",
         )
-        jl.seval("Pkg.resolve(); Pkg.instantiate()")
+        _run_pkg_in_julia(jl, julia_path, "Pkg.resolve(); Pkg.instantiate()")
     _settle_backup()
     logger.warning("Julia dependency repair finished; reloading ESFEX")
 

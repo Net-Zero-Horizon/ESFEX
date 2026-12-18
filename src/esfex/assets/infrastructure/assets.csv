@@ -1,0 +1,727 @@
+asset_id,asset_type,name,name_local,countries,parent_id,lat,lon,location_from
+ae-lightning-das,hvdc_link,"Project Lightning HVDC link, Das cluster (Shuweihat – Das Island)",,AE,,,,
+ae-lightning-das-das-island,hvdc_converter_station,"Das Island HVDC converter station (Project Lightning, offshore)",,AE,ae-lightning-das,,,
+ae-lightning-das-shuweihat,hvdc_converter_station,"Shuweihat HVDC converter station (Project Lightning, onshore)",,AE,ae-lightning-das,,,
+ae-lightning-zakum,hvdc_link,"Project Lightning HVDC link, Zakum cluster (Mirfa – Al Ghallan)",,AE,,,,
+ae-lightning-zakum-al-ghallan,hvdc_converter_station,"Al Ghallan HVDC converter station (Project Lightning, offshore island)",,AE,ae-lightning-zakum,,,
+ae-lightning-zakum-mirfa,hvdc_converter_station,"Mirfa HVDC converter station (Project Lightning, onshore)",,AE,ae-lightning-zakum,,,
+am-ayrum-btb,back_to_back_station,"Ayrum HVDC back-to-back converter station (Armenia–Georgia interconnection, Caucasus Transmission Network)",Այրում,AM;GE,,,,
+at-duernrohr-b2b,back_to_back_station,Dürnrohr HVDC back-to-back station (GK Dürnrohr),Gleichstromkurzkupplung (GK) Dürnrohr,AT;CZ,,48.329522,15.879963,osm way/122592181
+at-wien-suedost-b2b,back_to_back_station,Vienna South-East HVDC back-to-back station (GK Wien-Südost),Gleichstromkurzkupplung (GK) Wien-Südost,AT;HU,,48.123835,16.419577,osm way/27795895
+au-basslink,hvdc_link,Basslink,,AU,,,,
+au-basslink-george-town,hvdc_converter_station,George Town HVDC converter station (Basslink),,AU,au-basslink,-41.1144548,146.8921026,osm way/104720150 center
+au-basslink-loy-yang,hvdc_converter_station,Loy Yang HVDC converter station (Basslink),,AU,au-basslink,-38.2625455,146.6082404,osm way/146579820 center
+au-directlink,hvdc_link,Directlink (Terranora interconnector),,AU,,,,
+au-directlink-bungalora,hvdc_converter_station,Bungalora converter station (Directlink),,AU,au-directlink,-28.2557162,153.4724542,osm way/306952778 center
+au-directlink-mullumbimby,hvdc_converter_station,Mullumbimby converter station (Directlink),,AU,au-directlink,-28.5712524,153.4525918,osm way/306952779 center
+au-marinus-link,hvdc_link,Marinus Link,,AU,,,,
+au-marinus-link-hazelwood-north,hvdc_converter_station,Hazelwood North converter station (Marinus Link),,AU,au-marinus-link,,,
+au-marinus-link-heybridge,hvdc_converter_station,Heybridge converter station (Marinus Link),,AU,au-marinus-link,,,
+au-murraylink,hvdc_link,Murraylink,,AU,,,,
+au-murraylink-berri,hvdc_converter_station,Berri (Monash) converter station (Murraylink),,AU,au-murraylink,-34.2382142,140.6003571,osm way/170066757 center
+au-murraylink-red-cliffs,hvdc_converter_station,Red Cliffs converter station (Murraylink),,AU,au-murraylink,-34.2934782,142.2385637,osm way/375056249 center (power=converter; no enclosing converter substation mapped)
+bd-bheramara-btb,back_to_back_station,Bheramara HVDC Back-to-Back Station,বাংলাদেশ-ভারত বিদ্যুৎ সঞ্চালন কেন্দ্র,BD;IN,,24.06772,89.00109,osm way/305864384 center
+be-alegro-lixhe,hvdc_converter_station,Lixhe converter station (ALEGrO),Convertisseur ALEGrO Lixhe,BE,be-de-alegro,50.752968,5.667583,osm way/863806530
+be-de-alegro,hvdc_link,ALEGrO (Lixhe–Oberzier),,BE;DE,,,,
+be-gb-nautilus,hvdc_link,Nautilus,,BE;GB,,,,
+be-gb-nemo-link,hvdc_link,Nemo Link,,BE;GB,,,,
+be-nemo-link-herdersbrug,hvdc_converter_station,Herdersbrug (Bruges) Converter Station (Nemo Link),Convertorstation Herdersbrug,BE,be-gb-nemo-link,51.265069,3.209718,osm way/500788534
+br-garabi,back_to_back_station,Garabi I and Garabi II Frequency Converter Stations,Estações Conversoras de Frequência Garabi 1 e Garabi 2,BR;AR,,-28.2544,-55.6717,"osm relation/9328494 (Garabi I) and relation/9328495 (Garabi II), mean of centres"
+br-graca-aranha-silvania,hvdc_link,Graça Aranha - Silvânia UHVDC (planned),LT 800 kV CC Graça Aranha - Silvânia,BR,,,,
+br-itaipu-foz-do-iguacu,hvdc_converter_station,Foz do Iguaçu Converter Station (HVDC Itaipu),Estação Conversora de Foz do Iguaçu,BR,br-itaipu-hvdc,-25.4661,-54.54241,osm way/32300871 (centre)
+br-itaipu-hvdc,hvdc_link,HVDC Itaipu (Foz do Iguaçu - Ibiúna),Elo de corrente contínua de Itaipu,BR,,,,
+br-itaipu-ibiuna,hvdc_converter_station,Ibiúna Converter Station (HVDC Itaipu),Estação Conversora de Ibiúna,BR,br-itaipu-hvdc,-23.66662,-47.10408,osm way/225181494 (centre)
+br-madeira-araraquara-2,hvdc_converter_station,Araraquara 2 Converter Station (Rio Madeira HVDC),,BR,br-rio-madeira-hvdc,-21.83326,-48.34807,osm way/302735025 (centre)
+br-madeira-porto-velho,hvdc_converter_station,Coletora Porto Velho Converter Station (Rio Madeira HVDC),,BR,br-rio-madeira-hvdc,-8.91408,-63.95922,osm way/201470687 (centre)
+br-porto-velho-b2b,back_to_back_station,Porto Velho Back-to-back Converter Station (Rio Madeira),Conversora back-to-back da SE Coletora Porto Velho,BR,,-8.91408,-63.95922,"osm way/201470687 (Subestação Coletora Porto Velho, which also hosts the Madeira bipole converters)"
+br-rio-madeira-hvdc,hvdc_link,Rio Madeira HVDC (Porto Velho - Araraquara),Sistema de transmissão do Madeira em corrente contínua,BR,,,,
+br-uruguaiana,back_to_back_station,Uruguaiana Frequency Converter Station,Estação Conversora de Frequência de Uruguaiana,BR;AR,,-29.80538,-57.00513,osm way/204494929 (centre)
+br-xingu-estreito,hvdc_link,Xingu - Estreito UHVDC (Belo Monte Bipole 1),LT 800 kV CC Xingu - Estreito,BR,,,,
+br-xingu-estreito-estreito,hvdc_converter_station,"Estreito Converter Station (Bipole 1, Xingu - Estreito)",,BR,br-xingu-estreito,-20.25928,-47.1774,osm way/516496552 (centre)
+br-xingu-estreito-xingu,hvdc_converter_station,"Xingu Converter Station (Bipole 1, Xingu - Estreito)",,BR,br-xingu-estreito,-3.1066,-51.68877,osm way/515552863 (centre; Subestação Xingu hosts the converters of both Belo Monte bipoles)
+br-xingu-terminal-rio,hvdc_link,Xingu - Terminal Rio UHVDC (Belo Monte Bipole 2),LT 800 kV CC Xingu - Terminal Rio,BR,,,,
+br-xingu-terminal-rio-terminal-rio,hvdc_converter_station,"Terminal Rio Converter Station (Bipole 2, Xingu - Terminal Rio)",,BR,br-xingu-terminal-rio,-22.65565,-43.76889,osm way/626479359 (centre)
+br-xingu-terminal-rio-xingu,hvdc_converter_station,"Xingu Converter Station (Bipole 2, Xingu - Terminal Rio)",,BR,br-xingu-terminal-rio,-3.1066,-51.68877,osm way/515552863 (centre; shared site with Bipole 1)
+ca-chateauguay,back_to_back_station,Châteauguay HVDC Back-to-back Converter Station,Poste de conversion de Châteauguay,CA;US,,45.25096,-73.86816,"osm way/1187888691 (centre), 'Poste de conversion dos à dos Châteauguay'"
+ca-eatl,hvdc_link,Eastern Alberta Transmission Line (EATL),,CA,,,,
+ca-eatl-heathfield,hvdc_converter_station,EATL Heathfield Converter Station,,CA,ca-eatl,53.85142,-113.20606,osm way/359143129 (centre)
+ca-eatl-newell,hvdc_converter_station,EATL Newell Converter Station,,CA,ca-eatl,50.50617,-112.01674,osm way/1583283354 (centre)
+ca-eel-river,back_to_back_station,Eel River HVDC Back-to-back Converter Station,,CA,,48.01735,-66.44318,osm way/486371739 (centre)
+ca-labrador-island-link,hvdc_link,Labrador-Island Link (Muskrat Falls - Soldiers Pond),,CA,,,,
+ca-langlois-vft,variable_frequency_transformer,Langlois Variable Frequency Transformer,,CA,,45.28751,-74.01392,"approximate: osm way/92544660 (Poste Langlois, Hydro-Québec transmission substation that hosts the VFT; VFT not mapped separately)"
+ca-lil-muskrat-falls,hvdc_converter_station,"Labrador-Island Link Converter Station, Muskrat Falls",,CA,ca-labrador-island-link,53.2397,-60.75587,"osm way/1293508819 (centre), 'Labrador Island Link Converter Station'"
+ca-lil-soldiers-pond,hvdc_converter_station,"Labrador-Island Link Converter Station, Soldiers Pond",,CA,ca-labrador-island-link,47.41677,-52.97759,osm way/1293515684 (centre)
+ca-madawaska,back_to_back_station,Madawaska HVDC Back-to-back Converter Station,Poste de conversion de Madawaska,CA,,47.50882,-68.52344,osm way/303543538 (centre)
+ca-maritime-link,hvdc_link,Maritime Link (Newfoundland - Nova Scotia),,CA,,,,
+ca-mcneill,back_to_back_station,McNeill HVDC Back-to-back Converter Station,,CA,,50.59919,-110.02365,osm way/273431768 (centre)
+ca-ml-bottom-brook,hvdc_converter_station,Maritime Link Bottom Brook Converter Station (NL),,CA,ca-maritime-link,48.53083,-58.25599,"osm way/1105248989 (centre), 'Maritime Link Converter Station'"
+ca-ml-woodbine,hvdc_converter_station,Maritime Link Woodbine Converter Station (NS),,CA,ca-maritime-link,45.98855,-60.27378,osm way/1096140457 (centre)
+ca-nelson-dorsey,hvdc_converter_station,Dorsey Converter Station (Nelson River Bipoles I and II),,CA,ca-nelson-river-bipoles-1-2,49.99347,-97.42942,osm way/29999719 (centre)
+ca-nelson-henday,hvdc_converter_station,Henday Converter Station (Nelson River Bipole II),,CA,ca-nelson-river-bipoles-1-2,56.50448,-94.14044,osm way/133689771 (centre)
+ca-nelson-keewatinohk,hvdc_converter_station,Keewatinohk Converter Station (Nelson River Bipole III),,CA,ca-nelson-river-bipole-3,56.65623,-93.85092,osm way/557930798 (centre)
+ca-nelson-radisson,hvdc_converter_station,"Radisson Converter Station (Nelson River Bipole I, Manitoba)",,CA,ca-nelson-river-bipoles-1-2,56.36155,-94.61382,osm way/133593796 (centre)
+ca-nelson-riel,hvdc_converter_station,Riel Converter Station (Nelson River Bipole III),,CA,ca-nelson-river-bipole-3,49.8638,-96.9407,osm way/243819450 (centre)
+ca-nelson-river-bipole-3,hvdc_link,Nelson River Bipole III (Keewatinohk - Riel),,CA,,,,
+ca-nelson-river-bipoles-1-2,hvdc_link,Nelson River Bipoles I and II (Radisson/Henday - Dorsey),,CA,,,,
+ca-outaouais,back_to_back_station,Outaouais HVDC Back-to-back Converter Station,Poste de l'Outaouais,CA,,45.59973,-75.44572,"osm way/168607246 (centre), 'Poste de l'Outaouais'"
+ca-qne-des-cantons,hvdc_converter_station,Des Cantons Converter Station (Québec - New England Phase I),Poste de conversion des Cantons,CA,ca-us-quebec-new-england,45.56253,-71.95016,osm relation/19522460 (centre)
+ca-qne-nicolet,hvdc_converter_station,Nicolet Converter Station (Québec - New England),Poste de conversion Nicolet,CA,ca-us-quebec-new-england,46.07968,-72.24873,osm way/909010599 (centre)
+ca-qne-radisson,hvdc_converter_station,Radisson Converter Station (Québec - New England),Station de conversion Radisson,CA,ca-us-quebec-new-england,53.72542,-77.7459,osm way/909011110 (centre)
+ca-us-quebec-new-england,hvdc_link,"Québec - New England HVDC (Phase I and II, multi-terminal)",Réseau multiterminal à courant continu,CA;US,,,,
+ca-vancouver-island-hvdc,hvdc_link,"HVDC Vancouver Island (Arnott - Vancouver Island Terminal), Poles 1 and 2",,CA,,,,
+ca-vi-arnott,hvdc_converter_station,"Arnott Converter Station (HVDC Vancouver Island, mainland terminal)",,CA,ca-vancouver-island-hvdc,49.09233,-123.0425,"approximate: osm way/25520705 (centre of 'Arnott Substation', BC Hydro; the converter is not mapped as a separate element)"
+ca-vi-vit,hvdc_converter_station,Vancouver Island Terminal Converter Station,,CA,ca-vancouver-island-hvdc,48.82716,-123.71625,osm way/590833715 (centre)
+ca-watl,hvdc_link,Western Alberta Transmission Line (WATL),,CA,,,,
+ca-watl-crossings,hvdc_converter_station,"WATL Crossings Converter Station (near Langdon, AB)",,CA,ca-watl,50.96137,-113.7176,osm way/1583183375 (centre)
+ca-watl-sunnybrook,hvdc_converter_station,"WATL Sunnybrook Converter Station (near Genesee, AB)",,CA,ca-watl,53.35228,-114.31082,osm way/402718560 (centre)
+cd-inga-kolwezi,hvdc_link,Inga–Kolwezi HVDC link (formerly Inga–Shaba),Liaison HVDC Inga–Kolwezi,CD,,,,
+cd-inga-kolwezi-inga,hvdc_converter_station,Inga Converter Station,Station de Conversion d'Inga,CD,cd-inga-kolwezi,-5.52503,13.61125,osm way/179862605 bounding-box centre
+cd-inga-kolwezi-kolwezi,hvdc_converter_station,Kolwezi Converter Station,Station de Conversion de Kolwezi (SCK),CD,cd-inga-kolwezi,-10.65778,25.45249,osm way/169205088 bounding-box centre
+cl-kimal-lo-aguirre,hvdc_link,Kimal - Lo Aguirre HVDC,Línea de transmisión HVDC Kimal - Lo Aguirre,CL,,,,
+cl-kla-kimal,hvdc_converter_station,Kimal Converter Station (planned),,CL,cl-kimal-lo-aguirre,-22.30113,-69.4817,approximate: osm way/701403860 (existing Subestación Kimal; the converter is to be built near it)
+cl-kla-lo-aguirre,hvdc_converter_station,Lo Aguirre Converter Station (planned),,CL,cl-kimal-lo-aguirre,-33.44063,-70.89778,approximate: osm way/735355722 (existing Subestación Seccionadora Lo Aguirre; the converter is to be built near it)
+cn-badanjilin-sichuan,hvdc_link,Gansu Badain Jaran desert base–Sichuan ±800 kV UHVDC (planned),甘肃巴丹吉林沙漠基地送电四川±800千伏特高压直流工程（陇电入川）,CN,,,,
+cn-badanjilin-sichuan-jiuquan,hvdc_converter_station,"Sending-end ±800 kV converter station at Jiuquan, Gansu (name not yet published)",酒泉送端换流站（名称未公布）,CN,cn-badanjilin-sichuan,,,
+cn-badanjilin-sichuan-ziyang,hvdc_converter_station,"Receiving-end ±800 kV converter station at Ziyang, Sichuan (name not yet published)",资阳受端换流站（名称未公布）,CN,cn-badanjilin-sichuan,,,
+cn-baijiang,hvdc_link,Baihetan–Jiangsu ±800 kV UHVDC (hybrid cascaded),白鹤滩—江苏±800千伏特高压直流工程（白江/建苏直流）,CN,,,,
+cn-baijiang-baihetan,hvdc_converter_station,"Baihetan (Butuo) ±800 kV converter station, Baihetan–Jiangsu sending end",白鹤滩换流站（环评名：布拖换流站）,CN,cn-baijiang,27.6915,102.7987,osm way/1137917848
+cn-baijiang-yucheng,hvdc_converter_station,"Yucheng ±800 kV converter station (Changshu), Baihetan–Jiangsu receiving end",虞城换流站（环评名：常熟换流站）,CN,cn-baijiang,31.5805,120.6216,osm way/1568200754
+cn-baizhe,hvdc_link,Baihetan–Zhejiang ±800 kV UHVDC,白鹤滩—浙江±800千伏特高压直流工程（白浙直流）,CN,,,,
+cn-baizhe-butuo,hvdc_converter_station,"Butuo / Baihetan (later Jinshajiang) ±800 kV converter station, Baihetan–Zhejiang sending end",布拖换流站（白浙送端；环评名：白鹤滩换流站；现名金沙江换流站）,CN,cn-baizhe,27.6952,102.8022,osm way/1566903034
+cn-baizhe-zhebei,hvdc_converter_station,"Zhebei (Qiantangjiang) ±800 kV converter station, Baihetan–Zhejiang receiving end",浙北换流站（OSM：钱塘江换流站）,CN,cn-baizhe,30.4957,120.2525,osm way/1569210103
+cn-binjin,hvdc_link,Xiluodu left bank–Zhejiang West ±800 kV UHVDC (Yibin–Jinhua),溪洛渡左岸—浙江金华±800千伏特高压直流输电工程（宾金直流 / 溪浙直流，宜宾—金华）,CN,,,,
+cn-binjin-jinhua,hvdc_converter_station,Jinhua (Zhexi) converter station,金华换流站（环评名称：浙西换流站）,CN,cn-binjin,28.896,119.7171,osm way/637560531
+cn-binjin-yibin,hvdc_converter_station,Yibin (Shuanglong) converter station,宜宾换流站（环评名称：双龙换流站）,CN,cn-binjin,28.4605,104.3395,osm way/470286302
+cn-chaila,hvdc_link,Qinghai–Tibet HVDC (Chaidamu–Lhasa),青藏直流联网工程（柴拉直流，柴达木—拉萨）,CN,,,,
+cn-chaila-chaidamu,hvdc_converter_station,Chaidamu (Golmud) converter station,±400千伏柴达木换流站（格尔木换流站）,CN,cn-chaila,36.3558,95.184,osm way/1544396700
+cn-chaila-lasa,hvdc_converter_station,Lhasa converter station,拉萨换流站,CN,cn-chaila,29.878,91.1964,osm way/259791813
+cn-chusui,hvdc_link,"Yunnan–Guangdong UHVDC (Yun-Guang, Chu-Sui)",±800千伏云南至广东直流输电工程（云广直流，楚穗直流）,CN,,,,
+cn-chusui-chuxiong,hvdc_converter_station,Chuxiong converter station,楚雄换流站,CN,cn-chusui,25.1904,102.1914,osm way/342575213
+cn-chusui-suidong,hvdc_converter_station,Suidong converter station,穗东换流站,CN,cn-chusui,23.2556,113.6829,osm way/192701020
+cn-debao,hvdc_link,Deyang–Baoji HVDC,德阳—宝鸡±500千伏直流输电工程（德宝直流）,CN,,,,
+cn-debao-baoji,hvdc_converter_station,Baoji converter station,宝鸡换流站,CN,cn-debao,34.5796,107.3284,osm way/1553695856
+cn-debao-deyang,hvdc_converter_station,Deyang converter station,德阳换流站,CN,cn-debao,31.3228,104.581,osm way/207327989
+cn-fufeng,hvdc_link,Xiangjiaba–Shanghai ±800 kV UHVDC (Fulong–Fengxian),向家坝—上海±800千伏特高压直流输电示范工程（复奉直流，复龙—奉贤）,CN,,,,
+cn-fufeng-fengxian,hvdc_converter_station,Fengxian converter station,奉贤换流站,CN,cn-fufeng,30.9261,121.7709,osm way/132424995
+cn-fufeng-fulong,hvdc_converter_station,Fulong converter station,复龙换流站,CN,cn-fufeng,28.5468,104.4172,osm way/396585991
+cn-gansu-zhejiang,hvdc_link,Gansu–Zhejiang ±800 kV UHVDC,甘肃—浙江±800千伏特高压直流输电工程（陇电入浙）,CN,,,,
+cn-gansu-zhejiang-wuwei,hvdc_converter_station,Wuwei ±800 kV converter station,武威换流站,CN,cn-gansu-zhejiang,,,
+cn-gansu-zhejiang-yuezhou,hvdc_converter_station,Yuezhou ±800 kV converter station,越州换流站,CN,cn-gansu-zhejiang,,,
+cn-gaoling-btb,back_to_back_station,Gaoling back-to-back converter station (Northeast–North China),高岭背靠背换流站,CN,,40.1798,120.0061,osm way/362596150
+cn-gaozhao,hvdc_link,"Guizhou–Guangdong I HVDC (Gui-Guang I, Gao-Zhao)",±500千伏贵州至广东直流输电工程（贵广一回，高肇直流）,CN,,,,
+cn-gaozhao-gaopo,hvdc_converter_station,Gaopo (Anshun) converter station,高坡换流站,CN,cn-gaozhao,26.2737,105.806,osm way/152112054
+cn-gaozhao-zhaoqing,hvdc_converter_station,Zhaoqing converter station,肇庆换流站,CN,cn-gaozhao,22.9161,112.4866,osm way/303389910
+cn-gezhouba-nanqiao,hvdc_link,Gezhouba–Shanghai (Nanqiao) HVDC,葛洲坝—南桥±500千伏直流输电工程（葛南直流）,CN,,,,
+cn-gezhouba-nanqiao-gezhouba,hvdc_converter_station,Gezhouba converter station,葛洲坝换流站,CN,cn-gezhouba-nanqiao,30.7291,111.2445,osm way/352819110
+cn-gezhouba-nanqiao-nanqiao,hvdc_converter_station,Nanqiao converter station,±500千伏南桥换流站,CN,cn-gezhouba-nanqiao,30.9558,121.412,osm way/1568217839
+cn-hami-chongqing,hvdc_link,Hami–Chongqing ±800 kV UHVDC,哈密—重庆±800千伏特高压直流输电工程（疆电入渝）,CN,,,,
+cn-hami-chongqing-balikun,hvdc_converter_station,Barkol (Balikun) ±800 kV converter station,巴里坤换流站（环评名：哈密北换流站）,CN,cn-hami-chongqing,44.1464,93.45,osm way/1363801463
+cn-hami-chongqing-yubei,hvdc_converter_station,Yubei ±800 kV converter station,渝北换流站（环评名：重庆换流站）,CN,cn-hami-chongqing,29.9318,106.7967,osm way/1555108520
+cn-heihe-btb,back_to_back_station,Heihe back-to-back converter station (China–Russia tie),黑河背靠背换流站,CN;RU,,50.2548,127.4267,osm way/229876713
+cn-huliao,hvdc_link,Hulunbuir–Liaoning HVDC (Yimin–Mujia),呼伦贝尔—辽宁±500千伏直流输电工程（呼辽直流，伊敏—穆家）,CN,,,,
+cn-huliao-mujia,hvdc_converter_station,Mujia (Shenyang) converter station,穆家换流站,CN,cn-huliao,41.1236,122.7789,osm way/189081450
+cn-huliao-yimin,hvdc_converter_station,Yimin (Hulunbuir) converter station,伊敏换流站,CN,cn-huliao,48.5179,119.7251,osm way/1169762869
+cn-jiangcheng,hvdc_link,Three Gorges–Guangdong HVDC (Jiangling–Echeng),江陵—鹅城±500千伏直流输电工程（江城直流，三广直流）,CN,,,,
+cn-jiangcheng-echeng,hvdc_converter_station,Echeng (Huizhou) converter station,鹅城换流站,CN,cn-jiangcheng,23.2708,114.2017,osm way/192437059
+cn-jiangcheng-jiangling,hvdc_converter_station,Jiangling (Jingzhou) converter station,江陵换流站,CN,cn-jiangcheng,30.458,112.1393,osm way/327989493
+cn-jinshang-hubei,hvdc_link,Jinsha River upper reaches–Hubei ±800 kV UHVDC,金上—湖北±800千伏特高压直流输电工程（金沙江上游至湖北）,CN,,,,
+cn-jinshang-hubei-bangguo,hvdc_converter_station,"Bangguo ±800 kV converter station (sending end, Sichuan)",帮果换流站,CN,cn-jinshang-hubei,30.7843,99.0256,osm way/1554237339
+cn-jinshang-hubei-daye,hvdc_converter_station,Daye ±800 kV converter station (receiving end),大冶换流站（环评名：湖北换流站）,CN,cn-jinshang-hubei,30.0974,114.8067,osm way/1531405507
+cn-jinshang-hubei-kamai,hvdc_converter_station,"Kamai converter station (split-site sending end, Tibet)",卡麦换流站,CN,cn-jinshang-hubei,29.9202,99.0259,osm way/1448004753
+cn-jinsu,hvdc_link,Jinping–Sunan ±800 kV UHVDC (Yulong–Tongli),锦屏—苏南±800千伏特高压直流输电工程（锦苏直流，裕隆—同里）,CN,,,,
+cn-jinsu-tongli,hvdc_converter_station,Tongli (Sunan) converter station,同里换流站（苏南换流站）,CN,cn-jinsu,31.0626,120.6233,osm way/424933468
+cn-jinsu-yulong,hvdc_converter_station,Yulong (Jinping) converter station,裕隆换流站（锦屏换流站）,CN,cn-jinsu,27.836,102.1427,osm way/468026666
+cn-jinzhong,hvdc_link,"Jinguan–Guizhong HVDC (Jin-Zhong, Jinsha River middle reaches–Guangxi)",±500千伏金中直流,CN,,,,
+cn-jinzhong-guizhong,hvdc_converter_station,Guizhong converter station,桂中换流站,CN,cn-jinzhong,24.1177,109.4044,osm way/837163775
+cn-jinzhong-jinguan,hvdc_converter_station,Jinguan converter station,金官换流站,CN,cn-jinzhong,26.7663,100.667,osm way/741695964
+cn-jiquan,hvdc_link,Changji–Guquan ±1100 kV UHVDC (Zhundong–Wannan),昌吉—古泉±1100千伏特高压直流输电工程（吉泉直流）,CN,,,,
+cn-jiquan-changji,hvdc_converter_station,Changji converter station,昌吉换流站,CN,cn-jiquan,44.6614,89.1265,osm way/691956468
+cn-jiquan-guquan,hvdc_converter_station,Guquan converter station,古泉换流站,CN,cn-jiquan,31.0047,118.5746,osm way/476162689
+cn-kunliulong,hvdc_link,Wudongde–Guangdong/Guangxi UHVDC multi-terminal hybrid (Kun-Liu-Long),乌东德电站送电广东广西特高压多端直流示范工程（昆柳龙直流）,CN,,,,
+cn-kunliulong-kunbei,hvdc_converter_station,Kunbei converter station,昆北换流站,CN,cn-kunliulong,25.7363,102.4895,osm way/897606916
+cn-kunliulong-liubei,hvdc_converter_station,Liubei (Liuzhou) converter station,柳北换流站（柳州换流站）,CN,cn-kunliulong,24.6128,109.6716,osm way/1014422011
+cn-kunliulong-longmen,hvdc_converter_station,Longmen converter station,龙门换流站,CN,cn-kunliulong,23.7188,114.1543,osm way/908834210
+cn-linfeng,hvdc_link,Three Gorges right bank (Jingmen)–Shanghai HVDC (Tuanlin–Fengjing),林枫直流输电工程（团林—枫泾，三峡右岸—上海±500千伏直流）,CN,,,,
+cn-linfeng-fengjing,hvdc_converter_station,Fengjing converter station,枫泾换流站,CN,cn-linfeng,30.8667,121.0165,osm way/424682264
+cn-linfeng-tuanlin,hvdc_converter_station,Tuanlin converter station,团林换流站,CN,cn-linfeng,30.8229,112.1209,osm way/327989496
+cn-lingbao-btb,back_to_back_station,Lingbao back-to-back HVDC converter station (Lingbao I and II),灵宝背靠背换流站（灵宝Ⅰ、Ⅱ期）,CN,,34.5485,110.8474,osm way/582356415
+cn-lingshao,hvdc_link,Ningdong–Zhejiang ±800 kV UHVDC (Lingzhou–Shaoxing),宁东—浙江±800千伏特高压直流输电工程（灵绍直流，灵州—绍兴）,CN,,,,
+cn-lingshao-lingzhou,hvdc_converter_station,Lingzhou (Ningdong) converter station,灵州换流站（环评名称：宁东换流站）,CN,cn-lingshao,37.7298,106.54,osm way/1553334231
+cn-lingshao-shaoxing,hvdc_converter_station,Shaoxing (Zhejiang) converter station,绍兴换流站（环评名称：浙江换流站）,CN,cn-lingshao,29.9405,120.2201,osm way/625626945
+cn-longdong-shandong,hvdc_link,Longdong–Shandong ±800 kV UHVDC,陇东—山东±800千伏特高压直流工程（陇电入鲁）,CN,,,,
+cn-longdong-shandong-dongping,hvdc_converter_station,Dongping (Tai'an West) ±800 kV converter station,东平换流站（环评名：泰安西换流站）,CN,cn-longdong-shandong,36.0162,116.5638,osm way/1425251689
+cn-longdong-shandong-qingyang,hvdc_converter_station,Qingyang (Longdong) ±800 kV converter station,庆阳换流站（环评名：陇东换流站）,CN,cn-longdong-shandong,35.6546,107.8338,osm way/1547366416
+cn-longzheng,hvdc_link,Three Gorges–Changzhou HVDC (Longquan–Zhengping),龙泉—政平±500千伏直流输电工程（龙政直流，三常直流）,CN,,,,
+cn-longzheng-longquan,hvdc_converter_station,Longquan converter station,龙泉换流站,CN,cn-longzheng,30.7849,111.5288,osm way/396586209
+cn-longzheng-zhengping,hvdc_converter_station,Zhengping converter station,政平换流站,CN,cn-longzheng,31.612,119.9909,osm way/163357508
+cn-lugu,hvdc_link,Jarud (Zhalute)–Qingzhou ±800 kV UHVDC (Lugu),扎鲁特—青州±800千伏特高压直流输电工程（鲁固直流）,CN,,,,
+cn-lugu-guanggu,hvdc_converter_station,Guanggu (Qingzhou) converter station,广固换流站（青州）,CN,cn-lugu,36.896,118.6164,osm way/626686678
+cn-lugu-zhalute,hvdc_converter_station,Jarud (Zhalute) converter station,扎鲁特换流站,CN,cn-lugu,44.3895,121.7669,osm way/864815732
+cn-luxi-btb,back_to_back_station,Luxi back-to-back converter station (Yunnan grid – CSG main grid asynchronous tie),鲁西背靠背换流站,CN,,24.7485,104.284,osm way/525084830
+cn-mengxi-jingjinji,hvdc_link,Mengxi (Inner Mongolia West)–Beijing-Tianjin-Hebei ±800 kV UHVDC,蒙西～京津冀±800千伏特高压直流输电工程,CN,,,,
+cn-mengxi-jingjinji-cangzhou,hvdc_converter_station,"Cangzhou ±800 kV converter station, receiving end",沧州换流站,CN,cn-mengxi-jingjinji,,,
+cn-mengxi-jingjinji-dalate,hvdc_converter_station,"Dalate (Kubuqi) ±800 kV converter station, sending end",达拉特±800千伏换流站（环评名：库布齐换流站）,CN,cn-mengxi-jingjinji,,,
+cn-min-yue-btb,back_to_back_station,Yunxiao back-to-back converter station (Fujian–Guangdong interconnection),云霄背靠背换流站（闽粤联网）,CN,,,,
+cn-nanao,hvdc_link,"Nan'ao multi-terminal VSC HVDC (Shantou, Guangdong)",南澳±160千伏多端柔性直流输电示范工程,CN,,,,
+cn-nanao-jinniu,hvdc_converter_station,"Jinniu converter station (name from the task brief, not verified in a primary source)",金牛换流站,CN,cn-nanao,,,
+cn-nanao-qingao,hvdc_converter_station,"Qing'ao converter station (name from the task brief, not verified in a primary source)",青澳换流站,CN,cn-nanao,,,
+cn-nanao-sucheng,hvdc_converter_station,"Sucheng converter station (name from the task brief, not verified in a primary source)",塑城换流站,CN,cn-nanao,,,
+cn-nanyue-btb,back_to_back_station,"Nanyue back-to-back converter station (Greater Bay Area DC back-to-back, Dongguan project; ties the Pearl River Delta south-west and south-east zones)",南粤背靠背换流站（大湾区直流背靠背东莞工程）,CN,,22.8748,113.6392,osm way/1437063700
+cn-ningxia-hunan,hvdc_link,Ningxia–Hunan ±800 kV UHVDC,宁夏—湖南±800千伏特高压直流输电工程（宁电入湘）,CN,,,,
+cn-ningxia-hunan-hengyang,hvdc_converter_station,Hengyang ±800 kV converter station,衡阳换流站（环评名：湖南换流站）,CN,cn-ningxia-hunan,26.8576,112.2779,osm way/1172203042
+cn-ningxia-hunan-zhongning,hvdc_converter_station,Zhongning ±800 kV converter station,中宁换流站（环评名：宁夏换流站）,CN,cn-ningxia-hunan,37.574,105.5143,osm way/1176604407
+cn-niucong,hvdc_link,Xiluodu right bank–Guangdong ±500 kV double-circuit HVDC (Niu-Cong),溪洛渡右岸电站送电广东±500千伏同塔双回直流输电工程（牛从直流）,CN,,,,
+cn-niucong-congxi,hvdc_converter_station,Congxi (Conghua) converter station,从化换流站（从西，原称汾水换流站）,CN,cn-niucong,23.5671,113.4528,osm way/469423411
+cn-niucong-niuzhai,hvdc_converter_station,Niuzhai converter station,牛寨换流站,CN,cn-niucong,28.1235,104.3739,osm way/469585454
+cn-puqiao,hvdc_link,Nuozhadu–Guangdong UHVDC (Pu-Qiao),糯扎渡送电广东±800千伏直流输电工程（普侨直流）,CN,,,,
+cn-puqiao-puer,hvdc_converter_station,Pu'er converter station,普洱换流站,CN,cn-puqiao,22.6564,100.6671,osm way/467058766
+cn-puqiao-qiaoxiang,hvdc_converter_station,Qiaoxiang (Jiangmen) converter station,江门侨乡换流站,CN,cn-puqiao,22.7087,112.8703,osm way/467000270
+cn-qingyu,hvdc_link,Qinghai–Henan ±800 kV UHVDC (Qingyu),青海—河南±800千伏特高压直流输电工程（青豫直流）,CN,,,,
+cn-qingyu-qingnan,hvdc_converter_station,Qingnan converter station,青南换流站,CN,cn-qingyu,36.0073,100.5889,osm way/1551474287
+cn-qingyu-yunan,hvdc_converter_station,Yunan (Zhumadian) converter station,豫南换流站,CN,cn-qingyu,33.2824,114.5468,osm way/989366880
+cn-qishao,hvdc_link,Jiuquan–Hunan ±800 kV UHVDC (Qilian–Shaoshan),酒泉—湖南±800千伏特高压直流输电工程（酒湖直流 / 祁韶直流，祁连—韶山）,CN,,,,
+cn-qishao-qilian,hvdc_converter_station,Qilian (Jiuquan) converter station,祁连换流站（环评名称：酒泉换流站）,CN,cn-qishao,40.6004,96.7236,osm way/1552039993 (DC yard; AC yard is way/1552039992)
+cn-qishao-shaoshan,hvdc_converter_station,Shaoshan (Hunan) converter station,韶山换流站（环评名称：湖南换流站）,CN,cn-qishao,27.6493,112.792,osm way/632516118
+cn-rudong-offshore-vsc,hvdc_link,Jiangsu Rudong offshore wind VSC-HVDC export link (China Three Gorges),三峡集团江苏如东海上风电柔性直流输电工程,CN,,,,
+cn-rudong-offshore-vsc-huangshayang-offshore,hvdc_converter_station,Rudong offshore converter platform (Huangshayang),如东海上换流站 (黄沙洋换流站),CN,cn-rudong-offshore-vsc,,,
+cn-rudong-offshore-vsc-lvgu-onshore,hvdc_converter_station,Rudong onshore converter station (Lügu),绿谷换流站,CN,cn-rudong-offshore-vsc,32.5291,121.1044,osm way/1524492598
+cn-sanshandao,hvdc_link,"Yangjiang Sanshandao offshore wind VSC HVDC (sea–land integrated, to the Greater Bay Area)",阳江三山岛海上风电柔直输电工程,CN,,,,
+cn-sanshandao-offshore,hvdc_converter_station,Sanshandao offshore converter platform (off Yangjiang; topside built at Nantong),三山岛海上换流站,CN,cn-sanshandao,,,
+cn-shaanbei-anhui,hvdc_link,Shaanbei (North Shaanxi)–Anhui ±800 kV UHVDC,陕北—安徽±800千伏特高压直流输电工程（陕电入皖）,CN,,,,
+cn-shaanbei-anhui-baotashan,hvdc_converter_station,"Baotashan ±800 kV converter station (Yan'an), sending end",宝塔山换流站（环评名：陕北换流站）,CN,cn-shaanbei-anhui,,,
+cn-shaanbei-anhui-hezhou,hvdc_converter_station,"Hezhou ±800 kV converter station (Hefei), receiving end",合州换流站（环评名：安徽换流站）,CN,cn-shaanbei-anhui,31.4345,117.1328,osm way/1501619460
+cn-shanwu,hvdc_link,Shaanbei–Hubei ±800 kV UHVDC (Shanwu),陕北—湖北±800千伏特高压直流输电工程（陕武直流）,CN,,,,
+cn-shanwu-shaanbei,hvdc_converter_station,Shaanbei converter station,陕北换流站,CN,cn-shanwu,,,
+cn-shanwu-wuhan,hvdc_converter_station,Wuhan converter station,武汉换流站,CN,cn-shanwu,30.9334,114.6301,osm way/947962617
+cn-shengsi-hvdc,hvdc_link,Shengsi HVDC (Sijiao island LCC link),嵊泗直流输电工程,CN,,,,
+cn-shengsi-hvdc-sijiao,hvdc_converter_station,Shengsi converter station (Sijiao island),嵊泗换流站,CN,cn-shengsi-hvdc,30.7019,122.4397,osm way/633015469
+cn-tianguang,hvdc_link,Tianshengqiao–Guangzhou HVDC (Tian-Guang),±500千伏天广直流输电工程,CN,,,,
+cn-tianguang-guangzhou,hvdc_converter_station,Guangzhou (Beijiao) converter station,广州换流站（北郊）,CN,cn-tianguang,23.3158,113.251,osm way/1573898409
+cn-tianguang-tianshengqiao,hvdc_converter_station,Tianshengqiao converter station,天生桥换流站,CN,cn-tianguang,24.9157,105.0964,osm way/352829339
+cn-tianzhong,hvdc_link,Hami South–Zhengzhou ±800 kV UHVDC (Tianshan–Zhongzhou),哈密南—郑州±800千伏特高压直流输电工程（天中直流，天山—中州）,CN,,,,
+cn-tianzhong-tianshan,hvdc_converter_station,Tianshan converter station (Hami South),天山换流站（哈密南换流站）,CN,cn-tianzhong,42.5883,93.4626,osm way/1539757132 (DC yard; AC yard is way/1539757133)
+cn-tianzhong-zhongzhou,hvdc_converter_station,Zhongzhou converter station (Zhengzhou),中州换流站（郑州换流站）,CN,cn-tianzhong,34.813,114.0563,osm way/318853947
+cn-xiamen-vsc,hvdc_link,Xiamen ±320 kV VSC-HVDC Demonstration Project,厦门±320千伏柔性直流输电科技示范工程,CN,,,,
+cn-xiamen-vsc-ludao,hvdc_converter_station,"Ludao converter station (Huli Hubian, Xiamen island)",鹭岛换流站 (湖里湖边换流站),CN,cn-xiamen-vsc,24.5031,118.1766,osm way/1118368714
+cn-xiamen-vsc-puyuan,hvdc_converter_station,"Puyuan converter station (Xiang'an Pengcuo, mainland)",浦园换流站 (翔安彭厝换流站),CN,cn-xiamen-vsc,24.5584,118.2333,osm way/541094380
+cn-xiangqian-btb,back_to_back_station,"Hunan–Guizhou (Xiang-Qian) VSC back-to-back converter station, Tongren",湘黔电力灵活互济工程柔性直流背靠背换流站（贵州铜仁）,CN,,,,
+cn-xiangyue-btb,back_to_back_station,"Hunan–Guangdong (Xiang-Yue) VSC back-to-back converter station, Chenzhou (OSM: 500kV江沅桥换流站)",湘粤电力灵活互济工程柔性直流背靠背换流站（湖南郴州）,CN,,25.6318,112.9782,osm way/1476838914
+cn-xindong,hvdc_link,Northwest Yunnan–Guangdong UHVDC (Xin-Dong),滇西北至广东±800千伏特高压直流输电工程（新东直流）,CN,,,,
+cn-xindong-dongfang,hvdc_converter_station,Dongfang converter station,东方换流站,CN,cn-xindong,22.7381,113.8689,osm way/591288118
+cn-xindong-xinsong,hvdc_converter_station,Xinsong converter station,新松换流站,CN,cn-xindong,26.459,99.7983,osm way/897606922
+cn-xingan,hvdc_link,"Guizhou–Guangdong II HVDC (Gui-Guang II, Xing-An)",贵州至广东第二回±500千伏直流工程（贵广二回，兴安直流）,CN,,,,
+cn-xingan-shenzhen,hvdc_converter_station,Shenzhen (Bao'an) converter station,深圳换流站（宝安）,CN,cn-xingan,22.7497,113.9919,osm way/196658858
+cn-xingan-xingren,hvdc_converter_station,Xingren converter station,兴仁换流站,CN,cn-xingan,25.4657,105.254,osm way/206885624
+cn-xinjiang-sichuan,hvdc_link,South Xinjiang–Sichuan/Chongqing ±800 kV UHVDC (planned),疆电（南疆）送电川渝±800千伏特高压直流工程（疆电入川渝）,CN,,,,
+cn-xinjiang-sichuan-mianyang,hvdc_converter_station,"Receiving-end ±800 kV converter station at Mianyang, Sichuan (name not yet published)",绵阳受端换流站（名称未公布）,CN,cn-xinjiang-sichuan,,,
+cn-xinjiang-sichuan-ruoqiang,hvdc_converter_station,"Sending-end ±800 kV converter station at Ruoqiang, Xinjiang (name not yet published)",若羌送端换流站（名称未公布）,CN,cn-xinjiang-sichuan,,,
+cn-xitai,hvdc_link,Ximeng–Taizhou ±800 kV UHVDC,锡盟—泰州±800千伏特高压直流输电工程,CN,,,,
+cn-xitai-taizhou,hvdc_converter_station,Taizhou converter station,泰州换流站,CN,cn-xitai,33.1215,119.9685,osm way/622918283
+cn-xitai-ximeng,hvdc_converter_station,Ximeng converter station,锡盟换流站,CN,cn-xitai,44.2463,116.506,osm way/1562803551
+cn-yahu,hvdc_link,Yazhong–Jiangxi ±800 kV UHVDC (Yahu),雅中—江西±800千伏特高压直流输电工程（雅湖直流）,CN,,,,
+cn-yahu-poyanghu,hvdc_converter_station,Poyanghu (Nanchang) converter station,鄱阳湖换流站,CN,cn-yahu,28.344,116.6,osm way/1282501116
+cn-yahu-yazhong,hvdc_converter_station,Yazhong (Yalongjiang) converter station,雅中换流站（国家能源局可靠性报告称雅砻江换流站）,CN,cn-yahu,27.5336,101.4747,osm way/904679969
+cn-yanhuai,hvdc_link,Shanxi North–Jiangsu ±800 kV UHVDC (Yanmenguan/Jinbei–Huai'an),山西晋北—江苏南京±800千伏特高压直流输电工程（晋北—江苏直流 / 雁淮直流，雁门关（晋北）—淮安）,CN,,,,
+cn-yanhuai-huaian,hvdc_converter_station,Huai'an (Nanjing) converter station,淮安换流站（环评名称：南京换流站）,CN,cn-yanhuai,32.7614,118.5918,osm way/705221215
+cn-yanhuai-jinbei,hvdc_converter_station,Jinbei (Yanmenguan) converter station,晋北换流站（雁门关换流站）,CN,cn-yanhuai,39.6604,112.4637,osm way/712308332
+cn-yihua,hvdc_link,Three Gorges–Shanghai HVDC (Yidu–Huaxin),宜都—华新±500千伏直流输电工程（宜华直流，三沪直流）,CN,,,,
+cn-yihua-huaxin,hvdc_converter_station,Huaxin converter station,华新换流站,CN,cn-yihua,31.2372,121.187,osm way/106027249
+cn-yihua-yidu,hvdc_converter_station,Yidu converter station,宜都换流站,CN,cn-yihua,30.5296,111.3766,osm way/368940579
+cn-yindong,hvdc_link,Ningdong–Shandong ±660 kV HVDC (Yinchuan East–Jiaodong),宁东—山东±660千伏直流输电示范工程（银东直流，银川东—胶东）,CN,,,,
+cn-yindong-jiaodong,hvdc_converter_station,Jiaodong converter station,胶东换流站,CN,cn-yindong,36.3116,119.8815,osm way/312583866
+cn-yindong-yinchuandong,hvdc_converter_station,Yinchuan East converter station,银川东换流站（2019年报告称银东换流站）,CN,cn-yindong,38.1177,106.5167,osm way/1553476109
+cn-yongfu,hvdc_link,"Yongren–Funing HVDC (Yunnan–Guangxi, Yong-Fu)",±500千伏永富直流,CN,,,,
+cn-yongfu-funing,hvdc_converter_station,Funing converter station,富宁换流站,CN,cn-yongfu,23.5381,105.526,osm way/914896496
+cn-yongfu-yongren,hvdc_converter_station,Yongren converter station,永仁换流站,CN,cn-yongfu,26.0592,101.5672,osm way/897606927
+cn-youchui,hvdc_link,"Yangzhou–Zhenjiang ±200 kV DC link (Youchui DC, AC-to-DC conversion of the Wufengshan Yangtze crossing)",扬州—镇江±200千伏直流输电工程（扬镇直流；游圌直流输电系统）,CN,,,,
+cn-youchui-jindong,hvdc_converter_station,"Jindong converter station (Dagang new district, Zhenjiang), south end",金东换流站（系统名“游圌”暗示现名或为圌山换流站，未核实）,CN,cn-youchui,,,
+cn-youchui-shaoyou,hvdc_converter_station,"Shaoyou ±200 kV converter station (Gaoyou, Yangzhou), north end",少游换流站,CN,cn-youchui,,,
+cn-yu-e-shizhou-btb,back_to_back_station,Shizhou VSC back-to-back converter station (Chongqing–Hubei south channel),施州柔性直流背靠背换流站（渝鄂直流南通道）,CN,,29.7043,109.0753,osm way/991719596
+cn-yu-e-yichang-btb,back_to_back_station,Yichang VSC back-to-back converter station (Chongqing–Hubei north channel),宜昌柔性直流背靠背换流站（渝鄂直流北通道）,CN,,30.7835,111.5247,osm way/784185145
+cn-yuezhong-btb,back_to_back_station,"Yuezhong back-to-back converter station (Greater Bay Area DC back-to-back, Guangzhou project; ties the Pearl River Delta north-west and north-east zones)",粤中背靠背换流站（大湾区直流背靠背广州工程）,CN,,23.1722,113.6044,osm way/1428278662
+cn-yungui,hvdc_link,Yunnan–Guizhou interconnection HVDC (Luquan–Gaopo section of the Lu-Gao-Zhao three-terminal system),云贵互联通道工程（禄劝～高坡±500千伏直流）,CN,,,,
+cn-yungui-gaopo,hvdc_converter_station,"Gaopo converter station (shared with cn-gaozhao; DC high-speed switches added, no new converter)",高坡换流站,CN,cn-yungui,26.2737,105.806,osm way/152112054
+cn-yungui-luquan,hvdc_converter_station,Luquan converter station,禄劝换流站,CN,cn-yungui,25.8944,102.5991,osm way/1003036912
+cn-yuqian-btb,back_to_back_station,"Chongqing–Guizhou (Yu-Qian) VSC back-to-back converter station, Qijiang",渝黔背靠背换流站（重庆綦江）,CN,,,,
+cn-zangdongnan-gba,hvdc_link,Southeast Tibet–Guangdong-Hong Kong-Macao Greater Bay Area ±800 kV four-terminal VSC UHVDC,藏东南至粤港澳大湾区±800千伏特高压直流输电工程（藏粤直流）,CN,,,,
+cn-zangdongnan-gba-changdu,hvdc_converter_station,Changdu ±800 kV VSC converter station (sending end),昌都换流站,CN,cn-zangdongnan-gba,,,
+cn-zangdongnan-gba-chayu,hvdc_converter_station,"Chayu ±800 kV VSC converter station (sending end, intermediate)",察隅换流站,CN,cn-zangdongnan-gba,,,
+cn-zangdongnan-gba-xiaojing,hvdc_converter_station,"Xiaojing ±800 kV VSC converter station (receiving end, Guangzhou)",小迳换流站,CN,cn-zangdongnan-gba,,,
+cn-zangdongnan-gba-zhongbu,hvdc_converter_station,"Zhongbu ±800 kV VSC converter station (receiving end, Shenzhen)",中部换流站,CN,cn-zangdongnan-gba,,,
+cn-zhangbei-vsc,hvdc_link,Zhangbei Renewable Energy VSC DC Grid Demonstration Project,张北可再生能源柔性直流电网试验示范工程,CN,,,,
+cn-zhangbei-vsc-fukang,hvdc_converter_station,Fengning (Fukang) converter station,阜康换流站 (丰宁换流站),CN,cn-zhangbei-vsc,41.4711,116.6138,osm way/1296139637
+cn-zhangbei-vsc-kangbanuoer,hvdc_converter_station,Kangbao (Kangbanuoer) converter station,康巴诺尔换流站 (康保换流站),CN,cn-zhangbei-vsc,41.7301,114.3059,osm way/799007659
+cn-zhangbei-vsc-yanqing,hvdc_converter_station,Beijing (Yanqing) converter station,延庆换流站 (北京换流站),CN,cn-zhangbei-vsc,40.3349,115.9232,osm way/1296139356
+cn-zhangbei-vsc-zhongdu,hvdc_converter_station,Zhangbei (Zhongdu) converter station,中都换流站 (张北换流站),CN,cn-zhangbei-vsc,41.3236,114.4998,osm way/860686166
+cn-zhaoyi,hvdc_link,Shanghaimiao–Shandong ±800 kV UHVDC (Zhaoyi),上海庙—山东±800千伏特高压直流输电工程（昭沂直流）,CN,,,,
+cn-zhaoyi-yikezhao,hvdc_converter_station,Yikezhao converter station,伊克昭换流站,CN,cn-zhaoyi,38.7798,106.8691,osm way/1557803327
+cn-zhaoyi-yinan,hvdc_converter_station,Yinan (Linyi) converter station,沂南换流站,CN,cn-zhaoyi,35.5523,118.6195,osm way/573553216
+cn-zhoushan-vsc,hvdc_link,Zhoushan five-terminal VSC-HVDC,舟山±200千伏五端柔性直流输电科技示范工程,CN,,,,
+cn-zhoushan-vsc-daishan,hvdc_converter_station,Daishan converter station,岱山换流站 (舟岱换流站),CN,cn-zhoushan-vsc,,,
+cn-zhoushan-vsc-dinghai,hvdc_converter_station,Dinghai converter station,定海换流站 (舟定换流站),CN,cn-zhoushan-vsc,,,
+cn-zhoushan-vsc-qushan,hvdc_converter_station,Qushan converter station,衢山换流站 (舟衢换流站),CN,cn-zhoushan-vsc,,,
+cn-zhoushan-vsc-sijiao,hvdc_converter_station,Sijiao converter station,泗礁换流站 (舟泗换流站),CN,cn-zhoushan-vsc,,,
+cn-zhoushan-vsc-yangshan,hvdc_converter_station,Yangshan converter station,洋山换流站 (舟洋换流站),CN,cn-zhoushan-vsc,,,
+de-a-nord,hvdc_link,"A-Nord (DC1, Emden/Ost – Osterath)","A-Nord (Vorhaben Nr. 1 BBPlG, DC1)",DE,,,,
+de-a-nord-emden-ost,hvdc_converter_station,Emden-Petkum converter station (A-Nord),Konverterstation Petkum (Emden/Ost),DE,de-a-nord,53.357192,7.263384,osm way/51497604
+de-a-nord-osterath,hvdc_converter_station,Meerbusch-Osterath converter station (A-Nord terminal; same physical converter as de-ultranet-osterath),Konverter Meerbusch-Osterath,DE,de-a-nord,51.254918,6.632334,osm way/120304092
+de-alegro-oberzier,hvdc_converter_station,Oberzier converter station (ALEGrO),ALEGrO-Konverterstation Oberzier,DE,be-de-alegro,50.87162,6.452905,osm way/870598506
+de-baltic-cable-herrenwyk,hvdc_converter_station,Baltic Cable converter station Herrenwyk,,DE,de-se-baltic-cable,53.896138,10.802431,osm way/275466323
+de-balwin1,hvdc_link,BalWin1,,DE,,,,
+de-balwin1-wehrendorf,hvdc_converter_station,BalWin1 converter station Wehrendorf,,DE,de-balwin1,52.345779,8.307958,"osm way/33411203 (Wehrendorf grid connection substation; converter under construction not mapped, approximate)"
+de-balwin2,hvdc_link,BalWin2,,DE,,,,
+de-balwin2-westerkappeln,hvdc_converter_station,BalWin2 converter station Westerkappeln,,DE,de-balwin2,52.277748,7.890197,"osm way/114319248 (Station Westerkappeln grid connection substation; converter not identified in OSM, approximate)"
+de-balwin3,hvdc_link,BalWin3,,DE,,,,
+de-balwin4,hvdc_link,BalWin4,,DE,,,,
+de-balwin4-unterweser,hvdc_converter_station,BalWin4 converter station Unterweser,,DE,de-balwin4,53.428767,8.474639,"osm way/32076853 (Unterweser grid connection substation; converter under construction not mapped, approximate)"
+de-balwin5,hvdc_link,BalWin5,,DE,,,,
+de-borwin1,hvdc_link,BorWin1,,DE,,,,
+de-borwin1-borwin-alpha,hvdc_converter_station,BorWin alpha offshore converter platform,,DE,de-borwin1,54.35417,6.025008,osm node/1801025870
+de-borwin1-diele,hvdc_converter_station,BorWin1 converter station Diele,HGÜ BorWin1 - Stromrichterhalle Diele,DE,de-borwin1,53.125249,7.309344,osm way/142321593
+de-borwin2,hvdc_link,BorWin2,,DE,,,,
+de-borwin2-borwin-beta,hvdc_converter_station,BorWin beta offshore converter platform,,DE,de-borwin2,54.354933,6.025033,osm node/2136693974
+de-borwin2-diele,hvdc_converter_station,BorWin2 converter station Diele,HGÜ BorWin2 - Stromrichterhalle Diele,DE,de-borwin2,53.125138,7.307895,osm way/191616807
+de-borwin3,hvdc_link,BorWin3,,DE,,,,
+de-borwin3-borwin-gamma,hvdc_converter_station,BorWin gamma offshore converter platform,,DE,de-borwin3,54.388088,6.381516,osm node/5398346954
+de-borwin3-emden-ost,hvdc_converter_station,BorWin3 converter station Emden/Ost,BorWin 3 HVDC Konverter,DE,de-borwin3,53.356029,7.245232,osm node/7050321044
+de-borwin4,hvdc_link,BorWin4,,DE,,,,
+de-borwin4-hanekenfaehr,hvdc_converter_station,BorWin4 converter station Hanekenfähr (Lingen),,DE,de-borwin4,52.475631,7.307947,"osm way/61918154 (Hanekenfähr grid connection substation; converter under construction not mapped, approximate)"
+de-borwin5,hvdc_link,BorWin5,,DE,,,,
+de-borwin5-borwin-epsilon,hvdc_converter_station,BorWin epsilon offshore converter platform,,DE,de-borwin5,54.367955,6.18711,osm node/11902144543
+de-borwin5-garrel-ost,hvdc_converter_station,BorWin5 converter station Garrel/Ost,Konverterstation Garrel/Ost,DE,de-borwin5,52.947185,8.0773,osm way/1180435535
+de-borwin6,hvdc_link,BorWin6,,DE,,,,
+de-borwin6-buettel,hvdc_converter_station,BorWin6 converter station Büttel,,DE,de-borwin6,53.916002,9.235273,"osm way/136034396 (Umspannwerk Büttel; BorWin6 converter under construction not mapped, approximate)"
+de-dk-bornholm-energy-island,hvdc_link,Bornholm Energy Island interconnector Bornholm–Germany,,DE;DK,,,,
+de-dk-kontek,hvdc_link,Kontek,,DE;DK,,,,
+de-dolwin1,hvdc_link,DolWin1,,DE,,,,
+de-dolwin1-doerpen-west,hvdc_converter_station,DolWin1 converter station Dörpen/West,HGÜ DolWin1 - Stromrichterhalle,DE,de-dolwin1,52.982539,7.257196,osm way/193608987
+de-dolwin1-dolwin-alpha,hvdc_converter_station,DolWin alpha offshore converter platform,,DE,de-dolwin1,53.996819,6.420597,osm node/1979140842
+de-dolwin2,hvdc_link,DolWin2,,DE,,,,
+de-dolwin2-doerpen-west,hvdc_converter_station,DolWin2 converter station Dörpen/West,HGÜ DolWin2 - Stromrichterhalle,DE,de-dolwin2,52.982705,7.25562,osm way/559705231
+de-dolwin2-dolwin-beta,hvdc_converter_station,DolWin beta offshore converter platform,,DE,de-dolwin2,53.978503,6.923271,osm node/3033682394
+de-dolwin3,hvdc_link,DolWin3,,DE,,,,
+de-dolwin3-doerpen-west,hvdc_converter_station,DolWin3 converter station Dörpen/West,HGÜ DolWin3 - Stromrichterhalle,DE,de-dolwin3,52.982965,7.253594,osm way/559705229
+de-dolwin3-dolwin-gamma,hvdc_converter_station,DolWin gamma offshore converter platform,,DE,de-dolwin3,53.995687,6.420651,osm node/5398346805
+de-dolwin4,hvdc_link,DolWin4,,DE,,,,
+de-dolwin4-hanekenfaehr,hvdc_converter_station,DolWin4 converter station Hanekenfähr (Lingen),,DE,de-dolwin4,52.475631,7.307947,"osm way/61918154 (Hanekenfähr grid connection substation; converter under construction not mapped, approximate)"
+de-dolwin5,hvdc_link,DolWin5,,DE,,,,
+de-dolwin5-dolwin-epsilon,hvdc_converter_station,DolWin epsilon offshore converter platform,,DE,de-dolwin5,54.06787,6.171884,osm node/11808136034
+de-dolwin5-emden-ost,hvdc_converter_station,DolWin5 converter station Emden/Ost,DolWin 5 HVDC Konverter,DE,de-dolwin5,53.354487,7.241356,osm node/10610398571
+de-dolwin6,hvdc_link,DolWin6,,DE,,,,
+de-dolwin6-dolwin-kappa,hvdc_converter_station,DolWin kappa offshore converter platform,,DE,de-dolwin6,53.978225,6.920593,osm node/5398417100
+de-dolwin6-emden-ost,hvdc_converter_station,DolWin6 converter station Emden/Ost,DolWin 6 HVDC Konverter,DE,de-dolwin6,53.356676,7.246843,osm node/9960837543
+de-etzenricht-b2b,back_to_back_station,Etzenricht HVDC back-to-back station (GKK Etzenricht),Gleichstromkurzkupplung (GKK) Etzenricht,DE;CZ,,49.631035,12.114421,osm way/29084374
+de-gb-neuconnect,hvdc_link,NeuConnect,,DE;GB,,,,
+de-helwin1,hvdc_link,HelWin1,,DE,,,,
+de-helwin1-buettel,hvdc_converter_station,HelWin1 converter station Büttel,HelWin 1 HVDC Umspannwerk Büttel,DE,de-helwin1,53.917549,9.23703,osm way/303655905
+de-helwin1-helwin-alpha,hvdc_converter_station,HelWin alpha offshore converter platform,,DE,de-helwin1,54.452117,7.739537,osm node/3474740552
+de-helwin2,hvdc_link,HelWin2,,DE,,,,
+de-helwin2-buettel,hvdc_converter_station,HelWin2 converter station Büttel,HelWin 2 HVDC Umspannwerk Büttel,DE,de-helwin2,53.917397,9.233529,osm way/914793840
+de-helwin2-helwin-beta,hvdc_converter_station,HelWin beta offshore converter platform,,DE,de-helwin2,54.453689,7.739604,osm node/2896179847
+de-kontek-bentwisch,hvdc_converter_station,Kontek converter station Bentwisch,HGÜ Kontek Stromrichterhalle Bentwisch,DE,de-dk-kontek,54.100972,12.216956,osm way/142321183
+de-korridor-b-dc21b,hvdc_link,Korridor B DC21b (Wilhelmshaven/Landkreis Friesland – Lippetal/Welver/Hamm),"Korridor B, Vorhaben Nr. 49 BBPlG (DC21b)",DE,,,,
+de-korridor-b-dc25,hvdc_link,Korridor B DC25 (Heide/West – Polsum),"Korridor B, Vorhaben Nr. 48 BBPlG (DC25)",DE,,,,
+de-kriegers-flak-cgs-b2b,back_to_back_station,Kriegers Flak Combined Grid Solution back-to-back converter Bentwisch,Bentwisch HGÜ Kurzkupplung,DE;DK,,54.101222,12.215628,osm way/712690614
+de-lanwin1,hvdc_link,LanWin1,,DE,,,,
+de-lanwin1-unterweser,hvdc_converter_station,LanWin1 converter station Unterweser,,DE,de-lanwin1,53.428767,8.474639,"osm way/32076853 (Unterweser grid connection substation; converter under construction not mapped, approximate)"
+de-lanwin2,hvdc_link,LanWin2,,DE,,,,
+de-lanwin3,hvdc_link,LanWin3,,DE,,,,
+de-lanwin4,hvdc_link,LanWin4,,DE,,,,
+de-lanwin5,hvdc_link,LanWin5,,DE,,,,
+de-lanwin5-grossenmeer,hvdc_converter_station,LanWin5 converter station Großenmeer,,DE,de-lanwin5,53.261812,8.339128,"osm way/1517567790 (Großenmeer grid connection substation; converter not mapped, approximate)"
+de-neuconnect-fedderwarden,hvdc_converter_station,Fedderwarden Converter Station (NeuConnect),Konverterstation Fedderwarden,DE,de-gb-neuconnect,53.558236,8.071684,osm way/31024391
+de-no-nordlink,hvdc_link,NordLink,,DE;NO,,,,
+de-nordlink-wilster,hvdc_converter_station,NordLink converter station Wilster,,DE,de-no-nordlink,53.919203,9.344336,osm way/525964617
+de-nordostlink-dc31,hvdc_link,NordOstLink DC31 (Hochwöhrden – Mühlenbeck),"NordOstLink (Vorhaben Nr. 81 BBPlG, DC31)",DE,,,,
+de-nordostlink-dc32,hvdc_link,NordOstLink DC32 (Suchraum Pöschendorf – Mühlenbeck),"NordOstLink (Vorhaben Nr. 81a BBPlG, DC32)",DE,,,,
+de-ostwind4,hvdc_link,Ostwind 4,,DE,,,,
+de-ostwind4-stilow,hvdc_converter_station,Ostwind 4 converter station Stilow,,DE,de-ostwind4,54.094566,13.584034,"osm way/1530564245 (Umspannwerk Stilow, under construction, voltage 525000;380000;220000; converter not mapped separately)"
+de-rhein-main-link-dc34,hvdc_link,Rhein-Main-Link DC34 (Großenmeer – Bürstadt),"Rhein-Main-Link (Vorhaben Nr. 82 BBPlG, DC34)",DE,,,,
+de-rhein-main-link-dc35,hvdc_link,Rhein-Main-Link DC35 (Großenmeer – Marxheim/Hofheim am Taunus),"Rhein-Main-Link (Vorhaben Nr. 82a BBPlG, DC35)",DE,,,,
+de-se-baltic-cable,hvdc_link,Baltic Cable,,DE;SE,,,,
+de-suedlink-dc3,hvdc_link,SuedLink DC3 (Brunsbüttel – Großgartach/Leingarten),"SuedLink (Vorhaben Nr. 3 BBPlG, DC3)",DE,,,,
+de-suedlink-dc3-brunsbuettel,hvdc_converter_station,Brunsbüttel converter station (SuedLink DC3),SuedLink Konverter Brunsbüttel,DE,de-suedlink-dc3,53.896277,9.196467,osm way/1219969422
+de-suedlink-dc3-leingarten,hvdc_converter_station,Leingarten/Großgartach converter station (SuedLink DC3),SuedLink Konverter Leingarten,DE,de-suedlink-dc3,49.143957,9.152402,osm way/1327333165
+de-suedlink-dc4,hvdc_link,SuedLink DC4 (Wilster – Bergrheinfeld/West),"SuedLink (Vorhaben Nr. 4 BBPlG, DC4)",DE,,,,
+de-suedlink-dc4-bergrheinfeld-west,hvdc_converter_station,Bergrheinfeld/West converter station (SuedLink DC4),Konverterstation Bergrheinfeld/West,DE,de-suedlink-dc4,49.988951,10.149198,osm way/1443360811
+de-suedlink-dc4-wilster,hvdc_converter_station,Wilster/West converter station (SuedLink DC4),SuedLink Konverter Wilster/West,DE,de-suedlink-dc4,53.921698,9.343431,osm way/1565840573
+de-suedostlink,hvdc_link,SuedOstLink DC5 (Wolmirstedt – Isar),"SuedOstLink (Vorhaben Nr. 5 BBPlG, DC5)",DE,,,,
+de-suedostlink-isar,hvdc_converter_station,Isar converter station (SuedOstLink DC5),Konverterstation Isar,DE,de-suedostlink,48.618493,12.299155,osm way/1419915870
+de-suedostlink-plus,hvdc_link,SuedOstLink+ DC20 (Mühlenbeck/Klein Rogahn – Isar),"SuedOstLink+ (Vorhaben Nr. 5a BBPlG, DC20)",DE,,,,
+de-suedostlink-wolmirstedt,hvdc_converter_station,Wolmirstedt converter station (SuedOstLink DC5),Stromrichter (Konverter) Wolmirstedt,DE,de-suedostlink,52.268729,11.633275,osm way/1295839570
+de-suedwestlink-dc42,hvdc_link,SuedWestLink DC42 (Sahms/Nord – Jettingen),SuedWestLink (DC42),DE,,,,
+de-suedwestlink-dc42plus,hvdc_link,SuedWestLink DC42plus (Sahms/Nord – Suchraum Markt Triefenstein),SuedWestLink (DC42plus),DE,,,,
+de-sylwin1,hvdc_link,SylWin1,,DE,,,,
+de-sylwin1-buettel,hvdc_converter_station,SylWin1 converter station Büttel,SylWin 1 HVDC Umspannwerk Büttel,DE,de-sylwin1,53.917655,9.235308,osm way/303655900
+de-sylwin1-sylwin-alpha,hvdc_converter_station,SylWin alpha offshore converter platform,,DE,de-sylwin1,55.0627,7.24095,osm node/2324245219
+de-ultranet,hvdc_link,"Ultranet (DC2, Osterath – Philippsburg)","Ultranet (Vorhaben Nr. 2 BBPlG, DC2)",DE,,,,
+de-ultranet-osterath,hvdc_converter_station,Meerbusch-Osterath converter station (Ultranet / A-Nord),Konverter Meerbusch-Osterath,DE,de-ultranet,51.254918,6.632334,osm way/120304092
+de-ultranet-philippsburg,hvdc_converter_station,Philippsburg converter station (Ultranet),Gleichstrom-Umspannwerk (Konverter) Philippsburg,DE,de-ultranet,49.254979,8.439587,osm way/691662101
+dk-bornholm-zealand-link,hvdc_link,Bornholm Energy Island Zealand Link (Bornholm–Zealand),,DK,,,,
+dk-cobracable-endrup,hvdc_converter_station,COBRAcable converter station Endrup,,DK,dk-nl-cobracable,55.530332,8.703753,osm way/539208837
+dk-gb-viking-link,hvdc_link,Viking Link,,DK;GB,,,,
+dk-kontek-bjaeverskov,hvdc_converter_station,Kontek converter station Bjæverskov,,DK,de-dk-kontek,55.450304,12.007611,osm way/142321228
+dk-konti-skan-vester-hassing,hvdc_converter_station,Konti-Skan converter station Vester Hassing,Jævnstrømsstation Vester Hassing,DK,dk-se-konti-skan,57.063017,10.089571,osm way/98216482
+dk-nl-cobracable,hvdc_link,COBRAcable,,DK;NL,,,,
+dk-no-skagerrak,hvdc_link,Skagerrak,,DK;NO,,,,
+dk-se-konti-skan,hvdc_link,Konti-Skan,,DK;SE,,,,
+dk-skagerrak-tjele,hvdc_converter_station,Skagerrak converter station Tjele,Jævnstrømsstation Tjele,DK,dk-no-skagerrak,56.477894,9.567373,osm way/330079127
+dk-storebaelt,hvdc_link,Great Belt Power Link (Storebælt HVDC),Storebæltsforbindelsen,DK,,,,
+dk-storebaelt-fraugde,hvdc_converter_station,Storebælt converter station Fraugde,,DK,dk-storebaelt,55.366879,10.506826,osm way/207775097
+dk-storebaelt-herslev,hvdc_converter_station,Storebælt converter station Herslev,Omformerstation Herslev,DK,dk-storebaelt,55.531364,11.316979,osm way/177555807
+dk-viking-link-revsing,hvdc_converter_station,Revsing Converter Station (Viking Link),Viking Link omformerstation Revsing,DK,dk-gb-viking-link,55.505082,9.167982,osm way/1101832649
+ee-estlink-1-harku,hvdc_converter_station,Harku HVDC converter station,Harku alajaam,EE,ee-fi-estlink-1,59.384887,24.559867,osm way/1262324052
+ee-estlink-2-pussi,hvdc_converter_station,Püssi HVDC converter station,Püssi alajaam,EE,ee-fi-estlink-2,59.370756,27.068204,osm way/1265060116
+ee-fi-estlink-1,hvdc_link,EstLink 1,,EE;FI,,,,
+ee-fi-estlink-2,hvdc_link,EstLink 2,,EE;FI,,,,
+ee-fi-estlink-3,hvdc_link,EstLink 3,,EE;FI,,,,
+eg-gr-gregy,hvdc_link,GREGY Interconnector (Egypt–Greece),Διασύνδεση Ελλάδας–Αιγύπτου GREGY,EG;GR,,,,
+eg-saudi-egypt-badr,hvdc_converter_station,Badr HVDC converter station,,EG,sa-saudi-egypt,30.106931,31.8079539,osm way/502109027 center
+es-biscay-gulf-gatika,hvdc_converter_station,Gatika converter station,Estación conversora de Gatika,ES,es-fr-biscay-gulf,43.350797,-2.877267,osm way/1317907227
+es-fr-biscay-gulf,hvdc_link,Biscay Gulf interconnection (Gatika–Cubnezais),Interconexión eléctrica por el Golfo de Bizkaia / Interconnexion électrique du golfe de Gascogne,ES;FR,,,,
+es-fr-inelfe,hvdc_link,INELFE France–Spain interconnection (Baixas–Santa Llogaia),Interconexión eléctrica España-Francia Santa Llogaia–Baixas,ES;FR,,,,
+es-inelfe-santa-llogaia,hvdc_converter_station,Santa Llogaia converter station,Estación conversora de Santa Llogaia,ES,es-fr-inelfe,42.230386,2.944252,osm way/256334221
+es-peninsula-baleares-2,hvdc_link,Second mainland–Balearic Islands link (Fadrell–Sant Martí),Segundo enlace Península-Baleares,ES,,,,
+es-peninsula-baleares-2-sant-marti,hvdc_converter_station,"Sant Martí converter station (planned, second mainland–Balearic link)",Estación conversora de Sant Martí,ES,es-peninsula-baleares-2,39.813079,3.0944,"osm way/1396838755 (existing Sant Martí 220/66 kV substation; REE places the planned converter in the adjacent Na Lloreta area, very close to it)"
+es-romulo,hvdc_link,Rómulo mainland–Balearic Islands link (Morvedre–Santa Ponsa),"Proyecto Rómulo, enlace Península-Baleares",ES,,,,
+es-romulo-morvedre,hvdc_converter_station,Morvedre converter station,Estación conversora de Morvedre,ES,es-romulo,39.641099,-0.235417,osm way/156435509
+es-romulo-santa-ponsa,hvdc_converter_station,Santa Ponsa converter station,Estación conversora de Santa Ponsa,ES,es-romulo,39.533903,2.506371,osm way/131323212
+et-ethiopia-kenya,hvdc_link,"Ethiopia–Kenya HVDC interconnector (Eastern Electricity Highway, Wolayta Sodo–Suswa)",,ET;KE,,,,
+et-ethiopia-kenya-wolayta-sodo,hvdc_converter_station,Wolayta Sodo Converter Station,,ET,et-ethiopia-kenya,6.9074259,37.7219329,osm way/569627610 center
+fi-estlink-1-espoo,hvdc_converter_station,Espoo HVDC converter station,Espoon tasavirta-asema,FI,ee-fi-estlink-1,60.203936,24.551647,osm way/55604112
+fi-estlink-2-anttila,hvdc_converter_station,Anttila HVDC converter station,Anttilan sähköasema,FI,ee-fi-estlink-2,60.376692,25.367373,osm way/188779258
+fi-fenno-skan-1-rauma,hvdc_converter_station,Rauma HVDC converter station (Fenno-Skan 1),Rauman suuntaaja-asema,FI,fi-se-fenno-skan-1,61.152016,21.62616,osm way/1275744419
+fi-fenno-skan-2-rauma,hvdc_converter_station,Rauma HVDC converter station (Fenno-Skan 2),Rauman suuntaaja-asema,FI,fi-se-fenno-skan-2,61.152016,21.62616,osm way/1275744419
+fi-se-fenno-skan-1,hvdc_link,Fenno-Skan 1,,FI;SE,,,,
+fi-se-fenno-skan-2,hvdc_link,Fenno-Skan 2,,FI;SE,,,,
+fi-se-fenno-skan-3,hvdc_link,Fenno-Skan 3,,FI;SE,,,,
+fr-biscay-gulf-cubnezais,hvdc_converter_station,Cubnezais converter station,Station de conversion de Cubnezais,FR,es-fr-biscay-gulf,45.07221,-0.437098,osm way/1317906481
+fr-celtic-la-martyre,hvdc_converter_station,"Ar Merzher converter station, La Martyre (Celtic Interconnector)",Station de conversion Ar Merzher,FR,fr-ie-celtic,48.44313,-4.197365,osm way/1198787070
+fr-centre-manche-1,hvdc_link,Centre Manche 1 offshore wind HVDC connection (Raccordement CM1),Raccordement du parc éolien en mer Centre-Manche 1,FR,,,,
+fr-centre-manche-2,hvdc_link,Centre Manche 2 offshore wind HVDC connection (Raccordement CM2),Raccordement du parc éolien en mer Centre-Manche 2,FR,,,,
+fr-eleclink-peuplingues,hvdc_converter_station,Peuplingues Converter Station (ElecLink),Station de conversion de Peuplingues,FR,fr-gb-eleclink,50.920293,1.780094,osm way/775577826
+fr-gb-cross-channel-1961,hvdc_link,Cross-Channel HVDC link of 1961 (IFA 160),,FR;GB,,,,
+fr-gb-eleclink,hvdc_link,ElecLink,,FR;GB,,,,
+fr-gb-ifa,hvdc_link,"IFA (Interconnexion France-Angleterre, IFA 2000)",Interconnexion France-Angleterre,FR;GB,,,,
+fr-gb-ifa2,hvdc_link,IFA2 (Interconnexion France-Angleterre 2),Interconnexion France-Angleterre 2,FR;GB,,,,
+fr-ie-celtic,hvdc_link,Celtic Interconnector,,FR;IE,,,,
+fr-ifa-les-mandarins,hvdc_converter_station,Les Mandarins Converter Station,Station de conversion des Mandarins,FR,fr-gb-ifa,50.90344,1.78202,osm way/1271288346
+fr-ifa2-tourbe,hvdc_converter_station,Tourbe Converter Station (IFA2),Station de conversion de Tourbe,FR,fr-gb-ifa2,49.110782,-0.262175,osm way/753113423
+fr-inelfe-baixas,hvdc_converter_station,Baixas converter station,Station de conversion de Baixas,FR,es-fr-inelfe,42.730931,2.801674,osm way/312728271
+fr-it-sacoi,hvdc_link,"SACOI (Sardinia–Corsica–Italy HVDC link, SACOI 1 and SACOI 2)",SA.CO.I. (Sardegna–Corsica–Italia),FR;IT,,,,
+fr-it-sacoi-3,hvdc_link,SACOI 3 (Sardinia–Corsica–Italy HVDC renewal),SA.CO.I. 3 (Sardegna–Corsica–Italia),FR;IT,,,,
+fr-it-savoie-piemont,hvdc_link,Savoie–Piémont France–Italy interconnection (Grande-Île–Piossasco),Interconnexion Savoie-Piémont / Collegamento Piemonte-Savoia,FR;IT,,,,
+fr-sacoi-3-lucciana,hvdc_converter_station,SACOI 3 Lucciana converter station,Station de conversion SACOI 3 de Lucciana,FR,fr-it-sacoi-3,42.528485,9.450319,osm way/136594238 (approximate: existing SACOI Lucciana converter site; new SACOI 3 station not yet mapped in OSM)
+fr-sacoi-lucciana,hvdc_converter_station,SACOI Lucciana converter station (Corsica tap),Station de conversion SACOI de Lucciana,FR,fr-it-sacoi,42.528485,9.450319,osm way/136594238
+fr-savoie-piemont-grande-ile,hvdc_converter_station,Grande-Île converter station (Savoie–Piémont),Station de conversion de Grande-Île (Sainte-Hélène-du-Lac),FR,fr-it-savoie-piemont,45.47047,6.030708,osm way/508026463
+gb-britned-isle-of-grain,hvdc_converter_station,Isle of Grain Converter Station (BritNed),,GB,gb-nl-britned,51.440498,0.716158,osm way/109189896
+gb-caithness-moray,hvdc_link,Caithness–Moray HVDC Link,,GB,,,,
+gb-caithness-moray-blackhillock,hvdc_converter_station,Blackhillock HVDC converter station,,GB,gb-caithness-moray,57.521254,-2.949051,osm way/954684494
+gb-caithness-moray-spittal,hvdc_converter_station,Spittal HVDC converter station,,GB,gb-caithness-moray,58.480217,-3.452186,osm way/1452967385
+gb-dogger-bank-a,hvdc_link,Dogger Bank A HVDC transmission link,,GB,,,,
+gb-dogger-bank-a-creyke-beck,hvdc_converter_station,"Dogger Bank A onshore converter station (near Creyke Beck, Cottingham)",,GB,gb-dogger-bank-a,53.811015,-0.420804,osm way/1056288324
+gb-dogger-bank-a-offshore,hvdc_converter_station,Dogger Bank A offshore converter platform,,GB,gb-dogger-bank-a,54.7833,1.86005,osm node/9865543982
+gb-dogger-bank-b,hvdc_link,Dogger Bank B HVDC transmission link,,GB,,,,
+gb-dogger-bank-b-creyke-beck,hvdc_converter_station,"Dogger Bank B onshore converter station (near Creyke Beck, Cottingham)",,GB,gb-dogger-bank-b,53.811272,-0.422438,osm way/1417956644
+gb-dogger-bank-b-offshore,hvdc_converter_station,Dogger Bank B offshore converter platform,,GB,gb-dogger-bank-b,54.984629,1.653429,osm way/1388966622
+gb-dogger-bank-c,hvdc_link,Dogger Bank C HVDC transmission link,,GB,,,,
+gb-dogger-bank-c-offshore,hvdc_converter_station,Dogger Bank C offshore converter platform,,GB,gb-dogger-bank-c,55.022236,2.710945,osm way/1388998370
+gb-dogger-bank-c-teesside,hvdc_converter_station,"Dogger Bank C onshore converter station (Teesside, near Lazenby)",,GB,gb-dogger-bank-c,54.575088,-1.110624,osm way/1418322724
+gb-east-west-shotton,hvdc_converter_station,Shotton converter station,,GB,gb-ie-east-west,53.236554,-3.05069,osm way/288178303
+gb-eastern-green-link-1,hvdc_link,Eastern Green Link 1,,GB,,,,
+gb-eastern-green-link-1-hawthorn-pit,hvdc_converter_station,Hawthorn Pit HVDC converter station (Eastern Green Link 1),,GB,gb-eastern-green-link-1,54.803836,-1.386927,osm way/1190226779 (construction site area named Murton Converter Station)
+gb-eastern-green-link-1-torness,hvdc_converter_station,Torness HVDC converter station (Eastern Green Link 1),,GB,gb-eastern-green-link-1,55.974066,-2.45939,osm way/1321864305 (construction site area named Eastern Green Link 1 Converter Station)
+gb-eastern-green-link-2,hvdc_link,Eastern Green Link 2,,GB,,,,
+gb-eastern-green-link-2-peterhead,hvdc_converter_station,Peterhead HVDC converter station (Eastern Green Link 2),,GB,gb-eastern-green-link-2,57.47942,-1.808153,osm way/1389530222 (construction site area named Peterhead Converter Station)
+gb-eastern-green-link-2-wren-hall,hvdc_converter_station,"Wren Hall HVDC converter station, Drax (Eastern Green Link 2)",,GB,gb-eastern-green-link-2,53.736671,-0.985943,osm way/1331736735 (construction site area named Wren Hall Converter Station)
+gb-eastern-green-link-3,hvdc_link,Eastern Green Link 3,,GB,,,,
+gb-eleclink-folkestone,hvdc_converter_station,Folkestone Converter Station (ElecLink),,GB,fr-gb-eleclink,51.098331,1.145228,osm way/699269156
+gb-greenlink-pembroke,hvdc_converter_station,Pembroke (Penfro) HVDC converter station (Greenlink),Penfro Converter Station,GB,gb-ie-greenlink,51.675263,-4.989789,osm way/1151065330
+gb-ie-east-west,hvdc_link,East–West Interconnector,,GB;IE,,,,
+gb-ie-greenlink,hvdc_link,Greenlink,,GB;IE,,,,
+gb-ifa-sellindge,hvdc_converter_station,Sellindge Converter Station,,GB,fr-gb-ifa,51.105905,0.975155,osm way/23281217
+gb-ifa2-daedalus,hvdc_converter_station,Daedalus Converter Station (IFA2),,GB,fr-gb-ifa2,50.818125,-1.194452,osm way/636630368
+gb-moyle,hvdc_link,Moyle Interconnector,,GB,,,,
+gb-moyle-auchencrosh,hvdc_converter_station,Auchencrosh converter station,,GB,gb-moyle,55.069381,-4.98173,osm way/143105417
+gb-moyle-ballycronan-more,hvdc_converter_station,Ballycronan More converter station,,GB,gb-moyle,54.842831,-5.769526,osm way/260829186
+gb-nemo-link-richborough,hvdc_converter_station,Richborough Converter Station (Nemo Link),,GB,be-gb-nemo-link,51.310036,1.346391,osm relation/10695345
+gb-neuconnect-isle-of-grain,hvdc_converter_station,Isle of Grain Converter Station (NeuConnect),,GB,de-gb-neuconnect,51.455785,0.698023,osm way/1535845971
+gb-nl-britned,hvdc_link,BritNed,,GB;NL,,,,
+gb-nl-lionlink,hvdc_link,LionLink,,GB;NL,,,,
+gb-no-north-sea-link,hvdc_link,North Sea Link (NSL),,GB;NO,,,,
+gb-north-sea-link-blyth,hvdc_converter_station,Blyth (Cambois) Converter Station (North Sea Link),,GB,gb-no-north-sea-link,55.146511,-1.540365,osm way/642490160
+gb-shetland-hvdc,hvdc_link,Shetland HVDC Link,,GB,,,,
+gb-shetland-hvdc-kergord,hvdc_converter_station,Kergord HVDC converter station,,GB,gb-shetland-hvdc,60.293767,-1.271974,osm way/975637991
+gb-sofia,hvdc_link,Sofia offshore wind farm HVDC transmission link,,GB,,,,
+gb-sofia-offshore,hvdc_converter_station,Sofia offshore converter platform,,GB,gb-sofia,54.995037,2.258563,osm way/1389043530
+gb-sofia-teesside,hvdc_converter_station,Sofia onshore converter station (Teesside),,GB,gb-sofia,54.575481,-1.108739,osm way/1158204483
+gb-viking-link-bicker-fen,hvdc_converter_station,Bicker Fen Converter Station (Viking Link),,GB,dk-gb-viking-link,52.920993,-0.2365,osm way/1078532568
+gb-western-isles-hvdc,hvdc_link,Western Isles HVDC Link (Arnish–Beauly),,GB,,,,
+gb-western-link,hvdc_link,Western HVDC Link,,GB,,,,
+gb-western-link-flintshire-bridge,hvdc_converter_station,Flintshire Bridge HVDC converter station (Western Link),,GB,gb-western-link,53.231724,-3.032979,osm way/536911263
+gb-western-link-hunterston,hvdc_converter_station,Hunterston HVDC converter station (Western Link),,GB,gb-western-link,55.71806,-4.894719,osm way/297840585
+ge-akhaltsikhe-btb,back_to_back_station,"Akhaltsikhe HVDC back-to-back converter station (Black Sea Transmission Network, Georgia–Türkiye)",,GE;TR,,41.7078631,43.1106875,osm way/408574622 center
+ge-black-sea-submarine-cable,hvdc_link,"Black Sea Submarine Cable (BSSC), Georgia–Romania HVDC link",,GE;RO,,,,
+ge-black-sea-submarine-cable-anaklia,hvdc_converter_station,"Anaklia HVDC converter station (Black Sea Submarine Cable, Georgian terminal)",,GE,ge-black-sea-submarine-cable,,,
+gr-crete-attica,hvdc_link,Crete–Attica HVDC interconnection (Ariadne),Ηλεκτρική διασύνδεση Κρήτης–Αττικής,GR,,,,
+gr-crete-attica-damasta,hvdc_converter_station,Crete–Attica Damasta converter station,Σταθμός Μετατροπής Δαμάστας,GR,gr-crete-attica,35.363751,24.936747,osm way/1489283728
+gr-crete-attica-koumoundourou,hvdc_converter_station,Crete–Attica Koumoundourou (Attica) converter station,Σταθμός Μετατροπής Κουμουνδούρου,GR,gr-crete-attica,38.034775,23.620032,osm way/1305933242
+gr-cy-great-sea-interconnector,hvdc_link,"Great Sea Interconnector, Crete–Cyprus section (PCI 2.6.2)",Ηλεκτρική διασύνδεση Ελλάδας (Κρήτη) – Κύπρου (Great Sea Interconnector),GR;CY,,,,
+gr-cy-great-sea-interconnector-crete,hvdc_converter_station,"Great Sea Interconnector converter station, Crete (expansion of Damasta converter station)",Επέκταση Σταθμού μετατροπής ΕΡ/ΣΡ Κρήτης (Δαμάστα),GR,gr-cy-great-sea-interconnector,35.3637509,24.9367466,osm way/1489283728 'Damasta Converter Station' (the existing Crete–Attica converter); ADMIE TYDP 2027-2036 places the GSI Crete converter as an expansion of this station; the expansion itself is not mapped
+gr-cy-great-sea-interconnector-kofinou,hvdc_converter_station,"Great Sea Interconnector converter station, Kofinou (Cyprus)",Σταθμός μετατροπής ΕΡ/ΣΡ Κύπρου (Κοφίνου),CY,gr-cy-great-sea-interconnector,,,
+gr-grita-arachthos,hvdc_converter_station,Arachthos converter station (Italy–Greece),Σταθμός μετατροπής Αράχθου,GR,gr-it-grita,39.183429,20.963423,osm way/140248155
+gr-it-grita,hvdc_link,"HVDC Italy–Greece (GRITA, Galatina–Arachthos)",Collegamento HVDC Italia-Grecia (GR.ITA. 1),GR;IT,,,,
+ie-celtic-ballyadam,hvdc_converter_station,Ballyadam HVDC converter station (Celtic Interconnector),,IE,fr-ie-celtic,51.9158,-8.2302,"wikidata Q122969878 (P625); OSM has only an unnamed landuse=construction area, way/762991091, about 100 m away"
+ie-east-west-woodland,hvdc_converter_station,Portan (Woodland) converter station,,IE,gb-ie-east-west,53.471216,-6.56756,osm way/260836695
+ie-greenlink-great-island,hvdc_converter_station,Great Island (Campile) HVDC converter station (Greenlink),Campile Converter Station,IE,gb-ie-greenlink,52.281655,-6.9856,osm way/1154822210
+in-balia-bhiwadi,hvdc_link,Balia–Bhiwadi (Ballia–Bhiwadi) HVDC link,,IN,,,,
+in-balia-bhiwadi-balia,hvdc_converter_station,Balia (Ballia) HVDC Converter Station,,IN,in-balia-bhiwadi,26.07253,83.71639,osm way/50885643 center
+in-balia-bhiwadi-bhiwadi,hvdc_converter_station,Bhiwadi HVDC Converter Station,,IN,in-balia-bhiwadi,28.18354,76.81633,osm way/1374690607 center
+in-barsoor-lower-sileru,hvdc_link,Barsoor–Lower Sileru HVDC link (National HVDC Project),,IN,,,,
+in-barsoor-lower-sileru-barsoor,hvdc_converter_station,Barsoor HVDC Converter Station (Barsoor Static Inverter Plant),,IN,in-barsoor-lower-sileru,19.13895,81.39656,osm way/202842619 center
+in-barsoor-lower-sileru-lower-sileru,hvdc_converter_station,Lower Sileru HVDC Converter Station (Sileru Static Inverter Plant),,IN,in-barsoor-lower-sileru,17.86701,81.65638,osm way/230864302 center
+in-bhadla-fatehpur,hvdc_link,Bhadla–Fatehpur ±800 kV HVDC link,,IN,,,,
+in-bhadla-fatehpur-bhadla,hvdc_converter_station,Bhadla HVDC terminal (Bhadla–Fatehpur),,IN,in-bhadla-fatehpur,,,
+in-bhadla-fatehpur-fatehpur,hvdc_converter_station,Fatehpur HVDC terminal (Bhadla–Fatehpur),,IN,in-bhadla-fatehpur,,,
+in-biswanath-chariali-agra,hvdc_link,North-East–Agra (Biswanath Chariali–Alipurduar–Agra) ±800 kV multi-terminal HVDC link,,IN,,,,
+in-biswanath-chariali-agra-agra,hvdc_converter_station,Agra HVDC converter station (inverter),,IN,in-biswanath-chariali-agra,27.08821,78.07318,osm way/274106872 center
+in-biswanath-chariali-agra-alipurduar,hvdc_converter_station,Alipurduar HVDC converter station,,IN,in-biswanath-chariali-agra,26.49019,89.46237,osm way/1265492409 center
+in-biswanath-chariali-agra-biswanath-chariali,hvdc_converter_station,Biswanath Chariali HVDC converter station (rectifier),,IN,in-biswanath-chariali-agra,26.74,93.21971,osm way/1265496755 center
+in-champa-kurukshetra,hvdc_link,Champa–Kurukshetra ±800 kV HVDC link,,IN,,,,
+in-champa-kurukshetra-champa,hvdc_converter_station,Champa HVDC converter station (rectifier),चांपा परिवर्तक स्टेशन,IN,in-champa-kurukshetra,21.96285,82.48674,osm way/1554759712 center
+in-champa-kurukshetra-kurukshetra,hvdc_converter_station,Kurukshetra HVDC converter station (inverter),,IN,in-champa-kurukshetra,29.90747,76.99089,osm way/309035075 center
+in-chandrapur-btb,back_to_back_station,Chandrapur (Bhadrawati) HVDC Back-to-Back Station,,IN,,20.09101,79.1431,osm way/202180494 center
+in-chandrapur-padghe,hvdc_link,Chandrapur–Padghe HVDC link,,IN,,,,
+in-chandrapur-padghe-chandrapur,hvdc_converter_station,Chandrapur HVDC Converter Station (Chandrapur–Padghe link),,IN,in-chandrapur-padghe,20.01304,79.28516,osm way/315477170 center
+in-chandrapur-padghe-padghe,hvdc_converter_station,Padghe HVDC Converter Station,,IN,in-chandrapur-padghe,19.35838,73.18923,osm way/222205415 center
+in-gazuwaka-btb,back_to_back_station,Gazuwaka (Vizag) HVDC Back-to-Back Station,,IN,,17.63983,83.13244,osm way/241951853 center
+in-khavda-nagpur,hvdc_link,Khavda (KPS2)–Nagpur ±800 kV HVDC link,,IN,,,,
+in-khavda-nagpur-khavda,hvdc_converter_station,Khavda KPS2 HVDC terminal (Khavda–Nagpur),,IN,in-khavda-nagpur,,,
+in-khavda-nagpur-nagpur,hvdc_converter_station,Nagpur HVDC terminal (Khavda–Nagpur),,IN,in-khavda-nagpur,,,
+in-khavda-south-olpad,hvdc_link,Khavda–South Olpad ±500 kV VSC HVDC link,,IN,,,,
+in-khavda-south-olpad-khavda,hvdc_converter_station,Khavda HVDC terminal (Khavda–South Olpad),,IN,in-khavda-south-olpad,,,
+in-khavda-south-olpad-south-olpad,hvdc_converter_station,South Olpad HVDC terminal (Khavda–South Olpad),,IN,in-khavda-south-olpad,,,
+in-kudus-aarey,hvdc_link,Kudus–Aarey VSC HVDC link (Mumbai HVDC city-centre infeed),,IN,,,,
+in-kudus-aarey-aarey,hvdc_converter_station,Aarey VSC HVDC converter station (Mumbai),,IN,in-kudus-aarey,19.13081,72.88133,osm way/177566575 center
+in-kudus-aarey-kudus,hvdc_converter_station,Kudus VSC HVDC converter station,,IN,in-kudus-aarey,19.51787,73.12982,osm way/473902692 center (Kudus 400 kV AC substation; the converter is not mapped separately)
+in-mundra-mohindergarh,hvdc_link,Mundra–Mohindergarh HVDC link,,IN,,,,
+in-mundra-mohindergarh-mohindergarh,hvdc_converter_station,Mohindergarh (Mahendragarh) HVDC Converter Station,,IN,in-mundra-mohindergarh,28.36078,76.21661,osm way/161316298 center
+in-mundra-mohindergarh-mundra,hvdc_converter_station,Mundra HVDC Converter Station,,IN,in-mundra-mohindergarh,22.82846,69.55692,osm way/160680337 center
+in-pang-kaithal,hvdc_link,Pang (Ladakh)–Kaithal VSC HVDC link (GEC Phase-II Ladakh),,IN,,,,
+in-pang-kaithal-kaithal,hvdc_converter_station,Kaithal HVDC terminal (Haryana),,IN,in-pang-kaithal,,,
+in-pang-kaithal-pang,hvdc_converter_station,Pang HVDC terminal (Ladakh),,IN,in-pang-kaithal,,,
+in-pugalur-north-trichur,hvdc_link,Pugalur–North Trichur (Thrissur) ±320 kV VSC HVDC link,,IN,,,,
+in-pugalur-north-trichur-north-trichur,hvdc_converter_station,North Trichur (Thrissur) VSC HVDC converter station,,IN,in-pugalur-north-trichur,10.55297,76.26346,osm way/803427262 center
+in-pugalur-north-trichur-pugalur,hvdc_converter_station,Pugalur VSC HVDC converter station,,IN,in-pugalur-north-trichur,10.82392,77.53793,osm way/657435006 center
+in-raigarh-pugalur,hvdc_link,Raigarh–Pugalur ±800 kV HVDC link,,IN,,,,
+in-raigarh-pugalur-pugalur,hvdc_converter_station,Pugalur HVDC converter station (±800 kV LCC terminal),,IN,in-raigarh-pugalur,10.82392,77.53793,"osm way/657435006 center (polygon 'Pugalur HVDC Station', tagged 400/320 kV; the ±800 kV LCC terminal is not mapped separately)"
+in-raigarh-pugalur-raigarh,hvdc_converter_station,Raigarh HVDC converter station,रायगढ़ परिवर्तक स्टेशन,IN,in-raigarh-pugalur,21.85768,83.34765,osm way/311954709 center
+in-rihand-dadri,hvdc_link,Rihand–Dadri (Rihand–Delhi) HVDC link,,IN,,,,
+in-rihand-dadri-dadri,hvdc_converter_station,Dadri HVDC Converter Station (Dadri Static Inverter Plant),,IN,in-rihand-dadri,28.59318,77.6046,osm way/65525187 center
+in-rihand-dadri-rihand,hvdc_converter_station,Rihand HVDC Converter Station,,IN,in-rihand-dadri,24.02007,82.78999,osm way/195812819 center
+in-sasaram-btb,back_to_back_station,Sasaram (Pusauli) HVDC Back-to-Back Station,,IN,,25.12822,83.70815,osm way/97392607 center
+in-talcher-kolar,hvdc_link,Talcher–Kolar HVDC link (East-South Interconnector II),,IN,,,,
+in-talcher-kolar-kolar,hvdc_converter_station,Kolar HVDC Converter Station,,IN,in-talcher-kolar,13.17673,78.11667,osm way/126688582 center
+in-talcher-kolar-talcher,hvdc_converter_station,Talcher HVDC Converter Station,,IN,in-talcher-kolar,21.09914,85.06321,osm way/151103750 center
+in-vindhyachal-btb,back_to_back_station,Vindhyachal HVDC Back-to-Back Station,,IN,,24.0942861,82.67892,osm way/196019544 center
+it-adriatic-link,hvdc_link,Adriatic Link (Fano–Cepagatti),Adriatic Link (collegamento HVDC Centro Sud – Centro Nord),IT,,,,
+it-adriatic-link-cepagatti,hvdc_converter_station,Adriatic Link Cepagatti converter station,Stazione di conversione Adriatic Link di Cepagatti,IT,it-adriatic-link,42.403589,14.129235,osm relation/13844905 (approximate: existing Cepagatti (Villanova) 380 kV substation; per Terna the converter station is built nearby and is not yet mapped in OSM)
+it-adriatic-link-fano,hvdc_converter_station,Adriatic Link Fano converter station,Stazione di conversione Adriatic Link di Fano,IT,it-adriatic-link,43.787528,12.955879,osm way/74943205 (approximate: existing Terna Fano 380 kV substation; per Terna the converter station is built nearby and is not yet mapped in OSM)
+it-elmed-partanna,hvdc_converter_station,"ELMED converter station, Partanna (Italy)",Stazione di conversione di Partanna,IT,tn-elmed,,,
+it-grita-galatina,hvdc_converter_station,Galatina converter station (Italy–Greece),Stazione di conversione di Galatina,IT,gr-it-grita,40.164579,18.13076,osm way/103386958
+it-me-monita,hvdc_link,MONITA Italy–Montenegro interconnection (Villanova/Cepagatti–Lastva/Kotor),Collegamento HVDC Italia-Montenegro (MON.ITA.),IT;ME,,,,
+it-monita-villanova,hvdc_converter_station,Villanova (Cepagatti) converter station (MONITA),Stazione di conversione di Villanova (Cepagatti),IT,it-me-monita,42.39493,14.125122,osm way/577074555
+it-sacoi-3-codrongianos,hvdc_converter_station,SACOI 3 Codrongianos converter station,Stazione di conversione SA.CO.I. 3 di Codrongianos,IT,fr-it-sacoi-3,40.652231,8.712466,osm way/1156702013 (approximate: existing Terna Codrongianos substation; per Terna the new converter station is adjacent to it and not yet mapped in OSM)
+it-sacoi-3-suvereto,hvdc_converter_station,SACOI 3 Suvereto converter station,Stazione di conversione SA.CO.I. 3 di Suvereto,IT,fr-it-sacoi-3,43.051879,10.694355,osm way/136789074 (existing SACOI Suvereto converter site; per Terna the new station is built inside the existing plant)
+it-sacoi-codrongianos,hvdc_converter_station,SACOI Codrongianos converter station,Stazione di conversione SA.CO.I. di Codrongianos,IT,fr-it-sacoi,40.652218,8.714242,osm way/262601365
+it-sacoi-suvereto,hvdc_converter_station,SACOI Suvereto converter station,Stazione di conversione SA.CO.I. di Suvereto,IT,fr-it-sacoi,43.051879,10.694355,osm way/136789074
+it-sapei,hvdc_link,SAPEI (Sardinia–Italian Peninsula HVDC link),SA.PE.I. (Sardegna–Penisola Italiana),IT,,,,
+it-sapei-fiume-santo,hvdc_converter_station,SAPEI Fiume Santo converter station,Stazione di conversione SA.PE.I. di Fiume Santo,IT,it-sapei,40.841087,8.306547,osm way/203225567
+it-sapei-latina,hvdc_converter_station,SAPEI Latina converter station,Stazione di conversione SA.PE.I. di Latina,IT,it-sapei,41.430385,12.807408,osm way/743450089
+it-savoie-piemont-piossasco,hvdc_converter_station,Piossasco converter station (Savoie–Piémont),Stazione di conversione di Piossasco,IT,fr-it-savoie-piemont,44.96941,7.442158,osm way/98902899
+it-tyrrhenian-link-east,hvdc_link,Tyrrhenian Link East (Eboli–Termini Imerese),"Tyrrhenian Link, ramo est",IT,,,,
+it-tyrrhenian-link-east-eboli,hvdc_converter_station,Tyrrhenian Link East Eboli converter station,Stazione di conversione Tyrrhenian Link ramo est di Eboli,IT,it-tyrrhenian-link-east,40.562197,14.995368,osm way/1462674335
+it-tyrrhenian-link-east-termini-imerese,hvdc_converter_station,Tyrrhenian Link East Termini Imerese (Caracoli) converter station,Stazione di conversione Tyrrhenian Link ramo est di Termini Imerese (Caracoli),IT,it-tyrrhenian-link-east,37.968908,13.728874,osm way/1385806996
+it-tyrrhenian-link-west,hvdc_link,Tyrrhenian Link West (Termini Imerese–Selargius),"Tyrrhenian Link, ramo ovest",IT,,,,
+it-tyrrhenian-link-west-selargius,hvdc_converter_station,Tyrrhenian Link West Selargius converter station,Stazione di conversione Tyrrhenian Link ramo ovest di Selargius,IT,it-tyrrhenian-link-west,39.295452,9.145118,osm way/1462675618
+it-tyrrhenian-link-west-termini-imerese,hvdc_converter_station,Tyrrhenian Link West Termini Imerese (Caracoli) converter station,Stazione di conversione Tyrrhenian Link ramo ovest di Termini Imerese (Caracoli),IT,it-tyrrhenian-link-west,37.966932,13.735982,osm way/1385806995
+jp-akita-converter,hvdc_converter_station,Akita area converter station (planned),秋田エリア交直変換所（計画）,JP,jp-hokkaido-honshu-japan-sea-hvdc,,,site not fixed in the sources; only the area is named
+jp-anan-converter,hvdc_converter_station,Anan Converter Station,阿南変換所（阿南交直変換所）,JP,jp-kii-channel-hvdc,33.82783,134.63657,"osm way/722673849 (centre; OSM name 阿南周波数変換所, substation=converter, 500 kV)"
+jp-chugoku-kyushu-honshu-converter,hvdc_converter_station,"Chugoku-Kyushu HVDC, Honshu-side converter station (planned)",中国九州間連系設備 本州側交直変換所（計画）,JP,jp-chugoku-kyushu-hvdc,,,site not fixed in the sources; only the area is named
+jp-chugoku-kyushu-hvdc,hvdc_link,Chugoku-Kyushu HVDC interconnection (planned),中国九州間連系設備（直流）,JP,,,,
+jp-chugoku-kyushu-kyushu-converter,hvdc_converter_station,"Chugoku-Kyushu HVDC, Kyushu-side converter station (planned)",中国九州間連系設備 九州側交直変換所（計画）,JP,jp-chugoku-kyushu-hvdc,,,site not fixed in the sources; only the area is named
+jp-hakodate-converter,hvdc_converter_station,Hakodate Converter Station,函館変換所（函館交直変換所）,JP,jp-hokkaido-honshu-hvdc,41.93199,140.66366,"osm way/262597732 (centre; tagged substation=converter, named 電源開発株式会社北地域制御所, in 七飯町)"
+jp-hida-converter,hvdc_converter_station,Hida Converter Station,飛騨変換所,JP,jp-hida-shinano-hvdc,36.07019,137.05971,osm way/975217734 (centre)
+jp-hida-shinano-hvdc,hvdc_link,Hida-Shinano HVDC (Hida-Shinano Frequency Converter),飛騨信濃周波数変換設備（飛騨信濃直流幹線）,JP,,,,
+jp-higashi-shimizu-fc,back_to_back_station,Higashi-Shimizu Frequency Converter,東清水変電所 周波数変換設備（東清水FC）,JP,,35.05779,138.50012,osm way/168247133 (centre)
+jp-hokkaido-honshu-hvdc,hvdc_link,HVDC Hokkaido-Honshu (Kitahon),北海道・本州間電力連系設備（北本連系設備、北本直流幹線）,JP,,,,
+jp-hokkaido-honshu-japan-sea-hvdc,hvdc_link,"Hokkaido-Honshu HVDC, Japan Sea route (planned; Hokkaido-Tohoku-Tokyo)",北海道本州間連系設備（日本海ルート）,JP,,,,
+jp-hokuto-converter,hvdc_converter_station,Hokuto Converter Station,北斗変換所,JP,jp-new-hokkaido-honshu-hvdc,41.91629,140.58525,osm way/801582512 (centre)
+jp-imabetsu-converter,hvdc_converter_station,Imabetsu Converter Station,今別変換所,JP,jp-new-hokkaido-honshu-hvdc,41.1334,140.51381,osm way/719310375 (centre)
+jp-kamikita-converter,hvdc_converter_station,Kamikita Converter Station,上北変換所（上北交直変換所）,JP,jp-hokkaido-honshu-hvdc,40.8019,141.19761,osm way/714627766 (centre)
+jp-kihoku-converter,hvdc_converter_station,Kihoku Converter Station,紀北変換所（紀北交直変換所）,JP,jp-kii-channel-hvdc,34.21393,135.50212,osm way/109850439 (centre)
+jp-kii-channel-hvdc,hvdc_link,Kii Channel HVDC (Anan-Kihoku),紀伊水道直流連系設備（阿南紀北直流幹線、関西四国間連系設備）,JP,,,,
+jp-minami-fukumitsu-btb,back_to_back_station,Minami-Fukumitsu Back-to-Back Station,南福光連系所 BTB（南福光直流連系設備）,JP,,36.49917,136.8259,osm way/169249243 (centre)
+jp-new-hokkaido-honshu-hvdc,hvdc_link,New Hokkaido-Honshu HVDC (Shin-Kitahon),新北海道本州間連系設備（新北本連系設備、北斗今別直流幹線）,JP,,,,
+jp-niigata-converter,hvdc_converter_station,Niigata area converter station (planned),新潟エリア交直変換所（計画）,JP,jp-hokkaido-honshu-japan-sea-hvdc,,,site not fixed in the sources; only the area is named
+jp-sakuma-fc,back_to_back_station,Sakuma Frequency Converter Station,佐久間周波数変換所,JP,,35.08313,137.79908,osm way/168248707 (centre)
+jp-shin-sakuma-fc,back_to_back_station,Shin-Sakuma Frequency Converter Station (under construction),新佐久間周波数変換所,JP,,,,"not found in OSM; sources give only 静岡県浜松市 at the Sakuma site (佐久間地点), next to the existing Sakuma FC"
+jp-shin-shinano-fc,back_to_back_station,"Shin-Shinano Frequency Converter (FC1, FC2)",新信濃変電所 周波数変換設備（新信濃1号FC・2号FC）,JP,,36.13777,137.88386,"osm way/315662839 (centre; whole 新信濃変電所 site, also hosts the Hida-Shinano HVDC converter)"
+jp-shin-shinano-hvdc-converter,hvdc_converter_station,"Shin-Shinano Substation, Hida-Shinano HVDC converter",新信濃変電所 交直変換設備（飛騨信濃）,JP,jp-hida-shinano-hvdc,36.13777,137.88386,osm way/315662839 (centre; same 新信濃変電所 site as the Shin-Shinano back-to-back FC1/FC2)
+jp-shiribeshi-converter,hvdc_converter_station,Shiribeshi area converter station (planned),後志エリア交直変換所（計画）,JP,jp-hokkaido-honshu-japan-sea-hvdc,,,site not fixed in the sources; only the area is named
+ke-ethiopia-kenya-suswa,hvdc_converter_station,Suswa Converter Station,,KE,et-ethiopia-kenya,-1.0619065,36.3597183,osm way/569997185 center
+kr-bukdangjin-godeok,hvdc_link,Bukdangjin–Godeok HVDC,북당진-고덕 HVDC,KR,,,,
+kr-bukdangjin-godeok-bukdangjin,hvdc_converter_station,Bukdangjin converter station,북당진 변환소,KR,kr-bukdangjin-godeok,36.9549462,126.7839242,osm way/978811496 center (host 345 kV North-Dangjin substation; converter not mapped separately)
+kr-bukdangjin-godeok-godeok,hvdc_converter_station,Godeok converter station,고덕 변환소,KR,kr-bukdangjin-godeok,37.0261939,127.057702,osm way/720447745 center (host Godeok substation; converter not mapped separately)
+kr-east-coast-singapyeong,hvdc_link,East Coast–Singapyeong HVDC (East Coast–Metropolitan HVDC #1),동해안-신가평 HVDC,KR,,,,
+kr-east-coast-singapyeong-east-coast,hvdc_converter_station,"East Coast converter station (Uljin, Buk-myeon)",동해안 변환소 (경상북도 울진군 북면),KR,kr-east-coast-singapyeong,,,
+kr-east-coast-singapyeong-singapyeong,hvdc_converter_station,"Singapyeong converter station (Gapyeong, Seorak-myeon)",신가평 변환소 (경기도 가평군 설악면),KR,kr-east-coast-singapyeong,37.616536,127.5031017,osm way/311103172 center (host 765 kV Shin-Gapyeong substation; converter not mapped)
+kr-haenam-jeju,hvdc_link,Haenam–Jeju HVDC (Jeju–mainland HVDC link #1),해남-제주 HVDC (제주-내륙 HVDC 제1연계선),KR,,,,
+kr-haenam-jeju-haenam,hvdc_converter_station,Haenam converter station,해남변환소,KR,kr-haenam-jeju,34.3675385,126.5926674,osm way/311144496 center
+kr-haenam-jeju-jeju,hvdc_converter_station,"Jeju (Cheju) converter station, link #1",,KR,kr-haenam-jeju,33.5351549,126.595577,osm way/1265856502 center
+kr-jindo-jeju,hvdc_link,Jindo–Jeju HVDC (Jeju–mainland HVDC link #2),진도-제주 HVDC (제주-내륙 HVDC 제2연계선),KR,,,,
+kr-jindo-jeju-jindo,hvdc_converter_station,Jindo converter station,진도변환소,KR,kr-jindo-jeju,34.3855343,126.1870873,osm way/892965065 center
+kr-jindo-jeju-west-jeju,hvdc_converter_station,West Jeju converter station,서제주변환소,KR,kr-jindo-jeju,33.454804,126.4734802,osm way/894856186 center
+kr-sinbupyeong-btb,back_to_back_station,Sinbupyeong 500 MW VSC back-to-back HVDC converter (Sinbupyeong–Galsan),신부평 500MW 전압형 HVDC 변환설비,KR,,37.516065,126.7303473,osm way/886116895 center (host 345 kV Sinbupyeong substation; converter not mapped separately)
+kr-wando-dongjeju,hvdc_link,Wando–Dongjeju HVDC (Jeju–mainland HVDC link #3),완도-동제주 HVDC (제주-내륙 HVDC 제3연계선),KR,,,,
+kr-wando-dongjeju-dongjeju,hvdc_converter_station,Dongjeju (East Jeju) converter station,동제주변환소,KR,kr-wando-dongjeju,33.5352375,126.6002257,osm way/1265856504 center
+kr-wando-dongjeju-wando,hvdc_converter_station,Wando converter station,완도변환소,KR,kr-wando-dongjeju,34.3202768,126.7160243,"osm way/1265858078 center (tagged substation=converter, name:en 150 kV Wando Converter Station)"
+kr-yangju-btb,back_to_back_station,Yangju 200 MW VSC back-to-back HVDC (KEPCO Yangju substation),양주 BTB HVDC (한전 양주변전소),KR,,,,
+lt-alytus-b2b,back_to_back_station,Alytus HVDC back-to-back converter station (LitPol Link),Alytaus LitPol Link nuolatinės srovės intarpas,LT;PL,,54.439278,23.967068,osm way/458963150
+lt-nordbalt-klaipeda,hvdc_converter_station,Klaipėda HVDC converter station,Klaipėdos keitiklių stotis,LT,lt-se-nordbalt,55.68192,21.256654,osm way/494829139
+lt-se-nordbalt,hvdc_link,NordBalt,,LT;SE,,,,
+me-monita-lastva,hvdc_converter_station,Lastva (Kotor) converter station (MONITA),,ME,it-me-monita,42.317696,18.795018,osm way/665827369
+my-thailand-malaysia-gurun,hvdc_converter_station,Gurun converter station (PMU Gurun East),PMU Gurun (East),MY,th-thailand-malaysia,5.8120799,100.5336153,osm way/324258659 center
+mz-cahora-bassa,hvdc_link,Cahora Bassa HVDC link (Songo–Apollo),,MZ;ZA,,,,
+mz-cahora-bassa-songo,hvdc_converter_station,Songo Converter Station,Subestação Conversora de Songo,MZ,mz-cahora-bassa,-15.6123016,32.7495488,osm way/171468497 center
+na-caprivi-link,hvdc_link,Caprivi Link Interconnector (Zambezi Link),,NA,,,,
+na-caprivi-link-gerus,hvdc_converter_station,Gerus Converter Station,,NA,na-caprivi-link,-20.31359,16.45208,osm way/179675621 bounding-box centre
+na-caprivi-link-zambezi,hvdc_converter_station,Zambezi Converter Station,,NA,na-caprivi-link,-17.5030145,24.2239769,osm way/179096206 center
+nl-britned-maasvlakte,hvdc_converter_station,Maasvlakte Converter Station (BritNed),BritNed Converterstation Maasvlakte,NL,gb-nl-britned,51.957406,4.021305,osm way/230124965
+nl-cobracable-eemshaven,hvdc_converter_station,COBRAcable converter station Eemshaven,COBRA converterstation Eemshaven,NL,dk-nl-cobracable,53.435353,6.867342,osm way/499023052
+nl-ijmuiden-ver-alpha,hvdc_link,IJmuiden Ver Alpha HVDC grid connection (Net op zee IJmuiden Ver Alpha),Net op zee IJmuiden Ver Alpha,NL,,,,
+nl-ijmuiden-ver-alpha-borssele,hvdc_converter_station,"IJmuiden Ver Alpha onshore converter station (Borssele, Sloegebied)",IJmuiden Ver Alpha Converterstation,NL,nl-ijmuiden-ver-alpha,51.438822,3.723446,osm way/1217559356
+nl-ijmuiden-ver-alpha-offshore,hvdc_converter_station,IJmuiden Ver Alpha offshore converter platform,Converterstation IJmuiden Ver Alpha,NL,nl-ijmuiden-ver-alpha,52.810635,3.479803,osm node/12329300449
+nl-ijmuiden-ver-beta,hvdc_link,IJmuiden Ver Beta HVDC grid connection (Net op zee IJmuiden Ver Beta),Net op zee IJmuiden Ver Beta,NL,,,,
+nl-ijmuiden-ver-beta-maasvlakte,hvdc_converter_station,"IJmuiden Ver Beta onshore converter station (Maasvlakte, Amaliahaven)",IJmuiden Ver Beta Converterstation,NL,nl-ijmuiden-ver-beta,51.948582,4.009938,osm way/1245929348
+nl-ijmuiden-ver-beta-offshore,hvdc_converter_station,IJmuiden Ver Beta offshore converter platform,Converterstation IJmuiden Ver Beta,NL,nl-ijmuiden-ver-beta,52.914573,3.580543,osm node/12329300456
+nl-ijmuiden-ver-gamma,hvdc_link,IJmuiden Ver Gamma HVDC grid connection (Net op zee IJmuiden Ver Gamma),Net op zee IJmuiden Ver Gamma,NL,,,,
+nl-ijmuiden-ver-gamma-maasvlakte,hvdc_converter_station,"IJmuiden Ver Gamma onshore converter station (Maasvlakte, Amaliahaven)",IJmuiden Ver Gamma Converterstation,NL,nl-ijmuiden-ver-gamma,51.946471,4.007101,osm way/1245929349
+nl-ijmuiden-ver-gamma-offshore,hvdc_converter_station,IJmuiden Ver Gamma offshore converter platform,Converterstation IJmuiden Ver Gamma,NL,nl-ijmuiden-ver-gamma,53.021654,3.693546,osm node/12329291032
+nl-nederwiek-1,hvdc_link,Nederwiek 1 HVDC grid connection (Net op zee Nederwiek 1),Net op zee Nederwiek 1,NL,,,,
+nl-nederwiek-1-offshore,hvdc_converter_station,Nederwiek 1 offshore converter platform,Converterstation Nederwiek 1,NL,nl-nederwiek-1,53.105449,3.191426,osm node/12329300448
+nl-nederwiek-1-sloegebied,hvdc_converter_station,"Nederwiek 1 onshore converter station (Sloegebied, Borsele)",Nederwiek 1 Converterstation,NL,nl-nederwiek-1,51.452491,3.73591,osm way/1341368172
+nl-nederwiek-2,hvdc_link,Nederwiek 2 HVDC grid connection (Net op zee Nederwiek 2),Net op zee Nederwiek 2,NL,,,,
+nl-nederwiek-2-maasvlakte,hvdc_converter_station,Nederwiek 2 onshore converter station (Maasvlakte),Nederwiek 2 Converterstation,NL,nl-nederwiek-2,51.924468,3.986653,osm way/1246028182
+nl-nederwiek-2-offshore,hvdc_converter_station,Nederwiek 2 offshore converter platform,Converterstation Nederwiek 2,NL,nl-nederwiek-2,53.336852,3.257365,osm node/12329291037
+nl-no-norned,hvdc_link,NorNed,,NL;NO,,,,
+nl-norned-eemshaven,hvdc_converter_station,NorNed converter station Eemshaven,NorNed converterstation Eemshaven,NL,nl-no-norned,53.434623,6.866182,osm way/158601617
+no-johan-sverdrup,hvdc_link,Johan Sverdrup power from shore (Haugsneset – Johan Sverdrup field centre),,NO,,,,
+no-johan-sverdrup-field-centre,hvdc_converter_station,"Johan Sverdrup field centre converter stations (riser platform phase 1, P2 phase 2)",,NO,no-johan-sverdrup,58.836684,2.556049,osm node/6029733307
+no-johan-sverdrup-haugsneset,hvdc_converter_station,Haugsneset converter station (Johan Sverdrup rectifiers 1 and 2),Haugsneset likeretter,NO,no-johan-sverdrup,59.273506,5.551829,osm relation/12969006
+no-nordlink-tonstad,hvdc_converter_station,NordLink converter station Tonstad (Ertsmyra),Ertsmyra like- og vekselretterstasjon,NO,de-no-nordlink,58.669052,6.75441,osm relation/8890887
+no-norned-feda,hvdc_converter_station,NorNed converter station Feda,,NO,nl-no-norned,58.282552,6.867284,osm way/194638128
+no-north-sea-link-kvilldal,hvdc_converter_station,Kvilldal Converter Station (North Sea Link),North Sea Link like- og vekselretterstasjon,NO,gb-no-north-sea-link,59.5302,6.654917,osm relation/12832053
+no-skagerrak-kristiansand,hvdc_converter_station,Skagerrak converter station Kristiansand,,NO,dk-no-skagerrak,58.260954,7.900113,osm way/288718222
+no-troll-a,hvdc_link,Troll A power from shore (Kollsnes – Troll A),,NO,,,,
+no-troll-a-kollsnes,hvdc_converter_station,Kollsnes converter station (Troll A rectifiers 1-4),Kollsnes Troll A likeretter,NO,no-troll-a,60.550434,4.840755,osm way/637350367
+no-troll-a-platform,hvdc_converter_station,Troll A platform converter station (inverters),,NO,no-troll-a,60.642812,3.724666,osm node/6008872100
+no-valhall,hvdc_link,Valhall power from shore (Lista – Valhall),,NO,,,,
+no-valhall-lista,hvdc_converter_station,Lista converter station (Valhall rectifier),Valhall likeretterstasjon,NO,no-valhall,58.076931,6.774627,osm way/184941395
+no-valhall-platform,hvdc_converter_station,Valhall field centre converter station (inverter),,NO,no-valhall,56.278168,3.39293,osm node/7050352543
+nz-hvdc-inter-island,hvdc_link,HVDC Inter-Island link (Benmore–Haywards),,NZ,,,,
+nz-hvdc-inter-island-benmore,hvdc_converter_station,Benmore converter station (static inverter station),,NZ,nz-hvdc-inter-island,-44.5657859,170.1896741,osm way/89664057 center
+nz-hvdc-inter-island-haywards,hvdc_converter_station,Haywards converter station (static inverter plant),,NZ,nz-hvdc-inter-island,-41.1515179,174.9814122,osm relation/17653695 center
+ph-leyte-luzon,hvdc_link,Leyte–Luzon HVDC link (Ormoc–Naga),,PH,,,,
+ph-leyte-luzon-naga,hvdc_converter_station,Naga converter station,,PH,ph-leyte-luzon,13.6124946,123.2386188,osm way/168703936 center
+ph-leyte-luzon-ormoc,hvdc_converter_station,Ormoc converter station,,PH,ph-leyte-luzon,11.0887812,124.6397317,osm way/1268841071 center
+ph-mindanao-visayas,hvdc_link,Mindanao–Visayas Interconnection Project (MVIP) HVDC link (Lala–Dumanjug),,PH,,,,
+ph-mindanao-visayas-dumanjug,hvdc_converter_station,Dumanjug converter station,,PH,ph-mindanao-visayas,10.0377672,123.4407629,osm way/1180784011 center
+ph-mindanao-visayas-lala,hvdc_converter_station,Lala converter station,,PH,ph-mindanao-visayas,7.9129182,123.8132394,"osm way/1064535276 center (named Lala Substation, substation=converter)"
+pk-casa-1000-nowshera,hvdc_converter_station,Nowshera HVDC converter station (CASA-1000),,PK,tj-casa-1000,33.97223,71.8558,osm way/1145038452 center
+pk-matiari-lahore,hvdc_link,Matiari–Lahore ±660 kV HVDC link,,PK,,,,
+pk-matiari-lahore-lahore,hvdc_converter_station,Lahore HVDC converter station (Matiari–Lahore),,PK,pk-matiari-lahore,31.26117,73.82979,osm way/1265887958 center
+pk-matiari-lahore-matiari,hvdc_converter_station,Matiari HVDC converter station,,PK,pk-matiari-lahore,25.71353,68.52215,osm way/1265880522 center
+pl-se-swepol,hvdc_link,SwePol Link,,PL;SE,,,,
+pl-swepol-slupsk,hvdc_converter_station,Słupsk (Bruskowo Wielkie) HVDC converter station,Stacja przekształtnikowa Słupsk,PL,pl-se-swepol,54.502076,16.891278,osm way/169344857
+py-acaray,back_to_back_station,Acaray Frequency Converter Station,Conversora de Frecuencia de Acaray,PY;BR,,-25.45885,-54.62392,"approximate: osm way/230690299 (Central Hidroeléctrica Acaray substation, ANDE); the converter itself is not mapped separately in OSM"
+ro-black-sea-submarine-cable-constanta,hvdc_converter_station,"Romanian HVDC converter station near Constanța (Black Sea Submarine Cable, Romanian terminal)",,RO,ge-black-sea-submarine-cable,,,
+ru-ua-volgograd-donbass,hvdc_link,Volgograd–Donbass HVDC transmission,ППТ Волгоград–Донбасс,RU;UA,,,,
+ru-vyborg-b2b,back_to_back_station,Vyborg HVDC back-to-back converter station,Выборгский преобразовательный комплекс (ПС 400 кВ Выборгская),RU;FI,,60.681649,28.918289,osm way/185245429
+sa-al-fadhili-btb,back_to_back_station,Al-Fadhili back-to-back HVDC converter station (GCC Interconnection),محطة الفاضلي,SA,,26.8975894,49.3462513,osm way/198117361 center
+sa-saudi-egypt,hvdc_link,Saudi Arabia–Egypt HVDC interconnection (Medina East – Tabuk – Badr),مشروع الربط الكهربائي السعودي المصري,SA;EG,,,,
+sa-saudi-egypt-medina-east,hvdc_converter_station,Madinah (Medina East) HVDC converter station,,SA,sa-saudi-egypt,24.4499706,39.7505798,osm way/1317464636 center
+sa-saudi-egypt-tabuk,hvdc_converter_station,Tabuk HVDC converter station,,SA,sa-saudi-egypt,28.333819,36.3101022,osm way/1317467363 center
+se-baltic-cable-kruseberg,hvdc_converter_station,Baltic Cable converter station Kruseberg,,SE,de-se-baltic-cable,55.500354,13.145852,osm way/142321363
+se-fenno-skan-1-dannebo,hvdc_converter_station,Dannebo HVDC converter station,,SE,fi-se-fenno-skan-1,60.404501,18.135445,osm way/140248146
+se-fenno-skan-2-finnbole,hvdc_converter_station,Finnböle HVDC converter station,,SE,fi-se-fenno-skan-2,60.426079,17.063226,osm way/261954127
+se-gotland-1,hvdc_link,Gotland 1 HVDC link,,SE,,,,
+se-gotland-1-vastervik,hvdc_converter_station,Västervik HVDC station (Gotland 1),,SE,se-gotland-1,57.728684,16.648612,osm way/140248141
+se-gotland-1-ygne,hvdc_converter_station,Ygne HVDC station (Gotland 1),,SE,se-gotland-1,57.587439,18.195122,osm way/140248142
+se-gotland-2-3,hvdc_link,Gotland 2 and 3 HVDC link,,SE,,,,
+se-gotland-2-3-vastervik,hvdc_converter_station,Västervik HVDC converter station (Gotland 2 and 3),,SE,se-gotland-2-3,57.728684,16.648612,osm way/140248141
+se-gotland-2-3-ygne,hvdc_converter_station,Ygne HVDC converter station (Gotland 2 and 3),,SE,se-gotland-2-3,57.587439,18.195122,osm way/140248142
+se-gotland-hvdc-light,hvdc_link,Gotland HVDC Light,,SE,,,,
+se-konti-skan-lindome,hvdc_converter_station,Konti-Skan converter station Lindome,,SE,dk-se-konti-skan,57.606625,12.110934,osm way/1451345383
+se-nordbalt-nybro,hvdc_converter_station,Nybro HVDC converter station,,SE,lt-se-nordbalt,56.76776,15.854767,osm node/13141709665
+se-south-west-link,hvdc_link,"South West Link (HVDC part, Barkeryd–Hurva)",SydVästlänken,SE,,,,
+se-south-west-link-barkeryd,hvdc_converter_station,Barkeryd HVDC converter station,Barkeryd omriktarstation,SE,se-south-west-link,57.748008,14.655411,osm way/1265541077
+se-south-west-link-hurva,hvdc_converter_station,Hurva HVDC converter station,Hurva omriktarstation,SE,se-south-west-link,55.831401,13.60267,osm way/235724487
+se-swepol-starno,hvdc_converter_station,Stärnö HVDC converter station,Stärnö omriktarstation,SE,pl-se-swepol,56.153114,14.842875,osm relation/14939275
+th-thailand-malaysia,hvdc_link,Thailand–Malaysia HVDC interconnection (Khlong Ngae–Gurun),,TH;MY,,,,
+th-thailand-malaysia-khlong-ngae,hvdc_converter_station,Khlong Ngae converter station,สถานีไฟฟ้าแรงสูงคลองแงะ,TH,th-thailand-malaysia,6.7157175,100.4522606,osm way/324258748 center
+tj-casa-1000,hvdc_link,CASA-1000 HVDC link (Sangtuda–Nowshera),,TJ;AF;PK,,,,
+tj-casa-1000-sangtuda,hvdc_converter_station,Sangtuda HVDC converter station (CASA-1000),,TJ,tj-casa-1000,,,
+tn-elmed,hvdc_link,ELMED Tunisia–Italy HVDC interconnector,,TN;IT,,,,
+tn-elmed-mlaabi,hvdc_converter_station,"ELMED converter station, Mlaabi (Tunisia)",,TN,tn-elmed,,,
+ua-volgograd-donbass-mikhailovka,hvdc_converter_station,Mikhailovka HVDC converter station (Volgograd–Donbass),Михайлівка-400,UA,ru-ua-volgograd-donbass,48.654729,38.565769,osm relation/9647250
+us-blackwater,back_to_back_station,Blackwater HVDC Back-to-back Tie,,US,,34.30078,-103.17525,osm way/552483347 (centre)
+us-champlain-hudson-power-express,hvdc_link,"Champlain Hudson Power Express (Québec border - Astoria, New York City)",,US;CA,,,,
+us-chpe-astoria,hvdc_converter_station,"CHPE Astoria Converter Station (Queens, NY)",,US,us-champlain-hudson-power-express,40.78688,-73.9005,osm way/1322825083 (centre)
+us-cross-sound-cable,hvdc_link,Cross Sound Cable (New Haven - Shoreham),,US,,,,
+us-csc-new-haven,hvdc_converter_station,"Cross Sound Cable Converter Station, New Haven (Halvarsson)",,US,us-cross-sound-cable,41.28671,-72.9026,"osm way/175773280 (centre), 'Halvarsson Substation'"
+us-csc-shoreham,hvdc_converter_station,"Cross Sound Cable Converter Station, Shoreham",,US,us-cross-sound-cable,40.95926,-72.86789,osm way/175773282 (centre; unnamed converter)
+us-cu-coal-creek,hvdc_converter_station,"CU Converter Station at Coal Creek (Underwood, ND)",,US,us-cu-hvdc,47.37348,-101.15642,"osm way/59877248 (centre), 'Underwood Substation'"
+us-cu-dickinson,hvdc_converter_station,"Dickinson Converter Station (Buffalo, MN)",,US,us-cu-hvdc,45.11089,-93.81014,osm way/29116108 (centre)
+us-cu-hvdc,hvdc_link,CU HVDC (Coal Creek ND - Dickinson MN),,US,,,,
+us-david-a-hamil-stegall,back_to_back_station,David A. Hamil DC Tie (Stegall),,US,,41.82086,-103.94224,osm way/104026804 (centre)
+us-eagle-pass,back_to_back_station,Eagle Pass Back-to-back (VSC) Tie,,US;MX,,28.71631,-100.49082,"osm way/427460102 (centre; power=converter, back-to-back)"
+us-eddy-county,back_to_back_station,Eddy County HVDC Back-to-back Tie (Artesia),,US,,32.8143,-104.23985,"osm way/164288138 (centre), named 'Eddy HVDC Tie'"
+us-ercot-east-dc-tie,back_to_back_station,"ERCOT East DC Tie (Welsh, Titus County TX)",,US,,33.0583,-94.84405,"osm way/165669465 (centre), 'East DC-Tie'"
+us-ercot-north-dc-tie,back_to_back_station,ERCOT North DC Tie (Oklaunion),,US,,34.0851,-99.18336,"osm way/165665526 (centre), named 'North DC-Tie'"
+us-highgate,back_to_back_station,Highgate HVDC Back-to-back Converter Station,,US;CA,,44.93827,-73.0543,"osm way/170528324 (centre), 'Highgate 200MW HVDC Converter Station'"
+us-hudson-ridgefield,back_to_back_station,Hudson Transmission Project Back-to-back Converter (Ridgefield NJ),,US,,40.83197,-74.01257,"osm way/188201724 (centre), 'HVDC B2B Station Hudson'"
+us-intermountain-adelanto,hvdc_converter_station,Adelanto Converter Station,,US,us-intermountain-hvdc,34.55018,-117.43619,osm way/30620967 (centre)
+us-intermountain-hvdc,hvdc_link,"Intermountain HVDC (Path 27, Intermountain - Adelanto)",,US,,,,
+us-intermountain-ipp,hvdc_converter_station,"Intermountain Converter Station (Delta, Utah)",,US,us-intermountain-hvdc,39.49946,-112.58094,osm way/88144327 (centre)
+us-lamar,back_to_back_station,Lamar HVDC Back-to-back Tie,,US,,38.20685,-102.52888,"osm way/163973336 (centre), 'Lamar HVDC Tie'"
+us-laredo-vft,variable_frequency_transformer,Laredo Variable Frequency Transformer,,US;MX,,27.5713,-99.5093,"osm way/426016266 (Laredo VFT South Yard) and way/426016267 (North Yard), mean of centres"
+us-linden-vft,variable_frequency_transformer,Linden Variable Frequency Transformer,,US,,40.63412,-74.21212,"osm way/1181024916 (centre), 'VFT Station Substation'"
+us-mackinac,back_to_back_station,Mackinac HVDC Back-to-back Converter Station,,US,,45.85906,-84.73862,"osm way/583722471 (centre), 'Mackinac HVDC Substation'"
+us-miles-city,back_to_back_station,Miles City Converter Station,,US,,46.40831,-105.79399,osm way/137835349 (centre; unnamed converter tagged back-to-back)
+us-necec,hvdc_link,New England Clean Energy Connect (NECEC) HVDC (Québec border - Lewiston ME),,US;CA,,,,
+us-necec-merrill-road,hvdc_converter_station,"NECEC Merrill Road Converter Station (Lewiston, ME)",,US,us-necec,44.15629,-70.18099,"osm way/1303315639 (centre), 'Lewiston HVDC Converter Station'"
+us-neptune,hvdc_link,Neptune Regional Transmission System (Sayreville NJ - Long Island NY),,US,,,,
+us-neptune-duffy-avenue,hvdc_converter_station,Neptune Duffy Avenue Converter Station (Hicksville NY),,US,us-neptune,40.76065,-73.55132,osm way/83608533 (centre)
+us-neptune-sayreville,hvdc_converter_station,Neptune Sayreville Converter Station,,US,us-neptune,40.47391,-74.35305,osm way/153549098 (centre)
+us-pacific-dc-intertie,hvdc_link,"Pacific DC Intertie (Celilo - Sylmar, Path 65)",,US,,,,
+us-pdci-celilo,hvdc_converter_station,Celilo Converter Station (Pacific DC Intertie),,US,us-pacific-dc-intertie,45.59589,-121.1133,osm way/55975040 (centre)
+us-pdci-sylmar,hvdc_converter_station,Sylmar Converter Station (Pacific DC Intertie),,US,us-pacific-dc-intertie,34.31129,-118.48513,osm relation/12333319 (centre)
+us-qne-comerford,hvdc_converter_station,Comerford (Monroe) Converter Station (Québec - New England Phase I),,US,ca-us-quebec-new-england,44.31928,-71.99323,"osm way/138895652 (centre), 'Monroe Converter Station'"
+us-qne-sandy-pond,hvdc_converter_station,Sandy Pond Converter Station (Québec - New England),,US,ca-us-quebec-new-england,42.57059,-71.52431,osm way/134796728 (centre)
+us-railroad-dc-tie,back_to_back_station,"Railroad DC Tie (Sharyland, Mission TX)",,US;MX,,26.1668,-98.32368,osm way/512936551 (centre)
+us-rapid-city-dc-tie,back_to_back_station,Rapid City DC Tie,,US,,44.01087,-103.16485,osm way/121295145 (centre)
+us-square-butte,hvdc_link,Square Butte HVDC (Center ND - Arrowhead MN),,US,,,,
+us-square-butte-arrowhead,hvdc_converter_station,"Arrowhead Converter Station (Hermantown/Duluth, MN)",,US,us-square-butte,46.77368,-92.29431,osm way/146214955 (centre)
+us-square-butte-center,hvdc_converter_station,"Square Butte Converter Station (Center, ND)",,US,us-square-butte,47.07181,-101.19595,osm way/59433498 (centre; unnamed converter)
+us-sunrise-wind-hvdc,hvdc_link,Sunrise Wind offshore HVDC export link (New York),,US,,,,
+us-sunzia-east,hvdc_converter_station,"SunZia HVDC Converter Station, east terminal (Lincoln County, NM)",,US,us-sunzia-hvdc,34.35081,-105.59151,"osm way/1531341163 (centre), 'SunZia HVDC Converter Station'"
+us-sunzia-hvdc,hvdc_link,SunZia HVDC Transmission (New Mexico - Arizona),,US,,,,
+us-sunzia-west,hvdc_converter_station,"SunZia HVDC Converter Station, west terminal (Pinal County, AZ)",,US,us-sunzia-hvdc,32.8667,-111.54361,"osm way/1531341165 (centre), 'SunZia HVDC Converter Station'"
+us-tbc-pittsburg,hvdc_converter_station,Trans Bay Cable Pittsburg Converter Station,,US,us-trans-bay-cable,38.03049,-121.89655,osm way/292295991 (centre)
+us-tbc-potrero,hvdc_converter_station,Trans Bay Cable Potrero Converter Station (San Francisco),,US,us-trans-bay-cable,37.75487,-122.38593,osm way/469210393 (centre)
+us-trans-bay-cable,hvdc_link,Trans Bay Cable (Pittsburg - San Francisco),,US,,,,
+us-virginia-smith,back_to_back_station,Virginia Smith Converter Station (Sidney DC tie),,US,,41.16421,-102.98763,osm way/102222592 (centre)
+uy-melo,back_to_back_station,Melo Frequency Converter Station,Estación Conversora de Frecuencia de Melo,UY;BR,,-32.41789,-54.09199,osm way/376921907 (centre)
+uy-rivera,back_to_back_station,Rivera Frequency Converter Station,Convertidora de Frecuencia Rivera,UY;BR,,-30.94163,-55.55936,osm way/204496579 (centre)
+za-cahora-bassa-apollo,hvdc_converter_station,Apollo Converter Station,,ZA,mz-cahora-bassa,-25.9198818,28.2762716,osm way/83525879 center

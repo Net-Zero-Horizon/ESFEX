@@ -4,7 +4,7 @@ Three data sources:
   1. OpenStreetMap (Overpass API) — substations, generators, lines, transformers,
      converters, storage
   2. WRI Global Power Plant Database — power plants with capacity / fuel
-  3. GridFinder — predicted transmission / distribution line routes
+  3. GEM Global Integrated Power — power plants with capacity / fuel
 
 Each fetcher is a QThread with progress / finished / error signals and returns
 a list of :class:`GridFeature` in a normalized intermediate format.
@@ -47,7 +47,7 @@ _RENEWABLE_SOURCES = frozenset({
 class GridFeature:
     """A single grid element normalized from any source."""
 
-    source: str                     # "osm", "wri", "gem", "gridfinder"
+    source: str                     # "osm", "wri", "gem"
     feature_type: str               # "substation", "generator", "line",
                                     # "transformer", "battery", "converter"
     name: str
@@ -57,8 +57,10 @@ class GridFeature:
     voltage_kv: float = 0.0
     voltage_kv_secondary: float = 0.0   # multi-voltage substations
     capacity_mw: float = 0.0
-    # 0 = unknown (GridFinder lines, WRI/GEM plants): the builder takes the
-    # mains frequency of the location (infer_frequency_hz) instead
+    # 0 = unknown (WRI/GEM plants, untagged OSM elements): the builder gives
+    # it the frequency of its network, or of its location (infer_frequency_hz)
+    # where the data states none. For OSM features the ``frequency`` tag
+    # decides (stated_frequencies_hz)
     frequency_hz: float = 0.0
     current_type: str = "AC"             # "AC" or "DC"
     # Generator-specific
@@ -78,6 +80,58 @@ class GridFeature:
     osm_id: str = ""
     # User toggle in review step
     include: bool = True
+
+
+# ── Voltage floor report ─────────────────────────────────────────────
+
+# A level below the floor is pointed out when it holds at least this share
+# of the line length, or of the substations, of the levels kept.
+FLOOR_NOTICE_SHARE = 0.10
+
+
+def voltage_level_summary(features, min_voltage_kv: float) -> list[dict]:
+    """What the voltage floor keeps and leaves out, per stated voltage.
+
+    One row per voltage the lines and substations of *features* state
+    (a substation counts at its primary, highest, voltage), highest first:
+    ``kv``, ``lines``, ``line_km`` (route length), ``substations``, ``kept``
+    (at or above the floor) and ``notice`` (left out, and at least
+    :data:`FLOOR_NOTICE_SHARE` of the line length or of the substations of
+    the levels kept). The floor differs between systems: a level that is
+    distribution in one is the grid of another, so the report shows what a
+    floor leaves out before the network is built without it. A line tagged
+    with several voltages counts at each (:func:`split_multi_voltage_lines`).
+    """
+    rows: dict[float, dict] = {}
+    for f in split_multi_voltage_lines(features):
+        if f.feature_type not in ("line", "substation"):
+            continue
+        kv = round(float(f.voltage_kv or 0.0), 1)
+        if kv <= 0:
+            continue
+        row = rows.setdefault(kv, {"kv": kv, "lines": 0, "line_km": 0.0,
+                                   "substations": 0})
+        if f.feature_type == "substation":
+            row["substations"] += 1
+            continue
+        row["lines"] += 1
+        coords = f.line_coords or []
+        for (la1, lo1), (la2, lo2) in zip(coords, coords[1:]):
+            p1, p2 = math.radians(la1), math.radians(la2)
+            h = (math.sin((p2 - p1) / 2) ** 2 + math.cos(p1) * math.cos(p2)
+                 * math.sin(math.radians(lo2 - lo1) / 2) ** 2)
+            row["line_km"] += 12742.0 * math.asin(math.sqrt(h))
+    out = sorted(rows.values(), key=lambda r: -r["kv"])
+    for row in out:
+        row["kept"] = row["kv"] >= min_voltage_kv
+        row["line_km"] = round(row["line_km"], 1)
+    kept_km = sum(r["line_km"] for r in out if r["kept"])
+    kept_subs = sum(r["substations"] for r in out if r["kept"])
+    for row in out:
+        row["notice"] = (not row["kept"]) and (
+            row["line_km"] >= FLOOR_NOTICE_SHARE * kept_km > 0
+            or row["substations"] >= FLOOR_NOTICE_SHARE * kept_subs > 0)
+    return out
 
 
 # ── Voltage / tag helpers ────────────────────────────────────────────
@@ -116,6 +170,122 @@ def _parse_voltage_tag(raw: str) -> list[float]:
     for v in sorted((round(v, 3) for v in voltages if v > 0), reverse=True):
         if not out or v != out[-1]:
             out.append(v)
+    return out
+
+
+def _tag_parts(raw) -> list[str]:
+    """The ``;``-separated values of an OSM tag, stripped; none for no tag."""
+    s = str(raw or "").strip()
+    return [p.strip() for p in s.split(";")] if s else []
+
+
+def _line_circuits_per_voltage(tags: dict, dc: list[bool]) -> list[int]:
+    """Circuits of each of the lines an OSM way tagged with several voltages
+    becomes, one per voltage (``dc[i]``: whether the i-th is direct current),
+    by PyPSA-Eur's rule (``clean_osm_data._clean_lines``).
+
+    A ``circuits`` tag with one value per voltage gives each line its own, and
+    so does a ``cables`` tag (3 cables per AC circuit, 2 per DC one). A single
+    value is the whole way's and is shared out evenly, at least one circuit
+    per line. Otherwise each line has one. Where both tags list one value per
+    voltage, ``circuits`` is taken, as for a way of one voltage.
+    """
+    n = len(dc)
+
+    def ints(parts):
+        try:
+            return [int(float(p)) for p in parts]
+        except ValueError:
+            return None
+
+    circ = _tag_parts(tags.get("circuits"))
+    cab = _tag_parts(tags.get("cables"))
+    if len(circ) == n and (vals := ints(circ)) is not None:
+        return [max(1, v) for v in vals]
+    if len(cab) == n and (vals := ints(cab)) is not None:
+        return [max(1, v // (2 if d else 3)) for v, d in zip(vals, dc)]
+    if len(circ) <= 1 and len(cab) <= 1:
+        if circ and (vals := ints(circ)) is not None:
+            return [max(1, vals[0] // n)] * n
+        if cab and (vals := ints(cab)) is not None:
+            return [max(1, vals[0] // (2 if d else 3) // n) for d in dc]
+    return [1] * n
+
+
+def split_multi_voltage_lines(features, min_voltage_kv: float = 0.0) -> list:
+    """*features* with each OSM line whose ``voltage`` tag lists several
+    voltages replaced by one line per voltage.
+
+    Such a way carries a circuit set at each voltage on shared towers (Puerto
+    Rico: 18 ways tagged ``115000;230000``). Read as one line it kept only
+    the highest voltage and the first ``circuits`` value, so the network lost
+    the circuits of the other level. PyPSA-Eur's OSM cleaning splits the way
+    into one line per voltage (``_split_cells``), each with its share of the
+    circuits (:func:`_line_circuits_per_voltage`), and so does this.
+
+    The ``frequency`` tag is read the same way: with one value per voltage,
+    each line has its own frequency, and direct current where it is 0; with
+    another number of values, each has the way's. A split line's ``osm_id``
+    gets the voltage's position in the tag (``way/12-1``, ``way/12-2``). Two
+    values of the same voltage and frequency are one line with their circuits
+    added (PyPSA-Eur's ``_aggregate_lines``). A ``capacity`` or ``rating`` tag
+    (per circuit) with one value per voltage gives each line its own; a
+    single value is the whole way's, so the split lines are rated by their
+    voltage instead. A split line below *min_voltage_kv* is left out, as the
+    fetch leaves out a way of that voltage alone. Other features are returned
+    unchanged.
+    """
+    import dataclasses
+
+    out = []
+    for f in features:
+        tags = getattr(f, "raw_tags", None) or {}
+        parts = (_tag_parts(tags.get("voltage"))
+                 if f.feature_type == "line" and f.source == "osm" else [])
+        if len(parts) < 2:
+            out.append(f)
+            continue
+        n = len(parts)
+        freqs = _tag_parts(tags.get("frequency"))
+        if len(freqs) == n:
+            line_dc = "dc" in str(tags.get("line", "")).lower()
+            dc = [line_dc or _is_dc_frequency(p) for p in freqs]
+            hz = [0.0 if d else _parse_frequency(p) for p, d in zip(freqs, dc)]
+        else:
+            dc = [f.current_type == "DC"] * n
+            hz = [f.frequency_hz] * n
+        circuits = _line_circuits_per_voltage(tags, dc)
+        caps = _tag_parts(tags.get("capacity") or tags.get("rating"))
+        rows: dict[tuple, dict] = {}
+        for k, (part, c) in enumerate(zip(parts, circuits), start=1):
+            kv = (_parse_voltage_tag(part) or [0.0])[0]
+            if kv <= 0:
+                continue
+            cap = _parse_capacity_tag(caps[k - 1]) if len(caps) == n else 0.0
+            key = (kv, round(hz[k - 1], 1), dc[k - 1])
+            if key in rows:
+                rows[key]["num_circuits"] += c
+                rows[key]["_mw"] += cap * c
+                continue
+            rows[key] = {"osm_id": f"{f.osm_id}-{k}", "voltage_kv": kv,
+                         "num_circuits": c, "_mw": cap * c,
+                         "frequency_hz": hz[k - 1],
+                         "current_type": "DC" if dc[k - 1] else "AC"}
+        for row in rows.values():
+            # per circuit, as the tag is read for a way of one voltage
+            row["capacity_mw"] = row.pop("_mw") / row["num_circuits"]
+        if not rows:
+            out.append(f)
+            continue
+        if len(rows) == 1:
+            only = next(iter(rows.values()))
+            del only["osm_id"]
+            if len(caps) != n:
+                only["capacity_mw"] = f.capacity_mw
+            out.append(dataclasses.replace(f, **only))
+            continue
+        out += [dataclasses.replace(f, **row) for row in rows.values()
+                if not (min_voltage_kv > 0 and row["voltage_kv"] < min_voltage_kv)]
     return out
 
 
@@ -446,17 +616,28 @@ def filter_features_by_polygon(
     ``[[(lat, lng), ...], ...]`` (an archipelago such as Japan). A feature is
     kept when it falls inside **any** ring — otherwise disjoint islands would be
     clipped away. For point features (substations, generators, etc.) the
-    centroid must lie inside; for line features, at least one vertex must.
+    centroid must lie inside. A power line is kept when both of its ends lie
+    in the domain (:func:`~esfex.visualization.workflows.geo_domain.line_ends_in`,
+    the rule of PyPSA-Earth), whatever its course in between; a road, when at
+    least one vertex does.
     """
-    from esfex.visualization.workflows.geo_domain import as_rings
+    from esfex.visualization.workflows.geo_domain import (
+        as_rings,
+        line_domain,
+        line_ends_in,
+    )
 
     rings = as_rings(polygon)
     if not rings:
         return features  # no polygon → keep all
+    lines_in = line_domain(rings)
 
     filtered: list[GridFeature] = []
     for f in features:
-        if f.feature_type in ("line", "road") and f.line_coords:
+        if f.feature_type == "line" and f.line_coords:
+            if line_ends_in(f.line_coords, lines_in):
+                filtered.append(f)
+        elif f.feature_type == "road" and f.line_coords:
             if any(_line_intersects_polygon(f.line_coords, r) for r in rings):
                 filtered.append(f)
         else:
@@ -514,27 +695,6 @@ def _merge_attrs(primary: GridFeature, secondary: GridFeature) -> None:
     for k, v in secondary.raw_tags.items():
         if k not in primary.raw_tags or not primary.raw_tags[k]:
             primary.raw_tags[k] = v
-
-
-def _line_endpoints_match(
-    a: GridFeature, b: GridFeature, proximity_km: float,
-) -> bool:
-    """True if line endpoints of *a* and *b* coincide (either direction)."""
-    if not a.line_coords or not b.line_coords:
-        return False
-    a_s = a.line_coords[0]
-    a_e = a.line_coords[-1] if len(a.line_coords) > 1 else a_s
-    b_s = b.line_coords[0]
-    b_e = b.line_coords[-1] if len(b.line_coords) > 1 else b_s
-    fwd = (
-        _haversine_km(a_s[0], a_s[1], b_s[0], b_s[1]) < proximity_km
-        and _haversine_km(a_e[0], a_e[1], b_e[0], b_e[1]) < proximity_km
-    )
-    rev = (
-        _haversine_km(a_s[0], a_s[1], b_e[0], b_e[1]) < proximity_km
-        and _haversine_km(a_e[0], a_e[1], b_s[0], b_s[1]) < proximity_km
-    )
-    return fwd or rev
 
 
 def _norm_fuel(fuel: str) -> str:
@@ -691,7 +851,13 @@ def _drop_plant_aggregates(gens, cluster_km=1.0, tol=0.15):
     return [g for g in gens if id(g) not in drop_ids]
 
 
-def _generator_gap_fill(gens, gap_km, same_fuel=True):
+# Fossil fuels (as _norm_fuel names them) one plant may burn in turn: a
+# source that lists a plant converted to gas, or a dual-fuel one, by another
+# of them than OSM does is still listing the same plant
+_FOSSIL_NORM_FUELS = frozenset({"gas", "oil", "coal"})
+
+
+def _generator_gap_fill(gens, gap_km, same_fuel=True, cross_fuel_km=0.5):
     """OSM-authoritative generator merge. OSM generators are the source of
     truth and are ALL kept (never merged among themselves, so a real 5×100 MW
     multi-unit plant survives intact). A generator from another source is kept
@@ -707,7 +873,14 @@ def _generator_gap_fill(gens, gap_km, same_fuel=True):
     (e.g. Genkai nuclear at 1 MW while GEM has its true 2×1180 MW); such a
     marker is authoritative on location but not on size, so the capacitated
     GEM/WRI entry is kept instead of being dropped and then filtered out for
-    having no MW."""
+    having no MW.
+
+    With ``same_fuel``, an OSM fossil plant (gas, oil, coal) also covers
+    another source's fossil plant of another of these fuels within
+    ``cross_fuel_km``: GEM lists the units of Puerto Rico's Costa Sur as
+    natural gas (85 + 85 + 410 + 410 MW) 100 m from OSM's 990 MW fuel-oil
+    plant. Distinct plants of different fuels stand farther apart (the
+    Sultana del Este barge, 529 m from San Pedro Vapor)."""
     osm = [g for g in gens if g.source == "osm"]
     if not osm:
         return list(gens)
@@ -729,11 +902,15 @@ def _generator_gap_fill(gens, gap_km, same_fuel=True):
             for dj in (-1, 0, 1):
                 for j in buckets.get((ci + di, cj + dj), ()):
                     o = osm[j]
+                    reach = gap_km
                     if same_fuel and _norm_fuel(o.fuel) != _norm_fuel(g.fuel):
-                        continue
+                        if not (_norm_fuel(o.fuel) in _FOSSIL_NORM_FUELS
+                                and _norm_fuel(g.fuel) in _FOSSIL_NORM_FUELS):
+                            continue
+                        reach = min(cross_fuel_km, gap_km)
                     if (o.capacity_mw or 0.0) < cap_floor:
                         continue
-                    if _haversine_km(g.latitude, g.longitude, o.latitude, o.longitude) <= gap_km:
+                    if _haversine_km(g.latitude, g.longitude, o.latitude, o.longitude) <= reach:
                         covered = True
                         break
                 if covered:
@@ -792,17 +969,14 @@ def deduplicate_features(
     Rules:
       - Generators: match by proximity + similar capacity (±tolerance).
         Keep highest-priority source; **fill empty fields from losers**.
-      - Lines: prefer OSM (real geometry); GridFinder lines only kept
-        where no OSM line covers the same route. Surviving OSM line
-        absorbs voltage/capacity/operator from any matching GridFinder
-        ghost.
+      - Lines: only OSM gives them; all are kept.
       - Substations & transformers: cross-source proximity merge so a
         substation seen in two fetchers (rare today, but the API is
         ready) gets unified attributes.
       - Other types: returned as-is.
     """
     # Source priority: osm (best location) > gem (newest) > wri (oldest)
-    _SRC_PRIO = {"osm": 0, "gem": 1, "wri": 2, "gridfinder": 3}
+    _SRC_PRIO = {"osm": 0, "gem": 1, "wri": 2}
 
     def _proximity_dedup(
         items: list[GridFeature],
@@ -908,27 +1082,9 @@ def deduplicate_features(
         transformers, proximity_km * 0.5, capacity_check=False,
     )
 
-    # --- Line dedup with cross-source enrichment ---
-    _emit(lines, tr("grid_builder.progress_matching_lines", count=len(lines)))
-    osm_lines = [l for l in lines if l.source == "osm"]
-    gf_lines = [l for l in lines if l.source == "gridfinder"]
-    kept_lines: list[GridFeature] = list(osm_lines)
-
-    # Whichever GridFinder line shares endpoints with an OSM line is
-    # treated as the same physical asset; its non-empty attrs are
-    # merged into the OSM record (e.g. voltage when OSM lacks it).
-    for gf in gf_lines:
-        merged = False
-        for osm_l in osm_lines:
-            if _line_endpoints_match(osm_l, gf, proximity_km):
-                _merge_attrs(osm_l, gf)
-                merged = True
-                break
-        if not merged:
-            kept_lines.append(gf)
-
+    # Lines come from OSM alone: there is no second source to match them with
     return (
-        others + kept_gens + kept_bats + kept_subs + kept_trs + kept_lines
+        others + kept_gens + kept_bats + kept_subs + kept_trs + lines
     )
 
 
@@ -1909,7 +2065,9 @@ class OSMGridFetcher(QThread):
             voltages = _parse_voltage_tag(tags.get("voltage", ""))
             v = voltages[0] if voltages else 0.0
             freq = _parse_frequency(tags.get("frequency", ""), lat, lng)
-            current_type = "DC" if "dc" in tags.get("line", "").lower() else "AC"
+            current_type = "DC" if (
+                _is_dc_frequency(tags.get("frequency", ""))
+                or "dc" in tags.get("line", "").lower()) else "AC"
             # Number of circuits. Prefer OSM's explicit ``circuits`` tag.
             # Otherwise derive it from ``cables`` (physical conductors): a
             # 3-phase AC circuit uses 3 cables, a DC bipole 2 — so cables=3→1
@@ -1994,7 +2152,9 @@ class OSMGridFetcher(QThread):
                 name=name or (f"{operator} Converter" if operator else f"Converter {osm_id}"),
                 latitude=lat, longitude=lng,
                 voltage_kv=v,
-                capacity_mw=capacity if capacity > 0 else 100.0,
+                # 0: no rating in the data (the builder rates the
+                # converter as its DC lines, see _connect_dc_terminals)
+                capacity_mw=capacity,
                 current_type="AC_DC",
                 operator=operator,
                 raw_tags=dict(tags),
@@ -2228,19 +2388,26 @@ class OSMGridFetcher(QThread):
         return not (f.capacity_mw and f.capacity_mw > 0)
 
     def _apply_filters(self, features: list[GridFeature]) -> list[GridFeature]:
-        """Apply voltage/capacity filters, drop rooftop PV, and cap the total."""
+        """Apply voltage/capacity filters, drop rooftop PV, and cap the total.
+
+        ``voltage_levels`` keeps what the voltage floor leaves out, per level
+        (:func:`voltage_level_summary`).
+        """
+        self.voltage_levels = voltage_level_summary(features, self.min_voltage_kv)
         filtered: list[GridFeature] = []
         for f in features:
             # Voltage filter: applies to substations, lines, transformers
             if f.feature_type in ("substation", "line", "transformer"):
                 if f.voltage_kv > 0 and f.voltage_kv < self.min_voltage_kv:
                     continue
-                # A substation declared distribution is below any HV floor even
-                # when it carries no voltage tag.
+                # A substation without a voltage tag is kept even when OSM
+                # calls it "distribution": that tag is no voltage (Jamaica: 11
+                # JPS 69 and 138 kV substations carry it). The build gives it
+                # the voltage of its lines and drops it below the floor. A
+                # "minor_distribution" one is a pole-mounted transformer.
                 if (f.feature_type == "substation" and f.voltage_kv <= 0
                         and self.min_voltage_kv > _MV_CEILING_KV
-                        and (f.raw_tags or {}).get("substation") in (
-                            "distribution", "minor_distribution")):
+                        and (f.raw_tags or {}).get("substation") == "minor_distribution"):
                     continue
             # Capacity filter + rooftop-PV drop: applies to generators
             if f.feature_type == "generator":
@@ -2270,29 +2437,67 @@ class OSMGridFetcher(QThread):
         return kept
 
 
+def _is_dc_frequency(raw: str) -> bool:
+    """Whether an OSM ``frequency`` tag marks direct current.
+
+    OSM tags a DC line or cable ``frequency=0``; PyPSA-Earth and PyPSA-Eur
+    read it the same way (within 0.1 Hz of zero). The first value counts, as
+    for the voltage.
+    """
+    try:
+        return bool(raw) and abs(float(raw.split(";")[0].strip())) <= 0.1
+    except ValueError:
+        return False
+
+
 def _parse_frequency(raw: str, lat: float = 0.0, lng: float = 0.0) -> float:
     """Parse OSM frequency tag.
 
-    Returns Hz from the OSM tag if present and valid; otherwise infers
-    from the (lat, lng) using the global 50/60 Hz map. Hard fallback
-    is 50 Hz (the world default).
+    Returns Hz from the OSM tag if present and valid, else 0 (unknown). The
+    builder gives an element without one the frequency of the network it
+    joins, and the 50/60 Hz map's only where the data states none
+    (``_repair_frequency_consistency``): read off the map here, the value
+    counted as stated and outweighed what the data says. ``lat`` and ``lng``
+    are no longer used.
     """
-    def _from_geography() -> float:
-        try:
-            from esfex.visualization.workflows.grid_mapping_quality import (
-                infer_frequency_hz,
-            )
-            return infer_frequency_hz(lat, lng)
-        except Exception:
-            return 50.0
+    vals = _frequency_values(raw)
+    return vals[0] if vals else 0.0
 
-    if not raw:
-        return _from_geography()
-    try:
-        v = float(raw.split(";")[0].strip())
-        return v if v > 0 else _from_geography()
-    except ValueError:
-        return _from_geography()
+
+def _frequency_values(raw) -> list[float]:
+    """The AC frequencies an OSM ``frequency`` tag gives, in its order and
+    without repeats (0, direct current, is not one)."""
+    out: list[float] = []
+    for part in str(raw or "").split(";"):
+        try:
+            v = float(part.strip())
+        except ValueError:
+            continue
+        if v > 0.1 and all(abs(v - o) > 0.5 for o in out):
+            out.append(v)
+    return out
+
+
+def stated_frequencies_hz(feature) -> list[float]:
+    """The AC mains frequencies the data states for *feature*.
+
+    An OSM feature is read from its ``frequency`` tag: a fetch stored by an
+    earlier version carries the 50/60 Hz map's value for an element without
+    one. A station whose tag gives two (``50;60``, a frequency converter)
+    returns both. Any other source states the feature's ``frequency_hz``
+    when it is above 0.
+    """
+    tags = getattr(feature, "raw_tags", None) or {}
+    if "power" in tags:
+        return _frequency_values(tags.get("frequency", ""))
+    f = float(getattr(feature, "frequency_hz", 0.0) or 0.0)
+    return [f] if f > 0.1 else []
+
+
+def stated_frequency_hz(feature) -> float:
+    """The first AC frequency the data states for *feature*, 0 when none."""
+    vals = stated_frequencies_hz(feature)
+    return vals[0] if vals else 0.0
 
 
 def _http_get_with_retry(
@@ -2742,218 +2947,3 @@ class GEMGridFetcher(QThread):
                           count=len(features))
         self.progress.emit(100, done_msg)
         return features
-
-
-# =====================================================================
-# GridFinder Fetcher
-# =====================================================================
-
-
-class GridFinderFetcher(QThread):
-    """Fetch predicted grid line routes from the GridFinder dataset.
-
-    Downloads GeoJSON from Zenodo and clips to bounding box.
-    """
-
-    progress = Signal(int, str)
-    finished = Signal(object)      # list[GridFeature]
-    error = Signal(str)
-
-    # GridFinder as an ArcGIS Feature Service (ESMAP / energydata.info) — lets us
-    # query by bounding box instead of downloading the 724 MB global grid.gpkg.
-    # The layer has only `source` metadata (openstreetmap | gridfinder); we keep
-    # only the ML-predicted ("gridfinder") lines, since OSM lines already come
-    # from our own Overpass fetch. Voltage/capacity are derived downstream by the
-    # builder's Phase-4 metadata inference (voltage from the buses each line
-    # connects, capacity + impedance from that voltage and the route length).
-    _FEATURE_SERVER = (
-        "https://services.arcgis.com/iQ1dY19aHwbSDYIF/arcgis/rest/services/"
-        "grid_data/FeatureServer/0/query"
-    )
-    _PAGE = 2000
-
-    def __init__(
-        self,
-        bounds: tuple[float, float, float, float],
-        parent=None,
-    ):
-        super().__init__(parent)
-        self.south, self.west, self.north, self.east = bounds
-        self._cancelled = False
-
-    def cancel(self):
-        self._cancelled = True
-
-    def run(self):
-        try:
-            features = self._fetch()
-            if self._cancelled:
-                return
-            self.finished.emit(features)
-        except Exception as exc:
-            logger.exception("GridFinderFetcher error")
-            self.error.emit(str(exc))
-
-    def _fetch(self) -> list[GridFeature]:
-        """Query the GridFinder Feature Service for the ML-predicted lines that
-        intersect the bounding box (paginated), returning them as line
-        ``GridFeature``s with geometry only — the builder derives their
-        electrical metadata from the network they connect."""
-        self.progress.emit(5, tr("grid_builder.progress_gridfinder_query"))
-
-        base = {
-            "where": "source='gridfinder'",   # predicted only; OSM copies dropped
-            "geometry": f"{self.west},{self.south},{self.east},{self.north}",
-            "geometryType": "esriGeometryEnvelope",
-            "inSR": "4326", "outSR": "4326",
-            "spatialRel": "esriSpatialRelIntersects",
-            "outFields": "source", "returnGeometry": "true",
-            "f": "geojson", "resultRecordCount": self._PAGE,
-        }
-        features: list[GridFeature] = []
-        offset = 0
-        while True:
-            if self._cancelled:
-                return []
-            resp = _http_get_with_retry(
-                self._FEATURE_SERVER, timeout=90,
-                params={**base, "resultOffset": offset},
-                cancelled_cb=lambda: self._cancelled,
-            )
-            try:
-                gj = resp.json()
-            except ValueError:
-                logger.warning("GridFinder: non-JSON response from Feature Service")
-                break
-            page = gj.get("features", [])
-            if not page:
-                break
-            features.extend(self._parse_geojson(gj))
-            offset += len(page)
-            self.progress.emit(
-                min(90, 10 + offset // 100),
-                tr("grid_builder.progress_gridfinder_page",
-                   count=len(features)))
-            # Last page: fewer than a full page AND server didn't flag more.
-            if (len(page) < self._PAGE
-                    and not gj.get("properties", {}).get("exceededTransferLimit")):
-                break
-
-        self.progress.emit(
-            100, tr("grid_builder.progress_gridfinder_done",
-                    count=len(features)))
-        return features
-
-    def _parse_geojson(self, geojson: dict) -> list[GridFeature]:
-        """Parse GeoJSON FeatureCollection of LineStrings."""
-        features: list[GridFeature] = []
-        raw_features = geojson.get("features", [])
-
-        for i, feat in enumerate(raw_features):
-            if self._cancelled:
-                return []
-            geom = feat.get("geometry", {})
-            gtype = geom.get("type", "")
-            coords_raw = geom.get("coordinates", [])
-
-            if gtype == "MultiLineString":
-                # Process each segment
-                for segment in coords_raw:
-                    gf = self._line_from_coords(segment, i, feat)
-                    if gf:
-                        features.append(gf)
-            elif gtype == "LineString":
-                gf = self._line_from_coords(coords_raw, i, feat)
-                if gf:
-                    features.append(gf)
-
-        return features
-
-    def _parse_gpkg(self, raw_bytes: bytes) -> list[GridFeature]:
-        """Parse GeoPackage using geopandas (if available)."""
-        try:
-            import tempfile
-
-            import geopandas as gpd
-            from shapely.geometry import box
-
-            with tempfile.NamedTemporaryFile(suffix=".gpkg", delete=False) as tmp:
-                tmp.write(raw_bytes)
-                tmp_path = tmp.name
-
-            gdf = gpd.read_file(tmp_path)
-
-            # Clip to bbox
-            bbox = box(self.west, self.south, self.east, self.north)
-            gdf = gdf[gdf.intersects(bbox)]
-
-            features: list[GridFeature] = []
-            for idx, row in gdf.iterrows():
-                if self._cancelled:
-                    return []
-                geom = row.geometry
-                if geom is None:
-                    continue
-                if geom.geom_type == "LineString":
-                    coords = [(c[1], c[0]) for c in geom.coords]
-                    if self._in_bbox(coords):
-                        lat = sum(c[0] for c in coords) / len(coords)
-                        lng = sum(c[1] for c in coords) / len(coords)
-                        features.append(GridFeature(
-                            source="gridfinder",
-                            feature_type="line",
-                            name=f"GridFinder Line {idx}",
-                            latitude=lat, longitude=lng,
-                            line_coords=coords,
-                        ))
-                elif geom.geom_type == "MultiLineString":
-                    for line in geom.geoms:
-                        coords = [(c[1], c[0]) for c in line.coords]
-                        if self._in_bbox(coords):
-                            lat = sum(c[0] for c in coords) / len(coords)
-                            lng = sum(c[1] for c in coords) / len(coords)
-                            features.append(GridFeature(
-                                source="gridfinder",
-                                feature_type="line",
-                                name=f"GridFinder Line {idx}",
-                                latitude=lat, longitude=lng,
-                                line_coords=coords,
-                            ))
-
-            return features
-
-        except ImportError:
-            logger.warning("geopandas not available — cannot parse GPKG")
-            return []
-        except Exception as exc:
-            logger.warning("GridFinder GPKG parse error: %s", exc)
-            return []
-
-    def _line_from_coords(
-        self, coords_raw: list, index: int, feat: dict,
-    ) -> GridFeature | None:
-        """Create a GridFeature line from GeoJSON coordinate array."""
-        if len(coords_raw) < 2:
-            return None
-        # GeoJSON is [lng, lat]
-        coords = [(c[1], c[0]) for c in coords_raw]
-        if not self._in_bbox(coords):
-            return None
-        lat = sum(c[0] for c in coords) / len(coords)
-        lng = sum(c[1] for c in coords) / len(coords)
-        return GridFeature(
-            source="gridfinder",
-            feature_type="line",
-            name=f"GridFinder Line {index}",
-            latitude=lat, longitude=lng,
-            line_coords=coords,
-            raw_tags=feat.get("properties", {}),
-        )
-
-    def _in_bbox(self, coords: list[tuple[float, float]]) -> bool:
-        """Check if any coordinate in the list falls within the bounding box."""
-        for lat, lng in coords:
-            if (self.south <= lat <= self.north
-                    and self.west <= lng <= self.east):
-                return True
-        return False

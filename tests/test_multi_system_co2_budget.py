@@ -83,7 +83,7 @@ def test_each_system_pays_its_own_co2_penalty(tmp_path):
     cfg = _config(tmp_path, simulation_mode="economic_dispatch",
                   temporal=TemporalConfig(resolution_hours=24, rolling_horizon_hours=720,
                                           overlap_hours=0))
-    res = Orchestrator(cfg, output_dir=tmp_path / "out").run(years=1)[0]
+    res = Orchestrator(cfg, output_dir=tmp_path / "out").run(years=1, keep_arrays=True)[0]
     co2 = np.asarray(res.co2_emissions) * 24.0     # [node, step]: t/h per 24 h step → t
     a_t, b_t = float(np.nansum(co2[0])), float(np.nansum(co2[1]))
     # A: coal + 50 $/t (110 $/MWh) beats gas, so coal serves all of A's load

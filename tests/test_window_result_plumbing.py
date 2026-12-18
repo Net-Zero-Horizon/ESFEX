@@ -1,7 +1,7 @@
 """Rolling-horizon window results reach YearResults and the HDF5 file.
 
 ``_solve_window`` built its result dict by hand and left out the reservoir
-series, battery spillage, the inertia deficit, the transfer margin and every
+series, battery spillage, the inertia deficit and every
 N-1 result, so those YearResults fields stayed empty and their HDF5 groups
 were never written. The other tests mock ``_solve_window``; this one runs the
 real windows (HiGHS) on a small case with a reservoir and N-1 enabled.
@@ -47,7 +47,7 @@ def _case(tmp_path):
         capacity=[20.0, 0.0], MaxChargePower=[5.0, 0.0], MaxDischargePower=[5.0, 0.0],
         rated_power=[5.0, 0.0], degradation_rate=[0.0, 0.0],
         invest_max_power=[0.0, 0.0], invest_max_capacity=[0.0, 0.0]))
-    # Two nodes linked by a 200 MW connection (no line list: transfer margin)
+    # Two nodes linked by a 200 MW connection (no line list)
     sysc = SystemConfig(name="TestSystem", nodes=_make_node_config(2),
                         generators={"gas": gas, "diesel": diesel, "hydro": hydro},
                         batteries={"bess": bat}, demand_path=str(demand))
@@ -63,7 +63,7 @@ def test_window_results_reach_year_results_and_hdf5(tmp_path):
     from esfex.runner import Orchestrator
 
     orch = Orchestrator(_case(tmp_path), output_dir=tmp_path / "out")
-    res = orch.run(years=1)[0]
+    res = orch.run(years=1, keep_arrays=True)[0]
 
     assert res.gen_output.shape == (3, 2, STEPS)
     # Reservoir series: committed steps only, like the other arrays
@@ -73,7 +73,6 @@ def test_window_results_reach_year_results_and_hdf5(tmp_path):
     assert res.reservoir_level[2, 1, 0] == pytest.approx(1000.0, rel=1e-6)
     assert res.bat_spillage is not None and res.bat_spillage.shape[-1] == STEPS
     assert res.loss_of_inertia is not None and res.loss_of_inertia.shape == (STEPS,)
-    assert res.transfer_margin and all(v.shape == (STEPS,) for v in res.transfer_margin.values())
     # N-1: the 30 MW diesel and the 5 MW battery cannot cover the loss of
     # the gas unit, so the generation reserve binds in every step.
     assert res.n1_gen_reserve_duals is not None
@@ -89,7 +88,6 @@ def test_window_results_reach_year_results_and_hdf5(tmp_path):
             assert group in sc, group
         assert sc["reservoir_level/TestSystem - Hydro"].shape == (2, STEPS)
         assert sc["loss_of_inertia"].shape == (STEPS,)
-        assert sc["transfer_margin"].shape == (2, 2, STEPS)
         n1 = sc["n1_security"]
         assert n1["gen_reserve_duals"].shape == (STEPS,)
         assert len(n1["binding_contingencies"]) > 0
@@ -123,6 +121,10 @@ class TestPrimaryEnergyWindowMerge:
                     "total_fuel_supply": {"gas": per_period},
                     "total_ne_demand_satisfied": {"gas": per_period * 2},
                     "total_loss_of_supply": {"gas": per_period * 0},
+                    # Half a unit per step overflows; the first window had
+                    # no scheduled arrival and reports none
+                    "total_arrival_overflow":
+                        {"gas": per_period * 0.5} if len(windows) > 1 else {},
                     "transport_flows": {"gas": np.vstack([per_period, per_period * 3])},
                     "final_storage_levels": {"gas": np.array([float(len(windows))])},
                     # The window's costs cover its committed steps only
@@ -149,6 +151,8 @@ class TestPrimaryEnergyWindowMerge:
         expected = np.array([24.0, 24, 24, 24, 24, 10])   # 130 steps, 24-step periods
         np.testing.assert_allclose(pe["total_fuel_supply"]["gas"], expected)
         np.testing.assert_allclose(pe["total_ne_demand_satisfied"]["gas"], expected * 2)
+        np.testing.assert_allclose(pe["total_arrival_overflow"]["gas"],
+                                   [0.0, 0.0, 12.0, 12.0, 12.0, 5.0])
         np.testing.assert_allclose(pe["transport_flows"]["gas"],
                                    np.vstack([expected, expected * 3]))
         # Costs: summed over the windows (48 + 48 + 34 committed steps)

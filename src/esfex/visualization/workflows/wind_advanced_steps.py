@@ -970,6 +970,8 @@ class _WindProfileWorker(QThread):
         try:
             from windrex import compute_wind_hourly_cf
             from windrex.core.capacity_factor import _wind_speed_to_hourly_cf
+
+            from esfex.plugins.availability_generator.sources import windrex_source
         except ImportError:
             self.error.emit(tr("wizard_wind.avail_import_error"))
             return
@@ -1036,7 +1038,7 @@ class _WindProfileWorker(QThread):
 
                     if cf is None:
                         cf = compute_wind_hourly_cf(
-                            lat, lon, self._year, data_source,
+                            lat, lon, self._year, windrex_source(data_source),
                             wind_speeds=pc_ws or None,
                             power_curve=pc_mw or None,
                             rated_power_mw=rated_mw,

@@ -229,6 +229,15 @@ def run(
         "--start-year",
         help="Label of the first simulated year (default: the year of date_start)",
     ),
+    mid_term_resolution: Optional[int] = typer.Option(
+        None,
+        "--mid-term-resolution",
+        min=1,
+        help="Override temporal.mid_term_resolution_hours: time step (hours) of the "
+             "year's mid-term run that sets the reservoir levels of the rolling "
+             "windows (24 = daily, 1 = hourly). If omitted, the value from the "
+             "config file is used.",
+    ),
     verbose: bool = typer.Option(
         False,
         "--verbose",
@@ -284,7 +293,7 @@ def run(
                    "orchestrator": None, "case": None, "resume": None,
                    "resume_requested": resume}
     args = (config, mode, solver, output, years, start_year, verbose, dry_run,
-            resume, force_resume, results)
+            resume, force_resume, results, mid_term_resolution)
     if not json_out:
         with collect_warnings():
             _run_command(state, *args)
@@ -350,7 +359,8 @@ def _run_json_doc(state: dict, code: int, wall: float, collector, config: Path) 
 def _run_command(state: dict, config: Path, mode: Optional[str], solver: Optional[str],
                  output: Optional[Path], years: Optional[int], start_year: Optional[int],
                  verbose: bool, dry_run: bool, resume: bool = False,
-                 force_resume: bool = False, results_file: Optional[Path] = None) -> None:
+                 force_resume: bool = False, results_file: Optional[Path] = None,
+                 mid_term_resolution: Optional[int] = None) -> None:
     """Body of ``esfex run``; records the outcome in *state* for ``--json``."""
     import logging
     import sys
@@ -396,6 +406,8 @@ def _run_command(state: dict, config: Path, mode: Optional[str], solver: Optiona
         cfg.simulation_mode = mode
     if solver:
         cfg.solver.name = solver
+    if mid_term_resolution:
+        cfg.temporal.mid_term_resolution_hours = mid_term_resolution
     if verbose:
         cfg.solver.verbose = True
 
@@ -404,25 +416,8 @@ def _run_command(state: dict, config: Path, mode: Optional[str], solver: Optiona
     # so the user can override what the yaml says without editing it.
     if not verbose:
         setup_console_logging(level=cfg.logging.console_level)
-
-    # Align the solver's own verbosity with the console mode the user
-    # picked.  Without this, a yaml shipped with ``solver.verbose: true``
-    # would still flood a "basic" console with Gurobi simplex
-    # iterations — defeating the whole point of choosing basic.
-    #
-    # Policy:
-    #   basic   → force solver silent (no Gurobi log)
-    #   debug   → force solver verbose (gives the developer full
-    #             diagnostic output that pairs with debug logging)
-    #   verbose → leave whatever the yaml said; the user is explicitly
-    #             asking for an in-between mode and the per-yaml flag
-    #             is the natural escape hatch
-    if not verbose:
-        _cl = cfg.logging.console_level
-        if _cl == "basic":
-            cfg.solver.verbose = False
-        elif _cl == "debug":
-            cfg.solver.verbose = True
+    # The solver's own log follows solver.verbose (or --verbose), whatever
+    # the console level: console_level is about ESFEX's messages only.
 
     # Show configuration summary (only in verbose mode)
     if verbose:
@@ -608,8 +603,9 @@ def validate(
     """
     Validate a configuration file.
 
-    Checks that the configuration loads and that the demand and
-    availability files it names exist. Exit code 0 if valid, 1 if not.
+    Checks that the configuration loads, that each simulated system has a
+    demand, and that the demand and availability files it names exist.
+    Exit code 0 if valid, 1 if not.
     """
     if json_out:
         from esfex.api import envelope, validate_case
@@ -622,12 +618,18 @@ def validate(
         raise typer.Exit(code=0 if report.ok else 1)
 
     from esfex.config.loader import load_config, ConfigLoadError
-    from esfex.api.cases import missing_data_files
+    from esfex.api.cases import missing_data_files, systems_without_demand
 
     console.print(f"Validating: {config}")
 
     try:
         cfg = load_config(config)
+        no_demand = systems_without_demand(cfg)
+        if no_demand:
+            console.print("[red]Validation failed:[/red]")
+            for err in no_demand:
+                console.print(f"  {err.key}: {err.message}. {err.fix}", markup=False)
+            raise typer.Exit(code=1)
         missing = missing_data_files(cfg, config.parent)
         if missing:
             console.print(f"[red]Validation failed:[/red] {len(missing)} data file(s) "
@@ -1276,6 +1278,513 @@ def _show_config_summary(cfg):
     table.add_row("N-1 Security", str(cfg.n1_security.enabled))
 
     console.print(table)
+
+
+@app.command("mcp")
+def mcp_server(
+    root: Optional[list[Path]] = typer.Option(
+        None, "--root",
+        help="A folder the server may read and write (repeatable; default: the current "
+             "folder). Relative paths start at the first one, where the jobs are kept",
+        exists=True, file_okay=False, dir_okay=True,
+    ),
+):
+    """
+    Serve ESFEX to AI agents over MCP (stdio): the --json commands as tools,
+    runs and Grid Builder steps as jobs. Needs pip install "esfex[mcp]".
+    """
+    import importlib.util
+
+    if importlib.util.find_spec("mcp") is None:
+        from esfex.mcp_server import MISSING_MCP
+
+        typer.echo(MISSING_MCP, err=True)
+        raise typer.Exit(code=1)
+    from esfex.mcp_server.paths import Roots
+    from esfex.mcp_server.server import serve
+
+    serve(Roots(root or [Path.cwd()]))
+
+
+# ── Grid Builder sub-commands ─────────────────────────────────────────
+
+grid_app = typer.Typer(
+    name="grid",
+    help="Build a system from open grid data without the Studio (the Grid "
+         "Builder's steps on a project folder).",
+)
+app.add_typer(grid_app, name="grid")
+
+_PROJECT_OPT = typer.Option(..., "--project", "-p",
+                            help="Project folder (or its config.yaml)")
+_SYSTEM_OPT = typer.Option(..., "--system", "-s", help="System of the project")
+_JSON_OPT = typer.Option(False, "--json",
+                         help="Print one JSON object on stdout instead of text")
+
+
+def _csv_list(value: Optional[str]) -> Optional[list[str]]:
+    if value is None:
+        return None
+    return [v.strip() for v in value.split(",") if v.strip()]
+
+
+def _grid_step(name: str, json_out: bool, fn, show) -> None:
+    """Run one ``esfex grid`` step: its report as JSON (schema
+    ``esfex.grid-<name>/1``) or as text, exit 1 when it fails."""
+    from esfex.api import ApiError, envelope
+    from esfex.api.grid import GridError
+
+    def progress(text: str) -> None:
+        if not json_out:
+            console.print(f"  {text}", markup=False, highlight=False)
+
+    try:
+        if json_out:
+            with _StdoutToStderr():
+                report = fn(progress)
+        else:
+            report = fn(progress)
+    except GridError as exc:
+        if json_out:
+            _write_json(envelope(f"grid-{name}", False, errors=[exc.error]))
+        else:
+            console.print(f"[red]{exc.error.message}[/red]")
+            if exc.error.fix:
+                console.print(f"  {exc.error.fix}", markup=False)
+        raise typer.Exit(code=1)
+    except Exception as exc:
+        err = ApiError("failed", f"{type(exc).__name__}: {exc}")
+        if json_out:
+            _write_json(envelope(f"grid-{name}", False, errors=[err]))
+        else:
+            console.print(f"[red]{err.message}[/red]")
+        raise typer.Exit(code=1)
+    errors = report.pop("errors", []) if isinstance(report, dict) else []
+    if json_out:
+        _write_json(envelope(f"grid-{name}", True, errors=errors, **report))
+    else:
+        show(report)
+        for e in errors:
+            console.print(f"[yellow]{e['message']}[/yellow]", highlight=False)
+
+
+@grid_app.command("fetch")
+def grid_fetch(
+    project: Path = _PROJECT_OPT,
+    system: str = _SYSTEM_OPT,
+    country: Optional[str] = typer.Option(
+        None, "--country", help="Region of a country or territory: ISO code (JM, JAM) "
+        "or English name (Natural Earth 1:10m, downloaded once)"),
+    region: Optional[Path] = typer.Option(
+        None, "--region", help="Region of a GeoJSON file (its polygons are dissolved)"),
+    bbox: Optional[str] = typer.Option(None, "--bbox", help="Region of a box: S,W,N,E"),
+    sources: Optional[str] = typer.Option(
+        None, "--sources", help="Comma-separated: osm, wri, gem (default all)"),
+    min_kv: float = typer.Option(
+        30.0, "--min-kv", help="Minimum voltage (kV); the report lists what it leaves out"),
+    min_mw: Optional[float] = typer.Option(
+        None, "--min-mw", help="Minimum generator capacity (MW); default 0.3 MW per kV of --min-kv"),
+    fuel_infrastructure: bool = typer.Option(
+        False, "--fuel-infrastructure", help="Also fetch fuel entry points and storage"),
+    json_out: bool = _JSON_OPT,
+):
+    """Download the grid of a region for a system (step 1).
+
+    Creates the project and the system when they do not exist. The fetched
+    grid is kept in the project's grid/ folder and the region in the project.
+    """
+    from esfex.api import grid as G
+
+    def run(progress):
+        box = None
+        if bbox:
+            try:
+                box = tuple(float(v) for v in bbox.split(","))
+                assert len(box) == 4
+            except (ValueError, AssertionError):
+                raise G.GridError("bad_region", f"--bbox {bbox!r} is not S,W,N,E.")
+        reg = G.resolve_region(country=country, geojson=region, bbox=box)
+        proj = G.open_project(project, create=True)
+        return G.fetch(proj, system, reg, sources=_csv_list(sources) or G.SOURCES,
+                       min_voltage_kv=min_kv, min_capacity_mw=min_mw,
+                       element_types=(G.ALL_ELEMENT_TYPES if fuel_infrastructure
+                                      else G.DEFAULT_ELEMENT_TYPES),
+                       progress=progress)
+
+    def show(r):
+        console.print(f"[green]{r['features']} features[/green] for {r['system']} "
+                      f"({r['region']['name']}): "
+                      + ", ".join(f"{v} {k}" for k, v in sorted(r["by_type"].items())),
+                      highlight=False)
+        console.print(f"  saved to {r['features_file']}", markup=False, highlight=False)
+        out = [x for x in r.get("voltage_levels", []) if not x["kept"]]
+        if out:
+            console.print(
+                f"  below {r['min_voltage_kv']:g} kV, left out: " + "; ".join(
+                    f"{x['kv']:g} kV ({x['line_km']:,.0f} km of lines, "
+                    f"{x['substations']} substations)" for x in out),
+                markup=False, highlight=False)
+        for x in r.get("floor_notices", []):
+            console.print(
+                f"[yellow]  {x['kv']:g} kV is at least a tenth of the grid kept: "
+                f"lower --min-kv if it is part of this system's network.[/yellow]",
+                highlight=False)
+
+    _grid_step("fetch", json_out, run, show)
+
+
+@grid_app.command("build")
+def grid_build(
+    project: Path = _PROJECT_OPT,
+    system: str = _SYSTEM_OPT,
+    min_nodes: int = typer.Option(2, "--min-nodes", help="Fewest nodes to place"),
+    max_nodes: int = typer.Option(20, "--max-nodes", help="Most nodes to place"),
+    criteria: str = typer.Option(
+        "infrastructure", "--criteria",
+        help="Comma-separated node criteria: infrastructure, demand, regional"),
+    station_radius: float = typer.Option(
+        1.0, "--station-radius", help="Station merge radius (km)"),
+    simplify: int = typer.Option(0, "--simplify", min=0, max=2,
+                                 help="Simplification level (0-2)"),
+    min_component: int = typer.Option(
+        2, "--min-component", help="Drop isolated components with fewer buses"),
+    no_availability: bool = typer.Option(
+        False, "--no-availability", help="Do not write availability profiles"),
+    replace: bool = typer.Option(
+        False, "--replace", help="Build a system that already has a network again"),
+    json_out: bool = _JSON_OPT,
+):
+    """Place the nodes and build the network of a system (step 2)."""
+    from esfex.api import grid as G
+
+    def run(progress):
+        proj = G.open_project(project)
+        return G.build(proj, system, min_nodes=min_nodes, max_nodes=max_nodes,
+                       criteria=_csv_list(criteria), station_radius_km=station_radius,
+                       simplify_level=simplify, min_component=min_component,
+                       availability=not no_availability, replace=replace,
+                       progress=progress)
+
+    def show(r):
+        console.print(f"[green]{r['system']}[/green]: {r['nodes']} nodes, {r['buses']} buses, "
+                      f"{r['lines']} lines, {r['transformers']} transformers, "
+                      f"{r['generators']} generators ({r['generation_mw']:,.0f} MW)",
+                      highlight=False)
+        for key in ("build_summary", "island_summary"):
+            text = r["report"].get(key)
+            if text:
+                console.print(text, markup=False, highlight=False)
+
+    _grid_step("build", json_out, run, show)
+
+
+@grid_app.command("demand")
+def grid_demand(
+    project: Path = _PROJECT_OPT,
+    system: str = _SYSTEM_OPT,
+    country: Optional[str] = typer.Option(
+        None, "--country", help="ISO code; default the country the nodes lie in"),
+    base_year: int = typer.Option(2025, "--base-year"),
+    horizon: int = typer.Option(25, "--horizon", help="Years forecast"),
+    national_gwh: float = typer.Option(
+        0.0, "--national-gwh", help="Base-year national energy (GWh); 0 = estimated"),
+    elasticity: float = typer.Option(0.80, "--elasticity", help="Demand-GDP elasticity"),
+    efficiency: float = typer.Option(0.005, "--efficiency", help="Efficiency gain per year"),
+    engine: str = typer.Option("auto", "--engine", help="auto, xgboost or archetype"),
+    ssp: str = typer.Option("SSP2", "--ssp", help="GDP scenario: SSP1 to SSP5"),
+    json_out: bool = _JSON_OPT,
+):
+    """Forecast each node's demand and split it among its buses (step 3)."""
+    from esfex.api import grid as G
+    from esfex.visualization.workflows.grid_demand import DemandSettings
+
+    def run(progress):
+        if engine not in ("auto", "xgboost", "archetype"):
+            raise G.GridError("bad_option", f"Unknown engine {engine!r}.",
+                              "Use auto, xgboost or archetype.")
+        if ssp not in ("SSP1", "SSP2", "SSP3", "SSP4", "SSP5"):
+            raise G.GridError("bad_option", f"Unknown scenario {ssp!r}.", "Use SSP1 to SSP5.")
+        proj = G.open_project(project)
+        settings = DemandSettings(base_year=base_year, horizon=horizon,
+                                  national_gwh=national_gwh, elasticity=elasticity,
+                                  efficiency=efficiency, engine=engine, ssp=ssp)
+        return G.demand(proj, system, settings, country=country, progress=progress)
+
+    def show(r):
+        console.print(f"[green]{r['system']}[/green] ({r['country']['name']}): peak "
+                      f"{r['total_peak_mw']:,.0f} MW, {r['total_annual_gwh']:,.0f} GWh in "
+                      f"{r['settings']['base_year']} ({r['source']}), "
+                      f"{r['nodes_with_demand']} nodes, {r['bus_shares']} bus shares",
+                      highlight=False)
+        if r.get("missing_data"):
+            console.print(f"[yellow]Forecast without {r['missing_data']['kind']}: "
+                          f"{r['missing_data']['detail']}[/yellow]", highlight=False)
+
+    _grid_step("demand", json_out, run, show)
+
+
+@grid_app.command("availability")
+def grid_availability(
+    project: Path = _PROJECT_OPT,
+    system: str = _SYSTEM_OPT,
+    no_weather: bool = typer.Option(
+        False, "--no-weather",
+        help="No weather download: wind, solar and hydro get a flat annual factor"),
+    json_out: bool = _JSON_OPT,
+):
+    """Write each generator's availability profile (step 2, on its own)."""
+    from esfex.api import grid as G
+
+    def run(progress):
+        return G.availability(G.open_project(project), system,
+                              use_weather=not no_weather, progress=progress)
+
+    def show(r):
+        console.print(f"[green]{r['written']}[/green] profiles written to {r['folder']}"
+                      + (f", {r['skipped']} skipped" if r["skipped"] else ""),
+                      highlight=False)
+
+    _grid_step("availability", json_out, run, show)
+
+
+@grid_app.command("export")
+def grid_export(
+    project: Path = _PROJECT_OPT,
+    out: Path = typer.Option(..., "--out", "-o", help="The .esfexp file to write"),
+    json_out: bool = _JSON_OPT,
+):
+    """Pack the project into an .esfexp bundle."""
+    from esfex.api import grid as G
+
+    def run(progress):
+        rep = G.export(G.open_project(project), out)
+        return {"dest": rep.dest, "bundled": len(rep.bundled), "missing": rep.missing}
+
+    def show(r):
+        console.print(f"[green]{r['dest']}[/green]: {r['bundled']} files"
+                      + (f", {len(r['missing'])} missing" if r["missing"] else ""),
+                      highlight=False)
+
+    _grid_step("export", json_out, run, show)
+
+
+import_app = typer.Typer(
+    name="import",
+    help="Write another model's files as an ESFEX project (.esfexp).",
+)
+app.add_typer(import_app, name="import")
+
+
+def _show_import_notes(title: str, notes: list[dict]) -> None:
+    """Notes grouped by component and reason: count, message, a few names."""
+    if not notes:
+        return
+    console.print(f"[yellow]{title}:[/yellow]", highlight=False)
+    groups: dict[tuple, list[dict]] = {}
+    for note in notes:
+        groups.setdefault((note["component"], note["code"]), []).append(note)
+    for (comp, code), items in groups.items():
+        names = [i["name"] for i in items if i["name"]]
+        shown = ", ".join(names[:3]) + (f", … ({len(names)} in all)" if len(names) > 3 else "")
+        console.print(f"  {comp} · {code} · {len(items)}: {items[0]['message']}",
+                      markup=False, highlight=False)
+        if shown:
+            console.print(f"    {shown}", markup=False, highlight=False)
+
+
+@import_app.command("pypsa")
+def import_pypsa_cmd(
+    source: Path = typer.Argument(..., help="PyPSA network: a .nc or .h5 file, or a CSV folder"),
+    out: Optional[Path] = typer.Option(None, "--out", "-o", help="The .esfexp project to write"),
+    options: Optional[Path] = typer.Option(
+        None, "--options",
+        help="YAML or JSON file of import options, one per friction point (see --inspect)"),
+    inspect: bool = typer.Option(
+        False, "--inspect",
+        help="Write nothing: say what the network holds, which friction points concern "
+             "it and its starting options"),
+    system: Optional[str] = typer.Option(None, "--system", "-s",
+                                         help="Name of the project's system (default: the network's)"),
+    json_out: bool = _JSON_OPT,
+):
+    """Write a PyPSA network as an ESFEX project, with a report of every
+    element left out or translated with a difference.
+
+    Where the two models differ, the options file decides (its keys are
+    the "options" of --inspect; a key left out keeps its starting value)."""
+    import json
+
+    from esfex.api import ApiError, envelope
+    from esfex.api.importers import (
+        PypsaImportError,
+        import_pypsa,
+        inspect_pypsa,
+        load_options,
+    )
+
+    def progress(text: str) -> None:
+        if not json_out:
+            console.print(f"  {text}", markup=False, highlight=False)
+
+    def fail(err: "ApiError", fix: str = "") -> None:
+        if json_out:
+            _write_json(envelope("import-pypsa", False, errors=[err]))
+        else:
+            console.print(f"[red]{err.message}[/red]", highlight=False)
+            if fix:
+                console.print(f"  {fix}", markup=False)
+        raise typer.Exit(code=1)
+
+    def work():
+        if inspect:
+            return inspect_pypsa(source)
+        if out is None:
+            raise PypsaImportError("missing_dest", "No project to write.",
+                                   "Give -o PROJECT.esfexp, or --inspect.")
+        opt = load_options(options) if options else None
+        return import_pypsa(source, out, options=opt, system=system, progress=progress)
+
+    try:
+        if json_out:
+            with _StdoutToStderr():
+                result = work()
+        else:
+            result = work()
+    except PypsaImportError as exc:
+        fail(ApiError(exc.code, exc.message, fix=exc.fix), exc.fix)
+    except Exception as exc:
+        fail(ApiError("failed", f"{type(exc).__name__}: {exc}"))
+    data = result.to_dict()
+    if json_out:
+        _write_json(envelope("import-pypsa", True, **data))
+        return
+    if inspect:
+        console.print(f"[green]{data['name'] or source}[/green]: {data['snapshots']} snapshots, "
+                      f"{data['electric_buses']} electric buses", highlight=False)
+        console.print("Friction points that concern this network:", highlight=False)
+        for f in data["frictions"]:
+            console.print(f"  {f['point']:>2}. {f['key']}: {f['why']}", markup=False,
+                          highlight=False)
+        console.print("Starting options (write them to a file, edit, pass --options):",
+                      highlight=False)
+        console.print(json.dumps(data["options"], indent=2), markup=False, highlight=False)
+        return
+    made = ", ".join(f"{v} {k.replace('_', ' ')}" for k, v in data["created"].items() if v)
+    console.print(f"[green]{data['dest']}[/green]: system {data['system']}, "
+                  f"{data['hours']} h from {data['date_start']}", highlight=False)
+    console.print(f"  {made}", markup=False, highlight=False)
+    _show_import_notes("Not imported", data["not_imported"])
+    _show_import_notes("Imported with a difference", data["approximated"])
+    console.print("ESFEX settings written:", highlight=False)
+    for d in data["settings"]:
+        console.print(f"  {d['key']} = {d['value']}", markup=False, highlight=False)
+
+
+@import_app.command("osemosys")
+def import_osemosys_cmd(
+    source: Path = typer.Argument(
+        ..., help="OSeMOSYS model: a MathProg data file, a CSV folder or an Excel workbook"),
+    out: Optional[Path] = typer.Option(None, "--out", "-o", help="The .esfexp project to write"),
+    options: Optional[Path] = typer.Option(
+        None, "--options",
+        help="YAML or JSON file of import options, one per friction point (see --inspect)"),
+    otoole_config: Optional[Path] = typer.Option(
+        None, "--otoole-config",
+        help="otoole's parameter list of the model (default: OSeMOSYS's standard one)"),
+    inspect: bool = typer.Option(
+        False, "--inspect",
+        help="Write nothing: say what the model holds, which friction points concern it "
+             "and its starting options"),
+    system: Optional[str] = typer.Option(
+        None, "--system", "-s",
+        help="Name of the project's system when all regions are one (default: the model's "
+             "file name)"),
+    json_out: bool = _JSON_OPT,
+):
+    """Write an OSeMOSYS model's electricity system as an ESFEX project,
+    with a report of every element left out or translated with a
+    difference.
+
+    Where the two models differ, the options file decides (its keys are
+    the "options" of --inspect; a key left out keeps its starting value).
+    The project holds the model's years: run it with the --years the
+    report gives."""
+    import json
+
+    from esfex.api import ApiError, envelope
+    from esfex.api.importers import (
+        OsemosysImportError,
+        OsemosysImportOptions,
+        import_osemosys,
+        inspect_osemosys,
+        load_osemosys_options,
+    )
+
+    def progress(text: str) -> None:
+        if not json_out:
+            console.print(f"  {text}", markup=False, highlight=False)
+
+    def fail(err: "ApiError", fix: str = "") -> None:
+        if json_out:
+            _write_json(envelope("import-osemosys", False, errors=[err]))
+        else:
+            console.print(f"[red]{err.message}[/red]", highlight=False)
+            if fix:
+                console.print(f"  {fix}", markup=False)
+        raise typer.Exit(code=1)
+
+    def work():
+        opt = load_osemosys_options(options) if options else OsemosysImportOptions()
+        if otoole_config is not None:
+            opt.config = str(otoole_config)
+        if inspect:
+            given = opt.to_dict() if options or otoole_config else None
+            if given is not None and not options:
+                given = {"config": opt.config}
+            return inspect_osemosys(source, options=given)
+        if out is None:
+            raise OsemosysImportError("missing_dest", "No project to write.",
+                                      "Give -o PROJECT.esfexp, or --inspect.")
+        return import_osemosys(source, out, options=opt, system=system, progress=progress)
+
+    try:
+        if json_out:
+            with _StdoutToStderr():
+                result = work()
+        else:
+            result = work()
+    except OsemosysImportError as exc:
+        fail(ApiError(exc.code, exc.message, fix=exc.fix), exc.fix)
+    except Exception as exc:
+        fail(ApiError("failed", f"{type(exc).__name__}: {exc}"))
+    data = result.to_dict()
+    if json_out:
+        _write_json(envelope("import-osemosys", True, **data))
+        return
+    if inspect:
+        nodes = len(data["nodes"])
+        console.print(f"[green]{source}[/green]: {len(data['regions'])} region(s), years "
+                      f"{data['years'][0]}-{data['years'][1]}, {data['timeslices']} timeslices "
+                      f"({data['time_structure']}), {nodes} electricity node(s)", highlight=False)
+        console.print("Friction points that concern this model:", highlight=False)
+        for f in data["frictions"]:
+            console.print(f"  {f['point']:>2}. {f['key']}: {f['why']}", markup=False,
+                          highlight=False)
+        console.print("Starting options (write them to a file, edit, pass --options):",
+                      highlight=False)
+        console.print(json.dumps(data["options"], indent=2), markup=False, highlight=False)
+        return
+    made = ", ".join(f"{v} {k.replace('_', ' ')}" for k, v in data["created"].items() if v)
+    console.print(f"[green]{data['dest']}[/green]: system(s) {', '.join(data['systems'])}, "
+                  f"years {data['years'][0]}-{data['years'][1]}, {data['hours']} h from "
+                  f"{data['date_start']}", highlight=False)
+    console.print(f"  {made}", markup=False, highlight=False)
+    _show_import_notes("Not imported", data["not_imported"])
+    _show_import_notes("Imported with a difference", data["approximated"])
+    console.print("ESFEX settings written:", highlight=False)
+    for d in data["settings"]:
+        console.print(f"  {d['key']} = {d['value']}", markup=False, highlight=False)
+    console.print(f"Run it with: {data['run']}", markup=False, highlight=False)
 
 
 def _register_plugin_cli(args: Optional[list[str]] = None) -> None:

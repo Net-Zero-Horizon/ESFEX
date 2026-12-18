@@ -476,6 +476,154 @@ def region_cells_025(
     return lats, lons, cell_area_km2(lats), inside
 
 
+def _cell_population_pixels(lat: float, lon: float, epoch: int = 2020):
+    """Population density of the GPW 30″ pixels inside the 0.25° cell centred
+    at (*lat*, *lon*): ``(lats, lons, density)`` of the pixel centres, or
+    ``None`` when no raster covers the cell (open ocean, or the tile could not
+    be downloaded)."""
+    try:
+        from rasterio.windows import from_bounds
+
+        from esfex.models.pixel_features import _gpw_path, _open_raster
+        path = _gpw_path(epoch, lat, lon)
+        if path is None:
+            return None
+        ds = _open_raster(str(path))
+        h = _CELL_DEG / 2.0
+        win = from_bounds(lon - h, lat - h, lon + h, lat + h, ds.transform)
+        win = win.round_offsets().round_lengths()
+        if win.width <= 0 or win.height <= 0:
+            return None
+        arr = ds.read(1, window=win, boundless=True, fill_value=0).astype(np.float64)
+        if ds.nodata is not None:
+            arr[arr == ds.nodata] = 0.0
+        arr[~np.isfinite(arr) | (arr < 0)] = 0.0
+        tr = ds.window_transform(win)
+        cols = np.arange(arr.shape[1]) + 0.5
+        rows = np.arange(arr.shape[0]) + 0.5
+        lons = tr.c + cols * tr.a
+        lats = tr.f + rows * tr.e
+        grid_lat, grid_lon = np.meshgrid(lats, lons, indexing="ij")
+        return grid_lat.ravel(), grid_lon.ravel(), arr.ravel()
+    except Exception as exc:                      # no raster: the caller splits by area
+        logger.debug("No population pixels for cell (%.3f, %.3f): %s", lat, lon, exc)
+        return None
+
+
+def split_cells_among_anchors(
+    cell_lats, cell_lons, anchor_lats, anchor_lons, anchor_nodes, n_nodes: int,
+    polygon_latlon=None, n_sub: int = 10, min_share: float = 0.005,
+    pixels_fn=None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, int]:
+    """Share of each 0.25° cell that each delivery point takes.
+
+    Demand goes from where people are to the nearest point of the network
+    that delivers it, as in PyPSA-Eur and PyPSA-Earth, which give each
+    substation the area nearer to it than to any other (the Voronoi regions
+    of ``build_bus_regions``) and each node the regions of its substations.
+    An *anchor* is such a point, and ``anchor_nodes[a]`` the node it belongs
+    to: a node takes what its anchors take, wherever its centre is, and a
+    node without an anchor takes nothing, since no bus could serve it.
+
+    The cell is cut into its 30″ population pixels (GPW, about 1 km); each
+    pixel goes to its nearest anchor and weighs its population. Pixels
+    outside the study region weigh nothing. A cell with no population raster
+    (or no people in it) is cut into ``n_sub × n_sub`` equal parts instead:
+    a split by area.
+
+    Returns ``(share, part_lat, part_lon, n_by_area)``: ``share[c, a]`` is
+    the fraction of cell ``c`` that anchor ``a`` takes (each row sums to 1; a
+    node whose anchors take less than *min_share* of the cell is dropped from
+    it and the row renormalised), ``part_lat`` / ``part_lon`` the weighted
+    centre of that part (NaN where the share is 0), and ``n_by_area`` the
+    number of cells split by area. *pixels_fn*
+    ``(lat, lon) -> (lats, lons, weights) | None`` replaces the population
+    raster (tests)."""
+    import shapely
+
+    clat = np.asarray(cell_lats, dtype=np.float64)
+    clon = np.asarray(cell_lons, dtype=np.float64)
+    alat = np.asarray(anchor_lats, dtype=np.float64)
+    alon = np.asarray(anchor_lons, dtype=np.float64)
+    anode = np.asarray(anchor_nodes, dtype=np.int64)
+    n_c, n_a = len(clat), len(alat)
+    share = np.zeros((n_c, n_a), dtype=np.float64)
+    plat = np.full((n_c, n_a), np.nan)
+    plon = np.full((n_c, n_a), np.nan)
+    if n_c == 0 or n_a == 0:
+        return share, plat, plon, 0
+    poly = _make_poly(polygon_latlon) if _as_rings(polygon_latlon) else None
+    if poly is not None:
+        if not poly.is_valid:
+            poly = shapely.make_valid(poly)
+        shapely.prepare(poly)
+    pixels_fn = pixels_fn or _cell_population_pixels
+    mlng = math.cos(math.radians(float(np.mean(clat))))
+    ax = alon * mlng
+    off = ((np.arange(n_sub) + 0.5) / n_sub - 0.5) * _CELL_DEG
+    n_by_area = 0
+    for c in range(n_c):
+        px = pixels_fn(float(clat[c]), float(clon[c]))
+        w = None
+        if px is not None:
+            la, lo, w = (np.asarray(v, dtype=np.float64) for v in px)
+            if poly is not None:
+                inside = shapely.contains_xy(poly, lo, la)
+                if (w * inside).sum() > 0:
+                    w = w * inside
+            if w.sum() <= 0:
+                w = None
+        if w is None:                             # no people known: split by area
+            n_by_area += 1
+            grid_lat, grid_lon = np.meshgrid(clat[c] + off, clon[c] + off, indexing="ij")
+            la, lo = grid_lat.ravel(), grid_lon.ravel()
+            w = np.ones(la.size)
+            if poly is not None:
+                inside = shapely.contains_xy(poly, lo, la)
+                if inside.any():
+                    w = inside.astype(np.float64)
+        keep = w > 0
+        la, lo, w = la[keep], lo[keep], w[keep]
+        d2 = (lo[:, None] * mlng - ax[None, :]) ** 2 + (la[:, None] - alat[None, :]) ** 2
+        owner = np.argmin(d2, axis=1)
+        tot = np.bincount(owner, weights=w, minlength=n_a)
+        row = tot / tot.sum()
+        by_node = np.bincount(anode, weights=row, minlength=n_nodes)
+        small = (by_node > 0) & (by_node < min_share)
+        if small.any() and (by_node[~small] > 0).any():
+            row[small[anode]] = 0.0
+            row /= row.sum()
+        share[c] = row
+        has = row > 0
+        with np.errstate(invalid="ignore", divide="ignore"):
+            plat[c, has] = (np.bincount(owner, weights=w * la, minlength=n_a) / tot)[has]
+            plon[c, has] = (np.bincount(owner, weights=w * lo, minlength=n_a) / tot)[has]
+    return share, plat, plon, n_by_area
+
+
+def split_cells_among_nodes(
+    cell_lats, cell_lons, node_lats, node_lons,
+    polygon_latlon=None, n_sub: int = 10, min_share: float = 0.005,
+    pixels_fn=None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, int]:
+    """Share of each 0.25° cell that belongs to each node, when the nodes
+    have no network yet: each node's centre is its one delivery point
+    (:func:`split_cells_among_anchors`).
+
+    A cell is about 27 km wide; the nodes of a grid are often closer than
+    that. Giving a whole cell to the node nearest to its centre left every
+    other node in the cell without demand, so a node takes the part of the
+    cell's people that are nearer to it than to any other node.
+
+    Returns ``(share, part_lat, part_lon, n_by_area)`` with one column per
+    node."""
+    n_n = len(node_lats)
+    return split_cells_among_anchors(
+        cell_lats, cell_lons, node_lats, node_lons, np.arange(n_n), n_n,
+        polygon_latlon=polygon_latlon, n_sub=n_sub, min_share=min_share,
+        pixels_fn=pixels_fn)
+
+
 def predict_region_cell_demand(
     model: "DemandDensityModel",
     lats: np.ndarray,
@@ -843,79 +991,6 @@ def fetch_cmip6_node_temps(
             time.sleep(_CMIP6_THROTTLE_S)
 
     return [by_cell.get(k) for k in node_cells]
-
-
-def allocate_demand_capacitated(
-    cell_lats, cell_lons, cell_demand,
-    bus_lats, bus_lons, bus_cap,
-    headroom: float = 1.25,
-) -> np.ndarray:
-    """Capacity-constrained allocation of cell demand to buses (substations).
-
-    Solves the capacitated transportation problem — minimise the total
-    feeder distance Σ x(c,b)·d(c,b) subject to every cell's demand being fully
-    served (Σ_b x = D_c) and no bus serving beyond its capacity (Σ_c x ≤ cap_b).
-    Unlike a Voronoi/nearest assignment this lets a large substation draw demand
-    from farther away and spills demand to the next substation when the nearest
-    one is full — i.e. a bus no longer carries only its immediate cell.
-
-    Returns the per-bus served demand (same units as ``cell_demand``)."""
-    # A single non-finite cell demand makes linprog reject the whole problem
-    # (b_eq must not contain NaN) and the gravity fallback propagate NaN into
-    # every bus, which then poisons the bus demand fractions. Treat bad/negative
-    # cell demand as zero so allocation always degrades gracefully.
-    cell_demand = np.asarray(cell_demand, dtype=np.float64).copy()
-    cell_demand[~np.isfinite(cell_demand) | (cell_demand < 0)] = 0.0
-    nb = len(bus_cap)
-    nc = len(cell_demand)
-    if nb == 0:
-        return np.zeros(0)
-    if nb == 1:
-        return np.array([float(cell_demand.sum())])
-    if nc == 0:
-        return np.zeros(nb)
-
-    cap = np.asarray(bus_cap, dtype=np.float64).copy()
-    cap[~np.isfinite(cap) | (cap < 0)] = 0.0
-    if cap.sum() <= 0:
-        cap = np.ones(nb)
-    Dtot = float(cell_demand.sum())
-    # Substations have headroom; guarantee feasibility (total cap ≥ demand).
-    if cap.sum() < headroom * Dtot and Dtot > 0:
-        cap = cap * (headroom * Dtot / cap.sum())
-
-    mean_lat = float(np.mean(cell_lats))
-    mlng = 111.320 * math.cos(math.radians(mean_lat))
-    cx = np.asarray(cell_lons) * mlng; cy = np.asarray(cell_lats) * 110.540
-    bx = np.asarray(bus_lons) * mlng; by = np.asarray(bus_lats) * 110.540
-    dist = np.sqrt((cx[:, None] - bx[None, :]) ** 2
-                   + (cy[:, None] - by[None, :]) ** 2)        # (nc, nb) km
-
-    try:
-        from scipy.optimize import linprog
-        from scipy.sparse import lil_matrix
-        nv = nc * nb
-        A_eq = lil_matrix((nc, nv))
-        for c in range(nc):
-            A_eq[c, c * nb:(c + 1) * nb] = 1.0
-        A_ub = lil_matrix((nb, nv))
-        for b in range(nb):
-            A_ub[b, b::nb] = 1.0          # variables (c·nb + b) for all c
-        res = linprog(
-            dist.ravel(), A_ub=A_ub.tocsr(), b_ub=cap,
-            A_eq=A_eq.tocsr(), b_eq=cell_demand,
-            bounds=(0.0, None), method="highs",
-        )
-        if res.success:
-            return np.asarray(res.x).reshape(nc, nb).sum(axis=0)
-    except Exception as exc:  # pragma: no cover - solver/env dependent
-        logger.warning("Capacitated transport failed (%s); capacity-weighted "
-                       "fallback.", exc)
-
-    # Fallback: capacity-weighted inverse-distance (gravity) share.
-    w = cap[None, :] / np.maximum(dist, 1e-3) ** 2
-    w = w / w.sum(axis=1, keepdims=True)
-    return (cell_demand[:, None] * w).sum(axis=0)
 
 
 def _ssp_gdp_total_nearest(lat: float, lon: float, year: int, ssp: str) -> Optional[float]:

@@ -38,6 +38,7 @@ from esfex.sensitivity.engine import (
     get_config_parameters,
     get_lp_parameters,
 )
+from esfex.sensitivity.lp_model import LP_KPI_NAMES
 from esfex.sensitivity.worker import SensitivityWorker
 from esfex.utils.temporal import DEFAULT_RUN_YEARS
 from esfex.visualization.i18n import tr
@@ -53,6 +54,9 @@ _KPI_KEYS = {
     "curtailment": "sensitivity.kpi_curtailment",
     "load_shedding": "sensitivity.kpi_load_shedding",
 }
+
+#: The master's LP file in a run's logs/ folder
+MASTER_LP_NAME = "master_problem_debug.lp"
 
 
 def _kpi_label(kpi: str) -> str:
@@ -173,7 +177,7 @@ class SensitivityDialog(QDialog):
         # LP file
         lp_lay = QHBoxLayout()
         lp_lay.addWidget(QLabel(tr("sensitivity.lp_file")))
-        self._lp_label = QLabel(tr("sensitivity.auto_detected"))
+        self._lp_label = QLabel()
         self._lp_label.setObjectName("infoLabel")
         lp_lay.addWidget(self._lp_label, 1)
         self._lp_browse_btn = QPushButton(tr("sensitivity.browse_btn"))
@@ -181,15 +185,19 @@ class SensitivityDialog(QDialog):
         lp_lay.addWidget(self._lp_browse_btn)
         mode_lay.addLayout(lp_lay)
 
-        # Auto-detect LP file
+        # The master's LP file, as a run writes it with ESFEX_MASTER_DEBUG_LP=1
+        # (Orchestrator._master_debug_lp_path). The other LP files of logs/
+        # (a failed Benders model, a window that is not optimal) are not the
+        # master: the first of logs/ by name was taken, a Benders one before it.
         self._lp_path = ""
-        lp_dir = Path(self._output_dir) / "logs"
-        if lp_dir.exists():
-            lp_files = sorted(lp_dir.glob("*.lp"))
-            if lp_files:
-                self._lp_path = str(lp_files[0])
-                self._lp_label.setText(lp_files[0].name)
-                self._lp_label.setObjectName("")
+        master_lp = Path(self._output_dir) / "logs" / MASTER_LP_NAME
+        if master_lp.is_file():
+            self._lp_path = str(master_lp)
+            self._lp_label.setText(master_lp.name)
+            self._lp_label.setObjectName("")
+        else:
+            self._lp_label.setText(tr("sensitivity.no_master_lp"))
+            self._lp_label.setWordWrap(True)
 
         left_layout.addWidget(mode_group)
 
@@ -311,13 +319,16 @@ class SensitivityDialog(QDialog):
         self._lp_browse_btn.setEnabled(is_lp)
         self._years_label.setEnabled(not is_lp)
         self._years_spin.setEnabled(not is_lp)
+        # The master's LP has no variable for some indicators (curtailment)
+        for kpi, check in self._kpi_checks.items():
+            check.setEnabled(not is_lp or kpi in LP_KPI_NAMES)
 
         if is_lp:
             if self._lp_path:
                 try:
                     params = get_lp_parameters(self._lp_path)
                 except Exception as e:
-                    logger.warning(f"Failed to parse LP file: {e}")
+                    logger.warning(f"Failed to read LP file: {e}")
                     params = []
             else:
                 params = []
@@ -378,7 +389,7 @@ class SensitivityDialog(QDialog):
         return selected
 
     def _get_selected_kpis(self) -> list[str]:
-        return [k for k, cb in self._kpi_checks.items() if cb.isChecked()]
+        return [k for k, cb in self._kpi_checks.items() if cb.isChecked() and cb.isEnabled()]
 
     def _update_eval_count(self):
         n_params = sum(

@@ -32,14 +32,16 @@ from PySide6.QtWidgets import (
 )
 
 from esfex.visualization.i18n import tr
-from solarex import (
+# From solarex's submodules: the released solarex (0.1.1) does not export
+# these names from its package root.
+from solarex.config import (
     CriterionConfig,
     DEFAULT_LULC_SCORES,
     MCDAConfig,
     ModuleSpec,
-    load_module_database,
 )
 from solarex.config import SolarConfig as SolarPVConfig
+from solarex.data.module_db import load_module_database
 
 
 class _ModuleLoaderThread(QThread):

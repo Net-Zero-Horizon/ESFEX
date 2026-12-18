@@ -210,7 +210,13 @@ def _re(attrs) -> dict:
     if share is not None and target is not None and target > 0:
         gap = max(0.0, target - share)
         met = gap <= 1e-4
-    return {"share": share, "target": target, "met": met, "gap": gap}
+    out = {"share": share, "target": target, "met": met, "gap": gap}
+    # A merged multi-system run: each system's own target
+    names = attrs.get("master_re_target_systems")
+    values = attrs.get("master_re_target_by_system")
+    if isinstance(names, list) and isinstance(values, list) and len(names) == len(values):
+        out["target_by_system"] = {str(n): _f(v) for n, v in zip(names, values)}
+    return out
 
 
 def _year_dataset(sc, name: str):

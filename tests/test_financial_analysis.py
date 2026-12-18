@@ -1035,6 +1035,18 @@ class TestMonteCarlo:
         # CVaR should be <= VaR (both are worst-case measures)
         assert result.npv_cvar_5 <= result.npv_var_5
 
+    def test_scripting_api_runs_it(self, mock_h5):
+        # esfex.workflows.financial_monte_carlo passed n_simulations= to
+        # run_monte_carlo, which takes n_samples=: TypeError on every call
+        pytest.importorskip("PySide6")
+        from esfex.visualization.scripting_api import ESFEXAPI
+
+        result = ESFEXAPI.workflows.financial_monte_carlo(
+            mock_h5, n_simulations=12, seed=7,
+            assumptions=FinancialAssumptions(ppa_price=60.0))
+        assert isinstance(result, MonteCarloResult)
+        assert len(result.npv_samples) == 12
+
     def test_reproducibility(self, mock_h5):
         assumptions = FinancialAssumptions(ppa_price=60.0)
         r1 = run_monte_carlo(mock_h5, assumptions, n_samples=10, seed=123)

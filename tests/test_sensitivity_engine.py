@@ -5,9 +5,8 @@ Covers the following public interfaces:
 - SensitivityParameter dataclass (creation, defaults, categories)
 - SobolResult dataclass (creation, to_csv export, field defaults)
 - SensitivityEngine class (init, problem property, n_evaluations, generate_samples,
-  run_lp_analysis, run_config_analysis, _analyze)
+  run_config_analysis, _analyze); the LP mode is in test_lp_model.py
 - get_config_parameters() function
-- get_lp_parameters() function (mocked LP parser)
 - _apply_config_multipliers() config modification
 - _run_simulation_and_extract() subprocess wrapper
 - _extract_kpis_from_results() HDF5 extraction
@@ -345,8 +344,8 @@ class TestSensitivityEngineInit:
         assert len(engine.parameters) == 2
 
     def test_default_kpi_names(self):
-        """Without kpi_names argument, defaults to KPI_NAMES."""
-        engine = SensitivityEngine(mode="lp", parameters=[])
+        """Without kpi_names argument, defaults to the mode's KPIs."""
+        engine = SensitivityEngine(mode="config", parameters=[])
         assert engine.kpi_names == list(KPI_NAMES)
 
     def test_custom_kpi_names(self):
@@ -417,6 +416,19 @@ class TestSensitivityEngineInit:
         assert prob["bounds"] == []
 
 
+def _salib_sample(mock_sobol_sample):
+    """``sys.modules`` entries that stand in for ``SALib.sample.sobol``.
+
+    The engine does ``from SALib.sample import sobol``. Once another test has
+    imported the real submodule, that reads the ``sobol`` attribute of the real
+    ``SALib.sample`` package and skips ``sys.modules["SALib.sample.sobol"]``, so
+    the package is replaced too (as the ``SALib.analyze`` mocks do).
+    """
+    parent = MagicMock()
+    parent.sobol = mock_sobol_sample
+    return {"SALib.sample": parent, "SALib.sample.sobol": mock_sobol_sample}
+
+
 # ---------------------------------------------------------------------------
 # SensitivityEngine.generate_samples
 # ---------------------------------------------------------------------------
@@ -436,7 +448,7 @@ class TestGenerateSamples:
         mock_sobol_sample = MagicMock()
         mock_sobol_sample.sample.return_value = mock_array
 
-        with patch.dict("sys.modules", {"SALib.sample.sobol": mock_sobol_sample}):
+        with patch.dict("sys.modules", _salib_sample(mock_sobol_sample)):
             result = engine.generate_samples()
 
         mock_sobol_sample.sample.assert_called_once()
@@ -456,7 +468,7 @@ class TestGenerateSamples:
         mock_sobol_sample = MagicMock()
         mock_sobol_sample.sample.return_value = mock_array
 
-        with patch.dict("sys.modules", {"SALib.sample.sobol": mock_sobol_sample}):
+        with patch.dict("sys.modules", _salib_sample(mock_sobol_sample)):
             result = engine.generate_samples()
 
         assert result.shape == (n_eval, 3)
@@ -1290,161 +1302,6 @@ class TestRunSimulationAndExtract:
 
 
 # ---------------------------------------------------------------------------
-# get_lp_parameters() (mocked LP parser)
-# ---------------------------------------------------------------------------
-
-
-class TestGetLpParameters:
-    """Tests for get_lp_parameters() with mocked lp_parser."""
-
-    def test_returns_list_of_parameters(self):
-        """Returns a list of SensitivityParameter objects."""
-        mock_model = MagicMock()
-        mock_model.get_objective_groups.return_value = {"gen_cost", "bat_cost"}
-        mock_model.get_rhs_groups.return_value = {"demand_limit"}
-
-        from esfex.sensitivity.engine import get_lp_parameters
-        with patch("esfex.sensitivity.lp_parser.parse_lp_file", return_value=mock_model):
-            params = get_lp_parameters("dummy.lp")
-
-        assert isinstance(params, list)
-        assert all(isinstance(p, SensitivityParameter) for p in params)
-
-    def test_objective_parameters_have_correct_category(self):
-        """Parameters from objective groups have category='objective'."""
-        mock_model = MagicMock()
-        mock_model.get_objective_groups.return_value = {"gen_cost"}
-        mock_model.get_rhs_groups.return_value = set()
-
-        from esfex.sensitivity.engine import get_lp_parameters
-        with patch("esfex.sensitivity.lp_parser.parse_lp_file", return_value=mock_model):
-            params = get_lp_parameters("dummy.lp")
-
-        assert len(params) == 1
-        assert params[0].category == "objective"
-        assert params[0].key == "gen_cost"
-        assert params[0].lower_bound == 0.5
-        assert params[0].upper_bound == 2.0
-
-    def test_rhs_parameters_have_correct_bounds(self):
-        """Parameters from RHS groups have bounds (0.8, 1.5)."""
-        mock_model = MagicMock()
-        mock_model.get_objective_groups.return_value = set()
-        mock_model.get_rhs_groups.return_value = {"capacity_limit"}
-
-        from esfex.sensitivity.engine import get_lp_parameters
-        with patch("esfex.sensitivity.lp_parser.parse_lp_file", return_value=mock_model):
-            params = get_lp_parameters("dummy.lp")
-
-        assert len(params) == 1
-        assert params[0].category == "rhs"
-        assert params[0].lower_bound == 0.8
-        assert params[0].upper_bound == 1.5
-
-    def test_display_name_formatting(self):
-        """Parameter names are title-cased with underscores replaced by spaces."""
-        mock_model = MagicMock()
-        mock_model.get_objective_groups.return_value = {"gen_inv_cost"}
-        mock_model.get_rhs_groups.return_value = set()
-
-        from esfex.sensitivity.engine import get_lp_parameters
-        with patch("esfex.sensitivity.lp_parser.parse_lp_file", return_value=mock_model):
-            params = get_lp_parameters("dummy.lp")
-
-        assert params[0].name == "Gen Inv Cost"
-
-    def test_sorted_output(self):
-        """Parameters are sorted by group name within each category."""
-        mock_model = MagicMock()
-        mock_model.get_objective_groups.return_value = {"z_cost", "a_cost", "m_cost"}
-        mock_model.get_rhs_groups.return_value = {"z_rhs", "a_rhs"}
-
-        from esfex.sensitivity.engine import get_lp_parameters
-        with patch("esfex.sensitivity.lp_parser.parse_lp_file", return_value=mock_model):
-            params = get_lp_parameters("dummy.lp")
-
-        obj_keys = [p.key for p in params if p.category == "objective"]
-        rhs_keys = [p.key for p in params if p.category == "rhs"]
-        assert obj_keys == sorted(obj_keys)
-        assert rhs_keys == sorted(rhs_keys)
-
-    def test_objective_before_rhs(self):
-        """Objective parameters appear before RHS parameters."""
-        mock_model = MagicMock()
-        mock_model.get_objective_groups.return_value = {"gen_cost"}
-        mock_model.get_rhs_groups.return_value = {"demand_rhs"}
-
-        from esfex.sensitivity.engine import get_lp_parameters
-        with patch("esfex.sensitivity.lp_parser.parse_lp_file", return_value=mock_model):
-            params = get_lp_parameters("dummy.lp")
-
-        categories = [p.category for p in params]
-        assert categories == ["objective", "rhs"]
-
-
-# ---------------------------------------------------------------------------
-# SensitivityEngine.run_lp_analysis (mocked)
-# ---------------------------------------------------------------------------
-
-
-class TestRunLpAnalysis:
-    """Tests for SensitivityEngine.run_lp_analysis with mocked LP parser."""
-
-    def test_calls_progress_callback(self):
-        """Progress callback is called during LP analysis."""
-        params = _make_parameters(1, category="objective")
-        engine = SensitivityEngine(
-            mode="lp", parameters=params, kpi_names=["cost"],
-            n_base_samples=4,
-        )
-
-        n_eval = 4 * (2 * 1 + 2)
-        mock_samples = np.random.rand(n_eval, 1)
-
-        mock_model = MagicMock()
-        mock_model.get_objective_groups.return_value = {"key_0"}
-        mock_model.get_rhs_groups.return_value = set()
-
-        progress_calls = []
-
-        def progress_cb(current, total, msg):
-            progress_calls.append((current, total, msg))
-
-        mock_si = {
-            "S1": np.array([0.5]),
-            "ST": np.array([0.6]),
-            "S1_conf": np.array([0.01]),
-            "ST_conf": np.array([0.02]),
-        }
-
-        mock_sobol_sample = MagicMock()
-        mock_sobol_sample.sample.return_value = mock_samples
-
-        mock_sobol = MagicMock()
-        mock_sobol.analyze.return_value = mock_si
-        mock_salib_analyze = MagicMock()
-        mock_salib_analyze.sobol = mock_sobol
-
-        # Mock the lp_parser module functions
-        mock_lp_parser = MagicMock()
-        mock_lp_parser.parse_lp_file.return_value = mock_model
-        mock_lp_parser.perturb_and_solve.return_value = {"cost": 100.0}
-
-        with patch.dict("sys.modules", {
-            "SALib.sample.sobol": mock_sobol_sample,
-            "SALib.analyze": mock_salib_analyze,
-            "SALib.analyze.sobol": mock_sobol,
-            "esfex.sensitivity.lp_parser": mock_lp_parser,
-        }):
-            engine.run_lp_analysis("dummy.lp", progress_callback=progress_cb)
-
-        # Should have initial call + one per evaluation
-        assert len(progress_calls) == n_eval + 1
-        assert progress_calls[0][0] == 0  # initial
-        assert progress_calls[-1][0] == n_eval
-
-
-# ---------------------------------------------------------------------------
 # SensitivityEngine.run_config_analysis (mocked)
 # ---------------------------------------------------------------------------
 
@@ -1495,7 +1352,7 @@ class TestRunConfigAnalysis:
 
         # Return the unmodified base_config to avoid numpy float serialization issues
         with patch.dict("sys.modules", {
-                 "SALib.sample.sobol": mock_sobol_sample,
+                 **_salib_sample(mock_sobol_sample),
                  "SALib.analyze": mock_salib_analyze,
                  "SALib.analyze.sobol": mock_sobol,
              }), \
@@ -1537,7 +1394,7 @@ class TestRunConfigAnalysis:
             self._setup_mocks(1, 4, mock_si)
 
         with patch.dict("sys.modules", {
-                 "SALib.sample.sobol": mock_sobol_sample,
+                 **_salib_sample(mock_sobol_sample),
                  "SALib.analyze": mock_salib_analyze,
                  "SALib.analyze.sobol": mock_sobol,
              }), \

@@ -10,7 +10,7 @@ Each interruption is one record, an *outage window*, that applies an **availabil
     Scheduled interruptions are **deterministic** events that *you* place on the calendar. They are not the automatic [N-1 security](../gui/global-settings.md) screening, which tests whether the system survives the loss of any single element. Use interruptions for known maintenance and outages; use N-1 for reliability against unplanned failures.
 
 !!! note "Generators and batteries: unit key and node"
-    A generator or battery unit can have capacity at several nodes. A window with `element_id: <unit key>` cuts the unit at every node; add `node: <n>` to cut only its capacity at node *n*. The calendar works per node (one entry per unit and node) and saves windows as unit key plus `node`. Projects saved by earlier versions, which stored the Studio instance id (`<unit key>_n<node>`, for example `diesel_n1`), are read as that unit and node. Battery windows always apply to the whole battery; a warning is logged when a single-node window targets a battery with capacity at several nodes.
+    A generator or battery unit can have capacity at several nodes. A window with `element_id: <unit key>` cuts the unit at every node; add `node: <n>` to cut only its capacity at node *n*. The calendar works per node (one entry per unit and node) and saves windows as unit key plus `node`. The same window on every node of a unit is saved once, as a window on the whole unit; so is the same window on several nodes of a battery, because a battery window cuts the whole battery and overlapping windows multiply. A window on the whole unit therefore keeps its form through a load and a save. Projects saved by earlier versions, which stored the Studio instance id (`<unit key>_n<node>`, for example `diesel_n1`), are read as that unit and node. Battery windows always apply to the whole battery; a warning is logged when a single-node window targets a battery with capacity at several nodes.
 
 ---
 
@@ -24,6 +24,35 @@ Each interruption is one record, an *outage window*, that applies an **availabil
 - **Coarse time steps.** With `temporal.resolution_hours > 1`, a timestep that is only partly inside a window gets `(1 - f) + f × availability`, where `f` is the covered fraction.
 - **Dispatch and master problem.** The dispatch applies every window. The master problem (perfect foresight, stochastic, MGA, Benders and each year of a myopic run) applies the generator and battery windows on the representative days or TSAM periods it models, with the same hours, recurrence, node and partial-step rules, and in the capacity-adequacy credit at the peak; so a plant out for months, or not yet commissioned, does not count in the plan for the energy it cannot deliver. The other element types (lines, converters, electrolyzers, fuel elements) are dispatch only, apart from the fuel-source window the master's fuel block sees (below).
 - **Persisted.** The schedule is saved with the project and travels inside `.esfexp` bundles.
+
+### A unit that leaves for good
+
+A window gives the element back when it ends, also when it ends with a year or with the calendar. A window drawn to the end of the 25-year calendar ends at hour 219,000, and a longer run has the unit back from its 26th year. A unit that leaves for good (sold, moved away, dismantled) is retired instead, as PyPSA (`lifetime`), GenX and OSeMOSYS (`ResidualCapacity`) retire a plant, by the year:
+
+- **Retire it by its age.** In year *y* of the horizon (1 = the base year) a unit is in service while `initial_age + y − 1 < life_time` (see [Configuration](configuration.md#generators)). To take it out from year *k* on, set its `life_time` to `initial_age + k − 1` at each of its nodes; a unit that leaves during the base year has `life_time = initial_age + 1`.
+- **Keep the master from extending it.** Where the system allows life extension, set the unit's own `life_extension: false`.
+- **Cover the rest of its last year with a window**, availability 0, from the day it leaves to the end of that year (`end_hour = k × 8760`).
+
+From the year it retires, the unit pays no fixed O&M, gives no firm capacity and is out of the master's days. Its `decommissioning_cost` is charged in that year; leave it at 0 when there is nothing to decommission. A window alone keeps the unit in service: it still pays its fixed O&M, which is charged on the power in service whether or not the unit runs.
+
+```yaml
+systems:
+  MySystem:
+    generators:
+      barge_1:
+        initial_age: [8.0]
+        life_time: [9.0]          # out of service from year 2 on
+        life_extension: false     # the master may not keep it
+        decommissioning_cost: [0.0]
+    outage_schedule:
+      # Out from 2 August of the base year to the end of that year
+      - element_type: generator
+        element_id: barge_1
+        start_hour: 5112          # 2 August, 00:00
+        end_hour: 8760            # end of year 1
+        availability: 0.0
+        label: "Leaves on 2 August"
+```
 
 ---
 
@@ -50,6 +79,33 @@ Each interruption is one record, an *outage window*, that applies an **availabil
 | **Repeat every year** | Repeat the window in every simulated year (`recurring`); unchecked, it happens once, at its hours of the horizon |
 
 Use **Add** / **Delete** to manage windows directly. Windows with `end <= start` are dropped when you apply.
+
+A unit that leaves for good is retired through its **Life Time** and **Initial Age**, not with a window to the end of the calendar: see [A unit that leaves for good](#a-unit-that-leaves-for-good).
+
+### Planned maintenance of thermal units
+
+**Schedule maintenance** in the calendar places the planned maintenance of every thermal unit of the system. Thermal units are those whose fuel is gas, coal, diesel, fuel oil, nuclear, geothermal, biomass, biogas or waste. The schedule needs the system's hourly demand; without demand the button says so and schedules nothing.
+
+- **Weeks per unit.** Each fuel family has its maintenance weeks a year and its mean availability:
+
+    | Family | Mean availability | Maintenance (weeks/year) |
+    |---|---|---|
+    | Gas | 0.92 | 3 |
+    | Coal | 0.85 | 4 |
+    | Diesel | 0.90 | 2 |
+    | Fuel oil | 0.85 | 4 |
+    | Nuclear | 0.93 | 4 |
+    | Geothermal | 0.95 | 2 |
+    | Biomass, biogas | 0.85 | 3 |
+    | Waste | 0.83 | 3 |
+
+    When a mean leaves no room for the weeks (above 1 − weeks × 168 / 8760), the maintenance is shortened to fit it, and the run log says so. The unit's synthetic profile (Grid Builder) holds the availability outside maintenance, so profile and maintenance together give the mean.
+- **By margin.** The outages are placed for the whole fleet at once, largest first. Each one starts on the day whose span has the lowest peak of demand plus the capacity already out, so the maintenance goes to the low-demand part of the year and the units do not stop together. The demand is the first model year's, summed over the nodes.
+- **Unit by unit.** A plant of several units (`num_units`) is maintained one unit at a time: each unit has its own window, at availability (n − 1)/n. Its windows do not overlap while the year has room for them.
+- **Every year.** The windows repeat every year (`recurring`) and carry the note *Planned maintenance*. They are ordinary windows: move, edit or delete them on the calendar.
+- **Again.** Pressing the button again replaces the windows with that note and keeps every window you placed. A message gives the number of windows and the largest capacity out at one time. The windows are kept when you close the calendar with **OK**.
+
+From a script, `esfex.plugins.availability_generator.maintenance.schedule_state_maintenance(state)` returns the windows for a Studio system state (`GuiSystemState`), with the units scheduled and the largest capacity out.
 
 ### From the element tree
 
@@ -89,8 +145,8 @@ systems:
 | --- | --- | --- | --- |
 | `generator` | yes | Generator unit key (optionally with `node`) | Multiplies the generator's availability at the window's node, or at every node, which caps its output. Works for dispatchable units too |
 | `battery` | yes | Battery unit key | Scales the charge and discharge power limits of the whole battery |
-| `line` | yes | `line_id` of the transmission line | Scales the line's flow limit in both directions |
-| `transformer` | yes | Transformer name | Scales the transformer's flow limit |
+| `line` | yes | `line_id` of the transmission line | Scales the line's flow limit in both directions. At availability 0 the line is open: the flows on the paths around it no longer count its reactance |
+| `transformer` | yes | Transformer name | Scales the transformer's flow limit; open at availability 0, like a line |
 | `acdc_converter` | yes | Converter name | Scales the rated power |
 | `freq_converter` | yes | Converter name | Scales the rated power |
 | `fuel_source` | no | Fuel name | Primary-energy supply disruption (see below) |

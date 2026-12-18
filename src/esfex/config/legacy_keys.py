@@ -36,11 +36,6 @@ LEGACY_SYSTEM_KEYS = {
     "MAX_ANNUAL_SYSTEM_COST": "max_annual_investment",
 }
 
-# Penalty keys are read case-insensitively; the keys here are legacy
-# spellings of a ``PenaltiesConfig`` field.
-PENALTY_ALIASES = {"transfermargin": "transfer_margin"}
-
-
 def is_flat_dc_key(key: Any) -> bool:
     """True for a flat ``dc_*`` system key. The loader consumes every such
     key (reading the ones :func:`flat_dc_field` recognises)."""
@@ -62,9 +57,9 @@ def is_legacy_unit_key(key: Any, value: Any) -> bool:
 
 
 def penalty_field(key: Any) -> str:
-    """The ``PenaltiesConfig`` field name a penalties key maps to."""
-    name = str(key).lower()
-    return PENALTY_ALIASES.get(name, name)
+    """The ``PenaltiesConfig`` field name a penalties key maps to: penalty
+    keys are read case-insensitively."""
+    return str(key).lower()
 
 
 def legacy_system_field(key: Any) -> Optional[str]:

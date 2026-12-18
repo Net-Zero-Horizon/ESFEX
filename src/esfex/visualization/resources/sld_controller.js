@@ -92,15 +92,27 @@ function initSld() {
     // Double-click opens the substation under the pointer (zooms elsewhere).
     svg.on('dblclick.zoom', null).on('dblclick', _onDoubleClick);
     document.addEventListener('keydown', function(event) {
+        // Escape ends a move or a half-made link first, then a toolbar
+        // mode, then the substation.
+        if (event.key === 'Escape' && _ctxTarget) { _hideCtxMenu(); return; }
+        if (event.key === 'Escape' && _moving) { _endMove(); return; }
+        if (event.key === 'Escape' && _linking) { _endLink(); return; }
+        if (event.key === 'Escape' && _editMode !== 'select') {
+            if (sldBridge) sldBridge.on_mode_reset();
+            return;
+        }
         if (_site && (event.key === 'Escape' || event.key === 'Backspace')) {
             event.preventDefault();
             closeSite();
         }
     });
     document.getElementById('sld-bc-system').addEventListener('click', closeSite);
+    _initCtxMenu();
 
     svg.on('click', function(event) {
         if (event.target === svg.node() || event.target.tagName === 'svg') {
+            if (_moving) _endMove();
+            else if (_onBackgroundEditClick(event)) return;
             clearSelection();
             if (sldBridge) sldBridge.on_element_deselected();
         }
@@ -274,6 +286,7 @@ function render(data, layouted) {
                 elkH: elkH,
                 color: props.color || T.edgeLine,
                 voltageKv: props.voltageKv || 0,
+                currentType: props.currentType || 'AC',
                 label: props.label || bid,
                 elementId: props.elementId || bid,
                 junction: !!props.junction,
@@ -350,6 +363,7 @@ function render(data, layouted) {
     _frames.sort(function(a, b) { return b.prio - a.prio; });
     _buildCullIndex();
     _scheduleViewUpdate(true);
+    _markTargets();
 }
 
 
@@ -932,7 +946,7 @@ function _drawBus(gBuses, gStubs, gEquip, bid, busH, stubLen, eqSize, eqSpace) {
                         .attr('fill', T.labelText).text(eq.sublabel);
                 }
 
-                _wireEquipInteraction(eqG, eq);
+                _wireEquipInteraction(eqG, eq, bid);
                 elementRegistry[eq.elementType + ':' + eq.elementId] = { group: eqG, props: eq };
             });
         }
@@ -1047,7 +1061,7 @@ function _drawBus(gBuses, gStubs, gEquip, bid, busH, stubLen, eqSize, eqSpace) {
                         .attr('fill', T.labelText).text(eq.sublabel);
                 }
 
-                _wireEquipInteraction(eqG, eq);
+                _wireEquipInteraction(eqG, eq, bid);
                 elementRegistry[eq.elementType + ':' + eq.elementId] = { group: eqG, props: eq };
             });
         }
@@ -1056,7 +1070,12 @@ function _drawBus(gBuses, gStubs, gEquip, bid, busH, stubLen, eqSize, eqSpace) {
     // ── Common: interaction ──
     busG.on('click', function(event) {
         event.stopPropagation();
+        // The second click of a double-click adds nothing more.
+        if (event.detail > 1 && _isAddMode()) return;
+        if (_onBarEditClick(bid, bl)) return;
         _selectElement('bus', bl.elementId, busG);
+    }).on('contextmenu', function(event) {
+        _showCtxMenu('bus', bl.elementId, bid, event);
     }).on('mouseenter', function(event) {
         _showTooltip(event, bl.label, bl.voltageKv ? bl.voltageKv + ' kV' : '');
     }).on('mouseleave', _hideTooltip);
@@ -1080,11 +1099,13 @@ function _drawSymbol(eqG, eq, eqSize, stubDir) {
     }
 }
 
-/** Wire click/hover events for an equipment symbol. */
-function _wireEquipInteraction(eqG, eq) {
+/** Wire click/hover events for an equipment symbol on bar ``bid``. */
+function _wireEquipInteraction(eqG, eq, bid) {
     eqG.on('click', function(event) {
         event.stopPropagation();
         _selectElement(eq.elementType, eq.elementId, eqG);
+    }).on('contextmenu', function(event) {
+        if (_CTX_TYPES[eq.elementType]) _showCtxMenu(eq.elementType, eq.elementId, bid, event);
     }).on('mouseenter', function(event) {
         var sub = eq.sublabel || '';
         if (eq.fuel) sub = eq.fuel + (sub ? ' \u00b7 ' + sub : '');
@@ -1476,6 +1497,10 @@ function _drawEdge(layer, edge, busH) {
     g.on('click', function(event) {
         event.stopPropagation();
         if (props.elementType) _selectElement(props.elementType, props.elementId, g);
+    }).on('contextmenu', function(event) {
+        if (_CTX_TYPES[props.elementType]) {
+            _showCtxMenu(props.elementType, props.elementId, null, event, [srcId, tgtId]);
+        }
     }).on('mouseenter', function(event) {
         var sub = props.label || '';
         if (stub) {
@@ -1485,12 +1510,10 @@ function _drawEdge(layer, edge, busH) {
         _showTooltip(event, _edgeTitle(edgeType, props), sub);
     }).on('mouseleave', _hideTooltip);
 
+    // Keyed as the Studio names the element ('line:<id>' for the results
+    // overlays, 'transformer:<i>', 'acdc_converter:<i>', ...).
     if (props.elementType) {
         elementRegistry[props.elementType + ':' + props.elementId] = { group: g, props: props };
-        // The results overlays look lines up as 'line:<id>'.
-        if (props.elementType === 'transmission') {
-            elementRegistry['line:' + props.elementId] = elementRegistry['transmission:' + props.elementId];
-        }
     }
 }
 
@@ -1916,6 +1939,20 @@ function clearSelection() {
         e.group.selectAll('.symbol, .bus-bar-line, .bus-bar-rect, .edge-path').attr('filter', null);
     }
     selectedKey = null;
+}
+
+/** Select an element and, when it is outside the view, centre the view
+ *  on it at the same zoom (a new substation, drawn anywhere). */
+function revealElement(type, id) {
+    highlightElement(type, id);
+    var bl = type === 'bus' ? busLayout['bus_' + id] : null;
+    if (!bl || !svg) return;
+    var cx = bl.x + bl.w / 2, cy = bl.y + bl.h / 2;
+    var t = d3.zoomTransform(svg.node()), p = t.apply([cx, cy]);
+    var cw = svg.node().clientWidth, ch = svg.node().clientHeight;
+    if (p[0] < 0 || p[1] < 0 || p[0] > cw || p[1] > ch) {
+        svg.call(zoomBehavior.translateTo, cx, cy);
+    }
 }
 
 function highlightElement(type, id) {
@@ -2683,6 +2720,7 @@ function updateTheme(json) {
  *  Static HTML is refilled by _applyI18n. The N-1 badge text comes from
  *  Python, which re-runs the selected contingency. */
 window.onEsfexLanguageChanged = function() {
+    _setHint(_hintKey);
     if (!svg || !currentData || !currentLayouted) return;
     // Equipment whose label is a translated text (loads) carries its key.
     var relabeled = false;
@@ -4083,6 +4121,381 @@ function exportSvg() {
     var markup = serializer.serializeToString(svgNode);
     _scheduleViewUpdate(true);
     if (sldBridge) sldBridge.on_svg_exported(markup);
+}
+
+
+// ══════════════════════════════════════════════════════════════════
+// Editing
+// ══════════════════════════════════════════════════════════════════
+//
+// The Studio's toolbar mode reaches the page through setEditMode().
+//   * Units (generator, battery, electrolyzer): a click on a bar asks
+//     Python for a new unit on it.
+//   * Bar: a click inside a substation frame (or on a bar) adds a bar to
+//     that substation; a click outside every substation, in the whole
+//     system's view, asks Python for a new substation, placed on the map.
+//   * Transformer, AC/DC and frequency converter: a click on a bar, then
+//     on another bar of the same substation (highlighted) joins them.
+//   * Line: a click on a bar, then on a bar of another substation with the
+//     same voltage and current type (highlighted) joins them.
+// The right-click menu of an element is the map's (duplicate, copy and
+// paste attributes, delete); a unit's also offers "Move to another bar"
+// and a branch's (transformer, converter, line) one "Move end" per end,
+// after which a click on a highlighted bar of that end's substation
+// reconnects it. Python changes the
+// model and sends the new diagram through updateGraph(), which keeps the
+// zoom and the open substation.
+
+var _editMode = 'select';
+var _PLACE_MODES = { add_generator: true, add_battery: true, add_electrolyzer: true };
+// Modes that join two bars: of one substation ('site') or of two ('other').
+var _LINK_MODES = { add_transformer: 'site', add_acdc_converter: 'site',
+                    add_freq_converter: 'site', add_line: 'other' };
+var _MOVABLE = { generator: true, battery: true, electrolyzer: true };
+var _BRANCHES = { transformer: true, acdc_converter: true, freq_converter: true,
+                  line: true };
+var _CTX_TYPES = { generator: true, battery: true, electrolyzer: true, bus: true,
+                   transformer: true, acdc_converter: true, freq_converter: true,
+                   line: true };
+var _ctxTarget = null;     // {type, id, bid, ends} of the open menu
+var _moving = null;        // {type, id, fromBar, targets} while the new bar is chosen
+var _linking = null;       // {bid, targets} after the first bar of a two-bar mode
+var _hintKey = null;
+
+/** Toolbar mode from the Studio: 'select' or an adding mode. */
+function setEditMode(mode) {
+    _editMode = mode || 'select';
+    _moving = null;
+    _linking = null;
+    _hideCtxMenu();
+    _setHint(_modeHint());
+    _markTargets();
+}
+
+function _isAddMode() {
+    return !!(_PLACE_MODES[_editMode] || _LINK_MODES[_editMode] || _editMode === 'add_bus');
+}
+
+function _modeHint() {
+    return _isAddMode() ? 'web.sld.mode_' + _editMode : null;
+}
+
+/** A click on a bar while adding, linking or moving. True when it was used. */
+function _onBarEditClick(bid, bl) {
+    if (_moving) {
+        if (_moving.targets[bid]) {
+            if (sldBridge) {
+                if (_moving.fromBar) {
+                    sldBridge.on_branch_end_moved(_moving.type, _moving.id,
+                                                  _moving.fromBar, bl.elementId);
+                } else {
+                    sldBridge.on_equipment_moved(_moving.type, _moving.id, bl.elementId);
+                }
+            }
+            _endMove();
+        }
+        return true;            // another bar: keep waiting for a valid one
+    }
+    if (_LINK_MODES[_editMode]) {
+        if (_linking && _linking.targets[bid]) {
+            var first = busLayout[_linking.bid];
+            if (sldBridge && first) sldBridge.on_connect_bars(_editMode, first.elementId, bl.elementId);
+            _endLink();
+        } else {
+            _startLink(bid);    // the first bar, or a new first bar
+        }
+        return true;
+    }
+    if (_editMode === 'add_bus') {
+        if (sldBridge) sldBridge.on_add_bar(bl.elementId);
+        return true;
+    }
+    if (_PLACE_MODES[_editMode]) {
+        if (sldBridge) sldBridge.on_place_on_bus(_editMode, bl.elementId);
+        return true;
+    }
+    return false;
+}
+
+/** A click on empty diagram space while adding. True when it was used. */
+function _onBackgroundEditClick(event) {
+    if (_linking) { _endLink(); return true; }
+    if (_editMode !== 'add_bus') return false;
+    if (event.detail > 1) return true;   // a double-click opens, adds once
+    var pt = d3.zoomTransform(svg.node()).invert(d3.pointer(event, svg.node()));
+    var f = _frameAt(pt[0], pt[1]);
+    var anchor = f ? _anchorBar(f.key) : null;
+    if (!sldBridge) return true;
+    if (anchor) sldBridge.on_add_bar(anchor);
+    // Outside every substation: a new one (its place is picked on the map).
+    else if (!f && !_site) sldBridge.on_new_substation();
+    return true;
+}
+
+/** The model id of a bar of the substation ``key``: a new bar goes there. */
+function _anchorBar(key) {
+    var groups = (currentData && currentData.nodeGroups) || [];
+    for (var i = 0; i < groups.length; i++) {
+        if (_groupKey(groups[i]) !== key) continue;
+        var ids = groups[i].busIds || [];
+        for (var j = 0; j < ids.length; j++) {
+            if (busLayout[ids[j]]) return busLayout[ids[j]].elementId;
+        }
+    }
+    return null;
+}
+
+/** The other bars of the substation (frame) that holds bar ``bid``. */
+function _sameSiteBars(bid) {
+    var groups = (currentData && currentData.nodeGroups) || [];
+    for (var i = 0; i < groups.length; i++) {
+        var ids = groups[i].busIds || [];
+        if (ids.indexOf(bid) >= 0) {
+            return ids.filter(function(b) { return b !== bid && busLayout[b]; });
+        }
+    }
+    return [];
+}
+
+/** The substation (frame) of bar ``bid``; a junction bar is its own. */
+function _siteKeyOf(bid) {
+    var groups = (currentData && currentData.nodeGroups) || [];
+    for (var i = 0; i < groups.length; i++) {
+        if ((groups[i].busIds || []).indexOf(bid) >= 0) return _groupKey(groups[i]);
+    }
+    return 'bar:' + bid;
+}
+
+/** Same voltage and current type: the two ends of a line. */
+function _sameLevel(a, b) {
+    var la = busLayout[a], lb = busLayout[b];
+    return !!(la && lb) && la.voltageKv === lb.voltageKv && _barType(a) === _barType(b);
+}
+
+function _barType(bid) {
+    var bl = busLayout[bid];
+    return (bl && bl.currentType) === 'DC' ? 'DC' : 'AC';
+}
+
+/** Whether a two-bar element of ``mode`` may join bars ``a`` and ``b``:
+ *  an AC/DC converter one AC and one DC bar, the others two AC bars. */
+function _linkAllowed(mode, a, b) {
+    var ta = _barType(a), tb = _barType(b);
+    if (mode === 'add_acdc_converter') return ta !== tb;
+    return ta === 'AC' && tb === 'AC';
+}
+
+function _startLink(bid) {
+    var targets = {}, n = 0;
+    if (_LINK_MODES[_editMode] === 'other') {
+        // A line: the bars of the other substations at this bar's level.
+        var site = _siteKeyOf(bid);
+        Object.keys(busLayout).forEach(function(b) {
+            if (b !== bid && _sameLevel(bid, b) && _siteKeyOf(b) !== site) {
+                targets[b] = true; n++;
+            }
+        });
+    } else {
+        _sameSiteBars(bid).forEach(function(b) {
+            if (_linkAllowed(_editMode, bid, b)) { targets[b] = true; n++; }
+        });
+    }
+    _linking = { bid: bid, targets: targets };
+    _setHint(n ? 'web.sld.link_second'
+               : (_LINK_MODES[_editMode] === 'other' ? 'web.sld.link_no_target_line'
+                                                     : 'web.sld.link_no_target'));
+    _markTargets();
+}
+
+function _endLink() {
+    _linking = null;
+    _setHint(_modeHint());
+    _markTargets();
+}
+
+function _startMove(t) {
+    var targets = {};
+    _sameSiteBars(t.bid).forEach(function(b) { targets[b] = true; });
+    _moving = { type: t.type, id: t.id, targets: targets };
+    _setHint('web.sld.mode_move');
+    _markTargets();
+}
+
+/** The bars end ``endBid`` of a branch may move to: the others of its
+ *  substation, of the kind that end needs (a line's: the level of its other
+ *  end, or of this end when the other is not drawn), not the branch's other
+ *  end. */
+function _endTargets(type, endBid, otherBid) {
+    var targets = {}, n = 0;
+    var ref = busLayout[otherBid] ? otherBid : endBid;
+    _sameSiteBars(endBid).forEach(function(b) {
+        if (b === otherBid) return;
+        var ok = (type === 'line') ? _sameLevel(ref, b)
+               : (type === 'acdc_converter') ? _barType(b) === _barType(endBid)
+               : _barType(b) === 'AC';
+        if (ok) { targets[b] = true; n++; }
+    });
+    return n ? targets : null;
+}
+
+function _startMoveEnd(t, i) {
+    var endBid = t.ends[i], other = t.ends[1 - i];
+    var targets = _endTargets(t.type, endBid, other);
+    if (!targets || !busLayout[endBid]) return;
+    _moving = { type: t.type, id: t.id, fromBar: busLayout[endBid].elementId,
+                targets: targets };
+    _setHint('web.sld.mode_move_end');
+    _markTargets();
+}
+
+function _endMove() {
+    _moving = null;
+    _setHint(_linking ? 'web.sld.link_second' : _modeHint());
+    _markTargets();
+}
+
+/** Cursor for the mode; the first bar of a link; the bars a click may take. */
+function _markTargets() {
+    if (!svg) return;
+    // While linking any bar may be clicked (another first bar), so the
+    // cursor stays the placing one; a move takes only the highlighted bars.
+    svg.classed('sld-placing', _isAddMode() && !_moving);
+    svg.classed('sld-moving', !!_moving);
+    var tg = _moving ? _moving.targets : (_linking ? _linking.targets : null);
+    Object.keys(busLayout).forEach(function(bid) {
+        var e = elementRegistry['bus:' + busLayout[bid].elementId];
+        if (!e) return;
+        e.group.classed('sld-target', !!(tg && tg[bid]));
+        e.group.classed('sld-source', !!(_linking && !_moving && _linking.bid === bid));
+    });
+}
+
+function _setHint(key) {
+    _hintKey = key;
+    var el = document.getElementById('sld-hint');
+    if (!el) return;
+    el.textContent = key ? _t(key) : '';
+    el.style.display = key ? 'block' : 'none';
+}
+
+function _initCtxMenu() {
+    var menu = document.getElementById('sld-ctx-menu');
+    if (!menu) return;
+    menu.querySelectorAll('[data-action]').forEach(function(item) {
+        item.addEventListener('click', function(event) {
+            event.stopPropagation();
+            if (this.classList.contains('ctx-disabled')) return;
+            var t = _ctxTarget, action = this.getAttribute('data-action');
+            _hideCtxMenu();
+            if (!t) return;
+            if (action === 'move') _startMove(t);
+            else if (action === 'move-end') _startMoveEnd(t, +this.getAttribute('data-end'));
+            else if (sldBridge) sldBridge.on_context_action(action, t.type, t.id);
+        });
+    });
+    document.addEventListener('mousedown', function(event) {
+        if (_ctxTarget && !menu.contains(event.target)) _hideCtxMenu();
+    });
+    // The page's own menu replaces the browser's everywhere in the diagram.
+    document.addEventListener('contextmenu', function(event) { event.preventDefault(); });
+}
+
+/** ``bid`` is the bar of a unit or a bar; ``ends`` the two bars of a
+ *  branch (its menu offers moving each end drawn in this view). */
+function _showCtxMenu(type, id, bid, event, ends) {
+    event.preventDefault();
+    event.stopPropagation();
+    if (_moving) _endMove();
+    if (_linking) _endLink();
+    _hideTooltip();
+    var menu = document.getElementById('sld-ctx-menu');
+    if (!menu) return;
+    _ctxTarget = { type: type, id: id, bid: bid, ends: ends || null };
+    var mv = menu.querySelector('[data-action="move"]');
+    var canMove = !!_MOVABLE[type] && _sameSiteBars(bid).length > 0;
+    mv.style.display = _MOVABLE[type] ? '' : 'none';
+    mv.classList.toggle('ctx-disabled', !canMove);
+    mv.title = canMove ? '' : _t('web.sld.move_no_other_bar');
+    menu.querySelectorAll('[data-action="move-end"]').forEach(function(item) {
+        var i = +item.getAttribute('data-end');
+        var end = (_BRANCHES[type] && ends) ? ends[i] : null;
+        var bl = end ? busLayout[end] : null;
+        item.style.display = bl ? '' : 'none';
+        if (!bl) return;
+        var ok = !!_endTargets(type, end, ends[1 - i]);
+        item.textContent = _t('web.sld.ctx_move_end', {name: bl.label});
+        item.classList.toggle('ctx-disabled', !ok);
+        item.title = ok ? '' : _t('web.sld.move_end_no_bar');
+    });
+    menu.style.display = 'block';
+    var w = menu.offsetWidth, h = menu.offsetHeight;
+    var x = event.clientX, y = event.clientY;
+    menu.style.left = (x + w > window.innerWidth ? Math.max(0, x - w) : x + 2) + 'px';
+    menu.style.top = (y + h > window.innerHeight ? Math.max(0, y - h) : y + 2) + 'px';
+}
+
+function _hideCtxMenu() {
+    var menu = document.getElementById('sld-ctx-menu');
+    if (menu) menu.style.display = 'none';
+    _ctxTarget = null;
+}
+
+function _groupBars(key) {
+    var groups = (currentData && currentData.nodeGroups) || [];
+    for (var i = 0; i < groups.length; i++) {
+        if (_groupKey(groups[i]) === key) return groups[i].busIds || [];
+    }
+    return [];
+}
+
+/** The key of the group that now holds most of ``bars`` (``key`` if it
+ *  still exists, or if no group holds any of them). */
+function _followGroup(key, bars) {
+    var groups = (currentData && currentData.nodeGroups) || [];
+    var best = null, bestN = 0, had = {};
+    (bars || []).forEach(function(b) { had[b] = true; });
+    for (var i = 0; i < groups.length; i++) {
+        var k = _groupKey(groups[i]);
+        if (k === key) return key;
+        var n = (groups[i].busIds || []).filter(function(b) { return had[b]; }).length;
+        if (n > bestN) { best = k; bestN = n; }
+    }
+    return best || key;
+}
+
+/** The diagram after an edit: redrawn at the same zoom, in the same
+ *  substation, with the same element selected. */
+function updateGraph(jsonStr) {
+    var data;
+    try { data = JSON.parse(jsonStr); } catch (e) {
+        console.error('SLD: bad JSON', e); return;
+    }
+    var g = data.elkGraph;
+    if (!currentLayouted || !diagramBounds || !g || !g.precomputedLayout ||
+            !g.children || !g.children.length) {
+        layoutAndRender(jsonStr);
+        return;
+    }
+    _showEmpty(false);
+    var sel = selectedKey, hadSite = !!_site, sysView = _systemView;
+    var siteBars = hadSite ? _groupBars(_site.key) : null;
+    currentData = data;
+    currentLayouted = g;
+    // A substation's key comes from its buses, so a new bar may rename it:
+    // the open one is the new group that holds its bars.
+    if (hadSite) _site.key = _followGroup(_site.key, siteBars);
+    _linking = null;
+    _moving = null;
+    _rerenderKeepingView();
+    _setHint(_modeHint());
+    if (hadSite && !_site) {     // the substation is gone: the system's zoom
+        fitView(false);
+        if (sysView) svg.call(zoomBehavior.transform, sysView);
+    }
+    if (sel && elementRegistry[sel]) {
+        var i = sel.indexOf(':');
+        highlightElement(sel.slice(0, i), sel.slice(i + 1));
+    }
 }
 
 

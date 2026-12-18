@@ -16,6 +16,12 @@ import numpy as np
 from solarex import compute_solar_hourly_cf
 from windrex import compute_wind_hourly_cf
 
+from esfex.plugins.availability_generator.sources import (
+    check_source,
+    solarex_source,
+    windrex_source,
+)
+
 from esfex.utils.model_clock import (
     ModelClock,
     resolve_model_clock,
@@ -56,6 +62,98 @@ def config_model_clock(config: Any) -> ModelClock:
     return resolve_model_clock(setting, coords)
 
 
+# Data sources whose hourly wind speeds the profile can be calibrated on
+_WIND_SPEED_SOURCES = ("open_meteo", "nasa_power")
+
+
+def _hub_wind_speeds(lat: float, lon: float, year: int, data_source: str,
+                     hub_height: int) -> Optional[np.ndarray]:
+    """Hourly wind speed at hub height (m/s) of one year, 8760 values, or
+    None when the weather service has none."""
+    from windrex.core.capacity_factor import normalize_to_8760
+
+    if data_source == "nasa_power":
+        from windrex.data.nasa_power import fetch_nasa_power_wind as fetch
+    else:
+        from windrex.data.open_meteo import fetch_open_meteo_wind as fetch
+    ws = fetch(lat, lon, year, hub_height)
+    if ws is None:
+        return None
+    return normalize_to_8760(np.nan_to_num(np.asarray(ws, dtype=float)))
+
+
+def wind_speed_factor(speeds: np.ndarray, annual_cf: float,
+                      to_cf: Callable[[np.ndarray], np.ndarray]) -> float:
+    """The factor on the hourly wind speeds that gives the capacity factor
+    *annual_cf* over the whole series.
+
+    Reanalysis wind (Open-Meteo, NASA POWER) averages the wind over cells of
+    tens of kilometres and misses the speed-up on the ridges and capes where
+    wind farms stand: at real farms it can give a quarter of the output they
+    produce. As in the calibration of Renewables.ninja (Staffell and
+    Pfenninger, 2016), the correction is made on the wind speeds, so the
+    hourly shape is kept and no hour goes above full output. It is one
+    factor, the speed-up of the site, not Renewables.ninja's scale and
+    offset (scale 0.6·ε + 0.2, ε the ratio of observed to simulated
+    output): that scale was fitted in Europe, where the reanalysis
+    overestimates the output, and where the reanalysis gives a quarter of
+    the output it makes the profile all-or-nothing. The smallest factor
+    that reaches the capacity factor is used: beyond the turbine's cut-out
+    speed a larger factor gives less output. Raises ``ValueError`` when no
+    factor reaches it.
+    """
+    if not 0.0 < annual_cf < 1.0:
+        raise ValueError(f"an observed capacity factor is between 0 and 1, got {annual_cf}")
+    mean = lambda k: float(np.mean(to_cf(k * speeds)))  # noqa: E731
+    grid = np.arange(0.05, 10.0 + 1e-9, 0.05)
+    reached = next((k for k in grid if mean(k) >= annual_cf), None)
+    if reached is None:
+        best = max(grid, key=mean)
+        raise ValueError(
+            f"no factor on the wind speeds gives a capacity factor of "
+            f"{annual_cf:.3f}: the highest is {mean(best):.3f} (x{best:.2f})")
+    lo, hi = max(reached - 0.05, 0.0), reached
+    for _ in range(60):
+        mid = 0.5 * (lo + hi)
+        lo, hi = (mid, hi) if mean(mid) < annual_cf else (lo, mid)
+    return hi
+
+
+def _calibrated_wind_cfs(lat: float, lon: float, years: list[int], data_source: str,
+                         wind_params: dict, annual_cf: float,
+                         label: str) -> list[np.ndarray]:
+    """One hourly capacity factor series per year at one site, whose mean
+    over all the years is the observed *annual_cf* (:func:`wind_speed_factor`).
+    """
+    from windrex.core.capacity_factor import _resolve_power_curve, _wind_speed_to_hourly_cf
+
+    pc_ws, pc_mw, rated = _resolve_power_curve(
+        wind_params.get("wind_speeds"), wind_params.get("power_curve"),
+        wind_params.get("rated_power_mw", 3.0), wind_params.get("turbine_key"))
+    hub = wind_params.get("hub_height", 80)
+    speeds = []
+    for year in years:
+        ws = _hub_wind_speeds(lat, lon, year, data_source, hub)
+        if ws is None:
+            raise ValueError(f"{label}: no wind data at ({lat:.4f}, {lon:.4f}) for {year}")
+        speeds.append(ws)
+    to_cf = lambda ws: _wind_speed_to_hourly_cf(ws, pc_ws, pc_mw, rated)  # noqa: E731
+    k = wind_speed_factor(np.concatenate(speeds), annual_cf, to_cf)
+    cfs = [to_cf(k * ws) for ws in speeds]
+    logger.info("%s: the wind speed x%.2f gives the observed capacity factor %.3f "
+                "(%.3f from the weather data)", label, k, annual_cf,
+                float(np.mean([to_cf(ws).mean() for ws in speeds])))
+    return cfs
+
+
+def _annual_cf_of(annual_cf: Optional[dict[str, float]], sys_name: str,
+                  gen_key: str) -> Optional[float]:
+    if not annual_cf:
+        return None
+    value = annual_cf.get(f"{sys_name}/{gen_key}", annual_cf.get(gen_key))
+    return None if value is None else float(value)
+
+
 def generate_availability_profiles(
     config: Any,
     years: list[int],
@@ -67,6 +165,7 @@ def generate_availability_profiles(
     profile_type_map: Optional[dict[str, str]] = None,
     progress_callback: Optional[Callable[[int, str], None]] = None,
     model_clock: Optional[Union[ModelClock, str]] = None,
+    annual_cf: Optional[dict[str, float]] = None,
 ) -> dict[str, Path]:
     """Generate hourly availability CSVs for all renewable generators.
 
@@ -101,12 +200,19 @@ def generate_availability_profiles(
     model_clock : ModelClock, str or None
         Clock of the saved series. None: :func:`config_model_clock`. Record
         the clock used in the case (``update_config_yaml(..., model_clock=)``).
+    annual_cf : dict or None
+        Observed annual capacity factor of wind generators, keyed by
+        ``"system_name/gen_key"`` or ``gen_key``. The hourly wind speed at
+        each of the generator's nodes is multiplied by the one factor that
+        gives this capacity factor over the *years* (:func:`wind_speed_factor`).
+        Needs a source of wind speeds: ``open_meteo`` or ``nasa_power``.
 
     Returns
     -------
     dict[str, Path]
         Mapping of ``"system_name/gen_key"`` to output CSV file path.
     """
+    check_source(data_source)
     output_dir.mkdir(parents=True, exist_ok=True)
     solar_params = solar_params or {}
     wind_params = wind_params or {}
@@ -117,6 +223,18 @@ def generate_availability_profiles(
     if not tasks:
         _progress(progress_callback, 100, "No renewable generators found.")
         return {}
+
+    calibrated = {(s, g): _annual_cf_of(annual_cf, s, g)
+                  for s, g, _, _, pt in tasks if pt == "Wind"}
+    calibrated = {k: v for k, v in calibrated.items() if v is not None}
+    if calibrated and data_source not in _WIND_SPEED_SOURCES:
+        raise ValueError(
+            f"An observed capacity factor needs hourly wind speeds: use the "
+            f"data source {' or '.join(_WIND_SPEED_SOURCES)}, not {data_source}.")
+    for (s, g), value in calibrated.items():
+        if not 0.0 < value < 1.0:
+            raise ValueError(f"{s}/{g}: an observed capacity factor is between 0 "
+                             f"and 1, got {value}")
 
     if model_clock is None:
         clock = config_model_clock(config)
@@ -134,7 +252,29 @@ def generate_availability_profiles(
         num_nodes = len(gen.rated_power)
         year_profiles: list[np.ndarray] = []
 
-        for year in years:
+        target = calibrated.get((sys_name, gen_key))
+        if target is not None:
+            # The factor is fitted on all the years at once: an observed
+            # capacity factor is a long-run mean, and each year keeps its
+            # own weather.
+            step += len(years)
+            per_node: list[list[np.ndarray]] = []
+            for node_idx in range(num_nodes):
+                if gen.rated_power[node_idx] <= 0:
+                    per_node.append([np.ones(_HOURS_PER_YEAR)] * len(years))
+                    continue
+                lat, lon = coords[node_idx]
+                _progress(progress_callback, int(100 * step / total_steps),
+                          f"Fetching {data_source} wind for {gen_key} node {node_idx} "
+                          f"({lat:.2f}, {lon:.2f}), {len(years)} year(s)...")
+                cfs = _calibrated_wind_cfs(lat, lon, years, data_source, wind_params,
+                                           target, f"{sys_name}/{gen_key} node {node_idx}")
+                per_node.append([weather_to_model_clock(cf, data_source, lon, clock, y)
+                                 for cf, y in zip(cfs, years)])
+            year_profiles = [np.column_stack([cfs[i] for cfs in per_node])
+                             for i in range(len(years))]
+
+        for year in (years if target is None else []):
             step += 1
             pct = int(100 * step / total_steps)
 
@@ -158,7 +298,7 @@ def generate_availability_profiles(
 
                 if profile_type == "Solar":
                     cf = compute_solar_hourly_cf(
-                        lat, lon, year, data_source,
+                        lat, lon, year, solarex_source(data_source),
                         efficiency=solar_params.get("efficiency", 0.20),
                         gamma_pmax=solar_params.get("gamma_pmax", -0.40),
                         t_noct=solar_params.get("t_noct", 45.0),
@@ -168,7 +308,7 @@ def generate_availability_profiles(
                     )
                 elif profile_type == "Wind":
                     cf = compute_wind_hourly_cf(
-                        lat, lon, year, data_source,
+                        lat, lon, year, windrex_source(data_source),
                         wind_speeds=wind_params.get("wind_speeds"),
                         power_curve=wind_params.get("power_curve"),
                         rated_power_mw=wind_params.get("rated_power_mw", 3.0),

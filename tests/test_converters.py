@@ -13,8 +13,6 @@ import pytest
 
 import esfex.bridge.converters as converters_mod
 from esfex.bridge.converters import (
-    COST_SCALE,
-    COST_UNSCALE,
     convert_index_julia_to_py,
     convert_index_py_to_julia,
     convert_power_system_result,
@@ -553,7 +551,6 @@ class TestConvertPowerSystemResult:
         r.ev_soc = None
         r.ev_loss = None
         r.loss_of_inertia = None
-        r.transfer_margin = None
 
         # Reservoir
         r.reservoir_level = None
@@ -586,8 +583,8 @@ class TestConvertPowerSystemResult:
     def test_objective_field(self):
         r = self._make_mock_result()
         result = convert_power_system_result(r)
-        # Julia stores costs in M$ (scale_cost convention); converter unscales to $.
-        assert result["objective"] == 1234567.89 * COST_UNSCALE
+        # Julia works in $, as Python: the objective passes unchanged
+        assert result["objective"] == 1234567.89
 
     def test_solve_time_field(self):
         r = self._make_mock_result()
@@ -697,14 +694,6 @@ class TestConvertPowerSystemResult:
         result = convert_power_system_result(r)
         assert "loss_of_inertia" in result
 
-    def test_optional_transfer_margin(self):
-        r = self._make_mock_result()
-        mock_tm = MagicMock()
-        mock_tm.items.return_value = [((1, 2), np.array([100.0]))]
-        r.transfer_margin = mock_tm
-        result = convert_power_system_result(r)
-        assert (0, 1) in result["transfer_margin"]
-
     def test_line_losses(self):
         r = self._make_mock_result()
         assert "line_losses" not in convert_power_system_result(r)
@@ -746,7 +735,6 @@ class TestConvertPowerSystemResult:
         cb.fre_penetration_cost = 0.0
         cb.inertia_cost = 0.0
         cb.soc_violation_cost = 0.0
-        cb.transfer_margin_cost = 0.0
         cb.v2g_compensation = -500.0
         cb.electrolyzer_cost = 0.0
         cb.converter_cost = 0.0
@@ -789,7 +777,7 @@ class TestConvertPowerSystemResult:
             "battery_maintenance_cost", "battery_degradation_cost",
             "load_shedding_cost", "curtailment_cost", "reserve_static_cost",
             "reserve_dynamic_cost", "co2_emission_cost", "fre_penetration_cost",
-            "inertia_cost", "soc_violation_cost", "transfer_margin_cost",
+            "inertia_cost", "soc_violation_cost",
             "v2g_compensation",
             "electrolyzer_cost", "converter_cost", "spillage_cost",
             "reservoir_spillage_cost",
@@ -815,10 +803,10 @@ class TestConvertPowerSystemResult:
         r.cost_breakdown = self._make_mock_cost_breakdown()
         result = convert_power_system_result(r)
         cb = result["cost_breakdown"]
-        # Julia stores costs in M$; converter unscales to $ via COST_UNSCALE.
-        assert cb["fuel_cost"] == 50000.0 * COST_UNSCALE
-        assert cb["v2g_compensation"] == -500.0 * COST_UNSCALE
-        assert cb["total"] == 179450.0 * COST_UNSCALE
+        # Julia works in $, as Python: the costs pass unchanged
+        assert cb["fuel_cost"] == 50000.0
+        assert cb["v2g_compensation"] == -500.0
+        assert cb["total"] == 179450.0
 
     def test_cost_breakdown_negative_values_preserved(self):
         """Negative values (credits like V2G) must be kept."""
@@ -1618,8 +1606,8 @@ class TestBlocksToJuliaCostSegments:
             result = blocks_to_julia_cost_segments(blocks)
 
         assert result is mock_jl_vec
-        # Price is scaled by COST_SCALE (USD → M$) before reaching Julia.
-        mock_esfex.CostSegment.assert_called_once_with(1.0, 50.0 * COST_SCALE)
+        # The price reaches Julia in $/MWh, unchanged
+        mock_esfex.CostSegment.assert_called_once_with(1.0, 50.0)
         mock_push.assert_called_once_with(
             mock_jl_vec, mock_esfex.CostSegment.return_value
         )
@@ -1663,10 +1651,10 @@ class TestBlocksToJuliaCostSegments:
         assert mock_esfex.CostSegment.call_count == 3
         assert mock_push.call_count == 3
 
-        # Verify each CostSegment was created with correct args (price in M$).
-        mock_esfex.CostSegment.assert_any_call(0.3, 40.0 * COST_SCALE)
-        mock_esfex.CostSegment.assert_any_call(0.4, 60.0 * COST_SCALE)
-        mock_esfex.CostSegment.assert_any_call(0.3, 80.0 * COST_SCALE)
+        # Verify each CostSegment was created with correct args (price in $/MWh).
+        mock_esfex.CostSegment.assert_any_call(0.3, 40.0)
+        mock_esfex.CostSegment.assert_any_call(0.4, 60.0)
+        mock_esfex.CostSegment.assert_any_call(0.3, 80.0)
 
         # Verify push! was called with the vector and each segment
         for seg in seg_returns:

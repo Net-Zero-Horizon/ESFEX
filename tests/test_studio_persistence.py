@@ -234,3 +234,39 @@ def test_risk_dashboard_cvar_alpha_takes_the_schema_range(qapp):
         assert form._risk_cvar_alpha.value() == pytest.approx(0.995)
     finally:
         form.deleteLater()
+
+
+def test_a_saved_project_keeps_following_the_fuel_price(tmp_path):
+    # The loader prices a generator or technology left at fuel_cost 0 from
+    # the fuels block (and adds the non-fuel O&M adder): that is for the
+    # run. A Studio save writes the file's values, so a later fuel price
+    # still reaches them.
+    d = yaml.safe_load(FIXTURE.read_text())
+    s = d["systems"]["island"]
+    s["fuels"] = {"Diesel": {"name": "Diesel", "price_base": 20.0,
+                             "energy_content": 10.0, "emission_factor": 0.27}}
+    s["technologies"] = {"diesel_new": {
+        "name": "Diesel new", "type": "Non-renewable", "fuel": "Diesel",
+        "invest_cost": [1.0, 1.0], "invest_max_power": [10.0, 10.0],
+        "eff_at_rated": [0.35, 0.35], "degradation_rate": [0.0, 0.0],
+        "lifetime": 20}}
+    src = tmp_path / "in.yaml"
+    src.write_text(yaml.safe_dump(d, sort_keys=False))
+    cfg, states, gs = _load(src)
+    gen = cfg.systems["island"].generators["diesel"]
+    assert gen.fuel_cost[1] > 0 and gen.maintenance_cost[1] > 0  # for the run
+    out = tmp_path / "out.yaml"
+    S.gui_state_to_yaml(states, cfg, out, global_settings=gs)
+
+    saved = yaml.safe_load(out.read_text())["systems"]["island"]
+    assert saved["generators"]["diesel"]["fuel_cost"] == [0.0, 0.0]
+    assert saved["generators"]["diesel"]["maintenance_cost"] == [0.0, 0.0]
+    assert max(saved["technologies"]["diesel_new"]["fuel_cost"] or [0.0]) == 0.0
+
+    saved_fuels = yaml.safe_load(out.read_text())
+    saved_fuels["systems"]["island"]["fuels"]["Diesel"]["price_base"] = 40.0
+    out.write_text(yaml.safe_dump(saved_fuels, sort_keys=False))
+    again = load_config(out).systems["island"]
+    assert again.generators["diesel"].fuel_cost[1] == pytest.approx(2 * gen.fuel_cost[1])
+    assert again.technologies["diesel_new"].fuel_cost[0] == pytest.approx(
+        2 * cfg.systems["island"].technologies["diesel_new"].fuel_cost[0])

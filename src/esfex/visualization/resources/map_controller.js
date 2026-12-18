@@ -102,7 +102,7 @@ var _SNAP_PIXELS = 15;        // proximity threshold in screen pixels
 var _ELEMENT_PLACEMENT_MODES = [
     'add_generator', 'add_battery', 'add_bus', 'add_transformer',
     'add_electrolyzer', 'add_acdc_converter', 'add_freq_converter',
-    'add_fuel_entry', 'add_fuel_storage', 'pick_centroid'
+    'add_fuel_entry', 'add_fuel_storage', 'pick_centroid', 'pick_substation'
 ];
 
 function _isElementPlacementMode(mode) {
@@ -726,9 +726,17 @@ function initializeMap() {
         Terrain: L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', {
             maxZoom: 17, noWrap: true, subdomains: 'abc', attribution: '&copy; OpenTopoMap'
         }),
-        Dark: L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
-            maxZoom: 19, noWrap: true, subdomains: 'abcd', attribution: '&copy; CartoDB'
-        }),
+        // Esri's dark gray canvas, with its place names on a second layer.
+        // Tiles exist up to zoom 16; Leaflet enlarges them beyond.
+        Dark: L.layerGroup([
+            L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}', {
+                maxZoom: 19, maxNativeZoom: 16, noWrap: true,
+                attribution: '&copy; Esri, HERE, Garmin, <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
+            }),
+            L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}', {
+                maxZoom: 19, maxNativeZoom: 16, noWrap: true
+            })
+        ]),
         // Offline: vector world countries (Natural Earth 1:110m) bundled
         // locally. No network requests, just country polygons over a
         // water-blue background. Geometry only, ~260 KB.
@@ -803,8 +811,10 @@ function initializeMap() {
     map.on('click', function(e) {
         _hideContextMenu();
         if (_isElementPlacementMode(currentMode)) {
-            // pick_centroid is a simple coordinate pick — skip line-split logic
-            if (currentMode === 'pick_centroid') {
+            // pick_centroid and pick_substation (a new substation for the
+            // single-line diagram) are simple coordinate picks — skip
+            // line-split logic
+            if (currentMode === 'pick_centroid' || currentMode === 'pick_substation') {
                 bridge.on_element_placed(currentMode, e.latlng.lat, e.latlng.lng);
             // Check if clicking near an existing line → auto-split
             } else {
@@ -913,6 +923,7 @@ var _MODE_HINT_KEYS = {
     'add_acdc_converter': 'web.map.mode_add_acdc_converter',
     'add_freq_converter': 'web.map.mode_add_freq_converter',
     'pick_centroid':      'web.map.mode_pick_centroid',
+    'pick_substation':    'web.map.mode_pick_substation',
     'draw_zone':          'web.map.mode_draw_zone',
     'draw_rectangle':     'web.map.mode_draw_rectangle',
 };

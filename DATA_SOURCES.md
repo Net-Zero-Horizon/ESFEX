@@ -111,6 +111,28 @@ public services (1235) and total final consumption. ESFEX's values are 2015-2021
 - Source: U.S. Energy Information Administration, State Energy Data System (SEDS),
   consumption estimates (`use_all_btu.csv`), retrieved 13 November 2026.
 
+## Infrastructure database (`src/esfex/assets/infrastructure/`)
+
+Back-to-back converter stations, variable-frequency transformers, HVDC links and their
+converter stations: ratings, voltages, frequencies, lengths, dates and status. The ESFEX
+authors took each value from a primary source (a document of an
+operator, regulator, government or manufacturer), which the record cites with its URL,
+the page or table and the date it was checked. Station locations and OSM ids come from
+OpenStreetMap. A fact ships only when a reader who did not see its value read the same
+from its source; `scripts/infrastructure_db/README.md` in the repository describes the
+checks and the build. The database is a Frictionless Data Package (`datapackage.json`)
+of CSV tables: assets, facts, sources (with a Wayback Machine copy where one exists),
+identifiers and the vocabulary.
+
+- Licence: Open Data Commons Open Database License 1.0 (`ODbL-1.0`), for the whole
+  database. The station locations are a substantial extract of OpenStreetMap, so the
+  database is a derivative of it and keeps its licence.
+- Attribution: © OpenStreetMap contributors (https://www.openstreetmap.org/copyright), and
+  the ESFEX authors.
+- Each fact carries a quote of at most 25 words from its source, so that anyone can check
+  the value. The quotes remain their authors' work, included as quotations; the ODbL does
+  not cover them (its section 2.4).
+
 ## Data downloaded on demand from the ESFEX data release
 
 The Demand Forecast workflow and the Grid Builder download these files from the `data-v1`

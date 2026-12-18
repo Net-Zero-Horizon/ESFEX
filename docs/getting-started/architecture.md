@@ -152,7 +152,7 @@ Key characteristics:
 | `BatteryTechnologyConfig` | `BatteryTechnologyConfig` (Julia struct) | `convert_battery_technology_config()` |
 | `dict` (network) | `NetworkConfig` (Julia struct) | `convert_network_config()` |
 
-Costs are scaled from $ to M$ on the way into Julia (`scale_cost()`), which keeps the coefficient range of the models smaller.
+Costs cross into Julia unchanged, as in PyPSA: the models work in $/MWh, $/MW and $, and their results come back in $.
 
 ---
 
@@ -171,7 +171,7 @@ The Julia code (`julia/src/`) implements the optimization models using JuMP [**[
 | `master_diagnostics.jl` | Binding constraints, duals and paid slacks of the master |
 | `benders.jl` | Benders decomposition of the master problem (`master_problem.solver_method: benders`) |
 | `mga.jl` | MGA/SPORES near-optimal alternative generation |
-| `transmission_dc.jl` | DC power flow (bus KCL, angle-based line flows) |
+| `transmission_dc.jl` | DC power flow (bus KCL, Kirchhoff's voltage law on cycles) |
 | `transmission_ac.jl` | AC power flow verification (Newton-Raphson post-DC) |
 | `transmission_acopf.jl` | AC-OPF formulations: SOC, QC, SDP, polar NLP, rectangular NLP |
 | `primary_energy.jl` | Fuel supply chain optimization |
@@ -187,7 +187,7 @@ HiGHS [**[21]**](../reference/bibliography.md#ref21) is the default solver. GLPK
 |-------|------|-------------|
 | Master Problem | `master_problem.jl` | Multi-year LP for investment/retirement decisions across all years simultaneously |
 | Operational Dispatch | `power_system.jl` | Hourly dispatch via rolling horizon; LP (economic dispatch) or MIP (unit commitment) |
-| DC Power Flow | `transmission_dc.jl` | Bus-level KCL with angle-based line flows [**[1]**](../reference/bibliography.md#ref1), N-1 contingency analysis [**[34]**](../reference/bibliography.md#ref34) |
+| DC Power Flow | `transmission_dc.jl` | Bus-level KCL with Kirchhoff's voltage law on the cycles of the network [**[1]**](../reference/bibliography.md#ref1) [**[87]**](../reference/bibliography.md#ref87), N-1 contingency analysis [**[34]**](../reference/bibliography.md#ref34) |
 | AC Power Flow | `transmission_ac.jl` | Post-DC Newton-Raphson verification of voltages, reactive power, and losses [**[5]**](../reference/bibliography.md#ref5) |
 | AC-OPF | `transmission_acopf.jl` | AC-OPF dispatch with convex relaxations (SOC, QC, SDP) or exact NLP (polar, rectangular), selected with `power_flow_mode` |
 | Primary Energy | `primary_energy.jl` | Fuel supply chains with storage, transport, and import constraints |

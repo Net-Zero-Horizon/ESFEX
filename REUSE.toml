@@ -141,3 +141,32 @@ path = [
 precedence = "override"
 SPDX-FileCopyrightText = ["2014 The xterm.js authors", "2012-2013 Christopher Jeffrey"]
 SPDX-License-Identifier = "MIT"
+
+# ── Infrastructure database: converter stations and HVDC links ──────────────
+# Facts the ESFEX authors took from primary sources (operators, regulators,
+# governments, manufacturers), with station locations from OpenStreetMap.
+# The locations are a substantial extract of OpenStreetMap, so the whole
+# database is a derivative of it and keeps its licence. The short quotes
+# from each source stay their authors' (ODbL 2.4; see DATA_SOURCES.md).
+[[annotations]]
+path = [
+    "scripts/infrastructure_db/stage/americas.jsonl",
+    "scripts/infrastructure_db/stage/china.jsonl",
+    "scripts/infrastructure_db/stage/europe.jsonl",
+    "scripts/infrastructure_db/stage/japan.jsonl",
+    "scripts/infrastructure_db/stage/rest_of_world.jsonl",
+    "scripts/infrastructure_db/checks/check1.csv",
+    "scripts/infrastructure_db/checks/check2.csv",
+    "scripts/infrastructure_db/checks/check3.csv",
+    "scripts/infrastructure_db/checks/archive.csv",
+    "src/esfex/assets/infrastructure/datapackage.json",
+    "src/esfex/assets/infrastructure/assets.csv",
+    "src/esfex/assets/infrastructure/facts.csv",
+    "src/esfex/assets/infrastructure/sources.csv",
+    "src/esfex/assets/infrastructure/identifiers.csv",
+    "src/esfex/assets/infrastructure/vocab/parameters.csv",
+    "src/esfex/assets/infrastructure/vocab/values.csv",
+]
+precedence = "override"
+SPDX-FileCopyrightText = ["2026 Manuel Soto Calvo and Han Soo Lee", "OpenStreetMap contributors"]
+SPDX-License-Identifier = "ODbL-1.0"

@@ -1812,10 +1812,10 @@ class TestCountValidators:
 
     def test_all_categories(self):
         n = count_validators()
-        # structural(3) + configuration(2) + electrical(5) + demand(1)
+        # structural(3) + configuration(3) + electrical(5) + demand(1)
         # + generation(1) + fuel_network(3) + connectivity(1) + realism(1)
-        # + topology_audit(1) = 18
-        assert n == 18
+        # + topology_audit(1) = 19
+        assert n == 19
 
     def test_single_category_structural(self):
         n = count_validators({"structural"})

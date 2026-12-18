@@ -21,8 +21,17 @@ from test_zones import (  # noqa: E402
 )
 
 from esfex.bridge import adapters  # noqa: E402
-from esfex.bridge.adapters import life_extension_invest_costs  # noqa: E402
+from esfex.bridge.adapters import (  # noqa: E402
+    life_extension_allowed,
+    life_extension_invest_costs,
+    life_extension_summary,
+)
 from esfex.config.schema import MasterProblemConfig, PenaltiesConfig, TemporalConfig  # noqa: E402
+
+
+def _extending(**kwargs):
+    """A system whose existing units may be kept past their lifetime."""
+    return _make_system_config(**kwargs).model_copy(update={"life_extension": True})
 
 
 def test_generator_takes_the_cost_of_its_same_fuel_and_type_technology():
@@ -35,7 +44,7 @@ def test_generator_takes_the_cost_of_its_same_fuel_and_type_technology():
         "diesel_new": _make_technology("diesel_new", "Diesel", 2,
                                        tech_type="Non-renewable", invest_cost=3.0),
     }
-    sysc = _make_system_config(num_nodes=2, generators={"old": old}, technologies=techs)
+    sysc = _extending(num_nodes=2, generators={"old": old}, technologies=techs)
     gen_costs, _ = life_extension_invest_costs(sysc)
     # Same fuel AND type: diesel_new; a node with its own cost keeps it.
     assert gen_costs == {"old": [3.0, 7.0]}
@@ -44,7 +53,7 @@ def test_generator_takes_the_cost_of_its_same_fuel_and_type_technology():
 def test_battery_takes_its_named_battery_technology():
     bat = _make_battery("Li", 2).model_copy(
         update={"invest_cost": [0.0, 0.0], "technology": "flow"})
-    sysc = _make_system_config(
+    sysc = _extending(
         num_nodes=2, batteries={"li": bat},
         battery_technologies={"liion": _make_battery_technology("Li-ion", 2),
                               "flow": _make_battery_technology("Flow", 2)})
@@ -57,7 +66,7 @@ def test_no_candidate_stays_free_and_warns_once(caplog):
     adapters._FREE_EXTENSION_WARNED.clear()
     old = _make_generator("Old", "Non-renewable", "Coal", [100.0, 0.0],
                           invest_cost=[0.0, 0.0])
-    sysc = _make_system_config(num_nodes=2, generators={"coal": old})
+    sysc = _extending(num_nodes=2, generators={"coal": old})
     with caplog.at_level(logging.WARNING, logger="esfex.bridge.adapters"):
         assert life_extension_invest_costs(sysc) == ({}, {})
         life_extension_invest_costs(sysc)   # e.g. the next myopic year
@@ -74,7 +83,7 @@ def test_cost_set_where_the_unit_is_does_not_warn(caplog):
                           invest_cost=[8.0, 0.0])
     bat = _make_battery("Li", 2).model_copy(
         update={"rated_power": [0.0, 20.0], "invest_cost": [0.0, 5.0]})
-    sysc = _make_system_config(num_nodes=2, generators={"coal": gen},
+    sysc = _extending(num_nodes=2, generators={"coal": gen},
                                batteries={"li": bat})
     with caplog.at_level(logging.WARNING, logger="esfex.bridge.adapters"):
         assert life_extension_invest_costs(sysc) == ({}, {})
@@ -106,7 +115,7 @@ def test_merged_systems_take_the_cost_of_their_own_system(caplog):
             update={"invest_cost": [0.0, 0.0], "technology": "liion"})
         btech = _make_battery_technology("Li-ion", 2)
         btech.invest_cost_power[:] = [bat_cost, bat_cost]
-        return _make_system_config(
+        return _extending(
             num_nodes=2, generators={"old": old}, batteries={"li": bat},
             technologies={"diesel_new": _make_technology(
                 "diesel_new", "Diesel", 2, tech_type="Non-renewable",
@@ -143,7 +152,7 @@ def test_master_no_longer_extends_a_zero_cost_unit_for_free(tmp_path):
     gas = gas.model_copy(update={"fuel_cost": [50.0]})
     diesel = _make_technology("diesel_new", "Diesel", 1, tech_type="Non-renewable",
                               invest_cost=5.0e6, invest_max_power=0.0)
-    sysc = _make_system_config(num_nodes=1, coords=[(21.0, -80.0)],
+    sysc = _extending(num_nodes=1, coords=[(21.0, -80.0)],
                                generators={"old": old},
                                technologies={"gas_new": gas, "diesel_new": diesel})
     sysc = sysc.model_copy(update={"demand_path": str(demand),
@@ -171,3 +180,89 @@ def test_master_uses_the_configured_life_extension_cost_factor():
                                   demand=np.ones((24, 1)),
                                   life_extension_cost_factor=0.1)
     assert master.life_extension_cost_factor == 0.1
+
+
+def test_life_extension_is_off_unless_the_system_or_the_unit_says_so():
+    """Off by default: a unit retires at its lifetime, as a PyPSA component
+    does at build_year + lifetime. The system's switch covers its units and a
+    unit's own setting overrides it."""
+    def gen(name, own):
+        return _make_generator(name, "Non-renewable", "Diesel", [100.0, 50.0]).model_copy(
+            update={"life_extension": own})
+
+    gens = {"follows": gen("A", None), "never": gen("B", False), "always": gen("C", True)}
+    bats = {"li": _make_battery("Li", 2)}
+    off = _make_system_config(num_nodes=2, generators=gens, batteries=bats)
+    assert off.life_extension is False
+    assert life_extension_allowed(off) == ([False, False, True], [False])
+    on = off.model_copy(update={"life_extension": True})
+    assert life_extension_allowed(on) == ([True, False, True], [True])
+
+
+def test_a_unit_that_may_not_be_extended_takes_no_cost_and_no_warning(caplog):
+    """The candidate's cost prices an extension: a unit that retires at its
+    lifetime needs none, and is not warned about a free extension."""
+    adapters._FREE_EXTENSION_WARNED.clear()
+    old = _make_generator("Old", "Non-renewable", "Coal", [100.0, 0.0],
+                          invest_cost=[0.0, 0.0])
+    sysc = _make_system_config(num_nodes=2, generators={"coal": old})
+    with caplog.at_level(logging.WARNING, logger="esfex.bridge.adapters"):
+        assert life_extension_invest_costs(sysc) == ({}, {})
+    assert not [r for r in caplog.records if "is free" in r.message]
+
+
+def test_merged_systems_keep_their_own_life_extension_switch():
+    """Each system's switch reaches its own units in a multi-system run."""
+    def system(switch, own):
+        old = _make_generator("Old", "Non-renewable", "Diesel", [100.0, 50.0]).model_copy(
+            update={"life_extension": own})
+        return _make_system_config(
+            num_nodes=2, generators={"old": old},
+            batteries={"li": _make_battery("Li", 2)}).model_copy(
+                update={"life_extension": switch})
+
+    master = _merged({"A": system(True, None), "B": system(False, None),
+                      "C": system(False, True)})
+    assert list(master.generators) == ["A__old", "B__old", "C__old"]
+    assert life_extension_allowed(master) == ([True, False, True], [True, False, False])
+
+
+def test_summary_of_the_capacity_that_reaches_its_lifetime():
+    """What the run logs before the master: the MW that may be kept and the
+    MW that retire within the horizon, and how much of it in the first year."""
+    def gen(name, power, age, own=None):
+        return _make_generator(name, "Non-renewable", "Diesel", power, life_time=[30],
+                               initial_age=[age]).model_copy(update={"life_extension": own})
+
+    gens = {
+        "young": gen("A", [100.0, 0.0], 5),             # 30 not reached in 10 years
+        "ends": gen("B", [80.0, 20.0], 25),             # reached in year 6
+        "ended": gen("C", [0.0, 60.0], 40),             # past it in year 1
+        "kept": gen("D", [40.0, 0.0], 40, own=True),    # past it, may be extended
+    }
+    sysc = _make_system_config(num_nodes=2, generators=gens)
+    assert life_extension_summary(sysc, 10) == {
+        "extendable": {"units": 1, "mw": 40.0},
+        "retiring": {"units": 2, "mw": 160.0, "mw_first_year": 60.0}}
+    # A horizon that ends before "ends" reaches its lifetime
+    assert life_extension_summary(sysc, 5)["retiring"] == {
+        "units": 1, "mw": 60.0, "mw_first_year": 60.0}
+
+
+@pytest.mark.julia
+def test_master_input_names_the_units_that_may_be_extended():
+    from esfex.bridge.adapters import MasterProblemAdapter
+
+    def gen(name, own):
+        return _make_generator(name, "Non-renewable", "Diesel", [100.0]).model_copy(
+            update={"life_extension": own})
+
+    sysc = _make_system_config(
+        num_nodes=1, coords=[(21.0, -80.0)],
+        generators={"a": gen("A", None), "b": gen("B", True)},
+        batteries={"li": _make_battery("Li", 1)})
+    master = MasterProblemAdapter(config=sysc, years=[2025], base_year=2025,
+                                  demand=np.ones((24, 1)))
+    jl_input = master._create_input()
+    assert list(jl_input.extendable_generators) == [False, True]
+    assert list(jl_input.extendable_batteries) == [False]

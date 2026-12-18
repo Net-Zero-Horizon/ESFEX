@@ -88,44 +88,6 @@ def test_unknown_type_not_filtered():
     assert Q.is_feature_complete(feat("mystery"))
 
 
-# ── reason_incomplete ────────────────────────────────────────────────
-
-
-def test_reason_generator():
-    assert Q.reason_incomplete(feat("generator")) == "no capacity"
-    assert Q.reason_incomplete(feat("generator", capacity_mw=5)) == "no fuel/type"
-    assert Q.reason_incomplete(
-        feat("generator", capacity_mw=5, fuel="coal")) == ""
-
-
-def test_reason_battery():
-    assert Q.reason_incomplete(feat("battery")) == "no power or energy capacity"
-    assert Q.reason_incomplete(feat("battery", capacity_mw=1)) == ""
-
-
-def test_reason_line():
-    assert Q.reason_incomplete(feat("line")) == "no geometry"
-    coords = [(0.0, 0.0), (1.0, 1.0)]
-    # geometry present (even without voltage) → complete, no reason
-    assert Q.reason_incomplete(feat("line", line_coords=coords)) == ""
-    assert Q.reason_incomplete(
-        feat("line", line_coords=coords, voltage_kv=110)) == ""
-
-
-def test_reason_topology_never_incomplete():
-    # topology kept regardless of voltage → no reason string
-    assert Q.reason_incomplete(feat("transformer")) == ""
-    assert Q.reason_incomplete(feat("substation")) == ""
-    assert Q.reason_incomplete(feat("converter")) == ""
-
-
-def test_reason_fuel_entry_and_unknown():
-    assert Q.reason_incomplete(feat("fuel_entry")) == "no name"
-    assert Q.reason_incomplete(feat("fuel_storage", name="x")) == ""
-    # unknown type returns "" (falls through)
-    assert Q.reason_incomplete(feat("whatever")) == ""
-
-
 # ── estimate_line_rxb_per_km ─────────────────────────────────────────
 
 
@@ -598,7 +560,7 @@ def test_repair_bus_roles_empty():
         "nodes_redistributed": 0, "nodes_without_demand_bus": 0}
 
 
-def test_repair_bus_roles_supply_makes_mixed():
+def test_repair_bus_roles_supply_without_demand_is_connection():
     b = bus("bus_0", parent_node=0, voltage_kv=220.0, role="connection")
     g = Gen(fuel="coal", rated_power=100, bus="bus_0")
     # second load bus so redistribution path runs
@@ -606,9 +568,10 @@ def test_repair_bus_roles_supply_makes_mixed():
     state = make_state(buses={"bus_0": b, "bus_1": bl},
                        generators={"g": g})
     counts = Q.repair_bus_roles_and_demand(state)
-    assert b.role == "mixed"
-    assert bl.role == "load"
-    assert counts["buses_role_changed"] >= 2
+    # The 33 kV bus takes the demand; the plant bus takes none
+    assert (bl.role, bl.demand_fraction) == ("load", 1.0)
+    assert (b.role, b.demand_fraction) == ("connection", 0.0)
+    assert counts["buses_role_changed"] == 1
 
 
 def test_repair_bus_roles_lv_becomes_load_and_redistributes():

@@ -24,7 +24,10 @@ from PySide6.QtWidgets import (
 
 from esfex.visualization.data.gui_model import GuiModel
 from esfex.visualization.i18n import tr
-from esfex.visualization.panels.multi_edit import add_choices, combo_value, select_value
+from esfex.visualization.panels.multi_edit import (
+    add_choices, combo_value, life_extension_combo, load_life_extension,
+    select_value, store_life_extension,
+)
 from esfex.visualization.panels.visual_style_widget import VisualStyleWidget
 
 
@@ -116,6 +119,9 @@ class BatteryForm(QWidget):
         fl_life.addRow(tr("battery_form.life_time"), self._life_time)
         self._initial_age = self._int_spin(0, 100)
         fl_life.addRow(tr("battery_form.initial_age"), self._initial_age)
+        self._life_extension = life_extension_combo(tr("battery_form.life_extension_tooltip"))
+        self._life_extension.currentIndexChanged.connect(self._on_changed)
+        fl_life.addRow(tr("battery_form.life_extension"), self._life_extension)
         self._degradation_rate = self._dbl_spin(0, 1, 4)
         fl_life.addRow(tr("battery_form.degradation"), self._degradation_rate)
         self._risk_coefficient = self._dbl_spin(0, 1, 4)
@@ -307,6 +313,7 @@ class BatteryForm(QWidget):
 
         self._life_time.setValue(inst.life_time)
         self._initial_age.setValue(inst.initial_age)
+        load_life_extension(self._life_extension, [inst])
         self._degradation_rate.setValue(inst.degradation_rate)
         self._risk_coefficient.setValue(getattr(inst, "risk_coefficient", 1.0))
 
@@ -354,6 +361,7 @@ class BatteryForm(QWidget):
 
         for attr, w in self._field_map():
             set_widget_value(w, collect_attr(instances, attr))
+        load_life_extension(self._life_extension, instances)
         flags = {bool(i.reservable) for i in instances}
         self._reservable.setTristate(len(flags) > 1)
         self._reservable.setCheckState(
@@ -443,6 +451,8 @@ class BatteryForm(QWidget):
             self._reservable.setTristate(False)
             for inst in instances:
                 inst.reservable = self._reservable.isChecked()
+
+        store_life_extension(self._life_extension, instances)
 
         # Sync discharge cost curve
         dct = combo_value(self._dc_curve_type)

@@ -369,7 +369,7 @@ for yr in results:
           f"shed={yr.load_shed:,.1f} MWh")
 ```
 
-The HDF5 file is written as with the CLI.
+The HDF5 file is written as with the CLI. The returned objects hold each year's totals and decisions; the hourly results are in the file, whose path is `results[0].results_file` (`run(years=10, keep_arrays=True)` also keeps them in memory).
 
 !!! note
     Pass `config_path` as a `pathlib.Path`. A plain string currently fails with `AttributeError: 'str' object has no attribute 'parent'`. Without `config_path`, relative data paths are resolved from the current directory and the results file is named after the system.

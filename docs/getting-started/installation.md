@@ -26,7 +26,7 @@ Install the package from PyPI:
 pip install esfex
 ```
 
-All runtime functionality ships as **core dependencies**; there are no feature extras to choose. The core dependencies include:
+All runtime functionality ships as **core dependencies**. The one extra is `mcp`, for the [MCP server](../user-guide/scripts-and-agents.md#the-mcp-server-esfex-mcp) that AI agents use (`pip install "esfex[mcp]"`). The core dependencies include:
 
 | Package | Purpose |
 |---------|---------|
@@ -41,7 +41,7 @@ All runtime functionality ships as **core dependencies**; there are no feature e
 | psutil | System resource information |
 | PySide6, superqt, markdown | The Studio (GUI) |
 | Matplotlib, Plotly, Kaleido | Result charts |
-| SALib | Sobol sensitivity analysis |
+| SALib, highspy | Sobol sensitivity analysis (highspy: HiGHS solves the LP mode's model) |
 | windrex, solarex, rooftex, evrex, otex | Companion packages for wind, solar PV, rooftop solar, EV and OTEC workflows |
 | pvlib, geopandas, rasterio, atlite, duckdb, shapely, osmium, overpy, xarray, gcsfs, zarr, scikit-learn | Resource-assessment and grid-mapping workflows |
 | pypsa, pandapower, pypower, matpower | Benchmarking and AC power-flow analysis |
@@ -86,9 +86,11 @@ The `dev` extras include:
 |---------|---------|
 | pytest >= 7.0 | Test runner |
 | pytest-cov >= 4.0 | Code coverage reporting |
+| pytest-xdist >= 3.0 | Parallel test runs (`pytest -n 8`) |
 | black >= 23.0 | Code formatting |
 | ruff >= 0.1 | Fast linting |
 | mypy >= 1.0 | Static type checking |
+| mcp >= 2.3 | The MCP server's tests (also the `mcp` extra) |
 
 ### Running Tests
 
@@ -222,7 +224,7 @@ esfex info
 Expected output for a fresh installation:
 
 ```
-ESFEX version 0.4.0
+ESFEX version 0.4.5
 Python: 3.12.4 | packaged by conda-forge | (main, Jun 17 2024, 10:23:07) [GCC 12.3.0]
 Julia: Available via juliacall
 Sysimage: Not built
@@ -240,7 +242,7 @@ You can also check the installed version from Python:
 
 ```bash
 python -c "import esfex; print(esfex.__version__)"
-# Expected: 0.4.0
+# Expected: 0.4.5
 ```
 
 To check that a configuration file loads, use `esfex validate -c <file>`. It does not start Julia (see the [CLI reference](../user-guide/cli.md#esfex-validate)).
@@ -336,15 +338,17 @@ Two Julia environments are involved, and it helps to know where they are:
 
 ### Julia Package Errors
 
-If loading the ESFEX module fails because packages are missing or not installed, ESFEX runs `Pkg.instantiate()` on its project automatically, after copying `Manifest.toml` to `Manifest.toml.bak-<timestamp>` (the copy is removed if the Manifest does not change). ESFEX never deletes `Manifest.toml`. If `Pkg.instantiate()` fails, ESFEX stops with an error; set `ESFEX_JULIA_RESOLVE=1` and run again to let it re-resolve the project with `Pkg.resolve()`, which may pick other package versions. Any other load error, such as a syntax error in a `.jl` file, is reported with its file and line and no repair is attempted.
+If loading the ESFEX module fails because packages are missing or not installed, ESFEX runs `Pkg.instantiate()` on its project automatically, in a separate `julia` process (the Julia juliacall runs), after copying `Manifest.toml` to `Manifest.toml.bak-<timestamp>` (the copy is removed if the Manifest does not change). ESFEX never deletes `Manifest.toml`. If `Pkg.instantiate()` fails, ESFEX stops with an error; set `ESFEX_JULIA_RESOLVE=1` and run again to let it re-resolve the project with `Pkg.resolve()`, which may pick other package versions. Any other load error, such as a syntax error in a `.jl` file, is reported with its file and line and no repair is attempted.
 
-To repair the project by hand with juliacall's Julia:
+To repair the project by hand with juliacall's Julia, in a process of its own (an install inside juliacall's runtime can end Python with a segmentation fault when Julia runs several threads):
 
 ```bash
 python -c "
+import subprocess
 from juliacall import Main as jl
 from esfex.bridge.julia_setup import get_julia_path
-jl.seval(f'using Pkg; Pkg.activate(\"{get_julia_path().as_posix()}\"); Pkg.instantiate()')
+exe = str(jl.seval('joinpath(Sys.BINDIR, Base.julia_exename())'))
+subprocess.run([exe, f'--project={get_julia_path()}', '-e', 'using Pkg; Pkg.instantiate()'], check=True)
 "
 esfex info
 ```

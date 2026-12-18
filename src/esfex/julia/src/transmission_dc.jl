@@ -34,6 +34,21 @@ struct TransmissionDC
 end
 
 """
+    has_dc_network(network) -> Bool
+
+Whether the models join the buses of `network` by its DC network
+(`TransmissionDC`): every network of more than one bus, as in the dispatch
+(`create_power_system`). Its branches are the lines of the line data, or
+the links of the adjacency matrix when there is none, and the
+transformers.
+
+The master and Benders' subproblems built it only with line data, so a
+network joined by transformers alone was islands in the plan and a DC
+network in the dispatch.
+"""
+has_dc_network(network::NetworkConfig) = network.num_buses > 1
+
+"""
     TransmissionDC(network::NetworkConfig) -> TransmissionDC
 
 Construct TransmissionDC from network configuration.
@@ -141,14 +156,19 @@ function TransmissionDC(network::NetworkConfig)
 end
 
 """
-    with_loss_model(transmission::TransmissionDC, segments::Int, s_base::Float64) -> TransmissionDC
+    with_loss_model(transmission::TransmissionDC, segments::Int, s_base::Float64;
+                    tolerance_mw = 0.0) -> TransmissionDC
 
 Attach the configured loss model (`pwl_loss_segments` / `transmission_loss_segments`):
-`segments > 0` → PWL quadratic losses with that many segments, `segments < 0` →
+`segments > 0` → PWL quadratic losses (`compute_pwl_loss_segments`): `segments`
+equal segments, or, with `tolerance_mw > 0` (`pwl_loss_tolerance_mw`), segments
+placed by that error tolerance, at most `segments` of them; `segments < 0` →
 linear losses (`linear_loss_segments`), `0` → lossless.
 """
-function with_loss_model(t::TransmissionDC, segments::Int, s_base::Float64)
-    pwl = segments > 0 ? compute_pwl_loss_segments(t, segments, s_base) :
+function with_loss_model(t::TransmissionDC, segments::Int, s_base::Float64;
+                         tolerance_mw::Float64 = 0.0)
+    pwl = segments > 0 ? compute_pwl_loss_segments(t, segments, s_base;
+                                                   tolerance_mw = tolerance_mw) :
           segments < 0 ? linear_loss_segments(t) : nothing
     losses = segments == 0 ? zeros(length(t.lines)) : t.line_losses
     return TransmissionDC(t.num_buses, t.lines, t.line_reactances, t.line_capacities,
@@ -171,24 +191,71 @@ function linear_loss_segments(transmission::TransmissionDC)
     return PWLLossSegments(1, widths, [[λ[l]] for l in 1:n_lines], λ)
 end
 
+# Relative error of the loss segments placed by tolerance, as in PyPSA's
+# `define_secant_loss_constraints` (its default `rtol`)
+const PWL_LOSS_RTOL = 0.1
+
 """
-    compute_pwl_loss_segments(transmission::TransmissionDC, num_segments::Int, s_base::Float64) -> PWLLossSegments
+    loss_breakpoints(r, f_max, tolerance_mw, max_segments) -> Vector{Float64}
+
+Breakpoints `0 = p_0 < p_1 < … < p_K = f_max` (MW) of the secants of the loss
+curve `r × p²` (`r` in 1/MW) that keep each secant within `tolerance_mw` of the
+curve, or within `PWL_LOSS_RTOL` of it once that is wider, as PyPSA places
+them (`define_secant_loss_constraints`). A secant over `[a, b]` lies at most
+`r (b - a)² / 4` above the curve, so the first `p_1 = 2 √(tolerance_mw / r)`;
+then `p_k = p_{k-1} × max(k / (k - 1), 1 + 2 (rtol + √(rtol + rtol²)))`: equal
+widths at the absolute tolerance first, then widths growing with the flow at
+the relative one. A line whose capacity is below `p_1` has one segment. At
+most `max_segments`: the last one then reaches `f_max` (wider than the
+tolerance).
+"""
+function loss_breakpoints(r::Float64, f_max::Float64, tolerance_mw::Float64,
+                          max_segments::Int)
+    p1 = 2 * sqrt(tolerance_mw / r)
+    step_rtol = 1 + 2 * (PWL_LOSS_RTOL + sqrt(PWL_LOSS_RTOL + PWL_LOSS_RTOL^2))
+    bp = [0.0]
+    factor = 1.0      # p_k / p_1
+    k = 1
+    while factor * p1 < f_max && length(bp) < max_segments
+        push!(bp, factor * p1)
+        k += 1
+        factor *= max(k / (k - 1), step_rtol)
+    end
+    push!(bp, f_max)
+    return bp
+end
+
+"""
+    compute_pwl_loss_segments(transmission::TransmissionDC, num_segments::Int, s_base::Float64;
+                              tolerance_mw = 0.0) -> PWLLossSegments
 
 Pre-compute piecewise linear loss segments for all transmission lines.
 
-Approximates quadratic losses `P_loss(f) = g_l × f²_pu × S_base` using `N` linear
-segments with increasing marginal slopes. Since power flow `pf` is in MW, we convert
-to per-unit: `f_pu = pf / S_base`, giving `P_loss = g_l × pf² / S_base`.
-Convexity ensures the LP solver fills lower-cost segments first without binary variables.
+Approximates quadratic losses `P_loss(f) = g_l × f²_pu × S_base` by secants:
+linear segments with increasing marginal slopes, exact at their breakpoints
+and above the curve between them. Since power flow `pf` is in MW, we convert
+to per-unit: `f_pu = pf / S_base`, giving `P_loss = r × pf²` with
+`r = g_l / S_base` (1/MW). Convexity ensures the LP solver fills lower-cost
+segments first without binary variables.
 
-For each line `l` with conductance `g_l = R/(R²+X²)` and capacity `f_max` (MW):
-- Breakpoints: `f_k = k × f_max / N` for `k = 0, 1, ..., N`
-- Segment width: `Δf = f_max / N`
-- Slope of segment k: `m_k = g_l × (2k - 1) × Δf / S_base`
+For each line `l` with loss coefficient `g_l` (its R in p.u.) and capacity
+`f_max` (MW), the segment from breakpoint `a` to `b` has slope `r (a + b)`:
+- `tolerance_mw > 0` (`pwl_loss_tolerance_mw`: the dispatch, the master and
+  Benders): breakpoints by error tolerance (`loss_breakpoints`), at most
+  `num_segments` of them, so many on a heavily rated line and one on a short
+  or lightly rated one. Most island lines run below a third of their rating,
+  where equal segments lose in proportion to the flow, not to its square
+  (+38 % to +126 % with 3 segments on the Caribbean systems' 48-hour
+  dispatches, +80 % to +1,000 % with 2 in their masters; +6 % to +36 % at
+  0.01 MW, the larger figures on lines that carry almost nothing).
+- `tolerance_mw = 0`: `num_segments` equal segments, breakpoints
+  `f_k = k × f_max / N`, slopes `g_l × (2k - 1) × Δf / S_base`.
 
 Lines with zero resistance or zero capacity get zero slopes (lossless).
+`num_segments` of the result is the most segments of a line.
 """
-function compute_pwl_loss_segments(transmission::TransmissionDC, num_segments::Int, s_base::Float64=100.0)
+function compute_pwl_loss_segments(transmission::TransmissionDC, num_segments::Int, s_base::Float64=100.0;
+                                   tolerance_mw::Float64 = 0.0)
     if s_base <= 0
         s_base = 100.0
     end
@@ -210,8 +277,9 @@ function compute_pwl_loss_segments(transmission::TransmissionDC, num_segments::I
         if R_l <= 0 || f_max <= 0
             # Lossless line: zero slopes
             conductances[l] = 0.0
-            widths[l] = fill(f_max > 0 ? f_max / num_segments : 1.0, num_segments)
-            slopes[l] = zeros(num_segments)
+            n = tolerance_mw > 0 ? 1 : num_segments
+            widths[l] = fill(f_max > 0 ? f_max / n : 1.0, n)
+            slopes[l] = zeros(n)
             continue
         end
 
@@ -226,6 +294,14 @@ function compute_pwl_loss_segments(transmission::TransmissionDC, num_segments::I
         g_l = min(R_l, MAX_G)
         conductances[l] = g_l
 
+        if tolerance_mw > 0
+            r = g_l / s_base
+            bp = loss_breakpoints(r, f_max, tolerance_mw, num_segments)
+            widths[l] = diff(bp)
+            slopes[l] = [r * (bp[k] + bp[k + 1]) for k in 1:length(bp) - 1]
+            continue
+        end
+
         Δf = f_max / num_segments
         widths[l] = fill(Δf, num_segments)
         # PWL slope in MW/MW: m_k = g_l × (2k-1) × Δf / S_base
@@ -233,7 +309,8 @@ function compute_pwl_loss_segments(transmission::TransmissionDC, num_segments::I
         slopes[l] = [g_l * (2k - 1) * Δf / s_base for k in 1:num_segments]
     end
 
-    return PWLLossSegments(num_segments, widths, slopes, conductances)
+    return PWLLossSegments(maximum(length, widths; init = num_segments > 0 ? 1 : 0),
+                           widths, slopes, conductances)
 end
 
 """
@@ -460,22 +537,61 @@ end
 """
     retry_worthy(model) -> Bool
 
-The solve ended `NUMERICAL_ERROR`, or `LOCALLY_SOLVED`: on an LP, Gurobi's
+The solve ended `NUMERICAL_ERROR`; or `LOCALLY_SOLVED`: on an LP, Gurobi's
 `SUBOPTIMAL` (the barrier stalled short of its tolerances and returned its
-best iterate, neither optimal nor proven so). Another solve with other
-parameters (`NUMERICAL_RETRY_PARAMS`) may finish either.
+best iterate, neither optimal nor proven so); or `OTHER_ERROR`: HiGHS's
+barrier stopped with "no progress" and, with crossover off, returned its
+last iterate (model status Unknown), feasible or not. Another solve with
+other parameters (`NUMERICAL_RETRY_PARAMS`, `DISPATCH_RETRY_PARAMS`) may
+finish them.
 """
-retry_worthy(model) = termination_status(model) in (MOI.NUMERICAL_ERROR, MOI.LOCALLY_SOLVED)
+function retry_worthy(model)
+    return termination_status(model) in
+           (MOI.NUMERICAL_ERROR, MOI.LOCALLY_SOLVED, MOI.OTHER_ERROR)
+end
 
-# Per solver: the parameters of a second attempt at a solve that ended
-# NUMERICAL_ERROR or SUBOPTIMAL (Gurobi's own advice: "Consider using the
-# homogeneous algorithm (through parameter 'BarHomogeneous')")
+# Per solver: the parameters of a second attempt at a master solve that
+# ended `retry_worthy`. Gurobi: its own advice, "Consider using the
+# homogeneous algorithm (through parameter 'BarHomogeneous')". HiGHS: its
+# IPX barrier without crossover. On the Cuba 2027 master (representative
+# days, 0.9 M rows) HiPO stopped with "no progress" at 1.5 % above the
+# optimum, IPX alone reached it in 24 min, and every variant with crossover
+# or simplex failed after 68-112 min (the dual simplex broke down
+# numerically).
 const NUMERICAL_RETRY_PARAMS = Dict{String, Vector{Pair{String, Any}}}(
     "Gurobi" => ["BarHomogeneous" => 1],
+    "HiGHS" => ["solver" => "ipx", "run_crossover" => "off"],
+)
+
+# The same for a dispatch window. HiGHS: the dual simplex. On Cuba's
+# dispatch windows (48 h, 0.2 M rows) IPX without crossover stalled again in
+# each of the 59 windows it retried, while the dual simplex solved in
+# 10-16 s each of six windows where HiPO had stopped short, two of them with
+# an infeasible last iterate (which leaves the year without dispatch).
+const DISPATCH_RETRY_PARAMS = Dict{String, Vector{Pair{String, Any}}}(
+    "Gurobi" => ["BarHomogeneous" => 1],
+    "HiGHS" => ["solver" => "simplex", "simplex_strategy" => 1],
 )
 
 # The model's solver's retry parameters (`nothing` without any)
 numerical_retry_params(model) = get(NUMERICAL_RETRY_PARAMS, JuMP.solver_name(model), nothing)
+dispatch_retry_params(model) = get(DISPATCH_RETRY_PARAMS, JuMP.solver_name(model), nothing)
+
+"""
+    clear_solver_state!(model)
+
+Make the model's next solve start cold: HiGHS forgets its last solution and
+basis. HiPO that stops short leaves a basis, and with it HiGHS starts the
+dual simplex of the retry from there without presolve: on Cuba's dispatch
+windows (0.19 M rows, 0.02 M after presolve) that retry took 90-565 s,
+against 5-12 s from cold (16 windows), and made the 5-year run take twice as
+long. Other solvers: nothing to do.
+"""
+function clear_solver_state!(model)
+    JuMP.solver_name(model) == "HiGHS" || return
+    HiGHS.Highs_clearSolver(JuMP.unsafe_backend(model))
+    return
+end
 
 """
     solve_retrying!(solve!, model, retry; again = solve!, label)
@@ -484,8 +600,9 @@ Run `solve!()`. When it ends `retry_worthy` and `retry` holds solver
 parameters (`name => value` pairs), set them, run `again()` with a warning
 that starts with `label` (the model solved: "Master problem", a dispatch
 window), and set them back on the backend afterwards (through JuMP the
-change would mark the solution just found as out of date). With no `retry`
-(`nothing` or empty) the first solve stands.
+change would mark the solution just found as out of date). The second solve
+starts cold (`clear_solver_state!`). With no `retry` (`nothing` or empty),
+or when the solve already ran with those values, the first solve stands.
 """
 function solve_retrying!(solve!, model, retry; again = solve!,
                          label = get(model.ext, :solve_label, "Master problem"))
@@ -493,14 +610,16 @@ function solve_retrying!(solve!, model, retry; again = solve!,
     (retry !== nothing && !isempty(retry) && retry_worthy(model)) || return
     first = termination_status(model)
     detail = try raw_status(model) catch; "" end
-    previous = Pair{String, Any}[]
+    previous = Pair{String, Any}[name => get_attribute(model, name) for (name, _) in retry]
+    # The same parameters would give the same solve
+    all(p.second == v for (p, (_, v)) in zip(previous, retry)) && return
     for (name, val) in retry
-        push!(previous, name => get_attribute(model, name))
         set_attribute(model, name, val)
     end
     @warn "$(label): the solve ended $(first)" *
           (isempty(detail) ? "" : " ($(detail))") * "; solving again with " *
           join(("$k = $v" for (k, v) in retry), ", ")
+    clear_solver_state!(model)
     try
         again()
     finally
@@ -538,6 +657,63 @@ function optimize_retrying!(model, retry, label::AbstractString)
     else
         solve_retrying!(() -> optimize!(model), model, retry; label = label)
     end
+    return
+end
+
+"""
+    undecided(model) -> Bool
+
+The solve neither solved the problem nor proved it infeasible or unbounded:
+it ended in an error (`OTHER_ERROR`: HiGHS's interior point stopped with "no
+progress", model status unknown; `NUMERICAL_ERROR`), or could not tell
+unbounded from infeasible (`INFEASIBLE_OR_UNBOUNDED`).
+"""
+undecided(model) = termination_status(model) in
+                   (MOI.OTHER_ERROR, MOI.NUMERICAL_ERROR, MOI.INFEASIBLE_OR_UNBOUNDED)
+
+"""
+    optimize_falling_back!(model, label)
+
+When `model` carries fallback solver options (`model.ext[:method_fallback]`,
+from `MasterProblemInput.method_fallback`: the LP method of its solver
+options is ESFEX's choice and not the user's) and its solve ended
+`undecided`, solve it again from cold with them, with a warning that starts
+with `label`, and set the options back afterwards. With line losses the
+whole loss repair is solved again (`optimize_retrying!`).
+
+It is the rule of HiGHS's own solver selection (`solveLpWithSelection`,
+HiGHS 1.16.1): "The user didn't ask for IPM, so its failure must not end the
+solve", and the simplex follows an interior point that ended in an error,
+with an unknown model status or unable to tell unbounded from infeasible.
+HiGHS's interior point without crossover stops short on small masters whose
+costs span many orders of magnitude (3 of the 249 master solves of this
+package's tests under that method: `OTHER_ERROR`; the retry with IPX alone
+solves two, the dual simplex the third). A model without fallback options,
+or whose solve decided the problem, is left as it is.
+"""
+function optimize_falling_back!(model, label::AbstractString)
+    fallback = get(model.ext, :method_fallback, nothing)
+    (fallback === nothing || isempty(fallback) || !undecided(model)) && return
+    first = termination_status(model)
+    detail = try raw_status(model) catch; "" end
+    names = sort!(collect(keys(fallback)))
+    previous = Pair{String, Any}[name => get_attribute(model, name) for name in names]
+    for name in names
+        set_attribute(model, name, fallback[name])
+    end
+    @warn "$(label): the solve ended $(first)" *
+          (isempty(detail) ? "" : " ($(detail))") *
+          " without deciding the problem. The configuration sets no LP method, so " *
+          "solving again with " * join(("$k = $(fallback[k])" for k in names), ", ")
+    clear_solver_state!(model)
+    try
+        optimize_retrying!(model, nothing, label)
+    finally
+        for (name, val) in previous
+            MOI.set(backend(model), MOI.RawOptimizerAttribute(name), val)
+        end
+    end
+    @info "$(label): solve with the fallback method $(termination_status(model))"
     return
 end
 
@@ -682,8 +858,8 @@ allowed relaxes it), the final objective (a feasible point of it, up to the
 repair rounds, the line-steps linearised at the end and the releases.
 
 Under `optimize_master!` or `optimize_dispatch!` (`optimize_retrying!`,
-which sets `model.ext[:solve_retry]`), each solve that ends `NUMERICAL_ERROR`
-or `LOCALLY_SOLVED` is solved once more with the solver's retry parameters
+which sets `model.ext[:solve_retry]`), each solve that ends `NUMERICAL_ERROR`,
+`LOCALLY_SOLVED` or `OTHER_ERROR` is solved once more with the retry parameters
 (`solve_retrying!`), and a repair round whose re-solve is still not
 `OPTIMAL` is undone (`undo_loss_round!`): the model of the round before is
 solved again and kept, with a warning. The master takes only an optimal
@@ -973,8 +1149,7 @@ objective (losses repaired: an upper bound, within the 2 % tolerance of the
 linearised losses); `gap` = (objective − lower_bound) / |objective|;
 `rounds` (repair rounds, one re-solve each), `linearised` (line-steps held in a direction at the
 end) and `released` (by the direction check). `nothing` for a model without
-PWL losses or whose first solve was not optimal. Model units (M\$ in the
-master and the dispatch).
+PWL losses or whose first solve was not optimal. In \$, as the objective.
 """
 function loss_repair_bounds(model)
     nt = get(model.ext, :loss_repair_bounds, nothing)
@@ -982,14 +1157,208 @@ function loss_repair_bounds(model)
     return Dict{String, Float64}(string(k) => Float64(v) for (k, v) in pairs(nt))
 end
 
+# Kirchhoff's voltage law is scaled as PyPSA scales it: the reactance of the
+# branch on a 1 MVA base (its `x_pu_eff`; here reactance_pu / S_base) × 1e5
+const KVL_SCALE = 1.0e5
+
+# Reactance (p.u. on S_base) of branch ℓ as the flow uses it: a zero or
+# negative one (a virtual or copper-plate branch) counts as 0.01
+flow_reactance(t::TransmissionDC, ℓ::Int) =
+    t.line_reactances[ℓ] > 0.0 ? t.line_reactances[ℓ] : 0.01
+
+"""
+    branches_in_service(transmission, input, hours, expandable_lines)
+        -> (carries, patterns, step_pattern)
+
+The branches Kirchhoff's voltage law applies to. `carries[ℓ]`: branch ℓ can
+carry power at all, false for a negligible one (below 0.1 MW, electrically
+nothing) that investment cannot expand, whose flow is fixed to 0.
+`patterns`: the distinct sets of branches under the law (a BitVector over
+the branches), `step_pattern[t]` the one of step `t`.
+
+The law holds on the branches that exist (0.1 MW or more) and are in
+service:
+
+- A branch is out of service in the steps where its scheduled outage factor
+  is 0: an open branch carries nothing and does not tie its two ends. Left
+  in the law with a flow of 0, it stopped every path parallel to it (of two
+  circuits between the same buses, one out for maintenance, the other
+  carried nothing). A derated branch (factor between 0 and 1) stays in.
+- A candidate corridor (below 0.1 MW, expandable by investment) is a link:
+  it carries what the master builds on it, outside the law. In the law with
+  its reactance, an unbuilt candidate that closes a cycle with existing
+  branches held the flows of the path between its two ends to a zero sum,
+  as if it were there with no capacity. PyPSA-Eur models candidates as
+  links for this reason, and so does the hybrid model of transmission
+  expansion (Villasana, Garver and Salon 1985): the existing network obeys
+  both laws, the candidates the first one. An existing branch that
+  investment reinforces stays in the law with its reactance.
+"""
+function branches_in_service(transmission::TransmissionDC, input, hours::Int,
+                             expandable_lines::Set{Int})
+    n_line = length(transmission.lines)
+    exists = [transmission.line_capacities[ℓ] >= 0.1 for ℓ in 1:n_line]
+    carries = [exists[ℓ] || ℓ in expandable_lines for ℓ in 1:n_line]
+    outages = Tuple{Int, Any}[]
+    for ℓ in 1:n_line
+        exists[ℓ] || continue
+        mask = branch_outage_mask(input, transmission.line_ids[ℓ])
+        mask === nothing || push!(outages, (ℓ, mask))
+    end
+    patterns = [BitVector(exists)]
+    step_pattern = ones(Int, hours)
+    isempty(outages) && return carries, patterns, step_pattern
+    pattern_of = Dict(patterns[1] => 1)
+    for t in 1:hours
+        in_service = BitVector(exists)
+        for (ℓ, mask) in outages
+            mask[t] > 0 || (in_service[ℓ] = false)
+        end
+        step_pattern[t] = get!(pattern_of, in_service) do
+            push!(patterns, in_service)
+            length(patterns)
+        end
+    end
+    return carries, patterns, step_pattern
+end
+
+"""
+    kvl_cycle_basis(n_bus, lines, in_service) -> Vector{Vector{Tuple{Int, Int}}}
+
+A cycle basis of the graph of the branches `in_service`. Each cycle is a list
+of `(branch, sign)`: `+1` when the cycle runs the branch from its first bus
+to its second, `-1` the other way.
+
+As PyPSA's `find_cycles`: the first branch of every bus pair makes a simple
+graph; its spanning forest (breadth first, one tree per island) leaves out
+one branch per independent cycle, which closes the cycle with the tree paths
+of its two ends. Every further branch of a bus pair (a parallel line, a
+transformer beside a line) is a cycle of two branches with the first one.
+"""
+function kvl_cycle_basis(n_bus::Int, lines::Vector{Tuple{Int, Int}},
+                         in_service::AbstractVector{Bool})
+    first_of_pair = Dict{Tuple{Int, Int}, Int}()
+    adj = [Tuple{Int, Int}[] for _ in 1:n_bus]      # (neighbour, branch)
+    simple = Int[]                                   # branches of the simple graph
+    parallel = Vector{Tuple{Int, Int}}[]
+    for (ℓ, (i, j)) in enumerate(lines)
+        in_service[ℓ] || continue
+        r = get!(first_of_pair, minmax(i, j), ℓ)
+        if r == ℓ
+            push!(adj[i], (j, ℓ))
+            push!(adj[j], (i, ℓ))
+            push!(simple, ℓ)
+        else
+            # Out by ℓ from i to j, back by the pair's first branch
+            push!(parallel, [(ℓ, 1), (r, lines[r] == (i, j) ? -1 : 1)])
+        end
+    end
+
+    parent = zeros(Int, n_bus)
+    parent_branch = zeros(Int, n_bus)
+    depth = fill(-1, n_bus)
+    in_tree = falses(length(lines))
+    for root in 1:n_bus
+        depth[root] >= 0 && continue
+        depth[root] = 0
+        queue = [root]
+        head = 1
+        while head <= length(queue)
+            u = queue[head]
+            head += 1
+            for (v, ℓ) in adj[u]
+                depth[v] >= 0 && continue
+                depth[v] = depth[u] + 1
+                parent[v] = u
+                parent_branch[v] = ℓ
+                in_tree[ℓ] = true
+                push!(queue, v)
+            end
+        end
+    end
+
+    # Branch ℓ taken from bus a to bus b
+    along(ℓ, a, b) = (ℓ, lines[ℓ] == (a, b) ? 1 : -1)
+    cycles = Vector{Tuple{Int, Int}}[]
+    for ℓ in simple
+        in_tree[ℓ] && continue
+        u, v = lines[ℓ]
+        # u → v by ℓ, v up to the common ancestor, then down to u
+        up = Tuple{Int, Int}[]
+        down = Tuple{Int, Int}[]
+        a, b = v, u
+        while a != b
+            if depth[a] >= depth[b]
+                push!(up, along(parent_branch[a], a, parent[a]))
+                a = parent[a]
+            else
+                push!(down, along(parent_branch[b], parent[b], b))
+                b = parent[b]
+            end
+        end
+        push!(cycles, vcat([(ℓ, 1)], up, reverse(down)))
+    end
+    return vcat(cycles, parallel)
+end
+
+"""
+    dc_voltage_angles(net::DCAngleNetwork, flows, n_bus) -> Matrix{Float64}
+
+Bus voltage angles (rad, bus × step) of a solved DC flow; `flows[ℓ]` holds
+the MW of branch ℓ at each step. Along a branch in service from bus i to bus
+j, `θ_j = θ_i - flow / susceptance`. Every island starts from 0 at its
+reference: the slack bus in its island, the lowest-numbered bus in any other
+(an isolated bus is an island). Kirchhoff's voltage law makes the angle of a
+bus the same along any path, so the spanning tree used does not matter.
+"""
+function dc_voltage_angles(net::DCAngleNetwork, flows::Vector{Vector{Float64}}, n_bus::Int)
+    θ = zeros(n_bus, length(net.step_pattern))
+    for (p, in_service) in enumerate(net.patterns)
+        steps = findall(==(p), net.step_pattern)
+        isempty(steps) && continue
+        adj = [Tuple{Int, Int}[] for _ in 1:n_bus]
+        for (ℓ, (i, j)) in enumerate(net.lines)
+            in_service[ℓ] || continue
+            push!(adj[i], (j, ℓ))
+            push!(adj[j], (i, ℓ))
+        end
+        # Spanning forest in visiting order: (bus, parent, branch, sign of
+        # the branch's flow in the angle drop from the parent)
+        seen = falses(n_bus)
+        order = Tuple{Int, Int, Int, Float64}[]
+        for root in vcat(net.slack, 1:n_bus)
+            seen[root] && continue
+            seen[root] = true
+            queue = [root]
+            head = 1
+            while head <= length(queue)
+                u = queue[head]
+                head += 1
+                for (v, ℓ) in adj[u]
+                    seen[v] && continue
+                    seen[v] = true
+                    push!(order, (v, u, ℓ, net.lines[ℓ][1] == u ? -1.0 : 1.0))
+                    push!(queue, v)
+                end
+            end
+        end
+        for t in steps, (v, u, ℓ, sgn) in order
+            θ[v, t] = θ[u, t] + sgn * flows[ℓ][t] / net.susceptance[ℓ]
+        end
+    end
+    return θ
+end
+
 """
     add_dc_constraints!(model, transmission::TransmissionDC, vars, input)
 
 Add DC power flow constraints to JuMP model.
 - KCL at each bus (power balance with transmission flows)
-- KVL for each independent cycle (Kirchhoff's Voltage Law)
-- Slack bus angle reference
-- Voltage angle limits (optional)
+- KVL around each independent cycle of the existing branches in service,
+  as PyPSA writes it (Hörsch et al. 2018): the model has no voltage angles,
+  which `dc_voltage_angles` computes from the flows of a solved model
+- A candidate corridor (`expandable_lines`, below 0.1 MW) is a link: KCL
+  and its built capacity only
 
 Power flow variables are created per physical line (supports parallel lines).
 Bus demand is derived from the parent node's demand scaled by demand_fraction.
@@ -999,6 +1368,7 @@ function add_dc_constraints!(model, transmission::TransmissionDC,
                              extra_injections_fn::Union{Nothing, Function} = nothing,
                              expandable_lines::Set{Int} = Set{Int}(),
                              expansion_max::AbstractDict{Int, Float64} = Dict{Int, Float64}())
+    sfx = name_suffix(input)
     n_bus = transmission.num_buses
     n_line = length(transmission.lines)
     hours = input.temporal.hours
@@ -1007,7 +1377,7 @@ function add_dc_constraints!(model, transmission::TransmissionDC,
     # Create power flow variables per physical line
     pf_by_line = Vector{Vector{VariableRef}}(undef, n_line)
     for (ℓ, (i, j)) in enumerate(transmission.lines)
-        pf_by_line[ℓ] = @variable(model, [1:hours], base_name="pf_$(ℓ)_$(i)_$(j)")
+        pf_by_line[ℓ] = @variable(model, [1:hours], base_name="pf_$(ℓ)_$(i)_$(j)$(sfx)")
     end
     vars.power_flow_by_line = pf_by_line
 
@@ -1031,46 +1401,17 @@ function add_dc_constraints!(model, transmission::TransmissionDC,
 
     shift_net = demand_shift_net(vars)
 
-    # Detect connected components to handle disconnected networks.
-    # Each connected component needs its own angle reference (slack bus).
-    # Buses with NO lines are isolated → fix their angle to 0.
-    component_id = zeros(Int, n_bus)  # 0 = unvisited
-    component_count = 0
-    adj = [Set{Int}() for _ in 1:n_bus]
-    for (i, j) in transmission.lines
-        push!(adj[i], j)
-        push!(adj[j], i)
-    end
-    for start_bus in 1:n_bus
-        component_id[start_bus] != 0 && continue
-        component_count += 1
-        # BFS
-        queue = [start_bus]
-        component_id[start_bus] = component_count
-        head = 1
-        while head <= length(queue)
-            u = queue[head]; head += 1
-            for v in adj[u]
-                if component_id[v] == 0
-                    component_id[v] = component_count
-                    push!(queue, v)
-                end
-            end
-        end
-    end
-
-    # For each component, pick a reference bus (slack): use global slack
-    # for its component, first bus for all others.
-    slack_component = component_id[slack]
-    component_slack = Dict{Int, Int}()
-    for b in 1:n_bus
-        c = component_id[b]
-        if !haskey(component_slack, c)
-            component_slack[c] = b
-        end
-    end
-    # Override: global slack is the reference for its component
-    component_slack[slack_component] = slack
+    # Kirchhoff's voltage law holds on the existing branches in service at
+    # each step (`branches_in_service`; a candidate corridor is a link), with
+    # one cycle basis per distinct set of them
+    s_base = input.network.s_base
+    carries, patterns, step_pattern =
+        branches_in_service(transmission, input, hours, expandable_lines)
+    pattern_cycles = [kvl_cycle_basis(n_bus, transmission.lines, p) for p in patterns]
+    kvl_x = [KVL_SCALE * flow_reactance(transmission, ℓ) / s_base for ℓ in 1:n_line]
+    vars.angle_network = DCAngleNetwork(transmission.lines,
+        [s_base / flow_reactance(transmission, ℓ) for ℓ in 1:n_line],
+        slack, patterns, step_pattern)
 
     # Every lossy line-step is registered for the exact-loss repair
     # (`optimize_exact_losses!`), each time step of this call as one group
@@ -1078,42 +1419,27 @@ function add_dc_constraints!(model, transmission::TransmissionDC,
     group0 = has_pwl ? loss_repair.n_groups : 0
     has_pwl && (loss_repair.n_groups += hours)
 
-    if component_count > 1
-        # @debug not @warn: this function runs at every rolling-horizon
-        # window setup. A multi-component network is a property of the
-        # topology, so the message would otherwise repeat identically
-        # 60+ windows × 25 years and drown the basic console. The
-        # per-component angle-reference fixup is deliberate and safe;
-        # the topology audit warns once at load time anyway.
-        @debug "Disconnected network: $(component_count) components detected. " *
-               "Adding per-component angle references."
-    end
     for t in 1:hours
-        # 1. Slack bus angle reference (one per connected component)
-        for (_, ref_bus) in component_slack
-            @constraint(model, vars.voltage_angle[ref_bus, t] == 0)
-        end
-
         # PWL loss: create direction decomposition + segment variables for each line
         if has_pwl
-            N = pwl.num_segments
             for ℓ in 1:n_line
                 g_l = pwl.conductances[ℓ]
                 cap_ℓ = transmission.line_capacities[ℓ]
                 if g_l <= 0 || (cap_ℓ < 0.1 && !(ℓ in expandable_lines))  # lossless or negligible capacity
                     # Lossless line: loss = 0
                     ploss = @variable(model, lower_bound=0, upper_bound=0,
-                        base_name="ploss_$(ℓ)_$(t)")
+                        base_name="ploss_$(ℓ)_$(t)$(sfx)")
                     pwl_loss_by_line[ℓ][t] = ploss
                     continue
                 end
 
                 # Direction decomposition: pf = f_pos - f_neg
                 f_pos = @variable(model, lower_bound=0,
-                    base_name="fpos_$(ℓ)_$(t)")
+                    base_name="fpos_$(ℓ)_$(t)$(sfx)")
                 f_neg = @variable(model, lower_bound=0,
-                    base_name="fneg_$(ℓ)_$(t)")
-                @constraint(model, pf_by_line[ℓ][t] == f_pos - f_neg)
+                    base_name="fneg_$(ℓ)_$(t)$(sfx)")
+                @constraint(model, pf_by_line[ℓ][t] == f_pos - f_neg,
+                            base_name = "loss_split_l$(ℓ)_t$(t)$(sfx)")
 
                 # Incremental segment variables with PWL loss accumulation.
                 # Segments span the base capacity; on a line that investment can
@@ -1125,9 +1451,10 @@ function add_dc_constraints!(model, transmission::TransmissionDC,
                 loss_expr = AffExpr(0.0)
                 fpos_sum = AffExpr(0.0)
                 fneg_sum = AffExpr(0.0)
+                widths = copy(pwl.segment_widths[ℓ])
+                N = length(widths)          # segments of this line
                 dps = Vector{VariableRef}(undef, N)
                 dns = Vector{VariableRef}(undef, N)
-                widths = copy(pwl.segment_widths[ℓ])
                 extra = ℓ in expandable_lines ? get(expansion_max, ℓ, Inf) : 0.0
                 open_last = !isfinite(extra)
                 open_last || (widths[N] += extra)
@@ -1135,9 +1462,9 @@ function add_dc_constraints!(model, transmission::TransmissionDC,
                     w = widths[k]
                     m = pwl.slopes[ℓ][k]
                     dp = @variable(model, lower_bound=0,
-                        base_name="dp_$(ℓ)_$(k)_$(t)")
+                        base_name="dp_$(ℓ)_$(k)_$(t)$(sfx)")
                     dn = @variable(model, lower_bound=0,
-                        base_name="dn_$(ℓ)_$(k)_$(t)")
+                        base_name="dn_$(ℓ)_$(k)_$(t)$(sfx)")
                     if k < N || !open_last
                         set_upper_bound(dp, w)
                         set_upper_bound(dn, w)
@@ -1149,13 +1476,14 @@ function add_dc_constraints!(model, transmission::TransmissionDC,
                     add_to_expression!(loss_expr, m, dp)
                     add_to_expression!(loss_expr, m, dn)
                 end
-                @constraint(model, f_pos == fpos_sum)
-                @constraint(model, f_neg == fneg_sum)
+                @constraint(model, f_pos == fpos_sum, base_name = "loss_sum_pos_l$(ℓ)_t$(t)$(sfx)")
+                @constraint(model, f_neg == fneg_sum, base_name = "loss_sum_neg_l$(ℓ)_t$(t)$(sfx)")
 
                 # Store loss variable for KCL half-loss split
                 ploss = @variable(model, lower_bound=0,
-                    base_name="ploss_$(ℓ)_$(t)")
-                loss_con = @constraint(model, ploss == loss_expr)
+                    base_name="ploss_$(ℓ)_$(t)$(sfx)")
+                loss_con = @constraint(model, ploss == loss_expr,
+                                       base_name = "loss_pwl_l$(ℓ)_t$(t)$(sfx)")
                 pwl_loss_by_line[ℓ][t] = ploss
                 push!(loss_repair.blocks, LossBlock(loss_con, ploss, pf_by_line[ℓ][t],
                     dps, dns, widths, pwl.slopes[ℓ], open_last,
@@ -1264,7 +1592,7 @@ function add_dc_constraints!(model, transmission::TransmissionDC,
             # same rule: nothing to leave unserved where there is no load.
             @constraint(model,
                 vars.load_shed[i, t] <= max(bus_demand, 0.0),
-                base_name = "max_load_shed_dc_b$(i)_t$(t)")
+                base_name = "max_load_shed_dc_b$(i)_t$(t)$(sfx)")
 
             # Reservoir pump power (demand side — pumping consumes electricity)
             reservoir_pump_term = AffExpr(0.0)
@@ -1335,7 +1663,7 @@ function add_dc_constraints!(model, transmission::TransmissionDC,
                 end
             end
 
-            con = @constraint(model, net_inj == flow_sum)
+            con = @constraint(model, net_inj == flow_sum, base_name = "kcl_b$(i)_t$(t)$(sfx)")
 
             # Store constraint reference for dual extraction
             if vars.balance_constraints !== nothing
@@ -1351,7 +1679,7 @@ function add_dc_constraints!(model, transmission::TransmissionDC,
             if vars.rooftop_curtailment !== nothing && hasproperty(input, :rooftop_generation) && input.rooftop_generation !== nothing
                 @constraint(model,
                     vars.rooftop_curtailment[ni, t] <= input.rooftop_generation[t, ni],
-                    base_name = "rooftop_curt_limit_dc_n$(ni)_t$(t)")
+                    base_name = "rooftop_curt_limit_dc_n$(ni)_t$(t)$(sfx)")
             end
 
         end
@@ -1361,44 +1689,86 @@ function add_dc_constraints!(model, transmission::TransmissionDC,
         # demand. The zero-demand case this block used to handle separately
         # is that same bound evaluated at 0, so it is no longer repeated here.
 
-        # 3. Flow-angle coupling (standard DCOPF: pf_MW = S_base/x_pu × Δθ)
-        # This replaces the cycle-based KVL formulation and correctly handles
-        # parallel lines (each line independently linked to bus angles).
-        # S_base converts per-unit susceptance to MW/radian.
-        s_base = input.network.s_base
-        for (ℓ, (i, j)) in enumerate(transmission.lines)
-            cap_ℓ = transmission.line_capacities[ℓ]
-            # Lines with negligible capacity add constraints without meaningful
-            # power transfer and worsen LP conditioning. Fix their flow to 0,
-            # unless investment can expand them (a candidate corridor starts at 0 MW).
-            if cap_ℓ < 0.1 && !(ℓ in expandable_lines)  # < 0.1 MW is electrically negligible
-                @constraint(model, pf_by_line[ℓ][t] == 0,
-                    base_name = "flow_zero_$(ℓ)_$(t)")
-                continue
-            end
-            x_ℓ = transmission.line_reactances[ℓ]
-            # Guard against zero/negative reactance (e.g. virtual/copper-plate lines)
-            if x_ℓ <= 0.0
-                x_ℓ = 0.01  # Default minimum reactance (p.u.)
-            end
-            b_line = s_base / x_ℓ  # MW/radian (physical susceptance)
+        # 3. Kirchhoff's voltage law: around every cycle of the branches in
+        # service, the flows weighted by the reactances add up to zero (the
+        # voltage angle is the same along any path between two buses)
+        for (c, cycle) in enumerate(pattern_cycles[step_pattern[t]])
             @constraint(model,
-                pf_by_line[ℓ][t] == b_line * (vars.voltage_angle[i, t] - vars.voltage_angle[j, t]),
-                base_name = "flow_angle_$(ℓ)_$(t)")
+                sum(sgn * kvl_x[ℓ] * pf_by_line[ℓ][t] for (ℓ, sgn) in cycle) == 0,
+                base_name = "kvl_$(c)_$(t)$(sfx)")
+        end
+        # A branch of negligible capacity adds rows without meaningful
+        # transfer: its flow is fixed to 0, unless investment can expand it
+        # (a candidate corridor starts at 0 MW and carries what is built)
+        for ℓ in 1:n_line
+            carries[ℓ] && continue
+            @constraint(model, pf_by_line[ℓ][t] == 0,
+                base_name = "flow_zero_$(ℓ)_$(t)$(sfx)")
         end
 
-        # NOTE: DC voltage-angle-difference limits were removed.  In this DC
-        # formulation `pf = b_line·Δθ` with b_line capped (numerical
-        # conditioning), so a |Δθ| ≤ max_angle constraint imposes the
-        # NON-PHYSICAL bound pf ≤ b_line·max_angle — far below the branch
-        # thermal rating — stranding generation and forcing spurious load
-        # shed.  DC flows are limited physically by the explicit
-        # pf ≤ line_capacity constraints; the ±π reference bound on
-        # voltage_angle keeps the formulation well-posed.  Voltage-angle /
-        # stability limits remain available and physically correct in the
-        # ACOPF formulations (transmission_acopf.jl, gated by
+        # NOTE: the DC model has no limit on the angle difference across a
+        # branch. With flow = (S_base / x) Δθ such a limit caps the flow far
+        # below the thermal rating of many branches, strands generation and
+        # forces load shedding. The flows are limited by the capacities
+        # (`add_line_capacity_constraints!`); angle and stability limits
+        # belong to the ACOPF formulations (transmission_acopf.jl, gated by
         # max_angle_diff_rad < π).
     end
+end
+
+"""
+    corridor_capacities(network) -> Dict{Tuple{Int, Int}, Float64}
+
+MW between each pair of buses `(i, j)`, `i < j`, that a branch joins: the sum
+of the branches of the network the models use (`TransmissionDC`), its lines
+(or the links of the adjacency matrix when there is no line data) and its
+transformers. A pair no branch joins has no entry.
+"""
+function corridor_capacities(network::NetworkConfig)
+    capacities = Dict{Tuple{Int, Int}, Float64}()
+    has_dc_network(network) || return capacities
+    transmission = TransmissionDC(network)
+    for (ℓ, (i, j)) in enumerate(transmission.lines)
+        pair = minmax(i, j)
+        capacities[pair] = get(capacities, pair, 0.0) + transmission.line_capacities[ℓ]
+    end
+    return capacities
+end
+
+"""
+    corridor_build_shares(transmission, network) -> Vector{Float64}
+
+Share of the MW built on its corridor that each branch receives. A corridor
+is a pair of buses and what the master builds on it is one amount: it is
+split among the corridor's lines in proportion to their capacity, equally
+when they have none, as the dispatch and the later masters of a myopic run
+receive it (`add_corridor_builds` in the runner). Added whole to each line,
+a corridor of two parallel lines gained twice the MW it paid for.
+
+A transformer beside a line receives nothing. On a pair of buses joined by
+transformers only, they split the build by the same rule: each bus has its
+node's transmission investment, so such a pair is a corridor, and the
+runner raises the transformers' rating by what is built on it.
+"""
+function corridor_build_shares(transmission::TransmissionDC, network::NetworkConfig)
+    n_branch = length(transmission.lines)
+    # Transformer branches come after the lines (`TransmissionDC`)
+    n_line = n_branch - count(t -> t.from_node != t.to_node, network.transformers)
+    corridors = Dict{Tuple{Int, Int}, Vector{Int}}()
+    for (ℓ, (i, j)) in enumerate(transmission.lines)
+        push!(get!(corridors, minmax(i, j), Int[]), ℓ)
+    end
+    shares = zeros(n_branch)
+    for branches in values(corridors)
+        lines = filter(<=(n_line), branches)
+        members = isempty(lines) ? branches : lines
+        total = sum(transmission.line_capacities[ℓ] for ℓ in members)
+        for ℓ in members
+            shares[ℓ] = total > 0 ? transmission.line_capacities[ℓ] / total :
+                        1 / length(members)
+        end
+    end
+    return shares
 end
 
 """
@@ -1409,16 +1779,27 @@ transformer (name) `id` at step `t`, from `input.outage_masks`. Lightweight
 NamedTuple inputs (master problem) carry no masks: always 1.0.
 """
 function branch_outage_factor(input, id::AbstractString, t::Int)
-    isempty(id) && return 1.0
+    mask = branch_outage_mask(input, id)
+    return mask === nothing ? 1.0 : mask[t]
+end
+
+"""
+    branch_outage_mask(input, id)
+
+The scheduled-outage factors of the line or transformer `id` over the steps
+(see `branch_outage_factor`), or `nothing` when it has no outage scheduled.
+"""
+function branch_outage_mask(input, id::AbstractString)
+    isempty(id) && return nothing
     masks = hasproperty(input, :outage_masks) ? input.outage_masks : nothing
-    masks === nothing && return 1.0
+    masks === nothing && return nothing
     for kind in ("line", "transformer")
         m = get(masks, kind, nothing)
         if m !== nothing && haskey(m, id)
-            return m[id][t]
+            return m[id]
         end
     end
-    return 1.0
+    return nothing
 end
 
 """
@@ -1431,6 +1812,7 @@ by scheduled outages. The master passes its investment-augmented capacities in
 function add_line_capacity_constraints!(model, transmission::TransmissionDC,
                                         vars::PowerSystemVariables, input;
                                         capacity_override::Union{Dict{Int, Any}, Nothing} = nothing)
+    sfx = name_suffix(input)
     hours = input.temporal.hours
     pf_by_line = vars.power_flow_by_line
 
@@ -1441,8 +1823,10 @@ function add_line_capacity_constraints!(model, transmission::TransmissionDC,
         for t in 1:hours
             # Bidirectional flow limits per physical line (× outage factor)
             om = branch_outage_factor(input, transmission.line_ids[ℓ], t)
-            @constraint(model, pf_by_line[ℓ][t] <= total_cap * om)
-            @constraint(model, pf_by_line[ℓ][t] >= -total_cap * om)
+            @constraint(model, pf_by_line[ℓ][t] <= total_cap * om,
+                        base_name = "line_cap_pos_l$(ℓ)_t$(t)$(sfx)")
+            @constraint(model, pf_by_line[ℓ][t] >= -total_cap * om,
+                        base_name = "line_cap_neg_l$(ℓ)_t$(t)$(sfx)")
         end
     end
 end
@@ -1475,6 +1859,7 @@ place of `rated_power_mva`.
 function add_converter_constraints!(model, vars::PowerSystemVariables,
                                      input;
                                      capacity_override::Union{Nothing, AbstractDict} = nothing)
+    sfx = name_suffix(input)
     hours = input.temporal.hours
     network = input.network
     rated(kind, c, conv) = capacity_override === nothing ? conv.rated_power_mva :
@@ -1493,9 +1878,9 @@ function add_converter_constraints!(model, vars::PowerSystemVariables,
     n_acdc = length(network.acdc_converters)
     if n_acdc > 0
         acdc_rect = @variable(model, [1:n_acdc, 1:hours], lower_bound=0,
-                              base_name="acdc_rectify")
+                              base_name="acdc_rectify$(sfx)")
         acdc_inv = @variable(model, [1:n_acdc, 1:hours], lower_bound=0,
-                             base_name="acdc_invert")
+                             base_name="acdc_invert$(sfx)")
         vars.acdc_rectify = acdc_rect
         vars.acdc_invert = acdc_inv
 
@@ -1504,12 +1889,13 @@ function add_converter_constraints!(model, vars::PowerSystemVariables,
                 # Mutual capacity: total through-power ≤ rated (× outage factor)
                 @constraint(model,
                     acdc_rect[c, t] + acdc_inv[c, t] <=
-                        rated("acdc", c, conv) * conv_om(acdc_masks, conv.name, t))
+                        rated("acdc", c, conv) * conv_om(acdc_masks, conv.name, t),
+                    base_name = "acdc_cap_c$(c)_t$(t)$(sfx)")
             end
             uc && conv.min_power_mva > 0 && add_converter_commitment!(model,
                 acdc_rect, acdc_inv, c, conv, hours,
                 t -> rated("acdc", c, conv) * conv_om(acdc_masks, conv.name, t),
-                "acdc_on_rectify", "acdc_on_invert")
+                "acdc_on_rectify", "acdc_on_invert"; suffix = sfx)
         end
     end
 
@@ -1517,9 +1903,9 @@ function add_converter_constraints!(model, vars::PowerSystemVariables,
     n_freq = length(network.freq_converters)
     if n_freq > 0
         freq_ab = @variable(model, [1:n_freq, 1:hours], lower_bound=0,
-                            base_name="freq_a_to_b")
+                            base_name="freq_a_to_b$(sfx)")
         freq_ba = @variable(model, [1:n_freq, 1:hours], lower_bound=0,
-                            base_name="freq_b_to_a")
+                            base_name="freq_b_to_a$(sfx)")
         vars.freq_flow_a_to_b = freq_ab
         vars.freq_flow_b_to_a = freq_ba
 
@@ -1527,36 +1913,45 @@ function add_converter_constraints!(model, vars::PowerSystemVariables,
             for t in 1:hours
                 @constraint(model,
                     freq_ab[c, t] + freq_ba[c, t] <=
-                        rated("freq", c, conv) * conv_om(freq_masks, conv.name, t))
+                        rated("freq", c, conv) * conv_om(freq_masks, conv.name, t),
+                    base_name = "freq_cap_c$(c)_t$(t)$(sfx)")
             end
             uc && conv.min_power_mva > 0 && add_converter_commitment!(model,
                 freq_ab, freq_ba, c, conv, hours,
                 t -> rated("freq", c, conv) * conv_om(freq_masks, conv.name, t),
-                "freq_on_a_to_b", "freq_on_b_to_a")
+                "freq_on_a_to_b", "freq_on_b_to_a"; suffix = sfx)
         end
     end
 end
 
 """
-    add_converter_commitment!(model, fwd, bwd, c, conv, hours, cap, fwd_name, bwd_name)
+    add_converter_commitment!(model, fwd, bwd, c, conv, hours, cap, fwd_name, bwd_name;
+                              suffix="")
 
 On/off commitment of converter `c` (`min_power_mva` > 0, unit commitment
 dispatch): a binary per direction and step, at most one of them on, and each
 direction's flow either 0 or between `min_power_mva` and `cap(t)` (rated
 power × outage factor). The binaries are listed in
 `model.ext[:converter_commitment]`, so the UC dual recovery fixes them with
-the generators' commitment.
+the generators' commitment. The rows are `{kind}_one_way_c{c}_t{t}` (`kind`
+the first word of `fwd_name`) and `{fwd_name|bwd_name}_{max|min}_c{c}_t{t}`, each
+name ending in `suffix`.
 """
 function add_converter_commitment!(model, fwd, bwd, c::Int, conv, hours::Int,
-                                   cap::Function, fwd_name::String, bwd_name::String)
-    on_f = @variable(model, [1:hours], Bin, base_name = "$(fwd_name)_c$(c)")
-    on_b = @variable(model, [1:hours], Bin, base_name = "$(bwd_name)_c$(c)")
+                                   cap::Function, fwd_name::String, bwd_name::String;
+                                   suffix::String = "")
+    on_f = @variable(model, [1:hours], Bin, base_name = "$(fwd_name)_c$(c)$(suffix)")
+    on_b = @variable(model, [1:hours], Bin, base_name = "$(bwd_name)_c$(c)$(suffix)")
+    kind = first(split(fwd_name, '_'))
     for t in 1:hours
-        @constraint(model, on_f[t] + on_b[t] <= 1)
-        @constraint(model, fwd[c, t] <= cap(t) * on_f[t])
-        @constraint(model, bwd[c, t] <= cap(t) * on_b[t])
-        @constraint(model, fwd[c, t] >= conv.min_power_mva * on_f[t])
-        @constraint(model, bwd[c, t] >= conv.min_power_mva * on_b[t])
+        idx = "_c$(c)_t$(t)$(suffix)"
+        @constraint(model, on_f[t] + on_b[t] <= 1, base_name = "$(kind)_one_way$(idx)")
+        @constraint(model, fwd[c, t] <= cap(t) * on_f[t], base_name = "$(fwd_name)_max$(idx)")
+        @constraint(model, bwd[c, t] <= cap(t) * on_b[t], base_name = "$(bwd_name)_max$(idx)")
+        @constraint(model, fwd[c, t] >= conv.min_power_mva * on_f[t],
+                    base_name = "$(fwd_name)_min$(idx)")
+        @constraint(model, bwd[c, t] >= conv.min_power_mva * on_b[t],
+                    base_name = "$(bwd_name)_min$(idx)")
     end
     append!(get!(model.ext, :converter_commitment, VariableRef[]), on_f, on_b)
     return nothing

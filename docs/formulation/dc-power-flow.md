@@ -1,6 +1,6 @@
 # DC Power Flow
 
-The DC power flow model implements network-constrained power flow with an angle-based (B-θ) DC-OPF: each line's flow is tied to the voltage angles of its two buses. It is implemented in `transmission_dc.jl` and used whenever `power_flow_mode` is `dcopf` (the default) or `dcopf_ac_verify` and the system has more than one bus. The master problem and the Benders subproblems always use this formulation, whatever `power_flow_mode` says.
+The DC power flow model implements network-constrained power flow as a DC-OPF written on the flows: a power balance at every bus and Kirchhoff's voltage law around every cycle of the network, the cycle-flow formulation of Hörsch et al. [**[87]**](../reference/bibliography.md#ref87) that PyPSA uses. The bus voltage angles are not variables of the model; they are computed from the flows after the solve. It is implemented in `transmission_dc.jl` and used whenever `power_flow_mode` is `dcopf` (the default) or `dcopf_ac_verify` and the system has more than one bus. The master problem and the Benders subproblems always use this formulation, whatever `power_flow_mode` says.
 
 ## Overview
 
@@ -73,22 +73,25 @@ LS_{n,t} \leq \max(\alpha_n D_{i,t},\, 0) \quad \forall n, t
 
 Without the bound, `load_shed` would act as a virtual generator: shed more than a bus consumes and export the surplus. On connection buses the bound is 0. Constraint name: `max_load_shed_dc_b{n}_t{t}`. The single-bus balance and the ACOPF formulations apply the same bound.
 
-### DC-2: Flow-Angle Coupling
+### DC-2: Kirchhoff's Voltage Law
 
-Each line's flow follows the angle difference across it:
+In the DC approximation a branch carries \(f_l = (S_{base}/x_l)\,(\theta_i - \theta_j)\). The angle differences add up to zero around any closed path, so the flows weighted by the reactances do too. The model writes this on a cycle basis of the network, without angle variables:
 
 \[
-f_{l,t} = \frac{S_{base}}{x_l} \left( \theta_{i,t} - \theta_{j,t} \right) \quad \forall l = (i,j),\; t
+\sum_{l \in c} \sigma_{c,l}\, \frac{K\, x_l}{S_{base}}\, f_{l,t} = 0 \quad \forall c \in \mathcal{C}_t,\; t
 \tag{DC-2}
 \]
 
-where \(x_l\) is the line reactance in p.u. and \(S_{base}\) converts the per-unit susceptance to MW per radian. \(S_{base}\) is the system power base `ac_power_flow.base_mva` (default 100 MVA), the base the Grid Builder uses for line per-unit values. Constraint name: `flow_angle_{l}_{t}`.
+where \(\mathcal{C}_t\) is a cycle basis of the branches in service at step \(t\), \(\sigma_{c,l}\) is \(+1\) when cycle \(c\) runs branch \(l\) from its first bus to its second and \(-1\) the other way, and \(x_l\) is the branch reactance in p.u. \(S_{base}\) is the system power base `ac_power_flow.base_mva` (default 100 MVA), the base the Grid Builder uses for line per-unit values. \(K = 10^5\) is a constant scale: \(x_l / S_{base}\) is the reactance on a 1 MVA base and \(10^5\) times it is the coefficient PyPSA gives the same row. Constraint name: `kvl_{c}_{t}`.
 
+This is the cycle-flow formulation of Hörsch et al. [**[87]**](../reference/bibliography.md#ref87). It gives the flows of one equation per branch with an angle variable per bus, in a smaller problem with a narrower range of coefficients: a network of \(L\) branches, \(N\) buses and \(C\) islands has \(L - N + C\) cycle rows per step, in place of \(L + C\) rows and \(N\) variables, and the susceptances \(S_{base}/x_l\) (up to \(10^5\) MW/rad on a real network, beside coefficients of 1) are not in the matrix.
+
+- **Cycle basis**: the first branch between each pair of buses makes a simple graph. A spanning forest of it (one tree per island) leaves out one branch per independent cycle, and that branch closes its cycle with the tree paths of its two ends. Every further branch between the same two buses (a parallel line, a transformer beside a line) is a cycle of two branches with the first one. A branch that closes no cycle has no row, so a radial network has none and a disconnected network needs nothing else.
+- **Branches out of service**: a line or transformer whose scheduled-outage factor \(o_{l,t}\) is 0 is open at that step: it carries nothing (DC-3) and is in no cycle, so the paths around it carry what their own reactances and capacities allow. A derated branch (\(0 < o_{l,t} < 1\)) stays in the cycles. Each distinct set of branches in service over the horizon has its own cycle basis.
 - **Parallel circuits**: `capacity_mw`, `reactance_pu` and `resistance_pu` describe the whole line, all its `num_circuits` circuits together; the model uses them as given and does not rescale them by the circuit count. A line of two 300 MW circuits of 0.1 p.u. each is written `capacity_mw: 600`, `reactance_pu: 0.05`, `num_circuits: 2` (this is what the Grid Builder writes).
 - **Missing reactance**: a line without `reactance_pu` gets `length_km × reactance_per_km / Z_base / num_circuits` (the per-km value is that of one circuit), with \(Z_{base} = V^2 / S_{base}\) and \(V\) the line's `voltage_kv` (else `dc_power_flow.voltage_level_kv`); 0.01 p.u. / `num_circuits` when it has no length. A reactance \(\leq 0\) is replaced by 0.01 p.u.
-- **Negligible lines**: a branch with capacity below 0.1 MW has its flow fixed to zero (`flow_zero_{l}_{t}`) unless investment can expand it: a candidate corridor of 0 MW in the master problem, such as a development-zone link, or a corridor whose ends both allow transference investment in a development-mode dispatch.
-
-DC-2 replaced an earlier cycle-based KVL formulation; one equation per line handles parallel lines and disconnected networks directly.
+- **Negligible lines**: a branch with capacity below 0.1 MW has its flow fixed to zero (`flow_zero_{l}_{t}`) and is in no cycle, unless investment can expand it.
+- **Candidate corridors**: a corridor of 0 MW that the master problem can build, such as a development-zone link, is a link until it exists: it carries what is built on it (DC-1 and DC-3) and is in no cycle. In the cycles with its reactance, an unbuilt candidate that closes a cycle with existing lines would hold the flows of the path between its two ends to a zero sum, as a line that is there with no capacity. This is the hybrid model of transmission expansion planning [**[88]**](../reference/bibliography.md#ref88): the existing network obeys both of Kirchhoff's laws, the candidates the first one. Once built, the corridor is a line with its reactance in the dispatch and in the later masters of a myopic run; the master that builds it does not tie its flow to its reactance. A line that exists and that investment reinforces stays in the cycles, with the reactance it has.
 
 ### DC-3: Line Capacity
 
@@ -105,20 +108,21 @@ where \(o_{l,t} \in [0, 1]\) is the deterministic scheduled-outage factor of the
 \bar{F}_l = F^{base}_l + I^{tr}_{l}
 \]
 
-In the master problem \(I^{tr}_l\) is the cumulative investment on the line's corridor; in operational dispatch in development mode it is a per-corridor variable `tf_inv_{i}_{j}`, with `transfer_symmetry_{i}_{j}` forcing equal investment in both directions. The capacity constraints are unnamed.
+In the master problem \(I^{tr}_l\) is the line's share of the cumulative investment on its corridor: the lines between the same two buses split it in proportion to their capacity, equally when they have none, and the transformers of a pair with no line split it by rating ([Capacity Expansion](capacity-expansion.md), CUM-4). The dispatch never builds lines. The capacity constraints are `line_cap_pos_l{ℓ}_t{t}` and `line_cap_neg_l{ℓ}_t{t}`.
 
 Implemented in `add_line_capacity_constraints!()`.
 
-### DC-4: Voltage Angle Reference
+### DC-4: Voltage Angles
 
-One bus per connected component of the network is the angle reference:
+The bus voltage angles are a result: they are computed from the flows of the solved model. Along every branch in service, from 0 at the reference bus of each island \(c\):
 
 \[
-\theta_{n^{ref}_c,t} = 0 \quad \forall c, t
+\theta_{j,t} = \theta_{i,t} - \frac{x_l}{S_{base}}\, f_{l,t} \quad \forall l = (i,j),\; t,
+\qquad \theta_{n^{ref}_c,t} = 0 \quad \forall c, t
 \tag{DC-4}
 \]
 
-The component that contains `dc_power_flow.slack_bus` (0-indexed, default 0) uses that bus; every other component, including an isolated bus, uses its first bus. All angles are bounded to \([-\pi, \pi]\).
+The island that contains `dc_power_flow.slack_bus` (0-indexed, default 0) uses that bus; every other island uses its lowest-numbered bus, and an isolated bus has angle 0. The islands are those of the branches in service at the step, so a part of the network cut off by an outage starts again from 0. DC-2 makes the angle of a bus the same along any path. The angles go to the `voltage_angle` result and start the AC power flow check; they have no bounds.
 
 !!! note "No angle-difference limits in the DC model"
     The DC formulation has no limit on \(|\theta_i - \theta_j|\). With \(f = (S_{base}/x)\,\Delta\theta\), such a limit caps the flow at \((S_{base}/x)\,\theta^{max}\), which for many lines is far below the thermal rating. Flows are limited by DC-3 only. `dc_power_flow.max_angle_diff_deg` is used by the ACOPF formulations (see [AC Optimal Power Flow](ac-power-flow.md)).
@@ -187,7 +191,7 @@ ESFEX supports three transmission loss models, selected via `dc_power_flow.loss_
 
 The loss coefficient of a branch is its per-unit series resistance \(R_l\): `resistance_pu` for lines (0 when not given, i.e. lossless) and the transformer resistance above for transformers.
 
-The master problem's representative days and the Benders subproblems use the same `loss_model`, with `pwl_loss_segments_master` segments for `pwl`. Their network has one link per connected node pair (from `nodes_connections`). The link's reactance and resistance are those of the bus-level lines joining the two nodes in parallel, the resistance weighted by how the flow splits between them:
+The master problem's representative days and the Benders subproblems use the same `loss_model` and, for `pwl`, the same breakpoints (LOSS-BP, `pwl_loss_tolerance_mw`). Their network has one link per connected node pair (from `nodes_connections`). The link's reactance and resistance are those of the bus-level lines joining the two nodes in parallel, the resistance weighted by how the flow splits between them:
 
 \[
 X^{link}_{ij} = \Big(\sum_k 1/X_k\Big)^{-1}, \qquad R^{link}_{ij} = \sum_{k} R_k \, s_k^2, \qquad s_k = \frac{1/X_k}{\sum_{m} 1/X_m}
@@ -217,19 +221,25 @@ with \(f_l\) in MW and \(R_l\) in p.u. The coefficient is clamped at \(R_l \leq 
 
 ### PWL Approximation
 
-The quadratic loss curve is approximated by \(N\) linear segments (`pwl_loss_segments`). The flow range \([0, F^{base}_l]\) is divided into \(N\) equal segments with breakpoints:
+The quadratic loss curve is approximated by \(N_l\) linear segments over the flow range \([0, F^{base}_l]\), with breakpoints \(0 = f_0 < f_1 < \cdots < f_{N_l} = F^{base}_l\). The slope of the \(k\)-th segment (\(k = 1, \ldots, N_l\)) is the secant of the quadratic between breakpoints \(f_{k-1}\) and \(f_k\):
 
 \[
-f_k = k \cdot \Delta f, \qquad \Delta f = \frac{F^{base}_l}{N}, \qquad k = 0, 1, \ldots, N
+m_k = \frac{R_l \cdot (f_{k-1} + f_k)}{S_{base}} \tag{LOSS-SLOPE}
 \]
 
-The slope of the \(k\)-th segment (\(k = 1, \ldots, N\)) is the secant of the quadratic between breakpoints \(f_{k-1}\) and \(f_k\):
+so the PWL loss is exact at every breakpoint and above the curve between them, by at most \(r_l (f_k - f_{k-1})^2 / 4\) in the middle of a segment (\(r_l = R_l / S_{base}\), in 1/MW).
+
+**Breakpoints by error tolerance** (`pwl_loss_tolerance_mw`, default 0.01 MW), in the dispatch, the master problem and Benders. The breakpoints are placed as PyPSA places its loss secants (`define_secant_loss_constraints`): each segment stays within the tolerance \(\varepsilon\) of the curve, or within 10 % of it once that is wider:
 
 \[
-m_k = \frac{R_l \cdot (2k - 1) \cdot \Delta f}{S_{base}} \tag{LOSS-SLOPE}
+f_1 = 2 \sqrt{\varepsilon / r_l}, \qquad f_k = f_{k-1} \cdot \max\!\left(\frac{k}{k-1},\; 1 + 2\left(0.1 + \sqrt{0.1 + 0.1^2}\right)\right) \tag{LOSS-BP}
 \]
 
-Since \(m_1 < m_2 < \cdots < m_N\), the PWL approximation is **convex**: while energy has a positive value, a cost-minimizing LP fills lower-slope segments first and runs one direction only, so no binary variables are needed. When energy is worth less than nothing at some bus (surplus renewables whose curtailment has a cost, a binding curtailment limit or RE target), it does not: see [Exact losses](#exact-losses). Branches with \(R_l = 0\), or with a capacity below 0.1 MW that investment cannot expand, are lossless (`ploss_{l}_{t}` fixed to 0). A PWL branch with zero base capacity is lossless too, since its segments have zero width; with the linear model it loses \(\lambda_l\) of its flow like any other branch.
+that is, segments of equal width \(f_1\) at low flow and widths growing by a factor of 1.86 at high flow, until \(F^{base}_l\), which ends the last segment. A line has at most 20 segments (the last one then reaches \(F^{base}_l\), wider than the tolerance); a line whose capacity is below \(f_1\) has one. The number of segments therefore differs between lines: about 7 per direction on a 200 MW line with \(R = 0.1\) p.u., 1 on a short, lightly loaded one. With \(N\) equal segments instead, the first one runs from 0 to \(F^{base}_l / N\) and loses \(r_l F^{base}_l / N\) per MW: most island lines carry less than a third of their rating, where that is proportional to the flow, not to its square. On the 48-hour unit-commitment windows of the Caribbean systems, three equal segments (the previous default `pwl_loss_segments: 3`) overstated the line losses by 38 % (Jamaica) to 126 % (Dominican Republic) against \(r_l f^2\) of their own flows, and Cuba, short of generation, shed 1,029 MWh (1 % of its demand) more than with breakpoints at 0.01 MW (within 6 % of \(r_l f^2\), for 17 % more columns and the same solve time). PyPSA's default tolerance of 1 MW is too coarse for these networks: \(f_1\) then exceeds the capacity of half of their lines or more, and on such a line PyPSA's single secant overstates the loss beyond the cap it puts on it (\(r_l (F^{base}_l)^2\), the loss at full flow), so the flow is cut back: a 50 MW line (\(r = 10^{-4}\)/MW) carried 12.6 MW of a 40 MW load in PyPSA 1.1.2 itself.
+
+The master problem and Benders used two equal segments (`pwl_loss_segments_master: 2`), with the same defect, larger: in one-year masters of Jamaica, the Dominican Republic and Cuba with candidate PV, wind, engines and batteries, they overstated the line losses by 80 %, 271 % and 930 % against \(r_l f^2\) of their own flows, and by 1,002 % in Cuba's five-year master. With breakpoints at 0.01 MW the excess is 8 % to 36 %, the larger figures in Cuba, whose master's lines carry little: 0.01 to 0.015 MW of loss per line and step on average, of which 0.004 to 0.005 MW too much. The Dominican Republic's master built 30 MW (3 %) less PV; Cuba's five-year master 78 MW less PV, 39 MW more wind and 21 MW less battery power. Its barrier took about as long per solve (2,946 s against 3,194 s for the first one), but the loss repair took one more round, 7,941 s against 5,713 s in all.
+
+Since \(m_1 < m_2 < \cdots < m_{N_l}\), the PWL approximation is **convex**: while energy has a positive value, a cost-minimizing LP fills lower-slope segments first and runs one direction only, so no binary variables are needed. When energy is worth less than nothing at some bus (surplus renewables whose curtailment has a cost, a binding curtailment limit or RE target), it does not: see [Exact losses](#exact-losses). Branches with \(R_l = 0\), or with a capacity below 0.1 MW that investment cannot expand, are lossless (`ploss_{l}_{t}` fixed to 0). A PWL branch with zero base capacity is lossless too, since its segments have zero width; with the linear model it loses \(\lambda_l\) of its flow like any other branch.
 
 ### Flow Decomposition
 
@@ -239,26 +249,26 @@ Because losses depend on the magnitude of flow (not its direction), each line fl
 f_{l,t} = f^{+}_{l,t} - f^{-}_{l,t}, \qquad f^{+}_{l,t}, f^{-}_{l,t} \geq 0 \tag{LOSS-1}
 \]
 
-Each direction is further decomposed into \(N\) segment variables (`dp_{l}_{k}_{t}`, `dn_{l}_{k}_{t}`):
+Each direction is further decomposed into \(N_l\) segment variables (`dp_{l}_{k}_{t}`, `dn_{l}_{k}_{t}`):
 
 \[
-f^{+}_{l,t} = \sum_{k=1}^{N} \delta^{+}_{l,k,t}, \qquad f^{-}_{l,t} = \sum_{k=1}^{N} \delta^{-}_{l,k,t} \tag{LOSS-2}
+f^{+}_{l,t} = \sum_{k=1}^{N_l} \delta^{+}_{l,k,t}, \qquad f^{-}_{l,t} = \sum_{k=1}^{N_l} \delta^{-}_{l,k,t} \tag{LOSS-2}
 \]
 
 with segment width bounds:
 
 \[
-0 \leq \delta^{+}_{l,k,t} \leq \Delta f, \qquad 0 \leq \delta^{-}_{l,k,t} \leq \Delta f \tag{LOSS-3}
+0 \leq \delta^{+}_{l,k,t} \leq f_k - f_{k-1}, \qquad 0 \leq \delta^{-}_{l,k,t} \leq f_k - f_{k-1} \tag{LOSS-3}
 \]
 
-The segments span the base capacity \(F^{base}_l\). On a line that investment can expand (master problem and Benders), the last segment also spans the most capacity the corridor can gain by that year (the upper bounds of its investment variables; in the master only when that is above 0), so flow can use the built capacity at the last slope \(m_N\); it has no upper bound only when the investment has none (and, in Benders, on every corridor with an investment variable). The master used to leave the last segment open on every line with a corridor variable, even one whose `transference_invest_max` is 0: \(f^+\) and \(f^-\) could then grow together, and on Cuba's masters (no line may be built) the barrier iterates ran to \(10^6\) MW and the solve ended `NUMERICAL_ERROR`.
+The segments span the base capacity \(F^{base}_l\). On a line that investment can expand (master problem and Benders), the last segment also spans the most capacity the corridor can gain by that year (the upper bounds of its investment variables; in the master only when that is above 0), so flow can use the built capacity at the last slope \(m_{N_l}\); it has no upper bound only when the investment has none (and, in Benders, on every corridor with an investment variable). The master used to leave the last segment open on every line with a corridor variable, even one whose `transference_invest_max` is 0: \(f^+\) and \(f^-\) could then grow together, and on Cuba's masters (no line may be built) the barrier iterates ran to \(10^6\) MW and the solve ended `NUMERICAL_ERROR`.
 
 ### PWL Loss Computation
 
 The total loss on each line is the sum of segment contributions from both directions:
 
 \[
-P^{loss}_{l,t} = \sum_{k=1}^{N} m_k \cdot \left( \delta^{+}_{l,k,t} + \delta^{-}_{l,k,t} \right) \tag{LOSS-4}
+P^{loss}_{l,t} = \sum_{k=1}^{N_l} m_k \cdot \left( \delta^{+}_{l,k,t} + \delta^{-}_{l,k,t} \right) \tag{LOSS-4}
 \]
 
 ### Half-Loss Split KCL
@@ -299,17 +309,16 @@ The dispatch's losses are in the results: per node and step (`line_losses`, half
 | Parameter | Default | Description |
 |-----------|---------|-------------|
 | `loss_model` | `"pwl"` | Loss model selection: `"none"`, `"linear"`, or `"pwl"` |
-| `pwl_loss_segments` | 3 | Number of PWL segments for operational dispatch |
-| `pwl_loss_segments_master` | 2 | Number of PWL segments for the master problem and Benders subproblems |
+| `pwl_loss_tolerance_mw` | 0.01 | Error tolerance (MW) of the PWL segments (LOSS-BP) of the dispatch, the master problem and the Benders subproblems; at most 20 segments per line |
 
-Increasing the number of segments improves accuracy but adds variables and constraints.
+A smaller tolerance improves accuracy but adds variables and constraints. On the Caribbean 48-hour windows, 0.1 MW kept the losses within 17–30 % of \(r_l f^2\) and 0.01 MW within 6–9 %; in Cuba's one-year master, 0.1 MW still overstated them by 194 %. That master solved in 22 s with 0.1 MW or two equal segments and in 53 s with 0.01 MW, whose barrier factor was five times larger there; in the five-year master and those of Jamaica and the Dominican Republic it was not. `pwl_loss_segments` and `pwl_loss_segments_master` (equal segments in the dispatch and in the master) were removed: a configuration that still sets them is read with a warning and the keys are ignored.
 
 ## Power Balance: Single Bus vs. Multi-Bus
 
 | Network Size | Model | Function |
 |-------------|-------|----------|
 | 1 bus | Simple power balance (PB-1) | `add_demand_constraints!()` |
-| 2+ buses | DC power flow (DC-1 through DC-4) | `add_dc_constraints!()` |
+| 2+ buses | DC power flow (DC-1 through DC-3) | `add_dc_constraints!()` |
 
 The model selects the formulation from `network.num_buses`.
 
@@ -321,7 +330,7 @@ When several systems are coupled by inter-system links (`meta_network.systems_li
 - length `distance_km`
 - `reactance_pu` and `resistance_pu` when given (otherwise the usual defaults for lines)
 
-The link then follows DC-1 to DC-3 and the configured loss model like any other line, inside one angle reference. Investment uses `max_investment_MW` and `investment_cost_per_MW`, which are written into `transference_invest_max` and `transference_invest_cost` at both endpoint nodes (the larger value where a node already has one). `loss_factor` is not used by this path. `cost_per_mw_km` is the link's flow cost: the master problem ([Capacity Expansion](capacity-expansion.md), §8.3.9) and the dispatch charge `distance_km` × `cost_per_mw_km` per MWh it carries, in either direction. In the dispatch it is the line's `flow_cost` \(c^{\text{flow}}_l\), charged as \(\Delta t \sum_t c^{\text{flow}}_l a_{l,t}\) with \(a_{l,t} \geq \pm f_{l,t}\) (`line_flow_abs_l*_t*_pos/neg`, `add_line_flow_costs!`) and reported as `line_flow_cost` in the cost breakdown.
+The link then follows DC-1 to DC-3 and the configured loss model like any other line of the merged network. Investment uses `max_investment_MW` and `investment_cost_per_MW`, which are written into `transference_invest_max` and `transference_invest_cost` at both endpoint nodes (the larger value where a node already has one). `loss_factor` is not used by this path. `cost_per_mw_km` is the link's flow cost: the master problem ([Capacity Expansion](capacity-expansion.md), §8.3.9) and the dispatch charge `distance_km` × `cost_per_mw_km` per MWh it carries, in either direction. In the dispatch it is the line's `flow_cost` \(c^{\text{flow}}_l\), charged as \(\Delta t \sum_t c^{\text{flow}}_l a_{l,t}\) with \(a_{l,t} \geq \pm f_{l,t}\) (`line_flow_abs_l*_t*_pos/neg`, `add_line_flow_costs!`) and reported as `line_flow_cost` in the cost breakdown.
 
 A `link_type: fuel_route` link is not part of the electrical network: its connections become primary-energy fuel transport routes for its `fuel` (see [Inter-System Links](../gui/inter-system-links.md#how-links-enter-the-model) for the field mapping).
 
@@ -582,11 +591,9 @@ Bus 2     Bus 3
 | Bus 2 | -1 | 0 | +1 |
 | Bus 3 | 0 | -1 | -1 |
 
-**Flow-angle coupling (DC-2)**, with \(\theta_1 = 0\):
+**Kirchhoff's voltage law (DC-2):** the network has one cycle, 1 → 2 → 3 → 1, which runs L1 and L3 forwards and L2 backwards. With \(K x_l / S_{base}\) = 100, 150 and 200:
 
-- \(f_1 = 1000\,(\theta_1 - \theta_2)\)
-- \(f_2 = 666.7\,(\theta_1 - \theta_3)\)
-- \(f_3 = 500\,(\theta_2 - \theta_3)\)
+- \(100\,f_1 + 200\,f_3 - 150\,f_2 = 0\)
 
 **KCL at each bus (DC-1):**
 
@@ -594,7 +601,7 @@ Bus 2     Bus 3
 - Bus 2: −100 = −f₁ + f₃
 - Bus 3: 50 − 80 = −f₂ − f₃
 
-**Solution:** θ₂ = −0.0878 rad, θ₃ = −0.0633 rad, giving f₁ ≈ 87.8 MW, f₂ ≈ 42.2 MW, f₃ ≈ −12.2 MW (L3 flows from bus 3 to bus 2). All flows are within capacity.
+**Solution:** f₁ ≈ 87.8 MW, f₂ ≈ 42.2 MW, f₃ ≈ −12.2 MW (L3 flows from bus 3 to bus 2). All flows are within capacity. The angles follow from the flows (DC-4), with θ₁ = 0: θ₂ = −87.8 / 1000 = −0.0878 rad and θ₃ = −42.2 / 666.7 = −0.0633 rad.
 
 
 ---

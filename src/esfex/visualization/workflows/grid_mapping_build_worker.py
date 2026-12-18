@@ -42,7 +42,18 @@ class BuildParams:
     gen_availability: bool
     use_weather: bool
     cfg_path: str | None = None
-    reconnect_max_km: float = 0.0
+    # Folder of the project (``project_data_dir``): the availability profiles
+    # go to its ``availability/``. Without it, the folder of ``cfg_path``, else
+    # the working directory.
+    data_dir: str | None = None
+
+
+def _lineless_buses(state) -> dict[str, str]:
+    """``{bus_id: name}`` of the buses no line, transformer or converter
+    touches and that carry no generator or battery: substations the data
+    gives no line to."""
+    from esfex.visualization.workflows.grid_mapping_builder import _unused_buses
+    return {bid: (state.buses[bid].name or bid) for bid in _unused_buses(state)}
 
 
 class GridBuildWorker(QThread):
@@ -129,11 +140,14 @@ class GridBuildWorker(QThread):
                 station_radius_km=p.station_radius_km,
                 min_capacity_mw=p.config.get("min_capacity_mw", 0.0),
                 min_voltage_kv=p.config.get("min_voltage_kv", 0.0),
-                reconnect_max_km=p.reconnect_max_km,
             ))
             out["build_summary"] = result.summary()
             if self._cancelled:
                 return out
+            # Substations the data gives no line: the clean-ups below drop
+            # them (orphan buses, isolated components); the report names them
+            lineless = {bid: name for bid, name in _lineless_buses(model.state).items()
+                        if bid in result.substation_bus_ids}
 
             # ── Parameter inference ──
             self.progress.emit(tr("grid_builder.progress_inferring"))
@@ -145,6 +159,9 @@ class GridBuildWorker(QThread):
                 return out
 
             # ── Simplification ──
+            # A new network: the delivery points of an earlier reduction go
+            for nd in model.state.nodes:
+                nd.delivery_points = []
             self.progress.emit(tr("grid_builder.progress_simplifying",
                                   level=p.simplify_level))
             simp_log, _issues = self._timed(
@@ -159,17 +176,27 @@ class GridBuildWorker(QThread):
 
             # ── Drop isolated debris components ──
             self.progress.emit(tr("grid_builder.progress_dropping_isolated"))
-            # Which nodes have an electrical presence BEFORE the drop. Only
-            # nodes the drop *empties* may be pruned below; a node that never
+            # Which nodes have an electrical presence BEFORE the drop, or had
+            # one until the build moved their plants to the network. Only
+            # nodes the build *empties* may be pruned below; a node that never
             # had a bus is user scaffolding (e.g. a build with no features)
             # and must survive.
             nodes_with_bus_before = {
                 b.parent_node for b in model.state.buses.values()
-            }
+            } | set(getattr(result, "emptied_nodes", ()))
             counts = self._timed(tr("grid_builder.report_phase_drop_isolated"),
                                   lambda: drop_isolated_components(
                                       model.state, min_buses=p.min_component,
                                       keep_largest=True))
+            # The build cannot connect them and does not invent lines: name
+            # them for a correction
+            gone = sorted(name for bid, name in lineless.items()
+                          if bid not in model.state.buses)
+            if gone:
+                island_lines.append(tr(
+                    "grid_builder.report_substations_without_lines",
+                    count=len(gone), names=", ".join(gone[:20])
+                    + (" …" if len(gone) > 20 else "")))
             n_total = counts.get("_components_total", 0)
             n_dropped = counts.get("_components_dropped", 0)
             island_lines.append(tr(
@@ -183,9 +210,14 @@ class GridBuildWorker(QThread):
                     "grid_builder.report_components_dropped", count=n_dropped,
                     buses=counts["buses"], lines=counts["lines"],
                     transformers=counts["transformers"],
-                    converters=counts["converters"],
-                    generators=counts["generators"],
-                    batteries=counts["batteries"]))
+                    converters=counts["converters"]))
+            # Their plants stay in the model, on the nearest bus that is kept
+            moved = counts.get("_moved") or []
+            if moved:
+                island_lines.append("→ " + tr(
+                    "grid_builder.report_units_moved", count=len(moved),
+                    names="; ".join(moved[:20])
+                    + (" …" if len(moved) > 20 else "")))
 
             # ── Restore the "every node has a bus" invariant ──
             # A node is a geographic aggregation; a bus is its electrical
@@ -200,7 +232,7 @@ class GridBuildWorker(QThread):
             # 70 % of generation capacity onto the wrong bus and shed 34 % of
             # the load). Prune those nodes so the two stay consistent.
             #
-            # Only nodes the drop EMPTIED are pruned. A node that never had a
+            # Only nodes the build EMPTIED are pruned. A node that never had a
             # bus is not debris — it is the user's own scaffolding (nodes are
             # created before any equipment is placed on them), and deleting it
             # would silently undo their work.
@@ -249,8 +281,10 @@ class GridBuildWorker(QThread):
                 from esfex.plugins.availability_generator.grid_builder_hook import (
                     generate_for_grid_build,
                 )
-                out_dir = (Path(p.cfg_path).parent / "availability"
-                           if p.cfg_path else Path.cwd() / "availability")
+                base = (Path(p.data_dir) if p.data_dir
+                        else Path(p.cfg_path).parent if p.cfg_path
+                        else Path.cwd())
+                out_dir = base / "availability"
                 # Weather downloads are paced to Open-Meteo's rate limit and
                 # can take minutes on large systems: surface their progress.
                 def _avail_progress(_pct, msg):
@@ -278,8 +312,8 @@ class GridBuildWorker(QThread):
                     island_lines.append(tr(
                         "grid_builder.report_availability_written",
                         count=len(written), path=out_dir))
-                # Wind/solar units with no real weather data are skipped (no
-                # fabricated flat profile); every other generator is written.
+                # Wind/solar/hydro units with no real weather data are skipped
+                # (no fabricated flat profile); every other generator is written.
                 n_skipped = len(model.state.generators) - len(written)
                 if n_skipped > 0:
                     island_lines.append(tr(

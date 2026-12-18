@@ -85,7 +85,7 @@ def test_translated_and_free_form_keys_are_not_reported():
     bat["type"] = "storage"
     sysd["bat_9"] = bat
     sysd["electrolyzer"] = {}
-    sysd["penalties"].update({"TransferMargin": 1.0, "CO2_COST": 5.0, "Loss_Of_Load": 1.0})
+    sysd["penalties"].update({"CO2_COST": 5.0, "Loss_Of_Load": 1.0})
     # Multipliers warn about their own unknown / no-effect keys.
     sysd["stochastic_scenarios"] = [{"name": "a", "probability": 1.0, "multipliers": {
         "gen_invest_cost": 1.1, "gen_start_up_cost": 1.2, "made_up": 1.0}}]
@@ -138,12 +138,24 @@ def test_every_penalty_field_is_read_in_any_case(tmp_path):
 
     raw = _raw()
     pens = {name.upper(): 0.01 * (i + 1) for i, name in enumerate(PenaltiesConfig.model_fields)}
-    pens["TransferMargin"] = pens.pop("TRANSFER_MARGIN")
     raw["systems"]["island"]["penalties"] = pens
     assert find_unknown_keys(raw) == []
     loaded = load_config(_write(tmp_path, raw)).systems["island"].penalties
     for i, name in enumerate(PenaltiesConfig.model_fields):
         assert getattr(loaded, name) == pytest.approx(0.01 * (i + 1)), name
+
+
+def test_a_removed_penalty_is_reported_and_the_file_loads(tmp_path):
+    """``TransferMargin`` priced a variable no constraint used; it is gone.
+    A file that still sets it loads, with the key reported as unknown."""
+    from esfex.config.schema import PenaltiesConfig
+
+    assert "transfer_margin" not in PenaltiesConfig.model_fields
+    raw = _raw()
+    raw["systems"]["island"]["penalties"]["TransferMargin"] = 100.0
+    assert find_unknown_keys(raw) == ["systems.island.penalties.TransferMargin"]
+    loaded = load_config(_write(tmp_path, raw)).systems["island"].penalties
+    assert not hasattr(loaded, "transfer_margin")
 
 
 # ── load_config ─────────────────────────────────────────────────────────
@@ -524,3 +536,21 @@ def test_round11_old_project_resaves_without_removed_keys(tmp_path):
     assert find_unknown_keys(raw) == []
     assert not set(_R11_SYSTEM) & set(raw["systems"]["island"])
     assert not hasattr(states["island"].settings, "force_replacement")
+
+
+def test_removed_loss_segment_counts_are_reported(tmp_path, caplog):
+    """The PWL loss segments are placed by ``pwl_loss_tolerance_mw`` in the
+    dispatch, the master and Benders: the old equal-segment counts are gone,
+    and a file that still sets them gets the generic warning."""
+    raw = _raw()
+    raw["systems"]["island"]["dc_power_flow"] = {
+        "loss_model": "pwl", "pwl_loss_segments": 3, "pwl_loss_segments_master": 2,
+    }
+    with caplog.at_level(logging.WARNING, logger="esfex.config.loader"):
+        cfg = load_config(_write(tmp_path, raw))
+    assert sorted(cfg.unknown_keys) == [
+        "systems.island.dc_power_flow.pwl_loss_segments",
+        "systems.island.dc_power_flow.pwl_loss_segments_master",
+    ]
+    assert "deprecated" not in " ".join(r.getMessage() for r in caplog.records).lower()
+    assert cfg.systems["island"].dc_power_flow.pwl_loss_tolerance_mw == 0.01

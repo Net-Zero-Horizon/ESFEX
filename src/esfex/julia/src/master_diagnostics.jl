@@ -12,8 +12,8 @@ aggregates and a few named rows cross to Python: never one record per row.
 
 Duals are reported as the cost of tightening the constraint by one unit of
 its right-hand side (for an equality row, of raising it): `-shadow_price`
-of an inequality, ≥ 0 when it binds. Money is in \$ (the master's M\$ ×
-`DIAG_MONEY`); a row tagged with a year (`_y{y}` in its name) is in that
+of an inequality, ≥ 0 when it binds. Money is in \$; a row tagged with a
+year (`_y{y}` in its name) is in that
 year's own money: the objective's discount factor `(1 + r)^-(y-1)` is taken
 off. A row paired with a slack (RE target and growth cap, curtailment cap,
 budget, adequacy, CO2 budget) is measured per unit of its slack, so a
@@ -24,9 +24,6 @@ using JuMP: all_constraints, list_of_constraint_types, name, dual, has_duals
 using JuMP: normalized_coefficient, objective_sense, coefficient
 using JuMP: has_values, result_count, VariableRef, objective_function
 
-"""\$ per unit of the master's costs (M\$)."""
-const DIAG_MONEY = 1.0e6
-
 """
 A constraint family: rows whose base name starts with `prefix`. `id` is the
 family's machine name (one id may gather several prefixes, e.g. a build
@@ -35,8 +32,7 @@ family, `units` the unit of its dual, `kind` one of "policy",
 "build_limit", "operation" and "structural" (definitions and dynamics:
 always tight, left out of the top rows and the digest), `slack` the base
 name of the row's own slack variable (`""` without one: the row's suffix
-after `prefix` names it) and `money_row` true for a row in money (its dual
-is \$ per \$).
+after `prefix` names it).
 """
 struct ConstraintFamily
     prefix::String
@@ -46,17 +42,16 @@ struct ConstraintFamily
     units::String
     kind::String
     slack::String
-    money_row::Bool
 end
 
-CF(prefix, id, code, label, units, kind; slack = "", money_row = false) =
-    ConstraintFamily(prefix, id, code, label, units, kind, slack, money_row)
+CF(prefix, id, code, label, units, kind; slack = "") =
+    ConstraintFamily(prefix, id, code, label, units, kind, slack)
 
 """
 The master's constraint families (rows), longest prefix first. Rows of
 other names fall back to a generic family (their name without the index
-tokens); unnamed rows (the power balance, line capacities…) are family
-`unnamed`.
+tokens). Every row the master builds has a name; a row without one would be
+family `unnamed`.
 """
 const CONSTRAINT_FAMILIES = sort!([
     # Policy rows and their slacks
@@ -66,7 +61,7 @@ const CONSTRAINT_FAMILIES = sort!([
     CF("max_curtailment", "curtailment_cap", "CURT-1", "Curtailment cap", "\$/MWh", "policy";
        slack = "curtailment_excess"),
     CF("budget_y", "budget", "BUD-1", "Annual budget", "\$/\$", "policy";
-       slack = "slack_budget_y", money_row = true),
+       slack = "slack_budget_y"),
     CF("cap_adequacy", "adequacy", "CAP-1", "Capacity adequacy (reserve margin)", "\$/MW",
        "policy"; slack = "slack_cap"),
     CF("cap_import_max", "adequacy_import", "CAP-3", "Adequacy import limit", "\$/MW", "policy"),
@@ -78,16 +73,10 @@ const CONSTRAINT_FAMILIES = sort!([
        slack = "co2_budget_violation"),
     # Build limits: rows over the horizon, and variable bounds (below)
     CF("cumul_tech", "tech_build_limit", "TECH-1", "Technology build limit", "\$/MW", "build_limit"),
-    CF("cumul_node_tech", "tech_node_build_limit", "TECH-4", "Technology build limit (node)",
-       "\$/MW", "build_limit"),
     CF("cumul_bat_tech_pow", "storage_power_build_limit", "TECH-2", "Storage power build limit",
        "\$/MW", "build_limit"),
     CF("cumul_bat_tech_cap", "storage_energy_build_limit", "TECH-2", "Storage energy build limit",
        "\$/MWh", "build_limit"),
-    CF("cumul_node_bat_tech_pow", "storage_power_node_build_limit", "TECH-4",
-       "Storage power build limit (node)", "\$/MW", "build_limit"),
-    CF("cumul_node_bat_tech_cap", "storage_energy_node_build_limit", "TECH-4",
-       "Storage energy build limit (node)", "\$/MWh", "build_limit"),
     CF("bat_tech_min_dur", "storage_duration", "TECH-3", "Storage duration (E/P) bounds",
        "\$/MWh", "build_limit"),
     CF("bat_tech_max_dur", "storage_duration", "TECH-3", "Storage duration (E/P) bounds",
@@ -95,6 +84,8 @@ const CONSTRAINT_FAMILIES = sort!([
     CF("cumul_res", "reservoir_build_limit", "TECH-5", "Reservoir build limit", "\$/MWh",
        "build_limit"),
     CF("cumul_conv", "converter_build_limit", "", "Converter build limit", "\$/MW", "build_limit"),
+    CF("cumul_trans", "transmission_build_limit", "TECH-6", "Transmission build limit", "\$/MW",
+       "build_limit"),
     CF("elz_inv_total", "electrolyzer_build_limit", "", "Electrolyzer build limit", "\$/MW",
        "build_limit"),
     CF("fuel_storage_inv_total", "fuel_storage_build_limit", "", "Fuel storage build limit",
@@ -107,8 +98,7 @@ const CONSTRAINT_FAMILIES = sort!([
     CF("tech_cap", "tech_capacity", "OP-1", "Technology capacity (hourly)", "\$/MW", "operation"),
     CF("tech_seg_cap", "tech_capacity", "OP-1b", "Technology capacity (hourly)", "\$/MW",
        "operation"),
-    CF("bt_dis_cap", "storage_power", "OP-2a", "Storage power (hourly)", "\$/MW", "operation"),
-    CF("bt_ch_cap", "storage_power", "OP-2a", "Storage power (hourly)", "\$/MW", "operation"),
+    CF("bt_pow_cap", "storage_power", "OP-2a", "Storage power (hourly)", "\$/MW", "operation"),
     CF("bt_soc_cap", "storage_energy", "OP-2a", "Storage energy (hourly)", "\$/MWh", "operation"),
     CF("max_load_shed", "load_shed_limit", "PB-1b", "Load shed at most the demand", "\$/MW",
        "operation"),
@@ -126,19 +116,73 @@ const CONSTRAINT_FAMILIES = sort!([
        "operation"),
     CF("reslvl_inter", "reservoir_inter_day", "TSAM-CAP", "Reservoir inter-day level",
        "\$/MWh", "operation"),
-    CF("res_max_level", "reservoir_level", "RES-3", "Reservoir level bounds", "\$/MWh", "operation"),
-    CF("res_min_level", "reservoir_level", "RES-3", "Reservoir level bounds", "\$/MWh", "operation"),
-    CF("res_min_release", "reservoir_min_release", "RES-7", "Reservoir minimum release",
+    CF("res_max_level", "reservoir_level", "HYD-2", "Reservoir level bounds", "\$/MWh", "operation"),
+    CF("res_min_level", "reservoir_level", "HYD-2", "Reservoir level bounds", "\$/MWh", "operation"),
+    CF("res_min_release", "reservoir_min_release", "HYD-4", "Reservoir minimum release",
        "\$/MW", "operation"),
     CF("pe_coupling", "fuel_coupling", "PE-8", "Fuel for power", "\$/MWh", "operation"),
     CF("pp_max_supply", "fuel_supply", "PE-1", "Fuel supply limit", "\$/unit", "operation"),
     CF("pp_transport_cap", "fuel_transport", "PE-2", "Fuel transport capacity", "\$/unit",
        "operation"),
     CF("hr_storage_max", "fuel_tank", "PE-5", "Fuel tank capacity", "\$/unit", "operation"),
-    # Structural: definitions, dynamics, symmetry (always tight)
-    CF("def_", "capacity_state", "CUM-5", "Capacity state definitions", "\$/MW", "structural"),
-    CF("trans_sym", "transmission_symmetry", "TXN-1", "Transmission symmetry", "\$/MW",
+    # The dispatch's rows on the representative days: existing units, network
+    CF("gen_max", "gen_capacity", "GEN-1a", "Generator capacity (hourly)", "\$/MW", "operation"),
+    CF("gseg_cap", "gen_capacity", "PWL-G2", "Generator capacity (hourly)", "\$/MW",
+       "operation"),
+    CF("ramp_up", "gen_ramp", "GEN-3a", "Generator ramp limit", "\$/MW", "operation"),
+    CF("ramp_down", "gen_ramp", "GEN-3b", "Generator ramp limit", "\$/MW", "operation"),
+    CF("uc_", "master_commitment", "SU-1", "Start-ups (LP relaxation)", "\$/MW", "operation"),
+    CF("bat_charge_max", "battery_power", "BAT-1a", "Battery power (hourly)", "\$/MW",
+       "operation"),
+    CF("bat_discharge_max", "battery_power", "BAT-1b", "Battery power (hourly)", "\$/MW",
+       "operation"),
+    CF("bat_power", "battery_power", "BAT-6", "Battery power (hourly)", "\$/MW", "operation"),
+    CF("bseg_cap", "battery_power", "PWL-B2", "Battery power (hourly)", "\$/MW", "operation"),
+    CF("bat_soc_max", "battery_energy", "BAT-4b", "Battery energy (hourly)", "\$/MWh",
+       "operation"),
+    CF("bat_soc_min", "battery_energy", "BAT-4a", "Battery energy (hourly)", "\$/MWh",
+       "operation"),
+    CF("bat_charge_bi", "storage_ramp", "BAT-9", "Storage ramp limit", "\$/MW", "operation"),
+    CF("bat_discharge_bi", "storage_ramp", "BAT-9", "Storage ramp limit", "\$/MW", "operation"),
+    CF("bt_charge_bt", "storage_ramp", "BAT-9", "Storage ramp limit", "\$/MW", "operation"),
+    CF("bt_discharge_bt", "storage_ramp", "BAT-9", "Storage ramp limit", "\$/MW", "operation"),
+    CF("line_cap_pos", "line_capacity", "DC-5a", "Line capacity (hourly)", "\$/MW", "operation"),
+    CF("line_cap_neg", "line_capacity", "DC-5b", "Line capacity (hourly)", "\$/MW", "operation"),
+    CF("acdc_cap", "converter_capacity", "DC-6a", "Converter capacity (hourly)", "\$/MW",
+       "operation"),
+    CF("freq_cap", "converter_capacity", "DC-6b", "Converter capacity (hourly)", "\$/MW",
+       "operation"),
+    CF("electrolyzer_max", "electrolyzer_power", "ELZ-1", "Electrolyzer power (hourly)",
+       "\$/MW", "operation"),
+    CF("electrolyzer_ramp", "electrolyzer_power", "ELZ-2", "Electrolyzer power (hourly)",
+       "\$/MW", "operation"),
+    # Structural: definitions and dynamics (always tight)
+    CF("balance", "power_balance", "PB-1", "Power balance", "\$/MWh", "structural"),
+    CF("kcl", "power_balance", "DC-1", "Power balance", "\$/MWh", "structural"),
+    CF("loss_split", "line_losses", "LOSS-1", "Line losses", "\$/MW", "structural"),
+    CF("loss_sum", "line_losses", "LOSS-2", "Line losses", "\$/MW", "structural"),
+    CF("loss_pwl", "line_losses", "LOSS-4", "Line losses", "\$/MW", "structural"),
+    CF("line_flow_abs", "line_flow_abs", "OBJ-17", "Line flow for its cost (absolute value)",
+       "\$/MW", "structural"),
+    CF("curtailment_def", "curtailment_definition", "CUR-1", "Curtailment definition",
+       "\$/MWh", "structural"),
+    CF("gseg_sum", "cost_curve_segments", "PWL-G1", "Cost-curve segments", "\$/MW",
        "structural"),
+    CF("bseg_sum", "cost_curve_segments", "PWL-B1", "Cost-curve segments", "\$/MW",
+       "structural"),
+    CF("tech_seg_sum", "cost_curve_segments", "OP-1b", "Cost-curve segments", "\$/MW",
+       "structural"),
+    CF("bat_soc_dyn", "battery_soc", "BAT-2", "Battery SOC (dynamics, initial, links)",
+       "\$/MWh", "structural"),
+    CF("soc_intra_hi", "intra_period_range", "TSAM-SOC2", "Intra-period level range",
+       "\$/MWh", "structural"),
+    CF("soc_intra_lo", "intra_period_range", "TSAM-SOC2", "Intra-period level range",
+       "\$/MWh", "structural"),
+    CF("reslvl_intra_hi", "intra_period_range", "TSAM-SOC2", "Intra-period level range",
+       "\$/MWh", "structural"),
+    CF("reslvl_intra_lo", "intra_period_range", "TSAM-SOC2", "Intra-period level range",
+       "\$/MWh", "structural"),
+    CF("def_", "capacity_state", "CUM-5", "Capacity state definitions", "\$/MW", "structural"),
     CF("bt_soc_init", "storage_soc", "OP-2b", "Storage SOC (initial, dynamics, cyclic)",
        "\$/MWh", "structural"),
     CF("bt_soc_dyn", "storage_soc", "OP-2b", "Storage SOC (initial, dynamics, cyclic)",
@@ -148,7 +192,8 @@ const CONSTRAINT_FAMILIES = sort!([
     CF("bt_soc_zero", "storage_zero", "OP-2c", "Storage fixed to 0", "\$/unit", "structural"),
     CF("bt_dis_zero", "storage_zero", "OP-2c", "Storage fixed to 0", "\$/unit", "structural"),
     CF("bt_ch_zero", "storage_zero", "OP-2c", "Storage fixed to 0", "\$/unit", "structural"),
-    CF("bat_soc", "battery_soc", "BAT-M", "Battery SOC links", "\$/MWh", "structural"),
+    CF("bat_soc", "battery_soc", "BAT-M", "Battery SOC (dynamics, initial, links)", "\$/MWh",
+       "structural"),
     CF("lol_sec_sum", "sector_load_shed_split", "OP-5", "Sectoral load shed split", "\$/MW",
        "structural"),
     CF("lol_sec_residual", "sector_load_shed_split", "OP-5", "Sectoral load shed split", "\$/MW",
@@ -157,11 +202,9 @@ const CONSTRAINT_FAMILIES = sort!([
        "structural"),
     CF("reserve_dynamic_held", "reserve_share", "RES-2b", "Reserve held per node", "\$/MW",
        "structural"),
-    CF("reserve_dynamic_zero", "reserve_share", "RES-2c", "Reserve held per node", "\$/MW",
-       "structural"),
-    CF("flow_angle", "flow_angle", "DC-2", "Flow-angle coupling", "\$/MW", "structural"),
-    CF("flow_zero", "flow_angle", "DC-2z", "Flow-angle coupling", "\$/MW", "structural"),
-    CF("res_dynamics", "reservoir_dynamics", "RES-2", "Reservoir water balance", "\$/MWh",
+    CF("kvl", "kvl", "DC-2", "Kirchhoff's voltage law", "\$/unit", "structural"),
+    CF("flow_zero", "flow_zero", "DC-2z", "Branch flow fixed to 0", "\$/MW", "structural"),
+    CF("res_dynamics", "reservoir_dynamics", "HYD-1", "Reservoir water balance", "\$/MWh",
        "structural"),
     CF("hr_storage_balance", "fuel_tank_balance", "PE-4", "Fuel tank balance", "\$/unit",
        "structural"),
@@ -195,8 +238,7 @@ const BOUND_FAMILIES = sort!([
        "\$/MW", "build_limit"),
 ], by = f -> -length(f.prefix))
 
-const UNNAMED_FAMILY = CF("", "unnamed", "", "Unnamed rows (power balance, line capacity…)",
-                          "\$/unit", "structural")
+const UNNAMED_FAMILY = CF("", "unnamed", "", "Unnamed rows", "\$/unit", "structural")
 
 # Prefix tables keyed by the name's first token, for a cheap lookup per row
 function family_index(families)
@@ -294,6 +336,20 @@ function master_slack_vars(model::Model, vars::MasterProblemVariables)
     return out
 end
 
+"""
+    complementary(dual, slack) -> Bool
+
+Whether a solution holds an inequality (or a bound) at its bound, given the
+|dual| it reports for it and the distance left to the bound. A basic
+solution has one of the two at zero. An interior-point solution without
+crossover has both positive in every row, their product small: the row is at
+its bound when its dual is at least its slack, the rule by which HiGHS's
+interior point drops its last iterate to a complementary solution (IPX,
+`Iterate::DropToComplementarity`: `zl >= xl`). Both are in the model's own
+units, as the solver returns them.
+"""
+complementary(dual::Float64, slack::Float64) = dual >= slack
+
 # Sense of a set: -1 for ≤, +1 for ≥, 0 for = (and intervals)
 set_sense(::Type{<:MOI.LessThan}) = -1
 set_sense(::Type{<:MOI.GreaterThan}) = 1
@@ -311,18 +367,21 @@ several years, a single-year master puts every row in its year):
   none, and its binding counts come from the tight rows alone);
 - `binding`: per year and family, the rows counted (`count_total`), those
   that bind (`count_binding`: an inequality at its bound within
-  `tol × max(1, |rhs|)` or any row with |dual| > `dual_tol`; an equality
-  only by its dual), those with a dual (`count_priced`), and the largest
-  and summed |dual| (\$ per unit, `units`; NaN without duals);
+  `tol × max(1, |rhs|)` or any priced row; an equality only by its dual),
+  those with a dual (`count_priced`: |dual| > `dual_tol` and, for an
+  inequality, at least the row's slack, `complementary`), and the largest
+  and summed |dual| of the priced rows (\$ per unit, `units`; NaN without
+  duals);
 - `top`: per year, the `top_n` rows of the largest |dual| outside the
   structural families, at most `per_family_top` per family;
 - `slacks`: per year, the slack and penalty variables the plan pays for
-  (value > `tol`): the annual slacks one row each (budget overrun in \$,
-  adequacy shortfall in MW, RE shortfall and growth-cap excess in MWh/yr,
-  curtailment excess in MWh/yr, CO2 violation in t), the representative
-  days' load shed, reserve and inertia shortfalls one row per kind and
-  year, scaled to the year (MWh/yr); `unit_cost` and `cost` in the year's
-  own \$ as the objective charges them.
+  (value > `tol` and above its reduced cost, `complementary`, at a cost
+  above 1e-8 of the objective): the annual slacks one row each (budget
+  overrun in \$, adequacy shortfall in MW, RE shortfall and growth-cap
+  excess in MWh/yr, curtailment excess in MWh/yr, CO2 violation in t), the
+  representative days' load shed, reserve and inertia shortfalls one row
+  per kind and year, scaled to the year (MWh/yr); `unit_cost` and `cost` in
+  the year's own \$ as the objective charges them.
 
 One pass over the rows; only aggregates and the named top rows are kept.
 """
@@ -342,20 +401,22 @@ function master_diagnostics(model::Model, vars::MasterProblemVariables,
                                         "Annual budget (investment)"
 
     stats = Dict{Tuple{Int, String}, FamilyStats}()
-    function record!(f::ConstraintFamily, y::Int, nm::String, d::Float64, tight::Bool)
+    # `d`: the row's dual as reported; `active`: whether the solution prices
+    # the row rather than leaving it slack (`complementary`)
+    function record!(f::ConstraintFamily, y::Int, nm::String, d::Float64, tight::Bool,
+                     active::Bool)
         st = get!(() -> FamilyStats(f.id == "budget" ? CF(f.prefix, f.id, f.code, budget_label,
-                                                          f.units, f.kind; slack = f.slack,
-                                                          money_row = true) : f),
+                                                          f.units, f.kind; slack = f.slack) : f),
                   stats, (y, f.id))
         st.count_total += 1
         a = abs(d)
-        priced = duals && a > dual_tol
+        priced = duals && active && a > dual_tol
         st.count_priced += priced
         st.count_binding += (priced || tight)
-        if duals
+        if priced
             st.max_abs_dual = max(st.max_abs_dual, a)
             st.sum_abs_dual += a
-            priced && f.kind != "structural" && keep_top!(st.top, per_family_top, a, nm, d)
+            f.kind != "structural" && keep_top!(st.top, per_family_top, a, nm, d)
         end
         return
     end
@@ -384,13 +445,16 @@ function master_diagnostics(model::Model, vars::MasterProblemVariables,
                     coef != 0 && (t *= abs(coef))
                 end
             end
-            t *= (f.money_row ? 1.0 : DIAG_MONEY) / df(y)
+            t /= df(y)
             tight = false
+            active = true
             if values_ok && sense != 0
                 rhs = MOI.constant(MOI.get(model, MOI.ConstraintSet(), c))
-                tight = abs(JuMP.value(c) - rhs) <= tol * max(1.0, abs(rhs))
+                gap = abs(JuMP.value(c) - rhs)
+                tight = gap <= tol * max(1.0, abs(rhs))
+                active = complementary(abs(d), gap)
             end
-            record!(f, y, nm, t, tight)
+            record!(f, y, nm, t, tight, active)
         end
     end
 
@@ -439,19 +503,31 @@ function master_paid_slacks(model::Model, vars::MasterProblemVariables,
     aff = obj isa JuMP.GenericQuadExpr ? obj.aff : obj
     df(y) = 1 <= y <= num_years ? (1.0 + input.discount_rate)^-(y - 1) : 1.0
     out = master_slack_row[]
-    # Annual slacks: one row each; `scale` turns the value into its unit
-    function annual!(v::VariableRef, y::Int, family, label, units; scale = 1.0)
+    duals = has_duals(model)
+    # A slack the solution pays for, not one it leaves at zero: above its
+    # reduced cost (`complementary`: an interior-point solution gives every
+    # slack a small value)
+    paid(v::VariableRef, x::Float64) =
+        !(duals && JuMP.has_lower_bound(v) &&
+          complementary(abs(dual(JuMP.LowerBoundRef(v))), x - JuMP.lower_bound(v)))
+    # What the solve resolves: an interior point stops within 1e-8 of the
+    # optimum (HiGHS's `ipm_optimality_tolerance`, Gurobi's `BarConvTol`), and
+    # a slack the objective charges less for is not one the plan pays for
+    resolution = 1e-8 * abs(JuMP.objective_value(model))
+    # Annual slacks: one row each, paid above `floor` (in the slack's unit)
+    function annual!(v::VariableRef, y::Int, family, label, units; floor = tol)
         x = JuMP.value(v)
-        x > tol || return
-        cost = coefficient(aff, v) * x * DIAG_MONEY / df(y)
-        val = x * scale
+        (x > floor && paid(v, x) && coefficient(aff, v) * x > resolution) || return
+        cost = coefficient(aff, v) * x / df(y)
         push!(out, (year = num_years == 1 ? 1 : y, name = name(v), family = family,
-                    label = label, value = val, value_units = units,
-                    unit_cost = cost / val, cost = cost, count = 1))
+                    label = label, value = x, value_units = units,
+                    unit_cost = cost / x, cost = cost, count = 1))
         return
     end
     for (y, v) in vars.slack_budget
-        annual!(v, y, "budget", "Budget overrun", "\$"; scale = DIAG_MONEY)
+        # A budget is billions of dollars: less than a dollar over it is the
+        # solver's tolerance, not an overrun
+        annual!(v, y, "budget", "Budget overrun", "\$"; floor = max(tol, 1.0))
     end
     for ((y, _), v) in vars.slack_capacity
         annual!(v, y, "adequacy", "Capacity adequacy shortfall", "MW")
@@ -478,9 +554,9 @@ function master_paid_slacks(model::Model, vars::MasterProblemVariables,
         a = get!(() -> zeros(3), acc, (sc, y, family))
         for v in xs
             x = JuMP.value(v)
-            x > tol || continue
+            (x > tol && paid(v, x)) || continue
             a[1] += x * scale
-            a[2] += coefficient(aff, v) * x * DIAG_MONEY / df(y)
+            a[2] += coefficient(aff, v) * x / df(y)
             a[3] += 1
         end
         return
@@ -503,7 +579,7 @@ function master_paid_slacks(model::Model, vars::MasterProblemVariables,
         end
     end
     for ((sc, y, family), (val, cost, n)) in sort!(collect(acc); by = first)
-        n > 0 || continue
+        (n > 0 && cost * df(y) > resolution) || continue
         label, units = labels[family]
         tag = sc > 0 ? "sc$(sc)_" : ""
         push!(out, (year = num_years == 1 ? 1 : y, name = "$(tag)op_y$(y)_d*_$(family)",

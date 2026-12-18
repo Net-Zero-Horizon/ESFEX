@@ -20,15 +20,37 @@ from esfex.utils.temporal import HOURS_STD_YEAR  # noqa: E402
 
 
 def test_trajectory_is_linear_with_clamped_steps():
+    # The initial share is year 0, as the minimum-increment floor and the
+    # growth cap count it: year 1 is already one step along the path
     assert re_target_trajectory(0.1, 0.5, 5, 0.0, 1.0) == pytest.approx(
-        [0.1, 0.2, 0.3, 0.4, 0.5])
-    # Steps of 0.2 clamped to 0.05: the path ends below the target
+        [0.18, 0.26, 0.34, 0.42, 0.5])
+    # Steps of 0.15 clamped to 0.05: the path ends below the target
     assert re_target_trajectory(0.0, 0.6, 4, 0.01, 0.05) == pytest.approx(
-        [0.0, 0.05, 0.10, 0.15])
+        [0.05, 0.10, 0.15, 0.20])
     # A step below the minimum is raised to it
     assert re_target_trajectory(0.4, 0.42, 3, 0.05, 1.0) == pytest.approx(
-        [0.4, 0.45, 0.50])
-    assert re_target_trajectory(0.3, 0.8, 1, 0.0, 1.0) == [0.3]
+        [0.45, 0.50, 0.55])
+    assert re_target_trajectory(0.3, 0.8, 1, 0.0, 1.0) == pytest.approx([0.8])
+
+
+def test_no_target_and_no_minimum_increment_ask_nothing():
+    """Without a target and without a minimum increment the path is 0 (the
+    master builds no RE row): the clamped steps held every year at the
+    initial share."""
+    assert re_target_trajectory(0.3, 0.0, 4, 0.0, 1.0) == [0.0] * 4
+    # A minimum increment asks for its floor without a target
+    assert re_target_trajectory(0.3, 0.0, 2, 0.01, 1.0) == pytest.approx([0.31, 0.32])
+    # A target below the initial share holds the share
+    assert re_target_trajectory(0.3, 0.2, 2, 0.0, 1.0) == pytest.approx([0.3, 0.3])
+
+
+def test_year_one_target_is_not_below_the_increment_floor():
+    """The floor of RE-3 asks year y for initial + y × minimum increment.
+    The path started at the initial share in year 1, one step behind the
+    floor, so year 1's target asked for no growth while the floor did."""
+    path = re_target_trajectory(0.05, 0.8, 25, 0.01, 0.10)
+    assert all(p >= 0.05 + (y + 1) * 0.01 - 1e-12 for y, p in enumerate(path))
+    assert path[-1] == pytest.approx(0.8)
 
 
 @pytest.mark.julia
@@ -39,7 +61,7 @@ def test_trajectory_matches_the_julia_master():
     for init, target, years, lo, hi in [(0.1, 0.9, 6, 0.01, 0.10),
                                         (0.0, 0.3, 4, 0.12, 1.0),
                                         (0.2, 0.5, 3, 0.0, 1.0)]:
-        jl, prev = [], 0.0
+        jl, prev = [], init
         for y in range(1, years + 1):
             prev = float(ESFEX._compute_year_target(y, years, init, target, lo, hi, prev))
             jl.append(prev)
@@ -76,9 +98,9 @@ def test_each_myopic_year_gets_its_trajectory_target(tmp_path):
         orch._solve_master_problem_myopic(
             years_range=[2025, 2026, 2027, 2028], demand=demand[:HOURS_STD_YEAR],
             hours=HOURS_STD_YEAR, num_nodes=2, total_demand=demand)
-    # No renewables: initial share 0, linear to 0.6 over four years
+    # No renewables: initial share 0 (year 0), linear to 0.6 over four years
     assert [c["re_target_override"] for c in captured] == [
-        {(1, 1): pytest.approx(v)} for v in (0.0, 0.2, 0.4, 0.6)]
+        {(1, 1): pytest.approx(v)} for v in (0.15, 0.30, 0.45, 0.6)]
     # Each one-year master reads its own year's block of multi-year profiles
     assert [c["profile_start_hour"] for c in captured] == [
         k * HOURS_STD_YEAR for k in range(4)]
@@ -86,7 +108,7 @@ def test_each_myopic_year_gets_its_trajectory_target(tmp_path):
 
 def test_trajectory_never_asks_for_more_than_100_percent():
     # The minimum step pushes the path past the target and past 100 %
-    assert re_target_trajectory(0.6, 1.0, 3, 0.3, 1.0) == pytest.approx([0.6, 0.9, 1.0])
+    assert re_target_trajectory(0.6, 1.0, 3, 0.3, 1.0) == pytest.approx([0.9, 1.0, 1.0])
 
 
 def _gas_only_myopic(tmp_path, solve_status, re_achieved=1.0748):
@@ -115,8 +137,11 @@ def _gas_only_myopic(tmp_path, solve_status, re_achieved=1.0748):
             return solve_status(len(captured))
 
         def get_solution_values(self):
-            # Renewables charging storage: the achieved share passes 100 %
-            return {"solution": {}, "re_penetration_by_year": np.array([re_achieved])}
+            # Renewables charging storage: the achieved share passes 100 %.
+            # Over generation (losses included) the share is lower than over
+            # demand
+            return {"solution": {}, "re_penetration_by_year": np.array([re_achieved - 0.04]),
+                    "re_demand_share_by_system": {"global": [re_achieved]}}
 
         def conflict(self):
             return ["re_min_increment_s1_y1 : re_ratio_s1_y1 >= 1.08", "re_ratio_s1_y1 <= 1"]
@@ -143,7 +168,9 @@ def test_increment_bounds_follow_the_perfect_foresight_chain(tmp_path):
 def test_max_increment_is_measured_from_the_share_achieved(tmp_path):
     """The maximum increment capped only a credited share, never the
     renewable energy: each myopic year now caps the growth over the share
-    the year before achieved (year 1: the initial share), clamped to 1."""
+    the year before achieved (year 1: the initial share), clamped to 1. The
+    share is renewable generation over demand, the cap's base, not over
+    total generation."""
     out, captured = _gas_only_myopic(tmp_path, lambda _: 1, re_achieved=0.34)
     assert out[0] is not None
     assert [c["re_share_anchor"] for c in captured] == [
@@ -233,3 +260,56 @@ def test_a_year_that_is_not_optimal_stops_the_run(tmp_path, caplog):
     assert "Myopic year 2026" in text and "INFEASIBLE_OR_UNBOUNDED" in text
     assert "years 2025-2025 were planned" in text
     assert "re_ratio_s1_y1 <= 1" in text
+
+
+def _foresight_targets(tmp_path, achieved, **system):
+    """The yearly RE targets a perfect-foresight master hands to the
+    dispatch, on a stand-in master whose plan reached ``achieved``."""
+    from unittest.mock import MagicMock
+
+    gas = _make_generator("Gas", "Non-renewable", "Gas", [100.0, 50.0])
+    sysc = _make_system_config(generators={"gas": gas}).model_copy(update=system)
+    orch = _create_orchestrator(
+        _make_esfex_config(sysc, master_problem=MasterProblemConfig()), tmp_path=tmp_path)
+    orch._availability_cache = {}
+    master = MagicMock()
+    master.npv_retirement = False
+    master.solver_method = "highs"
+    master.loss_repair = None
+    master.solve.return_value = 1
+    master.get_solution_values.return_value = {
+        "solution": {}, "re_penetration_by_year": list(achieved)}
+    years = [2025, 2026, 2027, 2028]
+    demand = np.full((len(years) * HOURS_STD_YEAR, 2), 10.0)
+    with patch("esfex.runner.MasterProblemAdapter", return_value=master), \
+            patch.object(orch, "_record_master_diagnostics"), \
+            patch.object(orch, "_store_master_fuel"), \
+            patch.object(orch, "_record_npv_retirements"):
+        out = orch._solve_master_problem_foresight(
+            years, demand[:HOURS_STD_YEAR], HOURS_STD_YEAR, 2, total_demand=demand)
+    return out[3]
+
+
+@pytest.mark.julia
+def test_foresight_hands_the_dispatch_its_target_not_the_share_the_plan_reached(tmp_path):
+    """The dispatch got the RE share the master's plan reached on its own
+    days as its target, in perfect foresight only: a target even without
+    one, and never the configured path."""
+    achieved = [0.44, 0.45, 0.46, 0.47]
+    # No renewables: initial share 0 (year 0), linear to 0.6 over four years
+    assert _foresight_targets(
+        tmp_path, achieved, target_re_penetration=0.6, min_annual_increment=0.0,
+        max_annual_increment=1.0) == {
+            y: pytest.approx(v) for y, v in zip(range(2025, 2029), (0.15, 0.30, 0.45, 0.6))}
+    # Without a target the dispatch gets none, whatever the plan reached
+    assert _foresight_targets(
+        tmp_path, achieved, target_re_penetration=0.0, min_annual_increment=0.0,
+        max_annual_increment=1.0) == dict.fromkeys(range(2025, 2029), 0.0)
+
+
+def test_one_rule_hands_the_targets_to_the_dispatch():
+    from esfex.runner import dispatch_re_targets
+
+    # Every system's target when each system has its own path
+    assert dispatch_re_targets([2030, 2031], [[0.2, 0.3], [0.5, 0.6]]) == {
+        2030: [0.2, 0.5], 2031: [0.3, 0.6]}

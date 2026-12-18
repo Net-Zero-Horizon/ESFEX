@@ -18,7 +18,7 @@ using ESFEX
 using JuMP: optimize!, termination_status, value, constraint_by_name, variable_by_name, objective_value,
              coefficient, objective_function, all_variables, name, fix, constant, is_binary,
              list_of_constraint_types, all_constraints, constraint_object, AffExpr,
-             normalized_coefficient
+             normalized_coefficient, normalized_rhs, VariableRef
 # Pre-import Ipopt into Main so create_optimizer's lazy ("ipopt") path resolves
 # the optimizer type without the world-age @eval import (see _load_solver_module).
 import Ipopt
@@ -211,6 +211,21 @@ import Ipopt
               ESFEX.MOI.OptimizerWithAttributes
         # Unknown solver names are rejected.
         @test_throws ErrorException create_optimizer(solver_name = "no_such_solver")
+        # HiPO's Newton system reaches a HiGHS that knows the option (1.12
+        # on) and is left out for an older one
+        @test ESFEX.highs_has_option("solver")
+        @test !ESFEX.highs_has_option("no_such_option")
+        hipo = create_optimizer(solver_name = "highs", solver_options = Dict{String,Any}(
+            "solver" => "ipm", "hipo_system" => "augmented", "run_crossover" => "off"))
+        names = [p.first.name for p in hipo.params
+                 if p.first isa ESFEX.MOI.RawOptimizerAttribute]
+        @test ("hipo_system" in names) == ESFEX.highs_has_option("hipo_system")
+        mh = ESFEX.solver_model(hipo)
+        xh = ESFEX.JuMP.@variable(mh, [1:50], lower_bound = 0, upper_bound = 10)
+        ESFEX.JuMP.@constraint(mh, [i in 1:49], xh[i] + 2xh[i+1] >= 1 + mod(i, 7))
+        ESFEX.JuMP.@objective(mh, Min, sum((1 + mod(i, 5)) * xh[i] for i in 1:50))
+        optimize!(mh)
+        @test termination_status(mh) == ESFEX.MOI.OPTIMAL
 
         # solver.time_limit 0 = no limit: a model solves instead of stopping
         # at once (HiGHS read 0 s as stop now: TIME_LIMIT on this LP)
@@ -253,18 +268,52 @@ import Ipopt
         @test ESFEX.sync_highs_threads!(ESFEX.Model()) === nothing
     end
 
+    @testset "the DC models are built without bridges" begin
+        # The DC formulations (and the master) are written in the native form
+        # of the LP/MIP solvers. Without the bridge layer, a construct a
+        # solver does not take natively is refused when it is added instead
+        # of being reformulated without notice, and the model reaches the
+        # solver in one piece (the row-by-row copy of the bridge layer took
+        # 32 s for a week of Cuba with JuMP 1.30 / MOI 1.51)
+        @test !ESFEX.needs_bridges("highs")
+        @test !ESFEX.needs_bridges("HiGHS", "dcopf_ac_verify")
+        @test !ESFEX.needs_bridges("glpk", "dcopf")
+        @test !ESFEX.needs_bridges("gurobi", "dcopf")
+        @test ESFEX.needs_bridges("clarabel")           # takes only cones
+        @test ESFEX.needs_bridges("scs", "dcopf")
+        @test ESFEX.needs_bridges("ipopt", "acopf_polar")
+        @test ESFEX.needs_bridges("gurobi", "acopf_soc")
+        @test ESFEX.needs_bridges("highs", "acopf_soc")
+        bridged(m) = ESFEX.JuMP.backend(m).optimizer isa ESFEX.MOI.Bridges.LazyBridgeOptimizer
+        @test bridged(ESFEX.solver_model(create_optimizer(solver_name = "highs")))
+        m = ESFEX.solver_model(create_optimizer(solver_name = "highs"); add_bridges = false)
+        @test !bridged(m)
+        x = ESFEX.JuMP.@variable(m, [1:3])
+        @test_throws ErrorException ESFEX.JuMP.@constraint(m, x in ESFEX.MOI.SecondOrderCone(3))
+    end
+
     @testset "_compute_year_target" begin
         f = ESFEX._compute_year_target
-        # First year always returns the initial penetration.
-        @test f(1, 5, 0.2, 0.8, 0.0, 1.0, 0.0) == 0.2
-        # Single-year horizon (reached only when y_idx != 1) jumps to target.
-        @test f(2, 1, 0.2, 0.8, 0.0, 1.0, 0.0) == 0.8
-        # Unconstrained linear interpolation: midpoint of 0.2 -> 0.8 over 5y.
-        @test f(3, 5, 0.2, 0.8, 0.0, 1.0, 0.35) ≈ 0.5
-        # Minimum-increment floor binds (raw step 0.05 < min 0.2).
+        # The initial share is year 0: year 1 is one step along the path
+        # (it used to be the initial share itself, while the RE-3 floor and
+        # growth cap already counted the initial share as year 0)
+        @test f(1, 5, 0.2, 0.8, 0.0, 1.0, 0.2) ≈ 0.32
+        # A one-year horizon reaches the target
+        @test f(1, 1, 0.2, 0.8, 0.0, 1.0, 0.2) ≈ 0.8
+        # Unconstrained linear interpolation: year 3 of 5 from 0.2 to 0.8
+        @test f(3, 5, 0.2, 0.8, 0.0, 1.0, 0.44) ≈ 0.56
+        # Minimum-increment floor binds (raw step 0.11 < min 0.2).
         @test f(3, 5, 0.2, 0.8, 0.2, 1.0, 0.45) ≈ 0.65
-        # Maximum-increment cap binds (raw step 0.5 > max 0.1).
+        # Maximum-increment cap binds (raw step 0.56 > max 0.1).
         @test f(3, 5, 0.2, 0.8, 0.0, 0.1, 0.0) ≈ 0.1
+        # No target and no minimum increment: nothing is asked of the share
+        # (the clamped steps held every year at the initial share)
+        @test f(1, 3, 0.3, 0.0, 0.0, 1.0, 0.3) == 0.0
+        @test f(3, 3, 0.3, 0.0, 0.0, 1.0, 0.0) == 0.0
+        # A minimum increment asks for its floor without a target
+        @test f(1, 3, 0.3, 0.0, 0.01, 1.0, 0.3) ≈ 0.31
+        # A target below the initial share holds the share
+        @test f(1, 3, 0.3, 0.2, 0.0, 1.0, 0.3) ≈ 0.3
     end
 
     @testset "select_representative_days" begin
@@ -469,6 +518,23 @@ import Ipopt
     # =======================================================================
     @testset "integration" begin
 
+        # Variables of `model` that are in no constraint with a coefficient
+        # other than zero (bounds do not count): a variable like that does
+        # nothing, whatever its cost
+        function unconstrained_variables(model)
+            used = Set{VariableRef}()
+            for (F, S) in list_of_constraint_types(model)
+                F == VariableRef && continue
+                for c in all_constraints(model, F, S)
+                    f = constraint_object(c).func
+                    for (var, coef) in (f isa AffExpr ? f.terms : f.aff.terms)
+                        coef != 0 && push!(used, var)
+                    end
+                end
+            end
+            return [v for v in all_variables(model) if !(v in used)]
+        end
+
         # GeneratorConfig has 38 positional fields; this keeps the boilerplate
         # in one place. Per-bus vectors are sized to `nb`; `avail` is the
         # [hours x buses] availability matrix. All reservoir fields are zeroed
@@ -485,10 +551,81 @@ import Ipopt
             )
         end
 
+        @testset "a unit profile with one column is held once" begin
+            # A profile file with one column holds at every bus. It reached
+            # Julia as a matrix with that column copied to every bus; it is
+            # now a UnitProfile holding the column once.
+            col = [0.1, 0.2, 0.3]
+            p = UnitProfile(reshape(col, 3, 1), 4)
+            @test size(p) == (3, 4)
+            @test p[2, 4] == 0.2 && p[3, 1] == 0.3
+            @test p[:, 3] == col
+            @test Matrix{Float64}(p) == repeat(col, 1, 4)
+            @test size(p.data) == (3, 1) && ESFEX.is_uniform(p)
+            @test_throws BoundsError p[1, 5]
+            @test_throws BoundsError p[4, 1]
+            # Rows and columns cut from it are still one column
+            rows = p[[3, 1], :]
+            @test rows isa UnitProfile && size(rows) == (2, 4) && size(rows.data) == (2, 1)
+            @test rows[1, 2] == 0.3
+            cols = p[:, [1, 4]]
+            @test cols isa UnitProfile && size(cols) == (3, 2) && size(cols.data) == (3, 1)
+            @test_throws BoundsError p[:, [1, 5]]
+
+            # A matrix is a profile with a column per bus, as given
+            m = [0.5 1.0; 0.25 0.75]
+            d = convert(UnitProfile, m)
+            @test d == m && !ESFEX.is_uniform(d) && d.data === m
+            @test convert(UnitProfile, d) === d
+            @test d[[2], :] == [0.25 0.75] && d[:, [2]] == reshape([1.0, 0.75], 2, 1)
+            @test size(UnitProfile(zeros(0, 5))) == (0, 5)
+            @test_throws DimensionMismatch UnitProfile(zeros(2, 3), 4)
+
+            # The dispatch reads either the same way
+            H = 3
+            buses = [BusData(1, 1, 220.0, 50.0, "AC", "slack", "mixed", 1.0),
+                     BusData(2, 2, 220.0, 50.0, "AC", "PQ", "mixed", 1.0)]
+            line = TransmissionLineData("l1", 1, 2, 100.0, 0.1, 0.0, 0.0, 100.0, 220.0,
+                                        1, 50.0, "AC")
+            net2 = NetworkConfig(2, 2, buses, [1, 2], [0 100.0; 100.0 0], zeros(2, 2),
+                100.0, 0.4, 220.0, 0.6, 1, [0.0, 0.0], [0.0, 0.0],
+                [line], TransformerData[], ACDCConverterData[], FrequencyConverterData[], 0.1)
+            function dispatch(avail)
+                pv = mkgen("PV", "Renewable", "Sun", [40.0, 40.0], [0.0, 0.0], avail;
+                           nb = 2, H = H)
+                gas = mkgen("Gas", "Non-renewable", "Gas", [100.0, 100.0],
+                            [1.0e-5, 2.0e-5], ones(H, 2); nb = 2, H = H)
+                input = PowerSystemInput(
+                    name = "profile", year = 2025, network = net2, generators = [pv, gas],
+                    batteries = BatteryConfig[], demand = fill(30.0, H, 2),
+                    temporal = TemporalConfig(H, 1, H, 0, H, H, 1, 1, 1),
+                    curtailment_cost = 1.0e-6,
+                    mode = "economic_dispatch", solver_name = "highs", verbose = false)
+                model, vars = create_power_system(input)
+                optimize!(model)
+                @test string(termination_status(model)) == "OPTIMAL"
+                return pv, extract_solution(model, vars, input)
+            end
+            pv_one, res_one = dispatch(UnitProfile(reshape(col, H, 1), 2))
+            pv_all, res_all = dispatch(repeat(col, 1, 2))
+            @test size(pv_one.availability.data) == (H, 1)
+            @test size(pv_all.availability.data) == (H, 2)
+            @test res_one.objective ≈ res_all.objective rtol = 1e-12
+            @test res_one.gen_output ≈ res_all.gen_output atol = 1e-9
+            @test res_one.gen_output[1, 2, :] ≈ 40.0 .* col atol = 1e-6
+
+            # The master's day keeps the column: rows 2, 3, 1, 2 of the profile
+            day = ESFEX.generators_for_day([pv_one], 2, 4)[1]
+            @test day.availability isa UnitProfile
+            @test size(day.availability) == (4, 2) && size(day.availability.data) == (4, 1)
+            @test day.availability[:, 2] == col[[2, 3, 1, 2]]
+            @test size(day.reservoir_inflow) == (4, 2)
+        end
+
         @testset "economic dispatch (single bus)" begin
             H = 2
             gen = mkgen("GasCC", "Non-renewable", "Gas", [100.0],
-                        [3.0e-5], ones(H, 1); nb = 1, H = H)
+                        [30.0], ones(H, 1); nb = 1, H = H)
             bus = BusData(1, 1, 220.0, 50.0, "AC", "slack", "mixed", 1.0)
             net = NetworkConfig(1, 1, [bus], [1], zeros(1, 1), zeros(1, 1),
                                 100.0, 0.4, 220.0, 0.5, 1, [0.0], [0.0],
@@ -501,6 +638,8 @@ import Ipopt
                 mode = "economic_dispatch", solver_name = "highs", verbose = false)
 
             model, vars = create_power_system(input)
+            # dcopf with HiGHS: built without the bridge layer
+            @test !(ESFEX.JuMP.backend(model).optimizer isa ESFEX.MOI.Bridges.LazyBridgeOptimizer)
             optimize!(model)
             @test string(termination_status(model)) == "OPTIMAL"
             res = extract_solution(model, vars, input)
@@ -516,12 +655,12 @@ import Ipopt
             # load is shed; step 2 (the overlap tail) is not capped.
             bmodel, bvars = create_power_system(input)
             cs = ESFEX.committed_steps(bvars, H, 1)
-            add_operating_budget!(bmodel, 0.5 * 50.0 * 3.0e-5; committed = cs)
+            add_operating_budget!(bmodel, 0.5 * 50.0 * 30.0; committed = cs)
             optimize!(bmodel)
             bres = extract_solution(bmodel, bvars, input; committed = cs)
             @test bres.gen_output[1, 1, :] ≈ [25.0, 60.0] atol = 1e-6
             @test bres.cost_breakdown.operating_budget_excess ≈ 0.0 atol = 1e-12
-            @test bres.cost_breakdown.fuel_cost ≈ 0.5 * 50.0 * 3.0e-5 rtol = 1e-9
+            @test bres.cost_breakdown.fuel_cost ≈ 0.5 * 50.0 * 30.0 rtol = 1e-9
             # A budget below what cannot be avoided: the excess is reported
             # and priced, and the objective is the sum of the components
             fmodel, fvars = create_power_system(input)
@@ -530,8 +669,8 @@ import Ipopt
             optimize!(fmodel)
             fres = extract_solution(fmodel, fvars, input)
             cb = fres.cost_breakdown
-            @test cb.operating_budget_excess ≈ 10.0 * 3.0e-5 rtol = 1e-9
-            @test cb.operating_budget_penalty ≈ ESFEX.OPERATING_BUDGET_PENALTY * 10.0 * 3.0e-5 rtol = 1e-9
+            @test cb.operating_budget_excess ≈ 10.0 * 30.0 rtol = 1e-9
+            @test cb.operating_budget_penalty ≈ ESFEX.OPERATING_BUDGET_PENALTY * 10.0 * 30.0 rtol = 1e-9
             parts = sum(getfield(cb, f) for f in fieldnames(typeof(cb))
                         if f ∉ (:total, :pe_electrolyzer_cost, :v2g_compensation,
                                  :operating_budget_excess))
@@ -589,6 +728,210 @@ import Ipopt
                                      [0.0], false, "AC", [0.0], [0.0], [0.0])
             @test ESFEX.battery_power_limits(bat(9.0), 1, yr) == (40.0, 20.0, 20.0)
             @test ESFEX.battery_power_limits(bat(10.0), 1, yr) == (0.0, 0.0, 0.0)
+        end
+
+        @testset "charge and discharge share the converter" begin
+            # Curtailment costs 20 $/MWh, so a bus with a surplus has a price
+            # of -20 $/MWh, and a battery whose round trip loses 9.75 % for
+            # 1.85 $ per MWh charged earns by charging and discharging in
+            # the same step. The "mutual exclusivity" was a status in [0, 1]
+            # with M = twice the power: it restricted nothing, and the
+            # battery ran both flows at full power, which no converter does.
+            # One converter: charge / P_ch + discharge / P_dis <= 1.
+            H = 24
+            bus = BusData(1, 1, 220.0, 50.0, "AC", "slack", "mixed", 1.0)
+            net = NetworkConfig(1, 1, [bus], [1], zeros(1, 1), zeros(1, 1),
+                                100.0, 0.4, 220.0, 0.5, 1, [0.0], [0.0],
+                                TransmissionLineData[], TransformerData[],
+                                ACDCConverterData[], FrequencyConverterData[], 0.1)
+            sun = [max(0.0, sin(pi * (h - 6) / 12)) for h in 1:H]
+            pv = mkgen("PV", "Renewable", "Sun", [150.0], [0.0], reshape(sun, H, 1);
+                       nb = 1, H = H)
+            gas = mkgen("Gas", "Non-renewable", "Gas", [100.0], [50.0], ones(H, 1);
+                        nb = 1, H = H)
+            bat(pc, pd) = BatteryConfig("Li", [40.0], [pc], [pd], [0.95], [0.95],
+                                        [0.0], [1.0], [0.5], [0.0], [0.0], [0.0],
+                                        [20.0], [0.0], [0.0], 0.0, 100.0, [0.5],
+                                        [0.0], false, "AC", [0.0], [1.0], [1.0])
+            function flows(b; ev = nothing)
+                inp = PowerSystemInput(name = "conv", year = 2025, network = net,
+                    generators = [pv, gas], batteries = b === nothing ? BatteryConfig[] : [b],
+                    demand = fill(60.0, H, 1),
+                    temporal = TemporalConfig(H, 1, H, 0, H, H, 1, 1, 1),
+                    loss_of_load_penalty = 1000.0, curtailment_cost = 20.0,
+                    ev_config = ev,
+                    mode = "economic_dispatch", solver_name = "highs", verbose = false)
+                m, v = create_power_system(inp)
+                optimize!(m)
+                @test string(termination_status(m)) == "OPTIMAL"
+                return m, v, extract_solution(m, v, inp)
+            end
+            m, v, r = flows(bat(20.0, 20.0))
+            c = [value(v.bat_charge[1, 1, t]) for t in 1:H]
+            d = [value(v.bat_discharge[1, 1, t]) for t in 1:H]
+            @test maximum(c .+ d) <= 20.0 + 1e-6
+            # The surplus is priced at the curtailment cost, and within the
+            # converter both flows still run there: alternating in the step
+            @test minimum(r.energy_prices) ≈ -20.0 atol = 1e-6
+            @test sum(min.(c, d)) > 1.0
+            @test !hasproperty(v, :bat_charge_status)
+            @test !any(x -> occursin("bat_cs", name(x)), all_variables(m))
+            @test isempty(unconstrained_variables(m))
+
+            # Twice the charge power: each flow takes its own share
+            m2, v2, _ = flows(bat(40.0, 20.0))
+            c2 = [value(v2.bat_charge[1, 1, t]) for t in 1:H]
+            d2 = [value(v2.bat_discharge[1, 1, t]) for t in 1:H]
+            @test maximum(c2 ./ 40.0 .+ d2 ./ 20.0) <= 1.0 + 1e-6
+            @test maximum(c2) > 20.0 + 1e-3
+            # A unit with one flow only keeps that flow's limit
+            _, v3, _ = flows(bat(20.0, 0.0))
+            @test sum(value(v3.bat_discharge[1, 1, t]) for t in 1:H) ≈ 0.0 atol = 1e-6
+            _, v4, _ = flows(bat(0.0, 20.0))
+            @test sum(value(v4.bat_charge[1, 1, t]) for t in 1:H) ≈ 0.0 atol = 1e-6
+
+            # The EV fleet alike: a vehicle that charges does not discharge.
+            # 1000 vehicles × 7 kW each way, 19 % round-trip loss
+            ev = EVConfig([1000.0], 50.0, 7.0, 7.0, 0.9, 0.9, 0.2, 1.0, 0.5,
+                          ones(H, 1), fill(0.5, H, 1), 0.0, 1.0e6, Float64[])
+            me, ve, re = flows(nothing; ev = ev)
+            @test maximum(re.ev_charging[1, :] ./ 7.0 .+ re.ev_v2g[1, :] ./ 7.0) <= 1.0 + 1e-6
+            @test sum(min.(re.ev_charging[1, :], re.ev_v2g[1, :])) > 0.1
+            @test !hasproperty(ve, :ev_charge_status)
+            @test !any(x -> occursin("ev_charge_status", name(x)), all_variables(me))
+            @test isempty(unconstrained_variables(me))
+        end
+
+        @testset "RE target shortfall: one slack for the one row" begin
+            # The dispatch's RE target is one row over the window. Its slack
+            # was a variable per node and step: without a target they were in
+            # no constraint, and with one the solver placed the whole
+            # shortfall in any step, so a rolling window counted all of it or
+            # none by where it fell. One variable, in MWh over the window,
+            # and none without a target. 40 MW of PV against 100 MW of load
+            # and an 80 % target: 40 MW short at every step.
+            H = 24
+            bus = BusData(1, 1, 220.0, 50.0, "AC", "slack", "mixed", 1.0)
+            net = NetworkConfig(1, 1, [bus], [1], zeros(1, 1), zeros(1, 1),
+                                100.0, 0.4, 220.0, 0.5, 1, [0.0], [0.0],
+                                TransmissionLineData[], TransformerData[],
+                                ACDCConverterData[], FrequencyConverterData[], 0.1)
+            pv = mkgen("PV", "Renewable", "Sun", [40.0], [0.0], ones(H, 1); nb = 1, H = H)
+            gas = mkgen("Gas", "Non-renewable", "Gas", [100.0], [1.0e-4], ones(H, 1);
+                        nb = 1, H = H)
+            mk(target; res = 1) = PowerSystemInput(name = "re", year = 2025, network = net,
+                generators = [pv, gas], batteries = BatteryConfig[],
+                demand = fill(100.0, H, 1),
+                temporal = TemporalConfig(H, res, H, 0, H, H, 1, 1, 1),
+                re_penetration_target = target, loss_of_load_penalty = 1000.0,
+                fre_penetration_penalty = 100.0, reserve_static_default_ratio = 0.1,
+                mode = "economic_dispatch", solver_name = "highs", verbose = false)
+            slacks(m) = [v for v in all_variables(m) if occursin("shortfall", name(v)) ||
+                                                        occursin("fre_", name(v))]
+
+            # No target: no slack, and no variable outside every constraint
+            inp0 = mk(0.0)
+            m0, v0 = create_power_system(inp0)
+            @test v0.re_target_shortfall === nothing
+            @test isempty(slacks(m0))
+            @test isempty(unconstrained_variables(m0))
+            optimize!(m0)
+            @test extract_solution(m0, v0, inp0).cost_breakdown.fre_penetration_cost == 0.0
+
+            # A target: one slack, the window's shortfall in MWh
+            inp = mk(0.8)
+            m, v = create_power_system(inp)
+            @test length(slacks(m)) == 1 && length(v.re_target_shortfall) == 1
+            @test isempty(unconstrained_variables(m))
+            optimize!(m)
+            @test value(v.re_target_shortfall[1]) ≈ 40.0 * H rtol = 1e-6
+            full = extract_solution(m, v, inp)
+            @test full.re_penetration ≈ 0.4 atol = 1e-6
+            @test full.cost_breakdown.fre_penetration_cost ≈ 100.0 * 40.0 * H rtol = 1e-6
+            # A rolling window keeps its share of the window's shortfall
+            for keep in (6, 12, 18)
+                part = extract_solution(m, v, inp; committed = ESFEX.committed_steps(v, H, keep))
+                @test part.cost_breakdown.fre_penetration_cost ≈
+                      100.0 * 40.0 * H * keep / H rtol = 1e-6
+            end
+
+            # Two-hour steps: 40 MW short over 48 h, at the price per MWh
+            inp2 = mk(0.8; res = 2)
+            m2, v2 = create_power_system(inp2)
+            optimize!(m2)
+            @test value(v2.re_target_shortfall[1]) ≈ 40.0 * 2H rtol = 1e-6
+            @test extract_solution(m2, v2, inp2).cost_breakdown.fre_penetration_cost ≈
+                  100.0 * 40.0 * 2H rtol = 1e-6
+        end
+
+        @testset "RE target: one row per system of a merged run" begin
+            # The master has an RE target per system. The dispatch of a
+            # merged run had one row for the whole network with the first
+            # system's target: the others' targets were not asked of it, and
+            # the first one's could be met with any system's renewables. Two
+            # systems that exchange nothing, 100 MW of load each: A has 40 MW
+            # of PV, B has 80 MW.
+            H = 24
+            buses = [BusData(1, 1, 220.0, 50.0, "AC", "slack", "mixed", 1.0),
+                     BusData(2, 2, 220.0, 50.0, "AC", "PQ", "mixed", 1.0)]
+            net = NetworkConfig(2, 2, buses, [1, 2], zeros(2, 2), zeros(2, 2),
+                                100.0, 0.4, 220.0, 0.5, 1, [0.0, 0.0], [0.0, 0.0],
+                                TransmissionLineData[], TransformerData[],
+                                ACDCConverterData[], FrequencyConverterData[], 0.1)
+            pv = mkgen("PV", "Renewable", "Sun", [40.0, 80.0], [0.0, 0.0], ones(H, 2);
+                       nb = 2, H = H)
+            gas = mkgen("Gas", "Non-renewable", "Gas", [100.0, 100.0], [1.0e-4, 1.0e-4],
+                        ones(H, 2); nb = 2, H = H)
+            systems = [CO2BudgetGroup("A", [1], Inf, 0.0), CO2BudgetGroup("B", [2], Inf, 0.0)]
+            mk(targets; groups = systems, penalty = 100.0) = PowerSystemInput(name = "re", year = 2025,
+                network = net, generators = [pv, gas], batteries = BatteryConfig[],
+                demand = fill(100.0, H, 2),
+                temporal = TemporalConfig(H, 1, H, 0, H, H, 1, 1, 1),
+                re_penetration_targets = targets, co2_budget_groups = groups,
+                loss_of_load_penalty = 1000.0, fre_penetration_penalty = penalty,
+                mode = "economic_dispatch", solver_name = "highs", verbose = false)
+            function solve(targets)
+                inp = mk(targets)
+                m, v = create_power_system(inp)
+                @test isempty(unconstrained_variables(m))
+                optimize!(m)
+                @test string(termination_status(m)) == "OPTIMAL"
+                rows = sort!([name(c) for c in all_constraints(m; include_variable_in_set_constraints = false)
+                              if startswith(name(c), "re_penetration_target")])
+                short = Dict(k => value(x) for (k, x) in v.re_target_shortfall)
+                return (rows = rows, short = short,
+                        cost = extract_solution(m, v, inp).cost_breakdown.fre_penetration_cost)
+            end
+            # 80 % and 90 %: A is 40 MW short, B 10 MW. One network row at
+            # A's 80 % asked 160 of 200 MW: 40 MW short, B's target unseen
+            both = solve([0.8, 0.9])
+            @test both.rows == ["re_penetration_target[A]", "re_penetration_target[B]"]
+            @test both.short[1] ≈ 40.0 * H rtol = 1e-6
+            @test both.short[2] ≈ 10.0 * H rtol = 1e-6
+            @test both.cost ≈ 100.0 * 50.0 * H rtol = 1e-6
+            # 30 % and 90 %: A meets its own, B does not. One network row at
+            # A's 30 % asked nothing more than the 120 MW of PV there are
+            second = solve([0.3, 0.9])
+            @test second.short[1] ≈ 0.0 atol = 1e-6
+            @test second.short[2] ≈ 10.0 * H rtol = 1e-6
+            # A system without a target has no row and no slack
+            one = solve([0.0, 0.9])
+            @test one.rows == ["re_penetration_target[B]"]
+            @test collect(keys(one.short)) == [2]
+            # One target per system
+            @test_throws ErrorException create_power_system(mk([0.8]))
+            @test [g.target for g in ESFEX.re_target_groups(mk([0.8, 0.9]))] == [0.8, 0.9]
+            @test ESFEX.re_target_groups(mk(Float64[]))[1].nodes == [1, 2]
+            # A penalty of 0 is the default price, as in the master, and the
+            # model says nothing while it is built: the dispatch warned
+            # "not configured" at every window (the run says it once)
+            at_default = mk([0.8, 0.9]; penalty = 0.0)
+            md, vd = @test_logs min_level = Base.CoreLogging.Warn create_power_system(at_default)
+            optimize!(md)
+            @test extract_solution(md, vd, at_default).cost_breakdown.fre_penetration_cost ≈
+                  both.cost rtol = 1e-6
+            @test ESFEX.re_shortfall_penalty(0.0) == ESFEX.DEFAULT_RE_SHORTFALL_PENALTY == 100.0
+            @test ESFEX.re_shortfall_penalty(250.0) == 250.0
         end
 
         @testset "committed steps of a rolling window" begin
@@ -683,7 +1026,7 @@ import Ipopt
             # effect on the plan's cost.
             H = 48
             gas = mkgen("Gas", "Non-renewable", "Gas", [40.0],
-                        [1.0], ones(H, 1); nb = 1, H = H)
+                        [1.0e6], ones(H, 1); nb = 1, H = H)
             bus = BusData(1, 1, 220.0, 50.0, "AC", "slack", "mixed", 1.0)
             net = NetworkConfig(1, 1, [bus], [1], zeros(1, 1), zeros(1, 1),
                                 100.0, 0.4, 220.0, 0.5, 1, [0.0], [0.0],
@@ -695,12 +1038,14 @@ import Ipopt
                     batteries = BatteryConfig[], base_demand = fill(100.0, H, 1),
                     target_re_penetration = 0.0, initial_re_penetration = 0.0,
                     representative_days_per_year = 1, min_day_separation = 1,
-                    loss_of_load_penalty = 10.0,
+                    loss_of_load_penalty = 1.0e7,
                     sectoral_demand = Dict("cheap" => fill(30.0, H, 1),
                                            "critical" => fill(70.0, H, 1)),
                     sectoral_criticality = Dict("cheap" => 1.0, "critical" => crit),
                     verbose = false)
                 model, mvars, _ = create_master_problem(inp; use_representative_days = true)
+                # The master is DC: built without the bridge layer
+                @test !(ESFEX.JuMP.backend(model).optimizer isa ESFEX.MOI.Bridges.LazyBridgeOptimizer)
                 optimize!(model)
                 @test string(termination_status(model)) == "OPTIMAL"
                 byname(pfx) = [v for v in all_variables(model) if startswith(name(v), pfx)]
@@ -719,13 +1064,13 @@ import Ipopt
             # mean (≈ 683), as in the dispatch: sectors A (κ 2) and C (κ 100)
             # are shed before it. At plain VOLL it went first.
             gas70 = mkgen("Gas", "Non-renewable", "Gas", [70.0],
-                          [1.0], ones(H, 1); nb = 1, H = H)
+                          [1.0e6], ones(H, 1); nb = 1, H = H)
             inp = MasterProblemInput(
                 years = [2025], network = net, generators = [gas70],
                 batteries = BatteryConfig[], base_demand = fill(100.0, H, 1),
                 target_re_penetration = 0.0, initial_re_penetration = 0.0,
                 representative_days_per_year = 1, min_day_separation = 1,
-                loss_of_load_penalty = 10.0,
+                loss_of_load_penalty = 1.0e7,
                 sectoral_demand = Dict("A" => fill(10.0, H, 1), "C" => fill(10.0, H, 1),
                                        "B" => fill(40.0, H, 1)),
                 sectoral_criticality = Dict("A" => 2.0, "C" => 100.0, "B" => 1000.0),
@@ -740,13 +1085,14 @@ import Ipopt
             @test sum(value.(byname("op_y1_d1_lol_B["))) ≈ 0.0 atol = 1e-6
 
             # A myopic year's target comes from the horizon trajectory: the
-            # override replaces RE-1 (which gives year 1 its initial share).
+            # override replaces RE-1 (which takes a one-year horizon to its
+            # target).
             mk(ov) = MasterProblemInput(
                 years = [2025], network = net, generators = [gas],
                 batteries = BatteryConfig[], base_demand = fill(100.0, H, 1),
                 target_re_penetration = 0.8, initial_re_penetration = 0.1,
                 re_target_override = ov)
-            @test calculate_target_ratios(mk(Dict{Tuple{Int,Int},Float64}()))[(1, 1)] ≈ 0.1
+            @test calculate_target_ratios(mk(Dict{Tuple{Int,Int},Float64}()))[(1, 1)] ≈ 0.8
             @test calculate_target_ratios(mk(Dict((1, 1) => 0.42)))[(1, 1)] ≈ 0.42
         end
 
@@ -758,7 +1104,7 @@ import Ipopt
             # is now a priced target: E + slack ≥ floor × D.
             H = 48
             gas = mkgen("Gas", "Non-renewable", "Gas", [150.0],
-                        [1.0], ones(H, 1); nb = 1, H = H)
+                        [1.0e6], ones(H, 1); nb = 1, H = H)
             bus = BusData(1, 1, 220.0, 50.0, "AC", "slack", "mixed", 1.0)
             net = NetworkConfig(1, 1, [bus], [1], zeros(1, 1), zeros(1, 1),
                                 100.0, 0.4, 220.0, 0.5, 1, [0.0], [0.0],
@@ -772,9 +1118,9 @@ import Ipopt
                     target_re_penetration = 0.0, initial_re_penetration = init,
                     min_re_increment = lo, max_re_increment = hi,
                     representative_days_per_year = 1, min_day_separation = 1,
-                    # RE-1 off (its year 1 is the initial share): the floor alone
+                    # RE-1 off: the floor alone
                     re_target_override = Dict((1, y) => 0.0 for y in eachindex(years)),
-                    loss_of_load_penalty = 10.0, verbose = false)
+                    loss_of_load_penalty = 1.0e7, verbose = false)
                 model, mvars, _ = create_master_problem(inp; use_representative_days = true)
                 optimize!(model)
                 @test string(termination_status(model)) == "OPTIMAL"
@@ -799,28 +1145,30 @@ import Ipopt
             @test ESFEX.re_increment_floor(0.8, 0.15, 1) ≈ 0.95
             @test ESFEX.re_increment_floor(0.8, 0.15, 2) == 1.0
             @test ESFEX.re_increment_floor(1.2, 0.01, 0) == 1.0
-            # The RE-1 path never asks for more than 100 %
+            # The RE-1 path never asks for more than 100 % (year 0 is the
+            # initial 0.6; the minimum step 0.3 takes year 1 to 0.9)
             mk2(init) = MasterProblemInput(
                 years = [2025, 2026, 2027], network = net, generators = [gas],
                 batteries = BatteryConfig[], base_demand = fill(100.0, H, 1),
                 target_re_penetration = 1.0, initial_re_penetration = init,
                 min_re_increment = 0.3, max_re_increment = 1.0)
-            @test [calculate_target_ratios(mk2(0.6))[(1, y)] for y in 1:3] ≈ [0.6, 0.9, 1.0]
+            @test [calculate_target_ratios(mk2(0.6))[(1, y)] for y in 1:3] ≈ [0.9, 1.0, 1.0]
 
-            # A Benders master that fails (a candidate whose build limit is
-            # below 0) writes its LP only into debug_lp_dir; it used to go to
-            # the temp folder on every verbose run.
+            # A Benders master that fails (a battery technology with room
+            # for power and an energy limit below 0) writes its LP only into
+            # debug_lp_dir; it used to go to the temp folder on every
+            # verbose run.
             o = [0.0]
-            broken = TechnologyConfig("PV", "Renewable", "Sun", [1.0], [-1.0], ones(8760, 1),
-                                      [1.0], [1.0], [1.0], [1.0], o, o, o, o, o, o, o, o,
-                                      [25.0], o, o, 50.0, "AC", false, [1.0])
+            broken = BatteryTechnologyConfig("Li", [1.0], [1.0], [10.0], [-1.0], 1.0, 8.0,
+                                             [0.95], [0.95], o, [15.0], [0.5], [0.0], [1.0],
+                                             o, o, o, false, "AC", o, [1.0])
             bad = MasterProblemInput(
                 years = [2025], network = net, generators = [gas],
-                batteries = BatteryConfig[], technologies = [broken],
+                batteries = BatteryConfig[], battery_technologies = [broken],
                 base_demand = fill(100.0, 8760, 1),
                 target_re_penetration = 0.0, initial_re_penetration = 0.0,
                 representative_days_per_year = 1, min_day_separation = 1,
-                loss_of_load_penalty = 10.0, verbose = false)
+                loss_of_load_penalty = 1.0e7, verbose = false)
             dir, tmp = mktempdir(), mktempdir()
             withenv("TMPDIR" => tmp) do
                 @test_throws ErrorException run_benders_decomposition(
@@ -835,7 +1183,7 @@ import Ipopt
             model, _, _ = create_master_problem(bad; use_representative_days = true)
             optimize!(model)
             @test sort(ESFEX.master_conflict(model)) == [
-                "tech_inv_y1_t1[1] ≤ -1", "tech_inv_y1_t1[1] ≥ 0"]
+                "bat_tech_cap_inv_y1_bt1[1] ≤ -1", "bat_tech_cap_inv_y1_bt1[1] ≥ 0"]
             ok, _, _ = create_master_problem(MasterProblemInput(
                 years = [2025], network = net, generators = [gas],
                 batteries = BatteryConfig[], base_demand = fill(100.0, 8760, 1),
@@ -846,7 +1194,7 @@ import Ipopt
             @test isempty(ESFEX.master_conflict(ok))
         end
 
-        @testset "master: RE growth capped on the actual share (RE-3)" begin
+        @testset "master: RE growth capped on the renewable share of demand (RE-3)" begin
             # Cheap PV against 100 $/MWh gas, initial share 5 %, at most
             # +10 points a year. The increments bounded only the credited
             # share (≤ renewable energy + shortfall), never the renewable
@@ -859,10 +1207,10 @@ import Ipopt
                                 100.0, 0.4, 220.0, 0.5, 1, [0.0], [0.0],
                                 TransmissionLineData[], TransformerData[],
                                 ACDCConverterData[], FrequencyConverterData[], 0.1)
-            gas = mkgen("Gas", "Non-renewable", "Gas", [100.0], [1.0e-4],
+            gas = mkgen("Gas", "Non-renewable", "Gas", [100.0], [100.0],
                         ones(Hy, 1); nb = 1, H = Hy)
             o = [0.0]
-            pv = TechnologyConfig("PV", "Renewable", "Sun", [1.0], [500.0], ones(Hy, 1),
+            pv = TechnologyConfig("PV", "Renewable", "Sun", [1.0e6], [500.0], ones(Hy, 1),
                                   [1.0], [1.0], [1.0], [1.0], o, o, o, o, o, o, o, o,
                                   [25.0], o, o, 50.0, "AC", false, [1.0])
             g20(; existing_pv = 0.0, kw...) = MasterProblemInput(; years = years,
@@ -875,7 +1223,7 @@ import Ipopt
                 target_re_penetration = 0.0, initial_re_penetration = 0.05,
                 min_re_increment = 0.0, max_re_increment = 0.10,
                 representative_days_per_year = 1, min_day_separation = 1,
-                loss_of_load_penalty = 0.01, max_curtailment_ratio = 0.05,
+                loss_of_load_penalty = 1.0e4, max_curtailment_ratio = 0.05,
                 verbose = false, kw...)
             function solve_g20(inp)
                 m, v, _ = create_master_problem(inp; use_representative_days = true)
@@ -890,7 +1238,19 @@ import Ipopt
             m, v, res = solve_g20(inp)
             @test res.re_penetration_by_year ≈ cap atol = 1e-6
             @test [value(v.re_energy_ratio[(1, y)]) for y in 1:3] ≈ cap atol = 1e-6
+            @test res.re_demand_share_by_system["global"] ≈ cap atol = 1e-6
             @test all(value(x) < 1e-6 for x in values(m.ext[:re_cap_slack]))
+            # Measured on demand, which is data: only the renewables'
+            # generation and the slack are in the row, E ≤ (5 % + 10 %) × D
+            # in year 1, E₂ ≤ E₁ × D₂/D₁ + 10 % × D₂ after. On total
+            # generation, energy lost in the lines raised the cap
+            D = 50.0 * 8760
+            c1 = constraint_by_name(m, "re_max_increment_s1_y1")
+            @test normalized_rhs(c1) ≈ 0.15 * D rtol = 1e-9
+            @test normalized_rhs(constraint_by_name(m, "re_max_increment_s1_y2")) ≈
+                  0.10 * D rtol = 1e-9
+            @test all(startswith(name(x), "tech_out_") || startswith(name(x), "slack_re_cap_")
+                      for x in keys(constraint_object(c1).func.terms))
             # The cap is measured from the previous year's actual share: no
             # sun in 2025 (share 0) lets 2026 reach 10 %, not 25 %
             dark = vcat(zeros(8760, 1), ones(2 * 8760, 1))
@@ -928,7 +1288,7 @@ import Ipopt
             # achieved (re_share_anchor), not from the initial share
             minp = g20(years = [2027], base_demand = fill(50.0, 8760, 1),
                        re_share_anchor = [0.30],
-                       generators = [mkgen("Gas", "Non-renewable", "Gas", [100.0], [1.0e-4],
+                       generators = [mkgen("Gas", "Non-renewable", "Gas", [100.0], [100.0],
                                            ones(8760, 1); nb = 1, H = 8760)],
                        technologies = [ESFEX.with_fields(pv; availability = ones(8760, 1))])
             _, _, mres = solve_g20(minp)
@@ -959,7 +1319,7 @@ import Ipopt
             curtailed = [(30.0 - c * 50.0) * 8760 for c in cap]
             df = [1.05^-(y - 1) for y in 1:3]
             @test objective_value(xm) - objective_value(x0m) ≈
-                  2e-5 * sum(df .* curtailed) rtol = 1e-6
+                  20.0 * sum(df .* curtailed) rtol = 1e-6
             xbr = run_benders_decomposition(xinp; max_iterations = 60, tolerance = 1e-7,
                                             verbose_benders = false)
             @test xbr.objective ≈ objective_value(xm) rtol = 1e-6
@@ -979,7 +1339,7 @@ import Ipopt
             @test all(value(x) < 1e-6 for x in values(xsm.ext[:re_cap_slack]))
             xmy = g20(years = [2027], base_demand = fill(50.0, 8760, 1),
                       re_share_anchor = [0.30],
-                      generators = [mkgen("Gas", "Non-renewable", "Gas", [100.0], [1.0e-4],
+                      generators = [mkgen("Gas", "Non-renewable", "Gas", [100.0], [100.0],
                                           ones(8760, 1); nb = 1, H = 8760),
                                     mkgen("PVold", "Renewable", "Sun", [30.0], [0.0],
                                           ones(8760, 1); nb = 1, H = 8760)],
@@ -996,19 +1356,49 @@ import Ipopt
 
             # The annual investment budget binds in every master: 4 M$ a
             # year buys 4 MW of PV (no RE cap)
-            binp = g20(max_re_increment = 1.0, max_annual_investment = 4.0)
+            binp = g20(max_re_increment = 1.0, max_annual_investment = 4.0e6)
             bm, bv, bres = solve_g20(binp)
-            @test bres.total_investment_by_year ≈ fill(4.0, 3) rtol = 1e-6
-            @test all(value(bv.slack_budget[y]) < 1e-6 for y in 1:3)
+            @test bres.total_investment_by_year ≈ fill(4.0e6, 3) rtol = 1e-6
+            @test all(value(bv.slack_budget[y]) < 1.0 for y in 1:3)
             bbr = run_benders_decomposition(binp; max_iterations = 60, tolerance = 1e-7,
                                             verbose_benders = false)
-            @test all(bbr.solution.total_investment_by_year .<= 4.0 + 1e-4)
+            @test all(bbr.solution.total_investment_by_year .<= 4.0e6 + 100.0)
             @test bbr.objective ≈ objective_value(bm) rtol = 1e-6
             bsm, bsv, _, _ = create_stochastic_master_problem(StochasticMasterInput(binp, sc, true))
             ESFEX.set_silent(bsm)
             optimize!(bsm)
             @test extract_master_solution(bsm, bsv, binp).total_investment_by_year ≈
-                  fill(4.0, 3) rtol = 1e-6
+                  fill(4.0e6, 3) rtol = 1e-6
+
+            # No budget (max_annual_investment = Inf, the configuration's
+            # null): no budget row and no slack in any master, and the plan
+            # of a budget that never binds
+            ninp = g20(max_re_increment = 1.0, max_annual_investment = Inf)
+            @test !ESFEX.has_budget(ninp) && ESFEX.has_budget(binp)
+            nm, nv, nres = solve_g20(ninp)
+            @test isempty(nv.slack_budget)
+            @test constraint_by_name(nm, "budget_y1") === nothing
+            hm, _, hres = solve_g20(g20(max_re_increment = 1.0, max_annual_investment = 1.0e15))
+            @test objective_value(nm) ≈ objective_value(hm) rtol = 1e-9
+            @test nres.total_investment_by_year ≈ hres.total_investment_by_year rtol = 1e-6
+            nbr = run_benders_decomposition(ninp; max_iterations = 60, tolerance = 1e-7,
+                                            verbose_benders = false)
+            @test nbr.objective ≈ objective_value(nm) rtol = 1e-6
+            nsm, nsv, _, _ = create_stochastic_master_problem(StochasticMasterInput(ninp, sc, true))
+            @test isempty(nsv.slack_budget)
+            @test constraint_by_name(nsm, "budget_y1") === nothing
+
+            # budget_scope: total without a budget: no row, and the years'
+            # operating cost is not recorded for it
+            ntinp = g20(max_re_increment = 1.0, max_annual_investment = Inf, budget_total = true,
+                        generators = [mkgen("Gas", "Non-renewable", "Gas", [100.0], [200.0],
+                                            ones(Hy, 1); nb = 1, H = Hy)],
+                        reserve_static_default_ratio = 0.0)
+            @test !ESFEX.budget_counts_operation(ntinp)
+            ntm, ntv, _ = solve_g20(ntinp)
+            @test isempty(ntv.slack_budget)
+            @test constraint_by_name(ntm, "budget_y1") === nothing
+            @test !haskey(ntm.ext, :year_operating_cost)
 
             # budget_scope total (round 41): the year's operating cost counts
             # against the same budget. Gas at 200 $/MWh: a MW of PV (1 M$)
@@ -1018,19 +1408,19 @@ import Ipopt
             # fuel, the least the year can spend), 10 M$ over the budget. No
             # static reserve here (no unit is reservable); with it, below,
             # its shortfall stays out of the budget row.
-            gas200 = mkgen("Gas", "Non-renewable", "Gas", [100.0], [2.0e-4],
+            gas200 = mkgen("Gas", "Non-renewable", "Gas", [100.0], [200.0],
                            ones(Hy, 1); nb = 1, H = Hy)
-            tb(total; kw...) = g20(max_re_increment = 1.0, max_annual_investment = 40.0,
+            tb(total; kw...) = g20(max_re_increment = 1.0, max_annual_investment = 4.0e7,
                                    budget_total = total, generators = [gas200],
                                    reserve_static_default_ratio = 0.0; kw...)
             ibm, ibv, ibres = solve_g20(tb(false))
-            @test ibres.total_investment_by_year ≈ [40.0, 10.0, 0.0] atol = 1e-6
-            @test all(value(ibv.slack_budget[y]) < 1e-6 for y in 1:3)
+            @test ibres.total_investment_by_year ≈ [4.0e7, 1.0e7, 0.0] atol = 1.0
+            @test all(value(ibv.slack_budget[y]) < 1.0 for y in 1:3)
             tbm, tbv, tbres = solve_g20(tb(true))
-            @test tbres.total_investment_by_year ≈ [50.0, 0.0, 0.0] atol = 1e-6
-            @test value(tbv.slack_budget[1]) ≈ 10.0 atol = 1e-6
+            @test tbres.total_investment_by_year ≈ [5.0e7, 0.0, 0.0] atol = 1.0
+            @test value(tbv.slack_budget[1]) ≈ 1.0e7 atol = 1.0
             op = ESFEX.budget_operating_cost(tbm, tbv, tb(true))
-            @test value(op[1]) ≈ 0.0 atol = 1e-6
+            @test value(op[1]) ≈ 0.0 atol = 1.0
             @test objective_value(tbm) > objective_value(ibm)
             # The budget row holds the year's operating cost as the objective
             # values it (2025 is undiscounted)
@@ -1042,7 +1432,7 @@ import Ipopt
             # unit here is reservable, so it is short all year) and a CO2
             # price, the reserve shortfall and the carbon price are in the
             # objective but not in the row; the fuel is
-            pinp = tb(true; reserve_static_default_ratio = 0.15, co2_cost = 1.0e-4,
+            pinp = tb(true; reserve_static_default_ratio = 0.15, co2_cost = 100.0,
                       fuel_co2 = Dict("Gas" => 0.2))
             pm, _, _ = solve_g20(pinp)
             row = constraint_by_name(pm, "budget_y1")
@@ -1059,14 +1449,75 @@ import Ipopt
             _, _, tbtres = solve_g20(tb(true; use_tsam = true,
                 tsam_period_start_hours = [[1], [8761], [17521]],
                 tsam_period_weights = [[365.0], [365.0], [365.0]]))
-            @test tbtres.total_investment_by_year ≈ [50.0, 0.0, 0.0] atol = 1e-6
+            @test tbtres.total_investment_by_year ≈ [5.0e7, 0.0, 0.0] atol = 1.0
             tsm, tsv, _, _ = create_stochastic_master_problem(StochasticMasterInput(tb(true), sc, true))
             ESFEX.set_silent(tsm)
             optimize!(tsm)
             @test extract_master_solution(tsm, tsv, tb(true)).total_investment_by_year ≈
-                  [50.0, 0.0, 0.0] atol = 1e-6
+                  [5.0e7, 0.0, 0.0] atol = 1.0
             @test count(c -> startswith(name(c), "budget_y"),
                         all_constraints(tsm; include_variable_in_set_constraints = false)) == 3
+        end
+
+        @testset "master: each system keeps its own RE target and increments" begin
+            # Two one-bus systems apart, gas nearly free, so PV is built only
+            # for the targets. A asks 60 % with no growth cap, B 20 % at most
+            # 4 points a year. A merged run gave both the lowest target (20 %),
+            # the lowest minimum and the highest maximum increment.
+            years = [2025, 2026, 2027]
+            Hy = length(years) * 8760
+            buses2 = [BusData(1, 1, 220.0, 50.0, "AC", "slack", "mixed", 1.0),
+                      BusData(2, 2, 220.0, 50.0, "AC", "slack", "mixed", 1.0)]
+            net2 = NetworkConfig(2, 2, buses2, [1, 2], zeros(2, 2), zeros(2, 2), 100.0,
+                0.4, 220.0, 0.5, 1, [0.0, 0.0], [0.0, 0.0], TransmissionLineData[],
+                TransformerData[], ACDCConverterData[], FrequencyConverterData[], 0.1)
+            gas = mkgen("Gas", "Non-renewable", "Gas", [100.0, 100.0], [1.0e-3, 1.0e-3],
+                        ones(Hy, 2); nb = 2, H = Hy)
+            o = [0.0, 0.0]
+            pv = TechnologyConfig("PV", "Renewable", "Sun", [1.0e6, 1.0e6], [500.0, 500.0],
+                                  ones(Hy, 2), [1.0, 1.0], [1.0, 1.0], [1.0, 1.0], [1.0, 1.0],
+                                  o, o, o, o, o, o, o, o, [25.0, 25.0], o, o, 50.0, "AC", false,
+                                  [1.0, 1.0])
+            two(ranges) = MasterProblemInput(; years = years, network = net2,
+                generators = [gas], batteries = BatteryConfig[], technologies = [pv],
+                base_demand = fill(50.0, Hy, 2),
+                # The input's own policy, which the ranges replace
+                target_re_penetration = 0.3, initial_re_penetration = 0.0,
+                min_re_increment = 0.0, max_re_increment = 1.0,
+                system_node_ranges = ranges,
+                representative_days_per_year = 1, min_day_separation = 1,
+                reserve_static_default_ratio = 0.0, max_curtailment_ratio = 0.05,
+                loss_of_load_penalty = 1.0e4, verbose = false)
+            inp = two([SystemNodeRange("A", 1, 1, 0.0, 0.6, 0.0, 1.0),
+                       SystemNodeRange("B", 2, 1, 0.0, 0.2, 0.0, 0.04)])
+            t = ESFEX.calculate_target_ratios(inp)
+            @test [t[(1, y)] for y in 1:3] ≈ [0.2, 0.4, 0.6] atol = 1e-12
+            @test [t[(2, y)] for y in 1:3] ≈ [0.04, 0.08, 0.12] atol = 1e-12
+            m, v, _ = create_master_problem(inp; use_representative_days = true)
+            ESFEX.set_silent(m)
+            optimize!(m)
+            @test string(termination_status(m)) == "OPTIMAL"
+            res = extract_master_solution(m, v, inp)
+            @test res.re_penetration_by_system["A"] ≈ [0.2, 0.4, 0.6] atol = 1e-6
+            @test res.re_penetration_by_system["B"] ≈ [0.04, 0.08, 0.12] atol = 1e-6
+            # Only B has a growth cap
+            @test constraint_by_name(m, "re_max_increment_s1_y1") === nothing
+            @test constraint_by_name(m, "re_max_increment_s2_y1") !== nothing
+            # A minimum increment of B's own: its floor, not A's
+            fl = two([SystemNodeRange("A", 1, 1, 0.0, 0.0, 0.0, 1.0),
+                      SystemNodeRange("B", 2, 1, 0.0, 0.0, 0.05, 1.0)])
+            ft = ESFEX.calculate_target_ratios(fl)
+            @test ESFEX.re_required_share(fl, ft, 1, 2) == 0.0
+            @test ESFEX.re_required_share(fl, ft, 2, 2) ≈ 0.10 atol = 1e-12
+            # A range without its own policy takes the input's
+            dflt = two([SystemNodeRange("A", 1, 1, 0.0), SystemNodeRange("B", 2, 1, 0.0)])
+            @test ESFEX.calculate_target_ratios(dflt)[(2, 3)] ≈ 0.3 atol = 1e-12
+            @test ESFEX.master_systems(dflt)[1].max_re_increment == 1.0
+            # Benders: the same plan and cost
+            br = run_benders_decomposition(inp; max_iterations = 60, tolerance = 1e-7,
+                                           verbose_benders = false)
+            @test br.objective ≈ objective_value(m) rtol = 1e-6
+            @test br.solution.re_penetration_by_system["B"] ≈ [0.04, 0.08, 0.12] atol = 1e-4
         end
 
         @testset "master diagnostics: binding constraints, duals, paid slacks" begin
@@ -1083,17 +1534,17 @@ import Ipopt
             pvt(cost, mx; Hy = H) = TechnologyConfig("PV", "Renewable", "Sun", [cost], [mx],
                 ones(Hy, 1), [1.0], [1.0], [1.0], [1.0], o, o, o, o, o, o, o, o,
                 [25.0], o, o, 50.0, "AC", false, [1.0])
-            gasg(mw; Hy = H) = mkgen("Gas", "Non-renewable", "Gas", [mw], [1.0e-4],
+            gasg(mw; Hy = H) = mkgen("Gas", "Non-renewable", "Gas", [mw], [100.0],
                                      ones(Hy, 1); nb = 1, H = Hy)
             mk(; years = [2025], kw...) = MasterProblemInput(; years = years, network = net,
                 generators = [gasg(100.0; Hy = 8760 * length(years))],
                 batteries = BatteryConfig[],
-                technologies = [pvt(1.0, 500.0; Hy = 8760 * length(years))],
+                technologies = [pvt(1.0e6, 500.0; Hy = 8760 * length(years))],
                 base_demand = fill(50.0, 8760 * length(years), 1),
                 target_re_penetration = 0.6, initial_re_penetration = 0.05,
                 min_re_increment = 0.0, max_re_increment = 1.0,
                 representative_days_per_year = 1, min_day_separation = 1,
-                loss_of_load_penalty = 0.01, max_curtailment_ratio = 0.05,
+                loss_of_load_penalty = 1.0e4, max_curtailment_ratio = 0.05,
                 reserve_static_default_ratio = 0.0, verbose = false, kw...)
             function diag(inp; kw...)
                 m, v, _ = create_master_problem(inp; use_representative_days = true)
@@ -1105,9 +1556,9 @@ import Ipopt
             fam(d, id; year = 1) = only(r for r in d.binding if r.family == id && r.year == year)
             slack(d, id) = only(r for r in d.slacks if r.family == id)
 
-            # RE target out of reach (nothing can be built): it binds at its
+            # RE target out of reach (room for 1 MW of PV): it binds at its
             # penalty (100 $/MWh) and the shortfall is paid at that price
-            m, v, d = diag(mk(technologies = [pvt(1.0, 0.0)]))
+            m, v, d = diag(mk(technologies = [pvt(1.0e6, 1.0)]))
             @test d.duals_available
             re = fam(d, "re_target")
             @test (re.code, re.kind, re.units) == ("RE-2", "policy", "\$/MWh")
@@ -1119,9 +1570,11 @@ import Ipopt
             @test s.value > 0
             @test s.unit_cost ≈ 100.0 rtol = 1e-6
             @test s.cost ≈ 100.0 * s.value rtol = 1e-6
-            # The build limit of the PV (a bound at 0 MW) binds; the
-            # adequacy and the budget do not
-            @test fam(d, "tech_build_limit").count_priced >= 1
+            # The build limit of the PV binds (as the row of the capacity in
+            # service or as the bound of the build, the same limit with one
+            # period); the adequacy and the budget do not
+            @test value(v.tech_investment[1][1][1]) ≈ 1.0 rtol = 1e-6
+            @test sum(r.count_priced for r in d.binding if r.family == "tech_build_limit") >= 1
             @test fam(d, "adequacy").count_binding == 0
             @test fam(d, "budget").count_binding == 0
             @test fam(d, "budget").max_abs_dual == 0.0
@@ -1130,21 +1583,22 @@ import Ipopt
             # Within reach but dear PV: the target binds below its penalty,
             # nothing is paid
             _, _, d = diag(mk(target_re_penetration = 0.3, initial_re_penetration = 0.3,
-                              technologies = [pvt(20.0, 500.0)]))
+                              technologies = [pvt(2.0e7, 500.0)]))
             re = fam(d, "re_target")
             @test re.count_priced == 1
             @test 0.0 < re.max_abs_dual < 100.0
             @test isempty(d.slacks)
 
             # Annual budget (4 M$ for cheap PV): binds, $ per $, no overrun
-            _, _, d = diag(mk(max_annual_investment = 4.0, target_re_penetration = 0.0,
+            _, _, d = diag(mk(max_annual_investment = 4.0e6, target_re_penetration = 0.0,
                               initial_re_penetration = 0.0))
             b = fam(d, "budget")
             @test b.count_priced == 1 && b.units == "\$/\$"
             @test b.label == "Annual budget (investment)"
             @test b.max_abs_dual > 0
             @test !any(r.family == "budget" for r in d.slacks)
-            @test fam(d, "re_target").count_priced == 0
+            # No RE target and no minimum increment: the family has no row
+            @test !any(r.family == "re_target" for r in d.binding)
 
             # Curtailment cap: 200 MW of existing PV on 50 MW of load must
             # curtail above the 5 % cap; the row is priced per MWh of its
@@ -1155,7 +1609,7 @@ import Ipopt
             _, _, d = diag(cinp)
             c = fam(d, "curtailment_cap")
             @test c.code == "CURT-1" && c.count_priced == 1
-            @test c.max_abs_dual ≈ ESFEX.curtailment_excess_penalty(cinp) * 1e6 rtol = 1e-6
+            @test c.max_abs_dual ≈ ESFEX.curtailment_excess_penalty(cinp) rtol = 1e-6
             cs = slack(d, "curtailment_cap")
             @test cs.name == "curtailment_excess_s1_y1"
             @test cs.unit_cost ≈ c.max_abs_dual rtol = 1e-6
@@ -1174,11 +1628,11 @@ import Ipopt
 
             # Two years: year-tagged rows per year, the others in year 0;
             # top rows at most per_family_top per family, no name twice
-            _, _, d = diag(mk(years = [2025, 2026], max_annual_investment = 4.0);
+            _, _, d = diag(mk(years = [2025, 2026], max_annual_investment = 4.0e6);
                            top_n = 6, per_family_top = 2)
             @test fam(d, "budget"; year = 1).count_total == 1
             @test fam(d, "budget"; year = 2).count_total == 1
-            @test fam(d, "tech_build_limit"; year = 0).count_total == 1   # cumul_tech_t1_b1
+            @test fam(d, "tech_build_limit"; year = 0).count_total == 1   # cumul_tech_t1_n1
             for y in (1, 2)
                 ty = [t for t in d.top if t.year == y]
                 @test length(ty) <= 6
@@ -1186,14 +1640,43 @@ import Ipopt
                 @test allunique(t.name for t in ty)
             end
 
+            # Interior point without crossover: every row has a dual and a
+            # slack, and the rows and slacks counted are those of the basic
+            # solution (`complementary`)
+            function diag_interior(inp)
+                m, v, _ = create_master_problem(inp; use_representative_days = true)
+                ESFEX.set_silent(m)
+                ESFEX.JuMP.set_attribute(m, "solver", "ipm")
+                ESFEX.JuMP.set_attribute(m, "run_crossover", "off")
+                optimize!(m)
+                @test string(termination_status(m)) == "OPTIMAL"
+                return master_diagnostics(m, v, inp)
+            end
+            priced(d) = [(r.year, r.family, r.count_priced) for r in d.binding
+                         if r.kind != "structural"]
+            paid(d) = sort!([(s.name, s.count) for s in d.slacks])
+            for inp in (mk(technologies = [pvt(1.0e6, 1.0)]),
+                        mk(max_annual_investment = 4.0e6, target_re_penetration = 0.0,
+                           initial_re_penetration = 0.0),
+                        mk(generators = [gasg(40.0)], technologies = TechnologyConfig[],
+                           target_re_penetration = 0.0, initial_re_penetration = 0.0),
+                        mk(years = [2025, 2026], max_annual_investment = 4.0e6))
+                _, _, basic = diag(inp)
+                interior = diag_interior(inp)
+                @test priced(interior) == priced(basic)
+                @test paid(interior) == paid(basic)
+            end
+            @test ESFEX.complementary(3.0, 0.0) && ESFEX.complementary(2.0, 1e-7)
+            @test !ESFEX.complementary(0.0, 5.0) && !ESFEX.complementary(1e-7, 2.0)
+
             # No duals (a MIP): binding counts from the tight rows, no dual
             # statistics, no top rows; the slacks are still reported
-            mm, mv, _ = create_master_problem(mk(technologies = [pvt(1.0, 0.0)]);
+            mm, mv, _ = create_master_problem(mk(technologies = [pvt(1.0e6, 1.0)]);
                                               use_representative_days = true)
             ESFEX.set_silent(mm)
             ESFEX.JuMP.set_integer(mv.tech_investment[1][1][1])
             optimize!(mm)
-            md = master_diagnostics(mm, mv, mk(technologies = [pvt(1.0, 0.0)]))
+            md = master_diagnostics(mm, mv, mk(technologies = [pvt(1.0e6, 1.0)]))
             @test !md.duals_available
             @test isempty(md.top)
             mre = fam(md, "re_target")
@@ -1204,15 +1687,15 @@ import Ipopt
             # Family lookup: catalogue prefixes, the generic fallback, years
             idx = ESFEX.CONSTRAINT_FAMILY_INDEX
             @test ESFEX.constraint_family("re_target_sc2_s1_y3", idx).id == "re_target"
-            @test ESFEX.constraint_family("cumul_node_bat_tech_cap_bt1_n2", idx).id ==
-                  "storage_energy_node_build_limit"
+            @test ESFEX.constraint_family("cumul_bat_tech_cap_bt1_n2", idx).id ==
+                  "storage_energy_build_limit"
             @test ESFEX.constraint_family("", idx).id == "unnamed"
             @test ESFEX.constraint_family("my_cap_y2_b3", idx).id == "my_cap"
             @test ESFEX.constraint_family("solar_min", idx;
                                           user_names = Set(["solar_min"])).id == "user:solar_min"
             @test ESFEX.constraint_family("tech_out_y1_d1[1]", ESFEX.BOUND_FAMILY_INDEX;
                                           generic = false) === nothing
-            @test ESFEX.name_year("tech_cap_t1_b1_ts5_y12_d3") == 12
+            @test ESFEX.name_year("tech_cap_t1_n1_ts5_y12_d3") == 12
             @test ESFEX.name_year("tech_inv_y3_t1[2]") == 3
             @test ESFEX.name_year("reserve_static_1_1") == 0
         end
@@ -1257,6 +1740,11 @@ import Ipopt
             # 50 MW all year is 438 000 MWh: that coefficient is gone
             @test hi < 1.0e3
             @test !any(startswith(name(x), "re_ratio") for x in all_variables(m))
+            # A master built without representative days has no operation:
+            # its ratio is 0 (the placeholder variable used to stay, in no row)
+            m0, v0, _ = create_master_problem(inp; use_representative_days = false)
+            @test !any(startswith(name(x), "re_ratio") for x in all_variables(m0))
+            @test all(e -> e isa AffExpr && iszero(e), values(v0.re_energy_ratio))
             ESFEX.set_silent(m)
             optimize!(m)
             res = extract_master_solution(m, v, inp)
@@ -1317,12 +1805,149 @@ import Ipopt
             @test termination_status(m) == ESFEX.MOI.OPTIMAL
             @test during[] == 1
             @test ESFEX.JuMP.get_attribute(m, "P") == 0
-            # No retry parameters (HiGHS, or none given): the status stands
+            # HiGHS's "no progress": OTHER_ERROR with its last iterate as a
+            # feasible point (Cuba 2027 master: 1.5 % above the optimum) is
+            # retried too, and so is one whose last iterate is infeasible
+            # (a Cuba dispatch window, which left its year without dispatch)
+            noprog(mk) = MOIU.mock_optimize!(mk, ESFEX.MOI.OTHER_ERROR,
+                                             (ESFEX.MOI.FEASIBLE_POINT, [1.0]))
+            during[] = nothing
+            MOIU.set_mock_optimize!(mock, noprog, ok)
+            ESFEX.optimize_master!(m; retry = ["P" => 1])
+            @test termination_status(m) == ESFEX.MOI.OPTIMAL
+            @test during[] == 1
+            @test ESFEX.JuMP.get_attribute(m, "P") == 0
+            off(mk) = MOIU.mock_optimize!(mk, ESFEX.MOI.OTHER_ERROR,
+                                          (ESFEX.MOI.INFEASIBLE_POINT, [-1.0]))
+            during[] = nothing
+            MOIU.set_mock_optimize!(mock, off, ok)
+            ESFEX.optimize_master!(m; retry = ["P" => 1])
+            @test termination_status(m) == ESFEX.MOI.OPTIMAL
+            @test during[] == 1
+            # A second solve that fails again leaves its status
+            broken(mk) = MOIU.mock_optimize!(mk, ESFEX.MOI.OTHER_ERROR)
+            MOIU.set_mock_optimize!(mock, broken, broken)
+            ESFEX.optimize_master!(m; retry = ["P" => 1])
+            @test termination_status(m) == ESFEX.MOI.OTHER_ERROR
+            @test ESFEX.JuMP.get_attribute(m, "P") == 0
+            # A solve that already ran with the retry parameters is not
+            # repeated (HiGHS configured with IPX and crossover off)
+            ESFEX.JuMP.set_attribute(m, "P", 1)
+            MOIU.set_mock_optimize!(mock, noprog)
+            ESFEX.optimize_master!(m; retry = ["P" => 1])
+            @test termination_status(m) == ESFEX.MOI.OTHER_ERROR
+            ESFEX.JuMP.set_attribute(m, "P", 0)
+            # No retry parameters (none given): the status stands
             MOIU.set_mock_optimize!(mock, fail)
             ESFEX.optimize_master!(m; retry = nothing)
             @test termination_status(m) == ESFEX.MOI.NUMERICAL_ERROR
             @test ESFEX.NUMERICAL_RETRY_PARAMS["Gurobi"] == ["BarHomogeneous" => 1]
-            @test !haskey(ESFEX.NUMERICAL_RETRY_PARAMS, "HiGHS")
+            @test ESFEX.NUMERICAL_RETRY_PARAMS["HiGHS"] ==
+                  ["solver" => "ipx", "run_crossover" => "off"]
+            # A dispatch window retries with its own parameters: HiGHS's
+            # dual simplex
+            @test ESFEX.DISPATCH_RETRY_PARAMS["Gurobi"] == ["BarHomogeneous" => 1]
+            @test ESFEX.DISPATCH_RETRY_PARAMS["HiGHS"] ==
+                  ["solver" => "simplex", "simplex_strategy" => 1]
+            h = ESFEX.JuMP.Model(ESFEX.HiGHS.Optimizer)
+            @test ESFEX.dispatch_retry_params(h) == ESFEX.DISPATCH_RETRY_PARAMS["HiGHS"]
+            @test ESFEX.numerical_retry_params(h) == ESFEX.NUMERICAL_RETRY_PARAMS["HiGHS"]
+            # The retry starts cold: the basis HiPO leaves when it stops
+            # short made the dual simplex skip presolve (Cuba dispatch
+            # windows: 90-565 s against 5-12 s)
+            y = ESFEX.JuMP.@variable(h, 0 <= y <= 2)
+            ESFEX.JuMP.@constraint(h, y >= 1)
+            ESFEX.JuMP.@objective(h, Min, y)
+            ESFEX.set_silent(h)
+            ESFEX.JuMP.set_attribute(h, "solver", "simplex")
+            optimize!(h)
+            # With its solution and basis gone HiGHS's model status is
+            # "Notset" (0) and its info (the basis validity) is not valid
+            hp = ESFEX.JuMP.unsafe_backend(h)
+            validity = Ref{Cint}(-1)
+            @test ESFEX.HiGHS.Highs_getIntInfoValue(hp, "basis_validity", validity) == 0
+            @test validity[] == 1
+            ESFEX.clear_solver_state!(h)
+            @test ESFEX.HiGHS.Highs_getModelStatus(hp) == 0
+            @test ESFEX.HiGHS.Highs_getIntInfoValue(hp, "basis_validity", validity) != 0
+            optimize!(h)
+            @test value(y) ≈ 1.0
+            # Another solver (here the mock): nothing to clear
+            @test ESFEX.clear_solver_state!(m) === nothing
+        end
+
+        @testset "master: the simplex follows an interior point that decides nothing" begin
+            # HiGHS's interior point without crossover is the method ESFEX
+            # gives a monolithic master whose configuration sets none. It
+            # stops short on small masters whose costs span many orders of
+            # magnitude (OTHER_ERROR: HiGHS's "no progress"), and the run
+            # stopped there with advice to set the simplex. The rule of
+            # HiGHS's own solver selection applies: a method the user did not
+            # ask for does not end the solve, the fallback solves again.
+            MOIU = ESFEX.MOI.Utilities
+            mock = MOIU.MockOptimizer(MOIU.UniversalFallback(MOIU.Model{Float64}()))
+            m = ESFEX.JuMP.direct_model(mock)
+            x = ESFEX.JuMP.@variable(m, lower_bound = 0)
+            ESFEX.JuMP.@objective(m, Min, x)
+            S = ESFEX.MOI.RawOptimizerAttribute("solver")
+            P = ESFEX.MOI.RawOptimizerAttribute("P")
+            ESFEX.JuMP.set_attribute(m, "solver", "ipm")
+            ESFEX.JuMP.set_attribute(m, "P", 0)
+            seen = Any[]
+            see(mk) = push!(seen, (ESFEX.MOI.get(mk, S), ESFEX.MOI.get(mk, P)))
+            ends(st) = mk -> (see(mk); MOIU.mock_optimize!(mk, st))
+            ok(mk) = (see(mk); MOIU.mock_optimize!(mk, ESFEX.MOI.OPTIMAL,
+                                                   (ESFEX.MOI.FEASIBLE_POINT, [0.0])))
+            fallback = Dict{String, Any}("solver" => "simplex")
+            function solve(first, then; retry = nothing)
+                empty!(seen)
+                MOIU.set_mock_optimize!(mock, first, then...)
+                ESFEX.optimize_master!(m; retry = retry)
+                return termination_status(m)
+            end
+            @test ESFEX.undecided(m) == false
+            for st in (ESFEX.MOI.OTHER_ERROR, ESFEX.MOI.NUMERICAL_ERROR,
+                       ESFEX.MOI.INFEASIBLE_OR_UNBOUNDED)
+                # The method is ESFEX's: the fallback solves, and is set back
+                m.ext[:method_fallback] = fallback
+                @test solve(ends(st), (ok,)) == ESFEX.MOI.OPTIMAL
+                @test seen == [("ipm", 0), ("simplex", 0)]
+                @test ESFEX.JuMP.get_attribute(m, "solver") == "ipm"
+                @test value(x) == 0.0
+                # The method is the user's: its status stands
+                delete!(m.ext, :method_fallback)
+                @test solve(ends(st), (ok,)) == st
+                @test seen == [("ipm", 0)]
+            end
+            m.ext[:method_fallback] = fallback
+            # The warning names the status and the method that follows
+            MOIU.set_mock_optimize!(mock, ends(ESFEX.MOI.OTHER_ERROR), ok)
+            @test_logs((:warn, r"Master problem: the solve ended OTHER_ERROR.* without deciding the problem.*solving again with solver = simplex"),
+                       match_mode = :any, ESFEX.optimize_master!(m; retry = nothing))
+            # A solve that decided the problem, or stopped at a limit, stands
+            for st in (ESFEX.MOI.INFEASIBLE, ESFEX.MOI.DUAL_INFEASIBLE,
+                       ESFEX.MOI.TIME_LIMIT, ESFEX.MOI.ITERATION_LIMIT)
+                @test solve(ends(st), (ok,)) == st
+                @test seen == [("ipm", 0)]
+            end
+            @test solve(ok, ()) == ESFEX.MOI.OPTIMAL
+            @test seen == [("ipm", 0)]
+            # A fallback that decides nothing either leaves its own status
+            @test solve(ends(ESFEX.MOI.OTHER_ERROR), (ends(ESFEX.MOI.NUMERICAL_ERROR),)) ==
+                  ESFEX.MOI.NUMERICAL_ERROR
+            @test seen == [("ipm", 0), ("simplex", 0)]
+            @test ESFEX.JuMP.get_attribute(m, "solver") == "ipm"
+            # The solver's retry parameters come first and are set back
+            # before the fallback, which runs without them
+            @test solve(ends(ESFEX.MOI.NUMERICAL_ERROR), (ends(ESFEX.MOI.OTHER_ERROR), ok);
+                        retry = ["P" => 1]) == ESFEX.MOI.OPTIMAL
+            @test seen == [("ipm", 0), ("ipm", 1), ("simplex", 0)]
+            @test ESFEX.JuMP.get_attribute(m, "solver") == "ipm"
+            @test ESFEX.JuMP.get_attribute(m, "P") == 0
+            # A retry that solves the master leaves nothing to fall back from
+            @test solve(ends(ESFEX.MOI.NUMERICAL_ERROR), (ok,); retry = ["P" => 1]) ==
+                  ESFEX.MOI.OPTIMAL
+            @test seen == [("ipm", 0), ("ipm", 1)]
         end
 
         @testset "master: representative days chosen once for every year" begin
@@ -1694,6 +2319,342 @@ import Ipopt
             @test rc.objective < ri.objective - 0.5
         end
 
+        @testset "reservoir water balance follows the step length" begin
+            # The level is an energy (MWh-eq), the flows are rates (MW-eq): a
+            # step of 6 h moves the level by 6 × the flows. The balance had no
+            # step length, so on steps other than 1 h the reservoir gave or
+            # kept the water of one hour per step.
+            H, STEP = 4, 6
+            # Reservoir unit: 1000 MWh-eq, starts half full, turbine
+            # efficiency 0.8, inflow 30 MW-eq
+            mkres(name, evap, inflow_mw, downstream, delay; init = 0.5, rated = 100.0) =
+                GeneratorConfig(
+                    name, "Renewable", "Water", [rated], [0.0],
+                    [1.0], [1.0], [100.0], [100.0], [0.0], [0.0], [0.0],
+                    [0.0], [0.0], [0.0], [0.0], [0.0], ones(H, 1), true,
+                    [60.0], [0.0], [0.0], [0.0], 50.0, "AC",
+                    [1000.0], [init], [0.0], [1.0], fill(inflow_mw, H, 1),
+                    [0.8], [evap], [0.0], [1.0], true, [0.0], [0.0], [0.0],
+                    [0.0], downstream, delay,
+                )
+            gas = mkgen("Gas", "Non-renewable", "Gas", [200.0],
+                        [1.0], ones(H, 1); nb = 1, H = H)
+            bus = BusData(1, 1, 220.0, 50.0, "AC", "slack", "mixed", 1.0)
+            net = NetworkConfig(1, 1, [bus], [1], zeros(1, 1), zeros(1, 1),
+                                100.0, 0.4, 220.0, 0.5, 1, [0.0], [0.0],
+                                TransmissionLineData[], TransformerData[],
+                                ACDCConverterData[], FrequencyConverterData[], 0.1)
+            mkinput(gens; step = STEP) = PowerSystemInput(
+                name = "step", year = 2025, network = net, generators = gens,
+                batteries = BatteryConfig[], demand = reshape(fill(150.0, H), H, 1),
+                temporal = TemporalConfig(H, step, H, 0, H, H, 1, 1, 1),
+                mode = "economic_dispatch", solver_name = "highs", verbose = false)
+
+            # The water the day has: 24 h of inflow plus the 5 % the level
+            # may end below its start. The hydro unit is free, the gas is not,
+            # so all of it is turbined: energy = 0.8 × (30 × 24 + 0.05 × 500).
+            inp = mkinput([mkres("Hydro", 0.0, 30.0, "", 0), gas])
+            model, vars = create_power_system(inp)
+            optimize!(model)
+            @test string(termination_status(model)) == "OPTIMAL"
+            hydro_mwh = STEP * sum(value(vars.gen_output[1, 1, t]) for t in 1:H)
+            @test hydro_mwh ≈ 0.8 * (30.0 * 24 + 0.05 * 500.0) atol = 1e-4
+            # On hourly steps the same four steps are four hours of water
+            inp1 = mkinput([mkres("Hydro", 0.0, 30.0, "", 0), gas]; step = 1)
+            m1, v1 = create_power_system(inp1)
+            optimize!(m1)
+            @test sum(value(v1.gen_output[1, 1, t]) for t in 1:H) ≈
+                  0.8 * (30.0 * 4 + 0.05 * 500.0) atol = 1e-4
+
+            # Evaporation is a rate per hour: a step keeps (1 - rate)^6
+            inp = mkinput([mkres("Hydro", 0.01, 30.0, "", 0), gas])
+            model, vars = create_power_system(inp)
+            optimize!(model)
+            @test string(termination_status(model)) == "OPTIMAL"
+            for t in 1:H
+                lvl, nxt = value(vars.reservoir_level[1, 1, t]), value(vars.reservoir_level[1, 1, t+1])
+                out = value(vars.gen_output[1, 1, t]) / 0.8 + value(vars.reservoir_spillage[1, 1, t])
+                @test nxt ≈ lvl * 0.99^STEP + STEP * (30.0 - out) atol = 1e-6
+            end
+
+            # A cascade delay of 12 h is two steps of 6 h: what Up releases in
+            # step 1 reaches Down in step 3, 6 h of it per MW
+            up = mkres("Up", 0.0, 30.0, "Down", 12)
+            down = mkres("Down", 0.0, 0.0, "", 0; init = 0.0)
+            model, vars = create_power_system(mkinput([up, down, gas]))
+            row(t) = constraint_by_name(model, "res_dynamics_g2_b1_t$(t)")
+            @test normalized_coefficient(row(3), vars.gen_output[1, 1, 1]) ≈ -STEP / 0.8
+            @test normalized_coefficient(row(3), vars.reservoir_spillage[1, 1, 1]) ≈ -STEP
+            @test normalized_coefficient(row(2), vars.gen_output[1, 1, 1]) == 0.0
+            @test normalized_coefficient(row(4), vars.gen_output[1, 1, 2]) ≈ -STEP / 0.8
+        end
+
+        @testset "a rolling window ends at or above the mid-term schedule" begin
+            # Without a schedule a reservoir is cyclic within the window: its
+            # end level within soc_end_tolerance of its start level, so a
+            # reservoir that starts a window empty ends it empty. With the
+            # level the year's mid-term schedule has at the window's end
+            # (reservoir_level_end_min) that level is a soft minimum and the
+            # band goes.
+            H = 4
+            mkres(inflow_mw) = GeneratorConfig(
+                "Hydro", "Renewable", "Water", [100.0], [0.0],
+                [1.0], [1.0], [100.0], [100.0], [0.0], [0.0], [0.0],
+                [0.0], [0.0], [0.0], [0.0], [0.0], ones(H, 1), true,
+                [60.0], [0.0], [0.0], [0.0], 50.0, "AC",
+                [1000.0], [0.5], [0.0], [1.0], fill(inflow_mw, H, 1),
+                [1.0], [0.0], [0.0], [1.0], false, [0.0], [0.0], [0.0],
+                [0.0],
+            )
+            gas = mkgen("Gas", "Non-renewable", "Gas", [200.0],
+                        [1.0], ones(H, 1); nb = 1, H = H)
+            bus = BusData(1, 1, 220.0, 50.0, "AC", "slack", "mixed", 1.0)
+            net = NetworkConfig(1, 1, [bus], [1], zeros(1, 1), zeros(1, 1),
+                                100.0, 0.4, 220.0, 0.5, 1, [0.0], [0.0],
+                                TransmissionLineData[], TransformerData[],
+                                ACDCConverterData[], FrequencyConverterData[], 0.1)
+            mkinput(inflow_mw; kw...) = PowerSystemInput(;
+                name = "sched", year = 2025, network = net,
+                generators = [mkres(inflow_mw), gas],
+                batteries = BatteryConfig[], demand = reshape(fill(100.0, H), H, 1),
+                temporal = TemporalConfig(H, 1, H, 0, H, H, 1, 1, 1),
+                mode = "economic_dispatch", solver_name = "highs", verbose = false, kw...)
+            function solve(inp)
+                model, vars = create_power_system(inp)
+                optimize!(model)
+                @test string(termination_status(model)) == "OPTIMAL"
+                return model, vars, extract_solution(model, vars, inp)
+            end
+            end_level(vars) = value(vars.reservoir_level[1, 1, H+1])
+
+            # No schedule: the band around the start level (500 MWh-eq)
+            model, vars, _ = solve(mkinput(0.0))
+            @test constraint_by_name(model, "res_end_lower_g1_b1") !== nothing
+            @test constraint_by_name(model, "res_end_target_g1_b1") === nothing
+            @test end_level(vars) ≈ 475.0 atol = 1e-6
+
+            # The schedule lets the level fall to 300: the free hydro gives
+            # the 200 MWh between the start level and the schedule
+            model, vars, _ = solve(mkinput(0.0;
+                reservoir_level_end_min = Dict(1 => Dict(1 => 300.0))))
+            @test constraint_by_name(model, "res_end_lower_g1_b1") === nothing
+            @test constraint_by_name(model, "res_end_upper_g1_b1") === nothing
+            @test end_level(vars) ≈ 300.0 atol = 1e-6
+
+            # A window that starts empty refills when the schedule rises: of
+            # the 320 MWh-eq of inflow, 250 stay in the reservoir. The band
+            # kept an empty reservoir empty.
+            empty = Dict(1 => Dict(1 => 0.0))
+            model, vars, _ = solve(mkinput(80.0; reservoir_level_prev = empty,
+                reservoir_level_end_min = Dict(1 => Dict(1 => 250.0))))
+            @test end_level(vars) ≈ 250.0 atol = 1e-6
+            @test sum(value(vars.gen_output[1, 1, t]) for t in 1:H) ≈ 70.0 atol = 1e-6
+            # A schedule at zero asks for nothing: no row
+            model, vars, _ = solve(mkinput(80.0; reservoir_level_prev = empty,
+                reservoir_level_end_min = Dict(1 => Dict(1 => 0.0))))
+            @test constraint_by_name(model, "res_end_target_g1_b1") === nothing
+            @test end_level(vars) ≈ 0.0 atol = 1e-6
+
+            # A level the window cannot reach is not infeasible: the shortfall
+            # is priced at 10 % of the load-shedding price per MWh, as the
+            # batteries' year-end floor, and booked with the end-level
+            # penalties. Gas is cheaper than the shortfall, so the hydro
+            # unit keeps its water: 800 - 500 = 300 MWh-eq short.
+            model, vars, res = solve(mkinput(0.0;
+                reservoir_level_end_min = Dict(1 => Dict(1 => 800.0))))
+            short = variable_by_name(model, "res_end_short_g1_b1")
+            @test value(short) ≈ 300.0 atol = 1e-6
+            @test end_level(vars) ≈ 500.0 atol = 1e-6
+            @test res.cost_breakdown.soc_violation_cost ≈ 300.0 * 0.1 * 1.0e4 rtol = 1e-9
+            # Never above what the reservoir holds
+            model, vars, _ = solve(mkinput(0.0;
+                reservoir_level_end_min = Dict(1 => Dict(1 => 5000.0))))
+            @test normalized_rhs(constraint_by_name(model, "res_end_target_g1_b1")) ≈ 1000.0
+        end
+
+        @testset "reservoir variables exist only where a reservoir uses them" begin
+            # Gas and two reservoirs on one bus: "Spill" may spill and has no
+            # pump, "Pump" has a pump and may not spill. Only the reservoirs
+            # get a level, only Spill a spillage, only Pump a pumping variable,
+            # and no row pins an unused one to zero. The results stay dense.
+            H = 3
+            mkres(name, pump_cap, spill) = GeneratorConfig(
+                name, "Renewable", "Water", [50.0], [0.0],
+                [1.0], [1.0], [100.0], [100.0], [0.0], [0.0], [0.0],
+                [0.0], [0.0], [0.0], [0.0], [0.0], ones(H, 1), true,
+                [60.0], [0.0], [0.0], [0.0], 50.0, "AC",
+                [500.0], [0.5], [0.0], [1.0], fill(10.0, H, 1),
+                [1.0], [0.0], [pump_cap], [0.8], spill, [0.0], [0.0], [0.0],
+            )
+            gas = mkgen("Gas", "Non-renewable", "Gas", [200.0],
+                        [1.0], ones(H, 1); nb = 1, H = H)
+            bus = BusData(1, 1, 220.0, 50.0, "AC", "slack", "mixed", 1.0)
+            net = NetworkConfig(1, 1, [bus], [1], zeros(1, 1), zeros(1, 1),
+                                100.0, 0.4, 220.0, 0.5, 1, [0.0], [0.0],
+                                TransmissionLineData[], TransformerData[],
+                                ACDCConverterData[], FrequencyConverterData[], 0.1)
+            input = PowerSystemInput(
+                name = "resvars", year = 2025, network = net,
+                generators = [gas, mkres("Spill", 0.0, true), mkres("Pump", 20.0, false)],
+                batteries = BatteryConfig[], demand = reshape(fill(60.0, H), H, 1),
+                temporal = TemporalConfig(H, 1, H, 0, H, H, 1, 1, 1),
+                mode = "economic_dispatch", solver_name = "highs", verbose = false)
+            model, vars = create_power_system(input)
+            pairs_of(v) = sort(unique((k[1], k[2]) for k in keys(v.data)))
+            @test pairs_of(vars.reservoir_level) == [(2, 1), (3, 1)]
+            @test length(vars.reservoir_level) == 2 * (H + 1)
+            @test pairs_of(vars.reservoir_spillage) == [(2, 1)]
+            @test pairs_of(vars.reservoir_pump) == [(3, 1)]
+            rows = [name(c) for (F, S) in list_of_constraint_types(model)
+                    for c in all_constraints(model, F, S)]
+            @test !any(r -> startswith(r, "res_zero") || startswith(r, "res_no_"), rows)
+            optimize!(model)
+            @test string(termination_status(model)) == "OPTIMAL"
+            r = extract_solution(model, vars, input)
+            @test size(r.reservoir_level) == (3, 1, H + 1)
+            @test size(r.reservoir_spillage) == size(r.reservoir_pump) == (3, 1, H)
+            @test all(iszero, r.reservoir_level[1, :, :])
+            @test r.reservoir_level[2, 1, 1] ≈ 250.0 atol = 1e-6
+            @test all(iszero, r.reservoir_spillage[3, :, :])
+            @test all(iszero, r.reservoir_pump[2, :, :])
+
+            # Without any reservoir there are no reservoir variables at all.
+            thermal = PowerSystemInput(
+                name = "noresv", year = 2025, network = net, generators = [gas],
+                batteries = BatteryConfig[], demand = reshape(fill(60.0, H), H, 1),
+                temporal = TemporalConfig(H, 1, H, 0, H, H, 1, 1, 1),
+                mode = "economic_dispatch", solver_name = "highs", verbose = false)
+            _, vt = create_power_system(thermal)
+            @test vt.reservoir_level === vt.reservoir_spillage === vt.reservoir_pump === nothing
+        end
+
+        @testset "variables that can only be zero are not created" begin
+            # Node 1 has PV and gas, node 2 gas only. Only node 1 can curtail;
+            # only a node with a static or dynamic reserve requirement holds
+            # that reserve; CO2 is an expression of the output. No row pins an
+            # unused variable to zero, and the results stay dense.
+            H = 3
+            buses = [BusData(1, 1, 220.0, 50.0, "AC", "slack", "mixed", 1.0),
+                     BusData(2, 2, 220.0, 50.0, "AC", "PQ", "mixed", 1.0)]
+            line = TransmissionLineData("l1", 1, 2, 100.0, 0.1, 0.0, 0.0, 100.0, 220.0,
+                                        1, 50.0, "AC")
+            net2 = NetworkConfig(2, 2, buses, [1, 2], [0 100.0; 100.0 0], zeros(2, 2),
+                100.0, 0.4, 220.0, 0.6, 1, [0.0, 0.0], [0.0, 0.0],
+                [line], TransformerData[], ACDCConverterData[], FrequencyConverterData[], 0.1)
+            pv = mkgen("PV", "Renewable", "Sun", [80.0, 0.0], [0.0, 0.0],
+                       [1.0 0.0; 0.5 0.0; 0.0 0.0]; nb = 2, H = H)
+            gas = ESFEX.with_fields(mkgen("Gas", "Non-renewable", "Gas", [100.0, 100.0],
+                                          [1.0e-5, 2.0e-5], ones(H, 2); nb = 2, H = H);
+                                    reservable = true)
+            function zero_build(rd; ratio = 0.1, rs = Dict{Int, Float64}(),
+                                demand = fill(30.0, H, 2))
+                input = PowerSystemInput(
+                    name = "zeros", year = 2025, network = net2, generators = [pv, gas],
+                    batteries = BatteryConfig[], demand = demand,
+                    temporal = TemporalConfig(H, 1, H, 0, H, H, 1, 1, 1),
+                    reserve_static_default_ratio = ratio, reserve_static_requirement = rs,
+                    reserve_dynamic_requirement = rd,
+                    dynamic_reserve_contribution = 0.5, curtailment_cost = 1.0e-6,
+                    fuel_co2 = Dict("Gas" => 0.5),
+                    mode = "economic_dispatch", solver_name = "highs", verbose = false)
+                model, vars = create_power_system(input)
+                optimize!(model)
+                @test string(termination_status(model)) == "OPTIMAL"
+                return model, vars, extract_solution(model, vars, input)
+            end
+            model, vars, r = zero_build(Dict{Int, Float64}())
+            @test sort(unique(first.(keys(vars.curtailment.data)))) == [1]
+            @test isempty(vars.reserve_dynamic.data) && isempty(vars.reserve_dynamic_loss.data)
+            @test vars.co2_emissions isa Matrix{ESFEX.JuMP.AffExpr}
+            rows = [name(c) for (F, S) in list_of_constraint_types(model)
+                    for c in all_constraints(model, F, S)]
+            @test !any(r -> startswith(r, "reserve_dynamic_zero") ||
+                            startswith(r, "co2_emissions_def"), rows)
+            # One curtailment row per step of node 1, none for node 2
+            curt_rows = [c for (F, S) in list_of_constraint_types(model)
+                         if F <: AffExpr for c in all_constraints(model, F, S)
+                         if any(v -> startswith(name(v), "curtailment"),
+                                keys(constraint_object(c).func.terms))]
+            @test length(curt_rows) == H
+            @test size(r.curtailment) == (2, H)
+            @test all(iszero, r.curtailment[2, :])
+            @test sum(r.curtailment[1, :]) ≈
+                  sum(80.0 * pv.availability[t, 1] - r.gen_output[1, 1, t] for t in 1:H) atol = 1e-6
+            @test sum(r.co2_emissions) ≈ sum(ESFEX.co2_per_mwh(Dict("Gas" => 0.5), gas, b) *
+                                             r.gen_output[2, b, t] for b in 1:2, t in 1:H) rtol = 1e-6
+            @test sum(r.co2_emissions) > 0
+            # With a requirement at node 2 only, node 2 holds it
+            model, vars, r = zero_build(Dict(2 => 10.0))
+            @test sort(unique(first.(keys(vars.reserve_dynamic.data)))) == [2]
+            @test all(iszero, r.reserve_dynamic[1, :])
+            @test r.reserve_dynamic[2, :] ≈ fill(10.0, H) atol = 1e-6
+            @test isempty(unconstrained_variables(model))
+
+            # Static reserve: the default ratio gives a requirement where
+            # there is demand. Node 2 has none in the first step
+            row_names(m) = [name(c) for (F, S) in list_of_constraint_types(m)
+                            for c in all_constraints(m, F, S)]
+            base, _, _ = zero_build(Dict{Int, Float64}())
+            model, vars, r = zero_build(Dict{Int, Float64}();
+                                        demand = [30.0 0.0; 30.0 30.0; 30.0 30.0])
+            @test sort(collect(keys(vars.reserve_static.data))) ==
+                  [(1, 1), (1, 2), (1, 3), (2, 2), (2, 3)]
+            @test Set(keys(vars.reserve_static_loss.data)) == Set(keys(vars.reserve_static.data))
+            @test r.reserve_static ≈ [3.0 3.0 3.0; 0.0 3.0 3.0] atol = 1e-6
+            @test !("reserve_static_2_1" in row_names(model))
+            @test !("reserve_static_held_2_1" in row_names(model))
+            @test isempty(unconstrained_variables(model))
+            # A node's own requirement, without the ratio: that node only
+            model, vars, r = zero_build(Dict{Int, Float64}(); ratio = 0.0, rs = Dict(2 => 5.0))
+            @test sort(unique(first.(keys(vars.reserve_static.data)))) == [2]
+            @test r.reserve_static ≈ [0.0 0.0 0.0; 5.0 5.0 5.0] atol = 1e-6
+            # No requirement: no reserve variable and no reserve row, results
+            # of zeros, and the dispatch of the reserve that cost nothing
+            model, vars, r = zero_build(Dict{Int, Float64}(); ratio = 0.0)
+            @test isempty(vars.reserve_static.data) && isempty(vars.reserve_static_loss.data)
+            @test !any(v -> startswith(name(v), "reserve_"), all_variables(model))
+            @test !any(startswith("reserve_"), row_names(model))
+            @test isempty(unconstrained_variables(model))
+            @test size(r.reserve_static) == size(r.reserve_static_loss) == (2, H)
+            @test all(iszero, r.reserve_static) && all(iszero, r.reserve_static_loss)
+            @test r.cost_breakdown.reserve_static_cost == 0.0
+            @test objective_value(model) ≈ objective_value(base) rtol = 1e-9
+            # A dynamic requirement alone keeps the system's headroom row
+            model, vars, r = zero_build(Dict(2 => 10.0); ratio = 0.0)
+            @test isempty(vars.reserve_static.data)
+            @test "reserve_headroom_s1_t1" in row_names(model)
+            @test !any(startswith("reserve_static"), row_names(model))
+            @test r.reserve_dynamic[2, :] ≈ fill(10.0, H) atol = 1e-6
+            @test isempty(unconstrained_variables(model))
+
+            # A network without line data (its links come from the adjacency
+            # matrix) had a "transfer margin" slack per bus pair and step,
+            # priced and in no constraint. Not created: every variable of
+            # the model is in a constraint, and the link carries the flow.
+            net_adj = NetworkConfig(2, 2, buses, [1, 2], [0 100.0; 100.0 0], zeros(2, 2),
+                100.0, 0.4, 220.0, 0.6, 1, [0.0, 0.0], [0.0, 0.0],
+                TransmissionLineData[], TransformerData[], ACDCConverterData[],
+                FrequencyConverterData[], 0.1)
+            inp_adj = PowerSystemInput(
+                name = "adj", year = 2025, network = net_adj, generators = [pv, gas],
+                batteries = BatteryConfig[], demand = hcat(fill(0.0, H), fill(60.0, H)),
+                temporal = TemporalConfig(H, 1, H, 0, H, H, 1, 1, 1),
+                reserve_static_default_ratio = 0.1, curtailment_cost = 1.0e-6,
+                mode = "economic_dispatch", solver_name = "highs", verbose = false)
+            m_adj, v_adj = create_power_system(inp_adj)
+            @test !any(v -> occursin("transfer_margin", name(v)), all_variables(m_adj))
+            @test isempty(unconstrained_variables(m_adj))
+            @test !hasproperty(v_adj, :transfer_margin)
+            optimize!(m_adj)
+            r_adj = extract_solution(m_adj, v_adj, inp_adj)
+            @test string(termination_status(m_adj)) == "OPTIMAL"
+            # Node 1's cheaper gas (and its PV) serves node 2 over the link
+            @test sum(r_adj.gen_output[:, 1, :]) > 0
+            @test sum(r_adj.load_shed) ≈ 0.0 atol = 1e-6
+            @test !hasproperty(r_adj, :transfer_margin)
+            @test !hasproperty(r_adj.cost_breakdown, :transfer_margin_cost)
+        end
+
         @testset "head dependence limits power at low reservoir level" begin
             # A reservoir held at a low level (10% full) with ample inflow to
             # meet demand. With no head effect the turbine reaches nameplate
@@ -1931,6 +2892,79 @@ import Ipopt
             @test ESFEX.with_loss_model(t, 0, 100.0).pwl_losses === nothing
         end
 
+        @testset "loss segments placed by error tolerance" begin
+            # r p² with r = 1e-3 /MW (R = 0.1 p.u. on 100 MVA), 200 MW line:
+            # at 0.01 MW the first secant ends at 2√(0.01/1e-3) = 6.32 MW and
+            # each secant lies within the tolerance of the curve (equal widths)
+            # or within 10 % of it (widths growing with the flow)
+            r, fmax, tol = 1.0e-3, 200.0, 0.01
+            bp = ESFEX.loss_breakpoints(r, fmax, tol, 20)
+            @test bp[1] == 0.0 && bp[end] == fmax && issorted(bp)
+            @test bp[2] ≈ 2 * sqrt(tol / r)
+            @test bp[3] ≈ 2 * bp[2]                     # still at the absolute tolerance
+            curve(p) = r * p^2
+            for k in 1:length(bp) - 1
+                a, b = bp[k], bp[k + 1]
+                worst = r * (b - a)^2 / 4               # secant error at the middle
+                @test worst <= max(tol, 0.1 * curve((a + b) / 2)) * (1 + 1e-9) ||
+                      k == length(bp) - 1               # the last one stops at fmax
+            end
+            @test length(bp) - 1 == 7
+            # A line below the first breakpoint has one segment; the cap holds
+            @test ESFEX.loss_breakpoints(r, 5.0, tol, 20) == [0.0, 5.0]
+            capped = ESFEX.loss_breakpoints(r, fmax, tol, 3)
+            @test length(capped) == 4 && capped[end] == fmax
+
+            t = TransmissionDC(NetworkConfig(2, 2,
+                [BusData(1, 1, 220.0, 50.0, "AC", "slack", "mixed", 1.0),
+                 BusData(2, 2, 220.0, 50.0, "AC", "PQ", "load", 1.0)], [1, 2],
+                zeros(2, 2), zeros(2, 2), 100.0, 0.4, 220.0, 0.6, 1, [0.0, 0.0], [0.0, 0.0],
+                [TransmissionLineData("L12", 1, 2, 200.0, 0.2, 0.1, 0.0, 100.0, 220.0, 1, 50.0, "AC")],
+                TransformerData[], ACDCConverterData[], FrequencyConverterData[], 0.1))
+            pwl = ESFEX.with_loss_model(t, 20, 100.0; tolerance_mw = tol).pwl_losses
+            @test pwl.segment_widths[1] ≈ diff(bp)
+            @test issorted(pwl.slopes[1])
+            # Secants: exact at every breakpoint, the capacity included
+            @test sum(pwl.slopes[1] .* pwl.segment_widths[1]) ≈ curve(fmax)
+            @test pwl.num_segments == 7
+            # Without a tolerance: equal segments, as before (the master)
+            eq = ESFEX.with_loss_model(t, 3, 100.0).pwl_losses
+            @test eq.segment_widths[1] ≈ fill(fmax / 3, 3)
+
+            # 40 MW of load behind the line, the gas at the other end: the
+            # line loses r F² of its flow within 10 %
+            H = 2
+            gas = mkgen("Gas", "Non-renewable", "Gas", [300.0, 0.0], [3.0e-5, 0.0],
+                        ones(H, 2); nb = 2, H = H)
+            net = NetworkConfig(2, 2,
+                [BusData(1, 1, 220.0, 50.0, "AC", "slack", "mixed", 1.0),
+                 BusData(2, 2, 220.0, 50.0, "AC", "PQ", "load", 1.0)], [1, 2],
+                [0.0 200.0; 200.0 0.0], [0.0 100.0; 100.0 0.0],
+                100.0, 0.4, 220.0, 0.6, 1, [0.0, 0.0], [0.0, 0.0],
+                [TransmissionLineData("L12", 1, 2, 200.0, 0.2, 0.1, 0.0, 100.0, 220.0, 1, 50.0, "AC")],
+                TransformerData[], ACDCConverterData[], FrequencyConverterData[], 0.1)
+            function lost(tolerance, segments)
+                input = PowerSystemInput(
+                    name = "tol", year = 2025, network = net, generators = [gas],
+                    batteries = BatteryConfig[], demand = repeat([0.0 40.0], H, 1),
+                    temporal = TemporalConfig(H, 1, H, 0, H, H, 1, 1, 1),
+                    mode = "economic_dispatch", solver_name = "highs", verbose = false,
+                    pwl_loss_segments = segments, pwl_loss_tolerance_mw = tolerance)
+                model, vars = create_power_system(input)
+                optimize!(model)
+                @test string(termination_status(model)) == "OPTIMAL"
+                F = abs(value(vars.power_flow_by_line[1][1]))
+                return value(vars.line_losses[1][1]), F
+            end
+            loss, F = lost(tol, 20)
+            @test curve(F) - 1e-6 <= loss <= 1.1 * curve(F)
+            # Three equal segments of 66.7 MW: the first one's slope r·66.7
+            # loses r·66.7·F, 1.6 times r F² at about 41 MW
+            loss3, F3 = lost(0.0, 3)
+            @test loss3 ≈ r * (fmax / 3) * F3 rtol = 1e-6
+            @test loss3 > 1.5 * curve(F3)
+        end
+
         @testset "lines lose no more than the PWL loss of their flow" begin
             # 130 MW of PV at bus 1, 100 MW of load at bus 2, curtailment at
             # $20/MWh. The LP ran both flow directions (and the steep segments)
@@ -2085,6 +3119,26 @@ import Ipopt
             # barrier iterates and the solve ended NUMERICAL_ERROR (round 36)
             @test all(b -> !b.open_last &&
                            all(ESFEX.JuMP.has_upper_bound, vcat(b.dp, b.dn)), reg.blocks)
+            # With `pwl_loss_tolerance_mw` (what ESFEX passes), the master
+            # places its breakpoints by error tolerance, as the dispatch does
+            tinp = ESFEX.with_fields(inp; transmission_loss_segments = 20,
+                                     transmission_loss_tolerance_mw = 0.01)
+            tpwl = ESFEX.with_loss_model(ESFEX.TransmissionDC(net), 20, 100.0;
+                                         tolerance_mw = 0.01).pwl_losses
+            tm, _, _ = create_master_problem(tinp; use_representative_days = true)
+            tb = tm.ext[:pwl_loss_repair].blocks
+            @test length(tb) == 24
+            @test all(b -> b.widths ≈ tpwl.segment_widths[1], tb)
+            @test length(tpwl.segment_widths[1]) > 2
+            optimize!(tm)
+            @test string(termination_status(tm)) == "OPTIMAL"
+            r = tpwl.conductances[1] / 100.0
+            for b in tb
+                f = abs(value(b.pf))
+                exact = ESFEX.pwl_loss_value(b, f)
+                @test value(b.ploss) ≈ exact rtol = 0.02 atol = 1e-3
+                @test r * f^2 - 1e-9 <= exact <= 1.1 * r * f^2 + 0.01 + 1e-9
+            end
             w = ESFEX.with_loss_model(ESFEX.TransmissionDC(net), 2, 100.0).pwl_losses.segment_widths[1]
             xinp = ESFEX.with_fields(inp; network = ESFEX.with_fields(net;
                 transference_invest_max = [50.0, 50.0]))
@@ -2099,11 +3153,15 @@ import Ipopt
             @test string(termination_status(xm)) == "OPTIMAL"
             # So Benders' operating bound lets the system draw beyond its
             # load at most the line's loss at full flow in one direction
-            # (C28; it allowed both), on a line the master cannot expand
-            @test ESFEX.benders_power_sink(mv, inp) == [Inf]
+            # (C28; it allowed both), on a line the master cannot expand.
+            # A line without room to invest is one: it counted as
+            # expandable while it had an investment variable fixed at 0.
+            full = ESFEX.with_loss_model(ESFEX.TransmissionDC(net), 2, 100.0).pwl_losses
+            @test ESFEX.benders_power_sink(mv, inp) ≈
+                  [sum(full.slopes[1] .* full.segment_widths[1])]
+            @test ESFEX.benders_power_sink(xv, xinp) == [Inf]
             fixed = ESFEX.with_fields(inp; network = ESFEX.with_fields(net; connections = zeros(2, 2)))
             _, fv, _ = create_master_problem(fixed; use_representative_days = false)
-            full = ESFEX.with_loss_model(ESFEX.TransmissionDC(net), 2, 100.0).pwl_losses
             @test ESFEX.benders_power_sink(fv, fixed) ≈
                   [sum(full.slopes[1] .* full.segment_widths[1])]
         end
@@ -2115,7 +3173,7 @@ import Ipopt
             # in the direction that solve gave it (+ at zero flow), where the
             # repaired model leaves all three at zero flow, while the best
             # model with exact losses runs all three the other way: the
-            # repair ended at 0.084 against 0.08393 (P28: the same path
+            # repair ended at 84,000 $ against 83,930 $ (P28: the same path
             # dependence put 4.4 % between two Gurobi methods on Cuba's
             # master). The direction check releases them, all at once:
             # released one line at a time, they ended where they started.
@@ -2124,7 +3182,7 @@ import Ipopt
                 pvg = mkgen("PV", "Renewable", "Solar", [300.0, 100.0, 100.0], zeros(N),
                             ones(H, N); nb = N, H = H)
                 gas = mkgen("Gas", "Non-renewable", "Gas", [300.0, 300.0, 0.0],
-                            fill(3.0e-5, N), ones(H, N); nb = N, H = H)
+                            fill(30.0, N), ones(H, N); nb = N, H = H)
                 buses = [BusData(i, i, 220.0, 50.0, "AC", i == 1 ? "slack" : "PQ",
                                  "mixed", 1.0) for i in 1:N]
                 caps = [50.0, 50.0, 50.0]
@@ -2145,15 +3203,16 @@ import Ipopt
                     batteries = BatteryConfig[], demand = [50.0 0.0 0.0],
                     temporal = TemporalConfig(H, 1, H, 0, H, H, 1, 1, 1),
                     mode = "economic_dispatch", solver_name = "highs", verbose = false,
-                    pwl_loss_segments = segments, curtailment_cost = 2e-5)
+                    pwl_loss_segments = segments, curtailment_cost = 20.0)
                 return create_power_system(input)
             end
             # Off by default (it multiplies a large master's solve time):
-            # the held directions stay, at their 0.084
+            # the held directions stay, at their 84,000 $
             model, _ = triangle()
             optimize!(model)
             @test termination_status(model) == ESFEX.MOI.OPTIMAL
-            @test objective_value(model) > 0.08395
+            held = objective_value(model)
+            @test held > 83950.0
             @test loss_repair_bounds(model)["released"] == 0
             ESFEX.LOSS_REPAIR_DIRECTION_CHECK[] = true
             try
@@ -2183,7 +3242,7 @@ import Ipopt
                         (exact = min(exact, objective_value(em)))
                 end
                 @test obj ≈ exact rtol = 1e-7
-                @test exact < 0.08395      # the held directions cost 0.084
+                @test exact < 83950.0      # the held directions cost 84,000 $
 
                 # The bounds of the solve: the PWL solve (over-loss allowed, a
                 # relaxation) below, the repaired one above
@@ -2194,9 +3253,13 @@ import Ipopt
                 @test bounds["released"] >= 1
                 @test bounds["rounds"] >= 2
                 @test bounds["linearised"] == count(b -> b.dir != 0, reg.blocks)
-                # Re-solving starts again from the PWL model, to the same end
+                # Re-solving starts again from the PWL model (the same lower bound).
+                # From the basis the last round left, the solver can take another
+                # path (L44: the repair depends on it; a cleared HiGHS basis gives
+                # the first solve's end again): a settled round between the best
+                # one and the held directions, never above them.
                 optimize!(model)
-                @test objective_value(model) ≈ obj rtol = 1e-7
+                @test obj * (1 - 1e-7) <= objective_value(model) <= held * (1 + 1e-7)
                 @test loss_repair_bounds(model)["lower_bound"] ≈ bounds["lower_bound"]
                 # No loss model: nothing to repair, no bounds
                 model, _ = triangle(segments = 0)
@@ -2480,7 +3543,7 @@ import Ipopt
                                 [0.0], false, "AC", [0.0], [0.0], [0.0])
             function solve_floor(gas_mw; kw...)
                 gen = mkgen("GasCC", "Non-renewable", "Gas", [gas_mw],
-                            [3.0e-5], ones(H, 1); nb = 1, H = H)
+                            [30.0], ones(H, 1); nb = 1, H = H)
                 input = PowerSystemInput(;
                     name = "socfloor", year = 2025, network = net, generators = [gen],
                     batteries = [bat], demand = fill(50.0, H, 1),
@@ -2509,7 +3572,7 @@ import Ipopt
             # the total is the sum of the components
             cb = short.cost_breakdown
             short_mwh = 40.0 * 0.95 - short.bat_soc[1, 1, end]
-            @test cb.soc_violation_cost ≈ short_mwh * 0.1 * 0.01 rtol = 1e-6
+            @test cb.soc_violation_cost ≈ short_mwh * 0.1 * 1.0e4   # 0.1 × the default VOLL rtol = 1e-6
             @test sum(getfield(cb, f) for f in fieldnames(typeof(cb))
                       if f ∉ (:total, :pe_electrolyzer_cost, :v2g_compensation,
                                :operating_budget_excess)) ≈ cb.total rtol = 1e-9
@@ -2546,6 +3609,56 @@ import Ipopt
             @test start_soc(Dict(1 => Dict(1 => 12.0))) ≈ 12.0 atol = 1e-6
             @test start_soc(Dict(1 => Dict(1 => 50.0))) ≈ 40.0 * 0.98^10 atol = 1e-6
             @test start_soc(Dict{Int, Dict{Int, Float64}}()) ≈ 0.5 * 40.0 * 0.98^10 atol = 1e-6
+        end
+
+        @testset "maximum SOC is a firm limit" begin
+            # SOC <= soc_max · capacity with no slack (BAT-4b), as in the
+            # master: the start is clamped to soc_max, and the battery never
+            # stores above it, even when load is shed for want of energy.
+            H = 4
+            bus = BusData(1, 1, 220.0, 50.0, "AC", "slack", "mixed", 1.0)
+            net = NetworkConfig(1, 1, [bus], [1], zeros(1, 1), zeros(1, 1),
+                                100.0, 0.4, 220.0, 0.5, 1, [0.0], [0.0],
+                                TransmissionLineData[], TransformerData[],
+                                ACDCConverterData[], FrequencyConverterData[], 0.1)
+            mkbat(soc_min, soc_max, soc_init) = BatteryConfig("Li1", [40.0], [20.0], [20.0],
+                [0.95], [0.95], [soc_min], [soc_max], [soc_init], [0.0], [0.0], [0.0],
+                [30.0], [0.0], [0.0], 0.0, 100.0, [0.0],
+                [0.0], false, "AC", [0.0], [0.0], [0.0])
+            # 60 MW of gas for 10 MW and then 80 MW of load: the last two
+            # hours need 40 MWh more than the gas, more than the battery holds
+            gen = mkgen("GasCC", "Non-renewable", "Gas", [60.0],
+                        [3.0e-5], ones(H, 1); nb = 1, H = H)
+            function solve_soc(bat; prev = Dict{Int, Dict{Int, Float64}}())
+                input = PowerSystemInput(
+                    name = "socmax", year = 2025, base_year = 2025, network = net,
+                    generators = [gen], batteries = [bat],
+                    demand = reshape([10.0, 10.0, 80.0, 80.0], H, 1),
+                    temporal = TemporalConfig(H, 1, H, 0, H, H, 1, 1, 1),
+                    # No reserve: its shortfall costs as much as load shed
+                    # here, and held reserve would take battery power
+                    reserve_static_default_ratio = 0.0,
+                    cyclic_end_soc = false, battery_soc_prev = prev,
+                    mode = "economic_dispatch", solver_name = "highs", verbose = false)
+                model, vars = create_power_system(input)
+                optimize!(model)
+                @test string(termination_status(model)) == "OPTIMAL"
+                @test !any(startswith(name(v), "soc_viol") for v in all_variables(model))
+                return extract_solution(model, vars, input)
+            end
+            # soc_initial 0.9 above soc_max 0.8: starts at 0.8 × 40 = 32 MWh
+            # and stays at or below it; the energy short is shed
+            res = solve_soc(mkbat(0.0, 0.8, 0.9))
+            @test res.bat_soc[1, 1, 1] ≈ 32.0 atol = 1e-6
+            @test maximum(res.bat_soc[1, 1, :]) ≤ 32.0 + 1e-6
+            @test res.load_shed_total ≈ 40.0 - 32.0 * 0.95 atol = 1e-4
+            # The previous window's energy is clamped to soc_max too
+            res = solve_soc(mkbat(0.0, 0.8, 0.5); prev = Dict(1 => Dict(1 => 38.0)))
+            @test res.bat_soc[1, 1, 1] ≈ 32.0 atol = 1e-6
+            # soc_max below soc_min counts as soc_min (as in the master)
+            res = solve_soc(mkbat(0.5, 0.3, 0.5))
+            @test res.bat_soc[1, 1, 1] ≈ 20.0 atol = 1e-6
+            @test maximum(res.bat_soc[1, 1, :]) ≤ 20.0 + 1e-6
         end
 
         @testset "ramp rate is per hour, scaled to the time step" begin
@@ -2704,7 +3817,7 @@ import Ipopt
                 [cgen("A", 100.0, 2, 1.0e-5, fill(0.6, 2, 1); minp = 0.2, start = 1.0e-6)],
                 [30.0, 30.0]; rs = 40.0)
             @test units(res, 1) == [2, 2]
-            @test value.(vars.reserve_static_loss[1, :]) ≈ [10.0, 10.0] atol = 1e-6
+            @test ESFEX.node_hour_values(vars.reserve_static_loss, 1, 2)[1, :] ≈ [10.0, 10.0] atol = 1e-6
             # Prices are recovered on the LP copy with the integer units fixed
             prices = ESFEX.recover_uc_duals_via_copy(model, vars, input)
             @test prices !== nothing && all(isfinite, prices)
@@ -2774,8 +3887,69 @@ import Ipopt
                 # Curtailment is PV's only: a biomass unit below its
                 # availability spills nothing
                 pv_spill = [50.0 * pv.availability[t, 1] - res.gen_output[1, 1, t] for t in 1:H]
-                @test value.(vars.curtailment[1, :]) ≈ pv_spill atol = 1e-6
+                @test ESFEX.node_hour_values(vars.curtailment, 1, H)[1, :] ≈ pv_spill atol = 1e-6
             end
+        end
+
+        @testset "reservoir hydro is dispatchable with no on/off decision" begin
+            # 40 MW of hydro with 5 MW of inflow and a 10 MWh reservoir, half
+            # full: it never has the water for its 50 % minimum (20 MW). As a
+            # committed unit it could only stay off and spill its 20 MWh
+            # (a status that costs nothing was also a tie the branch and
+            # bound did not close: 590 s instead of 6 s for the Dominican
+            # Republic). It has no status: it generates what its water
+            # gives and holds reserve as a unit that is online.
+            @test !ESFEX.is_committed(ESFEX.with_fields(
+                mkgen("U", "Renewable", "Water", [10.0], [0.0], ones(1, 1); nb = 1, H = 1);
+                reservoir_capacity = [100.0]), 1)
+            @test ESFEX.is_committed(
+                mkgen("U", "Renewable", "Biomass", [10.0], [0.0], ones(1, 1); nb = 1, H = 1), 1)
+            bus = BusData(1, 1, 220.0, 50.0, "AC", "slack", "mixed", 1.0)
+            net = NetworkConfig(1, 1, [bus], [1], zeros(1, 1), zeros(1, 1),
+                                100.0, 0.4, 220.0, 0.5, 1, [0.0], [0.0],
+                                TransmissionLineData[], TransformerData[],
+                                ACDCConverterData[], FrequencyConverterData[], 0.1)
+            H = 4
+            hydro = ESFEX.with_fields(
+                mkgen("Hydro", "Renewable", "Water", [40.0], [0.0], ones(H, 1); nb = 1, H = H);
+                min_power = [0.5], start_up_cost = [1.0], reservable = true,
+                reservoir_capacity = [10.0], reservoir_initial_level = [0.5],
+                reservoir_min_level = [0.0], reservoir_max_level = [1.0],
+                reservoir_inflow = fill(5.0, H, 1), reservoir_turbine_efficiency = [1.0],
+                reservoir_evaporation_rate = [0.0], reservoir_pump_capacity = [0.0],
+                reservoir_pump_efficiency = [1.0], reservoir_spillage_allowed = true)
+            gas = ESFEX.with_fields(
+                mkgen("Gas", "Non-renewable", "Gas", [100.0], [5.0e-5], ones(H, 1);
+                      nb = 1, H = H);
+                min_power = [0.0], start_up_cost = [0.0], reservable = false)
+            input = PowerSystemInput(
+                name = "hydro", year = 2025, network = net, generators = [hydro, gas],
+                batteries = BatteryConfig[], demand = fill(30.0, H, 1),
+                temporal = TemporalConfig(H, 1, H, 0, H, H, 1, 1, 1),
+                reserve_static_requirement = Dict(1 => 10.0),
+                reserve_static_default_ratio = 0.0, loss_of_reserve_static = 1.0,
+                loss_of_load_penalty = 100.0, curtailment_cost = 1.0e-6,
+                mode = "unit_commitment", solver_name = "highs", verbose = false)
+            model, vars = create_power_system(input)
+            optimize!(model)
+            @test string(termination_status(model)) == "OPTIMAL"
+            res = extract_solution(model, vars, input)
+            # Only gas has a status and start-ups
+            @test count(v -> startswith(name(v), "gen_status"), all_variables(model)) == H
+            @test count(v -> startswith(name(v), "gen_startup"), all_variables(model)) == H
+            @test all(iszero, res.gen_status[1, 1, :]) && all(iszero, res.gen_startup[1, 1, :])
+            # All its water is generated, below the minimum of a committed
+            # unit: the 20 MWh of inflow and the 5 % the level may end below
+            # its start (soc_end_tolerance, 0.25 MWh)
+            out = res.gen_output[1, 1, :]
+            @test sum(out) ≈ 20.0 + 5.0 * input.soc_end_tolerance atol = 1e-6
+            @test input.soc_end_tolerance < 0.5
+            @test maximum(out) < 20.0 - 1e-6
+            @test sum(value.(vars.reservoir_spillage[1, 1, :])) ≈ 0.0 atol = 1e-6
+            # Its headroom covers the reserve (gas is not reservable), and
+            # its start-up cost is never paid
+            @test sum(value.(vars.reserve_static_loss)) ≈ 0.0 atol = 1e-6
+            @test res.cost_breakdown.startup_cost ≈ 0.0 atol = 1e-9
         end
 
         @testset "min up/down times are hours, not steps" begin
@@ -2875,9 +4049,9 @@ import Ipopt
         end
 
         @testset "transmission corridor charged once, at its dearer end" begin
-            # Both directions of a corridor are held equal; each used to be
-            # charged its own end's cost, so a MW of line cost c_i + c_j.
-            inv = Dict((1, 2) => :a, (2, 1) => :b, (3, 1) => :zone, (2, 3) => :c)
+            # A corridor has one variable; each of its two directions used
+            # to be charged its own end's cost, so a MW of line cost c_i + c_j.
+            inv = Dict((1, 2) => :a, (1, 3) => :zone, (2, 3) => :c)
             costs = [0.0, 80.0, 30.0]   # bus 1 left at 0 (not set)
             terms = Dict(ESFEX.corridor_cost_terms(inv, costs))
             @test terms == Dict(:a => 80.0, :zone => 30.0, :c => 80.0)
@@ -2917,8 +4091,9 @@ import Ipopt
                 optimize!(model)
                 @test string(termination_status(model)) == "OPTIMAL"
                 gen = [sum(value(vars.gen_output[g, 1, t]) for t in 1:H) / H for g in 1:length(gens)]
-                short = sum(value.(vars.reserve_static_loss) .+ value.(vars.reserve_dynamic_loss)) / H
-                return gen, short, value.(vars.reserve_dynamic[1, :])
+                dyn(A) = ESFEX.node_hour_values(A, 1, H)
+                short = sum(dyn(vars.reserve_static_loss) .+ dyn(vars.reserve_dynamic_loss)) / H
+                return gen, short, dyn(vars.reserve_dynamic)[1, :]
             end
             cheap(cap) = rgen("A", cap, 1.0e-5)
             dear(cap; kw...) = rgen("B", cap, 1.0e-4; kw...)
@@ -3141,6 +4316,125 @@ import Ipopt
             @test sum(res.load_shed[:, 2]) ≈ 0.0 atol = 0.01
         end
 
+        @testset "Kirchhoff's voltage law on cycles" begin
+            # The DC flow used to tie every branch's flow to the voltage
+            # angles of its two buses (pf = B (θ_i - θ_j), B up to 1e5 MW/rad
+            # beside a 1): rows that made HiGHS's interior point stall or not
+            # according to the scale of the costs. It is written on cycles,
+            # as PyPSA's, and the angles are computed from the flows.
+            lines = [(1, 2), (2, 3), (1, 3), (3, 4), (1, 2)]
+            cyc = ESFEX.kvl_cycle_basis(4, lines, trues(5))
+            @test length(cyc) == 5 - 4 + 1             # branches - buses + islands
+            # Any potential drops to zero around a cycle
+            θ0 = [0.3, -0.2, 0.7, 1.1]
+            drop(ℓ) = θ0[lines[ℓ][1]] - θ0[lines[ℓ][2]]
+            @test all(abs(sum(s * drop(ℓ) for (ℓ, s) in c)) < 1e-12 for c in cyc)
+            C = zeros(5, length(cyc))
+            for (k, c) in enumerate(cyc), (ℓ, s) in c
+                C[ℓ, k] = s
+            end
+            @test ESFEX.rank(C) == length(cyc)         # independent
+            # Two branches between the same buses are a cycle of the two
+            @test any(c -> sort(first.(c)) == [1, 5], cyc)
+            # A branch out of service is in no cycle (the triangle is open)
+            open3 = ESFEX.kvl_cycle_basis(4, lines, Bool[1, 1, 0, 1, 1])
+            @test length(open3) == 1 && all(ℓ != 3 for c in open3 for (ℓ, _) in c)
+            @test isempty(ESFEX.kvl_cycle_basis(4, [(1, 2), (3, 4)], trues(2)))
+
+            # Angles from flows: 0 at the slack bus in its island and at the
+            # lowest bus of any other
+            net = ESFEX.DCAngleNetwork([(1, 2), (3, 4)], [1000.0, 500.0], 2, [trues(2)], [1])
+            @test ESFEX.dc_voltage_angles(net, [[10.0], [5.0]], 4)[:, 1] ≈ [0.01, 0.0, 0.0, -0.01]
+
+            # Four buses: a triangle 1-2-3 with two branches between 1 and 2,
+            # and bus 4 behind bus 3. Cheap unit at bus 1, dear unit at bus 3,
+            # 90 MW of load at bus 3 and 20 MW at bus 4. Reactances 0.1 p.u.
+            # (0.2 for L34 and L12b), S_base 100 MVA.
+            H = 3
+            gen = mkgen("Gas", "Non-renewable", "Gas", [300.0, 0.0, 300.0, 0.0],
+                        [10.0, 0.0, 100.0, 0.0], ones(H, 4); nb = 4, H = H)
+            buses = [BusData(i, i, 220.0, 50.0, "AC", i == 1 ? "slack" : "PQ", "mixed", 1.0)
+                     for i in 1:4]
+            spec = [("L12", 1, 2, 100.0, 0.1), ("L23", 2, 3, 100.0, 0.1),
+                    ("L13", 1, 3, 40.0, 0.1), ("L34", 3, 4, 100.0, 0.2),
+                    ("L12b", 1, 2, 100.0, 0.2)]
+            tl = [TransmissionLineData(id, i, j, cap, x, 0.0, 0.0, 100.0, 220.0, 1, 50.0, "AC")
+                  for (id, i, j, cap, x) in spec]
+            conn = zeros(4, 4)
+            for (_, i, j, cap, _) in spec
+                conn[i, j] = conn[j, i] = cap
+            end
+            net4 = NetworkConfig(4, 4, buses, collect(1:4), conn, conn, 100.0, 0.4, 220.0, 0.6,
+                                 1, zeros(4), zeros(4), tl, TransformerData[],
+                                 ACDCConverterData[], FrequencyConverterData[], 0.1)
+            # L13 is out of service in step 2, L34 in step 3
+            input = PowerSystemInput(
+                name = "mesh", year = 2025, network = net4, generators = [gen],
+                batteries = BatteryConfig[], demand = repeat([0.0 0.0 90.0 20.0], H),
+                temporal = TemporalConfig(H, 1, H, 0, H, H, 1, 1, 1),
+                outage_masks = Dict{String, Any}("line" => Dict("L13" => [1.0, 0.0, 1.0],
+                                                                "L34" => [1.0, 1.0, 0.0])),
+                pwl_loss_segments = 0, mode = "economic_dispatch", verbose = false)
+            model, vars = create_power_system(input)
+            @test !any(v -> occursin("angle", name(v)), all_variables(model))
+            kvl = [c for c in all_constraints(model, AffExpr, ESFEX.MOI.EqualTo{Float64})
+                   if startswith(name(c), "kvl_")]
+            @test length(kvl) == 2 + 1 + 2      # cycles of each step's branches in service
+            ESFEX.set_silent(model)
+            optimize!(model)
+            @test string(termination_status(model)) == "OPTIMAL"
+            res = extract_solution(model, vars, input)
+            f = res.power_flow_by_line
+            flows(t) = [f[ℓ][t] for ℓ in 1:5]
+            # Step 1: L13 (40 MW) takes 62.5 % of what bus 1 sends, so bus 1
+            # sends 64 MW; the 24 MW through bus 2 split 2:1 on its two branches
+            @test flows(1) ≈ [16.0, 24.0, 40.0, 20.0, 8.0] atol = 1e-6
+            # Step 2: L13 is open, and the path through bus 2 is free to carry
+            # the 100 MW of L23 (its angle row at zero flow, θ1 = θ3, left
+            # nothing on that path)
+            @test flows(2) ≈ [200 / 3, 100.0, 0.0, 20.0, 100 / 3] atol = 1e-6
+            # Step 3: L34 is open, bus 4 is an island and sheds its 20 MW
+            @test flows(3) ≈ [16.0, 24.0, 40.0, 0.0, 8.0] atol = 1e-6
+            @test res.load_shed[:, 3] ≈ [0.0, 0.0, 0.0, 20.0] atol = 1e-6
+            @test sum(res.load_shed[:, 1:2]) ≈ 0.0 atol = 1e-6
+            # The angles: 0 at the slack bus, and every branch in service
+            # carries B (θ_i - θ_j)
+            θ = res.voltage_angle
+            @test θ[:, 1] ≈ [0.0, -0.016, -0.04, -0.08] atol = 1e-9
+            @test θ[:, 2] ≈ [0.0, -1 / 15, -1 / 6, -1 / 6 - 0.04] atol = 1e-9
+            @test θ[:, 3] ≈ [0.0, -0.016, -0.04, 0.0] atol = 1e-9
+            out = Dict(2 => 3, 3 => 4)          # step => the branch out of service
+            for t in 1:H, (ℓ, (id, i, j, _, x)) in enumerate(spec)
+                get(out, t, 0) == ℓ && continue
+                @test f[ℓ][t] ≈ 100.0 / x * (θ[i, t] - θ[j, t]) atol = 1e-6
+            end
+
+            # Two 60 MW circuits between the unit and 50 MW of load, one out
+            # of service in step 1: the other carries the load (it carried
+            # nothing, and the 50 MW were shed)
+            gen2 = mkgen("Gas", "Non-renewable", "Gas", [200.0, 0.0], [10.0, 10.0],
+                         ones(2, 2); nb = 2, H = 2)
+            pair = [TransmissionLineData(id, 1, 2, 60.0, 0.1, 0.0, 0.0, 100.0, 220.0, 1, 50.0, "AC")
+                    for id in ("La", "Lb")]
+            net2 = NetworkConfig(2, 2, buses[1:2], [1, 2], [0.0 120.0; 120.0 0.0],
+                                 [0.0 100.0; 100.0 0.0], 100.0, 0.4, 220.0, 0.6, 1,
+                                 [0.0, 0.0], [0.0, 0.0], pair, TransformerData[],
+                                 ACDCConverterData[], FrequencyConverterData[], 0.1)
+            input = PowerSystemInput(
+                name = "pair", year = 2025, network = net2, generators = [gen2],
+                batteries = BatteryConfig[], demand = [0.0 50.0; 0.0 50.0],
+                temporal = TemporalConfig(2, 1, 2, 0, 2, 2, 1, 1, 1),
+                outage_masks = Dict{String, Any}("line" => Dict("La" => [0.0, 1.0])),
+                pwl_loss_segments = 0, mode = "economic_dispatch", verbose = false)
+            model, vars = create_power_system(input)
+            ESFEX.set_silent(model)
+            optimize!(model)
+            res = extract_solution(model, vars, input)
+            @test sum(res.load_shed) ≈ 0.0 atol = 1e-6
+            @test res.power_flow_by_line[2] ≈ [50.0, 25.0] atol = 1e-6
+            @test res.power_flow_by_line[1] ≈ [0.0, 25.0] atol = 1e-6
+        end
+
         @testset "transmission N-1 sees every parallel line" begin
             # Two identical 60 MW circuits carry 100 MW. N-1 limits used to read
             # only the first circuit of a bus pair (against the pair's total
@@ -3322,9 +4616,9 @@ import Ipopt
             # without changing the dispatch.
             function peak_mwh(delay; overlap = 0)
                 H = 4
-                cheap = mkgen("Base", "Non-renewable", "Gas", [80.0], [1.0e-5],
+                cheap = mkgen("Base", "Non-renewable", "Gas", [80.0], [10.0],
                               ones(H, 1); nb = 1, H = H)
-                peak = mkgen("Peak", "Non-renewable", "Diesel", [100.0], [1.0e-3],
+                peak = mkgen("Peak", "Non-renewable", "Diesel", [100.0], [1000.0],
                              ones(H, 1); nb = 1, H = H)
                 bus = BusData(1, 1, 220.0, 50.0, "AC", "slack", "mixed", 1.0)
                 net = NetworkConfig(1, 1, [bus], [1], zeros(1, 1), zeros(1, 1),
@@ -3358,9 +4652,9 @@ import Ipopt
 
             # Same through the DC network balance: generation at bus 1, load at bus 2
             H = 4; N = 2
-            cheap = mkgen("Base", "Non-renewable", "Gas", [80.0, 0.0], [1.0e-5, 1.0e-5],
+            cheap = mkgen("Base", "Non-renewable", "Gas", [80.0, 0.0], [10.0, 10.0],
                           ones(H, N); nb = N, H = H)
-            peak = mkgen("Peak", "Non-renewable", "Diesel", [0.0, 100.0], [1.0e-3, 1.0e-3],
+            peak = mkgen("Peak", "Non-renewable", "Diesel", [0.0, 100.0], [1000.0, 1000.0],
                          ones(H, N); nb = N, H = H)
             buses = [BusData(1, 1, 220.0, 50.0, "AC", "slack", "mixed", 1.0),
                      BusData(2, 2, 220.0, 50.0, "AC", "PQ", "load", 1.0)]
@@ -3484,7 +4778,8 @@ import Ipopt
                 terms = ESFEX.get_primary_energy_objective_terms(vars, inp, temporal, prices)
                 ESFEX.@objective(m, Min, sum(values(terms)))
                 optimize!(m)
-                short = value.(vars.ne_demand_shortfall_periodic[("Gas", "Industrial")])
+                short = ESFEX.node_hour_values(
+                    vars.ne_demand_shortfall_periodic[("Gas", "Industrial")], 2, 3)
                 return [sum(short[:, p]) for p in 1:3],
                        sum(value.(vars.fuel_loss_of_supply_hourly["Gas"]))
             end
@@ -3495,6 +4790,83 @@ import Ipopt
             short, loss = solve_route(1.0)
             @test short ≈ [10.0, 0.0, 0.0] atol = 1e-6
             @test loss ≈ 0.0 atol = 1e-6
+        end
+
+        # Names of the variables of `m` that are in no constraint
+        function rowless(m)
+            used = Set{VariableRef}()
+            for (F, S) in list_of_constraint_types(m)
+                F == VariableRef && continue
+                for c in all_constraints(m, F, S)
+                    f = constraint_object(c).func
+                    f isa AffExpr && union!(used, keys(f.terms))
+                end
+            end
+            return [name(v) for v in all_variables(m) if !(v in used)]
+        end
+
+        @testset "primary energy: a variable only where it can be non-zero" begin
+            # Gas: industry demands 10/day at node 2 and the one route carries
+            # it. Hydrogen: no demand, no route. Every fuel used to get a flow
+            # on every route, and every sector a consumption and a shortfall
+            # of every fuel at every node: the shortfall priced and in no
+            # row, the consumption without an upper limit.
+            gasf = FuelConfig("Gas", 1.0, 0.0, 10.0, 0.0, [87600.0, 0.0], [100.0, 0.0],
+                              [0.0, 0.0], 0.0, [0.0, 0.0], 0.0, 0.0, 0.0)
+            h2 = FuelConfig("Hydrogen", 1.0, 0.0, 33.3, 0.0, [0.0, 0.0], [0.0, 0.0],
+                            [0.0, 0.0], 0.0, [0.0, 0.0], 0.0, 0.0, 0.0)
+            route = TransportRoute("r", 1, 2, 100.0,
+                Dict("Gas" => FuelRouteParams(50.0, 0.0, 0.0)))
+            ne = NonElectricDemandConfig("Industrial", "Gas", [0.0, 3650.0], 0.0, ones(12))
+            inp = PrimaryEnergyInput(2025, 2025, 2, 72, [gasf, h2],
+                Dict{String, FuelInfrastructureConfig}(), [ne], [route],
+                Dict{Int, Tuple{String, Float64, Float64, Float64}}(), 24, 72, 0.05,
+                1000.0, "economic_dispatch", Dict{String, Any}(), nothing,
+                Dict{Int, Vector{Float64}}(), 300.0, 1, 0)
+            m = ESFEX.solver_model(create_optimizer(solver_name = "highs"))
+            ESFEX.set_silent(m)
+            vars, temporal, prices = ESFEX.create_primary_energy_model(m, inp)
+            names = name.(all_variables(m))
+            n_of(prefix) = count(startswith(prefix), names)
+            @test n_of("pp_ne_Gas_Industrial[2,") == 3          # node 2, three days
+            @test n_of("pp_ne_Gas_Industrial") == 3
+            @test n_of("pp_ne_short_Gas_Industrial[2,") == 3
+            @test n_of("pp_ne_short_Gas_Industrial") == 3
+            @test n_of("hr_ne_Gas_Industrial[2,") == 72
+            @test n_of("hr_ne_Gas_Industrial") == 72
+            @test n_of("pp_transport_Gas[1,") == 3
+            @test !any(n -> occursin("Hydrogen_Industrial", n) ||
+                            startswith(n, "pp_transport_Hydrogen"), names)
+            @test !haskey(vars.fuel_transport_periodic, "Hydrogen")
+            @test !haskey(vars.ne_demand_shortfall_periodic, ("Hydrogen", "Industrial"))
+            @test isempty(rowless(m))
+            # No variable or row for the CO2 of the non-electric use: nothing
+            # read them (cost, CO2 budget or results)
+            @test !any(occursin("emissions"), names)
+            @test !any(c -> occursin("emissions", name(c)),
+                       all_constraints(m; include_variable_in_set_constraints = false))
+            @test !hasfield(ESFEX.PrimaryEnergyVariables, :primary_sector_emissions_hourly)
+
+            terms = ESFEX.get_primary_energy_objective_terms(vars, inp, temporal, prices)
+            ESFEX.@objective(m, Min, sum(values(terms)))
+            optimize!(m)
+            @test string(termination_status(m)) == "OPTIMAL"
+            @test sum(value.(vars.non_electric_consumption_periodic[("Gas", "Industrial")])) ≈
+                  30.0 rtol = 1e-6
+            @test sum(value.(vars.ne_demand_shortfall_periodic[("Gas", "Industrial")])) ≈
+                  0.0 atol = 1e-6
+            # The results keep every route and node
+            res = ESFEX.extract_primary_energy_solution(m, vars, inp, temporal;
+                                                        adjusted_prices = prices)
+            @test size(res.transport_flows["Gas"]) == (1, 3)
+            @test sum(res.transport_flows["Gas"]) ≈ 30.0 rtol = 1e-6
+            @test res.transport_flows["Hydrogen"] == zeros(1, 3)
+            hourly = ESFEX.extract_hourly_results(vars, inp, temporal)
+            ne_h = hourly["non_electric_consumption_hourly"]["Gas"]["Industrial"]
+            @test size(ne_h) == (2, 72)
+            @test sum(ne_h[1, :]) == 0.0
+            @test sum(ne_h[2, :]) ≈ 30.0 rtol = 1e-6
+            @test !haskey(hourly["non_electric_consumption_hourly"], "Hydrogen")
         end
 
         @testset "primary energy: development windows end with tanks 10 % full" begin
@@ -3642,6 +5014,120 @@ import Ipopt
             end
             @test short_day1[1] ≈ 10.0 atol = 1e-6       # nothing on the way yet
             @test short_day1[2:end] ≈ zeros(3) atol = 1e-6
+        end
+
+        @testset "primary energy: each fuel only at the nodes it reaches" begin
+            # Node 1 has the unit and the supply, node 2 a non-electric demand
+            # served by a route from node 1, node 3 only a supply: the fuel can
+            # be neither stored, shipped nor used there. With the units' nodes
+            # given, node 3's variables, and the levels of the nodes without a
+            # tank, are the one stand-in fixed at 0, and the optimum is the same.
+            H = 4
+            function solve_pe(generator_nodes)
+                gen = mkgen("GasCC", "Non-renewable", "Gas", [100.0], [0.0],
+                            ones(H, 1); nb = 1, H = H)
+                bus = BusData(1, 1, 220.0, 50.0, "AC", "slack", "mixed", 1.0)
+                net = NetworkConfig(1, 1, [bus], [1], zeros(1, 1), zeros(1, 1),
+                                    100.0, 0.4, 220.0, 0.5, 1, [0.0], [0.0],
+                                    TransmissionLineData[], TransformerData[],
+                                    ACDCConverterData[], FrequencyConverterData[], 0.1)
+                input = PowerSystemInput(
+                    name = "pe", year = 2025, network = net, generators = [gen],
+                    batteries = BatteryConfig[], demand = fill(50.0, H, 1),
+                    temporal = TemporalConfig(H, 1, H, 0, H, H, 1, 1, 1),
+                    loss_of_load_penalty = 1.0e6,
+                    mode = "economic_dispatch", solver_name = "highs", verbose = false)
+                model, vars = create_power_system(input)
+                # Each tank starts half full, as the runner sets it, but
+                # there is none: a share of no tank is no level
+                fuel = FuelConfig("Gas", 10.0, 0.0, 10.0, 0.0, [87600.0, 0.0, 87600.0],
+                                  [0.0, 0.0, 0.0], [0.5, 0.5, 0.5], 0.0, [0.0, 0.0, 0.0],
+                                  0.0, 0.0, 0.0)
+                route = TransportRoute("r", 1, 2, 100.0,
+                    Dict("Gas" => FuelRouteParams(50.0, 0.0, 0.0)))
+                ne = NonElectricDemandConfig("Industrial", "Gas", [0.0, 3650.0, 0.0], 0.0, ones(12))
+                pe_in = PrimaryEnergyInput(2025, 2025, 3, H, [fuel],
+                    Dict{String, FuelInfrastructureConfig}(), [ne], [route],
+                    Dict(1 => ("Gas", 5.0, 10.0, 0.5)), 24, H, 0.05, 1000.0,
+                    "economic_dispatch", Dict{String, Any}(), nothing,
+                    Dict(1 => [100.0, 0.0, 0.0]), 300.0, 1, 0)
+                gn = generator_nodes === :from_model ?
+                     ESFEX.pe_generator_nodes(vars, input.network.bus_to_node) : generator_nodes
+                pe_vars, temporal, prices = ESFEX.create_primary_energy_model(model, pe_in;
+                    generator_nodes = gn)
+                ESFEX.couple_primary_energy_to_power_system!(model, pe_vars, vars, pe_in;
+                    bus_to_node = input.network.bus_to_node, generators = input.generators)
+                terms = ESFEX.get_primary_energy_objective_terms(pe_vars, pe_in, temporal, prices)
+                ESFEX.@objective(model, Min, objective_function(model) + sum(values(terms)))
+                optimize!(model)
+                @test string(termination_status(model)) == "OPTIMAL"
+                return objective_value(model), length(all_variables(model)), pe_vars, pe_in, temporal
+            end
+            obj_all, nvar_all, all_vars, _, _ = solve_pe(nothing)
+            obj, nvar, pv, pe_in, temporal = solve_pe(:from_model)
+            @test all_vars.unused === nothing
+            @test pv.nodes.reach["Gas"] == [true, true, false]
+            @test pv.nodes.uses["Gas"] == [true, true, false]   # the unit, the demand
+            @test pv.nodes.holds["Gas"] == [false, false, false]  # no tank anywhere
+            @test pv.fuel_storage_level_hourly["Gas"][1, 1] === pv.unused
+            @test pv.fuel_loss_of_supply_hourly["Gas"][3, 1] === pv.unused
+            @test pv.fuel_loss_of_supply_hourly["Gas"][2, 1] !== pv.unused
+            @test pv.fuel_for_power_hourly[1][2, 1] === pv.unused    # the unit is at node 1
+            @test nvar < nvar_all
+            @test obj ≈ obj_all rtol = 1e-9
+            # 200 MWh at 5 MWh per unit: node 1 buys 40 units for the unit
+            # (plus what it ships to node 2), none missing
+            @test sum(value.(pv.fuel_supply_periodic["Gas"][1, :])) ≥ 40.0 - 1e-6
+            @test sum(value.(pv.fuel_loss_of_supply_hourly["Gas"][1, :])) ≈ 0.0 atol = 1e-6
+            @test ESFEX.final_storage_levels(pv, H)["Gas"] ≈ [0.0, 0.0, 0.0] atol = 1e-9
+            hourly = ESFEX.extract_hourly_results(pv, pe_in, temporal)
+            @test all(iszero, hourly["fuel_for_power_hourly"][1][2:3, :])
+            # Units placed at the wrong node: the coupling refuses
+            @test_throws ErrorException solve_pe(Dict(1 => [2]))
+        end
+
+        @testset "primary energy: a route ships what each step needs" begin
+            # The unit at node 1 (no tank, no supply) burns fuel shipped from
+            # node 2 without transit delay; the load is 50 MW in the first of
+            # 4 hours only, 10 units of fuel at 5 MWh per unit. A period's
+            # flow used to leave evenly over its steps: 40 units were bought
+            # and shipped to deliver the first hour's 10.
+            H = 4
+            gen = mkgen("GasCC", "Non-renewable", "Gas", [100.0], [0.0],
+                        ones(H, 1); nb = 1, H = H)
+            bus = BusData(1, 1, 220.0, 50.0, "AC", "slack", "mixed", 1.0)
+            net = NetworkConfig(1, 1, [bus], [1], zeros(1, 1), zeros(1, 1),
+                                100.0, 0.4, 220.0, 0.5, 1, [0.0], [0.0],
+                                TransmissionLineData[], TransformerData[],
+                                ACDCConverterData[], FrequencyConverterData[], 0.1)
+            input = PowerSystemInput(
+                name = "pe", year = 2025, network = net, generators = [gen],
+                batteries = BatteryConfig[], demand = reshape([50.0, 0.0, 0.0, 0.0], H, 1),
+                temporal = TemporalConfig(H, 1, H, 0, H, H, 1, 1, 1),
+                loss_of_load_penalty = 1.0e6,
+                mode = "economic_dispatch", solver_name = "highs", verbose = false)
+            model, vars = create_power_system(input)
+            fuel = FuelConfig("Gas", 10.0, 0.0, 10.0, 0.0, [0.0, 87600.0], [0.0, 0.0],
+                              [0.0, 0.0], 0.0, [0.0, 0.0], 0.0, 0.0, 0.0)
+            route = TransportRoute("r", 2, 1, 10.0, Dict("Gas" => FuelRouteParams(1000.0, 0.0, 0.0)))
+            pe_in = PrimaryEnergyInput(2025, 2025, 2, H, [fuel],
+                Dict{String, FuelInfrastructureConfig}(), NonElectricDemandConfig[], [route],
+                Dict(1 => ("Gas", 5.0, 10.0, 0.5)), 24, H, 0.05, 1000.0,
+                "economic_dispatch", Dict{String, Any}(), nothing,
+                Dict(1 => [100.0, 0.0]), 300.0, 1, 0)
+            pe_vars, temporal, prices = ESFEX.create_primary_energy_model(model, pe_in;
+                generator_nodes = ESFEX.pe_generator_nodes(vars, input.network.bus_to_node))
+            ESFEX.couple_primary_energy_to_power_system!(model, pe_vars, vars, pe_in;
+                bus_to_node = input.network.bus_to_node, generators = input.generators)
+            terms = ESFEX.get_primary_energy_objective_terms(pe_vars, pe_in, temporal, prices)
+            ESFEX.@objective(model, Min, objective_function(model) + sum(values(terms)))
+            optimize!(model)
+            @test string(termination_status(model)) == "OPTIMAL"
+            @test sum(value.(pe_vars.fuel_supply_periodic["Gas"])) ≈ 10.0 atol = 1e-6
+            ship = value.(pe_vars.fuel_transport_step["Gas"][1])
+            @test ship ≈ [10.0, 0.0, 0.0, 0.0] atol = 1e-6
+            @test value(pe_vars.fuel_transport_periodic["Gas"][1, 1]) ≈ sum(ship) atol = 1e-6
+            @test sum(value.(pe_vars.fuel_loss_of_supply_hourly["Gas"][1, :])) ≈ 0.0 atol = 1e-6
         end
 
         @testset "primary energy: a unit's fuel covers all its buses at a node" begin
@@ -3842,7 +5328,7 @@ import Ipopt
                     temporal_resolution_hours = tres, verbose = false,
                     primary_energy = MasterFuelInput(pe, [elz]))
                 model, mv, _ = create_master_problem(inp; use_representative_days = false)
-                ps = create_day_ps_vars!(model, inp, 1, 1, H)
+                ps = create_day_ps_vars!(model, inp, 1, 1, H, inp.base_demand[1:H, :])
                 tech_out, _ = add_day_operational_constraints!(model, ps, mv, inp, 1, 1,
                     inp.base_demand[1:H, :], 1)
                 fc = add_master_fuel_day!(model, ps, inp, 1, 1, H, tech_out; extra = k -> 0.0)
@@ -3902,22 +5388,22 @@ import Ipopt
         # Two years of one 24 h day each.
         function fuel_invest_input(; transit = 0.0)
             H = 24
-            gas = mkgen("Gas", "Non-renewable", "Gas", [200.0], [5.0e-5], ones(H, 1);
+            gas = mkgen("Gas", "Non-renewable", "Gas", [200.0], [50.0], ones(H, 1);
                         nb = 1, H = H)
             elz = ElectrolyzerConfig([0.0], [0.65], [0.65], 50.0, [0.0], [0.0],
-                                     [1.0e-3], [50.0], [1.0e-6], [2.0e-5], 1.0e-7, [20.0])
-            gasf = FuelConfig("Gas", 3.0e-5, 0.0, 10.0, 0.0, [0.0, 1.0e6], [10.0, 0.0],
-                              [1.0, 0.0], 0.0, [5.0e-4, 1.0e-5], 0.0, 0.0, transit)
+                                     [1000.0], [50.0], [1.0], [20.0], 0.1, [20.0])
+            gasf = FuelConfig("Gas", 30.0, 0.0, 10.0, 0.0, [0.0, 1.0e6], [10.0, 0.0],
+                              [1.0, 0.0], 0.0, [500.0, 10.0], 0.0, 0.0, transit)
             h2 = FuelConfig("Hydrogen", 0.0, 0.0, 33.3, 0.0, [0.0, 0.0], [0.0, 0.0],
                             [0.0, 0.0], 0.0, [0.0, 0.0], 0.0, 0.0, 0.0)
-            infra = Dict("Gas" => FuelInfrastructureConfig(100.0, 1.0e-6, 3.0, 1.0e-4, 2.0,
+            infra = Dict("Gas" => FuelInfrastructureConfig(100.0, 1.0, 3.0, 100.0, 2.0,
                                                           1.0, 20.0, 30.0, 0.5))
             route = TransportRoute("r21", 2, 1, 100.0,
-                Dict("Gas" => FuelRouteParams(100.0, 1.0e-7, 0.0)))
+                Dict("Gas" => FuelRouteParams(100.0, 0.1, 0.0)))
             ne_h2 = NonElectricDemandConfig("Industrial", "Hydrogen", [87.6, 0.0], 0.0, ones(12))
             pe = PrimaryEnergyInput(2025, 2025, 2, H, [gasf, h2], infra, [ne_h2], [route],
-                Dict(1 => ("Gas", 5.0, 10.0, 0.5)), H, H, 0.05, 1.0, "economic_dispatch", Dict{String, Any}(), nothing,
-                Dict{Int, Vector{Float64}}(), 1.0, 1, 0)
+                Dict(1 => ("Gas", 5.0, 10.0, 0.5)), H, H, 0.05, 1.0e6, "economic_dispatch", Dict{String, Any}(), nothing,
+                Dict{Int, Vector{Float64}}(), 1.0e6, 1, 0)
             return MasterProblemInput(years = [2025, 2026], network = single_bus(),
                 generators = [gas], batteries = BatteryConfig[],
                 base_demand = fill(50.0, 2H, 1), target_re_penetration = 0.0,
@@ -3933,6 +5419,30 @@ import Ipopt
             optimize!(model)
             @test string(termination_status(model)) == "OPTIMAL"
             fi = extract_master_solution(model, mv, inp).fuel_investment
+            # A build variable only where there is room: the gas tank of
+            # node 1, the gas route, the electrolyzer (per year). Hydrogen
+            # has no infrastructure, node 2 no tank, and gas no sector.
+            names = name.(all_variables(model))
+            n_of(prefix) = count(startswith(prefix), names)
+            for y in 1:2
+                @test n_of("fuel_storage_inv_y$(y)_") == 1
+                @test n_of("fuel_storage_inv_y$(y)_Gas[1]") == 1
+                @test n_of("fuel_transport_inv_y$(y)_") == 1
+                @test n_of("elz_inv_y$(y)_") == 1
+            end
+            @test isempty(mv.fuel.storage[1]["Hydrogen"])
+            @test isempty(mv.fuel.transport[1]["Hydrogen"])
+            @test n_of("pp_ne_short_Hydrogen_Industrial") == 2      # node 1, a day per year
+            @test !any(n -> occursin("_Gas_Industrial", n) ||
+                            startswith(n, "pp_transport_Hydrogen"), names)
+            # Outside every row only the one stand-in fixed at 0, shared by
+            # the days, for what node 2 cannot do with gas (no level: no tank)
+            @test rowless(model) == ["pe_unused"]
+            # The results keep every node and route
+            @test length(fi["storage"][1]["Gas"]) == 2
+            @test fi["storage"][1]["Gas"][2] == 0.0
+            @test fi["storage"][1]["Hydrogen"] == zeros(2)
+            @test fi["transport"][1]["Hydrogen"] == zeros(1)
             # 50 MW + the electrolyzer burn gas shipped from node 2: the
             # route grows from 100 units/day to what is burnt
             elz_mw = 0.01 / (13.0 / 1000)                # hydrogen demand / output
@@ -3948,7 +5458,7 @@ import Ipopt
             # (it was charged per hour, × hours_per_year)
             for y in 1:2
                 @test value(ESFEX.master_fuel_annual_cost(mv, inp, y)) ≈
-                      1.0e-6 * fi["electrolyzer_capacity"][y][1][1] rtol = 1e-6
+                      fi["electrolyzer_capacity"][y][1][1] rtol = 1e-6
             end
 
             # Benders reaches the same plan (the cuts carry the fuel capacities)
@@ -3995,6 +5505,201 @@ import Ipopt
                 pv, _ = tm.ext[:master_fuel_last_day]
                 @test sum(value.(pv.fuel_loss_of_supply_hourly["Gas"])) ≈ 0.0 atol = 1e-6
             end
+        end
+
+        @testset "master's fuel block only where each fuel can be" begin
+            # Two one-bus nodes, no line: a gas unit at node 1, a gas
+            # candidate that may be built only at node 2, and diesel that
+            # nothing holds, ships or burns. Each day's fuel block used to
+            # have every fuel at every node and every unit's fuel at every
+            # node, with candidate coupling rows at nodes without a site.
+            # No node has a tank, but each starts its tank half full, as the
+            # runner sets it: a share of no tank, which counted as a tank
+            # (a level and its limits at every node, in the dispatch too).
+            H = 24
+            buses = [BusData(1, 1, 220.0, 50.0, "AC", "slack", "mixed", 1.0),
+                     BusData(2, 2, 220.0, 50.0, "AC", "slack", "mixed", 1.0)]
+            net = NetworkConfig(2, 2, buses, [1, 2], zeros(2, 2), zeros(2, 2), 100.0,
+                0.4, 220.0, 0.5, 1, [0.0, 0.0], [0.0, 0.0], TransmissionLineData[],
+                TransformerData[], ACDCConverterData[], FrequencyConverterData[], 0.1)
+            gas = mkgen("Gas", "Non-renewable", "Gas", [100.0, 0.0], [0.0, 0.0],
+                        ones(H, 2); nb = 2, H = H)
+            o = [0.0, 0.0]
+            gt = TechnologyConfig("GT", "Non-renewable", "Gas", [1.0, 1.0], [0.0, 100.0],
+                                  ones(H, 2), [1.0, 1.0], [1.0, 1.0], [1.0, 1.0], [1.0, 1.0],
+                                  o, o, o, o, o, o, o, o, [25.0, 25.0], o, o, 50.0, "AC",
+                                  false, [1.0, 1.0])
+            fuel(name, price) = FuelConfig(name, price, 0.0, 10.0, 0.0, [1.0e6, 1.0e6],
+                                           o, [0.5, 0.5], 0.0, o, 0.0, 0.0, 0.0)
+            function solve_master(fuels)
+                pe = PrimaryEnergyInput(2025, 2025, 2, H, fuels,
+                    Dict{String, FuelInfrastructureConfig}(), NonElectricDemandConfig[],
+                    TransportRoute[],
+                    Dict(1 => ("Gas", 5.0, 10.0, 0.5), 2 => ("Gas", 5.0, 10.0, 0.5)),
+                    H, H, 0.05, 1.0e6, "economic_dispatch", Dict{String, Any}(), nothing,
+                    Dict{Int, Vector{Float64}}(), 1.0e6, 1, 0)
+                inp = MasterProblemInput(years = [2025], network = net, generators = [gas],
+                    batteries = BatteryConfig[], technologies = [gt],
+                    base_demand = repeat([50.0 30.0], H), target_re_penetration = 0.0,
+                    initial_re_penetration = 0.0, representative_days_per_year = 1,
+                    min_day_separation = 1, hours_per_year = [H],
+                    reserve_static_default_ratio = 0.0, loss_of_load_penalty = 1.0e4,
+                    verbose = false, primary_energy = MasterFuelInput(pe, ElectrolyzerConfig[]))
+                model, mv, _ = create_master_problem(inp; use_representative_days = true)
+                ESFEX.set_silent(model)
+                optimize!(model)
+                @test string(termination_status(model)) == "OPTIMAL"
+                return model, mv, inp
+            end
+            model, mv, inp = solve_master([fuel("Gas", 30.0), fuel("Diesel", 50.0)])
+            names = name.(all_variables(model))
+            rows = name.(all_constraints(model; include_variable_in_set_constraints = false))
+            pv, _ = model.ext[:master_fuel_last_day]
+            @test pv.nodes.reach["Diesel"] == [false, false]
+            @test pv.nodes.uses["Gas"] == [true, true]      # the unit, the candidate's site
+            @test pv.nodes.holds["Gas"] == [false, false]   # no tank
+            @test !any(startswith("hr_storage_Gas["), names)
+            @test !any(occursin("Diesel"), names)
+            @test !any(occursin("Diesel"), rows)
+            # The unit's fuel at node 1, the candidate's at node 2
+            @test pv.fuel_for_power_hourly[1][2, 1] === pv.unused
+            @test pv.fuel_for_power_hourly[2][1, 1] === pv.unused
+            @test pv.fuel_for_power_hourly[1][1, 1] !== pv.unused
+            @test pv.fuel_for_power_hourly[2][2, 1] !== pv.unused
+            @test count(startswith("pe_coupling_tech1_n2_"), rows) == H
+            @test !any(startswith("pe_coupling_tech1_n1_"), rows)
+            @test count(==("pe_unused"), names) == 1
+            # The candidate is built at node 2 and burns node 2's gas
+            gas_n2 = sum(value.(pv.fuel_supply_periodic["Gas"][2, :]))
+            @test gas_n2 ≈ 30.0 * H / 5.0 rtol = 1e-6
+            @test sum(value.(pv.fuel_supply_periodic["Gas"][1, :])) ≈ 50.0 * H / 5.0 rtol = 1e-6
+            @test sum(value.(pv.fuel_loss_of_supply_hourly["Gas"])) ≈ 0.0 atol = 1e-6
+            # Diesel at no node changes nothing
+            m0, _, _ = solve_master([fuel("Gas", 30.0)])
+            @test objective_value(model) ≈ objective_value(m0) rtol = 1e-9
+            @test length(all_variables(model)) == length(all_variables(m0))
+        end
+
+        @testset "no fuel leaves a tank unused" begin
+            # Fuel drawn had to cover the fuel used (>=) and a unit's output
+            # was at most what its fuel gives (<=): fuel could be drawn, or
+            # burnt, for nothing. Both are equalities now.
+            H = 24
+            function fuel_window(gens, fuel, fuel_map, rated; electrolyzers = ElectrolyzerConfig[],
+                                 load = 10.0, due = nothing, nodes = 1,
+                                 routes = TransportRoute[])
+                input = PowerSystemInput(name = "f", year = 2025, network = single_bus(),
+                    generators = gens, batteries = BatteryConfig[],
+                    demand = reshape(load isa Number ? fill(load, H) : load, H, 1),
+                    temporal = TemporalConfig(H, 1, H, 0, H, H, 1, 1, 1),
+                    electrolyzers = electrolyzers, curtailment_cost = 20.0,
+                    mode = "economic_dispatch", solver_name = "highs", verbose = false)
+                model, vars = create_power_system(input)
+                pe_in = PrimaryEnergyInput(2025, 2025, nodes, H, [fuel],
+                    Dict{String, FuelInfrastructureConfig}(), NonElectricDemandConfig[],
+                    routes, fuel_map, 24, 8760, 0.05, 1.0e4, "economic_dispatch",
+                    Dict{String, Any}(), nothing, rated)
+                due === nothing || (pe_in = ESFEX.with_fields(pe_in; scheduled_arrivals = due))
+                pe_vars, temporal, prices = ESFEX.create_primary_energy_model(model, pe_in)
+                ESFEX.couple_primary_energy_to_power_system!(model, pe_vars, vars, pe_in;
+                    generators = input.generators, electrolyzers = input.electrolyzers)
+                terms = ESFEX.get_primary_energy_objective_terms(pe_vars, pe_in, temporal, prices)
+                ESFEX.@objective(model, Min, objective_function(model) + sum(values(terms)))
+                optimize!(model)
+                @test string(termination_status(model)) == "OPTIMAL"
+                return model, vars, pe_vars, pe_in, temporal
+            end
+            is_equality(model, row) = ESFEX.JuMP.constraint_object(
+                constraint_by_name(model, row)).set isa ESFEX.JuMP.MOI.EqualTo
+
+            # 200 MW of sun all day for 50 MW of load, a 100 MW electrolyzer
+            # (13 kg per MWh), nobody uses hydrogen. The electrolyzer made
+            # 31 t and drew them from the tank into nothing, to spare the
+            # curtailment: it makes what the tank holds, and nothing
+            # without a tank.
+            sun = mkgen("PV", "Renewable", "Sun", [200.0], [0.0], ones(H, 1); nb = 1, H = H)
+            elz = ElectrolyzerConfig([100.0], [0.65], [0.65], 50.0, [0.0], [0.0],
+                                     [0.0], [0.0], [0.0], [1.0], 0.0, [20.0])
+            hydrogen(tank) = FuelConfig("Hydrogen", 0.0, 0.0, 33.3, 0.0, [0.0], [tank], [0.0],
+                                        0.0, [0.0], 0.0, 0.0, 0.0)
+            no_units = Dict{Int, Tuple{String, Float64, Float64, Float64}}()
+            for tank in (5.0, 0.0)
+                m, v, pv, _, _ = fuel_window([sun], hydrogen(tank), no_units,
+                    Dict{Int, Vector{Float64}}(); electrolyzers = [elz], load = 50.0)
+                @test sum(value.(v.electrolyzer_power)) * 13.0 / 1000 ≈ tank atol = 1e-6
+                @test value(pv.fuel_storage_level_hourly["Hydrogen"][1, H + 1]) ≈ tank atol = 1e-6
+                @test sum(value.(pv.fuel_storage_out_hourly["Hydrogen"])) ≈ 0.0 atol = 1e-6
+                @test is_equality(m, "hr_demand_coverage_Hydrogen_1_1")
+            end
+
+            # A diesel unit (4.75 MWh per t) serves 10 MW from a full tank
+            # of 100 t; 30 t shipped in an earlier window arrive at step 3,
+            # when the tank has room for 3 steps of use. The rest was
+            # reported as burnt (74.2 t for 50.5 t of electricity): it
+            # overflows, the only fuel that leaves the balance.
+            dsl = mkgen("DSL", "Non-renewable", "Diesel", [50.0], [0.0], ones(H, 1); nb = 1, H = H)
+            diesel = FuelConfig("Diesel", 500.0, 0.0, 11.9, 0.0, [1000.0], [100.0], [1.0], 0.0,
+                                [0.0], 0.0, 0.0, 0.0)
+            dmap = Dict(1 => ("Diesel", 4.75, 11.9, 0.4))
+            due = zeros(1, H); due[1, 3] = 30.0
+            m, v, pv, pe_in, temporal = fuel_window([dsl], diesel, dmap, Dict(1 => [50.0]);
+                                                    due = Dict("Diesel" => due))
+            burnt = sum(value.(pv.fuel_for_power_hourly[1]))
+            @test burnt ≈ 240.0 / 4.75 rtol = 1e-9
+            @test sum(value.(pv.fuel_storage_out_hourly["Diesel"])) ≈ burnt rtol = 1e-9
+            overflow = pv.fuel_arrival_overflow_hourly["Diesel"]
+            @test collect(keys(overflow.data)) == [(1, 3)]
+            @test value(overflow[1, 3]) ≈ 30.0 - 3 * 10.0 / 4.75 rtol = 1e-9
+            @test constraint_by_name(m, "hr_arrival_overflow_max_Diesel_1_3") !== nothing
+            @test is_equality(m, "hr_demand_coverage_Diesel_1_1")
+            @test is_equality(m, "pe_coupling_gen1_n1_1")
+            res = ESFEX.extract_primary_energy_solution(m, pv, pe_in, temporal)
+            @test res.total_arrival_overflow["Diesel"] ≈ [30.0 - 3 * 10.0 / 4.75] rtol = 1e-9
+            @test ESFEX.scheduled_arrival(pe_in, "Diesel", 1, 3) == 30.0
+            @test ESFEX.scheduled_arrival(pe_in, "Diesel", 1, 4) == 0.0
+            @test ESFEX.scheduled_arrival(pe_in, "Gas", 1, 3) == 0.0
+            # Without a scheduled arrival: no overflow variable, the same fuel burnt
+            m0, _, pv0, pe0, t0 = fuel_window([dsl], diesel, dmap, Dict(1 => [50.0]))
+            @test isempty(pv0.fuel_arrival_overflow_hourly)
+            @test !any(x -> occursin("arrival_overflow", name(x)), all_variables(m0))
+            @test sum(value.(pv0.fuel_for_power_hourly[1])) ≈ burnt rtol = 1e-9
+            @test isempty(ESFEX.extract_primary_energy_solution(m0, pv0, pe0, t0).total_arrival_overflow)
+
+            # A node without a tank fed by a route, whose unit (5 MWh per
+            # unit of gas) serves 10 MW for 12 steps and 30 MW for 12: the
+            # route ships what each step burns (fuel_transport_step), so
+            # the node buys the 96 units it burns and none is short. The
+            # equalities rest on that: shipments at a flat rate would leave
+            # the node short of what its dearest hours burn.
+            gasu = mkgen("Gas", "Non-renewable", "Gas", [100.0], [0.0], ones(H, 1); nb = 1, H = H)
+            gasf = FuelConfig("Gas", 30.0, 0.0, 10.0, 0.0, [0.0, 1.0e6], [0.0, 0.0],
+                              [0.0, 0.0], 0.0, [0.0, 0.0], 0.0, 0.0, 0.0)
+            r21 = TransportRoute("r21", 2, 1, 100.0, Dict("Gas" => FuelRouteParams(1.0e4, 0.1, 0.0)))
+            _, _, pvr, _, _ = fuel_window([gasu], gasf, Dict(1 => ("Gas", 5.0, 10.0, 0.5)),
+                Dict(1 => [100.0]); load = vcat(fill(10.0, 12), fill(30.0, 12)),
+                nodes = 2, routes = [r21])
+            @test sum(value.(pvr.fuel_supply_periodic["Gas"])) ≈ 96.0 rtol = 1e-9
+            @test sum(value.(pvr.fuel_for_power_hourly[1])) ≈ 96.0 rtol = 1e-9
+            @test sum(value.(pvr.fuel_loss_of_supply_hourly["Gas"])) ≈ 0.0 atol = 1e-6
+
+            # The master's days: the same equalities, also for a candidate
+            # technology that burns the fuel
+            base = fuel_invest_input()
+            o = [0.0]
+            gt = TechnologyConfig("GT", "Non-renewable", "Gas", [1.0], [100.0], ones(24, 1),
+                                  [1.0], [1.0], [1.0], [1.0], o, o, o, o, o, o, o, o,
+                                  [25.0], o, o, 50.0, "AC", false, [1.0])
+            pe = ESFEX.with_fields(base.primary_energy.pe; generator_fuel_map =
+                Dict(1 => ("Gas", 5.0, 10.0, 0.5), 2 => ("Gas", 5.0, 10.0, 0.5)))
+            minp = ESFEX.with_fields(base; technologies = [gt],
+                primary_energy = MasterFuelInput(pe, base.primary_energy.electrolyzers))
+            mm, _, _ = create_master_problem(minp; use_representative_days = true)
+            rows = [c for c in all_constraints(mm; include_variable_in_set_constraints = false)
+                    if occursin(r"pe_coupling_(gen|tech)|hr_demand_coverage_", name(c))]
+            @test any(c -> occursin("pe_coupling_tech1", name(c)), rows)
+            @test any(c -> occursin("pe_coupling_gen1", name(c)), rows)
+            @test all(c -> ESFEX.JuMP.constraint_object(c).set isa ESFEX.JuMP.MOI.EqualTo, rows)
+            @test !any(x -> occursin("arrival_overflow", name(x)), all_variables(mm))
         end
 
         @testset "stochastic fuel and electrolyzer multipliers" begin
@@ -4103,12 +5808,85 @@ import Ipopt
             end
         end
 
+        @testset "master's operation on its days" begin
+            # extract_master_operation: per unit and node, the steps of the
+            # days the master models, with the days' start, weight and kind.
+            # PV is the only renewable and the RE target asks for half the
+            # energy, so the master builds it; the battery shifts it.
+            H = 24
+            bus = BusData(1, 1, 220.0, 50.0, "AC", "slack", "mixed", 1.0)
+            net = NetworkConfig(1, 1, [bus], [1], zeros(1, 1), zeros(1, 1),
+                                100.0, 0.4, 220.0, 0.5, 1, [0.0], [0.0],
+                                TransmissionLineData[], TransformerData[],
+                                ACDCConverterData[], FrequencyConverterData[], 0.1)
+            gas = mkgen("Gas", "Non-renewable", "Gas", [100.0], [1.0e-5],
+                        ones(H, 1); nb = 1, H = H)
+            bat = BatteryConfig("Li1", [40.0], [20.0], [20.0], [0.95], [0.95],
+                                [0.0], [1.0], [0.5], [0.0], [0.0], [0.0],
+                                [10.0], [0.0], [0.0], 0.0, 100.0, [2.0e-6],
+                                [0.0], false, "AC", [0.0], [0.0], [0.0])
+            o = [0.0]
+            sun = reshape([7 <= t <= 18 ? 1.0 : 0.0 for t in 1:H], H, 1)
+            pv = TechnologyConfig("PV", "Renewable", "Sun", [1.0], [200.0], sun,
+                                  [1.0], [1.0], [1.0], [1.0], o, o, o, o, o, o, o, o,
+                                  [25.0], o, o, 50.0, "AC", false, [1.0])
+            li = BatteryTechnologyConfig("LiNew", [1.0], [1.0], [10.0], [40.0], 1.0, 8.0,
+                                         [0.95], [0.95], o, [15.0], [0.5], [0.0], [1.0],
+                                         [3.0e-6], o, [4.0e-6], false, "AC", o, [1.0])
+            dem = reshape([40.0 + 20.0 * (12 <= t <= 20) for t in 1:H], H, 1)
+            for tsam in (false, true)
+                inp = MasterProblemInput(
+                    years = [2025], network = net, generators = [gas],
+                    batteries = [bat], technologies = [pv], battery_technologies = [li],
+                    base_demand = dem,
+                    target_re_penetration = 0.5, initial_re_penetration = 0.5,
+                    representative_days_per_year = 1, min_day_separation = 1,
+                    max_curtailment_ratio = 1.0, reserve_static_default_ratio = 0.0,
+                    use_tsam = tsam,
+                    tsam_period_start_hours = tsam ? [[1]] : Vector{Int}[],
+                    tsam_period_weights = tsam ? [[365.0]] : Vector{Float64}[],
+                    verbose = false)
+                model, mvars, _ = create_master_problem(inp; use_representative_days = true)
+                optimize!(model)
+                @test string(termination_status(model)) == "OPTIMAL"
+                res = extract_master_solution(model, mvars, inp)
+                op = only(ESFEX.extract_master_operation(model, inp))
+                @test op.scenario_idx == 0
+                @test op.year == 2025
+                day = only(op.days)
+                @test day.start_hour == 1
+                @test day.hours == H
+                @test day.weight ≈ 365.0
+                @test day.kind == (tsam ? "period" : "representative")
+                @test op.demand ≈ permutedims(dem)
+                # Every step balances on the single node
+                supply = op.generation[1] .+ op.technology_generation[1] .+
+                         op.battery_discharge[1] .- op.battery_charge[1] .+
+                         op.battery_technology_discharge[1] .-
+                         op.battery_technology_charge[1] .+ op.loss_load
+                @test supply ≈ op.demand atol = 1e-5
+                # PV built and run, curtailment = capacity × availability − output
+                cap = res.cumulative_tech_capacity[1][1][1]
+                @test cap > 1.0
+                @test op.curtailment ≈ cap .* permutedims(sun) .- op.technology_generation[1] atol = 1e-5
+                @test all(op.curtailment .>= -1e-6)
+                # SOC at the start of each step: a representative day starts
+                # at the initial SOC (a TSAM period at its linked level)
+                tsam || @test op.battery_soc[1][1, 1] ≈ 0.5 * 40.0 atol = 1e-6
+                @test size(op.battery_technology_soc[1]) == (1, H)
+                # No reservoir in this system
+                @test isempty(op.reservoir_level)
+            end
+        end
+
         @testset "master prices candidate technologies with their offer curve" begin
             # 100 MW of load, 100 MW of diesel at 5e-5 and up to 100 MW of a
             # cheap-to-build gas technology. Its flat fuel_cost is 1e-5, but
             # its offer curve prices the upper half at 1e-4, above diesel, so
             # the dispatch runs only the lower half. The master built the
-            # curve and then charged the flat 1e-5 on every MWh.
+            # curve and then charged the flat 1e-5 on every MWh. No reserve
+            # requirement: its shortfall (1.3e9) swamped the Benders cost
+            # differences below.
             H = 24
             bus = BusData(1, 1, 220.0, 50.0, "AC", "slack", "mixed", 1.0)
             net = NetworkConfig(1, 1, [bus], [1], zeros(1, 1), zeros(1, 1),
@@ -4131,7 +5909,7 @@ import Ipopt
                 target_re_penetration = 0.0, initial_re_penetration = 0.0,
                 representative_days_per_year = 1, min_day_separation = 1,
                 max_curtailment_ratio = 1.0, tech_cost_curves = curves,
-                verbose = false)
+                reserve_static_default_ratio = 0.0, verbose = false)
             function tech_energy(inp)
                 model, _, _ = create_master_problem(inp; use_representative_days = true)
                 optimize!(model)
@@ -4412,6 +6190,87 @@ import Ipopt
         end
         mvals(model, pfx) = [value(v) for v in all_variables(model) if startswith(name(v), pfx)]
 
+        @testset "master: charge and discharge share the converter" begin
+            # The master's days ran both flows of a battery at full power in
+            # a step with a surplus (they had the two separate limits only),
+            # so the plan counted on disposing of energy the dispatch cannot
+            # dispose of. Existing battery and battery technology: one row,
+            # charge + discharge within the power in service.
+            H = 24
+            bus = BusData(1, 1, 220.0, 50.0, "AC", "slack", "mixed", 1.0)
+            net = NetworkConfig(1, 1, [bus], [1], zeros(1, 1), zeros(1, 1),
+                                100.0, 0.4, 220.0, 0.5, 1, [0.0], [0.0],
+                                TransmissionLineData[], TransformerData[],
+                                ACDCConverterData[], FrequencyConverterData[], 0.1)
+            sun = [max(0.0, sin(pi * (h - 6) / 12)) for h in 1:H]
+            pv = mkgen("PV", "Renewable", "Sun", [150.0], [0.0], reshape(sun, H, 1);
+                       nb = 1, H = H)
+            gas = mkgen("Gas", "Non-renewable", "Gas", [100.0], [50.0], ones(H, 1);
+                        nb = 1, H = H)
+            bat = BatteryConfig("Li1", [40.0], [20.0], [20.0], [0.95], [0.95],
+                                [0.0], [1.0], [0.5], [0.0], [0.0], [0.0],
+                                [10.0], [0.0], [0.0], 0.0, 100.0, [0.5],
+                                [0.0], false, "AC", [0.0], [1.0], [1.0])
+            o = [0.0]
+            li = BatteryTechnologyConfig("LiNew", [1.0], [1.0], [10.0], [40.0], 1.0, 8.0,
+                                         [0.95], [0.95], o, [15.0], [0.5], [0.0], [1.0],
+                                         [0.5], o, [1.0], false, "AC", o, [1.0])
+            inp = MasterProblemInput(
+                years = [2025], network = net, generators = [pv, gas],
+                batteries = [bat], battery_technologies = [li],
+                base_demand = fill(60.0, H, 1),
+                target_re_penetration = 0.0, initial_re_penetration = 0.0,
+                representative_days_per_year = 1, min_day_separation = 1,
+                curtailment_cost = 20.0, verbose = false)
+            m, _, _ = create_master_problem(inp; use_representative_days = true)
+            optimize!(m)
+            @test string(termination_status(m)) == "OPTIMAL"
+            val(nm) = value(variable_by_name(m, nm))
+            c = [val("op_y1_d1_bat_ch[1,1,$t]") for t in 1:H]
+            d = [val("op_y1_d1_bat_dch[1,1,$t]") for t in 1:H]
+            @test maximum(c .+ d) <= 20.0 + 1e-6
+            @test sum(min.(c, d)) > 1.0          # the surplus still pays for both flows
+            # The technology: one row per site and step holds both flows
+            rows = [con for (F, S) in list_of_constraint_types(m) if F == AffExpr
+                    for con in all_constraints(m, F, S)]
+            shared = [con for con in rows if startswith(name(con), "bt_pow_cap_")]
+            @test length(shared) == H
+            @test !any(con -> startswith(name(con), "bt_dis_cap_") ||
+                              startswith(name(con), "bt_ch_cap_"), rows)
+            first_row = only(con for con in shared if occursin(r"_ts1(\D|$)", name(con)))
+            @test normalized_coefficient(first_row,
+                variable_by_name(m, "bat_tech_ch_y1_d1[1,1,1]")) ≈ 1.0
+            @test normalized_coefficient(first_row,
+                variable_by_name(m, "bat_tech_dis_y1_d1[1,1,1]")) ≈ 1.0
+            @test isempty(unconstrained_variables(m))
+        end
+
+        @testset "master: a day has no unit status and no RE slack of its own" begin
+            # A day of the master had a status variable per unit, bus and
+            # step, fixed at 1, and an RE shortfall slack per node and step
+            # with its price: neither was in a constraint. A day commits
+            # units with its own variables (add_day_commitment!) and the RE
+            # target is annual, with its own slack.
+            pv = mkgen("PV", "Renewable", "Sun", [40.0], [0.0], ones(H24, 1); nb = 1, H = H24)
+            gas = mkgen("Gas", "Non-renewable", "Gas", [100.0], [1.0e-4], ones(H24, 1);
+                        nb = 1, H = H24)
+            inp = MasterProblemInput(years = [2025], network = net1,
+                generators = [pv, gas], batteries = BatteryConfig[],
+                base_demand = fill(100.0, H24, 1), target_re_penetration = 0.8,
+                initial_re_penetration = 0.8, re_target_override = Dict((1, 1) => 0.8),
+                representative_days_per_year = 1, min_day_separation = 1,
+                reserve_static_default_ratio = 0.15, max_curtailment_ratio = 1.0,
+                verbose = false)
+            m, v = master1(inp)
+            @test length(mvals(m, "op_y1_d1_gen")) == 2 * H24
+            @test isempty(mvals(m, "op_y1_d1_gs")) && isempty(mvals(m, "op_y1_d1_fre_loss"))
+            @test isempty(unconstrained_variables(m))
+            day = only(m.ext[:master_days]).ps_vars
+            @test day.gen_status === nothing && day.re_target_shortfall === nothing
+            # The annual target keeps its slack: 40 MW short of 80 % all year
+            @test value(v.slack_re_target[(0, 1, 1)]) ≈ 40.0 * 8760 rtol = 1e-6
+        end
+
         @testset "master: CO2 budget per year, as the dispatch" begin
             # Coal (1 t/MWh_e) is cheaper than gas; the budget allows 600 t a
             # day. The master had no CO2 budget at all.
@@ -4527,12 +6386,12 @@ import Ipopt
             line = TransmissionLineData("l1", 1, 2, 10.0, 0.1, 0.0, 0.0, 100.0, 220.0,
                                         1, 50.0, "AC")
             conv(rated) = ACDCConverterData("c1", "VSC", 1, 2, 220.0, 320.0, rated, 0.0,
-                1.0, 1.0, 0.0, -50.0, 50.0, 1.0, 0.05, 0.01, 1.0e-3, 0.0, 2.0e-6, 50.0,
+                1.0, 1.0, 0.0, -50.0, 50.0, 1.0, 0.05, 0.01, 1000.0, 0.0, 2.0, 50.0,
                 30, 0, 0.0)
             net(c) = NetworkConfig(2, 2, buses, [1, 2], [0 10.0; 10.0 0], zeros(2, 2),
                 100.0, 0.4, 220.0, 0.6, 1, [0.0, 0.0], [0.0, 0.0],
                 [line], TransformerData[], c, FrequencyConverterData[], 0.1)
-            gas = mkgen("Gas", "Non-renewable", "Gas", [100.0, 0.0], [1.0e-5, 0.0],
+            gas = mkgen("Gas", "Non-renewable", "Gas", [100.0, 0.0], [10.0, 0.0],
                         ones(H24, 2); nb = 2, H = H24)
             dem = hcat(zeros(H24), fill(50.0, H24))
             inp = MasterProblemInput(
@@ -4559,13 +6418,13 @@ import Ipopt
             @test value.(dvars.acdc_rectify[1, :]) ≈ rect atol = 1e-6
             # (the dispatch's converter cost term, per step)
             @test value(ESFEX.add_converter_objective_terms(dvars, input)) ≈
-                  sum(rect) * 2.0e-6 rtol = 1e-6
+                  sum(rect) * 2.0 rtol = 1e-6
             obj = objective_function(model)
             @test coefficient(obj, only(v for v in all_variables(model)
-                                        if name(v) == "acdc_rectify[1,1]")) ≈ 365 * 2.0e-6
+                                        if name(v) == "acdc_rectify_y1_d1[1,1]")) ≈ 365 * 2.0
             # Its annuity over its 30-year life_time, paid in the one year
             @test coefficient(obj, mvars.converter_investment[1][("acdc", 1)]) ≈
-                  1.0e-3 * ESFEX.capital_recovery_factor(inp.discount_rate, 30)
+                  1000.0 * ESFEX.capital_recovery_factor(inp.discount_rate, 30)
             # converter_invest_cost: a dear converter is not built (load is shed)
             model, mvars = master1(inp; mult = ScenarioMultipliers(converter_invest_cost = 1.0e10))
             @test value(mvars.converter_investment[1][("acdc", 1)]) ≈ 0.0 atol = 1e-6
@@ -4652,7 +6511,7 @@ import Ipopt
             hm, _, _ = create_master_problem(hinp; use_representative_days = true)
             built = variable_by_name(hm, "cap_res_y1_g1_b1")   # built up to year 1
             con = first(c for c in all_constraints(hm; include_variable_in_set_constraints = false)
-                        if name(c) == "res_head_limit_g1_b1_t1")
+                        if name(c) == "res_head_limit_g1_b1_t1_y1_d1")
             @test ESFEX.JuMP.normalized_coefficient(con, built) ≈ 35.0 * 0.2 / 80.0
             @test ESFEX.JuMP.normalized_rhs(con) ≈ 15.0 - 35.0 * 0.2 * 100.0 / 80.0
         end
@@ -4739,6 +6598,648 @@ import Ipopt
             @test res.total_investment_by_year[1] ≈ 40.0 * 2.0e-4 rtol = 1e-6
         end
 
+        @testset "a corridor gains at most transference_invest_max over the horizon" begin
+            # The load bus wants 40 MW more than its 10 MW line. The limit
+            # (30 MW) bounded each year's build, not their sum, so the
+            # corridor could gain 30 MW every year.
+            buses = [BusData(1, 1, 220.0, 50.0, "AC", "slack", "mixed", 1.0),
+                     BusData(2, 2, 220.0, 50.0, "AC", "PQ", "mixed", 1.0)]
+            line = TransmissionLineData("l1", 1, 2, 10.0, 0.1, 0.0, 0.0, 100.0, 220.0,
+                                        1, 50.0, "AC")
+            net = NetworkConfig(2, 2, buses, [1, 2], [0 10.0; 10.0 0], zeros(2, 2),
+                100.0, 0.4, 220.0, 0.6, 1, [1.0e-4, 2.0e-4], [30.0, 30.0],
+                [line], TransformerData[], ACDCConverterData[], FrequencyConverterData[], 0.1)
+            gas = mkgen("Gas", "Non-renewable", "Gas", [100.0, 100.0], [1.0e-5, 1.0e-3],
+                        ones(H24, 2); nb = 2, H = H24)
+            mk(; years = [2025, 2026, 2027], kw...) = MasterProblemInput(;
+                years = years, network = net, generators = [gas],
+                batteries = BatteryConfig[],
+                base_demand = repeat(hcat(zeros(H24), fill(50.0, H24)), length(years), 1),
+                hours_per_year = fill(24, length(years)),
+                target_re_penetration = 0.0, initial_re_penetration = 0.0,
+                representative_days_per_year = 1, min_day_separation = 1,
+                transmission_loss_segments = 0, verbose = false, kw...)
+            m, v = master1(mk())
+            @test sum(value(v.transfer_investment[y][(1, 2)]) for y in 1:3) ≈ 30.0 rtol = 1e-6
+            @test constraint_by_name(m, "cumul_trans_1_2") !== nothing
+            # A myopic year after earlier years built 25 MW: 5 MW of room left
+            m1, v1 = master1(mk(years = [2027], transfer_built = Dict((1, 2) => 25.0)))
+            @test value(v1.transfer_investment[1][(1, 2)]) ≈ 5.0 rtol = 1e-6
+            @test ESFEX.transfer_invest_room(mk(transfer_built = Dict((2, 1) => 40.0)), 1, 2) == 0.0
+
+            # A corridor has one investment variable, keyed low→high: it
+            # had one per direction, held equal by a symmetry row, each with
+            # a capacity state, its definition and a cumulative limit. It
+            # exists only where it can be non-zero: not for a line with its
+            # room used up, or with none at one of its ends (the smaller
+            # room binds).
+            corridor_names(model) = vcat(
+                [name(x) for x in all_variables(model)
+                 if occursin(r"^(trans_inv|cap_trans)_", name(x))],
+                [name(c) for c in all_constraints(model; include_variable_in_set_constraints = false)
+                 if occursin(r"^(def_cap_trans|trans_sym|cumul_trans)_", name(c))])
+            @test sort(corridor_names(m)) == sort(vcat(
+                ["trans_inv_y$(y)_1_2" for y in 1:3], ["cap_trans_y$(y)_1_2" for y in 1:3],
+                ["def_cap_trans_y$(y)_1_2" for y in 1:3], ["cumul_trans_1_2"]))
+            @test all(y -> collect(keys(v.transfer_investment[y])) == [(1, 2)], 1:3)
+            # Named in either order, by the helpers and by a custom constraint
+            @test ESFEX.corridor_investment(v.transfer_investment[1], 2, 1) ===
+                  v.transfer_investment[1][(1, 2)]
+            @test ESFEX.transfer_capacity_built(v, 2, 1, 3) == ESFEX.transfer_capacity_built(v, 1, 2, 3)
+            term(idx) = ESFEX.resolve_term(v, mk(), "transfer_investment", idx, "c")
+            @test term([1, 2, 1]) == term([1, 1, 2]) == 1.0 * v.transfer_investment[1][(1, 2)]
+            @test term([1, -1, 2]) == term([1, 1, -1]) == term([1, 2, 1])
+            @test term([-1, -1, -1]) == sum(v.transfer_investment[y][(1, 2)] for y in 1:3)
+            @test term([1, 1, 1]) == AffExpr(0.0)
+            one_end = NetworkConfig(2, 2, buses, [1, 2], [0 10.0; 10.0 0], zeros(2, 2),
+                100.0, 0.4, 220.0, 0.6, 1, [1.0e-4, 2.0e-4], [30.0, 0.0],
+                [line], TransformerData[], ACDCConverterData[], FrequencyConverterData[], 0.1)
+            no_room = NetworkConfig(2, 2, buses, [1, 2], [0 10.0; 10.0 0], zeros(2, 2),
+                100.0, 0.4, 220.0, 0.6, 1, [1.0e-4, 2.0e-4], [0.0, 0.0],
+                [line], TransformerData[], ACDCConverterData[], FrequencyConverterData[], 0.1)
+            m_end, v_end = master1(mk(network = one_end))
+            m_none, v_none = master1(mk(network = no_room))
+            m_used, v_used = master1(mk(transfer_built = Dict((1, 2) => 30.0)))
+            for (model, mv) in ((m_end, v_end), (m_none, v_none), (m_used, v_used))
+                @test isempty(corridor_names(model))
+                @test all(isempty, values(mv.transfer_investment))
+                @test objective_value(model) ≈ objective_value(m_none) rtol = 1e-9
+            end
+            both = Set([(1, 2), (2, 1)])
+            @test ESFEX.corridor_invest_room(mk(network = one_end), both, 1, 2) == 0.0
+            @test ESFEX.corridor_invest_room(mk(), both, 2, 1) == 30.0
+            @test ESFEX.corridor_invest_room(mk(), Set{Tuple{Int,Int}}(), 1, 2) == 0.0
+            # A candidate from a zone: only the zone's end allows investment,
+            # and its room is the corridor's, whichever bus the zone is
+            candidate(room) = NetworkConfig(2, 2, buses, [1, 2], zeros(2, 2), zeros(2, 2),
+                100.0, 0.4, 220.0, 0.6, 1, [1.0e-4, 2.0e-4], room,
+                [TransmissionLineData("c", 1, 2, 0.0, 0.1, 0.0, 0.0, 100.0, 220.0, 1, 50.0, "AC")],
+                TransformerData[], ACDCConverterData[], FrequencyConverterData[], 0.1)
+            for room in ([30.0, 0.0], [0.0, 30.0])
+                @test ESFEX.corridor_invest_room(mk(network = candidate(room)), both, 1, 2) == 30.0
+                @test ESFEX.corridor_invest_room(mk(network = candidate(room)), both, 2, 1) == 30.0
+                mc, vc = master1(mk(network = candidate(room)))
+                @test sum(value(vc.transfer_investment[y][(1, 2)]) for y in 1:3) ≈ 30.0 rtol = 1e-6
+                @test ESFEX.JuMP.upper_bound(vc.transfer_investment[1][(1, 2)]) == 30.0
+                # What is built counts for adequacy both ways, as it carries
+                # flow both ways (it counted from the investing end only)
+                for pair in ("1_2", "2_1")
+                    row = constraint_by_name(mc, "cap_import_max_y1_$(pair)")
+                    @test row !== nothing &&
+                          normalized_coefficient(row, vc.transfer_investment[1][(1, 2)]) == -1.0
+                end
+            end
+        end
+
+        @testset "a candidate corridor is a link until it is built" begin
+            # Buses 1, 2, 3 in a row, two 100 MW lines. The cheap unit at
+            # bus 1 serves the load at bus 3 through bus 2; bus 3 has a dear
+            # unit. A candidate corridor 1-3 of 0 MW was in Kirchhoff's
+            # voltage law with its reactance: unbuilt, it carried nothing and
+            # held the flows of the path 1-2-3 to a zero sum, so the dear
+            # unit served the load; cheap to build, the master built 33 MW
+            # of it that nothing needed. As PyPSA-Eur's candidates, it is a
+            # link: balance and built capacity, outside the law.
+            buses = [BusData(i, i, 220.0, 50.0, "AC", i == 1 ? "slack" : "PQ", "mixed", 1.0)
+                     for i in 1:3]
+            gas = mkgen("Gas", "Non-renewable", "Gas", [200.0, 0.0, 200.0], [10.0, 0.0, 100.0],
+                        ones(H24, 3); nb = 3, H = H24)
+            function solve(; cap13 = nothing, inv_cost = 0.0, load = 50.0)
+                spec = [("L12", 1, 2, 100.0), ("L23", 2, 3, 100.0)]
+                cap13 === nothing || push!(spec, ("L13", 1, 3, cap13))
+                lines = [TransmissionLineData(id, i, j, cap, 0.1, 0.0, 0.0, 100.0, 220.0, 1,
+                                              50.0, "AC") for (id, i, j, cap) in spec]
+                conn = zeros(3, 3)
+                for (_, i, j, cap) in spec
+                    conn[i, j] = conn[j, i] = cap
+                end
+                # Investment at buses 1 and 3 only: the corridor 1-3
+                inv_max = cap13 === nothing ? zeros(3) : [200.0, 0.0, 200.0]
+                net = NetworkConfig(3, 3, buses, [1, 2, 3], conn, zeros(3, 3),
+                    100.0, 0.4, 220.0, 0.6, 1, fill(inv_cost, 3), inv_max,
+                    lines, TransformerData[], ACDCConverterData[], FrequencyConverterData[], 0.1)
+                inp = MasterProblemInput(
+                    years = [2025], network = net, generators = [gas],
+                    batteries = BatteryConfig[],
+                    base_demand = hcat(zeros(H24), zeros(H24), fill(load, H24)),
+                    target_re_penetration = 0.0, initial_re_penetration = 0.0,
+                    representative_days_per_year = 1, min_day_separation = 1,
+                    transmission_loss_segments = 0, verbose = false)
+                model, mvars = master1(inp)
+                res = extract_master_solution(model, mvars, inp)
+                built = isempty(res.transfer_investment[1]) ? 0.0 :
+                        maximum(values(res.transfer_investment[1]))
+                kvl = count(c -> startswith(name(c), "kvl_"),
+                            all_constraints(model, AffExpr, ESFEX.MOI.EqualTo{Float64}))
+                return (obj = objective_value(model), built = built, kvl = kvl)
+            end
+            base = solve()
+            # A candidate too dear to build changes nothing
+            dear = solve(cap13 = 0.0, inv_cost = 1.0e9)
+            @test dear.obj ≈ base.obj rtol = 1e-9
+            @test dear.built ≈ 0.0 atol = 1e-6
+            @test dear.kvl == 0                       # the existing network has no cycle
+            # A cheap one is not built: the two lines carry the 50 MW
+            cheap = solve(cap13 = 0.0, inv_cost = 1.0)
+            @test cheap.built ≈ 0.0 atol = 1e-6
+            @test cheap.obj ≈ base.obj rtol = 1e-9
+            # With 150 MW of load the lines carry 100 MW and the corridor
+            # gains the other 50 MW (in the law it took two thirds of the
+            # flow, 100 MW)
+            needed = solve(cap13 = 0.0, inv_cost = 1.0, load = 150.0)
+            @test needed.built ≈ 50.0 rtol = 1e-6
+            # An existing line that investment reinforces stays in the law:
+            # one cycle, one row per hour of the representative day
+            existing = solve(cap13 = 20.0, inv_cost = 1.0)
+            @test existing.kvl == H24
+        end
+
+        @testset "a corridor's build is split among its parallel lines" begin
+            # The MW built on a corridor went whole to each of its lines: two
+            # parallel 5 MW lines to 50 MW of load gained 20 MW each for the
+            # 20 MW built and paid, where one 10 MW line pays for 40 MW. The
+            # lines share the build in proportion to their capacity, equally
+            # when they have none, as the dispatch receives it.
+            buses = [BusData(1, 1, 220.0, 50.0, "AC", "slack", "mixed", 1.0),
+                     BusData(2, 2, 220.0, 50.0, "AC", "PQ", "mixed", 1.0)]
+            gas = mkgen("Gas", "Non-renewable", "Gas", [100.0, 100.0], [10.0, 1000.0],
+                        ones(H24, 2); nb = 2, H = H24)
+            # spec: (capacity MW, reactance p.u.) of each line between the buses
+            function net(spec; trafos = TransformerData[])
+                lines = [TransmissionLineData("l$k", 1, 2, c, x, 0.0, 0.0, 100.0, 220.0, 1,
+                                              50.0, "AC") for (k, (c, x)) in enumerate(spec)]
+                tot = sum(first.(spec); init = 0.0)
+                NetworkConfig(2, 2, buses, [1, 2], [0 tot; tot 0], zeros(2, 2),
+                    100.0, 0.4, 220.0, 0.6, 1, [100.0, 200.0], [100.0, 100.0],
+                    lines, trafos, ACDCConverterData[], FrequencyConverterData[], 0.1)
+            end
+            shares(n) = ESFEX.corridor_build_shares(ESFEX.TransmissionDC(n), n)
+            @test shares(net([(5.0, 0.2), (5.0, 0.2)])) ≈ [0.5, 0.5]
+            @test shares(net([(2.0, 0.4), (8.0, 0.1)])) ≈ [0.2, 0.8]
+            @test shares(net([(0.0, 0.1), (0.0, 0.1)])) ≈ [0.5, 0.5]     # two candidates
+            # A transformer beside a line receives nothing; alone, all of it
+            trafo = TransformerData("T1", 1, 2, 220.0, 220.0, 10.0, 0.1, 0.0, 0.1, 1.0, 0.0)
+            @test shares(net([(10.0, 0.1)]; trafos = [trafo])) ≈ [1.0, 0.0]
+            @test shares(net(Tuple{Float64, Float64}[]; trafos = [trafo])) ≈ [1.0]
+
+            function build(spec)
+                inp = MasterProblemInput(
+                    years = [2025], network = net(spec), generators = [gas],
+                    batteries = BatteryConfig[],
+                    base_demand = hcat(zeros(H24), fill(50.0, H24)),
+                    target_re_penetration = 0.0, initial_re_penetration = 0.0,
+                    representative_days_per_year = 1, min_day_separation = 1,
+                    transmission_loss_segments = 0, verbose = false)
+                model, mvars = master1(inp)
+                res = extract_master_solution(model, mvars, inp)
+                return (built = maximum(values(res.transfer_investment[1])),
+                        cost = res.total_investment_by_year[1],
+                        flows = [maximum(abs, mvals(model, "pf_$(k)_")) for k in eachindex(spec)],
+                        obj = objective_value(model))
+            end
+            one = build([(10.0, 0.1)])
+            @test one.built ≈ 40.0 rtol = 1e-6
+            # Two lines of half the capacity and twice the reactance are the
+            # same corridor: same build, same cost
+            two = build([(5.0, 0.2), (5.0, 0.2)])
+            @test two.built ≈ 40.0 rtol = 1e-6
+            @test two.cost ≈ one.cost rtol = 1e-9
+            @test two.obj ≈ one.obj rtol = 1e-9
+            @test two.flows ≈ [25.0, 25.0] atol = 1e-6
+            # Lines of 2 and 8 MW (reactances 4 to 1) end at 10 and 40 MW
+            uneven = build([(2.0, 0.4), (8.0, 0.1)])
+            @test uneven.built ≈ 40.0 rtol = 1e-6
+            @test uneven.flows ≈ [10.0, 40.0] atol = 1e-6
+        end
+
+        @testset "transmission built on a transformer's pair of buses raises its limit" begin
+            # Bus 1 (cheap unit) to bus 2 by a 100 MW line, bus 2 to bus 3
+            # (50 MW of load, dear unit) by a 10 MVA transformer and no line.
+            # Each bus has its node's transmission investment, so the pair
+            # 2-3 is a corridor: the master builds on it the 40 MW the
+            # transformer lacks, at the line cost of its buses, and the
+            # runner raises the transformer's rating by them
+            # (add_corridor_builds).
+            buses = [BusData(1, 1, 220.0, 50.0, "AC", "slack", "mixed", 1.0),
+                     BusData(2, 2, 220.0, 50.0, "AC", "PQ", "mixed", 1.0),
+                     BusData(3, 3, 110.0, 50.0, "AC", "PQ", "mixed", 1.0)]
+            gas = mkgen("Gas", "Non-renewable", "Gas", [100.0, 0.0, 100.0], [10.0, 0.0, 1000.0],
+                        ones(H24, 3); nb = 3, H = H24)
+            line = TransmissionLineData("L12", 1, 2, 100.0, 0.1, 0.0, 0.0, 100.0, 220.0, 1,
+                                        50.0, "AC")
+            trafo(name, mva, x = 0.1) = TransformerData(name, 2, 3, 220.0, 110.0, mva, x, 0.0,
+                                                        x, 1.0, 0.0)
+            net(trafos) = NetworkConfig(3, 3, buses, [1, 2, 3],
+                [0.0 100.0 0.0; 100.0 0.0 0.0; 0.0 0.0 0.0], zeros(3, 3),
+                100.0, 0.4, 220.0, 0.6, 1, [100.0, 100.0, 100.0], [0.0, 100.0, 100.0],
+                [line], trafos, ACDCConverterData[], FrequencyConverterData[], 0.1)
+            function build(trafos)
+                inp = MasterProblemInput(
+                    years = [2025], network = net(trafos), generators = [gas],
+                    batteries = BatteryConfig[],
+                    base_demand = hcat(zeros(H24), zeros(H24), fill(50.0, H24)),
+                    target_re_penetration = 0.0, initial_re_penetration = 0.0,
+                    representative_days_per_year = 1, min_day_separation = 1,
+                    transmission_loss_segments = 0, verbose = false)
+                model, mvars = master1(inp)
+                res = extract_master_solution(model, mvars, inp)
+                return (built = res.transfer_investment[1],
+                        cost = res.total_investment_by_year[1],
+                        flows = [maximum(abs, mvals(model, "pf_$(k)_"))
+                                 for k in 2:(1 + length(trafos))])
+            end
+            one = build([trafo("T1", 10.0)])
+            @test one.built[(2, 3)] ≈ 40.0 rtol = 1e-6
+            @test get(one.built, (1, 2), 0.0) ≈ 0.0 atol = 1e-6     # the line has room
+            @test one.cost ≈ 40.0 * 100.0 rtol = 1e-6
+            @test one.flows ≈ [50.0] atol = 1e-6
+            # Two transformers of 4 and 6 MVA (reactances 3 to 2, so the flow
+            # divides 2 to 3) share the same 40 MW by rating
+            pair = [trafo("T1", 4.0, 0.15), trafo("T2", 6.0, 0.1)]
+            two = build(pair)
+            @test two.built[(2, 3)] ≈ 40.0 rtol = 1e-6
+            @test two.flows ≈ [20.0, 30.0] atol = 1e-6
+            @test ESFEX.corridor_build_shares(ESFEX.TransmissionDC(net(pair)), net(pair)) ≈
+                  [1.0, 0.4, 0.6]
+        end
+
+        @testset "the master's network is the dispatch's, with or without line data" begin
+            # The master built its DC network only when the network had line
+            # data; the dispatch builds it for every network of more than one
+            # bus. Two buses joined by a transformer alone, or by the
+            # adjacency matrix alone, were two islands in the plan: the dear
+            # unit at bus 2 served all its load (or it was shed), and the
+            # dispatch then served it through the branch.
+            buses = [BusData(1, 1, 220.0, 50.0, "AC", "slack", "mixed", 1.0),
+                     BusData(2, 2, 110.0, 50.0, "AC", "PQ", "mixed", 1.0)]
+            gas = mkgen("Gas", "Non-renewable", "Gas", [100.0, 100.0], [10.0, 1000.0],
+                        ones(H24, 2); nb = 2, H = H24)
+            trafo = TransformerData("T1", 1, 2, 220.0, 110.0, 30.0, 0.1, 0.0, 0.1, 1.0, 0.0)
+            net(; conn = zeros(2, 2), trafos = TransformerData[], tmax = [0.0, 0.0]) =
+                NetworkConfig(2, 2, buses, [1, 2], conn, zeros(2, 2),
+                    100.0, 0.4, 220.0, 0.6, 1, [100.0, 100.0], tmax,
+                    TransmissionLineData[], trafos, ACDCConverterData[],
+                    FrequencyConverterData[], 0.1)
+            function plan(network)
+                inp = MasterProblemInput(
+                    years = [2025], network = network, generators = [gas],
+                    batteries = BatteryConfig[],
+                    base_demand = hcat(zeros(H24), fill(50.0, H24)),
+                    target_re_penetration = 0.0, initial_re_penetration = 0.0,
+                    representative_days_per_year = 1, min_day_separation = 1,
+                    transmission_loss_segments = 0, verbose = false)
+                model, mvars = master1(inp)
+                res = extract_master_solution(model, mvars, inp)
+                # Benders' subproblems follow the same rule: same cost
+                br = run_benders_decomposition(inp; max_iterations = 30, tolerance = 1e-7,
+                                               verbose_benders = false)
+                @test br.objective ≈ objective_value(model) rtol = 1e-6
+                return (flow = maximum(abs, mvals(model, "pf_1_"); init = 0.0),
+                        built = get(res.transfer_investment[1], (1, 2), 0.0),
+                        obj = objective_value(model))
+            end
+            @test ESFEX.has_dc_network(net())
+            # No branch: two islands, the dear unit serves the 50 MW
+            island = plan(net())
+            @test island.flow == 0.0
+            # A 30 MVA transformer and no line: 30 MW from the cheap unit
+            through = plan(net(trafos = [trafo]))
+            @test through.flow ≈ 30.0 atol = 1e-6
+            @test island.obj - through.obj ≈ 30.0 * (1000.0 - 10.0) * 8760 rtol = 1e-6
+            # The same, with transmission investment at the buses: the pair
+            # is a corridor and gains the 20 MW the transformer lacks
+            built = plan(net(trafos = [trafo], tmax = [100.0, 100.0]))
+            @test built.built ≈ 20.0 rtol = 1e-6
+            @test built.flow ≈ 50.0 atol = 1e-6
+            # 30 MW in the adjacency matrix and no line data: a link, as in
+            # the dispatch (TransmissionDC)
+            adjacency = plan(net(conn = [0.0 30.0; 30.0 0.0]))
+            @test adjacency.flow ≈ 30.0 atol = 1e-6
+            @test adjacency.obj ≈ through.obj rtol = 1e-9
+        end
+
+        @testset "adequacy counts every branch between two nodes" begin
+            # The import limit of the adequacy rows was read from the
+            # adjacency matrix, which holds the lines only. A 100 MVA
+            # transformer between two nodes carried node 2's 50 MW in the
+            # plan's days and counted for nothing at its peak: the node paid
+            # the shortfall (peak × margin), or the plan built that much
+            # transfer capacity on a transformer with room to spare.
+            buses = [BusData(1, 1, 220.0, 50.0, "AC", "slack", "mixed", 1.0),
+                     BusData(2, 2, 110.0, 50.0, "AC", "PQ", "mixed", 1.0)]
+            gas = mkgen("Gas", "Non-renewable", "Gas", [200.0, 0.0], [10.0, 0.0],
+                        ones(H24, 2); nb = 2, H = H24)
+            trafo = TransformerData("T1", 1, 2, 220.0, 110.0, 100.0, 0.1, 0.0, 0.1, 1.0, 0.0)
+            direct(mw) = TransmissionLineData("L12", 1, 2, mw, 0.1, 0.0, 0.0, 100.0, 220.0, 1,
+                                            50.0, "AC")
+            link(mw) = [0.0 mw; mw 0.0]
+            net(; conn = zeros(2, 2), lines = TransmissionLineData[],
+                trafos = TransformerData[], tmax = [0.0, 0.0]) =
+                NetworkConfig(2, 2, buses, [1, 2], conn, zeros(2, 2),
+                    100.0, 0.4, 220.0, 0.6, 1, [100.0, 100.0], tmax,
+                    lines, trafos, ACDCConverterData[], FrequencyConverterData[], 0.1)
+            function plan(network)
+                inp = MasterProblemInput(
+                    years = [2025], network = network, generators = [gas],
+                    batteries = BatteryConfig[],
+                    base_demand = hcat(zeros(H24), fill(50.0, H24)),
+                    target_re_penetration = 0.0, initial_re_penetration = 0.0,
+                    representative_days_per_year = 1, min_day_separation = 1,
+                    transmission_loss_segments = 0, verbose = false)
+                model, mvars = master1(inp)
+                res = extract_master_solution(model, mvars, inp)
+                return (short = sum(value, values(mvars.slack_capacity)),
+                        built = get(res.transfer_investment[1], (1, 2), 0.0),
+                        limit = ESFEX.normalized_rhs(
+                            constraint_by_name(model, "cap_import_max_y1_1_2")),
+                        shed = sum(mvals(model, "op_y1_d1_ll"); init = 0.0))
+            end
+            # A transformer and no line
+            through = plan(net(trafos = [trafo]))
+            @test through.limit ≈ 100.0
+            @test through.short ≈ 0.0 atol = 1e-6
+            @test through.shed ≈ 0.0 atol = 1e-6
+            # The same pair as a corridor: nothing to build
+            corridor = plan(net(trafos = [trafo], tmax = [100.0, 100.0]))
+            @test corridor.limit ≈ 100.0
+            @test corridor.built ≈ 0.0 atol = 1e-6
+            @test corridor.short ≈ 0.0 atol = 1e-6
+            # A 30 MW line beside the transformer: both count
+            beside = net(conn = link(30.0), lines = [direct(30.0)], trafos = [trafo])
+            @test ESFEX.corridor_capacities(beside) == Dict((1, 2) => 130.0)
+            both = plan(beside)
+            @test both.limit ≈ 130.0
+            @test both.short ≈ 0.0 atol = 1e-6
+            # Lines alone, with line data or as the adjacency matrix: as before
+            @test plan(net(conn = link(100.0), lines = [direct(100.0)])).limit ≈ 100.0
+            @test plan(net(conn = link(100.0))).limit ≈ 100.0
+            # One bus: no pair
+            @test isempty(ESFEX.corridor_capacities(net1))
+        end
+
+        @testset "build limits hold on the capacity in service" begin
+            # Sets of builds in service together (a build retires at age
+            # life_time); a set within the next one adds no row
+            @test ESFEX.in_service_build_sets([1, 2, 3, 4], 2) == [[1, 2], [2, 3], [3, 4]]
+            @test ESFEX.in_service_build_sets([1, 2, 3, 4], 10) == [[1, 2, 3, 4]]
+            @test ESFEX.in_service_build_sets([1, 3], 0) == [[1, 3]]
+            # A cheap technology of 2-year life, at most 30 MW, against dear
+            # gas: the year-1 build retires in year 3 and frees its room, so
+            # year 3 builds 30 MW again. The limit counted every build of the
+            # horizon, retired or not (GenX and PyPSA-Eur free the room).
+            gas = mkgen("Gas", "Non-renewable", "Gas", [100.0], [1.0e-3], ones(H24, 1);
+                        nb = 1, H = H24)
+            o = [0.0]
+            cheap = TechnologyConfig("Cheap", "Non-renewable", "Gas", [1.0e-4], [30.0],
+                ones(H24, 1), [1.0], [1.0], [1.0], [1.0], o, o, o, [1.0e-6], o, o, o, o,
+                [2.0], o, o, 50.0, "AC", false, [1.0])
+            inp = MasterProblemInput(years = collect(2025:2028), network = net1,
+                generators = [gas], batteries = BatteryConfig[], technologies = [cheap],
+                base_demand = fill(30.0, H24 * 4, 1), hours_per_year = fill(24, 4),
+                target_re_penetration = 0.0, initial_re_penetration = 0.0,
+                representative_days_per_year = 1, min_day_separation = 1,
+                reserve_margin = 0.0, reserve_static_default_ratio = 0.0, verbose = false)
+            m, v = master1(inp)
+            @test value(v.tech_investment[1][1][1]) ≈ 30.0 rtol = 1e-6
+            @test value(v.tech_investment[3][1][1]) ≈ 30.0 rtol = 1e-6
+            @test constraint_by_name(m, "cumul_tech_t1_n1_y2") !== nothing
+            @test constraint_by_name(m, "cumul_tech_t1_n1") !== nothing
+        end
+
+        @testset "candidates are decided per node; its buses take fixed shares" begin
+            # Node 1: two load buses (3/4 and 1/4 of its demand) and a
+            # connection bus. Node 2: two connection buses, no demand. Node 3:
+            # no room for the candidate.
+            sbus(i, node, role, f) = BusData(i, node, 220.0, 50.0, "AC",
+                                             i == 1 ? "slack" : "PQ", role, f)
+            sline(i, j, cap) = TransmissionLineData("L$(i)$(j)", i, j, cap, 0.1, 0.0, 0.0,
+                                                    10.0, 220.0, 1, 50.0, "AC")
+            snet(buses, b2n, lines) = NetworkConfig(
+                maximum(b2n), length(buses), buses, b2n,
+                zeros(length(buses), length(buses)), zeros(length(buses), length(buses)),
+                100.0, 0.4, 220.0, 0.5, 1, zeros(length(buses)), zeros(length(buses)),
+                lines, TransformerData[], ACDCConverterData[], FrequencyConverterData[], 0.1)
+            net6 = snet([sbus(1, 1, "load", 0.75), sbus(2, 1, "mixed", 0.25),
+                         sbus(3, 1, "connection", 0.4), sbus(4, 2, "connection", 0.0),
+                         sbus(5, 2, "connection", 0.0), sbus(6, 3, "load", 1.0)],
+                        [1, 1, 1, 2, 2, 3], TransmissionLineData[])
+            limit = [40.0, 40.0, 40.0, 10.0, 10.0, 0.0]
+            sites = ESFEX.candidate_sites(net6, limit)
+            @test length(sites) == 2
+            @test [s.node for s in sites] == [1, 2]
+            # The node's demand shares; the connection bus takes none
+            @test sites[1].buses == [1, 2]
+            @test sites[1].shares ≈ [0.75, 0.25]
+            # No bus with demand: equal shares
+            @test sites[2].buses == [4, 5]
+            @test sites[2].shares ≈ [0.5, 0.5]
+            @test sites.site_of_bus == [1, 1, 0, 2, 2, 0]
+            @test sites.share_of_bus ≈ [0.75, 0.25, 0.0, 0.5, 0.5, 0.0]
+            @test ESFEX.site_limit(sites[1], limit) == 40.0
+            @test ESFEX.site_value(sites[1], [7.0, 7.0, 0.0, 0.0, 0.0, 0.0]) == 7.0
+            @test ESFEX.site_value(sites[1], [8.0, 4.0, 0.0, 0.0, 0.0, 0.0]) ≈ 7.0
+            # Per-bus results: the shares; a share within the capacity
+            # tolerance goes to the site's largest bus, the total is kept
+            @test ESFEX.spread_on_buses(sites, [8.0, 0.0], 6) ≈ [6.0, 2.0, 0.0, 0.0, 0.0, 0.0]
+            @test ESFEX.spread_on_buses(sites, [0.003, 0.0015], 6) ≈
+                  [0.003, 0.0, 0.0, 0.0015, 0.0, 0.0]
+
+            # A master on the buses of one node: 40 MW of demand on buses 1
+            # and 2, dear gas at the connection bus, a cheap technology with
+            # room for 30 MW at the node, and a battery technology.
+            o3 = zeros(3)
+            net3 = snet([sbus(1, 1, "load", 0.75), sbus(2, 1, "load", 0.25),
+                         sbus(3, 1, "connection", 0.0)], [1, 1, 1],
+                        [sline(1, 3, 500.0), sline(2, 3, 500.0)])
+            gas = mkgen("Gas", "Non-renewable", "Gas", [0.0, 0.0, 100.0], fill(1.0e-3, 3),
+                        ones(H24, 3); nb = 3, H = H24)
+            cheap(nb) = TechnologyConfig("Cheap", "Non-renewable", "Gas", fill(1.0e-4, nb),
+                fill(30.0, nb), ones(H24, nb), ones(nb), ones(nb), ones(nb), ones(nb),
+                zeros(nb), zeros(nb), zeros(nb), fill(1.0e-6, nb), zeros(nb), zeros(nb),
+                zeros(nb), zeros(nb), fill(20.0, nb), zeros(nb), zeros(nb), 50.0, "AC",
+                false, ones(nb))
+            sinp = MasterProblemInput(years = [2025, 2026], network = net3,
+                generators = [gas], batteries = BatteryConfig[], technologies = [cheap(3)],
+                base_demand = fill(40.0, H24 * 2, 1), hours_per_year = fill(24, 2),
+                target_re_penetration = 0.0, initial_re_penetration = 0.0,
+                representative_days_per_year = 1, min_day_separation = 1,
+                reserve_margin = 0.0, reserve_static_default_ratio = 0.0, verbose = false)
+            m, v = master1(sinp)
+            # One build variable per period and node, one output per step
+            @test length(v.tech_sites[1]) == 1
+            @test length(v.tech_investment[1][1]) == 1
+            @test variable_by_name(m, "tech_inv_y1_t1[1]") === v.tech_investment[1][1][1]
+            @test count(x -> startswith(name(x), "tech_out_y1_d1["), all_variables(m)) == H24
+            @test variable_by_name(m, "tech_out_y1_d1[1,1,1]") !== nothing
+            @test constraint_by_name(m, "cumul_tech_t1_n1") !== nothing
+            @test constraint_by_name(m, "tech_cap_t1_n1_ts1_y1_d1") !== nothing
+            # The node's limit, once (it was one limit per bus and a cap on
+            # their sum)
+            @test value(v.tech_investment[1][1][1]) ≈ 30.0 rtol = 1e-6
+            res = extract_master_solution(m, v, sinp)
+            @test res.tech_investment[1][1] ≈ [22.5, 7.5, 0.0] rtol = 1e-6
+            @test res.cumulative_tech_capacity[2][1] ≈ [22.5, 7.5, 0.0] rtol = 1e-6
+            # Ample lines without losses: the plan of the node as one bus
+            one = MasterProblemInput(years = [2025, 2026], network = net1,
+                generators = [mkgen("Gas", "Non-renewable", "Gas", [100.0], [1.0e-3],
+                                    ones(H24, 1); nb = 1, H = H24)],
+                batteries = BatteryConfig[], technologies = [cheap(1)],
+                base_demand = fill(40.0, H24 * 2, 1), hours_per_year = fill(24, 2),
+                target_re_penetration = 0.0, initial_re_penetration = 0.0,
+                representative_days_per_year = 1, min_day_separation = 1,
+                reserve_margin = 0.0, reserve_static_default_ratio = 0.0, verbose = false)
+            m1, _ = master1(one)
+            @test objective_value(m) ≈ objective_value(m1) rtol = 1e-7
+
+            # A user constraint on the build at a bus bounds the bus's share
+            # of the node's build: 3 MW at bus 2 (1/4) leaves 12 MW at the
+            # node; the connection bus gets nothing, so its term is empty
+            ucap(b, rhs) = [Dict("name" => "bus_cap", "type" => "linear", "sense" => "<=",
+                "rhs" => rhs, "terms" => [Dict("variable" => "tech_investment",
+                    "index" => [1, 1, b], "coefficient" => 1.0)])]
+            mc, vc, _ = create_master_problem(sinp; use_representative_days = true,
+                                              custom_constraints = ucap(2, 3.0))
+            optimize!(mc)
+            @test value(vc.tech_investment[1][1][1]) ≈ 12.0 rtol = 1e-6
+            mc, vc, _ = create_master_problem(sinp; use_representative_days = true,
+                                              custom_constraints = ucap(-1, 9.0))
+            optimize!(mc)
+            @test value(vc.tech_investment[1][1][1]) ≈ 9.0 rtol = 1e-6
+            mc, vc, _ = create_master_problem(sinp; use_representative_days = true,
+                                              custom_constraints = ucap(3, 1.0))
+            optimize!(mc)
+            @test value(vc.tech_investment[1][1][1]) ≈ 30.0 rtol = 1e-6
+            @test_throws ErrorException create_master_problem(
+                sinp; use_representative_days = true, custom_constraints = ucap(4, 1.0))
+
+            # Battery technology: the same sites and names
+            li = BatteryTechnologyConfig("LiNew", fill(1.0e-3, 3), fill(1.0e-3, 3),
+                fill(100.0, 3), fill(400.0, 3), 4.0, 4.0, fill(0.95, 3), fill(0.95, 3), o3,
+                fill(15.0, 3), fill(0.5, 3), o3, ones(3), o3, o3, o3, false, "AC", o3,
+                ones(3))
+            binp = ESFEX.with_fields(sinp; battery_technologies = [li])
+            bm, bv = master1(binp)
+            @test length(bv.bat_tech_sites[1]) == 1
+            @test length(bv.bat_tech_power_investment[1][1]) == 1
+            @test variable_by_name(bm, "bat_tech_pow_inv_y1_bt1[1]") ===
+                  bv.bat_tech_power_investment[1][1][1]
+            @test constraint_by_name(bm, "cumul_bat_tech_pow_bt1_n1") !== nothing
+            @test variable_by_name(bm, "bat_tech_firm_y1_bt1_n1") !== nothing
+            @test count(x -> startswith(name(x), "bat_tech_dis_y1_d1["),
+                        all_variables(bm)) == H24
+            bres = extract_master_solution(bm, bv, binp)
+            pow = value(bv.bat_tech_power_investment[1][1][1])
+            @test bres.bat_tech_power_investment[1][1] ≈ pow .* [0.75, 0.25, 0.0] atol = 1e-6
+        end
+
+        @testset "investment zones: the candidates of several nodes decided together" begin
+            zbus(i, node, role, f) = BusData(i, node, 220.0, 50.0, "AC",
+                                             i == 1 ? "slack" : "PQ", role, f)
+            zline(i, j, cap) = TransmissionLineData("L$(i)$(j)", i, j, cap, 0.1, 0.0, 0.0,
+                                                    10.0, 220.0, 1, 50.0, "AC")
+            znet(buses, b2n, lines) = NetworkConfig(
+                maximum(b2n), length(buses), buses, b2n,
+                zeros(length(buses), length(buses)), zeros(length(buses), length(buses)),
+                100.0, 0.4, 220.0, 0.5, 1, zeros(length(buses)), zeros(length(buses)),
+                lines, TransformerData[], ACDCConverterData[], FrequencyConverterData[], 0.1)
+            # Node 1: two load buses (3/4, 1/4) and a connection bus; node 2:
+            # two connection buses; node 3: no room
+            net6 = znet([zbus(1, 1, "load", 0.75), zbus(2, 1, "mixed", 0.25),
+                         zbus(3, 1, "connection", 0.4), zbus(4, 2, "connection", 0.0),
+                         zbus(5, 2, "connection", 0.0), zbus(6, 3, "load", 1.0)],
+                        [1, 1, 1, 2, 2, 3], TransmissionLineData[])
+            limit = [40.0, 40.0, 40.0, 10.0, 10.0, 0.0]
+            # Nodes 1 and 2 as one zone (node 3 has no room): one site, each
+            # node its share of the zone's limit, split among its buses
+            sites = ESFEX.candidate_sites(net6, limit; zones = [[1, 2, 3]])
+            @test length(sites) == 1
+            zone = sites[1]
+            @test zone.node == 1 && zone.nodes == [1, 2]
+            @test zone.buses == [1, 2, 4, 5]
+            @test zone.shares ≈ [0.6, 0.2, 0.1, 0.1]
+            @test zone.bus_nodes == [1, 1, 2, 2]
+            @test sites.site_of_bus == [1, 1, 0, 1, 1, 0]
+            # The zone's limit is the sum of its nodes'; of another limit
+            # shared the same way, what the tightest node allows
+            @test ESFEX.site_limit(zone, limit) ≈ 50.0
+            @test ESFEX.site_limit(zone, [160.0, 160.0, 160.0, 40.0, 40.0, 0.0]) ≈ 200.0
+            @test ESFEX.site_limit(zone, [160.0, 160.0, 160.0, 5.0, 5.0, 0.0]) ≈ 25.0
+            # Its data: the share-weighted mean
+            @test ESFEX.site_value(zone, [1.0, 1.0, 1.0, 0.5, 0.5, 0.0]) ≈ 0.9
+            @test ESFEX.spread_on_buses(sites, [50.0], 6) ≈ [30.0, 10.0, 0.0, 5.0, 5.0, 0.0]
+            # A node outside the zones stays a site of its own
+            alone = ESFEX.candidate_sites(net6, [40.0, 40.0, 40.0, 10.0, 10.0, 7.0];
+                                          zones = [[1, 2]])
+            @test [s.nodes for s in alone] == [[1, 2], [3]]
+            @test ESFEX.site_limit(alone[2], [0.0, 0.0, 0.0, 0.0, 0.0, 7.0]) == 7.0
+            @test_throws ErrorException ESFEX.candidate_sites(net6, limit;
+                                                              zones = [[1, 2], [2, 3]])
+
+            # A master on two nodes joined by an ample line: 60 MW of demand
+            # (40 and 20), dear gas, and a cheap candidate with room for 30
+            # MW at node 1 (always available) and 10 MW at node 2 (half the
+            # time's worth: 0.5), at 1.0e-4 and 2.0e-4 $/MW.
+            net2 = znet([zbus(1, 1, "load", 1.0), zbus(2, 2, "load", 1.0)], [1, 2],
+                        [zline(1, 2, 500.0)])
+            gas2 = mkgen("Gas", "Non-renewable", "Gas", [100.0, 100.0], fill(1.0e-3, 2),
+                         ones(H24, 2); nb = 2, H = H24)
+            ztech(cost, mx, avail) = TechnologyConfig("Cheap", "Renewable", "Sun", cost, mx,
+                avail, ones(length(mx)), ones(length(mx)), ones(length(mx)), ones(length(mx)),
+                zeros(length(mx)), zeros(length(mx)), zeros(length(mx)), zeros(length(mx)),
+                zeros(length(mx)), zeros(length(mx)), zeros(length(mx)), zeros(length(mx)),
+                fill(20.0, length(mx)), zeros(length(mx)), zeros(length(mx)), 50.0, "AC",
+                false, ones(length(mx)))
+            zinp(; kw...) = MasterProblemInput(; years = [2025], network = net2,
+                generators = [gas2], batteries = BatteryConfig[],
+                technologies = [ztech([1.0e-4, 2.0e-4], [30.0, 10.0],
+                                      hcat(ones(H24), fill(0.5, H24)))],
+                base_demand = hcat(fill(40.0, H24), fill(20.0, H24)),
+                hours_per_year = [24], target_re_penetration = 0.0,
+                initial_re_penetration = 0.0, representative_days_per_year = 1,
+                min_day_separation = 1, reserve_margin = 0.0,
+                reserve_static_default_ratio = 0.0, max_curtailment_ratio = 1.0,
+                verbose = false, kw...)
+            # Per node: two builds; as a zone: one, named by its first node
+            mn, vn = master1(zinp())
+            @test length(vn.tech_investment[1][1]) == 2
+            mz, vz = master1(zinp(investment_zones = [[1, 2]]))
+            @test length(vz.tech_sites[1]) == 1
+            @test length(vz.tech_investment[1][1]) == 1
+            @test variable_by_name(mz, "tech_inv_y1_t1[1]") === vz.tech_investment[1][1][1]
+            @test variable_by_name(mz, "tech_inv_y1_t1[2]") === nothing
+            @test count(x -> startswith(name(x), "tech_out_y1_d1["), all_variables(mz)) == H24
+            # The zone builds up to the sum of the limits; each node gets
+            # its share and stays within its own limit
+            @test value(vz.tech_investment[1][1][1]) ≈ 40.0 rtol = 1e-6
+            rz = extract_master_solution(mz, vz, zinp(investment_zones = [[1, 2]]))
+            @test rz.tech_investment[1][1] ≈ [30.0, 10.0] rtol = 1e-6
+            # The zone's output is capped by its capacity-weighted profile:
+            # (30 × 1 + 10 × 0.5) / 40
+            cap_row = constraint_by_name(mz, "tech_cap_t1_n1_ts1_y1_d1")
+            cap_var = variable_by_name(mz, "cap_tech_y1_t1_n1")
+            @test normalized_coefficient(cap_row, cap_var) ≈ -0.875
+            # With an ample line the zone is the two nodes as one bus with
+            # the summed limit and the capacity-weighted cost and profile
+            bus1z = BusData(1, 1, 220.0, 50.0, "AC", "slack", "mixed", 1.0)
+            net1z = znet([bus1z], [1], TransmissionLineData[])
+            one = MasterProblemInput(years = [2025], network = net1z,
+                generators = [mkgen("Gas", "Non-renewable", "Gas", [200.0], [1.0e-3],
+                                    ones(H24, 1); nb = 1, H = H24)],
+                batteries = BatteryConfig[],
+                technologies = [ztech([0.75 * 1.0e-4 + 0.25 * 2.0e-4], [40.0],
+                                      fill(0.875, H24, 1))],
+                base_demand = fill(60.0, H24, 1), hours_per_year = [24],
+                target_re_penetration = 0.0, initial_re_penetration = 0.0,
+                representative_days_per_year = 1, min_day_separation = 1,
+                reserve_margin = 0.0, reserve_static_default_ratio = 0.0,
+                max_curtailment_ratio = 1.0, verbose = false)
+            m1z, _ = master1(one)
+            @test objective_value(mz) ≈ objective_value(m1z) rtol = 1e-7
+            # The zones cost at most a little against the nodes decided one
+            # by one (the same plan here: both builds at their limits)
+            @test objective_value(mz) >= objective_value(mn) * (1 - 1e-9)
+        end
+
         @testset "invest_cost_conventional and converter_invest_cost scale their own builds" begin
             # converter_invest_cost overwrote invest_cost_conventional, so
             # conventional technologies were priced with the converter one.
@@ -4779,6 +7280,9 @@ import Ipopt
             # A parallel line and a transformer on the same bus pair carry
             # 10 MW each and charge nothing, as in the dispatch: the master
             # used to charge the pair's cost on all three.
+            # No reserve requirement: the default one (15 % of demand, no
+            # reservable unit) put 1.3e9 of shortfall in the objective, and
+            # its difference of 0.26 was compared at the objective's last bit.
             buses = [BusData(1, 1, 220.0, 50.0, "AC", "slack", "mixed", 1.0),
                      BusData(2, 2, 220.0, 50.0, "AC", "PQ", "mixed", 1.0)]
             link(cost) = TransmissionLineData("l1", 1, 2, 10.0, 0.1, 0.0, 0.0, 100.0, 220.0,
@@ -4797,7 +7301,8 @@ import Ipopt
                 batteries = BatteryConfig[], base_demand = fill(50.0, H24, 2),
                 target_re_penetration = 0.0, initial_re_penetration = 0.0,
                 representative_days_per_year = 1, min_day_separation = 1,
-                transmission_loss_segments = 0, verbose = false)
+                transmission_loss_segments = 0, reserve_static_default_ratio = 0.0,
+                verbose = false)
             m0, _ = master1(mk(0.0))
             m1, _ = master1(mk(3.0e-6))
             m2, _ = master1(mk(3.0e-6);
@@ -4976,14 +7481,14 @@ import Ipopt
             cm = ESFEX.Model()
             cv = ESFEX.build_master_variables!(cm, binp)
             ESFEX.add_capacity_adequacy_constraints!(cm, cv, binp)
-            ce = constraint_by_name(cm, "bat_tech_firm_energy_y1_bt1_b1")
-            cf = variable_by_name(cm, "bat_tech_firm_y1_bt1_b1")
+            ce = constraint_by_name(cm, "bat_tech_firm_energy_y1_bt1_n1")
+            cf = variable_by_name(cm, "bat_tech_firm_y1_bt1_n1")
             @test ESFEX.normalized_coefficient(ce, cf) ≈ 12.0
             @test ESFEX.normalized_coefficient(ce, cv.bat_tech_capacity_investment[1][1][1]) ≈ -0.95
             @test ESFEX.normalized_coefficient(
                 constraint_by_name(cm, "cap_adequacy_y1_node1"), cf) ≈ 1.0
             bm, bv, _ = create_master_problem(binp; use_representative_days = false)
-            firm = variable_by_name(bm, "bat_tech_firm_y1_bt1_b1")
+            firm = variable_by_name(bm, "bat_tech_firm_y1_bt1_n1")
             optimize!(bm)
             # 20 MW firm from 4-hour storage takes 12 / (4 × 0.95) × 20 MW of power
             @test value(firm) ≈ 20.0 rtol = 1e-6
@@ -5141,7 +7646,9 @@ import Ipopt
                                     invest_cost_power = [1.0])
             m, _ = master1(bat_master([old], fill(30.0, H24); reserve_static_default_ratio = 0.0,
                                       reserve_static_requirement = Dict(1 => 5.0),
-                                      loss_of_reserve_static = 1.0e-6))
+                                      loss_of_reserve_static = 1.0e-6,
+                                      extendable_batteries = [true]))
+            @test length(mvals(m, "bat_life_ext")) == 1
             @test sum(mvals(m, "bat_life_ext")) ≈ 0.0 atol = 1e-9
             @test sum(mvals(m, "op_y1_d1_rs_loss")) ≈ 5.0 * H24 atol = 1e-6
         end
@@ -5167,7 +7674,8 @@ import Ipopt
                 reserve_static_default_ratio = 0.0,
                 use_tsam = true, tsam_inter_period_linking = true,
                 tsam_period_start_hours = [[1, H24 + 1]], tsam_period_weights = [[1.0, 1.0]],
-                tsam_day_period = [[1, 2]], hours_per_year = [2 * H24], verbose = false)
+                tsam_day_period = [[1, 2]], hours_per_year = [2 * H24], verbose = false,
+                extendable_batteries = [true])
             old = ESFEX.with_fields(mkbat(); life_time = [5.0], initial_age = [10.0],
                                     invest_cost_power = [1.0e-7])
             model, mvars = master1(tinp(old))
@@ -5256,21 +7764,49 @@ import Ipopt
             old(dc) = ESFEX.with_fields(aged; life_time = [5.0], invest_cost_power = [1.0e-7],
                                         decommissioning_cost = [dc])
             ext_of(m) = only(v for v in all_variables(m) if startswith(name(v), "bat_life_ext"))
-            em, evars = master1(bat_master([old(0.0)], spike))
+            ext_master(bat) = bat_master([bat], spike; extendable_batteries = [true])
+            em, evars = master1(ext_master(old(0.0)))
             @test ESFEX.JuMP.upper_bound(ext_of(em)) ≈ 20.0 * f
             @test value(ext_of(em)) ≈ 20.0 * f rtol = 1e-6
             @test value(ESFEX.battery_energy_in_service(evars, old(0.0), 1, 1, 1)) ≈
                   100.0 * f rtol = 1e-6
-            res = ESFEX.extract_master_solution(em, evars, bat_master([old(0.0)], spike))
+            res = ESFEX.extract_master_solution(em, evars, ext_master(old(0.0)))
             @test res.cumulative_bat_power[1][1][1] ≈ 20.0 * f rtol = 1e-6
             @test res.bat_life_extension[1][1][1] ≈ 1.0 rtol = 1e-6
-            dm, _ = master1(bat_master([old(1.0e-3)], spike))
+            dm, _ = master1(ext_master(old(1.0e-3)))
             @test objective_value(dm) ≈ objective_value(em) rtol = 1e-9
             # Within its lifetime the reported capacity is degraded too
             rm, rvars = master1(bat_master([aged], spike))
             r = ESFEX.extract_master_solution(rm, rvars, bat_master([aged], spike))
             @test r.cumulative_bat_power[1][1][1] ≈ 20.0 * f
             @test r.cumulative_bat_capacity[1][1][1] ≈ 100.0 * f
+        end
+
+        @testset "master keeps the SOC within max_DoD, as the dispatch" begin
+            # soc_min = 1 − max_DoD. The master let a battery use its whole
+            # energy, from 0 to 100 %, while the dispatch keeps it above
+            # soc_min, so the master counted on energy the dispatch lacks.
+            # 30 MWh starting half full with soc_min 0.5: only the top
+            # 15 MWh can be used, 14.25 MW at the spike after losses.
+            half = ESFEX.with_fields(mkbat(cap = 30.0); soc_min = [0.5])
+            m, _ = master1(bat_master([half], spike; reserve_static_default_ratio = 0.0))
+            @test minimum(mvals(m, "op_y1_d1_bat_soc")) >= 15.0 - 1e-6
+            dch = only(v for v in all_variables(m) if name(v) == "op_y1_d1_bat_dch[1,1,13]")
+            @test value(dch) ≈ 15.0 * 0.95 rtol = 1e-6
+            _, dv, _ = bat_dispatch([half], spike; reserve_static_default_ratio = 0.0)
+            @test value(dv.bat_discharge[1, 1, 13]) ≈ 15.0 * 0.95 rtol = 1e-6
+
+            # A battery technology built for the 20 MW of the spike: with
+            # soc_min 0.5 it needs twice the energy, 2 × 20 / 0.95 MWh
+            o = [0.0]
+            li(smin) = BatteryTechnologyConfig("LiNew", [1.0e-4], [1.0e-5], [50.0], [200.0],
+                1.0, 8.0, [0.95], [0.95], o, [15.0], [0.5], [smin], [1.0], o, o, [1.0e-7],
+                false, "AC", o, [1.0], o, o, o, true, zeros(0, 1))
+            for (smin, energy) in ((0.0, 20.0 / 0.95), (0.5, 2 * 20.0 / 0.95))
+                bm, bv = master1(bat_master(BatteryConfig[], spike; btechs = [li(smin)],
+                                            reserve_static_default_ratio = 0.0))
+                @test value(bv.bat_tech_capacity_investment[1][1][1]) ≈ energy rtol = 1e-5
+            end
         end
 
         # A battery technology at d/yr, 1 h minimum (round 44)
@@ -5303,8 +7839,9 @@ import Ipopt
             @test coefficient(e6, einv(1)) ≈ 0.95^5
             @test coefficient(p6, pinv(4)) ≈ 0.95^2
             @test coefficient(p6, pinv(6)) == 1.0
-            @test ESFEX.bat_tech_degradation_factor(bt, 1, 5) ≈ 0.95^5
-            @test ESFEX.bat_tech_degradation_factor(li_deg(0.0), 1, 5) == 1.0
+            site1 = vars.bat_tech_sites[1][1]
+            @test ESFEX.bat_tech_degradation_factor(bt, site1, 5) ≈ 0.95^5
+            @test ESFEX.bat_tech_degradation_factor(li_deg(0.0), site1, 5) == 1.0
             # Fixed O&M stays on the rated power built (round 12)
             om = ESFEX.build_annual_asset_cost(vars, inp, 6)
             @test coefficient(om, pinv(1)) ≈ 1.0e-3
@@ -5339,10 +7876,10 @@ import Ipopt
                 reserve_static_default_ratio = 0.0, verbose = false)
             model, mv = master1(inp2)
             @test ESFEX.JuMP.normalized_coefficient(
-                constraint_by_name(model, "def_cap_bt_pow_y2_bt1_b1"),
+                constraint_by_name(model, "def_cap_bt_pow_y2_bt1_n1"),
                 mv.bat_tech_power_investment[1][1][1]) ≈ -0.5
             @test ESFEX.JuMP.normalized_coefficient(
-                constraint_by_name(model, "def_cap_bt_en_y2_bt1_b1"),
+                constraint_by_name(model, "def_cap_bt_en_y2_bt1_n1"),
                 mv.bat_tech_capacity_investment[1][1][1]) ≈ -0.5
             res = ESFEX.extract_master_solution(model, mv, inp2)
             b1 = res.bat_tech_power_investment[1][1][1]
@@ -5393,8 +7930,9 @@ import Ipopt
             # Life-extended: the charge power keeps its share of the MW kept,
             # as the runner scales MaxChargePower for the dispatch
             old = slow(; life_time = [5.0], initial_age = [10.0], invest_cost_power = [1.0])
-            om, _, _ = create_master_problem(bat_master([old], spike);
-                                             use_representative_days = true)
+            om, _, _ = create_master_problem(
+                bat_master([old], spike; extendable_batteries = [true]);
+                use_representative_days = true)
             ext = only(v for v in all_variables(om) if startswith(name(v), "bat_life_ext"))
             ch = variable_by_name(om, "op_y1_d1_bat_ch[1,1,13]")
             con = only(c for c in all_constraints(om, AffExpr, ESFEX.JuMP.MOI.LessThan{Float64})
@@ -5482,6 +8020,14 @@ import Ipopt
             @test w' * Δr ≈ 0.0 atol = 1e-6
             Sr = [value(rv.inter_period_reservoir[1][(1, 1, d)]) for d in 0:364]
             @test all(-1e-6 .<= Sr .<= 5000.0 + 1e-6)
+
+            # The same plant past its lifetime, not to be extended and without
+            # spillage: no period has its reservoir and nothing is linked
+            gone = ESFEX.with_fields(hydro; life_time = [30.0], initial_age = [40.0],
+                                     reservoir_spillage_allowed = false)
+            gm, _ = master1(sinp([gone, diesel], BatteryConfig[]))
+            @test isempty(mvals(gm, "reslvl_")) && isempty(mvals(gm, "op_y1_d1_res_"))
+            @test sum(per(gm, "gen[1,")) == 0.0
 
             # Evaporation: the stored water decays day by day; the chain
             # carries ρ = (1 - e)^24 of each day's start level
@@ -5662,7 +8208,8 @@ import Ipopt
             # Life-extended MW and technology MW built (degraded with age)
             # pay it per year; nothing in the day cost
             old = fo_gas(fc; life_time = [5.0], initial_age = [10.0], invest_cost = [1.0])
-            inp = fo_master(old; techs = [fo_tech(fc)], years = [2025, 2026])
+            inp = fo_master(old; techs = [fo_tech(fc)], years = [2025, 2026],
+                            extendable_generators = [false, true])
             model = ESFEX.Model()
             vars = ESFEX.build_master_variables!(model, inp)
             for y in 1:2
@@ -5671,6 +8218,118 @@ import Ipopt
                 @test coefficient(cost, lev) ≈ 1.0 * inp.life_extension_cost_factor + fc rtol = 1e-9
                 @test coefficient(cost, vars.tech_investment[1][1][1]) ≈ fc * 0.9^(y - 1) rtol = 1e-9
             end
+        end
+
+        @testset "a unit past its lifetime is extended only where it may be" begin
+            # Gas (40 MW, age 10, lifetime 5) next to coal, which covers the
+            # 30 MW load. Extending the gas unit costs next to nothing.
+            old = fo_gas(0.0; life_time = [5.0], initial_age = [10.0], invest_cost = [1.0e-7])
+            ext_vars(m) = [v for v in all_variables(m) if startswith(name(v), "gen_life_ext")]
+
+            # No flag: the unit retires at its lifetime (as a PyPSA component
+            # at build_year + lifetime). No variable, no capacity, no output
+            off = fo_master(old; years = [2025, 2026])
+            @test isempty(off.extendable_generators)
+            @test !ESFEX.may_extend_generator(off, 1) && !ESFEX.may_extend_generator(off, 2)
+            @test !ESFEX.may_extend_battery(off, 1)
+            m_off, v_off = master1(off)
+            @test isempty(ext_vars(m_off))
+            @test all(v_off.gen_life_extension[y][2][1] === nothing for y in 1:2)
+            @test iszero(ESFEX.build_cumulative_capacity_expressions(v_off, off, 1)["gen"][2][1])
+            # ... and nothing of it in the year's day: only coal is there
+            @test !ESFEX.generator_in_year(off, 2, 1, 1) && ESFEX.generator_in_year(off, 1, 1, 1)
+            @test isempty(mvals(m_off, "op_y1_d1_gen[2,"))
+            @test length(mvals(m_off, "op_y1_d1_gen[1,")) == H24
+            r_off = ESFEX.extract_master_solution(m_off, v_off, off)
+            @test r_off.cumulative_gen_capacity[1][2][1] ≈ 0.0 atol = 1e-9
+            @test r_off.gen_life_extension[1][2][1] == 0.0
+            @test r_off.cumulative_gen_capacity[1][1][1] ≈ 100.0 rtol = 1e-9
+
+            # A 140 MW load that coal (100 MW) cannot cover is shed: the
+            # retired unit is not there to serve it
+            m_short, _ = master1(fo_master(old; demand = 140.0))
+            @test maximum(mvals(m_short, "op_y1_d1_ll")) ≈ 40.0 rtol = 1e-6
+
+            # Flagged: one variable per year past the lifetime, bounded by the
+            # unit's power and non-increasing; kept in full for that load
+            on = fo_master(old; years = [2025, 2026], demand = 140.0,
+                           extendable_generators = [false, true])
+            @test ESFEX.may_extend_generator(on, 2) && !ESFEX.may_extend_generator(on, 1)
+            m_on, v_on = master1(on)
+            @test length(ext_vars(m_on)) == 2
+            @test all(ESFEX.JuMP.upper_bound(v) ≈ 40.0 for v in ext_vars(m_on))
+            @test constraint_by_name(m_on, "cascade_gen_g2_n1_y2") !== nothing
+            r_on = ESFEX.extract_master_solution(m_on, v_on, on)
+            @test r_on.gen_life_extension[1][2][1] ≈ 1.0 rtol = 1e-6
+            @test r_on.cumulative_gen_capacity[1][2][1] ≈ 40.0 rtol = 1e-6
+            @test sum(mvals(m_on, "op_y1_d1_ll")) ≈ 0.0 atol = 1e-6
+            @test ESFEX.generator_in_year(on, 2, 1, 1)
+            @test length(mvals(m_on, "op_y1_d1_gen[2,")) == H24
+
+            # A flag on a unit within its lifetime changes nothing
+            young = fo_master(fo_gas(0.0); extendable_generators = [true, true])
+            m_y, _ = master1(young)
+            @test isempty(ext_vars(m_y))
+
+            # Batteries: the same rule
+            oldbat = ESFEX.with_fields(mkbat(); life_time = [5.0], initial_age = [10.0],
+                                       invest_cost_power = [1.0e-7])
+            bat_ext(m) = [v for v in all_variables(m) if startswith(name(v), "bat_life_ext")]
+            b_off = fo_master(fo_gas(0.0); bats = [oldbat])
+            mb_off, vb_off = master1(b_off)
+            @test isempty(bat_ext(mb_off))
+            @test iszero(ESFEX.battery_power_in_service(vb_off, oldbat, 1, 1, 1))
+            @test !ESFEX.battery_in_year(b_off, 1, 1, 1)
+            @test isempty(mvals(mb_off, "op_y1_d1_bat_"))
+            b_on = fo_master(fo_gas(0.0); bats = [oldbat], extendable_batteries = [true])
+            @test ESFEX.may_extend_battery(b_on, 1) && ESFEX.battery_in_year(b_on, 1, 1, 1)
+            mb_on, _ = master1(b_on)
+            @test length(bat_ext(mb_on)) == 1
+            @test length(mvals(mb_on, "op_y1_d1_bat_dch")) == H24
+        end
+
+        @testset "a retired unit has no day variables and no reservoir" begin
+            # A reservoir plant (50 MW, 20 MW-eq of inflow every hour, no
+            # spillage) that reaches its lifetime in year 2, next to coal.
+            # Its day rows stayed in the model with a zero capacity, so the
+            # inflow had no way out and the master was infeasible unless it
+            # extended the plant. The dispatch has no reservoir for a retired
+            # plant; neither has the master's day now.
+            res_plant(age) = ESFEX.with_fields(
+                mkgen("Hydro", "Renewable", "Water", [50.0], [0.0], ones(H24, 1);
+                      nb = 1, H = H24);
+                reservoir_capacity = [5000.0], reservoir_initial_level = [0.5],
+                reservoir_min_level = [0.0], reservoir_max_level = [1.0],
+                reservoir_inflow = fill(20.0, H24, 1), reservoir_turbine_efficiency = [1.0],
+                reservoir_evaporation_rate = [0.0], reservoir_pump_capacity = [0.0],
+                reservoir_pump_efficiency = [1.0], reservoir_spillage_allowed = false,
+                life_time = [30.0], initial_age = [age])
+            two_years(hydro; kw...) = MasterProblemInput(;
+                years = [2025, 2026], network = net1, generators = [fo_coal(), hydro],
+                batteries = BatteryConfig[], base_demand = fill(60.0, 2 * H24, 1),
+                hours_per_year = [H24, H24], target_re_penetration = 0.0,
+                initial_re_penetration = 0.0, representative_days_per_year = 1,
+                min_day_separation = 1, loss_of_load_penalty = 0.01,
+                reserve_static_default_ratio = 0.0, reserve_margin = 0.0,
+                verbose = false, kw...)
+
+            inp = two_years(res_plant(29.0))
+            @test ESFEX.generator_in_year(inp, 2, 1, 1) && !ESFEX.generator_in_year(inp, 2, 1, 2)
+            m, v = master1(inp)                       # optimal: was infeasible
+            # Year 1: the plant turbines its inflow; year 2: it is not there
+            @test sum(mvals(m, "op_y1_d1_gen[2,")) ≈ 20.0 * H24 rtol = 1e-6
+            @test length(mvals(m, "op_y1_d1_res_level")) == H24 + 1
+            @test isempty(mvals(m, "op_y2_d1_gen[2,")) && isempty(mvals(m, "op_y2_d1_res_"))
+            @test sum(mvals(m, "op_y2_d1_gen[1,")) ≈ 60.0 * H24 rtol = 1e-6
+            r = ESFEX.extract_master_solution(m, v, inp)
+            @test r.cumulative_gen_capacity[2][2][1] ≈ 0.0 atol = 1e-9
+
+            # Extendable: it stays in both years' days, reservoir included
+            ext = two_years(res_plant(29.0); extendable_generators = [false, true])
+            @test ESFEX.generator_in_year(ext, 2, 1, 2)
+            me, _ = master1(ext)
+            @test length(mvals(me, "op_y2_d1_res_level")) == H24 + 1
+            @test sum(mvals(me, "op_y2_d1_gen[2,")) ≈ 20.0 * H24 rtol = 1e-6
         end
 
         @testset "gen_fixed_cost scales generator, technology and battery fixed O&M" begin
@@ -6132,7 +8791,7 @@ import Ipopt
 
         @testset "Curtailment excess beats the RE shortfall price (M44)" begin
             # The excess above the annual limit was priced at a fixed 10⁴ $/MWh:
-            # with a dearer RE shortfall price (fre_penetration_loss above it,
+            # with a dearer RE shortfall price (penalties.fre_penetration_loss above it,
             # or a stochastic scenario's multiplier) the master curtailed above
             # the limit to meet its RE target. One day, 50 MW of load, cheap
             # candidate PV under a 12-hour sun and a 50 % RE target: meeting it
@@ -6141,24 +8800,24 @@ import Ipopt
             o = [0.0]
             sun = reshape(vcat(zeros(6), [0.25, 0.5, 0.75], ones(6), [0.75, 0.5, 0.25],
                                zeros(6)), H24, 1)
-            pv = TechnologyConfig("PV", "Renewable", "Sun", [1.0e-3], [1000.0], sun,
+            pv = TechnologyConfig("PV", "Renewable", "Sun", [1000.0], [1000.0], sun,
                                   [1.0], [1.0], [1.0], [1.0], o, o, o, o, o, o, o, o,
                                   [25.0], o, o, 50.0, "AC", false, [1.0])
-            gas = mkgen("Gas", "Non-renewable", "Gas", [100.0], [1.0e-4], ones(H24, 1);
+            gas = mkgen("Gas", "Non-renewable", "Gas", [100.0], [100.0], ones(H24, 1);
                         nb = 1, H = H24)
             mk(fre) = MasterProblemInput(years = [2025], network = net1, generators = [gas],
                 batteries = BatteryConfig[], technologies = [pv],
                 base_demand = fill(50.0, H24, 1), target_re_penetration = 0.5,
                 initial_re_penetration = 0.5, re_target_override = Dict((1, 1) => 0.5),
                 representative_days_per_year = 1, min_day_separation = 1,
-                fre_penetration_loss_penalty = fre, curtailment_cost = 1.0e-5,
+                fre_penetration_loss_penalty = fre, curtailment_cost = 10.0,
                 reserve_static_default_ratio = 0.0, max_curtailment_ratio = 0.05,
                 verbose = false)
             # 1e6 $/MWh of shortfall: the excess costs 100 × that
-            @test ESFEX.curtailment_excess_penalty(mk(1.0)) ≈ 100.0
-            @test ESFEX.curtailment_excess_penalty(mk(1.0e-4)) == ESFEX.CURTAILMENT_EXCESS_PENALTY
-            for (fre, mult) in ((1.0, nothing),
-                                (1.0e-3, ScenarioMultipliers(penalty_fre_penetration = 1000.0)))
+            @test ESFEX.curtailment_excess_penalty(mk(1.0e6)) ≈ 1.0e8
+            @test ESFEX.curtailment_excess_penalty(mk(100.0)) == ESFEX.CURTAILMENT_EXCESS_PENALTY
+            for (fre, mult) in ((1.0e6, nothing),
+                                (1000.0, ScenarioMultipliers(penalty_fre_penetration = 1000.0)))
                 m, v = master1(mk(fre); mult)
                 @test isempty(ESFEX.curtailment_excess(m))
                 @test value(v.tech_investment[1][1][1]) < 60.0
@@ -6208,13 +8867,12 @@ import Ipopt
                 optimize!(dm)
                 @test string(termination_status(dm)) == "OPTIMAL"
                 @test extract_solution(dm, dv, dinp).re_penetration ≈ share atol = 1e-6
-                @test sum(value.(dv.fre_penetration_loss)) ≈ short * H24 atol = 1e-6
+                @test value(dv.re_target_shortfall[1]) ≈ short * H24 atol = 1e-6
             end
-            # The growth cap's allowance: a share times this year's
-            # generation, or last year's renewable generation scaled by the
-            # demand growth
-            @test ESFEX.re_cap_prev_allowance(0.3, 200.0, 100.0) ≈ 60.0
-            @test ESFEX.re_cap_prev_allowance((50.0, 80.0), 200.0, 100.0) ≈ 62.5
+            # The growth cap's allowance: a share times this year's demand,
+            # or last year's renewable generation scaled by the demand growth
+            @test ESFEX.re_cap_prev_allowance(0.3, 100.0) ≈ 30.0
+            @test ESFEX.re_cap_prev_allowance((50.0, 80.0), 100.0) ≈ 62.5
         end
 
         @testset "master: scheduled outages on the representative days (R27)" begin
@@ -6290,8 +8948,13 @@ import Ipopt
                 transmission_loss_segments = 0, reserve_static_default_ratio = 0.0,
                 loss_of_load_penalty = 10.0, verbose = false)
             @test ESFEX.benders_linked_systems(inp) == [1, 1]
-            alone = ESFEX.with_fields(inp; network = ESFEX.with_fields(net2;
+            # Without line data the 10 MW of the adjacency matrix are the
+            # link, as in the dispatch; with neither, the systems are apart
+            by_matrix = ESFEX.with_fields(inp; network = ESFEX.with_fields(net2;
                 transmission_lines = TransmissionLineData[]))
+            @test ESFEX.benders_linked_systems(by_matrix) == [1, 1]
+            alone = ESFEX.with_fields(inp; network = ESFEX.with_fields(net2;
+                transmission_lines = TransmissionLineData[], connections = zeros(2, 2)))
             @test ESFEX.benders_linked_systems(alone) == [1, 2]
             mono, _ = master1(inp)
             bm, _, _, btheta, _ = ESFEX.create_benders_master(inp)
@@ -6364,9 +9027,9 @@ import Ipopt
 
             # Converter: 30 MW + 10 MW built carry the 40 MW the line cannot
             c1 = ACDCConverterData("c1", "VSC", 1, 2, 220.0, 320.0, 30.0, 0.0,
-                1.0, 1.0, 0.0, -50.0, 50.0, 1.0, 0.05, 0.01, 1.0e-3, 0.0, 2.0e-6, 50.0,
+                1.0, 1.0, 0.0, -50.0, 50.0, 1.0, 0.05, 0.01, 1000.0, 0.0, 2.0, 50.0,
                 30, 0, 0.0)
-            gas2 = mkgen("Gas", "Non-renewable", "Gas", [100.0, 0.0], [1.0e-5, 0.0],
+            gas2 = mkgen("Gas", "Non-renewable", "Gas", [100.0, 0.0], [10.0, 0.0],
                          ones(H24, 2); nb = 2, H = H24)
             mono, bend = both(MasterProblemInput(
                 years = [2025], network = net2(conv = [c1]), generators = [gas2],
@@ -6378,12 +9041,12 @@ import Ipopt
             @test bend.converter_investment[1][("acdc", 1)] ≈ 10.0 atol = 1e-6
 
             # Line build and flow cost: 40 MW more on the corridor beat the
-            # dear unit at bus 2, net of the 3e-6 per MWh the line charges
-            gas_ab = mkgen("Gas", "Non-renewable", "Gas", [100.0, 100.0], [1.0e-5, 1.0e-3],
+            # dear unit at bus 2, net of the 3 $ per MWh the line charges
+            gas_ab = mkgen("Gas", "Non-renewable", "Gas", [100.0, 100.0], [10.0, 1000.0],
                            ones(H24, 2); nb = 2, H = H24)
             mono, bend = both(MasterProblemInput(
                 years = [2025],
-                network = net2(tcost = [0.05, 0.05], tmax = [100.0, 100.0], flow_cost = 3.0e-6),
+                network = net2(tcost = [5.0e4, 5.0e4], tmax = [100.0, 100.0], flow_cost = 3.0),
                 generators = [gas_ab], batteries = BatteryConfig[],
                 base_demand = hcat(zeros(H24), fill(50.0, H24)),
                 target_re_penetration = 0.0, initial_re_penetration = 0.0,
@@ -6392,10 +9055,28 @@ import Ipopt
             @test mono.transfer_investment[1][(1, 2)] ≈ 40.0 atol = 1e-6
             @test bend.transfer_investment[1][(1, 2)] ≈ 40.0 atol = 1e-4
 
-            # Converter fixed cost: at 10 per MW-year the 10 MW build no longer
+            # Two parallel 5 MW lines are the same corridor and share its
+            # build: 40 MW, as the single line (each gained the whole build,
+            # and 20 MW were built and paid for)
+            pair = [TransmissionLineData("l$k", 1, 2, 5.0, 0.2, 0.0, 0.0, 100.0, 220.0, 1, 50.0,
+                                         "AC", 3.0) for k in 1:2]
+            net_pair = NetworkConfig(2, 2, buses, [1, 2], [0 10.0; 10.0 0], zeros(2, 2),
+                100.0, 0.4, 220.0, 0.6, 1, [5.0e4, 5.0e4], [100.0, 100.0], pair,
+                TransformerData[], ACDCConverterData[], FrequencyConverterData[], 0.1)
+            mono, bend = both(MasterProblemInput(
+                years = [2025], network = net_pair,
+                generators = [gas_ab], batteries = BatteryConfig[],
+                base_demand = hcat(zeros(H24), fill(50.0, H24)),
+                target_re_penetration = 0.0, initial_re_penetration = 0.0,
+                representative_days_per_year = 1, min_day_separation = 1,
+                transmission_loss_segments = 0, verbose = false))
+            @test mono.transfer_investment[1][(1, 2)] ≈ 40.0 atol = 1e-6
+            @test bend.transfer_investment[1][(1, 2)] ≈ 40.0 atol = 1e-4
+
+            # Converter fixed cost: at 10 M$ per MW-year the 10 MW build no longer
             # pays off (the Benders master did not charge it and built 10 MW)
             c1_fixed = ACDCConverterData("c1", "VSC", 1, 2, 220.0, 320.0, 30.0, 0.0,
-                1.0, 1.0, 0.0, -50.0, 50.0, 1.0, 0.05, 0.01, 1.0e-3, 10.0, 2.0e-6, 50.0,
+                1.0, 1.0, 0.0, -50.0, 50.0, 1.0, 0.05, 0.01, 1000.0, 1.0e7, 2.0, 50.0,
                 30, 0, 0.0)
             mono, bend = both(MasterProblemInput(
                 years = [2025], network = net2(conv = [c1_fixed]), generators = [gas_ab],
@@ -6409,11 +9090,11 @@ import Ipopt
             # CO2 budget over two representative days (50 and 80 MW of load;
             # coal emits 1 t/MWh_e and has 60 MW): 2000 t for 2640 t of coal.
             # Dear overrun → gas; cheap overrun → violation.
-            coal = mkgen("Coal", "Non-renewable", "Coal", [60.0], [1.0e-5],
+            coal = mkgen("Coal", "Non-renewable", "Coal", [60.0], [10.0],
                          ones(48, 1); nb = 1, H = 48)
-            gas = mkgen("Gas", "Non-renewable", "Gas", [100.0], [1.0e-4],
+            gas = mkgen("Gas", "Non-renewable", "Gas", [100.0], [100.0],
                         ones(48, 1); nb = 1, H = 48)
-            for pen in (5.0e-4, 1.0e-5)
+            for pen in (500.0, 10.0)
                 both(MasterProblemInput(
                     years = [2025], network = net1, generators = [coal, gas],
                     batteries = BatteryConfig[],
@@ -6431,9 +9112,9 @@ import Ipopt
             for nd in (6, 12)
                 Hd = 24 * nd
                 dem = reshape(vcat([fill(40.0 + 5.0 * d, 24) for d in 1:nd]...), Hd, 1)
-                coal_d = mkgen("Coal", "Non-renewable", "Coal", [60.0], [1.0e-5],
+                coal_d = mkgen("Coal", "Non-renewable", "Coal", [60.0], [10.0],
                                ones(Hd, 1); nb = 1, H = Hd)
-                gas_d = mkgen("Gas", "Non-renewable", "Gas", [100.0], [1.0e-4],
+                gas_d = mkgen("Gas", "Non-renewable", "Gas", [100.0], [100.0],
                               ones(Hd, 1); nb = 1, H = Hd)
                 both(MasterProblemInput(
                     years = [2025, 2026], network = net1, generators = [coal_d, gas_d],
@@ -6443,7 +9124,7 @@ import Ipopt
                     representative_days_per_year = nd, min_day_separation = 1,
                     fuel_co2 = Dict("Coal" => 0.5),
                     co2_budget_groups = [CO2BudgetGroup("A", [1], 0.6 * sum(min.(dem, 60.0)),
-                                                        5.0e-4)],
+                                                        500.0)],
                     verbose = false))
             end
 
@@ -6454,9 +9135,9 @@ import Ipopt
                 mkgen("Wind", "Renewable", "Wind", [100.0], [0.0],
                       reshape(vcat(ones(12), zeros(12)), H24, 1); nb = 1, H = H24);
                 degradation_rate = [0.02], initial_age = [10.0])
-            coal24 = mkgen("Coal", "Non-renewable", "Coal", [100.0], [1.0e-5],
+            coal24 = mkgen("Coal", "Non-renewable", "Coal", [100.0], [10.0],
                            ones(H24, 1); nb = 1, H = H24)
-            gas24 = mkgen("Gas", "Non-renewable", "Gas", [100.0], [1.0e-4],
+            gas24 = mkgen("Gas", "Non-renewable", "Gas", [100.0], [100.0],
                           ones(H24, 1); nb = 1, H = H24)
             both(MasterProblemInput(
                 years = [2025], network = net1, generators = [wind_old, coal24, gas24],
@@ -6464,14 +9145,14 @@ import Ipopt
                 target_re_penetration = 0.0, initial_re_penetration = 0.0,
                 representative_days_per_year = 1, min_day_separation = 1,
                 max_curtailment_ratio = 1.0, fuel_co2 = Dict("Coal" => 0.5),
-                co2_budget_groups = [CO2BudgetGroup("A", [1], 100000.0, 5.0e-4)],
+                co2_budget_groups = [CO2BudgetGroup("A", [1], 100000.0, 500.0)],
                 verbose = false))
 
             # LP start-ups with unit commitment in the dispatch
             uc_gen = ESFEX.with_fields(
-                mkgen("Gas", "Non-renewable", "Gas", [100.0], [1.0e-5],
+                mkgen("Gas", "Non-renewable", "Gas", [100.0], [10.0],
                       ones(H24, 1); nb = 1, H = H24);
-                min_power = [0.5], start_up_cost = [2.0e-3])
+                min_power = [0.5], start_up_cost = [2000.0])
             both(MasterProblemInput(
                 years = [2025], network = net1, generators = [uc_gen],
                 batteries = BatteryConfig[],
@@ -6482,16 +9163,17 @@ import Ipopt
 
             # Life extension: an expired cheap unit is kept for 50 MW of load
             old = ESFEX.with_fields(
-                mkgen("Coal", "Non-renewable", "Coal", [100.0], [1.0e-5],
+                mkgen("Coal", "Non-renewable", "Coal", [100.0], [10.0],
                       ones(H24, 1); nb = 1, H = H24);
-                life_time = [25.0], initial_age = [30.0], invest_cost = [1.0])
-            diesel = mkgen("Diesel", "Non-renewable", "Diesel", [100.0], [1.0e-3],
+                life_time = [25.0], initial_age = [30.0], invest_cost = [1.0e6])
+            diesel = mkgen("Diesel", "Non-renewable", "Diesel", [100.0], [1000.0],
                            ones(H24, 1); nb = 1, H = H24)
             mono, bend = both(MasterProblemInput(
                 years = [2025], network = net1, generators = [old, diesel],
                 batteries = BatteryConfig[], base_demand = fill(50.0, H24, 1),
                 target_re_penetration = 0.0, initial_re_penetration = 0.0,
-                representative_days_per_year = 1, min_day_separation = 1, verbose = false))
+                representative_days_per_year = 1, min_day_separation = 1,
+                extendable_generators = [true, false], verbose = false))
             @test mono.cumulative_gen_capacity[1][1][1] ≈ 50.0 atol = 1e-6
             @test bend.cumulative_gen_capacity[1][1][1] ≈ 50.0 atol = 1e-4
 
@@ -6507,7 +9189,7 @@ import Ipopt
                 reservoir_inflow = fill(25.0, H24, 1), reservoir_turbine_efficiency = [1.0],
                 reservoir_evaporation_rate = [0.0], reservoir_pump_capacity = [0.0],
                 reservoir_pump_efficiency = [1.0], reservoir_spillage_allowed = true,
-                reservoir_invest_cost = [1.0e-6], reservoir_invest_max = [1000.0])
+                reservoir_invest_cost = [1.0], reservoir_invest_max = [1000.0])
             dem = reshape(vcat(zeros(12), fill(50.0, 12)), H24, 1)
             mono, bend = both(MasterProblemInput(
                 years = [2025, 2026], network = net1, generators = [hydro, diesel],
@@ -6518,27 +9200,29 @@ import Ipopt
             @test mono.reservoir_investment[1][1][1] ≈ 500.0 rtol = 1e-6
             @test bend.reservoir_investment[1][1][1] ≈ 500.0 rtol = 1e-4
 
-            # Curtailment cost on candidate PV: at 2e-5 per MWh curtailed the
-            # 16.7 MW that would saturate the peak hours no longer pay off.
+            # Curtailment cost on candidate PV: at 20 $ per MWh curtailed the
+            # 16.7 MW that would saturate the peak hours no longer pay off,
+            # with a curtailment limit that does not bind (0.99) and without
+            # one (1.0): the cost does not depend on the limit.
             # Overnight costs below are set so that the one-year annuity is
-            # 0.08 (PV, 25 years) or 1.0 (dear PV and battery, 15 years).
+            # 80,000 $ (PV, 25 years) or 1 M$ (dear PV and battery, 15 years).
             o = [0.0]
             crf(life) = ESFEX.capital_recovery_factor(0.05, life)
             sun = reshape(vcat(zeros(6), [0.25, 0.5, 0.75], ones(6), [0.75, 0.5, 0.25],
                                zeros(6)), H24, 1)
-            pv = TechnologyConfig("PV", "Renewable", "Sun", [0.08 / crf(25)], [100.0], sun,
+            pv = TechnologyConfig("PV", "Renewable", "Sun", [8.0e4 / crf(25)], [100.0], sun,
                                   [1.0], [1.0], [1.0], [1.0], o, o, o, o, o, o, o, o,
                                   [25.0], o, o, 50.0, "AC", false, [1.0])
-            gas1 = mkgen("Gas", "Non-renewable", "Gas", [100.0], [1.0e-4],
+            gas1 = mkgen("Gas", "Non-renewable", "Gas", [100.0], [100.0],
                          ones(H24, 1); nb = 1, H = H24)
-            for (curt, built) in ((0.0, 200 / 3), (2.0e-5, 50.0))
+            for ratio in (0.99, 1.0), (curt, built) in ((0.0, 200 / 3), (20.0, 50.0))
                 mono, bend = both(MasterProblemInput(
                     years = [2025], network = net1, generators = [gas1],
                     batteries = BatteryConfig[], technologies = [pv],
                     base_demand = fill(50.0, H24, 1),
                     target_re_penetration = 0.0, initial_re_penetration = 0.0,
                     representative_days_per_year = 1, min_day_separation = 1,
-                    curtailment_cost = curt, max_curtailment_ratio = 0.99, verbose = false))
+                    curtailment_cost = curt, max_curtailment_ratio = ratio, verbose = false))
                 @test mono.tech_investment[1][1][1] ≈ built rtol = 1e-6
                 @test bend.tech_investment[1][1][1] ≈ built rtol = 1e-4
             end
@@ -6548,9 +9232,9 @@ import Ipopt
             # master forced 0.07 MW of PV and 0.35 MWh of battery). The
             # battery is not reservable: a reservable one is worth building
             # to hold the reserve the non-reservable gas unit cannot.
-            pv_dear = ESFEX.with_fields(pv; invest_cost = [1.0 / crf(25)])
+            pv_dear = ESFEX.with_fields(pv; invest_cost = [1.0e6 / crf(25)])
             li_dear = ESFEX.with_fields(
-                BatteryTechnologyConfig("LiNew", [1.0 / crf(15)], [1.0 / crf(15)], [100.0], [400.0], 1.0, 8.0,
+                BatteryTechnologyConfig("LiNew", [1.0e6 / crf(15)], [1.0e6 / crf(15)], [100.0], [400.0], 1.0, 8.0,
                     [0.95], [0.95], o, [15.0], [0.5], [0.0], [1.0], o, o, o, false, "AC", o,
                     [1.0]); reservable = false)
             for bts in (BatteryTechnologyConfig[], [li_dear])
@@ -6568,11 +9252,11 @@ import Ipopt
             # stops at 700/13 MW, where 5 % of its output is curtailed (the
             # soft Benders limit let it build 66.7 MW). The subproblems of
             # larger builds cannot meet the limit and add feasibility cuts.
-            li_cheap = BatteryTechnologyConfig("LiNew", [0.05], [0.02], [100.0], [800.0],
+            li_cheap = BatteryTechnologyConfig("LiNew", [5.0e4], [2.0e4], [100.0], [800.0],
                 1.0, 8.0, [0.95], [0.95], o, [15.0], [0.5], [0.0], [1.0], o, o, o, false,
                 "AC", o, [1.0])
-            pv_cheap = ESFEX.with_fields(pv; invest_cost = [0.001], invest_max = [1000.0])
-            gas_dear = mkgen("Gas", "Non-renewable", "Gas", [100.0], [1.0e-3],
+            pv_cheap = ESFEX.with_fields(pv; invest_cost = [1000.0], invest_max = [1000.0])
+            gas_dear = mkgen("Gas", "Non-renewable", "Gas", [100.0], [1000.0],
                              ones(H24, 1); nb = 1, H = H24)
             for (ratio, bts, target) in ((0.05, BatteryTechnologyConfig[], 0.0),
                                          (0.2, [li_cheap], 0.3))
@@ -6581,7 +9265,7 @@ import Ipopt
                     batteries = BatteryConfig[], technologies = [pv_cheap],
                     battery_technologies = bts, base_demand = fill(50.0, H24, 1),
                     target_re_penetration = target, initial_re_penetration = target,
-                    max_curtailment_ratio = ratio, curtailment_cost = 1.0e-5,
+                    max_curtailment_ratio = ratio, curtailment_cost = 10.0,
                     representative_days_per_year = 1, min_day_separation = 1, verbose = false))
                 @test bend.tech_investment[1][1][1] ≈ mono.tech_investment[1][1][1] rtol = 1e-6
                 isempty(bts) && @test mono.tech_investment[1][1][1] ≈ 700 / 13 rtol = 1e-6
@@ -6591,9 +9275,9 @@ import Ipopt
             # best iteration with that iteration's cost: the plan costs
             # exactly the reported objective (it returned the next master
             # solution with the best iteration's cost)
-            li_ok = BatteryTechnologyConfig("LiNew", [0.01], [0.01], [100.0], [800.0], 1.0, 8.0,
+            li_ok = BatteryTechnologyConfig("LiNew", [1.0e4], [1.0e4], [100.0], [800.0], 1.0, 8.0,
                 [0.95], [0.95], o, [15.0], [0.5], [0.0], [1.0], o, o, o, false, "AC", o, [1.0])
-            pv_ok = ESFEX.with_fields(pv; invest_cost = [0.02], invest_max = [200.0])
+            pv_ok = ESFEX.with_fields(pv; invest_cost = [2.0e4], invest_max = [200.0])
             inp = MasterProblemInput(
                 years = [2025], network = net1, generators = [gas1], batteries = BatteryConfig[],
                 technologies = [pv_ok], battery_technologies = [li_ok],
@@ -6618,13 +9302,13 @@ import Ipopt
         end
 
         @testset "master economics: annuities, RE shortfall per MWh, budget" begin
-            # One node, 50 MW flat, gas at 3e-5 per MWh. PV (25-year life)
+            # One node, 50 MW flat, gas at 30 $/MWh. PV (25-year life)
             # is the candidate; hours_per_year = 24 × days makes each
             # representative day stand for itself (scaling 1).
             r = 0.05
             crf(life) = ESFEX.capital_recovery_factor(r, life)
             o = [0.0]
-            gas = mkgen("Gas", "Non-renewable", "Gas", [100.0], [3.0e-5],
+            gas = mkgen("Gas", "Non-renewable", "Gas", [100.0], [30.0],
                         ones(H24, 1); nb = 1, H = H24)
             pvtech(avail; cost, imax = [100.0]) =
                 TechnologyConfig("PV", "Renewable", "Sun", cost, imax, avail,
@@ -6677,24 +9361,24 @@ import Ipopt
                   crf(25) * (1 / (1 + r)^2 + 1 / (1 + r)^3)
 
             # --- A PV build late in the horizon is now economic ---
-            # Sun only in the third year. 1 MW of PV saves 12 MWh × 3e-5 of
-            # gas a year (3.6e-4): more than its annuity (0.004 × crf(25) =
-            # 2.8e-4) but far less than its overnight cost. Charged in full
+            # Sun only in the third year. 1 MW of PV saves 12 MWh × 30 $ of
+            # gas a year (360 $): more than its annuity (4000 $ × crf(25) =
+            # 280 $) but far less than its overnight cost. Charged in full
             # in the build year with no residual value it was never built.
             avail = vcat(zeros(2H24, 1), sun)
-            late = ESFEX.with_fields(inp3; technologies = [pvtech(avail; cost = [0.004])])
+            late = ESFEX.with_fields(inp3; technologies = [pvtech(avail; cost = [4000.0])])
             m, v = solve_master(late)
             res = extract_master_solution(m, v, late)
             @test res.tech_investment[3][1][1] ≈ 50.0 rtol = 1e-6
             @test res.tech_investment[1][1][1] ≈ 0.0 atol = 1e-6
             @test res.tech_investment[2][1][1] ≈ 0.0 atol = 1e-6
             # Reporting: overnight cost in the build year, the annuity paid
-            @test res.total_investment_by_year ≈ [0.0, 0.0, 50.0 * 0.004] atol = 1e-9
-            @test res.annuity_cost_by_year ≈ [0.0, 0.0, 50.0 * 0.004 * crf(25)] atol = 1e-9
+            @test res.total_investment_by_year ≈ [0.0, 0.0, 50.0 * 4000.0] atol = 1e-3
+            @test res.annuity_cost_by_year ≈ [0.0, 0.0, 50.0 * 4000.0 * crf(25)] atol = 1e-3
             # The stream behind it: (build year, life, annuity per year)
             @test length(res.annuity_streams) == 1
             @test res.annuity_streams[1][1:2] == (3, 25.0)
-            @test res.annuity_streams[1][3] ≈ 50.0 * 0.004 * crf(25) rtol = 1e-9
+            @test res.annuity_streams[1][3] ≈ 50.0 * 4000.0 * crf(25) rtol = 1e-9
             br = run_benders_decomposition(late; max_iterations = 40, tolerance = 1e-7,
                                            verbose_benders = false)
             @test br.objective ≈ objective_value(m) rtol = 1e-6
@@ -6704,19 +9388,19 @@ import Ipopt
 
             # --- Annual RE target, shortfall priced per MWh ---
             # Two representative days, the first with 12 h of sun, the
-            # second dark; a 20 % target of the 2400 MWh. PV (annuity 7e-4
-            # per MW) is worth building up to the target at 1e-3 per MWh
+            # second dark; a 20 % target of the 2400 MWh. PV (annuity 700 $
+            # per MW) is worth building up to the target at 1000 $ per MWh
             # missing: 40 MW make the 480 MWh on the sunny day. The target
             # used to hold on each day: 20 MW for the sunny one, the dark
             # one short at the penalty.
             sun2 = vcat(sun, zeros(H24, 1))
             re_inp(; kw...) = MasterProblemInput(; years = [2025], network = net1,
                 generators = [gas], batteries = BatteryConfig[],
-                technologies = [pvtech(sun2; cost = [7.0e-4 / crf(25)])],
+                technologies = [pvtech(sun2; cost = [700.0 / crf(25)])],
                 base_demand = fill(50.0, 2H24, 1), target_re_penetration = 0.2,
                 initial_re_penetration = 0.2, representative_days_per_year = 2,
                 min_day_separation = 1, hours_per_year = [2H24],
-                fre_penetration_loss_penalty = 1.0e-3,
+                fre_penetration_loss_penalty = 1000.0,
                 max_curtailment_ratio = 1.0, curtailment_cost = 0.0, verbose = false, kw...)
             inp = re_inp()
             m, v = solve_master(inp)
@@ -6737,13 +9421,13 @@ import Ipopt
             @test br.solution.tech_investment[1][1][1] ≈ 40.0 rtol = 1e-4
             @test br.solution.re_penetration_by_year[1] ≈ 0.2 rtol = 1e-4
 
-            # 30 MW at most: 360 MWh, 120 MWh short, paid 1e-3 per MWh (it
+            # 30 MW at most: 360 MWh, 120 MWh short, paid 1000 $ per MWh (it
             # used to be a fraction of the target at 1 M$ per 100 %)
-            sinp = re_inp(technologies = [pvtech(sun2; cost = [7.0e-4 / crf(25)], imax = [30.0])])
+            sinp = re_inp(technologies = [pvtech(sun2; cost = [700.0 / crf(25)], imax = [30.0])])
             sm, sv = solve_master(sinp)
             s = sv.slack_re_target[(0, 1, 1)]
             @test value(s) ≈ 120.0 rtol = 1e-6
-            @test coefficient(objective_function(sm), s) ≈ 1.0e-3
+            @test coefficient(objective_function(sm), s) ≈ 1000.0
             sres = extract_master_solution(sm, sv, sinp)
             @test sres.re_penetration_by_year[1] ≈ 0.15 rtol = 1e-6
             @test ESFEX.diagnose_infeasibility(sm, sv, sinp)["re_target_s1_y1"] ≈ 120.0 rtol = 1e-6
@@ -6756,24 +9440,42 @@ import Ipopt
             stm, stv, _, _ = create_stochastic_master_problem(StochasticMasterInput(sinp, sc, true))
             ESFEX.set_silent(stm)
             optimize!(stm)
-            @test coefficient(objective_function(stm), stv.slack_re_target[(1, 1, 1)]) ≈ 2.0e-3
-            @test objective_value(stm) ≈ objective_value(sm) + 120.0 * 1.0e-3 rtol = 1e-6
-            # Without a configured penalty: the dispatch's 100 $/MWh (1e-4)
+            @test coefficient(objective_function(stm), stv.slack_re_target[(1, 1, 1)]) ≈ 2000.0
+            @test objective_value(stm) ≈ objective_value(sm) + 120.0 * 1000.0 rtol = 1e-6
+            # Without a configured penalty: the dispatch's 100 $/MWh
             zm, zv = solve_master(re_inp(fre_penetration_loss_penalty = 0.0))
-            @test coefficient(objective_function(zm), zv.slack_re_target[(0, 1, 1)]) ≈ 1.0e-4
+            @test coefficient(objective_function(zm), zv.slack_re_target[(0, 1, 1)]) ≈ 100.0
+            # Without a target and without a minimum increment nothing is
+            # asked of the share: no row, no slack and no PV (the clamped
+            # steps held the year at the 20 % initial share: 40 MW). The row
+            # held every generation variable of the year
+            ninp = re_inp(target_re_penetration = 0.0)
+            nm, nv = solve_master(ninp)
+            @test isempty(nv.slack_re_target)
+            @test constraint_by_name(nm, "re_target_s1_y1") === nothing
+            @test extract_master_solution(nm, nv, ninp).tech_investment[1][1][1] ≈ 0.0 atol = 1e-6
+            @test !haskey(ESFEX.diagnose_infeasibility(nm, nv, ninp), "re_target_s1_y1")
+            nbr = run_benders_decomposition(ninp; max_iterations = 40, tolerance = 1e-7,
+                                            verbose_benders = false)
+            @test nbr.objective ≈ objective_value(nm) rtol = 1e-6
+            @test nbr.solution.tech_investment[1][1][1] ≈ 0.0 atol = 1e-4
+            # A minimum increment asks for its floor without a target
+            fm, fv = solve_master(re_inp(target_re_penetration = 0.0, min_re_increment = 0.05))
+            @test haskey(fv.slack_re_target, (0, 1, 1))
+            @test constraint_by_name(fm, "re_target_s1_y1") !== nothing
 
             # --- The annual budget binds ---
-            # A budget of 0.1 buys 10 MW (overnight 0.01 each). At 5e-3 per
-            # MWh missing, a MW of PV saves 0.06 a year: more than its
-            # overnight cost plus the old 1:1 budget slack (0.02), less than
+            # A budget of 0.1 M$ buys 10 MW (overnight 10,000 $ each). At 5000 $ per
+            # MWh missing, a MW of PV saves 60,000 $ a year: more than its
+            # overnight cost plus the old 1:1 budget slack (20,000 $), less than
             # the slack at 10 per unit over the budget.
-            binp = re_inp(technologies = [pvtech(sun2; cost = [0.01])],
-                          fre_penetration_loss_penalty = 5.0e-3, max_annual_investment = 0.1)
+            binp = re_inp(technologies = [pvtech(sun2; cost = [1.0e4])],
+                          fre_penetration_loss_penalty = 5000.0, max_annual_investment = 1.0e5)
             bm, bv = solve_master(binp)
             bres = extract_master_solution(bm, bv, binp)
             @test bres.tech_investment[1][1][1] ≈ 10.0 rtol = 1e-6
-            @test value(bv.slack_budget[1]) ≈ 0.0 atol = 1e-6
-            @test bres.total_investment_by_year[1] ≈ 0.1 rtol = 1e-6
+            @test value(bv.slack_budget[1]) ≈ 0.0 atol = 1.0
+            @test bres.total_investment_by_year[1] ≈ 1.0e5 rtol = 1e-6
             @test coefficient(objective_function(bm), bv.slack_budget[1]) ≈ ESFEX.BUDGET_SLACK_PENALTY
             bbr = run_benders_decomposition(binp; max_iterations = 40, tolerance = 1e-7,
                                             verbose_benders = false)
@@ -6781,13 +9483,13 @@ import Ipopt
 
             # --- Adequacy shortfall at VOLL × the node's peak hours ---
             # 100 MW of gas for a 100 MW peak × 1.15: 15 MW short. The peak
-            # period is every step of a flat day: 24 h × VOLL (10) per MW.
+            # period is every step of a flat day: 24 h × the default VOLL (10⁷ $/MWh) per MW.
             ainp = ESFEX.with_fields(inp3; base_demand = fill(100.0, 3H24, 1),
                                      technologies = TechnologyConfig[])
             am, av = solve_master(ainp)
             @test value(av.slack_capacity[(1, 1)]) ≈ 15.0 rtol = 1e-6
             @test coefficient(objective_function(am), av.slack_capacity[(2, 1)]) ≈
-                  10.0 * 24 / (1 + r)
+                  1.0e7 * 24 / (1 + r)
         end
 
         @testset "master: investment variables stay out of the hourly rows" begin
@@ -6843,6 +9545,12 @@ import Ipopt
                 input = inp(days)
                 m1, v1, _ = create_master_problem(input)
                 m0, v0, _ = create_master_problem(input; capacity_states = false)
+                # The costs here are 1e-7 to 1e-4 per unit, the size of the
+                # solver's default dual tolerance (1e-7, absolute), which
+                # then leaves the two optima 5e-6 apart
+                for m in (m1, m0)
+                    ESFEX.JuMP.set_attribute(m, "dual_feasibility_tolerance", 1e-10)
+                end
                 optimize!(m1)
                 optimize!(m0)
                 @test string(termination_status(m1)) == "OPTIMAL"
@@ -6894,8 +9602,9 @@ import Ipopt
                 model, vars = create_power_system(input)
                 optimize!(model)
                 @test string(termination_status(model)) == "OPTIMAL"
-                return value.(vars.reserve_static_loss), value.(vars.reserve_dynamic_loss),
-                       value.(vars.reserve_static)
+                return ESFEX.node_hour_values(vars.reserve_static_loss, 2, H),
+                       ESFEX.node_hour_values(vars.reserve_dynamic_loss, 2, H),
+                       ESFEX.node_hour_values(vars.reserve_static, 2, H)
             end
             # One system: node 2's headroom holds node 1's reserve too.
             rs_loss, _, rs = dispatch(200.0)
@@ -6916,12 +9625,12 @@ import Ipopt
             @test rd_loss[1, :] ≈ fill(5.0, H) atol = 1e-6
 
             # Master and Benders: same pooled reserve over one representative day
-            function res_master(groups)
+            function res_master(groups; ratio = 0.2)
                 MasterProblemInput(
                     years = [2025], network = net2, generators = [gas(200.0; H = H24)],
                     batteries = BatteryConfig[], base_demand = fill(50.0, H24, 2),
                     target_re_penetration = 0.0, initial_re_penetration = 0.0,
-                    reserve_margin = 0.0, reserve_static_default_ratio = 0.2,
+                    reserve_margin = 0.0, reserve_static_default_ratio = ratio,
                     loss_of_reserve_static = 1.0e-3, co2_budget_groups = groups,
                     representative_days_per_year = 1, min_day_separation = 1,
                     transmission_loss_segments = 0, verbose = false)
@@ -6935,6 +9644,22 @@ import Ipopt
                 @test br.gap < 1e-6
                 @test br.objective ≈ objective_value(model) rtol = 1e-6
             end
+
+            # Without a requirement the master's day has no reserve variable
+            # or row, and costs what the reserve held for free costs
+            held, _ = master1(res_master(CO2BudgetGroup[]))
+            inp = res_master(CO2BudgetGroup[]; ratio = 0.0)
+            model, _ = master1(inp)
+            @test !any(v -> occursin("_rs", name(v)) || startswith(name(v), "reserve_"),
+                       all_variables(model))
+            @test !any(startswith("reserve_"),
+                       [name(c) for (F, S) in list_of_constraint_types(model)
+                        for c in all_constraints(model, F, S)])
+            @test objective_value(model) ≈ objective_value(held) rtol = 1e-9
+            br = run_benders_decomposition(inp; max_iterations = 40, tolerance = 1e-7,
+                                           verbose_benders = false)
+            @test br.gap < 1e-6
+            @test br.objective ≈ objective_value(model) rtol = 1e-6
         end
 
         @testset "master: units it builds hold reserve, as in the dispatch" begin
@@ -6997,6 +9722,50 @@ import Ipopt
             model, vars = create_power_system(input)
             optimize!(model)
             @test sum(value.(vars.reserve_static_loss)) ≈ 0.0 atol = 1e-6
+        end
+
+        @testset "master: the simplex solves what the default method leaves undecided" begin
+            # Two buses and a line, one reservable unit and a 20 % static
+            # reserve pooled over the system: 297 variables, costs from 1e-5
+            # to 1e-3. HiGHS 1.16's interior point without crossover, the
+            # method a monolithic master gets when its configuration sets
+            # none, ends it "no progress" (OTHER_ERROR), as HiPO and as IPX
+            # alone, and the run stopped there. With that method's fallback
+            # the simplex solves it, and the plan is the simplex's.
+            buses = [BusData(1, 1, 220.0, 50.0, "AC", "slack", "mixed", 1.0),
+                     BusData(2, 2, 220.0, 50.0, "AC", "PQ", "mixed", 1.0)]
+            line = TransmissionLineData("l1", 1, 2, 100.0, 0.1, 0.0, 0.0, 100.0, 220.0,
+                                        1, 50.0, "AC")
+            net2 = NetworkConfig(2, 2, buses, [1, 2], [0 100.0; 100.0 0], zeros(2, 2),
+                100.0, 0.4, 220.0, 0.6, 1, [0.0, 0.0], [0.0, 0.0],
+                [line], TransformerData[], ACDCConverterData[], FrequencyConverterData[], 0.1)
+            gas = ESFEX.with_fields(
+                mkgen("Gas", "Non-renewable", "Gas", [0.0, 200.0], [1.0e-5, 1.0e-5],
+                      ones(H24, 2); nb = 2, H = H24); reservable = true)
+            inp(; kw...) = MasterProblemInput(;
+                years = [2025], network = net2, generators = [gas],
+                batteries = BatteryConfig[], base_demand = fill(50.0, H24, 2),
+                target_re_penetration = 0.0, initial_re_penetration = 0.0,
+                reserve_margin = 0.0, reserve_static_default_ratio = 0.2,
+                loss_of_reserve_static = 1.0e-3,
+                representative_days_per_year = 1, min_day_separation = 1,
+                transmission_loss_segments = 0, verbose = false, kw...)
+            ref, _, _ = create_master_problem(inp())
+            optimize_master!(ref)
+            @test termination_status(ref) == ESFEX.MOI.OPTIMAL
+            @test !haskey(ref.ext, :method_fallback)
+            ipm = Dict{String, Any}("solver" => "ipm", "hipo_system" => "augmented",
+                                    "run_crossover" => "off")
+            simplex = Dict{String, Any}("solver" => "simplex")
+            model, _, _ = create_master_problem(
+                inp(solver_options = ipm, method_fallback = simplex))
+            @test model.ext[:method_fallback] == simplex
+            optimize_master!(model)
+            @test termination_status(model) == ESFEX.MOI.OPTIMAL
+            @test objective_value(model) ≈ objective_value(ref) rtol = 1e-6
+            @test sum(mvals(model, "op_y1_d1_rs_loss")) ≈ 0.0 atol = 1e-3
+            # The method is set back: another solve of the model starts with it
+            @test ESFEX.JuMP.get_attribute(model, "solver") == "ipm"
         end
 
         @testset "dispatch charges converter costs and full start-ups" begin
@@ -7116,16 +9885,16 @@ import Ipopt
             # force_unit_retirements! did nothing.
             H = 24
             wf = ESFEX.with_fields
-            gas = wf(mkgen("Gas", "Non-renewable", "Gas", [200.0], [3.0e-5], ones(H, 1);
-                           nb = 1, H = H); fixed_cost = [1.0e-5], maintenance_cost = [2.0e-6])
-            peaker = wf(mkgen("Peaker", "Non-renewable", "Diesel", [50.0], [2.0e-4],
+            gas = wf(mkgen("Gas", "Non-renewable", "Gas", [200.0], [30.0], ones(H, 1);
+                           nb = 1, H = H); fixed_cost = [10.0], maintenance_cost = [2.0])
+            peaker = wf(mkgen("Peaker", "Non-renewable", "Diesel", [50.0], [200.0],
                               ones(H, 1); nb = 1, H = H);
-                        fixed_cost = [1.0e-3], decommissioning_cost = [1.0e-4])
+                        fixed_cost = [1000.0], decommissioning_cost = [100.0])
             bat = wf(BatteryConfig("Li1", [40.0], [20.0], [20.0], [0.95], [0.95],
                                    [0.0], [1.0], [0.5], [0.0], [0.0], [0.0],
-                                   [10.0], [0.0], [0.0], 0.0, 100.0, [2.0e-6],
-                                   [0.0], false, "AC", [0.0], [1.0e-6], [0.0]);
-                     invest_cost_power = [0.1], fixed_cost = [1.0e-3])
+                                   [10.0], [0.0], [0.0], 0.0, 100.0, [2.0],
+                                   [0.0], false, "AC", [0.0], [1.0], [0.0]);
+                     invest_cost_power = [1.0e5], fixed_cost = [1000.0])
             mkinput(; kw...) = MasterProblemInput(; years = [2025, 2026],
                 network = single_bus(), generators = [gas, peaker], batteries = [bat],
                 base_demand = fill(50.0, 2H, 1), target_re_penetration = 0.0,
@@ -7155,9 +9924,9 @@ import Ipopt
             for y in 1:2
                 @test op.energy[(:gen, 1, 1, y)] ≈ 50.0 * H rtol = 1e-6
                 @test op.energy[(:gen, 2, 1, y)] ≈ 0.0 atol = 1e-6
-                @test op.operating_cost[(:gen, 1, 1, y)] ≈ 50.0 * H * (3.0e-5 + 2.0e-6) rtol = 1e-6
-                @test op.asset_cost[(:gen, 2, 1, y)] ≈ 50.0 * 1.0e-3 rtol = 1e-9
-                @test op.asset_cost[(:bat, 1, 1, y)] ≈ 20.0 * 1.0e-3 rtol = 1e-9
+                @test op.operating_cost[(:gen, 1, 1, y)] ≈ 50.0 * H * (30.0 + 2.0) rtol = 1e-6
+                @test op.asset_cost[(:gen, 2, 1, y)] ≈ 50.0 * 1000.0 rtol = 1e-9
+                @test op.asset_cost[(:bat, 1, 1, y)] ≈ 20.0 * 1000.0 rtol = 1e-9
             end
             npvs = Dict((u.unit_type, u.unit_idx) => u for u in unit_npvs(res, inp))
             @test length(npvs) == 3
@@ -7168,11 +9937,11 @@ import Ipopt
                           (1 + r)^(y - 1) for y in 1:2)
             @test npvs[("generator", 1)].npv ≈ gas_npv rtol = 1e-9
             @test npvs[("generator", 1)].npv > 0
-            @test npvs[("generator", 2)].npv ≈ -50.0 * 1.0e-3 * (1 + 1 / (1 + r)) rtol = 1e-9
+            @test npvs[("generator", 2)].npv ≈ -50.0 * 1000.0 * (1 + 1 / (1 + r)) rtol = 1e-9
             @test npvs[("generator", 2)].recommend_retirement
             @test npvs[("generator", 2)].remaining_lifetime == 2.0
             # Battery revenue: npv_annual_return_rate × invest_cost_power × MW
-            bat_npv = sum((inp.npv_annual_return_rate * 0.1 * 20.0 -
+            bat_npv = sum((inp.npv_annual_return_rate * 1.0e5 * 20.0 -
                            op.operating_cost[(:bat, 1, 1, y)] - op.asset_cost[(:bat, 1, 1, y)]) /
                           (1 + r)^(y - 1) for y in 1:2)
             @test npvs[("battery", 1)].npv ≈ bat_npv rtol = 1e-9
@@ -7180,7 +9949,7 @@ import Ipopt
             @test [u.unit_idx for u in get_units_with_negative_npv(res, inp)] == [2]
             # A threshold above the gas NPV flags it too
             @test length(get_units_with_negative_npv(res, inp;
-                npv_threshold = npvs[("generator", 1)].npv + 1.0)) == 3
+                npv_threshold = npvs[("generator", 1)].npv + 1.0e6)) == 3
             # Without the units' operation the NPV cannot be computed
             @test_throws ErrorException calculate_unit_npv(
                 extract_master_solution(model, mv, inp), inp, "generator", 1, 1)
@@ -7193,13 +9962,13 @@ import Ipopt
             rmodel, rmv, rres = solve(rinp)
             @test all(rres.cumulative_gen_capacity[y][2][1] == 0.0 for y in 1:2)
             @test objective_value(rmodel) ≈ objective_value(model) -
-                  50.0 * 1.0e-3 * (1 + 1 / (1 + r)) + 50.0 * 1.0e-4 rtol = 1e-9
+                  50.0 * 1000.0 * (1 + 1 / (1 + r)) + 50.0 * 100.0 rtol = 1e-9
             @test value(ESFEX.build_annual_asset_cost(rmv, rinp, 1)) -
-                  value(ESFEX.build_annual_asset_cost(rmv, rinp, 2)) ≈ 50.0 * 1.0e-4 rtol = 1e-6
+                  value(ESFEX.build_annual_asset_cost(rmv, rinp, 2)) ≈ 50.0 * 100.0 rtol = 1e-6
             # A myopic later year keeps it retired without paying again
             ninp = retire_units(inp, [npvs[("generator", 2)]]; decommission = false)
             nmodel, _, _ = solve(ninp)
-            @test objective_value(nmodel) ≈ objective_value(rmodel) - 50.0 * 1.0e-4 rtol = 1e-9
+            @test objective_value(nmodel) ≈ objective_value(rmodel) - 50.0 * 100.0 rtol = 1e-9
 
             # The iteration retires the peaker, re-solves and stops
             it = solve_with_npv_iteration(inp; max_iterations = 5)
@@ -7243,8 +10012,8 @@ import Ipopt
             @test [o.probability for o in sops] == [0.3, 0.7]
             @test sops[2].discount_rate ≈ 2 * inp.discount_rate
             @test sum(o.probability * unit_total(o) for o in sops) ≈ objective_value(smodel) rtol = 1e-9
-            @test sops[1].operating_cost[(:gen, 1, 1, 1)] ≈ 50.0 * H * (1.5e-5 + 2.0e-6) rtol = 1e-6
-            @test sops[1].asset_cost[(:gen, 2, 1, 1)] ≈ 2 * 50.0 * 1.0e-3 rtol = 1e-9
+            @test sops[1].operating_cost[(:gen, 1, 1, 1)] ≈ 50.0 * H * (15.0 + 2.0) rtol = 1e-6
+            @test sops[1].asset_cost[(:gen, 2, 1, 1)] ≈ 2 * 50.0 * 1000.0 rtol = 1e-9
             snpv = only(u for u in unit_npvs(sres, inp) if u.unit_idx == 1 && u.unit_type == "generator")
             per_sc = [sum((o.energy[(:gen, 1, 1, y)] * inp.base_lcoe -
                            o.operating_cost[(:gen, 1, 1, y)] - o.asset_cost[(:gen, 1, 1, y)]) /
@@ -7254,7 +10023,7 @@ import Ipopt
             # LP start-ups (the dispatch commits units) are the unit's too: no
             # load in the first 6 h, and a 50 % minimum power, so gas starts
             # each morning (reservable: it holds the reserve the battery held)
-            ucgas = wf(gas; min_power = [0.5], start_up_cost = [1.0e-3], reservable = true)
+            ucgas = wf(gas; min_power = [0.5], start_up_cost = [1000.0], reservable = true)
             dem = repeat(vcat(zeros(6), fill(50.0, H - 6)), 2)
             uinp = MasterProblemInput(; years = [2025, 2026], network = single_bus(),
                 generators = [ucgas], batteries = BatteryConfig[],
@@ -7265,8 +10034,8 @@ import Ipopt
             umodel, _, ures = solve(uinp)
             uop = only(ures.unit_operation)
             @test unit_total(uop) ≈ objective_value(umodel) rtol = 1e-9
-            fuel_only = uop.energy[(:gen, 1, 1, 1)] * (3.0e-5 + 2.0e-6)
-            @test uop.operating_cost[(:gen, 1, 1, 1)] - fuel_only > 1e-6
+            fuel_only = uop.energy[(:gen, 1, 1, 1)] * (30.0 + 2.0)
+            @test uop.operating_cost[(:gen, 1, 1, 1)] - fuel_only > 1.0
 
             # A re-solve that breaks the curtailment limit undoes its round.
             # Solar (12 h a day) and a store that takes its surplus serve the
@@ -7283,7 +10052,7 @@ import Ipopt
                                      [0.0], [1.0], [0.0], [0.0], [0.0], [0.0],
                                      [10.0], [0.0], [0.0], 0.0, 100.0, [0.0],
                                      [0.0], false, "AC", [0.0], [0.0], [0.0]);
-                       invest_cost_power = [0.1], fixed_cost = [1.0])
+                       invest_cost_power = [1.0e5], fixed_cost = [1.0e6])
             cinp = MasterProblemInput(; years = [2025], network = single_bus(),
                 generators = [solar, gas], batteries = [store],
                 base_demand = fill(50.0, H, 1), target_re_penetration = 0.0,
@@ -7314,7 +10083,7 @@ import Ipopt
             # $200/MWh peaker serves the load.
             idle = wf(peaker; rated_power = [200.0], fixed_cost = [0.0])
             linp = mkinput(; generators = [gas, idle], batteries = BatteryConfig[],
-                           base_lcoe = 1.0e-5)
+                           base_lcoe = 10.0)
             lmodel, _, lres = solve(linp)
             @test [(u.unit_type, u.unit_idx) for u in get_units_with_negative_npv(lres, linp)] ==
                   [("generator", 1)]
@@ -7323,8 +10092,8 @@ import Ipopt
             lm, _, _ = solve(retire_units(linp, get_units_with_negative_npv(lres, linp)))
             # The peaker's $200/MWh for gas's $32/MWh, less gas's fixed O&M
             @test objective_value(lm) - objective_value(lmodel) ≈
-                  (24 * 50.0 * (2.0e-4 - 3.2e-5) - 200.0 * 1.0e-5) * (1 + 1 / (1 + r)) rtol = 1e-6
-            lit = @test_logs (:warn, r"retiring generator 1 at bus 1 .* raises the plan's total cost to [0-9.e-]+ M\$ \(the plan before: [0-9.e-]+ M\$\); keeping these units") match_mode = :any solve_with_npv_iteration(linp)
+                  (24 * 50.0 * (200.0 - 32.0) - 200.0 * 10.0) * (1 + 1 / (1 + r)) rtol = 1e-6
+            lit = @test_logs (:warn, r"retiring generator 1 at bus 1 .* raises the plan's total cost to \$[0-9.e-]+ \(the plan before: \$[0-9.e-]+\); keeping these units") match_mode = :any solve_with_npv_iteration(linp)
             @test !lit.converged && lit.iterations == 2
             @test isempty(lit.forced_retirements)
             @test lit.final_result.objective ≈ objective_value(lmodel) rtol = 1e-9
@@ -7340,17 +10109,17 @@ import Ipopt
             # $500/MW more than keeping it (undone), but a myopic year's
             # master whose NPV covers two more years (extra_years) counts
             # the fixed O&M it saves in them: kept.
-            dpk = wf(peaker; decommissioning_cost = [1.5e-3])
+            dpk = wf(peaker; decommissioning_cost = [1500.0])
             yinp = mkinput(; years = [2025], base_demand = fill(50.0, H, 1),
                            hours_per_year = [24], generators = [gas, dpk],
                            batteries = BatteryConfig[])
             ymodel, _, yres = solve(yinp)
             ypk = only(get_units_with_negative_npv(yres, yinp))
             ym, _, _ = solve(retire_units(yinp, [ypk]))
-            @test objective_value(ym) ≈ objective_value(ymodel) + 50.0 * (1.5e-3 - 1.0e-3) rtol = 1e-9
+            @test objective_value(ym) ≈ objective_value(ymodel) + 50.0 * (1500.0 - 1000.0) rtol = 1e-9
             yit = @test_logs (:warn, r"raises the plan's total cost") match_mode = :any solve_with_npv_iteration(yinp)
             @test isempty(yit.forced_retirements)
-            later = 50.0 * 1.0e-3 * (1 / (1 + r) + 1 / (1 + r)^2)
+            later = 50.0 * 1000.0 * (1 / (1 + r) + 1 / (1 + r)^2)
             ypk2 = only(get_units_with_negative_npv(yres, yinp; extra_years = 2))
             @test npv_round_reference_cost(yres, yinp, [ypk2]; extra_years = 2) ≈
                   objective_value(ymodel) + later rtol = 1e-9
@@ -7370,7 +10139,7 @@ import Ipopt
                 @test u.remaining_lifetime == 2.0
             end
             @test only(u for u in unit_npvs(ores, one) if u.unit_idx == 2 &&
-                       u.unit_type == "generator").npv ≈ -50.0 * 1.0e-3 rtol = 1e-9
+                       u.unit_type == "generator").npv ≈ -50.0 * 1000.0 rtol = 1e-9
             # The peaker reaches its life_time (31, age 29 now) in year 3 of
             # 4: two years in service, then decommissioned (on 50 MW)
             old = mkinput(; years = [2025], base_demand = fill(50.0, H, 1), hours_per_year = [24],
@@ -7379,7 +10148,7 @@ import Ipopt
             pk = only(u for u in unit_npvs(olres, old; extra_years = 3) if u.unit_idx == 2 &&
                       u.unit_type == "generator")
             @test pk.remaining_lifetime == 2.0
-            @test pk.npv ≈ -50.0 * 1.0e-3 * (1 + 1 / (1 + r)) - 50.0 * 1.0e-4 / (1 + r)^2 rtol = 1e-9
+            @test pk.npv ≈ -50.0 * 1000.0 * (1 + 1 / (1 + r)) - 50.0 * 100.0 / (1 + r)^2 rtol = 1e-9
             # Degradation and fuel price growth (a scenario's fuel_price_growth)
             dgas = wf(gas; degradation_rate = [0.01])
             gsc = [Scenario("g", 1.0, ScenarioMultipliers(fuel_price_growth = 1.1))]
@@ -7392,19 +10161,19 @@ import Ipopt
             gop = only(gres.unit_operation)
             k1 = (:gen, 1, 1, 1)
             @test gop.fuel_growth[k1] ≈ 1.1
-            @test gop.fuel_cost[k1] ≈ gop.energy[k1] * 3.0e-5 rtol = 1e-9
+            @test gop.fuel_cost[k1] ≈ gop.energy[k1] * 30.0 rtol = 1e-9
             E, C, F = gop.energy[k1], gop.operating_cost[k1], gop.fuel_cost[k1]
             expected = E * ginp.base_lcoe - C - gop.asset_cost[k1]
             for k in 1:2
                 d = 0.99^k
                 expected += (E * d * ginp.base_lcoe - ((C - F) * d + F * d * 1.1^k) -
-                             1.0e-5 * 200.0 * 0.99^k) / (1 + r)^k
+                             10.0 * 200.0 * 0.99^k) / (1 + r)^k
             end
             @test only(u for u in unit_npvs(gres, ginp; extra_years = 2)
                        if u.unit_type == "generator").npv ≈ expected rtol = 1e-9
 
             # Primary energy on: a fuel-coupled unit pays the fuel it burns at
-            # the fuel's price (3e-5 per unit, 5 MWh per unit), not fuel_cost
+            # the fuel's price (30 $ per unit, 5 MWh per unit), not fuel_cost
             finp = fuel_invest_input()
             fm, fv, _ = create_master_problem(finp; use_representative_days = true)
             ESFEX.set_silent(fm)
@@ -7412,7 +10181,7 @@ import Ipopt
             fop = only(extract_master_solution(fm, fv, finp; unit_operation = true).unit_operation)
             for y in 1:2
                 @test fop.operating_cost[(:gen, 1, 1, y)] ≈
-                      fop.energy[(:gen, 1, 1, y)] * 3.0e-5 / 5.0 rtol = 1e-9
+                      fop.energy[(:gen, 1, 1, y)] * 30.0 / 5.0 rtol = 1e-9
             end
         end
 

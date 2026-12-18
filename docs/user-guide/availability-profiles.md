@@ -63,7 +63,7 @@ Each row is one hour; each column is one **node**.
 | ... | ... | ... | ... |
 | Hour 8760 | 0.00 | 0.00 | 0.00 |
 
-- **Values**: 0.0 to 1.0. Values outside this range are clipped.
+- **Values**: 0.0 to 1.0. Values outside this range are clipped. Values below 0.001 (0.1 % of capacity) reach the models as 0: such tiny coefficients make interior-point solvers stall (see the [Solver Guide](solver-guide.md#numerical-trouble-in-a-master-problem)).
 - **Rows**: one per hour; 8,760 rows for one year. A header row is optional and skipped. Leap-year data lose their Feb 29 rows when read (see [Demand Data](demand-data.md#leap-years)), so a year is always 8,760 rows.
 - **Columns**: one per node of the unit's own system. A bus uses the column of its parent node. In a multi-system run the columns stay with that system's nodes: the file of a unit in the second system still starts with that system's first node. Reservoir inflow files (`reservoir_inflow_file`) follow the same rule.
 
@@ -263,6 +263,22 @@ The workflow dependencies (`pvlib`, `atlite`, `geopandas`, …) are part of the 
 - **Wind**: uses `atlite` with ERA5 or MERRA-2 data to compute hourly capacity factors.
 
 See [Analysis Workflows](../workflows/index.md) for detailed instructions.
+
+### A wind farm's observed capacity factor
+
+Reanalysis wind (Open-Meteo, NASA POWER) is the mean over cells tens of kilometres wide, so it misses the speed-up of the wind on the ridges and capes where wind farms stand. At such a farm the profile can come out at a quarter of what the farm produces (4–8 % against about 30 %). When the farm's annual capacity factor is known (its yearly energy over its capacity times 8760 h), give it to the `availability_generator` plugin: the hourly wind speed at hub height is multiplied by the one factor that gives that capacity factor over the generated years, and the log reports the factor and the capacity factor of the uncorrected data.
+
+```bash
+esfex availability_generator generate -c config.yaml --years 2021,2022,2023 \
+    --generators farm_a,farm_b --annual-cf farm_a=0.30,farm_b=0.27 --update-config
+```
+
+In the Studio's availability dialog, the *Observed CF* column of a wind generator does the same (— leaves it uncorrected). From Python, pass `annual_cf={"farm_a": 0.30}` (or `{"System/farm_a": 0.30}`) to `generate_availability_profiles`.
+
+- The correction is made on the wind speed, as in the calibration of Renewables.ninja (Staffell and Pfenninger, 2016): the hours keep the weather's shape and no hour goes above full output. It is one factor, the speed-up of the site, not Renewables.ninja's scale and offset: their scale (0.6 ε + 0.2, with ε the ratio of observed to simulated capacity factor) was fitted in Europe, where reanalysis overestimates the output; where it gives a quarter of the output, that scale makes the profile all-or-nothing (about 40 % of the hours at zero and 13 % at full output).
+- The factor is fitted over all the years generated at once, since an observed capacity factor is a long-run mean; each year keeps its own weather.
+- A generator present at several nodes gets the factor of each node's own weather.
+- The capacity factor needs hourly wind speeds: the data source must be `open_meteo` or `nasa_power`. A value no factor can reach stops the generation with a message.
 
 ### Using External Tools
 

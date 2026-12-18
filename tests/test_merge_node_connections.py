@@ -72,6 +72,6 @@ def test_load_behind_node_connections_is_served(tmp_path):
     cfg = _two_systems(
         tmp_path, simulation_mode="economic_dispatch",
         temporal=TemporalConfig(resolution_hours=24, rolling_horizon_hours=720, overlap_hours=0))
-    res = Orchestrator(cfg, output_dir=tmp_path / "out").run(years=1)[0]
+    res = Orchestrator(cfg, output_dir=tmp_path / "out").run(years=1, keep_arrays=True)[0]
     # 50 MW at A's node 1 reach it from B through A's node 0
     assert float(np.nansum(res.load_shed_array)) == pytest.approx(0.0, abs=1e-3)

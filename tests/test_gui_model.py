@@ -743,7 +743,6 @@ class TestGuiPenalties:
         assert p.loss_of_reserve_static == 100.0
         assert p.loss_of_reserve_dynamic == 100.0
         assert p.loss_of_inertia == 200.0
-        assert p.transfer_margin == 100.0
         assert p.max_curtailment_ratio == 0.05
         assert p.rooftop_curtailment == 5.0
         assert p.co2_cost == 10.0
@@ -1051,6 +1050,7 @@ class TestGuiGlobalSettings:
         assert gs.investment_resolution == 8760  # HOURS_STD_YEAR
         assert gs.primary_energy_resolution == 24
         assert gs.use_rolling_horizon is True
+        assert gs.mid_term_resolution_hours == 24
         # Solver
         assert gs.solver_name == "highs"
         assert gs.solver_threads == 4

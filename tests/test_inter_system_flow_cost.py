@@ -65,7 +65,7 @@ def test_dispatch_charges_link_flow(tmp_path):
         tmp_path, simulation_mode="economic_dispatch",
         temporal=TemporalConfig(resolution_hours=24, rolling_horizon_hours=720,
                                 overlap_hours=0)), 0.02)
-    res = Orchestrator(cfg, output_dir=tmp_path / "out").run(years=1)[0]
+    res = Orchestrator(cfg, output_dir=tmp_path / "out").run(years=1, keep_arrays=True)[0]
     assert float(np.nansum(res.load_shed_array)) == pytest.approx(0.0, abs=1e-3)
     # A's 50 MW (plus A's internal line losses, ~0.2 %) all cross the 50 km
     # link from B, every hour of the year, at 50 km x 0.02 $/MW/km

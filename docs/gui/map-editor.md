@@ -210,7 +210,7 @@ Switch the background with the **Base Map** dropdown in the toolbar:
 | **OpenStreetMap** | Standard street map with labels. |
 | **Satellite** | Aerial imagery. Useful for identifying terrain, coastlines, and existing infrastructure. |
 | **Terrain** | Topographic map with elevation shading. |
-| **Dark** | Dark minimalist map. |
+| **Dark** | Esri's dark gray map, with place names. |
 | **Offline** | Country outlines from bundled Natural Earth data. Works without an internet connection. |
 
 The toolbar choice applies to the current session only. The base map used at startup is set in **File > Preferences… > Map > Default base map**.

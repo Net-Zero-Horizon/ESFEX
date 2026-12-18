@@ -391,7 +391,9 @@ from esfex.runner import Orchestrator
 config_file = Path("island_system.yaml")
 config = load_config(config_file)
 orchestrator = Orchestrator(config, config_path=config_file)
-results = orchestrator.run(years=10, start_year=2025)
+# keep_arrays=True keeps every year's hourly results in the returned
+# objects for the plot below; without it they are read from the results file
+results = orchestrator.run(years=10, start_year=2025, keep_arrays=True)
 
 # Print year-by-year summary
 for yr in results:

@@ -16,7 +16,13 @@ from esfex.config.schema import (
     ESFEXConfig,
     RiskConfig,
     SystemConfig,
+    file_value,
     normalize_scenario_multipliers,
+)
+from esfex.visualization.data.investment_zone_edit import (
+    load_zone_lists,
+    node_adjacency,
+    zone_lists,
 )
 from esfex.visualization.data.gui_model import (
     RENEWABLE_FUELS,
@@ -547,15 +553,14 @@ def _system_to_gui_state(sys: SystemConfig,
                 reserve_dynamic=sys.nodes.reserve_dynamic[i] if i < len(sys.nodes.reserve_dynamic) else 0,
                 reserve_duration=sys.nodes.reserve_duration[i] if i < len(sys.nodes.reserve_duration) else 1,
                 losses=sys.nodes.losses[i] if i < len(sys.nodes.losses) else 0,
+                # One value per node (NodeConfig)
                 transference_invest_cost=(
-                    sys.nodes.transference_invest_cost[i * n + i]
-                    if i * n + i < len(sys.nodes.transference_invest_cost)
-                    else 0
+                    sys.nodes.transference_invest_cost[i]
+                    if i < len(sys.nodes.transference_invest_cost) else 0
                 ),
                 transference_invest_max=(
-                    sys.nodes.transference_invest_max[i * n + i]
-                    if i * n + i < len(sys.nodes.transference_invest_max)
-                    else 0
+                    sys.nodes.transference_invest_max[i]
+                    if i < len(sys.nodes.transference_invest_max) else 0
                 ),
             )
         )
@@ -566,11 +571,16 @@ def _system_to_gui_state(sys: SystemConfig,
     line_counter = 0
     has_new_format = any(lg.line_id for lg in sys.transmission_lines_geo)
 
+    # Saved bus indices of each line ((from, to), see TransmissionLineGeo):
+    # they place a line whose endpoints are nodes on the right bus of a
+    # node with several buses
+    _line_bus_index: dict[str, tuple] = {}
     if has_new_format:
         # New format: one geo entry per line, with unique line_id
         for lg in sys.transmission_lines_geo:
             lid = lg.line_id or f"line_{line_counter}"
             line_counter += 1
+            _line_bus_index[lid] = (lg.from_bus, lg.to_bus)
             # Use per-line capacity from geo entry (NOT adjacency matrix which sums parallel lines)
             cap = getattr(lg, 'capacity_mw', 0) or 0
             if cap <= 0:
@@ -716,6 +726,7 @@ def _system_to_gui_state(sys: SystemConfig,
                 fuel=gen.fuel,
                 node=node_idx,
                 reservable=gen.reservable,
+                life_extension=gen.life_extension,
                 technology_id=gen.technology,
                 availability_file=gen.availability_file,
                 frequency_hz=getattr(gen, 'frequency_hz', 50.0),
@@ -725,9 +736,10 @@ def _system_to_gui_state(sys: SystemConfig,
                 cascade_downstream=getattr(gen, 'cascade_downstream', '') or '',
                 cascade_delay_hours=int(getattr(gen, 'cascade_delay_hours', 0) or 0),
             )
-            # Copy scalar values from per-node arrays
+            # Copy scalar values from per-node arrays (the file's costs, not
+            # the ones the loader derived for the run)
             for f in _GEN_SCALAR_FIELDS:
-                arr = getattr(gen, f, None)
+                arr = file_value(gen, f)
                 if arr is not None and node_idx < len(arr):
                     setattr(inst, f, arr[node_idx])
             # A single num_units holds for every node
@@ -763,6 +775,7 @@ def _system_to_gui_state(sys: SystemConfig,
                 fuel=bat.fuel,
                 node=node_idx,
                 reservable=bat.reservable,
+                life_extension=bat.life_extension,
                 spillage=bat.spillage,
                 min_duration_hours=bat.min_duration_hours,
                 max_duration_hours=bat.max_duration_hours,
@@ -1136,6 +1149,7 @@ def _system_to_gui_state(sys: SystemConfig,
         max_annual_investment=getattr(sys, 'max_annual_investment', 20e9),
         budget_scope=getattr(sys, 'budget_scope', 'investment'),
         max_annual_operating_cost=getattr(sys, 'max_annual_operating_cost', None),
+        life_extension=getattr(sys, 'life_extension', False),
         life_extension_cost_factor=getattr(sys, 'life_extension_cost_factor', 0.20),
         inertia_limit_threshold=getattr(sys, 'inertia_limit_threshold', 0.1),
         sim_rooftop=getattr(sys, 'sim_rooftop', False),
@@ -1147,7 +1161,7 @@ def _system_to_gui_state(sys: SystemConfig,
         pen = sys.penalties
         for fld in (
             'loss_of_load', 'loss_of_reserve_static', 'loss_of_reserve_dynamic',
-            'loss_of_inertia', 'transfer_margin',
+            'loss_of_inertia',
             'max_curtailment_ratio', 'curtailment_cost',
             'rooftop_curtailment', 'co2_cost',
             'co2_budget_violation', 'fre_penetration_loss', 'ev_loss',
@@ -1449,6 +1463,12 @@ def _system_to_gui_state(sys: SystemConfig,
         for bus_id in gui_layout.get("user_set_bus_roles", []) or []:
             if bus_id in buses:
                 buses[bus_id].role_user_set = True
+        # Delivery points of the nodes of a reduced network.
+        for idx_str, pts in (gui_layout.get("delivery_points", {}) or {}).items():
+            idx = int(idx_str)
+            if 0 <= idx < len(nodes):
+                nodes[idx].delivery_points = [
+                    (float(p[0]), float(p[1])) for p in pts or [] if len(p) == 2]
         # For buses not in gui_layout, inherit parent node coordinates
         for bus_id, bus in buses.items():
             if bus_id not in gui_layout.get("buses", {}):
@@ -1598,27 +1618,7 @@ def _system_to_gui_state(sys: SystemConfig,
                     node_data=[GuiInvestmentNodeData(node_index=fst.node, invest_cost=ic_val, invest_max=im_val)],
                 )
 
-    # Transmission (from NodeConfig.transference_invest_cost/max)
-    tic = getattr(sys.nodes, 'transference_invest_cost', [])
-    tim = getattr(sys.nodes, 'transference_invest_max', [])
-    has_trans_invest = any(v > 0 for v in tic) or any(v > 0 for v in tim)
-    if has_trans_invest:
-        entry_id = f"inv_{inv_counter}"
-        inv_counter += 1
-        nd_list = []
-        for i in range(n):
-            # Diagonal element = self-investment at node i
-            cost_val = tic[i * n + i] if i * n + i < len(tic) else 0.0
-            max_val = tim[i * n + i] if i * n + i < len(tim) else 0.0
-            if cost_val > 0 or max_val > 0:
-                nd_list.append(GuiInvestmentNodeData(
-                    node_index=i, invest_cost=cost_val, invest_max=max_val,
-                ))
-        investment_portfolio[entry_id] = GuiInvestmentEntry(
-            entry_id=entry_id, name="Transmission",
-            technology_type="transmission", target_key="",
-            node_data=nd_list,
-        )
+    # Transmission investment is the nodes' (node form), not a portfolio entry
 
     # Load technologies from _technologies key
     technologies: dict[str, GuiTechnology] = {}
@@ -1723,6 +1723,9 @@ def _system_to_gui_state(sys: SystemConfig,
     def _resolve_endpoint(side: str, ln, endpoint, node_idx):
         """Pick the bus to wire `endpoint` to and log silent remaps.
 
+        A node endpoint (or none) takes the line's saved bus index when it
+        names a bus of that node, and the node's default bus otherwise.
+
         Returns the bus_id to use, or None if nothing usable was found.
         Previously, when an endpoint pointed at a bus_id that didn't
         exist in `buses`, the loader silently substituted the node's
@@ -1742,6 +1745,10 @@ def _system_to_gui_state(sys: SystemConfig,
                     side, endpoint.element_id, node_idx, fallback,
                 )
             return fallback
+        saved = _line_bus_index.get(ln.line_id, (None, None))[0 if side == "from" else 1]
+        if (saved is not None and 0 <= saved < len(_bus_id_by_index)
+                and buses[_bus_id_by_index[saved]].parent_node == node_idx):
+            return _bus_id_by_index[saved]
         return _node_to_bus.get(node_idx)
 
     for ln in lines:
@@ -1986,6 +1993,9 @@ def _system_to_gui_state(sys: SystemConfig,
         buses=buses,
         custom_constraints=custom_constraints,
         outage_schedule=outage_schedule,
+        # Each node's zone from the system's own lists (the nodes exist by now)
+        investment_zones_mode=load_zone_lists(
+            nodes, getattr(sys, "investment_zones", None)),
         _next_bus_id=next_bus_id,
         generators=generators,
         batteries=batteries,
@@ -2123,9 +2133,10 @@ def config_to_global_settings(
     g.date_start = getattr(config, 'date_start', '01/01/2025 00:00')
     g.enable_primary_energy = getattr(config, 'enable_primary_energy', True)
 
-    # GUI-only: console verbose level (stored in raw YAML, not in Pydantic schema)
+    # Console level: the GUI's "high" is logging.console_level "debug"
     raw = raw_dict or {}
-    g.console_log_level = raw.get("logging", {}).get("console_level", "basic")
+    level = raw.get("logging", {}).get("console_level", "basic")
+    g.console_log_level = "high" if level == "debug" else level
 
     if hasattr(config, 'temporal') and config.temporal:
         t = config.temporal
@@ -2135,6 +2146,7 @@ def config_to_global_settings(
         g.investment_resolution = getattr(t, 'investment_resolution', HOURS_STD_YEAR)
         g.primary_energy_resolution = getattr(t, 'primary_energy_resolution', 24)
         g.use_rolling_horizon = getattr(t, 'use_rolling_horizon', True)
+        g.mid_term_resolution_hours = getattr(t, 'mid_term_resolution_hours', 24)
         g.model_clock = getattr(t, 'model_clock', 'auto') or 'auto'
 
     if hasattr(config, 'solver') and config.solver:
@@ -2193,6 +2205,7 @@ def config_to_global_settings(
         g.mp_min_day_separation = getattr(mp, 'min_day_separation', 5)
         g.mp_critical_days = getattr(mp, 'critical_days', 3)
         g.mp_storage_firm_hours = float(getattr(mp, 'storage_firm_hours', None) or 0.0)
+        g.mp_investment_zones = int(getattr(mp, 'investment_zones', 0) or 0)
         g.mp_solver_method = getattr(mp, 'solver_method', 'monolithic')
         g.mp_benders_max_iterations = getattr(mp, 'benders_max_iterations', 50)
         g.mp_benders_tolerance = getattr(mp, 'benders_tolerance', 1e-4)
@@ -2296,9 +2309,11 @@ def global_settings_to_config_dict(
     config_dict["date_start"] = g.date_start
     config_dict["enable_primary_energy"] = g.enable_primary_energy
 
-    # GUI-only: console verbose level
+    # Console level: the GUI's "high" (a run with --verbose) is "debug",
+    # one of the values logging.console_level accepts
     config_dict.setdefault("logging", {})
-    config_dict["logging"]["console_level"] = g.console_log_level
+    config_dict["logging"]["console_level"] = (
+        "debug" if g.console_log_level == "high" else g.console_log_level)
 
     config_dict.setdefault("temporal", {})
     config_dict["temporal"]["resolution_hours"] = g.resolution_hours
@@ -2307,6 +2322,7 @@ def global_settings_to_config_dict(
     config_dict["temporal"]["investment_resolution"] = g.investment_resolution
     config_dict["temporal"]["primary_energy_resolution"] = g.primary_energy_resolution
     config_dict["temporal"]["use_rolling_horizon"] = g.use_rolling_horizon
+    config_dict["temporal"]["mid_term_resolution_hours"] = g.mid_term_resolution_hours
     config_dict["temporal"]["model_clock"] = g.model_clock
 
     config_dict.setdefault("solver", {})
@@ -2344,6 +2360,7 @@ def global_settings_to_config_dict(
     # 0 in the form = derived from the data (None)
     config_dict["master_problem"]["storage_firm_hours"] = (
         g.mp_storage_firm_hours if g.mp_storage_firm_hours > 0 else None)
+    config_dict["master_problem"]["investment_zones"] = int(g.mp_investment_zones)
     config_dict["master_problem"]["solver_method"] = g.mp_solver_method
     config_dict["master_problem"]["benders_max_iterations"] = g.mp_benders_max_iterations
     config_dict["master_problem"]["benders_tolerance"] = g.mp_benders_tolerance
@@ -2526,6 +2543,14 @@ def gui_state_to_yaml(
     the top-level GUI-only ``_last_results`` key, relative to the output folder
     when the file lies under it, absolute otherwise."""
     config_dict = base_config.model_dump(mode="python", by_alias=True)
+    # A technology's fuel_cost the loader derived from the fuels block is
+    # saved as the file had it, so the project keeps following the fuels
+    for _sys_name, _sys in base_config.systems.items():
+        _techs = config_dict["systems"][_sys_name].get("technologies") or {}
+        for _tid, _tech in (_sys.technologies or {}).items():
+            if _tid in _techs:
+                for _f, _v in _tech._file_values.items():
+                    _techs[_tid][_f] = list(_v)
 
     # Update meta_network.systems — use selected systems if available,
     # otherwise include all GUI systems
@@ -2605,6 +2630,7 @@ def gui_state_to_yaml(
     output_path = Path(output_path)
     if data_base_dir is not None:
         _rebase_data_paths(config_dict, Path(data_base_dir), output_path.parent)
+    _relative_project_paths(config_dict, output_path.parent)
     if geo_assets:
         config_dict["_geo_assets"] = {
             aid: {
@@ -2652,6 +2678,29 @@ def _rebase_data_paths(config_dict: dict, src_dir: Path, dest_dir: Path) -> None
             return str(target)
 
     map_data_paths(config_dict, _rebase)
+
+
+def _relative_project_paths(config_dict: dict, project_dir: Path) -> None:
+    """Write an absolute data path that lies under ``project_dir`` relative to
+    it: the Grid Builder writes demand and availability files into the
+    project's folder by absolute path, and a project saved with them could
+    not be moved or opened on another machine until it was exported."""
+    import os
+
+    from esfex.visualization.data.project_bundle import map_data_paths
+
+    root = Path(os.path.abspath(project_dir))
+
+    def _rel(raw: str, _kind: str):
+        p = Path(raw)
+        if not p.is_absolute():
+            return None
+        try:
+            return Path(os.path.normpath(p)).relative_to(root).as_posix()
+        except ValueError:
+            return None
+
+    map_data_paths(config_dict, _rel)
 
 
 def _to_native(obj):
@@ -2906,6 +2955,57 @@ def _sync_nominal_frequency(state: GuiSystemState, sys_dict: dict) -> None:
     sys_dict["frequency_nadir_limit"] = nadir + (f_bus - f_old)
 
 
+def _unit_outage_windows(windows: list, instances: dict) -> list:
+    """The calendar's outage windows as the config writes them.
+
+    ``windows`` holds ``(window dict, on an instance)`` pairs; an instance
+    window names its unit key and node. The calendar shows one row per unit
+    and node, so loading a project spreads a window on a whole generator or
+    battery over every row of the unit. Identical windows (same unit, hours,
+    availability, note and recurrence) on the instances of a unit at several
+    nodes are written once, without a node:
+    - a generator's, when they are on every node of the unit;
+    - a battery's, on any of its nodes: a battery window cuts the whole
+      battery, and overlapping windows multiply, so one per node would cut
+      it again for each node.
+    The other windows are written as they are, in their order.
+    """
+    nodes_of = {kind: defaultdict(set) for kind in instances}
+    for kind, insts in instances.items():
+        for inst in insts.values():
+            nodes_of[kind][inst.unit_key].add(int(inst.node))
+
+    def content(od):
+        return tuple(sorted((k, v) for k, v in od.items() if k != "node"))
+
+    groups: dict = {}
+    for i, (od, on_instance) in enumerate(windows):
+        if on_instance:
+            groups.setdefault(content(od), []).append(i)
+    out = [od for od, _ in windows]
+    drop: set = set()
+    for idx in groups.values():
+        first = windows[idx[0]][0]
+        kind, unit = first["element_type"], first["element_id"]
+        per_node = defaultdict(list)  # node -> the group's windows on it, in order
+        for i in idx:
+            per_node[windows[i][0]["node"]].append(i)
+        # Windows drawn twice on one row stay twice: one unit window per layer
+        if len(nodes_of[kind][unit]) < 2:
+            layers = 0  # one row: its window keeps its node, as written
+        elif kind == "battery":
+            layers = max(len(v) for v in per_node.values())
+        elif set(per_node) == nodes_of[kind][unit]:
+            layers = min(len(v) for v in per_node.values())
+        else:
+            layers = 0
+        for layer in range(layers):
+            members = [v[layer] for v in per_node.values() if layer < len(v)]
+            out[min(members)] = {k: v for k, v in first.items() if k != "node"}
+            drop.update(m for m in members if m != min(members))
+    return [od for i, od in enumerate(out) if i not in drop]
+
+
 def _apply_gui_state_to_dict(state: GuiSystemState, sys_dict: dict):
     """Mutate *sys_dict* to reflect *state*."""
     n = len(state.nodes)
@@ -2935,27 +3035,10 @@ def _apply_gui_state_to_dict(state: GuiSystemState, sys_dict: dict):
 
     # Rebuild adjacency matrix (SUM parallel lines and transformers between
     # the same node pair: a transformer whose ends sit in two nodes carries
-    # power between them as much as a line does).
-    # Derive each end's node from its BUS (bus.parent_node is the authoritative
-    # mapping and is kept in sync when nodes are removed); the line's own
-    # from_node/to_node are deprecated mirrors that go stale on any index shift
-    # and would wire the matrix between the wrong node pairs entirely.
-    _bus_parent = {bid: int(b.parent_node) for bid, b in state.buses.items()}
-    connections = [0.0] * (n * n)
-    for line in state.transmission_lines:
-        fn = _bus_parent.get(line.from_bus, line.from_node)
-        tn = _bus_parent.get(line.to_bus, line.to_node)
-        if 0 <= fn < n and 0 <= tn < n:
-            connections[fn * n + tn] += line.capacity_mw
-            connections[tn * n + fn] += line.capacity_mw
-    for tr in state.transformers:
-        fn = _bus_parent.get(tr.from_bus, tr.from_node)
-        tn = _bus_parent.get(tr.to_bus, tr.to_node)
-        if fn != tn and 0 <= fn < n and 0 <= tn < n:
-            connections[fn * n + tn] += tr.rated_power_mva
-            connections[tn * n + fn] += tr.rated_power_mva
+    # power between them as much as a line does), each end's node from its bus
+    # (`node_adjacency`)
     sys_dict.setdefault("nodes", {})
-    sys_dict["nodes"]["nodes_connections"] = connections
+    sys_dict["nodes"]["nodes_connections"] = node_adjacency(state, n)
     sys_dict["nodes"]["num_nodes"] = n
 
     # Reserve arrays
@@ -2963,6 +3046,11 @@ def _apply_gui_state_to_dict(state: GuiSystemState, sys_dict: dict):
     sys_dict["nodes"]["reserve_dynamic"] = [nd.reserve_dynamic for nd in state.nodes]
     sys_dict["nodes"]["reserve_duration"] = [nd.reserve_duration for nd in state.nodes]
     sys_dict["nodes"]["losses"] = [nd.losses for nd in state.nodes]
+    # Transmission investment of each node (node form)
+    sys_dict["nodes"]["transference_invest_cost"] = [
+        nd.transference_invest_cost for nd in state.nodes]
+    sys_dict["nodes"]["transference_invest_max"] = [
+        nd.transference_invest_max for nd in state.nodes]
 
     # --- Generators: aggregate instances back to per-node arrays ---
     # Remove old unit_* top-level keys (legacy format)
@@ -2994,6 +3082,9 @@ def _apply_gui_state_to_dict(state: GuiSystemState, sys_dict: dict):
             "fuel": rep.fuel,
             "reservable": rep.reservable,
         }
+        # Written only when the unit has its own setting (else the system's)
+        if rep.life_extension is not None:
+            gen_dict["life_extension"] = rep.life_extension
         # Physical bus anchor per node: each per-node instance carries the
         # real bus_id it connects to. Emitting this lets the operational
         # DC-OPF inject each node's capacity at its true physical bus
@@ -3069,6 +3160,8 @@ def _apply_gui_state_to_dict(state: GuiSystemState, sys_dict: dict):
             "reservable": rep.reservable,
             "spillage": rep.spillage,
         }
+        if rep.life_extension is not None:
+            bat_dict["life_extension"] = rep.life_extension
         # Physical bus anchor per node (see generator block above).
         _bipn = {
             int(nd): inst.bus
@@ -3397,10 +3490,16 @@ def _apply_gui_state_to_dict(state: GuiSystemState, sys_dict: dict):
                 cd["params"] = dict(cc.params)
             sys_dict["custom_constraints"].append(cd)
 
+    # The system's own investment zones: the lists the nodes' zones give in
+    # "manual", an empty list in "none", nothing in "auto"
+    own_zones = zone_lists(state.nodes, state.investment_zones_mode)
+    if own_zones is not None:
+        sys_dict["investment_zones"] = own_zones
+
     # Deterministic scheduled interruptions (outage calendar)
     if getattr(state, "outage_schedule", None):
         _instances = {"generator": state.generators, "battery": state.batteries}
-        sys_dict["outage_schedule"] = []
+        windows = []
         for ow in state.outage_schedule:
             od = {
                 "element_type": ow.element_type,
@@ -3419,7 +3518,8 @@ def _apply_gui_state_to_dict(state: GuiSystemState, sys_dict: dict):
                 od["node"] = int(inst.node)
             elif getattr(ow, "node", None) is not None:
                 od["node"] = int(ow.node)
-            sys_dict["outage_schedule"].append(od)
+            windows.append((od, inst is not None))
+        sys_dict["outage_schedule"] = _unit_outage_windows(windows, _instances)
 
     # Development zones
     if state.development_zones:
@@ -3627,6 +3727,7 @@ def _apply_gui_state_to_dict(state: GuiSystemState, sys_dict: dict):
     # Saved under the new name only (max_annual_system_cost is read as it)
     for old_key in LEGACY_SYSTEM_KEYS:
         sys_dict.pop(old_key, None)
+    sys_dict["life_extension"] = s.life_extension
     sys_dict["life_extension_cost_factor"] = s.life_extension_cost_factor
     sys_dict["inertia_limit_threshold"] = s.inertia_limit_threshold
     sys_dict["sim_rooftop"] = s.sim_rooftop
@@ -3638,7 +3739,6 @@ def _apply_gui_state_to_dict(state: GuiSystemState, sys_dict: dict):
         "LOSS_OF_RESERVE_STATIC": p.loss_of_reserve_static,
         "LOSS_OF_RESERVE_DYNAMIC": p.loss_of_reserve_dynamic,
         "LOSS_OF_INERTIA": p.loss_of_inertia,
-        "TransferMargin": p.transfer_margin,
         "max_curtailment_ratio": p.max_curtailment_ratio,
         "rooftop_curtailment": p.rooftop_curtailment,
         "CO2_cost": p.co2_cost,
@@ -3659,9 +3759,11 @@ def _apply_gui_state_to_dict(state: GuiSystemState, sys_dict: dict):
     # Power flow mode
     sys_dict["power_flow_mode"] = state.power_flow_mode
 
-    # DC Power Flow (system-level: angle limits + slack bus)
+    # DC Power Flow (system-level: angle limits + slack bus); the settings
+    # the Studio does not edit (loss_model, ...) are kept as loaded
     dc = state.dc_power_flow
     sys_dict["dc_power_flow"] = {
+        **(sys_dict.get("dc_power_flow") or {}),
         "max_angle_diff_deg": dc.max_angle_diff_deg,
         "slack_bus": dc.slack_bus,
     }
@@ -3842,6 +3944,11 @@ def _apply_gui_state_to_dict(state: GuiSystemState, sys_dict: dict):
         bid for bid, bus in state.buses.items() if bus.role_user_set)
     if user_roles:
         layout["user_set_bus_roles"] = user_roles
+    points = {str(i): [[float(la), float(lo)] for la, lo in nd.delivery_points]
+              for i, nd in enumerate(state.nodes)
+              if getattr(nd, "delivery_points", None)}
+    if points:
+        layout["delivery_points"] = points
     if layout:
         sys_dict["_gui_layout"] = layout
 

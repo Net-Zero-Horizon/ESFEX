@@ -63,7 +63,7 @@ def _run(tmp_path, tag, generators, outages=(), **sys_kw):
     sysc = SystemConfig.model_validate({**sysc.model_dump(), **sys_kw})
     cfg = _make_esfex_config(sysc, simulation_mode="economic_dispatch", temporal=TWO_WINDOWS)
     out = tmp_path / tag
-    return Orchestrator(cfg, output_dir=out).run(years=1)[0], out
+    return Orchestrator(cfg, output_dir=out).run(years=1, keep_arrays=True)[0], out
 
 
 def _components(cb):

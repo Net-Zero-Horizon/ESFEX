@@ -142,7 +142,7 @@ def _hydrogen_plan(tmp_path, tag, scenarios=None, myopic=False, years=1, elz=Non
             planning_mode="myopic" if myopic else "perfect_foresight"))
     cfg = cfg.model_copy(update={"enable_primary_energy": True})
     orch = Orchestrator(cfg, output_dir=tmp_path / tag)
-    results = orch.run(years=years)
+    results = orch.run(years=years, keep_arrays=True)
     return orch, results
 
 
@@ -176,15 +176,16 @@ def test_myopic_master_builds_the_electrolyzer(tmp_path):
 @pytest.mark.julia
 def test_myopic_electrolyzer_retires_like_perfect_foresight(tmp_path):
     """A one-year electrolyzer built in year 1 is gone in year 2: the
-    myopic master must rebuild, within what the build limit has left."""
+    myopic master must rebuild it. The limit is on the power in service, so
+    the retired build frees its room (it used to keep it)."""
     need = 0.1 / (13.0 / 1000)
     elz = _electrolyzer(0.0, 15.0).model_copy(update={"life_time": [1]})
     orch, results = _hydrogen_plan(tmp_path, "myopic_life", myopic=True, years=2, elz=elz)
     y1, y2 = (r.year for r in results)
     caps = orch._master_fuel_by_year
     assert caps[y1]["electrolyzer"]["elz"][0] == pytest.approx(need, rel=1e-3)
-    # Year 2 runs only what it could rebuild: 15 MW limit − the year-1 build
-    assert caps[y2]["electrolyzer"]["elz"][0] == pytest.approx(15.0 - need, rel=1e-3)
+    # Year 2 rebuilds the whole need, not only the 15 MW limit − the year-1 build
+    assert caps[y2]["electrolyzer"]["elz"][0] == pytest.approx(need, rel=1e-3)
 
 
 @pytest.mark.julia

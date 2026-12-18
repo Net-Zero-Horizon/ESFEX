@@ -1,6 +1,6 @@
 # Configuration Reference
 
-Every configuration key ESFEX 0.4.0 accepts, generated from the Pydantic models in `esfex.config.schema` and checked against what `esfex.config.loader.load_config()` actually reads. For a guided introduction with examples, see the [Configuration Guide](../user-guide/configuration.md).
+Every configuration key ESFEX 0.4.5 accepts, generated from the Pydantic models in `esfex.config.schema` and checked against what `esfex.config.loader.load_config()` actually reads. For a guided introduction with examples, see the [Configuration Guide](../user-guide/configuration.md).
 
 **How to read the tables**
 
@@ -45,7 +45,8 @@ Every configuration key ESFEX 0.4.0 accepts, generated from the Pydantic models 
 | `overlap_hours` | int (≥ 0) | `24` | Look-ahead hours appended to each window and discarded. Must be < `rolling_horizon_hours`; the default shrinks to half a window of 24 h or less. Under 24 h storage may miss the next daily peak (warning) |
 | `investment_resolution` | int | `8760` | Hours per investment period: `8760` = one decision per year, `17520` = every two years. Years per period = `max(1, value ÷ 8760)` |
 | `primary_energy_resolution` | int | `24` | Time step of the fuel supply-chain model (hours) |
-| `use_rolling_horizon` | bool | `true` | Split each year into windows. `false` solves the year in one model |
+| `use_rolling_horizon` | bool | `true` | Split each year into windows. `false` solves the year in one model. With a reservoir in the system, the year is first solved once on steps of `mid_term_resolution_hours` and its reservoir levels guide the windows |
+| `mid_term_resolution_hours` | int (≥ 1) | `24` | Time step (hours) of the year's mid-term run, which sets the reservoir levels the rolling windows follow ([HYD-7](../formulation/reservoir-hydro.md#hyd-7-mid-term-schedule-rolling-horizon)). `24` = daily means. `1` = hourly: the run sees the peaks within a day and takes longer. Counted in whole steps of `resolution_hours` and never below it. Only used with `use_rolling_horizon: true` and a reservoir in the system; `esfex run --mid-term-resolution` overrides it |
 | `model_clock` | str | `"auto"` | Time base of every hourly series: hour 0 = 1 Jan 00:00 on this clock, a fixed offset from UTC with no daylight saving time. `auto` = the standard offset of the time zone with the most demand, resolved and written here when the Grid Builder or the availability generator writes the series; an IANA zone (`America/Havana`) is used at its standard offset; or `UTC`, or a fixed zone such as `Etc/GMT+5` (UTC-5). See [Model clock](../user-guide/configuration.md#model-clock) |
 
 ---
@@ -116,10 +117,11 @@ The reduction removes only passive buses: buses with role `connection` that have
 | `min_day_separation` | int (≥ 1) | `5` | Minimum separation between representative days, in **days** (ignored for them when `use_tsam: true`), and between critical days |
 | `critical_days` | int (≥ 0) | `3` | Critical days the master models besides the representative days (or TSAM periods): the days of the horizon with the largest net load (horizon-mean demand over its mean minus the renewable profiles, weighted by the capacity behind each, over their mean), chosen once for every planning year, each standing for one day of the year; the representative days share the rest, reweighted to keep the year's demand and renewable energy. 0 disables them. Not modelled by Benders |
 | `storage_firm_hours` | float (> 0) or null | `null` | Hours a battery must sustain its output to count as firm power in the master's capacity adequacy constraint: it counts min(power, usable energy / hours). null derives them from the data: the longest stretch without solar on the critical days (without a solar profile, the longest stretch with renewable supply below demand; 4 h without renewable profiles) |
+| `investment_zones` | int (≥ 0) | `0` | Number of investment zones: groups of nodes whose candidate technologies and battery technologies the master decides together, one build per candidate and zone, shared among the zone's nodes by their build limits (the zone's limit is their sum; its profile and costs their share-weighted means). The zones are shared among the synchronous areas of each system by demand, at least one each (`1` = one zone per area), and the nodes of an area are grouped by k-means on `nodes.node_coordinates` weighted by demand. `0` = every node decides alone. A system with its own `investment_zones` keeps those. See [Investment Zones](../user-guide/master-problem.md#investment-zones) |
 | `solver_method` | `monolithic` \| `benders` | `"monolithic"` | Master-problem solver: 'monolithic' or 'benders'. |
 | `benders_max_iterations` | int (≥ 1) | `50` | Maximum Benders iterations (benders solver only). |
 | `benders_tolerance` | float (> 0.0) | `0.0001` | Relative optimality-gap tolerance for Benders convergence. |
-| `solver_options` | dict[str, any] | `{}` | Solver-specific options for the master problem only, in the format of `solver.options` and merged over them (a key here replaces the same key there). Every master solve uses them (monolithic, TSAM, stochastic, MGA, myopic, NPV re-solves, Benders master and subproblems); the dispatch keeps `solver.options`. See [Large LP Master Problems](../user-guide/solver-guide.md#large-lp-master-problems) |
+| `solver_options` | dict[str, any] | `{}` | Solver-specific options for the master problem only, in the format of `solver.options` and merged over them (a key here replaces the same key there). Every master solve uses them (monolithic, TSAM, stochastic, MGA, myopic, NPV re-solves, Benders master and subproblems); the dispatch keeps `solver.options`. With HiGHS and no LP method set (`solver_method`, in either), a monolithic master is solved by interior point on the augmented system, without crossover (`solver_method: ipm`, `hipo_system: augmented`, `run_crossover: 'off'`), and by the simplex when that method does not decide it. See [Large LP Master Problems](../user-guide/solver-guide.md#large-lp-master-problems) |
 | `use_tsam` | bool | `false` | Enable TSAM clustering for representative period selection, once for the horizon (the same periods every year). When true, representative_days is ignored (min_day_separation still spaces the critical days, which are added to the periods). The master rescales the renewable availability profiles on the periods (not on the critical days) so their weighted energy equals each year's, capped at full availability; the demand is not rescaled. |
 | `tsam_num_periods` | int (2–365) | `10` | Number of representative periods for TSAM clustering. |
 | `tsam_method` | `kmedoids` \| `kmeans` | `"kmedoids"` | Clustering method for TSAM. |
@@ -218,13 +220,15 @@ One entry under `systems`. The uppercase aliases are the legacy keys the Studio 
 | `demand_paths` | list[str] \| null | `null` | One demand file per node; overrides `demand_path`; length must equal the node count |
 | `demand_scale` | float (> 0) | `1` | Multiplier applied to all demand |
 | `discount_rate` | float (0–1) | `0.05` | Discount rate |
+| `non_fuel_om_adder` | bool | `true` | Add the non-fuel O&M of its fuel family to each gas, fuel oil, diesel or biomass generator when the configuration is loaded (60, 55, 60 and 20 $/MWh to `maintenance_cost`; not to a unit with a `fixed_cost`, or with a `maintenance_cost` of at least half of it). `false` for systems whose costs are already complete, such as an [imported PyPSA network](../user-guide/pypsa-import.md) or [OSeMOSYS model](../user-guide/osemosys-import.md) |
 | `base_lcoe` | float (≥ 0) | `93` | Revenue per MWh an existing generator produces, in its NPV for the NPV-based retirement (`npv_retirement`) ($/MWh). See [Capacity Expansion §9](../formulation/capacity-expansion.md#9-npv-based-iterative-retirement) |
-| `target_re_penetration` / `TARGET_RE_PENETRATION` | float (0–1) | `1` | Final-year RE share target (renewable over total generation; 1 = no fossil generation) of a `development` run (ignored in `economic_dispatch` and `unit_commitment`). See [Master Problem](../user-guide/master-problem.md) |
+| `target_re_penetration` / `TARGET_RE_PENETRATION` | float (0–1) | `1` | Final-year RE share target (renewable over total generation; 1 = no fossil generation) of a `development` run (ignored in `economic_dispatch` and `unit_commitment`). `0` together with `min_annual_increment: 0` means no target: no RE-target row in the master and a free RE share. See [Master Problem](../user-guide/master-problem.md) |
 | `min_annual_increment` / `MIN_ANNUAL_INCREMENT` | float (≥ 0) | `0.01` | Lower bound on the yearly increase of the RE target path; in the master also a floor on the RE share, initial share + years × this value (at most 1), its shortfall priced at `FRE_penetration_loss` per MWh. Above `max_annual_increment` (with the cap on, below 1) the floor rises faster than the share may grow and is missed every year: the loader and the Studio validation warn |
-| `max_annual_increment` / `MAX_ANNUAL_INCREMENT` | float (≥ 0) | `0.1` | Upper bound on the yearly increase of the RE target path; in the master also a cap on the growth of the actual RE share (renewable over total generation): each year at most this much above the previous year's actual share (year 1: the initial share; myopic: the share the previous year achieved). Energy above the cap costs `loss_of_load` per MWh. Values ≥ 1 switch the cap off |
-| `max_annual_investment` | float | `20000000000` | Annual investment budget ($/yr). In the master problem (perfect foresight, TSAM, myopic, stochastic, MGA and Benders alike) it limits the overnight cost of the technologies, battery technologies, transmission and reservoirs built each investment period; each $ over it costs 10 $, so it binds unless a build saves more than ten times its cost (load shed at VOLL can). With `budget_scope: total` the year's operating cost counts against it too. The dispatch does not use it. The old key `max_annual_system_cost` / `MAX_ANNUAL_SYSTEM_COST` is read as this one (one info line) |
+| `max_annual_increment` / `MAX_ANNUAL_INCREMENT` | float (≥ 0) | `0.1` | Upper bound on the yearly increase of the RE target path; in the master also a cap on the growth of the actual renewable generation as a share of demand: each year at most this much above the previous year's (year 1: the initial share; myopic: the share the previous year achieved). Energy above the cap costs `loss_of_load` per MWh. Values ≥ 1 switch the cap off |
+| `max_annual_investment` | float \| null | `20000000000` | Annual investment budget ($/yr). In the master problem (perfect foresight, TSAM, myopic, stochastic, MGA and Benders alike) it limits the overnight cost of the technologies, battery technologies, transmission and reservoirs built each investment period; each $ over it costs 10 $, so it binds unless a build saves more than ten times its cost (load shed at VOLL can). With `budget_scope: total` the year's operating cost counts against it too. `null`: no budget, the master builds no budget row and no slack (the Studio shows 0 as Off). The dispatch does not use it. The old key `max_annual_system_cost` / `MAX_ANNUAL_SYSTEM_COST` is read as this one (one info line) |
 | `budget_scope` | `investment` \| `total` | `investment` | What `max_annual_investment` covers in the master: the overnight investment of each build year, or that investment plus the money the year spends on operation (what the representative days or TSAM periods pay, scaled to the year: fuel, maintenance, start-ups, converter and line-flow costs, primary-energy fuel; plus fixed O&M, life extension and decommissioning; no modelling penalty and no CO2 price, a transfer to the state; [BUD-2](../formulation/capacity-expansion.md#72-budget-constraint-bud)). Benders supports `investment` only: with `total` the monolithic master is solved, with a warning |
 | `max_annual_operating_cost` | float (> 0) or unset | unset (off) | Annual operating budget of the dispatch ($/yr): the money each year pays to operate (fuel, maintenance, start-ups, fixed O&M, electrolyzer, converter and line-flow costs; with primary energy, the fuel bought and transported), no modelling penalty and no CO2 price. The runner gives each window what is left of it in proportion to its demand, so what a window leaves unspent is available later; spending above it costs 1000 $ per $, so unaffordable fuel becomes unserved energy ([COST-1](../formulation/operational-dispatch.md#annual-operating-budget)). The excess and its penalty are in the cost breakdown, with a warning per year |
+| `life_extension` | bool | `false` | Whether the master may keep existing generators and batteries in service past their `life_time`. Off: a unit retires at its `life_time`. A unit's own `life_extension` overrides it |
 | `life_extension_cost_factor` | float (≥ 0) | `0.2` | Yearly cost of keeping a unit past its lifetime, as a fraction of its `invest_cost` ($/MW) |
 | `npv_annual_return_rate` | float (0–1) | `0.15` | An existing battery's revenue per year in its NPV, as a fraction of its power investment cost (`invest_cost` × MW in service), for the NPV-based retirement |
 | `npv_retirement` | bool | `false` | NPV-based retirement (`development` runs, every master mode): after the master solve, retire for the whole horizon the existing generators and batteries whose NPV in the plan is below `npv_retirement_threshold` (they pay their decommissioning cost in the first year and no fixed O&M), and solve the master again; a round whose re-solve is not optimal, curtails more above the curtailment limit or costs more in total than the plan before is undone. Off: the master retires units by age and life extension only. See [Capacity Expansion §9](../formulation/capacity-expansion.md#9-npv-based-iterative-retirement) |
@@ -244,7 +248,7 @@ There is no `demand_growth` or `initial_re_penetration` key; both are ignored if
 | `frequency_nominal` | float (> 0) | `50` | Nominal system frequency (Hz). The Studio writes the frequency of the system's AC buses when the value is none of theirs |
 | `rocof_limit` | float (> 0) | `2` | Maximum allowable ROCOF before protection trips (Hz/s) |
 | `frequency_nadir_limit` | float (> 0) | `49` | Minimum allowable frequency before UFLS (Hz) |
-| `soc_end_tolerance` | float (0–0.5) | `0.05` | Allowed deviation (fraction) of the end level from the start level. Reservoirs: ± band at the end of every window. Batteries: the year's last window must end at ≥ (1 − tolerance) × the year-start SOC (soft) |
+| `soc_end_tolerance` | float (0–0.5) | `0.05` | Allowed deviation (fraction) of the end level from the start level. Reservoirs: ± band at the end of a year solved as one window and of the year's mid-term run; rolling windows follow that run's levels instead ([HYD-7](../formulation/reservoir-hydro.md#hyd-7-mid-term-schedule-rolling-horizon)). Batteries: the year's last window must end at ≥ (1 − tolerance) × the year-start SOC (soft) |
 | `min_cycling_ratio` | float (0–1) | `0.8` | Min battery cycling as fraction of capacity |
 | `min_cycling_period_days` | float (> 0) | `7` | Period for min cycling calculation (days) |
 | `reserve_static_default_ratio` | float (0–1) | `0.15` | Default static reserve as fraction of demand |
@@ -319,6 +323,7 @@ Units may also be written as top-level system keys named `unit_<n>` or `bat_<n>`
 | `custom_constraints` | list[[CustomConstraintConfig](#customconstraintconfig)] | `[]` | See [Custom Constraints](../user-guide/custom-constraints.md) |
 | `outage_schedule` | list[[OutageWindow](#outagewindow)] | `[]` | See [Scheduled Interruptions](../user-guide/scheduled-interruptions.md) |
 | `development_zones` | list[[DevelopmentZoneConfig](#developmentzoneconfig)] | `[]` | See [Development Zones](../user-guide/development-zones.md) |
+| `investment_zones` | list[list[int \| str]] or null | `null` | This system's investment zones by hand: each list holds the nodes (0-based index or node name) whose candidates the master decides together. A node in no list decides alone; a node may be in one zone only, and a zone must lie inside one synchronous area. They take the place of the zones `master_problem.investment_zones` would form in this system (`[]` = none). See [Investment Zones](../user-guide/master-problem.md#investment-zones) |
 
 ### Studio metadata
 
@@ -351,7 +356,7 @@ Units may also be written as top-level system keys named `unit_<n>` or `bat_<n>`
 | `reserve_duration` | list[int] | `[]` | Reserve duration per node (hours). Empty → ones |
 | `losses` | list[float] | `[]` | Loss fraction per node. Empty → zeros |
 | `transference_invest_cost` | list[float] | `[]` | Transmission investment cost per node ($/MW). A corridor between two buses costs the higher of its two ends' values, charged once per MW. Empty → zeros |
-| `transference_invest_max` | list[float] | `[]` | Maximum transmission investment per node (MW). Empty → zeros |
+| `transference_invest_max` | list[float] | `[]` | Maximum transmission investment per node (MW), over the whole horizon: a corridor gains at most the smaller value of its two end nodes. Every bus of the node takes it, so it also lets the master raise the rating of a transformer between two of its buses that no line joins, at `transference_invest_cost` per MW. Empty → zeros |
 | `node_coordinates` | list[[GeoCoordinate](#geocoordinate)] \| null | `null` | One `{latitude, longitude}` per node |
 | `node_names` | list[str] \| null | `null` | Node labels |
 
@@ -432,7 +437,7 @@ A line enters the operational model only if both bus indices are known: `from_bu
 | `to_bus` | int \| null | `null` | LV-side bus index (0-based) |
 | `from_voltage_kv` | float (> 0) | required | HV-side voltage (kV) |
 | `to_voltage_kv` | float (> 0) | required | LV-side voltage (kV) |
-| `rated_power_mva` | float (> 0) | required | Rating (MVA) |
+| `rated_power_mva` | float (> 0) | required | Rating (MVA). The master can raise it through the transmission investment of its buses' nodes (`transference_invest_max`) when no line joins its two buses |
 | `impedance_pu` | float (> 0) | `0.1` | Series impedance (p.u.) |
 | `resistance_pu` | float \| null | `null` | Series resistance (p.u.), derived from losses if None |
 | `losses_fraction` | float (0–1) | `0.005` | Load-loss fraction |
@@ -464,7 +469,7 @@ A line enters the operational model only if both bus indices are known: `from_bu
 | `invest_cost` | float (≥ 0) | `0` | $/MW |
 | `fixed_cost` | float (≥ 0) | `0` | $/MW/year |
 | `variable_cost` | float (≥ 0) | `0` | $/MWh |
-| `invest_max_power` | float (≥ 0) | `0` | Max investment (MW) |
+| `invest_max_power` | float (≥ 0) | `0` | Max investment over the horizon (MW) |
 | `life_time` | int (≥ 1) | `30` | Lifetime (years) |
 | `initial_age` | int (≥ 0) | `0` | Age at start (years) |
 | `degradation_rate` | float (≥ 0) | `0.005` | Degradation (fraction/year) |
@@ -494,7 +499,7 @@ A line enters the operational model only if both bus indices are known: `from_bu
 | `invest_cost` | float (≥ 0) | `0` | $/MW |
 | `fixed_cost` | float (≥ 0) | `0` | $/MW/year |
 | `variable_cost` | float (≥ 0) | `0` | $/MWh |
-| `invest_max_power` | float (≥ 0) | `0` | Max investment (MW) |
+| `invest_max_power` | float (≥ 0) | `0` | Max investment over the horizon (MW) |
 | `life_time` | int (≥ 1) | `30` | Lifetime (years) |
 | `initial_age` | int (≥ 0) | `0` | Age at start (years) |
 | `degradation_rate` | float (≥ 0) | `0.005` | Degradation (fraction/year) |
@@ -512,8 +517,7 @@ Nested under `dc_power_flow`. There is no `enabled` switch; the network formulat
 | `max_angle_diff_deg` | float (0–90) | `30` | Maximum angle difference (degrees). Used by the AC-OPF formulations only |
 | `slack_bus` | int (≥ 0) | `0` | Reference bus index (0-based), unless a bus has `bus_type: slack` |
 | `loss_model` | `none` \| `linear` \| `pwl` | `"pwl"` | `none`, `linear` or `pwl` (piecewise-linear quadratic losses) |
-| `pwl_loss_segments` | int (1–10) | `3` | PWL loss segments in operational dispatch |
-| `pwl_loss_segments_master` | int (1–5) | `2` | PWL loss segments in the master problem |
+| `pwl_loss_tolerance_mw` | float (> 0) | `0.01` | Error tolerance (MW) of the PWL loss segments in the dispatch, the master problem and Benders: each line's segments keep its losses within this many MW of `R·F²/S_base`, or within 10 % once that is wider, at most 20 segments per line ([LOSS-BP](../formulation/dc-power-flow.md#pwl-approximation)). Replaces `pwl_loss_segments` and `pwl_loss_segments_master` (equal segments), which are ignored with a warning |
 
 ---
 
@@ -549,14 +553,15 @@ Existing generating units, under `generators: {<key>: {...}}` or as legacy `unit
 | `type` | `Renewable` \| `Non-renewable` \| `Storage` \| `Electrolyzer` | required | `Renewable`, `Non-renewable` or `Electrolyzer` (case-insensitive; translated Studio labels accepted). Any other value is logged and treated as `Non-renewable` |
 | `fuel` | str | required | Fuel name; links to `fuels` for cost and emissions (`Sun`, `Wind`, `Water` for renewables) |
 | `technology` | str \| null | `null` | Key of a `technologies` entry; its `eff_at_rated` is the fallback efficiency for fuel-cost linking |
-| `reservable` | bool | `true` | Can provide reserves. A variable renewable (`Renewable` with fuel `Sun`, `Wind`, an ocean resource, none, or `Water` without a reservoir) never does; a dispatchable renewable (biomass, geothermal, reservoir hydro) does, and is committed in unit commitment like a thermal unit |
+| `reservable` | bool | `true` | Can provide reserves. A variable renewable (`Renewable` with fuel `Sun`, `Wind`, an ocean resource, none, or `Water` without a reservoir) never does; a dispatchable renewable (biomass, geothermal, reservoir hydro) does. All of them but hydro are committed in unit commitment like a thermal unit; hydro holds reserve as a unit that is always online |
+| `life_extension` | bool or unset | unset | Whether the master may keep the unit past its `life_time` (at `invest_cost × life_extension_cost_factor` per MW per year). Unset: the system's `life_extension` |
 | `life_time` | list[int] | required | Lifetime per node (years) |
 | `initial_age` | list[int] | required | Age at the start of the horizon per node (years) |
 | `degradation_rate` | list[float] | required | Capacity degradation per node (fraction/year, `0.01` = 1 %) |
 | `decommissioning_cost` | list[float] | required | Decommissioning cost per node ($/MW) |
 | `rated_power` | list[float] | required | Installed capacity per node (MW) |
 | `num_units` | list[int] (≥ 1) | `[1]` | Identical units the capacity at each node is made of. Unit commitment commits a whole number of them, each of `rated_power / num_units` MW with its own minimum output, start-ups and min up/down times; the availability is the share of units available ([GEN-6](../formulation/operational-dispatch.md#gen-6-plants-of-several-units-clustered-unit-commitment)). `1` = one on/off unit. Ignored by economic dispatch and the master problem |
-| `min_power` | list[float] | required | Minimum stable output per node, fraction of rated power, of each unit's rating when `num_units` > 1 (applied with unit commitment). Outside 0–1 the loader clamps it with a warning |
+| `min_power` | list[float] | required | Minimum stable output per node, fraction of rated power, of each unit's rating when `num_units` > 1 (applied with unit commitment, to committed units: not to a variable renewable or to hydro, whose minimum flow is `reservoir_min_release`). Outside 0–1 the loader clamps it with a warning |
 | `min_up` | list[int] | required | Minimum up time per node (hours, unit commitment; rounded up to whole time steps) |
 | `min_down` | list[int] | required | Minimum down time per node (hours, unit commitment; rounded up to whole time steps) |
 | `ramp_up` | list[float] | required | Ramp-up limit per node, fraction of capacity per hour (scaled to `resolution_hours`). `0` = no limit; a negative value is clamped to 0 with a warning |
@@ -564,7 +569,7 @@ Existing generating units, under `generators: {<key>: {...}}` or as legacy `unit
 | `eff_at_rated` | list[float] | required | Efficiency at rated output per node (0–1) |
 | `eff_at_min` | list[float] | required | Efficiency at minimum output per node (0–1) |
 | `inertia` | list[float] | required | Inertia constant H per node (s) |
-| `start_up_cost` | list[float] | required | Start-up cost per node ($ per start of the node's whole capacity); one of `num_units` units costs `start_up_cost / num_units` per start |
+| `start_up_cost` | list[float] | required | Start-up cost per node ($ per start of the node's whole capacity); one of `num_units` units costs `start_up_cost / num_units` per start. Paid by committed units only (not by a variable renewable or by hydro) |
 | `fuel_cost` | list[float] | required | Fuel cost per node ($/MWh). Required key; if all zero and `fuel` is in `fuels` (any type, a `Renewable` biomass unit too), the loader computes it (see [Loader](../api/config-loader.md#fuel-cost-linking-and-non-fuel-om-adder)) |
 | `fixed_cost` | list[float] | required | Fixed O&M per node ($ per MW of power in service per year), charged whether or not the unit runs: degraded rated power while within `life_time`, prorated to each dispatch window; the master charges it per year on the same MW (life-extended MW after `life_time`) |
 | `maintenance_cost` | list[float] | required | Variable O&M per node ($/MWh). The loader may add a non-fuel adder for thermal fuels (see [Loader](../api/config-loader.md#fuel-cost-linking-and-non-fuel-om-adder)) |
@@ -601,7 +606,7 @@ Empty lists mean no reservoir. With `reservoir_capacity` set, the unit is dispat
 | `reservoir_max_level` | list[float] | `[]` | Max level fraction (0-1) |
 | `reservoir_inflow_file` | str \| null | `null` | Inflow time series file (MW-eq) |
 | `reservoir_turbine_efficiency` | list[float] | `[]` | Turbine efficiency (0-1) |
-| `reservoir_evaporation_rate` | list[float] | `[]` | Hourly evaporation rate |
+| `reservoir_evaporation_rate` | list[float] | `[]` | Evaporation rate per hour (fraction of the level) |
 | `reservoir_pump_capacity` | list[float] | `[]` | Pump capacity per node (MW) |
 | `reservoir_pump_efficiency` | list[float] | `[]` | Pump efficiency (0-1) |
 | `reservoir_spillage_allowed` | bool | `true` | Allow reservoir spillage |
@@ -609,7 +614,7 @@ Empty lists mean no reservoir. With `reservoir_capacity` set, the unit is dispat
 | `reservoir_invest_max` | list[float] | `[]` | Max reservoir expansion (MWh) |
 | `reservoir_min_release` | list[float] | `[]` | Mandatory minimum reservoir release per node (MW-eq) — ecological / minimum environmental flow. 0 = none. |
 | `cascade_downstream` | str | `""` | Name of the downstream reservoir generator this unit discharges into (hydraulic cascade). Empty = terminal reservoir. |
-| `cascade_delay_hours` | int (≥ 0) | `0` | Water travel time (hours) before this unit's release reaches its cascade_downstream reservoir. |
+| `cascade_delay_hours` | int (≥ 0) | `0` | Water travel time (hours) before this unit's release reaches its cascade_downstream reservoir, rounded to whole time steps. |
 | `reservoir_head_min_factor` | list[float] | `[]` | Per-node turbine power-availability factor at the minimum reservoir level (0-1]. 1.0 = no head effect; below 1.0 the available power scales linearly with the fill level (head dependence). |
 
 The minimum-release, cascade and head-dependence features exist in the model but cannot currently be set from a YAML file, because the loader does not copy those four fields.
@@ -627,6 +632,7 @@ Existing storage units, under `batteries: {<key>: {...}}` or as legacy `bat_<n>`
 | `fuel` | str | `"None"` | Normally `None` |
 | `technology` | str \| null | `null` | Battery technology (key or name). Where `invest_cost` is 0, its `invest_cost_power` prices life extension (no match: the system's first battery technology) |
 | `reservable` | bool | `true` | Its headroom counts towards the static and dynamic reserve (and the preventive N-1 cover) |
+| `life_extension` | bool or unset | unset | Whether the master may keep the battery past its `life_time` (at `invest_cost × life_extension_cost_factor` per MW per year). Unset: the system's `life_extension` |
 | `spillage` | bool | `true` | Allow energy spillage |
 | `min_duration_hours` | int \| null | `null` | Minimum energy-to-power ratio (hours, integer) |
 | `max_duration_hours` | int \| null | `null` | Maximum energy-to-power ratio (hours, integer) |
@@ -736,7 +742,7 @@ Candidate generation technology for the master problem, under `technologies: {<k
 | `type` | `Renewable` \| `Non-renewable` | required | `Renewable` or `Non-renewable` (case-insensitive; translated Studio labels accepted). Other values are a validation error |
 | `fuel` | str | required | Fuel name (links to `fuels` and to availability) |
 | `invest_cost` | list[float] | required | Investment cost per node ($/MW) |
-| `invest_max_power` | list[float] | required | Maximum investment per node (MW) |
+| `invest_max_power` | list[float] (≥ 0) | required | Maximum capacity built and in service per node (MW); a build that retires frees its room. 0 = no build at the node. The master decides the build once per node; a node with several buses shares it among them by the demand each carries ([candidate sites](../formulation/capacity-expansion.md#candidate-sites)) |
 | `Availability` | str \| null | `null` | YAML key `Availability` (or `availability_file`): availability profile |
 | `eff_at_rated` | list[float] | required | Efficiency at rated output per node |
 | `degradation_rate` | list[float] | required | Degradation per node (fraction/year) |
@@ -774,8 +780,8 @@ Candidate storage technology, under `battery_technologies: {<key>: {...}}`. Ever
 | `name` | str | required by schema; loader default: technology key | Display name. Defaults to the technology key |
 | `invest_cost_power` | list[float] | required | Power investment cost per node ($/MW) |
 | `invest_cost_energy` | list[float] | required | Energy investment cost per node ($/MWh) |
-| `invest_max_power` | list[float] | required | Max power investment per node (MW) |
-| `invest_max_capacity` | list[float] | required | Max capacity investment per node (MWh) |
+| `invest_max_power` | list[float] (≥ 0) | required | Max power built and in service per node (MW); a build that retires frees its room. 0 = no build at the node; decided once per node, as a technology's |
+| `invest_max_capacity` | list[float] (≥ 0) | required | Max energy built and in service per node (MWh) |
 | `min_duration_hours` | float (≥ 0) | `1` | Min energy-to-power ratio (hours) |
 | `max_duration_hours` | float (≥ 0) | `24` | Max energy-to-power ratio (hours) |
 | `efficiency_charge` | list[float] | required | Charge efficiency per node (0-1) |
@@ -818,7 +824,7 @@ Candidate storage technology, under `battery_technologies: {<key>: {...}}`. Ever
 | `variable_cost` | list[float] | required | Variable cost per node |
 | `water_cost` | float | `0.001` | Water cost ($/kg H₂) |
 | `invest_cost` | list[float] | required | Investment cost per node ($/MW) |
-| `invest_max_power` | list[float] | required | Maximum investment per node (MW) |
+| `invest_max_power` | list[float] | required | Maximum power built and in service per node (MW); a build that retires frees its room |
 
 ---
 
@@ -897,17 +903,15 @@ Keys are matched case-insensitively (`LOSS_OF_LOAD`, `CO2_cost` and `loss_of_loa
 | `loss_of_reserve_static` | float | `100` | $/MW static reserve deficit |
 | `loss_of_reserve_dynamic` | float | `100` | $/MW dynamic reserve deficit |
 | `loss_of_inertia` | float | `200` | $/MW-s inertia deficit |
-| `transfer_margin` | float | `100` | Transfer-margin violation ($/MW). YAML also accepts `TransferMargin` |
 | `max_curtailment_ratio` | float (0–1) | `0.05` | Annual cap on RE curtailment as a fraction of RE generation, per system: the year's curtailment (its representative days or TSAM periods weighted to the year) is at most this share of the year's renewable generation; single days may curtail more. Master problem only (monolithic, TSAM, stochastic, MGA, myopic and Benders). Curtailment above it costs 10⁴ $/MWh and is reported with a WARNING (system, year, GWh/yr); Benders holds it as a hard constraint. The dispatch prices curtailment at `curtailment_cost` instead |
-| `curtailment_cost` | float (≥ 0) | `20` | Cost of curtailed RE in operational dispatch ($/MWh) |
+| `curtailment_cost` | float (≥ 0) | `20` | Cost of curtailed RE ($/MWh): in the operational dispatch and in the master problem, where the existing renewables and the candidate variable renewable technologies pay it with or without `max_curtailment_ratio` |
 | `rooftop_curtailment` | float | `5` | $/MWh rooftop curtailed |
 | `co2_cost` | float | `10` | $/tCO2 |
 | `co2_budget_violation` | float | `500` | $/tCO2 over budget |
-| `fre_penetration_loss` | float | `100` | $/MWh RE shortfall. In the master problem, each MWh of renewable energy a system misses from its annual RE target costs this much (100 $/MWh when it is 0 or less); in the dispatch, the shortfall over a window |
+| `fre_penetration_loss` | float | `100` | $/MWh RE shortfall. In the master problem, each MWh of renewable energy a system misses from its annual RE target costs this much; in the dispatch, the shortfall over a window. A value of 0 or less means 100 $/MWh in both, and a run with an RE target says so once in its log |
 | `ev_loss` | float | = `loss_of_load` | $/MWh EV driving energy the fleet cannot supply. Omitted, it takes the value of `loss_of_load`; a lower value lets the dispatch leave EVs uncharged whenever generating costs more (a warning is logged). |
 | `loss_of_fuel_supply` | float | `100` | $/unit fuel deficit (at least 10 × the fuel's price plus its largest import cost) and excess supply |
 | `non_electric_demand_loss` | float | `100` | $/unit of non-electric (sectoral) fuel demand left unmet, per sector, node and period |
-| `soc_violation` | float | `1000000` | $/MWh SOC limit violation. |
 
 ---
 

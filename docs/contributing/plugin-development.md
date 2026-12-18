@@ -215,6 +215,12 @@ def post_demand_loaded(
     return None
 ```
 
+The three arrays are the run's own, `[hours × nodes]` over the whole horizon:
+return a new array instead of writing into them. `total_demand` is
+`base_demand` itself when there is no EV demand to add (a system without EVs,
+or with EVs that the dispatch charges itself), and `ev_demand` of a system
+without EVs is a read-only array of zeros.
+
 ### pre_master_problem / post_master_problem
 
 ```python
@@ -292,6 +298,9 @@ def post_simulation(
     """Called after all years are complete and HDF5 is finalized.
 
     Use this for final report generation, cleanup, or cross-year analysis.
+    *results* is what ``run()`` returns: each year's totals and decisions.
+    The hourly results are in *hdf5_path*; ``post_year`` gets each year
+    whole.
     """
 ```
 

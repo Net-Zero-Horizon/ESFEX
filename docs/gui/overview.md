@@ -64,7 +64,7 @@ Each category displays an element count in parentheses, e.g. "Generators (12)". 
 Two tabbed views:
 
 - **Geographic View** -- The interactive Leaflet.js map where you place, edit, and connect elements. Supports several base maps and layer filtering.
-- **Single-Line Diagram** -- An auto-generated electrical schematic of the current system, with an analysis mode for stepping through dispatch results. See [Single-Line Diagram](sld-dynamic-analysis.md).
+- **Single-Line Diagram** -- An auto-generated electrical schematic of the current system, where substations, generators, batteries, electrolyzers, busbars, transformers, converters and lines can be added, reconnected within their substation or deleted, with an analysis mode for stepping through dispatch results. See [Single-Line Diagram](sld-dynamic-analysis.md).
 
 Below the map/SLD tabs, a horizontal splitter divides:
 
@@ -157,7 +157,7 @@ Typical session steps:
 3. **Place buses** -- Use **Bus** mode to place the high-voltage buses of the network. A bus belongs to the node whose centroid is nearest.
 4. **Connect buses** -- Use **Line** mode: click a bus, optionally click waypoints, then click the destination bus.
 5. **Add generation and storage** -- Use **Generator** or **Storage** mode and click where the plant is. The element is created at that point and, if buses exist, connected to the nearest high-voltage bus through a new low-voltage bus and a transformer. Configure it in the Properties Panel.
-6. **Add investment candidates** -- Right-click **Investment Portfolio** to add generator, storage, or transmission candidates with per-node costs and limits.
+6. **Add investment candidates** -- Right-click **Investment Portfolio** to add generator or storage candidates with per-node costs and limits. Transmission investment is set on each node's form.
 7. **Add fuel infrastructure** -- If primary energy is enabled, place fuel sources, fuel storage, and fuel routes, and define fuels under **Fuels**.
 8. **Configure system settings** -- Click a system name in the tree to set RE targets, cost limits, penalties, and the discount rate.
 9. **Configure global settings** -- Click **Global Settings** to set the simulation mode, solver, temporal resolution, power flow mode, and N-1 parameters.

@@ -1,7 +1,7 @@
 """Bottom-up inference of electrical parameters for the network built
 by Grid Builder.
 
-After ``build_grid_from_features`` + ``iterative_auto_connect`` we have
+After ``build_grid_from_features`` we have
 the topology, but many lines / transformers still carry placeholder or
 zero capacities (when the source data lacked voltage or rated MVA).
 This module walks the bus graph and infers a sensible **minimum**
