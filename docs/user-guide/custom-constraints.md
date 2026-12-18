@@ -9,7 +9,7 @@ Custom constraints add your own restrictions to the optimization model without c
 
 Both are added *after* the native formulation, so a model without custom constraints is unchanged. Each constraint targets either the **operational** model (dispatch, unit commitment, AC-OPF) or the **investment** model (the capacity-expansion master problem).
 
-!!! note "Current limitations (0.4.0)"
+!!! note "Current limitations (0.4.5)"
     - **Investment constraints** (`target: investment`) are applied by the monolithic master, deterministic or stochastic. With `solver_method: benders`, the run solves the monolithic master instead (with a warning in the log) so that they apply. MGA/SPORES ignore them.
 
 ---
