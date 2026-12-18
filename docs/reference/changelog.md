@@ -850,6 +850,11 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
   of solarex). ESFEX now imports them from solarex's submodules
   (`solarex.config`, `solarex.data.module_db`,
   `solarex.economics.sensitivity`).
+- **The availability profile dialog creates its temporary configuration
+  safely.** It named the temporary YAML with `tempfile.mktemp()`, which
+  leaves a moment in which another process can create a file under that
+  name; it now uses `tempfile.mkstemp()`, and removes the file also when
+  the export fails.
 
 - **A first install no longer ends with a segmentation fault.** When
   ESFEX's Julia packages were missing, ESFEX installed them
