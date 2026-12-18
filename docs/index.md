@@ -180,7 +180,7 @@ for year in results:
 
 | Property | Value |
 |----------|-------|
-| Current version | 0.4.0 (alpha) |
+| Current version | 0.4.5 (alpha) |
 | Python support | 3.10, 3.11, 3.12, 3.13 |
 | Julia support | 1.9+ (via juliacall) |
 | Default solver | HiGHS (open-source LP/MIP); GLPK, Clarabel, SCS and Ipopt also bundled |
@@ -218,7 +218,7 @@ To cite the software of a given release, use its Zenodo record:
   url     = {https://github.com/Net-Zero-Horizon/ESFEX},
   doi     = {10.5281/zenodo.20504838},
   license = {Apache-2.0},
-  version = {0.4.0}
+  version = {0.4.5}
 }
 ```
 

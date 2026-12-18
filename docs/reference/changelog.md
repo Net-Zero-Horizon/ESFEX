@@ -4,6 +4,48 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
 
 ## [Unreleased]
 
+## [0.4.5] — 2026-12-18
+
+### Highlights
+
+- **Projects from PyPSA and OSeMOSYS.** A PyPSA network or an OSeMOSYS
+  model becomes an ESFEX project (File → Import from Another Tool...,
+  `esfex import pypsa` and `esfex import osemosys`, `esfex.api.importers`).
+  Where the two models differ and more than one translation is reasonable,
+  the choice is an option of the import.
+- **ESFEX for agents and scripts.** `esfex mcp` serves the `--json`
+  commands, the Grid Builder's steps and the importers to AI agents over
+  MCP, with runs as jobs. `esfex grid` runs the Grid Builder's steps
+  without the Studio.
+- **The single-line diagram is an editor.** Units, busbars, transformers,
+  converters and lines are added and edited in the diagram as on the map.
+- **Smaller models that solve.** As in PyPSA, the models work in $, the DC
+  flow holds Kirchhoff's voltage law on cycles without voltage angles, and
+  a variable exists only where it can be non-zero. The master decides each
+  candidate once per node and each corridor with one variable, and HiGHS
+  solves it by interior point without crossover. Investment zones decide
+  the candidates of several nodes together: a number of zones formed by
+  k-means, as PyPSA-Eur's clusters, or zones set by hand for a system in
+  the Studio.
+- **The master's own operation is in the results.** Its operation on the
+  days it models is written under `master/` of the results file, in the
+  dispatch's layout, and every row of the master and the dispatch has a
+  name.
+- **The Grid Builder and the demand forecast.** The voltage floor defaults
+  to 30 kV, GridFinder is no longer a source, the network is built from the
+  lines whose voltage the data states, and a forecast cell's demand is
+  shared among the nodes whose people live in it.
+- **A database of converter stations and HVDC links** (726 assets, ODbL
+  1.0), each fact with its primary source. No part of ESFEX reads it yet.
+- **Results differ from 0.4.0.** The RE growth cap is measured on demand,
+  a battery's maximum SOC is a firm limit in the dispatch, life extension
+  of existing units is off unless chosen, build limits hold on the
+  capacity in service, and a fuel route ships what each hour needs. See
+  *Changed* and *Fixed*. Configuration keys removed since 0.4.0
+  (`penalties.soc_violation`, `penalties.transfer_margin`,
+  `dc_power_flow.pwl_loss_segments`, `pwl_loss_segments_master`) are
+  reported as unknown keys or read with a warning and ignored.
+
 ### Added
 
 - **Units, busbars, transformers, converters and lines can be edited in
