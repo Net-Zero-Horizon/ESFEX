@@ -11,16 +11,20 @@ All commands are accessed through the `esfex` entry point, built with [Typer](ht
 | `esfex summary` | Summarise a results file: per-year costs, RE share, shedding, builds, warnings |
 | `esfex export` | Export an HDF5 results file to CSV, Excel or JSON |
 | `esfex studio` | Launch the GIS-based Studio |
+| `esfex grid` | Build a system from open grid data without the Studio (fetch, build, demand, availability, export) |
+| `esfex import pypsa` | Write a PyPSA network as an ESFEX project, with a report of what was not translated |
+| `esfex import osemosys` | Write an OSeMOSYS model's electricity part as an ESFEX project, with a report of what was not translated |
 | `esfex precompile` | Build a Julia sysimage for faster startup |
 | `esfex info` | Show version, Julia and sysimage status, solvers and data |
 | `esfex add-solver` | Install an optional solver (Gurobi, CPLEX, CBC, SCIP, Xpress) |
 | `esfex remove-solver` | Remove an optional solver installed with `add-solver` |
 | `esfex list-solvers` | Show which solvers ESFEX can use |
 | `esfex plugin` | Manage plugins (list, install, trust, uninstall, enable, disable) |
+| `esfex mcp` | Serve ESFEX to AI agents over MCP: the `--json` commands as tools, runs as jobs |
 | `esfex train-demand-model` | Train the demand-estimation ML model |
 | `esfex build-demand-dataset` | Download and consolidate hourly demand data |
 
-`run`, `validate`, `summary` and `info` take `--json` to print one JSON object for scripts and agents instead of text; see [Using ESFEX from Scripts and Agents](scripts-and-agents.md).
+`run`, `validate`, `summary`, `info`, the `grid` commands and the `import` commands take `--json` to print one JSON object for scripts and agents instead of text; see [Using ESFEX from Scripts and Agents](scripts-and-agents.md). `esfex mcp` offers the same commands to an agent as MCP tools.
 
 `pip install esfex` also creates `esfex-studio`, a launcher equivalent to `esfex studio` with no options. On Windows it opens the Studio without a console window.
 
@@ -44,6 +48,7 @@ esfex run -c CONFIG --resume [RESULTS.h5] [--force-resume]
 | `--output` | `-o` | Path | `./results` | Output directory (created if missing). Relative to the current directory; a run started from the Studio passes the project's own `results` folder instead |
 | `--years` | `-y` | Integer | `25` | Number of years to simulate. `unit_commitment` mode always runs a single year. |
 | `--start-year` | | Integer | year of `date_start` | Label of the first simulated year. The date labels then start on `date_start`'s day and time in this year. Demand is still read from the first row, and the Feb 29 rows dropped from leap-year data are those of `date_start`'s calendar |
+| `--mid-term-resolution` | | Integer (≥ 1) | value in config | Overrides `temporal.mid_term_resolution_hours`: the time step (hours) of the year's mid-term run that sets the reservoir levels of the rolling windows. `24` = daily means, `1` = hourly |
 | `--verbose` | `-v` | Flag | off | Debug-level console logging, solver output on, and the configuration summary table |
 | `--dry-run` | | Flag | off | Load and validate the configuration and check that its data files exist, then exit without starting Julia |
 | `--json` | | Flag | off | At the end print one JSON object on stdout (status, results file, wall time, warnings, KPIs of the last year); everything else goes to stderr. See [Using ESFEX from Scripts and Agents](scripts-and-agents.md#esfex-run-json) |
@@ -88,13 +93,13 @@ Everything is written into the output directory (`./results` by default):
 
 How much appears on the console is set by `logging.console_level` in the configuration:
 
-| `console_level` | Console output | Solver log |
-|-----------------|----------------|------------|
-| `basic` (default) | Progress milestones only; warnings are suppressed | Off, even if `solver.verbose: true` |
-| `verbose` | All INFO messages | As set by `solver.verbose` |
-| `debug` | Everything, including DEBUG | On |
+| `console_level` | Console output |
+|-----------------|----------------|
+| `basic` (default) | Progress milestones only; warnings are suppressed |
+| `verbose` | All INFO messages |
+| `debug` | Everything, including DEBUG |
 
-`--verbose` forces `debug` regardless of the configuration.
+The solver log is shown when `solver.verbose` is `true`, whatever the `console_level`. `--verbose` forces `debug` and turns the solver log on, regardless of the configuration.
 
 Messages from the Julia models (logger `esfex.julia`) follow the same rules: Benders iterations (lower and upper bound, gap) are milestones and also show in `basic`, other Julia INFO lines from `verbose` on, Julia warnings as warnings.
 
@@ -226,7 +231,7 @@ esfex validate -c CONFIG [--json]
 - The file exists and is valid YAML.
 - Every generator and battery under `generators:` / `batteries:` has all required fields (for example `min_power` and `fuel_cost` for a generator, `capacity` and `MaxChargePower` for a battery; see the [Configuration Guide](configuration.md)).
 - Pydantic types, ranges and allowed values (e.g. `solver.gap` between 0 and 1, `simulation_mode`, `power_flow_mode`).
-- Every system listed in `meta_network.systems` is defined under `systems`.
+- Every system listed in `meta_network.systems` is defined under `systems` and has a demand (`demand_path` or `demand_paths`); a run stops on a system without one (error code `no_demand`).
 - The demand files (`demand_path`, `demand_paths`) and the `availability_file` of every generator, technology, battery and battery technology exist, resolved as the run resolves them: relative paths under the configuration's directory. A run stops on a missing one.
 - Unknown or misspelled keys are listed after `Configuration is valid!`, each with its full path (for example `systems.island.generators.diesel.min_up_time`). They are ignored, so they do not make the file invalid.
 
@@ -400,6 +405,156 @@ esfex summary results/island_19112026_1030.h5 --year 2030 --section costs,re
 ---
 
 
+## `esfex grid`
+
+The steps of the Studio's [Grid Builder](../workflows/grid-auto-mapping.md) without the Studio: the same code, on a project folder (the `config.yaml` the Studio's *Save* writes, with its `demand/` and `availability/` folders), with no display. Each command reads the project, changes one system and saves the project, so the Studio opens the result as it opens any project.
+
+```bash
+esfex grid fetch        -p PROJECT -s SYSTEM (--country CODE | --region FILE.geojson | --bbox S,W,N,E) [options]
+esfex grid build        -p PROJECT -s SYSTEM [options]
+esfex grid demand       -p PROJECT -s SYSTEM [options]
+esfex grid availability -p PROJECT -s SYSTEM [--no-weather]
+esfex grid export       -p PROJECT -o PROJECT.esfexp
+```
+
+`-p/--project` is the project folder or its `config.yaml`; `-s/--system` the system. Every command takes `--json` (one JSON object, schema `esfex.grid-<command>/1`; see [Using ESFEX from Scripts and Agents](scripts-and-agents.md#building-a-system-esfex-grid)). Exit code 0 when the step ran, 1 when it could not (the message says what to do), 2 for a usage error.
+
+### `esfex grid fetch`
+
+Downloads the grid of a region from the sources of the Studio's fetch step and keeps it in the project (`grid/<system>_features.json`), with the region (a domain GeoAsset, as the Studio keeps one). It creates the project and the system when they do not exist. A source that fails does not stop the others; it is reported.
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `--country` | | A country or territory by ISO code (`JM`, `JAM`) or English name, from Natural Earth's 1:10m countries (public domain; downloaded once under the ESFEX data folder) |
+| `--region` | | A GeoJSON file; its polygons are dissolved into one boundary, as for a GeoAsset |
+| `--bbox` | | A box `S,W,N,E` |
+| `--sources` | all | Comma-separated: `osm`, `wri`, `gem` |
+| `--min-kv` | 30 | Minimum voltage (kV). The report lists what it leaves out per level (`voltage_levels`), and the levels left out that weigh at least a tenth of those kept (`floor_notices`) |
+| `--min-mw` | 0.3 MW per kV of `--min-kv` | Minimum generator capacity (MW) |
+| `--fuel-infrastructure` | off | Also fetch fuel entry points and fuel storage |
+
+One of `--country`, `--region` and `--bbox` is required.
+
+### `esfex grid build`
+
+Places the nodes and builds the network from the fetched grid, as the build step does with automatic nodes; with availability profiles unless `--no-availability`. A system that already has a network is built again only with `--replace`, which starts it from an empty system.
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `--min-nodes`, `--max-nodes` | 2, 20 | Range of the number of nodes |
+| `--criteria` | `infrastructure` | Comma-separated node criteria: `infrastructure`, `demand`, `regional` |
+| `--station-radius` | 1.0 | Station merge radius (km) |
+| `--simplify` | 0 | Simplification level, 0 to 2 |
+| `--min-component` | 2 | Drop isolated components with fewer buses |
+| `--no-availability` | off | Do not write availability profiles |
+| `--replace` | off | Build a system that already has a network again |
+
+### `esfex grid demand`
+
+Forecasts each node's demand, splits it among the node's buses by spatial demand and applies it, as the demand step does: the World Bank indicators and the ERA5 temperature are downloaded, the node files go to `demand/` on the model clock. The country is the one the nodes lie in; give `--country` when the region spans several.
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `--country` | detected | ISO code |
+| `--base-year` | 2025 | First year of the forecast |
+| `--horizon` | 25 | Years forecast |
+| `--national-gwh` | 0 (estimated) | National energy of the base year (GWh) |
+| `--elasticity` | 0.80 | Demand-GDP elasticity |
+| `--efficiency` | 0.005 | Efficiency gain per year |
+| `--engine` | `auto` | `auto`, `xgboost` or `archetype` |
+| `--ssp` | `SSP2` | GDP scenario, `SSP1` to `SSP5` |
+
+### `esfex grid availability`
+
+Writes the availability profile of every generator under `availability/`, as `build` does unless `--no-availability`: weather-based for wind and solar, from the river's discharge for hydro, synthetic for the rest. With `--no-weather` nothing is downloaded and wind, solar and hydro get a flat annual factor. See [Availability profiles](../workflows/grid-auto-mapping.md#availability-profiles).
+
+### `esfex grid export`
+
+Packs the project into an `.esfexp` bundle, as the Studio's *Export Project* does.
+
+### Example
+
+```bash
+esfex grid fetch  -p malta -s Malta --country MT
+esfex grid build  -p malta -s Malta --max-nodes 5
+esfex grid demand -p malta -s Malta
+esfex validate -c malta/config.yaml
+esfex run -c malta/config.yaml -y 5
+```
+
+
+---
+
+
+## `esfex import pypsa`
+
+Writes a [PyPSA](https://pypsa.org) network (a `.nc` or `.h5` file, or a folder of PyPSA CSV files) as an ESFEX project, as the Studio's **File → Import from Another Tool...** does with a PyPSA network. Where PyPSA and ESFEX differ, an options file decides; see [Importing a PyPSA Network](pypsa-import.md) for the rules, the options and the report.
+
+```bash
+esfex import pypsa NETWORK --inspect [--json]
+esfex import pypsa NETWORK -o PROJECT.esfexp [--options FILE] [--system NAME] [--json]
+```
+
+### Options
+
+| Option | Description |
+|---|---|
+| `-o, --out` | The `.esfexp` project to write |
+| `--options` | YAML or JSON file of import options (a key left out keeps its starting value) |
+| `--inspect` | Write nothing: say what the network holds, which friction points concern it and its starting options |
+| `-s, --system` | Name of the project's system (default: the network's name, else the file's) |
+| `--json` | One JSON object (schema `esfex.import-pypsa/1`) |
+
+Exit code 0 when the project was written (or the network inspected), 1 when it could not be (the message says why).
+
+
+---
+
+
+## `esfex import osemosys`
+
+Writes the electricity part of an [OSeMOSYS](https://osemosys.org) model (a MathProg data file, a folder of otoole CSV files or an Excel workbook, read by [otoole](https://otoole.readthedocs.io)) as an ESFEX project, as the Studio's **File → Import from Another Tool...** does with an OSeMOSYS model. Where OSeMOSYS and ESFEX differ, an options file decides; see [Importing an OSeMOSYS Model](osemosys-import.md) for the rules, the options and the report.
+
+```bash
+esfex import osemosys MODEL --inspect [--otoole-config FILE] [--json]
+esfex import osemosys MODEL -o PROJECT.esfexp [--options FILE] [--otoole-config FILE] [--system NAME] [--json]
+```
+
+### Options
+
+| Option | Description |
+|---|---|
+| `-o, --out` | The `.esfexp` project to write |
+| `--options` | YAML or JSON file of import options (a key left out keeps its starting value) |
+| `--otoole-config` | otoole's parameter list of the model (default: OSeMOSYS's standard one) |
+| `--inspect` | Write nothing: say what the model holds, which friction points concern it and its starting options |
+| `-s, --system` | Name of the project's system when all regions are one system |
+| `--json` | One JSON object (schema `esfex.import-osemosys/1`) |
+
+Exit code 0 when the project was written (or the model inspected), 1 when it could not be (the message says why). The project holds every year it imported: run it with `--years` set to that number (the report's `run` gives the command).
+
+
+---
+
+
+## `esfex mcp`
+
+Serves ESFEX to an AI agent over the [Model Context Protocol](https://modelcontextprotocol.io) on stdin/stdout: the MCP client (Claude Code, Claude Desktop, an IDE) starts it and calls its tools, the `--json` commands. Runs and the Grid Builder's long steps are jobs. Needs `pip install "esfex[mcp]"`; see [The MCP Server](scripts-and-agents.md#the-mcp-server-esfex-mcp).
+
+```bash
+esfex mcp [--root DIR ...]
+```
+
+| Option | Description |
+|---|---|
+| `--root` | A folder the server may read and write (repeatable). Default: the folder it starts in. Relative paths start at the first, where the jobs are kept (`.esfex-mcp/jobs/`) |
+
+Without the `mcp` package it prints how to install it and exits with code 1.
+
+
+---
+
+
 ## `esfex studio`
 
 Opens the GIS-based Studio (PySide6 with a Leaflet.js / OpenStreetMap map) for building and editing configurations.
@@ -486,7 +641,7 @@ esfex info [--json] [--probe/--no-probe]
 ### Example Output
 
 ```
-ESFEX version 0.4.0
+ESFEX version 0.4.5
 Python: 3.12.4 | packaged by conda-forge | (main, Jun 17 2024, 10:23:07) [GCC 12.3.0]
 Julia: Available via juliacall
 Sysimage: Not built

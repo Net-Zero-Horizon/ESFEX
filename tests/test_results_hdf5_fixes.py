@@ -23,7 +23,7 @@ def _rolling_orch(tmp_path, hours=96):
     orch = _create_orchestrator(tmp_path=tmp_path)
     orch.config.temporal.use_rolling_horizon = True
     orch.state = SimulationState(year=2025, base_year=2025, units_config={})
-    orch._sectoral_demand = {}
+    orch._sector_shares = {}
     orch._total_hours = hours
     orch._rooftop_generation = None
     orch._ev_charging_profiles = None
@@ -33,7 +33,7 @@ def _rolling_orch(tmp_path, hours=96):
 
 
 class TestRollingHorizonKeyedSeries:
-    """power_flow, transfer_margin and the N-1 duals used to be joined with
+    """power_flow and the N-1 duals used to be joined with
     the overlap tail of every window, so the year had more steps than the
     other arrays (power_flow (3, 3, 10008) for 8760 h)."""
 
@@ -48,7 +48,6 @@ class TestRollingHorizonKeyedSeries:
             res = {
                 "objective": 0.0,
                 "power_flow": {(0, 1): t, (1, 0): -t},
-                "transfer_margin": {(0, 1): t * 0.0 + 1.0},
                 # N-1 duals only bind in the second window
                 "n1_trans_reserve_duals": {(0, 1, 1): t} if w == 1 else None,
                 "n1_gen_reserve_duals": t if w == 1 else None,
@@ -64,7 +63,6 @@ class TestRollingHorizonKeyedSeries:
         assert len(n_windows) > 1
         np.testing.assert_array_equal(yr.power_flow[(0, 1)], np.arange(96.0))
         np.testing.assert_array_equal(yr.power_flow[(1, 0)], -np.arange(96.0))
-        assert yr.transfer_margin[(0, 1)].shape == (96,)
         # Windows without binding duals are zero-filled, so the series stay
         # aligned with the year's time axis.
         duals = yr.n1_trans_reserve_duals[(0, 1, 1)]
@@ -102,7 +100,6 @@ class TestHdf5Writer:
             co2_emissions=np.ones((2, H)),
             demand=demand,
             power_flow={(1, 2): np.full(H, 5.0), (0, 1): np.full(H, 9.0)},
-            transfer_margin={(3, 0): np.full(H, 2.0)},
             technology_selling_prices={
                 "Cuba - Gas": {"prices_weights": np.ones((1, 3)), "total_generation": 1.0,
                                "total_revenue": 1.0, "average_selling_price": 1.0,
@@ -126,8 +123,6 @@ class TestHdf5Writer:
             pf = sc["power_flow"][()]
             np.testing.assert_array_equal(pf[0, 1], np.full(H, 5.0))
             assert pf[0, 0].sum() == 0.0
-            tm = sc["transfer_margin"][()]
-            np.testing.assert_array_equal(tm[1, 0], np.full(H, 2.0))
             assert sc["CO2_emissions"].attrs["units"] == "tCO2/h"
 
     def test_homonym_electrolyzers_of_two_systems(self, tmp_path):

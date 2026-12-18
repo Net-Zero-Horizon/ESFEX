@@ -103,7 +103,6 @@ Most arrays carry the global node axis as their first dimension; the viewer appl
 | `reactive_generation` | (G, buses, T) | MVAr | ACOPF modes only |
 | `power_flow` | (N, N, T) | MW | Inter-node flows aggregated from bus-pair flows |
 | `line_losses` | (N, T) | MW | Transmission losses of the DC loss model: half of each line's loss at each end node (only with `loss_model` `pwl` or `linear`) |
-| `transfer_margin` | (N, N, T) | MW | Transfer margin slack, aggregated from bus pairs |
 | `transfer_investment` | (N, N) | MW | Transmission investment |
 | `loss_of_inertia` | (T,) | GW*s | System inertia deficit |
 | `rooftop_generation` | (T, N) | MW | Behind-the-meter rooftop solar (note: `(T, N)` not `(N, T)`) |
@@ -221,7 +220,7 @@ results/csv/
     └── year_2025_base_demand.csv
 ```
 
-`[node, step]` datasets keep their layout (one row per node, one column per step). The 3-D `power_flow.csv` and `transfer_margin.csv` of multi-node runs have one row per node pair: `from_node`, `to_node`, then one column per step. Nested groups (`technology_selling_prices/<gen>/`, `primary_energy/`, `n1_security/trans_reserve_duals/`) become nested folders.
+`[node, step]` datasets keep their layout (one row per node, one column per step). The 3-D `power_flow.csv` of multi-node runs has one row per node pair: `from_node`, `to_node`, then one column per step. Nested groups (`technology_selling_prices/<gen>/`, `primary_energy/`, `n1_security/trans_reserve_duals/`) become nested folders.
 
 Attributes are not exported, so `cost_breakdown/`, `global/`, `inter_system/`, `mga/` and `system_configuration/` are left out.
 
@@ -426,7 +425,7 @@ for scenario_name, data in results["scenarios"].items():
 
 ### Using YearResults (Programmatic Runs)
 
-Results are returned directly as Python objects:
+`run()` returns each year's totals and decisions as Python objects. Its hourly results are dropped from memory once the year is in the results file (`yr.results_file`), so a long run does not hold every year's arrays; `keep_arrays=True` keeps them in the returned objects:
 
 ```python
 from esfex.config.loader import load_config
@@ -434,7 +433,7 @@ from esfex.runner import Orchestrator
 
 config = load_config("config.yaml")
 orch = Orchestrator(config)
-results = orch.run(years=10)
+results = orch.run(years=10, keep_arrays=True)
 
 # Access year 1 results
 yr1 = results[0]
@@ -448,7 +447,7 @@ print(f"Load shed:      {yr1.load_shed:,.1f} MWh "
 print(f"CO2 emissions:  {yr1.emissions:,.0f} tonnes")
 ```
 
-**Note**: the `YearResults` dataclass exposes both a scalar `load_shed` (total MWh for the year) and a time-series `load_shed_array` (shape `(N, T)`). The same pattern applies to `emissions` (scalar) and `co2_emissions` (`(N, T)` array). Use whichever fits your downstream code.
+**Note**: without `keep_arrays=True` the arrays (`gen_output`, `prices`, `load_shed_array`, ...) read `None` and `yr1.arrays_released` is `True`; read them from `yr1.results_file` as in the sections above. The `YearResults` dataclass exposes both a scalar `load_shed` (total MWh for the year) and a time-series `load_shed_array` (shape `(N, T)`). The same pattern applies to `emissions` (scalar) and `co2_emissions` (`(N, T)` array). Use whichever fits your downstream code.
 
 ---
 
@@ -497,7 +496,7 @@ with h5py.File("results/isla_juventud_15012026_1030.h5", "r") as f:
 | `tech_investment` | (years, techs, nodes) | MW | New technology power installed per year, tech and node |
 | `bat_tech_power_investment` | (years, bat_techs, nodes) | MW | New battery power per year, tech and node |
 | `bat_tech_capacity_investment` | (years, bat_techs, nodes) | MWh | New battery energy per year, tech and node |
-| `transfer_investment` | (n, 4) | MW | One row `[year, i, j, MW]` per transmission investment; absent when there are none |
+| `transfer_investment` | (n, 4) | MW | One row `[year, i, j, MW]` per pair of nodes `i < j` that gains capacity in the year; absent when there are none |
 | `cumulative_gen_capacity` | (years, generators, nodes) | MW | Total deployed capacity per generator over time (generator order in `/mga/generator_names`) |
 | `re_penetration` | (years,) | fraction | Annual RE-penetration trajectory |
 

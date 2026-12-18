@@ -399,6 +399,28 @@ class _ProjectImportWorker(QThread):
             self.failed.emit(str(exc))
 
 
+class _PypsaWorker(QThread):
+    """Run one step of an import (PyPSA, OSeMOSYS) off the GUI thread:
+    reading and inspecting the model, a preview or the import itself."""
+
+    done = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, fn, parent=None):
+        super().__init__(parent)
+        self._fn = fn
+
+    def run(self):
+        try:
+            from esfex.api.importers import OsemosysImportError, PypsaImportError
+            try:
+                self.done.emit(self._fn())
+            except (PypsaImportError, OsemosysImportError) as exc:
+                self.failed.emit(f"{exc.message}\n{exc.fix}".strip())
+        except Exception as exc:
+            self.failed.emit(f"{type(exc).__name__}: {exc}")
+
+
 class MainWindow(QMainWindow):
     """Three-pane editor: element tree | map | properties."""
 
@@ -594,6 +616,8 @@ class MainWindow(QMainWindow):
         # Eager forms are materialized immediately after registration.
         _m = self.model
         self._pick_centroid_node: int | None = None
+        # The map is picking the place of a substation made in the SLD.
+        self._sld_new_site_pick = False
 
         # Initialise form references (set by post_create callbacks)
         self._node_form = None
@@ -840,6 +864,12 @@ class MainWindow(QMainWindow):
         self._sld_page_ready = False   # True once JS page signals ready
         self._sld_dirty = True         # True when state changed since last SLD render
         self._sld_pending_json = None  # Queued graph JSON if page not ready yet
+        # Redraw of the shown SLD after a burst of model changes
+        self._sld_refresh_timer = QTimer(self)
+        self._sld_refresh_timer.setSingleShot(True)
+        self._sld_refresh_timer.setInterval(150)
+        self._sld_refresh_timer.timeout.connect(lambda: self._rebuild_sld(keep_view=True))
+        self._sld_keep_view = False    # the next stateLoaded is an undo/redo
         self._view_stack.addWidget(self.map_widget)
 
         # SLD + analysis panel in a horizontal splitter
@@ -872,6 +902,7 @@ class MainWindow(QMainWindow):
     def _on_view_tab_changed(self, index: int):
         """Switch between Geographic View and Single-Line Diagram."""
         self._view_stack.setCurrentIndex(index)
+        self._sld_new_site_pick = False
         if index == 1:
             # Switching to SLD → only rebuild if state changed since last render.
             # Defer the render call so Qt finishes laying out the widget first
@@ -879,8 +910,8 @@ class MainWindow(QMainWindow):
             if self._sld_dirty:
                 from PySide6.QtCore import QTimer
                 QTimer.singleShot(50, self._rebuild_sld)
-            # Disable toolbar drawing-mode actions (SLD is view-only)
-            self.toolbar.setDrawingActionsEnabled(False)
+            # In the SLD only the modes it can place stay enabled
+            self.toolbar.setDrawingActionsEnabled(False, keep=self._SLD_EDIT_MODES)
             # Show SLD operational toolbar
             self._sld_ops_bar.setVisible(True)
         else:
@@ -894,10 +925,15 @@ class MainWindow(QMainWindow):
                 self._sld_btn_play.setChecked(False)
                 self._sld_btn_play.setText("\u25B6")
 
-    def _rebuild_sld(self):
-        """Regenerate the single-line diagram from the current GuiSystemState."""
+    def _rebuild_sld(self, keep_view: bool = False):
+        """Regenerate the single-line diagram from the current GuiSystemState.
+
+        *keep_view* (after an edit) keeps the zoom, the open substation and
+        the selection; otherwise the diagram is fitted to the panel.
+        """
         from esfex.visualization.sld.graph_builder import build_elk_graph
 
+        self._sld_refresh_timer.stop()
         state = self.model.state
         colors = self._get_sld_theme_colors()
         elk_graph = build_elk_graph(state, colors)
@@ -908,8 +944,21 @@ class MainWindow(QMainWindow):
             self._sld_pending_json = graph_json
             return
 
-        self.sld_widget.render_graph(graph_json)
+        if keep_view:
+            self.sld_widget.update_graph(graph_json)
+        else:
+            self.sld_widget.render_graph(graph_json)
         self._sld_dirty = False
+
+    def _sld_visible(self) -> bool:
+        return hasattr(self, "_view_stack") and self._view_stack.currentIndex() == 1
+
+    def _on_model_changed_for_sld(self, *_args):
+        """A change while the SLD is shown redraws it, once per burst of
+        changes. A batch (bulk update) ends with ``stateLoaded``, which
+        rebuilds it; a hidden SLD is rebuilt when its tab is opened."""
+        if self._sld_visible() and not self.model._bulk_depth:
+            self._sld_refresh_timer.start()
 
     def _get_sld_theme_colors(self) -> dict:
         """Collect theme colors for the SLD graph builder (electrical only)."""
@@ -1930,6 +1979,10 @@ class MainWindow(QMainWindow):
         self._act_import_project.triggered.connect(self._on_import_project)
         file_menu.addAction(self._act_import_project)
 
+        self._act_import_external = QAction(tr("menu.import_external"), self)
+        self._act_import_external.triggered.connect(self._on_import_external)
+        file_menu.addAction(self._act_import_external)
+
         file_menu.addSeparator()
 
         self._act_save = QAction(tr("menu.save"), self)
@@ -2087,6 +2140,7 @@ class MainWindow(QMainWindow):
         self._act_import_system.setText(tr("menu.import_system"))
         self._act_import_geo.setText(tr("menu.import_geo"))
         self._act_import_project.setText(tr("menu.import_project"))
+        self._act_import_external.setText(tr("menu.import_external"))
         self._act_save.setText(tr("menu.save"))
         self._act_export.setText(tr("menu.export_as"))
         self._act_export_project.setText(tr("menu.export_project"))
@@ -2184,6 +2238,14 @@ class MainWindow(QMainWindow):
         bridge.sldReady.connect(self._on_sld_ready)
         bridge.elementSelected.connect(self._on_sld_element_selected)
         bridge.elementDeselected.connect(self._on_element_deselected)
+        bridge.placeOnBus.connect(self._on_sld_place_on_bus)
+        bridge.equipmentMoved.connect(self._on_sld_unit_moved)
+        bridge.contextAction.connect(self._on_sld_context_action)
+        bridge.modeReset.connect(self.toolbar.reset_mode)
+        bridge.addBar.connect(self._on_sld_add_bar)
+        bridge.connectBars.connect(self._on_sld_connect_bars)
+        bridge.branchEndMoved.connect(self._on_sld_branch_end_moved)
+        bridge.newSubstation.connect(self._on_sld_new_substation)
 
     def _connect_tree(self):
         self.element_tree.elementSelected.connect(self._on_tree_element_selected)
@@ -2286,10 +2348,30 @@ class MainWindow(QMainWindow):
             # Attribute/property changes
             m.nodeUpdated, m.generatorUpdated, m.batteryUpdated,
             m.lineUpdated, m.busUpdated, m.electrolyzerUpdated,
+            m.transformerUpdated, m.acdcConverterUpdated, m.freqConverterUpdated,
             m.fuelUpdated, m.technologyUpdated, m.investmentEntryUpdated,
             m.systemSettingsUpdated, m.globalSettingsUpdated,
         ):
             sig.connect(self._invalidate_validation)
+
+        # A shown single-line diagram follows the elements it draws
+        # (stateLoaded rebuilds it in _on_state_loaded).
+        for sig in (
+            m.nodeAdded, m.nodeRemoved, m.nodeUpdated,
+            m.busAdded, m.busRemoved, m.busUpdated,
+            m.generatorAdded, m.generatorRemoved, m.generatorUpdated,
+            m.batteryAdded, m.batteryRemoved, m.batteryUpdated,
+            m.electrolyzerAdded, m.electrolyzerRemoved, m.electrolyzerUpdated,
+            m.lineAdded, m.lineRemoved, m.lineUpdated,
+            m.transformerAdded, m.transformerRemoved, m.transformerUpdated,
+            m.acdcConverterAdded, m.acdcConverterRemoved, m.acdcConverterUpdated,
+            m.freqConverterAdded, m.freqConverterRemoved, m.freqConverterUpdated,
+        ):
+            sig.connect(self._on_model_changed_for_sld)
+        # An end moved (form or diagram): the map marker and the tree label.
+        m.transformerUpdated.connect(self._on_transformer_form_changed)
+        m.acdcConverterUpdated.connect(self._on_acdc_converter_form_changed)
+        m.freqConverterUpdated.connect(self._on_freq_converter_form_changed)
 
         # Keep the strip's system summary in sync. Cardinality-changing
         # events trigger a refresh; ``stateLoaded`` covers full reloads
@@ -2309,6 +2391,10 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------
 
     def _on_mode_changed(self, mode: str):
+        if self._sld_visible():
+            self.sld_widget.set_edit_mode(mode)
+            return
+        self._sld_new_site_pick = False      # another tool ends the pick
         if mode == "draw_zone":
             self.map_widget.enable_polygon_draw()
         else:
@@ -2316,8 +2402,12 @@ class MainWindow(QMainWindow):
             self.map_widget.set_mode(mode)
 
     def _on_mode_reset_from_js(self):
-        """ESC pressed in the map — reset toolbar back to Select."""
+        """ESC pressed in the map — reset toolbar back to Select. While
+        the map picks a substation for the SLD, back to the diagram."""
+        back = self._sld_new_site_pick
         self.toolbar.reset_mode()
+        if back:
+            self._sld_return()
 
     def eventFilter(self, obj, event):
         """Reposition the floating results overlay when the map resizes."""
@@ -2643,10 +2733,18 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------
 
     def _on_undo(self):
-        self.model.undo()
+        self._sld_keep_view = True     # the SLD redraws at its zoom
+        try:
+            self.model.undo()
+        finally:
+            self._sld_keep_view = False
 
     def _on_redo(self):
-        self.model.redo()
+        self._sld_keep_view = True
+        try:
+            self.model.redo()
+        finally:
+            self._sld_keep_view = False
 
     def _on_custom_constraints(self):
         """Open the user-defined optimization constraints editor for the
@@ -3571,6 +3669,230 @@ class MainWindow(QMainWindow):
         )
         if not path:
             return
+        self._open_project_bundle(path)
+
+    def _run_pypsa_step(self, fn, title: str, label: str) -> dict:
+        """Run *fn* on a :class:`_PypsaWorker` behind a progress dialog;
+        ``{"result": ...}`` or ``{"error": message}``."""
+        from PySide6.QtCore import QEventLoop
+
+        progress = self._make_progress_dialog(title, label)
+        out: dict = {}
+        try:
+            worker = _PypsaWorker(fn, self)
+            worker.done.connect(lambda r: out.update(result=r))
+            worker.failed.connect(lambda m: out.update(error=m))
+            loop = QEventLoop()
+            worker.done.connect(loop.quit)
+            worker.failed.connect(loop.quit)
+            worker.start()
+            loop.exec()
+            worker.wait()
+        finally:
+            progress.close()
+        return out
+
+    def _on_import_external(self):
+        """File > Import from Another Tool: the tool and the model's file,
+        then that tool's import window."""
+        from PySide6.QtWidgets import QDialog
+
+        from esfex.visualization.panels.external_import_dialog import ExternalImportDialog
+
+        if self._modified:
+            ret = QMessageBox.question(
+                self, tr("messages.unsaved_title"), tr("messages.unsaved_open_other"),
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+            if ret != QMessageBox.Yes:
+                return
+        dlg = ExternalImportDialog(self, tool=getattr(self, "_import_tool", ""))
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        self._import_tool = dlg.tool()
+        importer = {"pypsa": self._import_pypsa, "osemosys": self._import_osemosys}
+        importer[dlg.tool()](dlg.source())
+
+    def _import_pypsa(self, src: str):
+        """Read a PyPSA network (netCDF, HDF5 or a CSV folder, given by one
+        of its files), let the user decide each friction point in the
+        import window, write the ``.esfexp`` project and open it."""
+        from PySide6.QtWidgets import QDialog
+
+        from esfex.api.importers import (
+            PypsaImportError,
+            import_pypsa,
+            inspect_pypsa,
+            load_network,
+        )
+        from esfex.visualization.data.project_bundle import PROJECT_SUFFIX
+        from esfex.visualization.panels.pypsa_import_dialog import (
+            PypsaImportDialog,
+            report_text,
+        )
+
+        title = tr("messages.importing_pypsa_title")
+
+        def read():
+            n = load_network(src)
+            return n, inspect_pypsa(src, network=n).to_dict()
+
+        out = self._run_pypsa_step(read, title,
+                                   tr("messages.reading_pypsa_msg", path=Path(src).name))
+        if "result" not in out:
+            QMessageBox.critical(self, tr("common.error"),
+                                 tr("messages.import_pypsa_error", e=out.get("error", "")))
+            return
+        network, inspection = out["result"]
+        base = Path(src).parent if Path(src).suffix.lower() == ".csv" else Path(src)
+        dlg = PypsaImportDialog(inspection, src, str(base.with_suffix(PROJECT_SUFFIX)), self)
+
+        def preview():
+            try:
+                opt = dlg.options()
+            except PypsaImportError as exc:
+                dlg.set_preview(exc.message)
+                return
+            dlg.set_busy(True)
+            res = self._run_pypsa_step(
+                lambda: import_pypsa(src, options=opt, system=dlg.system_name() or None,
+                                     network=network, dry_run=True),
+                title, tr("messages.importing_pypsa_msg", path=Path(src).name))
+            dlg.set_busy(False)
+            dlg.set_preview(report_text(res["result"]) if "result" in res
+                            else res.get("error", ""))
+
+        dlg.preview_requested.connect(preview)
+        while True:
+            if dlg.exec() != QDialog.DialogCode.Accepted:
+                return
+            try:
+                opt = dlg.options()
+            except PypsaImportError as exc:
+                QMessageBox.warning(self, tr("pypsa_import.title"), exc.message)
+                continue
+            break
+        dest = dlg.destination()
+        out = self._run_pypsa_step(
+            lambda: import_pypsa(src, dest, options=opt, system=dlg.system_name() or None,
+                                 network=network),
+            title, tr("messages.importing_pypsa_msg", path=Path(src).name))
+        if "result" not in out:
+            QMessageBox.critical(self, tr("common.error"),
+                                 tr("messages.import_pypsa_error", e=out.get("error", "")))
+            return
+        rep = out["result"]
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Information)
+        box.setWindowTitle(tr("pypsa_import.title"))
+        box.setText(tr("messages.import_pypsa_done", path=rep.dest,
+                       skipped=len(rep.not_imported), approx=len(rep.approximated)))
+        box.setDetailedText(report_text(rep))
+        box.setStandardButtons(QMessageBox.StandardButton.Open
+                               | QMessageBox.StandardButton.Close)
+        if box.exec() == QMessageBox.StandardButton.Open:
+            self._open_project_bundle(rep.dest)
+
+    def _import_osemosys(self, src: str):
+        """Read an OSeMOSYS model (a MathProg data file, an Excel workbook or
+        a CSV folder, given by one of its files), let the user decide each
+        friction point in the import window, write the ``.esfexp`` project
+        and open it. A model otoole cannot read with OSeMOSYS's standard
+        parameter list is read again with the one the user picks."""
+        from PySide6.QtWidgets import QDialog, QFileDialog
+
+        from esfex.api.importers import (
+            OsemosysImportError,
+            import_osemosys,
+            inspect_osemosys,
+        )
+        from esfex.io.osemosys_import import read_model
+        from esfex.visualization.data.project_bundle import PROJECT_SUFFIX
+        from esfex.visualization.panels.osemosys_import_dialog import (
+            OsemosysImportDialog,
+            report_text,
+        )
+
+        if Path(src).suffix.lower() == ".csv":
+            src = str(Path(src).parent)
+        title = tr("messages.importing_osemosys_title")
+        config = None
+        while True:
+            def read(config=config):
+                data = read_model(src, config)
+                opts = {"config": config} if config else None
+                return data, inspect_osemosys(src, options=opts, data=data).to_dict()
+
+            out = self._run_pypsa_step(read, title,
+                                       tr("messages.reading_osemosys_msg", path=Path(src).name))
+            if "result" in out:
+                break
+            ret = QMessageBox.question(
+                self, tr("common.error"),
+                tr("messages.import_osemosys_config", e=out.get("error", "")),
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes)
+            if ret != QMessageBox.Yes:
+                return
+            config, _ = QFileDialog.getOpenFileName(
+                self, tr("messages.osemosys_config_title"), str(Path(src).parent),
+                tr("osemosys_import.filter_yaml"))
+            if not config:
+                return
+        data, inspection = out["result"]
+        base = Path(src).parent / Path(src).stem if Path(src).is_file() else Path(src)
+        dlg = OsemosysImportDialog(inspection, src, str(base.with_suffix(PROJECT_SUFFIX)), self)
+
+        def preview():
+            try:
+                opt = dlg.options()
+            except OsemosysImportError as exc:
+                dlg.set_preview(exc.message)
+                return
+            dlg.set_busy(True)
+            res = self._run_pypsa_step(
+                lambda: import_osemosys(src, options=opt, system=dlg.system_name(),
+                                        data=data, dry_run=True),
+                title, tr("messages.importing_osemosys_msg", path=Path(src).name))
+            dlg.set_busy(False)
+            dlg.set_preview(report_text(res["result"]) if "result" in res
+                            else res.get("error", ""))
+
+        dlg.preview_requested.connect(preview)
+        while True:
+            if dlg.exec() != QDialog.DialogCode.Accepted:
+                return
+            try:
+                opt = dlg.options()
+            except OsemosysImportError as exc:
+                QMessageBox.warning(self, tr("osemosys_import.title"), exc.message)
+                continue
+            break
+        dest = dlg.destination()
+        out = self._run_pypsa_step(
+            lambda: import_osemosys(src, dest, options=opt, system=dlg.system_name(),
+                                    data=data),
+            title, tr("messages.importing_osemosys_msg", path=Path(src).name))
+        if "result" not in out:
+            QMessageBox.critical(self, tr("common.error"),
+                                 tr("messages.import_osemosys_error", e=out.get("error", "")))
+            return
+        rep = out["result"]
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Information)
+        box.setWindowTitle(tr("osemosys_import.title"))
+        box.setText(tr("messages.import_osemosys_done", path=rep.dest,
+                       skipped=len(rep.not_imported), approx=len(rep.approximated),
+                       years=rep.years[1] - rep.years[0] + 1))
+        box.setDetailedText(report_text(rep))
+        box.setStandardButtons(QMessageBox.StandardButton.Open
+                               | QMessageBox.StandardButton.Close)
+        if box.exec() == QMessageBox.StandardButton.Open:
+            self._open_project_bundle(rep.dest)
+
+    def _open_project_bundle(self, path):
+        """Extract the ``.esfexp`` at *path* into a folder the user picks and
+        load it."""
+        from PySide6.QtWidgets import QFileDialog
+
         dest = QFileDialog.getExistingDirectory(
             self, tr("messages.import_project_dest"))
         if not dest:
@@ -3931,9 +4253,15 @@ class MainWindow(QMainWindow):
         return best_idx
 
     def _create_element_for_mode(
-        self, mode: str, lat: float, lng: float
+        self, mode: str, lat: float, lng: float, bus: str | None = None,
+        to_bus: str | None = None,
     ) -> tuple[str, str] | tuple[None, None]:
         """Create an element for *mode* at *(lat, lng)*.
+
+        *bus* (generators, batteries and electrolyzers) connects the unit
+        to that bus and its node; without it the unit goes to the nearest
+        node's first bus. *bus* and *to_bus* join a transformer or a
+        converter to those two buses (see ``_branch_ends``).
 
         Returns ``(element_type, element_id)`` on success,
         ``(None, None)`` on failure.
@@ -3969,6 +4297,7 @@ class MainWindow(QMainWindow):
                 gen_type="Renewable",
                 fuel="None",
                 node=nearest,
+                bus=bus,
                 rated_power=0.0,
                 latitude=lat,
                 longitude=lng,
@@ -3990,6 +4319,7 @@ class MainWindow(QMainWindow):
                 unit_key=f"unit_{idx}",
                 name=name,
                 node=nearest,
+                bus=bus,
                 rated_power=0.0,
                 capacity=0.0,
                 MaxChargePower=0.0,
@@ -4009,6 +4339,7 @@ class MainWindow(QMainWindow):
             idx = self.model.add_transformer(
                 name=name, from_node=nearest, to_node=nearest,
                 latitude=lat, longitude=lng,
+                **self._branch_ends(mode, bus, to_bus),
             )
             return "transformer", str(idx)
 
@@ -4029,6 +4360,7 @@ class MainWindow(QMainWindow):
                 unit_key=f"electrolyzer_{idx}",
                 name=name,
                 node=nearest,
+                bus=bus,
                 latitude=lat,
                 longitude=lng,
             )
@@ -4044,6 +4376,7 @@ class MainWindow(QMainWindow):
             idx = self.model.add_acdc_converter(
                 name=name, from_node=nearest, to_node=nearest,
                 latitude=lat, longitude=lng,
+                **self._branch_ends(mode, bus, to_bus),
             )
             return "acdc_converter", str(idx)
 
@@ -4057,6 +4390,7 @@ class MainWindow(QMainWindow):
             idx = self.model.add_freq_converter(
                 name=name, from_node=nearest, to_node=nearest,
                 latitude=lat, longitude=lng,
+                **self._branch_ends(mode, bus, to_bus),
             )
             return "freq_converter", str(idx)
 
@@ -4100,6 +4434,194 @@ class MainWindow(QMainWindow):
         "acdc_converter", "freq_converter",
     }
 
+    # Toolbar modes the single-line diagram places: a click on a bar
+    _SLD_PLACE_MODES = ("add_generator", "add_battery", "add_electrolyzer")
+    # Modes that join two bars of one substation.
+    _SLD_LINK_MODES = ("add_transformer", "add_acdc_converter", "add_freq_converter")
+    # The toolbar modes the single-line diagram takes.
+    _SLD_EDIT_MODES = _SLD_PLACE_MODES + ("add_bus",) + _SLD_LINK_MODES + ("add_line",)
+
+    def _branch_ends(self, mode: str, from_bus: str | None,
+                     to_bus: str | None) -> dict:
+        """Keyword arguments that join a new transformer or converter to two
+        buses: the buses and each end's voltage (a frequency converter's
+        frequencies, an AC/DC converter's AC and DC voltages). Empty when
+        the buses are not both given (the map's placement)."""
+        st = self.model.state
+        if from_bus not in st.buses or to_bus not in st.buses:
+            return {}
+        fb, tb = st.buses[from_bus], st.buses[to_bus]
+        ends = {"from_bus": from_bus, "to_bus": to_bus}
+        if mode == "add_freq_converter":
+            ends.update(from_frequency_hz=fb.frequency_hz,
+                        to_frequency_hz=tb.frequency_hz)
+        elif mode == "add_acdc_converter":
+            ends.update(from_voltage_kv=fb.voltage_kv, dc_voltage_kv=tb.voltage_kv)
+        else:
+            ends.update(from_voltage_kv=fb.voltage_kv, to_voltage_kv=tb.voltage_kv)
+        return ends
+
+    # ── Editing in the single-line diagram ──
+
+    def _sld_show_new(self, element_type: str, element_id: str):
+        """Redraw the diagram with a new element and select it (its form
+        opens)."""
+        self._rebuild_sld(keep_view=True)
+        self._on_element_selected(element_type, element_id)
+        self.sld_widget.select_element(element_type, element_id)
+
+    def _on_sld_new_substation(self):
+        """A click outside every substation in the SLD's bar mode: the map
+        takes one click for the new substation's place, then the diagram
+        comes back with its bar selected. Esc on the map goes back to the
+        diagram without one."""
+        self._view_tab_bar.setCurrentIndex(0)      # resets the toolbar
+        self._sld_new_site_pick = True
+        self.map_widget.set_mode("pick_substation")
+
+    def _finish_sld_new_substation(self, lat: float, lng: float):
+        """The map click of a new SLD substation: a bus there, in the
+        nearest node, at the map's default voltage (its form opens)."""
+        if not self._sld_new_site_pick:
+            return
+        self.toolbar.reset_mode()                  # the map back to Select
+        self._ensure_system_exists()
+        bus_id = None
+        try:
+            _etype, bus_id = self._create_element_for_mode("add_bus", lat, lng)
+        except Exception as e:
+            logger.exception("SLD substation failed")
+            QMessageBox.warning(self, tr("common.error"), tr("messages.failed_add_element", e=e))
+        self._sld_return(bus_id)
+
+    def _sld_return(self, bus_id: str | None = None):
+        """Back to the diagram, drawn at the zoom it was left with; a new
+        substation's bar is selected and brought into view."""
+        self._sld_new_site_pick = False
+        self._sld_dirty = False                    # drawn here, keeping the view
+        self._view_tab_bar.setCurrentIndex(1)
+        self._rebuild_sld(keep_view=True)
+        if bus_id:
+            self._on_element_selected("bus", bus_id)
+            self.sld_widget.reveal_element("bus", bus_id)
+
+    def _on_sld_add_bar(self, anchor_bus: str):
+        """A click in a substation in the bar mode: a new bar there.
+
+        The bar takes the node and the coordinates of *anchor_bus* (a bar
+        of that substation, or the bar clicked), so it is drawn in the same
+        substation. Its voltage is the map's default for a new bus; its
+        form opens to set it.
+        """
+        anchor = self.model.state.buses.get(anchor_bus)
+        if anchor is None:
+            return
+        bus_id = self.model.add_bus(
+            parent_node=anchor.parent_node,
+            latitude=anchor.latitude, longitude=anchor.longitude,
+        )
+        self._sld_show_new("bus", bus_id)
+
+    def _on_sld_connect_bars(self, mode: str, bus_a: str, bus_b: str):
+        """Two bars clicked in a transformer, converter or line mode: the
+        element that joins them.
+
+        A transformer's from (HV) end is the higher-voltage bar; an AC/DC
+        converter's from end is the AC bar and its to end the DC bar; a
+        frequency converter goes from the first bar to the second. The
+        element sits at its from bar's place and is drawn joined to both
+        bars on the map. A line (two substations) goes from the first bar
+        to the second, as the map's default 100 MW line, straight on the
+        map with the straight-line length until a route is traced.
+        """
+        st = self.model.state
+        a, b = st.buses.get(bus_a), st.buses.get(bus_b)
+        if a is None or b is None or bus_a == bus_b:
+            return
+        if mode == "add_line":
+            self._sld_add_line(bus_a, bus_b)
+            return
+        if mode not in self._SLD_LINK_MODES:
+            return
+        if mode == "add_transformer" and (b.voltage_kv or 0) > (a.voltage_kv or 0):
+            bus_a, bus_b, a, b = bus_b, bus_a, b, a
+        elif mode == "add_acdc_converter":
+            if (a.current_type == "DC") == (b.current_type == "DC"):
+                return                       # needs one AC and one DC bar
+            if a.current_type == "DC":
+                bus_a, bus_b, a, b = bus_b, bus_a, b, a
+        try:
+            etype, eid = self._create_element_for_mode(
+                mode, a.latitude or 0.0, a.longitude or 0.0,
+                bus=bus_a, to_bus=bus_b,
+            )
+            if etype is None:
+                return
+            self.model.add_branch_wires(etype, eid)
+            self._sld_show_new(etype, eid)
+        except Exception as e:
+            logger.exception("SLD connection failed")
+            QMessageBox.warning(self, tr("common.error"), tr("messages.failed_add_element", e=e))
+
+    def _sld_add_line(self, from_bus: str, to_bus: str):
+        try:
+            line_id = self.model.add_line(
+                from_bus=from_bus, to_bus=to_bus, capacity_mw=100.0)
+            # Voltage, frequency and current type of its buses.
+            self.model.propagate_bus_to_element("transmission_line", line_id)
+            self._auto_update_line_length(line_id)
+            self._sld_show_new("line", line_id)
+        except Exception as e:
+            logger.exception("SLD line failed")
+            QMessageBox.warning(self, tr("common.error"), tr("messages.failed_add_element", e=e))
+
+    def _on_sld_branch_end_moved(self, element_type: str, element_id: str,
+                                 old_bus: str, new_bus: str):
+        """'Move end' of a transformer, converter or line, then a click on
+        a bar. A line keeps its length and traced route."""
+        if self.model.move_branch_end(element_type, element_id, old_bus, new_bus):
+            self._rebuild_sld(keep_view=True)
+            self.properties_panel.show_element(element_type, element_id)
+
+    def _on_sld_place_on_bus(self, mode: str, bus_id: str):
+        """A click on a bar in a placing mode: a new unit on that bar.
+
+        The unit hangs on the bar itself, whatever its voltage (no chain of
+        LV bus and transformer, as on the map), and takes the bar's node and
+        coordinates; it can be dragged to its own site on the map later.
+        """
+        bus = self.model.state.buses.get(bus_id)
+        if mode not in self._SLD_PLACE_MODES or bus is None:
+            return
+        try:
+            etype, eid = self._create_element_for_mode(
+                mode, bus.latitude or 0.0, bus.longitude or 0.0, bus=bus_id,
+            )
+            if etype is None:
+                return
+            self.model.add_unit_wire(etype, eid)
+            self._rebuild_sld(keep_view=True)
+            self._on_element_selected(etype, eid)
+            self.sld_widget.select_element(etype, eid)
+        except Exception as e:
+            logger.exception("SLD placement failed")
+            QMessageBox.warning(self, tr("common.error"), tr("messages.failed_add_element", e=e))
+
+    def _on_sld_unit_moved(self, element_type: str, element_id: str, bus_id: str):
+        """'Move to another bus' in the SLD, then a click on the new bar."""
+        if self.model.move_unit_to_bus(element_type, element_id, bus_id):
+            self._rebuild_sld(keep_view=True)
+            self.properties_panel.show_element(element_type, element_id)
+
+    def _on_sld_context_action(self, action: str, element_type: str, element_id: str):
+        """The SLD's right-click menu: the map's, except that a duplicate
+        stays on the original's bar (the diagram has no free place to put
+        it)."""
+        if action == "duplicate":
+            self._on_tree_duplicate_requested(element_type, element_id, keep_bus=True)
+        else:
+            self._on_marker_context_action(action, element_type, element_id)
+
     def _on_centroid_pick_requested(self, node_index: int):
         """User clicked 'Place' in the node form."""
         self._pick_centroid_node = node_index
@@ -4142,6 +4664,11 @@ class MainWindow(QMainWindow):
 
             equipment → line → bus_lv → line → transformer → line → bus_hv
         """
+        # ── The place of a substation made in the SLD ──
+        if mode == "pick_substation":
+            self._finish_sld_new_substation(lat, lng)
+            return
+
         # ── Centroid pick mode ──
         if mode == "pick_centroid":
             node_idx = self._pick_centroid_node
@@ -5033,6 +5560,7 @@ class MainWindow(QMainWindow):
             self.element_tree.update_fuel_entry(str(index), fe.name, fuels_str)
 
     def _on_transformer_form_changed(self, index: int):
+        self._on_model_changed_for_sld()      # its label in a shown diagram
         if index < len(self.model.state.transformers):
             tr = self.model.state.transformers[index]
             mva = getattr(tr, 'rated_power_mva', 0) or 0
@@ -5221,6 +5749,7 @@ class MainWindow(QMainWindow):
         self.map_widget.reindex_marker_registry("acdc_converter")
 
     def _on_acdc_converter_form_changed(self, index: int):
+        self._on_model_changed_for_sld()      # its label in a shown diagram
         if index < len(self.model.state.acdc_converters):
             conv = self.model.state.acdc_converters[index]
             estyle = self._effective_style(conv.style, auto_size=self._auto_electrical_marker(conv.rated_power_mva))
@@ -5257,6 +5786,7 @@ class MainWindow(QMainWindow):
         self.map_widget.reindex_marker_registry("freq_converter")
 
     def _on_freq_converter_form_changed(self, index: int):
+        self._on_model_changed_for_sld()      # its label in a shown diagram
         if index < len(self.model.state.freq_converters):
             conv = self.model.state.freq_converters[index]
             estyle = self._effective_style(conv.style, auto_size=self._auto_electrical_marker(conv.rated_power_mva))
@@ -5461,8 +5991,37 @@ class MainWindow(QMainWindow):
     # Unified tree delete handler
     # ------------------------------------------------------------------
 
-    def _on_tree_delete_requested(self, element_type: str, element_id: str):
-        """Handle delete button from the element tree panel."""
+    def _confirm_bus_delete(self, bus_ids: list[str]) -> bool:
+        """Ask before deleting buses that carry other elements.
+
+        The elements deleted with them are listed by kind with their
+        number; a bus with nothing on it is deleted without asking. True
+        to go on.
+        """
+        counts = self.model.bus_dependents(bus_ids)
+        if not counts:
+            return True
+        if len(bus_ids) == 1:
+            bus = self.model.state.buses.get(bus_ids[0])
+            head = tr("messages.delete_bus_one", name=(bus.name if bus else "") or bus_ids[0])
+        else:
+            head = tr("messages.delete_bus_many", n=len(bus_ids))
+        lines = "\n".join(f"{tr('tree.' + kind)}: {n}" for kind, n in counts.items())
+        ret = QMessageBox.question(
+            self, tr("messages.delete_bus_title"),
+            f"{head}\n\n{lines}\n\n{tr('messages.delete_bus_confirm')}",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+        )
+        return ret == QMessageBox.Yes
+
+    def _on_tree_delete_requested(
+        self, element_type: str, element_id: str, confirm: bool = True,
+    ):
+        """Delete an element: tree, map or SLD (Delete, right-click menu).
+
+        Deleting a bus deletes what is on it and asks first when that is
+        anything (*confirm*; a batch asks once for all its buses).
+        """
         if element_type == "node":
             self.model.remove_node(int(element_id))
         elif element_type == "generator":
@@ -5475,6 +6034,7 @@ class MainWindow(QMainWindow):
             self.model.remove_zone(int(element_id))
         elif element_type == "transformer":
             idx = int(element_id)
+            self.model.checkpoint()      # undo gets the lines' ends back too
             self._reindex_line_endpoints("transformer", idx)
             self.model.remove_transformer(idx)
         elif element_type == "fuel_entry":
@@ -5489,11 +6049,18 @@ class MainWindow(QMainWindow):
             self.model.remove_fuel(element_id)
         elif element_type == "electrolyzer":
             self.model.remove_electrolyzer(element_id)
-        elif element_type == "acdc_converter":
-            self.model.remove_acdc_converter(int(element_id))
-        elif element_type == "freq_converter":
-            self.model.remove_freq_converter(int(element_id))
+        elif element_type in ("acdc_converter", "freq_converter"):
+            # Lines drawn to a later converter keep pointing at it.
+            idx = int(element_id)
+            self.model.checkpoint()
+            self._reindex_line_endpoints(element_type, idx)
+            if element_type == "acdc_converter":
+                self.model.remove_acdc_converter(idx)
+            else:
+                self.model.remove_freq_converter(idx)
         elif element_type == "bus":
+            if confirm and not self._confirm_bus_delete([element_id]):
+                return
             self.model.remove_bus(element_id)
         elif element_type == "technology":
             self.model.remove_technology(element_id)
@@ -5545,6 +6112,9 @@ class MainWindow(QMainWindow):
                 -int(x[1]) if x[1].lstrip("-").isdigit() else 0,
             ),
         )
+        bus_ids = [eid for etype, eid in items if etype == "bus"]
+        if bus_ids and not self._confirm_bus_delete(bus_ids):
+            return
         total = len(items)
         if total <= 3:
             # Small batch — no overlay needed
@@ -5552,7 +6122,7 @@ class MainWindow(QMainWindow):
             try:
                 for etype, eid in items:
                     if self._element_still_exists(etype, eid):
-                        self._on_tree_delete_requested(etype, eid)
+                        self._on_tree_delete_requested(etype, eid, confirm=False)
             finally:
                 self.model.end_bulk_update()
             return
@@ -5577,7 +6147,7 @@ class MainWindow(QMainWindow):
         for i in range(self._batch_idx, end):
             etype, eid = items[i]
             if self._element_still_exists(etype, eid):
-                self._on_tree_delete_requested(etype, eid)
+                self._on_tree_delete_requested(etype, eid, confirm=False)
 
         self._batch_idx = end
         self._busy_overlay.update_progress(
@@ -5679,11 +6249,22 @@ class MainWindow(QMainWindow):
                 return candidate
             n += 1
 
-    def _on_tree_duplicate_requested(self, element_type: str, element_id: str):
-        """Duplicate an element via the context menu."""
+    def _on_tree_duplicate_requested(
+        self, element_type: str, element_id: str, keep_bus: bool = False,
+    ):
+        """Duplicate an element via the context menu.
+
+        A duplicated unit (generator, battery, electrolyzer), bus,
+        transformer or converter is left unconnected, 0.03° away, to be
+        placed on the map; with *keep_bus* (the single-line diagram) a unit
+        stays on the original's bus, a transformer, converter or line joins
+        the original's two buses, and a bus stays at the original's place,
+        in the same substation.
+        """
         from copy import deepcopy
 
         state = self.model.state
+        self.model.checkpoint()
 
         if element_type == "generator":
             orig = state.generators.get(element_id)
@@ -5699,13 +6280,16 @@ class MainWindow(QMainWindow):
             clone.unit_key = clone.instance_id
             names = {g.name for g in state.generators.values()}
             clone.name = self._unique_name(orig.name, names)
-            # Disconnect from bus so user can reposition freely
-            clone.bus = ""
-            clone.node = 0
-            clone.latitude += 0.03
-            clone.longitude += 0.03
+            if not keep_bus:
+                # Disconnect from bus so user can reposition freely
+                clone.bus = ""
+                clone.node = 0
+                clone.latitude += 0.03
+                clone.longitude += 0.03
             state.generators[clone.instance_id] = clone
             self.model.generatorAdded.emit(clone.instance_id)
+            if keep_bus:
+                self.model.add_unit_wire("generator", clone.instance_id)
 
         elif element_type == "battery":
             orig = state.batteries.get(element_id)
@@ -5721,13 +6305,16 @@ class MainWindow(QMainWindow):
             clone.unit_key = clone.instance_id
             names = {b.name for b in state.batteries.values()}
             clone.name = self._unique_name(orig.name, names)
-            # Disconnect from bus so user can reposition freely
-            clone.bus = ""
-            clone.node = 0
-            clone.latitude += 0.03
-            clone.longitude += 0.03
+            if not keep_bus:
+                # Disconnect from bus so user can reposition freely
+                clone.bus = ""
+                clone.node = 0
+                clone.latitude += 0.03
+                clone.longitude += 0.03
             state.batteries[clone.instance_id] = clone
             self.model.batteryAdded.emit(clone.instance_id)
+            if keep_bus:
+                self.model.add_unit_wire("battery", clone.instance_id)
 
         elif element_type == "node":
             node_idx = int(element_id)
@@ -5749,8 +6336,9 @@ class MainWindow(QMainWindow):
             clone.bus_id = new_id
             names = {b.name for b in state.buses.values()}
             clone.name = self._unique_name(orig.name, names)
-            clone.latitude += 0.03
-            clone.longitude += 0.03
+            if not keep_bus:
+                clone.latitude += 0.03
+                clone.longitude += 0.03
             state.buses[new_id] = clone
             self.model.busAdded.emit(new_id)
 
@@ -5820,13 +6408,16 @@ class MainWindow(QMainWindow):
             clone.unit_key = new_id
             names = {e.name for e in state.electrolyzers.values()}
             clone.name = self._unique_name(orig.name, names)
-            # Disconnect from bus so user can reposition freely
-            clone.bus = ""
-            clone.node = 0
-            clone.latitude += 0.03
-            clone.longitude += 0.03
+            if not keep_bus:
+                # Disconnect from bus so user can reposition freely
+                clone.bus = ""
+                clone.node = 0
+                clone.latitude += 0.03
+                clone.longitude += 0.03
             state.electrolyzers[new_id] = clone
             self.model.electrolyzerAdded.emit(new_id)
+            if keep_bus:
+                self.model.add_unit_wire("electrolyzer", new_id)
 
         elif element_type == "transformer":
             try:
@@ -5835,6 +6426,13 @@ class MainWindow(QMainWindow):
                     clone = deepcopy(state.transformers[idx])
                     names = {t.name for t in state.transformers}
                     clone.name = self._unique_name(clone.name, names)
+                    if keep_bus:
+                        # The diagram's copy joins the same two bars.
+                        state.transformers.append(clone)
+                        new_idx = len(state.transformers) - 1
+                        self.model.transformerAdded.emit(new_idx)
+                        self.model.add_branch_wires("transformer", new_idx)
+                        return
                     # Disconnect from network so user can reposition freely
                     clone.from_bus = ""
                     clone.to_bus = ""
@@ -5854,9 +6452,12 @@ class MainWindow(QMainWindow):
                     clone.line_id = f"line_{state._next_line_id}"
                     state._next_line_id += 1
                     # Clear endpoint refs so the clone doesn't share connections
-                    # with the original (which caused both lines to move together)
-                    clone.from_endpoint = None
-                    clone.to_endpoint = None
+                    # with the original (which caused both lines to move
+                    # together); the diagram's copy ends at the same two buses.
+                    clone.from_endpoint = (EndpointRef("bus", clone.from_bus)
+                                           if keep_bus else None)
+                    clone.to_endpoint = (EndpointRef("bus", clone.to_bus)
+                                         if keep_bus else None)
                     state.transmission_lines.append(clone)
                     self.model.lineAdded.emit(clone.line_id)
                     break
@@ -5868,6 +6469,13 @@ class MainWindow(QMainWindow):
                     clone = deepcopy(state.acdc_converters[idx])
                     names = {c.name for c in state.acdc_converters}
                     clone.name = self._unique_name(clone.name, names)
+                    if keep_bus:
+                        # The diagram's copy joins the same two bars.
+                        state.acdc_converters.append(clone)
+                        new_idx = len(state.acdc_converters) - 1
+                        self.model.acdcConverterAdded.emit(new_idx)
+                        self.model.add_branch_wires("acdc_converter", new_idx)
+                        return
                     # Disconnect from network so user can reposition freely
                     clone.from_bus = ""
                     clone.to_bus = ""
@@ -5887,6 +6495,13 @@ class MainWindow(QMainWindow):
                     clone = deepcopy(state.freq_converters[idx])
                     names = {c.name for c in state.freq_converters}
                     clone.name = self._unique_name(clone.name, names)
+                    if keep_bus:
+                        # The diagram's copy joins the same two bars.
+                        state.freq_converters.append(clone)
+                        new_idx = len(state.freq_converters) - 1
+                        self.model.freqConverterAdded.emit(new_idx)
+                        self.model.add_branch_wires("freq_converter", new_idx)
+                        return
                     # Disconnect from network so user can reposition freely
                     clone.from_bus = ""
                     clone.to_bus = ""
@@ -6743,11 +7358,11 @@ class MainWindow(QMainWindow):
         # SLD tab is currently active, immediately) rebuilds from the
         # newly-loaded state. Without this, switching systems leaves
         # the SLD frozen on the previous system's diagram.
+        # An undo or redo keeps the SLD's zoom and open substation.
         self._sld_dirty = True
-        if (hasattr(self, "_view_stack")
-                and self._view_stack.currentIndex() == 1):
-            from PySide6.QtCore import QTimer
-            QTimer.singleShot(50, self._rebuild_sld)
+        if self._sld_visible():
+            keep = self._sld_keep_view
+            QTimer.singleShot(50, lambda: self._rebuild_sld(keep_view=keep))
 
     # ------------------------------------------------------------------
     # Add element dialogs
@@ -7042,7 +7657,8 @@ class MainWindow(QMainWindow):
             if ln.line_id == line_id:
                 km = self._compute_line_length(ln)
                 ln.length_km = km if km > 0 else None
-                self._line_form.set_length_km(km)
+                if self._line_form is not None:     # made when first shown
+                    self._line_form.set_length_km(km)
                 return
 
     def _compute_islink_length(self, lk) -> float:

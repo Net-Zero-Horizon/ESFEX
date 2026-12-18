@@ -25,7 +25,7 @@ One checkbox per system. Only the checked systems are validated and run. If none
 | Enable UC | Off | Shown only in `Development` mode. Runs each dispatch window with binary commitment instead of an LP (`master_problem.use_uc_in_dispatch`). |
 | Start Date | 01/01/2025 00:00 | Simulation start date (`DD/MM/YYYY HH:MM`). The first planning year starts on this date. |
 | Primary Energy | On (YAML), Off (new project) | Include the fuel supply chain (fuel sources, storage, routes, electrolyzers) in the optimization, in the dispatch and in the master problem. The master then builds fuel storage, route capacity and electrolyzers, and charges fuel-coupled units the fuel price instead of their fuel cost. When off, fuel is available at each generator at its fuel cost and nothing of the fuel chain is built. |
-| Console Verbose | Basic | `High` adds `--verbose` to the run command, so the **Run Output** tab shows debug-level log output. |
+| Console Verbose | Basic | `High` adds `--verbose` to the run command, so the **Run Output** tab shows debug-level log output and the solver log. It is saved as `logging.console_level: debug`. |
 
 **Tips:**
 - Start with `Development` mode. Unit commitment MIPs take much longer to solve.
@@ -41,6 +41,7 @@ One checkbox per system. Only the checked systems are validated and run. If none
 | Investment Resolution (h) | 8760 | Hours per investment period of the master problem. Use 8760 for annual periods. |
 | PE Resolution (h) | 24 | Time step of the fuel supply chain model. Only used when Primary Energy is on. |
 | Use Rolling Horizon | On | When off, each year is dispatched in a single window. |
+| Mid-term Resolution (h) | 24 | Time step of the year's mid-term run (`temporal.mid_term_resolution_hours`), which sets the reservoir levels the rolling windows follow. 24 = daily means; 1 = hourly, so the run sees the peaks within a day and takes longer. Counted in whole steps of the Resolution and never below it. Only used with the rolling horizon on and a reservoir in the system. |
 | Model Clock | auto | Time base of every hourly series (`temporal.model_clock`): hour 0 = 1 Jan 00:00 on this clock, a fixed offset with no daylight saving time. `auto` is replaced by the zone the Grid Builder, the Solar PV / Wind workflows or the availability generator chose when they write series. Type an IANA zone (`America/Havana`, used at its standard offset), `UTC` or `Etc/GMT+5`; an unknown zone is rejected and the previous value kept. See [Model clock](../user-guide/configuration.md#model-clock). |
 
 **Rolling horizon:** The operational year is solved as overlapping windows. Example with 48-hour windows and 24-hour overlap:
@@ -216,7 +217,7 @@ The master-problem meaning of the RE target, increments, discount rate and cost 
 
 | Field | Default | Description |
 |-------|---------|-------------|
-| Max Annual Investment ($/yr) | 20e9 | Annual investment budget (`max_annual_investment`): caps the overnight cost of what the master builds in each investment period (soft) |
+| Max Annual Investment ($/yr) | 20e9 | Annual investment budget (`max_annual_investment`): caps the overnight cost of what the master builds in each investment period (soft). 0 shows as Off: no budget (`null` in the file) |
 | Budget Scope | Investment only | Investment only: the budget caps the build year's investment. Investment + operation (`budget_scope: total`): it also covers the money that year spends on operation (no penalties, no CO2 price) |
 | Max Annual Operating Cost ($/yr) | Off | Annual operating budget of the dispatch (`max_annual_operating_cost`): fuel, maintenance and fixed O&M; spending above it costs 1000 $ per $, so unaffordable fuel becomes unserved energy. 0 = off |
 | Life Extension Cost Factor (x) | 0.20 | Life extension costs `invest_cost × factor` per MW per year |
@@ -231,7 +232,6 @@ Penalty costs on constraint violations. Higher penalties push the optimizer towa
 | Loss Reserve (Static) | 100 | $/MW | Static reserve shortfall, per MW and hour |
 | Loss Reserve (Dynamic) | 100 | $/MW | Dynamic (frequency response) reserve shortfall |
 | Loss of Inertia | 200 | $/MW·s | Inertia shortfall below the Min. System Inertia |
-| Transfer Margin | 100 | $/MW | Transfer margin violation |
 | Max Curtailment Ratio | 0.05 | fraction | Hard annual cap on curtailment as a fraction of RE generation, per system, in the master problem (single days may curtail more; not enforced in operational dispatch, which charges Curtailment Cost) |
 | Curtailment Cost ($/MWh) | 20 | $/MWh | Cost of each curtailed MWh of RE |
 | Rooftop Curtailment | 5 | $/MWh | Curtailed rooftop PV |

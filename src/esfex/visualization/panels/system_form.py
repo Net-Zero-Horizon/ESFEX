@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 )
 
 from esfex.visualization.data.gui_model import GuiModel
+from esfex.visualization.data.investment_zone_edit import ZONE_MODES, ZONES_AUTO
 from esfex.visualization.i18n import tr
 from esfex.visualization.ui_scale import scaled
 
@@ -162,9 +163,12 @@ class SystemForm(QWidget):
         cl.setContentsMargins(6, 6, 6, 6)
         cl.setSpacing(4)
 
+        # 0 = no investment budget (null in the configuration, shown as "Off")
         self._max_annual_investment = QDoubleSpinBox()
         self._max_annual_investment.setRange(0, 1e15)
         self._max_annual_investment.setDecimals(0)
+        self._max_annual_investment.setSpecialValueText(tr("system_form.investment_budget_off"))
+        self._max_annual_investment.setToolTip(tr("system_form.max_annual_investment_tip"))
         self._max_annual_investment.editingFinished.connect(self._on_changed)
         cl.addRow(tr("system_form.max_annual_investment"), self._max_annual_investment)
 
@@ -184,11 +188,25 @@ class SystemForm(QWidget):
         self._max_annual_operating.editingFinished.connect(self._on_changed)
         cl.addRow(tr("system_form.max_annual_operating_cost"), self._max_annual_operating)
 
+        self._life_extension = QCheckBox(tr("common.enable"))
+        self._life_extension.setToolTip(tr("system_form.life_extension_tooltip"))
+        self._life_extension.toggled.connect(self._on_changed)
+        cl.addRow(tr("system_form.life_extension"), self._life_extension)
+
         self._life_ext_factor = QDoubleSpinBox()
         self._life_ext_factor.setRange(0, 10)
         self._life_ext_factor.setDecimals(3)
         self._life_ext_factor.editingFinished.connect(self._on_changed)
         cl.addRow(tr("system_form.life_ext_factor"), self._life_ext_factor)
+
+        # Where the system's investment zones come from; with "by hand" each
+        # node's form sets its zone
+        self._investment_zones = QComboBox()
+        for mode in ZONE_MODES:
+            self._investment_zones.addItem(tr(f"system_form.investment_zones_{mode}"), mode)
+        self._investment_zones.setToolTip(tr("system_form.investment_zones_tip"))
+        self._investment_zones.currentIndexChanged.connect(self._on_changed)
+        cl.addRow(tr("system_form.investment_zones"), self._investment_zones)
 
         scroll_layout.addWidget(grp_costs)
 
@@ -204,7 +222,6 @@ class SystemForm(QWidget):
             ("loss_of_reserve_static", tr("system_form.penalty_reserve_static"), 0, 1e9),
             ("loss_of_reserve_dynamic", tr("system_form.penalty_reserve_dynamic"), 0, 1e9),
             ("loss_of_inertia", tr("system_form.penalty_inertia"), 0, 1e9),
-            ("transfer_margin", tr("system_form.penalty_transfer"), 0, 1e9),
             ("max_curtailment_ratio", tr("system_form.penalty_curtailment_ratio"), 0, 1),
             ("curtailment_cost", tr("system_form.penalty_curtailment_cost"), 0, 1e9),
             ("rooftop_curtailment", tr("system_form.penalty_rooftop_curt"), 0, 1e9),
@@ -271,11 +288,14 @@ class SystemForm(QWidget):
         self._co2_annual.setValue(s.co2_annual_budget)
 
         # Cost Limits
-        self._max_annual_investment.setValue(s.max_annual_investment)
+        self._max_annual_investment.setValue(s.max_annual_investment or 0.0)
         i = self._budget_scope.findData(s.budget_scope)
         self._budget_scope.setCurrentIndex(max(i, 0))
         self._max_annual_operating.setValue(s.max_annual_operating_cost or 0.0)
+        self._life_extension.setChecked(s.life_extension)
         self._life_ext_factor.setValue(s.life_extension_cost_factor)
+        i = self._investment_zones.findData(self._model.state.investment_zones_mode)
+        self._investment_zones.setCurrentIndex(max(i, 0))
 
         # Penalties
         for field_name, spin in self._penalty_widgets.items():
@@ -327,10 +347,13 @@ class SystemForm(QWidget):
         s.co2_annual_budget = self._co2_annual.value()
 
         # Cost Limits
-        s.max_annual_investment = self._max_annual_investment.value()
+        s.max_annual_investment = self._max_annual_investment.value() or None
         s.budget_scope = self._budget_scope.currentData() or "investment"
         s.max_annual_operating_cost = self._max_annual_operating.value() or None
+        s.life_extension = self._life_extension.isChecked()
         s.life_extension_cost_factor = self._life_ext_factor.value()
+        self._model.state.investment_zones_mode = (
+            self._investment_zones.currentData() or ZONES_AUTO)
 
         # Penalties
         for field_name, spin in self._penalty_widgets.items():

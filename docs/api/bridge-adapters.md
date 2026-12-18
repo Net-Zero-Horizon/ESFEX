@@ -92,10 +92,10 @@ class PowerSystemAdapter:
 | `system_config` | `SystemConfig` | Overrides the system taken from `config`. The runner passes the merged (multi-system, zone-expanded) system here. |
 | `config_path` | `str` or `Path` | The configuration file. A profile missing from `availability_cache` is read relative to its directory (current directory when absent). |
 | `units_config` | `dict` | Updated unit capacities from MasterProblem investments. Keys are generator/battery config keys, values are dicts with `rated_power`, `capacity`, etc. Virtual generators/batteries created by `_build_config_from_cumulative()` are also included here. |
-| `boundary_conditions` | `dict` | State carried over from the previous rolling window, each a `(unit, bus)` array: `gen_status_init`, `gen_output_prev`, `reservoir_level`, `battery_soc` (MWh), `battery_discharge_prev` and `battery_charge_prev` (MW, for the batteries' ramp limits). On the year's last window also `battery_soc_end_min` (MWh floor) and `battery_soc_end_cyclic` (bool). |
+| `boundary_conditions` | `dict` | State carried over from the previous rolling window, each a `(unit, bus)` array: `gen_status_init`, `gen_output_prev`, `reservoir_level`, `battery_soc` (MWh), `battery_discharge_prev` and `battery_charge_prev` (MW, for the batteries' ramp limits). On the year's last window also `battery_soc_end_min` (MWh floor) and `battery_soc_end_cyclic` (bool). With a mid-term schedule, `reservoir_level_end_min` (MWh-eq): the level each reservoir must reach at the end of the window, a soft minimum; absent, the reservoirs are cyclic within the window. |
 | `sectoral_demand` | `dict` | Sectoral demand arrays `{sector_name: np.ndarray(hours, nodes)}`. |
 | `rooftop_generation` | `np.ndarray` | Rooftop solar generation profile `(hours, nodes)` in MW. The runner passes `None`: rooftop output is already subtracted from the demand it sends. |
-| `re_penetration_target` | `float` | The year's RE penetration target (0-1) from the development master's path. `None` or 0: no RE-penetration constraint (`target_re_penetration` is a planning target and is not applied by the dispatch on its own). |
+| `re_penetration_target` | `float` or `list[float]` | The year's RE penetration target (0-1) from the development master's path. A list holds one target per system of a merged multi-system run, in the systems' order: the dispatch then has one target row per system. `None` or 0: no RE-penetration constraint (`target_re_penetration` is a planning target and is not applied by the dispatch on its own). |
 | `ev_config_data` | `dict` | EV fleet configuration for V2G constraints. |
 | `electricity_price` | `list[float]` | Time-varying electricity prices for V2G compensation. |
 
@@ -172,7 +172,7 @@ def get_solution_values(self, keep_steps: int | None = None,
                         primary_energy: PrimaryEnergyAdapter | None = None) -> dict
 ```
 
-Extract all variable values from the solved model. Calls `ESFEX.extract_solution()` on the Julia side and converts the result with `esfex.bridge.converters.convert_power_system_result()` to a Python dictionary with NumPy arrays, indexed by bus. Costs are converted back from M$ to $.
+Extract all variable values from the solved model. Calls `ESFEX.extract_solution()` on the Julia side and converts the result with `esfex.bridge.converters.convert_power_system_result()` to a Python dictionary with NumPy arrays, indexed by bus. Costs are in $, as in Julia.
 
 `keep_steps` (rolling horizon) restricts `objective`, the scalar totals and `cost_breakdown` to the window's first `keep_steps` steps, the ones the runner keeps; the arrays still span the whole window. Pass the window's `primary_energy` adapter so its costs are split by step too (see [Rolling Horizon — Result Stitching](../formulation/operational-dispatch.md#104-result-stitching)). Main keys:
 
@@ -185,12 +185,12 @@ Extract all variable values from the solved model. Calls `ESFEX.extract_solution
 | `curtailment`, `load_shed` | `(bus, hour)` MW |
 | `reserve_static`, `reserve_dynamic`, `loss_of_reserve_static`, `loss_of_reserve_dynamic` | Reserves and their shortfalls |
 | `co2_emissions` | `(bus, hour)` tCO2/h (× `resolution_hours` for tonnes per step) |
-| `voltage_angle` | `(bus, hour)` rad |
+| `voltage_angle` | `(bus, hour)` rad, computed from the DC flows; the AC formulation's own angles in the polar and rectangular ACOPF modes |
 | `voltage_magnitude`, `reactive_generation` | ACOPF modes only, otherwise `None` |
 | `energy_prices` | Balance-constraint duals, `(bus, hour)` USD/MWh (recovered by a fixed-commitment LP re-solve in UC mode) |
 | `power_flow`, `power_flow_by_line` | Flow per bus pair `{(i, j): array}` and per physical line |
 | `line_losses` | `(bus, hour)` MW: transmission losses of the DC loss model, half of each line's loss at each end bus (present only with a loss model) |
-| `bat_spillage`, `ev_*`, `loss_of_inertia`, `transfer_margin`, `reservoir_*` | Present when the feature is active |
+| `bat_spillage`, `ev_*`, `loss_of_inertia`, `reservoir_*` | Present when the feature is active |
 | `n1_gen_reserve_duals`, `n1_trans_reserve_duals`, `n1_binding_contingencies`, `n1_security_cost` | N-1 security outputs |
 | `unattached_load_shed` | `(node, hour)` MW: the demand of nodes with no load bus, unserved (present only when such nodes exist); it is included in `load_shed_total`, `objective` and `cost_breakdown` |
 | `total_generation`, `total_demand`, `total_losses`, `re_penetration`, `total_co2`, `load_shed_total`, `total_curtailment` | Scalars (MWh, tCO2). `total_losses` is the transmission loss of the DC loss model (0 when the flow is lossless or AC) |
@@ -231,7 +231,7 @@ class MasterProblemAdapter:
         demand: np.ndarray,
         demand_growth: float = 0.0,
         discount_rate: float = 0.05,
-        max_annual_investment: float = 1e9,
+        max_annual_investment: Optional[float] = 1e9,
         budget_scope: str = "investment",
         target_re_penetration: float = 0.5,
         initial_re_penetration: float = 0.1,
@@ -274,7 +274,7 @@ class MasterProblemAdapter:
 | `demand` | `np.ndarray` | Demand array `(hours, nodes)` holding every planning year, one block per year. |
 | `demand_growth` | `float` | Extra annual growth applied on top of each year's block (default `0.0`; the runner always passes 0). |
 | `discount_rate` | `float` | Discount rate for NPV calculations (e.g., 0.05 = 5%). |
-| `max_annual_investment` | `float` | Maximum annual investment budget in $ (the system's `max_annual_investment`). |
+| `max_annual_investment` | `Optional[float]` | Maximum annual investment budget in $ (the system's `max_annual_investment`); `None`: no budget, passed to Julia as `Inf` (no budget row). |
 | `budget_scope` | `str` | `"investment"`: the budget caps each build year's overnight investment; `"total"`: that investment plus the money the year spends on operation (no modelling penalty, no CO2 price; BUD-2). With `"total"`, `solver_method: benders` solves the monolithic master instead (warning). |
 | `target_re_penetration` | `float` | Target RE penetration ratio by the final year (0-1). |
 | `initial_re_penetration` | `float` | Starting RE penetration ratio (auto-calculated from existing RE capacity). |
@@ -284,6 +284,7 @@ class MasterProblemAdapter:
 | `critical_day_offsets` | `list[int] \| None` | First step (0-based, within a year) of each critical day (`master_critical_days`), modelled with the representative days in every year. |
 | `rep_day_weights` | `list[float] \| None` | Days of the year each representative day and then each critical day stands for (`master_day_weights`); `None`: the year shared equally by the representative days. |
 | `storage_firm_hours` | `float \| None` | Hours a battery must sustain to count as firm in the capacity adequacy (min(power, usable energy / hours)); `None`: derived from the data. |
+| `investment_zones` | `list[list[int]] \| None` | Investment zones: lists of master nodes (0-based) whose candidates are decided together (`MasterProblemInput.investment_zones`); the runner forms them with `esfex.investment_zones.master_investment_zones`. `None`: every node alone. |
 | `critical_days` | `int` | Critical days the Julia master chooses itself when `rep_day_offsets` is `None` (default 0). |
 | `investment_resolution_hours` | `int` | Hours per investment period (8760 = one decision per year). |
 | `use_tsam` | `bool` | Use Time Series Aggregation Method (TSAM) clustering instead of peak-day selection. |
@@ -293,7 +294,7 @@ class MasterProblemAdapter:
 | `tsam_inter_period_linking` | `bool` | Seasonal storage: batteries and reservoirs carry energy across the year through an inter-day state over `tsam_day_period` (Kotzur et al. 2018). |
 | `tsam_critical_periods` | `list[int] \| None` | Indices (0-based) of the TSAM periods that are critical days. With TSAM, every renewable availability profile the master reads (renewable generators and technologies) is rescaled on the periods so their weighted energy equals each modelled year's (`rescale_profile_periods` in `esfex.models.tsam`: shape kept, capped at full availability, the energy a capped step cannot take spread over the others); these periods are kept as they are and count in that energy. Only the rows of the periods change. |
 | `use_stochastic`, `stochastic_scenarios` | `bool`, `list[dict]` | Build the two-stage stochastic master (`create_stochastic_master_problem`): shared investment, one representative-day operation per scenario. Ignored, with a warning, when `solver_method="benders"`. |
-| `system_node_ranges` | `list[tuple]` | `(name, first_bus, num_buses, initial_re)` per system (1-indexed buses), for per-system RE targets in multi-system runs. |
+| `system_node_ranges` | `list[tuple]` | `(name, first_bus, num_buses, initial_re, target_re, min_inc, max_inc)` per system (1-indexed buses), for per-system RE targets in multi-system runs: each system's own target and yearly increments. Without the last three, the system takes `target_re_penetration`, `min_re_increment` and `max_re_increment`. |
 | `config_path` | `str` | Path to config file for resolving relative availability file paths. |
 | `availability_cache` | `dict` | Pre-loaded hourly availability profiles for generators and technologies (the runner passes the dispatch's cache). A unit not in it is read from its file. |
 | `inflow_cache` | `dict` | Pre-loaded hourly reservoir inflows (MW-eq) by generator key; a unit not in it is read from its `reservoir_inflow_file` (not clipped). |
@@ -341,7 +342,7 @@ Extract investment and retirement decisions keyed by year. Returns a dictionary 
 - Retirement decisions
 - Total NPV cost
 
-The top-level keys include `status`, `objective`, `solve_time`, `solution` (per-year dicts of `tech_investment_power_{t}_{n}`, `bat_tech_investment_power_{bt}_{n}`, `bat_tech_investment_capacity_{bt}_{n}` and `transfer_investment_{i}_{j}` values), `tech_investment`, `bat_tech_power_investment`, `bat_tech_capacity_investment`, `cumulative_*` capacities, `total_investment_by_year` (overnight cost of each year's builds, what the budget limits), `annuity_cost_by_year` (investment annuities paid each year, what the objective charges), `annuity_streams` (the streams behind them: `(build year index, life, annuity $ per year)`, 1-based build years; the myopic runner adds earlier years' streams to each year's reported cost), `total_operational_by_year` and `re_penetration_by_year` (achieved RE share).
+The top-level keys include `status`, `objective`, `solve_time`, `solution` (per-year dicts of `tech_investment_power_{t}_{n}`, `bat_tech_investment_power_{bt}_{n}`, `bat_tech_investment_capacity_{bt}_{n}` and `transfer_investment_{i}_{j}` values), `tech_investment`, `bat_tech_power_investment`, `bat_tech_capacity_investment`, `cumulative_*` capacities, `total_investment_by_year` (overnight cost of each year's builds, what the budget limits), `annuity_cost_by_year` (investment annuities paid each year, what the objective charges), `annuity_streams` (the streams behind them: `(build year index, life, annuity $ per year)`, 1-based build years; the myopic runner adds earlier years' streams to each year's reported cost), `total_operational_by_year`, `re_penetration_by_year` (achieved RE share) and `re_demand_share_by_system` (renewable generation over demand per system and year, the RE growth cap's base; the myopic runner measures the next year's cap from it).
 
 The `{n}`, `{i}`, `{j}` indices and the per-bus arrays refer to the system's own buses (one per node in the merged multi-node master). When network reduction is enabled the master solves on the reduced network, and its results are laid out on the original buses before they are returned: eliminated buses hold no capacity.
 
@@ -350,11 +351,10 @@ The `{n}`, `{i}`, `{j}` indices and the per-bus arrays refer to the system's own
 | Method | Description |
 |--------|-------------|
 | `get_investment_decisions()` | Investment decisions by year (technology, battery power and energy, transmission). |
-| `get_retirement_decisions()` | Retirement and life-extension decisions by year. |
+| `get_retirement_decisions()` | Life-extension decisions of existing generators and batteries by year (`gen_life_extension`, `bat_life_extension`). |
 | `get_year_investments(year)` | Investment keys for one calendar year, e.g. `tech_investment_power_0_0`. |
-| `get_cumulative_capacity(year_idx=None, year=None)` | Cumulative `gen` and `bat` capacity per node for one year (`year_idx` is 1-indexed and deprecated). |
+| `get_cumulative_capacity(year_idx=None, year=None)` | Cumulative capacity per node for one year: existing units (`gen`, `bat`) and candidates (`tech`, `bat_tech_power`, `bat_tech_capacity`). `year_idx` is 1-indexed and deprecated; with neither, the first year. |
 | `get_objective_value()` | NPV of total cost in $. |
-| `get_re_targets()` | RE target per year index. |
 | `export_solution(filepath)` | Write the solution to CSV. |
 | `solution` (property) | Legacy-format solution dictionary. |
 
@@ -370,7 +370,7 @@ Export the master problem LP file for debugging or sensitivity analysis. Require
 
 ## TransmissionDCAdapter
 
-Builds the Julia `TransmissionDC` structure (lines, reactances, incidence matrix) from a node configuration. The DC power flow itself is angle-based: each line's flow is `S_base / x · (θ_i − θ_j)`, with one reference bus per connected component.
+Builds the Julia `TransmissionDC` structure (lines, reactances, incidence matrix) from a node configuration. The DC power flow itself is written on the flows: Kirchhoff's voltage law around each cycle of the network, with the voltage angles computed from the flows after the solve.
 
 ```python
 class TransmissionDCAdapter:
@@ -635,6 +635,22 @@ def master_rep_day_ratios(demand: np.ndarray, num_years: int, offsets: list[int]
 ```
 
 Mean on the representative days (or TSAM periods, weighted by `weights`) starting at `offsets`, over the annual mean, for the horizon-mean demand and then each of `profiles` (Julia `representative_day_ratios`). 1.0 means the master's year has the real year's energy; NaN for a series that is zero all year.
+
+### life_extension_allowed
+
+```python
+def life_extension_allowed(sys) -> tuple[list[bool], list[bool]]
+```
+
+Whether the master may keep each existing generator and battery of `sys` past its `life_time`, in configuration order: the unit's own `life_extension`, or the system's where the unit has none (off by default). The master receives the two lists as `extendable_generators` and `extendable_batteries`; a unit that may not be extended has no life-extension variable and retires at its lifetime.
+
+### life_extension_summary
+
+```python
+def life_extension_summary(sys, num_years: int) -> dict
+```
+
+The existing capacity that reaches its lifetime within a horizon of `num_years` years: `{"extendable": {"units", "mw"}, "retiring": {"units", "mw", "mw_first_year"}}`. The runner logs it before the master ("Life extension: ...").
 
 ### _resolve_element_bus_mapping
 

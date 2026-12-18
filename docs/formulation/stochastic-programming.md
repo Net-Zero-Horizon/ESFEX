@@ -106,7 +106,7 @@ The stochastic Master Problem has the following two-stage structure:
 \min_{I} \; C^{1st}(I) + \mathbb{E}_\omega\left[Q(I, \omega)\right]
 \]
 
-subject to investment constraints (TECH-1 to TECH-4, BUD-1, RET-2, TXN-1, CAP-1) that are scenario-independent. The RE target and increment bounds (RE-2, RE-3) hold per scenario (§5.2).
+subject to investment constraints (TECH-1 to TECH-3, BUD-1, RET-2, CAP-1) that are scenario-independent. The RE target and increment bounds (RE-2, RE-3) hold per scenario (§5.2).
 
 **Second stage** (recourse, scenario-dependent):
 
@@ -223,11 +223,10 @@ The following constraints apply identically across all scenarios:
 
 | Constraint Family | Reference | Description |
 |-------------------|-----------|-------------|
-| TECH-1 to TECH-4 | [Capacity Expansion](capacity-expansion.md#71-investment-limits-tech) | Cumulative investment limits |
+| TECH-1 to TECH-3 | [Capacity Expansion](capacity-expansion.md#71-investment-limits-tech) | Cumulative investment limits |
 | RET-2 | [Capacity Expansion](capacity-expansion.md#76-retirement-and-life-extension-ret) | Life-extension cascade |
 | CAP-1 | [Capacity Expansion](capacity-expansion.md#74-capacity-adequacy-cap) | Capacity adequacy (base-case demand) |
 | BUD-1 | [Capacity Expansion](capacity-expansion.md#72-budget-constraint-bud) | Annual investment budget |
-| TXN-1 | [Capacity Expansion](capacity-expansion.md#73-transmission-symmetry-txn) | Transmission symmetry |
 
 ### 5.2 Scenario-Dependent Constraints
 
@@ -239,7 +238,7 @@ For each scenario \(s\), a separate set of representative-day operational constr
 | Power balance (PB-1, DC-1) | Demand × `demand_growth`^(y−1) |
 | Operational cost | Fuel × `fuel_cost` × `fuel_price_growth`^(y−1); maintenance × `maintenance_cost` |
 | Annual RE target and minimum-increment floor (RE-2, RE-3a) | Hold in every scenario, over its own renewable and total generation, with its own shortfall at `fre_penetration_loss` × `penalty_fre_penetration` |
-| RE growth cap (RE-3b) | Every scenario's actual share grows at most `max_annual_increment` over its own share the year before (year 1: the initial share); existing renewables above it are curtailed at the scenario's curtailment cost, beyond the curtailment limit (RE-3c, on the scenario's own demand), and energy that cannot be curtailed costs `loss_of_load` × `penalty_loss_of_load`. `re_energy_ratio` is the probability-weighted renewable generation over the weighted demand (the cap's link between years); the reported share is the probability-weighted renewable over total generation |
+| RE growth cap (RE-3b) | Every scenario's renewable generation, as a share of its own demand, grows at most `max_annual_increment` over its own share the year before (year 1: the initial share); existing renewables above it are curtailed at the scenario's curtailment cost, beyond the curtailment limit (RE-3c, on the scenario's own demand), and energy that cannot be curtailed costs `loss_of_load` × `penalty_loss_of_load`. `re_energy_ratio` is the probability-weighted renewable generation over the weighted demand (the cap's base and its link between years); the reported share is the probability-weighted renewable over total generation |
 
 Capacity adequacy (CAP-1) is built once, on the base-case demand. The cumulative capacity expressions (CUM-1 through CUM-4) link the common investment variables to each scenario's operation, so the same infrastructure serves all scenarios: a scenario whose demand outgrows the plan sheds load at VOLL, which the expected cost weighs against more investment.
 

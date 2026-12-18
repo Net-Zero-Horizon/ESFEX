@@ -114,11 +114,16 @@ function resolve_term(vars::PowerSystemVariables, input, variable::String,
         for bus in vars.buses_of_bat[bi], hh in _hour_range(h, input)
             add_to_expression!(e, 1.0, arr[bi, bus, hh])
         end
-    elseif variable in ("load_shed", "curtailment")
-        arr = getfield(vars, Symbol(variable))
+    elseif variable == "load_shed"
         n, h = idx[1], idx[2]
         for hh in _hour_range(h, input)
-            add_to_expression!(e, 1.0, arr[n, hh])
+            add_to_expression!(e, 1.0, vars.load_shed[n, hh])
+        end
+    elseif variable == "curtailment"
+        # A node with no variable renewable has no curtailment (zero)
+        n, h = idx[1], idx[2]
+        for hh in _hour_range(h, input)
+            add_to_expression!(e, 1.0, node_hour_term(vars.curtailment, n, hh))
         end
     elseif variable == "power_flow"
         # All parallel branches of the pair, signed for from → to
@@ -141,18 +146,29 @@ end
     resolve_term(vars::MasterProblemVariables, input, variable, idx, cname)
 
 Investment decision variables:
-  * "tech_investment"            [year, tech, node]
-  * "bat_tech_power_investment"  [year, tech, node]
-  * "transfer_investment"        [year, from_node, to_node]
-Use `-1` for year/tech/node to sum over that axis.
+  * "tech_investment"            [year, tech, bus]
+  * "bat_tech_power_investment"  [year, tech, bus]
+  * "transfer_investment"        [year, from_bus, to_bus]
+Buses of the master network (one per node when the systems are merged). Use
+`-1` for year/tech/bus to sum over that axis. A corridor has one investment
+variable, whichever order its two buses are given in; with one bus left at
+`-1` the term covers every corridor at the other, with both every corridor,
+each once. A technology is built per site
+(`candidate_sites`): its build at a bus is the bus's share of its site's
+build, 0 at a bus where it cannot be built.
 """
 function resolve_term(vars::MasterProblemVariables, input, variable::String,
                       idx::Vector{Int}, cname::String)
     e = AffExpr(0.0)
     if variable in ("tech_investment", "bat_tech_power_investment",
                     "bat_tech_capacity_investment")
-        nested = getfield(vars, Symbol(variable))  # Dict{year}{tech} -> Vector{node}
-        yr, tech, node = idx[1], idx[2], idx[3]
+        nested = getfield(vars, Symbol(variable))  # Dict{year}{tech} -> Vector{site}
+        all_sites = variable == "tech_investment" ? vars.tech_sites : vars.bat_tech_sites
+        yr, tech, bus = idx[1], idx[2], idx[3]
+        n_buses = input.network.num_buses
+        bus == -1 || 1 <= bus <= n_buses ||
+            error("Custom constraint '$cname': bus $bus of '$variable' is not one of " *
+                  "the $n_buses buses of the master network.")
         years = yr == -1 ? collect(keys(nested)) : [yr]
         for y in years
             haskey(nested, y) || continue
@@ -160,9 +176,13 @@ function resolve_term(vars::MasterProblemVariables, input, variable::String,
             for t in techs
                 haskey(nested[y], t) || continue
                 vec = nested[y][t]
-                nodes = node == -1 ? (1:length(vec)) : (node:node)
-                for n in nodes
-                    add_to_expression!(e, 1.0, vec[n])
+                sites = all_sites[t]
+                if bus == -1
+                    for x in vec
+                        add_to_expression!(e, 1.0, x)
+                    end
+                elseif sites.site_of_bus[bus] != 0
+                    add_to_expression!(e, sites.share_of_bus[bus], vec[sites.site_of_bus[bus]])
                 end
             end
         end
@@ -173,8 +193,9 @@ function resolve_term(vars::MasterProblemVariables, input, variable::String,
         for y in years
             haskey(nested, y) || continue
             for (pair, ref) in nested[y]
-                (from != -1 && pair[1] != from) && continue
-                (to != -1 && pair[2] != to) && continue
+                (from == -1 || from in pair) || continue
+                (to == -1 || to in pair) || continue
+                (from == to && from != -1) && continue
                 add_to_expression!(e, 1.0, ref)
             end
         end

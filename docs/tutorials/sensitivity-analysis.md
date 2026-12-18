@@ -32,7 +32,7 @@ This bundles SALib [**[19]**](../reference/bibliography.md#ref19) (Sensitivity A
 
 ### LP-Level Analysis
 
-Parses an exported LP file (`.lp` format), perturbs groups of objective coefficients and constraint right-hand sides, and re-solves each perturbation. A development-mode run with perfect-foresight planning writes its master problem to `<output>/logs/master_problem_debug.lp` when the environment variable `ESFEX_MASTER_DEBUG_LP=1` is set (e.g. `ESFEX_MASTER_DEBUG_LP=1 esfex run -c my_system.yaml`); not with myopic planning, the Benders solver or when MGA/SPORES is enabled. The Studio's sensitivity dialog picks that file up from the run's `logs` folder. The parameters are detected from the LP's variable and constraint names: investment cost per technology (`inv_tech_<t>`), per battery technology (`inv_bat_pow_<b>`, `inv_bat_cap_<b>`), transmission investment (`inv_trans`), the load-shedding and RE-shortfall penalties, and the RE-target and curtailment-limit right-hand sides. Runs thousands of evaluations in minutes.
+HiGHS reads the master's LP file (`.lp` format) and re-solves it for each sample, with the costs of a group of variables or the limits of a group of rows multiplied. A development-mode run with perfect-foresight planning writes its master problem to `<output>/logs/master_problem_debug.lp` when the environment variable `ESFEX_MASTER_DEBUG_LP=1` is set (e.g. `ESFEX_MASTER_DEBUG_LP=1 esfex run -c my_system.yaml`); not with myopic planning, the Benders solver or when MGA/SPORES is enabled. The Studio's sensitivity dialog picks that file up from the run's `logs` folder. The parameters are detected from the LP's variable and constraint names: investment cost per technology (`inv_tech_<t>`), per battery technology (`inv_bat_pow_<b>`, `inv_bat_cap_<b>`), transmission investment (`inv_trans`), the value of lost load (`op_load_shedding`), and the annual investment and CO2 budgets (`cost_budget`, `co2_budget`). The renewable target, the curtailment limit and the demand are not LP parameters: they are not right-hand sides of the master's rows. The file is the master before its solve; with piecewise-linear line losses the master then re-solves with corrected losses, so its plan can cost somewhat more than the file's optimum. Runs thousands of evaluations in minutes.
 
 ### Config-Level Analysis
 
@@ -104,7 +104,7 @@ custom_params = [
 2. Click the **Sensitivity** button in the toolbar. The Sensitivity Analysis Dialog opens.
 3. In the dialog:
    - **Mode**: Choose "LP-level" (fast) or "Config-level" (accurate)
-   - **LP File**: For LP-level, browse to the exported `.lp` file from your simulation
+   - **LP File**: For LP-level, the dialog takes the run's `logs/master_problem_debug.lp` (written with `ESFEX_MASTER_DEBUG_LP=1`). Without it the label says so and no file is taken; **Browse** picks another master's `.lp` file. The other `.lp` files of `logs/` (a failed Benders model, a window that is not optimal) are not the master and are not taken.
    - **Parameters**: Check/uncheck parameters to include. Adjust bounds using the spin boxes.
    - **Samples (N)**: Set the base sample count (16-2048, default 64; higher = more accurate but slower)
    - **KPIs**: Select which output metrics to analyze
@@ -139,7 +139,7 @@ for p in parameters:
 engine = SensitivityEngine(
     mode="lp",
     parameters=parameters,
-    kpi_names=["total_cost", "inv_gen_total", "inv_bat_total", "curtailment", "load_shedding"],
+    kpi_names=["total_cost", "inv_gen_total", "inv_bat_total", "load_shedding"],
     n_base_samples=256,
 )
 
@@ -264,8 +264,8 @@ Parameters are sorted by ST (largest at top). A wide gap between blue and orange
 | `total_cost` | Objective of the perturbed master problem (investment + representative-day operation) | Sum of the yearly dispatch costs (`summary_results/total_cost`); investment cost is not included | $ |
 | `inv_gen_total` | Total technology investment, all years | Not available | MW |
 | `inv_bat_total` | Total battery-technology investment, all years | Not available | MW + MWh |
-| `curtailment` | Sum of the master's curtailment variables | Total curtailment over all years | MWh |
-| `load_shedding` | Sum of the master's load-shedding variables | Total unserved energy over all years (`summary_results/loss_of_load`) | MWh |
+| `curtailment` | Not available (the master has no curtailment variable) | Total curtailment over all years | MWh |
+| `load_shedding` | Sum of the master's load-shedding variables (MW in the modelled steps of the representative days, not weighted to the year) | Total unserved energy over all years (`summary_results/loss_of_load`) | MWh |
 
 In config-level mode `inv_gen_total` and `inv_bat_total` are not extracted from the results, so their indices are always zero. A failed run counts as missing for every KPI and is replaced by a large value before the indices are computed, so check the run logs if the indices look odd.
 
@@ -322,7 +322,7 @@ The uncertainties below are common in planning studies. Only some have a built-i
 | RE investment cost (solar/wind) | [0.4x, 1.5x] | Config: `invest_cost_renewables`; LP: `inv_tech_<t>` |
 | Battery investment cost | [0.3x, 2.0x] | Config: `invest_cost_storage`; LP: `inv_bat_pow_<b>`, `inv_bat_cap_<b>` |
 | Transmission investment cost | [0.5x, 2.0x] | LP: `inv_trans` |
-| RE target | [0.8x, 1.2x] | LP: `re_target` (RHS) |
+| RE target | [0.8x, 1.2x] | None |
 | Discount rate | [0.5x, 2.0x] | None |
 | Demand growth | [0.5x, 2.0x] | None (write the demand years into the demand file) |
 | EV adoption | [0.5x, 3.0x] | None |

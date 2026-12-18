@@ -494,15 +494,17 @@ class EditorToolbar(QToolBar):
         self._act_select.setChecked(True)
         self.modeChanged.emit("select")
 
-    def setDrawingActionsEnabled(self, enabled: bool):
-        """Enable or disable all map drawing-mode actions.
+    def setDrawingActionsEnabled(self, enabled: bool, keep: tuple[str, ...] = ()):
+        """Enable or disable the drawing-mode actions.
 
-        Used when switching to the SLD view (view-only, no drawing).
+        Used when switching views: in the SLD only the modes in *keep*
+        (e.g. ``"add_generator"``) stay enabled.
         """
         self.reset_mode()
+        kept = {getattr(self, f"_act_{mode}") for mode in keep}
         for action in self._mode_group.actions():
             if action is not self._act_select:
-                action.setEnabled(enabled)
+                action.setEnabled(enabled or action in kept)
 
     def get_action_registry(self) -> dict[str, QAction]:
         """Return a mapping of action_id -> QAction for shortcut assignment."""

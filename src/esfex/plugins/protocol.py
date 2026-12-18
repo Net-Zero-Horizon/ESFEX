@@ -181,7 +181,13 @@ class ESFEXPlugin:
         output_dir: Path,
         config: ESFEXConfig,
     ) -> None:
-        """Called after all years are complete and HDF5 is finalized."""
+        """Called after all years are complete and HDF5 is finalized.
+
+        *results* is what ``run()`` returns: each year's totals and
+        decisions. The hourly results are in *hdf5_path* (in *results* too
+        when the run was asked to keep them, ``keep_arrays``); ``post_year``
+        gets each year whole.
+        """
 
     # ── Julia (runtime overlay — does NOT modify ESFEX source) ───────
 

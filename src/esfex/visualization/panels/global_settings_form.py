@@ -135,6 +135,14 @@ class GlobalSettingsForm(QWidget):
         self._use_rolling.toggled.connect(self._on_changed)
         tl.addRow(tr("global_form.use_rolling"), self._use_rolling)
 
+        # Time step of the year's mid-term run, which sets the reservoir
+        # levels the rolling windows follow (24 = daily, 1 = hourly)
+        self._mid_term_resolution = QSpinBox()
+        self._mid_term_resolution.setRange(1, HOURS_STD_YEAR)
+        self._mid_term_resolution.setToolTip(tr("global_form.mid_term_resolution_tip"))
+        self._mid_term_resolution.editingFinished.connect(self._on_changed)
+        tl.addRow(tr("global_form.mid_term_resolution"), self._mid_term_resolution)
+
         # Time base of every hourly series ('auto' until the Grid Builder or
         # the availability generator resolves it from the nodes).
         self._model_clock = QLineEdit()
@@ -486,6 +494,15 @@ class GlobalSettingsForm(QWidget):
         self._mp_storage_firm_hours.editingFinished.connect(self._on_changed)
         mpl.addRow(tr("global_form.mp_storage_firm_hours"), self._mp_storage_firm_hours)
 
+        # 0 shows "Per node": every node decides its candidates alone
+        self._mp_investment_zones = QSpinBox()
+        self._mp_investment_zones.setRange(0, 100000)
+        self._mp_investment_zones.setSpecialValueText(
+            tr("global_form.mp_investment_zones_none"))
+        self._mp_investment_zones.setToolTip(tr("global_form.mp_investment_zones_tip"))
+        self._mp_investment_zones.editingFinished.connect(self._on_changed)
+        mpl.addRow(tr("global_form.mp_investment_zones"), self._mp_investment_zones)
+
         # Master-problem solver method: monolithic (default) or Benders
         # decomposition. The two Benders settings below only apply to "benders".
         self._mp_solver_method = QComboBox()
@@ -831,6 +848,7 @@ class GlobalSettingsForm(QWidget):
         self._inv_resolution.setValue(g.investment_resolution)
         self._pe_resolution.setValue(g.primary_energy_resolution)
         self._use_rolling.setChecked(g.use_rolling_horizon)
+        self._mid_term_resolution.setValue(g.mid_term_resolution_hours)
         self._model_clock.setText(g.model_clock)
 
         # Solver – find by key, not display text
@@ -882,6 +900,7 @@ class GlobalSettingsForm(QWidget):
         self._mp_min_sep.setValue(g.mp_min_day_separation)
         self._mp_critical_days.setValue(g.mp_critical_days)
         self._mp_storage_firm_hours.setValue(g.mp_storage_firm_hours)
+        self._mp_investment_zones.setValue(g.mp_investment_zones)
         _sm_idx = self._mp_solver_method.findData(g.mp_solver_method)
         self._mp_solver_method.setCurrentIndex(_sm_idx if _sm_idx >= 0 else 0)
         self._mp_benders_max_iter.setValue(g.mp_benders_max_iterations)
@@ -1103,6 +1122,7 @@ class GlobalSettingsForm(QWidget):
         g.investment_resolution = self._inv_resolution.value()
         g.primary_energy_resolution = self._pe_resolution.value()
         g.use_rolling_horizon = self._use_rolling.isChecked()
+        g.mid_term_resolution_hours = self._mid_term_resolution.value()
         from esfex.utils.model_clock import normalize_clock_setting
         try:
             g.model_clock = normalize_clock_setting(self._model_clock.text())
@@ -1155,6 +1175,7 @@ class GlobalSettingsForm(QWidget):
         g.mp_min_day_separation = self._mp_min_sep.value()
         g.mp_critical_days = self._mp_critical_days.value()
         g.mp_storage_firm_hours = self._mp_storage_firm_hours.value()
+        g.mp_investment_zones = self._mp_investment_zones.value()
         g.mp_solver_method = self._mp_solver_method.currentData()
         g.mp_benders_max_iterations = self._mp_benders_max_iter.value()
         g.mp_benders_tolerance = self._mp_benders_tol.value()
@@ -1342,6 +1363,8 @@ class GlobalSettingsForm(QWidget):
             else:
                 continue
 
+            if opt.get("tip"):
+                widget.setToolTip(opt["tip"])
             self._solver_opt_widgets[key] = widget
             self._solver_opts_layout.addRow(label, widget)
 

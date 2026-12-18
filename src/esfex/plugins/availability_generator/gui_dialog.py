@@ -93,19 +93,23 @@ class _AvailabilityDialogImpl:
 
         # ── Generator table ──
         layout.addWidget(QLabel(tr("availability_generator.generators")))
-        self._gen_table = QTableWidget(0, 5)
+        # One row per generator unit (the key of the configuration), whatever
+        # number of nodes it has: the profile file is the unit's.
+        self._gen_table = QTableWidget(0, 6)
         self._gen_table.setHorizontalHeaderLabels([
             "", tr("availability_generator.gen_key"),
             tr("availability_generator.fuel"),
             tr("availability_generator.profile_type"),
             tr("availability_generator.node"),
+            tr("availability_generator.annual_cf"),
         ])
+        self._gen_table.horizontalHeaderItem(5).setToolTip(
+            tr("availability_generator.annual_cf_tooltip"))
         header = self._gen_table.horizontalHeader()
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
+        for col in (2, 3, 4, 5):
+            header.setSectionResizeMode(col, QHeaderView.ResizeMode.ResizeToContents)
         self._gen_table.setMaximumHeight(200)
         layout.addWidget(self._gen_table)
 
@@ -254,7 +258,7 @@ class _AvailabilityDialogImpl:
     def _populate_generators(self, index: int):
         from PySide6.QtCore import Qt
         from PySide6.QtWidgets import (
-            QCheckBox, QComboBox, QTableWidgetItem,
+            QCheckBox, QComboBox, QDoubleSpinBox, QTableWidgetItem,
             QWidget, QHBoxLayout,
         )
 
@@ -266,11 +270,15 @@ class _AvailabilityDialogImpl:
         if state is None:
             return
 
-        # generators is a dict[str, GuiGeneratorInstance]
-        gens_dict = getattr(state, "generators", {})
+        # generators is a dict[str, GuiGeneratorInstance]: one instance per
+        # node of a unit, under ids such as ``wind_n0``
+        units: dict[str, list] = {}
+        for gen in getattr(state, "generators", {}).values():
+            units.setdefault(gen.unit_key or gen.instance_id, []).append(gen)
 
         row = 0
-        for gen_id, gen in gens_dict.items():
+        for gen_id, instances in units.items():
+            gen = instances[0]
             gen_type = getattr(gen, "gen_type", "")
             if gen_type != "Renewable":
                 continue
@@ -308,9 +316,21 @@ class _AvailabilityDialogImpl:
             combo.currentIndexChanged.connect(self._on_profile_type_changed)
             self._gen_table.setCellWidget(row, 3, combo)
 
-            # Node
-            node_idx = getattr(gen, "node", 0)
-            self._gen_table.setItem(row, 4, QTableWidgetItem(str(node_idx)))
+            # Nodes of the unit
+            nodes = sorted({int(getattr(g, "node", 0)) for g in instances})
+            node_item = QTableWidgetItem(", ".join(map(str, nodes)))
+            node_item.setFlags(node_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+            self._gen_table.setItem(row, 4, node_item)
+
+            # Observed annual capacity factor of a wind unit (0: none)
+            cf_box = QDoubleSpinBox()
+            cf_box.setRange(0.0, 0.99)
+            cf_box.setDecimals(3)
+            cf_box.setSingleStep(0.01)
+            cf_box.setSpecialValueText("—")
+            cf_box.setToolTip(self._tr("availability_generator.annual_cf_tooltip"))
+            cf_box.setEnabled(combo.currentData() == "Wind")
+            self._gen_table.setCellWidget(row, 5, cf_box)
 
             row += 1
 
@@ -333,6 +353,9 @@ class _AvailabilityDialogImpl:
                 has_solar = True
             elif pt == "Wind":
                 has_wind = True
+            cf_box = self._gen_table.cellWidget(row, 5)
+            if cf_box is not None:
+                cf_box.setEnabled(pt == "Wind")
 
         self._solar_group.setVisible(has_solar)
         self._wind_group.setVisible(has_wind)
@@ -436,6 +459,7 @@ class _AvailabilityDialogImpl:
         sys_name = self._sys_combo.currentText()
         profile_type_map: dict[str, str] = {}
         generator_filter: list[str] = []
+        annual_cf: dict[str, float] = {}
         for row in range(self._gen_table.rowCount()):
             chk_w = self._gen_table.cellWidget(row, 0)
             chk = chk_w.findChild(type(chk_w.layout().itemAt(0).widget()))
@@ -448,11 +472,20 @@ class _AvailabilityDialogImpl:
                 full_key = f"{sys_name}/{gen_key}"
                 profile_type_map[full_key] = pt
                 generator_filter.append(gen_key)
+                cf_box = self._gen_table.cellWidget(row, 5)
+                if pt == "Wind" and cf_box is not None and cf_box.value() > 0:
+                    annual_cf[full_key] = cf_box.value()
 
         if not profile_type_map:
             QMessageBox.warning(
                 self._dlg, self._tr("common.warning"),
                 self._tr("availability_generator.no_generators_selected"),
+            )
+            return
+        if annual_cf and data_source == "era5_atlite":
+            QMessageBox.warning(
+                self._dlg, self._tr("common.warning"),
+                self._tr("availability_generator.annual_cf_needs_speeds"),
             )
             return
 
@@ -467,6 +500,7 @@ class _AvailabilityDialogImpl:
 
         try:
             from esfex.visualization.data.serializer import gui_state_to_yaml
+            import os
             import tempfile
             from esfex.config.loader import load_config
 
@@ -486,18 +520,24 @@ class _AvailabilityDialogImpl:
             if base_config is None:
                 raise RuntimeError("No base configuration available")
 
-            tmp = Path(tempfile.mktemp(suffix=".yaml"))
+            # mkstemp creates the file itself: no other process can take
+            # the name between choosing it and writing it (mktemp's race)
+            fd, tmp_name = tempfile.mkstemp(suffix=".yaml")
+            os.close(fd)
+            tmp = Path(tmp_name)
             global_settings = getattr(model, "global_settings", None)
             stochastic = getattr(model, "stochastic_scenarios", [])
             inter_links = getattr(model, "inter_system_links", None)
-            gui_state_to_yaml(
-                all_states, base_config, tmp,
-                inter_system_links=inter_links,
-                global_settings=global_settings,
-                stochastic_scenarios=stochastic,
-            )
-            cfg = load_config(tmp)
-            tmp.unlink(missing_ok=True)
+            try:
+                gui_state_to_yaml(
+                    all_states, base_config, tmp,
+                    inter_system_links=inter_links,
+                    global_settings=global_settings,
+                    stochastic_scenarios=stochastic,
+                )
+                cfg = load_config(tmp)
+            finally:
+                tmp.unlink(missing_ok=True)
         except Exception as exc:
             QMessageBox.critical(
                 self._dlg, self._tr("common.error"),
@@ -535,6 +575,7 @@ class _AvailabilityDialogImpl:
                 generator_filter=generator_filter,
                 profile_type_map=profile_type_map,
                 model_clock=clock,
+                annual_cf=annual_cf or None,
             ),
         )
         self._worker.moveToThread(self._thread)

@@ -197,8 +197,7 @@ class TestConvertDCPowerFlowExtra:
                 "max_angle_diff_deg": 45.0,
                 "slack_bus": 3,
                 "loss_model": "linear",
-                "pwl_loss_segments": 5,
-                "pwl_loss_segments_master": 4,
+                "pwl_loss_tolerance_mw": 0.5,
             },
             "dc_reactance_per_km": 0.2,  # should be ignored
         }
@@ -206,8 +205,7 @@ class TestConvertDCPowerFlowExtra:
         assert result.reactance_per_km == 0.7
         assert result.slack_bus == 3
         assert result.loss_model == "linear"
-        assert result.pwl_loss_segments == 5
-        assert result.pwl_loss_segments_master == 4
+        assert result.pwl_loss_tolerance_mw == 0.5
 
     def test_non_dict_nested_falls_back_to_flat(self):
         # nested is not a dict -> reset to {} then fall back to flat keys
@@ -218,8 +216,7 @@ class TestConvertDCPowerFlowExtra:
     def test_loss_model_defaults(self):
         result = _convert_dc_power_flow({})
         assert result.loss_model == "pwl"
-        assert result.pwl_loss_segments == 3
-        assert result.pwl_loss_segments_master == 2
+        assert result.pwl_loss_tolerance_mw == 0.01
 
 
 # ---------------------------------------------------------------------------
@@ -393,16 +390,16 @@ class TestConvertSystemSubBlocks:
         sc = _convert_system(data)
         assert "LNG" in sc.primary_energy_sources
 
-    def test_penalties_case_insensitive_and_transfermargin_alias(self):
+    def test_penalties_case_insensitive(self):
         data = _minimal_system()
         data["penalties"] = {
             "LOSS_OF_LOAD": 5e6,
-            "TransferMargin": 77,
+            "TransferMargin": 77,   # removed: a file that still has it loads
             "curtailment_cost": 25.0,
         }
         sc = _convert_system(data)
         assert sc.penalties.loss_of_load == 5e6
-        assert sc.penalties.transfer_margin == 77
+        assert not hasattr(sc.penalties, "transfer_margin")
         assert sc.penalties.curtailment_cost == 25.0
 
     def test_co2_budget_block(self):

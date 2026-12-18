@@ -311,11 +311,10 @@ class TestInitializeJulia:
         mock_jl = MagicMock()
         mock_jl.ESFEX = MagicMock()
 
-        call_count = [0]
+        installed = [False]
 
         def seval_side_effect(code):
-            call_count[0] += 1
-            if "include(" in code and call_count[0] <= 4:
+            if "include(" in code and not installed[0]:
                 raise Exception(
                     "LoadError: ArgumentError: Package JuMP not found in "
                     "current path."
@@ -324,10 +323,14 @@ class TestInitializeJulia:
 
         mock_jl.seval.side_effect = seval_side_effect
 
+        def install(jl, julia_path, code):
+            installed[0] = True
+
         with patch(
             "esfex.bridge.julia_setup.get_julia_path",
             return_value=tmp_path,
-        ):
+        ), patch("esfex.bridge.julia_setup._run_pkg_in_julia",
+                 side_effect=install) as run_pkg:
             (tmp_path / "Project.toml").touch()
             (tmp_path / "src").mkdir(exist_ok=True)
             (tmp_path / "src" / "ESFEX.jl").touch()
@@ -338,6 +341,46 @@ class TestInitializeJulia:
                 result = initialize_julia()
 
         assert result is mock_jl
+        assert run_pkg.call_args.args[2] == "Pkg.instantiate()"
+
+
+# ---------------------------------------------------------------------------
+# _run_pkg_in_julia: Pkg runs in a separate julia process
+# ---------------------------------------------------------------------------
+
+
+class TestRunPkgInJulia:
+    """A package install runs in a separate ``julia``: inside juliacall's
+    multithreaded runtime it ended the process with SIGSEGV."""
+
+    @staticmethod
+    def _jl():
+        jl = MagicMock()
+        jl.seval.side_effect = lambda code: {
+            "joinpath(Sys.BINDIR, Base.julia_exename())": "/opt/julia/bin/julia",
+            "join(DEPOT_PATH, Sys.iswindows() ? ';' : ':')": "/d1:/d2",
+        }[code]
+        return jl
+
+    def test_runs_juliacalls_julia_on_the_project_and_depots(self, tmp_path):
+        jl = self._jl()
+        with patch("esfex.bridge.julia_setup.subprocess.run",
+                   return_value=MagicMock(returncode=0)) as run:
+            julia_setup_mod._run_pkg_in_julia(jl, tmp_path, "Pkg.instantiate()")
+        cmd = run.call_args.args[0]
+        assert cmd == ["/opt/julia/bin/julia", "--startup-file=no",
+                       f"--project={tmp_path}", "-e",
+                       "using Pkg; Pkg.instantiate()"]
+        assert run.call_args.kwargs["env"]["JULIA_DEPOT_PATH"] == "/d1:/d2"
+        # Nothing of Pkg runs in juliacall's own runtime
+        assert not any("Pkg." in str(c) for c in jl.seval.call_args_list)
+
+    def test_failure_raises_with_exit_code(self, tmp_path):
+        with patch("esfex.bridge.julia_setup.subprocess.run",
+                   return_value=MagicMock(returncode=1)):
+            with pytest.raises(RuntimeError, match="exit code 1"):
+                julia_setup_mod._run_pkg_in_julia(
+                    self._jl(), tmp_path, "Pkg.instantiate()")
 
 
 # ---------------------------------------------------------------------------
@@ -390,11 +433,19 @@ class TestLoadErrorHandling:
                 return version
             return seval(code)
 
+        def _pkg(jl, julia_path, code):
+            # The separate julia process (_run_pkg_in_julia): recorded with
+            # the runtime's calls, and failing as ``seval`` says
+            calls.append(code)
+            seval(code)
+
         mock_jl.seval.side_effect = _seval
         fake_juliacall = MagicMock()
         fake_juliacall.Main = mock_jl
         with patch(
             "esfex.bridge.julia_setup.get_julia_path", return_value=tmp_path
+        ), patch(
+            "esfex.bridge.julia_setup._run_pkg_in_julia", side_effect=_pkg
         ), patch.dict(sys.modules, {"juliacall": fake_juliacall}):
             try:
                 return initialize_julia(), calls

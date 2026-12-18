@@ -183,7 +183,7 @@ def test_battery_availability_is_preloaded_under_its_own_key(tmp_path):
 
 @pytest.mark.julia
 def test_convert_battery_config_passes_the_operating_fields():
-    from esfex.bridge.converters import COST_SCALE, convert_battery_config
+    from esfex.bridge.converters import convert_battery_config
 
     bat = _make_battery("BESS", 2).model_copy(update=dict(
         ramp_up=[0.25, 0.0], ramp_down=[0.5, 0.0], fixed_cost=[1.0e4, 0.0],
@@ -193,7 +193,7 @@ def test_convert_battery_config_passes_the_operating_fields():
     jl = convert_battery_config(bat, bus_to_node=[0, 1, 0], availability=avail)
     assert list(jl.ramp_up) == [0.25, 0.0, 0.25]
     assert list(jl.ramp_down) == [0.5, 0.0, 0.5]
-    assert list(jl.fixed_cost) == pytest.approx([1.0e4 * COST_SCALE, 0.0, 1.0e4 * COST_SCALE])
+    assert list(jl.fixed_cost) == pytest.approx([1.0e4, 0.0, 1.0e4])
     assert jl.reservable is False
     a = np.asarray(jl.availability)
     assert a.shape == (2, 3)

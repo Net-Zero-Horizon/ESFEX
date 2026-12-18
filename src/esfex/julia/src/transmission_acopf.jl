@@ -444,7 +444,8 @@ function _build_voltage_variables!(model, net, av, input, hours, ::SDPFormulatio
                     base_name="wi_full_$(i)_$(j)_$(t)") for t in 1:hours]
                 # Link: wi_full[(i,j)] = -wi[(j,i)]
                 for t in 1:hours
-                    @constraint(model, av.wi_full[key][t] == -av.wi[l, t])
+                    @constraint(model, av.wi_full[key][t] == -av.wi[l, t],
+                                base_name = "wi_full_link_$(i)_$(j)_$(t)")
                 end
             else
                 # No branch — free variables constrained only by PSD

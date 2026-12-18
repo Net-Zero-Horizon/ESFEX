@@ -108,3 +108,20 @@ def test_retired_share_is_weighted_by_capacity(tmp_path):
     # buses: the whole unit retires (it was the mean over the buses, 1/3)
     assert orch._retired_share(0, [1.0, 0.0, 1.0]) == pytest.approx(1.0)
     assert orch._retired_share(0, [1.0, 1.0, 1.0]) == pytest.approx(0.0)
+
+
+def test_a_nodes_largest_bus_value_can_be_negative(tmp_path):
+    """A node's price and angle are the largest among its buses. The
+    maximum started at zero, so a negative price (a node whose surplus is
+    curtailed at a cost) or a negative angle was written as zero."""
+    orch = _orch(tmp_path)
+    orch._num_nodes = 2
+    orch._bus_to_node = [0, 0, 1]
+    prices = np.array([[-20.0, 5.0], [-12.0, -3.0], [-7.0, 40.0]])
+    out = orch._aggregate_buses_to_nodes(prices, "max")
+    assert out.tolist() == [[-12.0, 5.0], [-7.0, 40.0]]
+    per_unit = np.stack([prices, 2 * prices])          # [unit, bus, step]
+    out3 = orch._aggregate_buses_to_nodes(per_unit, "max")
+    assert out3[1].tolist() == [[-24.0, 10.0], [-14.0, 80.0]]
+    # sums are as before
+    assert orch._aggregate_buses_to_nodes(prices, "sum").tolist() == [[-32.0, 2.0], [-7.0, 40.0]]

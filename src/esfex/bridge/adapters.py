@@ -28,8 +28,6 @@ from esfex.config.schema import (
 if TYPE_CHECKING:
     from esfex.topology import ReductionMap, ResultExpander
 from esfex.bridge.converters import (
-    COST_SCALE,
-    COST_UNSCALE,
     build_bat_cost_curves_dict,
     build_gen_cost_curves_dict,
     build_outage_mask_by_id,
@@ -49,16 +47,16 @@ from esfex.bridge.converters import (
     convert_power_system_result,
     convert_technology_config,
     convert_temporal_config,
+    converter_ends,
     expand_node_to_bus_array,
     expand_node_to_bus_matrix,
     py_to_julia_matrix,
     py_to_julia_vector,
     py_to_julia_int_vector,
-    scale_cost,
-    scale_cost_list,
 )
 from esfex.bridge.julia_setup import get_julia, get_esfex_module
 from esfex.io.demand import load_availability_profile, load_inflow_profile
+from esfex.utils.profiles import columnwise
 
 
 logger = logging.getLogger(__name__)
@@ -213,7 +211,7 @@ def _is_limit_status(status_str: str) -> bool:
     return any(lim in status_str for lim in _LIMIT_STATUSES)
 
 
-def _accept_limit_incumbent(jl, model_var: str, status_str: str,
+def _accept_limit_incumbent(jl, model, status_str: str,
                             primal_status: str, what: str, advice: str) -> bool:
     """Accept the FEASIBLE point a solver holds when it stopped at a limit.
 
@@ -221,14 +219,16 @@ def _accept_limit_incumbent(jl, model_var: str, status_str: str,
     and the primal status is ``FEASIBLE_POINT`` (not ``INFEASIBLE_POINT``):
     the point is a valid plan or dispatch, only not proven optimal. Logs a
     WARNING with the objective, the solver's bound and the gap when the
-    solver gives them, then ``advice``. ``model_var`` is the Julia global
-    holding the model.
+    solver gives them, then ``advice``. ``model`` is the JuMP model, passed
+    to Julia as an argument: the bridge keeps no model in a global of
+    Julia's ``Main``, where it would stay alive, its solver's memory
+    included, after its adapter is gone.
     """
     if primal_status.split(".")[-1] != "FEASIBLE_POINT" or not _is_limit_status(status_str):
         return False
     try:
-        obj = float(jl.seval(f"objective_value({model_var})"))
-        bound = float(jl.seval(f"objective_bound({model_var})"))
+        obj = float(jl.seval("objective_value")(model))
+        bound = float(jl.seval("objective_bound")(model))
         if not np.isfinite(bound):
             raise ValueError("no bound")
         gap = abs(obj - bound) / (abs(obj) + 1e-9)
@@ -268,8 +268,6 @@ def loss_repair_bounds(jl_model) -> Optional[dict]:
     except Exception as exc:  # diagnostics only: never fail a solve on them
         logger.debug(f"No line-loss repair bounds: {exc}")
         return None
-    for key in ("lower_bound", "objective"):
-        out[key] *= COST_UNSCALE
     for key in ("rounds", "linearised", "released"):
         out[key] = int(out[key])
     return out
@@ -304,36 +302,115 @@ def _nodes_without_load_bus(buses, num_nodes: int) -> list[int]:
     return [n for n in range(num_nodes) if carried[n] <= 1e-9]
 
 
-def master_solver_options(esfex_config: Any) -> dict:
-    """The solver options of every master solve: ``solver.options`` with
-    ``master_problem.solver_options`` merged over them.
+# The LP method of a HiGHS monolithic master whose configuration sets none:
+# interior point without crossover, the way PyPSA-Eur (`highs-default`) and
+# GenX solve their expansion LP. HiGHS's own choice for an LP is the dual
+# simplex, which on Cuba's master of one year per node, or of five years with
+# 12 investment zones, finds no feasible point in an hour; the interior point
+# solves them in 152 s and 354 s (and the year with 12 zones in 21 s against
+# 87-105 s). Crossover goes with the method: it takes longer than the
+# interior point itself (48 s against 21 s; 413 s against 152 s).
+# The Newton system is the augmented one, on which HiGHS's interior point is
+# built (Zanetti and Gondzio, 2025) and which it chose by itself on those
+# masters (same iterations and objective when asked for). Left to choose on
+# a 26-year master of 10 million columns, HiGHS 1.16.0 took the normal
+# equations and stopped after 290 s with "cannot create std::vector larger
+# than max_size()".
+HIGHS_MASTER_METHOD = {"solver": "ipm", "hipo_system": "augmented", "run_crossover": "off"}
 
-    A master key replaces the same option of ``solver.options`` however it
-    is written there (the Studio key ``method`` or the solver's ``Method``).
-    """
-    if esfex_config is None:
-        return {}
-    solver = getattr(esfex_config, "solver", None)
-    options = dict(getattr(solver, "options", None) or {})
-    mp = getattr(esfex_config, "master_problem", None)
-    override = dict(getattr(mp, "solver_options", None) or {})
-    if not override:
-        return options
+# What solves that master when the interior point does not decide it, as
+# HiPO or as IPX alone (the retry of every HiGHS master): HiGHS's simplex
+# (the dual simplex, its default strategy). It is the rule of HiGHS's
+# own solver selection for a method the user did not ask for
+# (`solveLpWithSelection`, HiGHS 1.16.1: "The user didn't ask for IPM, so its
+# failure must not end the solve"). The interior point without crossover
+# stops short on small masters whose costs span many orders of magnitude:
+# 3 of the 249 master solves of the Julia test suite end OTHER_ERROR under
+# it; IPX alone solves two of them and the dual simplex the third.
+HIGHS_MASTER_FALLBACK = {"solver": "simplex"}
+
+
+def _option_attrs(solver_name: str) -> dict[str, str]:
+    """Each known option of *solver_name*, by its Studio key and by the
+    solver's own name, to the solver's own name."""
     attr_of: dict[str, str] = {}
     try:
         from esfex.config.solver import SOLVER_OPTIONS
-        for opt in SOLVER_OPTIONS.get(str(getattr(solver, "name", "highs")).lower(), []):
+        for opt in SOLVER_OPTIONS.get(solver_name, []):
             attr = opt.get("attr", opt.get("key"))
             for ident in (opt.get("key"), attr):
                 if ident:
                     attr_of[ident] = attr
     except Exception:
         pass
-    replaced = {attr_of.get(str(k), str(k)) for k in override}
-    options = {k: v for k, v in options.items()
-               if attr_of.get(str(k), str(k)) not in replaced}
-    options.update(override)
-    return options
+    return attr_of
+
+
+def master_default_method(esfex_config: Any) -> dict:
+    """:data:`HIGHS_MASTER_METHOD` when it applies, else ``{}``: the solver is
+    HiGHS, the master is monolithic (Benders keeps the solver's own choice
+    for its master and subproblems) and neither ``solver.options`` nor
+    ``master_problem.solver_options`` sets an LP method (``solver``, or the
+    Studio's ``solver_method``; HiGHS's ``choose`` sets none). A configuration
+    with no solver section is HiGHS."""
+    solver = getattr(esfex_config, "solver", None)
+    if str(getattr(solver, "name", "highs")).lower() != "highs":
+        return {}
+    mp = getattr(esfex_config, "master_problem", None)
+    if getattr(mp, "solver_method", "monolithic") == "benders":
+        return {}
+    attr_of = _option_attrs("highs")
+    for options in (getattr(solver, "options", None), getattr(mp, "solver_options", None)):
+        for key, value in (options or {}).items():
+            if (attr_of.get(str(key), str(key)) == "solver"
+                    and str(value).strip().lower() not in ("", "choose", "none")):
+                return {}
+    return dict(HIGHS_MASTER_METHOD)
+
+
+def master_method_fallback(esfex_config: Any) -> dict:
+    """:data:`HIGHS_MASTER_FALLBACK` when the master's LP method is ESFEX's
+    own (:func:`master_default_method`), else ``{}``: a method written in the
+    configuration is the user's choice, and the status of its solve stands."""
+    return dict(HIGHS_MASTER_FALLBACK) if master_default_method(esfex_config) else {}
+
+
+def master_solver_options(esfex_config: Any) -> dict:
+    """The solver options of every master solve: ``solver.options``, over
+    them the master's own LP method when the configuration sets none
+    (:func:`master_default_method`), and ``master_problem.solver_options``
+    over both.
+
+    A key replaces the same option of the layer below however it is written
+    there (the Studio key ``method`` or the solver's ``Method``). The method
+    and its crossover come together: with no method set, a ``run_crossover``
+    of ``solver.options`` (the Studio writes HiGHS's ``on`` in every project)
+    gives way to the master's, and one in ``master_problem.solver_options``
+    stands. A ``hipo_system`` written in either stands.
+    """
+    solver = getattr(esfex_config, "solver", None)
+    mp = getattr(esfex_config, "master_problem", None)
+    attr_of = _option_attrs(str(getattr(solver, "name", "highs")).lower())
+
+    def over(base: dict, top: dict) -> dict:
+        replaced = {attr_of.get(str(k), str(k)) for k in top}
+        merged = {k: v for k, v in base.items()
+                  if attr_of.get(str(k), str(k)) not in replaced}
+        merged.update(top)
+        return merged
+
+    layers = [dict(getattr(solver, "options", None) or {}),
+              master_default_method(esfex_config),
+              dict(getattr(mp, "solver_options", None) or {})]
+    if layers[1]:
+        # No layer sets a method: a ``choose`` above must not undo the master's
+        layers[2] = {k: v for k, v in layers[2].items()
+                     if attr_of.get(str(k), str(k)) != "solver"}
+        # The Studio does not write the Newton system: one in solver.options
+        # is the user's
+        if "hipo_system" in layers[0]:
+            del layers[1]["hipo_system"]
+    return over(over(layers[0], layers[1]), layers[2])
 
 
 def _solver_options_to_julia(options: dict, solver_name: str = "highs") -> Any:
@@ -612,21 +689,33 @@ def _py_nested_list_to_julia_vec_vec(jl: Any, nested: List[List], elem_type: str
     return outer
 
 
+# Most PWL loss segments of a line (dispatch, master and Benders), whose
+# segments are placed by error tolerance (PyPSA's ``max_segments``)
+PWL_LOSS_MAX_SEGMENTS = 20
+
+
 def _pwl_segments_from_config(dc_config) -> int:
     """Map loss_model config to Julia pwl_loss_segments integer.
 
     Returns:
-        N > 0: PWL with N segments
+        N > 0: PWL, at most N segments per line, placed by
+            ``pwl_loss_tolerance_mw`` (``_pwl_tolerance_from_config``)
         -1: legacy linear loss model
         0: lossless (no losses)
     """
     model = getattr(dc_config, 'loss_model', 'pwl')
     if model == 'pwl':
-        return int(getattr(dc_config, 'pwl_loss_segments', 3))
+        return PWL_LOSS_MAX_SEGMENTS
     elif model == 'linear':
         return -1
     else:  # "none"
         return 0
+
+
+def _pwl_tolerance_from_config(dc_config) -> float:
+    """Error tolerance (MW) of the PWL loss segments of the dispatch, the
+    master and Benders (``pwl_loss_tolerance_mw``, 0.01 by default)."""
+    return float(getattr(dc_config, 'pwl_loss_tolerance_mw', 0.01))
 
 
 def _build_gen_q_limits(sys) -> "Any":
@@ -698,17 +787,6 @@ def _build_reserve_requirement_dict(reserve_list) -> "Any":
     if not pairs:
         return jl.seval("Dict{Int64, Float64}()")
     return jl.seval(f"Dict{{Int64, Float64}}({', '.join(pairs)})")
-
-
-def _pwl_segments_from_config_master(dc_config) -> int:
-    """Map loss_model config to Julia transmission_loss_segments for master problem."""
-    model = getattr(dc_config, 'loss_model', 'pwl')
-    if model == 'pwl':
-        return int(getattr(dc_config, 'pwl_loss_segments_master', 2))
-    elif model == 'linear':
-        return -1
-    else:  # "none"
-        return 0
 
 
 # Per-bus fields of a virtual unit that hold capacity: summed when buses merge
@@ -794,7 +872,6 @@ def _add_unattached_load_shed(result: Dict[str, Any], demand, nodes, jl_input,
     """
     if not nodes or demand is None:
         return
-    from esfex.bridge.converters import COST_UNSCALE
     dem = np.asarray(demand, dtype=float)               # [step, node]
     n_steps, n_nodes = dem.shape
     unserved = np.zeros((n_nodes, n_steps))
@@ -807,7 +884,7 @@ def _add_unattached_load_shed(result: Dict[str, Any], demand, nodes, jl_input,
     energy = float(unserved[:, :kept].sum()) * tres
     if energy <= 0:
         return
-    cost = energy * float(jl_input.loss_of_load_penalty) * COST_UNSCALE
+    cost = energy * float(jl_input.loss_of_load_penalty)
     result["load_shed_total"] = float(result.get("load_shed_total", 0.0)) + energy
     result["objective"] = float(result.get("objective", 0.0)) + cost
     cbd = result.get("cost_breakdown")
@@ -1029,6 +1106,79 @@ def _resolve_element_bus_mapping(
 _FREE_EXTENSION_WARNED: set = set()
 
 
+def life_extension_allowed(sys) -> tuple[list[bool], list[bool]]:
+    """Whether the master may keep each existing unit past its lifetime.
+
+    A unit's own ``life_extension`` decides; where it is not set, the
+    system's (off by default). A unit that may not be extended retires at
+    its ``life_time`` and has no life-extension variable in the master.
+
+    Returns:
+        ``(generators, batteries)``: one flag per unit, in config order.
+    """
+    default = bool(getattr(sys, "life_extension", False))
+
+    def _flags(units):
+        own = (getattr(u, "life_extension", None) for u in (units or {}).values())
+        return [default if flag is None else bool(flag) for flag in own]
+
+    return (_flags(getattr(sys, "generators", None)),
+            _flags(getattr(sys, "batteries", None)))
+
+
+def life_extension_summary(sys, num_years: int) -> dict:
+    """Existing capacity that reaches its lifetime within the master's horizon.
+
+    A unit counts where it has capacity at a node and its age there
+    (``initial_age`` + year − 1) reaches its ``life_time`` in one of the
+    *num_years* years: as ``extendable`` if the master may keep it
+    (``life_extension_allowed``), else as ``retiring``.
+
+    Returns:
+        ``{"extendable": {"units", "mw"}, "retiring": {"units", "mw",
+        "mw_first_year"}}``: units counted once each, MW as rated
+        (generators) or of discharge power (batteries); ``mw_first_year`` is
+        the part already past its lifetime in the first year.
+    """
+    out = {"extendable": {"units": 0, "mw": 0.0},
+           "retiring": {"units": 0, "mw": 0.0, "mw_first_year": 0.0}}
+
+    def _at(values, n):
+        values = list(values or [0])
+        return values[n] if n < len(values) else values[-1]
+
+    kinds = ((getattr(sys, "generators", None) or {}, "rated_power"),
+             (getattr(sys, "batteries", None) or {}, "MaxDischargePower"))
+    for (units, power_field), flags in zip(kinds, life_extension_allowed(sys)):
+        for unit, extendable in zip(units.values(), flags):
+            reached = first_year = 0.0
+            for n, power in enumerate(getattr(unit, power_field, None) or []):
+                age, life = _at(unit.initial_age, n), _at(unit.life_time, n)
+                if power > 0 and age + num_years - 1 >= life:
+                    reached += float(power)
+                    if age >= life:
+                        first_year += float(power)
+            if reached <= 0:
+                continue
+            group = out["extendable" if extendable else "retiring"]
+            group["units"] += 1
+            group["mw"] += reached
+            if not extendable:
+                group["mw_first_year"] += first_year
+    return out
+
+
+def master_converter_index(converters) -> List[int]:
+    """Index of each converter the master models: those whose two ends are
+    two buses of its network (``converter_ends``). On a master with one bus
+    per node a converter with both ends in one node, as the AC and DC buses
+    of an HVDC terminal, joins nothing: it is left out, as are the lines and
+    transformers inside a node, and as PyPSA's clustering drops a link whose
+    two buses fall in one cluster. The dispatch keeps it on its buses."""
+    return [k for k, c in enumerate(converters or [])
+            if converter_ends(c)[0] != converter_ends(c)[1]]
+
+
 def life_extension_invest_costs(sys) -> tuple[dict, dict]:
     """Investment costs that price the life extension of existing units.
 
@@ -1045,7 +1195,8 @@ def life_extension_invest_costs(sys) -> tuple[dict, dict]:
     candidate comes from the unit's own system, whose costs sit at the
     unit's own nodes. Without a candidate, or where the candidate's cost is 0
     at a node the unit occupies, the extension stays free and a warning is
-    logged once per unit.
+    logged once per unit. Units whose life may not be extended
+    (``life_extension_allowed``) are left as they are.
 
     Returns:
         ``(gen_costs, bat_costs)``: per-node ``invest_cost`` lists for the
@@ -1099,9 +1250,14 @@ def life_extension_invest_costs(sys) -> tuple[dict, dict]:
     def _still_free(costs, rated):
         return [n for n, p in enumerate(rated) if p > 0 and (n >= len(costs) or costs[n] <= 0)]
 
+    gen_extendable, bat_extendable = life_extension_allowed(sys)
+
     gen_costs: dict = {}
     techs = getattr(sys, "technologies", None) or {}
-    for key, gen in (getattr(sys, "generators", None) or {}).items():
+    for extendable, (key, gen) in zip(gen_extendable,
+                                      (getattr(sys, "generators", None) or {}).items()):
+        if not extendable:
+            continue
         # Only the nodes where the unit has capacity: elsewhere its 0 cost
         # prices nothing
         if not _still_free(gen.invest_cost, gen.rated_power):
@@ -1125,7 +1281,10 @@ def life_extension_invest_costs(sys) -> tuple[dict, dict]:
 
     bat_costs: dict = {}
     btechs = getattr(sys, "battery_technologies", None) or {}
-    for key, bat in (getattr(sys, "batteries", None) or {}).items():
+    for extendable, (key, bat) in zip(bat_extendable,
+                                      (getattr(sys, "batteries", None) or {}).items()):
+        if not extendable:
+            continue
         if not _still_free(bat.invest_cost, bat.rated_power):
             continue
         candidates, prefix = _own_system(key, bat, btechs)
@@ -1322,6 +1481,7 @@ class PowerSystemAdapter:
         self.rooftop_generation = kwargs.get('rooftop_generation', None)  # (hours × nodes) or None
         # Year-specific RE target (development mode only). target_re_penetration
         # is a planning target: without a year's value the dispatch applies none.
+        # A list holds one target per system of a merged multi-system run.
         self.re_penetration_target_override = kwargs.get('re_penetration_target', None)
         self.boundary_conditions = kwargs.get('boundary_conditions', {}) or {}
         self.kwargs = kwargs
@@ -1352,8 +1512,13 @@ class PowerSystemAdapter:
         ``start_hour`` counts from the start of the model year. The profile is
         indexed by horizon hour (year index × 8760 + hour), wrapping around
         when it is shorter, as in the master problem: a multi-year profile
-        gives each year its own block, a one-year profile repeats.
+        gives each year its own block, a one-year profile repeats. A profile
+        with one column for every node comes back as one (``columnwise``).
         """
+        return columnwise(cached, lambda p: self._window_rows(p, resolution_hours))
+
+    def _window_rows(self, cached: np.ndarray, resolution_hours: int) -> np.ndarray:
+        """The rows of this window of ``cached`` (see :meth:`_slice_availability`)."""
         start = absolute_start_hour(self.year, self.base_year, self.start_hour) % max(len(cached), 1)
         if resolution_hours > 1 and len(cached) > self.hours:
             resampled = aggregate_to_resolution(cached, target_hours=resolution_hours)
@@ -1989,8 +2154,8 @@ class PowerSystemAdapter:
                 target_soc,
                 py_to_julia_matrix(ev_config_data['availability_profile']),
                 py_to_julia_matrix(ev_config_data['driving_consumption_profile']),
-                scale_cost(float(ev_config_data.get('v2g_compensation', 0.0))),
-                scale_cost(float(ev_config_data.get('loss_penalty', sys.penalties.ev_loss))),
+                float(ev_config_data.get('v2g_compensation', 0.0)),
+                float(ev_config_data.get('loss_penalty', sys.penalties.ev_loss)),
                 py_to_julia_vector(initial_soc),
             )
 
@@ -2015,11 +2180,11 @@ class PowerSystemAdapter:
                 float(e.energy_per_kg_h2),
                 py_to_julia_vector(_elz(e.ramp_up)),
                 py_to_julia_vector(_elz(e.ramp_down)),
-                py_to_julia_vector(_elz(scale_cost_list(e.invest_cost))),
+                py_to_julia_vector(_elz(e.invest_cost)),
                 py_to_julia_vector(_elz(e.invest_max_power, "capacity")),
-                py_to_julia_vector(_elz(scale_cost_list(e.fixed_cost))),
-                py_to_julia_vector(_elz(scale_cost_list(e.variable_cost))),
-                scale_cost(float(e.water_cost)),
+                py_to_julia_vector(_elz(e.fixed_cost)),
+                py_to_julia_vector(_elz(e.variable_cost)),
+                float(e.water_cost),
                 py_to_julia_vector(_elz(e.life_time)),
             )
             jl.seval("push!")(jl_electrolyzers, jl_elz)
@@ -2065,6 +2230,12 @@ class PowerSystemAdapter:
             _to_model_buses(self.boundary_conditions.get('gen_output_prev')))
         jl_reservoir_level = _np2d_to_jl_gen_bus_dict(
             _to_model_buses(self.boundary_conditions.get('reservoir_level')))
+        # Level the year's mid-term schedule has at the end of this window
+        # (unit × bus, MWh-eq): a soft minimum. Absent: no schedule, the
+        # reservoirs are cyclic within the window.
+        _res_end_min = self.boundary_conditions.get('reservoir_level_end_min')
+        jl_reservoir_end_min = (jl.nothing if _res_end_min is None else
+                                _np2d_to_jl_gen_bus_dict(_to_model_buses(_res_end_min)))
         # Battery SOC carried from the previous window (battery × bus, MWh),
         # in Julia battery order (existing then virtual, as pushed above).
         jl_battery_soc_prev = _np2d_to_jl_gen_bus_dict(
@@ -2127,6 +2298,12 @@ class PowerSystemAdapter:
                     jl.seval("setindex!")(_jl_m, py_to_julia_vector(_fac), str(_id))
                 jl.seval("setindex!")(jl_outage_masks, _jl_m, _cat)
 
+        # The year's RE target: one for the network (a number), or one per
+        # system of a merged multi-system run (a list, in the systems' order)
+        _re_target = self.re_penetration_target_override
+        system_re_targets = ([float(x) for x in _re_target]
+                             if isinstance(_re_target, (list, tuple, np.ndarray)) else [])
+
         # Create input struct using keyword constructor
         jl_input = ESFEX.PowerSystemInput(
             name=sys.name,
@@ -2138,12 +2315,14 @@ class PowerSystemAdapter:
             demand=py_to_julia_matrix(self.demand),
             sectoral_demand=jl_sectoral,
             temporal=jl_temporal,
-            loss_of_load_penalty=scale_cost(float(sys.penalties.loss_of_load)),
-            loss_of_reserve_static=scale_cost(float(sys.penalties.loss_of_reserve_static)),
-            loss_of_reserve_dynamic=scale_cost(float(sys.penalties.loss_of_reserve_dynamic)),
-            co2_cost=scale_cost(float(sys.penalties.co2_cost)),
-            curtailment_cost=scale_cost(float(getattr(sys.penalties, 'curtailment_cost', 20.0))),
-            re_penetration_target=float(self.re_penetration_target_override or 0.0),
+            loss_of_load_penalty=float(sys.penalties.loss_of_load),
+            loss_of_reserve_static=float(sys.penalties.loss_of_reserve_static),
+            loss_of_reserve_dynamic=float(sys.penalties.loss_of_reserve_dynamic),
+            co2_cost=float(sys.penalties.co2_cost),
+            curtailment_cost=float(getattr(sys.penalties, 'curtailment_cost', 20.0)),
+            re_penetration_target=(0.0 if system_re_targets
+                                   else float(self.re_penetration_target_override or 0.0)),
+            re_penetration_targets=py_to_julia_vector(system_re_targets),
             co2_budget=float(sys.co2_budget.annual_budget) if sys.co2_budget.enabled else float("inf"),
             inertia_limit=float(sys.inertia_limit_threshold),
             mode=self.mode,
@@ -2160,7 +2339,7 @@ class PowerSystemAdapter:
             sectoral_criticality=jl_sectoral_criticality,
             sectoral_delay_tolerance=jl_shift_delay,
             sectoral_flexibility_ratio=jl_shift_ratio,
-            loss_of_inertia_penalty=scale_cost(float(sys.penalties.loss_of_inertia)),
+            loss_of_inertia_penalty=float(sys.penalties.loss_of_inertia),
             n1_security_enabled=n1_enabled,
             n1_transmission_enabled=n1.transmission_enabled,
             n1_generation_enabled=n1.generation_enabled,
@@ -2175,18 +2354,18 @@ class PowerSystemAdapter:
             generator_initial_status=jl_gen_status_init,
             generator_output_prev=jl_gen_output_prev,
             reservoir_level_prev=jl_reservoir_level,
+            reservoir_level_end_min=jl_reservoir_end_min,
             battery_soc_prev=jl_battery_soc_prev,
             battery_discharge_prev=jl_battery_discharge_prev,
             battery_charge_prev=jl_battery_charge_prev,
             # Penalty coefficients from config (B4)
-            fre_penetration_penalty=scale_cost(float(getattr(sys.penalties, 'fre_penetration_loss', 100.0))),
-            transfer_margin_penalty=scale_cost(float(getattr(sys.penalties, 'transfer_margin', 0.0))),
-            rooftop_curtailment_penalty=scale_cost(float(getattr(sys.penalties, 'rooftop_curtailment', 5.0))),
-            co2_budget_violation_penalty=scale_cost(float(getattr(sys.penalties, 'co2_budget_violation', 500.0))),
+            fre_penetration_penalty=float(getattr(sys.penalties, 'fre_penetration_loss', 100.0)),
+            rooftop_curtailment_penalty=float(getattr(sys.penalties, 'rooftop_curtailment', 5.0)),
+            co2_budget_violation_penalty=float(getattr(sys.penalties, 'co2_budget_violation', 500.0)),
             # Demand constraints — load shedding bounded to fraction of demand
             # Electricity price for time-varying V2G compensation and flex demand benefit
             electricity_price=py_to_julia_vector(
-                [p * COST_SCALE for p in self.kwargs.get('electricity_price', [])[:self.hours]]
+                list(self.kwargs.get('electricity_price', [])[:self.hours])
                 if self.kwargs.get('electricity_price') else []
             ),
             # Configurable parameters (previously hardcoded)
@@ -2206,11 +2385,11 @@ class PowerSystemAdapter:
             reserve_dynamic_requirement=_build_reserve_requirement_dict(
                 list(getattr(sys.nodes, 'reserve_dynamic', []) or [])
             ),
-            soc_violation_penalty=scale_cost(float(getattr(sys.penalties, 'soc_violation', 1e6))),
-            demand_shift_cost_rate=scale_cost(float(getattr(sys, 'demand_shift_cost_rate', 0.1))),
+            demand_shift_cost_rate=float(getattr(sys, 'demand_shift_cost_rate', 0.1)),
             dynamic_reserve_contribution=float(getattr(sys, 'dynamic_reserve_contribution', 0.5)),
             # PWL transmission loss model
             pwl_loss_segments=_pwl_segments_from_config(sys.dc_power_flow),
+            pwl_loss_tolerance_mw=_pwl_tolerance_from_config(sys.dc_power_flow),
             # Rooftop solar generation (hours × nodes matrix, or nothing)
             rooftop_generation=py_to_julia_matrix(self.rooftop_generation) if self.rooftop_generation is not None else jl.seval("nothing"),
             # Bidding/offer curves (PWL cost decomposition)
@@ -2223,7 +2402,7 @@ class PowerSystemAdapter:
             acopf_v_max=float(getattr(sys.ac_power_flow, 'voltage_max_pu', 1.10)),
             acopf_default_power_factor=float(getattr(sys.ac_power_flow, 'default_power_factor', 0.85)),
             acopf_load_power_factor=float(getattr(sys.ac_power_flow, 'load_power_factor', 0.9)),
-            acopf_q_slack_penalty=scale_cost(float(getattr(sys.ac_power_flow, 'q_slack_penalty', 100.0))),
+            acopf_q_slack_penalty=float(getattr(sys.ac_power_flow, 'q_slack_penalty', 100.0)),
             acopf_min_reactance_pu=float(getattr(sys.ac_power_flow, 'min_reactance_pu', 0.01)),
             acopf_tap_ratio_min=float(getattr(sys.ac_power_flow, 'tap_ratio_min', 0.5)),
             acopf_tap_ratio_max=float(getattr(sys.ac_power_flow, 'tap_ratio_max', 2.0)),
@@ -2251,7 +2430,7 @@ class PowerSystemAdapter:
                 str(b.system),
                 py_to_julia_int_vector(nodes),
                 float(b.annual_budget) if b.enabled else float("inf"),
-                scale_cost(float(b.violation_penalty)),
+                float(b.violation_penalty),
             ))
         return groups
 
@@ -2267,11 +2446,8 @@ class PowerSystemAdapter:
         if self._jl_model is None:
             raise RuntimeError("Model not built. Call build_model() first.")
 
-        jl.seval("global _ps_model_export")
-        jl._ps_model_export = self._jl_model
-
         jl.seval("using JuMP")
-        jl.seval(f'write_to_file(_ps_model_export, "{filepath.replace(chr(92), "/")}")')
+        jl.seval("write_to_file")(self._jl_model, filepath.replace(chr(92), "/"))
 
         logger.debug(f"PowerSystem LP exported to: {filepath}")
 
@@ -2290,15 +2466,11 @@ class PowerSystemAdapter:
 
         logger.debug("Solving Julia model...")
 
-        # Store model in Julia Main namespace for direct optimization
-        jl.seval("global _ps_model")
-        jl._ps_model = self._jl_model
-
-        # Solve as the master is solved: a Gurobi solve that ends
-        # NUMERICAL_ERROR or SUBOPTIMAL is solved once more with the
-        # homogeneous barrier, and a loss-repair round still short of optimal
-        # is undone (ESFEX.optimize_dispatch!). No fallback to another
-        # solver or method.
+        # Solve as the master is solved: a solve that ends NUMERICAL_ERROR,
+        # SUBOPTIMAL or OTHER_ERROR is solved once more with the solver's
+        # dispatch retry parameters (Gurobi's homogeneous barrier, HiGHS's
+        # dual simplex), and a loss-repair round still short of optimal is
+        # undone (ESFEX.optimize_dispatch!). No fallback to another solver.
         jl.seval("using JuMP")
         t0 = _time.perf_counter()
         jl.seval("(m, label) -> ESFEX.optimize_dispatch!(m; label = label)")(
@@ -2322,7 +2494,7 @@ class PowerSystemAdapter:
                     self._jl_model, self._jl_input))
                 logger.info(
                     f"⏱ N-1 security cost re-solve: {_time.perf_counter() - t0:.2f}s "
-                    f"(cost={cost:.6g} M$)")
+                    f"(cost=${cost:,.0f})")
             except Exception as exc:
                 logger.warning(f"N-1 security cost skipped due to bridge error: {exc}")
 
@@ -2369,11 +2541,12 @@ class PowerSystemAdapter:
                     and self.run_mode in n1.apply_to_modes)
 
     def _window_label(self) -> str:
-        """This dispatch window in log messages: its number (when the runner
-        gives one), year and first hour."""
+        """This dispatch window in log messages: its number counted from 1,
+        as the runner's progress shows it (when the runner gives its index,
+        ``window``, counted from 0), year and first hour."""
         window = self.kwargs.get("window")
         where = f"{self.year}, from hour {self.start_hour}"
-        return (f"Dispatch window {window} ({where})" if window is not None
+        return (f"Dispatch window {window + 1} ({where})" if window is not None
                 else f"Dispatch ({where})")
 
     def _map_termination_status(self, jl) -> int:
@@ -2394,7 +2567,8 @@ class PowerSystemAdapter:
         mistaken for a proven optimum; loosen ``solver.gap`` or raise
         ``solver.time_limit`` to close it. INFEASIBLE / UNBOUNDED stay failures.
         """
-        status = jl.seval("termination_status(_ps_model)")
+        model = self._jl_model
+        status = jl.seval("termination_status")(model)
         status_str = str(status)
         logger.info(f"Solve completed with status: {status_str}")
 
@@ -2403,17 +2577,17 @@ class PowerSystemAdapter:
         elif "DUAL_INFEASIBLE" in status_str or "UNBOUNDED" in status_str:
             return -2
         elif "INFEASIBLE" in status_str:
-            self._dump_iis_if_requested(jl, "_ps_model")
+            self._dump_iis_if_requested(jl, model)
             return -1
 
         try:
-            primal_status = str(jl.seval("primal_status(_ps_model)"))
+            primal_status = str(jl.seval("primal_status")(model))
         except Exception:
             primal_status = "NO_SOLUTION"
         if ("LOCALLY_SOLVED" in status_str
                 and primal_status.split(".")[-1] == "FEASIBLE_POINT"):
             try:
-                local_solver = str(jl.seval("solver_name(_ps_model)")) == "Ipopt"
+                local_solver = str(jl.seval("solver_name")(model)) == "Ipopt"
             except Exception:
                 local_solver = False
             if not local_solver:
@@ -2426,14 +2600,14 @@ class PowerSystemAdapter:
 
         # Accept a feasible incumbent found before a resource limit was hit.
         if _accept_limit_incumbent(
-            jl, "_ps_model", status_str, primal_status, "The dispatch solver",
+            jl, model, status_str, primal_status, "The dispatch solver",
             "loosen solver.gap or raise solver.time_limit to close the gap.",
         ):
             return 1
 
         # Diagnose anything else as a failure (no fallback, no acceptance)
         try:
-            dual_status = str(jl.seval("dual_status(_ps_model)"))
+            dual_status = str(jl.seval("dual_status")(model))
             logger.error(
                 f"Solver failed with non-optimal termination: {status_str}, "
                 f"primal={primal_status}, dual={dual_status}"
@@ -2442,7 +2616,7 @@ class PowerSystemAdapter:
             pass
         return 0
 
-    def _dump_iis_if_requested(self, jl, model_var: str) -> None:
+    def _dump_iis_if_requested(self, jl, model) -> None:
         """Compute Gurobi IIS for an infeasible JuMP model and log constraints.
 
         Triggered when env ``ESFEX_DUMP_IIS=1`` is set. Only runs once per
@@ -2460,32 +2634,31 @@ class PowerSystemAdapter:
             out_dir = os.environ.get("ESFEX_IIS_DIR", "/tmp")
             os.makedirs(out_dir, exist_ok=True)
             lp_path = os.path.join(out_dir, f"esfex_infeasible_{ts}.lp")
-            jl.seval(f'write_to_file({model_var}, "{lp_path}")')
+            jl.seval("write_to_file")(model, lp_path)
             logger.error(f"Infeasible LP written to: {lp_path}")
-            jl.seval(f"compute_conflict!({model_var})")
-            jl.seval(f"""
-                _conf_cons = String[]
-                for (F, S) in list_of_constraint_types({model_var})
-                    for c in all_constraints({model_var}, F, S)
-                        st = MOI.get({model_var}, MOI.ConstraintConflictStatus(), c)
-                        if st == MOI.IN_CONFLICT
-                            push!(_conf_cons, JuMP.name(c))
+            jl.seval("compute_conflict!")(model)
+            conflict = [str(nm) for nm in jl.seval("""
+                m -> begin
+                    found = String[]
+                    for (F, S) in list_of_constraint_types(m)
+                        for c in all_constraints(m, F, S)
+                            st = MOI.get(m, MOI.ConstraintConflictStatus(), c)
+                            st == MOI.IN_CONFLICT && push!(found, JuMP.name(c))
                         end
                     end
+                    found
                 end
-            """)
-            n_conf = int(jl.seval("length(_conf_cons)"))
+            """)(model)]
+            n_conf = len(conflict)
             logger.error(f"IIS contains {n_conf} constraints in conflict")
             if n_conf > 0:
-                limit = min(n_conf, 80)
-                names = jl.seval(f"_conf_cons[1:{limit}]")
                 logger.error("Sample IIS constraints:")
-                for nm in names:
+                for nm in conflict[:80]:
                     logger.error(f"  IIS: {nm}")
                 iis_path = os.path.join(out_dir, f"esfex_iis_{ts}.txt")
                 with open(iis_path, "w") as fh:
-                    for nm in jl.seval("_conf_cons"):
-                        fh.write(str(nm) + "\n")
+                    for nm in conflict:
+                        fh.write(nm + "\n")
                 logger.error(f"Full IIS constraint list written to: {iis_path}")
             self.__class__._iis_already_dumped = True
         except Exception as e:
@@ -2516,7 +2689,7 @@ class PowerSystemAdapter:
         if self._jl_model is None:
             raise RuntimeError("Model not built. Call build_model() first.")
         get_julia().seval("(m, b, c) -> ESFEX.add_operating_budget!(m, b; committed = c)")(
-            self._jl_model, scale_cost(float(budget)),
+            self._jl_model, float(budget),
             self._committed_steps(keep_steps, primary_energy))
 
     def get_solution_values(self, keep_steps: Optional[int] = None,
@@ -2559,31 +2732,21 @@ class PowerSystemAdapter:
         # on a copied model (see ``solve``). In UC runs ``energy_prices``
         # from ``extract_solution`` is all zeros because the MIP has no
         # duals; the copy-based LP solve gave us a meaningful matrix.
-        #
-        # UNIT CONVERSION: ``recover_uc_duals_via_copy`` returns raw duals
-        # in M$/MWh (Julia's internal scale; see types.jl:11). The LP
-        # path of ``extract_solution`` returns the same scale, and the
-        # ``convert_power_system_result`` step above already multiplied
-        # ``result["energy_prices"]`` by ``COST_UNSCALE = 1e6`` so it
-        # lands in real USD/MWh. To keep the override consistent with
-        # the rest of the pipeline (HDF5 export expects USD/MWh), we
-        # apply the same unscale here. Without this, prices were
-        # written as ~0.05 (the M$/MWh value) instead of ~50 USD/MWh.
+        # Both are duals of the balance rows, in $/MWh.
         recovered_prices = getattr(self, "_recovered_prices", None)
         if recovered_prices is not None:
             import numpy as _np
-            from esfex.bridge.converters import COST_UNSCALE
-            recovered_unscaled = _np.asarray(recovered_prices) * COST_UNSCALE
+            recovered = _np.asarray(recovered_prices)
             expected = result.get("energy_prices")
             if expected is None:
-                result["energy_prices"] = recovered_unscaled
-            elif _np.asarray(expected).shape == recovered_unscaled.shape:
-                result["energy_prices"] = recovered_unscaled
+                result["energy_prices"] = recovered
+            elif _np.asarray(expected).shape == recovered.shape:
+                result["energy_prices"] = recovered
             else:
                 logger.warning(
                     "UC recovered prices shape %s does not match "
                     "expected %s — keeping the zero matrix from MIP",
-                    recovered_unscaled.shape, _np.asarray(expected).shape,
+                    recovered.shape, _np.asarray(expected).shape,
                 )
 
         _add_unattached_load_shed(result, self.demand,
@@ -2610,14 +2773,13 @@ class PowerSystemAdapter:
         return result
 
     def get_objective_value(self) -> float:
-        """Get the objective function value (unscaled from M$ back to $)."""
+        """Get the objective function value, in $."""
         jl = get_julia()
 
         if self._jl_model is None:
             return float("nan")
 
-        jl._ps_model = self._jl_model
-        return float(jl.seval("objective_value(_ps_model)")) * COST_UNSCALE
+        return float(jl.seval("objective_value")(self._jl_model))
 
 
 def _master_co2_budget_groups(sys, ESFEX):
@@ -2636,7 +2798,7 @@ def _master_co2_budget_groups(sys, ESFEX):
             str(sys.name),
             py_to_julia_int_vector(list(range(1, sys.num_nodes + 1))),
             float(budget.annual_budget),
-            scale_cost(float(getattr(sys.penalties, 'co2_budget_violation', 500.0))),
+            float(getattr(sys.penalties, 'co2_budget_violation', 500.0)),
         ))
     return groups
 
@@ -2758,7 +2920,7 @@ class MasterProblemAdapter:
         demand: np.ndarray,
         demand_growth: float = 0.0,
         discount_rate: float = 0.05,
-        max_annual_investment: float = 1e9,
+        max_annual_investment: Optional[float] = 1e9,
         budget_scope: str = "investment",
         target_re_penetration: float = 0.5,
         initial_re_penetration: float = 0.1,
@@ -2797,8 +2959,9 @@ class MasterProblemAdapter:
         # Stochastic parameters
         use_stochastic: bool = False,
         stochastic_scenarios: Optional[List[dict]] = None,
-        # Per-system node ranges for per-system RE constraints
-        # List of (name, first_bus_1indexed, num_buses, initial_re)
+        # Per-system node ranges for per-system RE constraints: (name,
+        # first_bus_1indexed, num_buses, initial_re[, target_re, min_inc,
+        # max_inc]); without the last three the system takes the arguments'
         system_node_ranges: Optional[List[tuple]] = None,
         # RE targets {(system_1idx, year_1idx): share} replacing the RE-1
         # trajectory (myopic mode: each year's target from the full horizon)
@@ -2810,6 +2973,12 @@ class MasterProblemAdapter:
         # Year the fuels block's prices are given for (the run's first
         # planning year; a myopic year's master has a later base_year)
         fuel_price_base_year: Optional[int] = None,
+        # MW each transmission corridor {(i, j): MW} (0-based master buses)
+        # gained in earlier myopic years, off its transference_invest_max
+        transfer_built: Optional[dict] = None,
+        # Investment zones: lists of nodes (0-based, of the master's network)
+        # whose candidates are decided together
+        investment_zones: Optional[list] = None,
         # Config path for resolving relative file paths (availability, inflow)
         config_path: Optional[str] = None,
         # Pre-loaded availability cache (includes zone-extended profiles)
@@ -2846,7 +3015,8 @@ class MasterProblemAdapter:
             demand_growth: Extra annual growth applied on top of each year's
                 demand (default 0: the demand array already holds every year)
             discount_rate: Discount rate for NPV
-            max_annual_investment: Maximum annual investment budget
+            max_annual_investment: Maximum annual investment budget;
+                ``None``: no budget (the master builds no budget row)
             budget_scope: "investment" (the budget caps each build year's
                 overnight investment) or "total" (that investment plus the
                 money the year spends on operation, no penalties and no
@@ -2857,13 +3027,24 @@ class MasterProblemAdapter:
             max_re_increment: Maximum annual RE penetration increment
             re_target_override: RE targets {(system, year): share}, both
                 1-based, that replace the RE-1 trajectory (myopic mode)
-            re_share_anchor: actual RE share per system the year before the
-                first modelled year, from which max_re_increment caps the
-                growth (myopic mode: the share the previous year achieved);
+            re_share_anchor: renewable generation over demand per system the
+                year before the first modelled year, from which
+                max_re_increment caps the growth (myopic mode: what the
+                previous year achieved, ``re_demand_share_by_system``);
                 None = each system's initial share
             fuel_price_base_year: year the ``fuels`` prices are given for,
                 from which ``price_growth_rate`` grows them (default
                 ``base_year``)
+            transfer_built: MW each transmission corridor ``{(i, j): MW}``
+                (0-based master buses) gained in earlier years of a myopic
+                run; the master may add at most ``transference_invest_max``
+                less it. None in perfect foresight
+            investment_zones: Investment zones, each a list of nodes
+                (0-based, of the master's network) whose candidate
+                technologies and battery technologies the master decides
+                together: one build per candidate and zone, shared among
+                the zone's nodes by their build limits. None or empty =
+                every node decides its candidates alone
             life_extension_cost_factor: Cost factor for life extension
                 (default: the system's life_extension_cost_factor)
             decommissioning_cost_factor: Cost factor for decommissioning
@@ -2956,6 +3137,10 @@ class MasterProblemAdapter:
         self.re_share_anchor = [float(a) for a in (re_share_anchor or [])]
         self.fuel_price_base_year = int(fuel_price_base_year if fuel_price_base_year is not None
                                         else base_year)
+        self.transfer_built = {(int(i), int(j)): float(v)
+                               for (i, j), v in (transfer_built or {}).items()}
+        self.investment_zones = [[int(n) for n in zone]
+                                 for zone in (investment_zones or [])]
         self.life_extension_cost_factor = life_extension_cost_factor
         self.decommissioning_cost_factor = decommissioning_cost_factor
 
@@ -3032,7 +3217,6 @@ class MasterProblemAdapter:
         self._jl_model = None
         self._jl_vars = None
         self._jl_input = None
-        self._jl_targets = None
         self._jl_scenarios = None
         # Benders state (populated only when solver_method == "benders")
         self._benders_result = None
@@ -3053,6 +3237,9 @@ class MasterProblemAdapter:
                                 if npv_horizon_end is not None and years else 0)
         self.npv_retirements: List[Dict[str, Any]] = []
         self._last_status = ""
+        # Index in the system's list of each converter the master models
+        # ("acdc" / "freq"), set by _create_input (master_converter_index)
+        self._master_converters: Dict[str, List[int]] = {}
 
         # Get solver config
         self._solver = self.esfex_config.solver if self.esfex_config else SolverConfig()
@@ -3113,12 +3300,17 @@ class MasterProblemAdapter:
                                 self.transmission_capacities.append(float(connections[i, j]))
 
     def _build_jl_system_node_ranges(self, jl: Any) -> Any:
-        """Convert system_node_ranges to Julia Vector{SystemNodeRange}."""
+        """Convert system_node_ranges to Julia Vector{SystemNodeRange}: each
+        system's buses, initial RE share and own RE policy (target of the
+        last year, least and most yearly increment), NaN (the arguments'
+        value) when a range has only the first four entries."""
         ESFEX = get_esfex_module()
         jl_ranges = jl.seval("SystemNodeRange[]")
-        for name, first_bus, num_buses, initial_re in self.system_node_ranges:
+        for rng in self.system_node_ranges:
+            name, first_bus, num_buses, initial_re = rng[:4]
+            policy = [float(v) for v in rng[4:7]] or [float("nan")] * 3
             jl.seval("push!")(jl_ranges, ESFEX.SystemNodeRange(
-                str(name), int(first_bus), int(num_buses), float(initial_re)
+                str(name), int(first_bus), int(num_buses), float(initial_re), *policy
             ))
         return jl_ranges
 
@@ -3159,7 +3351,8 @@ class MasterProblemAdapter:
                           date_start=self._date_start)
         prof = np.asarray(prof, dtype=float)
         if self._profile_start_hour and len(prof) > 0:
-            prof = np.roll(prof, -(self._profile_start_hour % len(prof)), axis=0)
+            shift = -(self._profile_start_hour % len(prof))
+            prof = columnwise(prof, lambda p: np.roll(p, shift, axis=0))
         if self.temporal_resolution_hours > 1:
             prof = aggregate_to_resolution(prof, target_hours=self.temporal_resolution_hours)
         return prof
@@ -3184,8 +3377,15 @@ class MasterProblemAdapter:
             # 1-based steps of the master's horizon; the year's first row
             first = (min(starts) - 1) // steps * steps
             years.append((first, [s - 1 - first for s in starts], list(weights)))
-        out, ratios = rescale_profile_periods(profile, years, 24 // res, steps,
-                                              self.tsam_critical_periods)
+        ratios = np.full((len(years), 1), np.nan)
+
+        def rescaled(p: np.ndarray) -> np.ndarray:
+            nonlocal ratios
+            out, ratios = rescale_profile_periods(p, years, 24 // res, steps,
+                                                  self.tsam_critical_periods)
+            return out
+
+        out = columnwise(np.asarray(profile, dtype=float), rescaled)
         if np.isfinite(ratios).any():
             logger.debug("TSAM periods of %s rescaled to the year's energy: weighted mean / "
                          "annual mean %.4f to %.4f", key, float(np.nanmin(ratios)),
@@ -3244,6 +3444,9 @@ class MasterProblemAdapter:
         # Life extension is priced at invest_cost; units without one take it
         # from their candidate technology (life_extension_invest_costs).
         ext_gen_costs, ext_bat_costs = life_extension_invest_costs(sys)
+        # The units the master may keep past their lifetime, in the order
+        # they are pushed below
+        gen_extendable, bat_extendable = life_extension_allowed(sys)
 
         # Convert generators with availability profiles
         gen_order = []  # (key, python_config) in Julia push order
@@ -3338,13 +3541,22 @@ class MasterProblemAdapter:
             all_buses_of_node=True,
         )
 
-        # Convert network (pass per-line data + transformers + buses)
+        # Convert network (pass per-line data + transformers + buses), with
+        # the converters the master models
+        convs = {kind: getattr(sys, f"{kind}_converters", None) or []
+                 for kind in ("acdc", "freq")}
+        self._master_converters = {kind: master_converter_index(c) for kind, c in convs.items()}
+        left_out = [c.name for kind, c_list in convs.items() for k, c in enumerate(c_list)
+                    if k not in self._master_converters[kind]]
+        if left_out:
+            logger.info("Master: %d converter(s) with both ends in one node left out "
+                        "(the dispatch models them): %s", len(left_out), ", ".join(left_out))
         jl_network = convert_network_config(
             sys.nodes, sys.dc_power_flow, sys.fuel_transport_distances,
             transmission_lines_geo=sys.transmission_lines_geo or None,
             transformers=sys.transformers or None,
-            acdc_converters=getattr(sys, 'acdc_converters', None) or None,
-            freq_converters=getattr(sys, 'freq_converters', None) or None,
+            acdc_converters=[convs["acdc"][k] for k in self._master_converters["acdc"]] or None,
+            freq_converters=[convs["freq"][k] for k in self._master_converters["freq"]] or None,
             buses=sys.buses or None,
             s_base_mva=system_s_base(sys),
         )
@@ -3352,12 +3564,12 @@ class MasterProblemAdapter:
         # Convert years to Julia vector
         jl_years = py_to_julia_int_vector(self.years)
 
-        # Read penalties from config (not hardcoded) — scale $ → M$
+        # Read penalties from config (not hardcoded)
         penalties = sys.penalties
-        loss_of_load_penalty = scale_cost(float(penalties.loss_of_load))  # $/MW → M$/MW
-        fre_penetration_loss_penalty = scale_cost(float(penalties.fre_penetration_loss))  # $/MWh → M$/MWh
+        loss_of_load_penalty = float(penalties.loss_of_load)  # $/MWh
+        fre_penetration_loss_penalty = float(penalties.fre_penetration_loss)  # $/MWh
         max_curtailment_ratio = float(getattr(penalties, 'max_curtailment_ratio', 0.05))  # fraction (no scaling)
-        curtailment_cost = scale_cost(float(getattr(penalties, 'curtailment_cost', 20.0)))  # $/MWh → M$/MWh
+        curtailment_cost = float(getattr(penalties, 'curtailment_cost', 20.0))  # $/MWh
 
         # Build sectoral demand for master problem (M2)
         jl_sectoral = jl.seval("Dict{String, Matrix{Float64}}()")
@@ -3395,7 +3607,9 @@ class MasterProblemAdapter:
             base_demand=py_to_julia_matrix(self.demand),
             demand_growth=self.demand_growth,
             discount_rate=self.discount_rate,
-            max_annual_investment=scale_cost(self.max_annual_investment),
+            # No budget (None): Inf, which builds no row (Julia has_budget)
+            max_annual_investment=(float("inf") if self.max_annual_investment is None
+                                   else float(self.max_annual_investment)),
             budget_total=self.budget_scope == "total",
             target_re_penetration=self.target_re_penetration,
             initial_re_penetration=self.initial_re_penetration,
@@ -3421,6 +3635,8 @@ class MasterProblemAdapter:
             tsam_period_weights=_py_nested_list_to_julia_vec_vec(jl, self.tsam_period_weights, "Float64"),
             tsam_day_period=_py_nested_list_to_julia_vec_vec(jl, self.tsam_day_period, "Int"),
             tsam_inter_period_linking=self.tsam_inter_period_linking,
+            extendable_generators=jl.seval("Vector{Bool}")(gen_extendable),
+            extendable_batteries=jl.seval("Vector{Bool}")(bat_extendable),
             life_extension_cost_factor=self.life_extension_cost_factor,
             decommissioning_cost_factor=self.decommissioning_cost_factor,
             sectoral_demand=jl_sectoral,
@@ -3428,13 +3644,15 @@ class MasterProblemAdapter:
             # Configurable parameters (previously hardcoded)
             reserve_margin=float(getattr(sys, 'reserve_margin', 1.15)),
             npv_annual_return_rate=float(getattr(sys, 'npv_annual_return_rate', 0.15)),
-            base_lcoe=scale_cost(float(getattr(sys, 'base_lcoe', 93.0))),
+            base_lcoe=float(getattr(sys, 'base_lcoe', 93.0)),
             solver_name=self._solver.name,
             threads=self._solver.threads,
             time_limit=float(self._solver.time_limit),
             gap=self._solver.gap,
             verbose=self._solver.verbose,
             solver_options=_solver_options_to_julia(self._solver_options, self._solver.name),
+            method_fallback=_solver_options_to_julia(
+                master_method_fallback(self.esfex_config), self._solver.name),
             # Reserve, inertia, CO2 parameters for operational constraints
             reserve_static_default_ratio=self.reserve_static_default_ratio,
             reserve_static_requirement=_build_reserve_requirement_dict(
@@ -3444,19 +3662,20 @@ class MasterProblemAdapter:
                 list(getattr(self.system_config.nodes, 'reserve_dynamic', []) or [])
             ),
             dynamic_reserve_contribution=self.dynamic_reserve_contribution,
-            loss_of_reserve_static=scale_cost(self.loss_of_reserve_static),
-            loss_of_reserve_dynamic=scale_cost(self.loss_of_reserve_dynamic),
+            loss_of_reserve_static=self.loss_of_reserve_static,
+            loss_of_reserve_dynamic=self.loss_of_reserve_dynamic,
             inertia_limit=self.inertia_limit,
-            loss_of_inertia_penalty=scale_cost(self.loss_of_inertia_penalty),
+            loss_of_inertia_penalty=self.loss_of_inertia_penalty,
             fuel_co2=jl.seval("Dict{String, Float64}")(self.fuel_co2) if self.fuel_co2 else jl.seval("Dict{String, Float64}()"),
-            co2_cost=scale_cost(self.co2_cost),
+            co2_cost=self.co2_cost,
             # Transmission line data for DC power flow
             transmission_lines=self._build_jl_transmission_lines(jl),
             transmission_reactances=py_to_julia_vector(self.transmission_reactances) if self.transmission_reactances else jl.seval("Float64[]"),
             transmission_capacities=py_to_julia_vector(self.transmission_capacities) if self.transmission_capacities else jl.seval("Float64[]"),
             # PWL transmission loss model
             transmission_resistances=py_to_julia_vector(self.transmission_resistances) if self.transmission_resistances else jl.seval("Float64[]"),
-            transmission_loss_segments=_pwl_segments_from_config_master(self.system_config.dc_power_flow),
+            transmission_loss_segments=_pwl_segments_from_config(self.system_config.dc_power_flow),
+            transmission_loss_tolerance_mw=_pwl_tolerance_from_config(self.system_config.dc_power_flow),
             # Bidding/offer curves (PWL cost decomposition)
             gen_cost_curves=jl_gen_cost_curves,
             bat_cost_curves=jl_bat_cost_curves,
@@ -3478,6 +3697,12 @@ class MasterProblemAdapter:
             # units burning it per year (year_master_input), as the dispatch
             fuel_price_growth=_fuel_price_growth(sys),
             fuel_price_base_year=self.fuel_price_base_year,
+            transfer_built=jl.seval(
+                "Dict{Tuple{Int,Int}, Float64}(" + ", ".join(
+                    f"({i + 1}, {j + 1}) => {v!r}"
+                    for (i, j), v in self.transfer_built.items()) + ")"),
+            investment_zones=_py_nested_list_to_julia_vec_vec(
+                jl, [[n + 1 for n in zone] for zone in self.investment_zones], "Int"),
         )
 
         return jl_input
@@ -3548,7 +3773,7 @@ class MasterProblemAdapter:
                 unsupported.append("TSAM periods (use_tsam)")
             if inv_specs:
                 unsupported.append("user investment constraints (custom_constraints)")
-            if self.budget_scope == "total":
+            if self.budget_scope == "total" and self.max_annual_investment is not None:
                 unsupported.append("an investment-and-operation budget (budget_scope: total)")
             if unsupported:
                 logger.warning(
@@ -3588,7 +3813,7 @@ class MasterProblemAdapter:
             )
             custom = _custom_constraints_to_julia(inv_specs, jl) if inv_specs else None
             (self._jl_model, self._jl_vars,
-             self._jl_targets, self._jl_scenarios) = (
+             _, self._jl_scenarios) = (
                 ESFEX.create_stochastic_master_problem(
                     jl_stochastic_input, custom_constraints=custom)
             )
@@ -3598,7 +3823,7 @@ class MasterProblemAdapter:
             )
         else:
             if inv_specs:
-                self._jl_model, self._jl_vars, self._jl_targets = (
+                self._jl_model, self._jl_vars, _ = (
                     ESFEX.create_master_problem(
                         self._jl_input,
                         use_representative_days=use_representative_days,
@@ -3606,7 +3831,7 @@ class MasterProblemAdapter:
                     )
                 )
             else:
-                self._jl_model, self._jl_vars, self._jl_targets = (
+                self._jl_model, self._jl_vars, _ = (
                     ESFEX.create_master_problem(
                         self._jl_input,
                         use_representative_days=use_representative_days,
@@ -3668,11 +3893,11 @@ class MasterProblemAdapter:
                 float(e.energy_per_kg_h2),
                 py_to_julia_vector(_elz(e.ramp_up)),
                 py_to_julia_vector(_elz(e.ramp_down)),
-                py_to_julia_vector(_elz(scale_cost_list(e.invest_cost))),
+                py_to_julia_vector(_elz(e.invest_cost)),
                 py_to_julia_vector(_elz(e.invest_max_power, "capacity")),
-                py_to_julia_vector(_elz(scale_cost_list(e.fixed_cost))),
-                py_to_julia_vector(_elz(scale_cost_list(e.variable_cost))),
-                scale_cost(float(e.water_cost)),
+                py_to_julia_vector(_elz(e.fixed_cost)),
+                py_to_julia_vector(_elz(e.variable_cost)),
+                float(e.water_cost),
                 py_to_julia_vector(_elz(e.life_time)),
             ))
             self._fuel_elz_keys.append(key)
@@ -3740,11 +3965,8 @@ class MasterProblemAdapter:
         if self._jl_model is None:
             raise RuntimeError("Model not built. Call build_model() first.")
 
-        jl.seval("global _mp_model_export")
-        jl._mp_model_export = self._jl_model
-
         jl.seval("using JuMP")
-        jl.seval(f'write_to_file(_mp_model_export, "{filepath.replace(chr(92), "/")}")')
+        jl.seval("write_to_file")(self._jl_model, filepath.replace(chr(92), "/"))
 
         logger.debug(f"MasterProblem LP exported to: {filepath}")
 
@@ -3800,7 +4022,7 @@ class MasterProblemAdapter:
         jl = get_julia()
         ESFEX = get_esfex_module()
         npvs = ESFEX.unit_npvs(result, self._jl_input,
-                               npv_threshold=scale_cost(self.npv_threshold),
+                               npv_threshold=self.npv_threshold,
                                extra_years=self.npv_extra_years)
         node_of = jl.seval("(inp, b) -> inp.network.bus_to_node[b]")
         out = []
@@ -3816,13 +4038,13 @@ class MasterProblemAdapter:
                 "kind": kind, "key": key,
                 "name": str(getattr(units[key], 'name', key)),
                 "bus": bus, "node": int(node_of(self._jl_input, bus)) - 1,
-                "npv": float(u.npv) * COST_UNSCALE,
+                "npv": float(u.npv),
                 "retire": bool(u.recommend_retirement),
             })
         return out
 
     # The solved model the NPV iteration falls back on when a re-solve fails
-    _SOLVED_STATE = ("_jl_model", "_jl_vars", "_jl_input", "_jl_targets", "_jl_scenarios",
+    _SOLVED_STATE = ("_jl_model", "_jl_vars", "_jl_input", "_jl_scenarios",
                      "_benders_result", "_benders_solution", "solver_method",
                      "_benders_use_rep_days")
 
@@ -3898,8 +4120,8 @@ class MasterProblemAdapter:
                     if bool(ESFEX.cost_grew(cost_before, cost)):
                         status = 0
                         why = (f"raises the plan's total cost to "
-                               f"${cost * COST_UNSCALE:,.0f} (the plan before: "
-                               f"${cost_before * COST_UNSCALE:,.0f})")
+                               f"${cost:,.0f} (the plan before: "
+                               f"${cost_before:,.0f})")
             if status != 1:
                 undone = self.npv_retirements[n_before:]
                 del self.npv_retirements[n_before:]
@@ -3913,7 +4135,7 @@ class MasterProblemAdapter:
         return status
 
     def _plan_cost(self) -> float:
-        """Objective (M$) of the solved master: the plan's total cost."""
+        """Objective ($) of the solved master: the plan's total cost."""
         if self.solver_method == "benders":
             return float(self._benders_solution.objective)
         return float(get_julia().seval("objective_value")(self._jl_model))
@@ -3957,26 +4179,26 @@ class MasterProblemAdapter:
 
         logger.debug("Solving MasterProblem...")
 
-        jl.seval("global _mp_model")
-        jl._mp_model = self._jl_model
-
+        # The model goes to Julia as an argument, never through a global of
+        # Main: a global kept the solved master, its solver's memory
+        # included, alive for the whole dispatch that follows
+        model = self._jl_model
         jl.seval("using JuMP")
         # Solver output from config, through MOI.Silent: every solver has it,
         # while a raw parameter name ("output_flag") is HiGHS's own and GLPK
         # rejects it
-        jl.seval("unset_silent(_mp_model)" if self._solver.verbose
-                 else "set_silent(_mp_model)")
+        jl.seval("unset_silent" if self._solver.verbose else "set_silent")(model)
         logger.debug(f"Solver verbose={self._solver.verbose}, calling optimize!...")
         # NUMERICAL_ERROR: one more solve with the solver's retry parameters
-        jl.seval("ESFEX.optimize_master!(_mp_model)")
+        jl.seval("ESFEX.optimize_master!")(model)
         self.loss_repair = loss_repair_bounds(self._jl_model)
         log_loss_repair_bounds("Master problem", self.loss_repair)
 
-        status = jl.seval("termination_status(_mp_model)")
+        status = jl.seval("termination_status")(model)
         status_str = str(status)
         self._last_status = status_str
 
-        primal_status = str(jl.seval("primal_status(_mp_model)"))
+        primal_status = str(jl.seval("primal_status")(model))
         logger.info(f"MasterProblem termination: {status_str}, primal: {primal_status}")
 
         if "INFEASIBLE" in status_str:
@@ -3987,15 +4209,15 @@ class MasterProblemAdapter:
         # A plan the solver holds when it stopped at a limit (time,
         # iterations…) is feasible: use it, as the dispatch does
         accepted = "OPTIMAL" in status_str or _accept_limit_incumbent(
-            jl, "_mp_model", status_str, primal_status, "The master problem solver",
+            jl, model, status_str, primal_status, "The master problem solver",
             "raise solver.time_limit (or loosen solver.gap) to close the gap.")
         if accepted:
-            obj_val = float(jl.seval("objective_value(_mp_model)")) * COST_UNSCALE
+            obj_val = float(jl.seval("objective_value")(model))
             logger.info(f"MasterProblem objective value: {obj_val:,.2f}")
             ESFEX = get_esfex_module()
             jl_result = None
-            # Detailed solution summary (costs in M$ internally): hundreds of
-            # lines per solve, so at debug level (the run log, or -v)
+            # Detailed solution summary: hundreds of lines per solve, so at
+            # debug level (the run log, or -v)
             try:
                 jl_result = ESFEX.extract_master_solution(
                     self._jl_model, self._jl_vars, self._jl_input)
@@ -4011,9 +4233,15 @@ class MasterProblemAdapter:
                 "barrier, crossover: off) is usually much faster than the "
                 "default method.")
         else:
+            # With no LP method in the configuration the master was solved
+            # by `HIGHS_MASTER_METHOD` and then by `HIGHS_MASTER_FALLBACK`
+            note = (" Neither HiGHS's interior point, the master's method when the "
+                    "configuration sets none, nor the simplex that follows it "
+                    "decided the problem."
+                    if master_method_fallback(self.esfex_config) else "")
             logger.error(
                 f"MasterProblem solver failed: status={status_str}, "
-                f"primal={primal_status}"
+                f"primal={primal_status}.{note}"
             )
         return 0
 
@@ -4052,6 +4280,36 @@ class MasterProblemAdapter:
             logger.warning(f"Master diagnostics skipped: {e}")
             return None
 
+    def master_operation(self) -> Optional[Dict[str, Any]]:
+        """The solved master's operation on the days it models (Julia
+        ``extract_master_operation``), per unit and node, in the layout of
+        :mod:`esfex.io.master_operation` (without dates). ``None`` under
+        Benders (its days are subproblems), before a solve or without
+        values."""
+        if self._jl_model is None or self.solver_method == "benders":
+            return None
+        from esfex.io.master_operation import operation_from_julia
+        ESFEX = get_esfex_module()
+        if not bool(ESFEX.JuMP.has_values(self._jl_model)):
+            return None
+        ops = ESFEX.extract_master_operation(self._jl_model, self._jl_input)
+        if len(ops) == 0:
+            return None
+        inp = self._jl_input
+        scenarios = ([(str(s.get("name", f"scenario_{k + 1}")), float(s.get("probability", 0.0)))
+                      for k, s in enumerate(self.stochastic_scenarios)]
+                     if self.use_stochastic else [])
+        return operation_from_julia(
+            ops,
+            generators=[str(g.name) for g in inp.generators],
+            technologies=[str(t.name) for t in inp.technologies],
+            batteries=[str(b.name) for b in inp.batteries],
+            battery_technologies=[str(b.name) for b in inp.battery_technologies],
+            years=[int(y) for y in self.years],
+            steps_per_year=HOURS_STD_YEAR // max(1, int(self.temporal_resolution_hours)),
+            scenarios=scenarios,
+        )
+
     def _solve_benders(self) -> int:
         """Solve the master problem by Benders decomposition.
 
@@ -4083,7 +4341,7 @@ class MasterProblemAdapter:
         self._last_status = status_str
         gap = float(self._benders_result.gap)
         iters = int(self._benders_result.iterations)
-        obj = float(self._benders_result.objective) * COST_UNSCALE
+        obj = float(self._benders_result.objective)
         logger.info(
             f"Benders finished: {status_str} in {iters} iteration(s), "
             f"gap={gap * 100:.4f}%, objective={obj:,.2f}"
@@ -4198,20 +4456,23 @@ class MasterProblemAdapter:
                         key = f"bat_tech_investment_capacity_{bt_py}_{n}"
                         solution[year]['bat_tech_capacity_investment'][key] = value
 
-            # Transmission investments: Julia 1-indexed → Python 0-indexed keys
+            # Transmission investments: one value per corridor, Julia
+            # 1-indexed → Python 0-indexed keys, the lower bus first
             for key, val in jl_result.transfer_investment[y_idx].items():
-                i_py = bus_of(int(key[0]) - 1)  # Convert to 0-indexed
-                j_py = bus_of(int(key[1]) - 1)
+                i_py, j_py = sorted((bus_of(int(key[0]) - 1), bus_of(int(key[1]) - 1)))
                 value = float(val)
                 if value > 1e-6:
                     trans_key = f"transfer_investment_{i_py}_{j_py}"
                     solution[year]['transfer_investment'][trans_key] = value
 
-            # Converter investments: ("acdc" | "freq", 1-indexed) → 0-indexed keys
+            # Converter investments: ("acdc" | "freq", 1-indexed in the
+            # master's list) → 0-indexed keys in the system's list
             for key, val in jl_result.converter_investment[y_idx].items():
                 value = float(val)
                 if value > 1e-6:
-                    conv_key = f"converter_investment_{key[0]}_{int(key[1]) - 1}"
+                    kind, c = str(key[0]), int(key[1]) - 1
+                    index = self._master_converters.get(kind)
+                    conv_key = f"converter_investment_{kind}_{index[c] if index else c}"
                     solution[year]['converter_investment'][conv_key] = value
 
             # Reservoir capacity built (MWh) per generator and location
@@ -4324,24 +4585,29 @@ class MasterProblemAdapter:
             # Legacy-compatible solution keyed by year
             'solution': solution,
             'fuel_investment': fuel_investment,
-            # Metadata (unscale M$ → $)
+            # Metadata
             'status': str(jl_result.status),
-            'objective': float(jl_result.objective) * COST_UNSCALE,
+            'objective': float(jl_result.objective),
             'solve_time': float(jl_result.solve_time),
             # Overnight cost of each year's builds (what the budget limits)
-            'total_investment_by_year': np.array(jl_result.total_investment_by_year) * COST_UNSCALE,
+            'total_investment_by_year': np.array(jl_result.total_investment_by_year),
             # Investment annuities paid each year (what the objective charges)
             'annuity_cost_by_year': np.array(getattr(jl_result, 'annuity_cost_by_year', []),
-                                             dtype=float) * COST_UNSCALE,
+                                             dtype=float),
             # The annuity streams behind them: (build year index 1-based,
             # life in years, annuity $ per year)
             'annuity_streams': [
-                (int(y), float(life), float(a) * COST_UNSCALE)
+                (int(y), float(life), float(a))
                 for (y, life, a) in getattr(jl_result, 'annuity_streams', [])],
-            'total_operational_by_year': np.array(jl_result.total_operational_cost_by_year) * COST_UNSCALE,
+            'total_operational_by_year': np.array(jl_result.total_operational_cost_by_year),
             're_penetration_by_year': np.array(jl_result.re_penetration_by_year),
             're_penetration_by_system': {
                 str(k): list(v) for k, v in dict(jl_result.re_penetration_by_system).items()
+            },
+            # Renewable generation over demand, the growth cap's base
+            're_demand_share_by_system': {
+                str(k): list(v) for k, v in
+                dict(getattr(jl_result, 're_demand_share_by_system', {})).items()
             },
             # Structured format (1-indexed, for detailed analysis)
             'tech_investment': tech_investment,
@@ -4427,10 +4693,11 @@ class MasterProblemAdapter:
 
     def get_retirement_decisions(self) -> Dict[str, Any]:
         """
-        Get retirement and life extension decisions.
+        Get the life extension decisions of existing generators and batteries.
 
         Returns:
-            Dictionary with life extension decisions by year (1-indexed year keys)
+            Dictionary with 'gen_life_extension' and 'bat_life_extension', each
+            by year (1-indexed year keys)
         """
         result = self.get_solution_values()
         return {
@@ -4479,9 +4746,13 @@ class MasterProblemAdapter:
             year: Actual year (e.g., 2025, 2026, ...)
 
         Returns:
-            Dictionary with cumulative capacities:
+            Dictionary with cumulative capacities (empty for a year outside the
+            horizon):
             - 'gen': {gen_idx (1-indexed): np.array per node}
             - 'bat': {bat_idx (1-indexed): np.array per node}
+            - 'tech': {tech_idx (1-indexed): np.array per node}
+            - 'bat_tech_power': {bat_tech_idx (1-indexed): np.array per node}
+            - 'bat_tech_capacity': {bat_tech_idx (1-indexed): np.array per node}
         """
         result = self.get_solution_values()
 
@@ -4503,21 +4774,13 @@ class MasterProblemAdapter:
         }
 
     def get_objective_value(self) -> float:
-        """Get the objective function value (NPV of total costs, unscaled M$ -> $)."""
+        """Get the objective function value (NPV of total costs, $)."""
         jl = get_julia()
 
         if self._jl_model is None:
             return float("nan")
 
-        jl._mp_model = self._jl_model
-        return float(jl.seval("objective_value(_mp_model)")) * COST_UNSCALE
-
-    def get_re_targets(self) -> Dict[int, float]:
-        """Get RE penetration targets by year index."""
-        if self._jl_targets is None:
-            return {}
-
-        return {int(k): float(v) for k, v in self._jl_targets.items()}
+        return float(jl.seval("objective_value")(self._jl_model))
 
     def export_solution(self, filepath: str) -> None:
         """
@@ -4752,7 +5015,7 @@ class MGAAdapter:
 
             alt_dict['alternative_id'] = k
             alt_dict['is_optimal'] = (k == 0)
-            alt_dict['cost'] = float(jl_result.alternative_costs[k]) * COST_UNSCALE
+            alt_dict['cost'] = float(jl_result.alternative_costs[k])
 
             if k > 0 and k - 1 < len(jl_result.diversity_objectives):
                 alt_dict['diversity_objective'] = float(
@@ -4780,7 +5043,7 @@ class MGAAdapter:
             'method': self._method,
             'num_alternatives': num_alts,
             'slack_fraction': float(jl_result.slack_fraction),
-            'optimal_cost': float(jl_result.optimal_cost) * COST_UNSCALE,
+            'optimal_cost': float(jl_result.optimal_cost),
             'alternatives': alternatives,
         }
 
@@ -4839,11 +5102,11 @@ class ElectrolyzerAdapter:
             float(cfg.get('energy_per_kg_h2', 50.0)),  # kWh/kg H2
             to_vector(cfg.get('ramp_up', [1.0] * n)),
             to_vector(cfg.get('ramp_down', [1.0] * n)),
-            py_to_julia_vector(scale_cost_list(cfg.get('invest_cost', [0.0] * n))),
+            py_to_julia_vector(cfg.get('invest_cost', [0.0] * n)),
             to_vector(cfg.get('invest_max_power', [0.0] * n)),
-            py_to_julia_vector(scale_cost_list(cfg.get('fixed_cost', [0.0] * n))),
-            py_to_julia_vector(scale_cost_list(cfg.get('variable_cost', [0.0] * n))),
-            scale_cost(float(cfg.get('water_cost', 0.0))),
+            py_to_julia_vector(cfg.get('fixed_cost', [0.0] * n)),
+            py_to_julia_vector(cfg.get('variable_cost', [0.0] * n)),
+            float(cfg.get('water_cost', 0.0)),
             to_vector(cfg.get('life_time', [25.0] * n)),
         )
 
@@ -4870,19 +5133,9 @@ class ElectrolyzerAdapter:
         self._jl_config = self._create_julia_config()
 
         # Build variables
-        jl = get_julia()
-        jl._e_model = model
-        jl._e_config = self._jl_config
-        jl._e_num_nodes = self.num_nodes
-        jl._e_num_hours = self.num_hours
-        jl._e_var_prefix = self.var_prefix
-
-        self._jl_vars = jl.seval("""
-        build_electrolyzer_variables!(
-            _e_model, _e_config, _e_num_nodes, _e_num_hours;
-            var_prefix=_e_var_prefix
-        )
-        """)
+        self._jl_vars = jl.seval("build_electrolyzer_variables!")(
+            model, self._jl_config, self.num_nodes, self.num_hours,
+            var_prefix=self.var_prefix)
 
         return self._jl_vars
 
@@ -4894,17 +5147,8 @@ class ElectrolyzerAdapter:
         if self._jl_model is None or self._jl_vars is None:
             raise RuntimeError("Variables not created. Call create_variables() first.")
 
-        jl._e_model = self._jl_model
-        jl._e_vars = self._jl_vars
-        jl._e_config = self._jl_config
-        jl._e_num_nodes = self.num_nodes
-        jl._e_num_hours = self.num_hours
-
-        jl.seval("""
-        add_electrolyzer_constraints!(
-            _e_model, _e_vars, _e_config, _e_num_nodes, _e_num_hours
-        )
-        """)
+        jl.seval("add_electrolyzer_constraints!")(
+            self._jl_model, self._jl_vars, self._jl_config, self.num_nodes, self.num_hours)
 
     def get_objective_terms(self) -> Any:
         """Get objective function terms from the electrolyzer model."""
@@ -5135,11 +5379,9 @@ class PrimaryEnergyAdapter:
                         win_lo, win_hi, d_start, d_end,
                     )
 
-            # Cost fields go through scale_cost to match the M$ convention of
-            # the PowerSystem objective the PE terms get summed into.
             jl_fuel = ESFEX.FuelConfig(
                 fuel_name,
-                scale_cost(float(fuel_def.get('price_base', 0.0))),
+                float(fuel_def.get('price_base', 0.0)),
                 float(fuel_def.get('price_growth_rate', 0.0)),
                 float(fuel_def.get('energy_content', 0.0)),
                 # The fuel definition (fuels.<name>.emission_factor) carries the
@@ -5149,7 +5391,7 @@ class PrimaryEnergyAdapter:
                 py_to_julia_vector(fuel_cfg.get('storage_capacity', [0.0] * n)),
                 py_to_julia_vector(fuel_cfg.get('initial_storage_level', [0.5] * n)),
                 float(fuel_cfg.get('min_storage_level', 0.0)),
-                py_to_julia_vector(scale_cost_list(fuel_cfg.get('import_cost', [0.0] * n))),
+                py_to_julia_vector(fuel_cfg.get('import_cost', [0.0] * n)),
                 # Transport cost and losses are per route (fuel_transport_
                 # routes); these fallbacks only feed Julia's distance-matrix
                 # constructor, which the runner does not use
@@ -5205,9 +5447,9 @@ class PrimaryEnergyAdapter:
 
             jl_infra_config = ESFEX.FuelInfrastructureConfig(
                 float(t_cfg.get('capacity', 0.0)),
-                scale_cost(float(t_cfg.get('investment_cost', 0.0))),
+                float(t_cfg.get('investment_cost', 0.0)),
                 float(t_cfg.get('expansion_limit', 0.5)),
-                scale_cost(float(s_cfg.get('investment_cost', 0.0))),
+                float(s_cfg.get('investment_cost', 0.0)),
                 float(s_cfg.get('expansion_limit', 1.0)),
                 float(s_cfg.get('efficiency', 1.0)),
                 float(t_cfg.get('lifetime', 20.0)),
@@ -5302,7 +5544,7 @@ class PrimaryEnergyAdapter:
             for fuel_name, fp in rt.get("fuel_params", {}).items():
                 jl_fparams[fuel_name] = ESFEX.FuelRouteParams(
                     float(fp.get("capacity", 0.0)),
-                    scale_cost(float(fp.get("transport_cost", 0.0))),
+                    float(fp.get("transport_cost", 0.0)),
                     float(fp.get("losses_fraction", 0.0)),
                 )
             jl_route = ESFEX.TransportRoute(
@@ -5327,12 +5569,12 @@ class PrimaryEnergyAdapter:
             self.primary_energy_resolution,
             self.investment_resolution,
             self.discount_rate,
-            scale_cost(float(self.penalties_config.get('loss_of_fuel_supply', 1000.0))),
+            float(self.penalties_config.get('loss_of_fuel_supply', 1000.0)),
             self.mode,
             jl_cumul,
             jl_initial_storage,
             jl_gen_rated,
-            scale_cost(float(self.penalties_config.get('non_electric_demand_loss', 100.0))),
+            float(self.penalties_config.get('non_electric_demand_loss', 100.0)),
             int(self.step_hours),
             int(self.year_hour_offset),
             jl_arrivals,
@@ -5340,22 +5582,35 @@ class PrimaryEnergyAdapter:
 
         return jl_input
 
-    def create_variables(self, model: Any):
+    def create_variables(self, model: Any,
+                         power_system: Optional[PowerSystemAdapter] = None):
         """
         Create primary energy variables in the model.
 
         Args:
             model: JuMP model to add variables to
+            power_system: The built dispatch model this one is coupled to.
+                Given, each fuel is modelled only at the nodes it reaches
+                (its tanks, routes, units and non-electric demand): elsewhere
+                its variables are all 0 at the optimum.
         """
         ESFEX = get_esfex_module()
 
         self._jl_model = model
         self._jl_input = self._create_julia_input()
 
+        # The nodes of each dispatch unit, as the coupling places them
+        generator_nodes = None
+        if (power_system is not None and power_system._jl_vars is not None
+                and power_system._jl_input is not None):
+            generator_nodes = ESFEX.pe_generator_nodes(
+                power_system._jl_vars, power_system._jl_input.network.bus_to_node)
+
         # Create model components
         self._jl_vars, self._jl_temporal, self._adjusted_prices = \
             ESFEX.create_primary_energy_model(
-                model, self._jl_input, outage_masks=self._outage_masks())
+                model, self._jl_input, outage_masks=self._outage_masks(),
+                generator_nodes=generator_nodes)
 
         logger.debug("PrimaryEnergy variables created")
 
@@ -5446,71 +5701,74 @@ class PrimaryEnergyAdapter:
         if power_system._jl_vars is None:
             raise RuntimeError("PowerSystem variables not created.")
 
-        # Add coupling constraints
-        jl._pe_model = self._jl_model
-        jl._pe_vars = self._jl_vars
-        jl._ps_vars = power_system._jl_vars
-        jl._pe_input = self._jl_input
+        try:
+            # Add coupling constraints
+            jl._pe_model = self._jl_model
+            jl._pe_vars = self._jl_vars
+            jl._ps_vars = power_system._jl_vars
+            jl._pe_input = self._jl_input
 
-        # Get temporal resolution for correct energy-to-fuel conversion.
-        # When resolution_hours > 1, gen_output (MW) × resolution_hours = MWh per timestep.
-        res_hours = 1.0
-        if hasattr(power_system, 'esfex_config') and power_system.esfex_config:
-            temporal = getattr(power_system.esfex_config, 'temporal', None)
-            if temporal:
-                res_hours = float(getattr(temporal, 'resolution_hours', 1))
-        jl._pe_resolution_hours = res_hours
+            # Get temporal resolution for correct energy-to-fuel conversion.
+            # When resolution_hours > 1, gen_output (MW) × resolution_hours = MWh per timestep.
+            res_hours = 1.0
+            if hasattr(power_system, 'esfex_config') and power_system.esfex_config:
+                temporal = getattr(power_system.esfex_config, 'temporal', None)
+                if temporal:
+                    res_hours = float(getattr(temporal, 'resolution_hours', 1))
+            jl._pe_resolution_hours = res_hours
 
-        # Pass bus_to_node mapping so PE (node-indexed) can couple
-        # with PS (bus-indexed) when num_buses > num_nodes, and the
-        # electrolyzers whose hydrogen fills the Hydrogen tank.
-        if power_system._jl_input is not None:
-            jl._ps_input = power_system._jl_input
+            # Pass bus_to_node mapping so PE (node-indexed) can couple
+            # with PS (bus-indexed) when num_buses > num_nodes, and the
+            # electrolyzers whose hydrogen fills the Hydrogen tank.
+            if power_system._jl_input is not None:
+                jl._ps_input = power_system._jl_input
+                jl.seval("""
+                couple_primary_energy_to_power_system!(
+                    _pe_model, _pe_vars, _ps_vars, _pe_input;
+                    bus_to_node = _ps_input.network.bus_to_node,
+                    resolution_hours = _pe_resolution_hours,
+                    generators = _ps_input.generators,
+                    electrolyzers = _ps_input.electrolyzers
+                )
+                """)
+            else:
+                jl.seval("""
+                couple_primary_energy_to_power_system!(
+                    _pe_model, _pe_vars, _ps_vars, _pe_input;
+                    resolution_hours = _pe_resolution_hours
+                )
+                """)
+
+            # get_objective_terms returns a Dict so each PE sub-cost is both summed
+            # into the objective AND merged into model.ext[:cost_expressions]; the
+            # merge is what makes PE appear in the granular breakdown rather than
+            # only inside `total`.
+            pe_cost_terms = self.get_objective_terms()
+            jl._pe_costs_dict = pe_cost_terms
+            jl._ps_model = self._jl_model
+            # In a `let`: at top level the objective and @objective's
+            # temporaries became globals of Main, new ones every window, each
+            # holding its window's model (0.3 GB a window on Cuba: a year of
+            # rolling horizon ran out of memory)
+            jl.seval("using JuMP")
             jl.seval("""
-            couple_primary_energy_to_power_system!(
-                _pe_model, _pe_vars, _ps_vars, _pe_input;
-                bus_to_node = _ps_input.network.bus_to_node,
-                resolution_hours = _pe_resolution_hours,
-                generators = _ps_input.generators,
-                electrolyzers = _ps_input.electrolyzers
-            )
-            """)
-        else:
-            jl.seval("""
-            couple_primary_energy_to_power_system!(
-                _pe_model, _pe_vars, _ps_vars, _pe_input;
-                resolution_hours = _pe_resolution_hours
-            )
-            """)
-
-        # get_objective_terms returns a Dict so each PE sub-cost is both summed
-        # into the objective AND merged into model.ext[:cost_expressions]; the
-        # merge is what makes PE appear in the granular breakdown rather than
-        # only inside `total`.
-        pe_cost_terms = self.get_objective_terms()
-        jl._pe_costs_dict = pe_cost_terms
-        jl._ps_model = self._jl_model
-        # In a `let`: at top level the objective and @objective's
-        # temporaries became globals of Main, new ones every window, each
-        # holding its window's model (0.3 GB a window on Cuba: a year of
-        # rolling horizon ran out of memory)
-        jl.seval("using JuMP")
-        jl.seval("""
-        let pe_sum = isempty(_pe_costs_dict) ? JuMP.AffExpr(0.0) : sum(values(_pe_costs_dict))
-            current_obj = JuMP.objective_function(_ps_model)
-            JuMP.@objective(_ps_model, Min, current_obj + pe_sum)
-            if haskey(_ps_model.ext, :cost_expressions)
-                for (k, v) in _pe_costs_dict
-                    _ps_model.ext[:cost_expressions][k] = v
+            let pe_sum = isempty(_pe_costs_dict) ? JuMP.AffExpr(0.0) : sum(values(_pe_costs_dict))
+                current_obj = JuMP.objective_function(_ps_model)
+                JuMP.@objective(_ps_model, Min, current_obj + pe_sum)
+                if haskey(_ps_model.ext, :cost_expressions)
+                    for (k, v) in _pe_costs_dict
+                        _ps_model.ext[:cost_expressions][k] = v
+                    end
                 end
             end
-        end
-        """)
-        # The window's model is no longer needed from Main
-        jl.seval("global _pe_model = nothing; global _ps_model = nothing; "
-                 "global _pe_vars = nothing; global _ps_vars = nothing; "
-                 "global _pe_input = nothing; global _ps_input = nothing; "
-                 "global _pe_costs_dict = nothing")
+            """)
+        finally:
+            # The window's model is no longer needed from Main, where a
+            # global would keep it alive (also when the coupling fails)
+            jl.seval("global _pe_model = nothing; global _ps_model = nothing; "
+                     "global _pe_vars = nothing; global _ps_vars = nothing; "
+                     "global _pe_input = nothing; global _ps_input = nothing; "
+                     "global _pe_costs_dict = nothing")
 
         logger.debug("PrimaryEnergy integrated with PowerSystem")
 
@@ -5551,12 +5809,12 @@ class PrimaryEnergyAdapter:
             'total_fuel_supply': {k: np.array(v) for k, v in jl_result.total_fuel_supply.items()},
             'total_ne_demand_satisfied': {k: np.array(v) for k, v in jl_result.total_ne_demand_satisfied.items()},
             'total_loss_of_supply': {k: np.array(v) for k, v in jl_result.total_loss_of_supply.items()},
+            'total_arrival_overflow': {k: np.array(v) for k, v in jl_result.total_arrival_overflow.items()},
             'final_storage_levels': {k: np.array(v) for k, v in jl_result.final_storage_levels.items()},
             'transport_flows': {k: np.array(v) for k, v in jl_result.transport_flows.items()},
-            # Julia costs are in M$; results are in $ like every other cost
-            'total_fuel_cost': float(jl_result.total_fuel_cost) * COST_UNSCALE,
-            'total_transport_cost': float(jl_result.total_transport_cost) * COST_UNSCALE,
-            'total_loss_penalty': float(jl_result.total_loss_penalty) * COST_UNSCALE,
+            'total_fuel_cost': float(jl_result.total_fuel_cost),
+            'total_transport_cost': float(jl_result.total_transport_cost),
+            'total_loss_penalty': float(jl_result.total_loss_penalty),
             'fuel_for_power': {
                 int(g) - 1: np.array(m, dtype=float)
                 for g, m in hourly["fuel_for_power_hourly"].items()
@@ -5638,28 +5896,9 @@ class PrimaryEnergyAdapter:
         Returns:
             Dictionary with {fuel_id: {node_idx: level}}
         """
-        jl = get_julia()
-
-        final_levels = {}
-        # Tank levels (the model's only fuel storage)
-        for fuel_name_jl in self._jl_vars.fuel_storage_level_hourly:
-            fuel_name = str(fuel_name_jl)
-            mat = self._jl_vars.fuel_storage_level_hourly[fuel_name_jl]
-            n_nodes = self.num_nodes
-            # hourly storage has hours+1 timesteps (0..hours)
-            last_t = (self.hours if step is None else min(step, self.hours)) + 1
-            final_levels[fuel_name] = {}
-            for n in range(n_nodes):
-                try:
-                    val = float(jl.seval("JuMP.value")(mat[n + 1, last_t]))
-                    final_levels[fuel_name][n] = val
-                except Exception:
-                    # Fallback to the window-end level of the results
-                    try:
-                        results = self.get_results()
-                        levels = results['final_storage_levels'].get(fuel_name, [])
-                        final_levels[fuel_name][n] = float(levels[n]) if n < len(levels) else 0.0
-                    except Exception:
-                        final_levels[fuel_name][n] = 0.0
-
-        return final_levels
+        ESFEX = get_esfex_module()
+        k = self.hours if step is None else min(int(step), self.hours)
+        # One call for all tanks (one per tank took 1.5 s a window on Cuba)
+        jl_levels = ESFEX.final_storage_levels(self._jl_vars, k)
+        return {str(fuel): {n: float(v) for n, v in enumerate(np.asarray(levels, dtype=float))}
+                for fuel, levels in jl_levels.items()}

@@ -34,7 +34,6 @@ _TECHNOLOGY_TYPE_KEYS = [
     ("electrolyzer", "investment_form.tech_electrolyzer"),
     ("acdc_converter", "investment_form.tech_acdc"),
     ("freq_converter", "investment_form.tech_freq"),
-    ("transmission", "investment_form.tech_transmission"),
     ("fuel_storage", "investment_form.tech_fuel_storage"),
 ]
 

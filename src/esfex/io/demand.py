@@ -16,6 +16,7 @@ import h5py
 import numpy as np
 import pandas as pd
 
+from esfex.utils.profiles import columnwise, uniform_profile
 from esfex.utils.temporal import (
     HOURS_STD_YEAR,
     drop_leap_days,
@@ -130,6 +131,65 @@ def load_demand_data(
     return demand, hours, num_nodes, years_to_analyze, time_index
 
 
+def sector_shares(
+    sector_distribution: Dict[int, Dict[str, float]],
+    sectors_list: Optional[List[str]],
+    num_nodes: int,
+) -> Dict[str, np.ndarray]:
+    """
+    Each sector's share of the demand at each node.
+
+    Parameters
+    ----------
+    sector_distribution : dict
+        Distribution percentages by node and sector
+        Format: {node_idx: {sector_name: proportion}}. A node that is not
+        listed takes node 0's distribution.
+    sectors_list : list, optional
+        Sectors to include. If None, every sector of the distribution.
+    num_nodes : int
+        Number of nodes.
+
+    Returns
+    -------
+    dict
+        Sector name -> array (num_nodes,) of shares. The shares of a node add
+        up to 1: they are normalized, and split equally where none of the
+        node's proportions is positive.
+    """
+    if sectors_list is None:
+        all_sectors = set()
+        for node_dist in sector_distribution.values():
+            all_sectors.update(node_dist.keys())
+        sectors_list = list(all_sectors)
+
+    shares = {sector: np.zeros(num_nodes) for sector in sectors_list}
+    normalization_warnings = []
+    for node in range(num_nodes):
+        node_distribution = sector_distribution.get(node, sector_distribution.get(0, {}))
+        total_proportion = sum(
+            prop for sector, prop in node_distribution.items()
+            if sector in sectors_list
+        )
+        if abs(total_proportion - 1.0) > 0.01 and total_proportion > 0:
+            normalization_warnings.append(
+                f"Node {node}: sector proportions sum to {total_proportion:.3f}"
+            )
+        if total_proportion > 0:
+            for sector, prop in node_distribution.items():
+                if sector in shares:
+                    shares[sector][node] = prop / total_proportion
+        else:
+            for sector in sectors_list:
+                shares[sector][node] = 1.0 / len(sectors_list)
+
+    if normalization_warnings:
+        logger.warning(
+            f"Sector distribution normalized for {len(normalization_warnings)} nodes"
+        )
+    return shares
+
+
 def create_sectoral_demand(
     base_demand: np.ndarray,
     sector_distribution: Dict[int, Dict[str, float]],
@@ -155,72 +215,13 @@ def create_sectoral_demand(
 
     Notes
     -----
-    Proportions are normalized per node to ensure sum(sectoral_demand) == base_demand.
+    Each sector's demand is the base demand times the sector's share at each
+    node (:func:`sector_shares`), so sum(sectoral_demand) == base_demand.
     """
-    hours = base_demand.shape[0]
-    num_nodes = base_demand.shape[1] if base_demand.ndim > 1 else 1
-
-    # Get all sectors if not specified
-    if sectors_list is None:
-        all_sectors = set()
-        for node_dist in sector_distribution.values():
-            all_sectors.update(node_dist.keys())
-        sectors_list = list(all_sectors)
-
-    # Initialize sectoral demand
-    sectoral_demand = {}
-    for sector in sectors_list:
-        sectoral_demand[sector] = np.zeros((hours, num_nodes))
-
-    # Pre-calculate normalized proportions per node
-    normalized_proportions = {}
-    normalization_warnings = []
-
-    for node in range(num_nodes):
-        node_distribution = sector_distribution.get(node, sector_distribution.get(0, {}))
-
-        # Calculate sum of proportions for sectors in sectors_list
-        total_proportion = sum(
-            prop for sector, prop in node_distribution.items()
-            if sector in sectors_list
-        )
-
-        # Warn if proportions don't sum to ~1.0
-        if abs(total_proportion - 1.0) > 0.01 and total_proportion > 0:
-            normalization_warnings.append(
-                f"Node {node}: sector proportions sum to {total_proportion:.3f}"
-            )
-
-        # Normalize proportions
-        if total_proportion > 0:
-            normalized_proportions[node] = {
-                sector: prop / total_proportion
-                for sector, prop in node_distribution.items()
-                if sector in sectors_list
-            }
-        else:
-            # Distribute equally if no valid proportions
-            n_sectors = len(sectors_list)
-            normalized_proportions[node] = {
-                sector: 1.0 / n_sectors for sector in sectors_list
-            }
-
-    # Print warnings once
-    if normalization_warnings:
-        logger.warning(
-            f"Sector distribution normalized for {len(normalization_warnings)} nodes"
-        )
-
-    # Distribute demand by sector
-    for t in range(hours):
-        for node in range(num_nodes):
-            node_props = normalized_proportions[node]
-            base_value = base_demand[t, node] if base_demand.ndim > 1 else base_demand[t]
-
-            for sector, proportion in node_props.items():
-                sectoral_demand[sector][t, node] = base_value * proportion
-
-    return sectoral_demand
+    base = np.asarray(base_demand, dtype=float)
+    base = base.reshape(len(base), -1) if base.ndim > 1 else base[:, None]
+    shares = sector_shares(sector_distribution, sectors_list, base.shape[1])
+    return {sector: base * share for sector, share in shares.items()}
 
 
 class DemandDataManager:
@@ -421,8 +422,9 @@ def _read_node_profile(
 
     Header rows are skipped and Feb 29 rows dropped (by the calendar from
     ``date_start`` when given, and always for a file of exactly 8784 rows).
-    A single column is copied to every node; missing columns repeat the
-    last one; extra columns are dropped.
+    A single column holds at every node and is kept once (a read-only
+    :func:`esfex.utils.profiles.uniform_profile`, not a copy per node);
+    missing columns repeat the last one; extra columns are dropped.
     """
     profile = drop_leap_days(
         read_hourly_table(file_path),
@@ -430,7 +432,7 @@ def _read_node_profile(
     )
     if num_nodes is not None and profile.shape[1] != num_nodes:
         if profile.shape[1] == 1:
-            profile = np.tile(profile, (1, num_nodes))
+            profile = uniform_profile(profile, num_nodes)
         elif profile.shape[1] < num_nodes:
             padding = np.tile(profile[:, -1:], (1, num_nodes - profile.shape[1]))
             profile = np.hstack([profile, padding])
@@ -479,8 +481,9 @@ def load_availability_profile(
 
     try:
         # Availability is a per-generator capacity factor: a single-column
-        # file is the common case and is broadcast to all nodes.
-        availability = np.clip(_read_node_profile(file_path, num_nodes, date_start), 0.0, 1.0)
+        # file is the common case and holds at all nodes.
+        availability = columnwise(_read_node_profile(file_path, num_nodes, date_start),
+                                  lambda p: np.clip(p, 0.0, 1.0))
 
         # Apply temporal aggregation using MEAN (availability is a capacity factor)
         if temporal_resolution_hours > 1:

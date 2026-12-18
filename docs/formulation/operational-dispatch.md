@@ -28,7 +28,7 @@ Three operating modes are available:
 
 The mapping from bus to geographic node is given by `bus_to_node[n]`, written as \(n_i\). Each bus carries a `demand_fraction` \(\alpha_n\) of its parent node's demand; a bus with `role: connection` carries no demand (\(\alpha_n = 0\) in every balance and bound below). The demand of a node with no bus that carries demand enters no balance and cannot be served or shed by the model: it is added to the results as load shedding at that node, at \(C^{\text{VOLL}}\) per MWh in the load-shedding cost and the objective (a constant).
 
-Generators, batteries, load shedding, voltage angles and electrolyzer power are indexed by bus. Curtailment, the RE-target slack, CO2 emissions, reserves, sectoral load shedding, flexible demand, EV fleet and rooftop curtailment are indexed by node; where a node-level quantity enters a bus balance it is multiplied by \(\alpha_n\). Per-node configuration arrays (capacities, costs, `invest_max`) are mapped onto the buses before the model is built.
+Generators, batteries, load shedding and electrolyzer power are indexed by bus. Curtailment, CO2 emissions, reserves, sectoral load shedding, flexible demand, EV fleet and rooftop curtailment are indexed by node; where a node-level quantity enters a bus balance it is multiplied by \(\alpha_n\). Per-node configuration arrays (capacities, costs, `invest_max`) are mapped onto the buses before the model is built.
 
 Generator and battery variables exist only for the (unit, bus) pairs with installed capacity; the model has no variables, and so no zero-capacity constraints, for the other pairs.
 
@@ -53,8 +53,6 @@ Generator and battery variables exist only for the (unit, bus) pairs with instal
 | \(p^{\text{ch}}_{b,n,t}\) | \(b,n,t\) | \(\geq 0\) | MW | Charge power (`bat_charge`) |
 | \(p^{\text{dis}}_{b,n,t}\) | \(b,n,t\) | \(\geq 0\) | MW | Discharge power (`bat_discharge`) |
 | \(E_{b,n,t}\) | \(b,n,t\) | \(\geq 0\) | MWh | State of charge (`bat_soc`); index 1 = initial |
-| \(\delta^{\text{ch}}_{b,n,t}\) | \(b,n,t\) | \([0,1]\) | -- | Charge status for mutual exclusivity (`bat_charge_status`) |
-| \(\sigma_{b,n,t}\) | \(b,n,t\) | \(\geq 0\) | MWh | SOC violation slack (`soc_violation`) |
 | \(\text{spill}_{b,n,t}\) | \(b,n,t\) | \(\geq 0\) | MW | Battery spillage (`bat_spillage`); optional per battery |
 
 ### 2.3 Network Variables
@@ -62,8 +60,6 @@ Generator and battery variables exist only for the (unit, bus) pairs with instal
 | Variable | Indices | Domain | Units | Description |
 |----------|---------|--------|-------|-------------|
 | \(f_{\ell,t}\) | \(\ell,t\) | free | MW | Power flow per physical line (`power_flow_by_line`; the `power_flow` result sums the lines between each bus pair) |
-| \(\theta_{n,t}\) | \(n,t\) | \([-\pi, \pi]\) | rad | Voltage angle (`voltage_angle`) |
-| \(\mu_{i,j,t}\) | \(i,j,t\) | \(\geq 0\) | MW | Transfer margin slack (`transfer_margin`). Created only when the network has no transmission lines; it appears in no constraint, so it is always 0 |
 
 ### 2.4 Converter Variables
 
@@ -84,7 +80,7 @@ Generator and battery variables exist only for the (unit, bus) pairs with instal
 | \(\lambda^{\text{dyn}}_{n,t}\) | \(n,t\) | \(\geq 0\) | MW | Dynamic reserve shortage (`reserve_dynamic_loss`) |
 | \(\text{LS}_{n,t}\) | \(n,t\) | \(\geq 0\) | MW | Load shedding per bus (`load_shed`) |
 | \(\text{CU}_{i,t}\) | \(i,t\) | \(\geq 0\) | MW | Renewable curtailment per node (`curtailment`) |
-| \(\phi_{i,t}\) | \(i,t\) | \(\geq 0\) | MW | RE penetration loss slack per node (`fre_penetration_loss`) |
+| \(\phi\) | -- | \(\geq 0\) | MWh | RE target shortfall of the window (`re_target_shortfall`): one variable, created only with an RE target (RE-1) |
 | \(H_t\) | \(t\) | \(\geq 0\) | MW-s | Inertia shortfall (`loss_of_inertia`) |
 
 ### 2.6 Emissions Variables
@@ -102,7 +98,6 @@ Generator and battery variables exist only for the (unit, bus) pairs with instal
 | \(p^{\text{v2g}}_{n,t}\) | \(n,t\) | \(\geq 0\) | MW | Vehicle-to-grid power (`ev_v2g`) |
 | \(E^{\text{ev}}_{n,t}\) | \(n,t\) | \(\geq 0\) | MWh | EV fleet SOC (`ev_soc`); index 1 = initial |
 | \(\ell^{\text{ev}}_{n,t}\) | \(n,t\) | \(\geq 0\) | MWh | Unserved driving energy (`ev_loss`) |
-| \(\delta^{\text{ev}}_{n,t}\) | \(n,t\) | \([0,1]\) | -- | EV charge/V2G mutex status (`ev_charge_status`) |
 
 ### 2.8 Sectoral Demand Variables
 
@@ -229,11 +224,11 @@ Z^{\text{pen}} = \underbrace{C^{\text{VOLL}} \sum_{i,t} m_{i,t} \Big(\sum_{n \in
 \]
 
 \[
-+ \underbrace{C^{\text{ine}} \sum_t H_t}_{\text{inertia}} + \underbrace{C^{\text{ev}} \sum_{n,t} \ell^{\text{ev}}_{n,t}}_{\text{EV loss}} + \underbrace{C^{\text{FRE}} \sum_{n,t} \phi_{n,t}}_{\text{RE target}} + \underbrace{C^{\text{SOC}} \sum_{b,n,t} \sigma_{b,n,t}}_{\text{SOC violation}} \tag{OBJ-4b}
++ \underbrace{C^{\text{ine}} \sum_t H_t}_{\text{inertia}} + \underbrace{C^{\text{ev}} \sum_{n,t} \ell^{\text{ev}}_{n,t}}_{\text{EV loss}} + \underbrace{C^{\text{FRE}} \, \phi}_{\text{RE target}} \tag{OBJ-4b}
 \]
 
 \[
-+ \underbrace{C^{\text{TM}} \sum_{i,j,t} \mu_{i,j,t}}_{\text{transfer margin}} + \underbrace{C^{\text{CO2,bud}} \, \xi^{\text{CO2}}}_{\text{CO2 budget violation}} + \underbrace{C^{\text{RC}} \sum_{n,t} \text{RC}_{n,t}}_{\text{rooftop curtailment}} \tag{OBJ-4c}
++ \underbrace{C^{\text{CO2,bud}} \, \xi^{\text{CO2}}}_{\text{CO2 budget violation}} + \underbrace{C^{\text{RC}} \sum_{n,t} \text{RC}_{n,t}}_{\text{rooftop curtailment}} \tag{OBJ-4c}
 \]
 
 Without sectoral demand the \(\text{LOL}\) terms are absent, \(m_{i,t} = 1\) and all shed load costs \(C^{\text{VOLL}}\). With sectors, each sector's shed load is priced through \(Z^{\text{sec}}\) (OBJ-5), which carries VOLL times the sector's criticality; only the remainder that no sector accounts for (SEC-2) is priced here, so no shed MWh is counted twice. The remainder's multiplier is the demand-weighted mean of the node's sector criticalities in that step,
@@ -242,7 +237,7 @@ Without sectoral demand the \(\text{LOL}\) terms are absent, \(m_{i,t} = 1\) and
 m_{i,t} = \frac{\sum_s \kappa_s D^{\text{sec}}_{s,i,t}}{\sum_s D^{\text{sec}}_{s,i,t}},
 \]
 
-and 1 where no sector has demand at the node. Curtailment is priced at `penalties.curtailment_cost` (default 20 \$/MWh); there is no hard curtailment cap in the dispatch (the master problem's annual ratio cap is described in [Capacity Expansion](capacity-expansion.md#836-annual-curtailment-limit)). The transfer-margin slack \(\mu\) is always 0 (see §2.3).
+and 1 where no sector has demand at the node. Curtailment is priced at `penalties.curtailment_cost` (default 20 \$/MWh); there is no hard curtailment cap in the dispatch (the master problem's annual ratio cap is described in [Capacity Expansion](capacity-expansion.md#836-annual-curtailment-limit)).
 
 ### 3.5 Sectoral Load Shedding Penalties
 
@@ -349,7 +344,7 @@ p_{g,n,t} \leq \bar{P}^{\text{eff}}_{g,n} \cdot a_{g,n,t} \quad \forall g, n, t 
 
 For renewables \(a\) is the capacity-factor profile; for other units it is 1 by default. A [scheduled interruption](../user-guide/scheduled-interruptions.md) multiplies \(a\) by the outage factor of its window (0 for a full outage), for any unit type. \(\bar{P}^{\text{eff}}\) is the rated power in service (§5: degraded, 0 past the lifetime).
 
-In unit commitment, every unit except a variable renewable is also tied to its commitment status. A **variable renewable** is a `Renewable` unit whose `fuel` is a resource without a fuel: sun (`Sun`, `Solar`, `PV`), wind (`Wind`), the ocean (`OTEC`, `Wave`, `Tidal`) or none (`None` or empty), or water (`Water`, `Hydro`) at a node where it has no reservoir (run of river); the fuel name is read without case, spaces, `_` or `-`. Its output only follows its availability (GEN-1a): it has no status or start-up variables, no minimum output and no minimum up/down times, holds no reserve (RES-3) and is not counted in the N-1 headroom, and it is what curtailment measures (CUR-1). Every other unit is dispatchable, a renewable one included: biomass, biogas, geothermal, waste and reservoir hydro are committed like thermal units and hold reserve when `reservable`. The renewable-energy share (RE-1) still counts every `Renewable` unit. Earlier versions exempted every `Renewable` unit without a reservoir: a biomass unit then had a free status (0 while it generated, no minimum output, no start-up paid), and a PV or wind unit had free, costless start-ups the solver left at arbitrary values.
+In unit commitment, every committed unit is also tied to its commitment status: every unit except a variable renewable and hydro. A **variable renewable** is a `Renewable` unit whose `fuel` is a resource without a fuel: sun (`Sun`, `Solar`, `PV`), wind (`Wind`), the ocean (`OTEC`, `Wave`, `Tidal`) or none (`None` or empty), or water (`Water`, `Hydro`) at a node where it has no reservoir (run of river); the fuel name is read without case, spaces, `_` or `-`. Its output only follows its availability (GEN-1a): it has no status or start-up variables, no minimum output and no minimum up/down times, holds no reserve (RES-3) and is not counted in the N-1 headroom, and it is what curtailment measures (CUR-1). Every other unit is dispatchable, a renewable one included: biomass, biogas, geothermal, waste and reservoir hydro hold reserve when `reservable`, and all of them but hydro are committed like thermal units. **Hydro is not committed** (fuel `Water`, `Hydro` or `Run-of-river`, with or without a reservoir): a hydro unit starts and stops in minutes and its water has no marginal cost, so it has no status or start-up variables, and its `min_power`, `start_up_cost` and minimum up/down times are not applied. It counts as a unit that is always online in the reserve (RES-3) and in the N-1 headroom, with all its available power. The flow a reservoir must release at least is `reservoir_min_release`, met by generating or spilling ([Reservoir hydro](reservoir-hydro.md)). This is how GenX (a minimum flow, no commitment) and PyPSA-Eur (commitment of thermal carriers only) treat it. As a committed unit its status was a tie without cost that the branch and bound could not close: a 48-hour dispatch of the Dominican Republic with nine more such units took 590 s instead of 37 s, and 6 s without their minimum output. The renewable-energy share (RE-1) still counts every `Renewable` unit. Earlier versions exempted every `Renewable` unit without a reservoir: a biomass unit then had a free status (0 while it generated, no minimum output, no start-up paid), and a PV or wind unit had free, costless start-ups the solver left at arbitrary values.
 
 \[
 p_{g,n,t} \leq M_{g,n} \cdot u_{g,n,t}, \qquad M_{g,n} = \max\left(1.1 \cdot \max(\mathbf{D}),\; 10^4,\; 1.1 \, \bar{P}_{g,n}\right) \tag{GEN-1b}
@@ -497,16 +492,16 @@ where:
 E_{b,n,1} = E^{0}_{b,n} \quad \forall b, n \tag{BAT-3}
 \]
 
-where \(E^{0}_{b,n} = \max(\text{soc\_initial}_{b,n}, \underline{E}_b) \times \bar{E}^{\text{eff}}_{b,n}\) is the initial energy stored, given as a fraction of capacity and raised to `soc_min` if below it. In rolling-horizon dispatch every window after the first starts instead from the energy (MWh) the previous window left, clamped to \([\underline{E}_b \bar{E}^{\text{eff}}_{b,n}, \bar{E}^{\text{eff}}_{b,n}]\) (§10.2).
+where \(E^{0}_{b,n} = \min(\max(\text{soc\_initial}_{b,n}, \underline{E}_b), \overline{E}_b) \times \bar{E}^{\text{eff}}_{b,n}\) is the initial energy stored, given as a fraction of capacity and kept within `soc_min` and `soc_max`. In rolling-horizon dispatch every window after the first starts instead from the energy (MWh) the previous window left, clamped to \([\underline{E}_b \bar{E}^{\text{eff}}_{b,n}, \overline{E}_b \bar{E}^{\text{eff}}_{b,n}]\) (§10.2).
 
-#### BAT-4: SOC Bounds (Soft Upper)
+#### BAT-4: SOC Bounds
 
 \[
 E_{b,n,t+1} \geq F_{b,n,t+1} \quad \forall b, n, t \tag{BAT-4a}
 \]
 
 \[
-E_{b,n,t+1} \leq \overline{E}_b \cdot \bar{E}^{\text{eff}}_{b,n} + \sigma_{b,n,t} \quad \forall b, n, t \tag{BAT-4b}
+E_{b,n,t+1} \leq \overline{E}_b \cdot \bar{E}^{\text{eff}}_{b,n} \quad \forall b, n, t \tag{BAT-4b}
 \]
 
 where \(\underline{E}_b\) and \(\overline{E}_b\) are the minimum and maximum SOC fractions (`soc_min[n]`, `soc_max[n]`), and \(\bar{E}^{\text{eff}}_{b,n}\) is the effective capacity (including investment). The floor is \(F_{b,n,t} = \underline{E}_b \bar{E}^{\text{eff}}_{b,n}\) as long as the battery can charge at least its self-discharge. In steps where it cannot (an outage, zero availability), self-discharge takes it below that floor, and the floor is what charging at full power can hold:
@@ -514,13 +509,14 @@ where \(\underline{E}_b\) and \(\overline{E}_b\) are the minimum and maximum SOC
 \[
 F_{b,n,1} = \underline{E}_b \bar{E}^{\text{eff}}_{b,n}, \qquad
 F_{b,n,t+1} = \min\left( \underline{E}_b \bar{E}^{\text{eff}}_{b,n},\; (1 - \rho_b) F_{b,n,t} + \eta^{\text{ch}}_b \bar{P}^{\text{ch}}_{b,n} o_{b,t} \Delta t \right)
-\] The slack variable \(\sigma_{b,n,t}\) allows soft violation of the upper bound, penalized heavily in the objective (\(C^{\text{SOC}}\)).
+\]
+
+The upper limit is firm, as in the master problem, PyPSA (`max_hours`) and GenX. It can always be met: the energy a window starts with is at most \(\overline{E}_b \bar{E}^{\text{eff}}_{b,n}\) (BAT-3), no row forces a battery to charge, and without charging the SOC only falls. Earlier versions let the SOC exceed it through a slack priced at `penalties.soc_violation` (10⁶ \$/MWh); the slack was never used, and it kept presolve from turning the row into a bound on the SOC variable, which made the mid-term reservoir schedule (HYD-7) over twice as slow on a system with many batteries.
 
 **Configuration parameters:**
 
 - `batteries[b].soc_min[n]` -- minimum SOC as fraction of capacity
-- `batteries[b].soc_max[n]` -- maximum SOC as fraction of capacity
-- `soc_violation_penalty` -- penalty coefficient for SOC upper bound violation
+- `batteries[b].soc_max[n]` -- maximum SOC as fraction of capacity (never below `soc_min`)
 
 #### BAT-5: End-of-Year SOC Floor
 
@@ -535,17 +531,17 @@ where \(\epsilon\) is the `soc_end_tolerance`. The shortfall \(s^{\text{end}}\) 
 !!! note "Why the year-end floor matters"
     Each year restarts from the configured `soc_initial`. Without the floor the last window would empty the batteries and the year would get that stored energy for free. The master problem applies the same rule (year-cyclic SOC).
 
-#### BAT-6: Charge/Discharge Mutual Exclusivity
+#### BAT-6: Charge and Discharge Share the Converter
 
 \[
-p^{\text{ch}}_{b,n,t} \leq M_{\text{bat}} \cdot \delta^{\text{ch}}_{b,n,t} \quad \forall b, n, t \tag{BAT-6a}
+\frac{p^{\text{ch}}_{b,n,t}}{\bar{P}^{\text{ch}}_{b,n}} + \frac{p^{\text{dis}}_{b,n,t}}{\bar{P}^{\text{dis}}_{b,n}} \leq o_{b,t} \quad \forall b, n, t \tag{BAT-6}
 \]
 
-\[
-p^{\text{dis}}_{b,n,t} \leq M_{\text{bat}} \cdot (1 - \delta^{\text{ch}}_{b,n,t}) \quad \forall b, n, t \tag{BAT-6b}
-\]
+for a battery with both charge and discharge power. Charge and discharge pass through the same converter, so the share of its power spent charging is not available for discharging (`add_shared_power_limit!`). This is the tightest linear form of "charge or discharge" (the convex hull of the two modes) and the limit GenX applies to storage with symmetric charge and discharge. It holds at any step length: a battery that charges for part of the step and discharges for the rest meets it, and so does a group of units of which some charge while others discharge.
 
-where \(M_{\text{bat}} = 2 \max(\bar{P}^{\text{ch}}_{b,n}, \bar{P}^{\text{dis}}_{b,n})\). \(\delta^{\text{ch}}\) is continuous in \([0,1]\), so this is a relaxation: it discourages, but does not strictly forbid, simultaneous charging and discharging.
+Both flows in the same step remain possible within the limit, and the dispatch uses them where the nodal price is negative, that is, where a surplus is curtailed at a cost (`curtailment_cost`): the round-trip losses then dispose of energy for less than curtailing it does. A battery whose cost per MWh lost, \(\left(c^{\text{m}} + \eta^{\text{ch}}\eta^{\text{dis}}(c^{\text{m}} + c^{\text{deg}})\right) / \left(1 - \eta^{\text{ch}}\eta^{\text{dis}}\right)\) with \(c^{\text{m}}\) its `maintenance_cost` and \(c^{\text{deg}}\) its `throughput_degradation_cost`, is above the curtailment cost never does. Forbidding it outright takes a binary variable per battery, bus and step, which ESFEX does not add: the dispatch would no longer be a linear program and would lose its nodal prices.
+
+Earlier versions had a charge status \(\delta \in [0,1]\) with \(p^{\text{ch}} \leq M\delta\), \(p^{\text{dis}} \leq M(1-\delta)\) and \(M = 2\max(\bar{P}^{\text{ch}}, \bar{P}^{\text{dis}})\). At \(\delta = 0.5\) both rows are looser than BAT-1, so they restricted nothing and a battery ran both flows at full power in a step with a negative price.
 
 #### BAT-7: Minimum Cycling Requirement
 
@@ -594,7 +590,7 @@ where \(u_{g,n,t}\) is the commitment status in unit commitment (an offline unit
 r^{\text{sta}}_{n,t} + \lambda^{\text{sta}}_{n,t} \geq R^{\text{sta}}_{n,t}, \qquad r^{\text{sta}}_{n,t} = \sigma^{\text{sta}}_{S,t} \, R^{\text{sta}}_{n,t}, \quad 0 \leq \sigma^{\text{sta}}_{S,t} \leq 1 \quad \forall S, n \in S, t \tag{RES-1}
 \]
 
-\(R^{\text{sta}}_{n,t}\) is either specified per node (`reserve_static_requirement[n]`) or defaults to `reserve_static_default_ratio` \(\times\) node demand. \(\sigma^{\text{sta}}_{S,t}\) is the share of the system's requirement that is held: every node of the system holds the same share, so a system shortfall is reported at each node in proportion to its requirement. The shortage slack \(\lambda^{\text{sta}}_{n,t}\) is penalized in the objective.
+\(R^{\text{sta}}_{n,t}\) is either specified per node (`reserve_static_requirement[n]`) or defaults to `reserve_static_default_ratio` \(\times\) node demand. \(\sigma^{\text{sta}}_{S,t}\) is the share of the system's requirement that is held: every node of the system holds the same share, so a system shortfall is reported at each node in proportion to its requirement. The shortage slack \(\lambda^{\text{sta}}_{n,t}\) is penalized in the objective. RES-1 and its variables exist only where \(R^{\text{sta}}_{n,t} > 0\): a node without a requirement of its own and without demand in a step (or with a zero default ratio) has \(r^{\text{sta}} = \lambda^{\text{sta}} = 0\) there, and a system in which no node requires static reserve has no share \(\sigma^{\text{sta}}_{S,t}\).
 
 #### RES-2: Dynamic Reserve
 
@@ -614,7 +610,7 @@ where \(\alpha^{\text{dyn}}\) is the `dynamic_reserve_contribution` factor (frac
 \sum_{n \in S} \left( r^{\text{sta}}_{n,t} + r^{\text{dyn}}_{n,t} \right) \leq \sum_{n \in S} H_{n,t} \quad \forall S, t \tag{RES-3}
 \]
 
-A MW of free capacity counts once: static and dynamic reserve are held in the same headroom. When it is short, the shortfall is penalized through \(\lambda\); the model may also commit more units (unit commitment) or lower output and import, if that is cheaper than the penalty. Transmission limits are not checked for reserve: a MW of headroom counts for any node of its system.
+A MW of free capacity counts once: static and dynamic reserve are held in the same headroom. RES-3 is added for the systems and steps that require a reserve: with none to hold, it would only repeat that each unit stays within its capacity. When it is short, the shortfall is penalized through \(\lambda\); the model may also commit more units (unit commitment) or lower output and import, if that is cheaper than the penalty. Transmission limits are not checked for reserve: a MW of headroom counts for any node of its system.
 
 ---
 
@@ -663,21 +659,21 @@ where \(K_{n,\ell}\) is the bus-line incidence matrix element (\(+1\) if line \(
 
 The constraint reference is stored for dual price extraction.
 
-#### DC-2: Flow–Angle Coupling
+#### DC-2: Kirchhoff's Voltage Law
 
 \[
-f_{\ell,t} = \frac{S_{\text{base}}}{x_\ell} \left( \theta_{i(\ell),t} - \theta_{j(\ell),t} \right) \quad \forall \ell, t \tag{DC-2}
+\sum_{\ell \in c} \sigma_{c,\ell}\, \frac{K\, x_\ell}{S_{\text{base}}}\, f_{\ell,t} = 0 \quad \forall c \in \mathcal{C}_t,\; t \tag{DC-2}
 \]
 
-where \(x_\ell\) is the line reactance in p.u. (values \(\leq 0\) are replaced by 0.01) and \(S_{\text{base}}\) the system base power. Each physical line, including parallel lines, is linked to its end-bus angles (`flow_angle_*`). A line with less than 0.1 MW capacity that cannot be expanded by investment has its flow fixed to 0 instead (`flow_zero_*`).
+where \(\mathcal{C}_t\) is a cycle basis of the lines in service at step \(t\), \(\sigma_{c,\ell} = \pm 1\) the direction in which cycle \(c\) runs line \(\ell\), \(x_\ell\) the line reactance in p.u. (values \(\leq 0\) are replaced by 0.01), \(S_{\text{base}}\) the system base power and \(K = 10^5\) (`kvl_*`). Parallel lines are cycles of two lines. A line whose scheduled-outage factor is 0 at a step is in no cycle at that step. A line with less than 0.1 MW capacity that cannot be expanded by investment has its flow fixed to 0 (`flow_zero_*`) and is in no cycle. See [DC Power Flow](dc-power-flow.md).
 
-#### DC-3: Slack Bus Reference
+#### DC-3: Voltage Angles
 
 \[
-\theta_{\text{slack},t} = 0 \quad \forall t \tag{DC-3}
+\theta_{j(\ell),t} = \theta_{i(\ell),t} - \frac{x_\ell}{S_{\text{base}}}\, f_{\ell,t}, \qquad \theta_{\text{slack},t} = 0 \quad \forall t \tag{DC-3}
 \]
 
-Each connected component of the network gets its own reference bus. Angles are otherwise only bounded by \([-\pi, \pi]\); the DC formulation has no angle-difference limit (`max_angle_diff_deg` applies to AC-OPF only).
+The model has no voltage-angle variables: the `voltage_angle` result is computed from the flows of the solved model, along the lines in service. Each island of the network has its own reference bus. The DC formulation has no angle-difference limit (`max_angle_diff_deg` applies to AC-OPF only).
 
 #### DC-5: Line Capacity Limits
 
@@ -736,16 +732,17 @@ Implemented in `add_renewable_constraint!()`.
 #### RE-1: System-Wide Renewable Penetration Target
 
 \[
-\Delta t \sum_{g \in \mathcal{G}^{\text{RE}}, n, t} p_{g,n,t} + \Delta t \sum_{i,t} \phi_{i,t} \geq \tau^{\text{RE}} \cdot \Delta t \sum_{g \in \mathcal{G}, n, t} p_{g,n,t} \tag{RE-1}
+\Delta t \sum_{g \in \mathcal{G}^{\text{RE}}, n, t} p_{g,n,t} + \phi \geq \tau^{\text{RE}} \cdot \Delta t \sum_{g \in \mathcal{G}, n, t} p_{g,n,t} \tag{RE-1}
 \]
 
 where:
 
 - \(\Delta t\) is the temporal resolution (hours)
 - \(\tau^{\text{RE}}\) is `re_penetration_target`; the constraint is added only when it is positive. `target_re_penetration` is a planning target: in a `development` run the dispatch of each year gets that year's value on the master's RE path (capped at what the installed capacity can deliver), while `economic_dispatch` and `unit_commitment` runs (no master) apply no RE-penetration constraint. The achieved RE penetration is reported in every mode.
+- In a multi-system run there is one RE-1 constraint per system \(s\), as in the master: the sums run over the generators at that system's nodes (a development-zone node counts with the system of the bus it connects to), with that system's value on its own RE path \(\tau^{\text{RE}}_s\), capped at what its own renewables can deliver for its own demand, and its own slack \(\phi_s\). A system's target is therefore met with its own generation, not with a neighbour's.
 - the right side is \(\tau^{\text{RE}}\) times the window's total generation, every generator (\(\mathcal{G}\)) and the units the master built included: the RE share is renewable over total generation, as everywhere in ESFEX ([Master Problem § RE Penetration Trajectory](../user-guide/master-problem.md#re-penetration-trajectory)), so a 100 % target means no fossil generation. Earlier versions measured it against the window's demand.
 
-Battery discharge counts neither as renewable nor as generation: a battery may have been charged from fossil generation. The slack variable \(\phi_{i,t}\) is penalized by \(C^{\text{FRE}}\) in the objective, so the target never makes the problem infeasible.
+Battery discharge counts neither as renewable nor as generation: a battery may have been charged from fossil generation. The slack \(\phi\), the renewable energy the window is short of its target (MWh), costs \(C^{\text{FRE}}\) per MWh, so the target never makes the problem infeasible. It is one variable for the one constraint, as the master's annual shortfall (RE-2) and the CO2 budget's violation: of a rolling window, the committed steps carry their share of the window, `keep / hours` of its cost. It is energy of the window, not power of a step: its cost is not multiplied by \(\Delta t\).
 
 !!! note "RE penetration is measured against generation, not demand"
     The target \(\tau^{\text{RE}}\) is the share of the generation that must be renewable. The reported `re_penetration` of a window is the same ratio, and a year's is energy-weighted: the renewable generation of its windows (committed steps) over their total generation, not the mean of the windows' shares.
@@ -844,17 +841,13 @@ where \(\alpha^{\text{ev}}_{n,t}\) is the EV availability profile (fraction of f
 
 where \(\bar{E}^{\text{ev}}_n = E^{\text{ev}}_{\text{kWh}} \cdot N^{\text{ev}}_n / 1000\) is the total fleet battery capacity in MWh.
 
-#### EV-6: Charge/V2G Mutual Exclusivity
+#### EV-6: Charging and V2G Share the Chargers
 
 \[
-p^{\text{ev,ch}}_{n,t} \leq M_{\text{ev}} \cdot \delta^{\text{ev}}_{n,t} \quad \forall n, t \tag{EV-6a}
+\frac{p^{\text{ev,ch}}_{n,t}}{P^{\text{max,ch}}_{n,t}} + \frac{p^{\text{v2g}}_{n,t}}{P^{\text{max,v2g}}_{n,t}} \leq 1 \quad \forall n, t \tag{EV-6}
 \]
 
-\[
-p^{\text{v2g}}_{n,t} \leq M_{\text{ev}} \cdot (1 - \delta^{\text{ev}}_{n,t}) \quad \forall n, t \tag{EV-6b}
-\]
-
-where \(M_{\text{ev}} = P^{\text{max,ch}} + P^{\text{max,v2g}}\). \(\delta^{\text{ev}}\) is continuous in \([0,1]\), so this is a relaxation.
+with \(P^{\text{max,ch}}\) and \(P^{\text{max,v2g}}\) the limits of EV-3 and EV-4, where the fleet has V2G power at the step. A vehicle that charges does not discharge: the same rule as BAT-6, for the fleet as a group of vehicles. Earlier versions had a relaxed status variable that restricted nothing.
 
 #### EV-7: Initial and Window-End SOC
 
@@ -1061,9 +1054,7 @@ Penalty coefficients and their YAML keys. Keys under `penalties:` belong to each
 | \(C^{\text{r,dyn}}\) | `penalties.loss_of_reserve_dynamic` | 100 | Dynamic reserve shortage (\$/MW per step) |
 | \(C^{\text{ine}}\) | `penalties.loss_of_inertia` | 200 | Inertia shortfall penalty |
 | \(C^{\text{ev}}\) | `penalties.ev_loss` | = `loss_of_load` | Unserved EV driving energy (\$/MWh) |
-| \(C^{\text{FRE}}\) | `penalties.fre_penetration_loss` | 100 | RE target shortfall (\$/MWh) |
-| \(C^{\text{SOC}}\) | `penalties.soc_violation` | 1 000 000 | SOC upper-limit violation (\$/MWh) |
-| \(C^{\text{TM}}\) | `penalties.transfer_margin` | 100 | Transfer margin slack (always 0, see §2.3) |
+| \(C^{\text{FRE}}\) | `penalties.fre_penetration_loss` | 100 | RE target shortfall (\$/MWh); 100 also when the value is 0 or less, as in the master |
 | \(C^{\text{CO2}}\) | `penalties.co2_cost` | 10 | Carbon price (\$/t) |
 | \(C^{\text{CO2,bud}}\) | `penalties.co2_budget_violation` | 500 | CO2 budget excess (\$/t) |
 | \(C^{\text{RC}}\) | `penalties.rooftop_curtailment` | 5 | Rooftop solar curtailment (\$/MWh) |
@@ -1130,16 +1121,18 @@ Each window (except the first) receives initial conditions from the previous win
 
 | State Variable | Initial Condition |
 |----------------|-------------------|
-| Battery SOC | Energy (MWh) at the end of the previous window's last kept hour, per battery and bus, clamped to this window's SOC bounds (carried as energy, so it stays exact when the capacity is degraded) |
+| Battery SOC | Energy (MWh) at the end of the previous window's last kept hour, per battery and bus, clamped to this window's SOC bounds, `soc_min` to `soc_max` of the capacity (carried as energy, so it stays exact when the capacity is degraded) |
 | Generator status (UC) | On/off status at last kept hour |
 | Generator output | Output at the last kept hour; GEN-3 applies between it and the window's first step (`ramp_up_seam_*`, `ramp_down_seam_*`) |
-| Reservoir level | Water level at the end of the last kept hour; the window's end condition is relative to this level |
+| Reservoir level | Water level at the end of the last kept hour |
 
 EV fleet SOC and demand shifting are not carried: each window starts the EV fleet at its initial SOC and returns it there (EV-7).
 
 ### 10.3 Window Boundary Handling
 
 Intermediate windows have no end-of-window SOC condition: stored energy has no value at a window's end, so the overlap (look-ahead) is what makes a window keep energy for the next day. The last window of the year carries the soft year-end floor (BAT-5), so the year cannot end with less stored energy than it started with.
+
+Reservoirs have an end condition in every window. Before the windows of a year, the year is solved once as a linear program on steps of `temporal.mid_term_resolution_hours`, daily by default (the mid-term schedule), and each window ends, look-ahead included, at or above the reservoir level that schedule has at the window's last hour: a soft minimum priced as BAT-5 ([HYD-7](reservoir-hydro.md#hyd-7-mid-term-schedule-rolling-horizon)). The time of this run is part of the year's solve time.
 
 ### 10.4 Result Stitching
 

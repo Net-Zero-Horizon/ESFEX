@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from PySide6.QtCore import QUrl
@@ -51,9 +52,24 @@ class SldWidget(QWebEngineView):
         escaped = elk_graph_json.replace("\\", "\\\\").replace("'", "\\'").replace("\n", "\\n")
         self._run_js(f"layoutAndRender('{escaped}')")
 
+    def update_graph(self, elk_graph_json: str):
+        """Send the diagram after an edit: drawn at the same zoom, in the
+        same open substation, with the same element selected."""
+        self._run_js(f"updateGraph({json.dumps(elk_graph_json)})")
+
+    def set_edit_mode(self, mode: str):
+        """Toolbar mode: ``select`` or an editing mode the diagram takes
+        (units, ``add_bus``, transformers, converters, ``add_line``)."""
+        self._run_js(f"setEditMode({json.dumps(mode)})")
+
     def select_element(self, element_type: str, element_id: str):
         """Highlight an element in the SLD (called from tree selection)."""
         self._run_js(f"highlightElement('{element_type}', '{element_id}')")
+
+    def reveal_element(self, element_type: str, element_id: str):
+        """Highlight an element and, when it is outside the view, centre
+        the view on it at the same zoom."""
+        self._run_js(f"revealElement({json.dumps(element_type)}, {json.dumps(element_id)})")
 
     def clear_selection(self):
         """Remove current selection highlight."""

@@ -325,8 +325,8 @@ System-level settings are combined as follows:
 
 | Setting | Merged value |
 |---------|--------------|
-| `TARGET_RE_PENETRATION` | The lowest of the systems' targets, applied to the whole network |
-| `max_annual_investment` | Sum over the systems |
+| `TARGET_RE_PENETRATION`, `MIN_ANNUAL_INCREMENT`, `MAX_ANNUAL_INCREMENT` | Kept per system: each system goes to its own target on its own path, from its own starting share, within its own yearly increments and over its own generation, in the master and in the dispatch. The results file keeps each system's target beside their mean (`master_re_target_by_system`) |
+| `max_annual_investment` | Sum over the systems; none (no budget row) when a system sets `null`, with a warning if others set one |
 | `max_annual_operating_cost` | Sum over the systems when every system sets it; when only some do, none is applied (with a warning), since the merged dispatch has one operating budget |
 | `budget_scope` | The first system's (a warning when the systems differ) |
 | `co2_budget` and `penalties.co2_budget_violation` | Kept per system: the dispatch adds one CO2 budget constraint per system, over that system's nodes (development-zone nodes included, by the bus they connect to), with its own budget and violation penalty |
@@ -497,8 +497,7 @@ with h5py.File(h5_path, "r") as f:
     total = 0.0
     for yr in years:
         attrs = f[f"detailed_results/year_{yr}_threshold_0"].attrs
-        mw = attrs.get("investment_transfer_investment_2_3", 0.0) + \
-             attrs.get("investment_transfer_investment_3_2", 0.0)
+        mw = attrs.get("investment_transfer_investment_2_3", 0.0)
         if mw > 0.1:
             print(f"  {yr}: +{mw:.1f} MW")
             total += mw

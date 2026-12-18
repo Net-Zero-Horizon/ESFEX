@@ -11,7 +11,7 @@ module ESFEX
 
     include("types.jl")              # Core type definitions
     include("user_constraints.jl")   # User constraint registry and hooks
-    include("transmission_dc.jl")    # DC power flow (angle formulation)
+    include("transmission_dc.jl")    # DC power flow (KVL on cycles)
     include("transmission_ac.jl")    # AC power flow (Newton-Raphson verification)
     include("transmission_acopf.jl") # ACOPF relaxations and NLP formulations
     include("power_system.jl")       # Operational dispatch / unit commitment
@@ -49,7 +49,7 @@ struct PowerSystemInput
     demand::Matrix{Float64}                    # (hours x buses) in MW
     sectoral_demand::Dict{String, Matrix{Float64}}
     temporal::TemporalConfig
-    # Penalty coefficients (monetary values in M$, see COST_SCALE)
+    # Penalty coefficients ($, as every monetary value)
     loss_of_load_penalty::Float64              # per MW of unserved energy
     loss_of_reserve_static::Float64            # per MW of static reserve shortfall
     loss_of_reserve_dynamic::Float64           # per MW of dynamic reserve shortfall
@@ -79,6 +79,7 @@ struct PowerSystemInput
     generator_initial_status::Dict{Int, Dict{Int, Float64}}
     generator_output_prev::Dict{Int, Dict{Int, Float64}}
     reservoir_level_prev::Dict{Int, Dict{Int, Float64}}
+    reservoir_level_end_min::Union{Nothing, Dict{Int, Dict{Int, Float64}}}   # MWh-eq, the mid-term schedule's level at the window's end (soft minimum); nothing = cyclic
     battery_soc_prev::Dict{Int, Dict{Int, Float64}}   # MWh
     battery_discharge_prev::Dict{Int, Dict{Int, Float64}}   # MW, for the battery ramp limits
     battery_charge_prev::Dict{Int, Dict{Int, Float64}}      # MW
@@ -87,6 +88,9 @@ struct PowerSystemInput
     # Per-system CO2 budgets of a merged multi-system run; empty = one budget
     # over all nodes from co2_budget / co2_budget_violation_penalty
     co2_budget_groups::Vector{CO2BudgetGroup}  # CO2BudgetGroup(name, nodes, budget, violation_penalty)
+    # RE target of each system of a merged multi-system run, in the order of
+    # co2_budget_groups; empty = re_penetration_target over all nodes
+    re_penetration_targets::Vector{Float64}
     # ... additional fields (see types.jl for full list)
 end
 ```
@@ -114,7 +118,7 @@ struct GeneratorConfig
     maintenance_cost::Vector{Float64}  # Per MWh
     inertia::Vector{Float64}        # Inertia constant H (s)
     invest_cost::Vector{Float64}    # Per MW
-    availability::Matrix{Float64}   # (hours x buses) capacity factor [0,1]
+    availability::UnitProfile       # (hours x buses) capacity factor [0,1]
     reservable::Bool                # Can provide reserve services
     life_time::Vector{Float64}      # Years
     initial_age::Vector{Float64}    # Years
@@ -127,7 +131,7 @@ struct GeneratorConfig
     reservoir_initial_level::Vector{Float64}  # Fraction 0-1
     reservoir_min_level::Vector{Float64}
     reservoir_max_level::Vector{Float64}
-    reservoir_inflow::Matrix{Float64}         # (hours x buses) MW-eq
+    reservoir_inflow::UnitProfile             # (hours x buses) MW-eq
     # ... turbine/pump efficiency, evaporation, pump capacity, spillage,
     #     reservoir investment, min release, cascade, head dependence
     risk_coefficient::Vector{Float64}         # Geographic derating (0-1)
@@ -137,6 +141,15 @@ end
 ```
 
 Older call sites may omit the trailing fields: the constructors fill the defaults (`num_units` = one unit per bus).
+
+`availability` and `reservoir_inflow` are `UnitProfile`s, a matrix type (`profile[t, b]`, `size(profile)`, `profile[:, b]`) for a unit's hourly profile. A profile that is the same at every bus, which is what a profile file with one column gives, holds that column once and answers it for any bus, so its memory does not grow with the buses:
+
+```julia
+UnitProfile(matrix)           # one column per bus, as given
+UnitProfile(column, buses)    # column [hours x 1] at each of `buses` buses
+```
+
+A matrix passed to the constructors of `GeneratorConfig`, `BatteryConfig`, `TechnologyConfig` and `BatteryTechnologyConfig` converts to the first form. Rows or columns selected from a profile (`profile[rows, :]`, `profile[:, cols]`) are a `UnitProfile` that still holds a single column once. A profile is read-only: `Matrix{Float64}(profile)` gives a matrix to modify.
 
 ### BatteryConfig
 
@@ -170,7 +183,7 @@ struct BatteryConfig
     ramp_down::Vector{Float64}
     fixed_cost::Vector{Float64}         # Per MW of discharge power per year
     reservable::Bool                    # Headroom counts towards reserves
-    availability::Matrix{Float64}       # (steps x buses) factor on charge/discharge; 0 rows = 1.0
+    availability::UnitProfile           # (steps x buses) factor on charge/discharge; 0 rows = 1.0
 end
 ```
 
@@ -224,8 +237,8 @@ struct MasterProblemInput
     target_re_penetration::Float64
     initial_re_penetration::Float64
     min_re_increment::Float64                   # Floor initial + y × min (RE-3a)
-    max_re_increment::Float64                   # Cap on the actual share's yearly growth (RE-3b)
-    system_node_ranges::Vector{SystemNodeRange} # Per-system RE targets
+    max_re_increment::Float64                   # Cap on the yearly growth of renewable generation over demand (RE-3b)
+    system_node_ranges::Vector{SystemNodeRange} # Per system: buses, initial RE share, own target and yearly increments
     # Representative days
     temporal_resolution_hours::Int
     representative_days_per_year::Int
@@ -261,6 +274,7 @@ struct MasterProblemInput
     # Solver
     solver_name::String
     solver_options::Dict{String, Any}
+    method_fallback::Dict{String, Any}             # Options that solve the master when those above leave it undecided
     # NPV-based retirement (Capacity Expansion §9)
     base_lcoe::Float64                             # $/MWh a generator earns in its NPV
     npv_annual_return_rate::Float64                # Battery NPV revenue / power investment cost, per year
@@ -281,9 +295,9 @@ struct TechnologyConfig
     name::String
     type::String                        # "Renewable" or "Non-renewable"
     fuel::String
-    invest_cost::Vector{Float64}        # Per MW per bus
-    invest_max::Vector{Float64}         # Max cumulative MW per bus
-    availability::Matrix{Float64}       # (hours x buses)
+    invest_cost::Vector{Float64}        # Per MW; the node's value on each of its buses
+    invest_max::Vector{Float64}         # Max MW in service at the node, on each of its buses
+    availability::UnitProfile           # (hours x buses)
     fuel_cost::Vector{Float64}
     fixed_cost::Vector{Float64}         # Per MW built and in service per year
     maintenance_cost::Vector{Float64}
@@ -343,7 +357,8 @@ end
 | `add_reserve_constraints!` | `(model, vars, input)` | Static (spinning) and dynamic (frequency response) reserve: per-node requirements met per system (`reserve_node_groups`: one group per original system of a merged run) from the pooled free capacity of the system's reservable generators and batteries; committed units only in UC. |
 | `add_inertia_constraints!` | `(model, vars, input)` | System inertia floor from synchronous generators. |
 | `add_curtailment_constraints!` | `(model, vars, input)` | Defines `curtailment[n,t]` as available minus dispatched variable RE at each node (reservoir hydro excluded). |
-| `add_renewable_constraint!` | `(model, vars, input)` | RE penetration target: `renewable_gen >= target * total_gen`. |
+| `add_renewable_constraint!` | `(model, vars, input)` | RE penetration target: `renewable_gen + shortfall >= target * total_gen` over the window, one row per system with a target (`re_target_groups`). |
+| `re_target_groups` | `(input)` | The systems the dispatch's RE target holds for, each `(name, nodes, target)`: the systems of a merged multi-system run with `re_penetration_targets`, otherwise one over all nodes with `re_penetration_target`. |
 | `add_co2_constraint!` | `(model, vars, input)` | CO2 budget: `sum(fuel_gen * emission_factor / eff_at_rated) <= co2_budget` scaled to the window's share of the year, with a penalised violation slack. With `co2_budget_groups` (multi-system run), one such constraint per group (system), over its nodes, with its own budget and penalty. |
 | `add_ev_constraints!` | `(model, vars, input)` | EV charging scheduling and V2G dispatch with SOC tracking. |
 | `add_sectoral_demand_constraints!` | `(model, vars, input)` | Per-sector loss-of-load with criticality-weighted penalties and demand shifting. |
@@ -351,7 +366,7 @@ end
 | `extract_solution` | `(model, vars, input; committed=nothing) -> PowerSystemResult` | Extract all variable values into a structured result. With `committed` (from `committed_steps`), the objective, scalar totals and cost breakdown cover only a rolling window's kept steps. |
 | `committed_steps` | `(ps_vars, hours, keep; pe_vars, pe_temporal) -> CommittedSteps` | Share of each variable in a window's first `keep` steps (1 / 0 per step, period share for primary-energy periods, `keep / hours` for variables without a step). `committed_value(cs, expr)` values a solved expression over those steps. |
 | `add_operating_budget!` | `(model, budget; committed=nothing) -> VariableRef` | COST-1: the window's operating spending (`OPERATING_BUDGET_COSTS`: fuel, maintenance, fixed O&M, primary-energy fuel bought and transported), over the committed steps with `committed` (`committed_expression`), at most `budget` (solver units) plus the excess `operating_budget_excess`, priced at `OPERATING_BUDGET_PENALTY` (1000) per unit. Call it after the objective is complete; the excess and its penalty go to the cost breakdown. |
-| `recover_uc_duals_via_copy` | `(model, vars, input) -> Union{Matrix, Nothing}` | UC only: on a copy of the solved model, fix the commitment binaries to their rounded values and re-solve as an LP so balance duals (prices) exist; returns the `[bus x hour]` price matrix in M$/MWh, or `nothing`. The model itself is not changed. Used by `PowerSystemAdapter`. |
+| `recover_uc_duals_via_copy` | `(model, vars, input) -> Union{Matrix, Nothing}` | UC only: on a copy of the solved model, fix the commitment binaries to their rounded values and re-solve as an LP so balance duals (prices) exist; returns the `[bus x hour]` price matrix in $/MWh, or `nothing`. The model itself is not changed. Used by `PowerSystemAdapter`. |
 | `compute_n1_security_cost!` | `(model, input) -> Float64` | Re-solve a copy of the solved model with the N-1 slacks free of charge and store objective(with) − objective(without) in `model.ext[:n1_security_cost]`, which `extract_solution` reports as `n1_security_cost` (solver cost units); the re-solve's solution is kept in `model.ext[:n1_security_resolve]` so that, with `committed`, both objectives are valued over the committed steps (`n1_security_cost(model, committed)`). Used by `PowerSystemAdapter` when `n1_security.compute_security_cost` is on. |
 
 ### Master Problem (Capacity Expansion)
@@ -360,23 +375,23 @@ end
 |----------|-----------|-------------|
 | `create_master_problem` | `(input::MasterProblemInput; use_representative_days=true, custom_constraints=nothing, capacity_states=true) -> (Model, MasterProblemVariables, targets)` | Build multi-year capacity expansion model. With `use_representative_days=false` only the investment structure is built (no operational validation). `capacity_states=false` writes the investment sums into the hourly rows instead of the per-year capacity state variables (`add_capacity_states!`): the same LP, much denser; for comparisons only. |
 | `calculate_target_ratios` | `(input::MasterProblemInput) -> Dict{Tuple{Int,Int}, Float64}` | RE target per `(system_idx, year_idx)`: linear interpolation from the initial to the target penetration, clipped by the min/max annual increments. |
-| `build_master_variables!` | `(model, input) -> MasterProblemVariables` | Investment variables, keyed by year index: `tech_investment[y][t]` and `bat_tech_power_investment[y][bt]` / `bat_tech_capacity_investment[y][bt]` (vectors per bus), `transfer_investment[y][(i,j)]`, plus life-extension, RE ratio and slack variables. |
-| `add_investment_constraints!` | `(model, vars, input)` | Cumulative investment limits per technology per bus. |
+| `build_master_variables!` | `(model, input) -> MasterProblemVariables` | Investment variables, keyed by year index: `tech_investment[y][t]` and `bat_tech_power_investment[y][bt]` / `bat_tech_capacity_investment[y][bt]` (vectors per site of the candidate, `tech_sites[t]` / `bat_tech_sites[bt]`), `transfer_investment[y][(i,j)]`, plus life-extension, RE ratio and slack variables. |
+| `candidate_sites` | `(network, limit; zones=[]) -> CandidateSites` | The sites of a candidate whose per-bus build limit is `limit`: one per node with a positive limit, with the node's buses and their fixed shares of the site's build and output (the bus's share of the node's demand; equal shares when no bus carries demand). With `zones` (sets of nodes, `MasterProblemInput.investment_zones`), the nodes of a zone with room form one site, each with the share its limit is of the zone's; `site_limit` is then the sum of their limits (for another limit of the candidate, what the tightest node allows), `site_value` the share-weighted mean of a property and `site_curve_segments` the site's offer curve. `master_tech_sites(input)` and `master_bat_tech_sites(input)` give them for every candidate. The master holds one build, capacity and dispatch variable per site; `bus_share` gives a bus's part of a per-site quantity, `BusShares` the per-bus view of the dispatch variables, `spread_on_buses` the per-bus values of a solution. |
+| `add_investment_constraints!` | `(model, vars, input)` | Investment limits per technology and site (the node's limit), on the capacity in service. |
 | `add_budget_constraints!` | `(model, vars, input; operating=nothing)` | Annual budget on the overnight cost of each investment period's builds (technologies, battery technologies, transmission, reservoirs), with a slack at `BUDGET_SLACK_PENALTY` (10) per unit over it. With `operating` (year index => expression) the year's operating cost counts against it too (`budget_scope: total`, BUD-2). |
 | `budget_operating_cost` | `(model, vars, input; scenarios=nothing) -> Dict{Int, AffExpr}` | Each year's operating money for BUD-2: what the representative days (or TSAM periods) pay, scaled to the year (`day_operating_spend` and the fuel block's `master_fuel_day_spend`, recorded by `record_year_operating_cost!`: fuel, maintenance, start-ups, converter and line-flow costs, primary-energy fuel and electrolyzers), plus `build_annual_asset_cost`; no modelling penalty, no battery degradation and no CO2 price. With stochastic `scenarios`, probability-weighted, each with its multipliers. `create_master_problem` adds BUD-2 itself (`defer_budget = true` leaves it to the stochastic master). |
 | `add_retirement_cascade_constraints!` | `(model, vars, input)` | Life-extension capacity of a unit can only decrease from one year to the next, so a retirement is not reversed. |
 | `add_capacity_adequacy_constraints!` | `(model, vars, input)` | Ensures installed capacity meets peak demand plus reserve margin. |
-| `add_transmission_symmetry_constraints!` | `(model, vars, input)` | Holds `transfer_investment[i,j] == transfer_investment[j,i]` where both directions exist. |
-| `add_re_target_constraints!` | `(model, vars, input, y_idx, targets, re_energy, re_generation, re_demand; scenario_idx=0) -> AffExpr` | Annual RE bounds of each system in year `y_idx`: its renewable generation over the representative days (scaled to the year) plus a shortfall slack `slack_re_target[(scenario_idx, σ, y_idx)]` (MWh) covers `re_required_share` of its total generation (RE-2, RE-3a), and the growth cap `add_re_growth_cap!` holds its actual share over the same scenario's previous year (`re_cap_prev_allowance`). Called by the representative-day and TSAM validations; returns the slacks' cost, part of the year's operating cost. |
-| `add_re_growth_cap!` | `(model, input, s, y_idx, energy, generation, allowance; scenario_idx=0) -> AffExpr` | RE-3b: `energy ≤ allowance + max_re_increment × generation + slack`, with `allowance` the renewable generation the previous year's share allows (`re_cap_prev_allowance(prev, generation, demand)`: a share × this year's generation, or last year's renewable generation × this year's demand / last year's), the slack (MWh, `model.ext[:re_cap_slack]`) priced at `re_cap_penalty` (VOLL, at least the RE shortfall price), a last resort: existing renewables above the cap are curtailed (`re_cap_exemption`). Nothing when `max_re_increment` ≥ 1. |
+| `add_re_target_constraints!` | `(model, vars, input, y_idx, targets, re_energy, re_generation, re_demand; scenario_idx=0) -> AffExpr` | Annual RE bounds of each system in year `y_idx`: its renewable generation over the representative days (scaled to the year) plus a shortfall slack `slack_re_target[(scenario_idx, σ, y_idx)]` (MWh) covers `re_required_share` of its total generation (RE-2, RE-3a; no row and no slack where that share is 0), and the growth cap `add_re_growth_cap!` holds its actual share over the same scenario's previous year (`re_cap_prev_allowance`). Called by the representative-day and TSAM validations; returns the slacks' cost, part of the year's operating cost. |
+| `add_re_growth_cap!` | `(model, input, s, y_idx, energy, demand, allowance; scenario_idx=0) -> AffExpr` | RE-3b: `energy ≤ allowance + max_re_increment × demand + slack`, on demand (data), with `allowance` the renewable generation the previous year's renewable share of demand allows (`re_cap_prev_allowance(prev, demand)`: a share × this year's demand, or last year's renewable generation × this year's demand / last year's), the slack (MWh, `model.ext[:re_cap_slack]`) priced at `re_cap_penalty` (VOLL, at least the RE shortfall price), a last resort: existing renewables above the cap are curtailed (`re_cap_exemption`). Nothing when `max_re_increment` ≥ 1. |
 | `re_cap_exemption` | `(input, targets, y_idx, periods, prev_floor) -> (θ, floor)` | RE-3c: per system, the share θ of its existing variable renewables' available energy it may curtail beyond `max_curtailment_ratio` to stay under the growth cap (0 when they stay under it), from the year's periods `(start_hour, hours, scale)`; `floor` (the least share they leave the year) feeds the next year's call. The year's curtailment limit allows θ × the available existing energy of its days on top (`re_cap_exempt_energy`). |
-| `define_re_share!` | `(model, vars, input)` | Defines `re_energy_ratio[σ, y]`, renewable generation over demand (probability-weighted in a stochastic master), the growth cap's link between years, as an expression of the day variables (no row: `demand × ratio == energy` put the year's demand in the matrix; the placeholder variables are deleted). The RE share itself is renewable over total generation (`is_renewable_unit`; `master_re_shares`). |
+| `define_re_share!` | `(model, vars, input)` | Defines `re_energy_ratio[σ, y]`, renewable generation over demand (probability-weighted in a stochastic master), the share the growth cap is measured on and its link between years (reported as `re_demand_share_by_system`), as an expression of the day variables (no row: `demand × ratio == energy` put the year's demand in the matrix; the placeholder variables are deleted). 0 in a master built without representative days. The RE share itself is renewable over total generation (`is_renewable_unit`; `master_re_shares`). |
 | `re_required_share` | `(input, targets, s, y_idx) -> Float64` | The RE-1 target or the minimum-increment floor, whichever is higher. |
 | `re_increment_floor` | `(initial_re, min_inc, y_idx) -> Float64` | Least RE share the minimum increment asks of year `y_idx`: `initial_re + y_idx × min_inc`, at most 1. |
 | `re_share_anchor` | `(input, s) -> Float64` | Actual RE share of system `s` before year 1, from which year 1's cap is measured: `input.re_share_anchor[s]` (myopic: last year's achieved share) or its initial share, clamped to [0, 1]. |
 | `master_conflict` | `(model; limit=20) -> Vector{String}` | Constraints of an infeasible master's conflict (IIS), empty when the solver cannot compute one. |
-| `master_diagnostics` | `(model, vars, input; top_n=20, per_family_top=5, tol=1e-6, dual_tol=1e-9) -> NamedTuple` | Binding constraints, duals and paid slacks of a solved master (`master_diagnostics.jl`), in one pass over its rows and the upper bounds of its investment variables: `duals_available`, `status`, `binding` (per year index and constraint family: `count_binding`, `count_priced`, `count_total`, `max_abs_dual`, `sum_abs_dual`, `units`; year 0 for rows without `_y{y}` in a master of several years), `top` (per year, the rows of the largest \|dual\| outside the structural families) and `slacks` (`master_paid_slacks`). A dual is the cost of tightening the row by one unit, in $ of the row's year, per unit of the row's own slack where it has one. Families: `CONSTRAINT_FAMILIES`, `BOUND_FAMILIES` ([Constraint Catalog](../reference/constraint-catalog.md#families-in-the-binding-report)). |
-| `master_paid_slacks` | `(model, vars, input; tol=1e-6) -> Vector{NamedTuple}` | The slack and penalty variables a solved master pays for (value > `tol`): the annual slacks one row each, the representative days' load shed and reserve/inertia shortfalls per kind and year scaled to the year (MWh/yr), each with `unit_cost` and `cost` in the year's own $ as the objective charges them. |
+| `master_diagnostics` | `(model, vars, input; top_n=20, per_family_top=5, tol=1e-6, dual_tol=1e-9) -> NamedTuple` | Binding constraints, duals and paid slacks of a solved master (`master_diagnostics.jl`), in one pass over its rows and the upper bounds of its investment variables: `duals_available`, `status`, `binding` (per year index and constraint family: `count_binding`, `count_priced`, `count_total`, `max_abs_dual`, `sum_abs_dual`, `units`; year 0 for rows without `_y{y}` in a master of several years), `top` (per year, the rows of the largest \|dual\| outside the structural families) and `slacks` (`master_paid_slacks`). A dual is the cost of tightening the row by one unit, in $ of the row's year, per unit of the row's own slack where it has one. A row is priced when its dual is above `dual_tol` and at least its slack (`complementary(dual, slack)`, the rule of HiGHS's interior point for a solution without crossover). Families: `CONSTRAINT_FAMILIES`, `BOUND_FAMILIES` ([Constraint Catalog](../reference/constraint-catalog.md#families-in-the-binding-report)). |
+| `master_paid_slacks` | `(model, vars, input; tol=1e-6) -> Vector{NamedTuple}` | The slack and penalty variables a solved master pays for (value > `tol` and above its reduced cost, at a cost above 1e-8 of the objective): the annual slacks one row each, the representative days' load shed and reserve/inertia shortfalls per kind and year scaled to the year (MWh/yr), each with `unit_cost` and `cost` in the year's own $ as the objective charges them. |
 | `select_representative_days` | `(demand, year_idx, num_days, min_separation, timesteps_per_day, timesteps_per_year) -> Vector{Int}` | Peak-based days of one year from the demand profile alone (the peak day, then the highest-peak day of each segment). Not the default any more: see `representative_day_offsets`. |
 | `representative_day_offsets` | `(demand, num_years, num_days, min_separation, timesteps_per_day, timesteps_per_year; profiles=Vector{Float64}[]) -> Vector{Int}` | The representative days of a whole horizon, chosen once, as 0-based steps within a year: `select_matching_days` on the horizon-mean demand and the horizon mean of each renewable availability series in `profiles`. |
 | `select_matching_days` | `(day_means, daily_peaks, num_days, min_separation) -> Vector{Int}` | The peak day, then one day per segment of the year, chosen so that the mean of every feature (column of `day_means`) over the days matches its annual mean: minimises Σ (days' mean / annual mean − 1)², greedily, then moving one or two days at a time. |
@@ -390,7 +405,7 @@ end
 | `year_master_input` | `(input, year_idx) -> MasterProblemInput` | The input of year `year_idx`: every generator and candidate technology whose `fuel` is in `input.fuel_price_growth` pays `fuel_cost × fuel_price_factor(rate, year, input.fuel_price_base_year)`; the others, and offer curves, as given. Each representative day and TSAM period runs on it (a scenario on `scenario_master_input` of it). |
 | `fuel_price_factor` | `(growth_rate, year, base_year) -> Float64` | (1 + `growth_rate`)^(`year` − `base_year`): the growth of a fuel's price, for the fuel balance (primary energy) and the units' `fuel_cost`. |
 | `add_representative_days_validation!` | `(model, vars, input, targets; scenario=nothing, scenario_idx=0)` | Adds operational feasibility constraints on representative days. Creates sub-problem variables and constraints per day per year. With `scenario`, the days run on `scenario_master_input(...)`. The TSAM equivalent is the internal `add_tsam_periods_validation!`. |
-| `create_day_ps_vars!` | `(model, input, year_idx, day_idx, hours) -> PowerSystemVariables` | Operational variables of one representative day. |
+| `create_day_ps_vars!` | `(model, input, year_idx, day_idx, hours, demand) -> PowerSystemVariables` | Operational variables of one representative day; `demand` is the day's demand `[hours × nodes]`, which tells where the default static reserve ratio gives a node a requirement. |
 | `add_day_operational_constraints!` | `(model, ps_vars, vars, input, year_idx, day_idx, demand, start_hour; ...)` | Detailed operational constraints for a single representative day: generator dispatch, battery SOC dynamics, power balance, reserves, DC flow. |
 | `calculate_day_operational_cost` | `(ps_vars, input, year_idx, hours; tech_output=nothing) -> AffExpr` | Cost of one representative day, scaled to the year by `resolution × days_per_year / representative_days_per_year` (Benders). |
 | `calculate_day_operational_cost_tsam` | `(ps_vars, input, year_idx, hours, weight; tech_output=nothing) -> AffExpr` | Cost of one TSAM period, or of one representative or critical day of the monolithic master, scaled by `resolution × weight` (the days it stands for). Not exported. |
@@ -400,16 +415,17 @@ end
 | `master_slack_cost` | `(vars, input; discount_rate=input.discount_rate) -> AffExpr` | Cost of the budget slack (`BUDGET_SLACK_PENALTY` per unit) and of the capacity adequacy slack (`adequacy_slack_penalty`: VOLL × the node's peak hours per MW), each year discounted. |
 | `calculate_unit_npv` | `(result, input, unit_type, unit_idx, node; npv_threshold=0.0, extra_years=0) -> UnitNPV` | NPV of keeping existing unit `unit_idx` ("generator" or "battery") at bus `node` in the solved plan: its dispatched MWh × `base_lcoe` (a battery: `npv_annual_return_rate` × `invest_cost_power` × MW in service) less the operating, fixed O&M, life-extension and decommissioning cost the master charges it, discounted per year; probability-weighted in a stochastic master. With `extra_years > 0` (a myopic year's master) it also covers that many later years while the unit is in service, the last modelled year's operation held (degradation, fuel price growth, end of life without extension; `extra_unit_npv`). `result` must hold `unit_operation`. See [Capacity Expansion §9](../formulation/capacity-expansion.md#9-npv-based-iterative-retirement). |
 | `unit_npvs` / `get_units_with_negative_npv` | `(result, input; npv_threshold=0.0, extra_years=0) -> Vector{UnitNPV}` | `calculate_unit_npv` of every existing unit location in service in some year of the plan / of those below the threshold. |
+| `extract_master_operation` | `(model, input) -> Vector` | The solved master's operation on the days it records (`record_master_day!`): one entry per scenario (0 = deterministic) and year with its `days` (`start_hour`, `hours`, `weight`, `kind`) and, per unit, `[node × step]` matrices of the days' steps one after another (`generation`, `technology_generation`, `battery_*`, `battery_technology_*`, `reservoir_level`, `reservoir_spillage`, `reservoir_pump`), plus `curtailment`, `loss_load` and `demand`. Empty without recorded days or values (Benders). The bridge writes it to `master/` of the results file. |
 | `extract_unit_operation` | `(model, vars, input) -> Vector{UnitOperation}` | Each existing unit's MWh and operating, fixed O&M, life-extension and decommissioning cost per year in a solved monolithic or stochastic master (one entry per scenario). |
 | `retire_units` | `(input, units::Vector{UnitNPV}; decommission=true) -> MasterProblemInput` | The input with those units retired for the whole horizon at their bus: capacity 0, decommissioning paid once in the first year (`decommission=false`: not again, for a later myopic year). |
 | `solve_with_npv_iteration` | `(input; max_iterations=5, npv_threshold=0.0, use_representative_days=true, solver=:monolithic, extra_years=0, benders_kwargs...) -> NPVIterationResult` | Solve (`optimize_master!`), retire the units whose NPV is below the threshold, re-solve, until none is below it or after `max_iterations` rounds. A re-solve that is not optimal, that curtails more above the annual curtailment limit than the plan before (`curtailment_excess_mwh`), or whose objective is above `npv_round_reference_cost` of the plan before (`cost_grew`, relative 1e-6), undoes its round (warning with the units and the reason): the result is the last optimal plan and its retirements. `solver=:benders` uses `run_benders_decomposition`. `esfex run` does the same through `MasterProblemAdapter` when the system setting `npv_retirement` is on, in every master mode. |
 | `npv_round_reference_cost` | `(result, input, units::Vector{UnitNPV}; extra_years=0) -> Float64` | The total cost a re-solve that retires `units` must not exceed: `result.objective` less the units' NPV past the master's horizon (`extra_unit_npv`, probability-weighted; 0 with `extra_years = 0`). The objective already holds the units' operating, fixed O&M, life-extension and decommissioning costs. See [Capacity Expansion §9.1](../formulation/capacity-expansion.md#91-algorithm). |
-| `extract_master_solution` | `(model, vars, input; unit_operation=false) -> MasterProblemResult` | Extract investment/retirement decisions per year per technology per bus; with `unit_operation=true`, also each existing unit's operation and costs (`result.unit_operation`) for its NPV. `result.annuity_cost_by_year` holds the annuities paid each year and `result.annuity_streams` the streams behind them, `(build year, life, annuity per year)`. Capacities (builds, life extension, cumulative capacities, transmission, converters, reservoirs, fuel infrastructure) of at most `CAPACITY_TOL` = 10⁻³ MW or MWh are reported as 0 (`capacity_value`): solver noise of a barrier solve without crossover. |
-| `optimize_master!` | `(model; retry=NUMERICAL_RETRY_PARAMS[solver])` | Solve a master; when a solve ends `NUMERICAL_ERROR` or `LOCALLY_SOLVED` (Gurobi's `SUBOPTIMAL`) and the solver has retry parameters (Gurobi: `BarHomogeneous = 1`), solve once more with them (WARNING in the log) and set them back (`solve_retrying!`). With line losses, each solve of the loss repair (`optimize_exact_losses!`) is retried that way, and a repair round still not optimal is undone (the round before solved again). Used by the adapter's master solve, MGA and `solve_with_npv_iteration`. A solved master that curtails above its annual curtailment limit gets a WARNING per system and year (`warn_curtailment_excess`). |
-| `optimize_dispatch!` | `(model; retry=NUMERICAL_RETRY_PARAMS[solver], label="Dispatch")` | Solve a dispatch window the way `optimize_master!` solves a master (`optimize_retrying!`): one more solve with the retry parameters, each loss-repair solve retried, a repair round still not optimal undone; `label` names the window in the warnings. Used by the adapter's dispatch solve, which keeps a window still `LOCALLY_SOLVED` with a WARNING. |
+| `extract_master_solution` | `(model, vars, input; unit_operation=false) -> MasterProblemResult` | Extract investment/retirement decisions per year per technology per bus (each site's build laid on its buses by their shares, `spread_on_buses`); with `unit_operation=true`, also each existing unit's operation and costs (`result.unit_operation`) for its NPV. `result.annuity_cost_by_year` holds the annuities paid each year and `result.annuity_streams` the streams behind them, `(build year, life, annuity per year)`; `result.re_demand_share_by_system` each system's renewable generation over demand per year (`master_re_demand_shares`), the RE growth cap's base. Capacities (builds, life extension, cumulative capacities, transmission, converters, reservoirs, fuel infrastructure) of at most `CAPACITY_TOL` = 10⁻³ MW or MWh are reported as 0 (`capacity_value`): solver noise of a barrier solve without crossover. |
+| `optimize_master!` | `(model; retry=NUMERICAL_RETRY_PARAMS[solver])` | Solve a master; when a solve ends `NUMERICAL_ERROR`, `LOCALLY_SOLVED` (Gurobi's `SUBOPTIMAL`) or `OTHER_ERROR` (HiGHS's "no progress", its last iterate feasible or not) and the solver has retry parameters (Gurobi: `BarHomogeneous = 1`; HiGHS: `solver = "ipx"`, `run_crossover = "off"`), unless the solve already ran with them, solve once more with them (WARNING in the log) and set them back (`solve_retrying!`). With line losses, each solve of the loss repair (`optimize_exact_losses!`) is retried that way, and a repair round still not optimal is undone (the round before solved again). Used by the adapter's master solve, MGA and `solve_with_npv_iteration`. A master whose input carries fallback options (`MasterProblemInput.method_fallback`: the bridge sets HiGHS's `solver = simplex` for a monolithic master whose configuration sets no LP method) and whose solve still ends undecided (`OTHER_ERROR`, `NUMERICAL_ERROR` or `INFEASIBLE_OR_UNBOUNDED`: `undecided`) is solved again from a cold start with them, with a WARNING, and they are set back (`optimize_falling_back!`). A solved master that curtails above its annual curtailment limit gets a WARNING per system and year (`warn_curtailment_excess`). |
+| `optimize_dispatch!` | `(model; retry=DISPATCH_RETRY_PARAMS[solver], label="Dispatch")` | Solve a dispatch window the way `optimize_master!` solves a master (`optimize_retrying!`): one more solve with the dispatch retry parameters (Gurobi: `BarHomogeneous = 1`; HiGHS: `solver = "simplex"`, `simplex_strategy = 1`), each loss-repair solve retried, a repair round still not optimal undone; `label` names the window in the warnings. Used by the adapter's dispatch solve, which keeps a window still `LOCALLY_SOLVED` with a WARNING. |
 | `transfer_expansion_max` | `(vars, from, to, year_idx) -> Float64` | Most MW the corridor can have gained by `year_idx` (the upper bounds of its investment variables; `Inf` when one has none, 0 without any). A line is expandable in the master's days only when it is above 0, and it bounds the line's last loss segment. |
 | `build_cumulative_capacity_expressions` | `(vars, input, year_idx) -> Dict` | JuMP expressions for the capacity in service in year `year_idx` per unit and bus (existing generators and batteries, technologies, battery technologies), as sums of the investment and life-extension variables. |
-| `add_capacity_states!` | `(model, vars, input)` | One state variable per year and built capacity (technology, battery-technology power and energy per bus, corridor, reservoir, converter, fuel build), defined by one equality on the investment variables and kept in `vars.capacity_state`. The representative-day rows use it instead of the investment sum (CUM-5). Called by `create_master_problem`. Not exported. |
+| `add_capacity_states!` | `(model, vars, input)` | One state variable per year and built capacity (technology, battery-technology power and energy per site, corridor, reservoir, converter, fuel build), defined by one equality on the investment variables and kept in `vars.capacity_state`. The representative-day rows use it instead of the investment sum (CUM-5). Called by `create_master_problem`. Not exported. |
 
 Internal helpers shared by the monolithic master and Benders (not exported):
 
@@ -419,7 +435,8 @@ Internal helpers shared by the monolithic master and Benders (not exported):
 | `co2_cost_per_mwh(input, unit, b)` | `input.co2_cost × co2_per_mwh(fuel_co2, unit, b)`: carbon cost per MWh produced by a generator or technology at bus `b`, as the dispatch charges it. |
 | `co2_per_mwh(fuel_co2, unit, b)` | t CO2 per MWh of electricity: the fuel's factor (per MWh of fuel) over the unit's rated efficiency at `b` (the factor itself if the efficiency is ≤ 0). |
 | `corridor_investment(inv, from, to)` | Investment variable of the corridor between two buses, in either key order; `nothing` if the corridor cannot be expanded. |
-| `corridor_cost_terms(inv, costs)` | `(variable, cost per MW)` once per corridor. When both directions exist only the low→high one is charged; the cost is the higher of the two ends' `costs`. |
+| `corridor_invest_room(input, corridors, i, j)` | MW the corridor between buses `i` and `j` may gain over the horizon: the smallest room (`transfer_invest_room`) of its ends that take part, 0 when none does. The corridor has an investment variable, keyed low→high, only when this is positive |
+| `corridor_cost_terms(inv, costs)` | `(variable, cost per MW)` of each corridor; the cost is the higher of the two ends' `costs`. |
 
 ### Stochastic Extensions
 
@@ -446,7 +463,13 @@ Internal helpers (not exported): `create_benders_master(input; rep_days_by_year=
 |----------|-------------|
 | `TransmissionDC(network::NetworkConfig)` | Build the per-line DC network: lines (from per-line data, or from the adjacency matrix if there is none, plus transformer branches), reactances, capacities, incidence matrix, slack bus and loss model. Self-loops are dropped. |
 | `build_incidence_matrix(num_buses::Int, lines::Vector{Tuple{Int,Int}})` | Bus-line incidence matrix K where K[i,ℓ] = +1 if line ℓ leaves bus i and −1 if it enters. |
-| `add_dc_constraints!(model, transmission, vars, input; extra_injections_fn=nothing, expandable_lines=Set{Int}(), expansion_max=Dict{Int,Float64}())` | Per-line flow variables, KCL at each bus, and flow-angle coupling `pf_ℓ = S_base/x_ℓ · (θ_i − θ_j)` with one angle reference per connected component. Lines below 0.1 MW have their flow fixed to 0 unless their index is in `expandable_lines` (candidate corridors that investment can expand). The last loss segment of an expandable line spans the base capacity's last segment plus `expansion_max[ℓ]` MW, or is open when the line has no entry there. |
+| `add_dc_constraints!(model, transmission, vars, input; extra_injections_fn=nothing, expandable_lines=Set{Int}(), expansion_max=Dict{Int,Float64}())` | Per-line flow variables, KCL at each bus, and Kirchhoff's voltage law around each cycle of the branches in service (`kvl_{c}_{t}`). The model has no voltage angles: the call sets `vars.angle_network`, from which `dc_voltage_angles` computes them after the solve. Lines below 0.1 MW have their flow fixed to 0 unless their index is in `expandable_lines` (candidate corridors that investment can expand), which are links: they carry what is built on them and are in no cycle. The last loss segment of an expandable line spans the base capacity's last segment plus `expansion_max[ℓ]` MW, or is open when the line has no entry there. |
+| `kvl_cycle_basis(n_bus, lines, in_service)` | Cycle basis of the branches in service: each cycle a list of `(branch, ±1)`. A spanning forest of the first branch of every bus pair gives one cycle per branch left out; every further branch of a pair is a cycle of two. |
+| `branches_in_service(transmission, input, hours, expandable_lines)` | The branches under Kirchhoff's voltage law: `carries` (flow not fixed to 0), the distinct sets of existing branches in service over the steps (a scheduled-outage factor of 0 opens a branch; a candidate corridor is in none) and the set of each step. |
+| `dc_voltage_angles(net::DCAngleNetwork, flows, n_bus)` | Bus voltage angles (rad, bus × step) from the flows of a solved model, from 0 at the reference bus of each island. |
+| `has_dc_network(network)` | Whether the models join the buses of `network` by its DC network (`TransmissionDC`): every network of more than one bus, in the dispatch, the master and Benders' subproblems. Its branches are the lines of the line data (the links of the adjacency matrix when there is none) and the transformers. |
+| `corridor_capacities(network)` | MW between each pair of buses a branch joins: the sum of the lines (or adjacency links) and transformers of the network the models use. The master's adequacy rows take their import limit from it. |
+| `corridor_build_shares(transmission, network)` | Share of the MW built on its corridor (pair of buses) that each branch receives: the corridor's lines split it in proportion to their capacity, equally when they have none; a transformer beside a line receives nothing, and the transformers of a pair with no line split it by rating. The master and Benders' subproblems add `share × built` to each line. |
 | `add_line_capacity_constraints!(model, transmission, vars, input; capacity_override=nothing)` | Thermal line limits (both directions), scaled by scheduled outages. |
 | `add_converter_constraints!(model, vars, input; capacity_override=nothing)` | AC/DC and frequency converter power transfer with directional efficiencies. The master passes each converter's capacity with its investment (`("acdc" \| "freq", c) => expression`). |
 | `add_converter_objective_terms(vars, ...)` | Converter operating cost terms for the objective. |
@@ -472,6 +495,7 @@ Internal helpers (not exported): `create_benders_master(input; rep_days_by_year=
 | `create_temporal_mapping(hours, primary_resolution, investment_resolution)` | Map power-system hours to primary-energy steps. |
 | `build_primary_energy_variables!`, `add_primary_energy_constraints!`, `get_primary_energy_objective_terms`, `extract_primary_energy_solution` | The steps `create_primary_energy_model` runs, exposed separately. |
 | `couple_primary_energy_to_power_system!(model, pe_vars, ps_vars, input; bus_to_node, resolution_hours, generators, electrolyzers)` | Link generator fuel use to fuel supply (per unit and node) and feed the electrolyzers' hydrogen into the `Hydrogen` tank. |
+| `scheduled_arrival(input, fuel_name, n, t)` | Fuel shipped in an earlier window that reaches node `n` at step `t`, 0 without one. The only fuel that may overflow (`fuel_arrival_overflow_hourly`). |
 | `in_transit_arrivals(vars, input, temporal, k)` | Fuel still in transit after the window's first `k` steps, as the next window's `scheduled_arrivals` (fuel => [node, step]). |
 
 Types: `FuelConfig`, `FuelInfrastructureConfig`, `NonElectricDemandConfig`, `FuelRouteParams`, `TransportRoute`, `PrimaryEnergyInput`, `PrimaryEnergyVariables`, `PrimaryEnergyResult`. The dispatch builds no fuel infrastructure: `cumulative_capacities` holds what the master built. `create_primary_energy_model(model, input; storage_extra, transport_extra, cyclic)` also builds the master's day fuel model (`master_fuel.jl`: `MasterFuelInput`, `add_master_fuel_day!`, `extract_master_fuel_solution`), with the master's builds as `storage_extra(fuel, node)` / `transport_extra(fuel, route)` expressions and a cyclic tank.
@@ -502,6 +526,8 @@ Auxiliary variables and constraints installed by any of the above are tracked in
 | Function | Description |
 |----------|-------------|
 | `create_optimizer(; solver_name="highs", threads=4, time_limit=3600.0, gap=0.01, verbose=false, solver_options=Dict())` | Configure a JuMP optimizer with solver-specific parameter mapping. Supports HiGHS, Gurobi, CPLEX, SCIP, Xpress, CBC, GLPK, Ipopt, Clarabel, SCS. |
+| `needs_bridges(solver_name, power_flow_mode="dcopf") -> Bool` | Whether a model needs MathOptInterface's bridges. False for the DC formulations (`dcopf`, `dcopf_ac_verify`, the master) with an LP/MIP solver (HiGHS, GLPK, Gurobi, CPLEX, Xpress, SCIP, CBC): they are written in its native form and built without the bridge layer, so a construct the solver does not take natively is refused when added. True for the AC formulations and for Clarabel, SCS and Ipopt. Not exported. |
+| `solver_model(optimizer; add_bridges=true) -> Model` | The JuMP model ESFEX builds: every `optimize!` first syncs HiGHS's thread scheduler; `add_bridges=false` leaves out the bridge layer. Not exported. |
 | `diagnose_infeasibility(model, vars::MasterProblemVariables, input) -> Dict{String, Float64}` | For a solved master problem, report the RE-target, budget and capacity slack values by category. |
 | `export_solution_to_dict(result::MasterProblemResult, input) -> Dict{String, Any}` | Convert a master solution to a Dict for JSON/HDF5 serialization. |
 | `log_solution_summary(result::MasterProblemResult, input; ev_demand=nothing) -> String` | Formatted summary of a master solution (investments, costs, RE penetration). |
@@ -549,7 +575,7 @@ Units are retired based on age exceeding lifetime:
 | Existing | `age = initial_age + (year_idx - 1)` | `age < lifetime` |
 | Investment | `age = year_idx - investment_year` | `age < lifetime` |
 
-Pure LP formulation: life extension of a unit past its lifetime is a continuous variable (no binaries).
+Pure LP formulation: life extension of a unit past its lifetime is a continuous variable (no binaries), created only for the units named in `extendable_generators` / `extendable_batteries` (`may_extend_generator`, `may_extend_battery`); the others retire at their lifetime and are left out of the days of the years that follow (`generator_in_year`, `battery_in_year`).
 
 ### Free Generation Prevention
 

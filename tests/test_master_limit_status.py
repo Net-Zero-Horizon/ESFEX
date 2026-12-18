@@ -24,22 +24,25 @@ from esfex.bridge.adapters import (  # noqa: E402
 
 
 class FakeJulia:
-    """Answers the ``seval`` calls of a solve with a given status."""
+    """Answers the Julia functions a solve calls with a given status. The
+    bridge looks each function up by name and passes the model as its
+    argument: it keeps no model in a global of Julia's Main."""
 
     def __init__(self, status, primal, objective=100.0, bound=90.0):
         self.answers = {
-            "termination_status(_mp_model)": status,
-            "primal_status(_mp_model)": primal,
-            "termination_status(_ps_model)": status,
-            "primal_status(_ps_model)": primal,
-            "objective_value(_mp_model)": objective,
-            "objective_bound(_mp_model)": bound,
-            "objective_value(_ps_model)": objective,
-            "objective_bound(_ps_model)": bound,
+            "termination_status": status,
+            "primal_status": primal,
+            "objective_value": objective,
+            "objective_bound": bound,
         }
 
     def seval(self, code):
-        return self.answers.get(code)
+        return lambda *args, **kwargs: self.answers.get(code)
+
+    def __setattr__(self, name, value):
+        # jl.<name> = value sets a global of Main, which keeps value alive
+        assert name in ("answers", "calls"), f"the bridge set the Julia global {name}"
+        object.__setattr__(self, name, value)
 
 
 class FakeESFEX:
@@ -101,12 +104,12 @@ def test_solution_summary_reaches_the_log(caplog):
 def test_accept_limit_incumbent_rules(caplog):
     jl = FakeJulia("TIME_LIMIT", "FEASIBLE_POINT", bound=float("-inf"))
     with caplog.at_level(logging.WARNING, logger="esfex.bridge.adapters"):
-        assert _accept_limit_incumbent(jl, "_mp_model", "TIME_LIMIT", "FEASIBLE_POINT",
+        assert _accept_limit_incumbent(jl, object(), "TIME_LIMIT", "FEASIBLE_POINT",
                                        "X", "advice")
     assert "gap unknown" in caplog.records[-1].getMessage()
-    assert not _accept_limit_incumbent(jl, "_mp_model", "TIME_LIMIT",
+    assert not _accept_limit_incumbent(jl, object(), "TIME_LIMIT",
                                        "INFEASIBLE_POINT", "X", "advice")
-    assert not _accept_limit_incumbent(jl, "_mp_model", "NUMERICAL_ERROR",
+    assert not _accept_limit_incumbent(jl, object(), "NUMERICAL_ERROR",
                                        "FEASIBLE_POINT", "X", "advice")
 
 
@@ -117,20 +120,23 @@ def test_accept_limit_incumbent_rules(caplog):
 # stalled loss-repair round undone); a window still LOCALLY_SOLVED keeps its
 # feasible point with a warning that names it.
 
-def _window(window=4):
+def _window(window=3):
+    # The runner's window index counts from 0; the label numbers it from 1,
+    # as the progress bar does
     from esfex.bridge.adapters import PowerSystemAdapter
 
     ps = PowerSystemAdapter.__new__(PowerSystemAdapter)
     ps.year, ps.start_hour, ps.hours = 2030, 96, 48
     ps.kwargs = {} if window is None else {"window": window}
     ps.esfex_config = None
+    ps._jl_model = object()
     return ps
 
 
 class FakeDispatchJulia(FakeJulia):
     def __init__(self, status, primal, solver="Gurobi"):
         super().__init__(status, primal)
-        self.answers["solver_name(_ps_model)"] = solver
+        self.answers["solver_name"] = solver
         self.calls = []
 
     def seval(self, code):
@@ -166,7 +172,7 @@ def test_dispatch_locally_solved_rules(caplog):
 
 
 def test_dispatch_solves_through_optimize_dispatch():
-    ps = _window(7)
+    ps = _window(6)
     ps._jl_model = object()
     ps._jl_vars = None
     jl = FakeDispatchJulia("OPTIMAL", "FEASIBLE_POINT")

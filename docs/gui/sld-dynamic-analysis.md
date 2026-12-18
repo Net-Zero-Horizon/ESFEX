@@ -9,7 +9,7 @@ The **Single-Line Diagram** tab draws the electrical schematic of the current sy
 ## Prerequisites
 
 1. Build the system in the **Geographic View** with buses, generators and (optionally) lines and transformers.
-2. Switch to the **Single-Line Diagram** tab. The drawing tools are disabled there (the view is read-only) and the operational toolbar appears above the diagram.
+2. Switch to the **Single-Line Diagram** tab. Of the drawing tools, those that work in the diagram stay enabled (see [Edit in the Diagram](#edit-in-the-diagram)), and the operational toolbar appears above the diagram.
 3. Either click **Load Results** and pick an HDF5 results file from a completed simulation, or click **Analysis** (see [Real-Time Analysis Mode](#real-time-analysis-mode)).
 
 ### Operational Toolbar
@@ -67,6 +67,30 @@ The breadcrumb at the top left shows where you are (**System › Bayamo 220 kV**
 
 Selection, the results overlays and the contingency overlay work the same in a substation as in the whole system. **Export SVG** in a substation saves only that substation.
 
+### Edit in the Diagram
+
+The diagram and the map show the same model: a change made in one is in the other. The diagram is drawn again after each change, at the same zoom and in the same open substation; neighbouring substations may move, because the layout is always computed from the model and the map coordinates.
+
+**Add a generator, battery or electrolyzer.** Click **Generator**, **Storage** or **Electrolyzer** in the toolbar, then click a busbar. The unit is connected to that busbar, whatever its voltage, takes the busbar's node and its map coordinates, and its form opens in the Properties panel. Unlike on the map, no low-voltage bus or step-up transformer is added: for a step-up, connect the unit to a lower-voltage busbar with a transformer to the higher one. The unit stays on the busbar's coordinates until you drag it on the map to its own site, for example a solar farm to the place its weather profile should come from. Each click adds another unit; press Esc to stop. The other drawing tools are map-only and are disabled while the diagram is shown.
+
+**Add a busbar.** Click **Bus** in the toolbar, then click inside a substation's frame (or on one of its busbars). The new busbar goes to that substation: it takes the node and the map coordinates of a busbar there and the map's default voltage, and its form opens to set the voltage. Clicking a busbar that has no frame (a junction) adds the busbar beside it, and the two become a substation.
+
+**Add a substation.** With **Bus** chosen, click outside every substation in the whole system's view. The Studio switches to the map and asks for one click at the new substation's place: a busbar is made there, in the nearest node and at the map's default voltage, and the Studio comes back to the diagram at the zoom you left it with, the new busbar selected (and brought into view if it is outside it) and its form open to set the voltage. Esc on the map goes back to the diagram without a substation; choosing another tool on the map ends the pick there. The new substation is drawn with its frame and name; join it to the others with **Line** and add its units and busbars in the diagram. A busbar with nothing connected to it is always drawn as a substation; a busbar alone with only lines on it is drawn as a line junction.
+
+**Join two busbars with a transformer or a converter.** Click **Transformer**, **AC/DC Conv.** or **Freq. Conv.**, click a busbar, then click another busbar of the same substation; the busbars it can be joined to are outlined. A transformer joins two AC busbars, its from (HV) end on the higher voltage; an AC/DC converter joins an AC busbar (its from end) and a DC busbar (its to end); a frequency converter joins two AC busbars, from the first clicked to the second. Each end takes its busbar's voltage (a frequency converter's end its frequency), the element sits at the busbar's map coordinates and is drawn joined to both busbars on the map, and its form opens. A click on a busbar that is not outlined starts again from that one; Esc drops the first busbar, a second Esc leaves the mode. A transformer between busbars more than a few kilometres apart is still drawn on the map.
+
+**Join two substations with a line.** Click **Line**, click a busbar, then click a busbar of another substation; the busbars it can be joined to are outlined: those of the other substations, and the junctions, at the same voltage and current type (AC or DC), shown in the current view. The line goes from the first busbar to the second, takes their voltage, and is the map's default 100 MW line; on the map it is a straight line between the two busbars, and its length is the straight-line distance until you trace its route on the map. Its form opens. Busbars of one substation are joined with a transformer, not a line. Inside an open substation the other substations are not shown, so a line is drawn from the whole-system view.
+
+**Right-click menu.** Right-click a unit, a busbar, a transformer, a converter or a line for the map's menu: **Duplicate**, **Copy attributes**, **Paste attributes** and **Delete**. In the diagram a duplicate stays where the original is: a unit on its busbar, a transformer, converter or line between the same two busbars, a busbar in the same substation; on the map it is left unconnected, to be placed.
+
+**Move to another bus.** In a unit's menu, **Move to another bus** outlines the other busbars of its substation; click one to connect the unit there. Busbars of other substations cannot be picked. The unit keeps its map coordinates. Esc, or a click on an empty part of the diagram, cancels. The item is greyed out when the substation has only one busbar.
+
+**Move an end of a transformer, converter or line.** A transformer's, converter's or line's menu has **Move end «busbar»** for each of its two ends. It outlines the busbars of that end's substation that can take it, other than the busbar of its other end: AC busbars for a transformer or a frequency converter, the end's own current type for an AC/DC converter, and for a line the voltage and current type of its other end. Click one to connect that end there. A transformer's or converter's end takes the new busbar's voltage; a line keeps its length and its traced route, which still ends at the same place since the new busbar is in the same substation. To connect an end to another substation, delete the element and join the busbars again. The same change made with the bus selectors of the element's form moves the end the same way. The item is greyed out when no busbar of that substation can take the end.
+
+**Delete a busbar.** Deleting a busbar deletes everything connected to it: its units, lines, transformers and converters. When there is any, the Studio first lists them by kind with their number and asks to confirm; a busbar with nothing on it is deleted without asking. The same applies on the map and in the Element Tree, where several selected busbars are confirmed together.
+
+Every change can be undone with **Ctrl+Z**.
+
 
 ---
 
@@ -83,7 +107,7 @@ Values read from the HDF5 results for the selected year and hour, shown with gen
 | **Offline** | Gray circle overlay + "OFF" label | Generator is not committed for this hour |
 | **Starting up** | Green upward arrow badge | Generator starts up this hour |
 
-On/off and start-up data come from the `gen_status` and `gen_startup` datasets, which unit-commitment runs write for the committed generators. Without them, every generator is shown online; variable renewables (PV, wind, run-of-river hydro) are not committed and have none.
+On/off and start-up data come from the `gen_status` and `gen_startup` datasets, which unit-commitment runs write for the committed generators. Without them, every generator is shown online; variable renewables (PV, wind) and hydro units are not committed and have none.
 
 ### Line Flows
 

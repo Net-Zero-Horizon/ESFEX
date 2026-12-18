@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from enum import Enum
 from pathlib import Path
-from typing import Any, Literal, Optional
+from typing import Any, Literal, Optional, Union
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator, model_validator
 
@@ -61,7 +61,6 @@ class PenaltiesConfig(BaseModel):
     loss_of_reserve_static: float = Field(default=100, description="$/MW static reserve deficit")
     loss_of_reserve_dynamic: float = Field(default=100, description="$/MW dynamic reserve deficit")
     loss_of_inertia: float = Field(default=200, description="$/MW-s inertia deficit")
-    transfer_margin: float = Field(default=100, description="$/MW transfer margin violation")
     max_curtailment_ratio: float = Field(default=0.05, ge=0, le=1, description="Annual cap on curtailment, per system, as a fraction of its RE generation over the year (0.05 = 5%); master only, the dispatch prices curtailment")
     curtailment_cost: float = Field(default=20.0, ge=0, description="$/MWh penalty for curtailed RE energy")
     rooftop_curtailment: float = Field(default=5, description="$/MWh rooftop curtailed")
@@ -74,7 +73,6 @@ class PenaltiesConfig(BaseModel):
     )
     loss_of_fuel_supply: float = Field(default=100, description="$/unit fuel deficit (at least 10 × the fuel's price plus its largest import cost) and excess supply")
     non_electric_demand_loss: float = Field(default=100, description="$/unit fuel demand unmet")
-    soc_violation: float = Field(default=1e6, description="$/MWh SOC limit violation")
 
     @model_validator(mode="after")
     def _default_ev_loss(self) -> "PenaltiesConfig":
@@ -270,7 +268,7 @@ class ACDCConverterConfig(BaseModel):
     invest_cost: float = Field(default=0.0, ge=0, description="$/MW")
     fixed_cost: float = Field(default=0.0, ge=0, description="$/MW/year")
     variable_cost: float = Field(default=0.0, ge=0, description="$/MWh")
-    invest_max_power: float = Field(default=0.0, ge=0, description="Max investment (MW)")
+    invest_max_power: float = Field(default=0.0, ge=0, description="Max investment over the horizon (MW)")
     life_time: int = Field(default=30, ge=1)
     initial_age: int = Field(default=0, ge=0)
     degradation_rate: float = Field(default=0.005, ge=0)
@@ -298,7 +296,7 @@ class FrequencyConverterConfig(BaseModel):
     invest_cost: float = Field(default=0.0, ge=0, description="$/MW")
     fixed_cost: float = Field(default=0.0, ge=0, description="$/MW/year")
     variable_cost: float = Field(default=0.0, ge=0, description="$/MWh")
-    invest_max_power: float = Field(default=0.0, ge=0, description="Max investment (MW)")
+    invest_max_power: float = Field(default=0.0, ge=0, description="Max investment over the horizon (MW)")
     life_time: int = Field(default=30, ge=1)
     initial_age: int = Field(default=0, ge=0)
     degradation_rate: float = Field(default=0.005, ge=0)
@@ -388,7 +386,7 @@ class NodeConfig(BaseModel):
     reserve_duration: list[int] = Field(default_factory=list, description="Reserve duration per node (hours)")
     losses: list[float] = Field(default_factory=list, description="Transmission losses per node (fraction)")
     transference_invest_cost: list[float] = Field(default_factory=list, description="Transmission investment cost per node ($/MW); a corridor costs the higher of its two ends")
-    transference_invest_max: list[float] = Field(default_factory=list, description="Max transmission investment (MW)")
+    transference_invest_max: list[float] = Field(default_factory=list, description="Max transmission investment over the horizon (MW)")
 
     # GIS metadata (optional, backward-compatible)
     node_coordinates: Optional[list[GeoCoordinate]] = Field(
@@ -444,13 +442,14 @@ class DCPowerFlowConfig(BaseModel):
         default="pwl",
         description="Loss model: none=lossless, linear=constant factor, pwl=piecewise linear quadratic",
     )
-    pwl_loss_segments: int = Field(
-        default=3, ge=1, le=10,
-        description="Number of PWL segments for operational dispatch",
-    )
-    pwl_loss_segments_master: int = Field(
-        default=2, ge=1, le=5,
-        description="Number of PWL segments for master problem (fewer for performance)",
+    pwl_loss_tolerance_mw: float = Field(
+        default=0.01, gt=0,
+        description=(
+            "Error tolerance (MW) of the PWL loss segments in the dispatch, the "
+            "master problem and Benders: each line's segments are placed so that "
+            "its losses stay within this many MW of r·F² (or within 10 % once "
+            "that is wider), as PyPSA places them; a smaller value adds segments"
+        ),
     )
 
 
@@ -620,6 +619,18 @@ _UNIT_TYPE_ALIASES = {
 }
 
 
+def file_value(unit, field: str):
+    """``unit.field`` as the loaded file wrote it.
+
+    The loader derives some costs of a generator or technology that the file
+    leaves at 0 (``fuel_cost`` from the fuels block, the non-fuel O&M adder in
+    ``maintenance_cost``); the run uses the derived value. The Studio shows
+    and saves the file's, so a saved project keeps following the fuels block.
+    """
+    file_values = getattr(unit, "_file_values", None) or {}
+    return file_values[field] if field in file_values else getattr(unit, field, None)
+
+
 def canonical_unit_type(value):
     """Map a unit type label to its English literal ("Renewable",
     "Non-renewable", "Storage", "Electrolyzer"); unknown values are
@@ -640,6 +651,12 @@ VARIABLE_RENEWABLE_FUELS = frozenset({
 HYDRO_FUELS = frozenset({"water", "hydro", "runofriver"})
 
 
+def _fuel_key(fuel) -> str:
+    """A fuel as the sets above spell it: lower case, without spaces,
+    ``_`` or ``-``."""
+    return "".join(str(fuel or "").lower().split()).replace("_", "").replace("-", "")
+
+
 def is_variable_renewable(unit_type, fuel, reservoir_capacity: float = 0.0) -> bool:
     """Whether a unit is a variable renewable at a node: type ``Renewable``
     and a fuel-less resource whose output follows its availability profile
@@ -653,16 +670,22 @@ def is_variable_renewable(unit_type, fuel, reservoir_capacity: float = 0.0) -> b
     """
     if canonical_unit_type(unit_type) != "Renewable":
         return False
-    key = "".join(str(fuel or "").lower().split()).replace("_", "").replace("-", "")
+    key = _fuel_key(fuel)
     if key in VARIABLE_RENEWABLE_FUELS:
         return True
     return key in HYDRO_FUELS and not (reservoir_capacity or 0.0) > 0
 
 
 def is_committed_unit(unit_type, fuel, reservoir_capacity=None) -> bool:
-    """Whether a generator is committed in unit commitment at any node:
-    it is not a variable renewable at one of them at least
-    (``reservoir_capacity`` per node, or none)."""
+    """Whether a generator is committed in unit commitment at any node
+    (on/off status, start-ups, minimum stable output, minimum up and down
+    times): it is not a variable renewable at one of them at least
+    (``reservoir_capacity`` per node, or none) and it is not hydro.
+    Reservoir hydro is dispatchable and holds reserve, with no on/off
+    decision, as in GenX and PyPSA-Eur. Mirrors ``is_committed`` in the
+    Julia model."""
+    if _fuel_key(fuel) in HYDRO_FUELS:
+        return False
     res = list(reservoir_capacity or []) or [0.0]
     return any(not is_variable_renewable(unit_type, fuel, r) for r in res)
 
@@ -672,11 +695,21 @@ class GeneratorConfig(BaseModel):
 
     model_config = ConfigDict(populate_by_name=True)
 
+    # Set by load_config: the file's value of each field it derived
+    # (``fuel_cost`` from the fuels block, the non-fuel O&M adder in
+    # ``maintenance_cost``), see :func:`file_value`
+    _file_values: dict[str, list[float]] = PrivateAttr(default_factory=dict)
+
     name: str
     type: Literal["Renewable", "Non-renewable", "Storage", "Electrolyzer"]
     fuel: str
     technology: Optional[str] = None
     reservable: bool = True
+    life_extension: Optional[bool] = Field(
+        default=None,
+        description="Whether the master may keep the unit in service past its life_time, "
+        "at invest_cost × life_extension_cost_factor per MW per year. False = it retires "
+        "at its life_time; not set = the system's life_extension")
 
     @field_validator("type", mode="before")
     @classmethod
@@ -753,7 +786,7 @@ class GeneratorConfig(BaseModel):
     reservoir_max_level: list[float] = Field(default_factory=list, description="Max level fraction (0-1)")
     reservoir_inflow_file: Optional[str] = Field(None, description="Inflow time series file (MW-eq)")
     reservoir_turbine_efficiency: list[float] = Field(default_factory=list, description="Turbine efficiency (0-1)")
-    reservoir_evaporation_rate: list[float] = Field(default_factory=list, description="Hourly evaporation rate")
+    reservoir_evaporation_rate: list[float] = Field(default_factory=list, description="Evaporation rate per hour (fraction of the level)")
     reservoir_pump_capacity: list[float] = Field(default_factory=list, description="Pump capacity per node (MW)")
     reservoir_pump_efficiency: list[float] = Field(default_factory=list, description="Pump efficiency (0-1)")
     reservoir_spillage_allowed: bool = Field(True, description="Allow reservoir spillage")
@@ -772,7 +805,7 @@ class GeneratorConfig(BaseModel):
         default=0,
         ge=0,
         description="Water travel time (hours) before this unit's release "
-        "reaches its cascade_downstream reservoir.")
+        "reaches its cascade_downstream reservoir, rounded to whole time steps.")
 
     reservoir_head_min_factor: list[float] = Field(
         default_factory=list,
@@ -801,6 +834,11 @@ class BatteryConfig(BaseModel):
         description="Battery technology (key or name) whose invest_cost_power prices life "
         "extension where invest_cost is 0 (no match: the system's first battery technology)")
     reservable: bool = Field(default=True, description="Headroom counts towards reserves")
+    life_extension: Optional[bool] = Field(
+        default=None,
+        description="Whether the master may keep the battery in service past its life_time, "
+        "at invest_cost_power × life_extension_cost_factor per MW per year. False = it "
+        "retires at its life_time; not set = the system's life_extension")
     spillage: bool = True
     min_duration_hours: Optional[int] = None
     max_duration_hours: Optional[int] = None
@@ -879,6 +917,10 @@ class TechnologyConfig(BaseModel):
 
     model_config = ConfigDict(populate_by_name=True)
 
+    # Set by load_config: the file's ``fuel_cost`` when it was derived from
+    # the fuels block, see :func:`file_value`
+    _file_values: dict[str, list[float]] = PrivateAttr(default_factory=dict)
+
     name: str
     type: Literal["Renewable", "Non-renewable"]
     fuel: str
@@ -895,8 +937,15 @@ class TechnologyConfig(BaseModel):
             raise ValueError("unit_size cannot be negative")
         return v
 
+    @field_validator("invest_max_power")
+    @classmethod
+    def _check_invest_max(cls, v):
+        if any(x < 0 for x in v):
+            raise ValueError("invest_max_power cannot be negative (0 = no build at the node)")
+        return v
+
     invest_cost: list[float] = Field(description="Investment cost per node ($/MW)")
-    invest_max_power: list[float] = Field(description="Max investment per node (MW)")
+    invest_max_power: list[float] = Field(description="Max capacity built and in service per node (MW)")
     availability_file: Optional[str] = Field(None, alias="Availability")
     eff_at_rated: list[float] = Field(description="Efficiency at rated power per node")
     degradation_rate: list[float] = Field(description="Degradation rate per node (fraction per year, 0.005 = 0.5 %/yr)")
@@ -944,8 +993,16 @@ class BatteryTechnologyConfig(BaseModel):
     name: str
     invest_cost_power: list[float] = Field(description="Power investment cost per node ($/MW)")
     invest_cost_energy: list[float] = Field(description="Energy investment cost per node ($/MWh)")
-    invest_max_power: list[float] = Field(description="Max power investment per node (MW)")
-    invest_max_capacity: list[float] = Field(description="Max capacity investment per node (MWh)")
+    invest_max_power: list[float] = Field(description="Max power built and in service per node (MW)")
+    invest_max_capacity: list[float] = Field(description="Max energy built and in service per node (MWh)")
+
+    @field_validator("invest_max_power", "invest_max_capacity")
+    @classmethod
+    def _check_invest_max(cls, v, info):
+        if any(x < 0 for x in v):
+            raise ValueError(f"{info.field_name} cannot be negative (0 = no build at the node)")
+        return v
+
     min_duration_hours: float = Field(default=1.0, ge=0, description="Min energy-to-power ratio (hours)")
     max_duration_hours: float = Field(default=24.0, ge=0, description="Max energy-to-power ratio (hours)")
     efficiency_charge: list[float] = Field(description="Charge efficiency per node (0-1)")
@@ -1529,6 +1586,13 @@ class TemporalConfig(BaseModel):
     investment_resolution: int = Field(default=HOURS_STD_YEAR, description="Hours per investment period")
     primary_energy_resolution: int = Field(default=24, description="Hours")
     use_rolling_horizon: bool = True
+    mid_term_resolution_hours: int = Field(
+        default=24, ge=1,
+        description="Time step (hours) of the year's mid-term run, which sets the "
+                    "reservoir levels the rolling windows follow. 24 = daily means; "
+                    "1 = hourly, so the run sees the peaks within a day, at a longer "
+                    "solve. Taken in whole steps of resolution_hours, never below it.",
+    )
     model_clock: str = Field(
         default="auto",
         description="Time base of every hourly series (hour 0 = 1 Jan 00:00 on "
@@ -1816,6 +1880,18 @@ class MasterProblemConfig(BaseModel):
         "hours). None derives them from the data: the longest stretch without solar on "
         "the critical days.",
     )
+    investment_zones: int = Field(
+        default=0, ge=0,
+        description="Number of investment zones: groups of nodes whose candidate "
+        "technologies and battery technologies the master decides together, one build "
+        "per candidate and zone, shared among the zone's nodes by their build limits "
+        "(the zone's limit is their sum; its profile and costs their capacity-weighted "
+        "means, as PyPSA aggregates the generators of a cluster). The zones are shared "
+        "among the synchronous areas of each system by demand, at least one each, and "
+        "the nodes of an area are grouped by k-means on their coordinates weighted by "
+        "demand (PyPSA-Eur's n_clusters). 0 = every node decides its candidates alone. "
+        "A system with its own investment_zones lists keeps those.",
+    )
 
     # Master-problem solver method.
     #   "monolithic" — single model coupling investment + representative-day
@@ -1842,7 +1918,11 @@ class MasterProblemConfig(BaseModel):
         "format of solver.options and merged over them (a key here replaces the "
         "same key there). Every master solve uses them (monolithic, TSAM, "
         "stochastic, MGA, myopic, NPV re-solves, Benders master and subproblems); "
-        "the dispatch keeps solver.options.",
+        "the dispatch keeps solver.options. With HiGHS and no LP method set "
+        "(solver_method, in either), a monolithic master is solved by interior "
+        "point on the augmented system, without crossover (solver_method: ipm, "
+        "hipo_system: augmented, run_crossover: 'off'), and by the simplex when "
+        "that method does not decide it.",
     )
 
     # TSAM (Time-Series Aggregation Method)
@@ -2041,19 +2121,28 @@ class SystemConfig(BaseModel):
     demand_scale: float = Field(default=1.0, gt=0)
 
     # System parameters
-    life_extension_cost_factor: float = Field(default=0.20, ge=0)
+    life_extension: bool = Field(
+        default=False,
+        description="Whether the master may keep existing generators and batteries in "
+        "service past their life_time (life extension). Off: a unit retires at its "
+        "life_time. A unit's own life_extension overrides it")
+    life_extension_cost_factor: float = Field(
+        default=0.20, ge=0,
+        description="Yearly cost of a life-extended MW, as a fraction of the unit's "
+        "invest_cost")
     sim_rooftop: bool = Field(default=False, alias="SIM_ROOFTOP")
     target_re_penetration: float = Field(default=1.0, ge=0, le=1, alias="TARGET_RE_PENETRATION")
     min_annual_increment: float = Field(default=0.01, ge=0, alias="MIN_ANNUAL_INCREMENT")
     max_annual_increment: float = Field(default=0.10, ge=0, alias="MAX_ANNUAL_INCREMENT")
-    max_annual_investment: float = Field(
+    max_annual_investment: Optional[float] = Field(
         default=20e9,
         description="Annual investment budget ($/yr): in every master mode "
                     "it limits the overnight cost of the technologies, battery "
                     "technologies, transmission and reservoirs built in each "
                     "investment period (soft, 10 $ per $ over it). With "
                     "budget_scope 'total' the year's operating cost counts "
-                    "against it too. The old key max_annual_system_cost "
+                    "against it too. null: no budget (the master builds no "
+                    "budget row). The old key max_annual_system_cost "
                     "(MAX_ANNUAL_SYSTEM_COST) is read as this one",
     )
     max_annual_operating_cost: Optional[float] = Field(
@@ -2077,6 +2166,15 @@ class SystemConfig(BaseModel):
                     "the monolithic master is solved)",
     )
     discount_rate: float = Field(default=0.05, ge=0, le=1)
+    non_fuel_om_adder: bool = Field(
+        default=True,
+        description="Add the non-fuel O&M of its fuel family to each gas, fuel oil, "
+                    "diesel or biomass generator when the configuration is loaded "
+                    "(60, 55, 60 and 20 $/MWh to maintenance_cost; not to a unit with a "
+                    "fixed_cost or with a maintenance_cost of at least half of it). Off "
+                    "for systems whose costs are already complete, such as an imported "
+                    "PyPSA network, where marginal_cost is the full variable cost",
+    )
     base_lcoe: float = Field(
         default=93.0, ge=0,
         description="Revenue per MWh an existing generator produces in its NPV "
@@ -2091,7 +2189,7 @@ class SystemConfig(BaseModel):
     frequency_nadir_limit: float = Field(default=49.0, gt=0, description="Minimum allowable frequency before UFLS (Hz)")
 
     # Configurable optimization parameters (previously hardcoded in Julia)
-    soc_end_tolerance: float = Field(default=0.05, ge=0, le=0.5, description="End-level tolerance (fraction): reservoir band per window; battery year-end floor below the year-start SOC")
+    soc_end_tolerance: float = Field(default=0.05, ge=0, le=0.5, description="End-level tolerance (fraction): reservoir band of a year solved as one window (rolling windows follow the mid-term schedule); battery year-end floor below the year-start SOC")
     min_cycling_ratio: float = Field(default=0.8, ge=0, le=1, description="Min battery cycling as fraction of capacity")
     min_cycling_period_days: float = Field(default=7.0, gt=0, description="Period for min cycling calculation (days)")
     reserve_static_default_ratio: float = Field(default=0.15, ge=0, le=1, description="Default static reserve as fraction of demand")
@@ -2215,6 +2313,14 @@ class SystemConfig(BaseModel):
     )
     development_zones: list[DevelopmentZoneConfig] = Field(
         default_factory=list, description="Technology development zones"
+    )
+    investment_zones: Optional[list[list[Union[int, str]]]] = Field(
+        default=None,
+        description="Investment zones of this system given by hand: each a list of "
+        "its nodes (0-based index or node name) whose candidates the master decides "
+        "together. A node in no list decides alone, and a zone must lie inside one "
+        "synchronous area. Takes the place of the zones master_problem.investment_zones "
+        "would form in this system; an empty list = no zones here.",
     )
     fuel_entry_points: list[FuelEntryPointConfig] = Field(
         default_factory=list, description="Fuel import entry points"
@@ -2394,6 +2500,21 @@ class SystemConfig(BaseModel):
                     "bus_id must be unique within a system."
                 )
             seen[b.bus_id] = i
+        return self
+
+    @model_validator(mode='after')
+    def _validate_investment_zones(self) -> 'SystemConfig':
+        """The system's own investment zones name its nodes, each in one
+        zone at most. That a zone lies inside one synchronous area is
+        checked on the master's network when the run forms the zones."""
+        if self.investment_zones is not None:
+            from esfex.investment_zones import system_zone_nodes
+
+            try:
+                system_zone_nodes(self.investment_zones, self.num_nodes,
+                                  list(self.nodes.node_names or []))
+            except ValueError as exc:
+                raise ValueError(f"investment_zones: {exc}") from None
         return self
 
     @model_validator(mode='after')

@@ -27,6 +27,7 @@ from esfex.visualization.data.gui_model import (
     GuiTransformer,
     GuiTransmissionLine,
     VisualStyle,
+    is_dc,
 )
 from esfex.visualization.panels.parse_geo_asset_dialog import ParseAssignment
 
@@ -53,6 +54,11 @@ class ParseResult:
     # Every voltage the builder inferred, assigned or corrected, as dicts:
     # element, id, name, lat, lng, kv, was (0 = untagged), rule, detail.
     voltage_decisions: list[dict] = field(default_factory=list)
+    # Bus ids the Grid Builder created from substation features
+    substation_bus_ids: set = field(default_factory=set)
+    # Indices of the nodes the build left without a bus when it moved their
+    # plants to the network (generation islands)
+    emptied_nodes: set = field(default_factory=set)
 
     # (counter attribute, translation key of its "{count} …(s)" text), in
     # report order.
@@ -336,11 +342,22 @@ def _bus_candidates(state: GuiSystemState, lat: float, lng: float,
                 yield from cell
 
 
+def frequencies_differ(f1, f2) -> bool:
+    """Whether two mains frequencies are both known (> 0) and different.
+
+    0 or ``None`` is unknown and compatible with any frequency.
+    """
+    a, b = float(f1 or 0.0), float(f2 or 0.0)
+    return a > 0 and b > 0 and abs(a - b) > 0.5
+
+
 def _find_nearest_bus(
     lat: float, lng: float, state: GuiSystemState,
     _snap_km: float = 50.0,
     voltage_kv: float | None = None,
     voltage_tolerance: float = 0.1,
+    dc: bool | None = None,
+    frequency_hz: float | None = None,
 ) -> tuple[Optional[str], float]:
     """Find nearest existing bus by geographic distance. Returns (bus_id, dist_km).
 
@@ -349,14 +366,21 @@ def _find_nearest_bus(
 
     When *voltage_kv* is given, only buses whose voltage is within
     *voltage_tolerance* (relative) of the requested voltage are considered.
-    This prevents snapping a 110 kV bus to a nearby 220 kV bus.
+    This prevents snapping a 110 kV bus to a nearby 220 kV bus. When *dc* is
+    given, only buses of that current type are considered (``True`` direct
+    current, ``False`` alternating): an AC and a DC bus of one voltage are
+    two buses, joined by a converter. When *frequency_hz* is given, a bus
+    of another known frequency is not taken: the 50 Hz and 60 Hz sides of a
+    frequency converter station are two buses.
     """
     best_id: Optional[str] = None
     best_dist = float("inf")
     deg_thresh = _snap_deg_thresh(lat, _snap_km)
     for bid in _bus_candidates(state, lat, lng, deg_thresh):
         bus = state.buses.get(bid)
-        if bus is None:
+        if bus is None or (dc is not None and is_dc(bus) != dc):
+            continue
+        if frequencies_differ(frequency_hz, bus.frequency_hz):
             continue
         # Voltage filter: skip buses with incompatible voltage
         if voltage_kv is not None and voltage_kv > 0 and bus.voltage_kv > 0:
@@ -471,23 +495,43 @@ def _ensure_bus_at(
     props: dict | None = None,
     centroids: dict[int, tuple[float, float]] | None = None,
     force_node: int | None = None,
+    dc: bool | None = None,
+    infer_frequency: bool = True,
 ) -> tuple[int, str]:
     """Find existing bus or create bus at nearest node.
 
     Returns (node_index, bus_id).
     Extracts voltage_kv, frequency_hz, current_type from *props* if available.
+    With *dc* given, only an existing bus of that current type is taken
+    (see :func:`_find_nearest_bus`); the Grid Builder passes it so that an
+    AC element never lands on a DC bus, or a DC line on an AC one. A known
+    frequency in *props* never lands on a bus of another known frequency,
+    and gives its value to a bus whose frequency is unknown.
 
     When *force_node* is given, the bus is attached to that node regardless
     of geographic proximity.  Otherwise the nearest node (by bus centroid)
     is used.
+
+    A new bus without a frequency in *props* takes that of the 50/60 Hz map
+    at its location, unless *infer_frequency* is false: the Grid Builder
+    leaves it unknown (0) and gives it that of its network afterwards
+    (``_repair_frequency_consistency``).
     """
     # Extract requested voltage for voltage-aware snapping
     p = props or {}
     req_voltage = _prop_float(p, "voltage_kv", default=0.0)
+    req_freq = _prop_float(
+        p, "frequency_hz", "frequency", "Frequency", default=0.0)
 
-    # 1. Check existing buses by proximity (voltage-aware)
+    def _taken(bus):
+        if req_freq > 0 and not (bus.frequency_hz or 0) > 0:
+            bus.frequency_hz = req_freq
+
+    # 1. Check existing buses by proximity (voltage-, current- and
+    #    frequency-aware)
     best_bus, bus_dist = _find_nearest_bus(
-        lat, lng, state, _snap_km=snap_km, voltage_kv=req_voltage,
+        lat, lng, state, _snap_km=snap_km, voltage_kv=req_voltage, dc=dc,
+        frequency_hz=req_freq,
     )
     if best_bus is not None and bus_dist < snap_km:
         bus = state.buses[best_bus]
@@ -495,6 +539,7 @@ def _ensure_bus_at(
         if force_node is not None and bus.parent_node != force_node:
             pass  # don't snap — need a bus on the forced node
         else:
+            _taken(bus)
             return bus.parent_node, best_bus
 
     # 2. Find the nearest existing node (or use forced node)
@@ -504,7 +549,9 @@ def _ensure_bus_at(
     # Only nearby buses (via the grid) are inspected, not every bus.
     for bid in _bus_candidates(state, lat, lng, _snap_deg_thresh(lat, snap_km)):
         bus = state.buses.get(bid)
-        if bus is None or bus.parent_node != node_idx:
+        if (bus is None or bus.parent_node != node_idx
+                or (dc is not None and is_dc(bus) != dc)
+                or frequencies_differ(req_freq, bus.frequency_hz)):
             continue
         # Skip buses with incompatible voltage
         if req_voltage > 0 and bus.voltage_kv > 0:
@@ -513,6 +560,7 @@ def _ensure_bus_at(
                 continue
         d = _haversine_km(lat, lng, bus.latitude, bus.longitude)
         if d < snap_km:
+            _taken(bus)
             return node_idx, bid
 
     # 3. Create a bus on this node with properties from GeoJSON
@@ -526,10 +574,8 @@ def _ensure_bus_at(
     # geographic location (most of the world is 50 Hz; Americas /
     # Korea / Philippines / Taiwan / Saudi Arabia / east Japan are
     # 60 Hz). This avoids hard-coding 50 Hz on a Cuban network.
-    src_freq = _prop_float(
-        p, "frequency_hz", "frequency", "Frequency", default=0.0,
-    )
-    if src_freq <= 0:
+    src_freq = req_freq
+    if src_freq <= 0 and infer_frequency:
         try:
             from esfex.visualization.workflows.grid_mapping_quality import (
                 infer_frequency_hz,

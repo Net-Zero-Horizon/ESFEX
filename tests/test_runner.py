@@ -733,7 +733,7 @@ class TestOperationalDispatchAllWindowsFail:
 
     def _prime_state(self, orch):
         orch.state = SimulationState(year=2025, base_year=2025, units_config={})
-        orch._sectoral_demand = {}
+        orch._sector_shares = {}
         orch._total_hours = 24
         orch._rooftop_generation = None
         orch._ev_charging_profiles = None
@@ -799,7 +799,7 @@ class TestYearEndSocFloor:
         orch = _create_orchestrator(tmp_path=tmp_path)
         orch.config.temporal.use_rolling_horizon = use_rolling
         orch.state = SimulationState(year=2025, base_year=2025, units_config={})
-        orch._sectoral_demand = {}
+        orch._sector_shares = {}
         orch._total_hours = 96
         orch._rooftop_generation = None
         orch._ev_charging_profiles = None

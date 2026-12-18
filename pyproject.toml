@@ -4,12 +4,12 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "esfex"
-version = "0.4.0"
+version = "0.4.5"
 description = "ESFEX: Energy System Flexibility — Power System Optimization"
 readme = "README.md"
 # ESFEX code is Apache-2.0; the package also ships third-party JavaScript
 # libraries and data files under their own licences (REUSE.toml, DATA_SOURCES.md).
-license = "Apache-2.0 AND MIT AND BSD-2-Clause AND BSD-3-Clause AND ISC AND EPL-2.0 AND CC-BY-4.0 AND CC0-1.0 AND LicenseRef-NaturalEarth-PublicDomain AND LicenseRef-UNdata AND LicenseRef-StatCan-Open-Licence AND LicenseRef-US-Government-Public-Domain"
+license = "Apache-2.0 AND MIT AND BSD-2-Clause AND BSD-3-Clause AND ISC AND EPL-2.0 AND CC-BY-4.0 AND CC0-1.0 AND ODbL-1.0 AND LicenseRef-NaturalEarth-PublicDomain AND LicenseRef-UNdata AND LicenseRef-StatCan-Open-Licence AND LicenseRef-US-Government-Public-Domain"
 # Shipped in the sdist and in the wheel's metadata next to LICENSE: the
 # third-party licence texts (LICENSES/) and the data attributions.
 license-files = ["LICENSE", "LICENSES/*.txt", "DATA_SOURCES.md"]
@@ -70,8 +70,14 @@ dependencies = [
     "kaleido>=0.2.1",
     # Sensitivity analysis (former [sensitivity]; matplotlib above):
     "SALib>=1.4.7",
-    # Benchmarking against other tools (former [benchmark]):
+    # HiGHS reads and solves the master's LP file of the LP mode:
+    "highspy>=1.7.1",
+    # Benchmarking against other tools (former [benchmark]) and the PyPSA
+    # importer, which reads netCDF networks through h5py (h5netcdf):
     "pypsa>=0.28.0",
+    "h5netcdf>=1.0",
+    # The OSeMOSYS importer reads models with otoole, OSeMOSYS's own reader:
+    "otoole>=1.1.5",
     "pandapower>=2.14.0",
     "pypower>=5.1.0",
     "matpower>=7.1.0",
@@ -106,9 +112,15 @@ dependencies = [
 dev = [
     "pytest>=7.0.0",
     "pytest-cov>=4.0.0",
+    "pytest-xdist>=3.0.0",
     "black>=23.0.0",
     "ruff>=0.1.0",
     "mypy>=1.0.0",
+    "mcp>=2.3",
+]
+# The MCP server for AI agents (esfex mcp)
+mcp = [
+    "mcp>=2.3",
 ]
 
 [project.scripts]

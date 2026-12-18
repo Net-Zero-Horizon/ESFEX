@@ -220,24 +220,17 @@ class TransformerForm(QWidget):
         new_bus_id = combo.currentData()
         if not new_bus_id:
             return
-        self._model.checkpoint()
-        bus = self._model.state.buses.get(new_bus_id)
-        if bus is None:
+        # The model moves the end and the line drawn from it to its bus
+        # (the single-line diagram draws the transformer from those lines).
+        if not self._model.set_branch_bus(
+                "transformer", self._current_idx, side, new_bus_id):
             return
+        self._updating = True
         if side == "from":
-            tr_obj.from_bus = new_bus_id
-            tr_obj.from_node = bus.parent_node
-            tr_obj.from_voltage_kv = bus.voltage_kv or tr_obj.from_voltage_kv
-            self._updating = True
             self._from_kv.setValue(tr_obj.from_voltage_kv)
-            self._updating = False
         else:
-            tr_obj.to_bus = new_bus_id
-            tr_obj.to_node = bus.parent_node
-            tr_obj.to_voltage_kv = bus.voltage_kv or tr_obj.to_voltage_kv
-            self._updating = True
             self._to_kv.setValue(tr_obj.to_voltage_kv)
-            self._updating = False
+        self._updating = False
         # Notify listeners so the map / tree refresh.
         self.transformerChanged.emit(self._current_idx)
 

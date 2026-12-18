@@ -54,13 +54,16 @@ The runner writes one HDF5 file per run, named `<config_stem>_<ddmmyyyy>_<HHMM>.
 │   └── detailed_results/
 │       └── year_YYYY_threshold_0/
 │           └── power_flow/{A}_to_{B}  # Multi-system runs only
+├── master/                        # The master's operation on the days it models (development runs)
+│   ├── days/                      # One row per modelled day: year, start_step, steps, weight, kind, date
+│   └── year_YYYY/                 # generation/, battery_*/, reservoir_*/, curtailment, loss_load, demand
 ├── npv_retirements/               # Only when npv_retirement is on
 ├── mga/                           # Only when MGA / SPORES is enabled
 ├── diagnostics/
 │   ├── warnings/                  # The run's warnings, grouped by kind
 │   └── master/                    # Binding constraints, duals, paid slacks per master solve
 │       ├── year_YYYY/{binding,top,slacks}
-│       └── all/{binding,top,slacks}   # Perfect foresight: rows without a year
+│       └── all/{binding,top,slacks}   # Perfect foresight: rows over the whole horizon
 └── plugins/{name}/                # Optional, written by plugins in post_year
 ```
 
@@ -200,8 +203,7 @@ This group is present when the optimizer exports per-component cost data. The [F
 | `co2_emission_cost` | float | $ | Carbon emission cost |
 | `fre_penetration_cost` | float | $ | RE penetration shortfall penalty |
 | `inertia_cost` | float | $ | System inertia deficit penalty |
-| `soc_violation_cost` | float | $ | Battery SOC violation penalty, the year-end SOC shortfall (BAT-5) included |
-| `transfer_margin_cost` | float | $ | Transfer margin deficit penalty |
+| `soc_violation_cost` | float | $ | End-level shortfalls: the batteries' year-end SOC floor (BAT-5) and the reservoirs' end target (HYD-7) |
 | `v2g_compensation` | float | $ | V2G payment to EV owners: a transfer between agents, reported only, not part of `total` |
 | `electrolyzer_cost` | float | $ | Electrolyzer variable and water cost, and the window's share of its fixed O&M |
 | `converter_cost` | float | $ | AC/DC converter cost |
@@ -258,7 +260,9 @@ Node axes are at node level: when the operational network has buses that differ 
 | `total_demand` | float | Total energy demand (MWh) |
 | `load_shed` | float | Total unserved energy (MWh) |
 | `transmission_losses` | float | Energy lost on the lines (MWh), the sum of `line_losses` × `temporal_resolution_hours` |
-| `master_re_target` | float | RE penetration target the dispatch used this year: the master's trajectory value, capped at what the year's fixed plan can deliver (the master's own target can be higher) |
+| `master_re_target` | float | RE penetration target the dispatch used this year: the master's trajectory value, capped at what the year's fixed plan can deliver (the master's own target can be higher). In a multi-system run the dispatch has a target per system, and this is their mean weighted by each system's demand |
+| `master_re_target_systems` | str[] | Multi-system runs only: the systems, in the order of `master_re_target_by_system` |
+| `master_re_target_by_system` | float[] | Multi-system runs only: each system's own RE target the dispatch used this year (its own path to its own `target_re_penetration`, capped at what the plan can deliver); `master_re_target` is their demand-weighted mean |
 | `master_loss_repair_lower_bound` | float | Objective ($) of the first solve of the master that planned this year, with the PWL loss model: lines may lose more than the PWL loss of their flow, a relaxation, so a lower bound of the master with exact PWL losses. The same value for every year a solve planned (all years of a perfect-foresight master). Written when the master has PWL or linear losses and its first solve was optimal; not under MGA or Benders |
 | `master_loss_repair_objective` | float | Objective ($) of that master after the loss repair: an upper bound of it, within the 2 % tolerance of the linearised losses |
 | `master_loss_repair_gap` | float | (objective − lower bound) / \|objective\|, 0 when no line over-lost |
@@ -281,7 +285,7 @@ Investment and retirement decisions of the master problem for this year are stor
 | `investment_tech_investment_power_{t}_{n}` | New capacity of technology `t` at node `n` (MW) |
 | `investment_bat_tech_investment_power_{bt}_{n}` | New power of battery technology `bt` at node `n` (MW) |
 | `investment_bat_tech_investment_capacity_{bt}_{n}` | New energy of battery technology `bt` at node `n` (MWh) |
-| `investment_transfer_investment_{i}_{j}` | New transmission capacity from node `i` to node `j` (MW) |
+| `investment_transfer_investment_{i}_{j}` | New transmission capacity between nodes `i` and `j` (MW); one key per pair of nodes, `i < j` |
 | `investment_reservoir_investment_{g}_{n}` | Reservoir capacity added to generator `g` at node `n` (MWh) |
 | `investment_converter_investment_acdc_{c}` | Capacity added to AC/DC converter `c` (MW) |
 | `investment_converter_investment_freq_{c}` | Capacity added to frequency converter `c` (MW) |
@@ -314,7 +318,7 @@ Each `generation/{name}` dataset carries the attributes `fuel` (declared fuel, `
 | Type | float64 |
 | Units | units online (0..`num_units`; 0/1 for a single-unit plant) |
 | Attributes | `num_units`: the generator's units per node (summed over the node's buses) |
-| Description | Commitment status: units online. Written only in unit-commitment mode, and only for committed generators: a variable renewable (PV, wind, ocean, run-of-river hydro; see [GEN-1b](../formulation/operational-dispatch.md#gen-1-generator-capacity-limits)) has no dataset, and readers count it online whenever it generates. Files written before clustered unit commitment hold 0/1 and no `num_units` (read as one unit); files written before this rule also hold datasets for variable renewables, with status 0 and meaningless start-ups |
+| Description | Commitment status: units online. Written only in unit-commitment mode, and only for committed generators: a variable renewable (PV, wind, ocean) or a hydro unit, with or without a reservoir (see [GEN-1b](../formulation/operational-dispatch.md#gen-1-generator-capacity-limits)) has no dataset, and readers count it online whenever it generates. Files written before clustered unit commitment hold 0/1 and no `num_units` (read as one unit); files written before this rule also hold datasets for variable renewables, with status 0 and meaningless start-ups, and files written while reservoir hydro was committed hold its status |
 
 #### gen_startup/{generator_name}
 
@@ -528,7 +532,6 @@ The detailed `demand` is always `(num_nodes, hours)` and carries `dimensions = "
 | Dataset | Shape | Units | Description |
 |---------|-------|-------|-------------|
 | `power_flow` | (num_nodes, num_nodes, hours) | MW | Flow from node i to node j, aggregated from bus-pair flows (all parallel lines summed); lines inside one node are dropped |
-| `transfer_margin` | (num_nodes, num_nodes, hours) | MW | Transfer margin slack, aggregated from bus pairs like `power_flow` |
 | `line_losses` | (num_nodes, hours) | MW | Transmission losses of the DC loss model, per node: half of each line's loss at each of its two end buses (as the bus balances take it), summed over the node's buses, lines inside a node included. Its sum over nodes is the system's loss in each step. Written when the dispatch has a loss model (`loss_model` `pwl` or `linear`); attribute `dimensions = "nodes x hours"` |
 
 Losses are kept per node rather than per line: the file has no stable identity for the operational lines (buses, parallel lines, transformers), and a node-pair array like `power_flow` would add another `(num_nodes, num_nodes, hours)` array to every year. Files written before this version have no `line_losses` and no `transmission_losses`; the energy-flow Sankey then estimates the losses from the nodes' `losses` factors or the flows, as before.
@@ -586,6 +589,7 @@ Written when the primary energy model is active.
 | `total_fuel_supply/{fuel}` | dataset | Fuel supplied per period of `primary_energy_resolution` hours from the start of the year |
 | `total_ne_demand_satisfied/{fuel}` | dataset | Non-electric demand served (same periods) |
 | `total_loss_of_supply/{fuel}` | dataset | Unserved fuel demand (same periods) |
+| `total_arrival_overflow/{fuel}` | dataset | Fuel shipped in an earlier window that found no room in the tank when it arrived (same periods). Only for the fuels that had a shipment in transit between windows; absent otherwise |
 | `final_storage_levels/{fuel}` | dataset | Storage levels at the end of the year |
 | `transport_flows/{fuel}` | dataset | Flows per route and period `[routes x periods]` |
 | `fuel_for_power/{unit}` | dataset | Fuel burnt by each fuel-coupled unit `[nodes x steps]`, in fuel units per step (attribute `units`); `{unit}` is the unit's dataset name in the per-generator groups |
@@ -708,6 +712,43 @@ Battery VALLCOE uses the same energy and capacity adjustments (on discharge) and
 
 ---
 
+## master/
+
+Written by `development` runs, also with `master_only`, once the master problem is solved: its operation on the days it models (the representative and critical days, or the TSAM periods), each standing for `weight` days of its year. It is the master's own solution, what its costs, RE share and curtailment limit are computed from, not the hourly dispatch of `detailed_results/`. Not written under Benders (the master has no operation of its own: its days are subproblems solved apart) nor with MGA. In a myopic run each year's master gives its year, written with the year's checkpoint, so a resumed run keeps the years it restores.
+
+### master/days/
+
+One row per modelled day, in the order the days are laid out in the `year_YYYY/` datasets; all datasets have the same length.
+
+| Dataset | Type | Description |
+|---------|------|-------------|
+| `year` | int | Year |
+| `start_step` | int | The day's first step within its year, 0-based (steps of `temporal_resolution_hours`) |
+| `steps` | int | The day's steps (24 at hourly resolution) |
+| `weight` | float | Days of the year the day stands for; a year's weights sum to 365 |
+| `kind` | str | `representative`, `critical` or `period` (TSAM) |
+| `date` | str | Date and hour of its first step, `YYYY-MM-DD HH:MM`, in the data's own calendar: year `y` is the (`y` − first year)-th 8760-h block from `date_start`, 29 February skipped |
+| `scenario` | str | Stochastic master only: the scenario |
+
+Attribute of `master/`: `temporal_resolution_hours`, the master's step.
+
+### master/year_YYYY/
+
+The same groups and datasets as `detailed_results/year_YYYY_threshold_0/`, shape `(num_nodes, steps)`: the year's days one after another, in the order of `master/days/`. A value on several buses of a node is their sum. A year's energy is `Σ_steps value × weight of its day × temporal_resolution_hours`.
+
+| Group or dataset | Units | Description |
+|------------------|-------|-------------|
+| `generation/{name}` | MW | Output of each existing generator and of each candidate technology the master can build (`Investment <technology>`, as in the dispatch) |
+| `battery_charge/{name}`, `battery_discharge/{name}` | MW | Charge and discharge of each existing battery and battery technology |
+| `battery_soc/{name}` | MWh | State of charge at the start of each step |
+| `reservoir_level/{name}` | MWh-eq | Reservoir level at the start of each step |
+| `reservoir_spillage/{name}`, `reservoir_pump/{name}` | MW-eq, MW | Spillage and pump-back, where the reservoir has them |
+| `curtailment` | MW | Curtailment of the existing variable renewables and of the candidate ones (capacity in service × availability less output, as the annual curtailment limit counts it) |
+| `loss_load` | MW | Load shedding |
+| `demand` | MW | The demand the master served |
+
+A unit that has no variable in a year (retired, or a candidate with no site) has no dataset in it. A stochastic master writes `master/scenario_<name>/year_YYYY/` (attribute `probability`) instead of `master/year_YYYY/`. The same arrays are in `Orchestrator.master_solution["operation"]` after `run(master_only=True)` (`esfex.io.master_operation`).
+
 ## npv_retirements/
 
 Written when the system setting `npv_retirement` is on (empty datasets when no unit was retired): the existing units the NPV-based retirement took out of service for the whole horizon ([Capacity Expansion §9](../formulation/capacity-expansion.md#9-npv-based-iterative-retirement)). One entry per retired unit location; all datasets have the same length.
@@ -757,7 +798,7 @@ Text that Julia or a solver prints directly (the solver log) is not a log record
 
 ### diagnostics/master
 
-Written after the master problem (development mode, monolithic solver, not with MGA/SPORES or Benders): which constraint families bind in each master solve, what they cost at the margin and which slack or penalty variables the plan pays for. A myopic run has one group per year (`year_YYYY`, each from that year's master); a perfect-foresight run splits its single solve by the year in the rows' names (`..._y{y}`), and puts the rows without one (the operational rows of the representative days, the horizon-wide build limits) in `all`. Files written before this group existed, and runs that do not write it, simply lack it: readers must tolerate its absence. See [Why did the master build this?](../user-guide/master-problem.md#why-did-the-master-build-this-binding-constraints-and-duals) for how to read it.
+Written after the master problem (development mode, monolithic solver, not with MGA/SPORES or Benders): which constraint families bind in each master solve, what they cost at the margin and which slack or penalty variables the plan pays for. A myopic run has one group per year (`year_YYYY`, each from that year's master); a perfect-foresight run splits its single solve by the year in the rows' names (`..._y{y}`, every row of a representative day included), and puts the rows without one (the build limits over the whole horizon) in `all`. Files written before this group existed, and runs that do not write it, simply lack it: readers must tolerate its absence. See [Why did the master build this?](../user-guide/master-problem.md#why-did-the-master-build-this-binding-constraints-and-duals) for how to read it.
 
 Attributes of `diagnostics/master`: `schema` (`esfex.master_diagnostics/1`), `planning_mode`, `description`. Attributes of each year group: `year` (absent on `all`), `duals_available` (false when the solver returned no duals, e.g. a MIP: the binding counts then come from the tight rows alone and the dual columns are NaN) and `status` (the solver's termination status).
 
@@ -767,20 +808,20 @@ Each group holds three compound datasets (one row per record; strings are UTF-8)
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `family` | str | Family id (`re_target`, `budget`, `curtailment_cap`, `adequacy`, `co2_budget`, `tech_build_limit`, `tech_capacity`, `unnamed`, `user:<name>`, …; see the [Constraint Catalog](constraint-catalog.md#families-in-the-binding-report)) |
+| `family` | str | Family id (`re_target`, `budget`, `curtailment_cap`, `adequacy`, `co2_budget`, `tech_build_limit`, `tech_capacity`, `power_balance`, `line_capacity`, `user:<name>`, …; see the [Constraint Catalog](constraint-catalog.md#families-in-the-binding-report)) |
 | `label` | str | Readable name ("RE target", "Annual budget (investment)", …) |
 | `code` | str | The [Constraint Catalog](constraint-catalog.md) family code (`RE-2`, `BUD-1`, …; empty when none) |
 | `kind` | str | `policy`, `build_limit`, `operation`, `structural` (definitions and dynamics, always tight) or `other` |
 | `units` | str | Unit of the duals (`$/MWh`, `$/MW`, `$/$`, `$/t`, `$/unit`) |
-| `count_binding` | int | Rows that bind: an inequality at its bound (within 1e-6 relative) or any row with a nonzero dual; an equality only by its dual |
-| `count_priced` | int | Rows with a nonzero dual (|dual| > 1e-9 in the model's M$) |
+| `count_binding` | int | Rows that bind: an inequality at its bound (within 1e-6 relative) or any priced row; an equality only by its dual |
+| `count_priced` | int | Rows with a dual (|dual| > 1e-9 $ per unit) that is, for an inequality, at least the row's slack: an interior-point solution leaves a small dual on rows that are slack |
 | `count_total` | int | Rows of the family in the group |
-| `max_abs_dual` | float | Largest |dual| ($ per unit) |
-| `sum_abs_dual` | float | Sum of the |duals| |
+| `max_abs_dual` | float | Largest |dual| of the priced rows ($ per unit) |
+| `sum_abs_dual` | float | Sum of the |duals| of the priced rows |
 
 **`top`**: the rows with the largest |dual| outside the structural families (at most 20 per group, 5 per family, each name once): `name` (the row's name), `family`, `label`, `dual` (signed), `units`.
 
-**`slacks`**: the slack and penalty variables with a value above 1e-6, largest cost first:
+**`slacks`**: the slack and penalty variables the plan pays for (a value above 1e-6 and above the variable's reduced cost, at a cost above 1e-8 of the objective), largest cost first:
 
 | Field | Type | Description |
 |-------|------|-------------|
@@ -793,7 +834,7 @@ Each group holds three compound datasets (one row per record; strings are UTF-8)
 | `cost` | float | `value × unit_cost` ($) |
 | `count` | int | Variables summed (1 for an annual slack; the steps with a value for a representative-day kind) |
 
-**Sign and units of the duals.** A dual is the cost of tightening the row by one unit of its right-hand side (for an equality row, of raising it): `−shadow_price` in JuMP's convention, ≥ 0 for a binding inequality of the minimised cost. Money is in $ (the master's M$ × 10⁶). A row tagged with a year is in that year's own money: the objective's discount factor `(1 + discount_rate)^-(y-1)` is taken off, so the RE target's dual compares directly with `FRE_penetration_loss` (an unattainable target binds at exactly that penalty). In the `all` group the rows of different years keep the discounting of the objective. A row with its own slack (RE target and growth cap, curtailment cap, budget, adequacy, CO2 budget) is measured per unit of that slack: the curtailment cap per MWh/yr of curtailment, although its row is scaled down by the largest day weight. The hourly rows of the representative days carry the days' weight (the days of the year each stands for), so their duals are per MW over the year. A stochastic master's scenario rows carry the scenario's probability.
+**Sign and units of the duals.** A dual is the cost of tightening the row by one unit of its right-hand side (for an equality row, of raising it): `−shadow_price` in JuMP's convention, ≥ 0 for a binding inequality of the minimised cost. Money is in $. A row tagged with a year is in that year's own money: the objective's discount factor `(1 + discount_rate)^-(y-1)` is taken off, so the RE target's dual compares directly with `FRE_penetration_loss` (an unattainable target binds at exactly that penalty). In the `all` group the rows of different years keep the discounting of the objective. A row with its own slack (RE target and growth cap, curtailment cap, budget, adequacy, CO2 budget) is measured per unit of that slack: the curtailment cap per MWh/yr of curtailment, although its row is scaled down by the largest day weight. The hourly rows of the representative days carry the days' weight (the days of the year each stands for), so their duals are per MW over the year. A stochastic master's scenario rows carry the scenario's probability.
 
 ```python
 from esfex.io.master_diagnostics import read_master_diagnostics
@@ -893,7 +934,7 @@ When near-optimal alternative generation is enabled (`master_problem.mga.enabled
 | `tech_investment` | (years, technologies, nodes) | float64 | MW | New capacity per technology (order of `system_configuration/technologies/`) |
 | `bat_tech_power_investment` | (years, battery_technologies, nodes) | float64 | MW | New battery power per battery technology |
 | `bat_tech_capacity_investment` | (years, battery_technologies, nodes) | float64 | MWh | New battery energy per battery technology |
-| `transfer_investment` | (n, 4) | float64 | MW | One row `[year, i, j, value]` per transmission investment; absent when there are none |
+| `transfer_investment` | (n, 4) | float64 | MW | One row `[year, i, j, value]` per pair of nodes `i < j` that gains capacity in the year; absent when there are none |
 | `cumulative_gen_capacity` | (years, generators, nodes) | float64 | MW | Cumulative capacity per generator (with degradation/retirement) |
 | `re_penetration` | (years,) | float64 | fraction | RE penetration ratio per year |
 

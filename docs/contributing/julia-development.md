@@ -104,7 +104,7 @@ struct GeneratorConfig
     maintenance_cost::Vector{Float64}
     inertia::Vector{Float64}
     invest_cost::Vector{Float64}      # prices the master's life extension
-    availability::Matrix{Float64}    # (hours x buses)
+    availability::UnitProfile        # (hours x buses); a matrix converts
     reservable::Bool
     life_time::Vector{Float64}
     initial_age::Vector{Float64}
@@ -259,7 +259,8 @@ end
 Check the existing conventions before adding a storage element:
 
 - Batteries are not cyclic per dispatch window. State of charge carries over between rolling-horizon windows in MWh (`battery_soc_prev`). The last window of each year has a soft floor that brings the SOC back to at least its year-start level; `cyclic_end_soc` forces an exact cycle for single full-year solves.
-- Reservoirs and the EV fleet are cyclic within each window (`ev_soc_cyclic_n…`).
+- Reservoirs are cyclic over a year solved as one window and over a master day (`res_end_lower_…`, `res_end_upper_…`). A rolling window ends instead at or above the level of the year's mid-term schedule (`reservoir_level_end_min`, a soft minimum, `res_end_target_…`).
+- The EV fleet is cyclic within each window (`ev_soc_cyclic_n…`).
 - The master problem makes battery SOC cyclic over each representative day; with TSAM seasonal linking, SOC is carried across periods and cyclic over the year.
 
 #### Linking Constraints Across Time Steps
@@ -321,16 +322,17 @@ Fields of `PowerSystemVariables` (`types.jl`):
 | Variable | Indices | Container |
 |----------|---------|-----------|
 | `gen_output[g, b, t]` | generator, bus, time | `SparseAxisArray` (active pairs only) |
-| `gen_status`, `gen_startup` | generator, bus, time | `SparseAxisArray` over the committed pairs only (`committed_buses`: no variable renewable, see `is_variable_renewable`); `nothing` outside UC |
+| `gen_status`, `gen_startup` | generator, bus, time | `SparseAxisArray` over the committed pairs only (`committed_buses`: no variable renewable and no hydro, see `is_committed`); `nothing` outside UC |
 | `gen_shutdown` | — | Always `nothing` (field kept for compatibility; no shutdown variable is built) |
 | `bat_charge`, `bat_discharge`, `bat_soc` | battery, bus, time | `SparseAxisArray` |
-| `bat_spillage`, `soc_violation` | battery, bus, time | `nothing` when not needed |
-| `curtailment[n, t]` | node, time | `Array` |
+| `bat_spillage` | battery, bus, time | `nothing` when not needed |
+| `curtailment[n, t]` | node, time | `SparseAxisArray` over the nodes with a variable renewable (`curtailment_variables`) |
 | `load_shed[b, t]` | bus, time | `Array` |
-| `reserve_static`, `reserve_dynamic` (+ `_loss`) | node, time | `Array` |
+| `reserve_static`, `reserve_dynamic` (+ `_loss`) | node, time | `SparseAxisArray` where the node requires the reserve (`static_reserve_variables`, `dynamic_reserve_variables`); read them with `node_hour_term` and `node_hour_values` |
+| `re_target_shortfall` | — | One `VariableRef`, the MWh the window is short of its RE target; `nothing` without a target |
 | `power_flow_by_line[ℓ][t]` | branch, time | `Vector{Vector{VariableRef}}` (`nothing` without DC flows) |
 | `pair_lines[(i, j)]` | bus pair `i < j` | `Dict{Tuple{Int,Int}, Vector{Int}}`: indices into `power_flow_by_line` |
-| `voltage_angle[n, t]` | node, time | `Array` |
+| `angle_network` | — | `DCAngleNetwork` (`nothing` without DC flows): what `dc_voltage_angles` needs to compute the bus angles from the solved flows |
 | `ev_charging`, `ev_v2g`, `ev_loss` | node, time | `Array` or `nothing` |
 | `ev_soc` | node, time + 1 | `Array` or `nothing` |
 | `electrolyzer_power` | electrolyzer, bus, time | `Array` or `nothing` |
@@ -354,7 +356,7 @@ Check the variable's construction in `build_variables!` before indexing: some ar
 6. Static and dynamic reserve shortage penalties
 7. CO2 cost (fuel emission factor × output × `co2_cost`)
 8. Inertia shortfall, EV unmet-driving (`ev_loss`) and RE-target slack penalties
-9. SOC-violation and transfer-margin penalties
+9. SOC-violation penalty
 10. Fixed O&M of the generators and batteries in service (`fixed_om_annual_cost`, $/MW·yr), prorated to the window with the other annual terms
 
 The dispatch has no investment costs: it builds nothing (the master's builds reach it as existing capacity).
@@ -430,7 +432,7 @@ create_optimizer(; solver_name="highs", threads=4, time_limit=3600.0,
                  gap=0.01, verbose=false, solver_options=Dict{String,Any}())
 ```
 
-`create_optimizer` dispatches on `solver_name` (highs, gurobi, cplex, xpress, scip, cbc, glpk, ipopt, clarabel, scs) and maps threads, time limit, gap and verbosity to each solver's own attribute names. A `time_limit` of 0 (or less, or `Inf`) sets no time limit: the attribute is left out (`has_time_limit`); a limit ESFEX sets below `solver.time_limit` (the Benders master and subproblems) uses `capped_time_limit`, which keeps the cap when `solver.time_limit` is 0. For HiGHS it sets `threads`, `time_limit`, `mip_rel_gap` and `output_flag`, then applies `solver_options` on top; it sets no presolve or parallel options. Pinning `"solver" => "simplex"` also turns crossover off.
+`create_optimizer` dispatches on `solver_name` (highs, gurobi, cplex, xpress, scip, cbc, glpk, ipopt, clarabel, scs) and maps threads, time limit, gap and verbosity to each solver's own attribute names. A `time_limit` of 0 (or less, or `Inf`) sets no time limit: the attribute is left out (`has_time_limit`); a limit ESFEX sets below `solver.time_limit` (the Benders master and subproblems) uses `capped_time_limit`, which keeps the cap when `solver.time_limit` is 0. For HiGHS it sets `threads`, `time_limit`, `mip_rel_gap` and `output_flag`, then applies `solver_options` on top; it sets no presolve or parallel options. Pinning `"solver" => "simplex"` also turns crossover off. A `hipo_system` option is left out when the HiGHS library does not know it (`highs_has_option`; HiPO came with HiGHS 1.12).
 
 
 ---

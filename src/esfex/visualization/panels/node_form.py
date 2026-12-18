@@ -142,6 +142,18 @@ class NodeForm(QWidget):
         self._invest_max.editingFinished.connect(self._on_changed)
         form.addRow(tr("node_form.invest_max"), self._invest_max)
 
+        # The node's investment zone among its system's own. Editable while
+        # the system sets its zones by hand; the hint below says why not, or
+        # why no zone is offered (`_load_investment_zone`).
+        self._investment_zone = QComboBox()
+        self._investment_zone.setToolTip(tr("node_form.investment_zone_tip"))
+        self._investment_zone.activated.connect(self._on_investment_zone_chosen)
+        form.addRow(tr("node_form.investment_zone"), self._investment_zone)
+        self._investment_zone_hint = QLabel("")
+        self._investment_zone_hint.setWordWrap(True)
+        self._investment_zone_hint.setEnabled(False)
+        form.addRow("", self._investment_zone_hint)
+
         # The per-node "Technologies" section was removed: it stored
         # NodeTechnology rows that were never serialized and never reached the
         # optimizer. Per-node × per-technology investment limits are defined in
@@ -680,6 +692,7 @@ class NodeForm(QWidget):
 
         for attr, w in self._field_map():
             set_widget_value(w, collect_attr(nodes, attr))
+        self._load_investment_zone()
 
         # Hide tabs that don't make sense for multi-edit
         self._tabs.setTabEnabled(1, False)  # Demand tab
@@ -714,6 +727,7 @@ class NodeForm(QWidget):
         self._losses.setValue(node.losses)
         self._invest_cost.setValue(node.transference_invest_cost)
         self._invest_max.setValue(node.transference_invest_max)
+        self._load_investment_zone()
 
         # Demand tab
         self._update_demand_display(node.demand)
@@ -723,6 +737,70 @@ class NodeForm(QWidget):
         self._populate_ned_type_table()
 
         self._updating = False
+
+    def _zone_targets(self) -> list[int]:
+        """The nodes the form edits: the selected ones, or the current one."""
+        if self._multi_ids:
+            return [int(eid) for eid in self._multi_ids]
+        return [] if self._current_node is None else [self._current_node]
+
+    def _load_investment_zone(self):
+        """Fill the investment-zone choice for the nodes the form edits.
+
+        With the system's zones set by hand it offers "Alone", the zones of
+        the nodes' synchronous area and "New zone"; nodes of several areas
+        can only be left alone, since a zone lies inside one area. In any
+        other mode of the system the choice is disabled and the hint says
+        which mode that is.
+        """
+        from esfex.visualization.data.investment_zone_edit import (
+            NEW_ZONE,
+            ZONES_AUTO,
+            ZONES_MANUAL,
+            zone_choices,
+        )
+
+        combo, hint = self._investment_zone, self._investment_zone_hint
+        state = self._model.state
+        targets = [i for i in self._zone_targets() if 0 <= i < len(state.nodes)]
+        current = {state.nodes[i].investment_zone for i in targets}
+        combo.blockSignals(True)
+        combo.clear()
+        mode = getattr(state, "investment_zones_mode", ZONES_AUTO)
+        if mode != ZONES_MANUAL or not targets:
+            combo.addItem("—", None)
+            combo.setEnabled(False)
+            hint.setText(tr("node_form.investment_zone_auto" if mode == ZONES_AUTO
+                            else "node_form.investment_zone_none") if targets else "")
+            hint.setVisible(bool(targets))
+            combo.blockSignals(False)
+            return
+        choices = zone_choices(state, targets)
+        zones = sorted(set(choices or []) | {z for z in current if z > 0})
+        if len(current) > 1:
+            combo.addItem(tr("multi_edit.mixed"), None)
+        combo.addItem(tr("node_form.investment_zone_alone"), 0)
+        for zone in zones:
+            combo.addItem(tr("node_form.investment_zone_n", n=zone), zone)
+        if choices is not None:
+            combo.addItem(tr("node_form.investment_zone_new"), NEW_ZONE)
+        combo.setCurrentIndex(
+            0 if len(current) > 1 else max(combo.findData(next(iter(current))), 0))
+        combo.setEnabled(True)
+        hint.setText("" if choices is not None else tr("node_form.investment_zone_areas"))
+        hint.setVisible(choices is None)
+        combo.blockSignals(False)
+
+    def _on_investment_zone_chosen(self, _index: int):
+        zone = self._investment_zone.currentData()
+        targets = self._zone_targets()
+        if self._updating or zone is None or not targets:
+            return
+        self._model.set_investment_zone(targets, zone)
+        # A new zone has its number now, and others may have moved up
+        self._load_investment_zone()
+        for index in targets:
+            self.nodeChanged.emit(index)
 
     def _on_changed(self):
         if self._updating or self._current_node is None:

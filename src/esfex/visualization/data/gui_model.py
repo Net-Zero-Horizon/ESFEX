@@ -9,6 +9,7 @@ from typing import Any, Optional
 
 from PySide6.QtCore import QObject, Signal
 
+from esfex.visualization.data.investment_zone_edit import assign_zone, renumber_zones
 from esfex.visualization.data.undo import UndoStack
 from esfex.utils.temporal import HOURS_STD_YEAR
 
@@ -83,9 +84,20 @@ class GuiNode:
     losses: float = 0.0
     transference_invest_cost: float = 0.0
     transference_invest_max: float = 0.0
+    # The node's investment zone among its system's own: 0 = it decides its
+    # candidates alone, k = zone k (``investment_zone_edit``). Written to the
+    # configuration only while the system's mode is "manual".
+    investment_zone: int = 0
     style: VisualStyle = field(default_factory=VisualStyle)
     demand: GuiNodeDemand = field(default_factory=GuiNodeDemand)
     technologies: list[NodeTechnology] = field(default_factory=list)
+    # Where the node's substations delivered demand before the network was
+    # reduced to one bus per node and level: ``(lat, lng)`` of the delivery
+    # bus of each. The demand forecast gives each place to the nearest
+    # delivery point, so the node keeps the area of the substations it
+    # absorbed. Empty on a network that was not reduced: its buses are the
+    # delivery points. Saved as ``_gui_layout.delivery_points``.
+    delivery_points: list[tuple[float, float]] = field(default_factory=list)
 
 
 @dataclass
@@ -133,6 +145,11 @@ class GuiBus:
     role_user_set: bool = False
 
 
+def is_dc(element) -> bool:
+    """Whether a bus, a line or a line feature is direct current."""
+    return str(getattr(element, "current_type", "") or "").upper() == "DC"
+
+
 def majority_ac_frequency(buses) -> Optional[float]:
     """The most common frequency of the AC *buses* (first seen wins a tie),
     or ``None`` when none has a frequency."""
@@ -160,9 +177,11 @@ class GuiGeneratorInstance:
     bus: str = "bus_0"     # bus_id this generator is connected to
     node: int = 0          # DEPRECATED: kept for backward compat, derived from bus
     reservable: bool = True
+    # Life extension past life_time: None = the system's setting
+    life_extension: Optional[bool] = None
     technology_id: Optional[str] = None  # references GuiTechnology.tech_id
     availability_file: Optional[str] = None
-    # Provenance of the source feature: "osm" | "wri" | "gem" | "gridfinder"
+    # Provenance of the source feature: "osm" | "wri" | "gem"
     # (post source-merge). Empty for hand-added units. Lets us tell a real
     # Grid-Builder connectivity bug from a plant-DB unit that simply has no
     # transmission interconnection in the OSM data.
@@ -228,6 +247,8 @@ class GuiBatteryInstance:
     bus: str = "bus_0"     # bus_id this battery is connected to
     node: int = 0          # DEPRECATED: kept for backward compat, derived from bus
     reservable: bool = True
+    # Life extension past life_time: None = the system's setting
+    life_extension: Optional[bool] = None
     spillage: bool = True
     technology_id: Optional[str] = None  # references GuiTechnology.tech_id
     min_duration_hours: Optional[int] = None
@@ -545,10 +566,12 @@ class GuiSystemSettings:
     min_annual_increment: float = 0.01
     max_annual_increment: float = 0.10
     # Annual investment budget ($/yr); "total" scope adds the year's operation
-    max_annual_investment: float = 20e9
+    max_annual_investment: Optional[float] = 20e9   # None: no budget
     budget_scope: str = "investment"
     # Annual operating budget of the dispatch ($/yr); None = off
     max_annual_operating_cost: Optional[float] = None
+    # The master may keep existing units past their life_time
+    life_extension: bool = False
     life_extension_cost_factor: float = 0.20
     inertia_limit_threshold: float = 0.1
     sim_rooftop: bool = False
@@ -572,7 +595,6 @@ class GuiPenalties:
     loss_of_reserve_static: float = 100.0
     loss_of_reserve_dynamic: float = 100.0
     loss_of_inertia: float = 200.0
-    transfer_margin: float = 100.0
     max_curtailment_ratio: float = 0.05
     curtailment_cost: float = 20.0
     rooftop_curtailment: float = 5.0
@@ -817,6 +839,8 @@ class GuiGlobalSettings:
     investment_resolution: int = HOURS_STD_YEAR
     primary_energy_resolution: int = 24
     use_rolling_horizon: bool = True
+    # Time step of the year's mid-term run (reservoir levels of the windows)
+    mid_term_resolution_hours: int = 24
     # Time base of every hourly series (temporal.model_clock): 'auto' until the
     # Grid Builder / availability generator resolves it to a zone.
     model_clock: str = "auto"
@@ -853,6 +877,8 @@ class GuiGlobalSettings:
     mp_critical_days: int = 3
     # Storage firm hours of the capacity adequacy; 0 = derived from the data
     mp_storage_firm_hours: float = 0.0
+    # Investment zones of the master; 0 = every node decides its candidates alone
+    mp_investment_zones: int = 0
     # Master-problem solver: "monolithic" or "benders" (+ Benders settings)
     mp_solver_method: str = "monolithic"
     mp_benders_max_iterations: int = 50
@@ -1030,7 +1056,8 @@ class GuiInvestmentEntry:
     name: str                     # Display name, e.g. "Solar PV"
     technology_type: str           # "generator", "battery", "electrolyzer",
                                    # "acdc_converter", "freq_converter",
-                                   # "transmission", "fuel_storage"
+                                   # "fuel_storage" (transmission investment
+                                   # is the nodes': GuiNode)
     target_key: str = ""           # Links to existing unit_key or element_id
     technology_id: str = ""         # References GuiTechnology.tech_id
     # Per-node investment data
@@ -1058,6 +1085,10 @@ class GuiSystemState:
     development_zones: list[GuiDevelopmentZone] = field(default_factory=list)
     custom_constraints: list[GuiCustomConstraint] = field(default_factory=list)
     outage_schedule: list[GuiOutageWindow] = field(default_factory=list)
+    # Where the system's investment zones come from: "auto" (the zones
+    # master_problem.investment_zones forms), "none" (every node alone) or
+    # "manual" (the zones of the nodes' own ``investment_zone``)
+    investment_zones_mode: str = "auto"
     fuel_entry_points: list[GuiFuelEntryPoint] = field(default_factory=list)
     fuel_storages: dict[str, GuiFuelStorage] = field(default_factory=dict)
     fuel_transport_routes: list[GuiFuelTransportRoute] = field(default_factory=list)
@@ -1157,14 +1188,17 @@ class GuiModel(QObject):
     # Transformer signals
     transformerAdded = Signal(int)
     transformerRemoved = Signal(int)
+    transformerUpdated = Signal(int)  # an end moved to another bus
 
     # AC/DC converter signals
     acdcConverterAdded = Signal(int)
     acdcConverterRemoved = Signal(int)
+    acdcConverterUpdated = Signal(int)
 
     # Frequency converter signals
     freqConverterAdded = Signal(int)
     freqConverterRemoved = Signal(int)
+    freqConverterUpdated = Signal(int)
 
     # Fuel storage signals
     fuelStorageAdded = Signal(str)
@@ -1484,6 +1518,8 @@ class GuiModel(QObject):
             # Reindex remaining nodes
             for i, n in enumerate(self.state.nodes):
                 n.index = i
+            # The node may have been the last of its investment zone
+            renumber_zones(self.state.nodes)
 
             # Collect bus_ids belonging to this node
             buses_at_node = {
@@ -1645,6 +1681,18 @@ class GuiModel(QObject):
             return self.state.nodes[index]
         return None
 
+    def set_investment_zone(self, indices: list[int], zone: int) -> None:
+        """Put the nodes *indices* of the active system in investment zone
+        *zone* (0 = each alone, a zone's number, or ``NEW_ZONE``), as one
+        undo step. The zones are renumbered without gaps, so other nodes'
+        numbers may change too."""
+        before = [n.investment_zone for n in self.state.nodes]
+        self.checkpoint()
+        assign_zone(self.state.nodes, indices, zone)
+        for i, node in enumerate(self.state.nodes):
+            if node.investment_zone != before[i]:
+                self.nodeUpdated.emit(i)
+
     # ------------------------------------------------------------------
     # Generator operations (instance-based)
     # ------------------------------------------------------------------
@@ -1760,6 +1808,12 @@ class GuiModel(QObject):
         if line_id is None:
             line_id = f"line_{self.state._next_line_id}"
             self.state._next_line_id += 1
+        # A bus given by id is the line's endpoint: a node endpoint would put
+        # the line back on the node's default bus when the project reloads
+        if from_endpoint is None and from_bus is not None:
+            from_endpoint = EndpointRef("bus", from_bus)
+        if to_endpoint is None and to_bus is not None:
+            to_endpoint = EndpointRef("bus", to_bus)
         # Resolve buses from endpoint refs first (exact bus), then fallback
         self.checkpoint()
         if from_bus is None and from_endpoint is not None:
@@ -1963,7 +2017,14 @@ class GuiModel(QObject):
     def get_connected_elements(
         self, element_type: str, element_id: str
     ) -> dict[str, list[tuple[str, str, str]]]:
-        """Return elements connected to a given element via transmission lines.
+        """Return elements connected to a given element via transmission lines,
+        by the element's side.
+
+        A line whose far end is the element's ``from_bus`` or ``to_bus`` (a
+        transformer's or converter's two buses) is on that side. Any other
+        line follows the way the Studio draws a branch, from bus -> element
+        -> to bus: a line drawn into the element is on its "from" side, a
+        line drawn out of it on its "to" side.
 
         Args:
             element_type: Type of element (e.g., "transformer", "acdc_converter")
@@ -1976,40 +2037,24 @@ class GuiModel(QObject):
         Example:
             >>> connections = model.get_connected_elements("transformer", "0")
             >>> connections["from"]
-            [("generator", "unit_1_bus_0", "line_0"), ("bus", "bus_1", "line_3")]
+            [("bus", "bus_1", "line_3")]
         """
         connections: dict[str, list[tuple[str, str, str]]] = {"from": [], "to": []}
+        br = (self._branch(element_type, element_id)
+              if element_type in self._BRANCH_STORES else None)
+        side_of_bus = ({br.from_bus: "from", br.to_bus: "to"}
+                       if br is not None and br.from_bus != br.to_bus else {})
 
         for ln in self.state.transmission_lines:
-            # Check if line originates from this element
-            if (
-                ln.from_endpoint
-                and ln.from_endpoint.element_type == element_type
-                and ln.from_endpoint.element_id == element_id
-            ):
-                if ln.to_endpoint:
-                    connections["from"].append(
-                        (
-                            ln.to_endpoint.element_type,
-                            ln.to_endpoint.element_id,
-                            ln.line_id,
-                        )
-                    )
-
-            # Check if line terminates at this element
-            if (
-                ln.to_endpoint
-                and ln.to_endpoint.element_type == element_type
-                and ln.to_endpoint.element_id == element_id
-            ):
-                if ln.from_endpoint:
-                    connections["to"].append(
-                        (
-                            ln.from_endpoint.element_type,
-                            ln.from_endpoint.element_id,
-                            ln.line_id,
-                        )
-                    )
+            # (end at the element, far end, side when the far end decides nothing)
+            for here, far, drawn in ((ln.to_endpoint, ln.from_endpoint, "from"),
+                                     (ln.from_endpoint, ln.to_endpoint, "to")):
+                if not (here and far and here.element_type == element_type
+                        and here.element_id == element_id):
+                    continue
+                side = (side_of_bus.get(far.element_id, drawn)
+                        if far.element_type == "bus" else drawn)
+                connections[side].append((far.element_type, far.element_id, ln.line_id))
 
         return connections
 
@@ -2153,10 +2198,21 @@ class GuiModel(QObject):
     def resolve_transformer_side_voltages(
         self, transformer_idx: int
     ) -> tuple[float | None, float | None]:
-        """Resolve voltages on each side of a transformer from connected elements.
+        """Resolve voltages on each side of a transformer.
 
-        Returns (from_side_kv, to_side_kv).
+        Returns (from_side_kv, to_side_kv): the voltages of its
+        ``from_bus`` and ``to_bus`` when it joins two buses (what is saved
+        and what a loaded project takes, so its form must not swap them);
+        otherwise, while it still sits on one bus, the highest voltage of
+        what the lines drawn into it (from side) and out of it (to side)
+        reach.
         """
+        trs = self.state.transformers
+        tr = trs[transformer_idx] if 0 <= transformer_idx < len(trs) else None
+        buses = self.state.buses
+        if (tr is not None and tr.from_bus != tr.to_bus
+                and tr.from_bus in buses and tr.to_bus in buses):
+            return buses[tr.from_bus].voltage_kv, buses[tr.to_bus].voltage_kv
         connections = self.get_connected_elements("transformer", str(transformer_idx))
 
         def _max_voltage(side_connections: list) -> float | None:
@@ -2919,6 +2975,259 @@ class GuiModel(QObject):
             self.freqConverterRemoved.emit(idx)
         del self.state.buses[bus_id]
         self.busRemoved.emit(bus_id)
+
+    def bus_dependents(self, bus_ids) -> dict[str, int]:
+        """What ``remove_bus`` would delete with these buses, by kind.
+
+        Keys: ``generators``, ``batteries``, ``electrolyzers``, ``lines``,
+        ``transformers``, ``acdc_converters``, ``freq_converters``; only the
+        kinds present. The map's wire lines (a unit or a transformer drawn
+        joined to its own bus) are drawing, not lines, and are not counted.
+        """
+        ids = set(bus_ids)
+        st = self.state
+        counts = {
+            "generators": sum(g.bus in ids for g in st.generators.values()),
+            "batteries": sum(b.bus in ids for b in st.batteries.values()),
+            "electrolyzers": sum(e.bus in ids for e in st.electrolyzers.values()),
+            "lines": sum(
+                (ln.from_bus in ids or ln.to_bus in ids)
+                and ln.from_bus != ln.to_bus and not ln.decorative
+                for ln in st.transmission_lines
+            ),
+            "transformers": sum(
+                t.from_bus in ids or t.to_bus in ids for t in st.transformers),
+            "acdc_converters": sum(
+                c.from_bus in ids or c.to_bus in ids for c in st.acdc_converters),
+            "freq_converters": sum(
+                c.from_bus in ids or c.to_bus in ids for c in st.freq_converters),
+        }
+        return {k: n for k, n in counts.items() if n}
+
+    _UNIT_STORES = {
+        "generator": ("generators", "generatorUpdated"),
+        "battery": ("batteries", "batteryUpdated"),
+        "electrolyzer": ("electrolyzers", "electrolyzerUpdated"),
+    }
+
+    def add_unit_wire(self, element_type: str, element_id: str) -> str | None:
+        """Draw a unit joined to its bus on the map, as a project load does.
+
+        The wire line is drawing only (``decorative``): the solver and the
+        saved file leave it out, and loading a project makes it again.
+        """
+        store, _sig = self._UNIT_STORES[element_type]
+        unit = getattr(self.state, store).get(element_id)
+        if unit is None or unit.bus not in self.state.buses:
+            return None
+        line_id = self.add_line(
+            from_bus=unit.bus, to_bus=unit.bus, capacity_mw=0.0,
+            from_endpoint=EndpointRef(element_type, element_id),
+            to_endpoint=EndpointRef("bus", unit.bus),
+        )
+        for ln in self.state.transmission_lines:
+            if ln.line_id == line_id:
+                ln.decorative = True
+        return line_id
+
+    def move_unit_to_bus(self, element_type: str, element_id: str, bus_id: str) -> bool:
+        """Connect a generator, battery or electrolyzer to another bus.
+
+        The unit takes the bus's node and keeps its own coordinates. Lines
+        that end at the unit follow it; its wire line (drawn from the unit
+        to its own bus) is joined to the new bus. One undo step.
+        """
+        store, sig = self._UNIT_STORES[element_type]
+        unit = getattr(self.state, store).get(element_id)
+        if unit is None or bus_id not in self.state.buses or unit.bus == bus_id:
+            return False
+        self.checkpoint()
+        old_bus = unit.bus
+        unit.bus = bus_id
+        unit.node = self.state.buses[bus_id].parent_node
+        moved_lines = []
+        for ln in self.state.transmission_lines:
+            ends = (ln.from_endpoint, ln.to_endpoint)
+            if not any(ep and ep.element_type == element_type
+                       and ep.element_id == element_id for ep in ends):
+                continue
+            wire = ln.from_bus == ln.to_bus == old_bus
+            for side, ep in (("from", ln.from_endpoint), ("to", ln.to_endpoint)):
+                if ep is None:
+                    continue
+                on_unit = ep.element_type == element_type and ep.element_id == element_id
+                if on_unit or (wire and ep.element_type == "bus"):
+                    setattr(ln, f"{side}_bus", bus_id)
+                    setattr(ln, f"{side}_node", unit.node)
+                    if not on_unit:
+                        ep.element_id = bus_id
+            moved_lines.append(ln.line_id)
+        getattr(self, sig).emit(element_id)
+        for lid in moved_lines:
+            self.lineUpdated.emit(lid)
+        return True
+
+    _BRANCH_STORES = {
+        "transformer": ("transformers", "transformerUpdated"),
+        "acdc_converter": ("acdc_converters", "acdcConverterUpdated"),
+        "freq_converter": ("freq_converters", "freqConverterUpdated"),
+    }
+
+    def _branch(self, element_type: str, element_id):
+        """The transformer or converter at index *element_id*, or None."""
+        store, _sig = self._BRANCH_STORES[element_type]
+        items = getattr(self.state, store)
+        try:
+            i = int(element_id)
+        except (TypeError, ValueError):
+            return None
+        return items[i] if 0 <= i < len(items) else None
+
+    def add_branch_wires(self, element_type: str, element_id) -> list[str]:
+        """Draw a transformer or converter joined to its two buses on the map.
+
+        Two wire lines, as a loaded project gets for a transformer: from
+        ``from_bus`` to the element and from the element to ``to_bus``.
+        They are drawing only (``decorative``): the solver and the saved
+        file leave them out.
+        """
+        br = self._branch(element_type, element_id)
+        if br is None:
+            return []
+        key = str(int(element_id))
+        rating = float(getattr(br, "rated_power_mva", 0) or 0)
+        made = []
+        # Each wire its own endpoint objects: renumbering after a delete
+        # changes them one by one.
+        for bus_id, a, b in (
+                (br.from_bus, EndpointRef("bus", br.from_bus), EndpointRef(element_type, key)),
+                (br.to_bus, EndpointRef(element_type, key), EndpointRef("bus", br.to_bus))):
+            bus = self.state.buses.get(bus_id)
+            if bus is None:
+                continue
+            line_id = self.add_line(
+                from_bus=bus_id, to_bus=bus_id, capacity_mw=rating,
+                from_endpoint=a, to_endpoint=b,
+            )
+            for ln in self.state.transmission_lines:
+                if ln.line_id == line_id:
+                    ln.decorative = True
+                    ln.voltage_kv = bus.voltage_kv or None
+            made.append(line_id)
+        return made
+
+    def set_branch_bus(self, element_type: str, element_id, side: str,
+                       bus_id: str) -> bool:
+        """Connect end *side* (``"from"`` or ``"to"``) of a transformer or
+        converter to another bus.
+
+        The end takes the bus's node and its voltage (a converter's DC end
+        its DC voltage, a frequency converter's end its frequency). The
+        line drawn from that end to its bus on the map follows. The
+        transformer form and the single-line diagram both change ends
+        through here. One undo step.
+
+        A line (``element_type == "line"``, *element_id* its line id) ends
+        at the bus itself; its length and traced route stay.
+        """
+        if element_type == "line":
+            return self._set_line_bus(element_id, side, bus_id)
+        br = self._branch(element_type, element_id)
+        bus = self.state.buses.get(bus_id)
+        if br is None or bus is None or side not in ("from", "to"):
+            return False
+        old_bus = getattr(br, f"{side}_bus")
+        if old_bus == bus_id:
+            return False
+        self.checkpoint()
+        setattr(br, f"{side}_bus", bus_id)
+        setattr(br, f"{side}_node", bus.parent_node)
+        if element_type == "freq_converter":
+            if bus.frequency_hz:
+                setattr(br, f"{side}_frequency_hz", bus.frequency_hz)
+        elif element_type == "acdc_converter" and side == "to":
+            if bus.voltage_kv:
+                br.dc_voltage_kv = bus.voltage_kv
+        elif bus.voltage_kv:
+            setattr(br, f"{side}_voltage_kv", bus.voltage_kv)
+        wire, near = self._branch_wire(element_type, str(int(element_id)), side, old_bus)
+        if wire is not None:
+            far = "to" if near == "from" else "from"
+            if getattr(wire, f"{near}_bus") == getattr(wire, f"{far}_bus"):
+                setattr(wire, f"{near}_bus", bus_id)       # a wire on one bus
+                setattr(wire, f"{near}_node", bus.parent_node)
+            setattr(wire, f"{far}_bus", bus_id)
+            setattr(wire, f"{far}_node", bus.parent_node)
+            far_ep = getattr(wire, f"{far}_endpoint")
+            if far_ep is not None and far_ep.element_type == "bus":
+                far_ep.element_id = bus_id
+            if wire.decorative:
+                wire.voltage_kv = bus.voltage_kv or wire.voltage_kv
+        getattr(self, self._BRANCH_STORES[element_type][1]).emit(int(element_id))
+        if wire is not None:
+            self.lineUpdated.emit(wire.line_id)
+        return True
+
+    def _branch_wire(self, element_type: str, element_id: str, side: str,
+                     bus_id: str):
+        """The line drawn from end *side* of a branch to its bus *bus_id*,
+        and which of its ends (``"from"``/``"to"``) is at the element;
+        ``(None, None)`` when there is none.
+
+        A wire ends at the element on one side and at the bus on the other;
+        when both ends' wires sit on one bus, the one drawn the way a
+        loaded project draws that end (``bus → element`` for the from end)
+        is taken.
+        """
+        found = []
+        for ln in self.state.transmission_lines:
+            for near, far in (("from", "to"), ("to", "from")):
+                ep = getattr(ln, f"{near}_endpoint")
+                if (ep is not None and ep.element_type == element_type
+                        and ep.element_id == element_id
+                        and getattr(ln, f"{far}_bus") == bus_id):
+                    found.append((ln, near))
+        if not found:
+            return None, None
+        usual = "to" if side == "from" else "from"
+        for ln, near in found:
+            if near == usual:
+                return ln, near
+        return found[0]
+
+    def _set_line_bus(self, line_id: str, side: str, bus_id: str) -> bool:
+        line = next((ln for ln in self.state.transmission_lines
+                     if ln.line_id == line_id), None)
+        bus = self.state.buses.get(bus_id)
+        if line is None or bus is None or side not in ("from", "to"):
+            return False
+        if getattr(line, f"{side}_bus") == bus_id:
+            return False
+        self.checkpoint()
+        setattr(line, f"{side}_bus", bus_id)
+        setattr(line, f"{side}_node", bus.parent_node)
+        setattr(line, f"{side}_endpoint", EndpointRef("bus", bus_id))
+        self.lineUpdated.emit(line_id)
+        return True
+
+    def move_branch_end(self, element_type: str, element_id, old_bus: str,
+                        new_bus: str) -> bool:
+        """Move the end of a transformer, converter or line that is on
+        *old_bus* to *new_bus* (the single-line diagram's "Move end")."""
+        if element_type == "line":
+            br = next((ln for ln in self.state.transmission_lines
+                       if ln.line_id == element_id), None)
+        else:
+            br = self._branch(element_type, element_id)
+        if br is None:
+            return False
+        if br.from_bus == old_bus:
+            side = "from"
+        elif br.to_bus == old_bus:
+            side = "to"
+        else:
+            return False
+        return self.set_branch_bus(element_type, element_id, side, new_bus)
 
     def update_bus(self, bus_id: str, **kwargs):
         """Update bus properties."""

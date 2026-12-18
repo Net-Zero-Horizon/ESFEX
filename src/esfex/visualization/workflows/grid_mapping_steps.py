@@ -5,16 +5,12 @@ Each step is a QWidget displayed in the wizard's QStackedWidget.
 
 from __future__ import annotations
 
-import heapq
 import logging
 import math
-from collections import deque
 from pathlib import Path
-
-import numpy as np
 from typing import TYPE_CHECKING, Optional
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -23,7 +19,6 @@ from PySide6.QtWidgets import (
     QGridLayout,
     QGroupBox,
     QHBoxLayout,
-    QHeaderView,
     QLabel,
     QMessageBox,
     QProgressBar,
@@ -76,8 +71,6 @@ def suggested_min_capacity_mw(min_voltage_kv: float) -> float:
 # =====================================================================
 # Step 1: Region & Fetch (combined domain + sources + fetch)
 # =====================================================================
-
-
 
 
 # Display label of each fetched feature type (the fetch summary).
@@ -148,9 +141,9 @@ class GridMappingSourceFetchStep(QWidget):
 
         # ── Data Sources ──
         # Two columns (a single row overflowed the wizard in longer
-        # languages): all four are enabled by default because combining them
-        # (authoritative OSM topology + plant databases + GridFinder
-        # gap-filling) gives the most complete network in general.
+        # languages): all three are enabled by default because combining them
+        # (OSM topology + plant databases) gives the most complete network
+        # in general.
         src_group = QGroupBox(tr("grid_builder.data_sources"))
         src_lay = QGridLayout(src_group)
 
@@ -174,19 +167,6 @@ class GridMappingSourceFetchStep(QWidget):
             tr("grid_builder.global_energy_monitor_power_plant_database")
         )
         src_lay.addWidget(self._chk_gem, 1, 0)
-
-        # GridFinder — ML-predicted transmission/distribution line routes. It
-        # carries geometry only (no voltage/capacity); the builder derives those
-        # from the buses each line connects and the route length, exactly as for
-        # voltage-less OSM lines. It fills the gaps where OSM lacks lines,
-        # reconnecting generators that plant databases (WRI/GEM) place with no
-        # interconnection in OSM.
-        self._chk_gridfinder = QCheckBox(tr("grid_builder.gridfinder_predicted_lines"))
-        self._chk_gridfinder.setChecked(True)
-        self._chk_gridfinder.setToolTip(
-            tr("grid_builder.gridfinder_tooltip")
-        )
-        src_lay.addWidget(self._chk_gridfinder, 1, 1)
 
         layout.addWidget(src_group)
 
@@ -214,11 +194,11 @@ class GridMappingSourceFetchStep(QWidget):
         self._spin_min_voltage = QDoubleSpinBox()
         self._spin_min_voltage.setRange(10.0, 750.0)
         self._spin_min_voltage.setDecimals(1)
-        # 66 kV keeps the subtransmission that holds regional grids together.
-        # Higher levels drop it: e.g. Japan's Hokkaido cohesion lives at 66 kV,
-        # so a >100 kV filter shatters it into disconnected islands. Users who
-        # deliberately raise this accept that reduced connectivity.
-        self._spin_min_voltage.setValue(66.0)
+        # The floor differs between systems: 30 kV keeps the subtransmission
+        # that is the grid of small systems (Puerto Rico's 38 kV, Japan's
+        # 33 kV) and leaves distribution out. The fetch summary lists what the
+        # floor leaves out, per level, so a raised floor shows its cost.
+        self._spin_min_voltage.setValue(30.0)
         self._spin_min_voltage.setSuffix(" kV")
         self._spin_min_voltage.setToolTip(
             tr("grid_builder.minimum_voltage_for_substations_and_lines")
@@ -357,15 +337,6 @@ class GridMappingSourceFetchStep(QWidget):
         self._progress_layout.addWidget(self._bar_gem)
         self._progress_layout.addWidget(self._status_gem)
 
-        # GridFinder
-        self._lbl_gridfinder = QLabel(tr("grid_builder.gridfinder"))
-        self._bar_gridfinder = QProgressBar()
-        self._bar_gridfinder.setRange(0, 100)
-        self._status_gridfinder = QLabel("")
-        self._progress_layout.addWidget(self._lbl_gridfinder)
-        self._progress_layout.addWidget(self._bar_gridfinder)
-        self._progress_layout.addWidget(self._status_gridfinder)
-
         layout.addWidget(self._progress_group)
 
         # ── Summary ──
@@ -445,7 +416,6 @@ class GridMappingSourceFetchStep(QWidget):
                 "osm": self._chk_osm.isChecked(),
                 "wri": self._chk_wri.isChecked(),
                 "gem": self._chk_gem.isChecked(),
-                "gridfinder": self._chk_gridfinder.isChecked(),
             },
             "min_voltage_kv": self._spin_min_voltage.value(),
             "min_capacity_mw": self._spin_min_capacity.value(),
@@ -511,7 +481,6 @@ class GridMappingSourceFetchStep(QWidget):
     def _start_fetch(self, bounds, config, polygon):
         from esfex.visualization.workflows.grid_mapping_fetchers import (
             GEMGridFetcher,
-            GridFinderFetcher,
             WRIGridFetcher,
         )
 
@@ -530,7 +499,6 @@ class GridMappingSourceFetchStep(QWidget):
         osm_on = sources.get("osm", False)
         wri_on = sources.get("wri", False)
         gem_on = sources.get("gem", False)
-        gf_on = sources.get("gridfinder", False)
 
         self._lbl_osm.setVisible(osm_on)
         self._bar_osm.setVisible(osm_on)
@@ -544,10 +512,6 @@ class GridMappingSourceFetchStep(QWidget):
         self._bar_gem.setVisible(gem_on)
         self._status_gem.setVisible(gem_on)
 
-        self._lbl_gridfinder.setVisible(gf_on)
-        self._bar_gridfinder.setVisible(gf_on)
-        self._status_gridfinder.setVisible(gf_on)
-
         if osm_on:
             self._pending += 1
             from esfex.visualization.workflows.grid_mapping_geofabrik import (
@@ -559,6 +523,7 @@ class GridMappingSourceFetchStep(QWidget):
                 bounds, min_voltage_kv=min_v, min_capacity_mw=min_cap,
                 element_types=etypes, polygon=polygon,
             )
+            self._osm_fetcher = fetcher
             fetcher.progress.connect(
                 lambda pct, msg: self._on_progress("osm", pct, msg)
             )
@@ -605,21 +570,6 @@ class GridMappingSourceFetchStep(QWidget):
             self._fetchers.append(fetcher)
             fetcher.start()
 
-        if gf_on:
-            self._pending += 1
-            fetcher = GridFinderFetcher(bounds)
-            fetcher.progress.connect(
-                lambda pct, msg: self._on_progress("gridfinder", pct, msg)
-            )
-            fetcher.finished.connect(
-                lambda feats: self._on_finished("gridfinder", feats)
-            )
-            fetcher.error.connect(
-                lambda err: self._on_error("gridfinder", err)
-            )
-            self._fetchers.append(fetcher)
-            fetcher.start()
-
         if self._pending == 0:
             self._summary_label.setText(tr("grid_builder.no_sources_selected"))
             self.fetchFinished.emit()
@@ -655,8 +605,6 @@ class GridMappingSourceFetchStep(QWidget):
             return self._bar_wri, self._status_wri
         if source == "gem":
             return self._bar_gem, self._status_gem
-        if source == "gridfinder":
-            return self._bar_gridfinder, self._status_gridfinder
         return None, None
 
     def _finalize(self):
@@ -700,10 +648,25 @@ class GridMappingSourceFetchStep(QWidget):
             timings.get("polygon_filter", 0.0), timings.get("deduplicate", 0.0))
 
         if parts:
-            self._summary_label.setText(
-                tr("grid_builder.features_found", count=len(self._features),
-                   parts=", ".join(parts), seconds=f"{elapsed:.0f}")
-            )
+            text = tr("grid_builder.features_found", count=len(self._features),
+                      parts=", ".join(parts), seconds=f"{elapsed:.0f}")
+            # What the voltage floor left out, per level
+            levels = getattr(getattr(self, "_osm_fetcher", None),
+                             "voltage_levels", None) or []
+            below = [r for r in levels if not r["kept"]]
+            if below:
+                text += "\n" + tr(
+                    "grid_builder.floor_left_out",
+                    kv=f"{self._spin_min_voltage.value():g}",
+                    levels="; ".join(
+                        tr("grid_builder.floor_level", kv=f"{r['kv']:g}",
+                           km=f"{r['line_km']:,.0f}", subs=r["substations"])
+                        for r in below))
+            for r in below:
+                if r["notice"]:
+                    text += "\n" + tr("grid_builder.floor_notice",
+                                       kv=f"{r['kv']:g}")
+            self._summary_label.setText(text)
         else:
             self._summary_label.setText(
                 tr("grid_builder.no_features_found_in_the_selected")
@@ -717,220 +680,6 @@ class GridMappingSourceFetchStep(QWidget):
         self._btn_fetch.setEnabled(True)
 
         self.fetchFinished.emit()
-
-
-# =====================================================================
-# Step 3: Review & Edit (was Step 4)
-# =====================================================================
-
-
-class GridMappingReviewStep(QWidget):
-    """Review fetched features and toggle inclusion."""
-
-    def __init__(self, map_widget=None, parent=None):
-        super().__init__(parent)
-        self._map_widget = map_widget
-        self._features: list = []
-
-        layout = QVBoxLayout(self)
-
-        layout.addWidget(QLabel(
-            tr("grid_builder.b_step_3_review_edit_b")
-        ))
-
-        # ── Quick filters ──
-        filter_row = QHBoxLayout()
-        filter_row.addWidget(QLabel(tr("grid_builder.filter_by_type")))
-
-        self._filter_combo = QComboBox()
-        self._filter_combo.addItems([tr(f"grid_builder.{k}") for k in (
-            "filter_all_types", "type_substations", "type_generators",
-            "type_batteries", "type_lines", "type_transformers",
-            "type_converters", "type_fuel_entries", "type_fuel_storage")])
-        self._filter_combo.currentIndexChanged.connect(self._apply_table_filter)
-        filter_row.addWidget(self._filter_combo)
-
-        filter_row.addStretch()
-
-        self._btn_select_all = QPushButton(tr("grid_builder.select_all"))
-        self._btn_select_all.clicked.connect(lambda: self._set_all_checked(True))
-        filter_row.addWidget(self._btn_select_all)
-
-        self._btn_deselect_all = QPushButton(tr("grid_builder.deselect_all"))
-        self._btn_deselect_all.clicked.connect(lambda: self._set_all_checked(False))
-        filter_row.addWidget(self._btn_deselect_all)
-
-        layout.addLayout(filter_row)
-
-        # ── Feature table ──
-        self._table = QTableWidget()
-        self._table.setColumnCount(7)
-        self._table.setHorizontalHeaderLabels([tr(f"grid_builder.{k}") for k in (
-            "col_include", "col_source", "col_type", "col_name",
-            "col_voltage_kv", "col_capacity_mw", "col_fuel")])
-        self._table.horizontalHeader().setSectionResizeMode(
-            3, QHeaderView.ResizeMode.Stretch
-        )
-        self._table.verticalHeader().setVisible(False)
-        layout.addWidget(self._table)
-
-        # Summary
-        self._summary_label = QLabel("")
-        self._summary_label.setStyleSheet("font-weight: bold; padding: 4px;")
-        layout.addWidget(self._summary_label)
-
-    def set_features(self, features: list):
-        """Populate the table with fetched features."""
-        self._features = features
-        self._populate_table()
-        self._update_summary()
-
-    def _populate_table(self):
-        self._table.setRowCount(len(self._features))
-
-        for row, feat in enumerate(self._features):
-            # Hide road features (auxiliary data for routing)
-            if feat.feature_type == "road":
-                self._table.setRowHidden(row, True)
-                continue
-
-            # Include checkbox
-            chk_item = QTableWidgetItem()
-            chk_item.setFlags(
-                Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled
-            )
-            chk_item.setCheckState(
-                Qt.CheckState.Checked if feat.include else Qt.CheckState.Unchecked
-            )
-            self._table.setItem(row, 0, chk_item)
-
-            # Source (read-only)
-            src_item = QTableWidgetItem(feat.source.upper())
-            src_item.setFlags(src_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
-            self._table.setItem(row, 1, src_item)
-
-            # Type (read-only)
-            type_item = QTableWidgetItem(feat.feature_type)
-            type_item.setFlags(type_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
-            self._table.setItem(row, 2, type_item)
-
-            # Name (editable)
-            self._table.setItem(row, 3, QTableWidgetItem(feat.name))
-
-            # Voltage (editable)
-            v_str = f"{feat.voltage_kv:.0f}" if feat.voltage_kv > 0 else ""
-            if feat.voltage_kv_secondary > 0:
-                v_str += f" / {feat.voltage_kv_secondary:.0f}"
-            self._table.setItem(row, 4, QTableWidgetItem(v_str))
-
-            # Capacity (editable)
-            c_str = f"{feat.capacity_mw:.1f}" if feat.capacity_mw > 0 else ""
-            self._table.setItem(row, 5, QTableWidgetItem(c_str))
-
-            # Fuel (editable)
-            self._table.setItem(row, 6, QTableWidgetItem(feat.fuel))
-
-        self._table.setColumnWidth(0, 60)
-        self._table.setColumnWidth(1, 70)
-        self._table.setColumnWidth(2, 100)
-        self._table.setColumnWidth(4, 90)
-        self._table.setColumnWidth(5, 90)
-        self._table.setColumnWidth(6, 100)
-
-        # Track checkbox changes
-        self._table.itemChanged.connect(self._on_item_changed)
-
-    def _on_item_changed(self, item: QTableWidgetItem):
-        row = item.row()
-        col = item.column()
-        if not (0 <= row < len(self._features)):
-            return
-        feat = self._features[row]
-        if col == 0:
-            feat.include = (item.checkState() == Qt.CheckState.Checked)
-            self._update_summary()
-        elif col == 3:  # Name
-            feat.name = item.text()
-        elif col == 4:  # Voltage
-            self._parse_voltage_cell(feat, item.text())
-        elif col == 5:  # Capacity
-            try:
-                feat.capacity_mw = float(item.text()) if item.text() else 0.0
-            except ValueError:
-                pass
-        elif col == 6:  # Fuel
-            feat.fuel = item.text()
-
-    @staticmethod
-    def _parse_voltage_cell(feat, text: str):
-        """Parse voltage text like '220', '220 / 110', or '220/110'."""
-        text = text.strip()
-        if "/" in text:
-            parts = text.split("/")
-            try:
-                feat.voltage_kv = float(parts[0].strip())
-            except ValueError:
-                pass
-            try:
-                feat.voltage_kv_secondary = float(parts[1].strip())
-            except ValueError:
-                pass
-        else:
-            try:
-                feat.voltage_kv = float(text) if text else 0.0
-                feat.voltage_kv_secondary = 0.0
-            except ValueError:
-                pass
-
-    def _set_all_checked(self, checked: bool):
-        self._table.itemChanged.disconnect(self._on_item_changed)
-        state = Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked
-        for row in range(self._table.rowCount()):
-            if not self._table.isRowHidden(row):
-                item = self._table.item(row, 0)
-                if item:
-                    item.setCheckState(state)
-                    if row < len(self._features):
-                        self._features[row].include = checked
-        self._table.itemChanged.connect(self._on_item_changed)
-        self._update_summary()
-
-    def _apply_table_filter(self, index: int):
-        type_map = {
-            0: None,  # All
-            1: "substation",
-            2: "generator",
-            3: "battery",
-            4: "line",
-            5: "transformer",
-            6: "converter",
-            7: "fuel_entry",
-            8: "fuel_storage",
-        }
-        filter_type = type_map.get(index)
-
-        for row in range(self._table.rowCount()):
-            if filter_type is None:
-                self._table.setRowHidden(row, False)
-            else:
-                if row < len(self._features):
-                    self._table.setRowHidden(
-                        row, self._features[row].feature_type != filter_type
-                    )
-
-    def _update_summary(self):
-        total = len(self._features)
-        selected = sum(1 for f in self._features if f.include)
-        self._summary_label.setText(
-            tr("grid_builder.features_selected", selected=selected, total=total)
-        )
-
-    def get_features(self) -> list:
-        """Return features with updated include flags."""
-        return self._features
-
-    def is_valid(self) -> bool:
-        return any(f.include for f in self._features)
 
 
 # =====================================================================
@@ -1116,10 +865,12 @@ class GridMappingBuildStep(QWidget):
         man_lay.addWidget(self._node_table)
         man_btns = QHBoxLayout()
         self._btn_add_node_map = QPushButton(tr("grid_builder.add_node_click_map"))
+        self._btn_add_node_map.setToolTip(tr("grid_builder.add_node_click_map_tip"))
         self._btn_add_node_map.clicked.connect(self._add_node_by_map)
         self._btn_add_node_map.setEnabled(self._map_widget is not None)
         man_btns.addWidget(self._btn_add_node_map)
         self._btn_add_node_row = QPushButton(tr("grid_builder.add_node_row"))
+        self._btn_add_node_row.setToolTip(tr("grid_builder.add_node_row_tip"))
         self._btn_add_node_row.clicked.connect(self._add_node_by_row)
         man_btns.addWidget(self._btn_add_node_row)
         self._btn_del_node = QPushButton(tr("grid_builder.delete_selected"))
@@ -1705,7 +1456,7 @@ class GridMappingBuildStep(QWidget):
         )
 
         self._lbl_build_status.setText(tr("grid_builder.building_network"))
-        main_window = self.window()
+        from esfex.visualization.workflows._wizard_utils import project_data_dir
         params = BuildParams(
             node_positions=node_positions,
             n_clusters=len(node_positions) if node_positions else 0,
@@ -1717,13 +1468,7 @@ class GridMappingBuildStep(QWidget):
             min_component=self._spin_min_component.value(),
             gen_availability=self._chk_gen_availability.isChecked(),
             use_weather=True,  # weather-based CF is now the default behaviour
-            cfg_path=getattr(main_window, "_config_path", None),
-            # Faithful topology: no bounded reconnection from the GUI. The pass
-            # fabricated bridging spans (up to the old 8 km "reach") and, before
-            # demand exists, deleted real islanded subsystems (Hokkaido/Shikoku/
-            # Okinawa), stranding their load. Kept in the build API (config/tests
-            # can still opt in) but off by default and no longer user-exposed.
-            reconnect_max_km=0.0,
+            data_dir=project_data_dir(self),
         )
 
         # Block per-element signals so the thousands of created elements don't
@@ -1829,57 +1574,8 @@ class GridMappingBuildStep(QWidget):
 
 
 # =====================================================================
-# Graph-based auto-connect helpers
+# Bus graph helpers
 # =====================================================================
-
-
-class _NetworkIndices:
-    """Pre-computed network indices shared across audit/check functions.
-
-    Building these once per iteration instead of 3-4 times avoids
-    redundant O(L) passes over transmission lines (L can be thousands).
-    """
-
-    __slots__ = (
-        "adj", "components", "bus_to_comp",
-        "lines_by_from_ep", "lines_by_to_ep",
-        "tr_by_from_bus", "tr_by_to_bus",
-    )
-
-    def __init__(self, state):
-        from collections import defaultdict
-
-        # ── Bus adjacency & connected components ──────────────────
-        self.adj = _build_bus_adjacency(state)
-        self.components = _find_connected_components(self.adj)
-        self.bus_to_comp: dict[str, set[str]] = {}
-        for comp in self.components:
-            for bid in comp:
-                self.bus_to_comp[bid] = comp
-
-        # ── Line endpoint indices ─────────────────────────────────
-        self.lines_by_from_ep: dict[tuple[str, str], list] = defaultdict(list)
-        self.lines_by_to_ep: dict[tuple[str, str], list] = defaultdict(list)
-        for ln in state.transmission_lines:
-            if ln.from_endpoint:
-                key = (ln.from_endpoint.element_type,
-                       ln.from_endpoint.element_id)
-                self.lines_by_from_ep[key].append(ln)
-            if ln.to_endpoint:
-                key = (ln.to_endpoint.element_type,
-                       ln.to_endpoint.element_id)
-                self.lines_by_to_ep[key].append(ln)
-
-        # ── Transformer indices ───────────────────────────────────
-        self.tr_by_from_bus: dict[str, list[tuple[int, object]]] = defaultdict(
-            list,
-        )
-        self.tr_by_to_bus: dict[str, list[tuple[int, object]]] = defaultdict(
-            list,
-        )
-        for i, tr in enumerate(state.transformers):
-            self.tr_by_from_bus[tr.from_bus].append((i, tr))
-            self.tr_by_to_bus[tr.to_bus].append((i, tr))
 
 
 def _build_bus_adjacency(state) -> dict[str, set[str]]:
@@ -1904,65 +1600,6 @@ def _build_bus_adjacency(state) -> dict[str, set[str]]:
     return adj
 
 
-def _find_connected_components(
-    adj: dict[str, set[str]],
-) -> list[set[str]]:
-    """BFS connected components on the bus adjacency graph."""
-    visited: set[str] = set()
-    components: list[set[str]] = []
-    for start in adj:
-        if start in visited:
-            continue
-        comp: set[str] = set()
-        queue = deque([start])
-        while queue:
-            bid = queue.popleft()
-            if bid in visited:
-                continue
-            visited.add(bid)
-            comp.add(bid)
-            for nb in adj.get(bid, ()):
-                if nb not in visited:
-                    queue.append(nb)
-        if comp:
-            components.append(comp)
-    return components
-
-
-def _bus_has_any_equipment(state, bus_id: str) -> bool:
-    """Return True if *any* equipment is assigned to this bus.
-
-    Unlike the validation helper, this does NOT check rated_power > 0.
-    After grid mapping, many assets have unknown capacity (0 MW) but are
-    real infrastructure that must be preserved.
-
-    Checks generators, batteries, electrolyzers, transformers, and
-    converters (AC/DC and frequency).
-    """
-    if any(g.bus == bus_id for g in state.generators.values()):
-        return True
-    if any(b.bus == bus_id for b in state.batteries.values()):
-        return True
-    if any(e.bus == bus_id for e in state.electrolyzers.values()):
-        return True
-    if any(
-        tr.from_bus == bus_id or tr.to_bus == bus_id
-        for tr in state.transformers
-    ):
-        return True
-    if any(
-        c.from_bus == bus_id or c.to_bus == bus_id
-        for c in state.acdc_converters
-    ):
-        return True
-    if any(
-        c.from_bus == bus_id or c.to_bus == bus_id
-        for c in state.freq_converters
-    ):
-        return True
-    return False
-
-
 def _haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     """Haversine distance in km."""
     R = 6371.0
@@ -1975,1940 +1612,18 @@ def _haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     return R * 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a))
 
 
-def iterative_auto_connect(
-    model, state,
-    *,
-    max_iterations: int = 20,
-    voltage_mismatch_ratio: float = 1.5,
-    lv_voltage_kv: float = 0.48,
-    max_connection_km: float = 100.0,
-    bridge_disconnected: bool = True,
-) -> tuple[int, list[str]]:
-    """Iteratively connect and validate the network until electrically consistent.
-
-    Uses **element-by-element** auditing: every equipment item, transformer,
-    and converter is individually checked for a complete connection chain.
-
-    Phase order per iteration (connectivity first, then element chains):
-
-      1-2. Audit + fix voltage mismatches (TR chain replacement)
-      3-4. Audit + fix connectivity (bridge isolated components)
-      5-6. Audit + fix transformer connection lines
-      7-8. Audit + fix converter connection lines (AC/DC + frequency)
-     9-10. Audit + fix equipment chains (element-by-element)
-       11. Sync transformer voltages with their bus voltages
-
-    Connectivity is fixed BEFORE equipment chains so that the main
-    component is as large as possible when equipment targets are chosen.
-
-    After convergence, a **final verification** re-audits all equipment,
-    transformers, and converters and reports any remaining failures.
-
-    Returns ``(total_elements_created, full_log)``.
-    """
-    log: list[str] = []
-    total_created = 0
-
-    # When fabrication is disabled (the real-topology method, #16) equipment
-    # may only be chained to a *nearby* HV bus; equipment whose nearest bus is
-    # farther than this is left unconnected (its island is dropped) rather than
-    # reconnected with a long artificial line.
-    _NO_FABRICATE_MAX_KM = 5.0
-    equip_max_km = (
-        max_connection_km if bridge_disconnected
-        else min(max_connection_km, _NO_FABRICATE_MAX_KM)
-    )
-
-    for iteration in range(1, max_iterations + 1):
-        log.append(f"── Iteration {iteration} ──")
-        created = 0
-
-        # Build shared indices ONCE per iteration (avoids 3-4x
-        # redundant O(L) passes over transmission lines).
-        idx = _NetworkIndices(state)
-
-        # ── Phase 1-2: Voltage mismatches ────────────────────────
-        volt_issues = _check_voltage_consistency(
-            state, voltage_mismatch_ratio,
-        )
-        if volt_issues:
-            log.append(f"  Voltage audit: {len(volt_issues)} mismatches")
-            n, fix_log = _fix_voltage_mismatches(model, state, volt_issues)
-            created += n
-            log.extend(fix_log)
-
-        # ── Phase 3-4: Connectivity ──────────────────────────────
-        # Real-topology method (#16): do NOT fabricate bridges between
-        # disconnected components. Connectivity comes from the real geometry
-        # (lines split at the substations they cross); whatever remains
-        # disconnected is the genuine topology, kept (largest component) or
-        # dropped by drop_isolated_components — never glued with invented
-        # straight lines.
-        if bridge_disconnected:
-            conn_issues = _check_connectivity(state, idx=idx)
-            if conn_issues:
-                log.append(
-                    f"  Connectivity audit: {len(conn_issues)} "
-                    f"isolated components"
-                )
-                n, fix_log = _fix_disconnected_components(
-                    model, state, conn_issues,
-                    lv_voltage_kv=lv_voltage_kv,
-                    max_connection_km=max_connection_km,
-                )
-                created += n
-                log.extend(fix_log)
-        elif iteration == 1:
-            log.append(
-                "  Connectivity: real-topology mode — not fabricating bridges "
-                "(largest component kept, remote islands dropped)."
-            )
-
-        # ── Phase 5-6: Transformer connection lines ──────────────
-        tr_audits = _audit_all_transformers(state, idx=idx)
-        failed_tr = [a for a in tr_audits if not a["ok"]]
-        if failed_tr:
-            n_tr_ok = len(tr_audits) - len(failed_tr)
-            log.append(
-                f"  Transformer audit: {n_tr_ok}/{len(tr_audits)} OK, "
-                f"{len(failed_tr)} missing lines"
-            )
-            for a in failed_tr:
-                log.append(
-                    f"    TR[{a['tr_idx']}]: missing {a['missing_sides']}"
-                )
-            n, fix_log = _fix_transformer_lines(model, state, failed_tr)
-            created += n
-            log.extend(fix_log)
-
-        # ── Phase 7-8: Converter connection lines ────────────────
-        conv_audits = _audit_all_converters(state, idx=idx)
-        failed_conv = [a for a in conv_audits if not a["ok"]]
-        if failed_conv:
-            n_conv_ok = len(conv_audits) - len(failed_conv)
-            log.append(
-                f"  Converter audit: {n_conv_ok}/{len(conv_audits)} OK, "
-                f"{len(failed_conv)} missing lines"
-            )
-            for a in failed_conv:
-                label = a["conv_type"].replace("_", " ").upper()
-                log.append(
-                    f"    {label}[{a['conv_idx']}]: "
-                    f"missing {a['missing_sides']}"
-                )
-            n, fix_log = _fix_converter_lines(model, state, failed_conv)
-            created += n
-            log.extend(fix_log)
-
-        # ── Phase 9-10: Equipment chains (element-by-element) ────
-        equip_audits = _audit_all_equipment(state, lv_voltage_kv, idx=idx)
-        failed_equip = [a for a in equip_audits if not a["chain_complete"]]
-        n_equip_ok = len(equip_audits) - len(failed_equip)
-        log.append(
-            f"  Equipment audit: {n_equip_ok}/{len(equip_audits)} OK, "
-            f"{len(failed_equip)} failed"
-        )
-        if failed_equip:
-            for a in failed_equip:
-                log.append(
-                    f"    {a['etype']} {a['eid']}: {a['failure_reason']}"
-                )
-            n, fix_log = _fix_unchained_equipment(
-                model, state, failed_equip,
-                lv_voltage_kv=lv_voltage_kv,
-                max_connection_km=equip_max_km,
-            )
-            created += n
-            log.extend(fix_log)
-
-        # ── Phase 11: Sync transformer voltages ──────────────────
-        n_sync, sync_log = _sync_transformer_voltages(state)
-        if n_sync:
-            log.extend(sync_log)
-
-        total_created += created
-        log.append(f"  Fixed: {created} element(s) created/modified")
-
-        if created == 0:
-            if not failed_equip and not failed_tr and not failed_conv:
-                log.append(
-                    "  All audits passed, no fixes needed — converged."
-                )
-            else:
-                log.append(
-                    "  No fixes applied (remaining failures are "
-                    "unfixable) — stopping."
-                )
-            break
-    else:
-        log.append(f"Reached max iterations ({max_iterations}).")
-
-    # ── Final verification ────────────────────────────────────────
-    log.append("── Final Verification ──")
-    final_idx = _NetworkIndices(state)
-    final_audits = _audit_all_equipment(state, lv_voltage_kv, idx=final_idx)
-    final_failed = [a for a in final_audits if not a["chain_complete"]]
-    final_ok = len(final_audits) - len(final_failed)
-
-    final_tr = _audit_all_transformers(state, idx=final_idx)
-    final_tr_failed = [a for a in final_tr if not a["ok"]]
-    final_tr_ok = len(final_tr) - len(final_tr_failed)
-
-    final_conv = _audit_all_converters(state, idx=final_idx)
-    final_conv_failed = [a for a in final_conv if not a["ok"]]
-    final_conv_ok = len(final_conv) - len(final_conv_failed)
-
-    log.append(
-        f"  Equipment: {final_ok}/{len(final_audits)} fully chained"
-    )
-    if final_failed:
-        for a in final_failed:
-            log.append(
-                f"    STILL FAILED: {a['etype']} {a['eid']}: "
-                f"{a['failure_reason']}"
-            )
-    log.append(
-        f"  Transformers: {final_tr_ok}/{len(final_tr)} fully connected"
-    )
-    if final_tr_failed:
-        for a in final_tr_failed:
-            log.append(
-                f"    STILL FAILED: TR[{a['tr_idx']}]: "
-                f"missing {a['missing_sides']}"
-            )
-    log.append(
-        f"  Converters: {final_conv_ok}/{len(final_conv)} fully connected"
-    )
-    if final_conv_failed:
-        for a in final_conv_failed:
-            label = a["conv_type"].replace("_", " ").upper()
-            log.append(
-                f"    STILL FAILED: {label}[{a['conv_idx']}]: "
-                f"missing {a['missing_sides']}"
-            )
-
-    log.append(f"Total elements created: {total_created}")
-    return total_created, log
-
-
-# =====================================================================
-# Check functions (read-only analysis)
-# =====================================================================
-
-
-def _check_connectivity(
-    state, *, idx: _NetworkIndices | None = None,
-) -> list[dict]:
-    """Find disconnected components via BFS.
-
-    Returns one issue dict per isolated component::
-
-        {"type": "disconnected", "component": set[str],
-         "equipment": [(etype, eid, obj), ...]}
-    """
-    if idx is not None:
-        components = idx.components
-    else:
-        adj = _build_bus_adjacency(state)
-        components = _find_connected_components(adj)
-
-    if len(components) <= 1:
-        return []
-
-    main_comp = max(components, key=len)
-    issues: list[dict] = []
-
-    for comp in components:
-        if comp is main_comp:
-            continue
-
-        # Collect equipment in this component.
-        equip: list[tuple[str, str, object]] = []
-        for gid, g in state.generators.items():
-            if g.bus in comp:
-                equip.append(("generator", gid, g))
-        for bid, b in state.batteries.items():
-            if b.bus in comp:
-                equip.append(("battery", bid, b))
-        for eid, e in state.electrolyzers.items():
-            if e.bus in comp:
-                equip.append(("electrolyzer", eid, e))
-        for i, c in enumerate(state.acdc_converters):
-            if c.from_bus in comp or c.to_bus in comp:
-                equip.append(("acdc_converter", str(i), c))
-        for i, c in enumerate(state.freq_converters):
-            if c.from_bus in comp or c.to_bus in comp:
-                equip.append(("freq_converter", str(i), c))
-
-        issues.append({
-            "type": "disconnected",
-            "component": comp,
-            "equipment": equip,
-        })
-
-    return issues
-
-
-def _check_voltage_consistency(
-    state, ratio_threshold: float = 1.5,
-) -> list[dict]:
-    """Find bus-to-bus lines that cross voltage levels without a transformer.
-
-    Only checks lines where **both** endpoints are ``EndpointRef("bus", ...)``.
-    Internal chain lines (equipment↔bus, bus↔transformer) are exempt.
-
-    Returns::
-
-        {"type": "voltage_mismatch", "line_id": str,
-         "from_bus": str, "to_bus": str, "v_from": float, "v_to": float}
-    """
-    issues: list[dict] = []
-
-    for ln in state.transmission_lines:
-        # Only check bus-to-bus lines.
-        if not ln.from_endpoint or not ln.to_endpoint:
-            continue
-        if ln.from_endpoint.element_type != "bus":
-            continue
-        if ln.to_endpoint.element_type != "bus":
-            continue
-        # Skip if same bus (shouldn't happen for bus-to-bus but be safe).
-        if ln.from_bus == ln.to_bus:
-            continue
-
-        fb = state.buses.get(ln.from_bus)
-        tb = state.buses.get(ln.to_bus)
-        if not fb or not tb:
-            continue
-
-        v_from = fb.voltage_kv or 110.0
-        v_to = tb.voltage_kv or 110.0
-        v_high = max(v_from, v_to)
-        v_low = min(v_from, v_to)
-        ratio = v_high / v_low if v_low > 0 else 1.0
-
-        if ratio >= ratio_threshold:
-            issues.append({
-                "type": "voltage_mismatch",
-                "line_id": ln.line_id,
-                "from_bus": ln.from_bus,
-                "to_bus": ln.to_bus,
-                "v_from": v_from,
-                "v_to": v_to,
-            })
-
-    return issues
-
-
-def _audit_all_equipment(
-    state, lv_voltage_kv: float = 0.48,
-    *, idx: _NetworkIndices | None = None,
-) -> list[dict]:
-    """Element-by-element audit of every equipment item's connection chain.
-
-    For EACH generator/battery/electrolyzer, verify the full chain::
-
-        equipment ── line ── LV_bus(≤lv_voltage_kv) ── line ── transformer ── line ── HV_bus
-
-    Checks per element:
-      1. Connection line exists (line with from_endpoint matching the equipment)
-      2. Equipment is on an LV bus (voltage_kv ≤ lv_voltage_kv)
-      3. That LV bus appears in a transformer endpoint
-      4. Transformer has a line on its LV side (EndpointRef → transformer on from_bus)
-      5. Transformer has a line on its HV side (EndpointRef → transformer on to_bus)
-      6. HV bus is in the main connected component
-
-    Returns one dict per equipment item with ``chain_complete: bool`` and
-    ``failure_reason: str`` (empty when complete).
-    """
-    # ── Use precomputed indices or build from scratch ──────────────
-    if idx is None:
-        idx = _NetworkIndices(state)
-
-    lines_by_from_ep = idx.lines_by_from_ep
-    tr_by_from_bus = idx.tr_by_from_bus
-    bus_to_comp = idx.bus_to_comp
-
-    # ── Collect all equipment ─────────────────────────────────────
-    equipment: list[tuple[str, str, object]] = []
-    for gid, g in state.generators.items():
-        equipment.append(("generator", gid, g))
-    for bid, b in state.batteries.items():
-        equipment.append(("battery", bid, b))
-    for eid, e in state.electrolyzers.items():
-        equipment.append(("electrolyzer", eid, e))
-
-    # ── Audit each element ────────────────────────────────────────
-    results: list[dict] = []
-    for etype, eid, obj in equipment:
-        audit = {
-            "etype": etype, "eid": eid, "obj": obj,
-            "bus_id": obj.bus,
-            "chain_complete": False, "failure_reason": "",
-        }
-
-        # Check 1: connection line from equipment to a bus
-        conn_lines = lines_by_from_ep.get((etype, eid), [])
-        bus_lines = [
-            ln for ln in conn_lines
-            if ln.to_endpoint and ln.to_endpoint.element_type == "bus"
-        ]
-        if not bus_lines:
-            audit["failure_reason"] = "no connection line from equipment to bus"
-            results.append(audit)
-            continue
-
-        # The LV bus is the bus the equipment connects to via the line
-        lv_bus_id = bus_lines[0].to_endpoint.element_id
-
-        # Check 2: equipment is on an LV bus
-        lv_bus = state.buses.get(lv_bus_id)
-        if not lv_bus:
-            audit["failure_reason"] = f"LV bus {lv_bus_id} not found"
-            results.append(audit)
-            continue
-        if lv_bus.voltage_kv > lv_voltage_kv:
-            audit["failure_reason"] = (
-                f"bus {lv_bus_id} voltage {lv_bus.voltage_kv}kV > "
-                f"LV threshold {lv_voltage_kv}kV"
-            )
-            results.append(audit)
-            continue
-
-        # Check 3: LV bus has a transformer
-        # The transformer should have from_bus == lv_bus_id
-        trs_on_lv = tr_by_from_bus.get(lv_bus_id, [])
-        if not trs_on_lv:
-            audit["failure_reason"] = (
-                f"LV bus {lv_bus_id} has no transformer (from_bus side)"
-            )
-            results.append(audit)
-            continue
-
-        # Take the first transformer on this LV bus
-        tr_idx, tr_obj = trs_on_lv[0]
-        tr_id_str = str(tr_idx)
-
-        # Check 4: line from LV bus to transformer
-        lv_to_tr_lines = [
-            ln for ln in lines_by_from_ep.get(("bus", lv_bus_id), [])
-            if (ln.to_endpoint
-                and ln.to_endpoint.element_type == "transformer"
-                and ln.to_endpoint.element_id == tr_id_str)
-        ]
-        if not lv_to_tr_lines:
-            audit["failure_reason"] = (
-                f"no line from bus:{lv_bus_id} to transformer:{tr_id_str}"
-            )
-            results.append(audit)
-            continue
-
-        # Check 5: line from transformer to HV bus
-        hv_bus_id = tr_obj.to_bus
-        tr_to_hv_lines = [
-            ln for ln in lines_by_from_ep.get(("transformer", tr_id_str), [])
-            if (ln.to_endpoint
-                and ln.to_endpoint.element_type == "bus"
-                and ln.to_endpoint.element_id == hv_bus_id)
-        ]
-        if not tr_to_hv_lines:
-            audit["failure_reason"] = (
-                f"no line from transformer:{tr_id_str} to bus:{hv_bus_id}"
-            )
-            results.append(audit)
-            continue
-
-        # Check 6: HV bus is in the same connected component as the LV bus
-        # (validates the chain is internally reachable, whether in main
-        # component or a separate island network)
-        lv_comp = bus_to_comp.get(lv_bus_id, set())
-        if hv_bus_id not in lv_comp:
-            audit["failure_reason"] = (
-                f"HV bus {hv_bus_id} not reachable from LV bus {lv_bus_id}"
-            )
-            results.append(audit)
-            continue
-
-        # All checks passed
-        audit["chain_complete"] = True
-        results.append(audit)
-
-    return results
-
-
-def _audit_all_transformers(
-    state, *, idx: _NetworkIndices | None = None,
-) -> list[dict]:
-    """Element-by-element audit of every transformer's connection lines.
-
-    For EACH transformer, verify:
-      1. A line exists with ``EndpointRef("bus", from_bus) → EndpointRef("transformer", str(idx))``
-      2. A line exists with ``EndpointRef("transformer", str(idx)) → EndpointRef("bus", to_bus)``
-
-    Returns one dict per transformer with ``ok: bool`` and
-    ``missing_sides: list[str]`` (containing "from" and/or "to").
-    """
-    if idx is None:
-        idx = _NetworkIndices(state)
-
-    lines_by_to_ep = idx.lines_by_to_ep
-    lines_by_from_ep = idx.lines_by_from_ep
-
-    results: list[dict] = []
-    for i, tr in enumerate(state.transformers):
-        tr_id_str = str(i)
-        missing: list[str] = []
-
-        # Check from-side: line from bus:from_bus → transformer:i
-        from_lines = [
-            ln for ln in lines_by_to_ep.get(("transformer", tr_id_str), [])
-            if (ln.from_endpoint
-                and ln.from_endpoint.element_type == "bus"
-                and ln.from_endpoint.element_id == tr.from_bus)
-        ]
-        if not from_lines:
-            missing.append("from")
-
-        # Check to-side: line from transformer:i → bus:to_bus
-        to_lines = [
-            ln for ln in lines_by_from_ep.get(("transformer", tr_id_str), [])
-            if (ln.to_endpoint
-                and ln.to_endpoint.element_type == "bus"
-                and ln.to_endpoint.element_id == tr.to_bus)
-        ]
-        if not to_lines:
-            missing.append("to")
-
-        results.append({
-            "tr_idx": i, "tr": tr,
-            "ok": len(missing) == 0,
-            "missing_sides": missing,
-        })
-
-    return results
-
-
-def _audit_all_converters(
-    state, *, idx: _NetworkIndices | None = None,
-) -> list[dict]:
-    """Element-by-element audit of every converter's connection lines.
-
-    Checks both AC/DC converters and frequency converters.  For EACH
-    converter, verify:
-      1. A line exists with ``EndpointRef("bus", from_bus) →
-         EndpointRef("<conv_type>", str(idx))``
-      2. A line exists with ``EndpointRef("<conv_type>", str(idx)) →
-         EndpointRef("bus", to_bus)``
-
-    Returns one dict per converter with ``ok: bool`` and
-    ``missing_sides: list[str]`` (containing "from" and/or "to").
-    """
-    if idx is None:
-        idx = _NetworkIndices(state)
-
-    lines_by_to_ep = idx.lines_by_to_ep
-    lines_by_from_ep = idx.lines_by_from_ep
-
-    results: list[dict] = []
-
-    for conv_type, conv_list in [
-        ("acdc_converter", state.acdc_converters),
-        ("freq_converter", state.freq_converters),
-    ]:
-        for i, conv in enumerate(conv_list):
-            conv_id_str = str(i)
-            missing: list[str] = []
-
-            # Check from-side: line from bus:from_bus → converter:i
-            from_lines = [
-                ln for ln in lines_by_to_ep.get((conv_type, conv_id_str), [])
-                if (ln.from_endpoint
-                    and ln.from_endpoint.element_type == "bus"
-                    and ln.from_endpoint.element_id == conv.from_bus)
-            ]
-            if not from_lines:
-                missing.append("from")
-
-            # Check to-side: line from converter:i → bus:to_bus
-            to_lines = [
-                ln for ln in lines_by_from_ep.get((conv_type, conv_id_str), [])
-                if (ln.to_endpoint
-                    and ln.to_endpoint.element_type == "bus"
-                    and ln.to_endpoint.element_id == conv.to_bus)
-            ]
-            if not to_lines:
-                missing.append("to")
-
-            results.append({
-                "conv_type": conv_type,
-                "conv_idx": i,
-                "conv": conv,
-                "ok": len(missing) == 0,
-                "missing_sides": missing,
-            })
-
-    return results
-
-
-# =====================================================================
-# Fix functions (modify model)
-# =====================================================================
-
-
-def _fix_disconnected_components(
-    model, state, issues: list[dict],
-    *, lv_voltage_kv: float = 0.48,
-    max_connection_km: float = float("inf"),
-) -> tuple[int, list[str]]:
-    """Bridge each disconnected component to the main network.
-
-    For components **with equipment**: creates auto-complete chains
-    (equipment → line → LV_bus → line → TR → line → HV_bus).
-
-    For components **without equipment**: creates a bus-to-bus bridge
-    line to the nearest bus in the main component, at the island bus's
-    voltage; when the two voltage levels differ the line ends at a new bus
-    beside the main bus, joined to it by a transformer.
-
-    When *max_connection_km* is set, components beyond that distance
-    from the main network are NOT bridged — they form independent
-    local networks instead.  Equipment in those components will search
-    for the nearest HV bus among ALL buses within range.
-
-    Returns ``(elements_created, log_lines)``.
-    """
-    from esfex.visualization.data.gui_model import (
-        EndpointRef,
-        GuiTransmissionLine,
-    )
-
-    SAFETY_FACTOR = 1.2
-    DEFAULT_LV_KV = lv_voltage_kv
-    DEFAULT_CAPACITY_MW = 1.0
-    LV_FRACTION = 0.25
-    TR_FRACTION = 0.65
-    MIN_CHAIN_SPREAD = 0.003
-
-    adj = _build_bus_adjacency(state)
-    components = _find_connected_components(adj)
-    main_comp = max(components, key=len) if components else set()
-
-    # Spatial index over the main component so each bridge/equipment search
-    # is O(log n) instead of scanning every main-component bus. Kept hot
-    # across all issues; grows as components merge in.
-    nn_main = _BusNN(state, main_comp)
-
-    log: list[str] = []
-    created = 0
-
-    for issue in issues:
-        comp = issue["component"]
-        equip = issue["equipment"]
-
-        # Separate single-bus equipment (gen/bat/elec) from two-bus
-        # elements (converters).  Only single-bus equipment needs the
-        # LV→TR→HV chain; converter connection lines are handled by
-        # _fix_converter_lines in a separate phase.
-        _TWO_BUS = frozenset({"acdc_converter", "freq_converter"})
-        single_bus = [
-            (et, eid, obj) for et, eid, obj in equip
-            if et not in _TWO_BUS
-        ]
-
-        if single_bus:
-            # Group single-bus equipment by bus.
-            by_bus: dict[str, list[tuple[str, str, object]]] = {}
-            for etype, eid, obj in single_bus:
-                by_bus.setdefault(obj.bus, []).append((etype, eid, obj))
-
-            for bus_id, group in by_bus.items():
-                bus = state.buses.get(bus_id)
-                if not bus or (
-                    bus.latitude == 0.0 and bus.longitude == 0.0
-                ):
-                    continue
-
-                eq_lat, eq_lng = bus.latitude, bus.longitude
-
-                # Find nearest HV bus strictly in the main component.
-                # If beyond max_connection_km, skip — local connections
-                # are handled by _fix_unchained_equipment later.
-                best_hv, best_dist = nn_main.nearest(
-                    eq_lat, eq_lng, min_voltage_kv=DEFAULT_LV_KV,
-                )
-
-                if best_hv is None or best_dist > max_connection_km:
-                    if best_hv is not None:
-                        log.append(
-                            f"  {bus_id}: {best_dist:.0f} km > max "
-                            f"{max_connection_km:.0f} km — local network"
-                        )
-                    else:
-                        log.append(
-                            f"  {bus_id}: no HV target in main, skipped."
-                        )
-                    continue
-
-                tgt = state.buses[best_hv]
-
-                # Direction from equipment toward HV bus.
-                if eq_lat == tgt.latitude and eq_lng == tgt.longitude:
-                    uy, ux = 0.0, 1.0
-                else:
-                    dy = tgt.latitude - eq_lat
-                    dx = tgt.longitude - eq_lng
-                    norm = math.sqrt(dy * dy + dx * dx) or 1e-9
-                    uy, ux = dy / norm, dx / norm
-
-                dist_deg = math.sqrt(
-                    (tgt.latitude - eq_lat) ** 2
-                    + (tgt.longitude - eq_lng) ** 2
-                )
-
-                if dist_deg >= 3 * MIN_CHAIN_SPREAD:
-                    lv_lat = eq_lat + (tgt.latitude - eq_lat) * LV_FRACTION
-                    lv_lng = eq_lng + (tgt.longitude - eq_lng) * LV_FRACTION
-                    tr_lat = eq_lat + (tgt.latitude - eq_lat) * TR_FRACTION
-                    tr_lng = eq_lng + (tgt.longitude - eq_lng) * TR_FRACTION
-                else:
-                    spacing = MIN_CHAIN_SPREAD
-                    lv_lat = eq_lat + uy * spacing
-                    lv_lng = eq_lng + ux * spacing
-                    tr_lat = eq_lat + uy * 2 * spacing
-                    tr_lng = eq_lng + ux * 2 * spacing
-
-                total_mw = sum(
-                    getattr(o, "rated_power", 0.0) for _, _, o in group
-                )
-                if total_mw <= 0:
-                    total_mw = DEFAULT_CAPACITY_MW
-                tr_cap = total_mw * SAFETY_FACTOR
-                equip_node = group[0][2].node
-
-                try:
-                    n_g = sum(1 for t, _, _ in group if t == "generator")
-                    n_b = sum(1 for t, _, _ in group if t == "battery")
-                    n_e = sum(1 for t, _, _ in group if t == "electrolyzer")
-                    parts = []
-                    if n_g:
-                        parts.append(f"{n_g}gen")
-                    if n_b:
-                        parts.append(f"{n_b}bat")
-                    if n_e:
-                        parts.append(f"{n_e}elec")
-                    summary = ",".join(parts) or "equip"
-
-                    new_lv = model.add_bus(
-                        parent_node=equip_node,
-                        name=f"Auto LV ({summary})",
-                        voltage_kv=DEFAULT_LV_KV,
-                        latitude=lv_lat, longitude=lv_lng,
-                    )
-                    created += 1
-
-                    tr_idx = model.add_transformer(
-                        name=f"Auto TR {new_lv}→{best_hv}",
-                        from_bus=new_lv, to_bus=best_hv,
-                        from_voltage_kv=DEFAULT_LV_KV,
-                        to_voltage_kv=tgt.voltage_kv,
-                        rated_power_mva=tr_cap,
-                        latitude=tr_lat, longitude=tr_lng,
-                    )
-                    created += 1
-
-                    for etype, eid, obj in group:
-                        rated = (
-                            getattr(obj, "rated_power", 0.0)
-                            or DEFAULT_CAPACITY_MW
-                        )
-                        model.add_line(
-                            from_bus=new_lv, to_bus=new_lv,
-                            capacity_mw=rated,
-                            from_endpoint=EndpointRef(etype, eid),
-                            to_endpoint=EndpointRef("bus", new_lv),
-                        )
-                        created += 1
-
-                    model.add_line(
-                        from_bus=new_lv, to_bus=new_lv,
-                        capacity_mw=tr_cap,
-                        from_endpoint=EndpointRef("bus", new_lv),
-                        to_endpoint=EndpointRef(
-                            "transformer", str(tr_idx),
-                        ),
-                    )
-                    created += 1
-
-                    model.add_line(
-                        from_bus=best_hv, to_bus=best_hv,
-                        capacity_mw=tr_cap,
-                        from_endpoint=EndpointRef(
-                            "transformer", str(tr_idx),
-                        ),
-                        to_endpoint=EndpointRef("bus", best_hv),
-                    )
-                    created += 1
-
-                    for _, _, obj in group:
-                        obj.bus = new_lv
-
-                    log.append(
-                        f"  Chain: {summary} on {bus_id} → LV {new_lv}"
-                        f" → TR → {best_hv} ({tgt.voltage_kv:.0f}kV)"
-                        f"  [{best_dist:.1f} km]"
-                    )
-
-                except Exception as exc:
-                    log.append(f"  Error chain {bus_id}: {exc}")
-                    logger.exception("Chain error for bus %s", bus_id)
-
-        else:
-            # ── Empty component: bus-to-bus bridge ───────────────
-            # Query the main-component index with each (small) isolated-
-            # component bus; keep the closest pair. O(|comp|·log n) vs the
-            # old O(|comp|·|main|) all-pairs scan.
-            best_iso = best_main_bid = None
-            best_dist = float("inf")
-            for bid in comp:
-                b = state.buses.get(bid)
-                if not b or (b.latitude == 0.0 and b.longitude == 0.0):
-                    continue
-                cand, d = nn_main.nearest(b.latitude, b.longitude)
-                if cand is not None and d < best_dist:
-                    best_dist = d
-                    best_iso = bid
-                    best_main_bid = cand
-            if best_iso is None or best_main_bid is None:
-                log.append(
-                    f"  Empty component ({len(comp)} buses): "
-                    f"no valid coordinates for bridging."
-                )
-                continue
-
-            if best_dist > max_connection_km:
-                log.append(
-                    f"  Empty component ({len(comp)} buses): "
-                    f"{best_dist:.0f} km > max {max_connection_km:.0f} km"
-                    f" — kept as separate network."
-                )
-                continue
-
-            iso_bus = state.buses[best_iso]
-            main_bus = state.buses[best_main_bid]
-            v_iso = iso_bus.voltage_kv or 0.0
-            v_main = main_bus.voltage_kv or 0.0
-            v = v_iso or v_main or 110.0
-            cap = _estimate_bridge_capacity(v)
-
-            # Different voltage levels (beyond 10 %): the line runs at the
-            # island's voltage to a new bus at the main bus's substation,
-            # stepped to the main level by a transformer there — as the
-            # equipment chains and voltage-mismatch fixes join levels —
-            # instead of a line straight between two voltages.
-            end_bid = best_main_bid
-            if v_iso > 0 and v_main > 0 and (
-                    abs(v_iso - v_main) > 0.10 * max(v_iso, v_main)):
-                dy = iso_bus.latitude - main_bus.latitude
-                dx = iso_bus.longitude - main_bus.longitude
-                norm = math.hypot(dy, dx) or 1.0
-                end_bid = model.add_bus(
-                    parent_node=main_bus.parent_node,
-                    name=f"Auto bridge {v_iso:g}kV",
-                    voltage_kv=v_iso,
-                    latitude=main_bus.latitude + dy / norm * MIN_CHAIN_SPREAD,
-                    longitude=main_bus.longitude + dx / norm * MIN_CHAIN_SPREAD,
-                )
-                state.buses[end_bid].frequency_hz = main_bus.frequency_hz
-                hv, lv = ((best_main_bid, end_bid) if v_main > v_iso
-                          else (end_bid, best_main_bid))
-                tr_idx = model.add_transformer(
-                    name=f"Auto TR {max(v_iso, v_main):g}/"
-                         f"{min(v_iso, v_main):g}kV",
-                    from_bus=hv, to_bus=lv,
-                    from_voltage_kv=max(v_iso, v_main),
-                    to_voltage_kv=min(v_iso, v_main),
-                    rated_power_mva=cap,
-                    latitude=main_bus.latitude, longitude=main_bus.longitude,
-                )
-                model.add_line(
-                    from_bus=best_main_bid, to_bus=best_main_bid,
-                    capacity_mw=cap,
-                    from_endpoint=EndpointRef("bus", best_main_bid),
-                    to_endpoint=EndpointRef("transformer", str(tr_idx)),
-                )
-                model.add_line(
-                    from_bus=end_bid, to_bus=end_bid, capacity_mw=cap,
-                    from_endpoint=EndpointRef("transformer", str(tr_idx)),
-                    to_endpoint=EndpointRef("bus", end_bid),
-                )
-                nn_main.add(end_bid)
-                main_comp.add(end_bid)
-                created += 4
-            end_bus = state.buses[end_bid]
-
-            lid = f"line_{state._next_line_id}"
-            state._next_line_id += 1
-            bridge = GuiTransmissionLine(
-                line_id=lid,
-                from_bus=end_bid, to_bus=best_iso,
-                from_node=end_bus.parent_node,
-                to_node=iso_bus.parent_node,
-                capacity_mw=cap, voltage_kv=v, waypoints=[],
-                frequency_hz=main_bus.frequency_hz,
-                from_endpoint=EndpointRef("bus", end_bid),
-                to_endpoint=EndpointRef("bus", best_iso),
-            )
-            # Length between the end buses and the standard line type's
-            # impedance at that voltage, like every other built line.
-            from esfex.visualization.data.validation import (
-                _line_impedance_pu, _line_length_km,
-            )
-            bridge.length_km = _line_length_km(state, bridge) or None
-            r_pu, x_pu, b_pu = _line_impedance_pu(state, bridge)
-            if x_pu > 0:
-                bridge.resistance_pu = r_pu
-                bridge.reactance_pu = x_pu
-                bridge.susceptance_pu = b_pu
-            state.transmission_lines.append(bridge)
-            created += 1
-
-            via = (f" via TR {v_main:g}/{v_iso:g}kV"
-                   if end_bid != best_main_bid else "")
-            log.append(
-                f"  Bridge: {best_iso} → {best_main_bid}{via}"
-                f"  [{best_dist:.1f} km, {cap:.0f} MW]"
-            )
-
-        # Merge into main for subsequent issues (set + spatial index).
-        for bid in comp:
-            nn_main.add(bid)
-        main_comp.update(comp)
-
-    return created, log
-
-
-def _fix_voltage_mismatches(
-    model, state, issues: list[dict],
-) -> tuple[int, list[str]]:
-    """Replace voltage-mismatched bus-to-bus lines with transformer chains.
-
-    For each mismatched line::
-
-        bus_high ─── line ─── bus_low          (BEFORE)
-        bus_high ─── line ─── TR ─── line ─── bus_low  (AFTER)
-
-    Returns ``(elements_created, log_lines)``.
-    """
-    from esfex.visualization.data.gui_model import EndpointRef
-
-    log: list[str] = []
-    created = 0
-
-    # O(1) line lookup + deferred batch removal: removing each fixed line via
-    # model.remove_line (an O(L) list rebuild) per issue is O(L²) on large
-    # networks. Index once, collect removals, drop them in a single pass.
-    lines_by_id = {ln.line_id: ln for ln in state.transmission_lines}
-    to_remove: set[str] = set()
-
-    for issue in issues:
-        line_id = issue["line_id"]
-        from_bus_id = issue["from_bus"]
-        to_bus_id = issue["to_bus"]
-        v_from = issue["v_from"]
-        v_to = issue["v_to"]
-
-        # Verify line still exists (previous fix may have removed it).
-        if line_id in to_remove:
-            continue
-        ln = lines_by_id.get(line_id)
-        if ln is None:
-            continue
-
-        fb = state.buses.get(from_bus_id)
-        tb = state.buses.get(to_bus_id)
-        if not fb or not tb:
-            continue
-
-        # Determine HV / LV sides.
-        if v_from >= v_to:
-            hv_bus_id, lv_bus_id = from_bus_id, to_bus_id
-            hv_bus, lv_bus = fb, tb
-            v_hv, v_lv = v_from, v_to
-        else:
-            hv_bus_id, lv_bus_id = to_bus_id, from_bus_id
-            hv_bus, lv_bus = tb, fb
-            v_hv, v_lv = v_to, v_from
-
-        cap = ln.capacity_mw or _estimate_bridge_capacity(v_hv)
-
-        # Position transformer midway.
-        tr_lat = (hv_bus.latitude + lv_bus.latitude) / 2
-        tr_lng = (hv_bus.longitude + lv_bus.longitude) / 2
-
-        try:
-            # Schedule the direct line for removal (batched after the loop).
-            to_remove.add(line_id)
-
-            # Create transformer.
-            tr_idx = model.add_transformer(
-                name=f"Auto TR {v_hv:.1f}/{v_lv:.1f}kV",
-                from_bus=hv_bus_id, to_bus=lv_bus_id,
-                from_voltage_kv=v_hv, to_voltage_kv=v_lv,
-                rated_power_mva=cap,
-                latitude=tr_lat, longitude=tr_lng,
-            )
-            created += 1
-
-            # Line: HV bus → transformer.
-            model.add_line(
-                from_bus=hv_bus_id, to_bus=hv_bus_id,
-                capacity_mw=cap,
-                from_endpoint=EndpointRef("bus", hv_bus_id),
-                to_endpoint=EndpointRef("transformer", str(tr_idx)),
-            )
-            created += 1
-
-            # Line: transformer → LV bus.
-            model.add_line(
-                from_bus=lv_bus_id, to_bus=lv_bus_id,
-                capacity_mw=cap,
-                from_endpoint=EndpointRef("transformer", str(tr_idx)),
-                to_endpoint=EndpointRef("bus", lv_bus_id),
-            )
-            created += 1
-
-            log.append(
-                f"  Voltage fix: {line_id} replaced with "
-                f"TR {v_hv:.1f}/{v_lv:.1f}kV "
-                f"({hv_bus_id} → {lv_bus_id})"
-            )
-
-        except Exception as exc:
-            log.append(f"  Error fixing voltage {line_id}: {exc}")
-            logger.exception("Voltage fix error for line %s", line_id)
-
-    # Drop all replaced direct lines in one O(L) pass.
-    model.remove_lines(to_remove)
-
-    return created, log
-
-
-def _fix_unchained_equipment(
-    model, state, failed_audits: list[dict],
-    *, lv_voltage_kv: float = 0.48,
-    max_connection_km: float = float("inf"),
-) -> tuple[int, list[str]]:
-    """Create auto-complete chains for equipment that failed the audit.
-
-    For each equipment item:
-      1. Clean up any existing connection lines.
-      2. Find nearest HV bus in the main connected component (within
-         *max_connection_km*).  If too far, search ALL buses within range.
-      3. Create the complete chain:
-         ``equipment → line → LV_bus → line → transformer → line → HV_bus``
-      4. No fallback — if no HV bus found within range, log and skip.
-
-    Returns ``(elements_created, log_lines)``.
-    """
-    from esfex.visualization.data.gui_model import EndpointRef
-
-    SAFETY_FACTOR = 1.2
-    DEFAULT_CAPACITY_MW = 1.0
-    LV_FRACTION = 0.25
-    TR_FRACTION = 0.65
-    MIN_CHAIN_SPREAD = 0.003
-
-    log: list[str] = []
-    created = 0
-
-    # Compute main connected component ONCE for the whole batch.
-    adj = _build_bus_adjacency(state)
-    components = _find_connected_components(adj)
-    main_comp = max(components, key=len) if components else set()
-
-    # Spatial index over the main component (O(log n) HV-bus search per
-    # equipment item instead of scanning every main-component bus). The
-    # all-buses fallback index is built lazily — only HV buses present at
-    # the start matter as targets (this loop creates only LV buses).
-    nn_main = _BusNN(state, main_comp)
-    nn_all = None
-
-    # Index existing connection lines by their from_endpoint ONCE, and defer
-    # removals to a single batch pass. Scanning every line per equipment and
-    # removing one-by-one (each an O(L) rebuild) was O(E·L) — quadratic. New
-    # chain lines get fresh ids absent from the removal set, so deferring is
-    # safe.
-    lines_by_from_ep: dict[tuple, list[str]] = {}
-    for ln in state.transmission_lines:
-        if ln.from_endpoint:
-            lines_by_from_ep.setdefault(
-                (ln.from_endpoint.element_type, ln.from_endpoint.element_id),
-                [],
-            ).append(ln.line_id)
-    to_remove_all: set[str] = set()
-
-    for audit in failed_audits:
-        etype = audit["etype"]
-        eid = audit["eid"]
-        obj = audit["obj"]
-        reason = audit["failure_reason"]
-
-        # ── 1. Remove existing connection lines for this equipment ─
-        # Only remove lines whose from_endpoint matches this equipment
-        # to avoid duplicate connection lines. Orphaned LV buses and
-        # transformers will be cleaned up by the simplify step.
-        to_remove_all.update(lines_by_from_ep.get((etype, eid), ()))
-
-        # ── 2. Get coordinates ────────────────────────────────────
-        lat = getattr(obj, "latitude", 0.0)
-        lng = getattr(obj, "longitude", 0.0)
-        if lat == 0.0 and lng == 0.0:
-            bus = state.buses.get(obj.bus)
-            if bus:
-                lat, lng = bus.latitude, bus.longitude
-
-        if lat == 0.0 and lng == 0.0:
-            log.append(
-                f"  {etype} {eid}: no coordinates, skipped "
-                f"(reason: {reason})"
-            )
-            continue
-
-        # ── 3. Find nearest HV bus in main component ─────────────
-        target_id, dist_km = nn_main.nearest(
-            lat, lng, min_voltage_kv=lv_voltage_kv,
-        )
-
-        # If beyond max distance, search ALL buses within range
-        # (allows connecting to local island networks).
-        if (target_id is None
-                or dist_km > max_connection_km):
-            if nn_all is None:
-                nn_all = _BusNN(state, set(state.buses.keys()))
-            target_id, dist_km = nn_all.nearest(
-                lat, lng, min_voltage_kv=lv_voltage_kv,
-            )
-            if target_id is not None and dist_km > max_connection_km:
-                target_id = None
-
-        if target_id is None:
-            log.append(
-                f"  {etype} {eid}: no HV bus within "
-                f"{max_connection_km:.0f} km, skipped"
-            )
-            continue
-
-        tgt = state.buses[target_id]
-        equip_node = obj.node
-        rated_mw = getattr(obj, "rated_power", 0.0) or DEFAULT_CAPACITY_MW
-        tr_cap = rated_mw * SAFETY_FACTOR
-
-        # ── 4. Position LV bus and transformer along axis ─────────
-        if lat == tgt.latitude and lng == tgt.longitude:
-            uy, ux = 0.0, 1.0
-        else:
-            dy = tgt.latitude - lat
-            dx = tgt.longitude - lng
-            norm = math.sqrt(dy * dy + dx * dx) or 1e-9
-            uy, ux = dy / norm, dx / norm
-
-        dist_deg = math.sqrt(
-            (tgt.latitude - lat) ** 2 + (tgt.longitude - lng) ** 2
-        )
-        if dist_deg >= 3 * MIN_CHAIN_SPREAD:
-            lv_lat = lat + (tgt.latitude - lat) * LV_FRACTION
-            lv_lng = lng + (tgt.longitude - lng) * LV_FRACTION
-            tr_lat = lat + (tgt.latitude - lat) * TR_FRACTION
-            tr_lng = lng + (tgt.longitude - lng) * TR_FRACTION
-        else:
-            lv_lat = lat + uy * MIN_CHAIN_SPREAD
-            lv_lng = lng + ux * MIN_CHAIN_SPREAD
-            tr_lat = lat + uy * 2 * MIN_CHAIN_SPREAD
-            tr_lng = lng + ux * 2 * MIN_CHAIN_SPREAD
-
-        # ── 5. Create chain elements ─────────────────────────────
-        try:
-            new_lv = model.add_bus(
-                parent_node=equip_node,
-                name=f"LV ({getattr(obj, 'name', eid)[:25]})",
-                voltage_kv=lv_voltage_kv,
-                latitude=lv_lat, longitude=lv_lng,
-            )
-            created += 1
-
-            tr_idx = model.add_transformer(
-                name=f"TR {new_lv}\u2192{target_id}",
-                from_bus=new_lv, to_bus=target_id,
-                from_voltage_kv=lv_voltage_kv,
-                to_voltage_kv=tgt.voltage_kv,
-                rated_power_mva=tr_cap,
-                latitude=tr_lat, longitude=tr_lng,
-            )
-            created += 1
-
-            # Line: equipment → LV bus
-            model.add_line(
-                from_bus=new_lv, to_bus=new_lv,
-                capacity_mw=rated_mw,
-                from_endpoint=EndpointRef(etype, eid),
-                to_endpoint=EndpointRef("bus", new_lv),
-            )
-            created += 1
-
-            # Line: LV bus → transformer
-            model.add_line(
-                from_bus=new_lv, to_bus=new_lv,
-                capacity_mw=tr_cap,
-                from_endpoint=EndpointRef("bus", new_lv),
-                to_endpoint=EndpointRef("transformer", str(tr_idx)),
-            )
-            created += 1
-
-            # Line: transformer → HV bus
-            model.add_line(
-                from_bus=target_id, to_bus=target_id,
-                capacity_mw=tr_cap,
-                from_endpoint=EndpointRef("transformer", str(tr_idx)),
-                to_endpoint=EndpointRef("bus", target_id),
-            )
-            created += 1
-
-            # Move equipment to LV bus
-            obj.bus = new_lv
-
-            # Update main_comp with new elements
-            main_comp.add(new_lv)
-
-            log.append(
-                f"  Chain: {etype} {eid} → LV {new_lv} → TR → "
-                f"{target_id} ({tgt.voltage_kv:.0f}kV) "
-                f"[{dist_km:.1f} km]"
-            )
-
-        except Exception as exc:
-            log.append(f"  {etype} {eid}: chain creation error: {exc}")
-            logger.exception(
-                "Chain creation error for %s %s", etype, eid,
-            )
-
-    # Drop all superseded equipment connection lines in one O(L) pass.
-    model.remove_lines(to_remove_all)
-
-    return created, log
-
-
-def _fix_transformer_lines(
-    model, state, failed_audits: list[dict],
-) -> tuple[int, list[str]]:
-    """Create missing connection lines for transformers.
-
-    For each transformer with missing sides:
-      - Missing from-side: create line ``bus:from_bus → transformer:idx``
-      - Missing to-side: create line ``transformer:idx → bus:to_bus``
-
-    Returns ``(lines_created, log_lines)``.
-    """
-    from esfex.visualization.data.gui_model import EndpointRef
-
-    log: list[str] = []
-    created = 0
-
-    for audit in failed_audits:
-        tr_idx = audit["tr_idx"]
-        tr = audit["tr"]
-        missing = audit["missing_sides"]
-        tr_id_str = str(tr_idx)
-
-        cap = tr.rated_power_mva or _estimate_bridge_capacity(
-            max(tr.from_voltage_kv, tr.to_voltage_kv) or 110.0
-        )
-
-        if "from" in missing:
-            try:
-                model.add_line(
-                    from_bus=tr.from_bus, to_bus=tr.from_bus,
-                    capacity_mw=cap,
-                    from_endpoint=EndpointRef("bus", tr.from_bus),
-                    to_endpoint=EndpointRef("transformer", tr_id_str),
-                )
-                created += 1
-                log.append(
-                    f"  TR[{tr_idx}]: created from-side line "
-                    f"bus:{tr.from_bus} → transformer:{tr_id_str}"
-                )
-            except Exception as exc:
-                log.append(
-                    f"  TR[{tr_idx}]: error creating from-side line: {exc}"
-                )
-
-        if "to" in missing:
-            try:
-                model.add_line(
-                    from_bus=tr.to_bus, to_bus=tr.to_bus,
-                    capacity_mw=cap,
-                    from_endpoint=EndpointRef("transformer", tr_id_str),
-                    to_endpoint=EndpointRef("bus", tr.to_bus),
-                )
-                created += 1
-                log.append(
-                    f"  TR[{tr_idx}]: created to-side line "
-                    f"transformer:{tr_id_str} → bus:{tr.to_bus}"
-                )
-            except Exception as exc:
-                log.append(
-                    f"  TR[{tr_idx}]: error creating to-side line: {exc}"
-                )
-
-    return created, log
-
-
-def _fix_converter_lines(
-    model, state, failed_audits: list[dict],
-) -> tuple[int, list[str]]:
-    """Create missing connection lines for converters (AC/DC and frequency).
-
-    For each converter with missing sides:
-      - Missing from-side: create line ``bus:from_bus → <conv_type>:idx``
-      - Missing to-side: create line ``<conv_type>:idx → bus:to_bus``
-
-    Returns ``(lines_created, log_lines)``.
-    """
-    from esfex.visualization.data.gui_model import EndpointRef
-
-    log: list[str] = []
-    created = 0
-
-    for audit in failed_audits:
-        conv_type = audit["conv_type"]
-        conv_idx = audit["conv_idx"]
-        conv = audit["conv"]
-        missing = audit["missing_sides"]
-        conv_id_str = str(conv_idx)
-
-        cap = conv.rated_power_mva or _estimate_bridge_capacity(
-            max(
-                getattr(conv, "from_voltage_kv", 110.0),
-                getattr(conv, "dc_voltage_kv",
-                        getattr(conv, "to_voltage_kv", 110.0)),
-            ) or 110.0
-        )
-
-        label = conv_type.replace("_", " ").upper()
-
-        if "from" in missing:
-            try:
-                model.add_line(
-                    from_bus=conv.from_bus, to_bus=conv.from_bus,
-                    capacity_mw=cap,
-                    from_endpoint=EndpointRef("bus", conv.from_bus),
-                    to_endpoint=EndpointRef(conv_type, conv_id_str),
-                )
-                created += 1
-                log.append(
-                    f"  {label}[{conv_idx}]: created from-side line "
-                    f"bus:{conv.from_bus} → {conv_type}:{conv_id_str}"
-                )
-            except Exception as exc:
-                log.append(
-                    f"  {label}[{conv_idx}]: error creating "
-                    f"from-side line: {exc}"
-                )
-
-        if "to" in missing:
-            try:
-                model.add_line(
-                    from_bus=conv.to_bus, to_bus=conv.to_bus,
-                    capacity_mw=cap,
-                    from_endpoint=EndpointRef(conv_type, conv_id_str),
-                    to_endpoint=EndpointRef("bus", conv.to_bus),
-                )
-                created += 1
-                log.append(
-                    f"  {label}[{conv_idx}]: created to-side line "
-                    f"{conv_type}:{conv_id_str} → bus:{conv.to_bus}"
-                )
-            except Exception as exc:
-                log.append(
-                    f"  {label}[{conv_idx}]: error creating "
-                    f"to-side line: {exc}"
-                )
-
-    return created, log
-
-
-def _sync_transformer_voltages(state) -> tuple[int, list[str]]:
-    """Sync transformer voltage fields with their connected bus voltages.
-
-    Returns ``(corrections_count, log_lines)``.
-    """
-    log: list[str] = []
-    fixed = 0
-
-    for i, tr in enumerate(state.transformers):
-        fb = state.buses.get(tr.from_bus)
-        tb = state.buses.get(tr.to_bus)
-
-        if fb and fb.voltage_kv > 0 and tr.from_voltage_kv != fb.voltage_kv:
-            old_v = tr.from_voltage_kv
-            tr.from_voltage_kv = fb.voltage_kv
-            fixed += 1
-            log.append(
-                f"  TR[{i}] from_voltage: {old_v:.0f} → {fb.voltage_kv:.0f} kV"
-            )
-
-        if tb and tb.voltage_kv > 0 and tr.to_voltage_kv != tb.voltage_kv:
-            old_v = tr.to_voltage_kv
-            tr.to_voltage_kv = tb.voltage_kv
-            fixed += 1
-            log.append(
-                f"  TR[{i}] to_voltage: {old_v:.0f} → {tb.voltage_kv:.0f} kV"
-            )
-
-    return fixed, log
-
-
-# =====================================================================
-# Shared helpers
-# =====================================================================
-
-
-def _find_nearest_hv_bus_in(
-    state, lat: float, lng: float,
-    candidates: set[str],
-    min_voltage_kv: float = 0.48,
-) -> tuple[str | None, float]:
-    """Find the nearest bus with voltage > min_voltage_kv within *candidates*."""
-    best_id: str | None = None
-    best_dist = float("inf")
-    for bid in candidates:
-        b = state.buses.get(bid)
-        if not b:
-            continue
-        if b.latitude == 0.0 and b.longitude == 0.0:
-            continue
-        if b.voltage_kv <= min_voltage_kv:
-            continue
-        d = _haversine_km(lat, lng, b.latitude, b.longitude)
-        if d < best_dist:
-            best_dist = d
-            best_id = bid
-    return best_id, best_dist
-
-
-def _find_closest_bus_pair(
-    state, comp_a: set[str], comp_b: set[str],
-) -> tuple[str | None, str | None, float]:
-    """Find the closest bus pair between two components."""
-    best_a: str | None = None
-    best_b: str | None = None
-    best_dist = float("inf")
-    for a_bid in comp_a:
-        a_bus = state.buses.get(a_bid)
-        if not a_bus or (a_bus.latitude == 0.0 and a_bus.longitude == 0.0):
-            continue
-        for b_bid in comp_b:
-            b_bus = state.buses.get(b_bid)
-            if not b_bus or (
-                b_bus.latitude == 0.0 and b_bus.longitude == 0.0
-            ):
-                continue
-            d = _haversine_km(
-                a_bus.latitude, a_bus.longitude,
-                b_bus.latitude, b_bus.longitude,
-            )
-            if d < best_dist:
-                best_dist = d
-                best_a = a_bid
-                best_b = b_bid
-    return best_a, best_b, best_dist
-
-
-class _BusNN:
-    """Spatial nearest-bus index over a candidate set of bus IDs.
-
-    Replaces the O(n) linear scans in :func:`_find_closest_bus_pair` and
-    :func:`_find_nearest_hv_bus_in` — which made disconnected-component
-    bridging and equipment chaining O(n²) and hung the build on
-    country-scale networks (e.g. Japan, ~20k buses → 12+ min) — with KD-tree
-    queries on an equirectangular projection.  Buses can be added as
-    components merge; the tree is rebuilt once enough have accumulated.
-    Falls back to an exact linear scan when SciPy is unavailable.
-    """
-
-    _REBUILD_SLACK = 256
-
-    def __init__(self, state, candidates):
-        self._state = state
-        try:
-            from scipy.spatial import cKDTree
-            self._cKDTree = cKDTree
-        except Exception:
-            self._cKDTree = None
-        self._build(list(candidates))
-
-    def _build(self, bids):
-        st = self._state
-        ids: list[str] = []
-        lats: list[float] = []
-        lngs: list[float] = []
-        for bid in bids:
-            b = st.buses.get(bid)
-            if not b or (b.latitude == 0.0 and b.longitude == 0.0):
-                continue
-            ids.append(bid)
-            lats.append(b.latitude)
-            lngs.append(b.longitude)
-        self._ids = ids
-        self._extra: list[str] = []  # added since the last (re)build
-        self._tree = None
-        if self._cKDTree is not None and ids:
-            lat_arr = np.asarray(lats, dtype=float)
-            lng_arr = np.asarray(lngs, dtype=float)
-            # Equirectangular projection: scale lng by cos(mean lat) so plain
-            # Euclidean distance tracks great-circle distance closely over a
-            # country-sized region (the exact winner is refined by haversine).
-            self._coslat = math.cos(math.radians(float(lat_arr.mean())))
-            proj = np.column_stack((lat_arr, lng_arr * self._coslat))
-            self._tree = self._cKDTree(proj)
-
-    def add(self, bid: str) -> None:
-        b = self._state.buses.get(bid)
-        if not b or (b.latitude == 0.0 and b.longitude == 0.0):
-            return
-        self._extra.append(bid)
-        if len(self._extra) > self._REBUILD_SLACK:
-            self._build(self._ids + self._extra)
-
-    def _scan(self, ids, lat, lng, min_voltage_kv):
-        st = self._state
-        best_id = None
-        best_dist = float("inf")
-        for bid in ids:
-            b = st.buses.get(bid)
-            if not b or (b.latitude == 0.0 and b.longitude == 0.0):
-                continue
-            if min_voltage_kv is not None and b.voltage_kv <= min_voltage_kv:
-                continue
-            d = _haversine_km(lat, lng, b.latitude, b.longitude)
-            if d < best_dist:
-                best_dist = d
-                best_id = bid
-        return best_id, best_dist
-
-    def nearest(self, lat, lng, min_voltage_kv=None):
-        """Nearest candidate bus to ``(lat, lng)`` → ``(bus_id, dist_km)``."""
-        best_id = None
-        best_dist = float("inf")
-        if self._tree is not None and self._ids:
-            n = len(self._ids)
-            # No voltage filter → the projected nearest IS the answer (k=1).
-            # With a filter, widen k so a filtered-out nearest neighbour does
-            # not mask a valid bus just behind it.
-            k = 1 if min_voltage_kv is None else min(32, n)
-            q = np.array([lat, lng * self._coslat])
-            _dd, ii = self._tree.query(q, k=k)
-            idxs = [int(ii)] if k == 1 else [int(x) for x in np.atleast_1d(ii)]
-            for i in idxs:
-                if i < 0 or i >= n:
-                    continue
-                bid = self._ids[i]
-                b = self._state.buses.get(bid)
-                if not b:
-                    continue
-                if (min_voltage_kv is not None
-                        and b.voltage_kv <= min_voltage_kv):
-                    continue
-                d = _haversine_km(lat, lng, b.latitude, b.longitude)
-                if d < best_dist:
-                    best_dist = d
-                    best_id = bid
-            # Voltage filter eliminated all k nearest → exact fallback scan
-            # over the full tree set (rare on real networks).
-            if best_id is None and min_voltage_kv is not None:
-                best_id, best_dist = self._scan(
-                    self._ids, lat, lng, min_voltage_kv)
-        else:
-            best_id, best_dist = self._scan(
-                self._ids, lat, lng, min_voltage_kv)
-        # Recently-added buses not yet folded into the tree (small list).
-        if self._extra:
-            e_id, e_dist = self._scan(self._extra, lat, lng, min_voltage_kv)
-            if e_dist < best_dist:
-                best_id, best_dist = e_id, e_dist
-        return best_id, best_dist
-
-
-def _estimate_bridge_capacity(voltage_kv: float) -> float:
-    """Rough capacity for a bridge line / transformer based on voltage."""
-    if voltage_kv >= 500:
-        return 2000.0
-    if voltage_kv >= 345:
-        return 1000.0
-    if voltage_kv >= 220:
-        return 500.0
-    if voltage_kv >= 110:
-        return 200.0
-    return 50.0
-
-
-# =====================================================================
-# Fuel auto-routing via road network (Dijkstra)
-# =====================================================================
-
-
-def _build_road_graph(
-    features: list,
-) -> tuple[dict[tuple, list[tuple]], dict[tuple, tuple[float, float]]]:
-    """Build adjacency list from road GridFeatures.
-
-    Returns ``(adj, coords)`` where:
-    - ``adj[node_key]`` -> ``[(neighbor_key, dist_km), ...]``
-    - ``coords[node_key]`` -> ``(lat, lng)``
-    - ``node_key`` = ``(round(lat, 5), round(lng, 5))``
-
-    Coordinates are rounded to ~1m precision for node deduplication.
-    """
-    adj: dict[tuple, list[tuple]] = {}
-    coords: dict[tuple, tuple[float, float]] = {}
-
-    for feat in features:
-        if feat.feature_type != "road" or not feat.line_coords:
-            continue
-        line = feat.line_coords
-        for i in range(len(line) - 1):
-            lat1, lng1 = line[i]
-            lat2, lng2 = line[i + 1]
-            k1 = (round(lat1, 5), round(lng1, 5))
-            k2 = (round(lat2, 5), round(lng2, 5))
-            if k1 == k2:
-                continue
-            coords[k1] = (lat1, lng1)
-            coords[k2] = (lat2, lng2)
-            dist = _haversine_km(lat1, lng1, lat2, lng2)
-            if k1 not in adj:
-                adj[k1] = []
-            if k2 not in adj:
-                adj[k2] = []
-            adj[k1].append((k2, dist))
-            adj[k2].append((k1, dist))
-
-    return adj, coords
-
-
-def _snap_to_road(
-    lat: float, lng: float,
-    road_coords: dict[tuple, tuple[float, float]],
-) -> tuple | None:
-    """Find nearest road node to ``(lat, lng)``. Returns node_key or None."""
-    best_key = None
-    best_dist = float("inf")
-    for key, (rlat, rlng) in road_coords.items():
-        d = _haversine_km(lat, lng, rlat, rlng)
-        if d < best_dist:
-            best_dist = d
-            best_key = key
-    return best_key
-
-
-def _shortest_road_path(
-    adj: dict[tuple, list[tuple]],
-    coords: dict[tuple, tuple[float, float]],
-    start_key: tuple,
-    end_key: tuple,
-    max_km: float,
-) -> tuple[list[tuple[float, float]], float] | tuple[None, float]:
-    """Dijkstra's shortest path on the road graph.
-
-    Returns ``(path_coords, total_km)`` or ``(None, inf)``.
-    ``path_coords`` is a list of ``(lat, lng)`` tuples.
-    """
-    if start_key is None or end_key is None:
-        return None, float("inf")
-    if start_key == end_key:
-        lat, lng = coords.get(start_key, (0, 0))
-        return [(lat, lng)], 0.0
-    if start_key not in adj or end_key not in adj:
-        return None, float("inf")
-
-    # Dijkstra
-    dist: dict[tuple, float] = {start_key: 0.0}
-    prev: dict[tuple, tuple | None] = {start_key: None}
-    heap: list[tuple[float, tuple]] = [(0.0, start_key)]
-
-    while heap:
-        d, u = heapq.heappop(heap)
-        if d > dist.get(u, float("inf")):
-            continue
-        if u == end_key:
-            break
-        if d > max_km:
-            continue
-        for v, w in adj.get(u, []):
-            nd = d + w
-            if nd < dist.get(v, float("inf")):
-                dist[v] = nd
-                prev[v] = u
-                heapq.heappush(heap, (nd, v))
-
-    if end_key not in dist:
-        return None, float("inf")
-
-    # Reconstruct path
-    path_keys: list[tuple] = []
-    cur: tuple | None = end_key
-    while cur is not None:
-        path_keys.append(cur)
-        cur = prev.get(cur)
-    path_keys.reverse()
-
-    path_coords = [coords.get(k, k) for k in path_keys]
-    return path_coords, dist[end_key]
-
-
-def fuel_auto_route(
-    model,
-    state,
-    features: list,
-    *,
-    max_route_km: float = 200.0,
-) -> int:
-    """Connect fuel infrastructure via road network.
-
-    For each fuel storage, find the nearest fuel entry of matching fuel type
-    and connect them via the shortest road-network path (Dijkstra).
-
-    Parameters
-    ----------
-    model : GuiModel
-        The active GUI model.
-    state : GuiSystemState
-        The current system state.
-    features : list[GridFeature]
-        All features (including roads with ``include=False``).
-    max_route_km : float
-        Maximum road-network distance for a route.
-
-    Returns
-    -------
-    int
-        Number of fuel routes created.
-    """
-    from esfex.visualization.data.gui_model import EndpointRef, GeoPoint
-
-    roads = [f for f in features if f.feature_type == "road"]
-    if not roads:
-        logger.warning("No road data available for fuel routing")
-        return 0
-
-    adj, road_coords = _build_road_graph(features)
-    if not adj:
-        logger.warning("Road graph is empty")
-        return 0
-
-    entries = state.fuel_entry_points
-    storages = state.fuel_storages
-
-    if not entries or not storages:
-        logger.info("No fuel entries or storages to route")
-        return 0
-
-    created = 0
-
-    for sid, storage in storages.items():
-        storage_fuel = storage.fuels[0] if storage.fuels else ""
-        s_lat = storage.latitude
-        s_lng = storage.longitude
-
-        storage_snap = _snap_to_road(s_lat, s_lng, road_coords)
-
-        best_entry_idx: int | None = None
-        best_path: list[tuple[float, float]] | None = None
-        best_dist = float("inf")
-
-        for idx, entry in enumerate(entries):
-            # Prefer matching fuel; skip non-matching if storage has fuel
-            entry_fuels = entry.fuels or []
-            if storage_fuel and entry_fuels and storage_fuel not in entry_fuels:
-                continue
-
-            e_lat = entry.coordinate.lat if entry.coordinate else 0.0
-            e_lng = entry.coordinate.lng if entry.coordinate else 0.0
-            entry_snap = _snap_to_road(e_lat, e_lng, road_coords)
-
-            path, dist = _shortest_road_path(
-                adj, road_coords,
-                storage_snap, entry_snap,
-                max_route_km,
-            )
-            if path and dist < best_dist:
-                best_dist = dist
-                best_path = path
-                best_entry_idx = idx
-
-        # Fallback: try ANY entry if no fuel-matched entry found
-        if best_path is None and storage_fuel:
-            for idx, entry in enumerate(entries):
-                e_lat = entry.coordinate.lat if entry.coordinate else 0.0
-                e_lng = entry.coordinate.lng if entry.coordinate else 0.0
-                entry_snap = _snap_to_road(e_lat, e_lng, road_coords)
-
-                path, dist = _shortest_road_path(
-                    adj, road_coords,
-                    storage_snap, entry_snap,
-                    max_route_km,
-                )
-                if path and dist < best_dist:
-                    best_dist = dist
-                    best_path = path
-                    best_entry_idx = idx
-
-        if best_path and best_entry_idx is not None:
-            waypoints = [GeoPoint(lat, lng) for lat, lng in best_path[1:-1]]
-            fuels = [storage_fuel] if storage_fuel else []
-            entry = entries[best_entry_idx]
-
-            model.add_fuel_route(
-                from_node=entry.node,
-                to_node=storage.node,
-                fuels=fuels,
-                waypoints=waypoints,
-                from_endpoint=EndpointRef("fuel_entry", str(best_entry_idx)),
-                to_endpoint=EndpointRef("fuel_storage", sid),
-            )
-            created += 1
-            logger.info(
-                "Fuel route: %s -> %s (%.1f km, %d waypoints)",
-                entry.name, storage.name, best_dist, len(waypoints),
-            )
-
-    return created
-
-
 # =====================================================================
 # Step 6: Demand Forecast & Distribution (integrated)
 # =====================================================================
 
 
-def write_forecast_demand_csvs(nodes, result, out_dir: Path,
-                               model_clock=None,
-                               start_year: Optional[int] = None) -> int:
-    """Persist a demand forecast onto the model's nodes.
-
-    :func:`forecast_node_demands` followed by storing each node's
-    :class:`GuiNodeDemand`; see there. Returns the number of nodes that
-    received demand.
-    """
-    demands = forecast_node_demands(nodes, result, out_dir, model_clock,
-                                    start_year)
-    for i, demand in demands:
-        nodes[i].demand = demand
-    return len(demands)
-
-
-def forecast_node_demands(nodes, result, out_dir: Path, model_clock=None,
-                          start_year: Optional[int] = None, progress=None,
-                          cancelled=None) -> list:
-    """Each node's demand of a forecast, written to CSV; the nodes untouched.
-
-    Writes each node's hourly series (the full multi-year forecast when
-    available, otherwise the single representative year — the same choice the
-    standalone demand wizard's export makes) to ``out_dir/demand_<node>.csv``
-    and stores a full :class:`GuiNodeDemand` (``csv_path`` + ``data`` + stats)
-    on the node. That is what lets the serializer emit the system's
-    ``demand_paths`` and the runner load per-node demand. Returns the number of
-    nodes that received demand. The series stays in memory even if a file write
-    fails.
-
-    The forecast is in each node's local civil time (its hour of day, weekday
-    and holidays are local calendar features). With *model_clock* (a
-    :class:`~esfex.utils.model_clock.ModelClock`) every node's series is moved
-    from its own time zone (from its centroid, DST-aware) onto that clock;
-    *start_year* (default: the forecast's base year) is the calendar year of
-    the first 8760 h.
-
-    Returns ``[(node index, GuiNodeDemand)]``. It touches no model state, so
-    it can run off the GUI thread: *progress* ``(done, total)`` is called
-    after each node, and a true *cancelled* ``()`` stops it, returning what
-    was done so far.
-    """
-    import re
-
-    from esfex.visualization.data.gui_model import GuiNodeDemand
-
-    series = getattr(result, "demand_multi_year", None)
-    if series is None:
-        series = getattr(result, "demand", None)
-    if series is None:
-        return []
-
-    try:
-        out_dir.mkdir(parents=True, exist_ok=True)
-    except Exception:
-        pass
-
-    if model_clock is not None:
-        series = _forecast_on_model_clock(series, nodes, model_clock, result,
-                                          start_year)
-    peak_list = list(getattr(result, "peak_mw", []) or [])
-    ncols = series.shape[1] if series.ndim > 1 else 1
-    total = min(ncols, len(nodes))
-    used: set[str] = set()
-    out: list = []
-    for i, node in enumerate(nodes):
-        if i >= ncols or (cancelled is not None and cancelled()):
-            break
-        col = series[:, i] if series.ndim > 1 else series
-        safe = re.sub(
-            r"[^0-9A-Za-z._-]+", "_",
-            node.name or f"node_{i}").strip("_") or f"node_{i}"
-        base, k = safe, 1
-        while safe in used:
-            safe, k = f"{base}_{k}", k + 1
-        used.add(safe)
-        data_list = [float(x) for x in col]
-        csv_path = None
-        try:
-            path = out_dir / f"demand_{safe}.csv"
-            np.savetxt(str(path), col, fmt="%.4f")
-            csv_path = str(path)
-        except Exception:
-            pass  # keep the series in memory even if the write fails
-        out.append((i, GuiNodeDemand(
-            csv_path=csv_path,
-            data=data_list,
-            num_hours=len(data_list),
-            peak_mw=(peak_list[i] if i < len(peak_list)
-                     else float(max(data_list, default=0.0))),
-            total_mwh=float(sum(data_list)),
-        )))
-        if progress is not None:
-            progress(len(out), total)
-    return out
-
-
-def _forecast_on_model_clock(series, nodes, clock, result, start_year):
-    """The forecast's node columns moved from local time onto *clock*."""
-    import datetime
-
-    from esfex.utils.model_clock import local_to_model_clock
-
-    arr = np.asarray(series, dtype=float)
-    mat = arr.reshape(-1, 1) if arr.ndim == 1 else arr
-    k = min(mat.shape[1], len(nodes))
-    if start_year is None:
-        start_year = getattr(getattr(result, "config", None), "base_year", None)
-    if start_year is None:
-        start_year = datetime.date.today().year
-    coords = [(float(n.centroid_lat), float(n.centroid_lng)) for n in nodes[:k]]
-    try:
-        moved = local_to_model_clock(mat[:, :k], coords, clock, int(start_year))
-    except ValueError as exc:   # e.g. a resampled (non-hourly) forecast
-        logger.warning("Demand left in local time (not on the model clock): %s",
-                       exc)
-        return series
-    out = mat.copy()
-    out[:, :k] = moved
-    return out[:, 0] if arr.ndim == 1 else out
+# The demand step's logic lives in grid_demand; these names stay importable
+# from here
+from esfex.visualization.workflows.grid_demand import (  # noqa: E402,F401
+    _forecast_on_model_clock,
+    forecast_node_demands,
+    write_forecast_demand_csvs,
+)
 
 
 class GridMappingDemandStep(QWidget):
@@ -4070,6 +1785,7 @@ class GridMappingDemandStep(QWidget):
         # One button: fetch World Bank + ERA5 inputs, then run the forecast.
         btn_row = QHBoxLayout()
         self._btn_fetch_forecast = QPushButton(tr("grid_builder.fetch_and_forecast"))
+        self._btn_fetch_forecast.setToolTip(tr("grid_builder.fetch_and_forecast_tip"))
         self._btn_fetch_forecast.setStyleSheet(
             scale_qss_fonts("font-size: 11px; font-weight: bold; padding: 4px 12px;")
         )
@@ -4130,6 +1846,7 @@ class GridMappingDemandStep(QWidget):
         self._combo_obs_node = QComboBox()
         imp_row.addWidget(self._combo_obs_node, 1)
         self._btn_load_observed = QPushButton(tr("grid_builder.load_observed_csv"))
+        self._btn_load_observed.setToolTip(tr("grid_builder.load_observed_csv_tip"))
         self._btn_load_observed.clicked.connect(self._load_observed_csv)
         self._btn_load_observed.setEnabled(False)
         imp_row.addWidget(self._btn_load_observed)
@@ -4251,10 +1968,9 @@ class GridMappingDemandStep(QWidget):
         fallback_row.addStretch()
         _fo.addLayout(fallback_row)
 
-        self._footprint_opts.setVisible(False)  # spatial is the default method
-        dg.addWidget(self._footprint_opts)
-
-        # A single button runs whichever method the combo selects.
+        # Spatial demand runs by itself once the forecast is done (it takes
+        # about a second); only a footprint database, which downloads the
+        # buildings first, has a button and a progress bar of its own.
         dist_btn_row = QHBoxLayout()
         self._btn_fetch_bld = QPushButton(
             tr("grid_builder.distribute_by_spatial_demand"))
@@ -4267,7 +1983,10 @@ class GridMappingDemandStep(QWidget):
         self._bld_progress = QProgressBar()
         self._bld_progress.setRange(0, 100)
         dist_btn_row.addWidget(self._bld_progress, 1)
-        dg.addLayout(dist_btn_row)
+        _fo.addLayout(dist_btn_row)
+
+        self._footprint_opts.setVisible(False)  # spatial is the default method
+        dg.addWidget(self._footprint_opts)
 
         self._lbl_bld_status = QLabel("")
         self._lbl_bld_status.setWordWrap(True)
@@ -4466,36 +2185,11 @@ class GridMappingDemandStep(QWidget):
 
         def _do_detect():
             try:
-                from esfex.visualization.workflows.country_detection import (
-                    detect_countries, sample_bbox,
-                )
-                pts = points or sample_bbox(bounds, n=8)
-                countries = detect_countries(pts)
-                if countries:
-                    self._ui_call.emit(
-                        lambda c=countries: _populate(c))
-                    return
-                # Offline lookup empty (e.g. an entirely offshore region) —
-                # fall back to Nominatim on the centroid, in English.
-                import requests
-                south, west, north, east = bounds
-                lat = (south + north) / 2.0
-                lon = (west + east) / 2.0
-                resp = requests.get(
-                    "https://nominatim.openstreetmap.org/reverse",
-                    params={"lat": lat, "lon": lon, "format": "json",
-                            "zoom": 3, "accept-language": "en"},
-                    headers={"User-Agent": "ESFEX-Grid/1.0"}, timeout=10,
-                )
-                addr = resp.json().get("address", {})
-                cc = addr.get("country_code", "").upper()
-                name = addr.get("country", cc)
-                from esfex.visualization.workflows.country_detection import (
-                    _iso2_to_iso3,
-                )
-                iso3 = _iso2_to_iso3(cc)
-                self._ui_call.emit(lambda c=[{"iso2": cc, "iso3": iso3,
-                                              "name": name}]: _populate(c))
+                from esfex.visualization.workflows.grid_demand import detect_country
+                countries = detect_country(bounds, points)
+                if not countries:
+                    raise RuntimeError("no country found")
+                self._ui_call.emit(lambda c=countries: _populate(c))
             except Exception as exc:
                 self._ui_call.emit(lambda e=exc: (
                     self._lbl_forecast_status.setText(
@@ -4512,7 +2206,7 @@ class GridMappingDemandStep(QWidget):
         if not country_data or not self._bounds:
             return None
         south, west, north, east = self._bounds
-        weather_year = min(self._spin_base_year.value() - 1, 2025)
+        weather_year = self._demand_settings().weather_year
         return (country_data.get("iso2", ""),
                 round((south + north) / 2.0, 4), round((west + east) / 2.0, 4),
                 weather_year)
@@ -4542,65 +2236,27 @@ class GridMappingDemandStep(QWidget):
             return
 
         iso2 = country_data.get("iso2", "")
-        iso3 = country_data.get("iso3", iso2)
         fetch_key = self._fetch_inputs_key()
 
         self._btn_fetch_forecast.setEnabled(False)
         self._forecast_progress.setValue(5)
         self._lbl_forecast_status.setText(tr("grid_builder.fetching_world_bank_data"))
 
+        # Read on the GUI thread, used by the fetch thread
+        weather_year = self._demand_settings().weather_year
+        bounds = self._bounds
+
         # Fetch WB + ERA5 in background
         import threading
 
         def _do_fetch():
             try:
-                import requests
+                from esfex.visualization.workflows.grid_demand import (
+                    fetch_era5_temperature,
+                    fetch_world_bank,
+                )
 
-                # ── World Bank ──
-                wb_indicators = {
-                    "gdp_per_capita": "NY.GDP.PCAP.CD",
-                    "population": "SP.POP.TOTL",
-                    "urbanization_pct": "SP.URB.TOTL.IN.ZS",
-                    "electricity_access": "EG.ELC.ACCS.ZS",
-                    "electric_consumption_kwh_capita": "EG.USE.ELEC.KH.PC",
-                }
-                import time as _time
-
-                headers = {"User-Agent": "ESFEX-Grid/1.0"}
-                wb = {}
-                for key, code in wb_indicators.items():
-                    url = (
-                        f"https://api.worldbank.org/v2/country/{iso2}"
-                        f"/indicator/{code}"
-                        f"?format=json&per_page=10&date=2015:2025"
-                    )
-                    # The World Bank API is often slow to respond; a single 15 s
-                    # attempt timed out routinely. Give it a longer budget and a
-                    # couple of retries with backoff before giving up.
-                    for attempt in range(3):
-                        try:
-                            resp = requests.get(url, headers=headers, timeout=30)
-                            payload = resp.json()
-                            if (isinstance(payload, list) and len(payload) >= 2
-                                    and payload[1]):
-                                for entry in payload[1]:
-                                    if entry.get("value") is not None:
-                                        wb[key] = entry["value"]
-                                        break
-                            break  # got a valid (possibly empty) response
-                        except Exception as exc:
-                            if attempt < 2:
-                                _time.sleep(2 * (attempt + 1))
-                                continue
-                            # Don't swallow silently: the UI later reads
-                            # wb.get(k, 0) and would render "GDP=$0" as if it
-                            # were real data.
-                            import logging
-                            logging.getLogger(__name__).warning(
-                                "WorldBank fetch failed for %s (indicator %s) "
-                                "after 3 attempts: %s", key, code, exc,
-                            )
-
+                wb = fetch_world_bank(iso2)
                 self._wb_data = wb
                 self._ui_call.emit(lambda wb=wb: (
                     self._forecast_progress.setValue(40),
@@ -4611,33 +2267,10 @@ class GridMappingDemandStep(QWidget):
                     ),
                 ))
 
-                # ── ERA5 via Open-Meteo ──
-                south, west, north, east = self._bounds
-                lat = (south + north) / 2.0
-                lon = (west + east) / 2.0
-                weather_year = self._spin_base_year.value() - 1
-                # Clamp to available ERA5 range
-                weather_year = min(weather_year, 2025)
-
-                url = (
-                    f"https://archive-api.open-meteo.com/v1/archive"
-                    f"?latitude={lat}&longitude={lon}"
-                    f"&start_date={weather_year}-01-01"
-                    f"&end_date={weather_year}-12-31"
-                    f"&hourly=temperature_2m&timezone=UTC"
-                )
-                resp = requests.get(url, timeout=30)
-                data = resp.json()
-                temp = data.get("hourly", {}).get("temperature_2m", [])
-
-                # Kept in UTC as fetched; the forecast puts it on each node's
-                # local time (meteo_from_utc_temperature).
-                self._era5_data = {
-                    "temperature_utc": temp,
-                    "lat": lat,
-                    "lon": lon,
-                    "year": weather_year,
-                }
+                # ERA5 via Open-Meteo, kept in UTC as fetched; the forecast
+                # puts it on each node's local time
+                self._era5_data = fetch_era5_temperature(bounds, weather_year)
+                temp = self._era5_data["temperature_utc"]
                 self._fetched_key = fetch_key
 
                 def _fetched(wb=wb, temp=temp, weather_year=weather_year):
@@ -4677,15 +2310,25 @@ class GridMappingDemandStep(QWidget):
         except Exception:
             logger.exception("Deferred GUI update failed")
 
+    def _demand_settings(self):
+        """The forecast settings on the step's controls."""
+        from esfex.visualization.workflows.grid_demand import DemandSettings
+        return DemandSettings(
+            base_year=self._spin_base_year.value(),
+            horizon=self._spin_horizon.value(),
+            national_gwh=self._spin_national_gwh.value(),
+            elasticity=self._spin_elasticity.value(),
+            efficiency=self._spin_efficiency.value(),
+            engine=self._combo_engine.currentData() or "auto",
+            ssp=self._combo_gdp_ssp.currentData() or "SSP2",
+        )
+
     def _run_forecast(self):
         """Run ML demand forecast using collected data."""
         from esfex.visualization.workflows.demand_estimation_analysis import (
-            DemandEstimationConfig,
             DemandProfileBuilder,
-            MacroData,
-            ProxyData,
-            meteo_from_utc_temperature,
         )
+        from esfex.visualization.workflows.grid_demand import forecast_inputs
 
         self._btn_fetch_forecast.setEnabled(False)
         self._forecast_progress.setValue(65)
@@ -4704,80 +2347,11 @@ class GridMappingDemandStep(QWidget):
             self._btn_fetch_forecast.setEnabled(True)
             return
 
-        country_data = self._combo_country.currentData() or {}
-        iso3 = country_data.get("iso3", "")
-        engine_key = self._combo_engine.currentData() or "auto"
-
-        # Build config
-        cfg = DemandEstimationConfig(
-            base_year=self._spin_base_year.value(),
-            simulation_years=self._spin_horizon.value(),
-            num_nodes=num_nodes,
-            national_demand_gwh=self._spin_national_gwh.value(),
-            demand_gdp_elasticity=self._spin_elasticity.value(),
-            efficiency_improvement=self._spin_efficiency.value(),
-            ml_engine=engine_key,
-            force_archetype=(engine_key == "archetype"),
-            # GDP trajectory follows the gridded SSP rasters (not a fixed rate).
-            ssp_scenario=self._combo_gdp_ssp.currentData() or "SSP2",
-        )
-
-        # Build proxy data from nodes. The drawn-area bounds give the density
-        # model the study region for the per-node area partition and the SSP
-        # GDP / population raster sampling.
-        proxy = ProxyData(
-            building_weights=[1.0 / num_nodes] * num_nodes,
-            population_weights=[1.0 / num_nodes] * num_nodes,
-            nightlight_weights=[1.0 / num_nodes] * num_nodes,
-            landuse_weights=[1.0 / num_nodes] * num_nodes,
-            node_residential_fraction=[0.40] * num_nodes,
-            node_commercial_fraction=[0.35] * num_nodes,
-            node_industrial_fraction=[0.25] * num_nodes,
-            node_lats=[n.centroid_lat for n in nodes],
-            node_lons=[n.centroid_lng for n in nodes],
-            node_names=[n.name for n in nodes],
-            bounds=self._bounds,
-            area_polygon=getattr(self, "_polygon", None) or [],
-        )
-
-        # Build macro data from WB fetch
-        wb = self._wb_data
-        macro = MacroData(
-            country_iso=iso3,
-            country_name=country_data.get("name", iso3),
-            gdp_per_capita=wb.get("gdp_per_capita", 5000.0),
-            population=wb.get("population", 1_000_000.0),
-            urbanization_pct=wb.get("urbanization_pct", 50.0),
-            electricity_access_pct=wb.get("electricity_access", 95.0),
-            electric_consumption_kwh_capita=wb.get(
-                "electric_consumption_kwh_capita", 2000.0
-            ),
-        )
-
-        # Wire the per-year SSP growth rates into the macro so the demand
-        # trajectory is non-linear. Without these the density engine sees a
-        # FLAT population, and — if it falls back to the shape-ML engine —
-        # ``_compute_annual_trajectory`` uses the constant scalar GDP rate,
-        # producing an almost-linear curve. The standalone demand wizard
-        # already wires these; the grid-mapping step was missing them.
-        ssp_key = self._combo_gdp_ssp.currentData() or "SSP2"
-        try:
-            from esfex.models.demand_projection import _ssp_growth_rates
-            macro.gdp_growth_by_year = _ssp_growth_rates(ssp_key, "gdp")
-            macro.pop_growth_by_year = _ssp_growth_rates(ssp_key, "pop")
-        except Exception as exc:  # bundled multipliers should always resolve
-            logger.warning("SSP growth-rate wiring failed (%s); "
-                           "trajectory falls back to scalar rates.", exc)
-
-        # Build meteo data from the ERA5 fetch (UTC), on each node's local
-        # civil time: the demand models' hours are local.
-        era5 = self._era5_data
-        meteo = meteo_from_utc_temperature(
-            era5.get("temperature_utc", []),
-            era5.get("year", 2024),
-            era5.get("lat", 0.0), era5.get("lon", 0.0),
-            proxy.node_lats, proxy.node_lons,
-        )
+        cfg, proxy, macro, meteo = forecast_inputs(
+            state, nodes, self._bounds, getattr(self, "_polygon", None) or [],
+            self._combo_country.currentData() or {}, self._wb_data,
+            self._era5_data, self._demand_settings(),
+            single_node=self._target_node is not None)
 
         # Run in thread
         import threading
@@ -4861,9 +2435,12 @@ class GridMappingDemandStep(QWidget):
         self._refresh_validation()
 
         # Enable bus distribution for the selected method now that a forecast
-        # exists (spatial becomes runnable; a footprint proxy already was).
+        # exists (spatial becomes runnable; a footprint proxy already was), and
+        # split by spatial demand right away: the user only reviews and applies.
         self._update_distribute_enabled()
         self._btn_apply.setEnabled(True)
+        if self._combo_bld_source.currentData() == "spatial":
+            self._distribute_by_spatial_demand()
 
     @staticmethod
     def _system_total_text(result) -> str:
@@ -4879,20 +2456,15 @@ class GridMappingDemandStep(QWidget):
         """What the forecast lacks for want of data, else '': the density
         model (no spatial cells, a trend instead of the model's pattern) or
         population / GDP rasters that could not be downloaded."""
-        if result is None:
+        from esfex.visualization.workflows.grid_demand import density_model_missing
+        missing = density_model_missing(result)
+        if missing is None:
             return ""
-        warnings = [str(w) for w in getattr(result, "warnings", []) or []]
-        if not getattr(result, "cell_annual_mwh", None) and any(
-                w.startswith("Density model not found") for w in warnings):
-            from esfex.paths import BUNDLED_MODELS_DIR
+        kind, what = missing
+        if kind == "model":
             return tr("grid_builder.forecast_without_density_model",
-                      source=getattr(result, "demand_source", "?"),
-                      path=str(BUNDLED_MODELS_DIR))
-        failed = [w.split(": ", 1)[1] for w in warnings
-                  if w.startswith("Data download failed: ")]
-        if failed:
-            return tr("grid_builder.forecast_data_download_failed", files=failed[0])
-        return ""
+                      source=getattr(result, "demand_source", "?"), path=what)
+        return tr("grid_builder.forecast_data_download_failed", files=what)
 
     def _on_view_demand(self):
         """Open the demand visualizer with every forecasted node's series."""
@@ -5112,22 +2684,10 @@ class GridMappingDemandStep(QWidget):
 
     @staticmethod
     def _distribution_buses(state, node_index):
-        """Busbars eligible to receive a demand split for one node.
-
-        Normally the node's ``load``/``mixed`` buses. But a faithful HV import
-        leaves every busbar as ``connection``, and ``repair_bus_roles_and_demand``
-        then promotes just ONE bus per node to ``load`` — which makes a genuinely
-        multi-busbar node look single-bus and silently blocks distribution
-        (``0 multi-bus nodes``). So when there are fewer than two load/mixed
-        buses, fall back to ALL of the node's busbars; the split then promotes
-        whichever receive demand to ``load`` on apply (see ``_apply_all``).
-        """
-        lm = [b for b in state.buses.values()
-              if b.parent_node == node_index and b.role in ("load", "mixed")]
-        if len(lm) >= 2:
-            return lm
-        allb = [b for b in state.buses.values() if b.parent_node == node_index]
-        return allb if len(allb) >= 2 else lm
+        """Busbars eligible to receive a demand split for one node
+        (``grid_demand.distribution_buses``)."""
+        from esfex.visualization.workflows.grid_demand import distribution_buses
+        return distribution_buses(state, node_index)
 
     def _detect_eligible_nodes(self):
         """Find all nodes with >= 2 busbars to split demand across.
@@ -5187,6 +2747,8 @@ class GridMappingDemandStep(QWidget):
             return
         self._footprint_opts.setVisible(data != "spatial")
         self._update_distribute_enabled()
+        if data == "spatial" and self._forecast_result is not None:
+            self._distribute_by_spatial_demand()
 
     def _on_distribute(self):
         """Run the distribution method selected in the combo."""
@@ -5394,23 +2956,13 @@ class GridMappingDemandStep(QWidget):
 
     def _distribute_by_spatial_demand(self):
         """Distribute each node's demand among its buses using the density
-        model's per-cell spatial demand, solved as a *capacitated transport*
-        problem rather than a nearest/Voronoi assignment.
-
-        A substation does not only carry the demand of its own cell: it serves a
-        distribution territory whose size is bounded by its capacity. So per node
-        we solve a min-cost flow — cells (sources, weighted by their forecast
-        demand) → load buses (sinks, capacity = transformer MVA, with a
-        voltage-scaled fallback) — minimising total feeder distance subject to
-        every cell being served and no bus exceeding its capacity. Demand spills
-        to the next substation once the nearest one saturates, which a hard
-        Voronoi split cannot represent. Produces the same ``self._assignments``
-        the Apply step consumes."""
-        import numpy as np, math
-        from esfex.models.demand_density_ml import allocate_demand_capacitated
+        model's spatial demand: each part of a cell goes to the nearest
+        delivery bus of its node (``grid_demand.spatial_assignments``), the
+        rule the forecast gave the node its demand by. Produces the same
+        ``self._assignments`` the Apply step consumes."""
+        from esfex.visualization.workflows.grid_demand import spatial_assignments
         res = getattr(self, "_forecast_result", None)
-        cells = getattr(res, "cell_annual_mwh", None) if res is not None else None
-        if not cells:
+        if res is None or not getattr(res, "cell_annual_mwh", None):
             self._lbl_bld_status.setText(
                 GridMappingDemandStep._density_model_missing_text(res)
                 or tr("grid_builder.run_the_demand_forecast_auto_xgboost"))
@@ -5420,92 +2972,7 @@ class GridMappingDemandStep(QWidget):
         if not nodes:
             self._lbl_bld_status.setText(tr("grid_builder.no_nodes_in_the_active_system"))
             return
-
-        clat = np.asarray(res.cell_lats, dtype=float)
-        clon = np.asarray(res.cell_lons, dtype=float)
-        cann = np.asarray(res.cell_annual_mwh, dtype=float)
-        # A degraded forecast (e.g. CMIP6 rate-limited during the run) can leave
-        # NaN/negative per-cell demand; scrub it so the transport solve and the
-        # resulting bus fractions stay finite instead of failing the split.
-        cann[~np.isfinite(cann) | (cann < 0)] = 0.0
-
-        # Assign each cell to its nearest node (projected) — preserves the
-        # density model's validated per-node totals; the transport only splits
-        # within a node.
-        nlat = np.array([nd.centroid_lat for nd in nodes], dtype=float)
-        nlon = np.array([nd.centroid_lng for nd in nodes], dtype=float)
-        mlng0 = 111.320 * math.cos(math.radians(float(np.mean(clat))))
-        cx = clon * mlng0; cy = clat * 110.540
-        nx = nlon * mlng0; ny = nlat * 110.540
-        cell_node = np.array([
-            int(np.argmin((nx - cx[i]) ** 2 + (ny - cy[i]) ** 2))
-            for i in range(len(clat))
-        ])
-
-        # Per-bus capacity: sum of MVA of transformers touching the bus, with a
-        # voltage-kV fallback scaled into the MVA range (so a node mixing
-        # MVA-rated and fallback buses stays consistent).
-        mva: dict[str, float] = {}
-        for trafo in state.transformers:
-            m = float(getattr(trafo, "rated_power_mva", 0.0) or 0.0)
-            for bid in (trafo.from_bus, trafo.to_bus):
-                if bid:
-                    mva[bid] = mva.get(bid, 0.0) + m
-        load_buses_all = [b for b in state.buses.values()
-                          if b.role in ("load", "mixed")]
-        have = [b for b in load_buses_all if mva.get(b.bus_id, 0.0) > 0]
-        if have:
-            mean_v = float(np.mean([max(float(b.voltage_kv), 1.0) for b in have]))
-            sc = (sum(mva[b.bus_id] for b in have) / len(have)) / max(mean_v, 1.0)
-        else:
-            sc = 1.0
-
-        def cap_of(b):
-            m = mva.get(b.bus_id, 0.0)
-            return m if m > 0 else max(float(b.voltage_kv), 1.0) * sc
-
-        self._assignments = []
-        n_nodes = 0       # multi-bus nodes split by capacitated transport
-        n_single = 0      # single-bus nodes (all demand on the sole load bus)
-        for ni, nd in enumerate(nodes):
-            bs = self._distribution_buses(state, nd.index)
-            if not bs:
-                continue
-            sel = np.where(cell_node == ni)[0]
-            if len(bs) < 2:
-                # Single-busbar node — the norm after the PyPSA-style node-mesh
-                # reduction (one bus per node). There is nothing to split, but we
-                # STILL emit a 1.0 assignment: skipping it left ``_assignments``
-                # empty on a fully-reduced grid, which disabled the Apply button
-                # and thereby dropped ALL per-node forecast demand (the node
-                # demand CSVs are only written from ``_apply_all``).
-                b = bs[0]
-                node_mwh = float(np.sum(cann[sel])) if sel.size else 0.0
-                self._assignments.append({
-                    "node_name": nd.name, "bus_id": b.bus_id, "bus_name": b.name,
-                    "building_count": int(round(node_mwh)),
-                    "old_fraction": b.demand_fraction, "new_fraction": 1.0,
-                })
-                n_single += 1
-                continue
-            n_nodes += 1
-            if sel.size:
-                served = allocate_demand_capacitated(
-                    clat[sel], clon[sel], cann[sel],
-                    [b.latitude for b in bs], [b.longitude for b in bs],
-                    [cap_of(b) for b in bs])
-                tot = float(np.sum(served))
-            else:
-                served = None
-                tot = 0.0
-            for j, b in enumerate(bs):
-                d = float(served[j]) if served is not None else 0.0
-                new_frac = (d / tot) if tot > 0 else (1.0 / len(bs))
-                self._assignments.append({
-                    "node_name": nd.name, "bus_id": b.bus_id, "bus_name": b.name,
-                    "building_count": int(round(d)),   # MWh/yr served by the bus
-                    "old_fraction": b.demand_fraction, "new_fraction": new_frac,
-                })
+        self._assignments, n_nodes, n_single = spatial_assignments(state, nodes, res)
 
         self._render_assignments_table()
         self._progress.setValue(100)
@@ -5538,20 +3005,20 @@ class GridMappingDemandStep(QWidget):
         # and the runner finds the files.
         job = None
         if self._forecast_result is not None:
-            # Output dir: alongside the loaded YAML if known (same convention as
-            # availability profiles), else the working directory.
-            cfg_path = getattr(self.window(), "_config_path", None)
-            out_dir = (Path(cfg_path).parent if cfg_path else Path.cwd()) / "demand"
+            # Output dir: the project's folder if it has one (same convention
+            # as the availability profiles), else the working directory.
+            from esfex.visualization.workflows._wizard_utils import (
+                project_data_dir,
+            )
+            data_dir = project_data_dir(self)
+            out_dir = (Path(data_dir) if data_dir else Path.cwd()) / "demand"
             # The forecast is in local time: save it on the model clock (the
             # one the weather availability already used, else the standard
             # time of the zone with most forecast demand) and record it.
-            from esfex.utils.model_clock import resolve_for_nodes
+            from esfex.visualization.workflows.grid_demand import demand_model_clock
             nodes = self._nodes_in_scope()
-            g = self._model.global_settings
-            clock = resolve_for_nodes(
-                g.model_clock, nodes,
-                weights=list(getattr(self._forecast_result, "annual_gwh", []) or []))
-            g.model_clock = clock.zone
+            clock = demand_model_clock(self._model.global_settings, nodes,
+                                       self._forecast_result)
             job = (nodes, self._forecast_result, out_dir, clock)
 
         cancel = threading.Event()
@@ -5562,6 +3029,9 @@ class GridMappingDemandStep(QWidget):
             return
 
         nodes, result, out_dir, clock = job
+        # The file names carry the system: every system of the project
+        # writes to the same folder.
+        system = getattr(self._model.state, "name", "") or ""
 
         def _progress(done, total):
             self._ui_call.emit(lambda d=done, t=total: (
@@ -5574,7 +3044,8 @@ class GridMappingDemandStep(QWidget):
             try:
                 demands = forecast_node_demands(
                     nodes, result, out_dir, model_clock=clock,
-                    progress=_progress, cancelled=cancel.is_set)
+                    progress=_progress, cancelled=cancel.is_set,
+                    system=system)
             except Exception as exc:
                 logger.exception("Applying the demand forecast failed")
                 self._ui_call.emit(lambda e=exc: self._fail_apply(e, cancel))
@@ -5621,42 +3092,9 @@ class GridMappingDemandStep(QWidget):
         if cancel is not self._apply_cancel or cancel.is_set():
             return
         self._apply_cancel = None
-        state = self._model.state
-        for i, demand in demands:
-            nodes[i].demand = demand
-        applied_demand = len(demands)
-
-        # Apply bus fractions, in one batch (one undo step, no per-bus redraw).
-        skipped_connection = 0
-        fractions: dict[str, float] = {}
-        roles: dict[str, str] = {}
-        for a in self._assignments:
-            bus_id = a["bus_id"]
-            new_frac = a["new_fraction"]
-            target_bus = state.buses.get(bus_id)
-            if target_bus is not None and target_bus.role == "connection":
-                if new_frac and new_frac > 0:
-                    # The user deliberately distributed demand to this busbar
-                    # (spatial/footprint split across an HV node's busbars, which
-                    # role-repair leaves as 'connection'). Promote it to 'load'
-                    # so the model honours the demand rather than dropping it.
-                    roles[bus_id] = "load"
-                else:
-                    # Zero-share busbar: keep it demand-free.
-                    skipped_connection += 1
-                    continue
-            fractions[bus_id] = new_frac
-        applied_fracs = (self._model.set_demand_fractions(fractions, roles)
-                         if fractions else 0)
-        if skipped_connection:
-            # Expected, not an error: HV connection busbars (grid junctions) get
-            # a zero demand share, so they stay demand-free. Node demand is fully
-            # conserved on the load busbars + the per-node demand CSVs.
-            logging.getLogger(__name__).info(
-                "Demand allocation: %d HV connection busbar(s) left demand-free "
-                "(as expected — junctions carry no load).",
-                skipped_connection,
-            )
+        from esfex.visualization.workflows.grid_demand import store_demand
+        applied_demand, applied_fracs = store_demand(
+            self._model, nodes or [], demands, self._assignments)
 
         self._set_applying(False)
         self._btn_apply.setEnabled(False)

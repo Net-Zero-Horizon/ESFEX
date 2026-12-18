@@ -72,6 +72,35 @@ def select_value(combo: QComboBox, value: Any) -> bool:
     return idx >= 0
 
 
+# A unit's life extension (None = the system's setting) and its combo value
+LIFE_EXTENSION_KEYS = {None: "system", True: "on", False: "off"}
+LIFE_EXTENSION_VALUES = {key: value for value, key in LIFE_EXTENSION_KEYS.items()}
+
+
+def life_extension_combo(tooltip: str) -> QComboBox:
+    """Combo for a unit's life extension: as the system, yes or no."""
+    combo = QComboBox()
+    add_choices(combo, [(key, tr(f"life_extension.{key}"))
+                        for key in LIFE_EXTENSION_KEYS.values()])
+    combo.setToolTip(tooltip)
+    return combo
+
+
+def load_life_extension(combo: QComboBox, instances: Sequence) -> None:
+    """Show the instances' common life-extension setting, or the mixed state."""
+    value = collect_attr(instances, "life_extension")
+    set_widget_value(combo, value if is_mixed(value) else LIFE_EXTENSION_KEYS[value])
+
+
+def store_life_extension(combo: QComboBox, instances: Sequence) -> None:
+    """Write the combo's setting to the instances unless it shows mixed values."""
+    if widget_is_mixed(combo):
+        return
+    value = LIFE_EXTENSION_VALUES[combo.currentData()]
+    for inst in instances:
+        inst.life_extension = value
+
+
 # ── Widget setters ────────────────────────────────────────────────
 
 

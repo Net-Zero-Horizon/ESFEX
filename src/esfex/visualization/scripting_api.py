@@ -7,7 +7,8 @@ write scripts like::
 
     cfg = esfex.load_config("my_system.yaml")
     results = esfex.run(cfg, output_dir="results/")
-    esfex.plot.generation_mix(results, 2025)
+    hourly = esfex.load_results(results[0].results_file)
+    esfex.plot.generation_mix(hourly, 2025)
 """
 
 from __future__ import annotations
@@ -283,6 +284,9 @@ class _WorkflowsNamespace:
                               assumptions=None):
         """Monte Carlo financial risk analysis.
 
+        ``n_simulations`` is the number of samples (``run_monte_carlo``'s
+        ``n_samples``).
+
         Returns
         -------
         MonteCarloResult
@@ -293,7 +297,7 @@ class _WorkflowsNamespace:
         )
         return run_monte_carlo(
             h5_path, assumptions or FinancialAssumptions(),
-            n_simulations=n_simulations, seed=seed,
+            n_samples=n_simulations, seed=seed,
         )
 
     # ── Hazard Assessment ─────────────────────────────────────
@@ -470,29 +474,42 @@ class _WorkflowsNamespace:
     # ── OTEC ──────────────────────────────────────────────────
 
     @staticmethod
-    def otec_capacity_factors(t_warm, t_cold, gross_power_kw=10000.0):
+    def otec_capacity_factors(t_warm, t_cold, cf_nominal=0.914,
+                              delta_t_design=None):
         """Compute daily OTEC capacity factors from temperature profiles.
+
+        The capacity factor scales with the day's warm-cold temperature
+        difference relative to the design one (``compute_daily_cf``).
 
         Parameters
         ----------
         t_warm, t_cold : array
             Daily warm/cold water temperatures (°C).
-        gross_power_kw : float
-            Gross plant power.
+        cf_nominal : float
+            Capacity factor at the design temperature difference (default
+            0.914, the availability generator's).
+        delta_t_design : float, optional
+            Design temperature difference (°C). None: the median of the
+            series' daily differences, as the availability generator
+            takes it.
 
         Returns
         -------
         np.ndarray
-            Daily capacity factors (0-1).
+            Daily capacity factors, between 0 and 1.2 × ``cf_nominal``.
         """
         from esfex.models.otec_models import DailyOTECData, compute_daily_cf
         import numpy as np
+        t_warm = np.asarray(t_warm, dtype=float)
+        t_cold = np.asarray(t_cold, dtype=float)
+        if delta_t_design is None:
+            delta_t_design = float(np.nanmedian(t_warm - t_cold))
         data = DailyOTECData(
             timestamps=[f"day_{i}" for i in range(len(t_warm))],
-            t_warm=np.asarray(t_warm),
-            t_cold=np.asarray(t_cold),
+            t_warm=t_warm,
+            t_cold=t_cold,
         )
-        return compute_daily_cf(data, gross_power_kw)
+        return compute_daily_cf(data, cf_nominal, delta_t_design)
 
     # ── TSAM (Time Series Aggregation) ────────────────────────
 
@@ -857,6 +874,7 @@ class ESFEXAPI:
         output_dir: Union[str, Path] = "results",
         years: int | None = None,
         start_year: int | None = None,
+        keep_arrays: bool = False,
     ):
         """Run a full ESFEX simulation (master + operational dispatch).
 
@@ -871,11 +889,20 @@ class ESFEXAPI:
         start_year : int, optional
             Label of the first simulated year (default: the year of
             ``date_start``).
+        keep_arrays : bool
+            Keep every year's hourly results (``gen_output``, ``prices``,
+            ...) in the returned objects. Default: they are dropped once
+            the year is written to the results file, so memory does not
+            grow with the years, and are read from it
+            (``esfex.load_results``).
 
         Returns
         -------
         list[YearResults]
-            One result object per simulated year.
+            One result object per simulated year: its totals and decisions
+            (``objective``, ``re_penetration``, ``emissions``,
+            ``load_shed``, ``investments``, ``cost_breakdown``, ...) and
+            ``results_file``, the HDF5 file that holds its hourly results.
 
         Raises
         ------
@@ -889,6 +916,7 @@ class ESFEXAPI:
         >>> results = esfex.run(cfg, "output/", years=5)
         >>> for yr in results:
         ...     print(f"{yr.year}: obj={yr.objective:.0f}, RE={yr.re_penetration:.1%}")
+        >>> hourly = esfex.load_results(results[0].results_file, years=[results[0].year])
         """
         from esfex.config.loader import load_config
         from esfex.runner import Orchestrator
@@ -902,7 +930,7 @@ class ESFEXAPI:
         orch = Orchestrator(
             config, output_dir=Path(output_dir), config_path=config_path,
         )
-        return orch.run(years=years, start_year=start_year)
+        return orch.run(years=years, start_year=start_year, keep_arrays=keep_arrays)
 
     # ── Individual solvers ────────────────────────────────────
 
@@ -955,8 +983,10 @@ class ESFEXAPI:
         dict
             ``investments`` and ``retirements`` ({year: {key: value}}, keys
             as in the HDF5 ``investment_*`` / ``retirement_*`` attributes),
-            ``cumulative_capacities`` ({year: {...}}) and ``re_targets``
-            ({year: fraction}).
+            ``cumulative_capacities`` ({year: {...}}), ``re_targets``
+            ({year: fraction}) and ``operation``, the master's operation on
+            the days it models (``esfex.io.master_operation``; empty under
+            Benders and MGA).
 
         Example
         -------
@@ -1031,7 +1061,9 @@ class ESFEXAPI:
         orch = Orchestrator(config, output_dir=Path(output_dir), config_path=config_path)
         # The horizon starts at the data's first year, so year Y keeps its
         # own data block and outage base year; only Y is dispatched.
-        results = orch.run(years=year - first_year + 1, dispatch_years=[year])
+        # One year: its hourly results are what the caller asked for
+        results = orch.run(years=year - first_year + 1, dispatch_years=[year],
+                           keep_arrays=True)
         if not results:
             raise RuntimeError(
                 f"Dispatch failed; see the log in {Path(output_dir) / 'logs'}")

@@ -5,7 +5,7 @@ Hourly demand forecast per node and spatial distribution of each node's demand a
 - **Grid Builder, Step 3 "Demand"** (see [Grid Builder](grid-auto-mapping.md)): works on every node of the active system.
 - **Node attributes panel > Forecast**: opens the same panel in a dialog ("Demand forecast — *node*") scoped to that one node. The study region is the bounding box of the node's load buses (padded to at least about 0.3°), or a 0.5° box around the node centroid if it has no buses. The Bus Distribution section is shown only if the node has at least two load buses.
 
-The panel has four sections: Demand Forecast, Forecast Results, Validate against observed demand (optional) and Bus Distribution. **Apply Demand & Fractions** writes the forecast to the nodes and the fractions to the buses; no other elements are created or removed.
+The panel has four sections: Demand Forecast, Forecast Results, Validate against observed demand (optional) and Bus Distribution. **Apply** writes the forecast to the nodes and the fractions to the buses; no other elements are created or removed.
 
 
 ---
@@ -24,10 +24,10 @@ The panel has four sections: Demand Forecast, Forecast Results, Validate against
 | Elasticity | 0.80 | Demand-GDP elasticity (0 -- 2). |
 | Efficiency | 0.005 /yr | Annual efficiency improvement (0 -- 0.05). |
 
-Click **Fetch and Forecast**. The button:
+Click **Forecast**. The button:
 
 1. Fetches World Bank indicators (GDP per capita, population, urbanization, electricity access, electricity consumption per capita) and the hourly temperature of the year before the base year at the domain centre (ERA5, from the Open-Meteo archive). The fetch is skipped when data for the same country, domain and weather year is already loaded, so changing forecast parameters and running again does not hit the network.
-2. Runs the forecast on a background thread. The XGBoost engine predicts hourly demand density (MW per km² of land) in every 0.25° cell from the cell's population and GDP density, its long-run climate and how electricity is used there, the hour's temperature and the calendar, multiplies it by the cell's land in the domain, and sums the cells of each node, so each node gets its own spatially resolved profile. Every cell that overlaps the domain is used, not only those whose centre is inside it: a cell the domain boundary crosses counts with the share of its land inside the domain, so a coastal cell centred at sea still counts its land whole, and a cell on a land border is split between the countries on either side. The model and how its inputs are built are described in [Demand Density Model](../contributing/demand-density-model.md).
+2. Runs the forecast on a background thread. The XGBoost engine predicts hourly demand density (MW per km² of land) in every 0.25° cell from the cell's population and GDP density, its long-run climate and how electricity is used there, the hour's temperature and the calendar, multiplies it by the cell's land in the domain, and adds to each node its share of every cell, so each node gets its own spatially resolved profile. A cell is about 27 km wide, often more than the distance between two nodes, so a cell is shared: it is cut into its 30-arc-second population pixels (GPW v4, about 1 km), each pixel goes to the nearest point where the network delivers demand, and a node takes the fraction of the cell's people that fall to its delivery points (pixels outside the domain do not count; a cell with no population raster is shared by area). A delivery point is a delivery bus of a node: a bus at the lowest voltage level of the node's substations (see step 4). PyPSA-Eur and PyPSA-Earth give each substation the area nearer to it than to any other and each node the areas of its substations, and so does this split. A network reduced to one bus per node keeps, for each node, the delivery points of the substations it absorbed (see [Delivery points](#delivery-points)). A node that has no bus has no delivery point and takes no share, because its demand could not be served: its people go to the nearest substation, whichever node it is in. Before a network is built, and in a single-node forecast, each node's centre is its delivery point. Earlier versions gave each pixel to the nearest node centre, so a node took people a substation of another node was nearer to; and before that each cell went whole to the node nearest to its centre, which left the other nodes of the cell with no demand at all. Every cell that overlaps the domain is used, not only those whose centre is inside it: a cell the domain boundary crosses counts with the share of its land inside the domain, so a coastal cell centred at sea still counts its land whole, and a cell on a land border is split between the countries on either side. The model and how its inputs are built are described in [Demand Density Model](../contributing/demand-density-model.md).
 
 The XGBoost engine computes on UTC hours, the clock its training data were on: the hour of the day and the month are UTC, the weekday and holidays are those of the local date, and local solar time comes from the longitude. The temperature that goes with an hour is that instant's (ERA5 comes in UTC). Each node's result is then put on the node's local civil time (its time zone from its coordinates, with daylight saving time). The Archetype engine, and the simpler model the XGBoost engine falls back to without its density model, work in local civil time directly, with ERA5 put on each node's local time. 29 February is dropped from a leap weather year, and the calendar follows the real date of each hour. The forecast's hours are therefore each node's local civil time, whatever the engine; the saved demand is then put on the case's [model clock](../user-guide/configuration.md#model-clock).
 
@@ -49,7 +49,7 @@ A table with one row per node: **Node**, **Peak (MW)**, **Annual (GWh)** and **L
 
 Compare the forecast with your own measured demand:
 
-1. Select a node and click **Load observed CSV…**. The file (CSV or Excel, no header) holds one hourly series in its first column.
+1. Select a node and click **Load CSV…**. The file (CSV or Excel, no header) holds one hourly series in its first column.
 2. The metrics table compares the series with the base-year forecast of that node: **MAPE %**, **RMSE (MW)**, **Peak err %**, **Energy err %** and **Corr** (correlation).
 3. **Overlay** plots the observed series on the forecast chart.
 4. **Apply month×hour correction** scales the forecast so that the base year matches the observation in each (month, hour) bin. The same factors are applied to every year, so the growth trajectory is kept. Unchecking it restores the raw forecast.
@@ -59,17 +59,19 @@ Compare the forecast with your own measured demand:
 
 ### 4. Bus Distribution
 
-Splits each node's demand among its buses by setting each bus's `demand_fraction`. Only nodes with two or more buses need a split. The eligible buses are the node's `load`/`mixed` buses; if a node has fewer than two of those, all of its buses are used.
+Splits each node's demand among its buses by setting each bus's `demand_fraction`. Only nodes with two or more buses need a split. The eligible buses are the node's `load`/`mixed` buses; if a node has fewer than two of those, all of its buses are used. Of these, only the node's delivery level takes demand: the lowest voltage of the node's substations, among the buses that carry lines or host no generation (a generator terminal behind its step-up transformer is not a delivery point) and end a transformer. A node without a transformer delivers at the lowest voltage of those buses. A 230 kV line that only crosses the node, the node's transmission yard, or a distribution line that ends in the node away from its substation (one feeder, not the node's supply) gets a share of 0, and so do the node's other buses.
 
-Select the method in the **Method** combo and click **Distribute demand**:
+Select the method in the **Method** combo. **Spatial demand** splits by itself as soon as the forecast finishes (and again when you switch back to it); a footprint database has its own **Distribute demand** button and progress bar, under its options, because it downloads the buildings first. Review the shares in the table, then **Apply**:
 
 **Spatial demand (default)**
 
 Uses the forecast's own per-cell demand, so it needs a completed forecast.
 
-1. Each forecast cell (clipped to the study domain) is assigned to its nearest node, which keeps the per-node totals of the forecast.
-2. Within a node with several buses, the cells' annual demand is allocated to the buses by a capacitated minimum-cost transport problem: minimize the total cell-to-bus distance, serve every cell, and keep each bus below its capacity. A bus's capacity is the sum of the MVA ratings of its transformers; buses without transformers get a capacity proportional to their voltage. Demand spills to the next bus once the nearest one is full.
+1. The forecast hands over the demand of the part of each cell that each delivery point takes, placed at the centre of that part's population; each part stays with its node, which keeps the per-node totals of the forecast.
+2. Within a node with several substations, each part goes to the nearest delivery bus of the node (its buses at the lowest voltage level of its substations): a substation takes the demand of the places nearest to it, as the forecast gave the node its demand. Buses at one position, the two sides of a converter in a reduced node, share what the position takes as they shared the node's demand before. Earlier versions solved a capacitated transport problem instead, which let a substation with large transformers take demand from farther away; neither PyPSA-Eur nor PyPSA-Earth limits a substation's area by its capacity.
 3. Single-bus nodes, which is every node after a level-2+ simplification in the Grid Builder, get fraction 1.0.
+
+<a id="delivery-points"></a>**Delivery points of a reduced network.** A level-2 simplification in the Grid Builder leaves one bus per node and voltage level, so the substations a node had are no longer in the network. When it reduces a node, the Grid Builder keeps the positions of the delivery buses of the node's substations as the node's delivery points; they are saved with the project (`_gui_layout.delivery_points` of the system, a list of `[lat, lng]` per node index) and a new build replaces them. The forecast uses them to give each place to the nearest substation as it stood before the reduction. A node that was never reduced has none and its present substations count.
 
 **Building footprint proxy**
 
@@ -116,9 +118,9 @@ Weights are relative: scaling all of them by the same factor does not change the
 
 The results table lists **Node**, **Bus**, **Buildings** (building count for the footprint method, MWh/yr served for spatial demand), **Old Fraction** and **New Fraction**.
 
-**Apply Demand & Fractions**:
+**Apply**:
 
-- writes each node's forecast hourly series (all forecast years) to `demand_<node>.csv` under `<config_dir>/demand/` (or `./demand/` when no configuration file is loaded) and attaches it to the node, so it is exported as the system's demand path. The forecast is in each node's local civil time; the files are converted to the [model clock](../user-guide/configuration.md#model-clock), from each node's own time zone with its daylight saving time. When the clock is still `auto`, it becomes the standard time of the zone with the most forecast demand and is recorded in the project's global settings; the chart under **View Demand…** shows the forecast in local time;
+- writes each node's forecast hourly series (all forecast years) to `demand_<system>_<node>.csv` under the project's `demand/` folder (the folder the project was loaded from; `./demand/` when the project has no file yet) and attaches it to the node, so it is exported as the system's demand path. The file name carries the system because the systems of a project share the folder: without it, two systems with a node of the same name (`Node 18`) wrote the same file and both kept the demand of the one forecast last. Earlier versions also wrote to the directory the Studio was started from, whatever project was open. The forecast is in each node's local civil time; the files are converted to the [model clock](../user-guide/configuration.md#model-clock), from each node's own time zone with its daylight saving time. When the clock is still `auto`, it becomes the standard time of the zone with the most forecast demand and is recorded in the project's global settings; the chart under **View Demand…** shows the forecast in local time;
 - sets each bus's `demand_fraction`. A bus with role `connection` that receives a non-zero share is promoted to `load`; a `connection` bus with a zero share is left unchanged.
 
 Writing the files takes a while on a large case (about 45 s for 136 nodes and 25 forecast years). It runs in the background: the bar beside the button shows the nodes written, and the window stays responsive. Back and Close wait until it ends; Cancel stops it, and nothing is applied. Earlier versions wrote the files on the interface thread, which froze the window with no progress shown.
@@ -166,4 +168,4 @@ custom_rules = [
 classified_custom = classify_buildings(buildings, custom_rules, fallback_weight_per_m2=0.02)
 ```
 
-The capacitated allocation used by the spatial method is `esfex.models.demand_density_ml.allocate_demand_capacitated(cell_lats, cell_lons, cell_demand, bus_lats, bus_lons, bus_cap)`, which returns the demand served by each bus.
+The split of the cells among delivery points is `esfex.models.demand_density_ml.split_cells_among_anchors(cell_lats, cell_lons, anchor_lats, anchor_lons, anchor_nodes, n_nodes)`, which returns the share of each cell that each point takes and the centre of that share's people. The delivery points of a network come from `esfex.visualization.workflows.grid_mapping_quality.demand_anchors(state)`.

@@ -26,7 +26,7 @@ def _jl_result(**extra):
         cumulative_bat_power=empty, cumulative_tech_capacity=empty,
         cumulative_bat_tech_power=empty, cumulative_bat_tech_capacity=empty,
         status="OPTIMAL", objective=0.0, solve_time=0.0,
-        total_investment_by_year=[3.0, 0.0],
+        total_investment_by_year=[3.0e6, 0.0],
         total_operational_cost_by_year=[0.0, 0.0],
         re_penetration_by_system={}, **extra)
 
@@ -40,8 +40,8 @@ def _adapter():
 
 
 def test_annuities_reach_the_result_in_dollars():
-    # M$ in Julia, $ in Python: 3 M$ built in 2025, 0.2 M$ a year of annuity
-    out = _adapter()._convert_single_result(_jl_result(annuity_cost_by_year=[0.2, 0.2]))
+    # $ in Julia and in Python: 3 M$ built in 2025, 0.2 M$ a year of annuity
+    out = _adapter()._convert_single_result(_jl_result(annuity_cost_by_year=[2.0e5, 2.0e5]))
     assert np.allclose(out["total_investment_by_year"], [3.0e6, 0.0])
     assert np.allclose(out["annuity_cost_by_year"], [2.0e5, 2.0e5])
 

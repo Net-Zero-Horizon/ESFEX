@@ -41,7 +41,8 @@ def _peaker_mwh(tmp_path, flexible):
     cfg = _make_esfex_config(
         sysc, simulation_mode="economic_dispatch",
         temporal=TemporalConfig(resolution_hours=6, rolling_horizon_hours=720, overlap_hours=0))
-    res = Orchestrator(cfg, output_dir=tmp_path / f"out_{flexible}").run(years=1)[0]
+    res = Orchestrator(cfg, output_dir=tmp_path / f"out_{flexible}").run(
+        years=1, keep_arrays=True)[0]
     return float(np.sum(res.gen_output[1])) * 6, float(np.sum(res.gen_output)) * 6
 
 

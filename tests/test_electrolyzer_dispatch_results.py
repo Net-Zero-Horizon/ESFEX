@@ -46,7 +46,7 @@ def test_all_electrolyzers_dispatched_and_exported(tmp_path):
         temporal=TemporalConfig(resolution_hours=24, rolling_horizon_hours=720,
                                 overlap_hours=0))
     orch = Orchestrator(cfg, output_dir=tmp_path / "out")
-    res = orch.run(years=1)[0]
+    res = orch.run(years=1, keep_arrays=True)[0]
 
     assert res.electrolyzer_power is not None
     assert res.electrolyzer_power.shape[:2] == (2, 1)

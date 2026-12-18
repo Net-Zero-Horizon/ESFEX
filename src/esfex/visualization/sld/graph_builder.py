@@ -209,6 +209,7 @@ def build_elk_graph(
         group_meta[gid] = {
             "parent_node": bus.parent_node,
             "voltage_kv": bus.voltage_kv,
+            "current_type": "DC" if bus.current_type == "DC" else "AC",
             "name": label,
             "color": get_voltage_color(bus.voltage_kv),
             "n_buses": 1,
@@ -311,13 +312,17 @@ def build_elk_graph(
     xfmr_count: dict[str, int] = {gid: 0 for gid in group_meta}  # transformer terminals
 
     def _add_edge(src_gid: str, tgt_gid: str, etype: str,
-                   voltage: float, capacity: float, element_id: str) -> None:
+                   voltage: float, capacity: float, element_id: str,
+                   model_type: str) -> None:
+        """``etype`` is how the edge is drawn; ``model_type`` and
+        ``element_id`` name the element as the rest of the Studio does
+        (``line``, ``transformer``, ``acdc_converter``, ``freq_converter``)."""
         if src_gid == tgt_gid:
             return  # both ends on the same bus → nothing to draw
         edge_records.append({
             "src": src_gid, "tgt": tgt_gid, "etype": etype,
             "voltage": float(voltage or 0), "capacity": float(capacity or 0),
-            "element_id": str(element_id),
+            "element_id": str(element_id), "model_type": model_type,
         })
         edge_count[src_gid] += 1
         edge_count[tgt_gid] += 1
@@ -357,7 +362,7 @@ def build_elk_graph(
         _add_edge(
             sg, tg, "transmission",
             line.voltage_kv or 220.0, line.capacity_mw or 0,
-            line.line_id,
+            line.line_id, "line",
         )
 
     # Transformers: bridge the two buses wired to it via its stub lines; fall
@@ -377,39 +382,22 @@ def build_elk_graph(
         # A transformer whose ends sit in two nodes is drawn too (a link
         # between their blocks): leaving it out cut the network in the
         # diagram wherever a node boundary crosses a substation.
-        _add_edge(sg, tg, "transformer", 0.0, xf.rated_power_mva or 0, i)
-    for i, conv in enumerate(state.acdc_converters):
-        if (conv.from_bus not in valid_bus_ids
-                or conv.to_bus not in valid_bus_ids
-                or conv.from_bus == conv.to_bus):
-            continue
-        sg = bus_to_group.get(conv.from_bus)
-        tg = bus_to_group.get(conv.to_bus)
-        if not sg or not tg:
-            continue
-        if group_meta[sg]["parent_node"] != group_meta[tg]["parent_node"]:
-            continue
-        _add_edge(
-            sg, tg, "converter",
-            0.0, conv.rated_power_mva or 0,
-            f"acdc_{i}",
-        )
-    for i, conv in enumerate(state.freq_converters):
-        if (conv.from_bus not in valid_bus_ids
-                or conv.to_bus not in valid_bus_ids
-                or conv.from_bus == conv.to_bus):
-            continue
-        sg = bus_to_group.get(conv.from_bus)
-        tg = bus_to_group.get(conv.to_bus)
-        if not sg or not tg:
-            continue
-        if group_meta[sg]["parent_node"] != group_meta[tg]["parent_node"]:
-            continue
-        _add_edge(
-            sg, tg, "converter",
-            0.0, conv.rated_power_mva or 0,
-            f"freq_{i}",
-        )
+        _add_edge(sg, tg, "transformer", 0.0, xf.rated_power_mva or 0, i,
+                  "transformer")
+    # Converters too, whichever nodes their two buses are in.
+    for model_type, convs in (("acdc_converter", state.acdc_converters),
+                              ("freq_converter", state.freq_converters)):
+        for i, conv in enumerate(convs):
+            if (conv.from_bus not in valid_bus_ids
+                    or conv.to_bus not in valid_bus_ids
+                    or conv.from_bus == conv.to_bus):
+                continue
+            sg = bus_to_group.get(conv.from_bus)
+            tg = bus_to_group.get(conv.to_bus)
+            if not sg or not tg:
+                continue
+            _add_edge(sg, tg, "converter", 0.0, conv.rated_power_mva or 0, i,
+                      model_type)
 
     # ── Build flat ELK graph: one bar per bus ──
     # Horizontal bar: width = bar_len, height = bar + stub + equipment.
@@ -437,6 +425,7 @@ def build_elk_graph(
                 # ``bus_<id>``): a click must open this bus's form.
                 "elementId": group_to_buses[gid][0],
                 "voltageKv": meta["voltage_kv"],
+                "currentType": meta["current_type"],
                 "color": meta["color"],
                 "label": meta["name"],
                 "parentNode": meta["parent_node"],
@@ -468,11 +457,13 @@ def build_elk_graph(
             color = colors.get("acdc_converter", "#2980B9")
             label = f"{cap:.0f} MVA"
         elk_edges.append({
-            "id": f"{etype}_{rec['element_id']}_{rec['src']}_{rec['tgt']}",
+            "id": f"{rec['model_type']}_{rec['element_id']}_{rec['src']}_{rec['tgt']}",
             "sources": [rec["src"]],
             "targets": [rec["tgt"]],
             "properties": {
-                "elementType": etype,
+                # The element as the tree and the forms name it, so a click
+                # opens its form and a tree selection finds it here.
+                "elementType": rec["model_type"],
                 "elementId": rec["element_id"],
                 "edgeType": etype,
                 "voltageKv": rec["voltage"],

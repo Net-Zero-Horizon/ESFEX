@@ -16,7 +16,18 @@ pytest
 pytest -m "not julia"
 ```
 
-Tests that build and solve optimization models are marked `julia`. When `juliacall` cannot be imported, `tests/conftest.py` skips them automatically. CI runs the suite with `-m "not julia"`.
+Tests that build and solve optimization models are marked `julia`. When `juliacall` cannot be imported, `tests/conftest.py` skips them automatically. CI runs both: the suite with `-m "not julia"` on each Python version and the `julia` tests on Python 3.11, each in parallel (`-n logical`).
+
+### In Parallel
+
+`pytest-xdist` (in the `dev` extra) spreads the tests over several processes:
+
+```bash
+pytest -m "not julia" -n 8
+pytest -m julia -n 4
+```
+
+On a 40-core workstation the suite without Julia takes about 2 minutes with 8 workers instead of 10.5 in one process. The `julia` tests gain less (8.6 to 5.6 minutes with 4 workers): every worker starts its own Julia, compiles ESFEX again and holds a few GB of memory, so give them fewer workers. In a parallel run `tests/conftest.py` sets `OMP_NUM_THREADS=1` for the workers (unless it is already set), because XGBoost and BLAS would start a thread per core in each of them. The workers must collect the same tests in the same order, so a parametrization must not iterate over a set: sort it.
 
 ### With Coverage
 
@@ -97,7 +108,7 @@ def test_runs_one_year(tmp_path):
     assert results[0].feasible
 ```
 
-`Orchestrator.run()` takes `years` and `start_year`. Other model tests include `test_power_system_parity.py`, `test_master_problem.py`, `test_stochastic_master.py`, `test_battery_soc_carryover.py`, `test_zones.py` and `test_network_reduction.py`.
+`Orchestrator.run()` takes `years` and `start_year`, and returns each year's totals; a test that reads hourly arrays from the returned results passes `keep_arrays=True`. Other model tests include `test_power_system_parity.py`, `test_master_problem.py`, `test_stochastic_master.py`, `test_battery_soc_carryover.py`, `test_zones.py` and `test_network_reduction.py`.
 
 ### GUI Tests
 
@@ -121,14 +132,15 @@ The plugins-dialog tests (`tests/test_plugins.py::TestPluginsDialog`) mock the Q
 
 Defined in `tests/conftest.py`:
 
-| Fixture | Returns |
-|---------|---------|
-| `project_root` | Repository root |
-| `sample_demand` | 24 h × 2 nodes demand array |
-| `sample_solar_availability` | 24 h × 2 nodes solar profile |
-| `sample_wind_availability` | 24 h × 2 nodes wind profile (seeded random) |
+| Fixture | Scope | What it does |
+|---------|-------|--------------|
+| `qapp` | session | The process's `QApplication`, created on first use (QtWebEngine loaded first). |
+| `_studio_language_back_to_english` | every test (autouse) | Puts the Studio's language back to English after a test that switched it. |
+| `_delete_widgets_left_open` | every test (autouse) | Closes and deletes the parentless widgets the test opened; widgets open before the test (module or session fixtures) are kept. |
 
-`configs_dir`, `fixtures_dir` and `small_system_config` point to directories that do not exist in the repository and are not used by any test.
+A widget a test leaves open would otherwise live until Python shuts down, and PySide's own clean-up at exit (`destroyQCoreApplication`) deletes it there; with PySide6 6.12 that crashed the test process after the summary (exit code 139), on every CI runner. A fixture that keeps a widget for several tests gives it module or session scope; `pytest_sessionfinish` deletes those widgets at the end of the session, so none is left for the shutdown.
+
+The hooks register the `julia` marker (its tests are skipped when `juliacall` is missing), keep the tests off the data release (`ESFEX_ASSETS_URL`) and give a parallel run's workers one OpenMP thread.
 
 
 ---
@@ -239,15 +251,17 @@ Coverage is informational: `codecov.yml` marks both the project and patch status
 | Job | What it does |
 |-----|--------------|
 | `lint` | `ruff check --exit-zero src tests` on Python 3.11. Informational: findings appear as annotations but never fail the build. No mypy step. |
-| `test` | Ubuntu, Python 3.10, 3.11 and 3.12. Installs Qt system libraries and Xvfb, runs `pip install ".[dev]"` (non-editable), then `xvfb-run -a pytest tests/ -m "not julia" --cov=esfex`. Coverage from 3.11 is uploaded to Codecov. |
+| `test` | Ubuntu, Python 3.10, 3.11 and 3.12. Installs Qt system libraries and Xvfb, runs `pip install ".[dev]"` (non-editable), loads ESFEX's Julia module once (some tests outside the `julia` marker use it, and the workers would otherwise all install and compile it at the same time), then runs `xvfb-run -a pytest tests/ -m "not julia" -n logical --cov=esfex`: one worker per CPU of the runner. `-n auto` counts physical cores, which can be half the runner's CPUs. Coverage from 3.11 is uploaded to Codecov. |
+| `test-julia` | Ubuntu, Python 3.11, the same setup as `test`, then `xvfb-run -a pytest tests/ -m julia -n logical --cov=esfex`: the tests that build and solve the models through juliacall (HiGHS, GLPK, Ipopt). On a runner-sized machine (4 CPUs, 16 GB) they take about 6 minutes after Julia is installed and peak near 8 GB with four workers. Its coverage is uploaded to Codecov with the `python` flag. |
 | `julia` | Julia 1.11: builds `src/esfex/julia` and runs its `Pkg.test` suite with coverage. |
-| `build` | Builds sdist and wheel and checks them with `twine check` (after `test`). |
+| `build` | Builds sdist and wheel and checks them with `twine check`, after `test` and `test-julia`, so a release whose tests fail is not published. |
 | `publish` | On a published GitHub release only: publishes to PyPI with trusted publishing. |
 
-There are no macOS or Windows jobs, and the `julia`-marked Python tests do not run in CI. Run `pytest -m julia` locally before changing model code.
+There are no macOS or Windows jobs.
 
 ### Troubleshooting CI Failures
 
 - **Solver results differ across machines**: use tolerance-based assertions instead of exact equality.
 - **GUI tests fail locally on a headless machine**: run them under `xvfb-run -a`.
+- **Exit code 139 (segmentation fault) after the test summary, with every test passed**: a widget outlived its test and PySide deleted it at shutdown. `tests/conftest.py` deletes the widgets each test opens after the test, and the remaining ones at the end of the session; a widget that still outlives them was opened outside a test (at import, by a module-level global).
 - **Import errors only under pytest**: see [Editable installs](#editable-installs).

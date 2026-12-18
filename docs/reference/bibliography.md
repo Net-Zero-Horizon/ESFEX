@@ -11,6 +11,8 @@ This section provides the full bibliography for the ESFEX documentation. Referen
 
 <a id="ref43"></a>**[43]** Guler T, Gross G, Liu M. Generalized Line Outage Distribution Factors. *IEEE Transactions on Power Systems* 2007;22(2):879–881. [doi:10.1109/TPWRS.2007.894867](https://doi.org/10.1109/TPWRS.2007.894867)
 
+<a id="ref87"></a>**[87]** Hörsch J, Ronellenfitsch H, Witthaut D, Brown T. Linear optimal power flow using cycle flows. *Electric Power Systems Research* 2018;158:126–135. [doi:10.1016/j.epsr.2017.12.034](https://doi.org/10.1016/j.epsr.2017.12.034)
+
 ## Optimal Power Flow
 
 <a id="ref2"></a>**[2]** Jabr RA. Radial Distribution Load Flow Using Conic Programming. *IEEE Transactions on Power Systems* 2006;21(3):1458–1459. [doi:10.1109/TPWRS.2006.879234](https://doi.org/10.1109/TPWRS.2006.879234)
@@ -36,6 +38,8 @@ This section provides the full bibliography for the ESFEX documentation. Referen
 <a id="ref46"></a>**[46]** Zimmerman RD, Murillo-Sánchez CE, Thomas RJ. MATPOWER: Steady-State Operations, Planning, and Analysis Tools for Power Systems Research and Education. *IEEE Transactions on Power Systems* 2011;26(1):12–19. [doi:10.1109/TPWRS.2010.2051168](https://doi.org/10.1109/TPWRS.2010.2051168). Repository: [github.com/MATPOWER/matpower](https://github.com/MATPOWER/matpower)
 
 <a id="ref47"></a>**[47]** Thurner L, Scheidler A, Schäfer F, Menke JH, Dollichon J, Meier F, Meinecke S, Braun M. pandapower — an Open-Source Python Tool for Convenient Modeling, Analysis, and Optimization of Electric Power Systems. *IEEE Transactions on Power Systems* 2018;33(6):6510–6521. [doi:10.1109/TPWRS.2018.2829021](https://doi.org/10.1109/TPWRS.2018.2829021). Repository: [github.com/e2nIEE/pandapower](https://github.com/e2nIEE/pandapower)
+
+<a id="ref93"></a>**[93]** Hofmann F, Hampp J, Neumann F, Brown T, Hörsch J. atlite: A Lightweight Python Package for Calculating Renewable Power Potentials and Time Series. *Journal of Open Source Software* 2021;6(62):3294. [doi:10.21105/joss.03294](https://doi.org/10.21105/joss.03294). Repository: [github.com/PyPSA/atlite](https://github.com/PyPSA/atlite)
 
 <a id="ref86"></a>**[86]** Soto Calvo M, Lee HS. ESFEX: an open-source framework for multi-model power-system optimization and energy-flexibility analysis. *SoftwareX* 2026;36:103244. [doi:10.1016/j.softx.2026.103244](https://doi.org/10.1016/j.softx.2026.103244). Repository: [github.com/Net-Zero-Horizon/ESFEX](https://github.com/Net-Zero-Horizon/ESFEX)
 
@@ -97,6 +101,8 @@ This section provides the full bibliography for the ESFEX documentation. Referen
 
 <a id="ref36"></a>**[36]** Helistö N, Kiviluoma J, Holttinen H, Lara JD, Hodge BM. Including operational aspects in the planning of power systems with large amounts of variable generation: A review of modeling approaches. *WIREs Energy and Environment* 2019;8(5):e341. [doi:10.1002/wene.341](https://doi.org/10.1002/wene.341)
 
+<a id="ref89"></a>**[89]** Pavičević M, Kavvadias K, Pukšec T, Quoilin S. Comparison of different model formulations for modelling future power systems with high shares of renewables – The Dispa-SET Balkans model. *Applied Energy* 2019;252:113425. [doi:10.1016/j.apenergy.2019.113425](https://doi.org/10.1016/j.apenergy.2019.113425). Documentation of the mid-term scheduling: [dispaset.eu](http://www.dispaset.eu/en/latest/mid_term.html)
+
 ## Time Series Aggregation
 
 <a id="ref22"></a>**[22]** Kotzur L, Markewitz P, Robinius M, Stolten D. Impact of different time series aggregation methods on optimal energy system design. *Renewable Energy* 2018;117:474–487. [doi:10.1016/j.renene.2017.10.017](https://doi.org/10.1016/j.renene.2017.10.017)
@@ -108,6 +114,8 @@ This section provides the full bibliography for the ESFEX documentation. Referen
 <a id="ref85"></a>**[85]** Kotzur L, Markewitz P, Robinius M, Stolten D. Time series aggregation for energy system design: Modeling seasonal storage. *Applied Energy* 2018;213:123–135. [doi:10.1016/j.apenergy.2018.01.023](https://doi.org/10.1016/j.apenergy.2018.01.023)
 
 ## Capacity Expansion Planning
+
+<a id="ref88"></a>**[88]** Villasana R, Garver LL, Salon SJ. Transmission Network Planning Using Linear Programming. *IEEE Transactions on Power Apparatus and Systems* 1985;PAS-104(2):349–356. [doi:10.1109/TPAS.1985.319049](https://doi.org/10.1109/TPAS.1985.319049)
 
 <a id="ref24"></a>**[24]** Koltsaklis NE, Dagoumas AS. State-of-the-art generation expansion planning: A review. *Applied Energy* 2018;230:563–589. [doi:10.1016/j.apenergy.2018.08.087](https://doi.org/10.1016/j.apenergy.2018.08.087)
 
@@ -208,6 +216,14 @@ This section provides the full bibliography for the ESFEX documentation. Referen
 <a id="ref83"></a>**[83]** Wilson T, Stewart C, Sword-Daniels V, Leonard G, Johnston DM, Cole JW, Wardman J, Wilson G, Barnard S. Volcanic ash impacts to critical infrastructure: A review. *Journal of Volcanology and Geothermal Research* 2014;286:148–182. [doi:10.1016/j.jvolgeores.2014.08.030](https://doi.org/10.1016/j.jvolgeores.2014.08.030)
 
 <a id="ref84"></a>**[84]** Brattle Group. Value of Lost Load Study for the ERCOT Region. Prepared for the Public Utility Commission of Texas; 2024. Available: [brattle.com](https://www.brattle.com/wp-content/uploads/2024/09/Value-of-Lost-Load-Study-for-the-ERCOT-Region.pdf)
+
+## Weather and River Data
+
+<a id="ref90"></a>**[90]** Harrigan S, Zsoter E, Alfieri L, Prudhomme C, Salamon P, Wetterhall F, Barnard C, Cloke H, Pappenberger F. GloFAS-ERA5 operational global river discharge reanalysis 1979–present. *Earth System Science Data* 2020;12(3):2043–2060. [doi:10.5194/essd-12-2043-2020](https://doi.org/10.5194/essd-12-2043-2020)
+
+<a id="ref91"></a>**[91]** Zsoter E. River discharge historical data from the Global Flood Awareness System. ECMWF; 2019. [doi:10.24381/cds.a4fdd6b9](https://doi.org/10.24381/cds.a4fdd6b9)
+
+<a id="ref92"></a>**[92]** Zippenfenig P. Open-Meteo.com Weather API. Zenodo; 2023. [doi:10.5281/zenodo.7970649](https://doi.org/10.5281/zenodo.7970649)
 
 ## Standards
 

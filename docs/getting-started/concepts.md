@@ -112,10 +112,10 @@ The number of days (`master_problem.representative_days`, default 5) controls th
 Retirement is driven by age — no binary retirement decisions are introduced, preserving the LP structure.
 
 - **Existing units**: `age = initial_age + (year - 1)`. The unit runs at full capacity while `age < life_time`.
-- **Life extension**: once an existing unit reaches its `life_time`, the master problem may keep any part of its capacity online, as a continuous decision. Each MW kept costs `invest_cost × life_extension_cost_factor` per year (`life_extension_cost_factor` defaults to 0.2). With `invest_cost: 0` the extension is priced at the cost of the unit's candidate technology, and is free only if there is none, so set a realistic `invest_cost` on existing units.
+- **Life extension**: an existing unit retires when it reaches its `life_time`. With `life_extension: true` on the system or on the unit, the master problem may instead keep any part of its capacity online, as a continuous decision. Each MW kept costs `invest_cost × life_extension_cost_factor` per year (`life_extension_cost_factor` defaults to 0.2). With `invest_cost: 0` the extension is priced at the cost of the unit's candidate technology, and is free only if there is none, so set a realistic `invest_cost` on existing units.
 - **New investments**: `age = year - investment_year`. The capacity is active while `age < lifetime`.
 
-Example: a diesel generator with `initial_age: 10` and `life_time: 30` reaches its lifetime in year 21 of the simulation (age = 30); from then on it runs only as far as the optimizer pays for life extension. An investment made in year 5 with `lifetime: 25` retires in year 30.
+Example: a diesel generator with `initial_age: 10` and `life_time: 30` reaches its lifetime in year 21 of the simulation (age = 30); from then on it is retired, or with `life_extension` on it runs only as far as the optimizer pays for life extension. An investment made in year 5 with `lifetime: 25` retires in year 30.
 
 Capacity degrades over time: `effective_capacity = rated_power * (1 - degradation_rate)^age`, with `degradation_rate` given as a fraction per year. Typical values: 0.003--0.005 (0.3--0.5 %/year) for renewables, 0 for thermal units.
 
@@ -147,7 +147,7 @@ Any violated constraint in the optimal solution has a clear economic interpretat
 
 ## Renewable Energy Targets
 
-RE targets are planning targets: only `development` runs use them. They interpolate linearly from the initial RE share to `target_re_penetration` (default 1.0) over the planning horizon. The initial share is computed from the existing renewable fleet and the first year's demand; it is not a configuration setting. Example: with an initial share of 0.20 and a target of 0.80 over 25 years, the year 10 target is approximately 42.5%.
+RE targets are planning targets: only `development` runs use them. They interpolate linearly from the initial RE share to `target_re_penetration` (default 1.0) over the planning horizon. The initial share is computed from the existing renewable fleet and the first year's demand; it is not a configuration setting. Example: with an initial share of 0.20 and a target of 0.80 over 25 years, the year 10 target is 44 % (the initial share counts as year 0). A target of 0 together with `min_annual_increment: 0` means no target: the master builds no RE-target constraint.
 
 Annual increment bounds (`min_annual_increment`, default 0.01, and `max_annual_increment`, default 0.10) limit year-to-year changes of the target, reflecting construction timelines and grid integration constraints. The maximum also caps the actual renewable share the plan reaches: each year at most `max_annual_increment` above the previous year's share, so a system at 5 % reaches at most 15 % the next year.
 

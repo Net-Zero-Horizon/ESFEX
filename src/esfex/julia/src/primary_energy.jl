@@ -297,6 +297,21 @@ function prepare_fuel_data(input::PrimaryEnergyInput, temporal::TemporalMapping)
 end
 
 
+"""
+    scheduled_arrival(input, fuel_name, n, t) -> Float64
+
+Fuel shipped in an earlier window that reaches node `n` at step `t`
+(`input.scheduled_arrivals`), 0 without one. The amount is given, not
+chosen, so it is the only fuel that may overflow
+(`fuel_arrival_overflow_hourly`).
+"""
+function scheduled_arrival(input::PrimaryEnergyInput, fuel_name::AbstractString, n::Int, t::Int)
+    input.scheduled_arrivals === nothing && return 0.0
+    due = get(input.scheduled_arrivals, fuel_name, nothing)
+    (due === nothing || n > size(due, 1) || t > size(due, 2)) && return 0.0
+    return Float64(due[n, t])
+end
+
 # A unit of fuel missing at a node costs at least this many times the
 # dearest unit bought: the shortfall must never be a cheaper fuel than the
 # real one
@@ -318,27 +333,186 @@ function fuel_shortage_penalty(input::PrimaryEnergyInput, fuel::FuelConfig, pric
     return max(input.loss_of_fuel_supply_penalty, FUEL_SHORTAGE_PRICE_FACTOR * bought)
 end
 
+# A sector's demand for a fuel below this (fuel units in a period) is none
+const NE_DEMAND_MIN = 1e-6
+
+"""
+    ne_required(ne_demand, key, n, p) -> Float64
+
+Non-electric demand of `key = (fuel, sector)` at node `n` in primary period
+`p` (`prepare_fuel_data`), 0 where there is none.
+"""
+function ne_required(ne_demand::AbstractDict, key, n::Int, p::Int)
+    haskey(ne_demand, key) || return 0.0
+    by_period = get(ne_demand[key], n, nothing)
+    by_period === nothing && return 0.0
+    required = get(by_period, p, 0.0)
+    return required > NE_DEMAND_MIN ? required : 0.0
+end
+
+# =============================================================================
+# Nodes a fuel reaches
+# =============================================================================
+
+"""
+    pe_node_roles(input, ne_demand, generator_nodes) -> PENodeRoles
+
+What each node does with each fuel in a dispatch window or a day of the
+master. A node `reach`es a fuel when it has a tank of it (configured or built
+earlier) or a level carried over from the previous window, an end of one of
+the fuel's routes, fuel of it in transit to it, a coupled unit that burns it
+(`generator_nodes`: unit index => the nodes where it can burn it) or
+non-electric demand for it. The master builds a tank only where one is
+configured and route capacity only on the routes, so a build never needs
+another node. Elsewhere the fuel can be neither stored, shipped nor used, so
+every variable of it there is 0 at the optimum. Of the nodes it reaches, it
+`holds` some only with a tank or a carried-over level (`initial_storage_level`
+is a share of the configured tank: without one it is no level), and it is
+`use`d only by a unit or a non-electric demand there: a
+node that only passes the fuel on needs neither a level nor a shortfall. On
+Cuba (136 nodes, 5 fuels) most pairs of fuel and node are such. Hydrogen
+keeps every role at every node: the electrolyzers' output fills its tank at
+their node.
+"""
+function pe_node_roles(input::PrimaryEnergyInput, ne_demand, generator_nodes::AbstractDict)
+    n_nodes = input.num_nodes
+    reach, holds, uses = (Dict{String, Vector{Bool}}() for _ in 1:3)
+    for fuel in input.fuels
+        name = fuel.name
+        if name == HYDROGEN_FUEL
+            for d in (reach, holds, uses)
+                d[name] = fill(true, n_nodes)
+            end
+            continue
+        end
+        h, u, r = (fill(false, n_nodes) for _ in 1:3)
+        mark!(flags, n) = (1 <= n <= n_nodes) && (flags[n] = true)
+        initial = input.initial_storage_levels === nothing ? nothing :
+                  get(input.initial_storage_levels, name, nothing)
+        for n in 1:n_nodes
+            if fuel.storage_capacity[n] > 0 ||
+               _cumulative_capacity(input, "storage", name, n) > 0 ||
+               (initial !== nothing && n <= length(initial) && initial[n] > 0)
+                mark!(h, n)
+            end
+        end
+        for (g, fuel_info) in input.generator_fuel_map
+            first(fuel_info) == name || continue
+            foreach(n -> mark!(u, n), get(generator_nodes, g, Int[]))
+        end
+        for ((f, _), by_node) in ne_demand
+            f == name || continue
+            for (n, by_period) in by_node
+                any(>(1e-6), values(by_period)) && mark!(u, n)
+            end
+        end
+        r .= h .| u
+        for route in input.transport_routes
+            haskey(route.fuel_params, name) || continue
+            mark!(r, route.from_node)
+            mark!(r, route.to_node)
+        end
+        sched = input.scheduled_arrivals === nothing ? nothing :
+                get(input.scheduled_arrivals, name, nothing)
+        if sched !== nothing
+            for n in 1:min(n_nodes, size(sched, 1))
+                any(>(0), view(sched, n, :)) && mark!(r, n)
+            end
+        end
+        reach[name], holds[name], uses[name] = r, h, u
+    end
+    return PENodeRoles(reach, holds, uses)
+end
+
+"""
+    pe_generator_nodes(ps_vars, bus_to_node) -> Dict{Int, Vector{Int}}
+
+Nodes of each dispatch unit's buses (`bus_to_node` empty: bus = node), the
+nodes at which `couple_primary_energy_to_power_system!` couples it.
+"""
+function pe_generator_nodes(ps_vars, bus_to_node::AbstractVector{<:Integer})
+    node_of(b) = isempty(bus_to_node) ? b : bus_to_node[b]
+    return Dict{Int, Vector{Int}}(
+        g => unique!([node_of(b) for b in buses])
+        for (g, buses) in enumerate(ps_vars.buses_of_gen))
+end
+
+"""
+    _node_variables(model, flags, unused, n_nodes, n_cols, base_name)
+
+A [node, column] matrix of nonnegative variables: one per entry at the nodes
+`flags` marks, the fixed-zero `unused` at the others (`flags` = nothing:
+every node).
+"""
+function _node_variables(model::Model, flags, unused, n_nodes::Int, n_cols::Int,
+                         base_name::String)
+    flags === nothing && return @variable(model, [n=1:n_nodes, c=1:n_cols],
+                                          lower_bound = 0, base_name = base_name)
+    M = fill(unused, n_nodes, n_cols)
+    for n in 1:n_nodes
+        flags[n] || continue
+        for c in 1:n_cols
+            M[n, c] = @variable(model, lower_bound = 0, base_name = "$(base_name)[$(n),$(c)]")
+        end
+    end
+    return M
+end
+
+# A variable's value, 0 for the fixed-zero stand-in (not asked of the solver)
+_pe_value(vars, v) = v === vars.unused ? 0.0 : value(v)
+
+# Node flags of one role and fuel (nothing: every node)
+_role(nodes, role::Symbol, fuel_name) =
+    nodes === nothing ? nothing : getfield(nodes, role)[fuel_name]
+_has(nodes, role::Symbol, fuel_name, n) =
+    nodes === nothing || getfield(nodes, role)[fuel_name][n]
+
 # =============================================================================
 # Variable Creation
 # =============================================================================
 
 """
-    build_primary_energy_variables!(model, input, temporal)
+    build_primary_energy_variables!(model, input, temporal, ne_demand; nodes=nothing,
+                                    generator_nodes=nothing)
 
-Create all primary energy decision variables.
+Create all primary energy decision variables. A variable exists only where
+it can be non-zero:
+- a fuel's route flow on the routes that carry it (`route.fuel_params`), a
+  `DenseAxisArray` `[route, period]`; a fuel no route carries has none;
+- a sector's consumption of a fuel and its shortfall at the nodes and periods
+  with that demand (`ne_required(ne_demand, ...) > 0`), `SparseAxisArray`s
+  `[node, period]` and `[node, hour]`; a fuel and sector without demand have
+  none.
+
+With `nodes` (see `pe_node_roles`), a fuel's other variables exist only where
+a node needs them: its flows at the nodes it reaches, its level where it is
+held, its shortfall where it is used, and a unit's fuel at the unit's nodes
+(`generator_nodes`).
+One variable fixed at 0 (`vars.unused`) stands for the rest, one per model
+(the master's days share it).
 """
 function build_primary_energy_variables!(
     model::Model,
     input::PrimaryEnergyInput,
-    temporal::TemporalMapping
+    temporal::TemporalMapping,
+    ne_demand::AbstractDict;
+    nodes::Union{Nothing, PENodeRoles} = nothing,
+    generator_nodes = nothing
 )::PrimaryEnergyVariables
+    unused = nothing
+    if nodes !== nothing
+        unused = get!(model.ext, :pe_unused) do
+            v = @variable(model, base_name = "pe_unused")
+            fix(v, 0.0)
+            v
+        end
+    end
     n_nodes = input.num_nodes
     n_hours = input.hours
     n_primary = temporal.num_primary_periods
     n_invest = temporal.num_investment_periods
 
     fuel_names = [f.name for f in input.fuels]
-    n_routes = length(input.transport_routes)
 
     # Collect sectors
     sectors = Set{String}()
@@ -358,50 +532,57 @@ function build_primary_energy_variables!(
     # =========================================================================
 
     fuel_supply_pp = Dict{String, Matrix{VariableRef}}()
-    fuel_transport_pp = Dict{String, Matrix{VariableRef}}()
-    ne_consumption_pp = Dict{Tuple{String, String}, Matrix{VariableRef}}()
-    ne_short_pp = Dict{Tuple{String, String}, Matrix{VariableRef}}()
+    fuel_transport_pp = Dict{String, JuMP.Containers.DenseAxisArray}()
+    ne_consumption_pp = Dict{Tuple{String, String}, JuMP.Containers.SparseAxisArray}()
+    ne_short_pp = Dict{Tuple{String, String}, JuMP.Containers.SparseAxisArray}()
+    # (fuel, sector) => the (node, period) pairs with demand
+    ne_demanded = Dict{Tuple{String, String}, Function}()
     excess_supply_pp = Dict{String, Matrix{VariableRef}}()
+    transport_step = Dict{String, Dict{Int, Vector{VariableRef}}}()
 
     for fuel_name in fuel_names
+        reach = _role(nodes, :reach, fuel_name)
         # Fuel supply [node, period]
-        fuel_supply_pp[fuel_name] = @variable(model,
-            [n=1:n_nodes, p=1:n_primary],
-            lower_bound = 0,
-            base_name = "pp_supply_$(fuel_name)"
-        )
+        fuel_supply_pp[fuel_name] = _node_variables(model, reach, unused,
+            n_nodes, n_primary, "pp_supply_$(fuel_name)")
 
-        # Fuel transport [route, period]
-        if n_routes > 0
+        # Fuel transport [route, period] on the routes that carry the fuel,
+        # and what each step of the period ships [route => step] (they add
+        # up to the period's): one variable per period in each of its steps'
+        # tank balances made the barrier's factor dense
+        carried = [r for (r, route) in enumerate(input.transport_routes)
+                   if haskey(route.fuel_params, fuel_name)]
+        if !isempty(carried)
             fuel_transport_pp[fuel_name] = @variable(model,
-                [r=1:n_routes, p=1:n_primary],
+                [r=carried, p=1:n_primary],
                 lower_bound = 0,
                 base_name = "pp_transport_$(fuel_name)"
             )
+            steps = Dict{Int, Vector{VariableRef}}()
+            for r in carried
+                steps[r] = @variable(model, [t=1:n_hours], lower_bound = 0,
+                                     base_name = "hr_transport_$(fuel_name)_r$(r)")
+            end
+            transport_step[fuel_name] = steps
         end
 
         # Excess supply [node, period] - Enabled to match Python legacy
         # Slack variable to allow exceeding max_supply_periodic if needed for feasibility
         # This allows importing more fuel than the periodic limit when necessary (with high cost penalty)
-        excess_supply_pp[fuel_name] = @variable(model,
-            [n=1:n_nodes, p=1:n_primary],
-            lower_bound = 0,
-            base_name = "pp_excess_supply_$(fuel_name)"
-        )
+        excess_supply_pp[fuel_name] = _node_variables(model, reach, unused,
+            n_nodes, n_primary, "pp_excess_supply_$(fuel_name)")
 
-        # Non-electric consumption per sector
+        # Non-electric consumption per sector and its shortfall, where the
+        # sector demands the fuel
         for sector in sectors
             key = (fuel_name, sector)
-            ne_consumption_pp[key] = @variable(model,
-                [n=1:n_nodes, p=1:n_primary],
-                lower_bound = 0,
-                base_name = "pp_ne_$(fuel_name)_$(sector)"
-            )
-            ne_short_pp[key] = @variable(model,
-                [n=1:n_nodes, p=1:n_primary],
-                lower_bound = 0,
-                base_name = "pp_ne_short_$(fuel_name)_$(sector)"
-            )
+            demanded(n, p) = ne_required(ne_demand, key, n, p) > 0
+            any(demanded(n, p) for n in 1:n_nodes, p in 1:n_primary) || continue
+            ne_demanded[key] = demanded
+            ne_consumption_pp[key] = variables_where(demanded, model, n_nodes, n_primary,
+                                                     "pp_ne_$(fuel_name)_$(sector)")
+            ne_short_pp[key] = variables_where(demanded, model, n_nodes, n_primary,
+                                               "pp_ne_short_$(fuel_name)_$(sector)")
         end
     end
 
@@ -413,71 +594,60 @@ function build_primary_energy_variables!(
     storage_in_hr = Dict{String, Matrix{VariableRef}}()
     storage_out_hr = Dict{String, Matrix{VariableRef}}()
     fuel_for_power_hr = Dict{Int, Matrix{VariableRef}}()
-    ne_consumption_hr = Dict{Tuple{String, String}, Matrix{VariableRef}}()
+    ne_consumption_hr = Dict{Tuple{String, String}, JuMP.Containers.SparseAxisArray}()
     loss_supply_hr = Dict{String, Matrix{VariableRef}}()
-    emissions_hr = Dict{String, Matrix{VariableRef}}()
+    arrival_overflow_hr = Dict{String, JuMP.Containers.SparseAxisArray}()
 
     for fuel_name in fuel_names
-        # Storage level (includes hour T+1 for final state)
-        storage_level_hr[fuel_name] = @variable(model,
-            [n=1:n_nodes, t=1:(n_hours+1)],
-            lower_bound = 0,
-            base_name = "hr_storage_$(fuel_name)"
-        )
+        reach = _role(nodes, :reach, fuel_name)
+        # Storage level (includes hour T+1 for final state), where it is held
+        storage_level_hr[fuel_name] = _node_variables(model, _role(nodes, :holds, fuel_name),
+            unused, n_nodes, n_hours + 1, "hr_storage_$(fuel_name)")
 
         # Local supply into the tank / fuel drawn for consumption [node, hour]
-        storage_in_hr[fuel_name] = @variable(model,
-            [n=1:n_nodes, t=1:n_hours],
-            lower_bound = 0,
-            base_name = "hr_storage_in_$(fuel_name)"
-        )
+        storage_in_hr[fuel_name] = _node_variables(model, reach, unused,
+            n_nodes, n_hours, "hr_storage_in_$(fuel_name)")
 
-        storage_out_hr[fuel_name] = @variable(model,
-            [n=1:n_nodes, t=1:n_hours],
-            lower_bound = 0,
-            base_name = "hr_storage_out_$(fuel_name)"
-        )
+        storage_out_hr[fuel_name] = _node_variables(model, reach, unused,
+            n_nodes, n_hours, "hr_storage_out_$(fuel_name)")
 
-        # Consumption the tank cannot cover (fuel shortfall) [node, hour]
-        loss_supply_hr[fuel_name] = @variable(model,
-            [n=1:n_nodes, t=1:n_hours],
-            lower_bound = 0,
-            base_name = "hr_loss_supply_$(fuel_name)"
-        )
+        # Consumption the tank cannot cover (fuel shortfall) [node, hour],
+        # where the fuel is used
+        loss_supply_hr[fuel_name] = _node_variables(model, _role(nodes, :uses, fuel_name),
+            unused, n_nodes, n_hours, "hr_loss_supply_$(fuel_name)")
 
-        # Emissions from non-electric consumption
-        emissions_hr[fuel_name] = @variable(model,
-            [n=1:n_nodes, t=1:n_hours],
-            lower_bound = 0,
-            base_name = "hr_emissions_$(fuel_name)"
-        )
+        # Fuel of an earlier window's shipment that does not enter the tank:
+        # only where one arrives
+        if any(scheduled_arrival(input, fuel_name, n, t) > 0 for n in 1:n_nodes, t in 1:n_hours)
+            arrival_overflow_hr[fuel_name] = variables_where(
+                (n, t) -> scheduled_arrival(input, fuel_name, n, t) > 0,
+                model, n_nodes, n_hours, "hr_arrival_overflow_$(fuel_name)")
+        end
 
-        # Hourly NE consumption per sector
+        # Hourly NE consumption per sector, in the periods with that demand
         for sector in sectors
             key = (fuel_name, sector)
-            ne_consumption_hr[key] = @variable(model,
-                [n=1:n_nodes, t=1:n_hours],
-                lower_bound = 0,
-                base_name = "hr_ne_$(fuel_name)_$(sector)"
-            )
+            haskey(ne_demanded, key) || continue
+            in_period = ne_demanded[key]
+            ne_consumption_hr[key] = variables_where(
+                (n, t) -> in_period(n, temporal.hour_to_primary_period[t]),
+                model, n_nodes, n_hours, "hr_ne_$(fuel_name)_$(sector)")
         end
     end
 
-    # Fuel for power generation [gen_idx, node, hour]
+    # Fuel for power generation [gen_idx, node, hour]: with `nodes`, only at
+    # the unit's nodes
     for (gen_idx, fuel_info) in input.generator_fuel_map
-        fuel_for_power_hr[gen_idx] = @variable(model,
-            [n=1:n_nodes, t=1:n_hours],
-            lower_bound = 0,
-            base_name = "hr_fuel_power_gen$(gen_idx)"
-        )
+        at = nothing
+        if nodes !== nothing
+            at = fill(false, n_nodes)
+            for n in get(generator_nodes, gen_idx, Int[])
+                1 <= n <= n_nodes && (at[n] = true)
+            end
+        end
+        fuel_for_power_hr[gen_idx] = _node_variables(model, at, unused,
+            n_nodes, n_hours, "hr_fuel_power_gen$(gen_idx)")
     end
-
-    # Total primary emissions [node, hour]
-    total_emissions_hr = @variable(model,
-        [n=1:n_nodes, t=1:n_hours],
-        lower_bound = 0,
-        base_name = "hr_total_primary_emissions"
-    )
 
     return PrimaryEnergyVariables(
         transport_inv,
@@ -492,9 +662,11 @@ function build_primary_energy_variables!(
         fuel_for_power_hr,
         ne_consumption_hr,
         loss_supply_hr,
-        emissions_hr,
-        total_emissions_hr,
-        ne_short_pp
+        arrival_overflow_hr,
+        ne_short_pp,
+        transport_step,
+        nodes,
+        unused
     )
 end
 
@@ -506,9 +678,14 @@ end
     add_primary_energy_constraints!(model, vars, input, temporal, adjusted_prices,
                                     max_supply, ne_demand; outage_masks,
                                     storage_extra=nothing, transport_extra=nothing,
-                                    cyclic=false)
+                                    cyclic=false, nodes=nothing)
 
 Add all primary energy constraints to the model.
+
+With `nodes` (see `pe_node_roles`), a fuel gets constraints only where a node
+needs them: its balance where it reaches, its level limits where it is held,
+its coverage where it is used; its variables elsewhere are the fixed-zero
+`vars.unused`.
 
 `outage_masks` holds the scheduled interruptions of the window, as
 availability factors in [0, 1] per step (1 = no outage):
@@ -536,10 +713,14 @@ function add_primary_energy_constraints!(
     outage_masks::Dict{String, Any} = Dict{String, Any}(),
     storage_extra = nothing,
     transport_extra = nothing,
-    cyclic::Bool = false
+    cyclic::Bool = false,
+    nodes::Union{Nothing, PENodeRoles} = nothing
 )
     n_nodes = input.num_nodes
     n_hours = input.hours
+    reaches(fuel_name, n) = _has(nodes, :reach, fuel_name, n)
+    holds(fuel_name, n) = _has(nodes, :holds, fuel_name, n)
+    uses(fuel_name, n) = _has(nodes, :uses, fuel_name, n)
 
     # Scheduled outages (1.0 = available)
     tank_masks = get(outage_masks, "fuel_storage", Dict{String, Matrix{Float64}}())
@@ -568,6 +749,7 @@ function add_primary_energy_constraints!(
 
         for fuel_name in fuel_names
             for n in 1:n_nodes
+                reaches(fuel_name, n) || continue
                 # Supply limit (with excess slack)
                 max_sup = get(get(max_supply[fuel_name], n, Dict()), p, Inf)
                 @constraint(model,
@@ -579,23 +761,20 @@ function add_primary_energy_constraints!(
                 # NE demand satisfaction
                 for sector in sectors
                     key = (fuel_name, sector)
-                    if haskey(ne_demand, key)
-                        required = get(get(ne_demand[key], n, Dict()), p, 0.0)
-                        if required > 1e-6
-                            @constraint(model,
-                                vars.non_electric_consumption_periodic[key][n, p] <= required,
-                                base_name = "pp_ne_max_$(fuel_name)_$(sector)_$(n)_$(p)"
-                            )
-                            # Each sector's unmet demand has its own slack, priced at
-                            # non_electric_demand_loss (one shared fuel slack used to
-                            # cover every sector at once).
-                            @constraint(model,
-                                vars.non_electric_consumption_periodic[key][n, p] +
-                                vars.ne_demand_shortfall_periodic[key][n, p] >= required,
-                                base_name = "pp_ne_satisfy_$(fuel_name)_$(sector)_$(n)_$(p)"
-                            )
-                        end
-                    end
+                    required = ne_required(ne_demand, key, n, p)
+                    required > 0 || continue
+                    @constraint(model,
+                        vars.non_electric_consumption_periodic[key][n, p] <= required,
+                        base_name = "pp_ne_max_$(fuel_name)_$(sector)_$(n)_$(p)"
+                    )
+                    # Each sector's unmet demand has its own slack, priced at
+                    # non_electric_demand_loss (one shared fuel slack used to
+                    # cover every sector at once).
+                    @constraint(model,
+                        vars.non_electric_consumption_periodic[key][n, p] +
+                        vars.ne_demand_shortfall_periodic[key][n, p] >= required,
+                        base_name = "pp_ne_satisfy_$(fuel_name)_$(sector)_$(n)_$(p)"
+                    )
                 end
             end
 
@@ -633,9 +812,13 @@ function add_primary_energy_constraints!(
     # =========================================================================
     # III. Shipments per time step
     # =========================================================================
-    # A period's route flow leaves its origin evenly over the period's steps
-    # and reaches the destination tank transit-delay steps later, net of the
-    # transport losses. Fuel shipped in an earlier window and still in transit
+    # Each step ships its own quantity on a route (fuel_transport_step); a
+    # period's steps add up to the period's route flow, which carries the
+    # route's capacity and cost. A step's shipment leaves the origin tank in
+    # that step and reaches the destination tank transit-delay steps later,
+    # net of the transport losses. (A period's flow used to leave evenly over
+    # its steps: a flat delivery even to nodes without a tank, and one
+    # variable in all its steps' balances, which made the barrier slow.) Fuel shipped in an earlier window and still in transit
     # arrives as scheduled (input.scheduled_arrivals); fuel this window ships
     # in its committed steps but delivers later is carried to the next window
     # by in_transit_arrivals.
@@ -652,30 +835,38 @@ function add_primary_energy_constraints!(
             flow = vars.fuel_transport_periodic[fuel_name]
             for (r, route) in enumerate(input.transport_routes)
                 haskey(route.fuel_params, fuel_name) || continue
+                ship = vars.fuel_transport_step[fuel_name][r]
                 fparams = route.fuel_params[fuel_name]
                 delivered = _delivered_fraction(fparams, route)
                 delay = _transit_steps(fuel, route, input.step_hours)
                 from_ok = 1 <= route.from_node <= n_nodes
                 to_ok = 1 <= route.to_node <= n_nodes
+                for p in temporal.primary_period_indices
+                    @constraint(model,
+                        sum(ship[t] for t in temporal.hours_in_primary_period[p]; init = AffExpr(0.0)) ==
+                        flow[r, p],
+                        base_name = "pp_transport_steps_$(fuel_name)_r$(r)_$(p)")
+                end
                 for t in 1:n_hours
-                    p = temporal.hour_to_primary_period[t]
-                    from_ok && add_to_expression!(dep[route.from_node, t],
-                        flow[r, p], 1.0 / steps_in_period[p])
+                    from_ok && add_to_expression!(dep[route.from_node, t], ship[t])
                     s = t - delay
                     if to_ok && s >= 1
-                        ps = temporal.hour_to_primary_period[s]
-                        add_to_expression!(arr[route.to_node, t],
-                            flow[r, ps], delivered / steps_in_period[ps])
+                        add_to_expression!(arr[route.to_node, t], delivered, ship[s])
                     end
                 end
             end
         end
-        sched = input.scheduled_arrivals === nothing ? nothing :
-                get(input.scheduled_arrivals, fuel_name, nothing)
-        if sched !== nothing
-            for n in 1:min(n_nodes, size(sched, 1)), t in 1:min(n_hours, size(sched, 2))
-                add_to_expression!(arr[n, t], sched[n, t])
-            end
+        # A scheduled arrival is given, not chosen: what the tank cannot
+        # take of it overflows (the only fuel that may leave the balance)
+        overflow = get(vars.fuel_arrival_overflow_hourly, fuel_name, nothing)
+        for n in 1:n_nodes, t in 1:n_hours
+            due = scheduled_arrival(input, fuel_name, n, t)
+            due == 0 && continue
+            add_to_expression!(arr[n, t], due)
+            (overflow === nothing || !haskey(overflow, (n, t))) && continue
+            add_to_expression!(arr[n, t], -1.0, overflow[n, t])
+            @constraint(model, overflow[n, t] <= due,
+                base_name = "hr_arrival_overflow_max_$(fuel_name)_$(n)_$(t)")
         end
         arrivals[fuel_name] = arr
         departures[fuel_name] = dep
@@ -696,6 +887,7 @@ function add_primary_energy_constraints!(
     for fuel_name in fuel_names
         fuel = fuel_by_name[fuel_name]
         for n in 1:n_nodes
+            holds(fuel_name, n) || continue
             if cyclic
                 lvl = vars.fuel_storage_level_hourly[fuel_name]
                 @constraint(model, lvl[n, 1] == lvl[n, n_hours + 1],
@@ -728,6 +920,7 @@ function add_primary_energy_constraints!(
             storage_eff = _storage_efficiency(input, fuel_name)
 
             for n in 1:n_nodes
+                reaches(fuel_name, n) || continue
                 # Tank balance:
                 #   level[t+1] = level[t] + (local supply + arrivals [+ H2]) * eff
                 #                - drawn - departures
@@ -775,10 +968,17 @@ function add_primary_energy_constraints!(
                 # Maximum storage level. A node without any tank capacity
                 # holds nothing: its fuel passes through within the step (it
                 # used to be unbounded, a free buffer within the window).
-                @constraint(model,
-                    vars.fuel_storage_level_hourly[fuel_name][n, t+1] <= total_cap,
-                    base_name = "hr_storage_max_$(fuel_name)_$(n)_$(t)"
-                )
+                # Where the fuel is not held its level is the fixed 0.
+                if holds(fuel_name, n)
+                    @constraint(model,
+                        vars.fuel_storage_level_hourly[fuel_name][n, t+1] <= total_cap,
+                        base_name = "hr_storage_max_$(fuel_name)_$(n)_$(t)"
+                    )
+                end
+
+                # Coverage only where the fuel is used: elsewhere
+                # nothing burns it (no unit, no non-electric demand)
+                uses(fuel_name, n) || continue
 
                 # Fuel needed for power + NE consumption <= drawn + shortfall
                 fuel_for_power = AffExpr(0.0)
@@ -790,13 +990,13 @@ function add_primary_energy_constraints!(
                     end
                 end
 
+                # NE consumption of the sectors that demand the fuel here
                 ne_hourly = AffExpr(0.0)
                 for sector in sectors
                     key = (fuel_name, sector)
-                    if haskey(vars.non_electric_consumption_hourly, key)
-                        add_to_expression!(ne_hourly,
-                            vars.non_electric_consumption_hourly[key][n, t])
-                    end
+                    ne_required(ne_demand, key, n, p) > 0 || continue
+                    add_to_expression!(ne_hourly,
+                        vars.non_electric_consumption_hourly[key][n, t])
                 end
 
                 # Hourly NE demand limit per sector: each hour's NE consumption
@@ -804,57 +1004,23 @@ function add_primary_energy_constraints!(
                 n_hours_in_p = steps_in_period[p]
                 for sector in sectors
                     key = (fuel_name, sector)
-                    if haskey(vars.non_electric_consumption_hourly, key) && haskey(ne_demand, key)
-                        required_periodic = get(get(ne_demand[key], n, Dict()), p, 0.0)
-                        if required_periodic > 1e-6 && n_hours_in_p > 0
-                            hourly_limit = required_periodic / n_hours_in_p
-                            @constraint(model,
-                                vars.non_electric_consumption_hourly[key][n, t] <= hourly_limit,
-                                base_name = "hr_ne_limit_$(fuel_name)_$(sector)_$(n)_$(t)"
-                            )
-                        end
-                    end
+                    required_periodic = ne_required(ne_demand, key, n, p)
+                    required_periodic > 0 || continue
+                    @constraint(model,
+                        vars.non_electric_consumption_hourly[key][n, t] <=
+                        required_periodic / n_hours_in_p,
+                        base_name = "hr_ne_limit_$(fuel_name)_$(sector)_$(n)_$(t)"
+                    )
                 end
 
+                # An equality: fuel drawn is fuel used, none leaves unused
                 @constraint(model,
                     vars.fuel_storage_out_hourly[fuel_name][n, t] +
-                    vars.fuel_loss_of_supply_hourly[fuel_name][n, t] >=
+                    vars.fuel_loss_of_supply_hourly[fuel_name][n, t] ==
                     fuel_for_power + ne_hourly,
                     base_name = "hr_demand_coverage_$(fuel_name)_$(n)_$(t)"
                 )
-
-                # Emissions from NE consumption
-                # Matches Python legacy (primary_energy.py lines 837-844):
-                # Conditional formula based on energy_content
-                if fuel.energy_content > 1e-6
-                    # If energy_content is defined and non-zero: emissions = consumption × energy_content × emission_factor
-                    @constraint(model,
-                        vars.primary_sector_emissions_hourly[fuel_name][n, t] ==
-                        ne_hourly * fuel.energy_content * fuel.emission_factor,
-                        base_name = "hr_emissions_$(fuel_name)_$(n)_$(t)"
-                    )
-                else
-                    # If EF is per physical unit or no energy content: emissions = consumption × emission_factor
-                    @constraint(model,
-                        vars.primary_sector_emissions_hourly[fuel_name][n, t] ==
-                        ne_hourly * fuel.emission_factor,
-                        base_name = "hr_emissions_direct_$(fuel_name)_$(n)_$(t)"
-                    )
-                end
             end
-        end
-
-        # Total primary emissions
-        for n in 1:n_nodes
-            total_em = AffExpr(0.0)
-            for fuel_name in fuel_names
-                add_to_expression!(total_em,
-                    vars.primary_sector_emissions_hourly[fuel_name][n, t])
-            end
-            @constraint(model,
-                vars.total_primary_emissions_hourly[n, t] == total_em,
-                base_name = "hr_total_emissions_$(n)_$(t)"
-            )
         end
     end
 
@@ -873,6 +1039,7 @@ function add_primary_energy_constraints!(
         for fuel_name in fuel_names
             fuel = fuel_by_name[fuel_name]
             for n in 1:n_nodes
+                reaches(fuel_name, n) || continue
                 # The period's local supply is delivered over its steps
                 storage_in_sum = AffExpr(0.0)
                 for t in hours_in_p
@@ -901,19 +1068,17 @@ function add_primary_energy_constraints!(
             # Hourly NE consumption adds up to the period's
             for sector in sectors
                 key = (fuel_name, sector)
-                if haskey(vars.non_electric_consumption_hourly, key) &&
-                   haskey(vars.non_electric_consumption_periodic, key)
-                    for n in 1:n_nodes
-                        hourly_sum = AffExpr(0.0)
-                        for t in hours_in_p
-                            add_to_expression!(hourly_sum,
-                                vars.non_electric_consumption_hourly[key][n, t])
-                        end
-                        @constraint(model,
-                            hourly_sum == vars.non_electric_consumption_periodic[key][n, p],
-                            base_name = "link_ne_$(fuel_name)_$(sector)_$(n)_$(p)"
-                        )
+                for n in 1:n_nodes
+                    ne_required(ne_demand, key, n, p) > 0 || continue
+                    hourly_sum = AffExpr(0.0)
+                    for t in hours_in_p
+                        add_to_expression!(hourly_sum,
+                            vars.non_electric_consumption_hourly[key][n, t])
                     end
+                    @constraint(model,
+                        hourly_sum == vars.non_electric_consumption_periodic[key][n, p],
+                        base_name = "link_ne_$(fuel_name)_$(sector)_$(n)_$(p)"
+                    )
                 end
             end
         end
@@ -926,6 +1091,7 @@ function add_primary_energy_constraints!(
                 haskey(input.infrastructure, fuel_name) || continue
                 fuel = fuel_by_name[fuel_name]
                 for n in 1:n_nodes
+                    holds(fuel_name, n) || continue
                     # Configured tanks and those the master built
                     base_cap, cumul_cap, total_cap = tank_capacity(fuel, fuel_name, n, inv_p)
                     if (base_cap > 0 || cumul_cap > 0) && tank_avail(fuel_name, n, last_hour) >= 1.0
@@ -954,6 +1120,7 @@ function add_primary_energy_constraints!(
         fuel = fuel_by_name[fuel_name]
         level = vars.fuel_storage_level_hourly[fuel_name]
         for n in 1:min(n_nodes, size(mask, 1))
+            holds(fuel_name, n) || continue
             start = 0
             for t in 1:min(n_hours, size(mask, 2))
                 a = mask[n, t]
@@ -1014,6 +1181,7 @@ function get_primary_energy_objective_terms(
     n_nodes = input.num_nodes
 
     loss_penalty = input.loss_of_fuel_supply_penalty
+    reaches(fuel_name, n) = _has(vars.nodes, :reach, fuel_name, n)
 
     # =========================================================================
     # Operational Costs (Primary Period)
@@ -1025,6 +1193,7 @@ function get_primary_energy_objective_terms(
             base_price = adjusted_prices[fuel_name]
 
             for n in 1:n_nodes
+                reaches(fuel_name, n) || continue
                 # Supply cost
                 import_cost = fuel.import_cost[n]
                 add_to_expression!(pe_supply_cost,
@@ -1059,6 +1228,7 @@ function get_primary_energy_objective_terms(
         level = vars.fuel_storage_level_hourly[fuel_name]
         price = adjusted_prices[fuel_name]
         for n in 1:n_nodes
+            reaches(fuel_name, n) || continue
             add_to_expression!(pe_supply_cost, level[n, 1], price)
             add_to_expression!(pe_supply_cost, level[n, size(level, 2)], -price)
         end
@@ -1072,6 +1242,7 @@ function get_primary_energy_objective_terms(
         shortage = fuel_shortage_penalty(input, fuel_by_name[fuel_name],
                                          adjusted_prices[fuel_name])
         for n in 1:n_nodes
+            reaches(fuel_name, n) || continue
             for t in 1:input.hours
                 add_to_expression!(pe_loss_cost,
                     vars.fuel_loss_of_supply_hourly[fuel_name][n, t],
@@ -1079,10 +1250,8 @@ function get_primary_energy_objective_terms(
             end
         end
     end
-    for short in values(vars.ne_demand_shortfall_periodic)
-        for idx in eachindex(short)
-            add_to_expression!(pe_loss_cost, short[idx], input.non_electric_demand_loss_penalty)
-        end
+    for short in values(vars.ne_demand_shortfall_periodic), v in values(short.data)
+        add_to_expression!(pe_loss_cost, v, input.non_electric_demand_loss_penalty)
     end
 
     return Dict{Symbol, AffExpr}(
@@ -1174,6 +1343,9 @@ function couple_primary_energy_to_power_system!(
         end
 
         for (node, buses) in buses_by_node
+            pe_vars.fuel_for_power_hourly[gen_idx][node, 1] === pe_vars.unused &&
+                error("PE coupling: unit $gen_idx has buses at node $node, but its fuel " *
+                      "was not modelled there (generator_nodes out of date)")
             for t in 1:n_hours
                 # gen_output is in MW; a step spans resolution_hours, so the
                 # energy is gen_output × resolution_hours (MWh) and the fuel it
@@ -1182,8 +1354,9 @@ function couple_primary_energy_to_power_system!(
                 for b in buses
                     add_to_expression!(output, resolution_hours, ps_vars.gen_output[gen_idx, b, t])
                 end
+                # An equality: no fuel is burnt without its electricity
                 @constraint(model,
-                    output <= pe_vars.fuel_for_power_hourly[gen_idx][node, t] * mwhe_per_unit,
+                    output == pe_vars.fuel_for_power_hourly[gen_idx][node, t] * mwhe_per_unit,
                     base_name = "pe_coupling_gen$(gen_idx)_n$(node)_$(t)"
                 )
                 n_coupling_constraints += 1
@@ -1259,6 +1432,21 @@ function couple_electrolyzers_to_hydrogen_tank!(model::Model, ps_vars::PowerSyst
 end
 
 """
+    final_storage_levels(vars, k) -> Dict{String, Vector{Float64}}
+
+Tank level of each fuel at each node after the window's first `k` steps
+(where the next window of a rolling horizon starts).
+"""
+function final_storage_levels(vars::PrimaryEnergyVariables, k::Int)
+    out = Dict{String, Vector{Float64}}()
+    for (fuel_name, level) in vars.fuel_storage_level_hourly
+        t = clamp(k, 0, size(level, 2) - 1) + 1
+        out[fuel_name] = [_pe_value(vars, level[n, t]) for n in 1:size(level, 1)]
+    end
+    return out
+end
+
+"""
     in_transit_arrivals(vars, input, temporal, k) -> Dict{String, Matrix{Float64}}
 
 Fuel still on its way after the window's first `k` steps (a rolling horizon's
@@ -1277,16 +1465,14 @@ function in_transit_arrivals(vars::PrimaryEnergyVariables, input::PrimaryEnergyI
         name = fuel.name
         pending = Dict{Tuple{Int, Int}, Float64}()   # (node, step after k) => quantity
         if haskey(vars.fuel_transport_periodic, name)
-            flow = vars.fuel_transport_periodic[name]
             for (r, route) in enumerate(input.transport_routes)
                 haskey(route.fuel_params, name) || continue
                 1 <= route.to_node <= n_nodes || continue
+                ship = vars.fuel_transport_step[name][r]
                 delivered = _delivered_fraction(route.fuel_params[name], route)
                 delay = _transit_steps(fuel, route, input.step_hours)
                 for t in max(1, k - delay + 1):k     # left by step k, arrives after it
-                    p = temporal.hour_to_primary_period[t]
-                    q = value(flow[r, p]) * delivered /
-                        length(temporal.hours_in_primary_period[p])
+                    q = value(ship[t]) * delivered
                     q > 1e-9 || continue
                     key = (route.to_node, t + delay - k)
                     pending[key] = get(pending, key, 0.0) + q
@@ -1369,36 +1555,40 @@ function extract_primary_energy_solution(
     total_supply = Dict{String, Vector{Float64}}()
     total_ne_satisfied = Dict{String, Vector{Float64}}()
     total_loss = Dict{String, Vector{Float64}}()
+    total_overflow = Dict{String, Vector{Float64}}()
 
     for fuel_name in fuel_names
         total_supply[fuel_name] = zeros(n_primary)
         total_ne_satisfied[fuel_name] = zeros(n_primary)
         total_loss[fuel_name] = zeros(n_primary)
+        # Overflow of scheduled arrivals, only for the fuels that had any
+        if haskey(vars.fuel_arrival_overflow_hourly, fuel_name)
+            total_overflow[fuel_name] = zeros(n_primary)
+            for ((_, t), v) in vars.fuel_arrival_overflow_hourly[fuel_name].data
+                total_overflow[fuel_name][temporal.hour_to_primary_period[t]] += value(v)
+            end
+        end
 
         for p in 1:n_primary
             for n in 1:n_nodes
                 total_supply[fuel_name][p] +=
-                    value(vars.fuel_supply_periodic[fuel_name][n, p])
+                    _pe_value(vars, vars.fuel_supply_periodic[fuel_name][n, p])
             end
             # Hourly fuel shortfall aggregated into primary periods
             if haskey(vars.fuel_loss_of_supply_hourly, fuel_name)
                 hours_in_p = temporal.hours_in_primary_period[p]
                 for t in hours_in_p, n in 1:n_nodes
                     total_loss[fuel_name][p] +=
-                        value(vars.fuel_loss_of_supply_hourly[fuel_name][n, t])
+                        _pe_value(vars, vars.fuel_loss_of_supply_hourly[fuel_name][n, t])
                 end
             end
         end
 
         # Aggregate non-electric consumption across sectors for this fuel
         for ((f, sector), ne_var) in vars.non_electric_consumption_periodic
-            if f == fuel_name
-                for p in 1:n_primary
-                    for n in 1:n_nodes
-                        total_ne_satisfied[fuel_name][p] +=
-                            value(ne_var[n, p])
-                    end
-                end
+            f == fuel_name || continue
+            for ((_, p), v) in ne_var.data
+                total_ne_satisfied[fuel_name][p] += value(v)
             end
         end
     end
@@ -1407,17 +1597,19 @@ function extract_primary_energy_solution(
     final_storage = Dict{String, Vector{Float64}}()
     for fuel_name in fuel_names
         level = vars.fuel_storage_level_hourly[fuel_name]
-        final_storage[fuel_name] = [value(level[n, end]) for n in 1:n_nodes]
+        final_storage[fuel_name] = [_pe_value(vars, level[n, end]) for n in 1:n_nodes]
     end
 
     # Per-route transport flows
     transport_flows = Dict{String, Matrix{Float64}}()
     for fuel_name in fuel_names
-        if haskey(vars.fuel_transport_periodic, fuel_name) && n_routes > 0
-            transport_flows[fuel_name] = Matrix{Float64}(undef, n_routes, n_primary)
-            for r in 1:n_routes, p in 1:n_primary
-                transport_flows[fuel_name][r, p] = value(vars.fuel_transport_periodic[fuel_name][r, p])
-            end
+        n_routes > 0 || continue
+        # Every route, with 0 on those that do not carry the fuel
+        transport_flows[fuel_name] = zeros(n_routes, n_primary)
+        haskey(vars.fuel_transport_periodic, fuel_name) || continue
+        flow = vars.fuel_transport_periodic[fuel_name]
+        for r in axes(flow, 1), p in 1:n_primary
+            transport_flows[fuel_name][r, p] = value(flow[r, p])
         end
     end
 
@@ -1433,7 +1625,7 @@ function extract_primary_energy_solution(
         # Fuel supply cost
         if haskey(vars.fuel_supply_periodic, fuel_name)
             for p in 1:n_primary, n in 1:n_nodes
-                total_fuel_cost += value(vars.fuel_supply_periodic[fuel_name][n, p]) * price *
+                total_fuel_cost += _pe_value(vars, vars.fuel_supply_periodic[fuel_name][n, p]) * price *
                     period_committed_share(temporal, p, keep)
             end
         end
@@ -1459,7 +1651,7 @@ function extract_primary_energy_solution(
         if haskey(vars.fuel_loss_of_supply_hourly, fuel_name)
             shortage = fuel_shortage_penalty(input, fuel, price)
             for t in 1:min(keep, input.hours), n in 1:n_nodes
-                total_loss_penalty += value(vars.fuel_loss_of_supply_hourly[fuel_name][n, t]) *
+                total_loss_penalty += _pe_value(vars, vars.fuel_loss_of_supply_hourly[fuel_name][n, t]) *
                     shortage
             end
         end
@@ -1471,6 +1663,7 @@ function extract_primary_energy_solution(
         total_supply,
         total_ne_satisfied,
         total_loss,
+        total_overflow,
         final_storage,
         transport_flows,
         total_fuel_cost,
@@ -1506,7 +1699,7 @@ function extract_hourly_results(
     for (gen_idx, mat) in vars.fuel_for_power_hourly
         fuel_power[gen_idx] = Matrix{Float64}(undef, n_nodes, hours)
         for n in 1:n_nodes, t in 1:hours
-            fuel_power[gen_idx][n, t] = value(mat[n, t])
+            fuel_power[gen_idx][n, t] = _pe_value(vars, mat[n, t])
         end
     end
     results["fuel_for_power_hourly"] = fuel_power
@@ -1517,10 +1710,7 @@ function extract_hourly_results(
         if !haskey(ne_hourly, fuel_id)
             ne_hourly[fuel_id] = Dict{String, Matrix{Float64}}()
         end
-        ne_hourly[fuel_id][sector] = Matrix{Float64}(undef, n_nodes, hours)
-        for n in 1:n_nodes, t in 1:hours
-            ne_hourly[fuel_id][sector][n, t] = value(mat[n, t])
-        end
+        ne_hourly[fuel_id][sector] = node_hour_values(mat, n_nodes, hours)
     end
     results["non_electric_consumption_hourly"] = ne_hourly
 
@@ -1529,7 +1719,7 @@ function extract_hourly_results(
     for (fuel_name, mat) in vars.fuel_supply_periodic
         supply_periodic[fuel_name] = Matrix{Float64}(undef, n_nodes, n_primary)
         for n in 1:n_nodes, p in 1:n_primary
-            supply_periodic[fuel_name][n, p] = value(mat[n, p])
+            supply_periodic[fuel_name][n, p] = _pe_value(vars, mat[n, p])
         end
     end
     results["fuel_supply_periodic"] = supply_periodic
@@ -1540,7 +1730,7 @@ function extract_hourly_results(
         n_steps = hours + 1  # hour 0 (initial) through hour H
         storage_hourly[fuel_name] = Matrix{Float64}(undef, n_nodes, n_steps)
         for n in 1:n_nodes, t in 1:n_steps
-            storage_hourly[fuel_name][n, t] = value(mat[n, t])
+            storage_hourly[fuel_name][n, t] = _pe_value(vars, mat[n, t])
         end
     end
     results["fuel_storage_level_hourly"] = storage_hourly
@@ -1554,7 +1744,7 @@ end
 
 """
     create_primary_energy_model(model, input; outage_masks, storage_extra=nothing,
-        transport_extra=nothing, cyclic=false)
+        transport_extra=nothing, cyclic=false, generator_nodes=nothing)
 
 Create the primary energy optimization model components.
 
@@ -1564,6 +1754,12 @@ Create the primary energy optimization model components.
 - `outage_masks`: scheduled tank and route outages of the window (see
   `add_primary_energy_constraints!`); empty = none
 - `storage_extra`, `transport_extra`, `cyclic`: see `add_primary_energy_constraints!`
+- `generator_nodes`: the nodes at which each fuel-coupled unit burns its fuel
+  (a dispatch window: `pe_generator_nodes`; the master's day:
+  `master_fuel_unit_nodes`). Given, each node gets only what it does with each
+  fuel (`pe_node_roles`). The master builds tanks only where one is
+  configured and route capacity only on the routes, so its builds are at
+  nodes the fuel already reaches.
 
 # Returns
 - `vars::PrimaryEnergyVariables`: Variable container
@@ -1575,7 +1771,8 @@ function create_primary_energy_model(
     outage_masks::Dict{String, Any} = Dict{String, Any}(),
     storage_extra = nothing,
     transport_extra = nothing,
-    cyclic::Bool = false
+    cyclic::Bool = false,
+    generator_nodes = nothing
 )
     # Create temporal mapping
     temporal = create_temporal_mapping(
@@ -1587,13 +1784,18 @@ function create_primary_energy_model(
     # Prepare input data
     adjusted_prices, max_supply, ne_demand = prepare_fuel_data(input, temporal)
 
+    # What each node does with each fuel
+    nodes = generator_nodes === nothing ? nothing :
+            pe_node_roles(input, ne_demand, generator_nodes)
+
     # Create variables
-    vars = build_primary_energy_variables!(model, input, temporal)
+    vars = build_primary_energy_variables!(model, input, temporal, ne_demand;
+        nodes, generator_nodes)
 
     # Add constraints
     add_primary_energy_constraints!(model, vars, input, temporal,
         adjusted_prices, max_supply, ne_demand;
-        outage_masks, storage_extra, transport_extra, cyclic)
+        outage_masks, storage_extra, transport_extra, cyclic, nodes)
 
     return vars, temporal, adjusted_prices
 end

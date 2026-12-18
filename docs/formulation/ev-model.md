@@ -150,7 +150,6 @@ The runner passes it to Julia as a fraction of the fleet's rated V2G power, \(\a
 | \(P^{V2G}_{n,t} \ge 0\) | V2G discharge power (`ev_v2g`) |
 | \(E^{EV}_{n,t} \ge 0\) | Fleet state of charge, MWh, \(t = 1 \ldots T+1\) (`ev_soc`) |
 | \(L^{EV}_{n,t} \ge 0\) | Driving energy not supplied (`ev_loss`) |
-| \(z^{EV}_{n,t} \in [0,1]\) | Charge/V2G status, relaxed (`ev_charge_status`) |
 
 ### EV-1: SOC Dynamics
 
@@ -199,15 +198,14 @@ Constraint `ev_max_v2g_n{n}_{t}`.
 
 with \(\overline{SOC} = 1\). Constraints `ev_soc_min_n{n}_{t}` and `ev_soc_max_n{n}_{t}`.
 
-### EV-6: Charge/V2G Mutual Exclusivity
+### EV-6: Charging and V2G Share the Chargers
 
 \[
-P^{ch,EV}_{n,t} \le M_{EV} \, z^{EV}_{n,t}, \qquad
-P^{V2G}_{n,t} \le M_{EV} \, (1 - z^{EV}_{n,t})
+\frac{P^{ch,EV}_{n,t}}{\max\left( \bar{P}^{ch}_n,\; 2 D^{EV}_{n,t} \right)} + \frac{P^{V2G}_{n,t}}{\bar{P}^{v2g}_n \, \alpha^{v2g}_{n,t}} \le 1
 \tag{EV-6}
 \]
 
-with \(M_{EV} = \max(\bar{P}^{ch}_n, 2D^{EV}_{n,t}) + \bar{P}^{v2g}_n \alpha^{v2g}_{n,t}\). \(z^{EV}\) is continuous, so this is a relaxation; simultaneous charging and discharging loses energy and is not chosen in practice. Constraints `ev_mutex_charge_n{n}_{t}` and `ev_mutex_v2g_n{n}_{t}`.
+at the steps where the fleet has V2G power (\(\bar{P}^{v2g}_n \alpha^{v2g}_{n,t} > 0\)). A vehicle that charges does not discharge, so the share of the fleet that charges is not available for V2G: the rule of the batteries (BAT-6 of the [Operational Dispatch](operational-dispatch.md)), the tightest linear form of "charge or discharge". Both in the same step remain possible within it (some vehicles charge while others discharge), and are chosen where the nodal price is negative. Earlier versions had a relaxed status variable with \(M_{EV} = \max(\bar{P}^{ch}_n, 2D^{EV}_{n,t}) + \bar{P}^{v2g}_n \alpha^{v2g}_{n,t}\), which restricted nothing. Constraint `ev_power_n{n}_{t}`.
 
 ### EV-7: Initial and Cyclic SOC
 

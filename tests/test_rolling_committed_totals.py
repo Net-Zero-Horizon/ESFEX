@@ -119,7 +119,7 @@ def test_primary_energy_costs_of_the_committed_steps():
     supply, level = np.asarray(supply), np.asarray(level)
     # Node 1's tank keeps emptying after the kept steps (supply < demand)
     assert level[0, keep] - level[0, -1] > 1.0
-    price = float(jl.seval('_p["Gas"]'))   # M$/unit (solver scale)
+    price = float(jl.seval('_p["Gas"]'))   # $/unit
     share = np.array([1.0, 6 / 24, 0.0])
     expected = price * ((supply * share).sum() + (level[:, 0] - level[:, keep]).sum())
     assert committed == pytest.approx(expected, rel=1e-9)

@@ -111,7 +111,9 @@ class SystemConfig(BaseModel):
     demand_scale: float = 1.0                    # > 0
     target_re_penetration: float = 1.0           # alias TARGET_RE_PENETRATION
     discount_rate: float = 0.05
-    max_annual_investment: float = 20e9          # old key max_annual_system_cost / MAX_ANNUAL_SYSTEM_COST
+    life_extension: bool = False                 # the master may keep existing units past their life_time
+    life_extension_cost_factor: float = 0.20     # yearly cost of an extended MW, as a fraction of invest_cost
+    max_annual_investment: Optional[float] = 20e9  # None: no budget; old key max_annual_system_cost / MAX_ANNUAL_SYSTEM_COST
     budget_scope: Literal["investment", "total"] = "investment"
     max_annual_operating_cost: Optional[float] = None   # dispatch operating budget, off when None
     power_flow_mode: Literal["dcopf", "dcopf_ac_verify", "acopf_soc", "acopf_qc",
@@ -201,6 +203,7 @@ class GeneratorConfig(BaseModel):
     fuel: str
     technology: Optional[str] = None
     reservable: bool = True
+    life_extension: Optional[bool] = None  # past life_time; None = the system's life_extension
     life_time: list[int]
     initial_age: list[int]
     degradation_rate: list[float]          # fraction/year
@@ -242,6 +245,7 @@ class BatteryConfig(BaseModel):
     fuel: str = "None"
     technology: Optional[str] = None       # battery technology pricing life extension
     reservable: bool = True
+    life_extension: Optional[bool] = None  # past life_time; None = the system's life_extension
     spillage: bool = True
     min_duration_hours: Optional[int] = None
     max_duration_hours: Optional[int] = None
@@ -358,6 +362,7 @@ class TemporalConfig(BaseModel):
     investment_resolution: int = 8760     # hours per investment period
     primary_energy_resolution: int = 24
     use_rolling_horizon: bool = True
+    mid_term_resolution_hours: int = 24   # >= 1, step of the year's mid-term run (reservoirs)
     model_clock: str = "auto"            # 'auto', an IANA zone, 'UTC', 'Etc/GMT+5'
 ```
 
@@ -407,9 +412,8 @@ class PenaltiesConfig(BaseModel):
     loss_of_reserve_static: float = 100
     loss_of_reserve_dynamic: float = 100
     loss_of_inertia: float = 200
-    transfer_margin: float = 100
     max_curtailment_ratio: float = 0.05        # 0-1, annual, per system (master only)
-    curtailment_cost: float = 20.0             # $/MWh, operational dispatch
+    curtailment_cost: float = 20.0             # $/MWh, dispatch and master
     rooftop_curtailment: float = 5
     co2_cost: float = 10                       # $/tCO2
     co2_budget_violation: float = 500
@@ -417,7 +421,6 @@ class PenaltiesConfig(BaseModel):
     ev_loss: Optional[float] = None          # None -> loss_of_load
     loss_of_fuel_supply: float = 100
     non_electric_demand_loss: float = 100
-    soc_violation: float = 1e6
 ```
 
 The loader reads every field, with keys matched case-insensitively; any other key under `penalties` is reported as an unknown configuration key.
@@ -433,6 +436,7 @@ class MasterProblemConfig(BaseModel):
     min_day_separation: int = 5                  # days
     critical_days: int = 3                       # lowest-renewable days, 0 = none
     storage_firm_hours: Optional[float] = None   # None = derived from the data
+    investment_zones: int = 0                    # zones of nodes decided together, 0 = per node
     solver_method: Literal["monolithic", "benders"] = "monolithic"
     benders_max_iterations: int = 50
     benders_tolerance: float = 1e-4
@@ -515,8 +519,7 @@ class DCPowerFlowConfig(BaseModel):
     max_angle_diff_deg: float = 30.0    # degrees (0-90), AC-OPF only
     slack_bus: int = 0                  # 0-indexed
     loss_model: Literal["none", "linear", "pwl"] = "pwl"
-    pwl_loss_segments: int = 3          # operational dispatch (1-10)
-    pwl_loss_segments_master: int = 2   # master problem (1-5)
+    pwl_loss_tolerance_mw: float = 0.01 # MW, dispatch, master and Benders (> 0)
 ```
 
 There is no `enabled` or `enable_angle_limits` field; the network formulation is selected by `SystemConfig.power_flow_mode`.

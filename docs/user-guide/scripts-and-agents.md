@@ -1,6 +1,6 @@
 # Using ESFEX from Scripts and Agents
 
-Everything a study needs can be done from the command line, without the Studio or opening the HDF5 file by hand: check a case, run it, and read what it decided. For a script, a CI job or an AI agent, four commands print one JSON object instead of text:
+Everything a study needs can be done from the command line, without the Studio or opening the HDF5 file by hand: build a system from open data, check a case, run it, and read what it decided. For a script, a CI job or an AI agent, these commands print one JSON object instead of text:
 
 | Command | Schema | What it gives |
 |---------|--------|---------------|
@@ -8,8 +8,9 @@ Everything a study needs can be done from the command line, without the Studio o
 | `esfex run -c CASE --json` | `esfex.run/1` | Status, results file, wall time, the run's warnings, the KPIs of the last year |
 | `esfex summary RESULTS.h5 --json` | `esfex.summary/1` | Per-year costs, RE share, shedding, curtailment, emissions, builds, capacity, storage, losses; the run's warnings; the master's binding constraints |
 | `esfex info --json` | `esfex.info/1` | ESFEX, Python and Julia versions, solvers installed and licensed, data assets, paths |
+| `esfex grid <step> --json` | `esfex.grid-<step>/1` | A system built from open grid data: the fetch, the network, the demand forecast, the availability profiles (see [below](#building-a-system-esfex-grid)) |
 
-The same functions are available from Python in `esfex.api` (no Qt; importing it does not start Julia):
+An agent can also reach them through an [MCP server](#the-mcp-server-esfex-mcp) (`esfex mcp`), as tools that return the same documents. The same functions are available from Python in `esfex.api` (no Qt; importing it does not start Julia):
 
 ```python
 from esfex.api import validate_case, summary, system_info
@@ -32,7 +33,7 @@ Each returns a dataclass with `to_dict()`, the dict the `--json` command prints 
 
 | Field | Meaning |
 |-------|---------|
-| `code` | Stable machine-readable name: a pydantic error type (`missing`, `list_type`, `less_than_equal`, ...), or `missing_file`, `path_outside_case`, `yaml`, `file_not_found`, `not_hdf5`, `not_a_results_file`, `aborted`, `failed_windows`, `run_error`, or one of the [resume refusals](cli.md#resuming-an-interrupted-run) (`results_not_found`, `checkpoint_missing`, `not_resumable`, `run_complete`, `config_changed`, `data_changed`, ...) |
+| `code` | Stable machine-readable name: a pydantic error type (`missing`, `list_type`, `less_than_equal`, ...), or `missing_file`, `no_demand`, `path_outside_case`, `yaml`, `file_not_found`, `not_hdf5`, `not_a_results_file`, `aborted`, `failed_windows`, `run_error`, or one of the [resume refusals](cli.md#resuming-an-interrupted-run) (`results_not_found`, `checkpoint_missing`, `not_resumable`, `run_complete`, `config_changed`, `data_changed`, ...) |
 | `key` | Where: the dotted YAML path (`systems.island.generators.diesel.min_power`), the HDF5 file, or `""` |
 | `message` | What is wrong, for a human |
 | `fix` | What to change (`""` when there is no hint) |
@@ -160,6 +161,68 @@ Lists `esfex` (version, package path), `python`, `platform`, `julia` (whether `j
 
 By default nothing is started (a fraction of a second). `--probe` starts Julia and loads each installed solver package, filling `julia.starts`, `julia.version` and each solver's `loads` and `version`; it takes as long as a Julia start.
 
+## Building a System: `esfex grid`
+
+The Grid Builder's steps run from the command line on a project folder ([CLI reference](cli.md#esfex-grid)): `fetch` a region, `build` its network, forecast its `demand`, and `validate` and `run` the project's `config.yaml` as any case. Each step's document has the envelope and its own fields:
+
+| Schema | Fields |
+|--------|--------|
+| `esfex.grid-fetch/1` | `system`, `region` (`name`, `source`, `bounds`, `rings`, `vertices`), `features_file`, `features`, `by_type`, `by_source`, `min_voltage_kv`, `min_capacity_mw`; a source that failed is an entry of `errors` with code `fetch_failed` while `ok` stays true |
+| `esfex.grid-build/1` | `system`, `nodes`, `buses`, `lines`, `transformers`, `generators`, `batteries`, `generation_mw`, `criterion`, `report` (the build report's sections as text) |
+| `esfex.grid-demand/1` | `system`, `country`, `settings`, `world_bank`, `weather_year`, `total_peak_mw`, `total_annual_gwh`, `load_factor`, `source`, `nodes` (`name`, `peak_mw`, `annual_gwh` of the base year), `nodes_with_demand`, `bus_shares`, `multi_bus_nodes`, `single_bus_nodes`, `split`, `missing_data` (what the forecast lacked, or `null`), `model_clock`, `warnings` |
+| `esfex.grid-availability/1` | `system`, `written`, `skipped`, `folder`, `model_clock` |
+| `esfex.grid-export/1` | `dest`, `bundled`, `missing` |
+
+Their error codes: `bad_region`, `unknown_country`, `missing_file`, `unknown_system`, `missing` (a step before this one has not run: the `fix` names it), `exists` (a network to build again: `--replace`), `several_countries`, `bad_option`, `build_failed`, `failed`.
+
+```bash
+esfex grid fetch -p island -s Island --bbox 35.78,14.18,36.09,14.58 --json > fetch.json
+esfex grid build -p island -s Island --max-nodes 5 --json > build.json
+esfex grid demand -p island -s Island --json > demand.json
+esfex validate -c island/config.yaml --json
+```
+
+From Python, `esfex.api.grid` has the same steps (`open_project`, `fetch`, `build`, `demand`, `availability`, `export`, and `resolve_region` with `region_from_country`, `region_from_geojson`, `region_from_bbox`); each returns the dict the command prints and raises `GridError` (its `error` is the `errors` entry). They use the Studio's data model, so PySide6 must be installed, but no display, Qt application or event loop: unlike the rest of `esfex.api`, this module imports Qt.
+
+## Importing a PyPSA Network: `esfex import pypsa`
+
+An agent first inspects the network, then imports it with the options it chose ([CLI reference](cli.md#esfex-import-pypsa), [the options](pypsa-import.md#friction-points)). Both documents have schema `esfex.import-pypsa/1`:
+
+| Call | Fields |
+|------|--------|
+| `--inspect` | `name`, `snapshots`, `step_hours`, `start`, `investment_periods`, `scenarios`, `electric_buses`, `other_buses`, `components`, `carriers` (`carrier`, `co2_emissions`, `type`, `fuel`, `units`, `inertia_s`), `solved`, `committable`, `load_shedding`, `discount_rate`, `unlimited`, `lifetime_missing`, `build_years`, `pumped_hydro`, `co2_limit`, `frictions` (`point`, `key`, `why`: the friction points that concern this network), `options` (the starting options) |
+| `-o PROJECT.esfexp` | `source`, `dest`, `system`, `snapshots`, `hours`, `date_start`, `discount_rate`, `created`, `carriers`, `not_imported` and `approximated` (`component`, `name`, `code`, `message`), `settings` (`key`, `value`), `options` |
+
+Error codes: `missing_file`, `unknown_format`, `unreadable`, `empty`, `no_electric_bus`, `bad_options`, `missing_dest`, `invalid_project`, `failed`.
+
+```bash
+esfex import pypsa network.nc --inspect --json > inspect.json
+# edit inspect.json's "options" into options.json
+esfex import pypsa network.nc -o case.esfexp --options options.json --json
+```
+
+From Python, `esfex.api.importers` has `inspect_pypsa`, `import_pypsa` (with `dry_run=True` for the report alone) and `PypsaImportOptions`; like `esfex.api.grid`, it imports Qt but needs no display.
+
+## Importing an OSeMOSYS Model: `esfex import osemosys`
+
+The same two steps, for an OSeMOSYS model ([CLI reference](cli.md#esfex-import-osemosys), [the options](osemosys-import.md#friction-points)). Both documents have schema `esfex.import-osemosys/1`:
+
+| Call | Fields |
+|------|--------|
+| `--inspect` | `source`, `format`, `regions`, `years`, `timeslices`, `time_structure`, `season_names`, `seasons`, `daytypes`, `brackets`, `electricity_fuels`, `nodes`, `technologies` (`region`, `technology`, `role`; a generator's `node`, `mode`, `type`, `fuel`, `efficiency`, `residual_mw`, `variable_cost`, `backstop_like`; a line's `input`, `output`, `efficiency`), `storages` (`storage`, `charge`, `discharge`, `kind`), `fuels` (`fuel`, `price_first_year`, `co2_t_per_mwh`, `suppliers`), `trade_routes`, `emissions`, `co2_emission`, `discount_rates`, `capacity_to_activity`, `policies`, `frictions` (`point`, `key`, `why`), `options` (the starting options) |
+| `-o PROJECT.esfexp` | `source`, `dest`, `systems`, `years`, `hours`, `date_start`, `timeslices`, `discount_rates`, `units`, `created`, `technologies`, `not_imported` and `approximated` (`component`, `name`, `code`, `message`), `settings` (`key`, `value`), `options`, `run` (the command that runs the project with all its years) |
+
+Error codes: `missing_file`, `unreadable`, `bad_config`, `missing_dependency`, `empty`, `no_timeslices`, `no_demand`, `bad_hour_map`, `bad_profiles`, `bad_coordinates`, `bad_options`, `missing_dest`, `invalid_project`, `failed`.
+
+```bash
+esfex import osemosys model.txt --inspect --json > inspect.json
+# edit inspect.json's "options" into options.json
+esfex import osemosys model.txt -o case.esfexp --options options.json --json
+esfex run -c case/config.yaml --years 26 --json   # the report's "run"
+```
+
+From Python, `esfex.api.importers` has `inspect_osemosys`, `import_osemosys` and `OsemosysImportOptions`.
+
 ## The Run's Warnings
 
 Every run (`esfex run`, the Studio's Run button, `Orchestrator.run()` from Python) collects the warnings and errors it logs, ESFEX's own and the Julia models' `@warn` lines, and groups them by kind: the logger plus the message with its numbers and quoted names taken out, so `Generator 'pv' has 3 hours ...` and `Generator 'wind' has 7 hours ...` count as one kind. At the end it logs a summary, shown in the `basic` console mode too (which hides the warnings themselves):
@@ -174,6 +237,76 @@ The run logged 9 warnings in 7 kinds:
 
 and writes the groups to [`/diagnostics/warnings`](../reference/hdf5-output-schema.md#diagnosticswarnings) in the results file, also when the run fails. From Python, `Orchestrator.warnings_summary` holds them after `run()`. `esfex run` counts the configuration load's warnings too. Text that Julia or a solver prints directly (the solver log, `println`) is not a log record and is not collected.
 
+## The MCP Server: `esfex mcp`
+
+`esfex mcp` serves the commands above to an AI agent over the [Model Context Protocol](https://modelcontextprotocol.io) (stdio): the agent's client starts it and calls its tools, and each tool returns the document of its `--json` command, with the same schema, fields and error codes. It needs the `mcp` package:
+
+```bash
+pip install "esfex[mcp]"
+```
+
+Register it with the client, giving the folders it may use. For Claude Code:
+
+```bash
+claude mcp add esfex -- esfex mcp --root /path/to/study
+```
+
+For a client configured with a JSON file (Claude Desktop, IDEs):
+
+```json
+{
+  "mcpServers": {
+    "esfex": {"command": "esfex", "args": ["mcp", "--root", "/path/to/study"]}
+  }
+}
+```
+
+### Tools
+
+| Tool | Command | Returns |
+|------|---------|---------|
+| `info` | `esfex info --json [--probe]` | `esfex.info/1` |
+| `validate` | `esfex validate -c CASE --json` | `esfex.validate/1` |
+| `summary` | `esfex summary RESULTS --json [--year] [--section]` | `esfex.summary/1` |
+| `pypsa_inspect` | `esfex import pypsa NETWORK --inspect --json` | `esfex.import-pypsa/1` |
+| `osemosys_inspect` | `esfex import osemosys MODEL --inspect --json [--otoole-config]` | `esfex.import-osemosys/1` |
+| `grid_export` | `esfex grid export --json` | `esfex.grid-export/1` |
+| `run` | `esfex run -c CASE --json` and its options | a job (`esfex.job/1`) |
+| `grid_fetch`, `grid_build`, `grid_demand`, `grid_availability` | `esfex grid <step> --json` and its options | a job |
+| `pypsa_import` | `esfex import pypsa NETWORK -o PROJECT --json`; `options` is the dict of `--options` | a job |
+| `osemosys_import` | `esfex import osemosys MODEL -o PROJECT --json`; `options` is the dict of `--options` (its files, such as `config` or `hour_map`, inside the roots) | a job |
+| `job_status` | | `esfex.job/1`: the job's state and, once it ended, the command's document in `result` |
+| `list_jobs` | | `esfex.jobs/1`: the jobs, newest first |
+| `cancel_job` | | `esfex.job/1` |
+
+The arguments are the command's options (`years`, `mode`, `solver`, `output`, `dry_run`, `resume`, ... for `run`); one left out keeps the command's default. The tools that only read are marked read-only for the client.
+
+### Jobs
+
+A run, a Grid Builder step that downloads or builds, and an import can take minutes to hours, longer than a client waits for one tool call. Their tool starts the command in its own process and returns at once with the job:
+
+```json
+{
+  "schema": "esfex.job/1",
+  "ok": true,
+  "errors": [],
+  "job": {
+    "id": "run-20261216-193259-63ef", "kind": "run",
+    "command": "esfex run -c /study/island.yaml --json -y 1", "state": "running",
+    "started": "2026-12-16T10:32:59+00:00", "finished": null, "elapsed_s": 12.0,
+    "returncode": null, "result": null, "log_tail": ["..."],
+    "log_file": "/study/.esfex-mcp/jobs/run-20261216-193259-63ef/log.txt",
+    "result_file": "/study/.esfex-mcp/jobs/run-20261216-193259-63ef/result.json"
+  }
+}
+```
+
+`job_status` gives the same with the log's last lines (`log_lines`, default 30). `state` is `running`, `finished` (the command printed its document: read `result.ok` and `result.status`), `failed` (it ended without one: a crash, a kill, a usage error; `log_tail` says why) or `cancelled`. Each job keeps its files in `.esfex-mcp/jobs/<id>/` of the first root: `job.json`, `result.json` (the document) and `log.txt` (stderr: progress, log lines, the solver). A job runs in its own session, so it goes on when the client closes the server, and a server started later lists it. `cancel_job` asks the process to end and kills it after 10 s; a myopic run stopped that way can go on with `run(resume=True)`.
+
+### Paths
+
+The server reads and writes only under its roots: the `--root` folders, or the folder it starts in. A relative path starts at the first root, where a run writes `results/` by default. Any other path is refused with error `path_outside_root` (its `key` names the argument). The rule covers the paths the tools receive, not the files a case refers to: `validate` reports a data file outside the case's folder (`path_outside_case`). The client's MCP "roots" are not used: the 2026-07-28 specification deprecates them in favour of server configuration.
+
 ## A Typical Agent Loop
 
 ```bash
@@ -184,6 +317,8 @@ esfex summary "$(jq -r .output_file run.json)" --section costs,re,shedding,warni
 ```
 
 Read `checks` and `warnings` before trusting the numbers, and `binding` to see what constrained the plan (an RE target, a budget, a build limit).
+
+Through the MCP server the loop is the same: `info`, `validate`, `run` (a job: `job_status` until `state` is not `running`), then `summary` of `result.output_file`.
 
 A myopic run that stopped before the end (killed, a crash, a lost licence, a time limit: `status` other than `complete` and `output_file` set) need not start over:
 

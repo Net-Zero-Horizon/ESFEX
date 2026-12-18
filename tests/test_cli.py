@@ -74,7 +74,7 @@ def minimal_config_path(tmp_path):
         "systems": {
             "test_system": {
                 "name": "test_system",
-                "demand_path": None,
+                "demand_path": "demand.csv",
                 "demand_scale": 1.0,
                 "nodes": {
                     "nodes_connections": [0, 100, 100, 0],
@@ -116,6 +116,7 @@ def minimal_config_path(tmp_path):
     }
     config_path = tmp_path / "test_config.yaml"
     config_path.write_text(yaml.dump(config, default_flow_style=False))
+    np.savetxt(tmp_path / "demand.csv", np.full((8760, 2), 50.0), delimiter=",")
     return config_path
 
 
@@ -138,6 +139,8 @@ def mock_esfex_config():
 
     sys_cfg = MagicMock()
     sys_cfg.num_nodes = 2
+    sys_cfg.demand_paths = None
+    sys_cfg.demand_path = "demand.csv"
     sys_cfg.generators = {"gen_0": MagicMock()}
     sys_cfg.batteries = {}
     cfg.systems = {"test_system": sys_cfg}
@@ -289,6 +292,31 @@ class TestRunCommand:
             )
         assert result.exit_code == 0
         assert mock_esfex_config.solver.name == "cbc"
+
+    def test_mid_term_resolution_override(self, minimal_config_path, mock_esfex_config):
+        """--mid-term-resolution sets temporal.mid_term_resolution_hours; without
+        the flag the config keeps its own value."""
+        mock_esfex_config.temporal.mid_term_resolution_hours = 24
+        with patch(_PATCH_LOAD_CONFIG, return_value=mock_esfex_config):
+            result = runner.invoke(
+                app, ["run", "--config", str(minimal_config_path), "--dry-run"])
+        assert result.exit_code == 0
+        assert mock_esfex_config.temporal.mid_term_resolution_hours == 24
+        with patch(_PATCH_LOAD_CONFIG, return_value=mock_esfex_config):
+            result = runner.invoke(
+                app, ["run", "--config", str(minimal_config_path),
+                      "--mid-term-resolution", "1", "--dry-run"])
+        assert result.exit_code == 0
+        assert mock_esfex_config.temporal.mid_term_resolution_hours == 1
+
+    def test_mid_term_resolution_below_one_hour_rejected(self, minimal_config_path,
+                                                         mock_esfex_config):
+        with patch(_PATCH_LOAD_CONFIG, return_value=mock_esfex_config) as load:
+            result = runner.invoke(
+                app, ["run", "--config", str(minimal_config_path),
+                      "--mid-term-resolution", "0", "--dry-run"])
+        assert result.exit_code == 2
+        load.assert_not_called()
 
     @pytest.mark.parametrize("flag,value", [("--mode", "operational"),
                                             ("--solver", "mosek")])

@@ -328,24 +328,16 @@ class ACDCConverterForm(QWidget):
         new_bus_id = combo.currentData()
         if not new_bus_id:
             return
-        bus = self._model.state.buses.get(new_bus_id)
-        if bus is None:
+        # The model moves the end and the line drawn from it to its bus.
+        if not self._model.set_branch_bus(
+                "acdc_converter", self._current_idx, side, new_bus_id):
             return
-        self._model.checkpoint()
+        self._updating = True
         if side == "from":
-            conv.from_bus = new_bus_id
-            conv.from_node = bus.parent_node
-            conv.from_voltage_kv = bus.voltage_kv or conv.from_voltage_kv
-            self._updating = True
             self._from_kv.setValue(conv.from_voltage_kv)
-            self._updating = False
         else:
-            conv.to_bus = new_bus_id
-            conv.to_node = bus.parent_node
-            conv.dc_voltage_kv = bus.voltage_kv or conv.dc_voltage_kv
-            self._updating = True
             self._dc_kv.setValue(conv.dc_voltage_kv)
-            self._updating = False
+        self._updating = False
         self.converterChanged.emit(self._current_idx)
 
     def _field_map(self):

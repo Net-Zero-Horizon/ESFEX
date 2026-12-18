@@ -22,8 +22,8 @@ A node is a geographic aggregation: it owns one or more buses and holds the dema
 | | Dynamic Reserve | MW | Frequency-response reserve requirement. Held in the same free capacity as the static reserve (a MW counts once); each unit can give at most `dynamic_reserve_contribution` of its rated power. |
 | | Reserve Duration | h | Duration over which reserve capacity must be sustained. Integer, 0 to 24; default 1. |
 | | Losses | frac | Distribution losses at this node (0.0 to 1.0). A value of 0.03 means 3% of generation is lost in local distribution. |
-| | Trans. Invest Cost | $/MW | Cost per MW to increase transfer capacity at this node. |
-| | Trans. Invest Max | MW | Maximum transfer capacity expansion at this node. |
+| | Trans. Invest Cost | $/MW | Cost per MW of transmission built on a corridor at this node (`transference_invest_cost`): a corridor costs the higher of its two nodes' values. |
+| | Trans. Invest Max | MW | Most MW the master may add over the horizon to a corridor at this node (`transference_invest_max`): a corridor gains at most the smaller of its two nodes' values. 0 = no transmission investment. |
 | **Demand** | Electric Demand: Load CSV... | path | Hourly demand in MW from a CSV or Excel file (no header row). A single-column file is used as is; with several columns, the column whose position equals the node index is read. The number of hours must match the demand already loaded on the other nodes. |
 | | Forecast | -- | Opens a demand-forecast dialog for this node only, without running the whole Grid Builder. |
 | | Hours / Peak / Total | h, MW, MWh | Read-only summary of the loaded demand. |
@@ -32,7 +32,7 @@ A node is a geographic aggregation: it owns one or more buses and holds the dema
 | | Sector Distribution (this node) | frac | Share of this node's demand assigned to each sector. |
 | | Non-Electric Demand Types | table | Non-electric demand per fuel (pick a fuel, then **Add**), with columns Unit, Demand, Flexible, Flex. Ratio, Criticality and Delay Tol. |
 
-If no demand is loaded, the node has zero demand. Per-node, per-technology investment limits are set in the [Investment Portfolio](#investment-portfolio), not on the node.
+If no demand is loaded, the node has zero demand. Per-node, per-technology investment limits are set in the [Investment Portfolio](#investment-portfolio); transmission investment is set here, on the node.
 
 ### Generator
 
@@ -171,7 +171,7 @@ Electrical connections between buses or equipment: overhead lines, underground c
 | **Actions** | Edit Trace | toggle | Enable/disable editing of the polyline vertices. |
 | | Delete Line | button | Deletes the line after a confirmation. |
 
-There are no investment fields on the line form: transmission expansion is configured in the [Investment Portfolio](#investment-portfolio) (type Transmission).
+There are no investment fields on the line form: transmission expansion is set on the [nodes](#node) at its ends (**Trans. Invest Cost** and **Trans. Invest Max**).
 
 ### Transformer
 
@@ -201,7 +201,7 @@ Electrical connection points at a given voltage. Each bus belongs to a parent no
 | Frequency | Hz | System frequency |
 | Current Type | -- | `AC` or `DC` |
 | Bus Type | -- | `PQ`, `PV` or `slack`. The slack bus is the angle reference for power flow. A network uses a single slack bus; choosing `slack` when another bus already has it shows a warning. |
-| Role | -- | `connection` (pure junction, no demand), `load` (serves demand) or `mixed` (equipment and demand). Default `connection`. On every save, export or run the Studio sets the role of the other buses from the topology (bus with generation or storage: `mixed`; only bus of its node, or low-voltage bus below 100 kV / LV side of a step-down transformer: `load`; otherwise `connection`). A role you pick in this field is yours: it is kept on save and reload (the project stores the list of such buses in `_gui_layout.user_set_bus_roles`), a `connection` bus you set never receives demand, and a `mixed` bus you set counts as a demand bus. |
+| Role | -- | `connection` (pure junction, no demand), `load` (serves demand) or `mixed` (equipment and demand). Default `connection`. On every save, export or run the Studio sets the role of the other buses from the topology (bus with generation or storage: `mixed` when it takes demand, which happens when it is the only bus of its node or its node has no `load` bus, and `connection` when it takes none; only bus of its node, or low-voltage bus below 100 kV / LV side of a step-down transformer: `load`; otherwise `connection`). A role you pick in this field is yours: it is kept on save and reload (the project stores the list of such buses in `_gui_layout.user_set_bus_roles`), a `connection` bus you set never receives demand, and a `mixed` bus you set counts as a demand bus. |
 | Demand Fraction | frac | Share of the parent node's demand served by this bus. Forced to 0 and disabled for `connection` buses. The fractions of a node's buses should sum to 1.0. At save time, a node whose fractions do not sum to 1.0 gets its demand redistributed over its `load` buses (and the `mixed` buses whose role you set); if every bus of a node is a `connection` you set, the node's demand has nowhere to go and a warning is logged; when a configuration is loaded, fractions are rescaled per node to sum to 1.0, with a warning. |
 | Color, Size | -, px | Marker style (Appearance section) |
 
@@ -446,18 +446,18 @@ Investment costs and limits are not stored on the technology; they are set in th
 
 ## Investment Portfolio
 
-Each entry defines where and how much new capacity of one technology the optimizer may build. Add entries from the Element Tree: right-click **Investment Portfolio** and choose **Add Generator**, **Add Battery**, **Add Electrolyzer**, **Add AC/DC Converter**, **Add Freq. Converter**, **Add Transmission** or **Add Fuel Storage**.
+Each entry defines where and how much new capacity of one technology the optimizer may build. Add entries from the Element Tree: right-click **Investment Portfolio** and choose **Add Generator**, **Add Battery**, **Add Electrolyzer**, **Add AC/DC Converter**, **Add Freq. Converter** or **Add Fuel Storage**.
 
 | Section | Field | Description |
 |---------|-------|-------------|
 | **Identity** | Name | Entry name (e.g., "Solar PV") |
-| | Type | Generator, Battery / Storage, Electrolyzer, AC/DC Converter, Freq. Converter, Transmission, Fuel Storage or Fuel Transport |
+| | Type | Generator, Battery / Storage, Electrolyzer, AC/DC Converter, Freq. Converter, Fuel Storage or Fuel Transport |
 | | Technology | Optional reference to a Technologies entry |
 | **Investment per Node** | Node / Invest Cost ($/MW) / Invest Max (MW) | One row per node. A Generator entry has only Invest Cost: it is the existing generator's `invest_cost`, which prices its life extension (new generation is built from technologies). For a Battery entry, Invest Cost and Invest Max are the battery's `invest_cost` (life extension) and `invest_max_power`. |
 | | Populate from Nodes | Adds a row, with default values, for every node of the system not yet in the table |
 | | Delete Entry | Deletes the entry after a confirmation |
 
-This is the only place where per-node investment costs and limits are set; the node, generator, battery and line forms have no investment fields.
+This is where per-node investment costs and limits are set, except transmission, which is set on the [node form](#node); the generator, battery and line forms have no investment fields.
 
 
 ## Custom Constraints and Interruptions

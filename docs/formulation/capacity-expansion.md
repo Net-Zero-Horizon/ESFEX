@@ -14,7 +14,7 @@ The Master Problem is a **two-stage linear program** [**[24]**](../reference/bib
 1. **First stage (investment)**: Capacity additions of candidate technologies, battery technologies, transmission and reservoir storage, plus life extension of existing units, across all planning years.
 2. **Second stage (operational validation)**: Representative-day dispatch subproblems embedded within the master model to link investment decisions to operational feasibility.
 
-Existing generators and batteries leave service when their age reaches their configured lifetime. The model may keep part of that capacity online with continuous **life-extension** variables, charged every year at a fraction of the investment cost. There are no binary decisions, so the formulation stays a pure LP.
+Existing generators and batteries leave service when their age reaches their configured lifetime. Where life extension is on (the system's `life_extension`, or the unit's own, which overrides it; off by default), the model may keep part of that capacity online with continuous **life-extension** variables, charged every year at a fraction of the investment cost. The other units have no such variable, \(X = 0\) in what follows, and from the year they reach their lifetime the days of the operation hold no variable or row of them: no output, no commitment, no reservoir balance and no state of charge. There are no binary decisions, so the formulation stays a pure LP.
 
 The master works on a node-level network: when the systems are merged for planning, each node becomes one bus and the lines between nodes become synthetic master lines (`master_lines`). The operational dispatch then works on the full bus network.
 
@@ -52,20 +52,50 @@ Investment variables exist only for period-start years \(y \in \mathcal{Y}^{inv}
 
 | Variable | Domain | Units | Description | Julia name |
 |----------|--------|-------|-------------|------------|
-| \(I^{tech}_{y,k,n}\) | \([0, \bar{I}_{k,n}]\) | MW | Technology capacity investment | `tech_investment[y][k][n]` (`tech_inv_*`) |
-| \(I^{bat,P}_{y,k,n}\) | \([0, \bar{I}^{P}_{k,n}]\) | MW | Battery-technology power investment | `bat_tech_power_investment[y][k][n]` |
-| \(I^{bat,E}_{y,k,n}\) | \([0, \bar{I}^{E}_{k,n}]\) | MWh | Battery-technology energy investment | `bat_tech_capacity_investment[y][k][n]` |
-| \(I^{tr}_{y,i,j}\) | \([0, \bar{I}^{tr}_i]\) | MW | Transmission expansion on an existing corridor | `transfer_investment[y][(i,j)]` |
+| \(I^{tech}_{y,k,n}\) | \([0, \bar{I}_{k,n}]\) | MW | Technology capacity investment at node \(n\) (its site) | `tech_investment[y][k][s]` (`tech_inv_y*_t*[n]`) |
+| \(I^{bat,P}_{y,k,n}\) | \([0, \bar{I}^{P}_{k,n}]\) | MW | Battery-technology power investment at node \(n\) | `bat_tech_power_investment[y][k][s]` |
+| \(I^{bat,E}_{y,k,n}\) | \([0, \bar{I}^{E}_{k,n}]\) | MWh | Battery-technology energy investment at node \(n\) | `bat_tech_capacity_investment[y][k][s]` |
+| \(I^{tr}_{y,i,j}\) | \([0, \bar{I}^{tr}_{ij}]\) | MW | Transmission expansion of the corridor between buses \(i < j\), one variable per corridor | `transfer_investment[y][(i,j)]` |
 | \(I^{res}_{y,g,n}\) | \(\mathbb{R}_+\) | MWh | Reservoir storage investment (investment-period starts) | `reservoir_investment[y][g]` |
+
+#### Candidate sites
+
+A candidate technology or battery technology is decided once per node that may build it, its **site** (`candidate_sites`, `CandidateSite`): one build variable per investment period, one capacity in service per year (§6.5) and one dispatch variable per step of each representative day. In the candidates' variables and constraints of this document, \(n\) is therefore the site's node, and the Julia containers are indexed by site \(s\), in node order; a node whose limit is 0 has no site and no variable.
+
+On a master network with several buses per node, each bus \(b\) of the node takes a fixed share \(\phi_b\) of the site's build and output:
+
+\[
+\phi_b = \frac{f_b}{\sum_{b' \in n} f_{b'}}, \qquad \sum_{b \in n} \phi_b = 1
+\]
+
+with \(f_b\) the bus's share of the node's demand (`demand_fraction` of a load bus, 0 for a connection bus; equal shares when no bus of the node carries demand). It is the rule by which the runner lays a node's capacity on its buses for the dispatch (§16.3), so the candidate sits with the node's load. Bus \(b\) receives \(\phi_b P^{tech}_{k,n,t}\) in its power balance (§8.3.1), holds \(\phi_b\) of the site's reserve (§8.3.0), and the results report \(\phi_b\) times the site's build at each bus (a share of 0.001 MW or less goes to the site's largest bus).
+
+A node's data for a candidate (cost, limit, availability profile) are the same at all its buses. One variable per bus would be as many copies of one decision: wherever no line between the node's buses is congested, neither the build nor the dispatch of one copy can be told from another's. Earlier versions held those copies, with a cap on the node's sum (TECH-4); the place of a build inside its node was then arbitrary, and the copies slowed interior-point solvers.
+
+#### Investment zones
+
+Nodes can also be decided together. An **investment zone** is a set of nodes of one synchronous area (`MasterProblemInput.investment_zones`), and the nodes of a zone with room for a candidate form one site. Node \(n\) of zone \(z\) takes the share of the site that its limit is of the zone's, split among its buses as above:
+
+\[
+\psi_n = \frac{\bar{I}_{k,n}}{\sum_{m \in z} \bar{I}_{k,m}}, \qquad \phi_b = \psi_{n(b)} \, \frac{f_b}{\sum_{b' \in n(b)} f_{b'}}, \qquad \bar{I}_{k,z} = \sum_{n \in z} \bar{I}_{k,n}
+\]
+
+so the site's limit is the sum of its nodes' limits and a zone at its limit fills each node to its own. The site's other data are the share-weighted means of its nodes': the availability \(\alpha_{k,z,t} = \sum_{n \in z} \psi_n \, \alpha_{k,n,t}\), the investment, fixed and variable costs, the efficiencies, the lifetime and the degradation rate. It is the rule by which PyPSA aggregates the generators of a cluster of buses (`p_nom_max` summed; `p_max_pu`, `capital_cost`, `marginal_cost` and `efficiency` capacity-weighted), the capacity that weights a candidate being its limit. A limit other than the one that sets the shares (the energy of a battery technology, shared as its power) is \(\min_{n \in z} \bar{E}_{k,n} / \psi_n\), the largest build that leaves every node within its own limit (`site_limit`). An offer curve that differs among the zone's nodes becomes the merit order of their segments, each at its bus's share (`site_curve_segments`).
+
+Unlike a clustered network, the master's network stays whole: each node receives \(\psi_n\) of the zone's build and output on its own buses, and the lines inside the zone keep their limits. Inside a zone the master sees one profile, the zone's mean; each node's own profile returns in the dispatch, where its share of the build is a unit with that node's data. A node in no zone is a site of its own.
+
+Zones answer the case the per-node decision leaves open: many nodes of one uncongested area with like data for a candidate, whose builds are again copies of one decision.
+
+The configuration gives the zones as a number, as lists, or both (`esfex.investment_zones`). `master_problem.investment_zones` \(= N\) shares \(N\) zones among the synchronous areas \(a\) of each system (the nodes joined by AC lines or transformers, PyPSA's `sub_network`), whole numbers \(N_a\) between 1 and the area's nodes that minimise \(\sum_a (N_a - N \, d_a)^2\), with \(d_a\) the area's share of the demand; the nodes of an area are then grouped into its \(N_a\) zones by k-means on their coordinates, each node weighted by its demand scaled to whole numbers from 1 to 100. Both steps are those of PyPSA-Eur's `cluster_network` (`n_clusters`, algorithm `kmeans`, weights by load). A system's own `investment_zones` lists are taken as written in place of the automatic zones of that system, after checking that each lies inside one synchronous area. The virtual node of a [development zone](../user-guide/development-zones.md) joins no investment zone.
 
 ### 3.2 Life Extension, RE Tracking and Slack Variables
 
 
 | Variable | Domain | Units | Description | Julia name |
 |----------|--------|-------|-------------|------------|
-| \(X_{y,g,n}\) | \([0, \bar{P}_{g,n}(1-\delta_{g,n})^{a}]\) | MW | Capacity of generator \(g\) kept past its lifetime | `gen_life_extension` (`gen_life_ext_*`) |
-| \(X^{bat}_{y,b,n}\) | \([0, \bar{P}^{bat}_{b,n}]\) | MW | Battery power kept past its lifetime | `bat_life_extension` (`bat_life_ext_*`) |
-| \(\rho_{\sigma,y}\) | \(\geq 0\) | -- | Renewable generation of system \(\sigma\) over its demand, the growth cap's link from one year to the next (RE-2b; not the RE share; an expression of the day variables except in the Benders master) | `re_energy_ratio[(σ,y)]` |
+| \(X_{y,g,n}\) | \([0, \bar{P}_{g,n}(1-\delta_{g,n})^{a}]\) | MW | Capacity of generator \(g\) kept past its lifetime (units that may be extended only) | `gen_life_extension` (`gen_life_ext_*`) |
+| \(X^{bat}_{y,b,n}\) | \([0, \bar{P}^{bat}_{b,n}]\) | MW | Battery power kept past its lifetime (batteries that may be extended only) | `bat_life_extension` (`bat_life_ext_*`) |
+| \(\rho_{\sigma,y}\) | \(\geq 0\) | -- | Renewable generation of system \(\sigma\) over its demand, the share the growth cap is measured on (RE-2b; not the RE share of RE-2; an expression of the day variables except in the Benders master) | `re_energy_ratio[(σ,y)]` |
 | \(s^{re}_{\sigma,y}\) | \(\mathbb{R}_+\) | MWh/yr | Renewable energy missing from system \(\sigma\)'s RE target | `slack_re_target[(0,σ,y)]` (scenario \(\omega\): `[(ω,σ,y)]`) |
 | \(s^{grow}_{\sigma,y}\) | \(\mathbb{R}_+\) | MWh/yr | Renewable energy system \(\sigma\) uses above its growth cap (RE-3b) | `slack_re_cap_s{σ}_y{y}` (`model.ext[:re_cap_slack]`) |
 | \(Z_{\sigma,y}\) | \(\mathbb{R}_+\) | MWh/yr | Curtailment of system \(\sigma\) above its annual limit (CURT-1), at \(c^{CU,exc}\) | `curtailment_excess_s{σ}_y{y}` (`model.ext[:curtailment_excess]`) |
@@ -77,18 +107,17 @@ Life-extension variables exist only for years in which the unit is past its life
 ### 3.3 Representative Day Operational Variables
 
 
-For each year \(y\) and representative day \(d\), a set of dispatch variables is created by `create_day_ps_vars!()` (the same `PowerSystemVariables` structure as the operational dispatch, with names prefixed `rd_y{y}_d{d}`), plus the candidate-technology variables:
+For each year \(y\) and representative day \(d\), a set of dispatch variables is created by `create_day_ps_vars!()` (the same `PowerSystemVariables` structure as the operational dispatch, with names prefixed `op_y{y}_d{d}`), plus the candidate-technology variables:
 
 | Variable | Domain | Units | Description | Julia name |
 |----------|--------|-------|-------------|------------|
 | \(P^{day}_{g,n,t}\) | \(\mathbb{R}_+\) | MW | Existing generator output | `gen_output[g,n,t]` |
-| \(P^{tech}_{k,n,t}\) | \(\mathbb{R}_+\) | MW | Technology output | `tech_out_y*_d*` |
+| \(P^{tech}_{k,n,t}\) | \(\mathbb{R}_+\) | MW | Technology output at its site of node \(n\) | `tech_out_y*_d*[k,n,t]` |
 | \(P^{ch,day}_{b,n,t}\), \(P^{dis,day}_{b,n,t}\), \(E^{day}_{b,n,t}\) | \(\mathbb{R}_+\) | MW, MWh | Existing battery charge, discharge, SOC | `bat_charge`, `bat_discharge`, `bat_soc` |
-| \(P^{bt,ch}_{k,n,t}\), \(P^{bt,dis}_{k,n,t}\), \(E^{bt}_{k,n,t}\) | \(\mathbb{R}_+\) | MW, MWh | Battery-technology charge, discharge, SOC | `bat_tech_ch/dis/soc_y*_d*` |
+| \(P^{bt,ch}_{k,n,t}\), \(P^{bt,dis}_{k,n,t}\), \(E^{bt}_{k,n,t}\) | \(\mathbb{R}_+\) | MW, MWh | Battery-technology charge, discharge, SOC at its site of node \(n\) | `bat_tech_ch/dis/soc_y*_d*[k,n,t]` |
 | \(CU^{day}_{n,t}\) | \(\mathbb{R}_+\) | MW | Curtailment of existing renewables per node | `curtailment[n,t]` |
 | \(L^{day}_{n,t}\) | \(\mathbb{R}_+\) | MW | Load shedding per bus | `load_shed[n,t]` |
 | \(f^{day}_{\ell,t}\) | \(\mathbb{R}\) | MW | Line flow (DC power flow) | `pf_*` |
-| \(\lambda^{fre}_{n,t}\) | \(\mathbb{R}_+\) | MW | FRE penetration loss slack | `fre_penetration_loss[n,t]` |
 | \(L^{sec,day}_{s,n,t}\) | \(\mathbb{R}_+\) | MW | Sectoral loss of load | `loss_of_load_sectoral[s][n,t]` |
 | \(r^{sta}, r^{dyn}, \lambda^{sta}, \lambda^{dyn}\) | \(\mathbb{R}_+\) | MW | Reserves and reserve shortfalls per node | `reserve_*` |
 | \(H^{day}_t\) | \(\mathbb{R}_+\) | MW-s | Inertia shortfall | `loss_of_inertia[t]` |
@@ -233,11 +262,14 @@ where \(\Delta t\) is `temporal_resolution_hours` and \(\omega_d\) the days of t
 \[
 \begin{aligned}
 C^{day}_{y,d} = \sum_{t=1}^{H} \Big[ & \sum_{g,n} \left(c^{fuel}_{g,n} + c^{maint}_{g,n} + c^{CO_2}_g\right) P^{day}_{g,n,t} + \sum_{k,n} \left(c^{fuel}_{k,n} + c^{maint}_{k,n} + c^{CO_2}_k\right) P^{tech}_{k,n,t} \\
-& + c^{VOLL} \sum_{n} L^{day}_{n,t} + c^{fre} \sum_{n} \lambda^{fre}_{n,t} + c^{CU} \sum_n CU^{day}_{n,t} + \sum_{b,n} \left( c^{maint}_{b,n} (P^{ch,day}_{b,n,t} + P^{dis,day}_{b,n,t}) + c^{\text{thr}}_{b,n} P^{dis,day}_{b,n,t} \right) \\
+& + c^{VOLL} \sum_{n} L^{day}_{n,t} + c^{CU} \Big( \sum_n CU^{day}_{n,t} + \sum_{k \in \mathcal{K}_{VRE},n} \left( \bar{P}^{tech}_{y,k,n} \alpha_{k,t',n} - P^{tech}_{k,n,t} \right) \Big) \\
+& + \sum_{b,n} \left( c^{maint}_{b,n} (P^{ch,day}_{b,n,t} + P^{dis,day}_{b,n,t}) + c^{\text{thr}}_{b,n} P^{dis,day}_{b,n,t} \right) \\
 & + \sum_{k,n} \left( c^{maint}_{k,n} (P^{bt,ch}_{k,n,t} + P^{bt,dis}_{k,n,t}) + c^{\text{thr}}_{k,n} P^{bt,dis}_{k,n,t} \right) \\
 & + c^{r,sta} \sum_n \lambda^{sta}_{n,t} + c^{r,dyn} \sum_n \lambda^{dyn}_{n,t} + c^{ine} H^{day}_t \Big]
 \end{aligned} \tag{OBJ-5}
 \]
+
+Curtailment pays \(c^{CU}\) as in the dispatch: that of the existing renewables, \(CU^{day}\), and that of the candidate variable renewable technologies (\(\mathcal{K}_{VRE}\)), their capacity in service times their availability less their output. The cost does not depend on the annual curtailment limit (§8.3.6): with `max_curtailment_ratio: 1.0` there is no limit and the curtailment is still paid.
 
 \[
 \quad + \sum_{t=1}^{H} \sum_{s \in \mathcal{S}} \sum_{n} c^{VOLL} \cdot (\kappa_s - 1) \cdot L^{sec,day}_{s,n,t} \tag{OBJ-6}
@@ -318,15 +350,15 @@ A build is age 0 in its build year. `bat_tech_power_built` and `bat_tech_energy_
 
 
 \[
-\bar{F}^{cum}_{y,\ell} = \bar{F}_{\ell} + \sum_{y' \in \mathcal{Y}^{inv},\, y' \leq y} I^{tr}_{y',\{i(\ell),j(\ell)\}} \tag{CUM-4}
+\bar{F}^{cum}_{y,\ell} = \bar{F}_{\ell} + \sigma_\ell \sum_{y' \in \mathcal{Y}^{inv},\, y' \leq y} I^{tr}_{y',\{i(\ell),j(\ell)\}} \tag{CUM-4}
 \]
 
-The corridor's investment is added to the line once, in whichever direction the variable exists. Transmission investment does not retire.
+The corridor has one investment variable, and the lines of the corridor split it: \(\sigma_\ell\) is the line's capacity over the capacity of the corridor's lines, an equal share when they have none (two candidate lines of 0 MW). A transformer beside a line receives nothing; on a pair of buses joined by transformers only, they split the investment by rating. Two parallel lines therefore gain together what the corridor pays for, as in the dispatch. Transmission investment does not retire.
 
 ### 6.5 Capacity State Variables
 
 
-The sums above do not enter the hourly constraints directly. For each year \(y\), each built capacity (candidate technology, battery-technology power and energy per bus, expandable corridor, reservoir, converter, fuel storage, route transport and electrolyzer) has a state variable defined by one equality, e.g. for a technology:
+The sums above do not enter the hourly constraints directly. For each year \(y\), each built capacity (candidate technology, battery-technology power and energy per site, expandable corridor, reservoir, converter, fuel storage, route transport and electrolyzer) has a state variable defined by one equality, e.g. for a technology:
 
 \[
 C^{tech}_{y,k,n} = \sum_{\substack{y' \in \mathcal{Y}^{inv},\, y' \leq y \\ y - y' < \tau_{k,n}}} (1 - \delta_{k,n})^{y-y'} \, I^{tech}_{y',k,n}, \qquad C^{tech}_{y,k,n} \geq 0 \tag{CUM-5}
@@ -346,16 +378,18 @@ The LP and its optimum are the same as with the sums written out. Only the size 
 
 **Julia function**: `add_investment_constraints!(model, vars, input)`
 
-**TECH-1: Cumulative technology investment limit** (`cumul_tech_t*_b*`):
+**TECH-1: Technology investment limit** (`cumul_tech_t*_b*`). The MW built and still in service is at most the limit; a build retires at age \(\tau_{k,n}\) (CUM-1b) and frees its room, as GenX's `Max_Cap_MW` and PyPSA-Eur's `p_nom_max`:
 
 \[
-\sum_{y \in \mathcal{Y}^{inv}} I^{tech}_{y,k,n} \leq \bar{I}_{k,n} \qquad \forall\, k,\; n : \bar{I}_{k,n} > 0 \tag{TECH-1}
+\sum_{\substack{y' \in \mathcal{Y}^{inv},\, y' \leq y \\ y - y' < \tau_{k,n}}} I^{tech}_{y',k,n} \leq \bar{I}_{k,n} \qquad \forall\, y \in \mathcal{Y}^{inv},\; k,\; n : \bar{I}_{k,n} > 0 \tag{TECH-1}
 \]
 
-**TECH-2: Cumulative battery-technology limits** (`cumul_bat_tech_pow_*`, `cumul_bat_tech_cap_*`):
+A row whose builds all lie in the next row's is left out (`in_service_build_sets`, `add_in_service_limit!`), so without a retirement in the horizon there is one row, over every build; the rows of earlier years are named `…_y{y}`. Earlier versions summed every build of the horizon, retired or not, so a site whose build retired could not be built again.
+
+**TECH-2: Battery-technology limits** (`cumul_bat_tech_pow_*`, `cumul_bat_tech_cap_*`), on the power and the energy in service in the same way, with the battery technology's lifetime:
 
 \[
-\sum_{y \in \mathcal{Y}^{inv}} I^{bat,P}_{y,k,n} \leq \bar{I}^{P}_{k,n}, \qquad \sum_{y \in \mathcal{Y}^{inv}} I^{bat,E}_{y,k,n} \leq \bar{I}^{E}_{k,n} \tag{TECH-2}
+\sum_{\substack{y' \leq y \\ y - y' < \tau_{k,n}}} I^{bat,P}_{y',k,n} \leq \bar{I}^{P}_{k,n}, \qquad \sum_{\substack{y' \leq y \\ y - y' < \tau_{k,n}}} I^{bat,E}_{y',k,n} \leq \bar{I}^{E}_{k,n} \qquad \forall\, y \in \mathcal{Y}^{inv} \tag{TECH-2}
 \]
 
 **TECH-3: Battery-technology duration**, applied to each period's investment (`bat_tech_min_dur_*`, `bat_tech_max_dur_*`):
@@ -364,14 +398,24 @@ The LP and its optimum are the same as with the sums written out. Only the size 
 h^{min}_{k} \, I^{bat,P}_{y,k,n} \leq I^{bat,E}_{y,k,n} \leq h^{max}_{k} \, I^{bat,P}_{y,k,n} \qquad \forall\, y \in \mathcal{Y}^{inv},\, k,\, n \tag{TECH-3}
 \]
 
-**TECH-4: Node-aggregate limits.** Per-node `invest_max` values are copied to every bus of the node, so on nodes with several buses the sum over the node's buses is capped at the node value (`cumul_node_tech_*`, `cumul_node_bat_tech_pow_*`, `cumul_node_bat_tech_cap_*`). Reservoir investment has a cumulative cap per bus (`cumul_res_g*_b*`).
+TECH-1 to TECH-3 hold per site, on the node's limit (`cumul_tech_t{k}_n{n}`, `cumul_bat_tech_pow_bt{k}_n{n}`, `cumul_bat_tech_cap_bt{k}_n{n}`, `bat_tech_min_dur_bt{k}_n{n}_y{y}`). Earlier versions limited each bus at the node's value and added a cap on the node's sum (TECH-4, `cumul_node_*`); with one decision per node (§3.1) the node's limit is the only one.
+
+**TECH-5: Reservoirs and converters** do not retire: each has a cap on the sum of its builds (`cumul_res_g*_b*`; `cumul_conv_*`).
+
+**TECH-6: Transmission limit** (`cumul_trans_{i}_{j}`). Lines do not retire, so what a corridor gains over the horizon is at most its room \(\bar{I}^{tr}_{ij}\): the smallest, over its ends \(e\) that take part in the limit (§7.3), of `transference_invest_max` of the end's bus less \(B_{ij}\), what earlier years of a myopic run built on the corridor (`transfer_built`, `corridor_invest_room`):
+
+\[
+\sum_{y \in \mathcal{Y}^{inv}} I^{tr}_{y,i,j} \leq \bar{I}^{tr}_{ij} = \min_{e} \max\left(\bar{I}^{tr}_e - B_{ij},\, 0\right) \tag{TECH-6}
+\]
+
+Each period's variable keeps the same bound. Earlier versions bounded only each period's investment, so a corridor could gain the limit in every year of the horizon.
 
 ### 7.2 Budget Constraint (BUD)
 
 
 **Julia function**: `add_budget_constraints!(model, vars, input; operating)`
 
-The budget \(\bar{B}\) is the system's `max_annual_investment` (\$/yr; files may still call it `max_annual_system_cost`). For each investment-period start year, the overnight cost of that year's builds must not exceed it (with slack, priced at \(\pi^{bud}\) in OBJ-7), `budget_y{y}`:
+The budget \(\bar{B}\) is the system's `max_annual_investment` (\$/yr; files may still call it `max_annual_system_cost`). For each investment-period start year, the overnight cost of that year's builds must not exceed it (with slack, priced at \(\pi^{bud}\) in OBJ-7), `budget_y{y}`. With `max_annual_investment: null` there is no budget: neither the row nor its slack is built (`has_budget`), as PyPSA builds a global constraint only when one is given.
 
 \[
 \sum_{k,n} c^{inv}_{k,n} I^{tech}_{y,k,n} + \sum_{k,n} \left( c^{inv,P}_{k,n} I^{bat,P}_{y,k,n} + c^{inv,E}_{k,n} I^{bat,E}_{y,k,n} \right) + \sum_{\{i,j\}} \max(c^{tr}_i, c^{tr}_j) I^{tr}_{y,\{i,j\}} + \sum_{g,n} c^{res}_{g,n} I^{res}_{y,g,n} \leq \bar{B} + s^{bud}_y \tag{BUD-1}
@@ -389,22 +433,18 @@ With `budget_scope: total` the same row also holds the money the year spends on 
 
 One row per budget year, with the same slack and price. A build that lowers the year's fuel bill by more than its overnight cost then makes room in the budget, and one that does not uses it up. In a stochastic master the row holds the scenarios' operating costs weighted by their probabilities (each with its own multipliers). The default, `budget_scope: investment`, is BUD-1 alone. The Benders master has no operating cost: with `total`, the run solves the monolithic master instead (with a warning). The dispatch has its own, separate operating budget, `max_annual_operating_cost` ([COST-1](operational-dispatch.md#annual-operating-budget)).
 
-### 7.3 Transmission Symmetry (TXN)
+### 7.3 Transmission Corridors
 
 
-**Julia function**: `add_transmission_symmetry_constraints!(model, vars, input)`
+**Julia function**: `corridor_invest_room(input, corridors, i, j)`
 
-Transmission investment exists only on corridors that have a line or transformer between buses \(i\) and \(j\), possibly a candidate line of 0 MW such as a development zone's interconnection. \(I^{tr}_{y,i,j}\) is created where the corridor already has capacity or where bus \(i\) allows investment (`transference_invest_max[i] > 0`). Capacity bought between buses with no line could not reach the dispatch, so it is not offered. A line of 0 MW base capacity carries flow once capacity is built on it.
+Transmission investment exists only on corridors that have a line or transformer between buses \(i\) and \(j\), possibly a candidate line of 0 MW such as a development zone's interconnection. A corridor has one investment variable, \(I^{tr}_{y,i,j}\) with \(i < j\), as a line has one capacity: what is built serves both directions of flow. An end of the corridor takes part in its limit where the corridor already has capacity or where that end's bus allows investment (`transference_invest_max > 0`); a candidate from a development zone takes its limit from the zone's end only. The corridor's room \(\bar{I}^{tr}_{ij}\) is the smallest room of the ends that take part (TECH-6), and the variable is created only where it can be non-zero: a line without room at one of its ends has none. Capacity bought between buses with no line or transformer could not reach the dispatch, so it is not offered. A line of 0 MW base capacity carries flow once capacity is built on it.
 
-Bidirectional transmission investment is symmetric:
+Every bus takes the `transference_invest_max` and `transference_invest_cost` of its node, so two buses of one node joined by a transformer are a corridor too. What is built on a pair joined by transformers only raises their limit, is charged at the buses' `transference_invest_cost` per MW like a line, and reaches the dispatch as `rated_power_mva` of the transformers (1 MVA per MW, split by rating). Leave `transference_invest_max` at 0 on a node whose transformers must keep their rating.
 
-\[
-I^{tr}_{y,i,j} = I^{tr}_{y,j,i} \qquad \forall\, y,\; i < j \tag{TXN-1}
-\]
+A line's capacity in year \(y\) is its base capacity plus its share \(\sigma_\ell\) of the cumulative investment on its corridor (CUM-4). The dispatch receives each corridor's investment split among its lines the same way.
 
-A line's capacity in year \(y\) is its base capacity plus the cumulative investment on its corridor, whichever direction the variable exists in. In the dispatch each corridor's investment is added to its line once.
-
-Each corridor is charged once, at the higher of its two ends' `transference_invest_cost` per MW, \(\max(c_i, c_j)\), whether one or both directions exist. An end left at 0 (the default) does not make the line cheaper. A development zone's interconnection therefore costs the larger of the zone's interconnection cost and the connection node's `transference_invest_cost`.
+Each corridor is charged once, at the higher of its two ends' `transference_invest_cost` per MW, \(\max(c_i, c_j)\). An end left at 0 (the default) does not make the line cheaper. A development zone's interconnection therefore costs the larger of the zone's interconnection cost and the connection node's `transference_invest_cost`.
 
 ### 7.4 Capacity Adequacy (CAP)
 
@@ -421,7 +461,7 @@ Firm generation and storage capacity, plus net imports at the peak, must meet pe
 0 \leq f^{cap}_{y,m \to n} \leq \sum_{i \in m,\, j \in n} \left( C_{ij} + \sum_{y' \leq y} I^{tr}_{y',i,j} \right) \tag{CAP-3}
 \]
 
-\(f^{cap}_{y,m \to n}\) (`cap_import_y…`) is the peak-hour transfer from node \(m\) to node \(n\), bounded by the existing line capacity \(C_{ij}\) between their buses plus the cumulative transfer investment. A node can therefore rely on a neighbour's surplus instead of building locally; nodal peaks are treated as coincident, which is conservative, and line losses are ignored.
+\(f^{cap}_{y,m \to n}\) (`cap_import_y…`) is the peak-hour transfer from node \(m\) to node \(n\), bounded by the capacity \(C_{ij}\) of the existing branches between their buses plus the cumulative transfer investment. \(C_{ij}\) is the sum of the branches the master's days use between the two buses (`corridor_capacities`): the lines, or the links of the adjacency matrix when there is no line data, and the transformers. A node can therefore rely on a neighbour's surplus instead of building locally; nodal peaks are treated as coincident, which is conservative, and line losses are ignored.
 
 where the peak demand at node \(n\) in year \(y\) is:
 
@@ -444,13 +484,13 @@ The constraint (`cap_adequacy_y{y}_node{n}`) is per node and sums over the node'
 \beta_{b,n} = \min\Big(1,\; \frac{\eta^{u}_{b,n} \, E_{b,n}}{P_{b,n} \, H^{firm}}\Big), \qquad \eta^{u}_{b,n} = (\text{SOC}^{max}_{b,n} - \text{SOC}^{min}_{b,n}) \, \eta^{dis}_{b,n} \tag{CAP-5}
 \]
 
-(`usable_energy_ratio`; \(E\) MWh, \(P\) MW of discharge). For a battery technology the firm power is a variable (`bat_tech_firm_y{y}_bt{k}_b{n}`) bounded by the power and the usable energy built and in service that year (`bat_tech_power_built`, `bat_tech_energy_built`):
+(`usable_energy_ratio`; \(E\) MWh, \(P\) MW of discharge). For a battery technology the firm power is a variable per site (`bat_tech_firm_y{y}_bt{k}_n{n}`) bounded by the power and the usable energy built and in service that year (`bat_tech_power_built`, `bat_tech_energy_built`):
 
 \[
 0 \leq F^{bt}_{y,k,n} \leq \bar{P}^{bt}_{y,k,n}, \qquad H^{firm} F^{bt}_{y,k,n} \leq \eta^{u}_{k,n} \, \bar{E}^{bt}_{y,k,n} \tag{CAP-5b}
 \]
 
-(`bat_tech_firm_power_…`, `bat_tech_firm_energy_…`; only at buses where the technology may be built). Both are linear. \(H^{firm}\) is `master_problem.storage_firm_hours`, or by default derived from the data (`critical_day_plan`, `master_storage_firm_hours`): the longest stretch of a critical day (§8.1b) without solar, i.e. the steps where the solar profiles (those at most 1 % of their peak at the same step of the day on at least 90 % of days), weighted by the capacity behind them, give at most 1 % of their peak, read cyclically through the day; without a solar profile, the longest stretch whose renewable supply index stays below the relative demand; 4 h without renewable profiles; between one step and 24 h. Cuba: 13 h. Earlier versions counted every battery at its full power whatever its duration, so a 4-hour battery covered a 13-hour low-renewable night on paper and the dispatch shed load at night.
+(`bat_tech_firm_power_…`, `bat_tech_firm_energy_…`; one per site of the technology). Both are linear. \(H^{firm}\) is `master_problem.storage_firm_hours`, or by default derived from the data (`critical_day_plan`, `master_storage_firm_hours`): the longest stretch of a critical day (§8.1b) without solar, i.e. the steps where the solar profiles (those at most 1 % of their peak at the same step of the day on at least 90 % of days), weighted by the capacity behind them, give at most 1 % of their peak, read cyclically through the day; without a solar profile, the longest stretch whose renewable supply index stays below the relative demand; 4 h without renewable profiles; between one step and 24 h. Cuba: 13 h. Earlier versions counted every battery at its full power whatever its duration, so a 4-hour battery covered a 13-hour low-renewable night on paper and the dispatch shed load at night.
 
 A unit without an availability profile counts fully. Earlier versions counted every non-`Renewable` unit and all storage fully whatever their availability, and `Renewable` dispatchable units (biomass, reservoir hydro) at the minimum of their profile (0 for a seasonal mill). \(\kappa^{risk}\) is the `risk_coefficient` (default 1; see [Risk & Resilience](risk-resilience.md)); life-extended capacity counts at its firm share and risk coefficient, like the unit it extends. \(D^{peak}_{y,n}\) is the maximum of the node's demand over the year's time steps.
 
@@ -469,13 +509,15 @@ The **RE share** is one quantity everywhere in ESFEX (these targets and bounds, 
 
 with renewable meaning a generator or technology of type `Renewable` (`is_renewable_unit`) and \(G_{\sigma,y}\) the output of all of them. Battery discharge is neither (a battery may charge from fossil units). 100 % means no fossil generation; total generation includes the energy later lost in lines and storage, so a 100 % target asks for no fossil generation at all. Earlier versions measured the master's share on demand (renewable energy used over demand), which passed 100 % while fossil units still ran (Cuba: 102–105 %), and the dispatch's annual share was the unweighted mean of its windows' shares.
 
-**RE-1: Target trajectory.** The first year's target is the system's initial penetration; later years interpolate linearly to the final target:
+**RE-1: Target trajectory.** The system's initial penetration is year 0, the share before the first year's builds, as the floor and the growth cap of RE-3 count it; the years interpolate linearly from it to the final target in year \(Y\):
 
 \[
-\rho^{target}_{\sigma,1} = \rho^{init}_\sigma, \qquad \rho^{target}_{\sigma,y} = \rho^{init}_\sigma + \frac{y - 1}{Y - 1} \left( \rho^{target} - \rho^{init}_\sigma \right) \quad (y \geq 2) \tag{RE-1}
+\rho^{target}_{\sigma,0} = \rho^{init}_\sigma, \qquad \rho^{target}_{\sigma,y} = \rho^{init}_\sigma + \frac{y}{Y} \left( \rho^{target} - \rho^{init}_\sigma \right) \quad (1 \leq y \leq Y) \tag{RE-1}
 \]
 
-with the step from the previous year's target clamped to \([\Delta\rho^{min}, \Delta\rho^{max}]\), and the target never above 1 (the minimum step can otherwise push the path past 100 %). In myopic planning each one-year master takes its year's \(\rho^{target}_{\sigma,y}\) from this trajectory over the whole horizon (`re_target_override`), and RE-3 its bounds (below).
+with the step from the previous year's target (year 0's for year 1) clamped to \([\Delta\rho^{min}, \Delta\rho^{max}]\), and the target never above 1 (the minimum step can otherwise push the path past 100 %). In myopic planning each one-year master takes its year's \(\rho^{target}_{\sigma,y}\) from this trajectory over the whole horizon (`re_target_override`), and RE-3 its bounds (below). Earlier versions put \(\rho^{init}_\sigma\) in year 1, one step behind RE-3's floor \(\rho^{init}_\sigma + y\,\Delta\rho^{min}\): year 1's target asked for no growth while the floor asked for \(\Delta\rho^{min}\), and whenever the minimum step bound the path, the floor stayed one step ahead of it every year.
+
+Without a target and without a minimum increment (\(\rho^{target} = 0\), \(\Delta\rho^{min} = 0\)) nothing is asked of the share: \(\rho^{target}_{\sigma,y} = 0\) in every year and RE-2 is not built (the clamped steps would hold every year at \(\rho^{init}_\sigma\)). RE-2 is one row per system and year over every generation variable of the year, so a row that asks nothing is left out, as a policy that is switched off.
 
 **RE-2: RE target** (annual, soft, `re_target_s{σ}_y{y}`). The renewable generation of system \(\sigma\) over the year, from its representative days (or TSAM periods) scaled to the year as their cost is, plus the energy missing, covers the required share of its total generation scaled the same way: the RE-1 target or, with a minimum increment, the floor \(F_{\sigma,y}\) of RE-3, whichever is higher:
 
@@ -489,7 +531,7 @@ E^{RE}_{\sigma,y} = \sum_{d} w_d \sum_{t} \Big( \sum_{g \in \mathcal{G}_{RE}} \s
 
 with \(w_d = \Delta t \, \omega_d\) for a representative or critical day (\(\omega_d = (H_{year}/24)/D_r\) without critical days) and \(\Delta t \, w_p\) for a TSAM period, and \(D_{n,t}\) a bus's share (`demand_fraction`) of its node's demand with the year's growth (`system_day_renewable`, `system_day_generation`, `system_day_demand`). Battery discharge does not count, as in the dispatch. RE-2 is linear: the target is data. The shortfall \(s^{re}_{\sigma,y}\) (MWh/year) is charged at \(c^{fre}\) in the year's operating cost and discounted like it; in a stochastic master each scenario has its own shortfall, priced with its `penalty_fre_penetration` multiplier and weighted by its probability. The target is a planning target: a day rich in sun or wind may make up for a poor one, as over a dispatch window. Each system of a merged run has its own target and its own slack. Earlier versions held the target on every representative day (its shortfall at the same \(c^{fre}\) per MWh), so a day's surplus could not make up for another's, plus a yearly ratio with a fraction-valued slack that never bound.
 
-**RE-2b: Renewable generation over demand** (`re_energy_ratio[(σ,y)]`). \(\rho_{\sigma,y}\) carries a year's renewable generation (after curtailment) to the next year's growth cap (RE-3b) and, in Benders, from one year's subproblem to the next (BEN-RE):
+**RE-2b: Renewable generation over demand** (`re_energy_ratio[(σ,y)]`). \(\rho_{\sigma,y}\) is the share the growth cap is measured on (RE-3b): it carries a year's renewable generation (after curtailment) to the next year's cap and, in Benders, from one year's subproblem to the next (BEN-RE):
 
 \[
 \rho_{\sigma,y} = E^{RE}_{\sigma,y} / D_{\sigma,y} \tag{RE-2b}
@@ -497,7 +539,7 @@ with \(w_d = \Delta t \, \omega_d\) for a representative or critical day (\(\ome
 
 In a master with representative days or TSAM periods \(\rho_{\sigma,y}\) is this expression of the day variables, not a variable with a defining row: the row \(\rho_{\sigma,y} D_{\sigma,y} = E^{RE}_{\sigma,y}\) put the year's demand (MWh, about \(2 \times 10^7\) for Cuba) in the matrix next to the day weights, the widest coefficient range of the master. In the Benders master, which has no days, it is a variable.
 
-It is not the RE share (that is \(E^{RE}/G\), a ratio of two decisions) and has no upper bound. In a stochastic master it is the probability-weighted generation over the weighted demand. The reported share (`re_penetration_by_year`, §12) is the achieved \(E^{RE}/G\), probability-weighted in a stochastic master.
+It is not the RE share of RE-2 (that is \(E^{RE}/G\), a ratio of two decisions) and has no upper bound. In a stochastic master it is the probability-weighted generation over the weighted demand. The reported share (`re_penetration_by_year`, §12) is the achieved \(E^{RE}/G\), probability-weighted in a stochastic master; \(\rho\) itself is reported as `re_demand_share_by_system`.
 
 **RE-3: RE increment bounds.** The minimum increment sets a floor that the share must reach or pay the shortfall of RE-2 for, a straight line from the initial share (clamped to \([0, 1]\)) that stops at 100 %:
 
@@ -505,14 +547,14 @@ It is not the RE share (that is \(E^{RE}/G\), a ratio of two decisions) and has 
 F_{\sigma,y} = \min\!\big(\rho^{init}_\sigma + y\,\Delta\rho^{min},\, 1\big) \tag{RE-3a}
 \]
 
-The maximum increment caps the growth of the **actual** share over the previous year's actual share (`re_max_increment_s{σ}_y{y}`), year 1 over the initial share \(\rho^{0}_\sigma\) (clamped to \([0, 1]\)):
+The maximum increment caps the growth of the **actual** renewable generation, as a share of demand \(\rho_{\sigma,y}\) (RE-2b), over the previous year's (`re_max_increment_s{σ}_y{y}`), year 1 over the initial share \(\rho^{0}_\sigma\) (clamped to \([0, 1]\)):
 
 \[
-E^{RE}_{\sigma,1} \leq \big(\rho^{0}_\sigma + \Delta\rho^{max}\big)\, G_{\sigma,1} + s^{grow}_{\sigma,1}, \qquad
-E^{RE}_{\sigma,y} \leq \frac{D_{\sigma,y}}{D_{\sigma,y-1}}\, E^{RE}_{\sigma,y-1} + \Delta\rho^{max}\, G_{\sigma,y} + s^{grow}_{\sigma,y} \quad (y \geq 2) \tag{RE-3b}
+E^{RE}_{\sigma,1} \leq \big(\rho^{0}_\sigma + \Delta\rho^{max}\big)\, D_{\sigma,1} + s^{grow}_{\sigma,1}, \qquad
+E^{RE}_{\sigma,y} \leq \frac{D_{\sigma,y}}{D_{\sigma,y-1}}\, E^{RE}_{\sigma,y-1} + \Delta\rho^{max}\, D_{\sigma,y} + s^{grow}_{\sigma,y} \quad (y \geq 2) \tag{RE-3b}
 \]
 
-(`re_cap_prev_allowance`). Year 1 (and every myopic year, whose anchor is the share last year achieved) is exact: \(E^{RE}/G \leq \rho^0 + \Delta\rho^{max}\). In later years of a multi-year master the previous share \(E^{RE}_{y-1}/G_{y-1}\) times this year's \(G_y\) would be a product of decisions; RE-3b takes generation to grow like demand, \(G_y/G_{y-1} = D_y/D_{y-1}\), which keeps it linear and is exact when the ratio of generation to demand (losses, load shed) is the same in both years. Both bounds are linear. A system with a 5 % share and \(\Delta\rho^{max} = 0.10\) reaches at most 15 % in year 1 and 25 % in year 2, however cheap new renewables are; a year that grows less (a dark year, or a held-back build) lowers the next year's cap with it. Renewable energy above the cap is **curtailed**: it does not count toward the share and pays `curtailment_cost` per MWh, like any curtailment. Curtailing the existing variable renewables down to the cap is exempt from the curtailment limit `max_curtailment_ratio` (RE-3c), so a year whose existing units alone would pass the cap curtails the excess instead of paying for it at the value of lost load. Building renewables above the cap still does not pay, since their energy would be lost: the exemption covers only the existing units. The slack \(s^{grow}_{\sigma,y}\) (MWh/year, `slack_re_cap_s{σ}_y{y}`) is a last resort, priced at `re_cap_penalty` (the value of lost load \(c^{VOLL}\), at least \(c^{fre}\)) in the year's operating cost, for renewable output that cannot be curtailed (a reservoir's minimum release, say); `diagnose_infeasibility` reports it as `re_max_increment_s{σ}_y{y}`.
+(`re_cap_prev_allowance`), that is \(\rho_{\sigma,y} \leq \rho_{\sigma,y-1} + \Delta\rho^{max}\). The demand is data, so every year is exact and both bounds are linear. The initial share is usable renewable energy over demand as well, and a myopic year's anchor is the \(\rho\) the year before achieved. The cap is measured on demand, as GenX's energy share requirement and the renewable shares of PyPSA-Earth and Switch are: earlier versions measured it on total generation \(G\), which the model decides, and energy lost in the lines raised the cap, so the master lost energy it did not need to wherever the cap bound (on a one-year master of Cuba with line losses, 3,492 of the 4,249 MW·step the lines lost were beyond their flows' losses, repaired by a second solve). The RE target of RE-2 stays on total generation: at 100 % no fossil unit runs, even to cover the losses. A system with a 5 % share and \(\Delta\rho^{max} = 0.10\) reaches at most 15 % in year 1 and 25 % in year 2, however cheap new renewables are; a year that grows less (a dark year, or a held-back build) lowers the next year's cap with it. Renewable energy above the cap is **curtailed**: it does not count toward the share and pays `curtailment_cost` per MWh, like any curtailment. Curtailing the existing variable renewables down to the cap is exempt from the curtailment limit `max_curtailment_ratio` (RE-3c), so a year whose existing units alone would pass the cap curtails the excess instead of paying for it at the value of lost load. Building renewables above the cap still does not pay, since their energy would be lost: the exemption covers only the existing units. The slack \(s^{grow}_{\sigma,y}\) (MWh/year, `slack_re_cap_s{σ}_y{y}`) is a last resort, priced at `re_cap_penalty` (the value of lost load \(c^{VOLL}\), at least \(c^{fre}\)) in the year's operating cost, for renewable output that cannot be curtailed (a reservoir's minimum release, say); `diagnose_infeasibility` reports it as `re_max_increment_s{σ}_y{y}`.
 
 **RE-3c: curtailment the cap forces** (`re_cap_exemption`, `re_cap_exempt_energy`). With \(A_{\sigma,y}\) the energy the existing variable renewables of system \(\sigma\) can produce over the year's representative days, scaled to the year (power in service within their lifetime × availability; life-extended units and candidates do not count), \(D_{\sigma,y}\) its demand scaled the same way and \(\hat{k}_{\sigma,y}\) the cap's share (the previous year's share plus \(\Delta\rho^{max}\), at most 1), the system may curtail beyond the limit the share
 
@@ -520,11 +562,11 @@ E^{RE}_{\sigma,y} \leq \frac{D_{\sigma,y}}{D_{\sigma,y-1}}\, E^{RE}_{\sigma,y-1}
 \theta_{\sigma,y} = \max\Big(0,\; 1 - \frac{(1 + \bar{\kappa})\, \hat{k}_{\sigma,y} D_{\sigma,y}}{A_{\sigma,y}}\Big) \tag{RE-3c}
 \]
 
-of the year's available existing energy (\(D\) stands for the generation the share is measured on, which it is but for losses and load shed): \(\theta_{\sigma,y} A_{\sigma,y}\) is added to the right side of the year's curtailment limit CURT-1. Then the existing units can be held at the cap with the year's other curtailment within \(\bar{\kappa}\). \(\theta\) is a constant computed from the data: \(\hat{k}\) uses the initial share \(\rho^0_\sigma\) in year 1 (a myopic year: the share the year before achieved, exact) and later the higher of the year before's required share (RE-2) and the least share its existing renewables left it, \(\min(A/((1+\bar{\kappa})D), \hat{k})\). \(\theta = 0\) in every year whose existing renewables stay under that cap, and without a cap or curtailment limit. Earlier versions priced this excess at the value of lost load: the Cuba myopic run paid 8.3–10.9 G\$ in three years for some 1.2 TWh above the cap. Each bound is added only when it is active (\(\Delta\rho^{min} > 0\), \(\Delta\rho^{max} < 1\)). A minimum increment above the maximum is not infeasible either: the floor's shortfall is paid. In a stochastic master each scenario caps its own share over its own previous year, as its target is its own.
+of the year's available existing energy (\(D\) is the cap's base): \(\theta_{\sigma,y} A_{\sigma,y}\) is added to the right side of the year's curtailment limit CURT-1. Then the existing units can be held at the cap with the year's other curtailment within \(\bar{\kappa}\). \(\theta\) is a constant computed from the data: \(\hat{k}\) uses the initial share \(\rho^0_\sigma\) in year 1 (a myopic year: the share the year before achieved, exact) and later the higher of the year before's required share (RE-2) and the least share its existing renewables left it, \(\min(A/((1+\bar{\kappa})D), \hat{k})\). \(\theta = 0\) in every year whose existing renewables stay under that cap, and without a cap or curtailment limit. Earlier versions priced this excess at the value of lost load: the Cuba myopic run paid 8.3–10.9 G\$ in three years for some 1.2 TWh above the cap. Each bound is added only when it is active (\(\Delta\rho^{min} > 0\), \(\Delta\rho^{max} < 1\)). A minimum increment above the maximum is not infeasible either: the floor's shortfall is paid. In a stochastic master each scenario caps its own share over its own previous year, as its target is its own.
 
 Earlier versions bounded the increments of a *credited* share \(\rho_{\sigma,y} D_{\sigma,y} \leq E^{RE}_{\sigma,y} + s^{re}_{\sigma,y}\) that the master could set as low as it liked, so \(\Delta\rho^{max}\) never limited the renewable energy: a myopic master of Cuba went from a 5 % share to 89 % in its first year.
 
-In myopic planning, year \(k\) (0-based) anchors the floor at \(\min(\rho^{init}_\sigma + k\,\Delta\rho^{min},\, 1)\), where the perfect-foresight chain stands the year before, so its one-year master gets the floor \(F_{\sigma,k+1}\) perfect foresight places on that year; the share reached in earlier years does not move it. The cap RE-3b of year \(k\) is measured from the share the year before achieved, clamped to \([0, 1]\) (`re_share_anchor`; year 0: the initial share). In Benders the same bounds are in each year's subproblem, the cap measured from the master's share of the year before ([§11b](#11b-benders-decomposition)).
+In myopic planning, year \(k\) (0-based) anchors the floor at \(\min(\rho^{init}_\sigma + k\,\Delta\rho^{min},\, 1)\), where the perfect-foresight chain stands the year before, so its one-year master gets the floor \(F_{\sigma,k+1}\) perfect foresight places on that year; the share reached in earlier years does not move it. The cap RE-3b of year \(k\) is measured from the renewable share of demand the year before achieved, clamped to \([0, 1]\) (`re_share_anchor`, from `re_demand_share_by_system`; year 0: the initial share). In Benders the same bounds are in each year's subproblem, the cap measured from the master's share of the year before ([§11b](#11b-benders-decomposition)).
 
 ### 7.6 Retirement and Life Extension (RET)
 
@@ -594,7 +636,7 @@ On a critical day the master runs the same operation as on any other modelled da
 ### 8.2 Operational Variables
 
 
-**Julia function**: `create_day_ps_vars!(model, input, year_idx, day_idx, hours)`
+**Julia function**: `create_day_ps_vars!(model, input, year_idx, day_idx, hours, demand)`
 
 For each year \(y\) and representative day \(d\), a full set of dispatch variables is created as described in Section 3.3. These variables are embedded within the same JuMP model as the investment variables, allowing the solver to jointly optimize investment and dispatch.
 
@@ -607,7 +649,7 @@ The day reuses the operational-dispatch constraint builders of `power_system.jl`
 
 #### 8.3.0 Reserves of the Capacity Built
 
-The units the master builds are existing units in the dispatch, where they hold reserve; the master counts them the same way, linear in the investment variables. In the headroom of RES-3 of each system (the free capacity of its reservable units) the master adds, at every bus of the system and step \(t\) of the day:
+The units the master builds are existing units in the dispatch, where they hold reserve; the master counts them the same way, linear in the investment variables. In the headroom of RES-3 of each system (the free capacity of its reservable units) the master adds, at every bus of the system and step \(t\) of the day (for the candidates, the bus's share \(\phi_n\) of its site's capacity and dispatch, §3.1):
 
 \[
 H^{build}_{n,t} = \sum_{k \in \mathcal{K}^{res}} \left( \alpha_{k,t',n} \, \bar{P}^{tech}_{y,k,n} - P^{tech}_{k,n,t} \right) + \sum_{k \in \mathcal{B}^{res}_{tech}} \left( a^{bt}_{k,t',n} \, \bar{P}^{bt}_{y,k,n} - P^{bt,dis}_{k,n,t} + P^{bt,ch}_{k,n,t} \right) \tag{RES-M1}
@@ -641,29 +683,35 @@ P^{day}_{g,n,t} \leq \bar{P}^{cum}_{y,g,n} \cdot \alpha_{g,t',n} \qquad \forall\
 P^{tech}_{k,n,t} \leq \bar{P}^{tech}_{y,k,n} \cdot \alpha_{k,t',n} \qquad \forall\, k \tag{GEN-2}
 \]
 
-where \(t' = \text{mod1}(\text{start\_hour} + t - 1,\; T_{avail})\) maps the representative day step to the availability profile (`tech_cap_t*_b*_ts*_y*_d*` for technologies). Every technology has its availability \(\alpha_{k}\) (1 without a profile): the capacity factor of a renewable, the derates and scheduled outages of a dispatchable one, as the generator it becomes in the dispatch. Earlier versions capped a non-renewable technology at its full built capacity, so the master counted on energy the dispatch then did not have. An existing generator's \(\alpha_{g,t',n}\) is its profile times its **scheduled outages** (`outage_schedule`) at that step, as the dispatch folds them into availability: each window's availability over its hours of the horizon (hour 0 = 1 January of the first planning year; a recurring window every year; a window with a node only at that node's buses), a step partly inside a window derated in proportion (`gen_outage_factors`, `master_outage_factor`). Existing batteries take their whole-unit outages on their charge and discharge power the same way (`bat_outage_factors`). The adequacy credit (CAP) and the existing renewables' energy of RE-3c count them too. This holds for every master: perfect foresight, stochastic, MGA, Benders (subproblems and operating bound) and each annual master of a myopic run. Earlier versions applied the outages in the dispatch only: in the Cuba 2025 case `pv_2025` (729 MW) is out until each park is commissioned, 0.58 TWh in the year instead of 1.18 TWh, and the master counted the 1.18 TWh (RE 15.0 % in the master against 12.1 % in the dispatch). Ramp limits (GEN-3) apply to existing generators; minimum generation, commitment and minimum up/down times do not.
+where \(t' = \text{mod1}(\text{start\_hour} + t - 1,\; T_{avail})\) maps the representative day step to the availability profile (`tech_cap_t*_n*_ts*_y*_d*` for technologies, one row per site). Every technology has its availability \(\alpha_{k}\) (1 without a profile): the capacity factor of a renewable, the derates and scheduled outages of a dispatchable one, as the generator it becomes in the dispatch. Earlier versions capped a non-renewable technology at its full built capacity, so the master counted on energy the dispatch then did not have. An existing generator's \(\alpha_{g,t',n}\) is its profile times its **scheduled outages** (`outage_schedule`) at that step, as the dispatch folds them into availability: each window's availability over its hours of the horizon (hour 0 = 1 January of the first planning year; a recurring window every year; a window with a node only at that node's buses), a step partly inside a window derated in proportion (`gen_outage_factors`, `master_outage_factor`). Existing batteries take their whole-unit outages on their charge and discharge power the same way (`bat_outage_factors`). The adequacy credit (CAP) and the existing renewables' energy of RE-3c count them too. This holds for every master: perfect foresight, stochastic, MGA, Benders (subproblems and operating bound) and each annual master of a myopic run. Earlier versions applied the outages in the dispatch only: in the Cuba 2025 case `pv_2025` (729 MW) is out until each park is commissioned, 0.58 TWh in the year instead of 1.18 TWh, and the master counted the 1.18 TWh (RE 15.0 % in the master against 12.1 % in the dispatch). Ramp limits (GEN-3) apply to existing generators; minimum generation, commitment and minimum up/down times do not.
 
 #### 8.3.3 Battery Constraints Linked to Investment
 
 For existing batteries (via `add_battery_constraints!` with capacity overrides):
 
 \[
-P^{dis,day}_{b,n,t} \leq \bar{P}^{bat,cum}_{y,b,n} \, a^{bat}_{b,n,t'}, \qquad P^{ch,day}_{b,n,t} \leq \frac{\bar{P}^{ch}_{b,n}}{\bar{P}^{bat}_{b,n}} \, \bar{P}^{bat,cum}_{y,b,n} \, a^{bat}_{b,n,t'}, \qquad E^{day}_{b,n,t} \leq \bar{E}^{cum}_{y,b,n} \tag{BAT-1}
+P^{dis,day}_{b,n,t} \leq \bar{P}^{bat,cum}_{y,b,n} \, a^{bat}_{b,n,t'}, \qquad P^{ch,day}_{b,n,t} \leq \frac{\bar{P}^{ch}_{b,n}}{\bar{P}^{bat}_{b,n}} \, \bar{P}^{bat,cum}_{y,b,n} \, a^{bat}_{b,n,t'}, \qquad \underline{e}_{b,n} \bar{E}^{cum}_{y,b,n} \leq E^{day}_{b,n,t} \leq \bar{e}_{b,n} \bar{E}^{cum}_{y,b,n} \tag{BAT-1}
 \]
 
-with \(a^{bat}\) the battery's availability profile at the day's step \(t'\) (1 without one) and \(\bar{P}^{ch}_{b,n}\) its `MaxChargePower`. The charge power is the discharge power in service (CUM-2: degraded, or life-extended) times the battery's own charge-to-discharge ratio (`battery_charge_ratio`), as the dispatch degrades both ratings alike and the life extension scales `MaxChargePower` with the MW kept. Earlier versions bounded the charge by the discharge power, so a battery that charges slower than it discharges recharged faster in the master than in the dispatch. Charge and discharge follow the dispatch's ramp limits (BAT-9) within the day, each on its own rating, and only `reservable` batteries hold reserve, up to \(\bar{P}^{bat,cum}_{y,b,n} \, a^{bat}_{b,n,t'}\) (§8.3.4).
+with \(a^{bat}\) the battery's availability profile at the day's step \(t'\) (1 without one), \(\bar{P}^{ch}_{b,n}\) its `MaxChargePower`, and \(\underline{e}_{b,n} = 1 -\) `max_DoD` and \(\bar{e}_{b,n}\) (1) its SOC bounds as fractions of the energy, the dispatch's. Earlier versions let the master use the whole energy, from 0 to 100 %, which with the default `max_DoD` of 0.9 is 11 % more than the dispatch can use, so the master built less battery energy than the dispatch needed. The charge power is the discharge power in service (CUM-2: degraded, or life-extended) times the battery's own charge-to-discharge ratio (`battery_charge_ratio`), as the dispatch degrades both ratings alike and the life extension scales `MaxChargePower` with the MW kept. Earlier versions bounded the charge by the discharge power, so a battery that charges slower than it discharges recharged faster in the master than in the dispatch. Charge and discharge follow the dispatch's ramp limits (BAT-9) within the day, each on its own rating, and only `reservable` batteries hold reserve, up to \(\bar{P}^{bat,cum}_{y,b,n} \, a^{bat}_{b,n,t'}\) (§8.3.4).
 
 \[
 E^{day}_{b,n,t+1} = E^{day}_{b,n,t} + \left( \eta^{ch}_{b,n} P^{ch,day}_{b,n,t} - \frac{P^{dis,day}_{b,n,t}}{\eta^{dis}_{b,n}} \right) \Delta t \tag{BAT-2}
 \]
 
 \[
-E^{day}_{b,n,1} = E^{day}_{b,n,H+1} = \max(E^0_{b,n}, \underline{E}_{b,n}) \cdot \bar{E}^{cum}_{y,b,n} \tag{BAT-3}
+E^{day}_{b,n,1} = E^{day}_{b,n,H+1} = \min(\max(E^0_{b,n}, \underline{e}_{b,n}), \bar{e}_{b,n}) \cdot \bar{E}^{cum}_{y,b,n} \tag{BAT-3}
 \]
 
-The day starts and ends at the initial SOC (`bat_soc_initial_*`, `bat_soc_cyclic_*`); with TSAM inter-period linking the period starts at a free level and ends at that level plus its intra-period change instead (`bat_soc_link_*`, §8.5.3). There is no self-discharge, spillage, SOC minimum or charge/discharge exclusivity in the master.
+The day starts and ends at the initial SOC (`bat_soc_initial_*`, `bat_soc_cyclic_*`); with TSAM inter-period linking the period starts at a free level and ends at that level plus its intra-period change instead (`bat_soc_link_*`, §8.5.3). There is no self-discharge or spillage in the master. Charge and discharge share the converter as in the dispatch (BAT-6 of the [Operational Dispatch](operational-dispatch.md), `add_shared_power_limit!`):
 
-Battery technologies have the same structure (`add_battery_tech_day!`: `bt_dis_cap_*`, `bt_ch_cap_*`, `bt_soc_cap_*`, `bt_soc_init_*`, `bt_soc_dyn_*`, `bt_soc_cyc_*`), with power bounded by \(\bar{P}^{bt}\) × the technology's availability, the technology's ramp limits on charge and discharge (BAT-9 with \(\bar{P}^{bt}\)), SOC by \(\bar{E}^{bt}\), and cyclic SOC at `soc_initial` × \(\bar{E}^{bt}\); their SOC dynamics are multiplied by \(\Delta t\) as in BAT-2. A `reservable` battery technology holds reserve as the battery it becomes in the dispatch (§8.3.4).
+\[
+\frac{\bar{P}^{bat}_{b,n}}{\bar{P}^{ch}_{b,n}} \, P^{ch,day}_{b,n,t} + P^{dis,day}_{b,n,t} \leq \bar{P}^{bat,cum}_{y,b,n} \, a^{bat}_{b,n,t'} \tag{BAT-6}
+\]
+
+Earlier versions limited each flow on its own, so a master day ran both at full power in a step with a surplus curtailed at a cost, which the dispatch's converter does not allow.
+
+Battery technologies have the same structure (`add_battery_tech_day!`: `bt_pow_cap_*`, `bt_soc_cap_*`, `bt_soc_init_*`, `bt_soc_dyn_*`, `bt_soc_cyc_*`), with charge plus discharge bounded by \(\bar{P}^{bt}\) × the technology's availability (one row, `bt_pow_cap_*`: the technology charges and discharges at the same power, and the power is a variable, so the row holds both flows' limits), the technology's ramp limits on charge and discharge (BAT-9 with \(\bar{P}^{bt}\)), SOC between \(\underline{e}\,\bar{E}^{bt}\) and \(\bar{e}\,\bar{E}^{bt}\) (`bt_soc_cap_*`, `bt_soc_min_*`; \(\underline{e} = 1 -\) `max_DoD` of the technology), and cyclic SOC at `soc_initial` × \(\bar{E}^{bt}\), within those bounds; their SOC dynamics are multiplied by \(\Delta t\) as in BAT-2. A `reservable` battery technology holds reserve as the battery it becomes in the dispatch (§8.3.4).
 
 #### 8.3.4 Transmission Constraints Linked to Investment
 
@@ -671,10 +719,10 @@ Battery technologies have the same structure (`add_battery_tech_day!`: `bt_dis_c
 -\bar{F}^{cum}_{y,\ell} \leq f^{day}_{\ell,t} \leq \bar{F}^{cum}_{y,\ell} \tag{TRX-1}
 \]
 
-The flows follow the DC power flow of the dispatch (flow–angle coupling DC-2). A candidate line of 0 MW is not fixed to zero flow when it can be expanded.
+The flows follow the DC power flow of the dispatch (Kirchhoff's voltage law DC-2), on the dispatch's network: in every network of more than one bus, the lines of the line data (the links of the adjacency matrix when there is none) and the transformers. Earlier versions built the master's network only with line data, so buses joined by transformers alone were islands in the plan. A candidate corridor of 0 MW that can be built is not fixed to zero flow: it is a link, which carries up to what is built on it and is outside Kirchhoff's voltage law until it exists (see [DC Power Flow](dc-power-flow.md), DC-2).
 
 !!! note "Transmission losses in the Master Problem"
-    The master uses `loss_model` like the dispatch, with `pwl_loss_segments_master` segments for `pwl`. Each node link carries the capacity and the equivalent reactance and resistance of the bus-level lines and transformers between its two nodes (a transformer with the R and X the dispatch gives it), so the master's flow split and losses follow the grid. Earlier versions counted the lines only, so two nodes joined by a transformer and a line got the line's capacity alone. As in the dispatch, a line never loses more than the PWL loss of its net flow, so surplus renewable energy is curtailed (and counts toward `max_curtailment_ratio`) rather than lost on the lines. See [DC Power Flow -- Transmission Losses](dc-power-flow.md#transmission-losses) and [Exact losses](dc-power-flow.md#exact-losses).
+    The master uses `loss_model` like the dispatch, with the same PWL breakpoints for `pwl` (`pwl_loss_tolerance_mw`). Each node link carries the capacity and the equivalent reactance and resistance of the bus-level lines and transformers between its two nodes (a transformer with the R and X the dispatch gives it), so the master's flow split and losses follow the grid. Earlier versions counted the lines only, so two nodes joined by a transformer and a line got the line's capacity alone. As in the dispatch, a line never loses more than the PWL loss of its net flow, so surplus renewable energy is curtailed (and counts toward `max_curtailment_ratio`) rather than lost on the lines. See [DC Power Flow -- Transmission Losses](dc-power-flow.md#transmission-losses) and [Exact losses](dc-power-flow.md#exact-losses).
 
 #### 8.3.5 Renewable Energy of the Day
 
@@ -714,7 +762,7 @@ AC/DC and frequency converters enter the day's bus balances as in the dispatch (
 P^{c,1}_{c,t} + P^{c,2}_{c,t} \leq \bar{P}^{conv}_{c} + \sum_{y' \leq y} I^{conv}_{y',c} \tag{CONV-1}
 \]
 
-The master network has one bus per node, so a converter joins its `from_node` and `to_node`.
+The master network has one bus per node, so a converter joins the nodes of its buses (`from_node` and `to_node` when it names no bus). A converter with both ends in one node, such as the one between the AC and the DC bus of an HVDC terminal, joins nothing there and is left out of the master (`master_converter_index`), as the lines and transformers inside a node are; the dispatch keeps it on its buses, and what the master builds on a converter between two nodes reaches the same converter in the dispatch. PyPSA's clustering drops a link whose two buses fall in one cluster by the same rule. Earlier versions kept it, and the node's balance counted only its first end: its second-direction flow injected power that nothing had taken, so the master served load with it for free. A master that solves on buses (a one-node system) keeps every converter between two buses.
 
 #### 8.3.9 Flow Cost of Inter-System Links
 
@@ -754,11 +802,13 @@ On each representative day (or TSAM period) the master builds the dispatch's own
 
 Supply limits and disruption windows use the day's absolute horizon hours, as in the dispatch.
 
-**Fuel-coupled units.** A generator or candidate technology whose fuel is in the model (it has an `energy_content`) burns tank fuel: \(\sum_{b \in n} \Delta t \, P_{g,b,t} \le \kappa_g W^{elec}_{g,n,t}\), with \(\kappa_g\) = `eff_at_rated` × `energy_content` (for a unit at several nodes, `eff_at_rated` averaged over the nodes where it has rated power, weighted by that power; PE coupling, `pe_coupling_gen*` and `pe_coupling_tech*`). Like the dispatch, the master then does not also charge such a unit its flat `fuel_cost`: the fuel is paid through the fuel balance, at the fuel's price plus the node's import cost. A unit with a fuel-cost curve keeps its curve.
+As in the dispatch, a fuel has variables and rows only at the nodes that need them ([constraint catalog](../reference/constraint-catalog.md)): its balance where it reaches (a tank, a route end, a unit or a candidate's site that burns it, a non-electric demand), its level where a tank is configured or was built in an earlier year, its coverage where it is burnt. An existing unit burns fuel at the nodes of its buses, a candidate technology at the nodes of its sites. The master builds a tank only where one is configured and route capacity only on the routes, so a build never needs another node. `Hydrogen` keeps every node, where the electrolyzers' output goes. Earlier versions built every fuel and every unit's fuel at every node of every day; a tank's starting share (`initial_level`, 0.5 by default at every node) also counted as a tank where there was none. On Cuba (136 nodes, 7 fuels, 8 days of 24 h) the fuel block added 746,439 rows and 1,409,686 columns to the master, now 292,287 and 288,527, with the same optimum. Presolve removed the same variables and rows before, so the solver's model and its barrier time are the same.
+
+**Fuel-coupled units.** A generator or candidate technology whose fuel is in the model (it has an `energy_content`) burns tank fuel: \(\sum_{b \in n} \Delta t \, P_{g,b,t} = \kappa_g W^{elec}_{g,n,t}\) at each node \(n\) where it has buses (a candidate: the nodes of its sites), with \(\kappa_g\) = `eff_at_rated` × `energy_content` (for a unit at several nodes, `eff_at_rated` averaged over the nodes where it has rated power, weighted by that power; PE coupling, `pe_coupling_gen*` and `pe_coupling_tech*`). Like the dispatch, the master then does not also charge such a unit its flat `fuel_cost`: the fuel is paid through the fuel balance, at the fuel's price plus the node's import cost. A unit with a fuel-cost curve keeps its curve.
 
 **Electrolyzers.** Each electrolyzer draws power at its bus (`op_y*_d*_elz`), a load in the power balance, capped at its existing plus built power and ramp-limited as in the dispatch. Its hydrogen fills the node's `Hydrogen` tank. Without a `Hydrogen` fuel it is only a load. Without primary energy the master has no electrolyzers.
 
-**Investments** (per investment-period start year \(y\)): fuel storage \(I^{stor}_{f,n,y}\) (`fuel_storage_inv_y{y}_{fuel}`), route capacity \(I^{trans}_{f,r,y}\) (`fuel_transport_inv_y{y}_{fuel}`) and electrolyzer power \(I^{elz}_{e,b,y}\) (`elz_inv_y{y}_e{e}`), within the expansion limits of [PE-5d](primary-energy.md) and `invest_max_power` over the horizon. Fuel capacity stays in service for the rest of the horizon. An electrolyzer build retires after its `life_time`. Costs:
+**Investments** (per investment-period start year \(y\)): fuel storage \(I^{stor}_{f,n,y}\) (`fuel_storage_inv_y{y}_{fuel}`), route capacity \(I^{trans}_{f,r,y}\) (`fuel_transport_inv_y{y}_{fuel}`) and electrolyzer power \(I^{elz}_{e,b,y}\) (`elz_inv_y{y}_e{e}`), within the expansion limits of [PE-5d](primary-energy.md) and `invest_max_power` on the power in service (a retired build frees its room, as TECH-1). A node, route or bus without room to build has no variable. Fuel capacity stays in service for the rest of the horizon. An electrolyzer build retires after its `life_time`. Costs:
 
 | Cost | Charged as | Where |
 |---|---|---|
@@ -840,7 +890,7 @@ The runner logs the weighted mean of each profile on the periods over its annual
 
 Each period's cost, energy balance, CO2, RE target and curtailment count \(w_p\) times in the year; its storage must count as often. The master uses the superposition of inter- and intra-period states of Kotzur et al. [**[85]**](../reference/bibliography.md#ref85) for every existing battery (at a bus where it has energy in service that year) and every reservoir, per year (and per scenario of a stochastic master):
 
-**Intra-period state.** Period \(p\) keeps its own trajectory \(E^{(p)}_{t}\), \(t = 1 \ldots H+1\) (BAT-2, or the reservoir balance RES-1), from a free start level \(s_p \ge 0\) (`soc_start_*`, `reslvl_start_*`) to
+**Intra-period state.** Period \(p\) keeps its own trajectory \(E^{(p)}_{t}\), \(t = 1 \ldots H+1\) (BAT-2, or the reservoir balance HYD-1), from a free start level \(s_p \ge 0\) (`soc_start_*`, `reslvl_start_*`) to
 
 \[
 E^{(p)}_{H+1} = \rho_p \, s_p + \Delta_p \tag{TSAM-SOC1}
@@ -864,7 +914,7 @@ S_{d+1} = \rho_{k(d)} \, S_d + \Delta_{k(d)}, \qquad S_{365} \equiv S_0 \tag{TSA
 S_d + u_{k(d)} \le \overline{E}, \qquad \rho_{k(d)} \, S_d + l_{k(d)} \ge \underline{E} \tag{TSAM-CAP}
 \]
 
-so the level within each day, \(S_d\) plus the period's swing, stays within the storage's range: \([0, \bar{E}^{cum}_{y,b,n}]\) for a battery (its energy in service that year, CUM-2, the period's own SOC bound BAT-1: the rated energy within its lifetime, afterwards the life-extended energy, `battery_energy_in_service`), \([\underline{\ell}, \overline{\ell}] \times\) the in-service reservoir capacity (existing + built, `reservoir_in_service`) for a reservoir. With evaporation the two rows are sufficient conditions (the decay of \(S_d\) within the day lies between 1 and \(\rho\)); without, they are exact. Summing TSAM-CHAIN over the year (no losses):
+so the level within each day, \(S_d\) plus the period's swing, stays within the storage's range: \([\underline{e}_{b,n}, \bar{e}_{b,n}] \times \bar{E}^{cum}_{y,b,n}\) for a battery (its SOC bounds of BAT-1 × its energy in service that year, CUM-2, the period's own SOC bound BAT-1: the rated energy within its lifetime, afterwards the life-extended energy, `battery_energy_in_service`), \([\underline{\ell}, \overline{\ell}] \times\) the in-service reservoir capacity (existing + built, `reservoir_in_service`) for a reservoir. With evaporation the two rows are sufficient conditions (the decay of \(S_d\) within the day lies between 1 and \(\rho\)); without, they are exact. Summing TSAM-CHAIN over the year (no losses):
 
 \[
 \sum_{d} \Delta_{k(d)} = \sum_{p} w_p \, \Delta_p = 0
@@ -1043,7 +1093,7 @@ where \(r_\omega = r \cdot m^{discount}_\omega\) is the scenario-adjusted discou
 
 Instead of one LP with all representative days embedded, Benders solves an investment-only master and one dispatch subproblem per year, holding all of that year's representative days, linked by optimality and feasibility cuts. It reaches the monolithic optimum: the master has exactly the investment constraints and costs of the monolithic master, and the subproblems exactly its representative-day operation and annual constraints.
 
-**Master** (`create_benders_master`): the variables and constraints of §3 and §7 (TECH, BUD, RET, CAP, TXN) without representative days, plus one recourse variable \(\theta_{y} \geq 0\) per year (`theta_y{y}`, in the cost units of the input, M\$ from the bridge) that estimates that year's operating cost:
+**Master** (`create_benders_master`): the variables and constraints of §3 and §7 (TECH, BUD, RET, CAP) without representative days, plus one recourse variable \(\theta_{y} \geq 0\) per year (`theta_y{y}`, in the cost units of the input, M\$ from the bridge) that estimates that year's operating cost:
 
 \[
 \min \; C^{inv} + \sum_{y} \frac{C^{asset}_y + \theta_{y}}{(1+r)^{y-1}} + C^{slack} \tag{BEN-1}
@@ -1055,7 +1105,7 @@ with \(\theta_y\) bounded below by a relaxation of the year's operation (operati
 
 - the CO2 budget of each system, CO2-1 (`co2_budget_y{y}_{group}`, violation `co2_budget_violation_y{y}_{group}` at the system's penalty);
 - the RE target and floor, RE-2 (`re_target_s{σ}_y{y}`, shortfall `slack_re_s{σ}_y{y}` at \(c^{fre}\));
-- with a growth cap (\(\Delta\rho^{max} < 1\)), the cap RE-3b (`re_max_increment_s{σ}_y{y}`, slack at VOLL), its allowance \(D_{\sigma,y}\,\rho_{\sigma,y-1}\) from a copy of the master's \(\rho\) of the year before (year 1, or a year after one without demand: \(\rho^0_\sigma G_{\sigma,y}\)).
+- with a growth cap (\(\Delta\rho^{max} < 1\)), the cap RE-3b (`re_max_increment_s{σ}_y{y}`, slack at VOLL), its allowance \(D_{\sigma,y}\,\rho_{\sigma,y-1}\) from a copy of the master's \(\rho\) of the year before (year 1, or a year after one without demand: \(\rho^0_\sigma D_{\sigma,y}\)), its increment \(\Delta\rho^{max} D_{\sigma,y}\).
 
 So the master has nothing to share out among the days. The objective is the year's operating cost, scaled to the year and not discounted (the master discounts \(\theta_y\)).
 
@@ -1099,13 +1149,14 @@ After optimization, the following quantities are extracted into a `MasterProblem
 
 | Output | Description |
 |--------|-------------|
-| `tech_investment[y][k]` | Technology investment per period-start year and bus (MW) |
-| `bat_tech_power_investment[y][k]`, `bat_tech_capacity_investment[y][k]` | Battery-technology investment (MW, MWh) |
-| `transfer_investment[y][(i,j)]` | Transmission investment (MW) |
+| `tech_investment[y][k]` | Technology investment per period-start year and bus (MW): each site's build on its buses by their shares (§3.1) |
+| `bat_tech_power_investment[y][k]`, `bat_tech_capacity_investment[y][k]` | Battery-technology investment per bus (MW, MWh), laid out the same way |
+| `transfer_investment[y][(i,j)]` | Transmission investment of the corridor between buses `i < j` (MW) |
 | `gen_life_extension[y][g]`, `bat_life_extension[y][b]` | Per node, the share of the existing unit in service: 1 within its original `life_time`; past it, the MW kept by life extension over the most it could keep (the degraded rated power; the degraded discharge power for a battery), 0 when it retires. A share, not MW: the capacity is in the cumulative capacities below. The retirement reports (`retirement_gen_{g}` in the HDF5 file, the log tables) are 1 − this share |
 | `cumulative_gen_capacity`, `cumulative_bat_capacity`, `cumulative_bat_power` | Capacity of existing units per year (CUM-1, CUM-2) |
 | `cumulative_tech_capacity`, `cumulative_bat_tech_power`, `cumulative_bat_tech_capacity` | Cumulative technology capacity per year (CUM-1b, CUM-3) |
-| `re_penetration_by_year`, `re_penetration_by_system` | Achieved RE share \(E^{RE}_{\sigma,y}/D_{\sigma,y}\) (RE-2) per year, all systems together, and per system; the expected value over the scenarios in a stochastic master, the subproblems' in Benders. It was the credited ratio \(\rho\) |
+| `re_demand_share_by_system` | Each system's renewable generation over its demand per year, \(\rho_{\sigma,y}\) (RE-2b), the share the growth cap is measured on; a myopic year's cap starts from the year before's |
+| `re_penetration_by_year`, `re_penetration_by_system` | Achieved RE share \(E^{RE}_{\sigma,y}/G_{\sigma,y}\) (RE-2) per year, all systems together, and per system; the expected value over the scenarios in a stochastic master, the subproblems' in Benders. It was the credited ratio \(\rho\) |
 | `annuity_cost_by_year` | Investment annuities paid in each year (\$, undiscounted, base costs and discount rate): what OBJ-2 charges before discounting |
 | `annuity_streams` | The annuity streams behind `annuity_cost_by_year`: (build year, life, annuity per year), summed over the builds of a year with the same life; each is paid in its `annuity_years`. The myopic runner adds the streams of earlier years' builds to each year's reported cost |
 | `total_investment_by_year`, `total_operational_cost_by_year` | Investment (undiscounted overnight cost of every build of the year: technologies, battery technologies, transmission, converters, reservoirs, fuel storage, routes and electrolyzers; what the budget limits, not what the objective charges) and operating cost per year (\$, undiscounted: the representative days or TSAM periods scaled to the year, CO2-budget violations and the RE-target shortfall included; the expected value over the scenarios in a stochastic master; the subproblems' cost in Benders). The annual cost of the assets in service (fixed O&M, life extension, decommissioning) is in neither |
@@ -1141,11 +1192,10 @@ If the model solves successfully but with non-zero slack, the diagnostics report
 create_master_problem(input)
   |-- calculate_target_ratios(input)             # RE-1
   |-- build_master_variables!(model, input)       # All variables (Sec. 3)
-  |-- add_investment_constraints!()               # TECH-1 to TECH-4
+  |-- add_investment_constraints!()               # TECH-1 to TECH-6
   |-- add_budget_constraints!()                   # BUD-1 (BUD-2 after the days with budget_scope: total)
   |-- add_retirement_cascade_constraints!()       # RET-2
   |-- add_capacity_adequacy_constraints!()        # CAP-1, CAP-3
-  |-- add_transmission_symmetry_constraints!()    # TXN-1
   |-- add_representative_days_validation!()       # Sec. 8 (or add_tsam_periods_validation!)
   |     |-- master_rep_days()                     # Sec. 8.1 (the same days every year)
   |     |-- re_cap_exemption()                    # RE-3c
@@ -1441,7 +1491,7 @@ In practice, SPORES is preferable when each alternative needs to *answer a speci
 
 ### Solver Configuration
 
-The Master Problem uses the solver selected in the `solver` section (HiGHS by default), with its thread count, time limit and gap. Since the formulation is a pure LP (all continuous variables, age-based retirement evaluated at construction time), the MIP gap setting has no effect; the solver uses simplex or interior point.
+The Master Problem uses the solver selected in the `solver` section (HiGHS by default), with its thread count, time limit and gap. Since the formulation is a pure LP (all continuous variables, age-based retirement evaluated at construction time), the MIP gap setting has no effect; the solver uses simplex or interior point. With HiGHS and no LP method in the configuration, the monolithic master is solved by interior point on the augmented system, without crossover ([Large LP Master Problems](../user-guide/solver-guide.md#large-lp-master-problems)).
 
 ---
 
@@ -1449,7 +1499,7 @@ The Master Problem uses the solver selected in the `solver` section (HiGHS by de
 ## 16. Per-Technology Investment Model
 
 
-The master invests per **technology**, not per existing generator: candidate technologies and battery technologies are defined separately from the existing fleet, and each has its own investment variables per bus (§3.1).
+The master invests per **technology**, not per existing generator: candidate technologies and battery technologies are defined separately from the existing fleet, and each has its own investment variables per node that may build it (its sites, §3.1).
 
 ### 16.1 Technology Configuration
 
@@ -1491,7 +1541,7 @@ See the [Configuration Reference](../reference/config-reference.md) for all fiel
 ### 16.2 Cumulative Capacity
 
 
-The capacity of technology \(k\) at bus \(n\) in year \(y\) is the sum of its surviving, degraded investments (CUM-1b); battery technologies follow CUM-3. Investments retire when their age reaches the technology's `lifetime`.
+The capacity of technology \(k\) at its site of node \(n\) in year \(y\) is the sum of its surviving, degraded investments (CUM-1b), and each bus of the node holds its share of it (§3.1); battery technologies follow CUM-3. Investments retire when their age reaches the technology's `lifetime`.
 
 ### 16.3 Virtual Generators
 

@@ -27,7 +27,7 @@ Zones work in single-node, multi-node and multi-system runs. When several system
 5. **Per-node arrays**: every generator, battery, technology, battery technology and electrolyzer gets one more entry per zone, in every per-node list. Matched units get values copied from the connection node (see [Matching](#matching)); unmatched units get zero investment there; installed capacity (rated power, storage capacity, reservoir data, electrolyzer rating) is 0 in the zone.
 
 In a multi-node run the master works on a node-level network and the dispatch on the bus-level network. The zone is added to both with the same virtual node index, so the interconnection the master builds lands on the zone line of the dispatch network.
-6. **Demand and profiles**: demand gets a zero column per zone node, and every cached availability profile gets a column copied from the connection node.
+6. **Demand and profiles**: demand gets a zero column per zone node, and every cached availability and reservoir inflow profile gets a column copied from the connection node (a zone node has no reservoir, so its inflow column is never read).
 
 
 ---

@@ -142,7 +142,7 @@ Some categories have an add action in their context menu:
 | **Nodes** | Add Node |
 | **Fuels** | Add Fuel |
 | **Technologies** | Add Technology |
-| **Investment Portfolio** | Add Generator, Add Battery, Add Electrolyzer, Add AC/DC Converter, Add Freq. Converter, Add Transmission, Add Fuel Storage |
+| **Investment Portfolio** | Add Generator, Add Battery, Add Electrolyzer, Add AC/DC Converter, Add Freq. Converter, Add Fuel Storage |
 
 Stochastic scenarios are added in the Scenarios form.
 

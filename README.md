@@ -225,7 +225,7 @@ dependencies**, so a plain `pip install esfex` already includes them.
 The only optional group is the developer tooling:
 
 ```bash
-pip install -e ".[dev]"          # pytest, pytest-cov, ruff, black, mypy
+pip install -e ".[dev]"          # pytest, pytest-cov, pytest-xdist, ruff, black, mypy
 ```
 
 ### Julia backend
@@ -442,7 +442,7 @@ To cite the software of a given release, use its Zenodo record:
   year    = {2026},
   url     = {https://github.com/Net-Zero-Horizon/ESFEX},
   doi     = {10.5281/zenodo.20504838},
-  version = {0.4.0},
+  version = {0.4.5},
   license = {Apache-2.0}
 }
 ```

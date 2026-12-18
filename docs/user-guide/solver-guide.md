@@ -66,7 +66,7 @@ solver:
 | `threads` | int | `4` | Threads for the solver. Ignored by GLPK, Clarabel, SCS and Ipopt; for SCIP it only affects concurrent mode. |
 | `time_limit` | int | `10800` | Maximum solve time per model, in seconds; `0` = no limit (every solver, every model: dispatch windows and master problems). Ignored by SCS. Benders also keeps its own caps with `0`: 300 s per subproblem day, and 600 s per master solve until a master reaches them without a plan (that master and the later ones then get `time_limit`). |
 | `gap` | float | `0.01` | MIP relative optimality gap (0.01 = 1%). Ignored for pure LP. Not passed to GLPK (set `mip_gap` in `options`). For Ipopt, the value is passed as its convergence tolerance `tol`. |
-| `verbose` | bool | `false` | Print the solver log. Overridden by `logging.console_level` (`basic` turns it off, `debug` turns it on) and by `esfex run -v`. |
+| `verbose` | bool | `false` | Print the solver log, at any `logging.console_level`. `esfex run -v` turns it on. |
 | `options` | dict | `{}` | Solver-specific options (see [Advanced Solver Options](#advanced-solver-options)) |
 
 ### CLI Override
@@ -227,7 +227,42 @@ For LP models, the solver always reaches exact optimality regardless of this set
 
 ### Large LP Master Problems
 
-A multi-year master problem of a large system is one big LP (tens of millions of nonzeros). For it, barrier without crossover is usually much faster than the default method, and it uses all the threads:
+A multi-year master problem of a large system is one big LP (tens of millions of nonzeros). For it, interior point (barrier) without crossover is usually much faster than the simplex, and it uses all the threads.
+
+**HiGHS.** A monolithic master whose configuration sets no LP method is solved by interior point on the augmented system, without crossover (`solver_method: ipm`, `hipo_system: augmented`, `run_crossover: 'off'`), the way PyPSA-Eur and GenX solve their expansion LP. The dispatch windows keep HiGHS's own choice (the dual simplex), and so does Benders for its master and subproblems. The log says it once: `Master LP method: HiGHS interior point on the augmented system, without crossover`. Masters of Cuba (HiGHS 1.16, 8 threads):
+
+| Master | Variables | Dual simplex | Interior point, crossover off | Interior point, crossover on |
+|--------|-----------|--------------|-------------------------------|------------------------------|
+| 1 year, 12 [investment zones](master-problem.md#investment-zones) | 247,000 | 87 to 105 s | 21 s | 48 s |
+| 1 year, per node | 379,000 | no feasible point in 1 h | 152 s | 413 s |
+| 5 years, 12 investment zones | 1,236,000 | no feasible point in 1 h | 354 s | 2,744 s |
+
+HiGHS's interior point (HiPO) solves a Newton system at each iteration, written either as the normal equations or as the augmented system, and by default it picks one from an estimate of the work. On the three masters of the table it picked the augmented system, and asking for it gives the same iterations and objective (one year with 12 zones: 16.7 s, against 20.3 s when HiGHS chooses and 60.5 s on the normal equations; five years: 320 s against 322 s). On a 26-year master of 10 million columns HiGHS 1.16.0 picked the normal equations and stopped after 290 s with `cannot create std::vector larger than max_size()` (`Model status: Solve error`), so the master asks for the augmented system. `hipo_system` came with HiGHS 1.12; an older HiGHS does not get the option.
+
+A method written in the configuration stands: `solver_method` in `master_problem.solver_options` (the masters only) or in `solver.options` (every solve); `choose` sets none. The method and its crossover come together: with no method set, a `run_crossover` of `solver.options` does not reach the master (the Studio writes HiGHS's `on` in every project), and one in `master_problem.solver_options` does. A `hipo_system` written in either stands (`choose` gives the choice back to HiGHS).
+
+```yaml
+master_problem:
+  solver_options:
+    solver_method: simplex   # the dual simplex, a vertex solution
+    # or keep the interior point and add crossover:
+    # run_crossover: 'on'
+```
+
+The interior point's solution is not a vertex. Where several nodes or zones tie, they share a build that the simplex gives to one of them (Cuba, one year, 12 zones: the same 1,789 MW and the same dispatch cost within 1e-6, as 132 investment entries instead of 44); builds of 1e-3 MW or less are dropped; and a constraint that is tight with nothing to price (a storage limit where no storage is built) gets a dual from the middle of its range, where the simplex reports zero, so the [binding report](master-problem.md#why-did-the-master-build-this-binding-constraints-and-duals) can name more families.
+
+The interior point without crossover does not decide every master. On small masters whose costs span many orders of magnitude HiGHS stops with `no progress` and an unknown model status, which reaches ESFEX as `OTHER_ERROR`: 3 of the 249 master solves of ESFEX's Julia tests end that way under this method. ESFEX chose the method, so its failure does not end the run. The master is first solved once more with IPX alone, as any HiGHS master that ends `OTHER_ERROR` ([Numerical Trouble in a Master Problem](#numerical-trouble-in-a-master-problem)); that solves two of those three. A master still undecided (the third: two buses whose one unit holds a pooled static reserve) is solved again from a cold start with HiGHS's simplex (`solver: simplex`, the dual simplex unless `simplex_strategy` says otherwise), and the log says so:
+
+```
+Warning: Master problem: the solve ended OTHER_ERROR (kHighsModelStatusUnknown); solving again with solver = ipx, run_crossover = off
+Master problem: second solve OTHER_ERROR
+Warning: Master problem: the solve ended OTHER_ERROR (kHighsModelStatusUnknown) without deciding the problem. The configuration sets no LP method, so solving again with solver = simplex
+Master problem: solve with the fallback method OPTIMAL
+```
+
+It is the rule of HiGHS's own solver selection: when HiGHS picks the interior point by itself and it ends in an error, with an unknown status or without telling unbounded from infeasible, the simplex follows. The same three endings start the solve with the simplex here (`OTHER_ERROR`, `NUMERICAL_ERROR`, `INFEASIBLE_OR_UNBOUNDED`); a master that ends optimal, infeasible, unbounded or at a limit is not solved again. The simplex gives a vertex solution, and on a large master it can take far longer than the interior point did (the table above), within `solver.time_limit`. A method written in the configuration is the user's choice and no other follows it: its status stands.
+
+**Gurobi.** Set barrier without crossover for the master:
 
 ```yaml
 solver:
@@ -263,7 +298,27 @@ solver:
     run_crossover: 'on'   # crossover to a vertex solution
 ```
 
-If `solver_method` is not set, HiGHS chooses the algorithm itself.
+If `solver_method` is not set, the dispatch runs HiGHS's own choice, on an LP the dual simplex (the monolithic master runs interior point on the augmented system, without crossover, see [Large LP Master Problems](#large-lp-master-problems)). The dual simplex's time grows about as the square of the horizon, so for one large LP (a dispatch window of several weeks, a year in one window) interior point without crossover is much faster:
+
+```yaml
+solver:
+  name: highs
+  options:
+    solver_method: ipm
+    run_crossover: 'off'
+```
+
+One dispatch window of Cuba (136 buses, HiGHS 1.16, 8 threads):
+
+| Window | Variables | `choose` (dual simplex) | `ipm`, crossover off | `ipm`, crossover on |
+|--------|-----------|-------------------------|----------------------|---------------------|
+| 1 week | 176,000 | 7 s | 4 s | 13 s |
+| 4 weeks | 703,000 | 80 s | 22 s | 169 s |
+| 8 weeks | 1,406,000 | 320 s | 44 s | 729 s |
+
+The three reach the same objective (within 1e-8). A year in one window (9.2 million variables) took 385 s and 23 GB of memory with `ipm` and crossover off. A year of 48 h rolling windows gains nothing (9 min with either method): each window is a small LP.
+
+Without crossover the solution is not a vertex. Values that are zero in a simplex solution come out as small positive numbers (a thousandth of a MWh of curtailment in a year, builds of 1e-12 MW), and where costs tie, units share an output that a simplex solution gives to one. On some models HiGHS also reports a finished solve as `Unknown` (the run stops with `OTHER_ERROR`) because its primal and dual objectives differ by more than its tolerance; go back to `choose` for that model. Crossover gives a vertex, but on these LPs it took longer than the dual simplex.
 
 
 ---
@@ -282,7 +337,7 @@ Keys that are not in any table are passed to the solver unchanged, so any native
 | Option | Type | Values | Default | Applies when | Description |
 |--------|------|--------|---------|--------------|-------------|
 | `presolve` | combo | `off`, `on`, `choose` | `choose` | always | Presolve reduction |
-| `solver_method` | combo | `choose`, `simplex`, `ipm`, `ipx`, `hipo`, `pdlp` | `choose` | always | LP algorithm |
+| `solver_method` | combo | `choose`, `simplex`, `ipm`, `ipx`, `hipo`, `pdlp` | `choose` | always | LP algorithm; `choose`: HiGHS's own for the dispatch, interior point on the augmented system, without crossover, for the monolithic master |
 | `parallel` | combo | `choose`, `off`, `on` | `choose` | always | Parallel computation |
 | `simplex_strategy` | combo | `choose`, `dual_serial`, `dual_pami`, `dual_sip`, `primal` | `choose` | `solver_method: simplex` | Simplex variant |
 | `run_crossover` | combo | `off`, `choose`, `on` | `on` | `solver_method: ipm`, `ipx` or `hipo` | Crossover after interior point |
@@ -294,7 +349,7 @@ Keys that are not in any table are passed to the solver unchanged, so any native
 | `simplex_iteration_limit` | int | 0 to 2,147,483,647 | 2,147,483,647 | `solver_method: simplex` | Max simplex iterations |
 | `simplex_scale_strategy` | combo | `off`, `choose`, `forced_equilibration`, `mean_equilibration`, `max_equilibration`, `max_value_0`, `max_value_1` | `choose` | `solver_method: simplex` | Scaling strategy |
 
-When `solver_method: simplex` is set, ESFEX also turns crossover off.
+When `solver_method: simplex` is set, ESFEX also turns crossover off. With no method set, the monolithic master runs `ipm` with `hipo_system: augmented` and crossover off (see [Large LP Master Problems](#large-lp-master-problems)). `hipo_system` (`choose`, `augmented`, `normaleq`) is HiGHS's own option for the Newton system of `ipm` and `hipo`; it is not in the table and is passed as written.
 
 ### Gurobi Options
 
@@ -442,13 +497,17 @@ solver:
 
 4. **Use appropriate tolerances**: The default tolerances (1e-7 for primal/dual, 1e-8 for barrier) are suitable for most models. Only tighten them if you observe solution quality issues.
 
-5. **Monitor solver output**: Enable `verbose: true` together with `logging.console_level: verbose` (or run with `esfex run -v`) for solver diagnostics. With the default `console_level: basic` the solver log is suppressed.
+5. **Monitor solver output**: Enable `verbose: true` (or run with `esfex run -v`) for solver diagnostics.
 
 ### Numerical Trouble in a Master Problem
 
 A barrier run without crossover can lose its way on a large master although the model is feasible: it ends "Numerical trouble encountered" (termination `NUMERICAL_ERROR`), or it stalls short of its tolerances and returns its best iterate ("Sub-optimal termination", Gurobi `SUBOPTIMAL`, which JuMP reports as `LOCALLY_SOLVED`). The master takes only an optimal plan, so either stopped a myopic run. When a master solve (every master mode, MGA included; Benders excepted) ends `NUMERICAL_ERROR` or `LOCALLY_SOLVED` with Gurobi, ESFEX solves it once more with Gurobi's homogeneous barrier (`BarHomogeneous = 1`, the solver's own advice), with a WARNING in the log, and sets the parameter back afterwards. With line losses this applies to each solve of the [loss repair](../formulation/dc-power-flow.md#exact-losses): a repair round whose re-solve is still not optimal is undone, and the model of the round before (whose solve was optimal) is solved again, with a WARNING. Other solvers keep the status of the solve (a repair round they do not solve to optimality is undone the same way). The dispatch windows are solved the same way: a window's solve that ends `NUMERICAL_ERROR` or `LOCALLY_SOLVED` with Gurobi is solved once more with the homogeneous barrier, and a repair round still not optimal is undone. A window still `LOCALLY_SOLVED` after that keeps its feasible point (its cost may lie above the optimum), with a WARNING naming the window, its year and first hour; the run goes on. (Ipopt's `LOCALLY_SOLVED`, its normal answer on the AC models, is kept without a warning.) On Cuba's rep-day myopic run, the 2037 master's third repair round, which differed from the optimal second round only in 50 loss coefficients within the range the model already had, stalled after 117 barrier iterations; the homogeneous barrier solved it to optimality in 136, and the year's plan was found.
 
+**HiGHS.** HiGHS's barrier (HiPO, then IPX as its fallback) can stop with "ipm no progress" short of its tolerances. With `run_crossover: off` HiGHS then returns its last iterate with model status Unknown, which JuMP reports as `OTHER_ERROR` with a feasible point. The last iterate can also be infeasible (`OTHER_ERROR` with an infeasible point); a dispatch window that ends so leaves its year without dispatch. ESFEX solves a master that ends `OTHER_ERROR` once more with IPX alone and crossover off (`solver = "ipx"`, `run_crossover = "off"`), and a dispatch window with the dual simplex (`solver = "simplex"`, `simplex_strategy = 1`), with a WARNING, and sets the parameters back afterwards; it does not when the solve already ran with those values. On Cuba's dispatch windows (48 h, 0.2 M rows) IPX without crossover stalled again in each of the 59 windows it retried; the dual simplex solved each of six windows where HiPO had stopped short, two of them with an infeasible last iterate, in 10-16 s. The retry starts cold (HiGHS forgets its last solution and basis first): HiPO leaves a basis behind, and from it the dual simplex skipped presolve (0.19 M rows instead of 0.02 M) and took 90-565 s per window. On Cuba's 2027 master (representative days, 0.9 M rows, HiGHS 1.15.1, 6 threads) HiPO stopped after 12 min at 1.5 % above the optimum; IPX alone reached the optimum in 24 min. Every other variant failed: crossover on (after HiPO, IPM or IPX) and plain simplex ended after 68-112 min with the dual simplex breaking down numerically. IPX is not deterministic with several threads: on the same master it can also stall, and the run then stops at that year as before. On large masters Gurobi remains the reliable choice. A monolithic master solved by the method ESFEX chose (interior point without crossover, when the configuration sets no LP method) and still undecided after that solve with IPX (`OTHER_ERROR`, `NUMERICAL_ERROR` or `INFEASIBLE_OR_UNBOUNDED`) is solved again with the simplex: see [Large LP Master Problems](#large-lp-master-problems).
+
 The master itself avoids the causes found on Cuba's myopic runs: a line's loss segments are bounded unless its corridor can be expanded without limit (unbounded segments let the barrier iterates run to 10⁶ MW, see [DC power flow](../formulation/dc-power-flow.md)); the renewable ratio that links one year's growth cap to the next is not a row with the year's demand (MWh, ~10⁷) as a coefficient; and capacities of at most 10⁻³ MW or MWh that a solve reports are read as 0, so a myopic year does not carry them as existing units into the next year's model (see [Master Problem](master-problem.md)).
+
+An availability below 0.001 (a solar plant at dawn, 1.4·10⁻⁴) reaches the master and the dispatch as 0 (`AVAILABILITY_FLOOR` in `esfex.bridge.converters`). Each such value is the coefficient of a row `output ≤ availability × capacity`, far below the model's others. On a representative-day master of 0.9 M rows, 272 of them made HiPO stall at a 4 % gap in every one of five solves (three then reached the optimum through the restart with IPX, in about 690 s); with them at 0, HiPO converged in each of five solves, in about 290 s, to the same objective. The energy given up is under 0.1 % of capacity in those steps.
 
 
 ---
@@ -557,8 +616,6 @@ Approximate memory requirements:
 ```yaml
 solver:
   verbose: true
-logging:
-  console_level: verbose   # with the default "basic" the solver log is suppressed
 ```
 
 Or run with `esfex run -c config.yaml -v`.

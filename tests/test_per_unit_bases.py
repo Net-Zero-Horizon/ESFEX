@@ -75,13 +75,13 @@ def _line_losses(tmp_path, base_mva):
         "transmission_lines_geo": [TransmissionLineGeo(
             line_id="L", from_node=0, to_node=1, from_bus=0, to_bus=1, capacity_mw=200.0,
             reactance_pu=0.2, resistance_pu=0.1)],
-        "dc_power_flow": DCPowerFlowConfig(loss_model="pwl", pwl_loss_segments=8),
+        "dc_power_flow": DCPowerFlowConfig(loss_model="pwl"),
         "ac_power_flow": ACPowerFlowConfig(base_mva=base_mva),
         "penalties": PenaltiesConfig(loss_of_load=10000.0)})
     cfg = _make_esfex_config(
         sysc, simulation_mode="economic_dispatch",
         temporal=TemporalConfig(resolution_hours=24, rolling_horizon_hours=720, overlap_hours=0))
-    res = Orchestrator(cfg, output_dir=tmp_path / f"o{base_mva}").run(years=1)[0]
+    res = Orchestrator(cfg, output_dir=tmp_path / f"o{base_mva}").run(years=1, keep_arrays=True)[0]
     gen = np.asarray(res.gen_output, dtype=float)    # [unit, node, step] MW
     return float(np.nansum(gen, axis=(0, 1)).mean()) - 80.0
 

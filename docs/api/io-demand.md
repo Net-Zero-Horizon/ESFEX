@@ -157,7 +157,7 @@ Load a generator availability profile from an Excel or CSV file.
 
 - If the file does not exist, or reading it fails, logs a warning or error and returns an array of ones with shape `(8760 // temporal_resolution_hours, num_nodes)` (10 columns if `num_nodes` is `None`).
 - Header rows (leading rows with non-numeric cells) are skipped. Feb 29 rows are dropped so every year is 8,760 rows: by the calendar from `date_start` when given, and always for a file of exactly 8,784 rows.
-- A single-column file is copied to every node.
+- A single-column file holds at every node. The array repeats that column along the nodes without copying it: it reads as `(hours, nodes)`, takes the memory of one column and is read-only (`np.array(profile)` gives a copy to modify).
 - If the file has more than one column but fewer than `num_nodes`, the last column is repeated for the missing nodes.
 - If the file has more columns than `num_nodes`, truncates to the expected number.
 - Values are clipped to [0, 1] after loading.
@@ -192,7 +192,7 @@ Load a reservoir inflow profile (MW-eq per hour). Rows, columns, header rows and
 
 **Availability File Format:**
 
-Same structure as demand files: one column per node, one row per hour, values between 0 and 1.
+Same structure as demand files: one column per node, one row per hour, values between 0 and 1. A file with a single column holds at every node, which is what the Grid Builder writes for each generator; the run keeps it as one column, so its memory does not grow with the nodes.
 
 | Node 0 | Node 1 | Node 2 |
 |--------|--------|--------|

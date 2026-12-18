@@ -45,7 +45,7 @@ pip install -e ".[dev]"
 
 All runtime dependencies are core dependencies in `pyproject.toml`; there are no optional extras besides `dev`. They include the numerical stack (numpy, pandas, scipy, h5py, pydantic, pyyaml), juliacall, typer and rich, the Studio (PySide6, which bundles Qt WebEngine, and superqt), plotting (matplotlib, plotly, kaleido), SALib, benchmarking tools (pypsa, pandapower), the GIS and resource-assessment stack (geopandas, shapely, pvlib, atlite, rasterio, osmium, xarray, …) and the demand-model library (xgboost). The install is large (several GB).
 
-The `dev` extra adds pytest, pytest-cov, black, ruff and mypy.
+The `dev` extra adds pytest, pytest-cov, pytest-xdist (parallel test runs), black, ruff and mypy.
 
 !!! note "Editable installs and pytest"
     CI installs the package non-editable (`pip install ".[dev]"`) because the setuptools editable finder can resolve some sub-modules (for example `esfex.visualization.i18n`) as namespace packages under pytest. If tests fail with "unknown location" import errors, reinstall without `-e`.
@@ -256,7 +256,7 @@ ESFEX/
 │   ├── io/                      # demand.py, exporter.py
 │   ├── models/                  # EV, rooftop PV, demand models, TSAM, climate, finance, …
 │   ├── plugins/                 # protocol.py, manager.py, availability_generator/ (built-in)
-│   ├── sensitivity/             # engine.py (Sobol), worker.py, lp_parser.py
+│   ├── sensitivity/             # engine.py (Sobol), worker.py, lp_model.py
 │   ├── utils/                   # helpers.py, temporal.py, paths.py
 │   ├── julia/
 │   │   ├── Project.toml         # Julia dependencies
@@ -364,7 +364,7 @@ python -c "import glob, h5py; f = h5py.File(sorted(glob.glob('results/my_system_
 
 Julia error tracebacks can be opaque when propagated to Python. Useful aids:
 
-- The runner writes `window_infeasible_y<year>_w<window>.lp` to `<output>/logs/` when a dispatch window is not optimal.
+- The runner writes `window_infeasible_y<year>_w<window>.lp` to `<output>/logs/` when a dispatch window is not optimal. Windows are numbered from 1 in file names and log messages, as in the progress bar (`Window 73/209`).
 - `ESFEX_MASTER_DEBUG_LP=1` makes the runner write the perfect-foresight master (monolithic solver, without MGA) to `<output>/logs/master_problem_debug.lp` before solving it, e.g. for the LP-level sensitivity analysis. Without it no master LP is written (a large master's LP takes GB and minutes to write).
 - `PowerSystemAdapter.write_lp(path)` and `MasterProblemAdapter.write_lp(path)` export a built model.
 - With Gurobi, `ESFEX_DUMP_IIS=1` computes an irreducible infeasible subsystem for the first infeasible model and writes it to `ESFEX_IIS_DIR` (default `/tmp`).

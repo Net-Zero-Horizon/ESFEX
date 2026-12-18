@@ -32,7 +32,7 @@ ESFEX is implemented as a hybrid Python/Julia system. Python handles configurati
 
 ### Power System Modeling
 
-- **DC power flow** — Bus-level KCL with angle-based line flows [**[1]**](reference/bibliography.md#ref1), one angle reference per connected component, piecewise-linear loss approximation, and transmission investment.
+- **DC power flow** — Bus-level KCL with Kirchhoff's voltage law on the cycles of the network [**[1]**](reference/bibliography.md#ref1) [**[87]**](reference/bibliography.md#ref87), voltage angles computed from the flows, piecewise-linear loss approximation, and transmission investment.
 - **AC optimal power flow** — Five ACOPF formulations selectable via `power_flow_mode`: SOC relaxation [**[2]**](reference/bibliography.md#ref2) (convex W-space), QC relaxation [**[3]**](reference/bibliography.md#ref3) (McCormick envelopes), SDP relaxation, Polar NLP (exact V-θ) and Rectangular NLP (exact e-f). SOC and QC need a conic-capable solver (Clarabel, SCS, Gurobi, ...), SDP needs SCS or Clarabel, and the two exact NLP formulations use Ipopt [**[4]**](reference/bibliography.md#ref4). Models voltage magnitudes, reactive power balance, apparent power line limits (`P² + Q² ≤ S²`), and reactive generation with configurable Q limits. See [AC OPF](formulation/ac-power-flow.md) and the [Solver Guide](user-guide/solver-guide.md).
 - **AC power flow verification** — Post-DC Newton-Raphson AC power flow for validating voltage profiles, reactive power flows, and actual transmission losses. Dual implementation: a native Julia solver (`transmission_ac.jl`) and a pandapower bridge (`pandapower_bridge.py`) for IEC 60909 short-circuit analysis. Detects voltage magnitude violations and line overloads not captured by the DC approximation.
 - **N-1 security** — Automatic identification of critical contingencies; post-contingency flow redistribution constraints for both generation and transmission elements. Supports both DC and AC contingency analysis with automatic fallback.
@@ -180,7 +180,7 @@ for year in results:
 
 | Property | Value |
 |----------|-------|
-| Current version | 0.4.0 (alpha) |
+| Current version | 0.4.5 (alpha) |
 | Python support | 3.10, 3.11, 3.12, 3.13 |
 | Julia support | 1.9+ (via juliacall) |
 | Default solver | HiGHS (open-source LP/MIP); GLPK, Clarabel, SCS and Ipopt also bundled |
@@ -218,7 +218,7 @@ To cite the software of a given release, use its Zenodo record:
   url     = {https://github.com/Net-Zero-Horizon/ESFEX},
   doi     = {10.5281/zenodo.20504838},
   license = {Apache-2.0},
-  version = {0.4.0}
+  version = {0.4.5}
 }
 ```
 

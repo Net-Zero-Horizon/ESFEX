@@ -121,7 +121,6 @@ def test_merged_master_line_carries_the_link_flow_cost():
 def test_master_co2_budget_groups():
     pytest.importorskip("juliacall")
     from esfex.bridge.adapters import _master_co2_budget_groups
-    from esfex.bridge.converters import scale_cost
     from esfex.bridge.julia_setup import get_esfex_module
 
     ESFEX = get_esfex_module()
@@ -131,7 +130,7 @@ def test_master_co2_budget_groups():
         "penalties": PenaltiesConfig(co2_budget_violation=300.0)})
     (grp,) = list(_master_co2_budget_groups(sysc, ESFEX))
     assert list(grp.nodes) == [1, 2] and grp.budget == 1234.0
-    assert grp.violation_penalty == pytest.approx(scale_cost(300.0))
+    assert grp.violation_penalty == pytest.approx(300.0)
     off = sysc.model_copy(update={"co2_budget": CO2BudgetConfig(enabled=False)})
     assert len(_master_co2_budget_groups(off, ESFEX)) == 0
 
@@ -217,7 +216,7 @@ def _converter_run(tmp_path, tag, scenarios=None):
         sysc, simulation_mode="development", temporal=_TEMPORAL,
         master_problem=MasterProblemConfig(stochastic=bool(scenarios)))
     orch = Orchestrator(cfg, output_dir=tmp_path / tag)
-    res = orch.run(years=1)[0]
+    res = orch.run(years=1, keep_arrays=True)[0]
     return (res.investments.get("converter_investment_acdc_0", 0.0),
             float(np.nansum(res.load_shed_array)))
 

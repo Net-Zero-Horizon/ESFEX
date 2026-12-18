@@ -73,7 +73,6 @@ def test_non_electric_demand_is_prorated_by_hours_and_month():
 
 
 def test_inputs_reach_the_julia_input():
-    from esfex.bridge.adapters import scale_cost
     from esfex.bridge.julia_setup import get_julia
 
     jl = get_julia()
@@ -87,7 +86,7 @@ def test_inputs_reach_the_julia_input():
     assert str(jl.seval("_pe_in.transport_routes[1].route_id")) == "route_0"
     assert float(jl.seval('ESFEX._cumulative_capacity(_pe_in, "storage", "Gas", 2)')) == 30.0
     assert float(jl.seval('ESFEX._cumulative_capacity(_pe_in, "transport", "Gas", 1)')) == 5.0
-    assert float(jl.seval("_pe_in.non_electric_demand_loss_penalty")) == pytest.approx(scale_cost(300.0))
+    assert float(jl.seval("_pe_in.non_electric_demand_loss_penalty")) == pytest.approx(300.0)
 
 
 def test_route_without_endpoints_names_the_field():
@@ -124,7 +123,6 @@ def test_unmet_non_electric_demand_priced_per_sector():
 def test_fuel_drawn_from_the_tank_is_charged():
     """Without the dispatch's fuel_cost, fuel already in the tank must still
     cost its price when used (stock change valued at the fuel price)."""
-    from esfex.bridge.adapters import scale_cost
     from esfex.bridge.julia_setup import get_julia
 
     jl = get_julia()
@@ -148,7 +146,7 @@ def test_fuel_drawn_from_the_tank_is_charged():
     # used to take 50: non-electric use was counted twice) and are charged at
     # the fuel price
     assert float(drawn) == pytest.approx(30.0, rel=1e-6)
-    assert float(supply_cost) == pytest.approx(float(drawn) * scale_cost(10.0), rel=1e-6)
+    assert float(supply_cost) == pytest.approx(float(drawn) * 10.0, rel=1e-6)
 
 
 def _solve(adapter, result_expr):
@@ -225,7 +223,7 @@ def test_shipments_arrive_after_the_transit_delay():
     """1 day per 100 km on a 100 km route: the first day's demand at the
     destination is unmet, later days are served by what was shipped."""
     short = _solve(_route(1.0),
-                   "[sum(value.(v[1:end, p])) for p in 1:3 "
+                   "[sum(ESFEX.node_hour_values(v, 2, 3)[:, p]) for p in 1:3 "
                    "for v in values(vars.ne_demand_shortfall_periodic)]")
     assert [float(x) for x in short] == pytest.approx([10.0, 0.0, 0.0], abs=1e-6)
 
@@ -314,6 +312,50 @@ def test_cost_totals_are_in_dollars():
     supplied = sum(float(v.sum()) for v in res["total_fuel_supply"].values())
     assert supplied > 1.0
     assert res["total_fuel_cost"] == pytest.approx(supplied * 10.0)   # price_base 10 $/unit
+
+
+def test_a_scheduled_arrival_without_room_overflows_and_is_reported():
+    """30 units shipped in an earlier window reach a full tank whose only
+    use is 2 units a day. They were drawn from the tank into nothing; what
+    does not fit overflows and the results say how much."""
+    import numpy as np
+
+    from esfex.bridge.julia_setup import get_julia
+
+    fuels = {"Gas": {"max_availability": [0.0, 0.0], "storage_capacity": [100.0, 0.0],
+                     "initial_storage_level": [1.0, 0.0], "import_cost": [0.0, 0.0]}}
+    ne = {"Industrial_Gas": {"fuel": "Gas", "demand": [730.0, 0.0]}}   # 2 per day
+    due = np.zeros((2, 72))
+    due[0, 2] = 30.0
+
+    def results(**kw):
+        jl = get_julia()
+        a = _adapter(fuels_config=fuels, non_electric_demand=ne,
+                     mode="economic_dispatch", **kw)
+        jl._pe_in = a._create_julia_input()
+        jl.seval("using JuMP, HiGHS")
+        m, pe_vars, temporal = jl.seval("""
+            let m = Model(ESFEX.create_optimizer(solver_name = "highs"))
+                set_silent(m)
+                vars, temporal, prices = ESFEX.create_primary_energy_model(m, _pe_in)
+                @objective(m, Min, sum(values(ESFEX.get_primary_energy_objective_terms(
+                    vars, _pe_in, temporal, prices))))
+                optimize!(m)
+                @assert termination_status(m) == MOI.OPTIMAL
+                (m, vars, temporal)
+            end""")
+        a._jl_model, a._jl_vars, a._jl_input, a._jl_temporal = m, pe_vars, jl._pe_in, temporal
+        return a.get_results()
+
+    res = results(scheduled_arrivals={"Gas": due})
+    # Room at step 3: three steps of use (2 / 24 each)
+    np.testing.assert_allclose(res["total_arrival_overflow"]["Gas"],
+                               [30.0 - 3 * 2.0 / 24.0, 0.0, 0.0], atol=1e-6)
+    assert float(np.sum(res["total_ne_demand_satisfied"]["Gas"])) == pytest.approx(6.0)
+    assert sum(float(np.sum(v)) for v in res["total_loss_of_supply"].values()) \
+        == pytest.approx(0.0, abs=1e-6)
+    # No arrival scheduled: no overflow to report
+    assert results()["total_arrival_overflow"] == {}
 
 
 def test_mwh_per_fuel_unit_uses_the_units_own_nodes():

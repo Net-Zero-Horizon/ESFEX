@@ -82,9 +82,11 @@ jobs:
   # ------------------------------------------------------------------ #
   # Test matrix — Python-side suite across 3.10–3.12.                   #
   # Julia-backed optimization tests are deselected (`-m "not julia"`):  #
-  # juliacall auto-provisions its private Julia on import, so the       #
-  # heavy JuMP/Ipopt/HiGHS solves are skipped to keep CI fast. The GUI  #
+  # the `test-julia` job runs them once, on 3.11. The GUI               #
   # (PySide6 + QtWebEngine) runs under a virtual X server via xvfb.     #
+  # pytest-xdist spreads the suite over the runner's CPUs (-n logical,  #
+  # one worker each); Julia is installed and ESFEX compiled once before #
+  # so that the workers do not all do it at the same time.              #
   # ------------------------------------------------------------------ #
   test:
     name: Test (py${{ matrix.python-version }})
@@ -119,11 +121,61 @@ jobs:
           python -m pip install --upgrade pip
           pip install ".[dev]"
 
+      # Some tests outside the julia marker load ESFEX's Julia module
+      - name: Prepare Julia (install and compile ESFEX once)
+        run: python -c "from esfex.bridge.julia_setup import get_julia; get_julia()"
+
       - name: Run tests (excluding Julia optimization)
-        run: xvfb-run -a pytest tests/ -m "not julia" --cov=esfex --cov-report=xml
+        run: xvfb-run -a pytest tests/ -m "not julia" -n logical --cov=esfex --cov-report=xml
 
       - name: Upload coverage to Codecov
         if: matrix.python-version == '3.11'
+        uses: codecov/codecov-action@v4
+        with:
+          files: ./coverage.xml
+          slug: Net-Zero-Horizon/ESFEX
+          flags: python
+          token: ${{ secrets.CODECOV_TOKEN }}
+          fail_ci_if_error: false
+        continue-on-error: true
+
+  # ------------------------------------------------------------------ #
+  # Julia-backed tests — the `julia`-marked Python tests: they build    #
+  # and solve the models (dispatch, master, Benders, a whole run)       #
+  # through juliacall with HiGHS/GLPK/Ipopt. One Python version: the    #
+  # Julia side does not change with it. Four workers peak near 8 GB.   #
+  # ------------------------------------------------------------------ #
+  test-julia:
+    name: Test Julia-backed (py3.11)
+    runs-on: ubuntu-latest
+    env:
+      QTWEBENGINE_DISABLE_SANDBOX: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Qt / QtWebEngine system libraries
+        uses: tlambert03/setup-qt-libs@v1
+
+      - name: Install xvfb
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb
+
+      - name: Install package (with dev extra)
+        run: |
+          python -m pip install --upgrade pip
+          pip install ".[dev]"
+
+      - name: Prepare Julia (install and compile ESFEX once)
+        run: python -c "from esfex.bridge.julia_setup import get_julia; get_julia()"
+
+      - name: Run tests (Julia optimization)
+        run: xvfb-run -a pytest tests/ -m julia -n logical --cov=esfex --cov-report=xml
+
+      - name: Upload coverage to Codecov
         uses: codecov/codecov-action@v4
         with:
           files: ./coverage.xml
@@ -167,12 +219,13 @@ jobs:
         continue-on-error: true
 
   # ------------------------------------------------------------------ #
-  # Build — sdist + wheel, validated with twine. Gates the badge.      #
+  # Build — sdist + wheel, validated with twine, after both test jobs:  #
+  # a release whose model tests fail is not published.                 #
   # ------------------------------------------------------------------ #
   build:
     name: Build distribution
     runs-on: ubuntu-latest
-    needs: [test]
+    needs: [test, test-julia]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

@@ -128,14 +128,41 @@ function optimize_synced!(model; kwargs...)
     return JuMP.optimize!(model; ignore_optimize_hook = true, kwargs...)
 end
 
+# Solvers whose native problem form is the one ESFEX writes for a DC model:
+# scalar linear constraints (=, ≤, ≥, ranges), variable bounds, integrality.
+const _LP_FORM_SOLVERS = ("highs", "glpk", "gurobi", "cplex", "xpress", "scip", "cbc")
+
 """
-    solver_model(optimizer) -> Model
+    needs_bridges(solver_name, power_flow_mode = "dcopf") -> Bool
+
+Whether a model needs MathOptInterface's bridges: reformulations into a form
+the solver accepts. The DC formulations (`dcopf`, `dcopf_ac_verify`, and the
+master, which is always DC) are written in the native form of the LP/MIP
+solvers, so they need none, and are built without them: a construct a solver
+does not take natively then fails when it is added, instead of being
+reformulated without notice. The bridge layer also passed the model to the
+solver row by row instead of in one piece; with JuMP 1.30, MOI 1.51 and
+HiGHS.jl 1.23 that copy grew with the square of the model (32 s for a week
+of Cuba, 130 s for two). The AC formulations keep them, and so does any
+solver outside the LP/MIP list: Clarabel and SCS take only cones, so the
+linear constraints reach them through bridges, and the cones of the conic
+relaxations are not native to every solver they run on.
+"""
+function needs_bridges(solver_name::AbstractString,
+                       power_flow_mode::AbstractString = "dcopf")
+    dc = power_flow_mode in ("dcopf", "dcopf_ac_verify")
+    return !(dc && lowercase(solver_name) in _LP_FORM_SOLVERS)
+end
+
+"""
+    solver_model(optimizer; add_bridges = true) -> Model
 
 A JuMP model whose every `optimize!` first syncs HiGHS's thread scheduler
-(`sync_highs_threads!`).
+(`sync_highs_threads!`). `add_bridges = false` builds it without the bridge
+layer (see [`needs_bridges`](@ref)).
 """
-function solver_model(optimizer)
-    model = Model(optimizer)
+function solver_model(optimizer; add_bridges::Bool = true)
+    model = Model(optimizer; add_bridges = add_bridges)
     JuMP.set_optimize_hook(model, optimize_synced!)
     return model
 end
@@ -170,6 +197,7 @@ include("log_forwarding.jl")   # Julia logs → the Python logger
 
 # Configuration types
 export NetworkConfig, GeneratorConfig, BatteryConfig, BusData
+export UnitProfile
 export TechnologyConfig, BatteryTechnologyConfig
 export CostSegment, CO2BudgetGroup
 export TransmissionLineData, TransformerData
@@ -226,6 +254,7 @@ export create_primary_energy_model, create_temporal_mapping
 export build_primary_energy_variables!, add_primary_energy_constraints!
 export get_primary_energy_objective_terms, extract_primary_energy_solution
 export couple_primary_energy_to_power_system!, in_transit_arrivals
+export final_storage_levels, pe_node_roles, pe_generator_nodes, PENodeRoles
 
 # Master Problem types and functions
 export SystemNodeRange
@@ -234,7 +263,7 @@ export create_master_problem, build_master_variables!
 export add_investment_constraints!, add_budget_constraints!
 export add_retirement_cascade_constraints!, add_re_target_constraints!
 export add_re_growth_cap!, define_re_share!
-export add_capacity_adequacy_constraints!, add_transmission_symmetry_constraints!
+export add_capacity_adequacy_constraints!
 export build_master_objective!, extract_master_solution, optimize_master!, optimize_dispatch!,
        loss_repair_bounds
 
@@ -306,6 +335,20 @@ Create a configured optimizer with specified parameters.
 # Returns
 - Configured optimizer for use with JuMP Model
 """
+const HIGHS_OPTIONS_KNOWN = Dict{String, Bool}()
+
+"""
+    highs_has_option(name) -> Bool
+
+Whether the HiGHS library in use has the option `name` (HiPO's `hipo_system`
+came with HiGHS 1.12).
+"""
+highs_has_option(name::String) = get!(HIGHS_OPTIONS_KNOWN, name) do
+    probe = HiGHS.Optimizer()
+    MOI.set(probe, MOI.Silent(), true)    # HiGHS logs an error for an unknown name
+    MOI.supports(probe, MOI.RawOptimizerAttribute(name))
+end
+
 function create_optimizer(; solver_name::String="highs", threads::Int=4,
                           time_limit::Float64=3600.0,
                           gap::Float64=0.01, verbose::Bool=false,
@@ -325,6 +368,9 @@ function create_optimizer(; solver_name::String="highs", threads::Int=4,
         limited && push!(attrs, "time_limit" => time_limit)
         # Apply user-provided solver_options (override defaults)
         for (k, v) in solver_options
+            # HiGHS before 1.12 has no HiPO: its interior point is IPX, and
+            # the Newton system of HiPO is not an option it knows
+            string(k) == "hipo_system" && !highs_has_option("hipo_system") && continue
             push!(attrs, string(k) => v)
         end
         # LP algorithm: when the user does not pin "solver", let HiGHS choose

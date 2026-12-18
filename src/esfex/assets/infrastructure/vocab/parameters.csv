@@ -1,0 +1,11 @@
+parameter,unit,definition
+rated_power,MW,"rated power; qualifier pole, stage or direction when the source gives it so"
+dc_voltage,kV,"DC voltage, pole to ground (±500 kV is 500)"
+ac_voltage,kV,"voltage of the AC grid where the converter connects, on the side named"
+frequency,Hz,frequency of the synchronous grid on the side named
+technology,,converter technology
+poles,,how many poles the link or station has
+topology,,how the stations of the link are arranged
+length,km,"route length of the link, by kind (length_kind)"
+status,,status on the date in valid_from (the source's date); the latest is the current one
+commissioned,,"date of commissioning, as precise as the source gives it; qualifier stage when there are several"
