@@ -500,6 +500,7 @@ class _AvailabilityDialogImpl:
 
         try:
             from esfex.visualization.data.serializer import gui_state_to_yaml
+            import os
             import tempfile
             from esfex.config.loader import load_config
 
@@ -519,18 +520,24 @@ class _AvailabilityDialogImpl:
             if base_config is None:
                 raise RuntimeError("No base configuration available")
 
-            tmp = Path(tempfile.mktemp(suffix=".yaml"))
+            # mkstemp creates the file itself: no other process can take
+            # the name between choosing it and writing it (mktemp's race)
+            fd, tmp_name = tempfile.mkstemp(suffix=".yaml")
+            os.close(fd)
+            tmp = Path(tmp_name)
             global_settings = getattr(model, "global_settings", None)
             stochastic = getattr(model, "stochastic_scenarios", [])
             inter_links = getattr(model, "inter_system_links", None)
-            gui_state_to_yaml(
-                all_states, base_config, tmp,
-                inter_system_links=inter_links,
-                global_settings=global_settings,
-                stochastic_scenarios=stochastic,
-            )
-            cfg = load_config(tmp)
-            tmp.unlink(missing_ok=True)
+            try:
+                gui_state_to_yaml(
+                    all_states, base_config, tmp,
+                    inter_system_links=inter_links,
+                    global_settings=global_settings,
+                    stochastic_scenarios=stochastic,
+                )
+                cfg = load_config(tmp)
+            finally:
+                tmp.unlink(missing_ok=True)
         except Exception as exc:
             QMessageBox.critical(
                 self._dlg, self._tr("common.error"),
