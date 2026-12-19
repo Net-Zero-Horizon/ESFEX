@@ -42,6 +42,21 @@ logger = logging.getLogger(__name__)
 # Default local cache for downloaded hazard data
 _DEFAULT_CACHE_DIR = Path.home() / ".cache" / "esfex" / "hazards"
 
+# Time a completely damaged element stays out of service
+COMPLETE_DAMAGE_RECOVERY_HOURS = 8760
+
+
+def _annual_probabilities(return_periods: list[float]) -> list[float]:
+    """Annual probability of each return-period level (RISK-16).
+
+    For return periods sorted ascending, level ``k`` stands for the events
+    between its own exceedance frequency and the next level's,
+    ``1/RP_k - 1/RP_{k+1}``; the last level stands for every rarer event,
+    ``1/RP_K``.
+    """
+    freq = [1.0 / rp for rp in return_periods]
+    return [f - nxt for f, nxt in zip(freq, freq[1:] + [0.0])]
+
 
 # =============================================================================
 # Data Structures
@@ -93,7 +108,11 @@ class NodeRiskProfile:
     hazard_intensities : dict
         ``{hazard_type: {return_period: im_value}}``
     component_failure_probs : dict
-        ``{component_key: {hazard_type: P(fail)}}``
+        ``{component_key: {hazard_type: P(fail)}}`` given the intensity of
+        the highest return period.
+    component_annual_unavailability : dict
+        ``{component_key: {hazard_type: U}}``, the expected share of a year
+        the component is out of service because of the hazard.
     composite_risk : float
         Combined multi-hazard failure probability (0–1).
     expected_annual_loss : float
@@ -109,6 +128,9 @@ class NodeRiskProfile:
     composite_risk: float
     expected_annual_loss: float
     dominant_hazard: str
+    component_annual_unavailability: dict[str, dict[str, float]] = field(
+        default_factory=dict
+    )
 
 
 @dataclass
@@ -2212,6 +2234,17 @@ class CompositeRiskAssessment:
                         comp_probs[hazard] = p_fail
                 comp_fail_probs[comp] = comp_probs
 
+            # Expected share of a year each component is out of service
+            comp_unavailability: dict[str, dict[str, float]] = {}
+            for comp in comp_types:
+                per_hazard = {
+                    hazard: self.annual_unavailability(comp, hazard, rp_ims)
+                    for hazard, rp_ims in hazard_ims.items()
+                }
+                comp_unavailability[comp] = {
+                    hazard: u for hazard, u in per_hazard.items() if u > 0
+                }
+
             # Combine per-hazard probabilities
             all_probs: dict[str, float] = {}
             for comp_probs in comp_fail_probs.values():
@@ -2255,6 +2288,7 @@ class CompositeRiskAssessment:
                 composite_risk=composite,
                 expected_annual_loss=total_eal,
                 dominant_hazard=dominant,
+                component_annual_unavailability=comp_unavailability,
             ))
 
         return profiles
@@ -2351,6 +2385,56 @@ class CompositeRiskAssessment:
 
         return float(1.0 - p_all_survive)
 
+    def annual_unavailability(
+        self,
+        component_type: str,
+        hazard_type: str,
+        rp_intensities: dict[int, float],
+    ) -> float:
+        """Expected share of a year a component is out of service.
+
+        Each return-period level counts with its annual probability
+        (RISK-16) times the probability of complete damage at its intensity,
+        and a completely damaged component stays out for
+        ``COMPLETE_DAMAGE_RECOVERY_HOURS``. An intensity without a return
+        period (key 0, such as a sea level rise) is a lasting state, not an
+        event: its probability of complete damage counts as it is.
+
+        Parameters
+        ----------
+        component_type : str
+            Infrastructure component type.
+        hazard_type : str
+            Hazard the intensities belong to.
+        rp_intensities : dict
+            ``{return_period: im_value}`` at the component's location.
+
+        Returns
+        -------
+        float
+            Unavailability in [0, 1].
+        """
+        events = sorted((rp, im) for rp, im in rp_intensities.items() if rp > 0)
+        annual_p = sum(
+            prob * self.fragility.get_complete_damage_probability(
+                component_type, hazard_type, im
+            )
+            for prob, (_, im) in zip(
+                _annual_probabilities([rp for rp, _ in events]), events
+            )
+        )
+        outage = min(1.0, annual_p * COMPLETE_DAMAGE_RECOVERY_HOURS / 8760.0)
+        lasting = max(
+            (
+                self.fragility.get_complete_damage_probability(
+                    component_type, hazard_type, im
+                )
+                for rp, im in rp_intensities.items() if rp <= 0
+            ),
+            default=0.0,
+        )
+        return 1.0 - (1.0 - outage) * (1.0 - lasting)
+
     def compute_eal(
         self,
         node_index: int,
@@ -2358,11 +2442,10 @@ class CompositeRiskAssessment:
         component_type: str,
         replacement_cost: float,
     ) -> float:
-        """Expected Annual Loss via return-period integration.
+        """Expected Annual Loss over the return-period levels.
 
-        Implements equation RISK-17:
-            EAL = ∫ P(IM > im) · L(im) · dim
-        approximated by the trapezoidal rule over return periods.
+        Implements equation RISK-16: each level's loss times its annual
+        probability, ``1/RP_k - 1/RP_{k+1}`` (``1/RP_K`` for the last).
 
         Parameters
         ----------
@@ -2384,29 +2467,16 @@ class CompositeRiskAssessment:
         if not rp_ims:
             return 0.0
 
-        # Sort by return period
-        sorted_rps = sorted(rp_ims.items())
+        # An intensity without a return period is no annual event
+        events = sorted((rp, im) for rp, im in rp_ims.items() if rp > 0)
         eal = 0.0
-
-        for i, (rp, im) in enumerate(sorted_rps):
-            annual_prob = 1.0 / rp if rp > 0 else 0.0
+        for prob, (_, im) in zip(
+            _annual_probabilities([rp for rp, _ in events]), events
+        ):
             p_damage = self.fragility.get_complete_damage_probability(
                 component_type, hazard_map.hazard_type, im
             )
-            loss = p_damage * replacement_cost
-
-            if i == 0:
-                # First interval: from annual_prob to next
-                if len(sorted_rps) > 1:
-                    next_rp = sorted_rps[i + 1][0]
-                    width = annual_prob - (1.0 / next_rp if next_rp > 0 else 0)
-                else:
-                    width = annual_prob
-            else:
-                prev_rp = sorted_rps[i - 1][0]
-                width = (1.0 / prev_rp if prev_rp > 0 else 0) - annual_prob
-
-            eal += abs(width) * loss
+            eal += prob * p_damage * replacement_cost
 
         return eal
 
@@ -2785,6 +2855,19 @@ class CompositeRiskAssessment:
             )
         return total
 
+    def _risk_coefficient(
+        self, profile: NodeRiskProfile | None, component_type: str
+    ) -> float:
+        """Share of the year a component at a profile's location is in service."""
+        if profile is None:
+            return 1.0
+        unavailability = profile.component_annual_unavailability.get(
+            component_type, {}
+        )
+        if not unavailability:
+            return 1.0
+        return round(max(0.0, 1.0 - self.combine_hazards(unavailability)), 4)
+
     def compute_risk_coefficients(
         self,
         risk_profiles: list[NodeRiskProfile],
@@ -2793,10 +2876,11 @@ class CompositeRiskAssessment:
     ) -> tuple[dict[str, float], dict[str, float]]:
         """Compute per-element risk coefficients from assessed risk profiles.
 
-        Each generator and battery receives a coefficient in [0, 1] representing
-        the expected fraction of capacity that is *not* lost to natural hazards.
-        This is based on the component-specific failure probability at the
-        element's geographic node, not the node-level composite risk.
+        Each generator and battery receives a coefficient in [0, 1]: one
+        minus the expected share of a year it is out of service because of
+        natural hazards (RISK-17b), from the component-specific annual
+        unavailability at the element's own location. It is a rate, like a
+        forced outage rate, not the chance of surviving the extreme event.
 
         Parameters
         ----------
@@ -2812,40 +2896,19 @@ class CompositeRiskAssessment:
         tuple of (dict, dict)
             ``(gen_coefficients, bat_coefficients)`` where each maps element
             key to risk coefficient in [0, 1].  A value of 1.0 means no risk
-            derating; 0.82 means 18% expected capacity loss from hazards.
+            derating; 0.99 means the element is expected out of service 1 %
+            of the time because of hazards.
         """
-        if battery_map is None:
-            battery_map = {}
-
         profiles_by_node = {p.node_index: p for p in risk_profiles}
 
-        gen_coefficients: dict[str, float] = {}
-        for gen_key, (node_idx, comp_type) in generator_map.items():
-            profile = profiles_by_node.get(node_idx)
-            if profile is None:
-                gen_coefficients[gen_key] = 1.0
-                continue
-            comp_probs = profile.component_failure_probs.get(comp_type, {})
-            if not comp_probs:
-                gen_coefficients[gen_key] = 1.0
-                continue
-            # Combine per-hazard failure probabilities using selected method
-            p_combined = self.combine_hazards(comp_probs)
-            gen_coefficients[gen_key] = round(max(0.0, 1.0 - p_combined), 4)
-
-        bat_coefficients: dict[str, float] = {}
-        for bat_key, (node_idx, comp_type) in battery_map.items():
-            profile = profiles_by_node.get(node_idx)
-            if profile is None:
-                bat_coefficients[bat_key] = 1.0
-                continue
-            comp_probs = profile.component_failure_probs.get(comp_type, {})
-            if not comp_probs:
-                bat_coefficients[bat_key] = 1.0
-                continue
-            p_combined = self.combine_hazards(comp_probs)
-            bat_coefficients[bat_key] = round(max(0.0, 1.0 - p_combined), 4)
-
+        gen_coefficients = {
+            key: self._risk_coefficient(profiles_by_node.get(node_idx), comp_type)
+            for key, (node_idx, comp_type) in generator_map.items()
+        }
+        bat_coefficients = {
+            key: self._risk_coefficient(profiles_by_node.get(node_idx), comp_type)
+            for key, (node_idx, comp_type) in (battery_map or {}).items()
+        }
         return gen_coefficients, bat_coefficients
 
     def compute_technology_risk_coefficients(
@@ -2876,19 +2939,10 @@ class CompositeRiskAssessment:
             Risk coefficient per node, each in [0, 1].
         """
         profiles_by_node = {p.node_index: p for p in risk_profiles}
-        coefficients = []
-        for node_idx in range(n_nodes):
-            profile = profiles_by_node.get(node_idx)
-            if profile is None:
-                coefficients.append(1.0)
-                continue
-            comp_probs = profile.component_failure_probs.get(component_type, {})
-            if not comp_probs:
-                coefficients.append(1.0)
-                continue
-            p_combined = self.combine_hazards(comp_probs)
-            coefficients.append(round(max(0.0, 1.0 - p_combined), 4))
-        return coefficients
+        return [
+            self._risk_coefficient(profiles_by_node.get(node_idx), component_type)
+            for node_idx in range(n_nodes)
+        ]
 
 
 # =============================================================================
@@ -2978,7 +3032,7 @@ class ScenarioGenerator:
                             "hazard_type": hazard,
                             "affected_nodes": [profile.node_index],
                             "damage_fraction": damage_frac,
-                            "recovery_hours": 8760,
+                            "recovery_hours": COMPLETE_DAMAGE_RECOVERY_HOURS,
                             "intensity_measure": 0.0,
                             "description": (
                                 f"{hazard.replace('_', ' ').title()} scenario at "
@@ -3024,7 +3078,7 @@ class ScenarioGenerator:
                         "hazard_type": hazard,
                         "affected_nodes": [profile.node_index],
                         "damage_fraction": damage_frac,
-                        "recovery_hours": 8760,
+                        "recovery_hours": COMPLETE_DAMAGE_RECOVERY_HOURS,
                         "intensity_measure": 0.0,
                         "description": f"Sampled {hazard} at node {profile.node_index}",
                     })
@@ -3133,7 +3187,7 @@ class ScenarioGenerator:
                             "hazard_type": hazard,
                             "affected_nodes": [profile.node_index],
                             "damage_fraction": damage_frac,
-                            "recovery_hours": 8760,
+                            "recovery_hours": COMPLETE_DAMAGE_RECOVERY_HOURS,
                             "intensity_measure": 0.0,
                             "description": (
                                 f"LHS sample {i} at node {profile.node_index} "

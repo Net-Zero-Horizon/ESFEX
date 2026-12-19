@@ -593,12 +593,29 @@ def test_compute_risk_coefficients_with_real_probs():
     prof = NodeRiskProfile(
         node_index=0, coordinates=(0.0, 0.0),
         hazard_intensities={},
-        component_failure_probs={"solar_pv": {"earthquake": 0.2}},
-        composite_risk=0.2, expected_annual_loss=0.0, dominant_hazard="earthquake",
+        component_failure_probs={"solar_pv": {"earthquake": 0.9}},
+        composite_risk=0.9, expected_annual_loss=0.0, dominant_hazard="earthquake",
+        component_annual_unavailability={"solar_pv": {"earthquake": 0.2}},
     )
     gen_c, bat_c = cra.compute_risk_coefficients([prof], {"g": (0, "solar_pv")})
+    # The annual unavailability sets the coefficient, not the chance of
+    # failing in the extreme event
     assert gen_c["g"] == pytest.approx(0.8, abs=1e-4)
     assert bat_c == {}
+
+
+def test_risk_coefficient_without_unavailability_is_one():
+    """A profile that carries only the extreme event's failure probability
+    derates nothing."""
+    cra = CompositeRiskAssessment()
+    prof = NodeRiskProfile(
+        node_index=0, coordinates=(0.0, 0.0),
+        hazard_intensities={},
+        component_failure_probs={"solar_pv": {"earthquake": 0.9}},
+        composite_risk=0.9, expected_annual_loss=0.0, dominant_hazard="earthquake",
+    )
+    gen_c, _ = cra.compute_risk_coefficients([prof], {"g": (0, "solar_pv")})
+    assert gen_c["g"] == 1.0
 
 
 def test_compute_technology_risk_coefficients_branches():
@@ -608,6 +625,7 @@ def test_compute_technology_risk_coefficients_branches():
         hazard_intensities={},
         component_failure_probs={"battery": {"flood": 0.3}},
         composite_risk=0.3, expected_annual_loss=0.0, dominant_hazard="flood",
+        component_annual_unavailability={"battery": {"flood": 0.3}},
     )
     coeffs = cra.compute_technology_risk_coefficients([prof], "battery", n_nodes=3)
     assert len(coeffs) == 3

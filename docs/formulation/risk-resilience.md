@@ -563,12 +563,16 @@ LHS provides better coverage of tail events than crude Monte Carlo for the same 
 
 Risk integrates with the Master Problem at two levels:
 
-**Level 1 — Per-element risk coefficient (deterministic).** Each generator, battery, and investment technology receives a geographic risk coefficient \(\rho_{g} \in [0,1]\) that permanently derates its effective capacity in the capacity adequacy constraint. This coefficient represents the expected fraction of capacity *not* lost to natural hazards, computed from the multi-hazard composite failure probability at the element's **own geographic location** (not the node centroid):
+**Level 1 — Per-element risk coefficient (deterministic).** Each generator, battery, and investment technology receives a geographic risk coefficient \(\rho_{g} \in [0,1]\) that derates its effective capacity in the capacity adequacy constraint. The coefficient is the expected share of a year the element is *in service* despite natural hazards: a rate, like a forced outage rate, and not the chance of surviving the extreme event. It is computed at the element's **own geographic location** (not the node centroid) from the annual probability of each return-period level (RISK-16) and the probability of complete damage at that level's intensity:
 
 \[
-\rho_{g,n} = 1 - P_{combined}(\text{complete failure} \mid \text{location}_n, \text{type}_g)
+U_{g,n,h} = \frac{T^{rec}}{8760} \sum_{k=1}^{K} \left(\frac{1}{RP_k} - \frac{1}{RP_{k+1}}\right) P_h(\text{complete} \mid IM_{h,n,k}, \text{type}_g),
+\qquad
+\rho_{g,n} = 1 - U_{g,n}
 \tag{RISK-17b}
 \]
+
+where \(T^{rec}\) is the time a completely damaged element stays out of service (8760 h), \(1/RP_{K+1} = 0\), and \(U_{g,n}\) combines the hazards' \(U_{g,n,h}\) with the Workbench's combination method (independent hazards by default: \(U = 1 - \prod_h (1 - U_h)\)). A hazard given without a return period, such as a sea level rise, is a lasting state and not an event: its probability of complete damage enters \(U\) as it is. Events more frequent than the first return period of the hazard data do not count.
 
 In the master problem's capacity adequacy constraint (CAP-1, `add_capacity_adequacy_constraints!`), each unit's capacity counts as
 

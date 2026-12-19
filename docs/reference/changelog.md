@@ -17,7 +17,39 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
   A build of 8000 substations and lines in 200 nodes went from 5.0 s to
   1.9 s (3.3 s in 0.4.0).
 
+### Changed
+
+- **The risk coefficient the Risk & Resilience Workbench writes is the
+  expected share of a year an element is in service, not its chance of
+  surviving the extreme event.** The coefficient of a generator, battery or
+  technology was one minus the probability of complete damage at the
+  intensity of the highest return period of the hazard data (500 years with
+  the Workbench's own data), and the master's capacity adequacy constraint
+  counts each unit's capacity times its coefficient in every year: every
+  element was counted as if the 500-year event struck it every year. The
+  coefficient is now one minus the expected share of a year the element is
+  out of service (RISK-17b): each return-period level counts with its annual
+  probability and its probability of complete damage, and a completely
+  damaged element stays out for a year. It is a rate, like the forced outage
+  rate adequacy studies derate capacity by. A hazard given without a return
+  period (a sea level rise) counts with its probability of complete damage
+  as it is, as it did before. In a 136-bus system assessed with the
+  Workbench's public hazard data, the coefficients of its 179 generator
+  locations went from 0.20-0.52 to 0.982-0.998; the master of its first
+  three years built 8,557 MW of solar and 4,738 MW of storage in the first
+  year with the old coefficients, and builds 6,073 MW and 2,668 MW with the
+  new ones (6,050 MW and 2,634 MW without coefficients). Projects that hold
+  coefficients written by an earlier version keep them until the Workbench's
+  assessment is applied again.
+
 ### Fixed
+
+- **The expected annual loss of the Risk & Resilience Workbench follows its
+  documented formula (RISK-16).** With three return periods, the loss of the
+  second level was counted with the first interval's annual probability
+  (`1/RP_1 - 1/RP_2`, so that interval counted twice), and the events rarer
+  than the last return period were left out. Each level's loss now counts
+  with `1/RP_k - 1/RP_{k+1}`, and the last with `1/RP_K`.
 
 - **A rolling-horizon window that starts inside a fuel supply period no
   longer gets a new quota for it.** The supply limit of a fuel source and
