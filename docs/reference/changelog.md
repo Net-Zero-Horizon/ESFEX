@@ -17,6 +17,19 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
   A build of 8000 substations and lines in 200 nodes went from 5.0 s to
   1.9 s (3.3 s in 0.4.0).
 
+### Fixed
+
+- **`esfex add-solver` and `remove-solver` no longer end with a
+  segmentation fault when Julia runs several threads.** They ran `Pkg.add`
+  and `Pkg.rm` inside juliacall's Julia, which runs `JULIA_NUM_THREADS`
+  threads without Julia's own signal handling: with `JULIA_NUM_THREADS=4`,
+  `esfex add-solver cbc` ended the process with SIGSEGV before installing
+  anything, and `esfex remove-solver cbc` ended the same way. They now run
+  Pkg, and the import that checks the solver loads, in a separate `julia`
+  process, the Julia juliacall runs, on the same depots, as a first
+  install does since 0.4.5. With 4 threads, CBC
+  installs, is removed and installs again, and ESFEX then loads it.
+
 ## [0.4.5] — 2026-12-18
 
 ### Highlights

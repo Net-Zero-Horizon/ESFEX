@@ -197,11 +197,11 @@ def list_installed_optional_solvers() -> list[str]
 
 | Function | Description |
 |----------|-------------|
-| `add_solver(name)` | Runs `Pkg.add` for the solver's Julia package in the solvers environment, then `import`s it so build or license errors show up at once. Returns the package name. Raises `ValueError` for a name not in `OPTIONAL_SOLVER_PACKAGES` and `RuntimeError` if the install or import fails. |
-| `remove_solver(name)` | Runs `Pkg.rm` for the solver's package in the solvers environment. Same errors as `add_solver`. |
+| `add_solver(name)` | Runs `Pkg.add` for the solver's Julia package in the solvers environment, then `import`s it so build or license errors show up at once, both in a separate `julia` process (`_run_pkg_in_julia`). Returns the package name. Raises `ValueError` for a name not in `OPTIONAL_SOLVER_PACKAGES` and `RuntimeError` if the install or import fails. |
+| `remove_solver(name)` | Runs `Pkg.rm` for the solver's package in the solvers environment, in a separate `julia` process. Same errors as `add_solver`. |
 | `list_installed_optional_solvers()` | Solver keys whose package is listed in the solvers environment's `Project.toml` (read directly, without starting Julia). |
 
-The CLI wraps these as `esfex add-solver <name>`, `esfex remove-solver <name>` and `esfex list-solvers`. `add_solver` and `remove_solver` start juliacall but do not load the ESFEX module.
+The CLI wraps these as `esfex add-solver <name>`, `esfex remove-solver <name>` and `esfex list-solvers`. `add_solver` and `remove_solver` start juliacall but do not load the ESFEX module: they take from it the `julia` binary and the depots that Pkg runs on, in a separate process, as a first install does.
 
 ### include_plugin_overlays
 
