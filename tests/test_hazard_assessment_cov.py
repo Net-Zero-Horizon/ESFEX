@@ -97,9 +97,10 @@ def test_fit_gumbel_monotonic_in_return_period():
     assert out[10] <= out[100] <= out[1000]
 
 
-def test_api_get_json_bad_url_returns_empty_list():
-    # Invalid scheme/host: should be caught and return []
-    assert ha._api_get_json("http://localhost:1/nonexistent", timeout=1) == []
+def test_api_get_json_failure_raises():
+    """A request that fails is not an empty answer."""
+    with pytest.raises(OSError):
+        ha._api_get_json("http://localhost:1/nonexistent", timeout=1)
 
 
 # ---------------------------------------------------------------------------
@@ -656,75 +657,75 @@ def test_sensitivity_sweep_structure_and_restore():
 # ScenarioGenerator
 # ---------------------------------------------------------------------------
 
-def _risky_profiles():
+def test_hazard_scenarios_one_per_hazard_and_return_period():
+    """RISK-17c: every hazard and return period is one scenario that strikes
+    all the locations, with the annual probability of that return period."""
     cra = CompositeRiskAssessment()
-    quake = _hazard_map("earthquake", {0: {475: 1.8}})
-    flood = _hazard_map("flood", {0: {475: 2.0}})
-    return cra.assess([quake, flood], {0: ["solar_pv", "battery"]})
-
-
-def test_scenario_generator_importance():
-    gen = ScenarioGenerator(seed=1)
-    profiles = _risky_profiles()
-    gmap = {"g0": (0, "solar_pv")}
+    quake = _hazard_map("earthquake", {0: {100: 0.4, 500: 1.8}, 1: {100: 0.2, 500: 0.9}})
+    profiles = cra.assess([quake], {0: ["solar_pv", "battery"], 1: ["solar_pv"]})
+    gmap = {"g0": (0, "solar_pv"), "g1": (1, "solar_pv")}
     bmap = {"b0": (0, "battery")}
-    scenarios = gen.generate_hazard_scenarios(
-        profiles, gmap, bmap, n_scenarios=5, method="importance",
-    )
-    assert scenarios  # non-empty
-    probs = [s["probability"] for s in scenarios]
-    assert sum(probs) == pytest.approx(1.0, abs=1e-3)
-    # A baseline is inserted only when total disaster probability < 1.0;
-    # with high-intensity hazards the disaster mass can reach 1.0, so only
-    # require that every probability is a valid normalised weight.
-    assert all(0.0 <= p <= 1.0 for p in probs)
+
+    scenarios = ScenarioGenerator().generate_hazard_scenarios(profiles, gmap, bmap)
+
+    assert [s["name"] for s in scenarios] == [
+        "baseline_no_disaster", "earthquake_rp100", "earthquake_rp500"]
+    baseline, rp100, rp500 = scenarios
+    assert rp100["probability"] == pytest.approx(1 / 100 - 1 / 500)
+    assert rp500["probability"] == pytest.approx(1 / 500)
+    assert baseline["probability"] == pytest.approx(1 - 1 / 100)
+    assert baseline["damage_fraction"] == {} and baseline["recovery_hours"] == 0
+
+    lib = cra.fragility
+    assert rp500["affected_nodes"] == [0, 1]
+    assert rp500["damage_fraction"] == {
+        "g0": round(lib.get_complete_damage_probability("solar_pv", "earthquake", 1.8), 4),
+        "g1": round(lib.get_complete_damage_probability("solar_pv", "earthquake", 0.9), 4),
+        "b0": round(lib.get_complete_damage_probability("battery", "earthquake", 1.8), 4),
+    }
+    assert rp500["intensity_measure"] == 1.8
+    assert rp500["recovery_hours"] == 8760
 
 
-def test_scenario_generator_enumeration():
-    gen = ScenarioGenerator(seed=1)
-    profiles = _risky_profiles()
-    gmap = {"g0": (0, "solar_pv")}
-    bmap = {"b0": (0, "battery")}
-    scenarios = gen.generate_hazard_scenarios(
-        profiles, gmap, bmap, method="enumeration",
-    )
-    assert scenarios
-    # each non-baseline scenario references a hazard type
-    hazards = {s["hazard_type"] for s in scenarios if s["hazard_type"]}
-    assert hazards.issubset({"earthquake", "flood"})
-    assert sum(s["probability"] for s in scenarios) == pytest.approx(1.0, abs=1e-3)
+def test_hazard_scenarios_add_up_to_the_annual_unavailability():
+    """Probability times damage over a hazard's scenarios is the element's
+    annual unavailability (RISK-17b), the figure behind its coefficient."""
+    cra = CompositeRiskAssessment()
+    intensities = {100: 45.0, 475: 60.0, 500: 62.0}
+    profiles = cra.assess([_hazard_map("cyclone", {0: intensities})], {0: ["solar_pv"]})
+
+    scenarios = ScenarioGenerator().generate_hazard_scenarios(
+        profiles, {"g0": (0, "solar_pv")})
+
+    expected = sum(s["probability"] * s["damage_fraction"].get("g0", 0.0)
+                   for s in scenarios)
+    assert expected > 0
+    assert expected == pytest.approx(
+        cra.annual_unavailability("solar_pv", "cyclone", intensities), rel=1e-3)
+    assert sum(s["probability"] for s in scenarios) == pytest.approx(1.0)
 
 
-def test_scenario_generator_lhs():
-    gen = ScenarioGenerator(seed=3)
-    profiles = _risky_profiles()
-    gmap = {"g0": (0, "solar_pv")}
-    bmap = {"b0": (0, "battery")}
-    scenarios = gen.generate_hazard_scenarios(
-        profiles, gmap, bmap, n_scenarios=8, method="lhs",
-    )
-    # Either empty (no triggered) or normalized to 1
-    if scenarios:
-        assert sum(s["probability"] for s in scenarios) == pytest.approx(1.0, abs=1e-3)
+def test_hazard_scenarios_leave_out_a_lasting_state():
+    """Sea level rise has no return period: it is not an event."""
+    cra = CompositeRiskAssessment()
+    rise = _hazard_map("sea_level_rise", {0: {0: 5.0}})
+    profiles = cra.assess([rise], {0: ["solar_pv"]})
+    assert profiles[0].component_failure_probs["solar_pv"]["sea_level_rise"] > 0
+
+    scenarios = ScenarioGenerator().generate_hazard_scenarios(
+        profiles, {"g0": (0, "solar_pv")})
+
+    assert [s["name"] for s in scenarios] == ["baseline_no_disaster"]
+    assert scenarios[0]["probability"] == 1.0
 
 
-def test_scenario_generator_importance_zero_risk_returns_empty():
-    gen = ScenarioGenerator(seed=1)
-    p = _profile(0, 0.0, 0.0)
-    scenarios = gen.generate_hazard_scenarios(
-        [p], {"g0": (0, "solar_pv")}, n_scenarios=5, method="importance",
-    )
-    assert scenarios == []
-
-
-def test_compute_damage_fractions_hazard_filter():
-    gen = ScenarioGenerator()
-    profile = _risky_profiles()[0]
-    gmap = {"g0": (0, "solar_pv")}
-    bmap = {"b0": (0, "battery")}
-    dmg = gen._compute_damage_fractions(profile, gmap, bmap, hazard_filter="earthquake")
-    # both component keys may appear if p>0.01
-    assert all(0.0 < v <= 1.0 for v in dmg.values())
+def test_hazard_scenarios_without_damage_are_only_the_baseline():
+    cra = CompositeRiskAssessment()
+    calm = _hazard_map("cyclone", {0: {100: 0.0, 500: 0.0}})
+    profiles = cra.assess([calm], {0: ["solar_pv"]})
+    scenarios = ScenarioGenerator().generate_hazard_scenarios(
+        profiles, {"g0": (0, "solar_pv"), "elsewhere": (7, "solar_pv")})
+    assert [s["name"] for s in scenarios] == ["baseline_no_disaster"]
 
 
 def test_generate_climate_scenarios_defaults():

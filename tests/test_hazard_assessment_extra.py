@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import io
 import json
+import urllib.error
 import urllib.request
 
 import numpy as np
@@ -26,6 +27,7 @@ from esfex.models.hazard_assessment import (
     CycloneFetcher,
     FloodFetcher,
     FragilityLibrary,
+    HazardDataError,
     HazardIntensityMap,
     NodeRiskProfile,
     ScenarioGenerator,
@@ -62,6 +64,14 @@ def _patch_urlopen(monkeypatch, payload: bytes):
     monkeypatch.setattr(
         urllib.request, "urlopen", lambda *a, **k: _FakeResp(payload)
     )
+
+
+def _boom(*a, **k):
+    raise OSError("down")
+
+
+def _cached_files(tmp_path):
+    return sorted(p.name for p in tmp_path.rglob("*.json"))
 
 
 def _progress_collector():
@@ -201,14 +211,76 @@ def test_seismic_isc_source_fetch(monkeypatch, tmp_path):
 
 
 def test_seismic_isc_source_network_error(monkeypatch, tmp_path):
-    def _boom(*a, **k):
-        raise OSError("down")
-
+    """A source that answers for no location is an error, not a hazard of
+    zero intensity, and nothing is cached."""
     monkeypatch.setattr(urllib.request, "urlopen", _boom)
     f = SeismicFetcher(cache_dir=str(tmp_path), source="isc")
+    with pytest.raises(HazardDataError, match="no data for 1 of 1 locations"):
+        f.fetch([(20.0, -76.0)], [475])
+    assert _cached_files(tmp_path) == []
+
+
+def test_a_failed_location_is_left_out_and_asked_again(monkeypatch, tmp_path, caplog):
+    """The location whose query fails is not in the map and is not cached;
+    the next fetch asks only for it."""
+    text = "1|x|20.0|-76.0|x|x|x|x|x|x|6.5\n"
+    asked: list[str] = []
+
+    def _first_only(req, *a, **k):
+        asked.append(req.full_url)
+        if "lat=30.0" in req.full_url:
+            raise OSError("down")
+        return _FakeResp(text.encode())
+
+    monkeypatch.setattr(urllib.request, "urlopen", _first_only)
+    f = SeismicFetcher(cache_dir=str(tmp_path), source="isc")
+    with caplog.at_level("WARNING", logger="esfex.models.hazard_assessment"):
+        hmap = f.fetch([(20.0, -76.0), (30.0, -76.0)], [475])
+
+    assert sorted(hmap.node_intensities) == [0]
+    assert hmap.node_intensities[0][475] > 0
+    assert hmap.metadata["failed_nodes"] == [1]
+    assert "earthquake (isc): no data for 1 of 2 locations (OSError: down)" in caplog.text
+    assert len(_cached_files(tmp_path)) == 1
+
+    asked.clear()
+    monkeypatch.setattr(urllib.request, "urlopen",
+                        lambda req, *a, **k: (asked.append(req.full_url),
+                                              _FakeResp(text.encode()))[1])
+    hmap = f.fetch([(20.0, -76.0), (30.0, -76.0)], [475])
+    assert sorted(hmap.node_intensities) == [0, 1]
+    assert len(asked) == 1 and "lat=30.0" in asked[0]
+
+
+def test_cache_files_of_before_the_fix_are_not_read(tmp_path):
+    """Caches written when a failed query was stored as zero carry no
+    version in their name."""
+    f = SeismicFetcher(cache_dir=str(tmp_path), source="isc")
+    path = f._cache_path("isc_pga_20.000_-76.000")
+    assert "_v2_" in path.name
+    old = path.with_name(path.name.replace("_v2_", "_"))
+    old.write_text(json.dumps({"475": 0.0}))
+    assert f._load_cache("isc_pga_20.000_-76.000") is None
+
+
+def test_seismic_usgs_down_takes_the_isc_catalog(monkeypatch, tmp_path):
+    monkeypatch.setattr(urllib.request, "urlopen", _boom)
+    monkeypatch.setattr(
+        SeismicFetcher, "_query_isc_catalog",
+        staticmethod(lambda lat, lon, **k: [(19.5, -75.5, 6.0)]),
+    )
+    f = SeismicFetcher(cache_dir=str(tmp_path), source="usgs")
     hmap = f.fetch([(20.0, -76.0)], [475])
-    # On failure intensities default to 0.0
-    assert hmap.node_intensities[0][475] == 0.0
+    assert hmap.node_intensities[0][475] > 0
+
+
+def test_seismic_no_catalog_answers(monkeypatch, tmp_path):
+    monkeypatch.setattr(urllib.request, "urlopen", _boom)
+    f = SeismicFetcher(cache_dir=str(tmp_path), source="usgs")
+    assert f._query_isc_catalog(20.0, -76.0) is None
+    with pytest.raises(HazardDataError, match="OSError: down"):
+        f.fetch([(20.0, -76.0)], [475])
+    assert _cached_files(tmp_path) == []
 
 
 def test_seismic_estimate_pga_return_period_scaling():
@@ -239,23 +311,21 @@ def test_cyclone_csv_download_and_assess(monkeypatch, tmp_path):
     assert 0 in hmap.node_intensities
 
 
-def test_cyclone_csv_download_failure_empty(monkeypatch, tmp_path):
-    def _boom(*a, **k):
-        raise OSError("no net")
-
+def test_cyclone_csv_download_failure(monkeypatch, tmp_path):
+    """Without the track file there are no winds, not winds of zero."""
     monkeypatch.setattr(urllib.request, "urlopen", _boom)
     f = CycloneFetcher(cache_dir=str(tmp_path), source="ibtracs")
-    hmap = f.fetch([(20.0, -76.0)], [100])
-    # No tracks -> zero winds
-    assert hmap.node_intensities[0][100] == 0.0
+    with pytest.raises(OSError, match="down"):
+        f.fetch([(20.0, -76.0)], [100])
+    assert _cached_files(tmp_path) == []
 
 
-def test_cyclone_csv_short_response(monkeypatch, tmp_path):
-    # Fewer than 3 lines -> _download_ibtracs_basin returns []
+def test_cyclone_csv_without_tracks(monkeypatch, tmp_path):
     _patch_urlopen(monkeypatch, b"SID,LAT,LON,WMO_WIND\n")
     f = CycloneFetcher(cache_dir=str(tmp_path), source="ibtracs")
-    hmap = f.fetch([(20.0, -76.0)], [100])
-    assert hmap.node_intensities[0][100] == 0.0
+    with pytest.raises(HazardDataError, match="holds no tracks"):
+        f.fetch([(20.0, -76.0)], [100])
+    assert _cached_files(tmp_path) == []
 
 
 def test_cyclone_erddap_path(monkeypatch, tmp_path):
@@ -319,8 +389,8 @@ def test_flood_historical_path(monkeypatch, tmp_path):
 def test_flood_query_no_daily_key(monkeypatch, tmp_path):
     monkeypatch.setattr(ha, "_api_get_json", lambda url, timeout=30: {"x": 1})
     f = FloodFetcher(cache_dir=str(tmp_path))
-    out = f._query_open_meteo(20.0, -76.0, [100], past_days=730)
-    assert out == {100: 0.0}
+    with pytest.raises(ValueError, match="without a discharge series"):
+        f._query_open_meteo(20.0, -76.0, [100], past_days=730)
 
 
 def test_flood_query_empty_annual_maxima(monkeypatch, tmp_path):
@@ -360,6 +430,22 @@ def test_tsunami_events(monkeypatch, tmp_path):
     assert hmap.node_intensities[0][500] == 5.0
 
 
+def test_tsunami_without_records_is_a_height_of_zero(monkeypatch, tmp_path):
+    monkeypatch.setattr(ha, "_api_get_json", lambda url, timeout=20: {"items": []})
+    f = TsunamiFetcher(cache_dir=str(tmp_path), source="noaa_runups")
+    hmap = f.fetch([(20.0, -76.0)], [500])
+    assert hmap.node_intensities[0][500] == 0.0
+    assert len(_cached_files(tmp_path)) == 1
+
+
+def test_tsunami_service_down_is_no_data(monkeypatch, tmp_path):
+    monkeypatch.setattr(ha, "_api_get_json", _boom)
+    f = TsunamiFetcher(cache_dir=str(tmp_path), source="noaa_events")
+    with pytest.raises(HazardDataError, match="tsunami \\(noaa_events\\)"):
+        f.fetch([(20.0, -76.0)], [500])
+    assert _cached_files(tmp_path) == []
+
+
 def test_tsunami_extract_max_height_handles_bad_values():
     items = [{"h": "not-a-number"}, {"h": 4.0}, {"h": None}]
     assert TsunamiFetcher._extract_max_height(items, ["h"]) == 4.0
@@ -381,13 +467,11 @@ def test_wildfire_fetch_counts_fires(monkeypatch, tmp_path):
 
 
 def test_wildfire_fetch_network_error(monkeypatch, tmp_path):
-    def _boom(*a, **k):
-        raise OSError("down")
-
     monkeypatch.setattr(urllib.request, "urlopen", _boom)
     f = WildfireFetcher(cache_dir=str(tmp_path))
-    hmap = f.fetch([(20.0, -76.0)], [100])
-    assert hmap.node_intensities[0][100] == 0.0
+    with pytest.raises(HazardDataError, match="wildfire \\(firms\\): no data for 1 of 1"):
+        f.fetch([(20.0, -76.0)], [100])
+    assert _cached_files(tmp_path) == []
 
 
 # ===========================================================================
@@ -410,6 +494,24 @@ def test_volcanic_gvp(monkeypatch, tmp_path):
     assert hmap.intensity_measure == "ashfall_thickness"
     assert "volcanoes_total" in hmap.metadata
     assert hmap.node_intensities[0][500] >= 0
+
+
+def test_volcanic_gvp_empty_catalogue_is_no_data(monkeypatch, tmp_path):
+    """An empty world catalogue is a failed download: it is not cached as
+    'no volcano anywhere'."""
+    monkeypatch.setattr(ha, "_api_get_json", lambda url, timeout=60: {"features": []})
+    f = VolcanicFetcher(cache_dir=str(tmp_path), source="gvp")
+    with pytest.raises(HazardDataError, match="came back empty"):
+        f.fetch([(20.0, -76.0)], [500])
+    assert _cached_files(tmp_path) == []
+
+
+def test_volcanic_ncei_down_is_not_cached(monkeypatch, tmp_path):
+    monkeypatch.setattr(ha, "_api_get_json", _boom)
+    f = VolcanicFetcher(cache_dir=str(tmp_path), source="noaa_ncei")
+    with pytest.raises(OSError, match="down"):
+        f.fetch([(20.0, -76.0)], [500])
+    assert _cached_files(tmp_path) == []
 
 
 def test_volcanic_ncei(monkeypatch, tmp_path):
@@ -473,7 +575,28 @@ def test_sealevel_noaa_fetch_falls_back_to_ar6(monkeypatch, tmp_path):
     monkeypatch.setattr(SeaLevelFetcher, "_query_noaa_slr", lambda self, *a, **k: None)
     f = SeaLevelFetcher(cache_dir=str(tmp_path), source="noaa_slr")
     hmap = f.fetch([(20.0, -76.0)], ssp="ssp245", year=2050)
-    assert hmap.node_intensities[0][0] > 0
+    assert hmap.node_intensities[0][0] == round(f._ar6_interpolate("ssp245", 2050), 3)
+    # The stand-in is told apart from a NOAA answer and is not cached as one
+    assert hmap.metadata["global_median_nodes"] == [0]
+    assert _cached_files(tmp_path) == []
+
+
+def test_sealevel_noaa_without_station_is_not_a_failure(monkeypatch):
+    def _no_station(url, timeout=20):
+        raise urllib.error.HTTPError(url, 400, "Bad Request", {}, None)
+
+    monkeypatch.setattr(ha, "_api_get_json", _no_station)
+    assert SeaLevelFetcher()._query_noaa_slr(20.0, -76.0, "High", 2050) is None
+
+
+def test_sealevel_noaa_down_gives_no_data(monkeypatch, tmp_path):
+    def _down(url, timeout=20):
+        raise urllib.error.HTTPError(url, 503, "Service Unavailable", {}, None)
+
+    monkeypatch.setattr(ha, "_api_get_json", _down)
+    f = SeaLevelFetcher(cache_dir=str(tmp_path), source="noaa_slr")
+    with pytest.raises(HazardDataError, match="sea_level_rise"):
+        f.fetch([(20.0, -76.0)], ssp="ssp245", year=2050)
 
 
 def test_sealevel_noaa_query_extrapolate_below_first(monkeypatch):
@@ -542,8 +665,12 @@ def test_screening_handles_fetcher_exception(monkeypatch, tmp_path):
     monkeypatch.setattr(ha, "create_fetcher", _fake_create)
     f = ScreeningFetcher(cache_dir=str(tmp_path))
     hmap = f.fetch([(20.0, -76.0)])
-    # All hazards failed -> every level is Very Low (4.0)
-    assert all(v == 4.0 for v in hmap.node_intensities[0].values())
+    # A hazard without data has no level: it is not "very low"
+    assert hmap.node_intensities[0] == {}
+    assert sorted(hmap.metadata["no_data"]) == [
+        "cyclone", "earthquake", "flood", "sea_level_rise", "tsunami",
+        "volcanic", "wildfire"]
+    assert set(hmap.metadata["no_data"].values()) == {"boom"}
 
 
 # ===========================================================================
@@ -635,26 +762,11 @@ def test_compute_technology_risk_coefficients_branches():
 
 
 # ===========================================================================
-# ScenarioGenerator — importance no-hazard skip + build_scenario_tree edge
+# ScenarioGenerator — build_scenario_tree edge
 # ===========================================================================
 
-def test_scenario_importance_skips_node_without_hazards():
-    gen = ScenarioGenerator(seed=1)
-    # composite_risk > 0 so it can be sampled, but no hazard_intensities.
-    prof = NodeRiskProfile(
-        node_index=0, coordinates=(0.0, 0.0),
-        hazard_intensities={}, component_failure_probs={},
-        composite_risk=0.5, expected_annual_loss=0.0, dominant_hazard="none",
-    )
-    scenarios = gen.generate_hazard_scenarios(
-        [prof], {"g": (0, "solar_pv")}, n_scenarios=3, method="importance",
-    )
-    # Only the baseline (no disaster) remains.
-    assert all(s["hazard_type"] == "" for s in scenarios)
-
-
 def test_build_scenario_tree_remaining_clamped_to_one():
-    gen = ScenarioGenerator(seed=1)
+    gen = ScenarioGenerator()
     climate = [{"name": f"c{i}", "probability": 0.1} for i in range(5)]
     hazard = [
         {"name": "baseline_no_disaster", "probability": 0.5},
@@ -669,7 +781,7 @@ def test_build_scenario_tree_remaining_clamped_to_one():
 
 
 def test_build_scenario_tree_redistributes_to_baseline():
-    gen = ScenarioGenerator(seed=1)
+    gen = ScenarioGenerator()
     climate = [{"name": "c0", "probability": 1.0}]
     hazard = [
         {"name": "baseline_no_disaster", "probability": 0.6},
@@ -681,17 +793,6 @@ def test_build_scenario_tree_redistributes_to_baseline():
     names = {s["name"] for s in red_hazard}
     assert "baseline_no_disaster" in names
     assert abs(sum(s["probability"] for s in red_hazard) - 1.0) < 1e-6
-
-
-def test_scenario_lhs_no_active_profiles_returns_empty():
-    gen = ScenarioGenerator(seed=1)
-    prof = NodeRiskProfile(
-        node_index=0, coordinates=(0.0, 0.0),
-        hazard_intensities={"flood": {100: 1.0}}, component_failure_probs={},
-        composite_risk=0.0, expected_annual_loss=0.0, dominant_hazard="none",
-    )
-    out = gen._generate_lhs_scenarios([prof], {"g": (0, "solar_pv")}, {}, 4)
-    assert out == []
 
 
 # ===========================================================================

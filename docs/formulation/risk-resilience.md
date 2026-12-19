@@ -8,7 +8,7 @@ The risk and resilience module provides risk measures (CVaR, min-max regret), cl
 The module references the following international standards:
 
 - **ISO 31000:2018** — Risk management principles and guidelines, including the risk assessment process (identification → analysis → evaluation → treatment) and the ALARP (As Low As Reasonably Practicable) framework for risk classification (§6.5).
-- **ISO/IEC 31010:2019** — Risk assessment techniques, including Monte Carlo simulation (B.11), sensitivity analysis (B.10), copula-based dependence modeling (B.16), and Latin Hypercube Sampling (B.11.3).
+- **ISO/IEC 31010:2019** — Risk assessment techniques, including Monte Carlo simulation (B.11), sensitivity analysis (B.10), and copula-based dependence modeling (B.16).
 - **ISO 22372:2025** — Referenced for its qualitative resilience framework (four adaptive capacities). Quantitative resilience metrics in ESFEX use LOLP, EENS, and the Panteli & Mancarella resilience index, which have established definitions in the power systems reliability literature.
 
 ---
@@ -25,7 +25,7 @@ The module operates in three complementary modes:
 
 3. **Post-optimization (robustness evaluation).** The Workbench estimates resilience metrics — LOLP, EENS, resilience index (Panteli & Mancarella), and system average recovery time — from hazard scenarios and the system's aggregate capacity and demand, alongside sensitivity analysis. It does not re-dispatch the optimization model.
 
-An interactive **Risk & Resilience Workbench** (GUI) provides a 3-step wizard: (1) Risk Analysis — auto-fetches hazard data from 7 public APIs, runs composite risk assessment with fragility functions, computes per-element risk coefficients, and displays failure probability heatmaps, EAL, IM exceedance curves, and sensitivity analysis; (2) Scenarios — climate projections (SSP pathways with demand adjustment) and hazard disaster scenarios for stochastic optimization; (3) Results & Export — summary, CSV/JSON/YAML export, and ISO 31000 §6.7 structured HTML reporting. All charts are exportable as PNG/SVG/PDF.
+An interactive **Risk & Resilience Workbench** (GUI) provides a 3-step wizard: (1) Risk Analysis — fetches the hazard data of seven hazards from public services, runs composite risk assessment with fragility functions, computes per-element risk coefficients, and displays failure probability heatmaps, EAL, IM exceedance curves, and sensitivity analysis; (2) Scenarios — climate projections (SSP pathways with demand adjustment) and hazard disaster scenarios for stochastic optimization; (3) Results & Export — summary, CSV/JSON/YAML export, and ISO 31000 §6.7 structured HTML reporting. All charts are exportable as PNG/SVG/PDF.
 
 The foundation of all three modes is the scenario-based stochastic programming framework described in [Stochastic Programming](stochastic-programming.md). The present document defines the additional mathematical structures layered on top of that foundation.
 
@@ -484,73 +484,34 @@ The geometric aggregation ensures that a zero score in any dimension drives the 
 ## 5. Hazard Scenario Generation
 
 
-### 5.1 From Risk Map to Optimization Scenarios
+### 5.1 Return-Period Scenarios
 
 
-Continuous hazard distributions must be discretized into a finite set of scenarios suitable for the stochastic programming framework. The conversion pipeline proceeds as follows:
+The hazard data are intensities per location and return period, so the `ScenarioGenerator` makes one scenario per hazard \(h\) and return period \(RP_k\). The scenario strikes every location with the intensity that location has for that return period, and each element \(g\) loses the share of its capacity given by its probability of complete damage (RISK-12) at the intensity of its location \(n(g)\):
 
-**Monte Carlo sampling.** For each sample \(i = 1, \ldots, N_{MC}\):
+\[
+\pi_{h,k} = \frac{1}{RP_k} - \frac{1}{RP_{k+1}}, \qquad
+\phi^{damage}_{g,h,k} = P_{complete,g}\!\left(im_{h,n(g),k}\right)
+\tag{RISK-17c}
+\]
 
-1. **Draw hazard intensity** from the return-period distribution at each node: \(im_{h,n}^{(i)} \sim F_{IM}^{-1}(U)\), where \(U \sim \mathrm{Uniform}(0,1)\).
-2. **Evaluate fragility** for each component at each node using (RISK-12): \(P^{(i)}_{damage,g,n} = \Phi\!\left(\frac{\ln(im^{(i)}_{h,n}) - \ln(\theta_g)}{\beta_g}\right)\).
-3. **Draw binary damage state** via Bernoulli sampling: component \((g,n)\) fails if \(\mathrm{Bernoulli}(P^{(i)}_{damage,g,n}) = 1\).
-4. **Record outage pattern** as a binary vector indicating which components are damaged, forming scenario \(\omega_i\).
+| Symbol | Units | Description |
+|--------|-------|-------------|
+| \(\pi_{h,k}\) | 1/year | Annual probability of the scenario, the weight of \(RP_k\) in RISK-16 (\(1/RP_{K+1} = 0\)) |
+| \(\phi^{damage}_{g,h,k}\) | \([0, 1]\) | Share of the capacity of element \(g\) lost in the scenario |
+| \(im_{h,n,k}\) | hazard-specific | Intensity of hazard \(h\) at location \(n\) for the return period \(RP_k\) |
 
-The resulting \(N_{MC}\) scenarios are then reduced to a tractable set using the methods described in Section 5.2.
+- The scenarios of a hazard add up to \(1/RP_1\), the annual probability of an event at least as strong as the shortest return period of the data. Events more frequent than that do not count.
+- \(\sum_k \pi_{h,k} \, \phi^{damage}_{g,h,k}\) is the annual unavailability of the element under that hazard with a recovery of one year, the quantity behind its risk coefficient (RISK-17b).
+- The events of one return period are taken as simultaneous at all locations, which is the upper bound of the damage they do together.
+- Every scenario has a recovery of 8,760 hours. An element whose share rounds to zero at four decimals is left out, and so is a scenario that damages nothing.
+- The year without a disaster is one more scenario, with the probability the events leave: \(1 - \sum_{h,k} \pi_{h,k}\).
+- A hazard without return periods (sea level rise) is a lasting state, not an event, and makes no scenario. It enters the risk coefficient (Section 6.1).
 
 ### 5.2 Scenario Reduction
 
 
-The full Monte Carlo ensemble is typically too large for direct inclusion in the stochastic program. Scenario reduction techniques [**[81]**](../reference/bibliography.md#ref81) select a representative subset that approximates the original distribution in the Kantorovich (Wasserstein) distance sense.
-
-**Forward selection.** Starting from an empty set \(\mathcal{S}' = \emptyset\), iteratively add the scenario that most reduces the Kantorovich distance between the reduced set and the full set:
-
-\[
-\min_{\mathcal{S}' \subset \mathcal{S},\; |\mathcal{S}'| = S'} \; \sum_{s \in \mathcal{S} \setminus \mathcal{S}'} \pi_s \cdot \min_{s' \in \mathcal{S}'} d(s, s')
-\]
-
-**Backward reduction.** Starting from the full set \(\mathcal{S}' = \mathcal{S}\), iteratively remove the scenario whose removal least increases the Kantorovich distance. The probability of removed scenarios is redistributed to their nearest retained neighbor.
-
-Both methods produce a reduced scenario set with updated probability weights suitable for the stochastic Master Problem.
-
-### 5.3 Importance Sampling for Rare Events
-
-
-Low-probability, high-impact events (e.g., 1-in-1000-year earthquake, Category 5 cyclone) are poorly represented in standard Monte Carlo sampling. Importance sampling uses a tilted distribution \(q(\xi)\) that oversamples the tail region:
-
-\[
-\mathbb{E}_p[f(\xi)] = \mathbb{E}_q\!\left[\frac{p(\xi)}{q(\xi)} \cdot f(\xi)\right] \approx \frac{1}{N} \sum_{i=1}^{N} w_i \cdot f(\xi_i), \qquad w_i = \frac{p(\xi_i)}{q(\xi_i)}
-\]
-
-| Symbol | Description |
-|--------|-------------|
-| \(p(\xi)\) | Original (physical) probability distribution of hazard intensity |
-| \(q(\xi)\) | Tilted (importance) sampling distribution |
-| \(w_i\) | Importance weight for sample \(i\) |
-
-The tilted distribution concentrates probability mass on extreme events, improving the statistical efficiency of tail risk estimation. After sampling, the weights \(w_i\) correct for the bias introduced by oversampling.
-
-For integration with the stochastic program, the importance-sampled scenarios enter with probabilities proportional to their corrected weights, \(\pi_s = w_s / \sum_{s'} w_{s'}\).
-
-### 5.4 Latin Hypercube Sampling (LHS)
-
-
-Latin Hypercube Sampling (ISO/IEC 31010 B.11.3) provides stratified coverage of the probability space with fewer samples than standard Monte Carlo. For \(d\) dimensions (high-risk nodes) and \(N\) samples, the \([0,1]^d\) hypercube is partitioned into \(N^d\) strata, and exactly one sample is drawn from each stratum along each dimension.
-
-The `ScenarioGenerator` implements LHS via `scipy.stats.qmc.LatinHypercube`:
-
-1. Identify high-risk nodes (those with nonzero composite risk) as dimensions.
-2. Generate \(N\) LHS samples in \([0,1]^d\) with stratified coverage.
-3. For each sample vector \(\mathbf{u} = (u_1, \ldots, u_d)\), trigger a hazard event at node \(i\) when:
-\[
-u_i > 1 - P_{composite,i}
-\]
-where \(P_{composite,i}\) is the composite failure probability at node \(i\).
-4. Apply damage fractions from fragility functions and compute capacity reductions.
-5. Add a baseline "no disaster" scenario with probability proportional to the joint survival probability.
-6. Normalize scenario probabilities to sum to 1.
-
-LHS provides better coverage of tail events than crude Monte Carlo for the same sample count, making it suitable for moderate-dimensional problems (\(d \leq 20\)). For higher dimensions, importance sampling or standard Monte Carlo remain preferable.
+The Workbench can limit the number of scenarios. All the climate scenarios are kept; of the hazard scenarios, the most probable ones stay up to the limit, and the probability of those left out passes to the year without a disaster when it is among the ones kept. This is not the reduction by Kantorovich distance of Heitsch and Römisch [**[81]**](../reference/bibliography.md#ref81), which passes the probability of each scenario left out to its nearest neighbour.
 
 ---
 
@@ -995,46 +956,30 @@ The report is generated from the `ExportApplyPanel` in the Risk Workbench via th
 ## 11. Data Sources
 
 
-### 11.1 Multi-Source Hazard Fetchers
+### 11.1 Hazard Fetchers
 
 
-The Risk Workbench integrates 13 data sources across 7 hazard types through a unified fetcher architecture. Each fetcher implements automatic coordinate-based queries, return-period interpolation, and local caching:
+The Workbench fetches each hazard from a public service for the coordinates of every element (`esfex.models.hazard_assessment`). It uses the first source of each hazard in the table; the others can be chosen from Python (`create_fetcher(hazard, source=...)`). The intensities are screening estimates made from catalogues and records, not the output of a probabilistic hazard model.
 
-| Hazard Type | Source | Fetcher Class | IM | Return Periods |
-|-------------|--------|--------------|-----|----------------|
-| Multi-hazard screening | ThinkHazard! (GFDRR) | `ThinkHazardFetcher` | Classification (1-4) | N/A |
-| Composite risk | INFORM Risk (DRMKC) | `INFORMRiskFetcher` | Risk index (0-10) | N/A |
-| Earthquake | USGS PSHA | `USGSEarthquakeFetcher` | PGA (g) | 50, 100, 250, 500, 1000, 2500 yr |
-| Earthquake | GEM Hazard Mosaic | `GEMHazardFetcher` | PGA (g) | 50, 100, 500, 1000, 2500 yr |
-| Earthquake | OpenQuake Engine | `OpenQuakeFetcher` | PGA (g) | User-defined |
-| Tropical cyclone | IBTrACS (NOAA) | `IBTrACSCycloneFetcher` | Wind speed (m/s) | 25, 50, 100, 250, 500 yr |
-| Tropical cyclone | STORM Synthetic | `STORMCycloneFetcher` | Wind speed (m/s) | 50, 100, 500, 1000, 10000 yr |
-| Riverine flood | WRI Aqueduct 4.0 | `AqueductFloodFetcher` | Depth (m) | 5, 10, 25, 50, 100, 250, 500, 1000 yr |
-| Wildfire | NASA FIRMS (NRT) | `NASAFIRMSFetcher` | Fire density (fires/km\(^2\)) | Empirical |
-| Wildfire | GFWED | `GFWEDWildfireFetcher` | FWI index | Climatological |
-| Tsunami | NOAA NCEI | `NOAATsunamiFetcher` | Runup height (m) | Empirical |
-| Volcanic ashfall | Smithsonian GVP | `SmithsonianVolcanoFetcher` | VEI + distance decay | Statistical |
-| Sea level rise | NASA AR6 SLR | `NASASLRFetcher` | Inundation (m) | SSP-based projections |
+| Hazard | Source (`source`) | Intensity and how it is obtained |
+|--------|-------------------|----------------------------------|
+| Earthquake | USGS ComCat event catalogue (`usgs`), completed with the ISC catalogue when USGS has fewer than three events | PGA (g) of the largest event of magnitude 4 or more within 500 km, \(10^{0.5M-1.8}/\max(R, 10\,\text{km})\) capped at 3 g, scaled by \((RP/475)^{0.3}\) |
+| Earthquake | ISC catalogue (`isc`) | The same from the events of magnitude 5 or more within 2° since 1900 |
+| Tropical cyclone | IBTrACS v04r01, file of the basin (`ibtracs`) | Wind speed (m/s) of the storms that pass within 200 km; the wind of return period \(RP\) is the one of rank \(\lfloor N/RP \rfloor\) among them, \(N\) being the number of storms in the file, extrapolated with a Gumbel form beyond the record |
+| Tropical cyclone | IBTrACS since 1980 on the AOML ERDDAP server (`ibtracs_erddap`) | The same from the highest wind of each storm within 200 km |
+| Riverine flood | Open-Meteo Flood API, GloFAS discharge of the last 730 days (`open_meteo`) | Depth (m): Gumbel fit of the annual maximum discharge, \(0.1\,(Q_{RP}/\bar{Q})^{0.6}\) capped at 10 m, \(\bar{Q}\) the mean annual maximum |
+| Riverine flood | The same service from 1984 (`open_meteo_historical`) | The same with the longer series |
+| Tsunami | NOAA NCEI runups (`noaa_runups`) or events (`noaa_events`) | Highest water (m) recorded within 1° of the location, the same for every return period |
+| Wildfire | NASA FIRMS area service (`firms`) | The service asks for a key the Workbench does not have, so this hazard has no data |
+| Volcanic ashfall | Smithsonian GVP Holocene volcanoes (`gvp`) [**[83]**](../reference/bibliography.md#ref83) or NOAA NCEI significant eruptions (`noaa_ncei`) | Thickness (mm): a thickness per VEI class decaying exponentially with the distance, added over the volcanoes within 300 km and scaled by \(\min(RP/500, 1)\) |
+| Sea level rise | NOAA CO-OPS projections (`noaa_slr`) | Rise (m) at the projection year (2050, SSP2-4.5 by default), without return period; where NOAA has no station near, the IPCC AR6 global median |
+| Sea level rise | IPCC AR6 global median tables (`ar6_lookup`) | The same value for every location |
 
-All fetchers produce `HazardIntensityMap` objects with standardized fields: hazard type, source name, IM values per return period, geographic coordinates, and confidence intervals. Results are cached in `~/.cache/esfex/hazards/` with a configurable TTL.
+**A query that fails is not data.** The location is left out of the hazard map, which lists it in `metadata["failed_nodes"]`, and nothing is cached for it, so the next fetch asks again. A source that gives data for no location raises `HazardDataError`; the Workbench then names the hazard and its error and assesses without it. A location where NOAA has no sea level projection takes the global median and is listed in `metadata["global_median_nodes"]`.
 
-### 11.2 Hazard Database Summary
+Answers are cached in `~/.cache/esfex/hazards/`, one file per location and source.
 
-
-| Hazard | Primary Source | Format | Resolution | Access |
-|--------|---------------|--------|------------|--------|
-| Multi-hazard screening | ThinkHazard! (GFDRR) | REST API (JSON) | Admin division | Free |
-| Composite risk index | INFORM Risk (DRMKC) | Excel / CSV | National / subnational | Free |
-| Earthquake | USGS ComCat + GEM | REST API + NRML | ~1 km PGA grid | Free |
-| Tropical cyclone | IBTrACS + STORM [**[80]**](../reference/bibliography.md#ref80) | CSV / NetCDF | 10 km wind return periods | Free |
-| Riverine flood | WRI Aqueduct / Fathom 3.0 | GeoTIFF | 1 km / 30 m | Free (non-commercial) |
-| Wildfire | NASA FIRMS + GFWED | REST API + NetCDF | 375 m / ~50 km | Free (API key) |
-| Tsunami | NOAA NCEI | REST API | Point data | Free |
-| Volcanic ashfall | Smithsonian GVP [**[83]**](../reference/bibliography.md#ref83) | Excel download | Point data | Free |
-| Sea level rise | NASA AR6 SLR Tool | NetCDF / Zarr | Global grid | Free |
-| Climate projections | NEX-GDDP-CMIP6 | NetCDF | 0.25 deg, daily | Free (AWS) |
-
-### 11.3 Fragility Function Sources
+### 11.2 Fragility Function Sources
 
 
 | Source | Coverage | Infrastructure Types | Format |
@@ -1044,18 +989,14 @@ All fetchers produce `HazardIntensityMap` objects with standardized fields: haza
 | FEMA HAZUS-MH | United States | Utilities, lifelines | Esri geodatabase |
 | GEM Vulnerability DB | Global, ~500 functions | Buildings (seismic) | NRML XML |
 
-### 11.4 Python Libraries
+### 11.3 Python Libraries
 
 
 | Library | Purpose |
 |---------|---------|
-| `climada` | Unified hazard-exposure-vulnerability framework |
-| `openquake.engine` | Probabilistic seismic hazard analysis + fragility evaluation |
-| `libcomcat` | USGS earthquake catalog access |
 | `cdsapi` | Copernicus Climate Data Store (ERA5, CMIP6, GloFAS) |
 | `xarray` | NetCDF / GRIB climate data processing |
 | `SALib` | Sobol sensitivity analysis (Saltelli estimator) |
-| `scipy.stats.qmc` | Latin Hypercube Sampling for stratified scenario generation |
 | `scipy.stats.multivariate_normal` | Gaussian copula for multi-hazard dependence modeling |
 
 ---
@@ -1111,7 +1052,7 @@ risk:
 | `CompositeRiskAssessment` | Workbench | Multi-hazard risk assessment with CVaR, minimax regret, copula combination, Monte Carlo propagation, and OAT sensitivity |
 | `evaluate_risk_criteria(profiles, criteria)` | Workbench | ALARP classification of nodes against configurable thresholds |
 | `ResilienceAnalyzer` | Workbench | ISO 22372 resilience metrics: LOLP, EENS, resilience index, SART, 4 adaptive capacities |
-| `ScenarioGenerator` | Workbench | Hazard scenario generation via Monte Carlo, importance sampling, or Latin Hypercube Sampling |
+| `ScenarioGenerator` | Workbench | Hazard scenarios by hazard and return period (RISK-17c), climate scenarios, and scenario reduction |
 | `ISOReportGenerator` | Workbench | ISO 31000 §6.7 compliant structured HTML report generation |
 
 ---
@@ -1137,7 +1078,7 @@ The CVaR formulation follows Rockafellar and Uryasev [**[71]**](../reference/bib
 **ISO standards compliance:**
 
 - ISO 31000:2018 — Risk management: Guidelines (risk assessment process, ALARP framework §6.5, structured reporting §6.7)
-- ISO/IEC 31010:2019 — Risk assessment techniques (Monte Carlo B.11, sensitivity analysis B.10, copula B.16, LHS B.11.3)
+- ISO/IEC 31010:2019 — Risk assessment techniques (Monte Carlo B.11, sensitivity analysis B.10, copula B.16)
 - ISO 22372:2025 — Security and resilience: Urban resilience (four adaptive capacities framework)
 
 See the [full bibliography](../reference/bibliography.md) for complete citation details.
