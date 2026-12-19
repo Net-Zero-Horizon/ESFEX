@@ -478,6 +478,52 @@ def test_compute_eal_single_rp():
     assert eal >= 0.0
 
 
+def test_compute_eal_follows_risk_16():
+    """Each level's loss counts with 1/RP_k - 1/RP_{k+1}, the last with 1/RP_K."""
+    cra = CompositeRiskAssessment()
+    ims = {100: 0.6, 475: 1.0, 500: 1.5}
+    hmap = _hazard_map("earthquake", {0: ims})
+    p = {rp: cra.fragility.get_complete_damage_probability("solar_pv", "earthquake", im)
+         for rp, im in ims.items()}
+    assert 0.0 < p[100] < p[475] < p[500]
+    expected = 1000.0 * (
+        (1 / 100 - 1 / 475) * p[100] + (1 / 475 - 1 / 500) * p[475] + (1 / 500) * p[500]
+    )
+    assert cra.compute_eal(0, hmap, "solar_pv", 1000.0) == pytest.approx(expected, rel=1e-12)
+
+
+def test_compute_eal_ignores_an_intensity_without_return_period():
+    cra = CompositeRiskAssessment()
+    hmap = _hazard_map("flood", {0: {0: 5.0}})
+    assert cra.fragility.get_complete_damage_probability("solar_pv", "flood", 5.0) > 0.0
+    assert cra.compute_eal(0, hmap, "solar_pv", 1000.0) == 0.0
+
+
+def test_annual_unavailability_is_a_rate_not_the_extreme_event():
+    """The 500-year intensity destroys the component almost surely, yet it is
+    out of service well under 1 % of the time."""
+    cra = CompositeRiskAssessment()
+    ims = {100: 0.6, 475: 1.0, 500: 1.5}
+    p = {rp: cra.fragility.get_complete_damage_probability("solar_pv", "earthquake", im)
+         for rp, im in ims.items()}
+    expected = (
+        (1 / 100 - 1 / 475) * p[100] + (1 / 475 - 1 / 500) * p[475] + (1 / 500) * p[500]
+    )
+    u = cra.annual_unavailability("solar_pv", "earthquake", ims)
+    assert u == pytest.approx(expected, rel=1e-12)
+    assert u <= 1 / 100
+    assert u < p[500]
+
+
+def test_annual_unavailability_of_a_lasting_state():
+    """An intensity without a return period counts with its damage probability."""
+    cra = CompositeRiskAssessment()
+    p = cra.fragility.get_complete_damage_probability("solar_pv", "flood", 5.0)
+    assert p > 0.0
+    assert cra.annual_unavailability("solar_pv", "flood", {0: 5.0}) == pytest.approx(p)
+    assert cra.annual_unavailability("solar_pv", "flood", {}) == 0.0
+
+
 def test_assess_basic_pipeline():
     cra = CompositeRiskAssessment()
     quake = _hazard_map("earthquake", {0: {475: 1.5}, 1: {475: 0.01}})
@@ -540,8 +586,11 @@ def test_compute_risk_coefficients():
     gen_map = {"g0": (0, "solar_pv"), "g_missing": (99, "solar_pv")}
     bat_map = {"b0": (0, "battery")}
     gen_co, bat_co = cra.compute_risk_coefficients(profiles, gen_map, bat_map)
-    # Node present with failure prob => coeff < 1
-    assert 0.0 <= gen_co["g0"] <= 1.0
+    # A 475-year event takes the unit out at most 1/475 of the time
+    p_fail = profiles[0].component_failure_probs["solar_pv"]["earthquake"]
+    assert p_fail > 0.0
+    assert gen_co["g0"] == pytest.approx(1.0 - p_fail / 475, abs=1e-4)
+    assert gen_co["g0"] < 1.0
     # Missing node => 1.0 (no derating)
     assert gen_co["g_missing"] == 1.0
     assert 0.0 <= bat_co["b0"] <= 1.0
