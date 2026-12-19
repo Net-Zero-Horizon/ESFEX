@@ -416,6 +416,22 @@ import Ipopt
         tm3 = create_temporal_mapping(12, 0, 0)
         @test tm3.num_primary_periods == 1
         @test tm3.hours_in_primary_period[1] == collect(1:12)
+
+        # A window that starts 42 steps into the year: its first period is
+        # the rest of the calendar's (steps 43-48 of the year), the last one
+        # ends with the window.
+        tm4 = create_temporal_mapping(48, 24, 48; offset = 42)
+        @test tm4.num_primary_periods == 3
+        @test tm4.hours_in_primary_period[1] == collect(1:6)
+        @test tm4.hours_in_primary_period[2] == collect(7:30)
+        @test tm4.hours_in_primary_period[3] == collect(31:48)
+        @test tm4.hour_to_primary_period[6] == 1 && tm4.hour_to_primary_period[7] == 2
+        # ... and one that starts with a period: as without an offset
+        @test create_temporal_mapping(48, 24, 48; offset = 48).hours_in_primary_period ==
+              tm.hours_in_primary_period
+        # A window shorter than the rest of the period
+        @test create_temporal_mapping(4, 24, 4; offset = 10).hours_in_primary_period ==
+              Dict(1 => collect(1:4))
     end
 
     @testset "data structs" begin
@@ -5014,6 +5030,70 @@ import Ipopt
             end
             @test short_day1[1] ≈ 10.0 atol = 1e-6       # nothing on the way yet
             @test short_day1[2:end] ≈ zeros(3) atol = 1e-6
+        end
+
+        @testset "primary energy: a window that starts inside a period shares its quota" begin
+            # Windows of 48 steps keeping 42, periods of 24: a source of 24 a day
+            # and a route of 24 a day, each pushed to deliver as much as it can in
+            # the kept steps. A period's quantity may be taken in any of its
+            # steps, and each window counted its periods from its own first step
+            # with a whole quota: the second day's 24 were taken by step 42 and
+            # the next window, which starts there, had another 24 for the 24
+            # steps from 43 on (48 a day's worth every 42 steps).
+            H, KEEP = 48, 42
+            function window(offset, levels, carry; ship::Bool)
+                fuel = FuelConfig("Gas", 1.0, 0.0, 10.0, 0.0, [ship ? 0.0 : 8760.0, 0.0],
+                                  [2e4, 2e4], [0.0, 0.0], 0.0, [0.0, 0.0], 0.0, 0.0)
+                routes = ship ? [TransportRoute("r", 1, 2, 100.0,
+                                    Dict("Gas" => FuelRouteParams(24.0, 0.0, 0.0)))] : TransportRoute[]
+                inp = PrimaryEnergyInput(2025, 2025, 2, H, [fuel],
+                    Dict{String, FuelInfrastructureConfig}(), NonElectricDemandConfig[], routes,
+                    Dict{Int, Tuple{String, Float64, Float64, Float64}}(), 24, H, 0.05,
+                    1000.0, "economic_dispatch", Dict{String, Any}(), Dict("Gas" => levels),
+                    Dict{Int, Vector{Float64}}(), 300.0, 1, offset, nothing, carry)
+                m = ESFEX.solver_model(create_optimizer(solver_name = "highs"))
+                ESFEX.set_silent(m)
+                vars, temporal, prices = ESFEX.create_primary_energy_model(m, inp)
+                terms = ESFEX.get_primary_energy_objective_terms(vars, inp, temporal, prices)
+                moved = ship ? vars.fuel_transport_step["Gas"][1] : vars.fuel_storage_in_hourly["Gas"][1, :]
+                ESFEX.@objective(m, Min, sum(values(terms)) - 10.0 * sum(moved[1:KEEP]))
+                optimize!(m)
+                @test string(termination_status(m)) == "OPTIMAL"
+                return (; m, vars, inp, temporal, prices, terms, moved = value.(moved)[1:KEEP],
+                        levels = ESFEX.final_storage_levels(vars, KEEP)["Gas"],
+                        carry = period_quota_carry(m, vars, inp, temporal, KEEP))
+            end
+            for ship in (false, true)
+                kind = ship ? "transport" : "supply"
+                levels, carry, moved = ship ? [1e4, 0.0] : [0.0, 0.0], nothing, Float64[]
+                carries = []
+                for w in 1:4
+                    r = window((w - 1) * KEEP, levels, carry; ship)
+                    append!(moved, r.moved)
+                    levels, carry = r.levels, isempty(r.carry) ? nothing : r.carry
+                    push!(carries, carry)
+                    if w == 1
+                        # The second day's 24 are all taken in its 18 kept steps
+                        @test sum(r.moved[25:42]) ≈ 24.0 atol = 1e-6
+                        @test r.carry[kind]["Gas"][1] ≈ -6.0 atol = 1e-6
+                        if !ship
+                            # Bought and stored: no fuel was used, so none is charged
+                            cs = ESFEX.committed_steps(nothing, H, KEEP; pe_vars = r.vars, pe_temporal = r.temporal)
+                            @test ESFEX.committed_value(cs, r.terms[:pe_supply_cost]) ≈ 0.0 atol = 1e-6
+                            sol = ESFEX.extract_primary_energy_solution(r.m, r.vars, r.inp, r.temporal;
+                                adjusted_prices = r.prices, keep = KEEP)
+                            @test sol.total_fuel_cost ≈ 48.0 atol = 1e-6
+                            steps = ESFEX.extract_hourly_results(r.vars, r.inp, r.temporal)["step_series"]
+                            @test sum(steps["total_fuel_supply"]["Gas"][1:KEEP]) ≈ 48.0 atol = 1e-6
+                        end
+                    end
+                end
+                # 4 windows keep 168 steps: 7 days of 24, none with more
+                @test length(moved) == 168
+                @test [sum(moved[d*24+1:(d+1)*24]) for d in 0:6] ≈ fill(24.0, 7) atol = 1e-6
+                # The last window's kept steps end with a day: nothing to carry
+                @test carries[4] === nothing
+            end
         end
 
         @testset "primary energy: each fuel only at the nodes it reaches" begin

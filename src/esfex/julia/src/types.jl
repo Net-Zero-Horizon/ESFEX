@@ -2210,6 +2210,11 @@ Complete input for the Primary Energy optimization model.
     shipped in an earlier window that is still in transit at this window's
     start: fuel => [node, step], arriving at the destination tank in that
     step (net of transport losses; `in_transit_arrivals` builds it)
+- `period_quota_carry::Union{Nothing, Dict{String, Dict{String, Vector{Float64}}}}`:
+    quota of the primary period in progress at this window's start, left by
+    the window before it: "supply" => fuel => [node], "transport" => fuel =>
+    [route] (`period_quota_carry` builds it); added to the first period's
+    supply limit and route capacity when the window starts inside a period
 """
 struct PrimaryEnergyInput
     year::Int
@@ -2239,7 +2244,13 @@ struct PrimaryEnergyInput
     year_hour_offset::Int
     # Fuel still in transit from earlier windows: fuel => [node, step] arrivals
     scheduled_arrivals::Union{Nothing, Dict{String, Matrix{Float64}}}
+    # Quota of the period in progress left by the window before this one:
+    # "supply" => fuel => [node], "transport" => fuel => [route]
+    period_quota_carry::Union{Nothing, Dict{String, Dict{String, Vector{Float64}}}}
 end
+
+# Without a carried quota: the window's first period has its own quota only.
+PrimaryEnergyInput(args::Vararg{Any, 21}) = PrimaryEnergyInput(args..., nothing)
 
 # Without scheduled arrivals: no fuel in transit at the window's start.
 PrimaryEnergyInput(args::Vararg{Any, 20}) = PrimaryEnergyInput(args..., nothing)

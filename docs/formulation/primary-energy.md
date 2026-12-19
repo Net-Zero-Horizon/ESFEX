@@ -39,6 +39,17 @@ The `TemporalMapping` struct stores:
 - `hours_in_primary_period`: Lists all hours belonging to each primary period
 - `num_primary_periods` / `num_investment_periods`: Period counts
 
+The primary periods of a dispatch window are those of the calendar: they count from the start of the year, not from the window's first step. A rolling-horizon window that starts inside a period (48 h windows that keep 42 h with 24 h periods: the second window starts at hour 42) has the rest of that period as its first one, and its last period ends with the window:
+
+```
+Hours of the year:  0 ............ 24 ............ 48 ............ 72 ............ 96
+Calendar periods:   [--- day 1 ---] [--- day 2 ---] [--- day 3 ---] [--- day 4 ---]
+Window 1 (0-48):    [--- p1 ------] [--- p2 ------]
+Window 2 (42-90):                          [ p1 ] [--- p2 ------] [--- p3 --]
+```
+
+A representative day of the master is one period of its own.
+
 Fuel is stored in one tank per fuel and node, balanced every time step; there is no separate periodic storage. The periods only carry the supply limits and the shipment decisions, which are spread over the period's steps.
 
 ## Decision Variables
@@ -82,6 +93,16 @@ where \(X^{supply}_{f,n,p}\) is an excess-supply slack penalized at `penalties.l
 
 with \(S^{year}_{f,n}\) = `max_availability[n]` (units/year), \(|p|\) the hours in period \(p\) (its steps × the step length, so 2 h steps get the same limit as 1 h steps) and \(H_{year}\) the hours of the year (always 8760, leap years included). Proration uses the full year, so in rolling-horizon dispatch each window can only use its share of the annual availability. There are no seasonal supply profiles. Constraint `pp_max_supply_{fuel}_{n}_{p}`.
 
+**A period shared by two windows.** A period's supply may be taken in any of its steps (PE-4a), so a window may buy in its committed steps the quota of the period's later ones. When the next window starts inside that period, its first period gets what is left of it:
+
+\[
+\bar{S}_{f,n,1} = \max\left(0,\; S^{year}_{f,n} \cdot \frac{|p_1|}{H_{year}} + Q^{carry}_{f,n}\right),
+\qquad
+Q^{carry}_{f,n} = \bar{S}^{kept}_{f,n} - \sum_{t \in p^\ast,\, t \le K} s^{in}_{f,n,t}
+\]
+
+where \(p^\ast\) is the previous window's period that holds its last committed step \(K\), \(\bar{S}^{kept}_{f,n}\) is that period's limit prorated to its committed steps (plus the quota that window itself received, if \(p^\ast\) was its first period) and the sum is what it bought in them. \(Q^{carry}\) is negative when the committed steps used the quota of the later ones. Over the calendar period the two windows so buy no more than its limit. Each window used to count its periods from its own first step, with a whole limit for each: the 48 h / 42 h windows above took the second day's supply by hour 42 and a new day's supply from hour 42 on. The route capacity of PE-2 is carried the same way. Nothing is carried when the committed steps end with a period (the defaults: 48 h windows, 24 h overlap, 24 h periods).
+
 #### Source Disruption
 
 A source can be configured with a disruption window — an hour range
@@ -115,7 +136,7 @@ T_{f,r,p} \leq \left(\bar{T}^{base}_{f,r} + C^{cumul}_{f,r} + I^{trans}_{f,r}\ri
 \tag{PE-2}
 \]
 
-where \(\bar{T}^{base}_{f,r}\) is the base daily capacity, \(C^{cumul}_{f,r}\) is the capacity the master built and that is in service in the year (a constant in the dispatch), \(I^{trans}_{f,r}\) is the master's own build variable (only in the master's day model; 0 in the dispatch), and \(\Delta_p^{days}\) is the number of days in primary period \(p\) (its steps times the step length). Constraint `pp_transport_cap_{fuel}_r{r}_{p}`. A `fuel_route` [scheduled interruption](../user-guide/scheduled-interruptions.md) multiplies the right-hand side by the mean availability of the period's steps (shipments are decided per period).
+where \(\bar{T}^{base}_{f,r}\) is the base daily capacity, \(C^{cumul}_{f,r}\) is the capacity the master built and that is in service in the year (a constant in the dispatch), \(I^{trans}_{f,r}\) is the master's own build variable (only in the master's day model; 0 in the dispatch), and \(\Delta_p^{days}\) is the number of days in primary period \(p\) (its steps times the step length). Constraint `pp_transport_cap_{fuel}_r{r}_{p}`. A `fuel_route` [scheduled interruption](../user-guide/scheduled-interruptions.md) multiplies the right-hand side by the mean availability of the period's steps (shipments are decided per period). In a window that starts inside a period, the first period's capacity is what the previous window left of it, as for the supply limit (PE-1).
 
 ### Transport Losses
 
@@ -176,7 +197,7 @@ The local supply of a period is delivered into the tank over its steps, freely w
 
 (`link_supply_storage_in_{fuel}_{n}_{p}`). Fuel drawn in a step is the fuel burnt and consumed in that step; what the tank cannot give is the shortfall (PE-5e).
 
-The tank starts from the configured initial level or, in rolling-horizon dispatch after the first window, from the level the previous window left at its last committed step (the fuel then still in transit arrives as scheduled, PE-3b):
+The tank starts from the configured initial level or, in rolling-horizon dispatch after the first window, from the level the previous window left at its last committed step (the fuel then still in transit arrives as scheduled, PE-3b, and the supply period then in progress keeps the quota it has left, PE-1):
 
 \[
 V^{hr}_{f,n,1} = V^{init}_{f,n} \cdot \bar{V}_{f,n}

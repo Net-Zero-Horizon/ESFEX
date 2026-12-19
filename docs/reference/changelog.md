@@ -19,6 +19,33 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
 
 ### Fixed
 
+- **A rolling-horizon window that starts inside a fuel supply period no
+  longer gets a new quota for it.** The supply limit of a fuel source and
+  the capacity of a transport route are set per primary-energy period
+  (`primary_energy_resolution`, 24 h by default), and a period's quantity
+  may be taken in any of its steps. Each dispatch window counted its periods
+  from its own first step, with a whole quota for each. With windows whose
+  kept steps are not a multiple of the period (48 h windows with 6 h of
+  overlap keep 42 h), a window could take its second day's quota within the
+  kept steps and the next window, which starts at hour 42, had another whole
+  day's quota from there on: 48 h of supply every 42 h. The year's results
+  also counted the kept share of each period's total (18/24 of that second
+  day) instead of what was bought in the kept steps, so the tanks held fuel
+  that was neither reported nor charged. The periods are now those of the
+  calendar, a window that starts inside one receives the supply and route
+  quota the previous window left of it (`period_quota_carry`, passed between
+  windows like the tank levels and the fuel in transit), and purchases,
+  shipments and their costs are those of the kept steps. Windows whose kept
+  steps are whole periods (the defaults: 48 h windows, 24 h overlap, 24 h
+  periods) have the same periods and limits as before. In a test with 48 h
+  windows keeping 42 h, a source and a route of 24 a day, each pushed to
+  deliver as much as it can, deliver 24 in each calendar day. In a 320 h
+  dispatch of a 136-bus system with those windows, the fuel reported as
+  bought differed from the fuel burnt, used and left in the tanks by up to
+  5,342 t (diesel, 16,140 t burnt); the two now match for every fuel, and
+  the run with N-1 security costs 2.05 M$ more than the one without it
+  (it came out 1.98 M$ cheaper).
+
 - **`esfex add-solver` and `remove-solver` no longer end with a
   segmentation fault when Julia runs several threads.** They ran `Pkg.add`
   and `Pkg.rm` inside juliacall's Julia, which runs `JULIA_NUM_THREADS`
