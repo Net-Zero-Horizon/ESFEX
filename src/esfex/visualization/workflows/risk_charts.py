@@ -245,7 +245,8 @@ class HazardScreeningChart(_BaseRiskChart):
 
         Parameters
         ----------
-        hazard_levels : {category: [value_per_node]}
+        hazard_levels : {category: [value_per_node]}; NaN where a node has
+            no data, drawn as an empty cell marked with a dash.
         colorbar_label : label for colorbar; auto-detected if empty.
         normalize_columns : if True, each column is scaled to [0, 1]
             independently (useful when columns have different units).
@@ -258,7 +259,8 @@ class HazardScreeningChart(_BaseRiskChart):
 
         ax = self.fig.add_subplot(111)
         categories = list(hazard_levels.keys())
-        raw = np.array([hazard_levels[cat] for cat in categories]).T  # (nodes, cats)
+        raw = np.array([hazard_levels[cat] for cat in categories], dtype=float).T  # (nodes, cats)
+        known = ~np.isnan(raw)
 
         if raw.size == 0:
             self.draw()
@@ -266,21 +268,21 @@ class HazardScreeningChart(_BaseRiskChart):
 
         # Build display matrix (may be normalised)
         if normalize_columns:
-            display = np.zeros_like(raw, dtype=float)
+            display = np.where(known, 0.0, np.nan)
             for j in range(raw.shape[1]):
-                col_max = float(np.nanmax(raw[:, j]))
+                col_max = float(raw[known[:, j], j].max()) if known[:, j].any() else 0.0
                 if col_max > 0:
                     display[:, j] = raw[:, j] / col_max
                 # else stays 0
             vmin, vmax = 0.0, 1.0
             is_screening = False
         else:
-            display = raw.astype(float)
+            display = raw
             vmin = 0.0
-            vmax = float(np.nanmax(display))
+            vmax = float(raw[known].max()) if known.any() else 0.0
             if vmax <= 0:
                 vmax = 1.0
-            is_screening = vmax <= 4.0 and np.allclose(raw, raw.astype(int))
+            is_screening = vmax <= 4.0 and np.allclose(raw[known], raw[known].astype(int))
             if is_screening:
                 vmax = 4.0
 
@@ -317,7 +319,7 @@ class HazardScreeningChart(_BaseRiskChart):
                 disp_val = display[i, j]
                 txt_color = "white" if disp_val > vmax * 0.55 else "black"
                 ax.text(
-                    j, i, fmt.format(raw[i, j]),
+                    j, i, fmt.format(raw[i, j]) if known[i, j] else "–",
                     ha="center", va="center", fontsize=_FONT_TICK, color=txt_color,
                     fontweight="bold",
                 )

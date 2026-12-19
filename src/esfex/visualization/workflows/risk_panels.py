@@ -127,6 +127,18 @@ _HAZARD_TYPES = [
 _RETURN_PERIODS = [50, 100, 250, 475, 500, 1000, 2500]
 
 
+def _warn_hazards_without_data(parent, failed: dict[str, str]) -> None:
+    """Tell the user which hazards no data could be fetched for, with the
+    error of each. A hazard without data is not a hazard of zero intensity."""
+    if not failed:
+        return
+    QMessageBox.warning(
+        parent, tr("risk_panels.hazards_no_data_title"),
+        tr("risk_panels.hazards_no_data_msg", hazards="\n".join(
+            f"• {hazard_label(hazard)}: {msg}" for hazard, msg in failed.items())),
+    )
+
+
 def _node_label(idx) -> str:
     return tr("risk_panels.node_n", n=idx)
 
@@ -245,14 +257,12 @@ class _ScenarioWorker(QThread):
     error = Signal(str)
 
     def __init__(self, generator, risk_profiles, generator_map,
-                 battery_map, n_scenarios, method, parent=None):
+                 battery_map, parent=None):
         super().__init__(parent)
         self._generator = generator
         self._risk_profiles = risk_profiles
         self._generator_map = generator_map
         self._battery_map = battery_map
-        self._n_scenarios = n_scenarios
-        self._method = method
 
     def run(self):
         try:
@@ -260,8 +270,6 @@ class _ScenarioWorker(QThread):
                 self._risk_profiles,
                 self._generator_map,
                 self._battery_map,
-                self._n_scenarios,
-                self._method,
             )
             self.finished.emit(scenarios)
         except Exception as e:
@@ -389,11 +397,9 @@ class SiteScreeningPanel(QWidget):
             label = _hazard_unit_label(haz_type, unit)
             values = []
             for idx in range(n_nodes):
-                if hmap is None or idx not in hmap.node_intensities:
-                    values.append(0.0)
-                    continue
-                rp_ims = hmap.node_intensities[idx]
-                values.append(max(rp_ims.values()) if rp_ims else 0.0)
+                rp_ims = hmap.node_intensities.get(idx) if hmap else None
+                # No data is an empty cell, not an intensity of zero
+                values.append(max(rp_ims.values()) if rp_ims else float("nan"))
             hazard_levels[label] = values
 
         self._chart.update_chart(
@@ -572,6 +578,7 @@ class HazardDataPanel(QWidget):
         self._fetch_rps = return_periods
         self._fetch_total = len(selected)
         self._fetch_done_count = 0
+        self._fetch_failed: dict[str, str] = {}
 
         self._progress.setRange(0, self._fetch_total * 100)
         self._progress.setValue(0)
@@ -588,13 +595,16 @@ class HazardDataPanel(QWidget):
             self._btn_fetch.setEnabled(True)
             self._lbl_status.setText(tr(
                 "risk_panels.fetch_completed",
-                done=self._fetch_done_count, total=self._fetch_total,
+                done=self._fetch_done_count - len(self._fetch_failed),
+                total=self._fetch_total,
             ))
             self._sync_exceedance_combo()
             self._update_node_comparison()
+            _warn_hazards_without_data(self, self._fetch_failed)
             return
 
         hazard_type = self._fetch_queue.pop(0)
+        self._fetch_current = hazard_type
         self._lbl_status.setText(tr(
             "risk_panels.fetching_hazard", hazard=hazard_label(hazard_type),
             n=self._fetch_done_count + 1, total=self._fetch_total,
@@ -632,6 +642,7 @@ class HazardDataPanel(QWidget):
 
     def _on_batch_error(self, msg):
         self._fetch_done_count += 1
+        self._fetch_failed[self._fetch_current] = msg
         logger.warning("Hazard fetch failed (continuing batch): %s", msg)
         self._lbl_status.setText(tr("risk_panels.fetch_warning_continuing", msg=msg))
         self._fetch_next()
@@ -647,8 +658,11 @@ class HazardDataPanel(QWidget):
             self._results_table.setItem(r, 1, QTableWidgetItem(hmap.source))
             self._results_table.setItem(r, 2, QTableWidgetItem(
                 f"{hmap.intensity_measure} ({hmap.units})"))
+            # "187 / 194" when the source gave no data for some locations
+            with_data = len(hmap.node_intensities)
+            asked = len(self._state.node_coordinates)
             self._results_table.setItem(r, 3, QTableWidgetItem(
-                str(len(hmap.node_intensities))))
+                str(with_data) if with_data >= asked else f"{with_data} / {asked}"))
 
     # ------------------------------------------------------------------
     # Chart updates
@@ -730,7 +744,7 @@ class HazardDataPanel(QWidget):
             values = []
             for ni in sorted_nodes:
                 ni_data = hmap.node_intensities.get(ni, {})
-                values.append(ni_data.get(ref_rp, 0.0))
+                values.append(ni_data.get(ref_rp, float("nan")))
             hazard_levels[label] = values
 
         self._node_chart.update_chart(
@@ -1508,6 +1522,7 @@ class RiskDashboardPanel(QWidget):
                 len(missing), ", ".join(sorted(missing)),
             )
             self._autofetch_queue = sorted(missing)
+            self._autofetch_failed: dict[str, str] = {}
             self._autofetch_rps = [100, 475, 500]
             self._autofetch_done = 0
             self._autofetch_total = len(missing)
@@ -1523,10 +1538,12 @@ class RiskDashboardPanel(QWidget):
     def _autofetch_next(self):
         """Fetch next missing hazard type, then continue to assessment."""
         if not self._autofetch_queue:
+            _warn_hazards_without_data(self, self._autofetch_failed)
             self._execute_assessment()
             return
 
         hazard_type = self._autofetch_queue.pop(0)
+        self._autofetch_current = hazard_type
 
         from esfex.models.hazard_assessment import create_fetcher
         fetcher = create_fetcher(hazard_type, source="")
@@ -1555,6 +1572,7 @@ class RiskDashboardPanel(QWidget):
 
     def _on_autofetch_error(self, msg):
         self._autofetch_done += 1
+        self._autofetch_failed[self._autofetch_current] = msg
         logger.warning("Auto-fetch failed (continuing): %s", msg)
         self._autofetch_next()
 
@@ -1656,8 +1674,6 @@ class RiskDashboardPanel(QWidget):
                     profiles,
                     self._state.generator_map,
                     self._state.battery_map,
-                    n_scenarios=10,
-                    method="enumeration",
                 )
                 self._state.hazard_scenarios = auto_scenarios
                 self._state.scenarios_changed.emit()
@@ -1789,11 +1805,10 @@ class RiskDashboardPanel(QWidget):
             label = _hazard_unit_label(hmap.hazard_type, unit)
             values = []
             for sn in sorted_sys_nodes:
-                max_im = 0.0
-                for ci in sys_node_coords[sn]:
-                    ni_data = hmap.node_intensities.get(ci, {})
-                    max_im = max(max_im, ni_data.get(ref_rp, 0.0))
-                values.append(max_im)
+                ims = [hmap.node_intensities[ci][ref_rp]
+                       for ci in sys_node_coords[sn]
+                       if ref_rp in hmap.node_intensities.get(ci, {})]
+                values.append(max(ims) if ims else float("nan"))
             hazard_levels[label] = values
 
         self._im_heatmap.update_chart(
@@ -2183,20 +2198,6 @@ class ScenarioTreePanel(QWidget):
         # ── Top controls ──
         controls = QHBoxLayout()
 
-        controls.addWidget(QLabel(tr("risk_panels.sampling_label")))
-        self._combo_method = QComboBox()
-        # Item data = ScenarioGenerator method
-        self._combo_method.addItem(tr("risk_panels.sampling_importance"), "importance")
-        self._combo_method.addItem("LHS", "lhs")
-        self._combo_method.addItem(tr("risk_panels.sampling_enumeration"), "enumeration")
-        controls.addWidget(self._combo_method)
-
-        controls.addWidget(QLabel(tr("risk_panels.n_scenarios_label")))
-        self._spin_n = QSpinBox()
-        self._spin_n.setRange(3, 50)
-        self._spin_n.setValue(10)
-        controls.addWidget(self._spin_n)
-
         controls.addWidget(QLabel(tr("risk_panels.max_total_label")))
         self._spin_max = QSpinBox()
         self._spin_max.setRange(5, 100)
@@ -2287,8 +2288,6 @@ class ScenarioTreePanel(QWidget):
                                 tr("risk_panels.no_risk_profiles_msg"))
             return
 
-        method = self._combo_method.currentData() or "importance"
-
         # Use real generator/battery maps from system extraction
         generator_map = self._state.generator_map
         battery_map = self._state.battery_map
@@ -2307,7 +2306,6 @@ class ScenarioTreePanel(QWidget):
         self._worker = _ScenarioWorker(
             gen, self._state.risk_profiles,
             generator_map, battery_map,
-            self._spin_n.value(), method,
         )
         self._worker.finished.connect(self._on_scenarios_done)
         self._worker.error.connect(self._on_scenario_error)

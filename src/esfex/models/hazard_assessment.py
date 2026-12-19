@@ -41,6 +41,9 @@ logger = logging.getLogger(__name__)
 
 # Default local cache for downloaded hazard data
 _DEFAULT_CACHE_DIR = Path.home() / ".cache" / "esfex" / "hazards"
+# Part of every cache file name. Files without it were written when a query
+# that failed was stored as an intensity of zero, so they are not read.
+_CACHE_VERSION = "v2"
 
 # Time a completely damaged element stays out of service
 COMPLETE_DAMAGE_RECOVERY_HOURS = 8760
@@ -273,21 +276,21 @@ def evaluate_risk_criteria(
 # =============================================================================
 
 
+class HazardDataError(RuntimeError):
+    """A hazard source gave data for none of the locations asked."""
+
+
 def _api_get_json(url: str, timeout: int = 15) -> Any:
-    """GET a JSON API endpoint.  Returns parsed data or empty list on failure."""
-    import urllib.error
+    """GET a JSON API endpoint. A request that fails raises: the caller
+    decides what a missing answer means, it is never an empty answer."""
     import urllib.request
 
-    try:
-        req = urllib.request.Request(url, headers={
-            "User-Agent": "esfex/1.0",
-            "Accept": "application/json",
-        })
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return json.loads(resp.read().decode())
-    except Exception as exc:
-        logger.debug("API query failed (%s): %s", url[:80], exc)
-        return []
+    req = urllib.request.Request(url, headers={
+        "User-Agent": "esfex/1.0",
+        "Accept": "application/json",
+    })
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode())
 
 
 def _fit_gumbel_return_periods(
@@ -348,7 +351,7 @@ class HazardFetcher:
         h = hashlib.md5(key.encode()).hexdigest()[:12]
         d = self.cache_dir / self.hazard_type
         d.mkdir(parents=True, exist_ok=True)
-        return d / f"{self.source_name}_{h}.json"
+        return d / f"{self.source_name}_{_CACHE_VERSION}_{h}.json"
 
     def _load_cache(self, key: str) -> dict | None:
         p = self._cache_path(key)
@@ -365,6 +368,59 @@ class HazardFetcher:
             p.write_text(json.dumps(data, default=str))
         except Exception as exc:
             logger.debug("Cache write failed for %s: %s", key, exc)
+
+    def _per_location(
+        self,
+        node_coordinates: list[tuple[float, float]],
+        cache_key: Callable[[float, float], str],
+        query: Callable[[float, float], dict[int, float]],
+        on_progress: Callable[[int, str], None] | None,
+        label: str,
+    ) -> tuple[dict[int, dict[int, float]], dict[int, str]]:
+        """Intensities of every location, from the cache or from ``query``.
+
+        A query that fails is not data: its location is left out of the
+        result and nothing is cached for it, so the next fetch asks again.
+
+        Returns ``(node_intensities, failed)``, the second one with the
+        error of each location left out. Raises
+        :class:`HazardDataError` when no location has data.
+        """
+        intensities: dict[int, dict[int, float]] = {}
+        failed: dict[int, str] = {}
+        total = len(node_coordinates)
+        for idx, (lat, lon) in enumerate(node_coordinates):
+            key = cache_key(lat, lon)
+            cached = self._load_cache(key)
+            if cached is not None:
+                intensities[idx] = {int(k): v for k, v in cached.items()}
+            else:
+                try:
+                    values = query(lat, lon)
+                except Exception as exc:
+                    failed[idx] = f"{type(exc).__name__}: {exc}"
+                else:
+                    intensities[idx] = values
+                    self._save_cache(key, {str(k): v for k, v in values.items()})
+            if on_progress:
+                on_progress(int(100 * (idx + 1) / total), f"{label} node {idx + 1}/{total}")
+
+        self._report_failed(failed, intensities)
+        return intensities, failed
+
+    def _report_failed(self, failed: dict[int, str], intensities: dict) -> None:
+        """Warn about the locations a source gave no data for; raise
+        :class:`HazardDataError` when it gave data for none."""
+        if not failed:
+            return
+        message = (
+            f"{self.hazard_type} ({self._active_source}): no data for "
+            f"{len(failed)} of {len(failed) + len(intensities)} locations "
+            f"({next(iter(failed.values()))})"
+        )
+        if not intensities:
+            raise HazardDataError(message)
+        logger.warning(message)
 
     def fetch(
         self,
@@ -462,7 +518,10 @@ class ScreeningFetcher(HazardFetcher):
         using documented IM thresholds.
 
         Also stores the raw IM values in ``metadata["raw_im"]`` for
-        downstream use by the composite risk assessment.
+        downstream use by the composite risk assessment. A hazard whose
+        source gave no data for a node has no level there, and a hazard
+        whose fetch failed is listed with its error in
+        ``metadata["no_data"]``.
         """
         total = len(node_coordinates)
         if total == 0:
@@ -485,6 +544,7 @@ class ScreeningFetcher(HazardFetcher):
         ]
         hazard_im_maps: dict[str, HazardIntensityMap] = {}
         sources_used: list[str] = []
+        no_data: dict[str, str] = {}
 
         for i, haz_type in enumerate(fetcher_types):
             if on_progress:
@@ -498,6 +558,7 @@ class ScreeningFetcher(HazardFetcher):
                 sources_used.append(f"{haz_type}: {haz_map.source}")
             except Exception as exc:
                 logger.warning("Screening fetch failed for %s: %s", haz_type, exc)
+                no_data[haz_type] = str(exc)
 
         if on_progress:
             on_progress(90, "Classifying hazard levels from IMs...")
@@ -513,9 +574,7 @@ class ScreeningFetcher(HazardFetcher):
             for haz_type in fetcher_types:
                 haz_map = hazard_im_maps.get(haz_type)
                 if haz_map is None or idx not in haz_map.node_intensities:
-                    levels[keys[haz_type]] = 4.0  # No data = Very Low
-                    raw_ims[haz_type] = 0.0
-                    continue
+                    continue  # no data is not a level: the hazard is left out
 
                 # Get maximum IM across return periods
                 rp_ims = haz_map.node_intensities[idx]
@@ -554,6 +613,7 @@ class ScreeningFetcher(HazardFetcher):
                 "raw_im": raw_im_data,
                 "thresholds": dict(self._IM_THRESHOLDS),
                 "hazard_maps": hazard_im_maps,
+                "no_data": no_data,
             },
         )
 
@@ -618,64 +678,12 @@ class SeismicFetcher(HazardFetcher):
         when USGS returns fewer than 3 events, as USGS has limited
         coverage of Caribbean and other non-CONUS regions.
         """
-        import urllib.request
-        import urllib.error
-
-        node_intensities: dict[int, dict[int, float]] = {}
-        total = len(node_coordinates)
-
-        for idx, (lat, lon) in enumerate(node_coordinates):
-            cache_key = f"usgs_v2_pga_{lat:.3f}_{lon:.3f}"
-            cached = self._load_cache(cache_key)
-
-            if cached is not None:
-                node_intensities[idx] = {int(k): v for k, v in cached.items()}
-            else:
-                events: list[tuple[float, float, float]] = []
-                try:
-                    # Wider search: 500km, M4+, up to 100 events
-                    url = (
-                        f"https://earthquake.usgs.gov/fdsnws/event/1/query?"
-                        f"format=geojson&latitude={lat}&longitude={lon}"
-                        f"&maxradiuskm=500&orderby=magnitude&limit=100"
-                        f"&minmagnitude=4.0"
-                    )
-                    req = urllib.request.Request(url, headers={"Accept": "application/json"})
-                    with urllib.request.urlopen(req, timeout=20) as resp:
-                        data = json.loads(resp.read().decode())
-
-                    for f in data.get("features", []):
-                        mag = f["properties"].get("mag")
-                        coords = f["geometry"]["coordinates"]
-                        if mag:
-                            events.append((coords[1], coords[0], float(mag)))
-
-                except Exception as exc:
-                    logger.warning("USGS query failed for node %d: %s", idx, exc)
-
-                # ISC fallback when USGS catalog is sparse (common for
-                # Caribbean, Central America, and other non-CONUS regions)
-                if len(events) < 3:
-                    isc_events = self._query_isc_catalog(lat, lon)
-                    if isc_events:
-                        # Merge, deduplicating by proximity
-                        for elat, elon, emag in isc_events:
-                            is_dup = any(
-                                _haversine(elat, elon, e[0], e[1]) < 20
-                                and abs(emag - e[2]) < 0.3
-                                for e in events
-                            )
-                            if not is_dup:
-                                events.append((elat, elon, emag))
-
-                intensities = self._estimate_pga(events, lat, lon, return_periods)
-
-                node_intensities[idx] = intensities
-                self._save_cache(cache_key, {str(k): v for k, v in intensities.items()})
-
-            if on_progress:
-                on_progress(int(100 * (idx + 1) / total), f"Seismic node {idx + 1}/{total}")
-
+        node_intensities, failed = self._per_location(
+            node_coordinates,
+            lambda lat, lon: f"usgs_v2_pga_{lat:.3f}_{lon:.3f}",
+            lambda lat, lon: self._query_usgs(lat, lon, return_periods),
+            on_progress, "Seismic",
+        )
         return HazardIntensityMap(
             hazard_type="earthquake",
             source=self._active_source,
@@ -683,7 +691,55 @@ class SeismicFetcher(HazardFetcher):
             units="g",
             return_periods=return_periods,
             node_intensities=node_intensities,
+            metadata={"failed_nodes": sorted(failed)},
         )
+
+    def _query_usgs(self, lat, lon, return_periods):
+        """PGA of one location from the USGS catalog, completed with the ISC
+        one when USGS has fewer than three events. Raises when neither
+        catalog answers."""
+        import urllib.request
+
+        events: list[tuple[float, float, float]] = []
+        usgs_error: Exception | None = None
+        try:
+            # Wider search: 500km, M4+, up to 100 events
+            url = (
+                f"https://earthquake.usgs.gov/fdsnws/event/1/query?"
+                f"format=geojson&latitude={lat}&longitude={lon}"
+                f"&maxradiuskm=500&orderby=magnitude&limit=100"
+                f"&minmagnitude=4.0"
+            )
+            req = urllib.request.Request(url, headers={"Accept": "application/json"})
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                data = json.loads(resp.read().decode())
+
+            for f in data.get("features", []):
+                mag = f["properties"].get("mag")
+                coords = f["geometry"]["coordinates"]
+                if mag:
+                    events.append((coords[1], coords[0], float(mag)))
+        except Exception as exc:
+            usgs_error = exc
+            events = []
+
+        # ISC fallback when USGS catalog is sparse (common for
+        # Caribbean, Central America, and other non-CONUS regions)
+        if len(events) < 3:
+            isc_events = self._query_isc_catalog(lat, lon)
+            if isc_events is None and usgs_error is not None:
+                raise usgs_error
+            # Merge, deduplicating by proximity
+            for elat, elon, emag in isc_events or []:
+                is_dup = any(
+                    _haversine(elat, elon, e[0], e[1]) < 20
+                    and abs(emag - e[2]) < 0.3
+                    for e in events
+                )
+                if not is_dup:
+                    events.append((elat, elon, emag))
+
+        return self._estimate_pga(events, lat, lon, return_periods)
 
     @staticmethod
     def _query_isc_catalog(
@@ -691,8 +747,9 @@ class SeismicFetcher(HazardFetcher):
         max_radius_deg: float = 5.0,
         min_mag: float = 4.0,
         limit: int = 50,
-    ) -> list[tuple[float, float, float]]:
-        """Query ISC reviewed catalog — more complete for non-CONUS regions."""
+    ) -> list[tuple[float, float, float]] | None:
+        """Query ISC reviewed catalog — more complete for non-CONUS regions.
+        ``None`` when the catalog does not answer."""
         import urllib.request
         try:
             url = (
@@ -721,60 +778,18 @@ class SeismicFetcher(HazardFetcher):
             logger.info("ISC catalog: %d events near (%.1f, %.1f)", len(events), lat, lon)
             return events
         except Exception as exc:
-            logger.warning("ISC query failed for (%.1f, %.1f): %s", lat, lon, exc)
-            return []
+            logger.debug("ISC query failed for (%.1f, %.1f): %s", lat, lon, exc)
+            return None
 
     # ── ISC FDSN source ──────────────────────────────────────────────
 
     def _fetch_isc(self, node_coordinates, return_periods, on_progress):
-        import urllib.request
-
-        node_intensities: dict[int, dict[int, float]] = {}
-        total = len(node_coordinates)
-
-        for idx, (lat, lon) in enumerate(node_coordinates):
-            cache_key = f"isc_pga_{lat:.3f}_{lon:.3f}"
-            cached = self._load_cache(cache_key)
-
-            if cached is not None:
-                node_intensities[idx] = {int(k): v for k, v in cached.items()}
-            else:
-                try:
-                    url = (
-                        f"http://www.isc.ac.uk/fdsnws/event/1/query?"
-                        f"starttime=1900-01-01&lat={lat}&lon={lon}"
-                        f"&maxradius=2&minmag=5&format=text&limit=20"
-                    )
-                    req = urllib.request.Request(url)
-                    with urllib.request.urlopen(req, timeout=25) as resp:
-                        text = resp.read().decode("utf-8", errors="replace")
-
-                    events: list[tuple[float, float, float]] = []
-                    for line in text.strip().split("\n"):
-                        if line.startswith("#") or line.startswith("EventID"):
-                            continue
-                        parts = line.split("|")
-                        if len(parts) >= 11:
-                            try:
-                                elat = float(parts[2])
-                                elon = float(parts[3])
-                                mag = float(parts[10])  # Magnitude is field 10
-                                events.append((elat, elon, mag))
-                            except (ValueError, IndexError):
-                                continue
-
-                    intensities = self._estimate_pga(events, lat, lon, return_periods)
-
-                except Exception as exc:
-                    logger.warning("ISC query failed for node %d: %s", idx, exc)
-                    intensities = {rp: 0.0 for rp in return_periods}
-
-                node_intensities[idx] = intensities
-                self._save_cache(cache_key, {str(k): v for k, v in intensities.items()})
-
-            if on_progress:
-                on_progress(int(100 * (idx + 1) / total), f"Seismic node {idx + 1}/{total}")
-
+        node_intensities, failed = self._per_location(
+            node_coordinates,
+            lambda lat, lon: f"isc_pga_{lat:.3f}_{lon:.3f}",
+            lambda lat, lon: self._query_isc(lat, lon, return_periods),
+            on_progress, "Seismic",
+        )
         return HazardIntensityMap(
             hazard_type="earthquake",
             source=self._active_source,
@@ -782,7 +797,36 @@ class SeismicFetcher(HazardFetcher):
             units="g",
             return_periods=return_periods,
             node_intensities=node_intensities,
+            metadata={"failed_nodes": sorted(failed)},
         )
+
+    def _query_isc(self, lat, lon, return_periods):
+        import urllib.request
+
+        url = (
+            f"http://www.isc.ac.uk/fdsnws/event/1/query?"
+            f"starttime=1900-01-01&lat={lat}&lon={lon}"
+            f"&maxradius=2&minmag=5&format=text&limit=20"
+        )
+        req = urllib.request.Request(url)
+        with urllib.request.urlopen(req, timeout=25) as resp:
+            text = resp.read().decode("utf-8", errors="replace")
+
+        events: list[tuple[float, float, float]] = []
+        for line in text.strip().split("\n"):
+            if line.startswith("#") or line.startswith("EventID"):
+                continue
+            parts = line.split("|")
+            if len(parts) >= 11:
+                try:
+                    elat = float(parts[2])
+                    elon = float(parts[3])
+                    mag = float(parts[10])  # Magnitude is field 10
+                    events.append((elat, elon, mag))
+                except (ValueError, IndexError):
+                    continue
+
+        return self._estimate_pga(events, lat, lon, return_periods)
 
 
 class CycloneFetcher(HazardFetcher):
@@ -838,8 +882,6 @@ class CycloneFetcher(HazardFetcher):
     # ── IBTrACS CSV (full basin) ─────────────────────────────────────
 
     def _fetch_ibtracs_csv(self, node_coordinates, return_periods, on_progress):
-        import urllib.request
-
         mean_lat = float(np.mean([c[0] for c in node_coordinates]))
         mean_lon = float(np.mean([c[1] for c in node_coordinates]))
         basin = _determine_tc_basin(mean_lat, mean_lon)
@@ -850,20 +892,19 @@ class CycloneFetcher(HazardFetcher):
             tracks = cached
         else:
             tracks = self._download_ibtracs_basin(basin, on_progress)
-            if tracks:
-                self._save_cache(cache_key, tracks)
+            self._save_cache(cache_key, tracks)
 
         node_intensities: dict[int, dict[int, float]] = {}
         total = len(node_coordinates)
         for idx, (lat, lon) in enumerate(node_coordinates):
             max_winds: list[float] = []
-            for track in (tracks or []):
+            for track in tracks:
                 for pt in track.get("points", []):
                     w = pt.get("wind_kts", 0)
                     if w > 0 and _haversine(lat, lon, pt["lat"], pt["lon"]) < 200:
                         max_winds.append(w * 0.5144)
                         break
-            node_intensities[idx] = self._winds_to_rp(max_winds, return_periods, max(len(tracks or []), 1))
+            node_intensities[idx] = self._winds_to_rp(max_winds, return_periods, len(tracks))
             if on_progress:
                 on_progress(int(100 * (idx + 1) / total), f"Cyclone node {idx + 1}/{total}")
 
@@ -875,6 +916,7 @@ class CycloneFetcher(HazardFetcher):
         )
 
     def _download_ibtracs_basin(self, basin, on_progress):
+        """Tracks of a basin. Raises when the download fails or holds none."""
         import csv
         import urllib.request
 
@@ -885,20 +927,14 @@ class CycloneFetcher(HazardFetcher):
         )
         if on_progress:
             on_progress(5, f"Downloading IBTrACS {basin}…")
-        try:
-            req = urllib.request.Request(url)
-            with urllib.request.urlopen(req, timeout=60) as resp:
-                text = resp.read().decode("utf-8", errors="replace")
-        except Exception as exc:
-            logger.warning("IBTrACS download failed for basin %s: %s", basin, exc)
-            return []
+        req = urllib.request.Request(url)
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            text = resp.read().decode("utf-8", errors="replace")
 
         if on_progress:
             on_progress(30, "Parsing tracks…")
 
         lines = text.strip().split("\n")
-        if len(lines) < 3:
-            return []
         reader = csv.DictReader(lines[2:], fieldnames=lines[0].split(","))
         tracks_by_sid: dict[str, list[dict]] = {}
         for row in reader:
@@ -917,6 +953,9 @@ class CycloneFetcher(HazardFetcher):
             tracks_by_sid[sid].append({"lat": lat, "lon": lon, "wind_kts": wind})
 
         tracks = [{"sid": sid, "points": pts} for sid, pts in tracks_by_sid.items()]
+        if not tracks:
+            raise HazardDataError(
+                f"cyclone (ibtracs): the file of basin {basin} holds no tracks")
         if on_progress:
             on_progress(50, f"Parsed {len(tracks)} tracks")
         return tracks
@@ -924,58 +963,47 @@ class CycloneFetcher(HazardFetcher):
     # ── IBTrACS ERDDAP (per-node JSON) ──────────────────────────────
 
     def _fetch_erddap(self, node_coordinates, return_periods, on_progress):
-        node_intensities: dict[int, dict[int, float]] = {}
-        total = len(node_coordinates)
-
-        for idx, (lat, lon) in enumerate(node_coordinates):
-            cache_key = f"erddap_cyclone_{lat:.3f}_{lon:.3f}"
-            cached = self._load_cache(cache_key)
-            if cached is not None:
-                node_intensities[idx] = {int(k): v for k, v in cached.items()}
-            else:
-                max_winds: list[float] = []
-                try:
-                    # AOML ERDDAP: 4° bbox, url-encoded >= and <= operators
-                    url = (
-                        "https://erddap.aoml.noaa.gov/hdb/erddap/tabledap/"
-                        "IBTrACS_since1980_1.json?"
-                        "sid,usa_lat,usa_lon,usa_wind"
-                        f"&usa_lat%3E={lat - 2}&usa_lat%3C={lat + 2}"
-                        f"&usa_lon%3E={lon - 2}&usa_lon%3C={lon + 2}"
-                        "&usa_wind%3E0"
-                    )
-                    data = _api_get_json(url, timeout=30)
-                    table = data.get("table", {}) if isinstance(data, dict) else {}
-                    rows = table.get("rows", [])
-                    # Group by SID, take max wind per storm within 200 km
-                    storms: dict[str, float] = {}
-                    for row in rows:
-                        if len(row) < 4:
-                            continue
-                        sid, rlat, rlon, wind = row[0], row[1], row[2], row[3]
-                        if wind and rlat and rlon:
-                            try:
-                                w = float(wind)
-                                if w > 0 and _haversine(lat, lon, float(rlat), float(rlon)) < 200:
-                                    storms[sid] = max(storms.get(sid, 0), w * 0.5144)
-                            except (ValueError, TypeError):
-                                continue
-                    max_winds = list(storms.values())
-                except Exception as exc:
-                    logger.warning("ERDDAP cyclone query failed for node %d: %s", idx, exc)
-
-                intensities = self._winds_to_rp(max_winds, return_periods, max(len(max_winds), 30))
-                node_intensities[idx] = intensities
-                self._save_cache(cache_key, {str(k): v for k, v in intensities.items()})
-
-            if on_progress:
-                on_progress(int(100 * (idx + 1) / total), f"Cyclone node {idx + 1}/{total}")
-
+        node_intensities, failed = self._per_location(
+            node_coordinates,
+            lambda lat, lon: f"erddap_cyclone_{lat:.3f}_{lon:.3f}",
+            lambda lat, lon: self._query_erddap(lat, lon, return_periods),
+            on_progress, "Cyclone",
+        )
         return HazardIntensityMap(
             hazard_type="cyclone", source=self._active_source,
             intensity_measure="wind_speed", units="m/s",
             return_periods=return_periods, node_intensities=node_intensities,
+            metadata={"failed_nodes": sorted(failed)},
         )
+
+    def _query_erddap(self, lat, lon, return_periods):
+        # AOML ERDDAP: 4° bbox, url-encoded >= and <= operators
+        url = (
+            "https://erddap.aoml.noaa.gov/hdb/erddap/tabledap/"
+            "IBTrACS_since1980_1.json?"
+            "sid,usa_lat,usa_lon,usa_wind"
+            f"&usa_lat%3E={lat - 2}&usa_lat%3C={lat + 2}"
+            f"&usa_lon%3E={lon - 2}&usa_lon%3C={lon + 2}"
+            "&usa_wind%3E0"
+        )
+        data = _api_get_json(url, timeout=30)
+        table = data.get("table", {}) if isinstance(data, dict) else {}
+        rows = table.get("rows", [])
+        # Group by SID, take max wind per storm within 200 km
+        storms: dict[str, float] = {}
+        for row in rows:
+            if len(row) < 4:
+                continue
+            sid, rlat, rlon, wind = row[0], row[1], row[2], row[3]
+            if wind and rlat and rlon:
+                try:
+                    w = float(wind)
+                    if w > 0 and _haversine(lat, lon, float(rlat), float(rlon)) < 200:
+                        storms[sid] = max(storms.get(sid, 0), w * 0.5144)
+                except (ValueError, TypeError):
+                    continue
+        max_winds = list(storms.values())
+        return self._winds_to_rp(max_winds, return_periods, max(len(max_winds), 30))
 
 
 class FloodFetcher(HazardFetcher):
@@ -1041,54 +1069,36 @@ class FloodFetcher(HazardFetcher):
     # ── Recent discharge (2 years) ───────────────────────────────────
 
     def _fetch_recent(self, node_coordinates, return_periods, on_progress):
-        node_intensities: dict[int, dict[int, float]] = {}
-        total = len(node_coordinates)
-
-        for idx, (lat, lon) in enumerate(node_coordinates):
-            cache_key = f"flood_recent_{lat:.3f}_{lon:.3f}"
-            cached = self._load_cache(cache_key)
-            if cached is not None:
-                node_intensities[idx] = {int(k): v for k, v in cached.items()}
-            else:
-                intensities = self._query_open_meteo(lat, lon, return_periods, past_days=730)
-                node_intensities[idx] = intensities
-                self._save_cache(cache_key, {str(k): v for k, v in intensities.items()})
-
-            if on_progress:
-                on_progress(int(100 * (idx + 1) / total), f"Flood node {idx + 1}/{total}")
-
+        node_intensities, failed = self._per_location(
+            node_coordinates,
+            lambda lat, lon: f"flood_recent_{lat:.3f}_{lon:.3f}",
+            lambda lat, lon: self._query_open_meteo(
+                lat, lon, return_periods, past_days=730),
+            on_progress, "Flood",
+        )
         return HazardIntensityMap(
             hazard_type="flood", source=self._active_source,
             intensity_measure="depth", units="m",
             return_periods=return_periods, node_intensities=node_intensities,
+            metadata={"failed_nodes": sorted(failed)},
         )
 
     # ── Historical discharge (40 years) ──────────────────────────────
 
     def _fetch_historical(self, node_coordinates, return_periods, on_progress):
-        node_intensities: dict[int, dict[int, float]] = {}
-        total = len(node_coordinates)
-
-        for idx, (lat, lon) in enumerate(node_coordinates):
-            cache_key = f"flood_hist_{lat:.3f}_{lon:.3f}"
-            cached = self._load_cache(cache_key)
-            if cached is not None:
-                node_intensities[idx] = {int(k): v for k, v in cached.items()}
-            else:
-                intensities = self._query_open_meteo(
-                    lat, lon, return_periods,
-                    start_date="1984-01-01", end_date="2025-12-31",
-                )
-                node_intensities[idx] = intensities
-                self._save_cache(cache_key, {str(k): v for k, v in intensities.items()})
-
-            if on_progress:
-                on_progress(int(100 * (idx + 1) / total), f"Flood node {idx + 1}/{total}")
-
+        node_intensities, failed = self._per_location(
+            node_coordinates,
+            lambda lat, lon: f"flood_hist_{lat:.3f}_{lon:.3f}",
+            lambda lat, lon: self._query_open_meteo(
+                lat, lon, return_periods,
+                start_date="1984-01-01", end_date="2025-12-31"),
+            on_progress, "Flood",
+        )
         return HazardIntensityMap(
             hazard_type="flood", source=self._active_source,
             intensity_measure="depth", units="m",
             return_periods=return_periods, node_intensities=node_intensities,
+            metadata={"failed_nodes": sorted(failed)},
         )
 
     # ── Core Open-Meteo query ────────────────────────────────────────
@@ -1102,37 +1112,35 @@ class FloodFetcher(HazardFetcher):
         start_date: str | None = None,
         end_date: str | None = None,
     ) -> dict[int, float]:
-        """Query Open-Meteo Flood API and compute RP flood depths."""
-        try:
-            base = (
-                f"https://flood-api.open-meteo.com/v1/flood?"
-                f"latitude={lat}&longitude={lon}&daily=river_discharge"
-            )
-            if past_days:
-                base += f"&past_days={past_days}"
-            elif start_date and end_date:
-                base += f"&start_date={start_date}&end_date={end_date}"
+        """Query Open-Meteo Flood API and compute RP flood depths.
 
-            data = _api_get_json(base, timeout=30)
-            if not isinstance(data, dict) or "daily" not in data:
-                logger.debug("Open-Meteo flood: no data for (%.3f, %.3f)", lat, lon)
-                return {rp: 0.0 for rp in return_periods}
+        Raises when the service does not answer with a discharge series. A
+        series without values (no river in the cell) is a depth of zero.
+        """
+        base = (
+            f"https://flood-api.open-meteo.com/v1/flood?"
+            f"latitude={lat}&longitude={lon}&daily=river_discharge"
+        )
+        if past_days:
+            base += f"&past_days={past_days}"
+        elif start_date and end_date:
+            base += f"&start_date={start_date}&end_date={end_date}"
 
-            annual_max = self._parse_annual_maxima(data["daily"])
-            if not annual_max:
-                return {rp: 0.0 for rp in return_periods}
+        data = _api_get_json(base, timeout=30)
+        if not isinstance(data, dict) or "daily" not in data:
+            raise ValueError("the flood service answered without a discharge series")
 
-            q_ref = float(np.mean(annual_max))
-            rp_discharges = _fit_gumbel_return_periods(annual_max, return_periods)
-
-            return {
-                rp: round(self._discharge_to_depth(q, q_ref), 3)
-                for rp, q in rp_discharges.items()
-            }
-
-        except Exception as exc:
-            logger.warning("Open-Meteo flood query failed (%.3f, %.3f): %s", lat, lon, exc)
+        annual_max = self._parse_annual_maxima(data["daily"])
+        if not annual_max:
             return {rp: 0.0 for rp in return_periods}
+
+        q_ref = float(np.mean(annual_max))
+        rp_discharges = _fit_gumbel_return_periods(annual_max, return_periods)
+
+        return {
+            rp: round(self._discharge_to_depth(q, q_ref), 3)
+            for rp, q in rp_discharges.items()
+        }
 
 
 class TsunamiFetcher(HazardFetcher):
@@ -1182,82 +1190,51 @@ class TsunamiFetcher(HazardFetcher):
     # ── Runup observations source ────────────────────────────────────
 
     def _fetch_runups(self, node_coordinates, return_periods, on_progress):
-        node_intensities: dict[int, dict[int, float]] = {}
-        total = len(node_coordinates)
-
-        for idx, (lat, lon) in enumerate(node_coordinates):
-            cache_key = f"tsunami_runup_{lat:.3f}_{lon:.3f}"
-            cached = self._load_cache(cache_key)
-            if cached is not None:
-                node_intensities[idx] = {int(k): v for k, v in cached.items()}
-            else:
-                max_runup = 0.0
-                try:
-                    url = (
-                        f"https://www.ngdc.noaa.gov/hazel/hazard-service/api/v1/"
-                        f"tsunamis/runups?minLatitude={lat - 1}&maxLatitude={lat + 1}"
-                        f"&minLongitude={lon - 1}&maxLongitude={lon + 1}"
-                    )
-                    data = _api_get_json(url, timeout=20)
-                    items = data.get("items", data) if isinstance(data, dict) else data
-                    if isinstance(items, list):
-                        max_runup = self._extract_max_height(items, ["maxWaterHeight", "runup"])
-                except Exception as exc:
-                    logger.warning("NOAA tsunami runup query failed node %d: %s", idx, exc)
-
-                intensities = {rp: round(max_runup, 2) for rp in return_periods}
-                node_intensities[idx] = intensities
-                self._save_cache(cache_key, {str(k): v for k, v in intensities.items()})
-
-            if on_progress:
-                on_progress(int(100 * (idx + 1) / total), f"Tsunami node {idx + 1}/{total}")
-
+        node_intensities, failed = self._per_location(
+            node_coordinates,
+            lambda lat, lon: f"tsunami_runup_{lat:.3f}_{lon:.3f}",
+            lambda lat, lon: self._query_max_height(
+                "runups", ["maxWaterHeight", "runup"], lat, lon, return_periods),
+            on_progress, "Tsunami",
+        )
         return HazardIntensityMap(
             hazard_type="tsunami", source=self._active_source,
             intensity_measure="runup_height", units="m",
             return_periods=return_periods, node_intensities=node_intensities,
+            metadata={"failed_nodes": sorted(failed)},
         )
 
     # ── Events source (max water height per event) ───────────────────
 
     def _fetch_events(self, node_coordinates, return_periods, on_progress):
-        node_intensities: dict[int, dict[int, float]] = {}
-        total = len(node_coordinates)
-
-        for idx, (lat, lon) in enumerate(node_coordinates):
-            cache_key = f"tsunami_events_{lat:.3f}_{lon:.3f}"
-            cached = self._load_cache(cache_key)
-            if cached is not None:
-                node_intensities[idx] = {int(k): v for k, v in cached.items()}
-            else:
-                max_height = 0.0
-                try:
-                    url = (
-                        f"https://www.ngdc.noaa.gov/hazel/hazard-service/api/v1/"
-                        f"tsunamis/events?minLatitude={lat - 1}&maxLatitude={lat + 1}"
-                        f"&minLongitude={lon - 1}&maxLongitude={lon + 1}"
-                    )
-                    data = _api_get_json(url, timeout=20)
-                    items = data.get("items", data) if isinstance(data, dict) else data
-                    if isinstance(items, list):
-                        max_height = self._extract_max_height(
-                            items, ["maxWaterHeight", "waterHeight", "maxRunup"]
-                        )
-                except Exception as exc:
-                    logger.warning("NOAA tsunami events query failed node %d: %s", idx, exc)
-
-                intensities = {rp: round(max_height, 2) for rp in return_periods}
-                node_intensities[idx] = intensities
-                self._save_cache(cache_key, {str(k): v for k, v in intensities.items()})
-
-            if on_progress:
-                on_progress(int(100 * (idx + 1) / total), f"Tsunami node {idx + 1}/{total}")
-
+        node_intensities, failed = self._per_location(
+            node_coordinates,
+            lambda lat, lon: f"tsunami_events_{lat:.3f}_{lon:.3f}",
+            lambda lat, lon: self._query_max_height(
+                "events", ["maxWaterHeight", "waterHeight", "maxRunup"],
+                lat, lon, return_periods),
+            on_progress, "Tsunami",
+        )
         return HazardIntensityMap(
             hazard_type="tsunami", source=self._active_source,
             intensity_measure="wave_height", units="m",
             return_periods=return_periods, node_intensities=node_intensities,
+            metadata={"failed_nodes": sorted(failed)},
         )
+
+    def _query_max_height(self, records, height_fields, lat, lon, return_periods):
+        """Highest water of the NOAA records within one degree of a location."""
+        url = (
+            f"https://www.ngdc.noaa.gov/hazel/hazard-service/api/v1/"
+            f"tsunamis/{records}?minLatitude={lat - 1}&maxLatitude={lat + 1}"
+            f"&minLongitude={lon - 1}&maxLongitude={lon + 1}"
+        )
+        data = _api_get_json(url, timeout=20)
+        items = data.get("items", data) if isinstance(data, dict) else data
+        if not isinstance(items, list):
+            raise ValueError("the tsunami service answered without a list of records")
+        max_height = self._extract_max_height(items, height_fields)
+        return {rp: round(max_height, 2) for rp in return_periods}
 
 
 class WildfireFetcher(HazardFetcher):
@@ -1280,46 +1257,15 @@ class WildfireFetcher(HazardFetcher):
         **kwargs: Any,
     ) -> HazardIntensityMap:
         """Estimate wildfire risk from NASA FIRMS fire density."""
-        import urllib.request
-
         if return_periods is None:
             return_periods = [100]
 
-        node_intensities: dict[int, dict[int, float]] = {}
-        total = len(node_coordinates)
-        map_key = self.api_key or "DEMO_KEY"
-
-        for idx, (lat, lon) in enumerate(node_coordinates):
-            cache_key = f"wildfire_{lat:.3f}_{lon:.3f}"
-            cached = self._load_cache(cache_key)
-
-            if cached is not None:
-                node_intensities[idx] = {int(k): v for k, v in cached.items()}
-            else:
-                fwi = 0.0
-                try:
-                    # Query FIRMS for fire count in 50 km radius, last 10 years
-                    url = (
-                        f"https://firms.modaps.eosdis.nasa.gov/api/area/csv/"
-                        f"{map_key}/VIIRS_SNPP_NRT/{lon - 0.5},{lat - 0.5},"
-                        f"{lon + 0.5},{lat + 0.5}/10"
-                    )
-                    req = urllib.request.Request(url)
-                    with urllib.request.urlopen(req, timeout=20) as resp:
-                        lines = resp.read().decode().strip().split("\n")
-                    fire_count = max(len(lines) - 1, 0)  # subtract header
-                    # Convert fire count to approximate FWI (0-100 scale)
-                    fwi = min(fire_count / 10.0, 100.0)
-                except Exception as exc:
-                    logger.debug("FIRMS query failed for node %d: %s", idx, exc)
-
-                intensities = {rp: round(fwi, 1) for rp in return_periods}
-                node_intensities[idx] = intensities
-                self._save_cache(cache_key, {str(k): v for k, v in intensities.items()})
-
-            if on_progress:
-                on_progress(int(100 * (idx + 1) / total), f"Wildfire node {idx + 1}/{total}")
-
+        node_intensities, failed = self._per_location(
+            node_coordinates,
+            lambda lat, lon: f"wildfire_{lat:.3f}_{lon:.3f}",
+            lambda lat, lon: self._query_firms(lat, lon, return_periods),
+            on_progress, "Wildfire",
+        )
         return HazardIntensityMap(
             hazard_type="wildfire",
             source="firms",
@@ -1327,7 +1273,26 @@ class WildfireFetcher(HazardFetcher):
             units="index",
             return_periods=return_periods,
             node_intensities=node_intensities,
+            metadata={"failed_nodes": sorted(failed)},
         )
+
+    def _query_firms(self, lat, lon, return_periods):
+        import urllib.request
+
+        map_key = self.api_key or "DEMO_KEY"
+        # Query FIRMS for fire count in 50 km radius, last 10 years
+        url = (
+            f"https://firms.modaps.eosdis.nasa.gov/api/area/csv/"
+            f"{map_key}/VIIRS_SNPP_NRT/{lon - 0.5},{lat - 0.5},"
+            f"{lon + 0.5},{lat + 0.5}/10"
+        )
+        req = urllib.request.Request(url)
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            lines = resp.read().decode().strip().split("\n")
+        fire_count = max(len(lines) - 1, 0)  # subtract header
+        # Convert fire count to approximate FWI (0-100 scale)
+        fwi = min(fire_count / 10.0, 100.0)
+        return {rp: round(fwi, 1) for rp in return_periods}
 
 
 class VolcanicFetcher(HazardFetcher):
@@ -1443,6 +1408,9 @@ class VolcanicFetcher(HazardFetcher):
         volcanoes: list[tuple[float, float, int]] = []
 
         features = data.get("features", []) if isinstance(data, dict) else []
+        if not features:
+            raise HazardDataError(
+                "volcanic (gvp): the volcano catalogue came back empty")
         for feat in features:
             try:
                 coords = feat["geometry"]["coordinates"]
@@ -1515,17 +1483,18 @@ class VolcanicFetcher(HazardFetcher):
         )
         data = _api_get_json(url, timeout=20)
         items = data.get("items", data) if isinstance(data, dict) else data
+        if not isinstance(items, list):
+            raise ValueError("the eruption service answered without a list of records")
         volcanoes: list[tuple[float, float, int]] = []
 
-        if isinstance(items, list):
-            for item in items:
-                try:
-                    vlat = float(item.get("latitude", 0))
-                    vlon = float(item.get("longitude", 0))
-                    vei = int(item.get("vei", 0) or 0)
-                    volcanoes.append((vlat, vlon, vei))
-                except (TypeError, ValueError):
-                    continue
+        for item in items:
+            try:
+                vlat = float(item.get("latitude", 0))
+                vlon = float(item.get("longitude", 0))
+                vei = int(item.get("vei", 0) or 0)
+                volcanoes.append((vlat, vlon, vei))
+            except (TypeError, ValueError):
+                continue
 
         if on_progress:
             on_progress(50, f"Loaded {len(volcanoes)} eruptions from NCEI")
@@ -1583,7 +1552,10 @@ class SeaLevelFetcher(HazardFetcher):
 
     def _fetch_noaa_slr(self, node_coordinates, ssp, proj_year, on_progress):
         noaa_scenario = self._SSP_TO_NOAA.get(ssp, "Intermediate")
+        global_median = round(self._ar6_interpolate(ssp, proj_year), 3)
         node_intensities: dict[int, dict[int, float]] = {}
+        failed: dict[int, str] = {}
+        without_station: list[int] = []
         total = len(node_coordinates)
 
         for idx, (lat, lon) in enumerate(node_coordinates):
@@ -1592,82 +1564,101 @@ class SeaLevelFetcher(HazardFetcher):
             if cached is not None:
                 node_intensities[idx] = {int(k): v for k, v in cached.items()}
             else:
-                slr = self._query_noaa_slr(lat, lon, noaa_scenario, proj_year)
-                if slr is None:
-                    # Fallback to AR6 tables
-                    slr = self._ar6_interpolate(ssp, proj_year)
-                intensities = {0: round(slr, 3)}
-                node_intensities[idx] = intensities
-                self._save_cache(cache_key, {str(k): v for k, v in intensities.items()})
+                try:
+                    slr = self._query_noaa_slr(lat, lon, noaa_scenario, proj_year)
+                except Exception as exc:
+                    failed[idx] = f"{type(exc).__name__}: {exc}"
+                else:
+                    if slr is None:
+                        # NOAA has no station near: the AR6 global median
+                        # stands in, and is not cached as a NOAA answer
+                        node_intensities[idx] = {0: global_median}
+                        without_station.append(idx)
+                    else:
+                        node_intensities[idx] = {0: round(slr, 3)}
+                        self._save_cache(cache_key, {"0": round(slr, 3)})
 
             if on_progress:
                 on_progress(int(100 * (idx + 1) / total), f"SLR node {idx + 1}/{total}")
+
+        self._report_failed(failed, node_intensities)
+        if without_station:
+            logger.info(
+                "sea_level_rise (noaa_slr): NOAA has no projection near %d of "
+                "%d locations; they take the IPCC AR6 global median (%.3f m)",
+                len(without_station), total, global_median,
+            )
 
         return HazardIntensityMap(
             hazard_type="sea_level_rise", source=self._active_source,
             intensity_measure="slr_depth", units="m",
             return_periods=[0], node_intensities=node_intensities,
-            metadata={"ssp": ssp, "year": proj_year},
+            metadata={"ssp": ssp, "year": proj_year,
+                      "failed_nodes": sorted(failed),
+                      "global_median_nodes": without_station},
         )
 
     def _query_noaa_slr(
         self, lat: float, lon: float, scenario: str, year: int,
     ) -> float | None:
-        """Query NOAA CO-OPS SLR Projections API for a single location."""
+        """Projection of the NOAA CO-OPS API for one location, ``None`` when
+        NOAA has no station near it. A request that fails raises."""
+        import urllib.error
+
+        url = (
+            f"https://api.tidesandcurrents.noaa.gov/dpapi/prod/webapi/"
+            f"product/slr_projections.json?"
+            f"lat={lat}&lon={lon}&scenario=all&units=metric&affil=Global"
+        )
         try:
-            url = (
-                f"https://api.tidesandcurrents.noaa.gov/dpapi/prod/webapi/"
-                f"product/slr_projections.json?"
-                f"lat={lat}&lon={lon}&scenario=all&units=metric&affil=Global"
-            )
             data = _api_get_json(url, timeout=20)
-
-            # Navigate response structure
-            projections = []
-            if isinstance(data, dict):
-                projections = data.get("projections", data.get("SlrProjections", []))
-            if not projections:
+        except urllib.error.HTTPError as exc:
+            if exc.code == 400:  # "No stations were found."
                 return None
+            raise
 
-            # Find entries matching the requested scenario
-            matched: list[tuple[int, float]] = []
-            for proj in projections:
-                pscenario = proj.get("scenario", "")
-                if scenario.lower() not in pscenario.lower():
-                    continue
-                pyear = proj.get("projectionYear") or proj.get("year")
-                pslr = proj.get("projectionRsl") or proj.get("slr")
-                if pyear and pslr:
-                    try:
-                        matched.append((int(pyear), float(pslr) / 100.0))  # cm → m
-                    except (TypeError, ValueError):
-                        continue
-
-            if not matched:
-                return None
-
-            # Exact year match or interpolate
-            matched.sort()
-            for y, s in matched:
-                if y == year:
-                    return s
-
-            # Linear interpolation between bracketing years
-            for i in range(len(matched) - 1):
-                y1, s1 = matched[i]
-                y2, s2 = matched[i + 1]
-                if y1 <= year <= y2:
-                    frac = (year - y1) / max(y2 - y1, 1)
-                    return s1 + frac * (s2 - s1)
-
-            # Extrapolate from nearest
-            if year < matched[0][0]:
-                return matched[0][1] * (year - 2020) / max(matched[0][0] - 2020, 1)
-            return matched[-1][1]
-
-        except Exception as exc:
-            logger.debug("NOAA SLR query failed (%.2f, %.2f): %s", lat, lon, exc)
+        # Navigate response structure
+        projections = []
+        if isinstance(data, dict):
+            projections = data.get("projections", data.get("SlrProjections", []))
+        if not projections:
             return None
+
+        # Find entries matching the requested scenario
+        matched: list[tuple[int, float]] = []
+        for proj in projections:
+            pscenario = proj.get("scenario", "")
+            if scenario.lower() not in pscenario.lower():
+                continue
+            pyear = proj.get("projectionYear") or proj.get("year")
+            pslr = proj.get("projectionRsl") or proj.get("slr")
+            if pyear and pslr:
+                try:
+                    matched.append((int(pyear), float(pslr) / 100.0))  # cm → m
+                except (TypeError, ValueError):
+                    continue
+
+        if not matched:
+            return None
+
+        # Exact year match or interpolate
+        matched.sort()
+        for y, s in matched:
+            if y == year:
+                return s
+
+        # Linear interpolation between bracketing years
+        for i in range(len(matched) - 1):
+            y1, s1 = matched[i]
+            y2, s2 = matched[i + 1]
+            if y1 <= year <= y2:
+                frac = (year - y1) / max(y2 - y1, 1)
+                return s1 + frac * (s2 - s1)
+
+        # Extrapolate from nearest
+        if year < matched[0][0]:
+            return matched[0][1] * (year - 2020) / max(matched[0][0] - 2020, 1)
+        return matched[-1][1]
 
     # ── IPCC AR6 offline lookup ──────────────────────────────────────
 
@@ -2951,139 +2942,89 @@ class CompositeRiskAssessment:
 
 
 class ScenarioGenerator:
-    """Generate discrete scenarios from risk profiles for the optimiser."""
+    """Generate discrete scenarios from risk profiles."""
 
-    def __init__(
-        self,
-        fragility_library: FragilityLibrary | None = None,
-        seed: int = 42,
-    ):
+    def __init__(self, fragility_library: FragilityLibrary | None = None):
         self.fragility = fragility_library or FragilityLibrary()
-        self.rng = np.random.default_rng(seed)
 
     def generate_hazard_scenarios(
         self,
         risk_profiles: list[NodeRiskProfile],
         generator_map: dict[str, tuple[int, str]],
         battery_map: dict[str, tuple[int, str]] | None = None,
-        n_scenarios: int = 10,
-        method: Literal["importance", "lhs", "enumeration"] = "importance",
     ) -> list[dict]:
-        """Generate discrete disaster scenarios from risk profiles.
+        """One disaster scenario per hazard and return period (RISK-17c).
 
-        Each scenario describes a single hazard event with specific
-        damage fractions for affected generators and batteries.
+        The scenario of a hazard and a return period strikes every location
+        with the intensity that location has for that return period, and
+        each element there loses the share of its capacity given by its
+        probability of complete damage at that intensity (RISK-12). The
+        annual probability of the scenario is the weight of its return
+        period in RISK-16, ``1/T_k - 1/T_{k+1}`` (``1/T_K`` for the longest
+        one), so the probability times the damage of an element, added over
+        the scenarios of a hazard, is the element's annual unavailability
+        under that hazard (RISK-17b).
+
+        A hazard without return periods (sea level rise, a lasting state)
+        is not an event and makes no scenario.
 
         Parameters
         ----------
         risk_profiles : list of NodeRiskProfile
-            Pre-computed risk profiles from :meth:`CompositeRiskAssessment.assess`.
+            Profiles from :meth:`CompositeRiskAssessment.assess`.
         generator_map : dict
             ``{gen_key: (node_index, component_type)}``.
         battery_map : dict, optional
             ``{bat_key: (node_index, component_type)}``.
-        n_scenarios : int
-            Number of scenarios to generate.
-        method : str
-            Sampling method: ``"importance"`` (weighted by risk),
-            ``"lhs"`` (Latin Hypercube), or ``"enumeration"`` (all combos).
 
         Returns
         -------
         list of dict
-            Each dict has keys matching ``HazardScenarioConfig`` fields.
+            Each dict has the fields of ``HazardScenarioConfig``. The first
+            one is the year without a disaster, with the probability the
+            events leave.
         """
-        if battery_map is None:
-            battery_map = {}
+        elements = [*generator_map.items(), *(battery_map or {}).items()]
+        intensities_by_node = {p.node_index: p.hazard_intensities for p in risk_profiles}
 
-        # Index risk profiles by node
-        profiles_by_node: dict[int, NodeRiskProfile] = {
-            p.node_index: p for p in risk_profiles
-        }
+        return_periods: dict[str, set[float]] = {}
+        for hazard_intensities in intensities_by_node.values():
+            for hazard, rp_ims in hazard_intensities.items():
+                return_periods.setdefault(hazard, set()).update(
+                    rp for rp in rp_ims if rp > 0)
 
         scenarios: list[dict] = []
-
-        if method == "enumeration":
-            # One scenario per hazard per node with non-negligible risk.
-            # This ensures ALL hazard types are represented, not just the
-            # dominant one — critical for multi-hazard analysis.
-            for profile in risk_profiles:
-                if profile.composite_risk < 0.001:
+        for hazard in sorted(return_periods):
+            periods = sorted(return_periods[hazard])
+            for rp, probability in zip(periods, _annual_probabilities(periods)):
+                damage: dict[str, float] = {}
+                struck: dict[int, float] = {}
+                for key, (node, component_type) in elements:
+                    im = intensities_by_node.get(node, {}).get(hazard, {}).get(rp)
+                    if im is None:
+                        continue
+                    lost = round(self.fragility.get_complete_damage_probability(
+                        component_type, hazard, im), 4)
+                    if lost > 0:
+                        damage[key] = lost
+                        struck[node] = im
+                if not damage:
                     continue
-                # Iterate over each hazard that has nonzero failure probability
-                for comp_probs in profile.component_failure_probs.values():
-                    for hazard, p_fail in comp_probs.items():
-                        if p_fail < 0.005:
-                            continue
-                        # Compute damage fractions specific to this hazard
-                        damage_frac = self._compute_damage_fractions(
-                            profile, generator_map, battery_map,
-                            hazard_filter=hazard,
-                        )
-                        if not damage_frac:
-                            continue
-                        # Avoid duplicate (same hazard, same node)
-                        sc_name = f"{hazard}_node{profile.node_index}"
-                        if any(s["name"] == sc_name for s in scenarios):
-                            continue
-                        scenarios.append({
-                            "name": sc_name,
-                            "probability": min(p_fail, 0.5),
-                            "hazard_type": hazard,
-                            "affected_nodes": [profile.node_index],
-                            "damage_fraction": damage_frac,
-                            "recovery_hours": COMPLETE_DAMAGE_RECOVERY_HOURS,
-                            "intensity_measure": 0.0,
-                            "description": (
-                                f"{hazard.replace('_', ' ').title()} scenario at "
-                                f"node {profile.node_index} (P={p_fail:.3f})"
-                            ),
-                        })
-        elif method == "lhs":
-            scenarios = self._generate_lhs_scenarios(
-                risk_profiles, generator_map, battery_map, n_scenarios
-            )
-        else:
-            # Importance sampling: sample nodes proportional to composite risk
-            risks = np.array([p.composite_risk for p in risk_profiles])
-            total_risk = risks.sum()
-            if total_risk < 1e-10:
-                return []
+                scenarios.append({
+                    "name": f"{hazard}_rp{rp:g}",
+                    "probability": round(probability, 6),
+                    "hazard_type": hazard,
+                    "affected_nodes": sorted(struck),
+                    "damage_fraction": damage,
+                    "recovery_hours": COMPLETE_DAMAGE_RECOVERY_HOURS,
+                    "intensity_measure": max(struck.values()),
+                    "description": (
+                        f"{hazard.replace('_', ' ').capitalize()} with a return "
+                        f"period of {rp:g} years"
+                    ),
+                })
 
-            weights = risks / total_risk
-            node_indices = [p.node_index for p in risk_profiles]
-
-            for i in range(n_scenarios):
-                # Sample a node
-                chosen_idx = self.rng.choice(len(risk_profiles), p=weights)
-                profile = risk_profiles[chosen_idx]
-
-                # Sample hazard type
-                hazards = list(profile.hazard_intensities.keys())
-                if not hazards:
-                    continue
-                hazard = self.rng.choice(hazards)
-
-                # Compute damage fractions for this event
-                damage_frac = self._compute_damage_fractions(
-                    profile, generator_map, battery_map, hazard_filter=hazard
-                )
-
-                if damage_frac:
-                    # Probability: proportional to composite risk, normalised
-                    prob = profile.composite_risk / (n_scenarios * total_risk)
-                    scenarios.append({
-                        "name": f"{hazard}_node{profile.node_index}_s{i}",
-                        "probability": round(prob, 6),
-                        "hazard_type": hazard,
-                        "affected_nodes": [profile.node_index],
-                        "damage_fraction": damage_frac,
-                        "recovery_hours": COMPLETE_DAMAGE_RECOVERY_HOURS,
-                        "intensity_measure": 0.0,
-                        "description": f"Sampled {hazard} at node {profile.node_index}",
-                    })
-
-        # Add a "no disaster" baseline scenario
+        # The year without a disaster takes the probability the events leave
         disaster_prob = sum(s["probability"] for s in scenarios)
         if disaster_prob < 1.0:
             scenarios.insert(0, {
@@ -3096,123 +3037,6 @@ class ScenarioGenerator:
                 "intensity_measure": 0.0,
                 "description": "No disaster occurs (baseline)",
             })
-
-        # Normalise probabilities to sum to 1.0
-        total_prob = sum(s["probability"] for s in scenarios)
-        if total_prob > 0:
-            for s in scenarios:
-                s["probability"] = round(s["probability"] / total_prob, 6)
-
-        return scenarios
-
-    def _compute_damage_fractions(
-        self,
-        profile: NodeRiskProfile,
-        generator_map: dict[str, tuple[int, str]],
-        battery_map: dict[str, tuple[int, str]],
-        hazard_filter: str | None = None,
-    ) -> dict[str, float]:
-        """Compute damage fractions for generators/batteries at a node."""
-        damage: dict[str, float] = {}
-
-        node = profile.node_index
-        comp_probs = profile.component_failure_probs
-
-        # Generators at this node
-        for gen_key, (gen_node, comp_type) in generator_map.items():
-            if gen_node != node:
-                continue
-            probs = comp_probs.get(comp_type, {})
-            if hazard_filter:
-                p = probs.get(hazard_filter, 0.0)
-            else:
-                p = max(probs.values()) if probs else 0.0
-            if p > 0.01:
-                damage[gen_key] = round(p, 4)
-
-        # Batteries at this node
-        for bat_key, (bat_node, comp_type) in battery_map.items():
-            if bat_node != node:
-                continue
-            probs = comp_probs.get(comp_type, {})
-            if hazard_filter:
-                p = probs.get(hazard_filter, 0.0)
-            else:
-                p = max(probs.values()) if probs else 0.0
-            if p > 0.01:
-                damage[bat_key] = round(p, 4)
-
-        return damage
-
-    def _generate_lhs_scenarios(
-        self,
-        risk_profiles: list[NodeRiskProfile],
-        generator_map: dict[str, tuple[int, str]],
-        battery_map: dict[str, tuple[int, str]],
-        n_scenarios: int,
-    ) -> list[dict]:
-        """Generate scenarios using Latin Hypercube Sampling (ISO 31010 B.11.3).
-
-        Creates a stratified sample across the hazard-intensity space,
-        ensuring uniform coverage of the probability domain.
-        """
-        from scipy.stats.qmc import LatinHypercube
-
-        active_profiles = [p for p in risk_profiles if p.composite_risk > 1e-6]
-        n_dims = len(active_profiles)
-        if n_dims == 0:
-            return []
-
-        sampler = LatinHypercube(d=n_dims, seed=int(self.rng.integers(0, 2**31)))
-        samples = sampler.random(n=n_scenarios)  # (n_scenarios, n_dims)
-
-        scenarios: list[dict] = []
-        for i in range(n_scenarios):
-            # Each dimension maps a node; high quantile → severe event
-            for j, profile in enumerate(active_profiles):
-                quantile = float(samples[i, j])
-                # Trigger event when quantile exceeds survival probability
-                if quantile > (1.0 - profile.composite_risk):
-                    hazards = list(profile.hazard_intensities.keys())
-                    if not hazards:
-                        continue
-                    hazard = hazards[int(quantile * len(hazards)) % len(hazards)]
-                    damage_frac = self._compute_damage_fractions(
-                        profile, generator_map, battery_map, hazard_filter=hazard,
-                    )
-                    if damage_frac:
-                        scenarios.append({
-                            "name": f"lhs_{i}_node{profile.node_index}",
-                            "probability": 1.0 / n_scenarios,
-                            "hazard_type": hazard,
-                            "affected_nodes": [profile.node_index],
-                            "damage_fraction": damage_frac,
-                            "recovery_hours": COMPLETE_DAMAGE_RECOVERY_HOURS,
-                            "intensity_measure": 0.0,
-                            "description": (
-                                f"LHS sample {i} at node {profile.node_index} "
-                                f"({hazard}, q={quantile:.3f})"
-                            ),
-                        })
-
-        # Baseline "no disaster" + normalise
-        disaster_prob = sum(s["probability"] for s in scenarios)
-        if disaster_prob < 1.0 and scenarios:
-            scenarios.insert(0, {
-                "name": "baseline_no_disaster",
-                "probability": round(1.0 - disaster_prob, 6),
-                "hazard_type": "",
-                "affected_nodes": [],
-                "damage_fraction": {},
-                "recovery_hours": 0,
-                "intensity_measure": 0.0,
-                "description": "No disaster occurs (baseline)",
-            })
-
-        total_prob = sum(s["probability"] for s in scenarios)
-        if total_prob > 0:
-            for s in scenarios:
-                s["probability"] = round(s["probability"] / total_prob, 6)
 
         return scenarios
 

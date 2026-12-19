@@ -42,6 +42,29 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
   coefficients written by an earlier version keep them until the Workbench's
   assessment is applied again.
 
+- **A hazard scenario of the Risk & Resilience Workbench is one hazard at
+  one return period, with the annual probability of that return period.**
+  The scenarios were one per location and hazard, and each took as its
+  probability the chance of complete damage once the most extreme event of
+  the data has struck (capped at 0.5); their sum went past one, the year
+  without a disaster disappeared, and the probabilities were scaled down to
+  add up to one. There is now one scenario per hazard and return period
+  (RISK-17c): it strikes every location with the intensity that location has
+  for that return period, each element loses the share of capacity given by
+  its probability of complete damage there, and its probability is the one
+  of that return period in a year, `1/T_k - 1/T_{k+1}`. The year without a
+  disaster keeps the rest. The probability times the damage of an element,
+  added over a hazard's scenarios, is the annual unavailability behind its
+  risk coefficient. A hazard without return periods (sea level rise) is a
+  lasting state and makes no scenario. In a 136-bus system assessed with the
+  Workbench's public hazard data, 216 scenarios became 9 and a year without
+  a disaster with probability 0.97, and the Workbench's loss-of-load
+  probability went from 0.995 to 0.01 and its average recovery time from
+  8,760 to 263 hours. The scenario panel no longer offers the importance and
+  Latin hypercube samplings, which drew locations by the same conditional
+  probability; `ScenarioGenerator.generate_hazard_scenarios` takes no
+  `method` or `n_scenarios`, and `ScenarioGenerator` no `seed`.
+
 ### Fixed
 
 - **The expected annual loss of the Risk & Resilience Workbench follows its
@@ -50,6 +73,24 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
   (`1/RP_1 - 1/RP_2`, so that interval counted twice), and the events rarer
   than the last return period were left out. Each level's loss now counts
   with `1/RP_k - 1/RP_{k+1}`, and the last with `1/RP_K`.
+
+- **A hazard query that fails is no longer taken as an intensity of zero.**
+  The hazard fetchers of the Risk & Resilience Workbench gave an intensity
+  of zero to a location whose query failed, wrote that zero to the cache, so
+  the location was never asked again, and said it in the log at debug level
+  at most; the screening gave a hazard without data the level "very low". In
+  a 136-bus system the wildfire service rejected the 194 queries and the
+  hazard entered the assessment as zero everywhere. A failed query now
+  leaves its location without data and out of the cache, and the hazard map
+  lists the locations left out (`metadata["failed_nodes"]`). A source that
+  gives data for no location raises `HazardDataError`. The Workbench names
+  the hazards without data, each with its error, before it assesses; the
+  hazard data table says how many of the locations asked have data, and the
+  intensity heatmaps leave the cells without data empty. Where NOAA has no sea level
+  station near a location, the IPCC AR6 global median stands in as before;
+  those locations are now listed (`metadata["global_median_nodes"]`) and the
+  stand-in is not cached as a NOAA answer. Hazard cache files written by
+  earlier versions are not read, so the data are downloaded again once.
 
 - **The AC power flow verification (`power_flow_mode: dcopf_ac_verify`)
   runs on networks with more buses than nodes and on networks with
