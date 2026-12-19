@@ -51,6 +51,23 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
   than the last return period were left out. Each level's loss now counts
   with `1/RP_k - 1/RP_{k+1}`, and the last with `1/RP_K`.
 
+- **The AC power flow verification (`power_flow_mode: dcopf_ac_verify`)
+  runs on networks with more buses than nodes and on networks with
+  islands.** It read the demand, which is held per node, with the bus index,
+  so on any network with more buses than nodes every checked hour ended
+  with a `BoundsError`, reported as a warning while the run went on. Each
+  bus's scheduled injection is now what leaves it over its branches in the
+  DC solution, plus its half of their losses under the DC loss model: the
+  right-hand side of the dispatch's bus balance. Load shedding, electric
+  vehicles, converters, electrolyzers and pumping, which the verification
+  left out, are in it; reactive demand is taken on the load served at each
+  bus. The verification also held the whole network on the system's slack
+  bus, and its Jacobian was singular when the network had islands; every
+  island now has its own reference, the bus with the most dispatchable
+  capacity. In a 320 h unit-commitment dispatch of a 136-bus system with
+  three islands, none of the 362 hours could be checked; all 362 now
+  converge, with mean losses of 11.8 to 14.5 MW per window.
+
 - **A rolling-horizon window that starts inside a fuel supply period no
   longer gets a new quota for it.** The supply limit of a fuel source and
   the capacity of a transport route are set per primary-energy period

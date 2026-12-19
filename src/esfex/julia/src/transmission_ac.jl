@@ -191,6 +191,51 @@ function classify_buses(gen_output_t::Matrix{Float64},
     return bus_types
 end
 
+"""
+    ybus_islands(Y) -> Vector{Vector{Int}}
+
+Buses of each island of the network of `Y`: the buses joined to one another
+by branches (off-diagonal entries). A bus with no branch is an island of its
+own. Buses are in ascending order within an island.
+"""
+function ybus_islands(Y::AbstractMatrix)
+    n = size(Y, 1)
+    seen = falses(n)
+    islands = Vector{Int}[]
+    for start in 1:n
+        seen[start] && continue
+        seen[start] = true
+        island = [start]
+        k = 1
+        while k <= length(island)
+            i = island[k]
+            for j in 1:n
+                if !seen[j] && (Y[i, j] != 0 || Y[j, i] != 0)
+                    seen[j] = true
+                    push!(island, j)
+                end
+            end
+            k += 1
+        end
+        push!(islands, sort!(island))
+    end
+    return islands
+end
+
+"""
+    island_slack_bus(island, generators) -> Int
+
+Reference bus of an island that does not hold the network's slack bus: the
+bus with the most dispatchable capacity (units that are not variable
+renewables), as PyPSA takes the largest generator of a sub-network. Without
+dispatchable capacity, the island's first bus.
+"""
+function island_slack_bus(island::Vector{Int}, generators::Vector{GeneratorConfig})
+    capacity = [sum((gen.rated_power[b] for gen in generators
+                     if !is_variable_renewable(gen, b)); init = 0.0) for b in island]
+    return island[argmax(capacity)]
+end
+
 # =============================================================================
 # Newton-Raphson Solver
 # =============================================================================
@@ -429,14 +474,56 @@ end
 # =============================================================================
 
 """
+    dispatch_bus_injections(input, result, hour) -> Vector{Float64}
+
+Net active power (MW) each bus injects into the network at `hour` in a DC
+dispatch solution: what leaves the bus over its branches plus its half of
+their losses, the right-hand side of the bus's balance. Every term of the
+balance is therefore in it: generation, storage, served load, electric
+vehicles, converters, electrolyzers and pumping.
+"""
+function dispatch_bus_injections(input::PowerSystemInput, result::PowerSystemResult,
+                                 hour::Int)
+    flows = result.power_flow_by_line
+    flows === nothing && throw(ArgumentError(
+        "the AC power flow verification needs the branch flows of a DC dispatch"))
+    K = TransmissionDC(input.network).incidence_matrix
+    size(K, 2) == length(flows) || throw(ArgumentError(
+        "the dispatch solution has $(length(flows)) branch flows and the network " *
+        "$(size(K, 2)) branches"))
+    injection = K * [flow[hour] for flow in flows]
+    if result.line_losses !== nothing
+        injection .+= @view result.line_losses[:, hour]
+    end
+    return injection
+end
+
+"""
+    served_bus_load(input, result, hour) -> Vector{Float64}
+
+Load (MW) served at each bus at `hour`: the bus's share of its node's demand
+less the load shed there. Only load and mixed buses carry demand.
+"""
+function served_bus_load(input::PowerSystemInput, result::PowerSystemResult, hour::Int)
+    network = input.network
+    load = zeros(network.num_buses)
+    for (i, bus) in enumerate(network.buses)
+        (bus.role == "load" || bus.role == "mixed") || continue
+        demand = input.demand[hour, network.bus_to_node[i]] * bus.demand_fraction
+        load[i] = max(0.0, demand - result.load_shed[i, hour])
+    end
+    return load
+end
+
+"""
     run_ac_power_flow(input::PowerSystemInput, result::PowerSystemResult,
                       config::ACPowerFlowConfig, hour::Int) -> ACPowerFlowResult
 
 Run AC power flow verification for a single hour using the DC-OPF dispatch solution.
 
-Extracts bus injections from the optimization result, builds Y-bus from the
-explicit network data, and runs Newton-Raphson to determine actual voltages,
-reactive power, and losses.
+Takes each bus's net injection from the dispatch solution
+(`dispatch_bus_injections`), builds Y-bus from the explicit network data, and
+runs Newton-Raphson to determine actual voltages, reactive power, and losses.
 """
 function run_ac_power_flow(input::PowerSystemInput, result::PowerSystemResult,
                            config::ACPowerFlowConfig, hour::Int)
@@ -449,38 +536,23 @@ function run_ac_power_flow(input::PowerSystemInput, result::PowerSystemResult,
     # Build Y-bus
     Y = build_ybus(lines, trafos, n_bus)
 
-    # Extract scheduled active power injections from optimization result
-    P_gen = zeros(n_bus)
-    for g in 1:length(input.generators)
-        for i in 1:n_bus
-            P_gen[i] += result.gen_output[g, i, hour]
-        end
-    end
+    # Scheduled active power injections of the dispatch, in p.u.
+    P_scheduled = dispatch_bus_injections(input, result, hour) ./ base_mva
 
-    # Include battery discharge - charge
-    for b in 1:length(input.batteries)
-        for i in 1:n_bus
-            P_gen[i] += result.bat_discharge[b, i, hour]
-            P_gen[i] -= result.bat_charge[b, i, hour]
-        end
-    end
-
-    P_load = zeros(n_bus)
-    for i in 1:n_bus
-        P_load[i] = input.demand[hour, i]
-    end
-
-    # Net injection in p.u.
-    P_scheduled = (P_gen .- P_load) ./ base_mva
-
-    # Reactive power: assume power factor 0.9 lagging for loads
+    # Reactive power: assume power factor 0.9 lagging for the served load
     pf_load = 0.9
-    Q_load = P_load .* tan(acos(pf_load))
+    Q_load = served_bus_load(input, result, hour) .* tan(acos(pf_load))
     Q_scheduled = -Q_load ./ base_mva  # Negative = consuming reactive power
 
     # Classify buses
     gen_at_t = result.gen_output[:, :, hour]
     bus_types = classify_buses(gen_at_t, n, input.generators, input.network.slack_bus)
+    # Every island needs its own reference, as in the dispatch: the slack bus
+    # holds only the angles of the island it is in
+    for island in ybus_islands(Y)
+        input.network.slack_bus in island && continue
+        bus_types[island_slack_bus(island, input.generators)] = 3
+    end
 
     # Initial guess: flat start or use DC angles
     V_init = ones(n)
