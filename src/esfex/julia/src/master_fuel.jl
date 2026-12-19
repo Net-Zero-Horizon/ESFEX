@@ -233,6 +233,7 @@ function master_fuel_day_input(input::MasterProblemInput, year_idx::Int,
         mode = "master",
         initial_storage_levels = nothing,
         scheduled_arrivals = nothing,
+        period_quota_carry = nothing,
         step_hours = tres,
         year_hour_offset = mod(start_hour - 1, steps_per_year) * tres)
 end

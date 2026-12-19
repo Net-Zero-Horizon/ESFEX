@@ -21,8 +21,12 @@ window's `hours` steps:
   EV): 1 up to step `keep`, 0 after it; the end-of-window level stands for
   the level after step `keep` (`end_level`), so a start-minus-end valuation
   (fuel drawn from a tank) covers the kept steps;
-- a primary-energy period variable: the kept fraction of the period's steps
-  (the period's quantity is spread evenly over them);
+- a primary-energy period variable that adds up variables of its steps (a
+  purchase, a route's flow, a sector's non-electric use): those of its kept
+  steps (`kept_steps`), which may hold more or less than their share of the
+  period's quantity;
+- any other primary-energy period variable (the slacks of a period): the
+  kept fraction of the period's steps;
 - a variable with no step (investments, budget slacks) and every constant:
   `keep / hours`, as a share of the window.
 
@@ -34,6 +38,7 @@ struct CommittedSteps
     hours::Int
     share::Dict{VariableRef, Float64}
     end_level::Dict{VariableRef, VariableRef}
+    kept_steps::Dict{VariableRef, Vector{VariableRef}}
 end
 
 # Containers of PowerSystemVariables whose last index is the step.
@@ -160,7 +165,8 @@ block on its own).
 function committed_steps(ps_vars::Union{PowerSystemVariables, Nothing}, hours::Int, keep::Int;
                          pe_vars = nothing, pe_temporal = nothing)
     cs = CommittedSteps(clamp(keep, 1, hours), hours,
-                        Dict{VariableRef, Float64}(), Dict{VariableRef, VariableRef}())
+                        Dict{VariableRef, Float64}(), Dict{VariableRef, VariableRef}(),
+                        Dict{VariableRef, Vector{VariableRef}}())
     if ps_vars !== nothing
         for f in _STEP_INDEXED_PS_FIELDS
             _add_step_container!(cs, getfield(ps_vars, f))
@@ -182,9 +188,35 @@ function committed_steps(ps_vars::Union{PowerSystemVariables, Nothing}, hours::I
                     cs.share[v] = period_committed_share(pe_temporal, p, cs.keep)
                 end
             end
+            _add_period_sums!(cs, pe_vars, pe_temporal)
         end
     end
     return cs
+end
+
+# The period variables that add up step variables, in the period the kept
+# steps end in: their kept steps' variables.
+function _add_period_sums!(cs::CommittedSteps, pe_vars, temporal)
+    p = temporal.hour_to_primary_period[cs.keep]
+    steps = [t for t in temporal.hours_in_primary_period[p] if t <= cs.keep]
+    length(steps) == length(temporal.hours_in_primary_period[p]) && return
+    for (fuel, supply) in pe_vars.fuel_supply_periodic
+        into = pe_vars.fuel_storage_in_hourly[fuel]
+        for n in axes(supply, 1)
+            supply[n, p] === pe_vars.unused && continue
+            cs.kept_steps[supply[n, p]] = [into[n, t] for t in steps]
+        end
+    end
+    for (fuel, flow) in pe_vars.fuel_transport_periodic, (r, ship) in pe_vars.fuel_transport_step[fuel]
+        cs.kept_steps[flow[r, p]] = [ship[t] for t in steps]
+    end
+    for (key, used) in pe_vars.non_electric_consumption_periodic
+        hourly = pe_vars.non_electric_consumption_hourly[key]
+        for ((n, q), v) in used.data
+            q == p || continue
+            cs.kept_steps[v] = [hourly[n, t] for t in steps]
+        end
+    end
 end
 
 function _committed_share(cs::CommittedSteps, v::VariableRef)
@@ -209,7 +241,7 @@ same variables, such as a re-solved copy's, can be valued with it.
 function committed_value(cs::CommittedSteps, ex::GenericAffExpr; val = value)
     total = ex.constant * cs.keep / cs.hours
     for (v, c) in ex.terms
-        total += c * _committed_share(cs, v) * _committed_var_value(cs, v, val)
+        total += c * committed_value(cs, v; val = val)
     end
     return total
 end
@@ -235,14 +267,22 @@ committed steps only (`add_operating_budget!`).
 function committed_expression(cs::CommittedSteps, ex::GenericAffExpr)
     out = AffExpr(ex.constant * cs.keep / cs.hours)
     for (v, c) in ex.terms
+        steps = get(cs.kept_steps, v, nothing)
+        if steps !== nothing
+            foreach(s -> add_to_expression!(out, c, s), steps)
+            continue
+        end
         s = _committed_share(cs, v)
         s == 0 || add_to_expression!(out, c * s, get(cs.end_level, v, v))
     end
     return out
 end
 
-committed_value(cs::CommittedSteps, v::VariableRef; val = value) =
-    _committed_share(cs, v) * _committed_var_value(cs, v, val)
+function committed_value(cs::CommittedSteps, v::VariableRef; val = value)
+    steps = get(cs.kept_steps, v, nothing)
+    steps === nothing || return sum(val(s) for s in steps; init = 0.0)
+    return _committed_share(cs, v) * _committed_var_value(cs, v, val)
+end
 
 committed_value(cs::CommittedSteps, x::Real; val = value) = Float64(x) * cs.keep / cs.hours
 

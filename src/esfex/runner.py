@@ -430,10 +430,9 @@ def _profile_year_block(profile: np.ndarray, year_idx: int, steps: int) -> np.nd
 
 
 def _pe_period_bounds(n_steps: int, period_steps: int) -> list[tuple[int, int]]:
-    """``[start, end)`` steps of each primary-energy period of a window.
-
-    Mirrors ``create_temporal_mapping`` in primary_energy.jl: periods of
-    ``min(period_steps, n_steps)`` steps, the last one possibly shorter.
+    """``[start, end)`` steps of each primary-energy period of ``n_steps``
+    steps from the start of the year: periods of ``period_steps`` steps, the
+    last one possibly shorter.
     """
     length = min(period_steps, n_steps) if period_steps > 0 else n_steps
     length = max(length, 1)
@@ -444,12 +443,14 @@ def _merge_pe_windows(windows, period_steps: int) -> dict:
     """Join the primary-energy results of the rolling-horizon windows.
 
     ``windows`` is a list of ``(pe_result, window_steps, keep_steps)``.
-    Per-period series (fuel supply, non-electric demand served, fuel
-    shortfall, transport flows ``[route x period]``) are spread evenly over
-    the steps of their period, cut to the window's committed steps (the
-    overlap tail belongs to the next window), joined along time and summed
-    back into periods of ``period_steps`` steps from the start of the year.
-    Windows may have different period counts (the last one is shorter).
+    The per-period quantities (fuel supply, non-electric demand served, fuel
+    shortfall, overflow of arrivals, transport flows ``[route x period]``)
+    are taken step by step (``pe_result["step_series"]``), cut to the
+    window's committed steps (the overlap tail belongs to the next window),
+    joined along time and summed into periods of ``period_steps`` steps from
+    the start of the year. A period's quantity may be taken in any of its
+    steps, so the committed steps hold what was bought and shipped in them,
+    not their share of the period's total.
     Each window's costs already cover only its committed steps
     (``PrimaryEnergyAdapter.get_results(keep_steps=...)``) and are summed.
     ``fuel_for_power`` (``{unit: [node x step]}``) is cut to the committed
@@ -458,15 +459,14 @@ def _merge_pe_windows(windows, period_steps: int) -> dict:
     """
     def _committed_steps(arr, n_steps, keep):
         arr = np.asarray(arr, dtype=float)
-        bounds = _pe_period_bounds(n_steps, period_steps)
-        if arr.shape[-1] != len(bounds):
+        if arr.shape[-1] != n_steps:
             raise ValueError(
-                f"primary-energy series has {arr.shape[-1]} periods, "
-                f"expected {len(bounds)} for {n_steps} steps")
-        per_step = np.concatenate(
-            [np.repeat(arr[..., [p]] / (e - s), e - s, axis=-1)
-             for p, (s, e) in enumerate(bounds)], axis=-1)
-        return per_step[..., :keep]
+                f"primary-energy step series has {arr.shape[-1]} steps, "
+                f"expected {n_steps}")
+        return arr[..., :keep]
+
+    def _steps(pe, key):
+        return (pe.get("step_series") or {}).get(key) or {}
 
     def _to_periods(series):
         total = series.shape[-1]
@@ -479,14 +479,14 @@ def _merge_pe_windows(windows, period_steps: int) -> dict:
                 "total_loss_of_supply", "total_arrival_overflow", "transport_flows"):
         fuels: list = []
         for pe, _, _ in windows:
-            fuels.extend(f for f in (pe.get(key) or {}) if f not in fuels)
+            fuels.extend(f for f in _steps(pe, key) if f not in fuels)
         merged[key] = {}
         for fuel in fuels:
             parts = []
-            shape = next(np.asarray(pe[key][fuel]).shape[:-1] for pe, _, _ in windows
-                         if fuel in (pe.get(key) or {}))
+            shape = next(np.asarray(_steps(pe, key)[fuel]).shape[:-1] for pe, _, _ in windows
+                         if fuel in _steps(pe, key))
             for pe, n_steps, keep in windows:
-                arr = (pe.get(key) or {}).get(fuel)
+                arr = _steps(pe, key).get(fuel)
                 parts.append(_committed_steps(arr, n_steps, keep) if arr is not None
                              else np.zeros(shape + (keep,)))
             merged[key][fuel] = _to_periods(np.concatenate(parts, axis=-1))
@@ -8468,6 +8468,9 @@ class Orchestrator:
                         year_hour_offset=start_hour,
                         # Fuel the previous window shipped that is still in transit
                         scheduled_arrivals=boundary_conditions.get('pe_in_transit'),
+                        # Quota of the supply period in progress that the
+                        # previous window left
+                        period_quota_carry=boundary_conditions.get('pe_period_quota'),
                         **self._pe_inputs(system_config, num_nodes),
                     )
 
@@ -8579,6 +8582,9 @@ class Orchestrator:
                 try:
                     new_boundary['pe_storage_levels'] = pe.get_final_storage_levels(step=k)
                     new_boundary['pe_in_transit'] = pe.get_in_transit_arrivals(step=k)
+                    # ... and what is left of the supply period the next
+                    # window starts inside
+                    new_boundary['pe_period_quota'] = pe.get_period_quota_carry(step=k)
                 except Exception as e:
                     logger.warning(f"Window {window + 1}: Could not extract PE storage levels: {e}")
                     import traceback

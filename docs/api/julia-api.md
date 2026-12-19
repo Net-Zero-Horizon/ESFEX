@@ -492,11 +492,12 @@ Internal helpers (not exported): `create_benders_master(input; rep_days_by_year=
 | Function | Description |
 |----------|-------------|
 | `create_primary_energy_model(model, input::PrimaryEnergyInput)` | Add the fuel supply chain (supply, storage, transport, non-electric demand) to a model. |
-| `create_temporal_mapping(hours, primary_resolution, investment_resolution)` | Map power-system hours to primary-energy steps. |
+| `create_temporal_mapping(hours, primary_resolution, investment_resolution; offset = 0)` | Map power-system hours to primary-energy periods. `offset`: steps of the calendar period in progress before the window's first step (its first period is the rest of it). |
 | `build_primary_energy_variables!`, `add_primary_energy_constraints!`, `get_primary_energy_objective_terms`, `extract_primary_energy_solution` | The steps `create_primary_energy_model` runs, exposed separately. |
 | `couple_primary_energy_to_power_system!(model, pe_vars, ps_vars, input; bus_to_node, resolution_hours, generators, electrolyzers)` | Link generator fuel use to fuel supply (per unit and node) and feed the electrolyzers' hydrogen into the `Hydrogen` tank. |
 | `scheduled_arrival(input, fuel_name, n, t)` | Fuel shipped in an earlier window that reaches node `n` at step `t`, 0 without one. The only fuel that may overflow (`fuel_arrival_overflow_hourly`). |
 | `in_transit_arrivals(vars, input, temporal, k)` | Fuel still in transit after the window's first `k` steps, as the next window's `scheduled_arrivals` (fuel => [node, step]). |
+| `period_quota_carry(model, vars, input, temporal, k)` | Supply and route quota left of the period in progress after the window's first `k` steps, as the next window's `period_quota_carry` ("supply" => fuel => [node], "transport" => fuel => [route]); empty when step `k` ends a period. |
 
 Types: `FuelConfig`, `FuelInfrastructureConfig`, `NonElectricDemandConfig`, `FuelRouteParams`, `TransportRoute`, `PrimaryEnergyInput`, `PrimaryEnergyVariables`, `PrimaryEnergyResult`. The dispatch builds no fuel infrastructure: `cumulative_capacities` holds what the master built. `create_primary_energy_model(model, input; storage_extra, transport_extra, cyclic)` also builds the master's day fuel model (`master_fuel.jl`: `MasterFuelInput`, `add_master_fuel_day!`, `extract_master_fuel_solution`), with the master's builds as `storage_extra(fuel, node)` / `transport_extra(fuel, route)` expressions and a cyclic tank.
 

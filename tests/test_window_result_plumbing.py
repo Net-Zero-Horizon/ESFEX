@@ -113,19 +113,21 @@ class TestPrimaryEnergyWindowMerge:
         def fake_solve(**kw):
             n, keep = kw["hours"], kw["keep_hours"]
             windows.append((kw["start_hour"], n))
-            # One unit of fuel per step, reported per 24-step period.
-            per_period = np.array([min(24, n - s) for s in range(0, n, 24)], dtype=float)
+            # One unit of fuel per step
+            per_step = np.ones(n)
             return {
                 "objective": 0.0,
                 "primary_energy": {
-                    "total_fuel_supply": {"gas": per_period},
-                    "total_ne_demand_satisfied": {"gas": per_period * 2},
-                    "total_loss_of_supply": {"gas": per_period * 0},
-                    # Half a unit per step overflows; the first window had
-                    # no scheduled arrival and reports none
-                    "total_arrival_overflow":
-                        {"gas": per_period * 0.5} if len(windows) > 1 else {},
-                    "transport_flows": {"gas": np.vstack([per_period, per_period * 3])},
+                    "step_series": {
+                        "total_fuel_supply": {"gas": per_step},
+                        "total_ne_demand_satisfied": {"gas": per_step * 2},
+                        "total_loss_of_supply": {"gas": per_step * 0},
+                        # Half a unit per step overflows; the first window had
+                        # no scheduled arrival and reports none
+                        "total_arrival_overflow":
+                            {"gas": per_step * 0.5} if len(windows) > 1 else {},
+                        "transport_flows": {"gas": np.vstack([per_step, per_step * 3])},
+                    },
                     "final_storage_levels": {"gas": np.array([float(len(windows))])},
                     # The window's costs cover its committed steps only
                     "total_fuel_cost": float(keep), "total_transport_cost": 2.0 * keep,
@@ -163,3 +165,21 @@ class TestPrimaryEnergyWindowMerge:
                                    np.vstack([np.arange(130.0)] * 2))
         # End-of-year tank levels from the last window
         assert pe["final_storage_levels"]["gas"].tolist() == [3.0]
+
+    def test_a_period_counts_what_its_kept_steps_took(self):
+        """A period's purchase may be taken in any of its steps. 48-step
+        windows keeping 42, 24-step periods: the first window buys its second
+        day's 24 in step 30 (kept), the second one 6 in its step 3 (step 45 of
+        the year, kept) and 5 in its step 45 (overlap tail, not kept). The
+        periods got the kept share of each window's period totals instead
+        (18 of the 24)."""
+        from esfex.runner import _merge_pe_windows
+
+        def window(bought):
+            steps = np.zeros(48)
+            for step, quantity in bought.items():
+                steps[step - 1] = quantity
+            return ({"step_series": {"total_fuel_supply": {"gas": steps}}}, 48, 42)
+
+        merged = _merge_pe_windows([window({30: 24.0}), window({3: 6.0, 45: 5.0})], 24)
+        np.testing.assert_allclose(merged["total_fuel_supply"]["gas"], [0.0, 30.0, 0.0, 0.0])

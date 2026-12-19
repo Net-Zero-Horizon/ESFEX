@@ -5227,6 +5227,7 @@ class PrimaryEnergyAdapter:
         step_hours: int = 1,
         year_hour_offset: int = 0,
         scheduled_arrivals: Optional[Dict[str, np.ndarray]] = None,
+        period_quota_carry: Optional[Dict[str, Dict[str, Any]]] = None,
     ):
         """
         Initialize the PrimaryEnergy adapter.
@@ -5262,6 +5263,10 @@ class PrimaryEnergyAdapter:
                 transit, ``{fuel: array [node, step]}`` arriving in this
                 window's steps (from the previous window's
                 :meth:`get_in_transit_arrivals`)
+            period_quota_carry: Quota of the primary period in progress at
+                the window's start, left by the window before it (from its
+                :meth:`get_period_quota_carry`); used when the window starts
+                inside a period
         """
         self.year = year
         self.base_year = base_year
@@ -5285,6 +5290,7 @@ class PrimaryEnergyAdapter:
         self.step_hours = step_hours
         self.year_hour_offset = year_hour_offset
         self.scheduled_arrivals = scheduled_arrivals or {}
+        self.period_quota_carry = period_quota_carry or {}
 
         self._jl_model = None
         self._jl_vars = None
@@ -5523,6 +5529,17 @@ class PrimaryEnergyAdapter:
                 if arr.ndim == 2 and arr.size:
                     jl_arrivals[fuel_name] = py_to_julia_matrix(arr)
 
+        # Quota of the period in progress left by the previous window:
+        # {"supply": {fuel: [node]}, "transport": {fuel: [route]}}
+        jl_carry = jl.seval("nothing")
+        if self.period_quota_carry:
+            jl_carry = jl.seval("Dict{String, Dict{String, Vector{Float64}}}()")
+            for kind, by_fuel in self.period_quota_carry.items():
+                jl_carry[kind] = jl.seval("Dict{String, Vector{Float64}}()")
+                for fuel_name, left in by_fuel.items():
+                    jl_carry[kind][fuel_name] = py_to_julia_vector(
+                        np.asarray(left, dtype=float).tolist())
+
         # Build generator rated_power dict for coupling optimization (skip zero-capacity nodes)
         jl_gen_rated = jl.seval("Dict{Int, Vector{Float64}}()")
         for gen_idx in self.generator_fuel_map:
@@ -5578,6 +5595,7 @@ class PrimaryEnergyAdapter:
             int(self.step_hours),
             int(self.year_hour_offset),
             jl_arrivals,
+            jl_carry,
         )
 
         return jl_input
@@ -5778,14 +5796,19 @@ class PrimaryEnergyAdapter:
 
         Args:
             keep_steps: Committed steps of a rolling-horizon window; the cost
-                totals cover only those (a period counts for the share of
-                its steps among them). Default: all steps.
+                totals cover only those (the fuel bought and shipped in
+                them). Default: all steps.
 
         Returns:
             Dictionary with solution values (``total_fuel_cost``,
             ``total_transport_cost``, ``total_loss_penalty`` in $;
             ``fuel_for_power``: ``{generator index (0-based): [node x step]}``,
-            the fuel each coupled unit burns per step)
+            the fuel each coupled unit burns per step; ``step_series``: the
+            per-period quantities (``total_fuel_supply``,
+            ``total_ne_demand_satisfied``, ``total_loss_of_supply``,
+            ``total_arrival_overflow``: ``{fuel: [step]}``; ``transport_flows``:
+            ``{fuel: [route x step]}``) step by step, for joining the
+            committed steps of rolling-horizon windows)
         """
         ESFEX = get_esfex_module()
 
@@ -5818,6 +5841,10 @@ class PrimaryEnergyAdapter:
             'fuel_for_power': {
                 int(g) - 1: np.array(m, dtype=float)
                 for g, m in hourly["fuel_for_power_hourly"].items()
+            },
+            'step_series': {
+                str(key): {str(f): np.array(v, dtype=float) for f, v in series.items()}
+                for key, series in hourly["step_series"].items()
             },
         }
 
@@ -5884,6 +5911,27 @@ class PrimaryEnergyAdapter:
         jl_out = ESFEX.in_transit_arrivals(
             self._jl_vars, self._jl_input, self._jl_temporal, k)
         return {str(f): np.array(m, dtype=float) for f, m in jl_out.items()}
+
+    def get_period_quota_carry(self, step: Optional[int] = None) -> Dict[str, Dict[str, np.ndarray]]:
+        """Quota of the primary period in progress after *step* timesteps.
+
+        What the sources could still supply and the routes still carry in
+        the period that the next window starts inside, given what this
+        window bought and shipped in its first *step* timesteps (negative
+        when it used the quota of the period's later steps). Pass the result
+        as the next window's ``period_quota_carry``, alongside
+        :meth:`get_final_storage_levels` with the same *step*.
+
+        Returns:
+            ``{"supply": {fuel: [node]}, "transport": {fuel: [route]}}``;
+            empty when *step* ends a period.
+        """
+        ESFEX = get_esfex_module()
+        k = self.hours if step is None else min(int(step), self.hours)
+        jl_out = ESFEX.period_quota_carry(
+            self._jl_model, self._jl_vars, self._jl_input, self._jl_temporal, k)
+        return {str(kind): {str(f): np.array(v, dtype=float) for f, v in by_fuel.items()}
+                for kind, by_fuel in jl_out.items()}
 
     def get_final_storage_levels(self, step: Optional[int] = None) -> Dict[str, Dict[int, float]]:
         """
