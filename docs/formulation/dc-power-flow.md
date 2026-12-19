@@ -637,7 +637,9 @@ ESFEX offers two AC power flow implementations:
 The native solver implements the standard Newton-Raphson method in polar coordinates:
 
 - **Y-bus construction** from line impedances (π-model) and transformer models (with tap ratio)
+- **Scheduled injections**: each bus's net active power is what leaves it over its branches in the DC solution, plus its half of their losses under the DC loss model. It is the right-hand side of the bus's balance in the dispatch, so every term of that balance is in it: generation, storage, the load served (demand less load shedding), electric vehicles, converters, electrolyzers and pumping. Reactive demand is the load served at each bus at a power factor of 0.9 lagging
 - **Bus classification**: Slack (reference, known \(|V|\) and \(\theta\)), PV (generators, known \(P\) and \(|V|\)), PQ (loads, known \(P\) and \(Q\))
+- **Islands**: every island of the network has its own reference, as in the dispatch. The island of the system's slack bus uses it; any other island uses its bus with the most dispatchable capacity (the units that are not variable renewables), the rule PyPSA applies to a sub-network, or its first bus when it has none
 - **Jacobian**: 4-submatrix structure \(\mathbf{J} = [H, N; M, L]\) where \(H = \partial P/\partial\theta\), \(N = \partial P/\partial|V|\), \(M = \partial Q/\partial\theta\), \(L = \partial Q/\partial|V|\)
 - **Convergence**: \(\max(|\Delta P|, |\Delta Q|) < \epsilon\) (default \(\epsilon = 10^{-6}\))
 - **Initialization**: DC voltage angles as warm-start for \(\theta\), flat start (1.0 p.u.) for \(|V|\)

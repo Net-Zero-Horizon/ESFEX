@@ -693,6 +693,130 @@ import Ipopt
             @test parts ≈ cb.total rtol = 1e-9
         end
 
+        @testset "AC verification of a DC dispatch with several buses per node" begin
+            # Two nodes, four buses on a path 1-2-3-4. Node 1: a mixed bus
+            # with the generator (60 % of the demand) and a load bus (40 %).
+            # Node 2: a connection bus and a load bus. The verification read
+            # the node demand matrix with the bus index, so it failed on any
+            # network with more buses than nodes.
+            H = 2
+            vbus(i, node, role, f) = BusData(i, node, 220.0, 50.0, "AC",
+                                             i == 1 ? "slack" : "PQ", role, f)
+            vline(i, j) = TransmissionLineData("L$(i)$(j)", i, j, 500.0, 0.1, 0.01, 0.0,
+                                               10.0, 220.0, 1, 50.0, "AC")
+            net = NetworkConfig(2, 4,
+                [vbus(1, 1, "mixed", 0.6), vbus(2, 1, "load", 0.4),
+                 vbus(3, 2, "connection", 0.0), vbus(4, 2, "load", 1.0)],
+                [1, 1, 2, 2], zeros(4, 4), zeros(4, 4),
+                100.0, 0.4, 220.0, 0.5, 1, zeros(4), zeros(4),
+                [vline(1, 2), vline(2, 3), vline(3, 4)], TransformerData[],
+                ACDCConverterData[], FrequencyConverterData[], 0.1)
+            function dispatch(rated; segments = 0)
+                gen = mkgen("Gas", "Non-renewable", "Gas", [rated, 0.0, 0.0, 0.0],
+                            fill(30.0, 4), ones(H, 4); nb = 4, H = H)
+                input = PowerSystemInput(
+                    name = "acv", year = 2025, network = net, generators = [gen],
+                    batteries = BatteryConfig[], demand = [50.0 30.0; 50.0 30.0],
+                    temporal = TemporalConfig(H, 1, H, 0, H, H, 1, 1, 1),
+                    reserve_static_default_ratio = 0.0, pwl_loss_segments = segments,
+                    mode = "economic_dispatch", solver_name = "highs", verbose = false)
+                model, vars = create_power_system(input)
+                optimize!(model)
+                @test string(termination_status(model)) == "OPTIMAL"
+                return input, extract_solution(model, vars, input)
+            end
+            cfg = ACPowerFlowConfig()
+
+            # Lossless DC, all load served
+            input, res = dispatch(200.0)
+            @test ESFEX.served_bus_load(input, res, 1) ≈ [30.0, 20.0, 0.0, 30.0] atol = 1e-6
+            inj = ESFEX.dispatch_bus_injections(input, res, 1)
+            @test inj ≈ [50.0, -20.0, 0.0, -30.0] atol = 1e-6
+            ac = run_ac_power_flow(input, res, cfg, 1)
+            @test ac.converged
+            # The slack covers the AC losses; every other bus injects what
+            # the dispatch scheduled
+            @test ac.p_injection[2:4] ≈ inj[2:4] atol = 1e-3
+            @test 0.0 < ac.total_p_losses < 1.0
+            @test ac.p_injection[1] ≈ 50.0 + ac.total_p_losses atol = 1e-3
+            # 0.9 lagging on the served load
+            @test ac.q_injection[4] ≈ -30.0 * tan(acos(0.9)) atol = 1e-3
+            @test ac.p_flow_from[3] ≈ 30.0 + ac.p_losses[3] atol = 1e-3
+            @test isempty(ac.voltage_violations) && isempty(ac.line_overloads)
+
+            # 60 MW of generation for 80 MW of demand: the load shed is not
+            # injected, and it draws no reactive power
+            input, res = dispatch(60.0)
+            @test sum(res.load_shed[:, 1]) ≈ 20.0 atol = 1e-6
+            served = ESFEX.served_bus_load(input, res, 1)
+            @test sum(served) ≈ 60.0 atol = 1e-6
+            inj = ESFEX.dispatch_bus_injections(input, res, 1)
+            @test inj ≈ [60.0, 0.0, 0.0, 0.0] .- served atol = 1e-6
+            ac = run_ac_power_flow(input, res, cfg, 2)
+            @test ac.converged
+            @test sum(ac.q_injection[2:4]) ≈ -sum(served[2:4]) * tan(acos(0.9)) atol = 1e-3
+
+            # DC loss model: each bus's half of the line losses is part of
+            # what it injects, so the injections add up to the losses
+            input, res = dispatch(200.0; segments = 3)
+            @test res.line_losses !== nothing
+            inj = ESFEX.dispatch_bus_injections(input, res, 1)
+            @test sum(inj) ≈ sum(res.line_losses[:, 1]) atol = 1e-6
+            @test sum(inj) > 0.0
+            @test inj[1] ≈ res.gen_output[1, 1, 1] - 30.0 atol = 1e-6
+            @test run_ac_power_flow(input, res, cfg, 1).converged
+
+            # A solution without branch flows cannot be verified
+            nf = ESFEX.with_fields(res; power_flow_by_line = nothing)
+            @test_throws ArgumentError run_ac_power_flow(input, nf, cfg, 1)
+
+            # Islands: buses 5-6 on their own line with a unit at bus 6, and
+            # bus 7 with no branch. The slack bus holds the angles of its own
+            # island only; with it as the one reference the Jacobian was
+            # singular.
+            net7 = NetworkConfig(3, 7,
+                [vbus(1, 1, "mixed", 0.6), vbus(2, 1, "load", 0.4),
+                 vbus(3, 2, "connection", 0.0), vbus(4, 2, "load", 1.0),
+                 vbus(5, 3, "load", 0.5), vbus(6, 3, "mixed", 0.25),
+                 vbus(7, 3, "load", 0.25)],
+                [1, 1, 2, 2, 3, 3, 3], zeros(7, 7), zeros(7, 7),
+                100.0, 0.4, 220.0, 0.5, 1, zeros(7), zeros(7),
+                [vline(1, 2), vline(2, 3), vline(3, 4), vline(5, 6)], TransformerData[],
+                ACDCConverterData[], FrequencyConverterData[], 0.1)
+            rated(b, mw) = [i == b ? mw : 0.0 for i in 1:7]
+            gens = [mkgen("Main", "Non-renewable", "Gas", rated(1, 200.0), fill(30.0, 7),
+                          ones(H, 7); nb = 7, H = H),
+                    mkgen("Isle", "Non-renewable", "Gas", rated(6, 100.0), fill(30.0, 7),
+                          ones(H, 7); nb = 7, H = H),
+                    mkgen("Sun", "Renewable", "Sun", rated(5, 300.0), zeros(7),
+                          zeros(H, 7); nb = 7, H = H)]
+            input = PowerSystemInput(
+                name = "acv7", year = 2025, network = net7, generators = gens,
+                batteries = BatteryConfig[], demand = repeat([50.0 30.0 20.0], H),
+                temporal = TemporalConfig(H, 1, H, 0, H, H, 1, 1, 1),
+                reserve_static_default_ratio = 0.0, pwl_loss_segments = 0,
+                mode = "economic_dispatch", solver_name = "highs", verbose = false)
+            model, vars = create_power_system(input)
+            optimize!(model)
+            res = extract_solution(model, vars, input)
+            Y = build_ybus(net7.transmission_lines, TransformerData[], 7)
+            @test ESFEX.ybus_islands(Y) == [[1, 2, 3, 4], [5, 6], [7]]
+            # The dispatchable unit's bus, not the larger solar plant's
+            @test ESFEX.island_slack_bus([5, 6], gens) == 6
+            @test ESFEX.island_slack_bus([7], gens) == 7
+            ac = run_ac_power_flow(input, res, cfg, 1)
+            @test ac.converged
+            # Bus 6 is its island's reference and feeds bus 5
+            @test ac.voltage_angle[1] == 0.0
+            @test ac.voltage_angle[6] > ac.voltage_angle[5]
+            @test ac.voltage_magnitude[[1, 6, 7]] == ones(3)
+            @test ac.p_injection[5] ≈ -10.0 atol = 1e-3
+            @test ac.p_injection[6] ≈ 10.0 + ac.p_losses[4] atol = 1e-3
+            @test ac.p_injection[7] ≈ 0.0 atol = 1e-9
+            # Bus 7 has no unit and no branch: its 5 MW are shed
+            @test res.load_shed[7, 1] ≈ 5.0 atol = 1e-6
+        end
+
         @testset "units retire at the end of life_time, degraded or not" begin
             # Only degraded units were retired: with degradation 0 a unit past
             # its life_time kept its full capacity in the dispatch (the master
