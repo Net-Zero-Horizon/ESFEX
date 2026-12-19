@@ -181,23 +181,24 @@ def _backup_manifest(manifest: Path) -> Optional[Path]:
     return backup
 
 
-def _run_pkg_in_julia(jl: Any, julia_path: Path, code: str) -> None:
-    """Run the Pkg statements ``code`` on the ESFEX project in a separate
-    ``julia`` process, the Julia juliacall runs, on the same depots.
+def _run_pkg_in_julia(jl: Any, project: Path, code: str) -> None:
+    """Run the Pkg statements ``code`` on the Julia project at ``project``
+    in a separate ``julia`` process, the Julia juliacall runs, on the same
+    depots.
 
     juliacall's Julia runs several threads (``JULIA_NUM_THREADS``) without
     Julia's own signal handling (``PYTHON_JULIACALL_HANDLE_SIGNALS``), and
     the garbage collector stops threads with a deliberate segmentation
     fault: a package install there, which spreads its work over the
-    threads, ended the Python process with SIGSEGV on a first install. A
-    plain ``julia`` handles those signals itself; juliapkg installs
-    PythonCall the same way. The output goes to the console, as the
-    install's progress did before.
+    threads, ended the Python process with SIGSEGV on a first install and
+    in ``esfex add-solver``. A plain ``julia`` handles those signals
+    itself; juliapkg installs PythonCall the same way. The output goes to
+    the console, as the install's progress did before.
     """
     exe = str(jl.seval("joinpath(Sys.BINDIR, Base.julia_exename())"))
     depots = str(jl.seval("join(DEPOT_PATH, Sys.iswindows() ? ';' : ':')"))
     result = subprocess.run(
-        [exe, "--startup-file=no", f"--project={julia_path}",
+        [exe, "--startup-file=no", f"--project={project}",
          "-e", f"using Pkg; {code}"],
         env={**os.environ, "JULIA_DEPOT_PATH": depots},
     )
@@ -436,8 +437,9 @@ def get_julia() -> Any:
 # they need a per-user license and a heavy build. They live in the dedicated
 # environment at get_solvers_env_path(), which is stacked on LOAD_PATH at Julia
 # init so an installed solver loads on demand. These helpers install/remove/list
-# solvers in that environment using juliacall's own Julia (so the correct Julia
-# version and depot are always used — no "installed into the wrong env" footgun).
+# solvers in that environment with the julia binary juliacall runs, in a
+# separate process on juliacall's depots (_run_pkg_in_julia), so the Julia
+# version and depot are always the ones ESFEX loads.
 
 # ESFEX solver key → Julia package name, for the solvers users may add.
 OPTIONAL_SOLVER_PACKAGES: dict[str, str] = {
@@ -452,8 +454,8 @@ OPTIONAL_SOLVER_PACKAGES: dict[str, str] = {
 def _juliacall_main() -> Any:
     """Return juliacall's ``Main`` without loading the full ESFEX module.
 
-    Solver management only needs ``Pkg`` in the correct (juliacall) Julia, so
-    we avoid the cost of ``include(ESFEX.jl)``.
+    Solver management only needs the julia binary and depots juliacall
+    runs, so we avoid the cost of ``include(ESFEX.jl)``.
     """
     try:
         from juliacall import Main as jl
@@ -470,7 +472,8 @@ def add_solver(name: str) -> str:
 
     Adds the backing Julia package to :func:`get_solvers_env_path` and then
     ``import``s it to surface any build/license error immediately (e.g. Gurobi
-    needs ``GUROBI_HOME`` + a licence). Returns the Julia package name.
+    needs ``GUROBI_HOME`` + a licence). Both run in a separate ``julia``
+    process (:func:`_run_pkg_in_julia`). Returns the Julia package name.
 
     Raises ``ValueError`` for an unknown solver and ``RuntimeError`` if the
     package cannot be added or loaded.
@@ -482,22 +485,20 @@ def add_solver(name: str) -> str:
             f"Unknown optional solver {name!r}. Installable solvers: "
             f"{', '.join(sorted(OPTIONAL_SOLVER_PACKAGES))}."
         )
-    env = str(get_solvers_env_path()).replace("\\", "/")
     jl = _juliacall_main()
     try:
-        jl.seval("using Pkg")
-        jl.seval(f'Pkg.activate("{env}")')
-        jl.seval(f'Pkg.add("{pkg}")')
-        # Verify it actually loads in this Julia — build/license problems throw
-        # here rather than silently at the next solve.
-        jl.seval(f"import {pkg}")
+        # The import verifies that it loads in this Julia: build and licence
+        # problems fail here rather than at the next solve
+        _run_pkg_in_julia(
+            jl, get_solvers_env_path(), f'Pkg.add("{pkg}"); import {pkg}')
     except Exception as e:
         raise RuntimeError(f"Failed to install solver {key!r} ({pkg}.jl): {e}") from e
     return pkg
 
 
 def remove_solver(name: str) -> str:
-    """Remove an optional solver from ESFEX's dedicated solvers environment."""
+    """Remove an optional solver from ESFEX's dedicated solvers environment,
+    in a separate ``julia`` process (:func:`_run_pkg_in_julia`)."""
     key = name.lower()
     pkg = OPTIONAL_SOLVER_PACKAGES.get(key)
     if pkg is None:
@@ -505,12 +506,9 @@ def remove_solver(name: str) -> str:
             f"Unknown optional solver {name!r}. Installable solvers: "
             f"{', '.join(sorted(OPTIONAL_SOLVER_PACKAGES))}."
         )
-    env = str(get_solvers_env_path()).replace("\\", "/")
     jl = _juliacall_main()
     try:
-        jl.seval("using Pkg")
-        jl.seval(f'Pkg.activate("{env}")')
-        jl.seval(f'Pkg.rm("{pkg}")')
+        _run_pkg_in_julia(jl, get_solvers_env_path(), f'Pkg.rm("{pkg}")')
     except Exception as e:
         raise RuntimeError(f"Failed to remove solver {key!r} ({pkg}.jl): {e}") from e
     return pkg
