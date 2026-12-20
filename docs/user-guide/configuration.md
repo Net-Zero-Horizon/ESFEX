@@ -170,11 +170,12 @@ master_problem:
   # MGA / SPORES: near-optimal alternative exploration
   mga:
     enabled: false
-    method: mga                      # "mga" (HSJ loop) | "spores" (one run per objective)
-    num_alternatives: 10             # MGA only
+    method: mga                      # "mga" (HSJ loop) | "spores" (objectives in turn)
+    num_alternatives: 10             # MGA loop, or SPORES capacity_scores
     objectives: []                   # SPORES only; must be empty under MGA
     slack_fraction: 0.05             # cost slack (0.05 = 5 % above optimal)
     investment_threshold: 0.1        # MW counted as "invested" for HSJ scoring
+    scoring_algorithm: evolving_average  # SPORES capacity_scores: or relative_deployment
 ```
 
 These are the defaults. Planning modes, Benders, TSAM and the RE trajectory are explained in [Master Problem](master-problem.md).
@@ -182,7 +183,7 @@ These are the defaults. Planning modes, Benders, TSAM and the RE trajectory are 
 ESFEX offers two near-optimal exploration methods. Both share the cost-slack envelope \(Z \leq (1+\varepsilon) C^*\) but differ in how alternatives are produced:
 
 - **`method: mga`** (default) runs the Hop-Skip-Jump (HSJ) loop `num_alternatives` times. Each iteration maximises a diversity objective that penalises investment variables used in earlier alternatives.
-- **`method: spores`** solves one alternative per declared objective (see [SporesObjective](../api/config-schema.md#sporesobjective)). The alternative count equals `len(objectives)`; `num_alternatives` is ignored.
+- **`method: spores`** solves the declared objectives in turn (see [SporesObjective](../api/config-schema.md#sporesobjective)). `capacity_scores` is the SPORES loop of Lombardi et al.: `num_alternatives` alternatives, each minimising the builds weighted by scores computed from the plans before it (`scoring_algorithm`). `min_total_build` and `hsj_diversity` give one alternative each.
 
 ```yaml
 master_problem:
@@ -190,14 +191,14 @@ master_problem:
     enabled: true
     method: spores
     objectives:
+      - capacity_scores      # SPORES loop: num_alternatives alternatives
       - min_total_build      # smallest near-optimal portfolio
-      - max_tech_equity      # technology-diversified plan
-      - max_regional_equity  # spatially-spread plan
-      - evolutionary_dist    # maximally different from cost-optimal
+    num_alternatives: 3
+    scoring_algorithm: evolving_average   # or relative_deployment
     slack_fraction: 0.05
 ```
 
-With `enabled: true`, `method: spores` and an empty `objectives` list fails validation, and so does `method: mga` with a non-empty list. Results are exported under `/mga/` in the HDF5 file with `/mga.attrs["method"]` and a per-alternative `objective` tag (see [HDF5 Output Schema § MGA Results](../reference/hdf5-output-schema.md#mgaspores-results)). Alternative 0 (cost-optimal) is used for operational dispatch.
+With `enabled: true`, `method: spores` and an empty `objectives` list fails validation, and so does `method: mga` with a non-empty list. Results are exported under `/mga/` in the HDF5 file with `/mga.attrs["method"]`, a per-alternative `objective` tag and the Gini coefficients of each alternative's builds among nodes and technologies (see [HDF5 Output Schema § MGA Results](../reference/hdf5-output-schema.md#mgaspores-results)). Alternative 0 (cost-optimal) is used for operational dispatch.
 
 ---
 

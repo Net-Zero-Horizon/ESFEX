@@ -2227,6 +2227,8 @@ def config_to_global_settings(
                 o.value if hasattr(o, 'value') else str(o) for o in objectives
             ]
             g.mp_mga_num_alternatives = getattr(mga, 'num_alternatives', 10)
+            g.mp_mga_scoring_algorithm = getattr(
+                mga, 'scoring_algorithm', 'evolving_average')
             g.mp_mga_slack_fraction = getattr(mga, 'slack_fraction', 0.05)
             g.mp_mga_investment_threshold = getattr(mga, 'investment_threshold', 0.1)
 
@@ -2384,11 +2386,11 @@ def global_settings_to_config_dict(
         "slack_fraction": g.mp_mga_slack_fraction,
         "investment_threshold": g.mp_mga_investment_threshold,
     }
+    # num_alternatives: the HSJ loop's, or the SPORES scores'
+    mga_dict["num_alternatives"] = g.mp_mga_num_alternatives
     if g.mp_mga_method == "spores":
         mga_dict["objectives"] = list(g.mp_mga_objectives)
-    else:
-        # Classical MGA: num_alternatives drives the HSJ loop; objectives unused.
-        mga_dict["num_alternatives"] = g.mp_mga_num_alternatives
+        mga_dict["scoring_algorithm"] = g.mp_mga_scoring_algorithm
     config_dict["master_problem"]["mga"] = mga_dict
 
     vs = g.visual_scaling

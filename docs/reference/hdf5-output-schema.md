@@ -889,6 +889,7 @@ When near-optimal alternative generation is enabled (`master_problem.mga.enabled
     ├── alternative_0/                  # Cost-optimal seed
     │   ├── @is_optimal = True
     │   ├── @objective = "cost_optimal"
+    │   ├── @gini_nodes, @gini_technologies  # equity of the plan's builds
     │   ├── tech_investment             # (years, technologies, nodes)
     │   ├── bat_tech_power_investment   # (years, battery_technologies, nodes)
     │   ├── bat_tech_capacity_investment # (years, battery_technologies, nodes)
@@ -897,13 +898,14 @@ When near-optimal alternative generation is enabled (`master_problem.mga.enabled
     │   └── re_penetration              # (years,)
     ├── alternative_1/
     │   ├── @objective = "hsj_diversity"          # under method=mga
-    │   │   or                "min_total_build"   # under method=spores
+    │   │   or                "capacity_scores"   # under method=spores
     │   └── ... (same datasets as alternative_0)
     ├── alternative_K/
     └── systems/{name}/                 # Multi-system runs only
         ├── @node_offset, @node_count
         ├── generator_names, battery_names
-        └── alternative_N/              # @cost; system slices of the datasets
+        └── alternative_N/              # @cost, @gini_nodes, @gini_technologies;
+                                        # system slices of the datasets
 ```
 
 ### mga/ (root attributes)
@@ -912,7 +914,9 @@ When near-optimal alternative generation is enabled (`master_problem.mga.enabled
 |-----------|------|-------------|
 | `method` | string | `"mga"` or `"spores"`. Older result files without it are read as `"mga"` |
 | `objectives` | string[] | Distinct objectives of the non-optimal alternatives, in display order |
-| `num_alternatives` | int | Total alternatives (including cost-optimal) |
+| `num_alternatives` | int | Alternatives found (including cost-optimal) |
+| `requested_alternatives` | int | Alternatives asked for, without the cost-optimal plan: `num_alternatives` of the config for MGA; under SPORES, `num_alternatives` for `capacity_scores` plus one for each other objective |
+| `failures` | string[] | One line per alternative not solved, with the status of its solve; `"capacity_scores: not attempted after SPORE n"` for each alternative of the SPORES scores' loop after an unsolved one |
 | `slack_fraction` | float | Cost slack used (e.g., 0.05 = 5%) |
 | `optimal_cost` | float | Cost-optimal objective value ($) |
 | `export_timestamp` | string | ISO timestamp when the `/mga/` group was written |
@@ -927,7 +931,9 @@ When near-optimal alternative generation is enabled (`master_problem.mga.enabled
 | `is_optimal` | bool | True for the cost-optimal seed |
 | `cost` | float | Actual system cost ($) |
 | `diversity_objective` | float | Objective value at this alternative. For `method=mga` this is the HSJ diversity score; for `method=spores` it is the value of the SPORES objective named by `attrs["objective"]`. Absent for `alternative_0` |
-| `objective` | string | Which objective produced this alternative: `"cost_optimal"` (seed), `"hsj_diversity"` (any MGA alt), or one of `"min_total_build"`, `"max_tech_equity"`, `"max_regional_equity"`, `"evolutionary_dist"` (SPORES alts). Older files without it are read as `"cost_optimal"` for the seed and `"hsj_diversity"` for the rest |
+| `objective` | string | Which objective produced this alternative: `"cost_optimal"` (seed), `"hsj_diversity"` (any MGA alt), or one of `"capacity_scores"`, `"min_total_build"`, `"hsj_diversity"` (SPORES alts). Older files without it are read as `"cost_optimal"` for the seed and `"hsj_diversity"` for the rest |
+| `gini_nodes` | float | Gini coefficient of the plan's builds (MW of candidate technologies and battery technology power, summed over the horizon) among the nodes, each weighted by its demand over the horizon (base and EV; equal weights when the run holds no demand per node). 0 = every node builds in proportion to its demand; 1 = all builds at a node without demand. NaN when the plan builds nothing. See [Capacity Expansion § 15.12](../formulation/capacity-expansion.md#1512-equity-of-the-alternatives) |
+| `gini_technologies` | float | Gini coefficient of the same builds among the candidate technologies and battery technologies, with equal weights. NaN when the plan builds nothing. Each `systems/{name}/alternative_N/` of a multi-system run carries both coefficients over that system's nodes and technologies |
 
 ### mga/alternative_N/ (Datasets)
 

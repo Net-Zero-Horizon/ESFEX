@@ -464,14 +464,12 @@ The HSJ objective replaces the cost objective after the cost-optimal solution is
 
 ### SPORES — Per-objective sweep
 
-Each SPORES objective replaces the cost objective (and any previous SPORES objective's aux vars / constraints, via `_clear_spores_aux!`) under the same cost-slack envelope (MGA-1). All formulations are LP — the L1 distance in SPORES-4 is linearised with positive / negative deviation aux variables.
+Each SPORES objective replaces the cost objective under the same cost-slack envelope (MGA-1). All are linear and add no variables or constraints to the master.
 
 | Label Pattern | Family | Description |
 |---------------|--------|-------------|
 | `min sum(I)` | SPORES-1 | Minimum total build: \(\min \sum_{y,t,n} I^{tech} + \sum_{y,b,n} I^{bat,P} + \sum_{y,(i,j)} I^{tr}\). No auxiliary variables. Implemented by `set_min_build_objective!` |
-| `min M, sum(I_t/I_max) <= M ∀ t` | SPORES-2 | Technology equity (min-max over per-tech totals). Adds 1 auxiliary scalar \(M\) and $|\mathcal T|$ constraints. Implemented by `set_tech_equity_objective!` |
-| `min M, sum(I_n/I_max) <= M ∀ n` | SPORES-3 | Regional equity (min-max over per-node totals). Adds 1 auxiliary scalar \(M\) and $|\mathcal N|$ constraints. The spatially-explicit objective from which SPORES gets its name. Implemented by `set_regional_equity_objective!` |
-| `I - I_ref = d_pos - d_neg; max sum((d_pos + d_neg)/I_max)` | SPORES-4 | Evolutionary distance (L1 from a reference solution, typically the cost-optimal). Adds 2 auxiliary variables and 1 constraint per technology and battery-power investment variable (battery energy and transmission are not included). Implemented by `set_evolutionary_distance_objective!` |
+| `min sum(w_k * I_k)` | SPORES-2 | SPORES scores (`capacity_scores`): \(\min \sum_k w_k \sum_y I_{k,y}\) over every site of every candidate technology, every site of every battery technology (power) and every corridor. Scores \(w_k\) computed after each solve from the plans before it (SPORES-3 `evolving_average` or SPORES-4 `relative_deployment`). No auxiliary variables. Implemented by `set_capacity_scores_objective!` |
 
 ---
 

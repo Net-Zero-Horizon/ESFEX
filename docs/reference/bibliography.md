@@ -71,6 +71,10 @@ This section provides the full bibliography for the ESFEX documentation. Referen
 
 <a id="ref38"></a>**[38]** Neumann F, Brown T. The near-optimal feasible space of a renewable power system model. *Electric Power Systems Research* 2021;190:106690. [doi:10.1016/j.epsr.2020.106690](https://doi.org/10.1016/j.epsr.2020.106690)
 
+<a id="ref111"></a>**[111]** Lombardi F, Pickering B, Pfenninger S. What is redundant and what is not? Computational trade-offs in modelling to generate alternatives for energy infrastructure deployment. *Applied Energy* 2023;339:121002. [doi:10.1016/j.apenergy.2023.121002](https://doi.org/10.1016/j.apenergy.2023.121002)
+
+<a id="ref112"></a>**[112]** Sasse JP, Trutnevyte E. Distributional trade-offs between regionally equitable and cost-efficient allocation of renewable electricity generation. *Applied Energy* 2019;254:113724. [doi:10.1016/j.apenergy.2019.113724](https://doi.org/10.1016/j.apenergy.2019.113724)
+
 ## Stochastic Programming in Energy Systems
 
 <a id="ref9"></a>**[9]** Birge JR, Louveaux F. *Introduction to Stochastic Programming*. 2nd ed. New York: Springer; 2011. [doi:10.1007/978-1-4614-0237-4](https://doi.org/10.1007/978-1-4614-0237-4)

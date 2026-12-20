@@ -303,8 +303,8 @@ export MGAResult
 export run_mga_spores, compute_frequency_scores, set_spores_objective!
 # SPORES roadmap (Phase 2): distinct objective functions and dispatcher
 export run_spores, apply_spores_objective!
-export set_min_build_objective!, set_tech_equity_objective!
-export set_regional_equity_objective!, set_evolutionary_distance_objective!
+export set_min_build_objective!, set_capacity_scores_objective!
+export SporesElement, spores_elements, spores_capacities, spores_scores
 
 export build_investment_cost_expression
 

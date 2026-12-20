@@ -192,7 +192,7 @@ HiGHS [**[21]**](../reference/bibliography.md#ref21) is the default solver. GLPK
 | AC-OPF | `transmission_acopf.jl` | AC-OPF dispatch with convex relaxations (SOC, QC, SDP) or exact NLP (polar, rectangular), selected with `power_flow_mode` |
 | Primary Energy | `primary_energy.jl` | Fuel supply chains with storage, transport, and import constraints |
 | Electrolyzer | `power_system.jl` (dispatch), `master_fuel.jl` (investment) | Power-to-hydrogen conversion; with primary energy on, the hydrogen fills the node's hydrogen tank |
-| MGA/SPORES | `mga.jl` | Near-optimal alternative generation [**[7]**](../reference/bibliography.md#ref7), [**[8]**](../reference/bibliography.md#ref8): Hop-Skip-Jump diversity (MGA) or one alternative per objective (SPORES) |
+| MGA/SPORES | `mga.jl` | Near-optimal alternative generation [**[7]**](../reference/bibliography.md#ref7), [**[8]**](../reference/bibliography.md#ref8): Hop-Skip-Jump diversity (MGA) or the SPORES objectives in turn (SPORES scores, minimum build, HSJ) |
 
 ---
 

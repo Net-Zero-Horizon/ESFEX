@@ -5,7 +5,7 @@ The cost-optimal plan answers *what should we build?* with a single deterministi
 ESFEX implements both methods. They share the cost-slack envelope \(Z \leq (1+\varepsilon) C^*\) but answer different questions:
 
 - **[MGA](#mga-classical-hop-skip-jump-loop)** (Modeling to Generate Alternatives [**[8]**](../reference/bibliography.md#ref8)) — runs a single diversity objective \(K\) times. Each iteration penalises investment variables seen in earlier alternatives. Good for "surprise me, show me \(K\) different plans."
-- **[SPORES](#spores-per-objective-sweep)** (Spatially-explicit Practically Optimal REsultS [**[7]**](../reference/bibliography.md#ref7)) — solves one alternative per *named objective* (smallest portfolio, technology equity, regional equity, evolutionary distance). Good for "show me the plan that minimises X under the cost cap."
+- **[SPORES](#spores-per-objective-sweep)** (Spatially-explicit Practically Optimal REsultS [**[7]**](../reference/bibliography.md#ref7)) — solves a list of objectives in turn. Its own, `capacity_scores`, gives \(K\) alternatives, each minimising the builds weighted by scores computed from the plans before it; `min_total_build` gives the smallest portfolio under the cost cap.
 
 A [decision matrix](#when-to-use-which) at the end of this tutorial helps you choose.
 
@@ -86,15 +86,18 @@ Every non-optimal alternative typically saturates the cost cap (the HSJ objectiv
 
 ## SPORES — Per-Objective Sweep
 
-SPORES replaces the HSJ loop with a *menu* of LP objectives. Each entry produces one alternative under the same cost-slack envelope. ESFEX ships four canonical objectives plus the HSJ score retained as a special case:
+SPORES solves a list of objectives in turn under the same cost-slack envelope. Its own objective, `capacity_scores`, is the SPORES loop of Lombardi et al. [**[7]**](../reference/bibliography.md#ref7), [**[111]**](../reference/bibliography.md#ref111), computed as Calliope 0.7 does: each alternative minimises every build weighted by a score, and the scores come from the plans before it. A high score pushes the next plan to build less at that site, technology or corridor. Two single-alternative objectives can be added to the same sweep:
 
-| Symbol | Question it answers |
-|--------|---------------------|
-| `hsj_diversity` | Same as MGA — included for sweeps that want both flavours |
-| `min_total_build` | What is the *smallest* near-optimal portfolio? |
-| `max_tech_equity` | Can the portfolio be technology-diversified? |
-| `max_regional_equity` | Can investments be spatially spread? |
-| `evolutionary_dist` | What is the *maximally different* plan from the cost-optimal? |
+| Symbol | Alternatives | Question it answers |
+|--------|--------------|---------------------|
+| `capacity_scores` | `num_alternatives` | Which different plans reach the same cost, away from the sites, technologies and corridors earlier plans built? |
+| `min_total_build` | 1 | What is the *smallest* near-optimal portfolio? |
+| `hsj_diversity` | 1 | Same as MGA — included for sweeps that want both flavours |
+
+The scores follow `scoring_algorithm`:
+
+- `evolving_average` (default): each build is weighted by the inverse of its relative change from the mean of the plans before it; builds that stay close to their mean get a large weight. The first alternative weighs 1000 every build above 0.1 times the cost-optimal plan's largest build.
+- `relative_deployment`: each alternative adds to a build's score the share of its build limit the last plan used, where that share is above 0.1. Every site and corridor needs a finite build limit.
 
 ### Step 1: Enable SPORES in the YAML
 
@@ -103,19 +106,19 @@ master_problem:
   mga:
     enabled: true
     method: spores                       # switch from "mga"
-    objectives:                          # the menu — one alternative per entry
-      - min_total_build
-      - max_tech_equity
-      - max_regional_equity
-      - evolutionary_dist
+    objectives:                          # solved in the order listed
+      - capacity_scores                  # num_alternatives alternatives
+      - min_total_build                  # one alternative
+    num_alternatives: 5                  # alternatives of capacity_scores
+    scoring_algorithm: evolving_average  # or relative_deployment
     slack_fraction: 0.05                 # shared with MGA
-    # num_alternatives is ignored under SPORES
 ```
 
-The schema validates the configuration at load time. Two common mistakes raise `ValueError` immediately:
+The schema validates the configuration at load time. Three common mistakes raise an error immediately:
 
-- `method: spores` with an empty `objectives` list — *"choose at least one of: hsj_diversity, min_total_build, …"*.
+- `method: spores` with an empty `objectives` list — *"choose at least one of: capacity_scores, min_total_build, hsj_diversity"*.
 - `method: mga` with `objectives` populated — *"objectives is only valid with method='spores'"*.
+- An objective name that does not exist — the error lists the valid values.
 
 When `enabled: false`, the validator is bypassed so YAML drafts can keep both fields populated.
 
@@ -125,7 +128,7 @@ When `enabled: false`, the validator is bypassed so YAML drafts can keep both fi
 esfex run -c my_system.yaml
 ```
 
-The sweep loop runs once per objective. Each call to `apply_spores_objective!` cleans up the previous objective's auxiliary variables / constraints before installing its own, so the JuMP model never accumulates dead aux across the sweep.
+The sweep solves the objectives in the order listed, re-using one JuMP model. `capacity_scores` solves `num_alternatives` alternatives and computes the scores of the next one after each solve. If one of them is not solved, the loop stops there, since the next scores need its plan; the alternatives left are listed in `/mga/@failures` as `capacity_scores: not attempted after SPORE n`, and the sweep goes on with its next objective.
 
 ### Step 3: Read the results
 
@@ -135,27 +138,20 @@ with h5py.File(h5_path, "r") as f:
     method = mga.attrs["method"]
     objs = list(mga.attrs["objectives"])
     print(f"Method: {method}  (objectives: {objs})")
+    print(f"Not solved: {list(mga.attrs['failures'])}")
     for k in sorted(mga.keys(), key=lambda k: int(k.split("_")[1])):
         alt = mga[k]
         obj = alt.attrs["objective"]
         cost = alt.attrs["cost"] / 1e9
         cost_pct = 100 * (cost - mga.attrs["optimal_cost"]/1e9) / (mga.attrs["optimal_cost"]/1e9)
-        print(f"  {k}: cost=${cost:.2f}B  (+{cost_pct:.2f}% vs opt)  objective={obj}")
+        print(f"  {k}: cost=${cost:.2f}B  (+{cost_pct:.2f}% vs opt)  objective={obj}  "
+              f"gini_nodes={alt.attrs['gini_nodes']:.2f}  "
+              f"gini_technologies={alt.attrs['gini_technologies']:.2f}")
 ```
 
-Sample output for the same Cuba system with the four canonical objectives:
+The listing has one line per alternative: `alternative_0` is the cost-optimal plan (`objective=cost_optimal`), followed by the alternatives tagged `capacity_scores` (`num_alternatives` when all are solved) and then the one tagged `min_total_build`, each with its cost, its percentage above the optimum and the two Gini coefficients of its builds.
 
-```
-Method: spores  (objectives: ['min_total_build', 'max_tech_equity',
-                              'max_regional_equity', 'evolutionary_dist'])
-  alternative_0: cost=$29.74B  (+0.00% vs opt)  objective=cost_optimal
-  alternative_1: cost=$30.12B  (+1.28% vs opt)  objective=min_total_build
-  alternative_2: cost=$31.23B  (+5.00% vs opt)  objective=max_tech_equity
-  alternative_3: cost=$31.23B  (+5.00% vs opt)  objective=max_regional_equity
-  alternative_4: cost=$31.23B  (+5.00% vs opt)  objective=evolutionary_dist
-```
-
-Notice that `min_total_build` does **not** saturate the cost cap: minimising the build volume tends to keep the system close to the cost-optimal, because the cost-optimal already uses cheap technologies efficiently. The equity and distance objectives, on the other hand, typically saturate the cap — they actively trade cost for spatial / structural diversity.
+`gini_nodes` measures how the plan's builds (MW of candidate technologies and battery power over the horizon) are shared among the nodes, each weighted by its demand, as Sasse and Trutnevyte measure the regional equity of near-optimal alternatives [**[112]**](../reference/bibliography.md#ref112): 0 when every node builds in proportion to its demand, 1 when all builds are at a node without demand. `gini_technologies` is the same among the technologies, with equal weights. Both are NaN for a plan that builds nothing.
 
 ---
 
@@ -187,15 +183,15 @@ mga = MGAAdapter(master, MGAConfig(
 ))
 mga_result = mga.run(use_representative_days=True)
 
-# SPORES with the four canonical objectives
+# SPORES: 5 alternatives of the scores' loop, then the smallest portfolio
 spores = MGAAdapter(master, MGAConfig(
     enabled=True, method="spores",
     objectives=[
+        SporesObjective.CAPACITY_SCORES,
         SporesObjective.MIN_TOTAL_BUILD,
-        SporesObjective.MAX_TECH_EQUITY,
-        SporesObjective.MAX_REGIONAL_EQUITY,
-        SporesObjective.EVOLUTIONARY_DIST,
     ],
+    num_alternatives=5,
+    scoring_algorithm="evolving_average",
     slack_fraction=0.05,
 ))
 spores_result = spores.run(use_representative_days=True)
@@ -217,15 +213,13 @@ See the [MGAAdapter API reference](../api/bridge-adapters.md#mgaadapter) for the
 
 | Situation | Use MGA | Use SPORES |
 |-----------|--------:|-----------:|
-| Need a large unstructured sample of alternatives (\(K = 20+\)) for statistical robustness | ✅ | ❌ |
-| Need *named* alternatives for policy discussion or framework comparison | — | ✅ |
+| Need a large sample of alternatives (\(K = 20+\)) | ✅ | ✅ (`capacity_scores`) |
 | Want to surface the smallest near-optimal portfolio | — | ✅ (`min_total_build`) |
-| Want to surface a spatially-spread plan | — | ✅ (`max_regional_equity`) |
-| Want to quantify the technology-substitution envelope | indirect | ✅ (`max_tech_equity`) |
-| Want the maximally-different feasible plan vs the cost-optimal | indirect | ✅ (`evolutionary_dist`) |
-| Reproducing a Lombardi-2020-style study | — | ✅ |
+| Want each alternative to move away from what earlier plans built, by how much they built | indirect (counts builds above the threshold) | ✅ (`capacity_scores`) |
+| Want to compare how evenly the alternatives spread their builds | ✅ (`gini_nodes`, `gini_technologies`) | ✅ (`gini_nodes`, `gini_technologies`) |
+| Reproducing a SPORES study made with Calliope | — | ✅ (`capacity_scores`) |
 | First-time exploration of an unfamiliar system | ✅ | — |
-| Need both flavours in one run | mix them: `method: spores` with `[hsj_diversity, min_total_build, …]` | |
+| Need both flavours in one run | mix them: `method: spores` with `[capacity_scores, hsj_diversity]` | |
 
 **Computational cost** is similar: both methods perform one cost-optimal solve plus \(K\) near-optimal solves under the same cost cap, with the JuMP model reused across iterations. Total wall time scales as \((K+1) \cdot T_{\mathrm{master}}\) for either method.
 
@@ -235,14 +229,14 @@ See the [MGAAdapter API reference](../api/bridge-adapters.md#mgaadapter) for the
 
 - **The cost cap may bind tightly.** Most non-optimal alternatives saturate the slack envelope. This is usually correct but means a 5% slack rarely yields visibly cheaper alternatives — slack measures *how much you let the model spend*, not *how much you actually save*.
 - **HSJ tries to be different from previous alternatives.** Run an HSJ loop with `num_alternatives=20` and the late alternatives can be visually similar — the search space within 5% of the optimum is not infinite.
-- **`evolutionary_dist` requires the cost-optimal solution as its reference.** ESFEX passes it automatically. If you wrap `apply_spores_objective!` directly, you must hand it `reference_solution=optimal_solution` or you get a runtime error.
-- **Battery *energy* (MWh) is excluded from the `min_total_build` and equity objectives.** The mixing of MW and MWh units is intentional: power and energy have different roles in the deployment story and should not compete in the same objective. The energy investment variable is still constrained through the per-tech duration limit.
+- **The SPORES scores' loop stops at its first unsolved alternative.** The next scores need that plan; the alternatives left are listed in `/mga/@failures`.
+- **Battery *energy* (MWh) is not scored by `min_total_build` or `capacity_scores`.** The mixing of MW and MWh units is intentional: power and energy have different roles in the deployment story and should not compete in the same objective. The energy investment variable is still constrained through the per-tech duration limit.
 
 ---
 
-## Case Study: Cuba 11-Alternative SPORES Sweep
+## Case Study: Cuba SPORES Sweep
 
-To illustrate how each objective shapes the resulting plan, the table below summarises a real SPORES run on the Cuba multi-system test case (two systems, 10 nodes, 25-year horizon, 5% cost slack, four canonical objectives + one HSJ-flavoured alternative seeded inside the same sweep). The cost-optimal seed is `Alt 0`; the other ten alternatives sit at or near the cost cap.
+The table below keeps the alternatives of a SPORES run on the Cuba multi-system test case (two systems, 10 nodes, 25-year horizon, 5% cost slack) whose objectives ESFEX still has. That run also solved alternatives 5–9 with objectives ESFEX no longer has; their rows are left out. The run predates `capacity_scores`, so none of its alternatives are in the table. The cost-optimal seed is `Alt 0`.
 
 | Alt | Objective | Cost (B USD) | +% vs opt | Total build (GW) | Where the slack went |
 |:---:|-----------|----------:|----------:|----------------:|----------------------|
@@ -251,18 +245,9 @@ To illustrate how each objective shapes the resulting plan, the table below summ
 | 2 | `hsj_diversity` | 31.23 | +5.00% | 16.5 | structural drift away from the seed |
 | 3 | `hsj_diversity` | 31.23 | +5.00% | 16.5 | drifted further from alts 0 + 2 |
 | 4 | `hsj_diversity` | 31.23 | +5.00% | 17.0 | continues to push away from prior set |
-| 5 | `max_tech_equity` | 31.23 | +5.00% | 16.6 | spreads MW across the technology menu (Solar PV, Wind, Biomass, Battery) |
-| 6 | `max_tech_equity` | 31.23 | +5.00% | 17.7 | further tech-spreading (heavier battery) |
-| 7 | `max_regional_equity` | 31.23 | +5.00% | 17.2 | invests at Pinar del Rio + Holguín alongside La Habana |
-| 8 | `max_regional_equity` | 31.23 | +5.00% | 16.4 | shifts solar from La Habana to outlying nodes |
-| 9 | `evolutionary_dist` | 31.23 | +5.00% | 17.9 | **maximally different** from `Alt 0` (heaviest wind + hydroelectric) |
 | 10 | `min_total_build` | 30.11 | +1.25% | 12.7 | reaches the same minimum-build basin as `Alt 1` |
 
-Three observations the viewer surfaces directly in the **Cluster Tree** when colouring by objective:
-
-1. **`min_total_build` is the cheapest non-optimal alternative.** It does not saturate the cost cap because the cost-optimal plan is already efficient — there is a regime where you can reduce the build by ~9% with only a ~1.3% cost penalty.
-2. **All equity and distance objectives saturate the 5% cap.** Spatial / structural diversity actively trades cost for spread — the cap is what stops them.
-3. **`evolutionary_dist` is the natural "opposite plan" to the cost-optimal.** Read alongside `Alt 0` in the **Decision Factors** heatmap, this alternative shows which (tech, node) cells the cost-optimal plan over-uses (red cells in `Alt 0`, blue in `Alt 9`) and which it under-uses (the reverse).
+**`min_total_build` is the cheapest non-optimal alternative.** It does not saturate the cost cap because the cost-optimal plan is already efficient — there is a regime where you can reduce the build by ~9% with only a ~1.3% cost penalty. The HSJ alternatives saturate the 5% cap.
 
 The MGA / SPORES section of the GUI Result Viewer colours every chart by the `objective` tag when the HDF5 reports `method = "spores"`, so this kind of comparison is one click away — no post-processing required.
 
@@ -273,7 +258,9 @@ The MGA / SPORES section of the GUI Result Viewer colours every chart by the `ob
 - [Mathematical formulation](../formulation/capacity-expansion.md#15-mgaspores-near-optimal-alternative-exploration) — full LP statement of every objective with tagged equations
 - [SporesObjective enum](../api/config-schema.md#sporesobjective) — the canonical objective list
 - [MGAAdapter API](../api/bridge-adapters.md#mgaadapter) — Python entry point
-- [`run_spores` Julia entry](../api/julia-api.md#spores-phase-2) — Julia entry point + dispatcher
+- [`run_spores` Julia entry](../api/julia-api.md#spores-phase-2) — Julia entry point, scores and dispatcher
 - [HDF5 schema for `/mga/`](../reference/hdf5-output-schema.md#mgaspores-results) — per-alternative attributes and datasets
 - Lombardi F, Pickering B, Colombo E, Pfenninger S. *Policy decision support for renewables deployment through spatially explicit practically optimal alternatives*. **Joule** 2020;4(10):2185–2207. [[bib]](../reference/bibliography.md#ref7)
+- Lombardi F, Pickering B, Pfenninger S. *What is redundant and what is not? Computational trade-offs in modelling to generate alternatives for energy infrastructure deployment*. **Applied Energy** 2023;339:121002. [[bib]](../reference/bibliography.md#ref111)
+- Sasse JP, Trutnevyte E. *Distributional trade-offs between regionally equitable and cost-efficient allocation of renewable electricity generation*. **Applied Energy** 2019;254:113724. [[bib]](../reference/bibliography.md#ref112)
 - DeCarolis JF. *Using modeling to generate alternatives (MGA) to expand our thinking on energy futures*. **Energy Economics** 2011;33(2):145–152. [[bib]](../reference/bibliography.md#ref8)

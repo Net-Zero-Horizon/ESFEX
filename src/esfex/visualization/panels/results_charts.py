@@ -4656,15 +4656,13 @@ _MGA_CATEGORY_COLORS = {
 # (lowercase snake_case strings) that the runner writes to
 # /mga/alternative_N/attrs["objective"]. The cost-optimal seed gets the
 # same red the rest of the UI uses for "the optimum" so it pops in
-# every chart; the four SPORES objectives use distinct categorical
-# hues that read in both light + dark mode.
+# every chart; the SPORES objectives use distinct categorical hues that
+# read in both light + dark mode.
 _MGA_OBJECTIVE_COLORS = {
     "cost_optimal":        "#E74C3C",
     "hsj_diversity":       "#3498DB",
     "min_total_build":     "#27AE60",
-    "max_tech_equity":     "#E67E22",
-    "max_regional_equity": "#8E44AD",
-    "evolutionary_dist":   "#16A085",
+    "capacity_scores":     "#8E44AD",
 }
 
 

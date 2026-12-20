@@ -414,9 +414,10 @@ master_problem:
     enabled: false
     method: mga                      # mga | spores
     objectives: []                   # SPORES only
-    num_alternatives: 10             # MGA only
+    num_alternatives: 10             # MGA loop, or SPORES capacity_scores
     slack_fraction: 0.05
     investment_threshold: 0.1
+    scoring_algorithm: evolving_average  # SPORES capacity_scores: or relative_deployment
 temporal:
   investment_resolution: 8760        # hours per investment period
 ```
@@ -442,10 +443,11 @@ temporal:
 | `benders_tolerance` | 1e-4 | Benders only: relative gap for convergence |
 | `solver_options` | `{}` | Solver options for the master solves only (Benders subproblems included), merged over `solver.options`; the dispatch keeps `solver.options`. With HiGHS and no LP method set, the monolithic master runs interior point on the augmented system, without crossover. See [Large LP Master Problems](solver-guide.md#large-lp-master-problems) |
 | `mga.enabled` | false | Generate near-optimal alternatives |
-| `mga.method` | `mga` | `mga` runs the HSJ loop \(K\) times; `spores` solves one alternative per declared objective |
+| `mga.method` | `mga` | `mga` runs the HSJ loop \(K\) times; `spores` solves the declared objectives in turn |
 | `mga.slack_fraction` | 0.05 | Accept alternatives up to 5 % more expensive than the optimum (0 to 0.5) |
-| `mga.num_alternatives` | 10 | MGA only (1 to 100) |
-| `mga.objectives` | `[]` | SPORES objective menu, see [SporesObjective](../api/config-schema.md#sporesobjective). Must be non-empty for SPORES and empty for MGA |
+| `mga.num_alternatives` | 10 | Alternatives of the MGA loop, or of the SPORES objective `capacity_scores` (1 to 100) |
+| `mga.objectives` | `[]` | SPORES objectives, see [SporesObjective](../api/config-schema.md#sporesobjective). Must be non-empty for SPORES and empty for MGA |
+| `mga.scoring_algorithm` | `evolving_average` | Scores of `capacity_scores`: `evolving_average` or `relative_deployment` (see [Capacity Expansion § 15.11](../formulation/capacity-expansion.md#1511-spores-scores-objective)) |
 
 The system-level keys that shape the plan (`TARGET_RE_PENETRATION`, `MIN_ANNUAL_INCREMENT`, `MAX_ANNUAL_INCREMENT`, `discount_rate`, `life_extension_cost_factor`, `max_annual_investment`, `budget_scope`, `reserve_margin`) are described in the [Configuration guide](configuration.md); the NPV-based retirement keys [above](#npv-based-retirement) and in the [Configuration Reference](../reference/config-reference.md).
 
@@ -533,15 +535,15 @@ The representative-day cost is an estimate, so dispatch costs differ from it. If
 When `mga.enabled` is `true` (perfect foresight only), the solver first finds the cost-optimal solution \(C^*\) and adds the constraint \(Z \leq C^* \times (1 + \text{slack\_fraction})\). What it does next depends on `mga.method`:
 
 - **`method: mga`** (default): runs the **Hop-Skip-Jump (HSJ)** loop `num_alternatives` times. Each iteration maximises a single diversity objective weighted by a frequency score that penalises investment variables seen in earlier alternatives.
-- **`method: spores`**: runs the [SPORES](../api/config-schema.md#sporesobjective) sweep, solving one alternative per declared objective (`min_total_build`, `max_tech_equity`, `max_regional_equity`, `evolutionary_dist`). The alternative count equals `len(objectives)`; `num_alternatives` is ignored.
+- **`method: spores`**: runs the [SPORES](../api/config-schema.md#sporesobjective) sweep, solving the declared objectives in turn. `capacity_scores` is the SPORES loop of Lombardi et al.: `num_alternatives` alternatives, each minimising the builds weighted by scores computed from the plans before it (`scoring_algorithm`: `evolving_average` or `relative_deployment`). `min_total_build` and `hsj_diversity` give one alternative each.
 
-MGA builds its own deterministic monolithic model, so `solver_method`, `stochastic` and investment custom constraints do not apply to it. Alternative 0 is always the cost-optimal solution and is the one used for operational dispatch. Results are exported under `/mga/` in the system HDF5 file, with `attrs["method"]` at the root and a per-alternative `attrs["objective"]` carrying the objective tag.
+MGA builds its own deterministic monolithic model, so `solver_method` and `stochastic` do not apply to it; the investment custom constraints do. Alternative 0 is always the cost-optimal solution and is the one used for operational dispatch. Results are exported under `/mga/` in the system HDF5 file, with `attrs["method"]` at the root, a per-alternative `attrs["objective"]` carrying the objective tag, and per-alternative `attrs["gini_nodes"]` and `attrs["gini_technologies"]`: the Gini coefficients of the alternative's builds among the nodes (weighted by demand) and among the technologies.
 
 Typical use cases:
 
 - **Identifying robust decisions**: technologies that appear in every alternative are robust; those that vary are interchangeable.
 - **Stakeholder engagement**: presenting a range of options rather than a single "optimal" answer.
-- **Targeted policy questions** (SPORES only): when you need *named* alternatives ("smallest portfolio", "spatially-spread plan", "maximally different from the optimum").
+- **Targeted questions** (SPORES only): `min_total_build` gives the smallest near-optimal portfolio.
 
 For the LP formulation see [Capacity Expansion § 15](../formulation/capacity-expansion.md#15-mgaspores-near-optimal-alternative-exploration); for a step-by-step tutorial see [Near-Optimal Alternatives](../tutorials/mga.md).
 
