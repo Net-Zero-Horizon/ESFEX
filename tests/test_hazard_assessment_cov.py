@@ -148,6 +148,37 @@ def test_library_component_and_hazard_types():
     assert "battery" in lib.component_types
     assert "earthquake" in lib.hazard_types
     assert "sea_level_rise" in lib.hazard_types
+    # wildfire has no curve: a share lost when the site burns
+    assert "wildfire" not in lib.hazard_types
+
+
+def test_wildfire_damage_is_the_burn_probability_times_the_share_lost():
+    lib = FragilityLibrary()
+    p = lib.get_complete_damage_probability
+    assert p("solar_pv", "wildfire", 0.05) == pytest.approx(0.05 * 0.30)
+    assert p("diesel_gen", "wildfire", 0.05) == pytest.approx(0.05 * 0.30)
+    assert p("transmission_line", "wildfire", 0.05) == pytest.approx(0.05 * 0.60)
+    assert p("solar_pv", "wildfire", 0.0) == 0.0
+    # a cell of savanna burns more than once a year: still a probability
+    assert p("transmission_line", "wildfire", 5.0) == 1.0
+    assert p("unknown_component", "wildfire", 0.05) == 0.0
+    assert lib.evaluate_damage_probability("solar_pv", "wildfire", 0.05) == {
+        "complete": pytest.approx(0.015)}
+
+
+def test_wildfire_curves_loaded_by_the_user_take_the_place_of_the_share():
+    lib = FragilityLibrary()
+
+    class _Curve:
+        damage_state, im_median, beta = "complete", 0.1, 0.5
+
+    class _Cfg:
+        component_type, hazard_type, source = "solar_pv", "wildfire", "custom"
+        curves = [_Curve()]
+
+    lib.load_from_config([_Cfg()])
+    assert lib.get_complete_damage_probability(
+        "solar_pv", "wildfire", 0.1) == pytest.approx(0.5)
 
 
 def test_library_get_curves_known_pair():
@@ -176,8 +207,9 @@ def test_library_default_epistemic_beta_assigned():
 
 def test_library_explicit_epistemic_beta_preserved():
     lib = FragilityLibrary()
-    # solar_pv wildfire 'slight' has explicit beta_e=0.3
-    curves = lib.get_curves("solar_pv", "wildfire")
+    # wind_turbine flood 'slight' has explicit beta_e=0.3 (its source's
+    # default is 0.25)
+    curves = lib.get_curves("wind_turbine", "flood")
     slight = [c for c in curves if c.damage_state == "slight"][0]
     assert slight.beta_epistemic == 0.3
     assert slight.source_quality == "analytical"
@@ -516,6 +548,27 @@ def test_annual_unavailability_is_a_rate_not_the_extreme_event():
     assert u < p[500]
 
 
+def test_compute_eal_of_an_annual_probability_hazard():
+    """A wildfire's burn probability has no return period and is an event."""
+    cra = CompositeRiskAssessment()
+    hmap = _hazard_map("wildfire", {0: {0: 0.1}})
+    assert cra.compute_eal(0, hmap, "solar_pv", 1000.0) == pytest.approx(0.1 * 0.30 * 1000.0)
+
+
+def test_annual_unavailability_of_a_burn_probability(monkeypatch):
+    """Burning once in 20 years and losing 30 % of the plant for a year when
+    it happens is 1.5 % of the time out of service."""
+    cra = CompositeRiskAssessment()
+    assert cra.annual_unavailability(
+        "solar_pv", "wildfire", {0: 0.05}) == pytest.approx(0.015)
+    # it is an event: its outage lasts the recovery time, unlike a lasting state
+    monkeypatch.setattr(ha, "COMPLETE_DAMAGE_RECOVERY_HOURS", 876)
+    assert cra.annual_unavailability(
+        "solar_pv", "wildfire", {0: 0.05}) == pytest.approx(0.0015)
+    p = cra.fragility.get_complete_damage_probability("solar_pv", "flood", 5.0)
+    assert cra.annual_unavailability("solar_pv", "flood", {0: 5.0}) == pytest.approx(p)
+
+
 def test_annual_unavailability_of_a_lasting_state():
     """An intensity without a return period counts with its damage probability."""
     cra = CompositeRiskAssessment()
@@ -717,6 +770,21 @@ def test_hazard_scenarios_leave_out_a_lasting_state():
 
     assert [s["name"] for s in scenarios] == ["baseline_no_disaster"]
     assert scenarios[0]["probability"] == 1.0
+
+
+def test_hazard_scenarios_leave_out_the_burn_probability():
+    """A wildfire's burn probability is each site's own: it reaches the
+    unavailability, and it is no event that strikes every site at once."""
+    cra = CompositeRiskAssessment()
+    fire = _hazard_map("wildfire", {0: {0: 0.05}})
+    profiles = cra.assess([fire], {0: ["solar_pv"]})
+    assert profiles[0].component_annual_unavailability["solar_pv"]["wildfire"] == (
+        pytest.approx(0.015))
+
+    scenarios = ScenarioGenerator().generate_hazard_scenarios(
+        profiles, {"g0": (0, "solar_pv")})
+
+    assert [s["name"] for s in scenarios] == ["baseline_no_disaster"]
 
 
 def test_hazard_scenarios_without_damage_are_only_the_baseline():

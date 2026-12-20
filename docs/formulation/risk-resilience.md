@@ -320,7 +320,7 @@ Each natural hazard is characterized by an intensity measure (IM) that quantifie
 | Tropical cyclone | 3-second gust wind speed | m/s | IBTrACS, STORM [**[80]**](../reference/bibliography.md#ref80) |
 | Riverine flood | Inundation depth | m | WRI Aqueduct, Fathom 3.0 |
 | Tsunami | Runup height | m | NOAA NCEI |
-| Wildfire | Fire Weather Index (FWI) | -- | NASA FIRMS, GFWED |
+| Wildfire | Annual burn probability | 1/year | GFED5.1 burned area [**[94]**](../reference/bibliography.md#ref94), [**[95]**](../reference/bibliography.md#ref95) |
 | Volcanic ashfall | Tephra thickness | mm | Smithsonian GVP [**[83]**](../reference/bibliography.md#ref83) |
 | Sea level rise | Inundation depth at SLR scenario | m | NASA AR6 SLR Tool |
 
@@ -367,6 +367,28 @@ P\!\left(DS \geq ds_i \mid IM = im\right) = \Phi\!\left(\frac{\ln(im) - \ln(\the
 | Diesel generator | Seismic (PGA) | Extensive | 0.70 g | 0.50 |
 | Battery storage (BESS) | Flood depth | Moderate | 0.20 m | 0.40 |
 | Distribution line | Wind speed | Extensive | 40 m/s | 0.35 |
+
+**Wildfire.** A wildfire is not given as a magnitude with return periods. Its intensity is the annual probability that the site burns, taken as the share of the burnable land of its cell that burns per year [**[96]**](../reference/bibliography.md#ref96), and the damage is a share of the element lost when the fire reaches it:
+
+\[
+\lambda_n = \frac{1}{Y} \sum_{y=1}^{Y} \frac{A^{burned}_{c(n),y} - A^{crop}_{c(n),y}}{A^{burnable}_{c(n)}},
+\qquad
+P^{year}_{g}(\text{complete}) = \min\!\left(1, \; \lambda_{n(g)} \, d_g\right)
+\tag{RISK-12b}
+\]
+
+| Symbol | Units | Description |
+|--------|-------|-------------|
+| \(\lambda_n\) | 1/year | Annual burn probability at location \(n\), in the 0.25° cell \(c(n)\) |
+| \(A^{burned}_{c,y}\), \(A^{crop}_{c,y}\) | m² | Burned area of cell \(c\) in year \(y\), and the part of it that is cropland burning, left out (GFED5.1, 2002-2022) [**[94]**](../reference/bibliography.md#ref94) |
+| \(A^{burnable}_{c}\) | m² | Land of the cell that can burn (GFED5) [**[95]**](../reference/bibliography.md#ref95) |
+| \(d_g\) | \([0, 1]\) | Share of element \(g\) lost when its site burns: 0.60 for a transmission line, 0.30 for every other type |
+
+- No measured fragility of power assets to fire exists. \(d_g\) is the loss of value of power plants and substations (30 %) and of high-voltage transmission lines (60 %) at the highest flame-length class, over 12 ft, of a wildfire risk assessment made with the method of the US Forest Service [**[97]**](../reference/bibliography.md#ref97). The values are set by expert workshops. A burned area record tells no flame length, so the highest class stands as an upper bound.
+- No such assessment gives a value for solar, wind, storage or hydro plants: they take the value of power plants.
+- \(\lambda_n\) is the mean of a cell of about 28 km. A site cleared of vegetation burns less often than its cell.
+- A cell where nothing burned in the 21 years of the record has \(\lambda_n = 0\), which a longer record could raise. A cell without burnable land has no value.
+- Fragility curves loaded by the user for wildfire take the place of \(d_g\); they are evaluated at \(\lambda_n\).
 
 ### 4.3 Multi-Hazard Combination
 
@@ -506,7 +528,7 @@ The hazard data are intensities per location and return period, so the `Scenario
 - The events of one return period are taken as simultaneous at all locations, which is the upper bound of the damage they do together.
 - Every scenario has a recovery of 8,760 hours. An element whose share rounds to zero at four decimals is left out, and so is a scenario that damages nothing.
 - The year without a disaster is one more scenario, with the probability the events leave: \(1 - \sum_{h,k} \pi_{h,k}\).
-- A hazard without return periods (sea level rise) is a lasting state, not an event, and makes no scenario. It enters the risk coefficient (Section 6.1).
+- A hazard without return periods makes no scenario. A sea level rise is a lasting state, not an event, and a wildfire's burn probability is each site's own, not one event that strikes them all. Both enter the risk coefficient (Section 6.1).
 
 ### 5.2 Scenario Reduction
 
@@ -533,7 +555,7 @@ U_{g,n,h} = \frac{T^{rec}}{8760} \sum_{k=1}^{K} \left(\frac{1}{RP_k} - \frac{1}{
 \tag{RISK-17b}
 \]
 
-where \(T^{rec}\) is the time a completely damaged element stays out of service (8760 h), \(1/RP_{K+1} = 0\), and \(U_{g,n}\) combines the hazards' \(U_{g,n,h}\) with the Workbench's combination method (independent hazards by default: \(U = 1 - \prod_h (1 - U_h)\)). A hazard given without a return period, such as a sea level rise, is a lasting state and not an event: its probability of complete damage enters \(U\) as it is. Events more frequent than the first return period of the hazard data do not count.
+where \(T^{rec}\) is the time a completely damaged element stays out of service (8760 h), \(1/RP_{K+1} = 0\), and \(U_{g,n}\) combines the hazards' \(U_{g,n,h}\) with the Workbench's combination method (independent hazards by default: \(U = 1 - \prod_h (1 - U_h)\)). A hazard given without a return period, such as a sea level rise, is a lasting state and not an event: its probability of complete damage enters \(U\) as it is. A wildfire has no return period and is an event: its term is \(U_{g,n,h} = \frac{T^{rec}}{8760} \min(1, \lambda_n d_g)\) (RISK-12b). Events more frequent than the first return period of the hazard data do not count.
 
 In the master problem's capacity adequacy constraint (CAP-1, `add_capacity_adequacy_constraints!`), each unit's capacity counts as
 
@@ -970,14 +992,14 @@ The Workbench fetches each hazard from a public service for the coordinates of e
 | Riverine flood | Open-Meteo Flood API, GloFAS discharge of the last 730 days (`open_meteo`) | Depth (m): Gumbel fit of the annual maximum discharge, \(0.1\,(Q_{RP}/\bar{Q})^{0.6}\) capped at 10 m, \(\bar{Q}\) the mean annual maximum |
 | Riverine flood | The same service from 1984 (`open_meteo_historical`) | The same with the longer series |
 | Tsunami | NOAA NCEI runups (`noaa_runups`) or events (`noaa_events`) | Highest water (m) recorded within 1° of the location, the same for every return period |
-| Wildfire | NASA FIRMS area service (`firms`) | The service asks for a key the Workbench does not have, so this hazard has no data |
+| Wildfire | GFED5.1 burned area, 2002-2022 (`gfed5`) [**[94]**](../reference/bibliography.md#ref94), [**[95]**](../reference/bibliography.md#ref95) | Annual burn probability (1/year), without return period: mean share of the burnable land of the 0.25° cell that burns per year, cropland burning left out (RISK-12b) |
 | Volcanic ashfall | Smithsonian GVP Holocene volcanoes (`gvp`) [**[83]**](../reference/bibliography.md#ref83) or NOAA NCEI significant eruptions (`noaa_ncei`) | Thickness (mm): a thickness per VEI class decaying exponentially with the distance, added over the volcanoes within 300 km and scaled by \(\min(RP/500, 1)\) |
 | Sea level rise | NOAA CO-OPS projections (`noaa_slr`) | Rise (m) at the projection year (2050, SSP2-4.5 by default), without return period; where NOAA has no station near, the IPCC AR6 global median |
 | Sea level rise | IPCC AR6 global median tables (`ar6_lookup`) | The same value for every location |
 
 **A query that fails is not data.** The location is left out of the hazard map, which lists it in `metadata["failed_nodes"]`, and nothing is cached for it, so the next fetch asks again. A source that gives data for no location raises `HazardDataError`; the Workbench then names the hazard and its error and assesses without it. A location where NOAA has no sea level projection takes the global median and is listed in `metadata["global_median_nodes"]`.
 
-Answers are cached in `~/.cache/esfex/hazards/`, one file per location and source.
+Answers are cached in `~/.cache/esfex/hazards/`, one file per location and source. The wildfire source is not a service asked per location: the first fetch downloads the GFED5.1 yearly files and the GFED5 burnable area from Zenodo (305 MB, both CC BY 4.0), checks them against their published checksums, and keeps only the resulting world grid (under 1 MB) in the cache, so later fetches need no network. A location whose cell has no burnable land has no value and is listed in `metadata["no_burnable_land_nodes"]`.
 
 ### 11.2 Fragility Function Sources
 

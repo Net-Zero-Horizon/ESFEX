@@ -3,9 +3,9 @@
 This module implements the four-layer architecture described in the Phase 1
 plan for the Risk & Resilience Analysis module:
 
-1. **HazardFetcher** subclasses — download hazard intensity maps from public
-   databases (USGS, GEM, IBTrACS, STORM, WRI Aqueduct, Fathom, NOAA, NASA
-   FIRMS, Smithsonian GVP, NASA AR6, ThinkHazard!).
+1. **HazardFetcher** subclasses — download hazard intensities from public
+   sources (USGS, ISC, IBTrACS, Open-Meteo GloFAS, NOAA NCEI, GFED,
+   Smithsonian GVP, NOAA CO-OPS).
 
 2. **FragilityLibrary** — lognormal CDF fragility curves for power system
    components, with built-in defaults from published sources (NHESS-2024,
@@ -47,6 +47,10 @@ _CACHE_VERSION = "v2"
 
 # Time a completely damaged element stays out of service
 COMPLETE_DAMAGE_RECOVERY_HOURS = 8760
+
+# Hazards whose intensity is the annual probability that the event reaches
+# the site (held without return period, key 0), not a physical magnitude
+ANNUAL_PROBABILITY_HAZARDS = frozenset({"wildfire"})
 
 
 def _annual_probabilities(return_periods: list[float]) -> list[float]:
@@ -465,7 +469,6 @@ class ScreeningFetcher(HazardFetcher):
     - Cyclone wind: Saffir-Simpson Hurricane Wind Scale
     - Flood depth: FEMA NFIP depth-damage thresholds
     - Tsunami runup: Suppasri et al. (2013) building damage thresholds
-    - Wildfire FWI: Canadian FWI System fire danger classes
     - Volcanic ashfall: Wilson et al. (2017) infrastructure impact levels
     - Sea level rise: IPCC AR6 WGI Chapter 9 projected impact categories
     """
@@ -496,8 +499,6 @@ class ScreeningFetcher(HazardFetcher):
         "flood": (1.0, 0.3, 0.05),
         # Tsunami runup (m) — Suppasri-2013: 2m=complete, 0.5m=moderate
         "tsunami": (2.0, 0.5, 0.1),
-        # FWI — Canadian FWI: 30+=Very High, 20+=High, 10+=Moderate
-        "wildfire": (30.0, 15.0, 5.0),
         # Ashfall (mm) — Wilson-2017: 10mm=disruption, 1mm=cleaning
         "volcanic": (10.0, 1.0, 0.1),
         # SLR depth (m) — IPCC AR6: 0.5m=major, 0.2m=moderate
@@ -581,8 +582,11 @@ class ScreeningFetcher(HazardFetcher):
                 im = max(rp_ims.values()) if rp_ims else 0.0
                 raw_ims[haz_type] = im
 
-                # Classify using IM thresholds
-                thresholds = self._IM_THRESHOLDS.get(haz_type, (1.0, 0.5, 0.1))
+                # Classify using IM thresholds. A hazard without documented
+                # classes (wildfire, an annual burn probability) has no level
+                thresholds = self._IM_THRESHOLDS.get(haz_type)
+                if thresholds is None:
+                    continue
                 high_t, med_t, low_t = thresholds
                 if im >= high_t:
                     levels[keys[haz_type]] = 1.0  # High
@@ -1238,16 +1242,35 @@ class TsunamiFetcher(HazardFetcher):
 
 
 class WildfireFetcher(HazardFetcher):
-    """Wildfire hazard from NASA FIRMS active fire archive.
+    """Annual burn probability from the GFED5.1 burned area record.
 
-    FIRMS: REST API (free, MAP_KEY recommended for heavy use).
+    The probability that a site burns in a year is the share of the
+    burnable land of its 0.25° cell that burned per year, cropland burning
+    left out, averaged over the record (2002-2022). "Expected annual area
+    burned as a fraction of the burnable area is equivalent to the mean
+    burn probability" (Scott, Thompson & Calkin 2013, USFS RMRS-GTR-315).
+
+    Sources, both CC BY 4.0: burned area of van der Werf et al. (2025),
+    doi:10.5281/zenodo.16794692, and burnable area of Chen et al. (2023),
+    doi:10.5281/zenodo.7668424. The first fetch downloads them (305 MB) and
+    keeps the resulting grid in the cache; later ones need no network.
     """
 
     hazard_type = "wildfire"
-    source_name = "firms"
+    source_name = "gfed5"
     AVAILABLE_SOURCES = {
-        "firms": "NASA FIRMS (VIIRS active fire archive)",
+        "gfed5": "GFED5.1 burned area 2002-2022 (annual burn probability)",
     }
+
+    # (URL, MD5 published by Zenodo, size in MB)
+    _BURNED_AREA = (
+        "https://zenodo.org/api/records/16794692/files/GFED5.1_ecosystem.zip/content",
+        "6df1f662630ff0bccc355a59af54f2e5", 304,
+    )
+    _BURNABLE_AREA = (
+        "https://zenodo.org/api/records/7668424/files/BurnableArea.nc/content",
+        "7f0df5c21bd568c5358b03690f068650", 1,
+    )
 
     def fetch(
         self,
@@ -1256,43 +1279,173 @@ class WildfireFetcher(HazardFetcher):
         on_progress: Callable[[int, str], None] | None = None,
         **kwargs: Any,
     ) -> HazardIntensityMap:
-        """Estimate wildfire risk from NASA FIRMS fire density."""
-        if return_periods is None:
-            return_periods = [100]
+        """Annual burn probability of each location's cell.
 
-        node_intensities, failed = self._per_location(
-            node_coordinates,
-            lambda lat, lon: f"wildfire_{lat:.3f}_{lon:.3f}",
-            lambda lat, lon: self._query_firms(lat, lon, return_periods),
-            on_progress, "Wildfire",
-        )
+        It has no return period: the intensities are held under key 0. A
+        location whose cell has no burnable land (open sea, an islet the
+        grid does not resolve) has no value and is listed in
+        ``metadata["no_burnable_land_nodes"]``.
+        """
+        grid, years = self._burn_probability(on_progress)
+        n_lat, n_lon = grid.shape
+
+        node_intensities: dict[int, dict[int, float]] = {}
+        no_land: list[int] = []
+        for idx, (lat, lon) in enumerate(node_coordinates):
+            row = min(int((lat + 90.0) * n_lat / 180.0), n_lat - 1)
+            col = int(((lon + 180.0) % 360.0) * n_lon / 360.0) % n_lon
+            value = float(grid[row, col])
+            if np.isnan(value):
+                no_land.append(idx)
+            else:
+                node_intensities[idx] = {0: round(value, 5)}
+
+        if no_land:
+            if not node_intensities:
+                raise HazardDataError(
+                    f"wildfire (gfed5): none of the {len(no_land)} locations "
+                    f"lies in a cell with burnable land")
+            logger.info(
+                "wildfire (gfed5): %d of %d locations lie in a cell without "
+                "burnable land and have no burn probability",
+                len(no_land), len(node_coordinates))
+        if on_progress:
+            on_progress(100, "Wildfire: burn probability read")
+
         return HazardIntensityMap(
             hazard_type="wildfire",
-            source="firms",
-            intensity_measure="FWI",
-            units="index",
-            return_periods=return_periods,
+            source="gfed5",
+            intensity_measure="annual burn probability",
+            units="1/yr",
+            return_periods=[0],
             node_intensities=node_intensities,
-            metadata={"failed_nodes": sorted(failed)},
+            metadata={
+                "failed_nodes": [],
+                "no_burnable_land_nodes": no_land,
+                "years": years,
+            },
         )
 
-    def _query_firms(self, lat, lon, return_periods):
-        import urllib.request
+    def _burn_probability(self, on_progress) -> tuple[np.ndarray, list[int]]:
+        """The world grid of annual burn probability (NaN where a cell has
+        no burnable land) and the years behind it: from the cache, or built
+        from the two downloads on the first use."""
+        directory = self.cache_dir / self.hazard_type
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / f"gfed5_burn_probability_{_CACHE_VERSION}.npz"
+        if path.exists():
+            try:
+                with np.load(path) as held:
+                    return held["burn_probability"], [int(y) for y in held["years"]]
+            except Exception as exc:
+                logger.debug("Burn probability cache unreadable: %s", exc)
 
-        map_key = self.api_key or "DEMO_KEY"
-        # Query FIRMS for fire count in 50 km radius, last 10 years
-        url = (
-            f"https://firms.modaps.eosdis.nasa.gov/api/area/csv/"
-            f"{map_key}/VIIRS_SNPP_NRT/{lon - 0.5},{lat - 0.5},"
-            f"{lon + 0.5},{lat + 0.5}/10"
-        )
-        req = urllib.request.Request(url)
-        with urllib.request.urlopen(req, timeout=20) as resp:
-            lines = resp.read().decode().strip().split("\n")
-        fire_count = max(len(lines) - 1, 0)  # subtract header
-        # Convert fire count to approximate FWI (0-100 scale)
-        fwi = min(fire_count / 10.0, 100.0)
-        return {rp: round(fwi, 1) for rp in return_periods}
+        burned = directory / "GFED5.1_ecosystem.zip"
+        burnable = directory / "BurnableArea.nc"
+        try:
+            _download_file(*self._BURNABLE_AREA[:2], burnable)
+            url, md5, size_mb = self._BURNED_AREA
+            _download_file(
+                url, md5, burned,
+                on_progress=on_progress and (lambda pct: on_progress(
+                    int(0.9 * pct),
+                    f"Wildfire: downloading the burned area record "
+                    f"({size_mb} MB, first use only)")),
+            )
+            if on_progress:
+                on_progress(92, "Wildfire: computing the burn probability")
+            grid, years = _burn_probability_grid(burned, burnable)
+        except HazardDataError:
+            raise
+        except Exception as exc:
+            raise HazardDataError(
+                f"wildfire (gfed5): the burned area record could not be "
+                f"read ({type(exc).__name__}: {exc})") from exc
+        finally:
+            for file in (burned, burnable):
+                file.unlink(missing_ok=True)
+
+        np.savez_compressed(path, burn_probability=grid, years=np.array(years))
+        return grid, years
+
+
+def _download_file(
+    url: str,
+    md5: str,
+    destination: Path,
+    on_progress: Callable[[int], None] | None = None,
+) -> None:
+    """Download ``url`` to ``destination`` and check it against ``md5``.
+    Nothing is left at ``destination`` unless the whole file arrived intact."""
+    import urllib.request
+
+    part = destination.with_name(destination.name + ".part")
+    digest = hashlib.md5()
+    req = urllib.request.Request(url, headers={"User-Agent": "esfex/1.0"})
+    try:
+        with urllib.request.urlopen(req, timeout=60) as resp, open(part, "wb") as out:
+            total = int(resp.headers.get("Content-Length") or 0)
+            done = 0
+            while chunk := resp.read(1 << 20):
+                out.write(chunk)
+                digest.update(chunk)
+                done += len(chunk)
+                if on_progress and total:
+                    on_progress(int(100 * done / total))
+        if digest.hexdigest() != md5:
+            raise ValueError(
+                f"the download of {destination.name} does not match its "
+                f"published checksum")
+        part.replace(destination)
+    finally:
+        part.unlink(missing_ok=True)
+
+
+def _burn_probability_grid(
+    burned_area_zip: Path, burnable_area_nc: Path
+) -> tuple[np.ndarray, list[int]]:
+    """Mean annual burned share of each cell's burnable land, without
+    cropland burning, from the GFED5.1 yearly files and the GFED5 burnable
+    area. Rows run from south to north; a cell without burnable land is NaN.
+    """
+    import io
+    import re
+    import zipfile
+
+    import h5py
+
+    def south_up(values, lat):
+        return values if lat[0] < lat[-1] else values[::-1]
+
+    total = None
+    years: list[int] = []
+    with zipfile.ZipFile(burned_area_zip) as archive:
+        for name in sorted(archive.namelist()):
+            # by the file's own name: the archive also carries "._" twins
+            match = re.fullmatch(
+                r"GFED5\.1_ecosystem_(\d{4})\.nc", name.rsplit("/", 1)[-1])
+            if not match:
+                continue
+            with h5py.File(io.BytesIO(archive.read(name)), "r") as year_file:
+                # m2 per month, 12 months
+                burned = year_file["burned_area"][:].sum(axis=0, dtype="float64")
+                cropland = year_file["burned_area_partitioning/BA_14_Cropland"][:].sum(
+                    axis=0, dtype="float64")
+                wild = south_up(burned - cropland, year_file["lat"][:])
+            total = wild if total is None else total + wild
+            years.append(int(match.group(1)))
+    if not years:
+        raise HazardDataError(
+            "wildfire (gfed5): the burned area record holds no yearly file")
+
+    with h5py.File(burnable_area_nc, "r") as area_file:
+        # km2 per cell (the variable's name is spelled so in the file)
+        burnable = south_up(area_file["BurableArea"][:], area_file["lat"][:]) * 1e6
+
+    grid = np.full(burnable.shape, np.nan, dtype="float32")
+    land = burnable > 0
+    grid[land] = np.clip(total[land], 0.0, None) / len(years) / burnable[land]
+    return grid, years
 
 
 class VolcanicFetcher(HazardFetcher):
@@ -1776,7 +1929,7 @@ class FragilityCurve:
 #       "Volcanic ash impacts on critical infrastructure", Table 2.
 #   Wilson-2017 — Wilson et al. (2017), same series, updated curves, Table 4.
 #   HAZUS-MH-MR5 — FEMA (2020), Multi-hazard Loss Estimation Methodology,
-#       Chapter 5 (earthquake), Chapter 9 (wildfire depth-damage).
+#       Chapter 5 (earthquake).
 #   Kreibich-2010 — Kreibich et al. (2010), Nat. Hazards Earth Syst. Sci.,
 #       "Flood depth-damage functions", with saltwater correction factor 0.7.
 #   FEMA-P-58 — FEMA (2018), Seismic Performance Assessment of Buildings.
@@ -1785,12 +1938,16 @@ class FragilityCurve:
 # Intensity measures per hazard:
 #   earthquake → PGA (g)          cyclone → wind speed (m/s)
 #   flood → depth (m)             tsunami → runup height (m)
-#   wildfire → FWI (0-100+)       volcanic → ashfall thickness (mm)
+#   volcanic → ashfall thickness (mm)
 #   sea_level_rise → inundation depth (m)
+#
+# Wildfire has no curve: its intensity is the annual probability that the
+# site burns, and the share lost when it does is in
+# ``_BUILTIN_DAMAGE_GIVEN_EVENT``.
 #
 _BUILTIN_CURVES: list[tuple] = [
     # ══════════════════════════════════════════════════════════════
-    # Solar PV — 7/7 hazards
+    # Solar PV — 6 hazards with a curve
     # ══════════════════════════════════════════════════════════════
     ("solar_pv", "earthquake", "slight",   0.3,  0.40, "NHESS-2024"),
     ("solar_pv", "earthquake", "moderate",  0.6,  0.45, "NHESS-2024"),
@@ -1808,9 +1965,6 @@ _BUILTIN_CURVES: list[tuple] = [
     ("solar_pv", "tsunami", "complete", 3.5, 0.50, "Suppasri-2013"),
     # Wildfire: HAZUS-MH MR5 Chapter 9 depth-damage for outdoor electrical +
     # Syphard et al. (2017) WUI structure ignition thresholds
-    ("solar_pv", "wildfire", "slight",   30.0, 0.35, "HAZUS-MH-MR5+Syphard-2017", 0.3, "analytical"),
-    ("solar_pv", "wildfire", "moderate", 50.0, 0.40, "HAZUS-MH-MR5+Syphard-2017", 0.3, "analytical"),
-    ("solar_pv", "wildfire", "complete", 80.0, 0.45, "HAZUS-MH-MR5+Syphard-2017", 0.3, "analytical"),
     ("solar_pv", "volcanic", "slight",    5.0, 0.40, "Wilson-2012"),
     ("solar_pv", "volcanic", "moderate", 20.0, 0.45, "Wilson-2012"),
     ("solar_pv", "volcanic", "complete", 100.0, 0.50, "Wilson-2012"),
@@ -1819,7 +1973,7 @@ _BUILTIN_CURVES: list[tuple] = [
     ("solar_pv", "sea_level_rise", "moderate", 0.5, 0.35, "Kreibich-2010-saltwater", 0.2, "analytical"),
     ("solar_pv", "sea_level_rise", "complete", 1.0, 0.40, "Kreibich-2010-saltwater", 0.2, "analytical"),
     # ══════════════════════════════════════════════════════════════
-    # Wind Turbine — 7/7 hazards
+    # Wind Turbine — 6 hazards with a curve
     # ══════════════════════════════════════════════════════════════
     ("wind_turbine", "earthquake", "slight",   0.2, 0.50, "NHESS-2024"),
     ("wind_turbine", "earthquake", "moderate", 0.4, 0.55, "NHESS-2024"),
@@ -1838,15 +1992,13 @@ _BUILTIN_CURVES: list[tuple] = [
     ("wind_turbine", "tsunami", "slight",   1.5, 0.45, "Suppasri-2013", 0.3, "analytical"),
     ("wind_turbine", "tsunami", "complete", 4.0, 0.55, "Suppasri-2013", 0.3, "analytical"),
     # Wildfire: nacelle at 80m safe; substation and access roads vulnerable.
-    ("wind_turbine", "wildfire", "slight",   40.0, 0.35, "HAZUS-MH-MR5+Syphard-2017", 0.4, "analytical"),
-    ("wind_turbine", "wildfire", "complete", 90.0, 0.45, "HAZUS-MH-MR5+Syphard-2017", 0.4, "analytical"),
     ("wind_turbine", "volcanic", "slight",   10.0, 0.35, "Wilson-2012"),
     ("wind_turbine", "volcanic", "complete", 50.0, 0.45, "Wilson-2012"),
     # SLR: foundation erosion + transformer saltwater corrosion
     ("wind_turbine", "sea_level_rise", "slight",   0.3, 0.35, "Kreibich-2010-saltwater", 0.3, "analytical"),
     ("wind_turbine", "sea_level_rise", "complete", 1.2, 0.45, "Kreibich-2010-saltwater", 0.3, "analytical"),
     # ══════════════════════════════════════════════════════════════
-    # Substation — 7/7 hazards
+    # Substation — 6 hazards with a curve
     # ══════════════════════════════════════════════════════════════
     ("substation", "earthquake", "slight",   0.15, 0.40, "PNNL-33587"),
     ("substation", "earthquake", "moderate", 0.25, 0.45, "PNNL-33587"),
@@ -1861,8 +2013,6 @@ _BUILTIN_CURVES: list[tuple] = [
     ("substation", "tsunami", "slight",   0.5, 0.35, "Suppasri-2013"),
     ("substation", "tsunami", "moderate", 1.0, 0.40, "Suppasri-2013"),
     ("substation", "tsunami", "complete", 2.0, 0.45, "Suppasri-2013"),
-    ("substation", "wildfire", "slight",   35.0, 0.35, "HAZUS-MH-MR5", 0.3, "analytical"),
-    ("substation", "wildfire", "complete", 70.0, 0.45, "HAZUS-MH-MR5", 0.3, "analytical"),
     ("substation", "volcanic", "slight",    2.0, 0.30, "Wilson-2017"),
     ("substation", "volcanic", "moderate", 10.0, 0.35, "Wilson-2017"),
     ("substation", "volcanic", "complete", 25.0, 0.40, "Wilson-2017"),
@@ -1870,7 +2020,7 @@ _BUILTIN_CURVES: list[tuple] = [
     ("substation", "sea_level_rise", "moderate", 0.2, 0.28, "Kreibich-2010-saltwater", 0.2, "analytical"),
     ("substation", "sea_level_rise", "complete", 0.4, 0.30, "Kreibich-2010-saltwater", 0.2, "analytical"),
     # ══════════════════════════════════════════════════════════════
-    # Transmission Line — 7/7 hazards
+    # Transmission Line — 6 hazards with a curve
     # ══════════════════════════════════════════════════════════════
     ("transmission_line", "earthquake", "slight",   0.2, 0.40, "NHESS-2024"),
     ("transmission_line", "earthquake", "moderate", 0.4, 0.45, "NHESS-2024"),
@@ -1882,15 +2032,12 @@ _BUILTIN_CURVES: list[tuple] = [
     ("transmission_line", "flood", "complete", 2.0, 0.45, "NHESS-2024", 0.3, "analytical"),
     ("transmission_line", "tsunami", "slight",   2.0, 0.40, "Suppasri-2013"),
     ("transmission_line", "tsunami", "complete", 5.0, 0.50, "Suppasri-2013"),
-    ("transmission_line", "wildfire", "slight",   20.0, 0.30, "HAZUS-MH-MR5", 0.3, "analytical"),
-    ("transmission_line", "wildfire", "moderate", 40.0, 0.35, "HAZUS-MH-MR5", 0.3, "analytical"),
-    ("transmission_line", "wildfire", "complete", 60.0, 0.40, "HAZUS-MH-MR5", 0.3, "analytical"),
     ("transmission_line", "volcanic", "slight",    3.0, 0.30, "Wilson-2017"),
     ("transmission_line", "volcanic", "moderate", 10.0, 0.35, "Wilson-2017"),
     ("transmission_line", "volcanic", "complete", 30.0, 0.40, "Wilson-2017"),
     ("transmission_line", "sea_level_rise", "complete", 1.5, 0.45, "Kreibich-2010-saltwater", 0.3, "analytical"),
     # ══════════════════════════════════════════════════════════════
-    # Battery (BESS) — 7/7 hazards
+    # Battery (BESS) — 6 hazards with a curve
     # ══════════════════════════════════════════════════════════════
     ("battery", "earthquake", "slight",   0.3, 0.40, "NHESS-2024"),
     ("battery", "earthquake", "complete", 0.8, 0.50, "NHESS-2024"),
@@ -1905,15 +2052,12 @@ _BUILTIN_CURVES: list[tuple] = [
     ("battery", "tsunami", "complete", 1.5, 0.40, "Suppasri-2013"),
     # Wildfire: Li-ion thermal runaway risk; HAZUS-MH enclosed industrial +
     # thermal runway literature (Feng et al. 2020)
-    ("battery", "wildfire", "slight",   25.0, 0.35, "HAZUS-MH-MR5", 0.4, "proxy_derived"),
-    ("battery", "wildfire", "moderate", 45.0, 0.40, "HAZUS-MH-MR5", 0.4, "proxy_derived"),
-    ("battery", "wildfire", "complete", 65.0, 0.45, "HAZUS-MH-MR5", 0.4, "proxy_derived"),
     ("battery", "volcanic", "complete", 50.0, 0.45, "Wilson-2012"),
     ("battery", "sea_level_rise", "slight",   0.05, 0.25, "Kreibich-2010-saltwater", 0.2, "analytical"),
     ("battery", "sea_level_rise", "moderate", 0.15, 0.28, "Kreibich-2010-saltwater", 0.2, "analytical"),
     ("battery", "sea_level_rise", "complete", 0.25, 0.30, "Kreibich-2010-saltwater", 0.2, "analytical"),
     # ══════════════════════════════════════════════════════════════
-    # Diesel Generator — 7/7 hazards
+    # Diesel Generator — 6 hazards with a curve
     # ══════════════════════════════════════════════════════════════
     ("diesel_gen", "earthquake", "slight",   0.3, 0.40, "PNNL-33587"),
     ("diesel_gen", "earthquake", "moderate", 0.6, 0.45, "PNNL-33587"),
@@ -1926,14 +2070,13 @@ _BUILTIN_CURVES: list[tuple] = [
     ("diesel_gen", "tsunami", "slight",   0.5, 0.35, "Suppasri-2013"),
     ("diesel_gen", "tsunami", "moderate", 1.5, 0.40, "Suppasri-2013"),
     ("diesel_gen", "tsunami", "complete", 3.0, 0.45, "Suppasri-2013"),
-    ("diesel_gen", "wildfire", "complete", 75.0, 0.45, "HAZUS-MH-MR5", 0.3, "analytical"),
     ("diesel_gen", "volcanic", "slight",   15.0, 0.35, "Wilson-2012"),
     ("diesel_gen", "volcanic", "complete", 80.0, 0.50, "Wilson-2012"),
     ("diesel_gen", "sea_level_rise", "slight",   0.2, 0.30, "Kreibich-2010-saltwater", 0.2, "analytical"),
     ("diesel_gen", "sea_level_rise", "moderate", 0.4, 0.35, "Kreibich-2010-saltwater", 0.2, "analytical"),
     ("diesel_gen", "sea_level_rise", "complete", 0.7, 0.40, "Kreibich-2010-saltwater", 0.2, "analytical"),
     # ══════════════════════════════════════════════════════════════
-    # Gas Turbine — 7/7 hazards (same structural class as diesel_gen)
+    # Gas Turbine — 6 hazards with a curve (same structural class as diesel_gen)
     # ══════════════════════════════════════════════════════════════
     ("gas_turbine", "earthquake", "slight",   0.3, 0.40, "PNNL-33587", 0.2, "proxy_derived"),
     ("gas_turbine", "earthquake", "complete", 1.0, 0.50, "PNNL-33587"),
@@ -1942,23 +2085,21 @@ _BUILTIN_CURVES: list[tuple] = [
     ("gas_turbine", "flood", "complete", 1.0, 0.40, "NHESS-2024"),
     ("gas_turbine", "tsunami", "slight",   0.5, 0.35, "Suppasri-2013", 0.3, "proxy_derived"),
     ("gas_turbine", "tsunami", "complete", 3.0, 0.45, "Suppasri-2013", 0.3, "proxy_derived"),
-    ("gas_turbine", "wildfire", "complete", 75.0, 0.45, "HAZUS-MH-MR5", 0.4, "proxy_derived"),
     ("gas_turbine", "volcanic", "slight",   15.0, 0.35, "Wilson-2012", 0.3, "proxy_derived"),
     ("gas_turbine", "volcanic", "complete", 80.0, 0.50, "Wilson-2012", 0.3, "proxy_derived"),
     ("gas_turbine", "sea_level_rise", "complete", 0.7, 0.40, "Kreibich-2010-saltwater", 0.3, "proxy_derived"),
     # ══════════════════════════════════════════════════════════════
-    # Transformer — 7/7 hazards
+    # Transformer — 6 hazards with a curve
     # ══════════════════════════════════════════════════════════════
     ("transformer", "earthquake", "slight",   0.15, 0.40, "PNNL-33587"),
     ("transformer", "earthquake", "complete", 0.50, 0.50, "PNNL-33587"),
     ("transformer", "cyclone", "complete", 50.0, 0.30, "PNNL-33587", 0.3, "proxy_derived"),
     ("transformer", "flood", "complete", 0.5, 0.30, "NHESS-2024"),
     ("transformer", "tsunami", "complete", 1.5, 0.40, "Suppasri-2013"),
-    ("transformer", "wildfire", "complete", 65.0, 0.40, "HAZUS-MH-MR5", 0.3, "analytical"),
     ("transformer", "volcanic", "complete", 20.0, 0.40, "Wilson-2017"),
     ("transformer", "sea_level_rise", "complete", 0.3, 0.30, "Kreibich-2010-saltwater", 0.2, "analytical"),
     # ══════════════════════════════════════════════════════════════
-    # Hydroelectric — 7/7 hazards
+    # Hydroelectric — 6 hazards with a curve
     # ══════════════════════════════════════════════════════════════
     ("hydroelectric", "earthquake", "complete", 0.8, 0.60, "NHESS-2024"),
     # Dam + powerhouse: ICOLD-2016 for cyclone wind on dam crest structures
@@ -1967,13 +2108,12 @@ _BUILTIN_CURVES: list[tuple] = [
     # Tsunami: dam overtop + powerhouse inundation
     ("hydroelectric", "tsunami", "complete", 5.0, 0.55, "Suppasri-2013", 0.4, "proxy_derived"),
     # Wildfire: access road destruction + watershed degradation
-    ("hydroelectric", "wildfire", "complete", 80.0, 0.50, "HAZUS-MH-MR5", 0.5, "expert_judgment"),
     # Volcanic ash: intake clogging + reservoir contamination
     ("hydroelectric", "volcanic", "slight",   10.0, 0.40, "Wilson-2012", 0.3, "analytical"),
     ("hydroelectric", "volcanic", "complete", 80.0, 0.55, "Wilson-2012", 0.3, "analytical"),
     ("hydroelectric", "sea_level_rise", "complete", 1.5, 0.50, "Kreibich-2010-saltwater", 0.3, "analytical"),
     # ══════════════════════════════════════════════════════════════
-    # Biomass plant — 7/7 hazards (similar to conventional thermal)
+    # Biomass plant — 6 hazards with a curve (similar to conventional thermal)
     # ══════════════════════════════════════════════════════════════
     ("biomass", "earthquake", "slight",   0.3, 0.40, "HAZUS-MH-MR5", 0.4, "proxy_derived"),
     ("biomass", "earthquake", "complete", 1.0, 0.55, "HAZUS-MH-MR5", 0.4, "proxy_derived"),
@@ -1982,12 +2122,10 @@ _BUILTIN_CURVES: list[tuple] = [
     ("biomass", "flood", "complete", 1.0, 0.40, "NHESS-2024", 0.3, "proxy_derived"),
     ("biomass", "tsunami", "complete", 3.0, 0.45, "Suppasri-2013", 0.4, "proxy_derived"),
     # Biomass fuel storage highly combustible
-    ("biomass", "wildfire", "slight",   15.0, 0.30, "HAZUS-MH-MR5", 0.4, "expert_judgment"),
-    ("biomass", "wildfire", "complete", 40.0, 0.40, "HAZUS-MH-MR5", 0.4, "expert_judgment"),
     ("biomass", "volcanic", "complete", 60.0, 0.50, "Wilson-2012", 0.4, "proxy_derived"),
     ("biomass", "sea_level_rise", "complete", 0.7, 0.40, "Kreibich-2010-saltwater", 0.3, "proxy_derived"),
     # ══════════════════════════════════════════════════════════════
-    # OTEC (Ocean Thermal Energy Conversion) — 7/7 hazards
+    # OTEC (Ocean Thermal Energy Conversion) — 6 hazards with a curve
     # Offshore platform + onshore power block; expert judgment with wide β_u
     # ══════════════════════════════════════════════════════════════
     ("otec", "earthquake", "complete", 0.5, 0.50, "expert-judgment", 0.6, "expert_judgment"),
@@ -1996,12 +2134,11 @@ _BUILTIN_CURVES: list[tuple] = [
     ("otec", "flood", "complete", 2.0, 0.50, "expert-judgment", 0.6, "expert_judgment"),
     ("otec", "tsunami", "slight",   1.0, 0.40, "expert-judgment", 0.5, "expert_judgment"),
     ("otec", "tsunami", "complete", 3.0, 0.50, "expert-judgment", 0.5, "expert_judgment"),
-    ("otec", "wildfire", "complete", 80.0, 0.50, "expert-judgment", 0.7, "expert_judgment"),
     ("otec", "volcanic", "complete", 50.0, 0.50, "expert-judgment", 0.6, "expert_judgment"),
     ("otec", "sea_level_rise", "slight",   0.5, 0.35, "expert-judgment", 0.5, "expert_judgment"),
     ("otec", "sea_level_rise", "complete", 2.0, 0.50, "expert-judgment", 0.5, "expert_judgment"),
     # ══════════════════════════════════════════════════════════════
-    # Electrolyzer (hydrogen production) — 7/7 hazards
+    # Electrolyzer (hydrogen production) — 6 hazards with a curve
     # Industrial enclosed structure; proxied from gas_turbine/battery
     # ══════════════════════════════════════════════════════════════
     ("electrolyzer", "earthquake", "slight",   0.3, 0.40, "FEMA-P-58", 0.4, "proxy_derived"),
@@ -2010,10 +2147,34 @@ _BUILTIN_CURVES: list[tuple] = [
     ("electrolyzer", "flood", "slight",   0.2, 0.28, "NHESS-2024", 0.3, "proxy_derived"),
     ("electrolyzer", "flood", "complete", 0.5, 0.35, "NHESS-2024", 0.3, "proxy_derived"),
     ("electrolyzer", "tsunami", "complete", 2.0, 0.45, "Suppasri-2013", 0.4, "proxy_derived"),
-    ("electrolyzer", "wildfire", "complete", 70.0, 0.45, "HAZUS-MH-MR5", 0.4, "proxy_derived"),
     ("electrolyzer", "volcanic", "complete", 40.0, 0.45, "Wilson-2012", 0.4, "proxy_derived"),
     ("electrolyzer", "sea_level_rise", "complete", 0.4, 0.35, "Kreibich-2010-saltwater", 0.3, "proxy_derived"),
 ]
+
+# Share of a component lost when the event of an annual-probability hazard
+# reaches its site: ``{(component_type, hazard_type): share}``.
+#
+# Wildfire. No measured fragility of power assets to fire exists. The values
+# are the response of "Power Plants" and "Substations" (-30 % of value) and
+# of high-voltage "Transmission Lines" (-60 %) at the highest flame-length
+# class (over 12 ft) of the assessments made with the method of the US
+# Forest Service (Scott, Thompson & Calkin 2013, RMRS-GTR-315): Napoli et
+# al. (2022), "A Pilot Wildfire Risk Assessment for California", Pyrologix,
+# Tables 5-6. They are set by expert workshops, not measured, and a burned
+# area record tells no flame length, so the top class stands as an upper
+# bound. No assessment gives a value for solar, wind, storage or hydro
+# plants: they take the one of power plants.
+_BUILTIN_DAMAGE_GIVEN_EVENT: dict[tuple[str, str], float] = {
+    **{
+        (component, "wildfire"): 0.30
+        for component in (
+            "solar_pv", "wind_turbine", "substation", "battery", "diesel_gen",
+            "gas_turbine", "transformer", "hydroelectric", "biomass", "otec",
+            "electrolyzer",
+        )
+    },
+    ("transmission_line", "wildfire"): 0.60,
+}
 
 
 class FragilityLibrary:
@@ -2027,6 +2188,7 @@ class FragilityLibrary:
 
     def __init__(self) -> None:
         self._curves: dict[tuple[str, str], list[FragilityCurve]] = {}
+        self._damage_given_event = dict(_BUILTIN_DAMAGE_GIVEN_EVENT)
         self._load_builtins()
 
     def _load_builtins(self) -> None:
@@ -2119,6 +2281,9 @@ class FragilityLibrary:
         """
         curves = self.get_curves(component_type, hazard_type)
         if not curves:
+            if (component_type, hazard_type) in self._damage_given_event:
+                return {"complete": self.get_complete_damage_probability(
+                    component_type, hazard_type, im)}
             return {}
         return {c.damage_state: c.evaluate(im) for c in curves}
 
@@ -2127,12 +2292,19 @@ class FragilityLibrary:
     ) -> float:
         """Get P(complete damage) for capacity loss calculations.
 
-        Returns 0.0 if no 'complete' curve exists for this combination.
+        For a hazard given as an annual probability (wildfire), ``im`` is
+        the annual probability that the event reaches the site and the
+        result the annual probability of complete damage: ``im`` times the
+        share lost when it does. Curves loaded for such a hazard take its
+        place. Returns 0.0 if the combination has neither.
         """
         curves = self.get_curves(component_type, hazard_type)
         for c in curves:
             if c.damage_state == "complete":
                 return c.evaluate(im)
+        share = self._damage_given_event.get((component_type, hazard_type))
+        if share is not None and not curves:
+            return min(1.0, max(0.0, im) * share)
         return 0.0
 
     @property
@@ -2142,7 +2314,7 @@ class FragilityLibrary:
 
     @property
     def hazard_types(self) -> set[str]:
-        """Set of all hazard types in the library."""
+        """Set of all hazard types with a curve in the library."""
         return {k[1] for k in self._curves}
 
 
@@ -2387,9 +2559,11 @@ class CompositeRiskAssessment:
         Each return-period level counts with its annual probability
         (RISK-16) times the probability of complete damage at its intensity,
         and a completely damaged component stays out for
-        ``COMPLETE_DAMAGE_RECOVERY_HOURS``. An intensity without a return
-        period (key 0, such as a sea level rise) is a lasting state, not an
-        event: its probability of complete damage counts as it is.
+        ``COMPLETE_DAMAGE_RECOVERY_HOURS``. A hazard given as an annual
+        probability (wildfire, key 0) is one more event, with its annual
+        probability of complete damage. Any other intensity without a
+        return period (key 0, such as a sea level rise) is a lasting state,
+        not an event: its probability of complete damage counts as it is.
 
         Parameters
         ----------
@@ -2414,8 +2588,7 @@ class CompositeRiskAssessment:
                 _annual_probabilities([rp for rp, _ in events]), events
             )
         )
-        outage = min(1.0, annual_p * COMPLETE_DAMAGE_RECOVERY_HOURS / 8760.0)
-        lasting = max(
+        without_period = max(
             (
                 self.fragility.get_complete_damage_probability(
                     component_type, hazard_type, im
@@ -2424,6 +2597,12 @@ class CompositeRiskAssessment:
             ),
             default=0.0,
         )
+        lasting = 0.0
+        if hazard_type in ANNUAL_PROBABILITY_HAZARDS:
+            annual_p += without_period
+        else:
+            lasting = without_period
+        outage = min(1.0, annual_p * COMPLETE_DAMAGE_RECOVERY_HOURS / 8760.0)
         return 1.0 - (1.0 - outage) * (1.0 - lasting)
 
     def compute_eal(
@@ -2458,9 +2637,20 @@ class CompositeRiskAssessment:
         if not rp_ims:
             return 0.0
 
-        # An intensity without a return period is no annual event
         events = sorted((rp, im) for rp, im in rp_ims.items() if rp > 0)
         eal = 0.0
+        # An intensity without a return period is no annual event, unless
+        # the hazard is given as an annual probability
+        if hazard_map.hazard_type in ANNUAL_PROBABILITY_HAZARDS:
+            eal += replacement_cost * max(
+                (
+                    self.fragility.get_complete_damage_probability(
+                        component_type, hazard_map.hazard_type, im
+                    )
+                    for rp, im in rp_ims.items() if rp <= 0
+                ),
+                default=0.0,
+            )
         for prob, (_, im) in zip(
             _annual_probabilities([rp for rp, _ in events]), events
         ):
@@ -2965,8 +3155,9 @@ class ScenarioGenerator:
         the scenarios of a hazard, is the element's annual unavailability
         under that hazard (RISK-17b).
 
-        A hazard without return periods (sea level rise, a lasting state)
-        is not an event and makes no scenario.
+        A hazard without return periods makes no scenario: a sea level rise
+        is a lasting state, not an event, and a wildfire's burn probability
+        is each site's own, not one event that strikes them all.
 
         Parameters
         ----------
@@ -3738,7 +3929,7 @@ footer { margin-top: 40px; padding-top: 10px; border-top: 1px solid #bdc3c7; col
 <li>NHESS-2024 / PNNL-33587 — Fragility curve libraries</li>
 </ul>
 <h3>B. Data Sources</h3>
-<p>USGS ComCat, ISC FDSN, IBTrACS v4, NOAA NCEI, Open-Meteo GloFAS, Smithsonian GVP, NASA FIRMS, NOAA CO-OPS SLR</p>
+<p>USGS ComCat, ISC FDSN, IBTrACS v4, NOAA NCEI, Open-Meteo GloFAS, Smithsonian GVP, GFED5.1, NOAA CO-OPS SLR</p>
 <h3>C. Fragility Library</h3>
 <p>{n_curves} curves loaded (component × hazard × damage state)</p>"""
 

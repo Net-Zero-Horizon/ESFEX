@@ -42,6 +42,33 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
   coefficients written by an earlier version keep them until the Workbench's
   assessment is applied again.
 
+- **Wildfire in the Risk & Resilience Workbench is the annual burn
+  probability of the site, from the satellite record of burned area.** The
+  wildfire fetcher asked NASA FIRMS, with a key the Workbench does not have,
+  for the active fires of the last days around each location and called
+  their count a fire weather index; its fragility curves cited HAZUS, which
+  has no wildfire model. The intensity is now the share of the burnable land
+  of the site's 0.25° cell that burns per year, cropland burning left out,
+  averaged over 2002-2022 (GFED5.1 burned area over the GFED5 burnable area,
+  both CC BY 4.0). The first fetch downloads the record from Zenodo (305 MB,
+  checked against its published checksums; 233 s in a test) and keeps a
+  world grid of 0.7 MB in the cache, so later fetches need no network. When
+  its site burns, an element loses 30 % (a transmission line 60 %): the
+  loss of value of power plants, substations and high-voltage lines at the
+  highest flame-length class in a wildfire risk assessment made with the
+  method of the US Forest Service, taken as an upper bound because burned
+  area tells no flame length. No measured fragility of power assets to fire
+  exists, and no assessment gives a value for solar, wind, storage or hydro
+  plants, which take the one of power plants (RISK-12b). Wildfire has no
+  return period: it enters the risk coefficient and the expected annual
+  loss, makes no hazard scenario, and the screening gives it no level. In a
+  136-bus system the 194 locations burn with a probability of 0 to 10.2 %
+  per year (median 2.5 %), which is 0.7 % of the year out of service for
+  the median plant. `WildfireFetcher`'s source is `gfed5` (was `firms`),
+  its intensities are held without return period in 1/year, and the 21
+  built-in wildfire curves are removed; curves loaded by the user for
+  wildfire are still used.
+
 - **A hazard scenario of the Risk & Resilience Workbench is one hazard at
   one return period, with the annual probability of that return period.**
   The scenarios were one per location and hazard, and each took as its
