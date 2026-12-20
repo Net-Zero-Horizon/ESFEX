@@ -68,7 +68,7 @@ The starting level is fixed, \(L_{g,b,1} = L^{0}_{g,b}\) (`res_initial_*`): \(L^
 
 The end level depends on what the model spans:
 
-- **A year solved as one window** (`use_rolling_horizon: false`), **a representative day of the master** and **the mid-term run** (HYD-7) are **cyclic**: the end level returns to the start, within `soc_end_tolerance` \(\epsilon\),
+- **A year solved as one window** (`use_rolling_horizon: false`), **a representative day of the master** and **the mid-term run** (HYD-7) are **cyclic**: the end level returns to the start, within `soc_end_tolerance` \(\epsilon\) (a master day takes \(\epsilon = 0\): it ends exactly at its start level),
 
     \[
     (1-\epsilon)\,L^{0}_{g,b} \le L_{g,b,H+1} \le (1+\epsilon)\,L^{0}_{g,b}

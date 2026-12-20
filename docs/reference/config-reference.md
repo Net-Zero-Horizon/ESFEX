@@ -248,7 +248,7 @@ There is no `demand_growth` or `initial_re_penetration` key; both are ignored if
 | `frequency_nominal` | float (> 0) | `50` | Nominal system frequency (Hz). The Studio writes the frequency of the system's AC buses when the value is none of theirs |
 | `rocof_limit` | float (> 0) | `2` | Maximum allowable ROCOF before protection trips (Hz/s) |
 | `frequency_nadir_limit` | float (> 0) | `49` | Minimum allowable frequency before UFLS (Hz) |
-| `soc_end_tolerance` | float (0–0.5) | `0.05` | Allowed deviation (fraction) of the end level from the start level. Reservoirs: ± band at the end of a year solved as one window and of the year's mid-term run; rolling windows follow that run's levels instead ([HYD-7](../formulation/reservoir-hydro.md#hyd-7-mid-term-schedule-rolling-horizon)). Batteries: the year's last window must end at ≥ (1 − tolerance) × the year-start SOC (soft) |
+| `soc_end_tolerance` | float (0–0.5) | `0.05` | Allowed deviation (fraction) of the end level from the start level. Reservoirs: ± band at the end of a year solved as one window and of the year's mid-term run (a master day ends exactly at its start level); rolling windows follow that run's levels instead ([HYD-7](../formulation/reservoir-hydro.md#hyd-7-mid-term-schedule-rolling-horizon)). Batteries: the year's last window must end at ≥ (1 − tolerance) × the year-start SOC (soft) |
 | `min_cycling_ratio` | float (0–1) | `0.8` | Min battery cycling as fraction of capacity |
 | `min_cycling_period_days` | float (> 0) | `7` | Period for min cycling calculation (days) |
 | `reserve_static_default_ratio` | float (0–1) | `0.15` | Default static reserve as fraction of demand |

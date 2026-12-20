@@ -120,6 +120,12 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
   exits with a non-zero code. A run with some of its alternatives ends as
   before. The results record what was asked for and what failed:
   `/mga/@requested_alternatives` and `/mga/@failures`.
+- **MGA and SPORES keep the user's constraints on the investment model.**
+  Both built their master without the `custom_constraints` whose target is
+  the investment model, so the cost-optimal plan they started from and
+  every alternative ignored them. A case whose constraints fix the first
+  years' history had an MGA optimum of 1.377e10 $ against the master's
+  9.376e10 $. They are now built with them, as the master is.
 - **A SPORES sweep no longer stops at an equity objective.**
   `max_tech_equity` and `max_regional_equity` minimise a single variable,
   which a master built without bridges did not take as its objective: the

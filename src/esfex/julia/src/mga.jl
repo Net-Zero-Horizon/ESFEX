@@ -298,7 +298,8 @@ end
         num_alternatives = 10,
         slack_fraction = 0.05,
         use_representative_days = true,
-        investment_threshold = 0.1
+        investment_threshold = 0.1,
+        custom_constraints = nothing
     )
 
 Run the MGA/SPORES algorithm to generate diverse near-optimal alternatives.
@@ -314,6 +315,9 @@ Run the MGA/SPORES algorithm to generate diverse near-optimal alternatives.
 - `slack_fraction`: Near-optimal slack ε (0.05 = 5% cost increase allowed)
 - `use_representative_days`: Use representative days for operations
 - `investment_threshold`: MW threshold to count as "invested" for scoring
+- `custom_constraints`: the user's constraints on the investment model, as
+  `create_master_problem` takes them; every plan, the cost-optimal one
+  included, keeps them
 
 # Returns
 - `MGAResult`: Container with all alternatives (index 1 = cost-optimal)
@@ -323,7 +327,8 @@ function run_mga_spores(
     num_alternatives::Int = 10,
     slack_fraction::Float64 = 0.05,
     use_representative_days::Bool = true,
-    investment_threshold::Float64 = 0.1
+    investment_threshold::Float64 = 0.1,
+    custom_constraints = nothing
 )::MGAResult
 
     # =====================================================================
@@ -333,7 +338,8 @@ function run_mga_spores(
 
     model, vars, targets = create_master_problem(
         input;
-        use_representative_days = use_representative_days
+        use_representative_days = use_representative_days,
+        custom_constraints = custom_constraints
     )
     optimize_master!(model)
 
@@ -777,6 +783,7 @@ end
         slack_fraction = 0.05,
         use_representative_days = true,
         investment_threshold = 0.1,
+        custom_constraints = nothing,
     )
 
 Run a SPORES sweep: solve the cost-optimal plan, install the cost-cap
@@ -796,11 +803,13 @@ function run_spores(
     slack_fraction::Float64 = 0.05,
     use_representative_days::Bool = true,
     investment_threshold::Float64 = 0.1,
+    custom_constraints = nothing,
 )::MGAResult
     @info "SPORES: Solving cost-optimal problem..."
     model, vars, _ = create_master_problem(
         input;
         use_representative_days = use_representative_days,
+        custom_constraints = custom_constraints,
     )
     optimize_master!(model)
     status = termination_status(model)
