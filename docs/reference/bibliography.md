@@ -225,6 +225,14 @@ This section provides the full bibliography for the ESFEX documentation. Referen
 
 <a id="ref92"></a>**[92]** Zippenfenig P. Open-Meteo.com Weather API. Zenodo; 2023. [doi:10.5281/zenodo.7970649](https://doi.org/10.5281/zenodo.7970649)
 
+<a id="ref94"></a>**[94]** van der Werf GR, Randerson JT, van Wees D, Chen Y, Giglio L, Hall J, Vernooij R, Mu M, Binte Shahid S, Barsanti KC, Yokelson R, Morton DC. Landscape fire emissions from the 5th version of the Global Fire Emissions Database (GFED5). *Scientific Data* 2025;12:1870. [doi:10.1038/s41597-025-06127-w](https://doi.org/10.1038/s41597-025-06127-w). Data: [doi:10.5281/zenodo.16794692](https://doi.org/10.5281/zenodo.16794692)
+
+<a id="ref95"></a>**[95]** Chen Y, Hall J, van Wees D, Andela N, Hantson S, Giglio L, van der Werf GR, Morton DC, Randerson JT. Multi-decadal trends and variability in burned area from the fifth version of the Global Fire Emissions Database (GFED5). *Earth System Science Data* 2023;15(11):5227–5259. [doi:10.5194/essd-15-5227-2023](https://doi.org/10.5194/essd-15-5227-2023). Data: [doi:10.5281/zenodo.7668424](https://doi.org/10.5281/zenodo.7668424)
+
+<a id="ref96"></a>**[96]** Scott JH, Thompson MP, Calkin DE. A wildfire risk assessment framework for land and resource management. Gen. Tech. Rep. RMRS-GTR-315. Fort Collins: U.S. Department of Agriculture, Forest Service, Rocky Mountain Research Station; 2013. [doi:10.2737/RMRS-GTR-315](https://doi.org/10.2737/RMRS-GTR-315)
+
+<a id="ref97"></a>**[97]** Napoli J, Gilbertson-Day JW, Scott JH, Vogler KC, Brough A. A Pilot Wildfire Risk Assessment for California. Pyrologix; 2022. Available: [pyrologix.com](https://pyrologix.com/reports/CAL_WildfireRiskPilot_Report.pdf)
+
 ## Standards
 
 <a id="ref65"></a>**[65]** IEC 60909-0:2016. Short-circuit currents in three-phase a.c. systems — Part 0: Calculation of currents. International Electrotechnical Commission; 2016. Available: [iec.ch](https://webstore.iec.ch/en/publication/24100)

@@ -452,26 +452,171 @@ def test_tsunami_extract_max_height_handles_bad_values():
 
 
 # ===========================================================================
-# WildfireFetcher — FIRMS CSV count
+# WildfireFetcher — GFED5.1 burned area → annual burn probability
 # ===========================================================================
 
-def test_wildfire_fetch_counts_fires(monkeypatch, tmp_path):
-    csv = "header\n" + "\n".join("row" for _ in range(30))
-    _patch_urlopen(monkeypatch, csv.encode())
-    f = WildfireFetcher(cache_dir=str(tmp_path))
+def _gfed_files(directory, burned, cropland, burnable_km2, north_up=False):
+    """A burned area archive and a burnable area file laid out as the real
+    ones, on a grid of 4 x 8 cells. ``burned`` and ``cropland`` give the m2
+    of each year, ``{year: array}``."""
+    import zipfile
+
+    import h5py
+
+    n_lat = burnable_km2.shape[0]
+    lat = -90.0 + (np.arange(n_lat) + 0.5) * 180.0 / n_lat
+
+    def laid(values):
+        return values[::-1] if north_up else values
+
+    archive = directory / "burned.zip"
+    with zipfile.ZipFile(archive, "w") as z:
+        for year, total in burned.items():
+            monthly = np.zeros((12, *total.shape), dtype="float32")
+            monthly[1] = monthly[7] = laid(total) / 2.0
+            crop = np.zeros_like(monthly)
+            crop[1] = laid(cropland[year])
+            buffer = io.BytesIO()
+            with h5py.File(buffer, "w") as f:
+                f["lat"] = laid(lat)
+                f["burned_area"] = monthly
+                f.create_group("burned_area_partitioning")["BA_14_Cropland"] = crop
+            z.writestr(f"GFED5.1_ecosystem_{year}.nc", buffer.getvalue())
+            # the real archive carries these twins beside some files
+            z.writestr(f"__MACOSX/._GFED5.1_ecosystem_{year}.nc", b"not data")
+    area = directory / "burnable.nc"
+    with h5py.File(area, "w") as f:
+        f["lat"] = lat
+        f["BurableArea"] = burnable_km2
+    return archive, area
+
+
+def _two_years(tmp_path, **kwargs):
+    """Cell (row 2, column 2) holds 100 km2 of burnable land where 10 km2
+    burn in 2002 and 30 km2 in 2003, 10 of them cropland; its neighbour
+    never burns; the rest is sea."""
+    burnable = np.zeros((4, 8))
+    burnable[2, 2] = 100.0
+    burnable[2, 3] = 50.0
+
+    def cell(km2):
+        values = np.zeros((4, 8))
+        values[2, 2] = km2 * 1e6
+        return values
+
+    source = tmp_path / "source"
+    source.mkdir()
+    return _gfed_files(
+        source, {2002: cell(10.0), 2003: cell(30.0)},
+        {2002: cell(0.0), 2003: cell(10.0)}, burnable, **kwargs)
+
+
+def _serve(monkeypatch, archive, area):
+    """Downloads answered from the local files; returns the URLs asked."""
+    asked = []
+
+    def download(url, md5, destination, on_progress=None):
+        asked.append(url)
+        destination.write_bytes(
+            (archive if "ecosystem" in url else area).read_bytes())
+        if on_progress:
+            on_progress(100)
+
+    monkeypatch.setattr(ha, "_download_file", download)
+    return asked
+
+
+@pytest.mark.parametrize("north_up", [False, True])
+def test_burn_probability_is_the_burned_share_of_the_burnable_land(tmp_path, north_up):
+    archive, area = _two_years(tmp_path, north_up=north_up)
+    grid, years = ha._burn_probability_grid(archive, area)
+    assert years == [2002, 2003]
+    assert grid.shape == (4, 8)
+    # (10 + 30 - 10 of cropland) km2 over 2 years and 100 km2
+    assert grid[2, 2] == pytest.approx(0.15)
+    assert grid[2, 3] == 0.0
+    assert np.isnan(grid[0, 0])  # no burnable land: no probability, not zero
+
+
+def test_burn_probability_archive_without_years(tmp_path):
+    import zipfile
+
+    _, area = _two_years(tmp_path)
+    empty = tmp_path / "empty.zip"
+    with zipfile.ZipFile(empty, "w") as z:
+        z.writestr("readme.txt", "nothing")
+    with pytest.raises(HazardDataError, match="holds no yearly file"):
+        ha._burn_probability_grid(empty, area)
+
+
+def test_wildfire_fetch_reads_the_cell_of_each_location(monkeypatch, tmp_path):
+    asked = _serve(monkeypatch, *_two_years(tmp_path))
+    cache = tmp_path / "cache"
+    f = WildfireFetcher(cache_dir=str(cache))
     events, cb = _progress_collector()
-    hmap = f.fetch([(20.0, -76.0)], [100], on_progress=cb)
-    assert hmap.intensity_measure == "FWI"
-    # 30 fire rows -> FWI = 30/10 = 3.0
-    assert hmap.node_intensities[0][100] == 3.0
+    # (20, -76) is cell (2, 2); (20, -20) its neighbour; (-60, 100) is sea
+    hmap = f.fetch([(20.0, -76.0), (20.0, -20.0), (-60.0, 100.0)], [100, 500],
+                   on_progress=cb)
+    assert (hmap.source, hmap.units, hmap.return_periods) == ("gfed5", "1/yr", [0])
+    assert hmap.node_intensities == {0: {0: 0.15}, 1: {0: 0.0}}
+    assert hmap.metadata["no_burnable_land_nodes"] == [2]
+    assert hmap.metadata["years"] == [2002, 2003]
+    assert len(asked) == 2 and events[-1][0] == 100
+    # only the grid stays in the cache, not the 305 MB behind it
+    assert [p.name for p in cache.rglob("*") if p.is_file()] == [
+        "gfed5_burn_probability_v2.npz"]
+
+    # the next fetch needs no network
+    monkeypatch.setattr(ha, "_download_file", _boom)
+    again = WildfireFetcher(cache_dir=str(cache)).fetch([(20.0, -76.0)])
+    assert again.node_intensities == {0: {0: 0.15}}
 
 
-def test_wildfire_fetch_network_error(monkeypatch, tmp_path):
-    monkeypatch.setattr(urllib.request, "urlopen", _boom)
+def test_wildfire_fetch_download_failure_is_no_data(monkeypatch, tmp_path):
+    monkeypatch.setattr(ha, "_download_file", _boom)
     f = WildfireFetcher(cache_dir=str(tmp_path))
-    with pytest.raises(HazardDataError, match="wildfire \\(firms\\): no data for 1 of 1"):
-        f.fetch([(20.0, -76.0)], [100])
-    assert _cached_files(tmp_path) == []
+    with pytest.raises(HazardDataError, match=(
+            r"wildfire \(gfed5\): the burned area record could not be read "
+            r"\(OSError: down\)")):
+        f.fetch([(20.0, -76.0)])
+    assert [p for p in tmp_path.rglob("*") if p.is_file()] == []
+
+
+def test_wildfire_fetch_only_sea_is_no_data(monkeypatch, tmp_path):
+    _serve(monkeypatch, *_two_years(tmp_path))
+    f = WildfireFetcher(cache_dir=str(tmp_path / "cache"))
+    with pytest.raises(HazardDataError, match="none of the 1 locations"):
+        f.fetch([(-60.0, 100.0)])
+
+
+class _ChunkedResp(_FakeResp):
+    """A download answered in pieces, with its length."""
+
+    def __init__(self, payload: bytes):
+        super().__init__(payload)
+        self._stream = io.BytesIO(payload)
+        self.headers = {"Content-Length": str(len(payload))}
+
+    def read(self, n=-1):
+        return self._stream.read(n)
+
+
+def test_download_file_checks_the_published_checksum(monkeypatch, tmp_path):
+    import hashlib
+
+    payload = b"burned area" * 1000
+    monkeypatch.setattr(
+        urllib.request, "urlopen", lambda *a, **k: _ChunkedResp(payload))
+    target = tmp_path / "file.zip"
+    seen = []
+    ha._download_file("https://example.org/f", hashlib.md5(payload).hexdigest(),
+                      target, on_progress=seen.append)
+    assert target.read_bytes() == payload and seen[-1] == 100
+
+    other = tmp_path / "other.zip"
+    with pytest.raises(ValueError, match="does not match its published checksum"):
+        ha._download_file("https://example.org/f", "0" * 32, other)
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["file.zip"]
 
 
 # ===========================================================================
@@ -636,7 +781,7 @@ def test_screening_classifies_levels(monkeypatch, tmp_path):
         "cyclone": 20.0,     # >= medium (18) -> level 2
         "flood": 0.1,        # >= low (0.05) -> level 3
         "tsunami": 0.0,      # < low -> level 4
-        "wildfire": 40.0,    # high
+        "wildfire": 0.05,    # a burn probability has no level
         "volcanic": 0.5,     # >= low (0.1) -> level 3
         "sea_level_rise": 0.0,
     }
@@ -654,7 +799,8 @@ def test_screening_classifies_levels(monkeypatch, tmp_path):
     assert levels[keys["cyclone"]] == 2.0
     assert levels[keys["flood"]] == 3.0
     assert levels[keys["tsunami"]] == 4.0
-    assert "raw_im" in hmap.metadata
+    assert keys["wildfire"] not in levels
+    assert hmap.metadata["raw_im"][0]["wildfire"] == 0.05
     assert events
 
 

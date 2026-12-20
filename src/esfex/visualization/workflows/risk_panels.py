@@ -123,6 +123,13 @@ _HAZARD_TYPES = [
     "wildfire", "volcanic", "sea_level_rise",
 ]
 
+# Unit of each hazard's intensity measure (wildfire: annual burn probability)
+_IM_UNITS = {
+    "earthquake": "g", "cyclone": "m/s", "flood": "m",
+    "tsunami": "m", "wildfire": "1/yr", "volcanic": "mm",
+    "sea_level_rise": "m",
+}
+
 # Default return period options
 _RETURN_PERIODS = [50, 100, 250, 475, 500, 1000, 2500]
 
@@ -379,12 +386,6 @@ class SiteScreeningPanel(QWidget):
         Each column is normalized independently for color mapping
         since hazard types have different physical units.
         """
-        _IM_UNITS = {
-            "earthquake": "g", "cyclone": "m/s", "flood": "m",
-            "tsunami": "m", "wildfire": "FWI", "volcanic": "mm",
-            "sea_level_rise": "m",
-        }
-
         n_nodes = len(self._state.node_coordinates)
         node_labels = [_node_label(i) for i in range(n_nodes)]
 
@@ -722,12 +723,6 @@ class HazardDataPanel(QWidget):
         maps = [h for h in self._state.hazard_maps if h.hazard_type != "screening"]
         if not maps:
             return
-
-        _IM_UNITS = {
-            "earthquake": "g", "cyclone": "m/s", "flood": "m",
-            "tsunami": "m", "wildfire": "FWI", "volcanic": "mm",
-            "sea_level_rise": "m",
-        }
 
         all_nodes: set[int] = set()
         for hmap in maps:
@@ -1067,12 +1062,6 @@ class FragilityLibraryPanel(QWidget):
             haz_types = [haz_filter]
 
         comp_labels = [component_label(c) for c in comp_types]
-
-        _IM_UNITS = {
-            "earthquake": "g", "cyclone": "m/s", "flood": "m",
-            "tsunami": "m", "wildfire": "FWI", "volcanic": "mm",
-            "sea_level_rise": "m",
-        }
 
         hazard_values: dict[str, list[float]] = {}
         for haz in haz_types:
@@ -1776,12 +1765,6 @@ class RiskDashboardPanel(QWidget):
         # Hazard IM heatmap — aggregated to system nodes
         if not maps:
             return
-        _IM_UNITS = {
-            "earthquake": "g", "cyclone": "m/s", "flood": "m",
-            "tsunami": "m", "wildfire": "FWI", "volcanic": "mm",
-            "sea_level_rise": "m",
-        }
-
         c2n = getattr(self._state, "coord_to_system_node", {})
         sys_names = getattr(self._state, "system_node_names", {})
 

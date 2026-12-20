@@ -46,12 +46,12 @@ def test_assessment_names_the_hazards_without_data(qapp, warnings_shown, monkeyp
         panel._autofetch_done = 0
         panel._autofetch_current = "wildfire"
 
-        panel._on_autofetch_error("wildfire (firms): no data for 2 of 2 locations")
+        panel._on_autofetch_error("wildfire (gfed5): no data for 2 of 2 locations")
 
         assert len(warnings_shown) == 1
         title, text = warnings_shown[0]
         assert "Wildfire" in text
-        assert "wildfire (firms): no data for 2 of 2 locations" in text
+        assert "wildfire (gfed5): no data for 2 of 2 locations" in text
         assert ran == [1]  # the assessment ran, after the warning
     finally:
         panel.deleteLater()
@@ -118,7 +118,7 @@ def test_heatmap_draws_a_missing_value_as_a_dash(qapp):
         nan = float("nan")
         chart.update_chart(
             ["Node 0", "Node 1"],
-            {"Flood (m)": [0.2, nan], "Wildfire (FWI)": [nan, nan]},
+            {"Flood (m)": [0.2, nan], "Wildfire (1/yr)": [nan, nan]},
             normalize_columns=True)
         ax = chart.fig.axes[0]
         assert [t.get_text() for t in ax.texts] == ["0.2", "–", "–", "–"]
