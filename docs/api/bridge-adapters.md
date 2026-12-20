@@ -408,7 +408,7 @@ class TransmissionDCAdapter:
 Wraps near-optimal alternative exploration (`mga.jl`). Two methods share this adapter, dispatched by `MGAConfig.method`:
 
 - **`"mga"`** (default): wraps Julia's `run_mga_spores` — the classical Hop-Skip-Jump loop. Produces `num_alternatives` alternatives, each maximising a diversity objective weighted by the frequency score `1 − 2·freq`.
-- **`"spores"`**: wraps Julia's `run_spores` — the per-objective sweep. Solves one alternative per entry in `MGAConfig.objectives`, with each entry mapped to its matching `Symbol` (see [§ SPORES](julia-api.md#spores-phase-2)).
+- **`"spores"`**: wraps Julia's `run_spores` — the per-objective sweep. Solves the entries of `MGAConfig.objectives` in turn, each mapped to its matching `Symbol` (see [§ SPORES](julia-api.md#spores-phase-2)): `capacity_scores` gives `num_alternatives` alternatives (passed as `spores_number`, with `scoring_algorithm`), each other entry one.
 
 Both paths return a uniform dictionary; each alternative carries an `objective` tag so downstream consumers (runner export, viewer) render them with one code path.
 
@@ -426,7 +426,7 @@ class MGAAdapter:
 | Parameter | Type | Description |
 |-----------|------|-------------|
 | `master_adapter` | `MasterProblemAdapter` | A fully configured MasterProblemAdapter instance. Provides system data, demand, and Julia input construction. The adapter must NOT have been solved yet -- MGAAdapter handles the initial solve internally. |
-| `mga_config` | `MGAConfig` | Settings from `config.master_problem.mga`. Fields: `enabled`, `method`, `objectives` (SPORES only), `num_alternatives` (MGA only), `slack_fraction`, `investment_threshold`. See [MGAConfig](config-schema.md#mgaconfig). |
+| `mga_config` | `MGAConfig` | Settings from `config.master_problem.mga`. Fields: `enabled`, `method`, `objectives` (SPORES only), `num_alternatives` (MGA loop, or SPORES `capacity_scores`), `slack_fraction`, `investment_threshold`, `scoring_algorithm` (SPORES `capacity_scores`). See [MGAConfig](config-schema.md#mgaconfig). |
 
 **Methods:**
 
@@ -441,7 +441,9 @@ Execute the configured method (MGA or SPORES). The Julia input is built once via
 | Key | Type | Description |
 |-----|------|-------------|
 | `method` | `str` | `"mga"` or `"spores"` — the method that was actually run |
-| `num_alternatives` | `int` | Total number of alternatives (including cost-optimal) |
+| `num_alternatives` | `int` | Number of alternatives found (including cost-optimal) |
+| `requested_alternatives` | `int` | Number of alternatives asked for, without the cost-optimal plan: `num_alternatives` of the config for MGA; under SPORES, `num_alternatives` for `capacity_scores` plus one for each other objective |
+| `failures` | `list[str]` | One entry per alternative not solved |
 | `slack_fraction` | `float` | Cost slack used |
 | `optimal_cost` | `float` | Cost-optimal objective value ($) |
 | `alternatives` | `list[dict]` | Per-alternative results, ordered with the cost-optimal seed at index 0 |
@@ -454,7 +456,7 @@ Each alternative dict contains:
 | `is_optimal` | `bool` | `True` for alternative 0 |
 | `cost` | `float` | Actual system cost for this alternative ($) |
 | `diversity_objective` | `float` or `None` | Objective value at this alternative. `None` for the cost-optimal seed |
-| `objective` | `str` | SPORES tag: `"cost_optimal"` for the seed, `"hsj_diversity"` for any MGA alt, or one of `"min_total_build"`, `"max_tech_equity"`, `"max_regional_equity"`, `"evolutionary_dist"` for SPORES alts |
+| `objective` | `str` | SPORES tag: `"cost_optimal"` for the seed, `"hsj_diversity"` for any MGA alt, or one of `"capacity_scores"`, `"min_total_build"`, `"hsj_diversity"` for SPORES alts |
 | Investment data | various | Same structure as `MasterProblemAdapter.get_solution_values()` |
 
 **Example — classical MGA:**
@@ -486,18 +488,18 @@ from esfex.config.schema import MGAConfig, SporesObjective
 mga_cfg = MGAConfig(
     enabled=True, method="spores",
     objectives=[
+        SporesObjective.CAPACITY_SCORES,
         SporesObjective.MIN_TOTAL_BUILD,
-        SporesObjective.MAX_TECH_EQUITY,
-        SporesObjective.MAX_REGIONAL_EQUITY,
-        SporesObjective.EVOLUTIONARY_DIST,
     ],
+    num_alternatives=3,                      # alternatives of capacity_scores
+    scoring_algorithm="evolving_average",
     slack_fraction=0.05,
 )
 mga = MGAAdapter(master, mga_cfg)
 result = mga.run(use_representative_days=True)
 
 assert result["method"] == "spores"
-assert result["num_alternatives"] == 1 + 4  # cost-optimal + 4 objectives
+assert result["requested_alternatives"] == 3 + 1  # 3 SPORES scores + min_total_build
 for alt in result["alternatives"]:
     print(f"Alt {alt['alternative_id']:>2}  "
           f"objective={alt['objective']:<22}  "

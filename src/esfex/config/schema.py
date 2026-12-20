@@ -1811,36 +1811,20 @@ class N1SecurityConfig(BaseModel):
 
 
 class SporesObjective(str, Enum):
-    """SPORES objective functions for near-optimal alternative generation.
+    """Objectives of the alternatives of ``method="spores"``.
 
-    Each value labels a distinct objective that can be applied (one per
-    alternative) under the same cost-slack envelope. The semantics:
-
-    - ``hsj_diversity``: classical MGA Hop-Skip-Jump — maximise distance
-      from previous alternatives by penalising techs/nodes already used.
-      This is what the runner does today and what the ``mga`` method
-      uses internally.
-    - ``min_total_build``: minimise the sum of all new investments
-      (MW + MWh) → "smallest near-optimal portfolio".
-    - ``max_tech_equity``: equalise investment magnitudes across
-      technologies (Gini-min over per-tech totals).
-    - ``max_regional_equity``: equalise investment magnitudes across
-      nodes (Gini-min over per-node totals) — the *spatially explicit*
-      objective at the heart of SPORES.
-    - ``evolutionary_dist``: maximise Euclidean distance in the
-      (tech × node) decision vector from the cost-optimal solution.
-
-    These are the canonical objectives from Lombardi et al. 2020
-    (Calliope SPORES) plus the HSJ baseline kept for back-compat. They
-    are added to the schema in Phase 1 of the SPORES roadmap; the Julia
-    objective functions themselves arrive in Phase 2.
+    - ``capacity_scores``: SPORES (Lombardi et al. 2020; 2023, as Calliope
+      0.7 runs it): ``num_alternatives`` alternatives, each minimising every
+      build weighted by a score computed from the plans before it
+      (``scoring_algorithm``).
+    - ``min_total_build``: one alternative with the fewest MW built.
+    - ``hsj_diversity``: one Hop-Skip-Jump alternative, the objective the
+      ``mga`` method repeats.
     """
 
-    HSJ_DIVERSITY       = "hsj_diversity"
+    CAPACITY_SCORES     = "capacity_scores"
     MIN_TOTAL_BUILD     = "min_total_build"
-    MAX_TECH_EQUITY     = "max_tech_equity"
-    MAX_REGIONAL_EQUITY = "max_regional_equity"
-    EVOLUTIONARY_DIST   = "evolutionary_dist"
+    HSJ_DIVERSITY       = "hsj_diversity"
 
 
 class MGAConfig(BaseModel):
@@ -1852,15 +1836,9 @@ class MGAConfig(BaseModel):
     - ``method="mga"`` (default, what the runner does today): one
       objective family — the classical MGA Hop-Skip-Jump diversity
       penalty — applied ``num_alternatives`` times sequentially.
-    - ``method="spores"`` (Lombardi 2020 style): a *menu* of distinct
-      objectives — see :class:`SporesObjective`. The runner solves
-      one alternative per objective listed in ``objectives``.
-      ``num_alternatives`` is ignored in this mode (it equals
-      ``len(objectives)``).
-
-    Phase 1 of the roadmap only introduces the schema fields; the
-    Julia objective library and the bridge to dispatch on
-    ``objectives`` arrive in Phases 2-4.
+    - ``method="spores"``: the objectives listed in ``objectives`` (see
+      :class:`SporesObjective`), in turn: ``capacity_scores`` gives
+      ``num_alternatives`` alternatives, each other entry one.
     """
 
     enabled: bool = Field(
@@ -1871,15 +1849,17 @@ class MGAConfig(BaseModel):
         default="mga",
         description=(
             "Generation method. 'mga' runs the classical Hop-Skip-Jump "
-            "loop num_alternatives times. 'spores' solves one alternative "
-            "per objective listed in 'objectives'."
+            "loop num_alternatives times. 'spores' solves the objectives "
+            "listed in 'objectives' in turn."
         ),
     )
     objectives: list[SporesObjective] = Field(
         default_factory=list,
         description=(
-            "Objective menu for method='spores'. Each entry produces one "
-            "alternative under the cost slack. Ignored when method='mga'."
+            "Objectives of method='spores', solved in turn under the cost "
+            "slack: capacity_scores gives num_alternatives alternatives, "
+            "min_total_build and hsj_diversity one each. Only with "
+            "method='spores'."
         ),
     )
     num_alternatives: int = Field(
@@ -1887,9 +1867,8 @@ class MGAConfig(BaseModel):
         ge=1,
         le=100,
         description=(
-            "MGA only: number of diversity alternatives to generate "
-            "(excludes cost-optimal). Ignored when method='spores' — "
-            "len(objectives) drives the count there."
+            "Number of alternatives besides the cost-optimal plan: of the "
+            "MGA loop, or of the SPORES scores (objective capacity_scores)."
         ),
     )
     slack_fraction: float = Field(
@@ -1902,6 +1881,18 @@ class MGAConfig(BaseModel):
         default=0.1,
         ge=0.0,
         description="MW threshold to count as 'invested' for diversity scoring",
+    )
+    scoring_algorithm: Literal["evolving_average", "relative_deployment"] = Field(
+        default="evolving_average",
+        description=(
+            "Scores of the SPORES objective capacity_scores (Lombardi, "
+            "Pickering and Pfenninger 2023, as Calliope 0.7 computes them). "
+            "'evolving_average': 1 over the relative change of each build "
+            "from the mean of the plans before it (the first alternative "
+            "weighs 1000 every build over 0.1 times the largest). "
+            "'relative_deployment': each alternative adds to a build's score "
+            "the share of its limit the last plan built, over 0.1."
+        ),
     )
 
     @model_validator(mode="after")

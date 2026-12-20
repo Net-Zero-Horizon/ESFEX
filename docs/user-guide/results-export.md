@@ -38,9 +38,10 @@ One HDF5 file is written per run, in the output directory (`esfex run`: `-o`, de
     │   ├── transfer_investment        # (n, 4) [year, i, j, MW], if any
     │   ├── cumulative_gen_capacity    # (years, generators, nodes)
     │   └── re_penetration             # (years,)
-    └── alternative_K/             # K = num_alternatives  (MGA) or
-                                   #     len(objectives)   (SPORES)
-        └── @objective = "hsj_diversity" | "min_total_build" | …
+    └── alternative_K/             # K = alternatives found (MGA loop, or the
+                                   #     SPORES objectives in turn)
+        ├── @objective = "hsj_diversity" | "capacity_scores" | "min_total_build"
+        └── @gini_nodes, @gini_technologies
                                    # multi-system runs also get mga/systems/{name}/
 ```
 
@@ -508,7 +509,9 @@ with h5py.File("results/isla_juventud_15012026_1030.h5", "r") as f:
 | `is_optimal` | bool | `True` for `alternative_0` only |
 | `cost` | float | Actual system cost ($) — non-optimal alternatives typically saturate the cost cap (1 + slack)·optimal_cost |
 | `diversity_objective` | float | Objective value at this alternative (absent for the seed) |
-| `objective` | string | Tag identifying which objective produced this alternative: `"cost_optimal"` (seed), `"hsj_diversity"` (any MGA alt), or one of `"min_total_build"`, `"max_tech_equity"`, `"max_regional_equity"`, `"evolutionary_dist"` (SPORES alts). Result files predating Phase 4 fall back to `"cost_optimal"` / `"hsj_diversity"` on read |
+| `objective` | string | Tag identifying which objective produced this alternative: `"cost_optimal"` (seed), `"hsj_diversity"` (any MGA alt), or one of `"capacity_scores"`, `"min_total_build"`, `"hsj_diversity"` (SPORES alts). Result files predating Phase 4 fall back to `"cost_optimal"` / `"hsj_diversity"` on read |
+| `gini_nodes` | float | Gini coefficient of the alternative's builds (MW of candidate technologies and battery power, summed over the horizon) among the nodes, each weighted by its demand over the horizon. 0 = every node builds in proportion to its demand; 1 = all builds at a node without demand. NaN when the plan builds nothing ([§ 15.12](../formulation/capacity-expansion.md#1512-equity-of-the-alternatives)) |
+| `gini_technologies` | float | The same among the candidate technologies and battery technologies, with equal weights. NaN when the plan builds nothing |
 
 See [HDF5 Output Schema § MGA/SPORES Results](../reference/hdf5-output-schema.md#mgaspores-results) for the full attribute catalogue and [Near-Optimal Alternatives](../tutorials/mga.md) for a worked walkthrough of both methods.
 

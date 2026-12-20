@@ -335,10 +335,11 @@ struct MGAResult
     objective_labels::Vector{String}       # Phase 2: tags each non-optimal alt
                                            # with the SPORES objective that
                                            # produced it
+    failures::Vector{String}               # alternatives not solved
 end
 ```
 
-`objective_labels[k]` matches the [`SporesObjective`](../api/config-schema.md#sporesobjective) value (`"hsj_diversity"`, `"min_total_build"`, `"max_tech_equity"`, `"max_regional_equity"`, `"evolutionary_dist"`) for the \(k\)-th non-optimal alternative. The cost-optimal seed is implicit at index 1 of `alternatives`.
+`objective_labels[k]` matches the [`SporesObjective`](../api/config-schema.md#sporesobjective) value (`"capacity_scores"`, `"min_total_build"`, `"hsj_diversity"`) for the \(k\)-th non-optimal alternative. `failures` names each alternative not solved, with the status of its solve, or `"capacity_scores: not attempted after SPORE n"` for the alternatives of the SPORES scores' loop after an unsolved one. The cost-optimal seed is implicit at index 1 of `alternatives`.
 
 ---
 
@@ -513,14 +514,16 @@ Types: `FuelConfig`, `FuelInfrastructureConfig`, `NonElectricDemandConfig`, `Fue
 
 | Function | Description |
 |----------|-------------|
-| `run_spores(input; objectives::Vector{Symbol}, slack_fraction=0.05, use_representative_days=true, investment_threshold=0.1)` | Run the SPORES sweep — one alternative per entry in `objectives`. Returns an `MGAResult` whose `objective_labels[k]` matches `String(objectives[k])`. |
-| `apply_spores_objective!(model, vars, input, objective::Symbol; frequency_scores, reference_solution)` | Dispatcher. Routes a SPORES objective `Symbol` to the matching `set_*_objective!`. Cleans up aux variables from the previous objective via `_clear_spores_aux!` before installing the new one. |
+| `run_spores(input; objectives = [:capacity_scores], spores_number = 3, scoring_algorithm = :evolving_average, slack_fraction = 0.05, use_representative_days = true, investment_threshold = 0.1, custom_constraints = nothing)` | Run the SPORES sweep: the entries of `objectives` in turn. `:capacity_scores` gives `spores_number` alternatives (the Python adapter passes `num_alternatives`), each other entry one. The scores' loop stops at the first alternative not solved. Returns an `MGAResult` whose `objective_labels[k]` names the objective of the \(k\)-th non-optimal alternative. |
+| `apply_spores_objective!(model, vars, input, objective::Symbol; frequency_scores)` | Dispatcher for the single-alternative objectives `:hsj_diversity` (needs `frequency_scores`) and `:min_total_build`. `:capacity_scores` is run by `run_spores` itself. |
 | `set_min_build_objective!(model, vars, input)` | \(\min \sum I^{tech} + \sum I^{bat,P} + \sum I^{tr}\) — see [SPORES-1](../formulation/capacity-expansion.md#1510-minimum-total-build-objective). |
-| `set_tech_equity_objective!(model, vars, input)` | \(\min M\) s.t. \(\sum_{n,y} I^{tech}_{y,t,n}/\bar{I}_{t,n} \leq M\) \(\forall t\) — see [SPORES-2](../formulation/capacity-expansion.md#1511-technology-equity-objective). Adds one auxiliary variable \(M\) and $|\mathcal T|$ constraints. |
-| `set_regional_equity_objective!(model, vars, input)` | \(\min M\) s.t. \(\sum_{t,y} I^{tech}_{y,t,n}/\bar{I}_{t,n} + \sum_{b,y} I^{bat,P}_{y,b,n}/\bar{I}^P_{b,n} \leq M\) \(\forall n\) — see [SPORES-3](../formulation/capacity-expansion.md#1512-regional-equity-objective). The spatially-explicit objective at the heart of the SPORES name. |
-| `set_evolutionary_distance_objective!(model, vars, input, reference_solution)` | \(\max \sum \|I - I^{ref}\|/\bar{I}\) via L1 linearisation with positive/negative deviation aux variables — see [SPORES-4](../formulation/capacity-expansion.md#1513-evolutionary-distance-objective). Typically called with the cost-optimal solution as the reference. |
+| `SporesElement(builds::Vector{VariableRef}, limit::Float64)` | One place where the master can build, as SPORES scores it: a site of a candidate technology, a site of a battery technology (power) or a transmission corridor. `builds` holds its investment variable of each investment period, `limit` its build limit (MW; `Inf` for a corridor without an investment bound). |
+| `spores_elements(vars, input) -> Vector{SporesElement}` | Every element of the master. Existing units are not scored. |
+| `spores_capacities(elements) -> Vector{Float64}` | What the last solve built at each element, over the horizon (MW). |
+| `spores_scores(history, elements, scoring, old_scores; threshold = 0.1) -> Vector{Float64}` | Scores of the next alternative from the capacities of the plans before it (`history`, the cost-optimal plan first): `:evolving_average` ([SPORES-3](../formulation/capacity-expansion.md#1511-spores-scores-objective)) or `:relative_deployment` (SPORES-4), as Calliope 0.7 computes them. `:relative_deployment` raises an error when an element has no finite limit. |
+| `set_capacity_scores_objective!(model, elements, scores)` | \(\min \sum_k w_k \sum_y I_{k,y}\) — see [SPORES-2](../formulation/capacity-expansion.md#1511-spores-scores-objective). Given to the solver times the factor of `set_alternative_objective!`, with span \(\sum_k w_k \bar{I}_k\). |
 
-Auxiliary variables and constraints installed by any of the above are tracked in `model[:_spores_objective_aux]` and deleted by `_clear_spores_aux!(model)` at the start of the next `apply_spores_objective!` call, so a sweep loop can reuse one JuMP model across all objectives without unbounded growth.
+No SPORES objective adds variables or constraints to the master. `_clear_spores_aux!(model)`, called by each `set_*_objective!` of SPORES, deletes any that an objective stashed in `model[:_spores_objective_aux]`.
 
 ### Utility Functions
 

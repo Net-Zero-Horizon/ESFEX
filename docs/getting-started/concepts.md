@@ -265,20 +265,19 @@ Every alternative optimises the same diversity score \(\sigma = 1 - 2 \cdot \mat
 
 ### SPORES — Spatially-explicit Practically Optimal Results
 
-Introduced by Lombardi et al. (2020) [**[7]**](../reference/bibliography.md#ref7) for Calliope. Instead of one diversity objective applied repeatedly, SPORES solves **one alternative per declared objective** under the same cost cap. ESFEX ships four canonical objectives:
+Introduced by Lombardi et al. (2020) [**[7]**](../reference/bibliography.md#ref7) for Calliope and refined by Lombardi, Pickering and Pfenninger (2023) [**[111]**](../reference/bibliography.md#ref111). Each SPORES alternative minimises every build weighted by a score computed from the plans before it, so a site, technology or corridor with a high score is pushed out of the next plan. ESFEX solves the declared objectives in turn under the same cost cap:
 
-| Objective | LP form | Question it answers |
-|-----------|---------|---------------------|
-| `min_total_build` | \(\min \sum I\) | What is the *smallest* near-optimal portfolio? |
-| `max_tech_equity` | min-max over per-tech totals | Can the portfolio be technology-diversified? |
-| `max_regional_equity` | min-max over per-node totals | Can investments be spatially spread? |
-| `evolutionary_dist` | \(\max\) L1 distance from \(x_0^*\) | What is the *maximally different* feasible plan? |
+| Objective | LP form | Alternatives | Question it answers |
+|-----------|---------|--------------|---------------------|
+| `capacity_scores` | \(\min \sum_k w_k\, x_k\), scores \(w_k\) from the plans before | `num_alternatives` | Which different plans reach the same cost, away from what earlier plans built? |
+| `min_total_build` | \(\min \sum I\) | 1 | What is the *smallest* near-optimal portfolio? |
+| `hsj_diversity` | the MGA objective | 1 | The MGA step inside a SPORES sweep |
 
-Configuration: `master_problem.mga.method = "spores"`, `objectives = [...]`. The alternative count equals `len(objectives)`.
+Configuration: `master_problem.mga.method = "spores"`, `objectives = [...]`, `num_alternatives` (for `capacity_scores`), `scoring_algorithm` (`evolving_average` or `relative_deployment`).
 
 ### Reading the output
 
-Both methods produce a set of alternative investment portfolios, each near-optimal in cost but differing in technology mix and location. Decisions appearing in most alternatives are **robust** (must-build); those varying across alternatives are **swappable** (the cost slack actually moved them). SPORES additionally tags each alternative with the objective that produced it so charts and post-processing can colour by objective rather than by index.
+Both methods produce a set of alternative investment portfolios, each near-optimal in cost but differing in technology mix and location. Decisions appearing in most alternatives are **robust** (must-build); those varying across alternatives are **swappable** (the cost slack actually moved them). SPORES additionally tags each alternative with the objective that produced it so charts and post-processing can colour by objective rather than by index. Every alternative also reports the Gini coefficients of its builds among the nodes (weighted by demand) and among the technologies: 0 means every node builds in proportion to its demand (every technology the same MW), 1 means all builds at a node without demand.
 
 For the LP formulation of each method, see [Capacity Expansion §15](../formulation/capacity-expansion.md#15-mgaspores-near-optimal-alternative-exploration). For the tutorial walkthrough, see [Near-Optimal Alternatives](../tutorials/mga.md).
 
@@ -326,9 +325,9 @@ Optional: MGA or SPORES
     |
     | MGA   = classical Hop-Skip-Jump loop (one diversity
     |         objective, K iterations under cost slack)
-    | SPORES = one alternative per declared objective
-    |         (min-build / tech-equity / regional-equity /
-    |          evolutionary-dist under the same cost slack)
+    | SPORES = declared objectives in turn under the same
+    |          cost slack (scores loop: K alternatives;
+    |          min-build, HSJ: one each)
     |
     +--> Multiple alternative investment portfolios
 ```

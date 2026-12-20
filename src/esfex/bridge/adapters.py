@@ -4852,10 +4852,9 @@ class MGAAdapter:
     - ``"mga"`` (default): wraps Julia's ``run_mga_spores``, the classical
       MGA Hop-Skip-Jump loop that iteratively maximises diversity under a
       cost-slack constraint. Produces ``num_alternatives`` alts.
-    - ``"spores"``: wraps Julia's ``run_spores``, the spatially-explicit
-      sweep that solves one alternative per entry in ``config.objectives``
-      (Lombardi 2020 style). The number of alts equals
-      ``len(config.objectives)``; ``num_alternatives`` is ignored.
+    - ``"spores"``: wraps Julia's ``run_spores``, which solves the entries
+      of ``config.objectives`` in turn: ``capacity_scores`` (SPORES,
+      Lombardi et al. 2020) ``num_alternatives`` times, the others once.
 
     The result format is identical between the two paths — each
     alternative carries an ``objective`` tag (always ``"hsj_diversity"``
@@ -4930,12 +4929,13 @@ class MGAAdapter:
         )
 
     def _run_spores(self, jl_input: Any, use_representative_days: bool) -> Any:
-        """SPORES sweep — one alternative per declared objective.
+        """SPORES sweep — the declared objectives in turn.
 
         Each entry in ``config.objectives`` is mapped to the matching
         Julia ``Symbol`` and handed to ``ESFEX.run_spores`` as a
-        vector. The schema already validates that at least one objective
-        is present when ``method='spores'``."""
+        vector, with the number of alternatives and the scoring algorithm
+        of ``capacity_scores``. The schema already validates that at least
+        one objective is present when ``method='spores'``."""
         ESFEX = get_esfex_module()
         from juliacall import Main as _jl
         import json as _json
@@ -4970,9 +4970,12 @@ class MGAAdapter:
             f"({', '.join(obj_strings)}), "
             f"slack={self.config.slack_fraction * 100:.1f}%"
         )
+        scoring = getattr(self.config, "scoring_algorithm", "evolving_average")
         return ESFEX.run_spores(
             jl_input,
             objectives=obj_symbols,
+            spores_number=int(self.config.num_alternatives),
+            scoring_algorithm=_jl.Symbol(scoring),
             slack_fraction=self.config.slack_fraction,
             use_representative_days=use_representative_days,
             investment_threshold=self.config.investment_threshold,
@@ -5067,9 +5070,15 @@ class MGAAdapter:
 
     def requested_alternatives(self) -> int:
         """Alternatives the configuration asks for besides the cost-optimal
-        plan: ``num_alternatives`` (MGA) or one per objective (SPORES)."""
+        plan: ``num_alternatives`` (MGA), or one per SPORES objective and
+        ``num_alternatives`` for ``capacity_scores``."""
         if self._method == "spores":
-            return len(list(getattr(self.config, "objectives", []) or []))
+            return sum(
+                int(self.config.num_alternatives)
+                if (o.value if hasattr(o, "value") else str(o)) == "capacity_scores"
+                else 1
+                for o in (getattr(self.config, "objectives", []) or [])
+            )
         return int(self.config.num_alternatives)
 
 

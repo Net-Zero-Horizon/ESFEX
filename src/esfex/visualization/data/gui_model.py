@@ -893,13 +893,12 @@ class GuiGlobalSettings:
     # MGA
     mp_mga_enabled: bool = False
     # Generation method — "mga" runs the classical HSJ loop;
-    # "spores" picks one objective per alternative from mp_mga_objectives.
-    # Phase-1 plumbing: round-trips through YAML, but the Julia
-    # implementation for "spores" is not wired yet, so the adapter
-    # rejects the value at run time.
+    # "spores" solves the objectives of mp_mga_objectives in turn.
     mp_mga_method: str = "mga"
     mp_mga_objectives: list[str] = field(default_factory=list)
     mp_mga_num_alternatives: int = 10
+    # Scores of the SPORES objective capacity_scores
+    mp_mga_scoring_algorithm: str = "evolving_average"
     mp_mga_slack_fraction: float = 0.05
     mp_mga_investment_threshold: float = 0.1
     # Visual scaling

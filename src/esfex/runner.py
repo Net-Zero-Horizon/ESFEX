@@ -511,6 +511,29 @@ def _merge_pe_windows(windows, period_steps: int) -> dict:
     return merged
 
 
+def gini_coefficient(values, weights=None) -> float:
+    """Gini coefficient of ``values`` shared among units of ``weights``
+    (equal weights when None), from its Lorenz curve: the units sorted by
+    value per weight, the cumulative share of the weights against the
+    cumulative share of the values, and the Gini ``1 - Σ_k (X_k - X_{k-1})
+    (Y_k + Y_{k-1})``. 0 when every unit holds the same value per weight,
+    1 when one unit without weight holds it all. Sasse and Trutnevyte
+    (2019) measure the regional equity of near-optimal alternatives so,
+    weighting each region by its demand. NaN when the values add up to
+    nothing."""
+    x = np.clip(np.asarray(values, dtype=float), 0.0, None)
+    w = np.ones_like(x) if weights is None else np.clip(
+        np.asarray(weights, dtype=float), 0.0, None)
+    if x.sum() <= 0 or w.sum() <= 0:
+        return float("nan")
+    with np.errstate(divide="ignore", invalid="ignore"):
+        per_weight = np.where(w > 0, x / np.where(w > 0, w, 1.0), np.inf)
+    order = np.argsort(per_weight, kind="stable")
+    cum_w = np.concatenate([[0.0], np.cumsum(w[order]) / w.sum()])
+    cum_x = np.concatenate([[0.0], np.cumsum(x[order]) / x.sum()])
+    return float(1.0 - np.sum(np.diff(cum_w) * (cum_x[1:] + cum_x[:-1])))
+
+
 class RunAbortedError(RuntimeError):
     """A run stopped before it produced its results (e.g. the master problem
     found no plan): ``esfex run`` reports it and exits with a non-zero code."""
@@ -5968,6 +5991,23 @@ class Orchestrator:
             console.print(f"[dim]{tb}[/dim]")
             return None, None, None, None
 
+    def _node_demand_mwh(self, num_nodes: int) -> Optional[np.ndarray]:
+        """Demand of each node over the horizon (base and EV), MWh; None
+        when the runner holds none of the right shape."""
+        base = getattr(self, "_base_demand", None)
+        if base is None:
+            return None
+        base = np.asarray(base, dtype=float)
+        if base.ndim != 2 or base.shape[1] != num_nodes:
+            return None
+        total = base.sum(axis=0)
+        ev = getattr(self, "_ev_demand", None)
+        if ev is not None:
+            ev = np.asarray(ev, dtype=float)
+            if ev.ndim == 2 and ev.shape[1] == num_nodes:
+                total = total + ev.sum(axis=0)
+        return total
+
     def _export_mga_to_hdf5(
         self,
         mga_result: dict,
@@ -5997,6 +6037,8 @@ class Orchestrator:
         gen_names = self._gen_names
         bat_names = self._bat_names
         num_nodes = self._num_nodes
+
+        node_demand = self._node_demand_mwh(num_nodes)
 
         with h5py.File(hdf5_path, "a") as f:
             # Remove previous MGA data if re-running
@@ -6047,7 +6089,7 @@ class Orchestrator:
                 # the cost-optimal seed this is "cost_optimal"; for
                 # method='mga' alts it's always "hsj_diversity"; for
                 # method='spores' it's the SporesObjective enum value
-                # that produced the alt (e.g. "max_tech_equity").
+                # that produced the alt (e.g. "capacity_scores").
                 grp.attrs["objective"] = alt.get(
                     'objective',
                     'cost_optimal' if alt['is_optimal'] else 'hsj_diversity'
@@ -6085,6 +6127,16 @@ class Orchestrator:
                         if bt_idx < len(bat_tech_names) and n_idx < num_nodes:
                             bat_tech_pow_arr[y_idx, bt_idx, n_idx] += val
                 grp.create_dataset("bat_tech_power_investment", data=bat_tech_pow_arr)
+                # Equity of the plan's builds (MW of the candidate
+                # technologies and battery power, over the horizon): among
+                # the nodes by their demand, and among the technologies
+                built = tech_inv_arr.sum(axis=0)
+                built_bat = bat_tech_pow_arr.sum(axis=0)
+                grp.attrs["gini_nodes"] = gini_coefficient(
+                    built.sum(axis=0) + built_bat.sum(axis=0), node_demand)
+                grp.attrs["gini_technologies"] = gini_coefficient(
+                    np.concatenate([built.sum(axis=1)[:len(tech_names)],
+                                    built_bat.sum(axis=1)[:len(bat_tech_names)]]))
 
                 # Battery technology capacity investments: (years, bat_techs, nodes)
                 bat_tech_cap_arr = np.zeros((num_years, max(len(bat_tech_names), 1), num_nodes))
@@ -6208,6 +6260,18 @@ class Orchestrator:
                             if sys_bat_tech_indices:
                                 sliced = full[:, sys_bat_tech_indices, :][:, :, off:off + cnt]
                                 alt_grp.create_dataset("bat_tech_capacity_investment", data=sliced)
+
+                        # The system's own equity of builds
+                        tech_mw = (src_grp["tech_investment"][:][:, sys_tech_indices, off:off + cnt]
+                                   .sum(axis=0) if sys_tech_indices else np.zeros((0, cnt)))
+                        bat_mw = (src_grp["bat_tech_power_investment"][:][
+                                      :, sys_bat_tech_indices, off:off + cnt].sum(axis=0)
+                                  if sys_bat_tech_indices else np.zeros((0, cnt)))
+                        alt_grp.attrs["gini_nodes"] = gini_coefficient(
+                            tech_mw.sum(axis=0) + bat_mw.sum(axis=0),
+                            None if node_demand is None else node_demand[off:off + cnt])
+                        alt_grp.attrs["gini_technologies"] = gini_coefficient(
+                            np.concatenate([tech_mw.sum(axis=1), bat_mw.sum(axis=1)]))
 
                         # Cumulative gen capacity — filter by system gen indices
                         if "cumulative_gen_capacity" in src_grp:

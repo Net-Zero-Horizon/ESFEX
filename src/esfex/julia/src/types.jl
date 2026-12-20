@@ -3512,7 +3512,7 @@ struct MGAResult
     diversity_objectives::Vector{Float64}
     # Tag for each non-optimal alternative naming the SPORES objective
     # that produced it (e.g. "hsj_diversity", "min_total_build",
-    # "max_tech_equity"…). For the classical MGA loop every entry is
+    # "capacity_scores"). For the classical MGA loop every entry is
     # "hsj_diversity"; for SPORES runs each entry matches one of the
     # SporesObjective values in the Python schema. Length matches
     # ``diversity_objectives``; empty for back-compat with old result

@@ -9564,25 +9564,58 @@ import Ipopt
             @test only(mga.diversity_objectives) ≈ expected rtol = 1e-6
             @test mga.alternative_costs[2] <= 1.10 * mga.optimal_cost * (1 + 1e-6)
 
-            # A SPORES sweep: the two equity objectives are a single
-            # variable each, which a master built without bridges takes as
-            # objective only as an affine expression (the sweep stopped
-            # there with an error)
-            sweep = [:min_total_build, :max_tech_equity, :max_regional_equity,
-                     :hsj_diversity]
-            sp = ESFEX.run_spores(inp; objectives = sweep, slack_fraction = 0.10)
-            @test sp.objective_labels == String.(sweep)
+            # SPORES scores, as Calliope computes them (Lombardi et al.
+            # 2023): three places to build with limits 100, 10 and 50 MW
+            sm = ESFEX.JuMP.Model()
+            ESFEX.JuMP.@variable(sm, sx[1:3] >= 0)
+            els = [ESFEX.SporesElement([sx[k]], l) for (k, l) in enumerate([100.0, 10.0, 50.0])]
+            z = zeros(3)
+            # integer: 1000 where the last plan built over 0.1 x its largest build
+            @test ESFEX.spores_scores([[10.0, 0.5, 4.0]], els, :integer, z) == [1000.0, 0.0, 1000.0]
+            # relative deployment: the share of the limit over 0.1, added up
+            @test ESFEX.spores_scores([[20.0, 5.0, 2.0]], els, :relative_deployment, z) ≈
+                [0.2, 0.5, 0.0]
+            @test ESFEX.spores_scores([[20.0, 5.0, 2.0]], els, :relative_deployment, ones(3)) ≈
+                [1.2, 1.5, 1.0]
+            # evolving average: after the cost-optimal plan alone, the integer
+            # scores; then 1 / the relative change from the mean (at most
+            # 1000), 0 where nothing was ever built
+            @test ESFEX.spores_scores([[10.0, 0.0, 4.0]], els, :evolving_average, z) ==
+                [1000.0, 0.0, 1000.0]
+            @test ESFEX.spores_scores([[10.0, 0.0, 4.0], [20.0, 0.0, 4.0]], els,
+                                      :evolving_average, z) ≈ [3.0, 0.0, 1000.0]
+            unbounded = [ESFEX.SporesElement([sx[1]], Inf)]
+            @test_throws ErrorException ESFEX.spores_scores([[1.0]], unbounded,
+                                                            :relative_deployment, [0.0])
+
+            # A SPORES sweep: the scores' loop between two single objectives
+            sweep = [:min_total_build, :capacity_scores, :hsj_diversity]
+            sp = ESFEX.run_spores(inp; objectives = sweep, spores_number = 2,
+                                  slack_fraction = 0.10)
+            @test isempty(sp.failures)
+            @test sp.objective_labels ==
+                ["min_total_build", "capacity_scores", "capacity_scores", "hsj_diversity"]
             @test length(sp.alternatives) == 5
             @test all(c -> c <= 1.10 * sp.optimal_cost * (1 + 1e-6), sp.alternative_costs)
             # min_total_build: the MW of the plan's builds
             built = sp.alternatives[2]
             @test sp.diversity_objectives[1] ≈ built.tech_investment[1][1][1] +
                 built.bat_tech_power_investment[1][1][1] rtol = 1e-6
-            # max_tech_equity: the largest share of its limit a technology builds
-            @test sp.diversity_objectives[2] ≈
-                sp.alternatives[3].tech_investment[1][1][1] / limits[1] rtol = 1e-6
-            # hsj_diversity after the cost-optimal plan alone: the MGA's first
-            @test sp.diversity_objectives[4] ≈ only(mga.diversity_objectives) rtol = 1e-6
+            # the first SPORE: the builds weighted by the integer scores of
+            # the cost-optimal plan, in MW
+            mw(plan) = [plan.tech_investment[1][1][1], plan.bat_tech_power_investment[1][1][1]]
+            x0 = mw(sp.alternatives[1])
+            w1 = [x > 0.1 * maximum(x0) ? 1000.0 : 0.0 for x in x0]
+            @test any(>(0), w1)
+            @test sp.diversity_objectives[2] ≈ sum(w1 .* mw(sp.alternatives[3])) rtol = 1e-6
+            # the second: the evolving average of the two plans before it
+            w2 = ESFEX.spores_scores([x0, mw(sp.alternatives[3])],
+                [ESFEX.SporesElement(ESFEX.JuMP.VariableRef[], l) for l in limits[1:2]],
+                :evolving_average, zeros(2))
+            @test sp.diversity_objectives[3] ≈ sum(w2 .* mw(sp.alternatives[4])) rtol = 1e-6 atol = 1e-6
+            # hsj_diversity sees every plan before it
+            @test isfinite(sp.diversity_objectives[4])
+            @test_throws ErrorException ESFEX.run_spores(inp; scoring_algorithm = :random)
         end
 
         @testset "master economics: annuities, RE shortfall per MWh, budget" begin

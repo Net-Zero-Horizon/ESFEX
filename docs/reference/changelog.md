@@ -19,6 +19,30 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
 
 ### Changed
 
+- **SPORES is the scores' loop of Lombardi et al.; the distance and equity
+  objectives are gone, and each alternative reports the Gini of its
+  builds.** `evolutionary_dist` maximised the deviations d⁺ + d⁻ from the
+  cost-optimal plan with only v − ref = d⁺ − d⁻ to hold them: an unbounded
+  LP. `max_tech_equity` and `max_regional_equity` were min-max objectives
+  that no MGA or SPORES publication uses, and on a 136-bus master HiGHS
+  ended both with OTHER_ERROR after 4.5 min each. The three are removed. The
+  new objective `capacity_scores` is SPORES as Lombardi et al. (Joule 2020)
+  define it and Lombardi, Pickering and Pfenninger (Applied Energy 2023)
+  refine it, computed as Calliope 0.7 does: `num_alternatives`
+  alternatives, each minimising every build of every site, battery site and
+  corridor weighted by a score computed from the plans before it.
+  `master_problem.mga.scoring_algorithm` chooses the scores:
+  `evolving_average` (default) or `relative_deployment`. The loop stops at
+  its first unsolved alternative and lists the rest in `/mga/@failures`.
+  `num_alternatives` now applies to both methods. Every alternative group of
+  `/mga/` (and of `/mga/systems/<name>/`) has the attributes `gini_nodes`
+  (the Gini of its builds among the nodes, weighted by their demand, as
+  Sasse and Trutnevyte 2019 measure regional equity) and
+  `gini_technologies` (among the technologies). The Studio's SPORES
+  checklist shows "SPORES scores", "Min total build" and "HSJ diversity",
+  with a "Scores:" choice. A YAML file that names a removed objective is
+  refused by the schema with the list of valid values.
+
 - **The risk coefficient the Risk & Resilience Workbench writes is the
   expected share of a year an element is in service, not its chance of
   surviving the extreme event.** The coefficient of a generator, battery or
@@ -180,13 +204,6 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
   every alternative ignored them. A case whose constraints fix the first
   years' history had an MGA optimum of 1.377e10 $ against the master's
   9.376e10 $. They are now built with them, as the master is.
-- **A SPORES sweep no longer stops at an equity objective.**
-  `max_tech_equity` and `max_regional_equity` minimise a single variable,
-  which a master built without bridges did not take as its objective: the
-  run ended with "The solver does not support an objective function of
-  type MathOptInterface.VariableIndex". The objective is now an affine
-  expression.
-
 - **Candidate technologies get the risk coefficients of the Risk &
   Resilience Workbench.** The Workbench computed one coefficient per
   element location for each entry of the Studio's technology catalogue and

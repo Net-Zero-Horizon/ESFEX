@@ -460,11 +460,14 @@ Configuration for near-optimal alternative generation. Two methods share most fi
 class MGAConfig(BaseModel):
     enabled: bool = False
     method: Literal["mga", "spores"] = "mga"
-    objectives: list[SporesObjective] = []      # SPORES only
-    num_alternatives: int = 10                  # 1-100, MGA only
+    objectives: list[SporesObjective] = []      # SPORES only, solved in turn
+    num_alternatives: int = 10                  # 1-100: MGA loop, or SPORES capacity_scores
     slack_fraction: float = 0.05                # 0-0.5
     investment_threshold: float = 0.1
+    scoring_algorithm: Literal["evolving_average", "relative_deployment"] = "evolving_average"
 ```
+
+`scoring_algorithm` sets the scores of the SPORES objective `capacity_scores` ([SPORES-3 and SPORES-4](../formulation/capacity-expansion.md#1511-spores-scores-objective)). Under SPORES, `capacity_scores` gives `num_alternatives` alternatives and each other objective one.
 
 ### MGAConfig validation
 
@@ -480,14 +483,18 @@ A `@model_validator(mode="after")` activates when `enabled = True`:
 
 ```python
 class SporesObjective(str, Enum):
-    HSJ_DIVERSITY       = "hsj_diversity"
+    CAPACITY_SCORES     = "capacity_scores"
     MIN_TOTAL_BUILD     = "min_total_build"
-    MAX_TECH_EQUITY     = "max_tech_equity"
-    MAX_REGIONAL_EQUITY = "max_regional_equity"
-    EVOLUTIONARY_DIST   = "evolutionary_dist"
+    HSJ_DIVERSITY       = "hsj_diversity"
 ```
 
-The lowercase snake_case values match the Julia `Symbol` keys used by `apply_spores_objective!` in `mga.jl` (e.g. `"min_total_build"` \(\leftrightarrow\) `:min_total_build`) so round-tripping through YAML, the Pydantic schema, and the bridge layer is lossless. See [Capacity Expansion §15.10–§15.13](../formulation/capacity-expansion.md#1510-minimum-total-build-objective) for the LP formulation of each objective.
+- `capacity_scores`: SPORES (Lombardi et al. 2020; 2023, as Calliope 0.7 runs it): `num_alternatives` alternatives, each minimising every build weighted by a score computed from the plans before it (`scoring_algorithm`).
+- `min_total_build`: one alternative with the fewest MW built.
+- `hsj_diversity`: one Hop-Skip-Jump alternative, the objective the `mga` method repeats.
+
+A YAML file naming any other value is refused with the list of valid values.
+
+The lowercase snake_case values match the Julia `Symbol` keys of `run_spores` in `mga.jl` (e.g. `"min_total_build"` \(\leftrightarrow\) `:min_total_build`) so round-tripping through YAML, the Pydantic schema, and the bridge layer is lossless. See [Capacity Expansion §15.10–§15.11](../formulation/capacity-expansion.md#1510-minimum-total-build-objective) for the LP formulation of each objective.
 
 ---
 
