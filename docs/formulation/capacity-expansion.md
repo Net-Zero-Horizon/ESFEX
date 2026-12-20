@@ -1298,6 +1298,8 @@ The diversity-maximizing objective replaces the cost objective:
 
 Each investment variable (period-start years only, each transmission corridor once) is weighted by its diversity score and normalized by its maximum investment \(\bar{I}\). This normalization ensures technologies with different scales (e.g., 10 MW solar vs. 1000 MW wind) are treated comparably.
 
+**Scale given to the solver.** Divided by limits of hundreds to hundreds of thousands of MW, the coefficients of (MGA-4) are 1e-6 to 1e-2 and its value a few units, in a model whose costs and near-optimal bound are in \$. The solver gets the objective in the dollars of the cost slack (`set_alternative_objective!`): multiplied by \(\varepsilon C^* / D\), where \(D = \sum |\sigma|\) is the largest magnitude the objective can reach (every build at its limit). The factor changes neither the feasible plans nor which of them is optimal, and the diversity reported for an alternative is the value of (MGA-4) as written (`alternative_objective_value`). The SPORES objectives of § 15.10–§ 15.13 are set the same way, each with its own \(D\). The near-optimal bound (MGA-1) stays in \$: divided by its right-hand side, its smallest coefficients fall under the 1e-9 below which HiGHS drops a matrix entry.
+
 ### 15.5 Cost Evaluation
 
 
@@ -1307,7 +1309,7 @@ After solving with the diversity objective, the actual system cost is recovered 
 C_k = \text{value}(Z_{\text{original}}) \tag{MGA-5}
 \]
 
-Note: `objective_value(model)` returns the diversity objective, not the cost. The cost is obtained via `value(total_cost_expr)` where `total_cost_expr` was saved before modifying the objective.
+Note: `objective_value(model)` returns the diversity objective times the factor of § 15.4, not the cost. The cost is obtained via `value(total_cost_expr)` where `total_cost_expr` was saved before modifying the objective.
 
 ### 15.6 Computational Cost
 

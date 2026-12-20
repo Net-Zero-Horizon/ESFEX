@@ -94,6 +94,31 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
 
 ### Fixed
 
+- **MGA alternatives are solved by HiGHS's interior point.** The objective
+  of an alternative weighs each build by one over its limit: its
+  coefficients were 1e-6 to 1e-2 and its value a few units, in a model
+  whose costs and near-optimal bound are in $. HiGHS's interior points
+  (HiPO, then IPX) stopped with "no progress" on the first alternative, 2 %
+  short of its optimum, and the run ended with the cost-optimal plan alone
+  and a warning. The solver now gets the objective in the dollars of the
+  cost slack: multiplied by the slack over the largest value the objective
+  can reach (`set_alternative_objective!`). The factor changes neither the
+  feasible plans nor which of them is optimal, and the diversity written to
+  the results is in the objective's own units, as before. On a 136-bus
+  master with a 2 % slack: of 2 years and 4 representative days (0.5 M
+  rows), the three alternatives asked for are found (diversity 5.083, 3.557
+  and 2.810; the dual simplex gives 5.083 for the first on the unscaled
+  model), one of them by the IPX retry; of 5 years and 12 representative
+  days (3.2 M rows), HiPO alone solves each of the first three in 11 minutes
+  (diversity 10.689, 6.410 and 4.839), against 6 for the cost optimum.
+  The SPORES objectives are set the same way.
+- **A SPORES sweep no longer stops at an equity objective.**
+  `max_tech_equity` and `max_regional_equity` minimise a single variable,
+  which a master built without bridges did not take as its objective: the
+  run ended with "The solver does not support an objective function of
+  type MathOptInterface.VariableIndex". The objective is now an affine
+  expression.
+
 - **The expected annual loss of the Risk & Resilience Workbench follows its
   documented formula (RISK-16).** With three return periods, the loss of the
   second level was counted with the first interval's annual probability
