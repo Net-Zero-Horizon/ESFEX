@@ -9503,6 +9503,78 @@ import Ipopt
                 @test objective_value(model) ≈ br.objective rtol = 1e-6
                 @test br.solution.objective ≈ br.objective rtol = 1e-9
             end
+
+            # MGA: an alternative's objective weighs each build by 1 / its
+            # limit, so its coefficients are far below 1 and its value a few
+            # units, beside costs in $ (on the Cuba master HiGHS's interior
+            # points stopped with "no progress" 2 % short of the first
+            # alternative's optimum). The solver gets it in the dollars of
+            # the cost slack: times the slack over the largest value the
+            # objective can reach. The value reported is in the objective's
+            # own units.
+            tiny = ESFEX.JuMP.Model(ESFEX.HiGHS.Optimizer)
+            ESFEX.set_silent(tiny)
+            ESFEX.JuMP.@variable(tiny, 0 <= xa <= 100)
+            ESFEX.JuMP.@variable(tiny, 0 <= xb <= 10_000)
+            small = 1.0e-2 * xa - 1.0e-4 * xb
+            # no slack recorded: the objective as written
+            @test ESFEX.set_alternative_objective!(tiny, small, ESFEX.JuMP.MAX_SENSE, 2.0) == 1.0
+            # a plan of 1000 $ with 5 % of slack: 50 $ over a span of 2
+            ESFEX.set_alternative_budget!(tiny, 1000.0, 1050.0)
+            @test ESFEX.set_alternative_objective!(tiny, small, ESFEX.JuMP.MAX_SENSE, 2.0) ≈ 25.0
+            @test ESFEX.JuMP.coefficient(ESFEX.JuMP.objective_function(tiny), xa) ≈ 0.25
+            @test ESFEX.JuMP.coefficient(ESFEX.JuMP.objective_function(tiny), xb) ≈ -0.0025
+            optimize!(tiny)
+            @test objective_value(tiny) ≈ 25.0
+            @test ESFEX.alternative_objective_value(tiny) ≈ 1.0
+            # a single variable becomes an affine expression
+            @test ESFEX.set_alternative_objective!(tiny, xa, ESFEX.JuMP.MAX_SENSE, 100.0) ≈ 0.5
+            @test ESFEX.JuMP.objective_function(tiny) isa ESFEX.JuMP.AffExpr
+            optimize!(tiny)
+            @test ESFEX.alternative_objective_value(tiny) ≈ 100.0
+            # an objective without span keeps its units; without slack the
+            # unit is the plan's cost
+            @test ESFEX.set_alternative_objective!(tiny, small, ESFEX.JuMP.MAX_SENSE, 0.0) == 1.0
+            ESFEX.set_alternative_budget!(tiny, 1000.0, 1000.0)
+            @test ESFEX.set_alternative_objective!(tiny, small, ESFEX.JuMP.MAX_SENSE, 2.0) ≈ 500.0
+
+            # The diversity of an alternative is Σ score × build / limit of
+            # its own plan, whatever the factor the solver worked with
+            mga = ESFEX.run_mga_spores(inp; num_alternatives = 1, slack_fraction = 0.10)
+            @test length(mga.alternatives) == 2
+            first_plan, alt = mga.alternatives
+            builds(plan) = (plan.tech_investment[1][1][1],
+                            plan.bat_tech_power_investment[1][1][1],
+                            plan.bat_tech_capacity_investment[1][1][1])
+            limits = (pv_ok.invest_max[1], li_ok.invest_max_power[1],
+                      li_ok.invest_max_capacity[1])
+            @test all(l -> l > 1, limits)
+            # built in the cost-optimal plan: score -1; not built: +1
+            scores = map(x -> x > 0.1 ? -1.0 : 1.0, builds(first_plan))
+            expected = sum(scores .* builds(alt) ./ limits)
+            @test abs(expected) > 1e-3
+            @test only(mga.diversity_objectives) ≈ expected rtol = 1e-6
+            @test mga.alternative_costs[2] <= 1.10 * mga.optimal_cost * (1 + 1e-6)
+
+            # A SPORES sweep: the two equity objectives are a single
+            # variable each, which a master built without bridges takes as
+            # objective only as an affine expression (the sweep stopped
+            # there with an error)
+            sweep = [:min_total_build, :max_tech_equity, :max_regional_equity,
+                     :hsj_diversity]
+            sp = ESFEX.run_spores(inp; objectives = sweep, slack_fraction = 0.10)
+            @test sp.objective_labels == String.(sweep)
+            @test length(sp.alternatives) == 5
+            @test all(c -> c <= 1.10 * sp.optimal_cost * (1 + 1e-6), sp.alternative_costs)
+            # min_total_build: the MW of the plan's builds
+            built = sp.alternatives[2]
+            @test sp.diversity_objectives[1] ≈ built.tech_investment[1][1][1] +
+                built.bat_tech_power_investment[1][1][1] rtol = 1e-6
+            # max_tech_equity: the largest share of its limit a technology builds
+            @test sp.diversity_objectives[2] ≈
+                sp.alternatives[3].tech_investment[1][1][1] / limits[1] rtol = 1e-6
+            # hsj_diversity after the cost-optimal plan alone: the MGA's first
+            @test sp.diversity_objectives[4] ≈ only(mga.diversity_objectives) rtol = 1e-6
         end
 
         @testset "master economics: annuities, RE shortfall per MWh, budget" begin

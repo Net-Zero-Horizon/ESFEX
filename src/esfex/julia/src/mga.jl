@@ -118,6 +118,67 @@ function compute_frequency_scores(
 end
 
 """
+    set_alternative_objective!(model, objective, sense, span) -> Float64
+
+Set the objective of an alternative in the dollars of the cost slack and
+return the factor it was multiplied by: the slack of the near-optimal bound
+(`model.ext[:alternative_budget]`, set by `run_mga_spores` and `run_spores`)
+over `span`, the largest magnitude the objective can reach as written.
+`alternative_objective_value` gives the value in the objective's own units.
+
+The objectives of the alternatives weigh each build by `1 / x_max`: their
+coefficients are 1e-6 to 1e-2 for limits of hundreds to hundreds of
+thousands of MW and their values a few units, in a model whose costs and
+budget row are in \$ (coefficients of 1 to 1e7, a slack of 1e8). On the Cuba
+master (2 years, 4 representative days, 0.5 M rows) HiGHS's interior points,
+HiPO and then IPX, stopped with "no progress" 2 % short of the optimum of
+the first alternative with the objective as written or times 10, and
+reached it with any factor from 100 to 1e9. On the 5-year master (3.2 M
+rows) HiPO stalls at a relative gap of 1e-4 with factors of 1.3e3 (the
+reciprocal of the geometric mean of the coefficients) and 2e5 (the smallest
+coefficient made 1) and restarts as IPX, an hour per alternative; with this
+factor, 1.9e6 on both masters, it solves each of the first three
+alternatives alone in 11 minutes (the cost optimum takes 6). It changes
+neither the feasible plans nor which of them is optimal.
+
+The budget row is left in \$: divided by its right-hand side, HiGHS drops
+the coefficients that fall under 1e-9 (672 on the small master) and solves
+another problem.
+"""
+function set_alternative_objective!(model::Model, objective, sense, span::Real)
+    budget = get(model.ext, :alternative_budget, 0.0)
+    scale = (budget > 0 && isfinite(span) && span > 0) ? budget / span : 1.0
+    model.ext[:alternative_objective_scale] = scale
+    # An affine expression also for a single variable: a master built
+    # without bridges takes no variable as its objective
+    set_objective_function(model, scale * objective)
+    set_objective_sense(model, sense)
+    return scale
+end
+
+"""
+    set_alternative_budget!(model, optimal_cost, max_cost)
+
+Record the \$ the alternatives may spend above the cost-optimal plan, the
+unit of their objectives (`set_alternative_objective!`). Without slack, the
+cost of the plan itself.
+"""
+function set_alternative_budget!(model::Model, optimal_cost::Real, max_cost::Real)
+    slack = max_cost - optimal_cost
+    model.ext[:alternative_budget] = slack > 0 ? slack : abs(optimal_cost)
+    return
+end
+
+"""
+    alternative_objective_value(model) -> Float64
+
+The value of the objective set by `set_alternative_objective!`, in the
+objective's own units.
+"""
+alternative_objective_value(model::Model) =
+    objective_value(model) / get(model.ext, :alternative_objective_scale, 1.0)
+
+"""
     set_spores_objective!(model, vars, input, frequency_scores)
 
 Replace the model objective with a diversity-maximizing SPORES objective.
@@ -142,6 +203,8 @@ function set_spores_objective!(
     n_bat_tech = length(input.battery_technologies)
 
     diversity_obj = AffExpr(0.0)
+    # Each term is at most |score| (a build at its limit)
+    span = 0.0
 
     # Technology investments (only at investment period starts)
     ypp = vars.years_per_inv_period
@@ -158,6 +221,7 @@ function set_spores_objective!(
                 # Default score = 1.0 for variables never invested (encourage new)
                 score = get(frequency_scores, key, 1.0)
                 coeff = score / x_max
+                span += abs(score)
                 add_to_expression!(diversity_obj, vars.tech_investment[y_idx][t][n], coeff)
             end
         end
@@ -176,6 +240,7 @@ function set_spores_objective!(
                 key = "bat_tech_pow_$(bt)_$(n)_$(y_idx)"
                 score = get(frequency_scores, key, 1.0)
                 coeff = score / x_max
+                span += abs(score)
                 add_to_expression!(diversity_obj, vars.bat_tech_power_investment[y_idx][bt][n], coeff)
             end
         end
@@ -194,6 +259,7 @@ function set_spores_objective!(
                 key = "bat_tech_cap_$(bt)_$(n)_$(y_idx)"
                 score = get(frequency_scores, key, 1.0)
                 coeff = score / x_max
+                span += abs(score)
                 add_to_expression!(diversity_obj, vars.bat_tech_capacity_investment[y_idx][bt][n], coeff)
             end
         end
@@ -211,13 +277,13 @@ function set_spores_objective!(
             key = "trans_$(i)_$(j)_$(y_idx)"
             score = get(frequency_scores, key, 1.0)
             coeff = score / x_max
+            span += abs(score)
             add_to_expression!(diversity_obj, var, coeff)
         end
     end
 
     # Replace objective: maximize diversity
-    set_objective_function(model, diversity_obj)
-    set_objective_sense(model, MAX_SENSE)
+    set_alternative_objective!(model, diversity_obj, MAX_SENSE, span)
 end
 
 """
@@ -293,6 +359,7 @@ function run_mga_spores(
     # =====================================================================
     max_cost = optimal_cost * (1.0 + slack_fraction)
     @constraint(model, mga_near_optimal, total_cost_expr <= max_cost)
+    set_alternative_budget!(model, optimal_cost, max_cost)
 
     @info "MGA/SPORES: Added near-optimal constraint (cost ≤ $(max_cost))"
 
@@ -322,7 +389,7 @@ function run_mga_spores(
         end
 
         # Extract diversity objective value
-        div_obj = objective_value(model)
+        div_obj = alternative_objective_value(model)
         push!(diversity_objectives, div_obj)
 
         # Evaluate actual cost using the saved cost expression
@@ -416,20 +483,28 @@ function set_min_build_objective!(
     ypp = vars.years_per_inv_period
 
     obj = AffExpr(0.0)
+    # Every build at its limit
+    span = 0.0
     for y_idx in 1:ypp:num_years
         for t in 1:n_tech, v in vars.tech_investment[y_idx][t]
             add_to_expression!(obj, v, 1.0)
         end
+        for t in 1:n_tech, site in vars.tech_sites[t]
+            span += max(site_limit(site, input.technologies[t].invest_max), 0.0)
+        end
         for bt in 1:n_bat_tech, v in vars.bat_tech_power_investment[y_idx][bt]
             add_to_expression!(obj, v, 1.0)
         end
+        for bt in 1:n_bat_tech, site in vars.bat_tech_sites[bt]
+            span += max(site_limit(site, input.battery_technologies[bt].invest_max_power), 0.0)
+        end
         for (_, var) in vars.transfer_investment[y_idx]
             add_to_expression!(obj, var, 1.0)
+            has_upper_bound(var) && (span += max(upper_bound(var), 0.0))
         end
     end
 
-    set_objective_function(model, obj)
-    set_objective_sense(model, MIN_SENSE)
+    set_alternative_objective!(model, obj, MIN_SENSE, span)
 end
 
 
@@ -462,6 +537,7 @@ function set_tech_equity_objective!(
     # Anonymous aux variable + per-tech constraints; stash for cleanup.
     M = @variable(model, lower_bound = 0.0)
     aux_refs = Any[M]
+    span = 0
 
     for t in 1:n_tech
         tech = input.technologies[t]
@@ -477,11 +553,12 @@ function set_tech_equity_objective!(
         # → constraint reduces to `0 ≤ M`, which is trivially satisfied.
         c = @constraint(model, total <= M, base_name = "mga_tech_equity_t$(t)")
         push!(aux_refs, c)
+        # Every build of the technology at its limit
+        span = max(span, length(total.terms))
     end
 
     _stash_spores_aux!(model, aux_refs)
-    set_objective_function(model, M)
-    set_objective_sense(model, MIN_SENSE)
+    set_alternative_objective!(model, M, MIN_SENSE, span)
 end
 
 
@@ -540,14 +617,16 @@ function set_regional_equity_objective!(
             end
         end
     end
+    # Every build of a node at its limit
+    span = 0
     for node in sort!(collect(keys(totals)))
         c = @constraint(model, totals[node] <= M, base_name = "mga_region_equity_n$(node)")
         push!(aux_refs, c)
+        span = max(span, length(totals[node].terms))
     end
 
     _stash_spores_aux!(model, aux_refs)
-    set_objective_function(model, M)
-    set_objective_sense(model, MIN_SENSE)
+    set_alternative_objective!(model, M, MIN_SENSE, span)
 end
 
 
@@ -631,8 +710,8 @@ function set_evolutionary_distance_objective!(
     end
 
     _stash_spores_aux!(model, aux_refs)
-    set_objective_function(model, obj)
-    set_objective_sense(model, MAX_SENSE)
+    # A build as far from the reference as its limit allows counts 1
+    set_alternative_objective!(model, obj, MAX_SENSE, length(obj.terms) / 2)
 end
 
 
@@ -734,6 +813,7 @@ function run_spores(
 
     max_cost = optimal_cost * (1.0 + slack_fraction)
     @constraint(model, spores_near_optimal, total_cost_expr <= max_cost)
+    set_alternative_budget!(model, optimal_cost, max_cost)
     @info "SPORES: Added near-optimal constraint (cost ≤ $(max_cost))"
 
     for (k, obj_sym) in enumerate(objectives)
@@ -762,7 +842,7 @@ function run_spores(
             continue
         end
 
-        obj_val = objective_value(model)
+        obj_val = alternative_objective_value(model)
         alt_cost = value(total_cost_expr)
         alt_solution = extract_master_solution(model, vars, input)
 
