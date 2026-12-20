@@ -4973,7 +4973,9 @@ class MGAAdapter:
         Returns:
             {
                 'method': 'mga' | 'spores',
-                'num_alternatives': int,
+                'num_alternatives': int,       # found, with the cost-optimal plan
+                'requested_alternatives': int, # asked for, without it
+                'failures': [str],             # one per alternative not solved
                 'slack_fraction': float,
                 'optimal_cost': float,
                 'alternatives': [
@@ -5039,13 +5041,23 @@ class MGAAdapter:
 
             alternatives.append(alt_dict)
 
+        failures = [str(line) for line in (getattr(jl_result, "failures", None) or [])]
         return {
             'method': self._method,
             'num_alternatives': num_alts,
+            'requested_alternatives': self.requested_alternatives(),
+            'failures': failures,
             'slack_fraction': float(jl_result.slack_fraction),
             'optimal_cost': float(jl_result.optimal_cost),
             'alternatives': alternatives,
         }
+
+    def requested_alternatives(self) -> int:
+        """Alternatives the configuration asks for besides the cost-optimal
+        plan: ``num_alternatives`` (MGA) or one per objective (SPORES)."""
+        if self._method == "spores":
+            return len(list(getattr(self.config, "objectives", []) or []))
+        return int(self.config.num_alternatives)
 
 
 class ElectrolyzerAdapter:

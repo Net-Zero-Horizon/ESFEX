@@ -518,6 +518,7 @@ import Ipopt
             @test mga.slack_fraction == 0.1
             @test mga.optimal_cost == 500.0
             @test mga.objective_labels == ["hsj_diversity", "hsj_diversity"]
+            @test mga.failures == String[]
             # Empty objective list -> empty (typed) label vector.
             mga0 = MGAResult(MasterProblemResult[], 0, 0.05, 1.0,
                              Float64[], Float64[])
@@ -9538,10 +9539,17 @@ import Ipopt
             ESFEX.set_alternative_budget!(tiny, 1000.0, 1000.0)
             @test ESFEX.set_alternative_objective!(tiny, small, ESFEX.JuMP.MAX_SENSE, 2.0) ≈ 500.0
 
+            # An alternative the solver did not solve is named with the
+            # status of its solve
+            ESFEX.JuMP.@constraint(tiny, xa >= 200)
+            optimize!(tiny)
+            @test ESFEX.unsolved_status(tiny) == "INFEASIBLE (kHighsModelStatusInfeasible)"
+
             # The diversity of an alternative is Σ score × build / limit of
             # its own plan, whatever the factor the solver worked with
             mga = ESFEX.run_mga_spores(inp; num_alternatives = 1, slack_fraction = 0.10)
             @test length(mga.alternatives) == 2
+            @test isempty(mga.failures)
             first_plan, alt = mga.alternatives
             builds(plan) = (plan.tech_investment[1][1][1],
                             plan.bat_tech_power_investment[1][1][1],

@@ -112,6 +112,14 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
   days (3.2 M rows), HiPO alone solves each of the first three in 11 minutes
   (diversity 10.689, 6.410 and 4.839), against 6 for the cost optimum.
   The SPORES objectives are set the same way.
+- **A run that asks for MGA or SPORES alternatives and gets none ends with
+  an error.** When the solver did not solve the first alternative, the run
+  warned, kept the cost-optimal plan and ended as a success. It is now
+  aborted after writing the cost-optimal plan to the results: `esfex run`
+  says which alternative was not solved, with the status of its solve, and
+  exits with a non-zero code. A run with some of its alternatives ends as
+  before. The results record what was asked for and what failed:
+  `/mga/@requested_alternatives` and `/mga/@failures`.
 - **A SPORES sweep no longer stops at an equity objective.**
   `max_tech_equity` and `max_regional_equity` minimise a single variable,
   which a master built without bridges did not take as its objective: the
