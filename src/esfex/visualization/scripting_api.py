@@ -303,13 +303,24 @@ class _WorkflowsNamespace:
     # ── Hazard Assessment ─────────────────────────────────────
 
     @staticmethod
-    def hazard_screening(coordinates):
-        """Screen multiple locations for all 7 natural hazard types.
+    def hazard_screening(coordinates, return_periods=None,
+                         accept_licence=False, **kwargs):
+        """Screen multiple locations for the natural hazards.
 
         Parameters
         ----------
         coordinates : list of (lat, lon) tuples
             Locations to screen.
+        return_periods : list of int, optional
+            Years; default 10, 25, 50, 100, 250, 500 and 1000.
+        accept_licence : bool
+            Accept the CC BY-NC-SA 4.0 licence of the GEM seismic hazard
+            map, which the first seismic fetch downloads. Without it the
+            earthquake is listed in ``metadata["no_data"]``.
+        **kwargs
+            ``pga_rasters`` / ``ash_rasters`` (``{return_period: path}``,
+            volcanic is screened only with them), ``ssp`` and ``year``
+            (flood and coastal flooding; none: historical baseline).
 
         Returns
         -------
@@ -319,11 +330,15 @@ class _WorkflowsNamespace:
         Example
         -------
         >>> coords = [(21.5, -77.8), (22.4, -79.9)]
-        >>> him = esfex.workflows.hazard_screening(coords)
+        >>> him = esfex.workflows.hazard_screening(coords, accept_licence=True)
         """
-        from esfex.models.hazard_assessment import ScreeningFetcher
+        from esfex.models.hazard_assessment import (
+            DEFAULT_RETURN_PERIODS, ScreeningFetcher,
+        )
         fetcher = ScreeningFetcher()
-        return fetcher.fetch(coordinates)
+        return fetcher.fetch(
+            coordinates, return_periods or DEFAULT_RETURN_PERIODS,
+            accept_licence=accept_licence, **kwargs)
 
     @staticmethod
     def risk_assessment(hazard_maps, node_components,

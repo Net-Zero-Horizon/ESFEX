@@ -706,7 +706,8 @@ def test_risk_settings_survive_load_and_save():
         combination_method="copula", voll={"residential": 7000.0, "critical": 9e4},
         demand_base_temperature=21.0, demand_heating_coefficient=0.7,
         demand_cooling_coefficient=3.0, insurance_premium_rate=0.01,
-        monte_carlo_samples=500, monte_carlo_seed=7)
+        monte_carlo_samples=500, monte_carlo_seed=7,
+        restoration_days={"substation": {"complete": 45.0}})
     g = S.config_to_global_settings(cfg, raw_dict={})
     cd = {}
     S.global_settings_to_config_dict(g, cd)

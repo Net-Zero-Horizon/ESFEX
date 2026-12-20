@@ -3083,6 +3083,7 @@ class MainWindow(QMainWindow):
         self._open_wizard("_risk_wizard", lambda: RiskWorkbench(
             map_widget=self.map_widget, model=self.model,
             all_states=self._all_states, parent=self,
+            config_provider=lambda: self._loaded_config,
         ))
 
     def _on_new_scenario(self):

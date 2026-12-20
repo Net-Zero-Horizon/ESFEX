@@ -28,17 +28,19 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
   counts each unit's capacity times its coefficient in every year: every
   element was counted as if the 500-year event struck it every year. The
   coefficient is now one minus the expected share of a year the element is
-  out of service (RISK-17b): each return-period level counts with its annual
-  probability and its probability of complete damage, and a completely
-  damaged element stays out for a year. It is a rate, like the forced outage
-  rate adequacy studies derate capacity by. A hazard given without a return
-  period (a sea level rise) counts with its probability of complete damage
-  as it is, as it did before. In a 136-bus system assessed with the
-  Workbench's public hazard data, the coefficients of its 179 generator
-  locations went from 0.20-0.52 to 0.982-0.998; the master of its first
-  three years built 8,557 MW of solar and 4,738 MW of storage in the first
-  year with the old coefficients, and builds 6,073 MW and 2,668 MW with the
-  new ones (6,050 MW and 2,634 MW without coefficients). Projects that hold
+  out of service (RISK-17a, RISK-17b), as Hazus computes the loss of
+  function (Hazus 6.1 Earthquake Model, Eq. 8-3): each return-period level
+  counts with its annual probability, and each damage state the element's
+  curves have with its probability and its mean restoration time (Hazus
+  Table 8-27: substations 1, 3, 7 and 30 days from slight to complete,
+  generation plants 0.5, 3.6, 22 and 65 days; transmission lines the 3 days
+  of a tower's repair, Ouyang and Dueñas-Osorio 2014). The days are data the
+  user can change (`risk.restoration_days`). It is a rate, like the forced
+  outage rate adequacy studies derate capacity by. The expected annual loss
+  counts each damage state with the damage ratio of Hazus Table 11-18. In a
+  136-bus system assessed with the Workbench's public hazard data, the
+  coefficients of its 179 generator locations went from 0.20-0.52 to
+  0.9909-0.9967 (median 0.9946). Projects that hold
   coefficients written by an earlier version keep them until the Workbench's
   assessment is applied again.
 
@@ -63,8 +65,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
   return period: it enters the risk coefficient and the expected annual
   loss, makes no hazard scenario, and the screening gives it no level. In a
   136-bus system the 194 locations burn with a probability of 0 to 10.2 %
-  per year (median 2.5 %), which is 0.7 % of the year out of service for
-  the median plant. `WildfireFetcher`'s source is `gfed5` (was `firms`),
+  per year (median 2.5 %), which is 0.13 % of the year out of service for
+  the median plant (30 % of its capacity for the 65 days of a generation
+  plant's complete damage). `WildfireFetcher`'s source is `gfed5` (was `firms`),
   its intensities are held without return period in 1/year, and the 21
   built-in wildfire curves are removed; curves loaded by the user for
   wildfire are still used.
@@ -77,20 +80,71 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
   without a disaster disappeared, and the probabilities were scaled down to
   add up to one. There is now one scenario per hazard and return period
   (RISK-17c): it strikes every location with the intensity that location has
-  for that return period, each element loses the share of capacity given by
-  its probability of complete damage there, and its probability is the one
-  of that return period in a year, `1/T_k - 1/T_{k+1}`. The year without a
-  disaster keeps the rest. The probability times the damage of an element,
-  added over a hazard's scenarios, is the annual unavailability behind its
-  risk coefficient. A hazard without return periods (sea level rise) is a
-  lasting state and makes no scenario. In a 136-bus system assessed with the
-  Workbench's public hazard data, 216 scenarios became 9 and a year without
-  a disaster with probability 0.97, and the Workbench's loss-of-load
-  probability went from 0.995 to 0.01 and its average recovery time from
-  8,760 to 263 hours. The scenario panel no longer offers the importance and
+  for that return period, and its probability is the one of that return
+  period in a year, `1/T_k - 1/T_{k+1}`. Each element is out of service with
+  its probability of any damage, and the scenario lasts the expected
+  restoration time of the capacity it takes out (RISK-17a). The hazards are
+  independent, as in the risk coefficient, so the year without any disaster
+  has the probability `Π_h (1 - Σ_k π_h,k)`; reducing the scenarios no
+  longer scales their probabilities. Wildfire, without return periods,
+  makes no scenario. The scenario panel no longer offers the importance and
   Latin hypercube samplings, which drew locations by the same conditional
   probability; `ScenarioGenerator.generate_hazard_scenarios` takes no
-  `method` or `n_scenarios`, and `ScenarioGenerator` no `seed`.
+  `method` or `n_scenarios`, and `ScenarioGenerator` no `seed`. Its text no
+  longer says that the scenarios feed the stochastic optimization: they feed
+  the resilience metrics and the exports, and the optimization reads risk
+  only through the risk coefficients.
+
+- **The Risk & Resilience Workbench takes its hazards from published hazard
+  maps.** Its own estimates were wrong: the cyclone record counted the
+  basin's 2,295 storms as 2,295 years, took each storm's central wind at a
+  site within 200 km and gave a 10-year wind above the 100-year one; the
+  earthquake query read the last 30 days of the USGS catalogue or the 50
+  oldest events of ISC and turned the largest into a ground acceleration
+  with a formula of its own; river flooding was a fixed function of the
+  discharge ratio (about 0.2 m wherever a river runs); sea level rise gave
+  the same depth on the shore and inland, as damage that lasts the whole
+  year; the tsunami read fields the NOAA service does not have, so it was 0
+  everywhere; and the volcanic layer has no explosivity index, so the ash
+  rule gave at most 0.1 mm, also at Etna. Now: cyclone = STORM wind per
+  return period (Bloemendaal et al. 2020, CC0), turned into a 3-second gust
+  with the factor 1.38 of WMO/TD-No. 1555; earthquake = the GEM 2023 global
+  map of peak ground acceleration on rock for 475 years, other return
+  periods by the EN 1998-1 law with k = 3, downloaded only after the user
+  accepts its licence (CC BY-NC-SA 4.0, non-commercial), or the user's own
+  rasters; river and coastal flooding = WRI Aqueduct Floods depth maps (CC
+  BY 4.0), read pixel by pixel from the remote files; sea level rise is now
+  coastal flooding with return periods (2030, 2050 or 2080, RCP4.5 or 8.5,
+  median sea level, no subsidence by default); tsunami = the run-up of the
+  Global Tsunami Model at the nearest coastal point (CC BY 4.0), within 10
+  km of the coast (ThinkHazard); volcanic ash only from the user's rasters.
+  Each download is checked against its published checksum and only small
+  results stay in the cache. In a 136-bus system the six hazards were read
+  for its 195 locations in 33 minutes, most of it the first downloads.
+
+- **The Risk & Resilience Workbench asks for return periods of 10, 25, 50,
+  100, 250, 500 and 1,000 years by default.** It asked for 100 and 500, and
+  offered none below 50, so every event more frequent than once in 100
+  years counted as none.
+
+- **The resilience metrics of the Risk & Resilience Workbench are the loss
+  of load expectation and the expected energy not supplied of a year.**
+  They took the whole multi-year demand file as one year's demand (707 TWh
+  for 26 years), applied the damage of the worst element to the whole
+  capacity, and added the hazards as if they excluded each other: a 136-bus
+  system had a loss-of-load probability of 0.995 and 686 TWh of energy not
+  supplied a year. Each scenario now leaves the capacity of every element
+  times one minus its damage, and its LOLE and EENS are counted against the
+  hourly demand of the first year of the demand files, over the scenario's
+  duration (Billinton and Allan); the year adds them with the scenarios'
+  probabilities (RISK-22, RISK-23). For each scenario the Workbench shows
+  the capacity lost and how long it lasts (Λ and E of Panteli et al. 2017).
+  The resilience index, the four ISO capacities, the redundancy index, the
+  recovery time objective and the average recovery time, which had no
+  established formula, are gone. The same system now has a LOLE of 28.0
+  hours a year (LOLP 0.0032) and 53,313 MWh not supplied a year, against a
+  demand of 22.9 TWh and a peak of 3,394 MW. Variable renewables count at
+  their rated power.
 
 ### Fixed
 
@@ -133,6 +187,17 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
   type MathOptInterface.VariableIndex". The objective is now an affine
   expression.
 
+- **Candidate technologies get the risk coefficients of the Risk &
+  Resilience Workbench.** The Workbench computed one coefficient per
+  element location for each entry of the Studio's technology catalogue and
+  saved none, so every technology kept 1.0. Apply now gives each candidate
+  technology and battery technology of each system one coefficient per
+  node, from the hazards at the node and the technology's component type,
+  also where no unit of that type exists, as GenX and temoatools derate new
+  capacity by the zone it is built in. The project saves them and the
+  master uses them. In a 136-bus system its 8 technologies got 17 values
+  each, from 0.990 to 0.996.
+
 - **The expected annual loss of the Risk & Resilience Workbench follows its
   documented formula (RISK-16).** With three return periods, the loss of the
   second level was counted with the first interval's annual probability
@@ -152,10 +217,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
   gives data for no location raises `HazardDataError`. The Workbench names
   the hazards without data, each with its error, before it assesses; the
   hazard data table says how many of the locations asked have data, and the
-  intensity heatmaps leave the cells without data empty. Where NOAA has no sea level
-  station near a location, the IPCC AR6 global median stands in as before;
-  those locations are now listed (`metadata["global_median_nodes"]`) and the
-  stand-in is not cached as a NOAA answer. Hazard cache files written by
+  intensity heatmaps leave the cells without data empty. Hazard cache files written by
   earlier versions are not read, so the data are downloaded again once.
 
 - **The AC power flow verification (`power_flow_mode: dcopf_ac_verify`)

@@ -155,6 +155,37 @@ providers' terms apply to the data you download. Studio's map tiles carry the
 providers' attribution on the map (for OpenStreetMap: © OpenStreetMap contributors, data under
 the Open Database License).
 
+## Hazard data of the Risk & Resilience Workbench
+
+The Workbench downloads these hazard data from their publishers when first needed
+(`src/esfex/models/hazard_assessment.py`). They are not shipped with ESFEX. Each download
+is checked against its published checksum. Only small results derived from the files are
+kept in the user's cache (`~/.cache/esfex/hazards/`).
+
+- **GEM Global Seismic Hazard Map v2023.1** (earthquake, PGA on rock for 475 years):
+  Johnson, K. et al. GEM Foundation, 2023. https://doi.org/10.5281/zenodo.8409647.
+  **CC BY-NC-SA 4.0, non-commercial.** The Workbench downloads it only after the user
+  accepts this licence. The download is 35 MB.
+- **STORM tropical cyclone wind speed return periods** (cyclone): Bloemendaal, N. et al.
+  *Scientific Data* 7, 377 (2020), https://doi.org/10.1038/s41597-020-00720-x. Used as
+  global GeoTIFFs prepared by T. Russell, https://doi.org/10.5281/zenodo.7438145. The data
+  are released under CC0, and the Zenodo record is CC-PDDC. Each return period needed is
+  a 17 MB download.
+- **WRI Aqueduct Floods hazard maps v2** (riverine flood, and coastal flooding with sea
+  level rise): Ward, P. J. et al. Aqueduct Floods Methodology, World Resources Institute,
+  2020. https://aqueduct.wridata.org/AqueductFloods20/. CC BY 4.0. Pixels are read from
+  the remote files, with no whole-file download.
+- **Global Tsunami Model probabilistic tsunami hazard** (tsunami run-up): Davies, G. et al.
+  *Geological Society, London, Special Publications* 456, 219-244 (2017),
+  https://doi.org/10.1144/SP456.5. Data: https://doi.org/10.5281/zenodo.16964551. CC BY
+  4.0. The download is 7 MB.
+- **Natural Earth 1:10m coastline v5.1.2** (inland reach of the tsunami): public domain.
+  The download is 7 MB.
+- **GFED5.1 burned area and GFED5 burnable area** (wildfire): Chen, Y. et al. *Earth
+  System Science Data* 15, 5227-5259 (2023), https://doi.org/10.5194/essd-15-5227-2023,
+  and van der Werf, G. R. et al. *Scientific Data* 12, 1870 (2025). CC BY 4.0. The download
+  is 305 MB.
+
 ## Third-party JavaScript libraries bundled with Studio
 
 In `src/esfex/visualization/resources/`:

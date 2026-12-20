@@ -2249,6 +2249,8 @@ def config_to_global_settings(
         g.risk_insurance_premium_rate = rk.insurance_premium_rate
         g.risk_monte_carlo_samples = rk.monte_carlo_samples
         g.risk_monte_carlo_seed = rk.monte_carlo_seed
+        g.risk_restoration_days = {
+            comp: dict(days) for comp, days in rk.restoration_days.items()}
         g.risk_climate_scenarios = [
             sc.model_dump(mode="python") for sc in rk.climate_scenarios]
         g.risk_hazard_scenarios = [
@@ -2417,6 +2419,9 @@ def global_settings_to_config_dict(
     config_dict["risk"]["insurance_premium_rate"] = g.risk_insurance_premium_rate
     config_dict["risk"]["monte_carlo_samples"] = g.risk_monte_carlo_samples
     config_dict["risk"]["monte_carlo_seed"] = g.risk_monte_carlo_seed
+    if g.risk_restoration_days:
+        config_dict["risk"]["restoration_days"] = {
+            comp: dict(days) for comp, days in g.risk_restoration_days.items()}
     config_dict["risk"]["climate_scenarios"] = _risk_scenario_dicts(
         g.risk_climate_scenarios, "climate")
     config_dict["risk"]["hazard_scenarios"] = _risk_scenario_dicts(

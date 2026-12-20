@@ -9,7 +9,7 @@ The module references the following international standards:
 
 - **ISO 31000:2018** — Risk management principles and guidelines, including the risk assessment process (identification → analysis → evaluation → treatment) and the ALARP (As Low As Reasonably Practicable) framework for risk classification (§6.5).
 - **ISO/IEC 31010:2019** — Risk assessment techniques, including Monte Carlo simulation (B.11), sensitivity analysis (B.10), and copula-based dependence modeling (B.16).
-- **ISO 22372:2025** — Referenced for its qualitative resilience framework (four adaptive capacities). Quantitative resilience metrics in ESFEX use LOLP, EENS, and the Panteli & Mancarella resilience index, which have established definitions in the power systems reliability literature.
+- **ISO 22372:2025** — Referenced for its qualitative resilience framework (four adaptive capacities). ESFEX does not score those capacities; its quantitative metrics are LOLE, LOLP and EENS by capacity-state enumeration (Billinton & Allan) and the drop \(\Lambda\) and duration \(E\) of each scenario (Panteli et al.), Section 7.
 
 ---
 
@@ -23,7 +23,7 @@ The module operates in three complementary modes:
 
 2. **During-optimization (stochastic with CVaR).** Extending the two-stage stochastic program from [Stochastic Programming](stochastic-programming.md) with CVaR variables and constraints is **not implemented**; the stochastic master minimizes expected cost. The formulation in Section 2 is kept as the design reference.
 
-3. **Post-optimization (robustness evaluation).** The Workbench estimates resilience metrics — LOLP, EENS, resilience index (Panteli & Mancarella), and system average recovery time — from hazard scenarios and the system's aggregate capacity and demand, alongside sensitivity analysis. It does not re-dispatch the optimization model.
+3. **Post-optimization (robustness evaluation).** The Workbench estimates the system's LOLE, LOLP and EENS under the hazard scenarios by state enumeration against the hourly demand of one year, and for each scenario the drop of available capacity and how long it lasts ([Section 7](#7-resilience-metrics)), alongside sensitivity analysis. It does not re-dispatch the optimization model.
 
 An interactive **Risk & Resilience Workbench** (GUI) provides a 3-step wizard: (1) Risk Analysis — fetches the hazard data of seven hazards from public services, runs composite risk assessment with fragility functions, computes per-element risk coefficients, and displays failure probability heatmaps, EAL, IM exceedance curves, and sensitivity analysis; (2) Scenarios — climate projections (SSP pathways with demand adjustment) and hazard disaster scenarios for stochastic optimization; (3) Results & Export — summary, CSV/JSON/YAML export, and ISO 31000 §6.7 structured HTML reporting. All charts are exportable as PNG/SVG/PDF.
 
@@ -314,17 +314,17 @@ where \(C(u, v; \theta)\) is a copula function parameterized by \(\theta\). Comm
 
 Each natural hazard is characterized by an intensity measure (IM) that quantifies the severity of an event at a specific location.
 
-| Hazard | Intensity Measure (IM) | Units | Typical Source |
+| Hazard (id) | Intensity Measure (IM) | Units | Source (Section 11.1) |
 |--------|----------------------|-------|----------------|
-| Earthquake | Peak ground acceleration (PGA) | g | USGS ShakeMap, GEM |
-| Tropical cyclone | 3-second gust wind speed | m/s | IBTrACS, STORM [**[80]**](../reference/bibliography.md#ref80) |
-| Riverine flood | Inundation depth | m | WRI Aqueduct, Fathom 3.0 |
-| Tsunami | Runup height | m | NOAA NCEI |
-| Wildfire | Annual burn probability | 1/year | GFED5.1 burned area [**[94]**](../reference/bibliography.md#ref94), [**[95]**](../reference/bibliography.md#ref95) |
-| Volcanic ashfall | Tephra thickness | mm | Smithsonian GVP [**[83]**](../reference/bibliography.md#ref83) |
-| Sea level rise | Inundation depth at SLR scenario | m | NASA AR6 SLR Tool |
+| Earthquake (`earthquake`) | Peak ground acceleration (PGA) on rock | g | GEM Global Seismic Hazard Map v2023.1 [**[100]**](../reference/bibliography.md#ref100), or the user's rasters |
+| Tropical cyclone (`cyclone`) | 3-second gust wind speed at 10 m | m/s | STORM [**[101]**](../reference/bibliography.md#ref101), 10-minute mean × 1.38 [**[102]**](../reference/bibliography.md#ref102) |
+| Riverine flood (`flood`) | Inundation depth | m | WRI Aqueduct Floods v2 [**[103]**](../reference/bibliography.md#ref103) |
+| Coastal flooding with sea level rise (`sea_level_rise`) | Inundation depth | m | WRI Aqueduct Floods v2 [**[103]**](../reference/bibliography.md#ref103) |
+| Tsunami (`tsunami`) | Run-up height | m | Global Tsunami Model [**[104]**](../reference/bibliography.md#ref104) |
+| Wildfire (`wildfire`) | Annual burn probability | 1/year | GFED5.1 burned area [**[94]**](../reference/bibliography.md#ref94), [**[95]**](../reference/bibliography.md#ref95) |
+| Volcanic ashfall (`volcanic`) | Tephra thickness | mm | The user's rasters only |
 
-Hazard maps provide the spatial distribution of IM at specified return periods (e.g., 50-year, 100-year, 500-year). Hazard intensities are evaluated at the **geographic coordinates of each individual element** (generator, battery, transmission endpoint), not at the node centroid. This ensures that equipment spread across a large node area receives location-specific hazard intensities. Elements without explicit coordinates fall back to their parent node's centroid.
+Hazard maps provide the spatial distribution of IM at specified return periods; the Workbench asks for 10, 25, 50, 100, 250, 500 and 1000 years, and each map holds the periods its source gives or derives (Section 11.1). Hazard intensities are evaluated at the **geographic coordinates of each individual element** (generator, battery, transmission endpoint), not at the node centroid. This ensures that equipment spread across a large node area receives location-specific hazard intensities. Elements without explicit coordinates fall back to their parent node's centroid.
 
 ### 4.2 Fragility Functions
 
@@ -468,17 +468,43 @@ R_{composite} = \sum_{h=1}^{H} w_h \cdot R_h, \qquad \sum_{h=1}^{H} w_h = 1
 The Expected Annual Loss integrates losses over all possible event intensities, weighted by their annual exceedance frequencies. Using a discrete approximation over return periods:
 
 \[
-EAL = \sum_{k=1}^{K} \left(\frac{1}{RP_k} - \frac{1}{RP_{k+1}}\right) \cdot L_k
+EAL_{g,h} = \sum_{k=1}^{K} \pi_k \cdot L_{g,h}(im_k),
+\qquad
+\pi_k = \frac{1}{RP_k} - \frac{1}{RP_{k+1}}
 \tag{RISK-16}
+\]
+
+The loss of one event is the replacement cost times the damage ratio of each damage state, weighted by the probability of being in that state (Hazus Eq. 11-17 [**[98]**](../reference/bibliography.md#ref98)):
+
+\[
+L_{g,h}(im) = V_g \sum_{ds \in \mathcal{D}_{g,h}} P(DS = ds \mid im) \, DR_{ds}(g),
+\qquad
+P(DS = ds \mid im) = P(DS \geq ds \mid im) - P(DS \geq ds^{+} \mid im)
+\tag{RISK-16a}
 \]
 
 | Symbol | Units | Description |
 |--------|-------|-------------|
-| \(RP_k\) | years | Return period for the \(k\)-th intensity level |
-| \(L_k\) | \$ | Expected loss at the intensity corresponding to \(RP_k\) |
-| \(K\) | -- | Number of discrete return period bins |
+| \(RP_k\) | years | Return period for the \(k\)-th intensity level, sorted ascending |
+| \(\pi_k\) | 1/year | Annual probability of the events the level stands for; \(1/RP_{K+1} = 0\) |
+| \(im_k\) | hazard-specific | Intensity at the element's location for \(RP_k\) |
+| \(V_g\) | \$ | Replacement cost of element \(g\) |
+| \(\mathcal{D}_{g,h}\) | -- | Damage states the curve set of the component type of \(g\) under hazard \(h\) has (RISK-12) |
+| \(ds^{+}\) | -- | The next state of \(\mathcal{D}_{g,h}\) above \(ds\); for the highest state, \(P(DS \geq ds^{+}) = 0\) |
+| \(DR_{ds}(g)\) | \([0, 1]\) | Repair cost of state \(ds\) as a share of the replacement cost |
+| \(K\) | -- | Number of return-period levels |
 
-The term \(1/RP_k - 1/RP_{k+1}\) is the annual probability of an event with intensity between the \(k\)-th and \((k+1)\)-th levels. By convention, \(1/RP_{K+1} = 0\) for the most extreme bin. The EAL provides a single annualized metric for comparing risk across sites or investment alternatives.
+The term \(1/RP_k - 1/RP_{k+1}\) is the annual probability of an event with intensity between the \(k\)-th and \((k+1)\)-th levels; the last level stands for every rarer event. Events more frequent than the first return period of the data do not count. A curve set may lack some states (most built-in sets have no *extensive* curve): each state present takes the difference to the next state present. Where two curves cross, the exceedance of a state is raised to the one of the states above it, so no probability is negative. The EAL of a node adds the EAL of its components and hazards.
+
+The damage ratios are the best estimates of Hazus 6.1 Table 11-18 [**[98]**](../reference/bibliography.md#ref98):
+
+| Component types | Hazus class | Slight | Moderate | Extensive | Complete |
+|-----------------|-------------|--------|----------|-----------|----------|
+| `substation`, `transformer` | Substations | 0.05 | 0.11 | 0.55 | 1.00 |
+| `transmission_line` | Electric Default (EDFLT) | 0.05 | 0.15 | 0.60 | 1.00 |
+| every other type | Generation Plants | 0.08 | 0.35 | 0.72 | 1.00 |
+
+Hazus has no class for transmission lines; they take its default for electric components. A wildfire's burn probability has no return period and is an event: its loss \(V_g \min(1, \lambda_n d_g)\) (RISK-12b, complete state only; RISK-16a at \(\lambda_n\) when curves loaded by the user take the place of \(d_g\)) is already per year and is added to the sum. An intensity without return period of any other hazard is no event and does not count.
 
 ### 4.5 Composite Risk Index
 
@@ -509,31 +535,43 @@ The geometric aggregation ensures that a zero score in any dimension drives the 
 ### 5.1 Return-Period Scenarios
 
 
-The hazard data are intensities per location and return period, so the `ScenarioGenerator` makes one scenario per hazard \(h\) and return period \(RP_k\). The scenario strikes every location with the intensity that location has for that return period, and each element \(g\) loses the share of its capacity given by its probability of complete damage (RISK-12) at the intensity of its location \(n(g)\):
+The hazard data are intensities per location and return period, so the `ScenarioGenerator` makes one scenario per hazard \(h\) and return period \(RP_k\). The scenario strikes every location with the intensity that location has for that return period. Each element \(g\) is out of service with the probability that it reaches any damage state (RISK-16a) at the intensity of its location \(n(g)\), and stays out, given that it is damaged, for its expected downtime (RISK-17a) over that probability. The recovery of the scenario is the mean of these downtimes weighted by the capacity each element loses:
 
 \[
 \pi_{h,k} = \frac{1}{RP_k} - \frac{1}{RP_{k+1}}, \qquad
-\phi^{damage}_{g,h,k} = P_{complete,g}\!\left(im_{h,n(g),k}\right)
+\phi^{damage}_{g,h,k} = \sum_{ds \in \mathcal{D}_{g,h}} P\!\left(DS = ds \mid im_{h,n(g),k}\right), \qquad
+D_{h,k} = \frac{\sum_g C_g \, \mathbb{E}\!\left[T^{down}_{g,h} \mid im_{h,n(g),k}\right]}{\sum_g C_g \, \phi^{damage}_{g,h,k}}
 \tag{RISK-17c}
 \]
 
 | Symbol | Units | Description |
 |--------|-------|-------------|
 | \(\pi_{h,k}\) | 1/year | Annual probability of the scenario, the weight of \(RP_k\) in RISK-16 (\(1/RP_{K+1} = 0\)) |
-| \(\phi^{damage}_{g,h,k}\) | \([0, 1]\) | Share of the capacity of element \(g\) lost in the scenario |
+| \(\phi^{damage}_{g,h,k}\) | \([0, 1]\) | Probability that element \(g\) is out of service in the scenario, the share of its capacity lost in expectation |
 | \(im_{h,n,k}\) | hazard-specific | Intensity of hazard \(h\) at location \(n\) for the return period \(RP_k\) |
+| \(C_g\) | MW | Rated power of element \(g\) |
+| \(D_{h,k}\) | h | Recovery of the scenario (`recovery_hours`), at most 8,760 h |
 
-- The scenarios of a hazard add up to \(1/RP_1\), the annual probability of an event at least as strong as the shortest return period of the data. Events more frequent than that do not count.
-- \(\sum_k \pi_{h,k} \, \phi^{damage}_{g,h,k}\) is the annual unavailability of the element under that hazard with a recovery of one year, the quantity behind its risk coefficient (RISK-17b).
+- The scenarios of one hazard exclude each other (one band of return periods each) and add up to \(1/RP_1\), the annual probability of an event at least as strong as the shortest return period of the data. Events more frequent than that do not count.
+- The scenarios of different hazards are independent events: their probabilities are annual probabilities, and a list of scenarios does not add up to 1.
+- The capacity lost times the recovery, \(D_{h,k} \sum_g C_g \phi^{damage}_{g,h,k} = \sum_g C_g \, \mathbb{E}[T^{down}_{g,h}]\), is the elements' expected MWh out of service. For one element, \(\sum_k \pi_{h,k} \, \phi^{damage}_{g,h,k} \, D_{h,k} / 8760\) is its annual unavailability under that hazard, the quantity behind its risk coefficient (RISK-17b).
+- The recovery follows `risk.restoration_days`, the same table as RISK-17b.
 - The events of one return period are taken as simultaneous at all locations, which is the upper bound of the damage they do together.
-- Every scenario has a recovery of 8,760 hours. An element whose share rounds to zero at four decimals is left out, and so is a scenario that damages nothing.
-- The year without a disaster is one more scenario, with the probability the events leave: \(1 - \sum_{h,k} \pi_{h,k}\).
-- A hazard without return periods makes no scenario. A sea level rise is a lasting state, not an event, and a wildfire's burn probability is each site's own, not one event that strikes them all. Both enter the risk coefficient (Section 6.1).
+- An element whose probability rounds to zero at four decimals is left out, and so is a scenario that damages nothing.
+- The year without any event is listed first, for display, with the probability that none of the hazards has an event:
+
+\[
+P_0 = \prod_h \left(1 - \sum_k \pi_{h,k}\right)
+\tag{RISK-24}
+\]
+
+- Coastal flooding (`sea_level_rise`) has return periods and makes scenarios like river flooding. A hazard held without return period makes no scenario: that is the wildfire, whose burn probability is each site's own, not one event that strikes them all, and enters the risk coefficient only (Section 6.1).
+- A scenario typed by hand in the Workbench has a recovery of 1,560 h by default, the 65 days a generation facility takes to recover from complete damage (Hazus 6.1 Table 8-27 [**[98]**](../reference/bibliography.md#ref98)); the user types other hours in the table.
 
 ### 5.2 Scenario Reduction
 
 
-The Workbench can limit the number of scenarios. All the climate scenarios are kept; of the hazard scenarios, the most probable ones stay up to the limit, and the probability of those left out passes to the year without a disaster when it is among the ones kept. This is not the reduction by Kantorovich distance of Heitsch and Römisch [**[81]**](../reference/bibliography.md#ref81), which passes the probability of each scenario left out to its nearest neighbour.
+The Workbench can limit the number of scenarios. All the climate scenarios are kept; of the hazard events, the most probable ones stay up to the limit. An event left out becomes a year without that event: the events kept keep their annual probabilities, and the year without any event, kept when the list has it, takes its probability again from them (RISK-24). This is not the reduction by Kantorovich distance of Heitsch and Römisch [**[81]**](../reference/bibliography.md#ref81), which passes the probability of each scenario left out to its nearest neighbour.
 
 ---
 
@@ -546,16 +584,41 @@ The Workbench can limit the number of scenarios. All the climate scenarios are k
 
 Risk integrates with the Master Problem at two levels:
 
-**Level 1 — Per-element risk coefficient (deterministic).** Each generator, battery, and investment technology receives a geographic risk coefficient \(\rho_{g} \in [0,1]\) that derates its effective capacity in the capacity adequacy constraint. The coefficient is the expected share of a year the element is *in service* despite natural hazards: a rate, like a forced outage rate, and not the chance of surviving the extreme event. It is computed at the element's **own geographic location** (not the node centroid) from the annual probability of each return-period level (RISK-16) and the probability of complete damage at that level's intensity:
+**Level 1 — Per-element risk coefficient (deterministic).** Each generator, battery, and investment technology receives a geographic risk coefficient \(\rho_{g} \in [0,1]\) that derates its effective capacity in the capacity adequacy constraint. The coefficient is the expected share of a year the element is *in service* despite natural hazards: a rate, like a forced outage rate, and not the chance of surviving the extreme event. An existing generator or battery takes it at its **own geographic location**; a candidate technology, which the master may build at any node, takes one value per node at the **node's centroid** (below). It is computed from the annual probability of each return-period level (RISK-16) and the expected time out of service after an event of that level's intensity. That time weighs the mean restoration time of every damage state by the probability of being in it, Hazus Eq. 8-3 [**[98]**](../reference/bibliography.md#ref98), with the states of RISK-16a:
 
 \[
-U_{g,n,h} = \frac{T^{rec}}{8760} \sum_{k=1}^{K} \left(\frac{1}{RP_k} - \frac{1}{RP_{k+1}}\right) P_h(\text{complete} \mid IM_{h,n,k}, \text{type}_g),
+\mathbb{E}\!\left[T^{down}_{g,h} \mid im\right] = \sum_{ds \in \mathcal{D}_{g,h}} P(DS = ds \mid im) \, T_{ds}(g)
+\tag{RISK-17a}
+\]
+
+\[
+U_{g,n,h} = \min\!\left(1,\; \frac{1}{8760} \sum_{k=1}^{K} \pi_k \, \mathbb{E}\!\left[T^{down}_{g,h} \mid im_{h,n,k}\right]\right),
 \qquad
 \rho_{g,n} = 1 - U_{g,n}
 \tag{RISK-17b}
 \]
 
-where \(T^{rec}\) is the time a completely damaged element stays out of service (8760 h), \(1/RP_{K+1} = 0\), and \(U_{g,n}\) combines the hazards' \(U_{g,n,h}\) with the Workbench's combination method (independent hazards by default: \(U = 1 - \prod_h (1 - U_h)\)). A hazard given without a return period, such as a sea level rise, is a lasting state and not an event: its probability of complete damage enters \(U\) as it is. A wildfire has no return period and is an event: its term is \(U_{g,n,h} = \frac{T^{rec}}{8760} \min(1, \lambda_n d_g)\) (RISK-12b). Events more frequent than the first return period of the hazard data do not count.
+| Symbol | Units | Description |
+|--------|-------|-------------|
+| \(T_{ds}(g)\) | h | Mean time to restore the component type of \(g\) after damage state \(ds\) (`risk.restoration_days` × 24) |
+| \(\pi_k\) | 1/year | \(1/RP_k - 1/RP_{k+1}\), with \(1/RP_{K+1} = 0\) (RISK-16) |
+| \(im_{h,n,k}\) | hazard-specific | Intensity of hazard \(h\) at the location \(n\) of the element for \(RP_k\) |
+| \(U_{g,n,h}\) | \([0, 1]\) | Expected share of a year the element is out of service because of hazard \(h\) |
+
+\(U_{g,n}\) combines the hazards' \(U_{g,n,h}\) with the Workbench's combination method (independent hazards by default: \(U = 1 - \prod_h (1 - U_h)\)). Events more frequent than the first return period of the hazard data do not count. A wildfire has no return period and is an event: \(\min(1, \lambda_n d_g)\) (RISK-12b) is its annual probability of complete damage, so its term is \(U_{g,n,h} = \min(1, \lambda_n d_g) \, T_{complete}(g) / 8760\). An intensity without return period of any other hazard is no event and does not count.
+
+The restoration times are the means of the normal restoration functions of Hazus 6.1 Table 8-27 [**[98]**](../reference/bibliography.md#ref98), and for transmission lines the repair of a failed transmission support structure, \(\mathcal{N}(72\,\text{h}, 36\,\text{h})\), of Ouyang and Dueñas-Osorio [**[99]**](../reference/bibliography.md#ref99):
+
+| Component types | Source row | Slight | Moderate | Extensive | Complete |
+|-----------------|------------|--------|----------|-----------|----------|
+| `substation`, `transformer` | Electric Substations | 1.0 d | 3.0 d | 7.0 d | 30 d |
+| every generating, storage or conversion type (`solar_pv`, `wind_turbine`, `diesel_gen`, `gas_turbine`, `hydroelectric`, `biomass`, `otec`, `battery`, `electrolyzer`, and any type the table does not list) | Generation Facilities | 0.5 d | 3.6 d | 22 d | 65 d |
+| `transmission_line` | Transmission tower repair | 3.0 d | 3.0 d | 3.0 d | 3.0 d |
+
+- \(T_{ds}\) is the mean \(\mu\) of the normal restoration function. A time cannot be negative, and the expectation of the truncated time, \(\mathbb{E}[\max(T, 0)] = \mu\,\Phi(\mu/\sigma) + \sigma\,\varphi(\mu/\sigma)\), is within 0.5 % of \(\mu\) for every row except the moderate and extensive states of generation facilities, where \(\sigma \approx \mu\): 3.9 d instead of 3.6 d and 23.6 d instead of 22 d.
+- Ouyang and Dueñas-Osorio give one repair time per failed tower, which is either failed or standing. A line takes it for every damage state its curves have.
+- The table is data. `risk.restoration_days` (component type → damage state → days) replaces the values of the components and states it lists; the others keep the table's.
+- A restoration time is the outage of one element restored by its own crew. The time a region waits for crews after a widespread event is not in it.
 
 In the master problem's capacity adequacy constraint (CAP-1, `add_capacity_adequacy_constraints!`), each unit's capacity counts as
 
@@ -572,6 +635,8 @@ for existing generators and candidate technologies; batteries and battery techno
 | \(\alpha^{cc}_{g,n}\) | \([0, 1]\) | Firm share (CAP-4): minimum availability for variable renewables, mean availability over the node's peak period for dispatchable units and storage (1.0 without a profile) |
 
 This applies identically to existing units and new investment technologies. A coastal solar PV with \(\rho = 0.82\) contributes only 82% of its rated power to system adequacy, incentivizing the optimizer to either invest more at risky locations or prefer safer ones.
+
+**Coefficients of the candidate technologies.** The Workbench's Apply step gives every technology and battery technology of each system (`systems.<name>.technologies` and `battery_technologies`) a `risk_coefficient` list with one value per node of that system, in node order: \(\rho_{g,n} = 1 - U_{g,n}\) of RISK-17b with the hazard intensities at the centroid of node \(n\), which the Workbench queries for every node. The component type of a battery technology is `battery`; a generation technology takes the type of its fuel, the rule of the existing generators. The value does not need an element of that type at the node. A node without a centroid or without hazard data keeps 1.0. The values are written into the project's configuration, which the project file saves; the configuration converter expands them from nodes to buses, and the units the master builds inherit the coefficient of their technology. This follows GenX's `Derating_Factor` per resource and zone [**[14]**](../reference/bibliography.md#ref14) and temoatools [**[110]**](../reference/bibliography.md#ref110), which derate the new capacity of a region by the hazard where it is built.
 
 **Level 2 — Hazard scenarios (stochastic). Not implemented in the optimization.** In the design, discrete disaster events with per-element damage fractions enter the stochastic Master Problem as scenarios:
 
@@ -591,7 +656,7 @@ The damage fraction is derived from fragility functions (RISK-12) evaluated at t
 ### 6.2 Recovery Dynamics
 
 !!! note "Not implemented"
-    No optimization model applies damage or recovery. RISK-19 is used only in the Workbench's scenario analysis.
+    No model applies RISK-19: neither the optimization nor the Workbench, whose scenarios hold their degraded capacity for their whole recovery (Section 7). It is a design reference.
 
 Following a disaster event in year \(y_0\), damaged components are progressively restored over a recovery period. The available capacity in subsequent years accounts for both damage and recovery:
 
@@ -664,112 +729,65 @@ The `risk.voll` values are used by the Workbench only. In the operational dispat
 ## 7. Resilience Metrics
 
 
-The following metrics quantify system resilience from different perspectives. They are computed post-optimization from the dispatch results under hazard scenarios.
+The Workbench (`ResilienceAnalyzer`) evaluates the existing system under the hazard scenarios of Section 5 by enumeration of capacity states, the method of Billinton and Allan [**[109]**](../reference/bibliography.md#ref109): each scenario is a state of available capacity that lasts its recovery, set against the hourly load of one year. It does not re-dispatch the optimization model: the network, the storage energy and the unit constraints are not in it.
 
-### 7.1 Loss of Load Probability (LOLP)
+### 7.1 Capacity States and Their Drop and Duration
 
 
-LOLP measures the fraction of time periods in which any load shedding occurs:
+The elements are the existing generators and batteries with coordinates, at their rated power. Variable renewables count with their nameplate capacity, not their hourly availability. In scenario \(s\), each element keeps the share of its capacity the scenario leaves:
 
 \[
-LOLP = \frac{1}{T} \sum_{t=1}^{T} \mathbb{1}\!\left[\sum_{n} LS_{n,t} > 0\right]
+C_0 = \sum_g C_g, \qquad
+C_s = \sum_g C_g \left(1 - \phi^{damage}_{g,s}\right), \qquad
+\Lambda_s = C_0 - C_s, \qquad
+E_s = D_s
 \tag{RISK-22}
 \]
 
-| Symbol | Description |
-|--------|-------------|
-| \(T\) | Total number of time periods evaluated |
-| \(LS_{n,t}\) | Load shedding at node \(n\), time \(t\) (MW) |
-| \(\mathbb{1}[\cdot]\) | Indicator function (1 if condition is true, 0 otherwise) |
+| Symbol | Units | Description |
+|--------|-------|-------------|
+| \(C_g\) | MW | Rated power of element \(g\) |
+| \(\phi^{damage}_{g,s}\) | \([0, 1]\) | Damage fraction of \(g\) in scenario \(s\) (RISK-17c; 0 when the scenario does not name it) |
+| \(C_0\), \(C_s\) | MW | Intact capacity and capacity available in scenario \(s\) |
+| \(D_s\) | h | Recovery of the scenario (`recovery_hours`, at most 8,760 h) |
+| \(\Lambda_s\), \(E_s\) | MW, h | Drop of available capacity and duration of the degraded state |
 
-A LOLP of 0.001 means load is shed in 0.1% of hours, equivalent to approximately 8.76 hours per year.
+\(\Lambda_s\) and \(E_s\) are the \(\Lambda\) (how low the system falls) and \(E\) (how long it stays in the degraded state) of the \(\Phi\Lambda E\Pi\) metrics of Panteli et al. [**[73]**](../reference/bibliography.md#ref73), with the available generation capacity as the measure of performance. The Workbench shows \(\Lambda_s\) in MW and as a share of \(C_0\). The capacity stays at \(C_s\) for the whole of \(D_s\) and is then restored at once: the duration is the expected downtime of the damaged elements, not a recovery curve, so the \(\Phi\) and \(\Pi\) (rates of degradation and recovery) are not computed.
 
-### 7.2 Expected Energy Not Supplied (EENS)
+### 7.2 LOLE, LOLP and EENS
 
 
-EENS is the probability-weighted total energy not served across all scenarios:
+The outage of scenario \(s\) starts at an hour drawn uniformly over the year. In a year with the event, the expected hours with load above the available capacity and the expected energy not supplied are
 
 \[
-EENS = \sum_{s=1}^{S} \pi_s \sum_{t=1}^{T} \sum_{n \in \mathcal{N}} LS_{n,t,s} \cdot \Delta t
+LOLE_s = \frac{D_s}{N} \sum_{t=1}^{N} \mathbb{1}\!\left[L_t > C_s\right], \qquad
+EENS_s = \frac{D_s}{N} \sum_{t=1}^{N} \max\!\left(0,\; L_t - C_s\right)
 \tag{RISK-23}
 \]
 
-| Symbol | Units | Description |
-|--------|-------|-------------|
-| \(EENS\) | MWh | Expected annual energy not supplied |
-| \(\pi_s\) | -- | Probability of scenario \(s\) |
-| \(LS_{n,t,s}\) | MW | Load shedding at node \(n\), time \(t\), scenario \(s\) |
-| \(\Delta t\) | hours | Time step duration |
-
-### 7.3 Resilience Index (Panteli & Mancarella)
-
-
-The resilience index [**[73]**](../reference/bibliography.md#ref73), [**[74]**](../reference/bibliography.md#ref74) quantifies the ability of the system to absorb, adapt to, and recover from a disruptive event. It is defined as the ratio of actual system performance to ideal (undisturbed) performance over the event duration:
+The scenarios are independent events with annual probabilities \(\pi_s\), so the expected annual quantities add up. The rest of the year, a share \(\tau_0\) of it, the system is intact and is short wherever the load exceeds \(C_0\):
 
 \[
-R = 1 - \frac{A_{lost}}{A_{ideal}}
-\tag{RISK-24}
+\tau_0 = \max\!\left(0,\; 1 - \sum_s \frac{\pi_s D_s}{8760}\right), \qquad
+LOLE = \sum_s \pi_s \, LOLE_s + \tau_0 \, \frac{8760}{N} \sum_t \mathbb{1}\!\left[L_t > C_0\right],
 \]
-
-where:
-
 \[
-A_{lost} = \int_{0}^{T_{event}} \left(F_{ideal}(t) - F_{actual}(t)\right) dt
-\]
-
-\[
-A_{ideal} = \int_{0}^{T_{event}} F_{ideal}(t) \, dt
+EENS = \sum_s \pi_s \, EENS_s + \tau_0 \, \frac{8760}{N} \sum_t \max\!\left(0,\; L_t - C_0\right), \qquad
+LOLP = \frac{LOLE}{8760}
 \]
 
 | Symbol | Units | Description |
 |--------|-------|-------------|
-| \(F_{ideal}(t)\) | MW | Ideal system performance (total demand met) |
-| \(F_{actual}(t)\) | MW | Actual system performance (demand met minus load shedding) |
-| \(A_{lost}\) | MWh | Area between the ideal and actual performance curves |
-| \(A_{ideal}\) | MWh | Area under the ideal performance curve |
-| \(T_{event}\) | hours | Duration from event onset to full recovery |
-| \(R\) | \([0,1]\) | Resilience index (1 = fully resilient, 0 = total failure) |
+| \(L_t\) | MW | Hourly demand of the first year of the nodes' demand files (rows 0-8759), summed over the nodes of every system |
+| \(N\) | -- | Hours of that load (8,760) |
+| \(\pi_s\) | 1/year | Annual probability of scenario \(s\) (RISK-17c) |
+| \(LOLE\) | h/year | Loss of load expectation |
+| \(EENS\) | MWh/year | Expected energy not supplied |
+| \(LOLP\) | -- | Share of the year with load above the available capacity |
 
-The performance curve \(F_{actual}(t)\) exhibits four characteristic phases:
-
-1. **Pre-disturbance** (\(F = F_{ideal}\)): Normal operation, no degradation.
-2. **Degradation**: System performance drops as components fail due to the hazard event.
-3. **Sustained outage**: Performance reaches its minimum; repair has not yet begun or is ongoing.
-4. **Recovery**: Performance progressively returns to normal as components are repaired or replaced.
-
-### 7.4 System Average Recovery Time
-
-
-SART is the capacity-weighted average recovery time across all damaged components:
-
-\[
-SART = \frac{\sum_{g \in \mathcal{G}_{dam}} \tau^{recov}_g \cdot \bar{P}_g}{\sum_{g \in \mathcal{G}_{dam}} \bar{P}_g}
-\tag{RISK-25}
-\]
-
-| Symbol | Units | Description |
-|--------|-------|-------------|
-| \(\mathcal{G}_{dam}\) | -- | Set of generators damaged by the hazard event |
-| \(\tau^{recov}_g\) | hours | Recovery time for generator \(g\) |
-| \(\bar{P}_g\) | MW | Rated power of generator \(g\) |
-
-SART provides a single metric for comparing the recovery speed of different investment plans. Plans that invest in geographically distributed and hazard-resistant technologies will have lower SART.
-
-### 7.5 Relationship to ISO 22372
-
-ISO 22372:2025 defines a qualitative framework for urban and infrastructure resilience with four adaptive capacities (anticipatory, absorptive, adaptive, restorative). The standard provides conceptual definitions but does not prescribe quantitative formulas for computing these capacities. Quantitative resilience assessment in ESFEX relies on the metrics defined in Sections 7.1–7.4 (LOLP, EENS, Resilience Index, SART), which have established mathematical definitions in the power systems reliability literature.
-
-### 7.6 Redundancy Index
-
-
-The N-1 redundancy index quantifies the fraction of nodes that have sufficient backup capacity:
-
-\[
-N1_{redundancy} = \frac{1}{|\mathcal{N}|} \sum_{n \in \mathcal{N}} \mathbb{1}\!\left[ C_{total,n} - C_{max\_unit,n} \geq D_{peak,n} \right]
-\tag{RISK-25f}
-\]
-
-A score of 1.0 means every node can survive the loss of its largest generating unit without load shedding.
+- The year without any event (RISK-24) and the scenarios that drop no capacity add nothing beyond the intact term, which is 0 when \(C_0\) covers the peak load.
+- The expected annual EENS of independent hazards is the sum of each hazard's, \(\mathbb{E}\left[\sum_h EENS_h\right] = \sum_h \mathbb{E}[EENS_h]\). Two events overlapping in time are counted as if they did not, a second-order term at annual probabilities of a few percent.
+- The runner stacks the years of a demand file in rows \([y \cdot 8760, (y+1) \cdot 8760)\), so the load is the first planning year; a one-year file is that year.
 
 ---
 
@@ -781,7 +799,7 @@ A score of 1.0 means every node can survive the loss of its largest generating u
 
 
 !!! note "Not implemented as re-dispatch"
-    ESFEX does not re-run the dispatch under hazard scenarios. The Workbench (`ResilienceAnalyzer`) estimates the metrics of Section 7 from the scenarios and the aggregate installed capacity and demand. The procedure below is the design reference.
+    ESFEX does not re-run the dispatch under hazard scenarios. The Workbench (`ResilienceAnalyzer`) evaluates the metrics of Section 7 from the scenarios, the existing elements' rated power and the hourly demand of the first year, by capacity-state enumeration. The procedure below is the design reference.
 
 Given an optimal investment plan \(I^*\) from the Master Problem, post-optimization stress testing fixes the investment decisions and re-dispatches the system under each hazard scenario:
 
@@ -965,7 +983,7 @@ The `ISOReportGenerator` class produces ISO 31000 §6.7 compliant structured HTM
 3. **Risk Identification** — Hazard types assessed, number of hazard maps, data sources, exposed infrastructure inventory.
 4. **Risk Analysis** — Per-element EAL breakdown, fragility model parameters, uncertainty characterization (epistemic vs. aleatory), combination method used.
 5. **Risk Evaluation** — ALARP classification table with color-coded risk bands, nodes requiring action, justification for each classification.
-6. **Resilience Assessment** — ISO 22372 four-capacity scores, LOLP, EENS, resilience index, SART, performance curve summary.
+6. **Resilience Assessment** — LOLE, LOLP and EENS under the hazard scenarios (RISK-23), intact capacity, peak demand and the probability of a year without any event (RISK-24), and each scenario's drop \(\Lambda\) and duration \(E\) (RISK-22).
 7. **Risk Treatment Recommendations** — Auto-generated recommendations based on classification: intolerable nodes receive mandatory mitigation actions, tolerable nodes receive cost-benefit guidance.
 8. **Monitoring & Review** — Key parameters to track over time, recommended review schedule, triggers for re-assessment.
 9. **Appendices** — Methodology description, complete data source inventory, sensitivity analysis results, Monte Carlo statistics.
@@ -981,25 +999,34 @@ The report is generated from the `ExportApplyPanel` in the Risk Workbench via th
 ### 11.1 Hazard Fetchers
 
 
-The Workbench fetches each hazard from a public service for the coordinates of every element (`esfex.models.hazard_assessment`). It uses the first source of each hazard in the table; the others can be chosen from Python (`create_fetcher(hazard, source=...)`). The intensities are screening estimates made from catalogues and records, not the output of a probabilistic hazard model.
+The Workbench reads each hazard from a published global hazard map at the coordinates of every element (`esfex.models.hazard_assessment`). Every map is the output of a probabilistic hazard model; no intensity is estimated from event catalogues or records. The Workbench asks for the return periods 10, 25, 50, 100, 250, 500 and 1000 years; each source answers with the periods it holds or derives, given in the last column. A period between two of a source's periods is interpolated linearly in the logarithms of the period and of the intensity, as CLIMADA's `local_exceedance_intensity` does [**[107]**](../reference/bibliography.md#ref107); an intensity of zero at one end makes the interpolated value zero.
 
-| Hazard | Source (`source`) | Intensity and how it is obtained |
-|--------|-------------------|----------------------------------|
-| Earthquake | USGS ComCat event catalogue (`usgs`), completed with the ISC catalogue when USGS has fewer than three events | PGA (g) of the largest event of magnitude 4 or more within 500 km, \(10^{0.5M-1.8}/\max(R, 10\,\text{km})\) capped at 3 g, scaled by \((RP/475)^{0.3}\) |
-| Earthquake | ISC catalogue (`isc`) | The same from the events of magnitude 5 or more within 2° since 1900 |
-| Tropical cyclone | IBTrACS v04r01, file of the basin (`ibtracs`) | Wind speed (m/s) of the storms that pass within 200 km; the wind of return period \(RP\) is the one of rank \(\lfloor N/RP \rfloor\) among them, \(N\) being the number of storms in the file, extrapolated with a Gumbel form beyond the record |
-| Tropical cyclone | IBTrACS since 1980 on the AOML ERDDAP server (`ibtracs_erddap`) | The same from the highest wind of each storm within 200 km |
-| Riverine flood | Open-Meteo Flood API, GloFAS discharge of the last 730 days (`open_meteo`) | Depth (m): Gumbel fit of the annual maximum discharge, \(0.1\,(Q_{RP}/\bar{Q})^{0.6}\) capped at 10 m, \(\bar{Q}\) the mean annual maximum |
-| Riverine flood | The same service from 1984 (`open_meteo_historical`) | The same with the longer series |
-| Tsunami | NOAA NCEI runups (`noaa_runups`) or events (`noaa_events`) | Highest water (m) recorded within 1° of the location, the same for every return period |
-| Wildfire | GFED5.1 burned area, 2002-2022 (`gfed5`) [**[94]**](../reference/bibliography.md#ref94), [**[95]**](../reference/bibliography.md#ref95) | Annual burn probability (1/year), without return period: mean share of the burnable land of the 0.25° cell that burns per year, cropland burning left out (RISK-12b) |
-| Volcanic ashfall | Smithsonian GVP Holocene volcanoes (`gvp`) [**[83]**](../reference/bibliography.md#ref83) or NOAA NCEI significant eruptions (`noaa_ncei`) | Thickness (mm): a thickness per VEI class decaying exponentially with the distance, added over the volcanoes within 300 km and scaled by \(\min(RP/500, 1)\) |
-| Sea level rise | NOAA CO-OPS projections (`noaa_slr`) | Rise (m) at the projection year (2050, SSP2-4.5 by default), without return period; where NOAA has no station near, the IPCC AR6 global median |
-| Sea level rise | IPCC AR6 global median tables (`ar6_lookup`) | The same value for every location |
+| Hazard (id) | Source (`source`), licence, download | Intensity and how it is obtained | Return periods |
+|-------------|--------------------------------------|----------------------------------|----------------|
+| Earthquake (`earthquake`) | GEM Global Seismic Hazard Map v2023.1, PGA on rock for 475 years (`gem`) [**[100]**](../reference/bibliography.md#ref100); CC BY-NC-SA 4.0; 35 MB once | PGA (g) of the map's 0.05° cell; the other periods by the Eurocode 8 law \(a(RP) = a_{475}\,(RP/475)^{1/3}\) [**[106]**](../reference/bibliography.md#ref106) | asked ones and 475 |
+| Earthquake (`earthquake`) | The user's PGA rasters, one per return period (`user_raster`, `pga_rasters`) | PGA (g) of the raster's cell. With one raster, the Eurocode 8 law from its period; with several, log-log interpolation between them and the slope of the end segments beyond | asked ones and the rasters' |
+| Tropical cyclone (`cyclone`) | STORM constant-climate return-period maps, as GeoTIFFs (`storm`) [**[101]**](../reference/bibliography.md#ref101); public domain (CC0 data, CC-PDDC record); 17 MB per period needed | 3-second gust (m/s) at 10 m: STORM's 10-minute mean wind of the 0.1° cell × 1.38, the off-sea gust factor \(G_{3,600}\) of WMO/TD-No. 1555 Table 1.1 [**[102]**](../reference/bibliography.md#ref102) | asked ones (STORM holds 10 to 90 by 10, 100 to 900 by 100, 1000 to 10,000 by 1000) |
+| Riverine flood (`flood`) | WRI Aqueduct Floods v2, riverine maps (`aqueduct`) [**[103]**](../reference/bibliography.md#ref103); CC BY 4.0; a few pixels read per location | Inundation depth (m) of the 30″ cell. Historical baseline (EUWATCH forcing, 1960–1999) by default; with a climate scenario, the mean of the five GCM maps, as WRI averages them | asked ones within 2 to 1000 |
+| Coastal flooding with sea level rise (`sea_level_rise`) | WRI Aqueduct Floods v2, coastal maps (`aqueduct`) [**[103]**](../reference/bibliography.md#ref103); CC BY 4.0; a few pixels read per location | Inundation depth (m) of the 30″ cell. Historical baseline by default; with a climate scenario, the sea level rise percentile `slr_percentile` (50 by default; 5 and 95 also) and `subsidence` (off by default) | asked ones within 2 to 1000 |
+| Tsunami (`tsunami`) | Global Tsunami Model PTHA from earthquake sources (`gtm`) [**[104]**](../reference/bibliography.md#ref104); CC BY 4.0; 7 MB once, with the Natural Earth 1:10m coastline [**[108]**](../reference/bibliography.md#ref108), public domain, 7 MB once | Run-up (m) of the nearest offshore point of the model, for a location within 10 km of the coastline (the inland reach of ThinkHazard! [**[105]**](../reference/bibliography.md#ref105)); 0 beyond it | 10, 50, 100, 200, 500, 1000, 2500 |
+| Wildfire (`wildfire`) | GFED5.1 burned area, 2002-2022 (`gfed5`) [**[94]**](../reference/bibliography.md#ref94), [**[95]**](../reference/bibliography.md#ref95); CC BY 4.0; 305 MB once | Annual burn probability (1/year), without return period: mean share of the burnable land of the 0.25° cell that burns per year, cropland burning left out (RISK-12b) | none |
+| Volcanic ashfall (`volcanic`) | The user's ash-thickness rasters (mm), one per return period (`user_raster`, `ash_rasters`) | Thickness (mm) of the raster's cell, log-log interpolation between the rasters, no extrapolation. Without rasters the hazard is not assessed and is not fetched | the rasters' |
 
-**A query that fails is not data.** The location is left out of the hazard map, which lists it in `metadata["failed_nodes"]`, and nothing is cached for it, so the next fetch asks again. A source that gives data for no location raises `HazardDataError`; the Workbench then names the hazard and its error and assesses without it. A location where NOAA has no sea level projection takes the global median and is listed in `metadata["global_median_nodes"]`.
+A climate scenario is given as an SSP (`ssp`, with `year`). The Aqueduct maps hold RCP4.5 and RCP8.5 for 2030, 2050 and 2080: SSP1-2.6 and SSP2-4.5 take RCP4.5, SSP3-7.0 and SSP5-8.5 take RCP8.5, and the year takes the nearest time slice; the hazard map's metadata names the scenario and slice used. The Workbench sets the scenario and year for both Aqueduct hazards in **Hazard Data**.
 
-Answers are cached in `~/.cache/esfex/hazards/`, one file per location and source. The wildfire source is not a service asked per location: the first fetch downloads the GFED5.1 yearly files and the GFED5 burnable area from Zenodo (305 MB, both CC BY 4.0), checks them against their published checksums, and keeps only the resulting world grid (under 1 MB) in the cache, so later fetches need no network. A location whose cell has no burnable land has no value and is listed in `metadata["no_burnable_land_nodes"]`.
+**The GEM map's licence is non-commercial (CC BY-NC-SA 4.0).** The Workbench asks the user to accept it before the first download; from Python, `fetch(..., accept_licence=True)`. Without that, the earthquake fetch raises `HazardDataError` naming the licence and downloads nothing. The user's own PGA rasters need no licence.
+
+**A query that fails is not data.** A location without data is left out of the hazard map and listed in its metadata, and nothing is cached for it, so the next fetch asks again; a source that gives data for no location raises `HazardDataError`, and the Workbench then names the hazard and its error and assesses without it. The metadata say how every zero and every gap arose:
+
+- `failed_nodes`: an Aqueduct read that failed, with its error.
+- `no_coverage_nodes`: outside the map (the sea for GEM and Aqueduct, a no-value cell of a user raster). Left out, not 0.
+- `dry_nodes` (Aqueduct): a covered cell with a depth of 0 at every period, a real 0.
+- `below_storage_threshold` (STORM): the periods at which the cell has no value. STORM stores winds of 18 m/s or more, so these are winds below that, taken as 0.
+- `beyond_inland_reach_nodes` (tsunami): farther than 10 km from the coastline, a real 0. `nearest_point_km` gives each location's distance to the model point whose run-up it takes and `coast_km` its distance to the coastline. The model's run-ups lie between 0.1 m (meaning 0.1 m or less) and 20 m (20 m or more).
+
+The downloads are checked against their published MD5 checksums. Only small results are kept in the cache, `~/.cache/esfex/hazards/`: the GEM map as a 6 MB grid, each STORM period as a grid of about 1.5 MB, the tsunami points and coastline as 0.5 and 3 MB arrays, the GFED5.1 burn probability under 1 MB, and one small file per location for the Aqueduct maps. Later fetches need no network. A location whose cell has no burnable land has no wildfire value and is listed in `metadata["no_burnable_land_nodes"]`.
+
+The values are those of one map cell or point. A cell averages its area, and the tsunami run-up of an open-coast point may differ from the one inside a bay or an estuary. A site-specific hazard study enters through the user rasters (earthquake, volcanic ashfall).
 
 ### 11.2 Fragility Function Sources
 
@@ -1035,6 +1062,9 @@ risk:
   risk_measure: cvar          # Options: expected, cvar, minimax_regret
   cvar_alpha: 0.95            # CVaR confidence level (worst 5%)
   cvar_lambda: 0.5            # Risk-aversion weight (0 = risk-neutral, 1 = pure CVaR)
+  restoration_days:           # Days out of service per damage state (RISK-17a);
+    substation:               # listed values replace the built-in ones
+      complete: 45.0
 
   climate_scenarios:
     - name: ssp245
@@ -1073,7 +1103,7 @@ risk:
 | `add_capacity_adequacy_constraints!()` (`master_problem.jl`) | Optimization | Applies `risk_coefficient` (RISK-18a) in CAP-1 |
 | `CompositeRiskAssessment` | Workbench | Multi-hazard risk assessment with CVaR, minimax regret, copula combination, Monte Carlo propagation, and OAT sensitivity |
 | `evaluate_risk_criteria(profiles, criteria)` | Workbench | ALARP classification of nodes against configurable thresholds |
-| `ResilienceAnalyzer` | Workbench | ISO 22372 resilience metrics: LOLP, EENS, resilience index, SART, 4 adaptive capacities |
+| `ResilienceAnalyzer` | Workbench | LOLE, LOLP and EENS by capacity-state enumeration; drop \(\Lambda\) and duration \(E\) per scenario (RISK-22 to RISK-24) |
 | `ScenarioGenerator` | Workbench | Hazard scenarios by hazard and return period (RISK-17c), climate scenarios, and scenario reduction |
 | `ISOReportGenerator` | Workbench | ISO 31000 §6.7 compliant structured HTML report generation |
 
@@ -1095,7 +1125,7 @@ risk:
 
 ## References
 
-The CVaR formulation follows Rockafellar and Uryasev [**[71]**](../reference/bibliography.md#ref71). The stochastic programming foundation is detailed in Birge and Louveaux [**[72]**](../reference/bibliography.md#ref72). Resilience metrics follow the framework of Panteli and Mancarella [**[73]**](../reference/bibliography.md#ref73), [**[74]**](../reference/bibliography.md#ref74). Robust optimization theory is covered by Ben-Tal et al. [**[75]**](../reference/bibliography.md#ref75). MILP investment decomposition under uncertainty follows Munoz et al. [**[76]**](../reference/bibliography.md#ref76). Fragility functions are compiled from Nirandjan et al. [**[77]**](../reference/bibliography.md#ref77) and PNNL-33587 [**[78]**](../reference/bibliography.md#ref78). Multi-hazard assessment methodology follows Watson and Etemadi [**[79]**](../reference/bibliography.md#ref79). Synthetic tropical cyclone data is from Bloemendaal et al. [**[80]**](../reference/bibliography.md#ref80). Scenario tree reduction follows Heitsch and Romisch [**[81]**](../reference/bibliography.md#ref81). Distributionally robust optimization via the Wasserstein metric is treated by Esfahani and Kuhn [**[82]**](../reference/bibliography.md#ref82). Volcanic hazard impacts on critical infrastructure are reviewed by Wilson et al. [**[83]**](../reference/bibliography.md#ref83). Sector-differentiated VOLL estimates follow the Brattle Group study [**[84]**](../reference/bibliography.md#ref84). Sobol sensitivity analysis follows Sobol [**[11]**](../reference/bibliography.md#ref11) and Saltelli et al. [**[12]**](../reference/bibliography.md#ref12).
+The CVaR formulation follows Rockafellar and Uryasev [**[71]**](../reference/bibliography.md#ref71). The stochastic programming foundation is detailed in Birge and Louveaux [**[72]**](../reference/bibliography.md#ref72). Resilience metrics follow the framework of Panteli and Mancarella [**[73]**](../reference/bibliography.md#ref73), [**[74]**](../reference/bibliography.md#ref74). Robust optimization theory is covered by Ben-Tal et al. [**[75]**](../reference/bibliography.md#ref75). MILP investment decomposition under uncertainty follows Munoz et al. [**[76]**](../reference/bibliography.md#ref76). Fragility functions are compiled from Nirandjan et al. [**[77]**](../reference/bibliography.md#ref77) and PNNL-33587 [**[78]**](../reference/bibliography.md#ref78). Multi-hazard assessment methodology follows Watson and Etemadi [**[79]**](../reference/bibliography.md#ref79). Synthetic tropical cyclone data is from Bloemendaal et al. [**[80]**](../reference/bibliography.md#ref80). Scenario tree reduction follows Heitsch and Romisch [**[81]**](../reference/bibliography.md#ref81). Distributionally robust optimization via the Wasserstein metric is treated by Esfahani and Kuhn [**[82]**](../reference/bibliography.md#ref82). Volcanic hazard impacts on critical infrastructure are reviewed by Wilson et al. [**[83]**](../reference/bibliography.md#ref83). Sector-differentiated VOLL estimates follow the Brattle Group study [**[84]**](../reference/bibliography.md#ref84). Damage ratios, restoration times and the expected downtime follow the Hazus 6.1 Earthquake Model Technical Manual [**[98]**](../reference/bibliography.md#ref98); transmission lines take the tower repair time of Ouyang and Dueñas-Osorio [**[99]**](../reference/bibliography.md#ref99). Sobol sensitivity analysis follows Sobol [**[11]**](../reference/bibliography.md#ref11) and Saltelli et al. [**[12]**](../reference/bibliography.md#ref12).
 
 **ISO standards compliance:**
 
