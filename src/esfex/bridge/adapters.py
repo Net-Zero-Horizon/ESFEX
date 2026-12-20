@@ -3739,6 +3739,25 @@ class MasterProblemAdapter:
         mp = getattr(cfg, 'master_problem', None) if cfg is not None else None
         return bool(getattr(mp, 'use_uc_in_dispatch', False))
 
+    def investment_constraint_specs(self) -> list[dict]:
+        """The user constraints (``custom_constraints``) that target the
+        investment model, resolved: technology names to 1-based technology
+        indices, year values to year indices."""
+        tech_idx = {k: i for i, k in
+                    enumerate(self.system_config.technologies.keys(), 1)}
+        year_idx = {y: i for i, y in enumerate(self.years, 1)}
+        return resolve_investment_constraints(
+            getattr(self.system_config, "custom_constraints", None),
+            tech_idx, year_idx,
+        )
+
+    def investment_custom_constraints(self) -> Any:
+        """``investment_constraint_specs`` as the Julia value
+        ``create_master_problem`` takes (``nothing`` without any)."""
+        specs = self.investment_constraint_specs()
+        jl = get_julia()
+        return _custom_constraints_to_julia(specs, jl) if specs else jl.seval("nothing")
+
     def build_model(self, use_representative_days: bool = True):
         """
         Build the master problem model.
@@ -3753,16 +3772,8 @@ class MasterProblemAdapter:
         self._use_rep_days = use_representative_days
         self._jl_input = self._with_npv_retirements(self._create_input())
 
-        # Resolve declarative user constraints targeting the investment model
-        # (technology names → 1-based tech indices, year values → year indices).
         jl = get_julia()
-        tech_idx = {k: i for i, k in
-                    enumerate(self.system_config.technologies.keys(), 1)}
-        year_idx = {y: i for i, y in enumerate(self.years, 1)}
-        inv_specs = resolve_investment_constraints(
-            getattr(self.system_config, "custom_constraints", None),
-            tech_idx, year_idx,
-        )
+        inv_specs = self.investment_constraint_specs()
 
         if self.solver_method == "benders":
             # The Benders master has neither TSAM periods, user constraints
@@ -4915,6 +4926,7 @@ class MGAAdapter:
             slack_fraction=self.config.slack_fraction,
             use_representative_days=use_representative_days,
             investment_threshold=self.config.investment_threshold,
+            custom_constraints=self.master.investment_custom_constraints(),
         )
 
     def _run_spores(self, jl_input: Any, use_representative_days: bool) -> Any:
@@ -4964,6 +4976,7 @@ class MGAAdapter:
             slack_fraction=self.config.slack_fraction,
             use_representative_days=use_representative_days,
             investment_threshold=self.config.investment_threshold,
+            custom_constraints=self.master.investment_custom_constraints(),
         )
 
     def _convert_mga_result(self) -> Dict[str, Any]:

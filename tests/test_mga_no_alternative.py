@@ -84,3 +84,35 @@ def test_some_alternatives_are_enough(tmp_path, monkeypatch):
     orch = _orchestrator(tmp_path)
     orch.run(years=1, master_only=True)
     assert _mga_attrs(tmp_path) == (2, 2, ["alternative 2 of 2: OTHER_ERROR"])
+
+
+@pytest.mark.julia
+@pytest.mark.parametrize("cap", [None, 0.0])
+def test_alternatives_keep_the_user_investment_constraints(tmp_path, cap):
+    """MGA built its master without the user's investment constraints, so
+    its cost-optimal plan and alternatives ignored them."""
+    from esfex.config.schema import ConstraintTerm, CustomConstraintConfig
+
+    system = _system("Island", tmp_path)
+    if cap is not None:
+        system = system.model_copy(update={"custom_constraints": [
+            CustomConstraintConfig(
+                name="no_gas", target="investment", sense="<=", rhs=cap,
+                terms=[ConstraintTerm(variable="tech_investment",
+                                      index=["all", "gas_new", "all"])])]})
+    cfg = _make_esfex_config(
+        system, simulation_mode="development",
+        temporal=TemporalConfig(resolution_hours=24, rolling_horizon_hours=720,
+                                overlap_hours=0),
+        master_problem=MasterProblemConfig(
+            planning_mode="perfect_foresight",
+            mga=MGAConfig(enabled=True, num_alternatives=1, slack_fraction=0.05)))
+    Orchestrator(cfg, output_dir=tmp_path / "out").run(years=1, master_only=True)
+    (path,) = (tmp_path / "out").glob("*.h5")
+    with h5py.File(path, "r") as f:
+        gas = [float(f[f"mga/alternative_{k}/tech_investment"][:].sum())
+               for k in range(int(f["mga"].attrs["num_alternatives"]))]
+    if cap is None:
+        assert gas[0] > 1.0  # the case builds gas when nothing forbids it
+    else:
+        assert max(gas) <= 1e-6
