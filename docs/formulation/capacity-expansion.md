@@ -1339,6 +1339,8 @@ run_mga_spores(input)
         +-- extract_master_solution(...)  # Alternative k
 ```
 
+**Alternatives the solver does not solve.** An alternative whose solve does not end optimal is left out with a warning. The MGA loop stops there, since each alternative builds on the ones before it; a SPORES sweep goes on with its next objective. The results record how many alternatives were asked for and which were not solved (`/mga/@requested_alternatives`, `/mga/@failures`). A run that asked for alternatives and got none is aborted after writing the cost-optimal plan: `esfex run` reports which alternative failed, with the status of its solve, and exits with a non-zero code.
+
 ### 15.8 Configuration
 
 

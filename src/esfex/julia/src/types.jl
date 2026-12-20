@@ -3500,6 +3500,8 @@ Contains multiple near-optimal alternatives with diverse investment patterns.
 - `optimal_cost::Float64`: Cost-optimal objective value C*
 - `alternative_costs::Vector{Float64}`: Actual cost of each alternative
 - `diversity_objectives::Vector{Float64}`: Diversity objective for alternatives 2..K
+- `failures::Vector{String}`: One line per alternative asked for that the solver
+  did not solve (which one, and the status of its solve); empty when all are there
 """
 struct MGAResult
     alternatives::Vector{MasterProblemResult}
@@ -3516,7 +3518,16 @@ struct MGAResult
     # ``diversity_objectives``; empty for back-compat with old result
     # files that predate the SPORES roadmap.
     objective_labels::Vector{String}
+    failures::Vector{String}
 end
+
+# Without failures
+MGAResult(alternatives::Vector{MasterProblemResult}, num_alternatives::Int,
+          slack_fraction::Float64, optimal_cost::Float64,
+          alternative_costs::Vector{Float64}, diversity_objectives::Vector{Float64},
+          objective_labels::Vector{String}) =
+    MGAResult(alternatives, num_alternatives, slack_fraction, optimal_cost,
+              alternative_costs, diversity_objectives, objective_labels, String[])
 
 # Convenience constructor for back-compat with sites that don't pass
 # labels (e.g., old test fixtures): defaults the labels to all

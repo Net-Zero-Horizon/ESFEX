@@ -178,6 +178,12 @@ objective's own units.
 alternative_objective_value(model::Model) =
     objective_value(model) / get(model.ext, :alternative_objective_scale, 1.0)
 
+# The status of a solve that gave no alternative, with the solver's own word
+function unsolved_status(model::Model)
+    detail = try raw_status(model) catch; "" end
+    return string(termination_status(model)) * (isempty(detail) ? "" : " ($(detail))")
+end
+
 """
     set_spores_objective!(model, vars, input, frequency_scores)
 
@@ -353,6 +359,7 @@ function run_mga_spores(
     alternatives = MasterProblemResult[optimal_solution]
     alternative_costs = Float64[optimal_cost]
     diversity_objectives = Float64[]
+    failures = String[]
 
     # =====================================================================
     # STEP 1: Add near-optimal constraint
@@ -385,6 +392,9 @@ function run_mga_spores(
         if status != MOI.OPTIMAL && status != MOI.LOCALLY_SOLVED
             @warn "MGA/SPORES: Alternative $(k) solve failed: $(status). " *
                   "Stopping with $(length(alternatives)) alternatives."
+            # Each alternative builds on the ones before it: none follows
+            push!(failures, "alternative $(k) of $(num_alternatives): " *
+                            unsolved_status(model))
             break
         end
 
@@ -415,6 +425,7 @@ function run_mga_spores(
         alternative_costs,
         diversity_objectives,
         fill("hsj_diversity", length(diversity_objectives)),
+        failures,
     )
 end
 
@@ -810,6 +821,7 @@ function run_spores(
     alternative_costs = Float64[optimal_cost]
     objective_values = Float64[]
     objective_labels = String[]
+    failures = String[]
 
     max_cost = optimal_cost * (1.0 + slack_fraction)
     @constraint(model, spores_near_optimal, total_cost_expr <= max_cost)
@@ -839,6 +851,7 @@ function run_spores(
         status = termination_status(model)
         if status != MOI.OPTIMAL && status != MOI.LOCALLY_SOLVED
             @warn "SPORES: Objective :$(obj_sym) solve failed: $(status). Skipping."
+            push!(failures, "$(obj_sym): " * unsolved_status(model))
             continue
         end
 
@@ -866,5 +879,6 @@ function run_spores(
         alternative_costs,
         objective_values,
         objective_labels,
+        failures,
     )
 end

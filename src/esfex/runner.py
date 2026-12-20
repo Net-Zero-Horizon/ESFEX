@@ -2832,15 +2832,20 @@ class Orchestrator:
                 # since the dispatch serves it through ev_charging.)
                 master_total = total_demand + ev_demand if ev_optimization_enabled else total_demand
 
-                master_result = self._solve_master_problem(
-                    years_range=years_range,
-                    # First year as reference for demand growth calculation
-                    demand=self._extract_year_demand(master_total, 0, hours_per_year),
-                    hours=hours_per_year,
-                    num_nodes=num_nodes,
-                    ev_demand=ev_demand,
-                    total_demand=master_total,
-                )
+                try:
+                    master_result = self._solve_master_problem(
+                        years_range=years_range,
+                        # First year as reference for demand growth calculation
+                        demand=self._extract_year_demand(master_total, 0, hours_per_year),
+                        hours=hours_per_year,
+                        num_nodes=num_nodes,
+                        ev_demand=ev_demand,
+                        total_demand=master_total,
+                    )
+                except RunAbortedError:
+                    # e.g. MGA found none of the alternatives asked for
+                    self._pm.teardown_all()
+                    raise
                 # With EVs it is an array of its own, which the dispatch
                 # does not read
                 del master_total
@@ -5826,6 +5831,17 @@ class Orchestrator:
                 # Export all alternatives to main results HDF5
                 self._export_mga_to_hdf5(mga_result, years_range, self._hdf5_path)
 
+                # Asked for alternatives and got none: the run has not done
+                # what it was asked. The cost-optimal plan is in the results.
+                requested = mga_result['requested_alternatives']
+                if requested > 0 and mga_result['num_alternatives'] <= 1:
+                    raise RunAbortedError(
+                        f"{mga_result['method'].upper()}: none of the {requested} alternatives "
+                        f"asked for was solved ("
+                        + "; ".join(mga_result['failures'] or ["no solve reported"])
+                        + f"). The cost-optimal plan is in {self._hdf5_path} (mga group)."
+                    )
+
                 # Use cost-optimal (alternative 0) for operational dispatch
                 result = mga_result['alternatives'][0]
             else:
@@ -5941,6 +5957,9 @@ class Orchestrator:
 
             return investments_by_year, retirements_by_year, cumulative_capacities_by_year, re_targets_by_year
 
+        except RunAbortedError:
+            # It says why the run stops (e.g. no MGA alternative was solved)
+            raise
         except Exception as e:
             import traceback
             tb = traceback.format_exc()
@@ -5988,6 +6007,10 @@ class Orchestrator:
 
             # Metadata
             mga.attrs["num_alternatives"] = num_alts
+            # Asked for (without the cost-optimal plan) and not solved
+            mga.attrs["requested_alternatives"] = int(
+                mga_result.get('requested_alternatives', max(num_alts - 1, 0)))
+            mga.attrs["failures"] = [str(x) for x in mga_result.get('failures', [])]
             mga.attrs["slack_fraction"] = mga_result['slack_fraction']
             mga.attrs["optimal_cost"] = mga_result['optimal_cost']
             mga.attrs["export_timestamp"] = datetime.now().isoformat()

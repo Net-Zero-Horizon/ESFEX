@@ -877,7 +877,9 @@ When near-optimal alternative generation is enabled (`master_problem.mga.enabled
 └── mga/
     ├── @method = "mga" | "spores"
     ├── @objectives = [...]            # Distinct objectives in display order
-    ├── @num_alternatives
+    ├── @num_alternatives              # Found, with the cost-optimal plan
+    ├── @requested_alternatives        # Asked for, without the cost-optimal plan
+    ├── @failures = [...]              # One line per alternative the solver did not solve
     ├── @slack_fraction
     ├── @optimal_cost
     ├── @export_timestamp
