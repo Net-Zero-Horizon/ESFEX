@@ -1427,11 +1427,13 @@ class ClimateScenarioConfig(BaseModel):
 
 
 class HazardScenarioConfig(BaseModel):
-    """Discrete disaster scenario for stochastic optimisation.
+    """Discrete disaster scenario of the Risk & Resilience Workbench.
 
     Each scenario describes a single event (e.g. a 500-year tsunami at
     a specific location) together with the damage it inflicts on system
-    components and the time required to restore service.
+    components and the time required to restore service. ``probability``
+    is the event's annual probability; events of different hazards are
+    independent, so the probabilities of a list need not add up to 1.
     """
 
     name: str
@@ -1446,9 +1448,12 @@ class HazardScenarioConfig(BaseModel):
         default_factory=dict,
         description="gen_key or bat_key → fraction of capacity lost (0-1)",
     )
-    recovery_hours: int = Field(
-        default=8760, ge=0,
-        description="Hours to fully restore damaged capacity",
+    recovery_hours: float = Field(
+        default=1560.0, ge=0,
+        description="Hours the damaged capacity stays out of service: the "
+        "damaged elements' expected downtime (RISK-17c). Default 1560 h = "
+        "65 days, the restoration of a generation facility after complete "
+        "damage (Hazus 6.1 Table 8-27)",
     )
     intensity_measure: float = Field(
         default=0.0,
@@ -1464,6 +1469,40 @@ class VOLLConfig(BaseModel):
     commercial: float = Field(default=25_000.0, ge=0, description="$/MWh")
     industrial: float = Field(default=15_000.0, ge=0, description="$/MWh")
     critical: float = Field(default=100_000.0, ge=0, description="$/MWh")
+
+
+DAMAGE_STATES: tuple[str, ...] = ("slight", "moderate", "extensive", "complete")
+
+# Mean days to bring an element back into service after each damage state
+# (RISK-17b). Hazus 6.1 Earthquake Model Technical Manual (FEMA 2024),
+# Table 8-27: the means of "Electric Substations" for substations and
+# transformers, and of "Generation Facilities" for every generating, storage
+# or conversion component, the default of a type the table does not list.
+SUBSTATION_RESTORATION_DAYS: dict[str, float] = {
+    "slight": 1.0, "moderate": 3.0, "extensive": 7.0, "complete": 30.0,
+}
+GENERATION_RESTORATION_DAYS: dict[str, float] = {
+    "slight": 0.5, "moderate": 3.6, "extensive": 22.0, "complete": 65.0,
+}
+# A transmission line takes the repair of a failed transmission support
+# structure, N(72 h, 36 h) in Ouyang & Dueñas-Osorio (2014), Struct. Saf.
+# 48:15-24. The tower is either failed or not, so every damage state of a
+# line takes it.
+TRANSMISSION_LINE_RESTORATION_DAYS: dict[str, float] = {
+    state: 3.0 for state in DAMAGE_STATES
+}
+DEFAULT_RESTORATION_DAYS: dict[str, dict[str, float]] = {
+    "substation": SUBSTATION_RESTORATION_DAYS,
+    "transformer": SUBSTATION_RESTORATION_DAYS,
+    "transmission_line": TRANSMISSION_LINE_RESTORATION_DAYS,
+    **{
+        component: GENERATION_RESTORATION_DAYS
+        for component in (
+            "solar_pv", "wind_turbine", "battery", "diesel_gen",
+            "gas_turbine", "hydroelectric", "biomass", "otec", "electrolyzer",
+        )
+    },
+}
 
 
 class RiskConfig(BaseModel):
@@ -1503,6 +1542,37 @@ class RiskConfig(BaseModel):
         default="independent",
         description="Method for combining multi-hazard failure probabilities",
     )
+
+    # ── Restoration after damage ───────────────────────────────────────
+    restoration_days: dict[str, dict[str, float]] = Field(
+        default_factory=lambda: {
+            component: dict(days)
+            for component, days in DEFAULT_RESTORATION_DAYS.items()
+        },
+        description="Component type → damage state → mean days out of "
+        "service (RISK-17b). Entries replace the built-in values of that "
+        "component and state; a type not listed takes the row of "
+        "generation facilities (Hazus 6.1 Table 8-27).",
+    )
+
+    @field_validator("restoration_days")
+    @classmethod
+    def _check_restoration_days(
+        cls, value: dict[str, dict[str, float]],
+    ) -> dict[str, dict[str, float]]:
+        for component, days in value.items():
+            for state, d in days.items():
+                if state not in DAMAGE_STATES:
+                    raise ValueError(
+                        f"restoration_days[{component!r}]: unknown damage "
+                        f"state {state!r}, expected one of {DAMAGE_STATES}"
+                    )
+                if d < 0:
+                    raise ValueError(
+                        f"restoration_days[{component!r}][{state!r}] must "
+                        f"be >= 0, got {d}"
+                    )
+        return value
 
     # ── Value of Lost Load ─────────────────────────────────────────────
     voll: VOLLConfig = Field(default_factory=VOLLConfig)

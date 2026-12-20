@@ -20,6 +20,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING
 
+import numpy as np
 from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtWidgets import (
     QDialog,
@@ -70,6 +71,13 @@ class RiskWorkbenchState(QObject):
 
         # Layer 1: Hazard intensity maps from fetchers
         self.hazard_maps: list = []  # list[HazardIntensityMap]
+        # Hazard sources: the user's rasters ({return period: path}), the
+        # acceptance of the GEM map's licence, the climate of the flood maps
+        self.pga_rasters: dict[int, str] = {}
+        self.ash_rasters: dict[int, str] = {}
+        self.gem_licence_accepted: bool = False
+        self.hazard_ssp: str = ""   # "": historical baseline
+        self.hazard_year: int = 2050
 
         # Layer 2: Fragility library (editable)
         from esfex.models.hazard_assessment import FragilityLibrary
@@ -87,6 +95,9 @@ class RiskWorkbenchState(QObject):
         self.risk_measure: str = "expected"
         self.cvar_alpha: float = 0.95
         self.cvar_lambda: float = 0.5
+        # ``risk.restoration_days`` (component → damage state → days);
+        # empty keeps the built-in table
+        self.restoration_days: dict[str, dict[str, float]] = {}
 
         # System info extracted from all_states (real equipment data)
         self.node_components: dict[int, list[str]] = {}
@@ -94,8 +105,17 @@ class RiskWorkbenchState(QObject):
         self.generator_map: dict[str, tuple[int, str]] = {}
         self.battery_map: dict[str, tuple[int, str]] = {}
         self.total_capacity_mw: float = 0.0
+        # Rated MW of each generator and battery of generator_map /
+        # battery_map (nameplate, variable renewables included)
+        self.element_capacity_mw: dict[str, float] = {}
+        # Hourly demand of the first year of the nodes' demand files (rows
+        # 0-8759), summed over the nodes, MW; and its total, MWh
+        self.hourly_demand_mw = None  # np.ndarray (8760,) or None
         self.total_demand_mwh: float = 0.0
-        self.n_generator_types: int = 0
+        # Every system node's centroid as a query location: global node →
+        # coord index; system → [(local node index, global node)]
+        self.system_node_coord: dict[int, int] = {}
+        self.system_nodes: dict[str, list[tuple[int, int]]] = {}
 
         # ISO compliance extensions
         self.risk_evaluations: list = []        # list[RiskEvaluation]
@@ -117,6 +137,47 @@ _FUEL_TO_COMPONENT: dict[str, str] = {
     "Coal": "coal_plant", "Oil": "diesel_gen",
     "LNG": "gas_turbine", "Hydrogen": "gas_turbine",
 }
+
+HOURS_PER_YEAR = 8760
+
+
+def component_type_of_fuel(fuel: str) -> str:
+    """Fragility component type of a generating unit or technology by fuel."""
+    return _FUEL_TO_COMPONENT.get(fuel, "diesel_gen")
+
+
+def technology_component_type(technology) -> str:
+    """Fragility component type of a candidate technology of the optimizer.
+
+    A battery technology (``BatteryTechnologyConfig``, it has
+    ``invest_cost_energy``) is a battery; a generation technology takes the
+    type of its fuel, the rule of the existing generators.
+    """
+    if hasattr(technology, "invest_cost_energy"):
+        return "battery"
+    return component_type_of_fuel(getattr(technology, "fuel", ""))
+
+
+def _first_year_demand(nodes) -> np.ndarray | None:
+    """Hourly demand of the first year of the nodes' demand files, summed.
+
+    The runner stacks the years of a demand file in rows
+    ``[y·8760, (y+1)·8760)``, so the first year is rows 0-8759 (a one-year
+    file is that year). ``None`` when no node has demand data.
+    """
+    from esfex.visualization.data.validation import _load_demand_for_nodes
+
+    _load_demand_for_nodes(list(nodes))
+    total = np.zeros(HOURS_PER_YEAR)
+    found = False
+    for node in nodes:
+        data = getattr(getattr(node, "demand", None), "data", None)
+        if not data:
+            continue
+        year = np.asarray(data[:HOURS_PER_YEAR], dtype=float)
+        total[:len(year)] += np.nan_to_num(year)
+        found = True
+    return total if found else None
 
 
 # Translation keys of the step names
@@ -144,7 +205,11 @@ class RiskWorkbench(QDialog):
         model: GuiModel | None = None,
         all_states: dict | None = None,
         parent=None,
+        config_provider=None,
     ):
+        """``config_provider()`` returns the project's loaded configuration
+        (``ESFEXConfig``), whose technologies Apply gives their risk
+        coefficients; ``None`` or a provider returning ``None`` leaves them."""
         super().__init__(parent)
         self.setWindowTitle(tr("risk_wizard.title"))
         self.setMinimumSize(1000, 700)
@@ -160,6 +225,7 @@ class RiskWorkbench(QDialog):
         self._map_widget = map_widget
         self._model = model
         self._all_states = all_states if all_states is not None else {}
+        self._config_provider = config_provider
 
         # Shared state
         self._state = RiskWorkbenchState(self)
@@ -181,6 +247,8 @@ class RiskWorkbench(QDialog):
         s.cvar_alpha = gs.risk_cvar_alpha
         s.cvar_lambda = gs.risk_cvar_lambda
         s.combination_method = gs.risk_combination_method
+        s.restoration_days = copy.deepcopy(
+            dict(getattr(gs, "risk_restoration_days", None) or {}))
         s.climate_scenarios = copy.deepcopy(list(gs.risk_climate_scenarios or []))
         s.hazard_scenarios = copy.deepcopy(list(gs.risk_hazard_scenarios or []))
 
@@ -207,8 +275,11 @@ class RiskWorkbench(QDialog):
         generator_map: dict[str, tuple[int, str]] = {}
         battery_map: dict[str, tuple[int, str]] = {}
         total_cap = 0.0
-        total_demand = 0.0
-        fuel_types: set[str] = set()
+        element_capacity: dict[str, float] = {}
+        hourly_demand = np.zeros(HOURS_PER_YEAR)
+        has_demand = False
+        system_node_coord: dict[int, int] = {}
+        system_nodes: dict[str, list[tuple[int, int]]] = {}
         sys_node_names: dict[int, str] = {}
         sys_node_centroids: dict[int, tuple[float, float]] = {}
 
@@ -226,10 +297,16 @@ class RiskWorkbench(QDialog):
             node_centroids: dict[int, tuple[float, float]] = {}
             local_to_global: dict[int, int] = {}
 
+            first_year = _first_year_demand(sys_state.nodes)
+            if first_year is not None:
+                hourly_demand += first_year
+                has_demand = True
+
             for node in sys_state.nodes:
                 li = getattr(node, "index", 0)
                 gi = li + global_offset
                 local_to_global[li] = gi
+                system_nodes.setdefault(sys_name, []).append((li, gi))
                 lat = getattr(node, "centroid_lat", 0.0)
                 lng = getattr(node, "centroid_lng", 0.0)
                 if (lat, lng) != (0.0, 0.0):
@@ -237,10 +314,6 @@ class RiskWorkbench(QDialog):
                     sys_node_centroids[gi] = (lat, lng)
                 name = getattr(node, "name", "")
                 sys_node_names[gi] = name or f"{sys_name} N{li}"
-
-                demand_obj = getattr(node, "demand", None)
-                if demand_obj:
-                    total_demand += getattr(demand_obj, "total_mwh", 0.0) or 0.0
 
             # ── Bus → global node mapping ──
             bus_to_global: dict[str, int] = {}
@@ -274,11 +347,10 @@ class RiskWorkbench(QDialog):
                 ci = _get_coord_idx(lat, lon)
                 coord_to_sys_node.setdefault(ci, gn)
 
-                fuel = getattr(gen, "fuel", "")
-                comp_type = _FUEL_TO_COMPONENT.get(fuel, "diesel_gen")
-                fuel_types.add(fuel)
+                comp_type = component_type_of_fuel(getattr(gen, "fuel", ""))
                 rated = getattr(gen, "rated_power", 0.0) or 0.0
                 total_cap += rated
+                element_capacity[inst_id] = rated
 
                 node_components.setdefault(ci, [])
                 if comp_type not in node_components[ci]:
@@ -305,6 +377,7 @@ class RiskWorkbench(QDialog):
 
                 rated = getattr(bat, "rated_power", 0.0) or 0.0
                 total_cap += rated
+                element_capacity[inst_id] = rated
 
                 node_components.setdefault(ci, [])
                 if "battery" not in node_components[ci]:
@@ -332,6 +405,14 @@ class RiskWorkbench(QDialog):
                         if "transmission_line" not in node_components[ci]:
                             node_components[ci].append("transmission_line")
 
+            # ── Every node's centroid: where a candidate technology is
+            # built, so its risk coefficient is taken there ──
+            for li, c in node_centroids.items():
+                gi = local_to_global[li]
+                ci = _get_coord_idx(*c)
+                coord_to_sys_node.setdefault(ci, gi)
+                system_node_coord[gi] = ci
+
             global_offset += len(sys_state.nodes)
 
         # Ensure substation at every location with equipment
@@ -346,8 +427,12 @@ class RiskWorkbench(QDialog):
         self._state.generator_map = generator_map
         self._state.battery_map = battery_map
         self._state.total_capacity_mw = total_cap
-        self._state.total_demand_mwh = total_demand
-        self._state.n_generator_types = len(fuel_types - {""})
+        self._state.element_capacity_mw = element_capacity
+        self._state.hourly_demand_mw = hourly_demand if has_demand else None
+        self._state.total_demand_mwh = (
+            float(hourly_demand.sum()) if has_demand else 0.0)
+        self._state.system_node_coord = system_node_coord
+        self._state.system_nodes = system_nodes
         self._state.coord_to_system_node = coord_to_sys_node
         self._state.system_node_names = sys_node_names
 
@@ -463,7 +548,8 @@ class RiskWorkbench(QDialog):
         for panel in panels:
             panel.set_state(self._state)
 
-        results.set_context(self._map_widget, self._model, self._all_states)
+        results.set_context(self._map_widget, self._model, self._all_states,
+                            self._config_provider)
 
         return panels
 

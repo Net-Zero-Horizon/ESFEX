@@ -193,7 +193,7 @@ This section provides the full bibliography for the ESFEX documentation. Referen
 
 <a id="ref72"></a>**[72]** Birge JR, Louveaux F. *Introduction to Stochastic Programming*. 2nd ed. New York: Springer; 2011. [doi:10.1007/978-1-4614-0237-4](https://doi.org/10.1007/978-1-4614-0237-4)
 
-<a id="ref73"></a>**[73]** Panteli M, Mancarella P. Metrics and quantification of operational and infrastructure resilience in power systems. *IEEE Transactions on Power Systems* 2017;32(6):4732–4742. [doi:10.1109/TPWRS.2017.2664141](https://doi.org/10.1109/TPWRS.2017.2664141)
+<a id="ref73"></a>**[73]** Panteli M, Mancarella P, Trakas DN, Kyriakides E, Hatziargyriou ND. Metrics and quantification of operational and infrastructure resilience in power systems. *IEEE Transactions on Power Systems* 2017;32(6):4732–4742. [doi:10.1109/TPWRS.2017.2664141](https://doi.org/10.1109/TPWRS.2017.2664141)
 
 <a id="ref74"></a>**[74]** Panteli M, Mancarella P. The grid: Stronger, bigger, smarter? Presenting a conceptual framework of power system resilience. *IEEE Power and Energy Magazine* 2015;13(3):58–66. [doi:10.1109/MPE.2015.2397334](https://doi.org/10.1109/MPE.2015.2397334)
 
@@ -216,6 +216,32 @@ This section provides the full bibliography for the ESFEX documentation. Referen
 <a id="ref83"></a>**[83]** Wilson T, Stewart C, Sword-Daniels V, Leonard G, Johnston DM, Cole JW, Wardman J, Wilson G, Barnard S. Volcanic ash impacts to critical infrastructure: A review. *Journal of Volcanology and Geothermal Research* 2014;286:148–182. [doi:10.1016/j.jvolgeores.2014.08.030](https://doi.org/10.1016/j.jvolgeores.2014.08.030)
 
 <a id="ref84"></a>**[84]** Brattle Group. Value of Lost Load Study for the ERCOT Region. Prepared for the Public Utility Commission of Texas; 2024. Available: [brattle.com](https://www.brattle.com/wp-content/uploads/2024/09/Value-of-Lost-Load-Study-for-the-ERCOT-Region.pdf)
+
+<a id="ref98"></a>**[98]** FEMA. Hazus Earthquake Model Technical Manual, Hazus 6.1. Washington, DC: Federal Emergency Management Agency; 2024. Available: [fema.gov](https://www.fema.gov/flood-maps/products-tools/hazus/user-technical-manuals)
+
+<a id="ref99"></a>**[99]** Ouyang M, Dueñas-Osorio L. Multi-dimensional hurricane resilience assessment of electric power systems. *Structural Safety* 2014;48:15–24. [doi:10.1016/j.strusafe.2014.01.001](https://doi.org/10.1016/j.strusafe.2014.01.001)
+
+<a id="ref100"></a>**[100]** Johnson K, Villani M, Bayliss K, Brooks C, Chandrasekhar S, Chartier T, Chen Y, Garcia-Pelaez J, Gee R, Styron R, Rood A, Simionato M, Pagani M. Global Seismic Hazard Map, version 2023.1. GEM Foundation; 2023. CC BY-NC-SA 4.0. [doi:10.5281/zenodo.8409647](https://doi.org/10.5281/zenodo.8409647)
+
+<a id="ref101"></a>**[101]** Bloemendaal N, de Moel H, Muis S, Haigh ID, Aerts JCJH. Estimation of global tropical cyclone wind speed probabilities using the STORM dataset. *Scientific Data* 2020;7:377. [doi:10.1038/s41597-020-00720-x](https://doi.org/10.1038/s41597-020-00720-x). Data as global GeoTIFFs (Russell T, 2022): [doi:10.5281/zenodo.7438145](https://doi.org/10.5281/zenodo.7438145)
+
+<a id="ref102"></a>**[102]** Harper BA, Kepert JD, Ginger JD. Guidelines for converting between various wind averaging periods in tropical cyclone conditions. WMO/TD-No. 1555. Geneva: World Meteorological Organization; 2010. Available: [library.wmo.int](https://library.wmo.int/idurl/4/48652)
+
+<a id="ref103"></a>**[103]** Ward PJ, Winsemius HC, Kuzma S, Bierkens MFP, Bouwman A, de Moel H, et al. Aqueduct Floods Methodology. Technical Note. Washington, DC: World Resources Institute; 2020. Available: [wri.org](https://www.wri.org/publication/aqueduct-floods-methodology). Hazard maps v2: [aqueduct.wridata.org](https://aqueduct.wridata.org/AqueductFloods20/index.html)
+
+<a id="ref104"></a>**[104]** Davies G, Griffin J, Løvholt F, Glimsdal S, Harbitz C, Thio HK, Lorito S, Basili R, Selva J, Geist E, Baptista MA. A global probabilistic tsunami hazard assessment from earthquake sources. *Geological Society, London, Special Publications* 2017;456:219–244. [doi:10.1144/SP456.5](https://doi.org/10.1144/SP456.5). Data: [doi:10.5281/zenodo.16964551](https://doi.org/10.5281/zenodo.16964551)
+
+<a id="ref105"></a>**[105]** Fraser S, et al. ThinkHazard! Methodology Report, version 2.0. Washington, DC: Global Facility for Disaster Reduction and Recovery (GFDRR); 2017. Available: [gfdrr.github.io](https://gfdrr.github.io/thinkhazardmethods/download/thinkhazard-methodology-report_v2_0.pdf)
+
+<a id="ref106"></a>**[106]** CEN. EN 1998-1:2004. Eurocode 8: Design of structures for earthquake resistance — Part 1: General rules, seismic actions and rules for buildings. Brussels: European Committee for Standardization; 2004.
+
+<a id="ref107"></a>**[107]** Aznar-Siguan G, Bresch DN. CLIMADA v1: a global weather and climate risk assessment platform. *Geoscientific Model Development* 2019;12(7):3085–3097. [doi:10.5194/gmd-12-3085-2019](https://doi.org/10.5194/gmd-12-3085-2019)
+
+<a id="ref108"></a>**[108]** Natural Earth. 1:10m Physical Vectors: Coastline, version 5.1.2. Public domain. Available: [naturalearthdata.com](https://www.naturalearthdata.com/downloads/10m-physical-vectors/10m-coastline/)
+
+<a id="ref109"></a>**[109]** Billinton R, Allan RN. *Reliability Evaluation of Power Systems*. 2nd ed. New York: Plenum Press; 1996. [doi:10.1007/978-1-4899-1860-4](https://doi.org/10.1007/978-1-4899-1860-4)
+
+<a id="ref110"></a>**[110]** Bennett JA, Trevisan CN, DeCarolis JF, Ortiz-García C, Pérez-Lugo M, Etienne BT, Clarens AF. Extending energy system modelling to include extreme weather risks and application to hurricane events in Puerto Rico. *Nature Energy* 2021;6(3):240–249. [doi:10.1038/s41560-020-00758-6](https://doi.org/10.1038/s41560-020-00758-6)
 
 ## Weather and River Data
 

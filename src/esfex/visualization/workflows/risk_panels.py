@@ -33,6 +33,7 @@ from PySide6.QtWidgets import (
     QGroupBox,
     QHBoxLayout,
     QHeaderView,
+    QInputDialog,
     QLabel,
     QListWidget,
     QListWidgetItem,
@@ -50,6 +51,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from esfex.models.hazard_assessment import DEFAULT_RETURN_PERIODS
 from esfex.visualization.i18n import tr
 from esfex.visualization.workflows.risk_charts import (
     component_label,
@@ -130,8 +132,68 @@ _IM_UNITS = {
     "sea_level_rise": "m",
 }
 
-# Default return period options
-_RETURN_PERIODS = [50, 100, 250, 475, 500, 1000, 2500]
+# Return periods offered (years), all asked by default
+_RETURN_PERIODS = list(DEFAULT_RETURN_PERIODS)
+
+# Climate of the flood and coastal flooding maps ("": historical baseline)
+_HAZARD_SSPS = ["", "SSP1-2.6", "SSP2-4.5", "SSP3-7.0", "SSP5-8.5"]
+_HAZARD_YEARS = [2030, 2050, 2080]
+
+
+def _fetched_by_default(state) -> list[str]:
+    """Hazards a fetch asks for unless the user picks: volcanic only with
+    the user's ash rasters (without them it is not assessed)."""
+    return [h for h in _HAZARD_TYPES
+            if h != "volcanic" or getattr(state, "ash_rasters", None)]
+
+
+def _fetcher_and_kwargs(state, hazard_type: str):
+    """The fetcher of a hazard and the arguments of its fetch, from the
+    Workbench's choices: the user's rasters, the GEM licence, the climate
+    of the flood maps."""
+    from esfex.models.hazard_assessment import create_fetcher
+
+    if hazard_type == "earthquake" and state.pga_rasters:
+        return (create_fetcher("earthquake", source="user_raster"),
+                {"pga_rasters": dict(state.pga_rasters)})
+    kwargs: dict[str, Any] = {}
+    if hazard_type == "earthquake":
+        kwargs["accept_licence"] = state.gem_licence_accepted
+    elif hazard_type == "volcanic":
+        kwargs["ash_rasters"] = dict(state.ash_rasters)
+    elif hazard_type in ("flood", "sea_level_rise") and state.hazard_ssp:
+        kwargs.update(ssp=state.hazard_ssp, year=state.hazard_year)
+    return create_fetcher(hazard_type, source=""), kwargs
+
+
+def _confirm_gem_licence(parent, state, hazards) -> bool:
+    """Before the first download of the GEM seismic hazard map, show its
+    licence and ask the user to accept it. False when the user declines."""
+    if ("earthquake" not in hazards or state.pga_rasters
+            or state.gem_licence_accepted):
+        return True
+    from esfex.models.hazard_assessment import SeismicFetcher
+
+    if not SeismicFetcher().licence_needed():
+        return True
+    reply = QMessageBox.question(
+        parent, tr("risk_panels.gem_licence_title"),
+        tr("risk_panels.gem_licence_msg"))
+    if reply == QMessageBox.StandardButton.Yes:
+        state.gem_licence_accepted = True
+        return True
+    return False
+
+
+def _guess_return_period(path: str, default: int) -> int:
+    """Return period read from a raster's file name (its last number), or
+    ``default``."""
+    import re
+    from pathlib import Path
+
+    numbers = [int(n) for n in re.findall(r"\d+", Path(path).stem)
+               if 0 < int(n) <= 100000]
+    return numbers[-1] if numbers else default
 
 
 def _warn_hazards_without_data(parent, failed: dict[str, str]) -> None:
@@ -197,6 +259,71 @@ _SWEEP_PARAM_KEYS = {
 }
 
 
+def update_resilience_metrics(state):
+    """Recompute the system metrics of the workbench state (RISK-22-24).
+
+    The hazard scenarios against the hourly demand of the first year and
+    the rated capacity of the elements; stored in
+    ``state.resilience_metrics`` and returned (``None`` on failure).
+    """
+    from esfex.models.hazard_assessment import ResilienceAnalyzer
+
+    demand = state.hourly_demand_mw
+    try:
+        metrics = ResilienceAnalyzer().compute_metrics(
+            state.hazard_scenarios,
+            demand if demand is not None else [],
+            state.element_capacity_mw,
+        )
+    except Exception:
+        logger.warning("Resilience metrics failed", exc_info=True)
+        metrics = None
+    state.resilience_metrics = metrics
+    return metrics
+
+
+def apply_technology_risk_coefficients(state, config, assessment) -> int:
+    """Give each candidate technology of *config* one risk coefficient per node.
+
+    For every system of the workbench state found in ``config.systems``,
+    each technology and battery technology gets ``risk_coefficient`` =
+    ``[ρ_0, …, ρ_{N-1}]`` in node order: ``1 − U`` of its component type
+    (``technology_component_type``) at the node's centroid (RISK-17b),
+    whether or not an element of that type sits there. A node without a
+    centroid or without hazard data keeps 1.0. Returns the number of
+    technologies written.
+    """
+    from esfex.visualization.workflows.risk_wizard import (
+        technology_component_type,
+    )
+
+    def intensities_at(coord_idx):
+        return {
+            hmap.hazard_type: hmap.node_intensities[coord_idx]
+            for hmap in state.hazard_maps
+            if coord_idx is not None and coord_idx in hmap.node_intensities
+        }
+
+    written = 0
+    for sys_name, nodes in (state.system_nodes or {}).items():
+        sys_cfg = (getattr(config, "systems", None) or {}).get(sys_name)
+        if sys_cfg is None or not nodes:
+            continue
+        n_nodes = max(li for li, _ in nodes) + 1
+        at_node = [{} for _ in range(n_nodes)]
+        for li, gi in nodes:
+            at_node[li] = intensities_at(state.system_node_coord.get(gi))
+        for techs in (sys_cfg.technologies or {}, sys_cfg.battery_technologies or {}):
+            for tech in techs.values():
+                component = technology_component_type(tech)
+                tech.risk_coefficient = [
+                    assessment.risk_coefficient_at(ims, component) if ims else 1.0
+                    for ims in at_node
+                ]
+                written += 1
+    return written
+
+
 # =====================================================================
 # Background Workers
 # =====================================================================
@@ -209,11 +336,13 @@ class _HazardFetchWorker(QThread):
     finished = Signal(object)  # HazardIntensityMap or None
     error = Signal(str)
 
-    def __init__(self, fetcher, coordinates, return_periods, parent=None):
+    def __init__(self, fetcher, coordinates, return_periods, kwargs=None,
+                 parent=None):
         super().__init__(parent)
         self._fetcher = fetcher
         self._coordinates = coordinates
         self._return_periods = return_periods
+        self._kwargs = kwargs or {}
 
     def run(self):
         try:
@@ -221,6 +350,7 @@ class _HazardFetchWorker(QThread):
                 self._coordinates,
                 self._return_periods,
                 on_progress=lambda pct, msg: self.progress.emit(pct, msg),
+                **self._kwargs,
             )
             self.finished.emit(result)
         except Exception as e:
@@ -264,12 +394,13 @@ class _ScenarioWorker(QThread):
     error = Signal(str)
 
     def __init__(self, generator, risk_profiles, generator_map,
-                 battery_map, parent=None):
+                 battery_map, capacities=None, parent=None):
         super().__init__(parent)
         self._generator = generator
         self._risk_profiles = risk_profiles
         self._generator_map = generator_map
         self._battery_map = battery_map
+        self._capacities = capacities
 
     def run(self):
         try:
@@ -277,6 +408,7 @@ class _ScenarioWorker(QThread):
                 self._risk_profiles,
                 self._generator_map,
                 self._battery_map,
+                self._capacities,
             )
             self.finished.emit(scenarios)
         except Exception as e:
@@ -437,6 +569,51 @@ class HazardDataPanel(QWidget):
 
     def set_state(self, state: RiskWorkbenchState) -> None:
         self._state = state
+        self._show_rasters()
+
+    def _show_rasters(self) -> None:
+        """Say which return periods the user's rasters hold."""
+        def periods(rasters):
+            return (", ".join(str(rp) for rp in sorted(rasters))
+                    if rasters else tr("risk_panels.rasters_none"))
+        state = self._state
+        self._lbl_rasters.setText(tr(
+            "risk_panels.rasters_summary",
+            pga=periods(state.pga_rasters if state else {}),
+            ash=periods(state.ash_rasters if state else {})))
+
+    def _choose_rasters(self, kind: str, default_rp: int) -> None:
+        """Pick GeoTIFFs, one per return period, for ``kind``
+        (``pga_rasters`` or ``ash_rasters``)."""
+        if not self._state:
+            return
+        paths, _ = QFileDialog.getOpenFileNames(
+            self, tr("risk_panels.choose_rasters_title"), "",
+            tr("risk_panels.geotiff_filter"))
+        if not paths:
+            return
+        rasters: dict[int, str] = {}
+        for path in paths:
+            from pathlib import Path
+            rp, ok = QInputDialog.getInt(
+                self, tr("risk_panels.raster_rp_title"),
+                tr("risk_panels.raster_rp_msg", file=Path(path).name),
+                _guess_return_period(path, default_rp), 1, 100000)
+            if not ok:
+                return
+            rasters[rp] = path
+        setattr(self._state, kind, rasters)
+        if kind == "ash_rasters":
+            self._hazard_checks["volcanic"].setChecked(True)
+        self._show_rasters()
+
+    def _clear_rasters(self) -> None:
+        if not self._state:
+            return
+        self._state.pga_rasters = {}
+        self._state.ash_rasters = {}
+        self._hazard_checks["volcanic"].setChecked(False)
+        self._show_rasters()
 
     def _build_ui(self):
         layout = QVBoxLayout(self)
@@ -455,7 +632,8 @@ class HazardDataPanel(QWidget):
         self._hazard_checks: dict[str, QCheckBox] = {}
         for haz in _HAZARD_TYPES:
             cb = QCheckBox(hazard_label(haz))
-            cb.setChecked(True)  # All hazards enabled by default
+            # volcanic needs the user's ash rasters
+            cb.setChecked(haz != "volcanic")
             self._hazard_checks[haz] = cb
             haz_lay.addWidget(cb)
         sel_row = QHBoxLayout()
@@ -479,10 +657,48 @@ class HazardDataPanel(QWidget):
         self._rp_checks: dict[int, QCheckBox] = {}
         for rp in _RETURN_PERIODS:
             cb = QCheckBox(str(rp))
-            cb.setChecked(rp in (100, 500))
+            cb.setChecked(True)
             self._rp_checks[rp] = cb
             rp_lay.addWidget(cb)
         left_lay.addWidget(grp_rp)
+
+        # Climate of the flood and coastal flooding maps
+        grp_climate = QGroupBox(tr("risk_panels.flood_climate"))
+        climate_lay = QFormLayout(grp_climate)
+        self._combo_hazard_ssp = QComboBox()
+        for ssp in _HAZARD_SSPS:
+            self._combo_hazard_ssp.addItem(
+                ssp or tr("risk_panels.historical_baseline"), ssp)
+        self._combo_hazard_year = QComboBox()
+        for year in _HAZARD_YEARS:
+            self._combo_hazard_year.addItem(str(year), year)
+        self._combo_hazard_year.setCurrentIndex(_HAZARD_YEARS.index(2050))
+        self._combo_hazard_ssp.currentIndexChanged.connect(
+            lambda _i: self._combo_hazard_year.setEnabled(
+                bool(self._combo_hazard_ssp.currentData())))
+        self._combo_hazard_year.setEnabled(False)
+        climate_lay.addRow(tr("risk_panels.climate_scenario"), self._combo_hazard_ssp)
+        climate_lay.addRow(tr("risk_panels.climate_year"), self._combo_hazard_year)
+        left_lay.addWidget(grp_climate)
+
+        # The user's rasters: seismic PGA and volcanic ash, one per period
+        grp_rasters = QGroupBox(tr("risk_panels.user_rasters"))
+        rasters_lay = QVBoxLayout(grp_rasters)
+        rasters_row = QHBoxLayout()
+        btn_pga = QPushButton(tr("risk_panels.pga_rasters"))
+        btn_pga.clicked.connect(lambda: self._choose_rasters("pga_rasters", 475))
+        rasters_row.addWidget(btn_pga)
+        btn_ash = QPushButton(tr("risk_panels.ash_rasters"))
+        btn_ash.clicked.connect(lambda: self._choose_rasters("ash_rasters", 100))
+        rasters_row.addWidget(btn_ash)
+        btn_clear_rasters = QPushButton(tr("risk_panels.clear_rasters"))
+        btn_clear_rasters.clicked.connect(self._clear_rasters)
+        rasters_row.addWidget(btn_clear_rasters)
+        rasters_lay.addLayout(rasters_row)
+        self._lbl_rasters = QLabel("")
+        self._lbl_rasters.setWordWrap(True)
+        rasters_lay.addWidget(self._lbl_rasters)
+        left_lay.addWidget(grp_rasters)
 
         # Fetch button + progress
         self._btn_fetch = QPushButton(tr("risk_panels.fetch_selected"))
@@ -575,11 +791,22 @@ class HazardDataPanel(QWidget):
                                 tr("risk_panels.no_rp_msg"))
             return
 
+        self._state.hazard_ssp = self._combo_hazard_ssp.currentData() or ""
+        self._state.hazard_year = int(self._combo_hazard_year.currentData())
+        self._fetch_failed: dict[str, str] = {}
+        # hazards left out before fetching (the GEM licence declined)
+        self._fetch_skipped: dict[str, str] = {}
+        if not _confirm_gem_licence(self, self._state, selected):
+            selected = [h for h in selected if h != "earthquake"]
+            self._fetch_skipped["earthquake"] = tr("risk_panels.gem_licence_declined")
+            if not selected:
+                _warn_hazards_without_data(self, self._fetch_skipped)
+                return
+
         self._fetch_queue = list(selected)
         self._fetch_rps = return_periods
         self._fetch_total = len(selected)
         self._fetch_done_count = 0
-        self._fetch_failed: dict[str, str] = {}
 
         self._progress.setRange(0, self._fetch_total * 100)
         self._progress.setValue(0)
@@ -601,7 +828,8 @@ class HazardDataPanel(QWidget):
             ))
             self._sync_exceedance_combo()
             self._update_node_comparison()
-            _warn_hazards_without_data(self, self._fetch_failed)
+            _warn_hazards_without_data(self, {
+                **getattr(self, "_fetch_skipped", {}), **self._fetch_failed})
             return
 
         hazard_type = self._fetch_queue.pop(0)
@@ -611,11 +839,9 @@ class HazardDataPanel(QWidget):
             n=self._fetch_done_count + 1, total=self._fetch_total,
         ))
 
-        from esfex.models.hazard_assessment import create_fetcher
-        fetcher = create_fetcher(hazard_type, source="")
-
+        fetcher, kwargs = _fetcher_and_kwargs(self._state, hazard_type)
         self._worker = _HazardFetchWorker(
-            fetcher, self._state.node_coordinates, self._fetch_rps
+            fetcher, self._state.node_coordinates, self._fetch_rps, kwargs,
         )
         self._worker.progress.connect(self._on_batch_progress)
         self._worker.finished.connect(self._on_batch_fetch_done)
@@ -1265,6 +1491,7 @@ class RiskDashboardPanel(QWidget):
 
     def set_state(self, state: RiskWorkbenchState) -> None:
         self._state = state
+        state.scenarios_changed.connect(self._on_scenarios_changed)
         # Show the state's settings (the project's saved risk.* values).
         self._select_data(self._combo_method, state.combination_method)
         self._select_data(self._combo_measure, state.risk_measure)
@@ -1378,7 +1605,7 @@ class RiskDashboardPanel(QWidget):
             RiskHeatmapChart,
             EALBarChart,
             SensitivityTornadoChart,
-            ResiliencePerformanceChart,
+            ScenarioDropChart,
             IMExceedanceChart,
             HazardScreeningChart,
         )
@@ -1409,9 +1636,9 @@ class RiskDashboardPanel(QWidget):
         self._tornado = SensitivityTornadoChart()
         self._chart_tabs.addTab(self._tornado, tr("risk_panels.tab_sensitivity"))
 
-        self._resilience_chart = ResiliencePerformanceChart()
+        self._resilience_chart = ScenarioDropChart()
         self._chart_tabs.addTab(self._resilience_chart,
-                                tr("risk_panels.tab_resilience_curve"))
+                                tr("risk_panels.tab_resilience"))
 
 
         # Node detail text
@@ -1503,7 +1730,12 @@ class RiskDashboardPanel(QWidget):
             h.hazard_type for h in self._state.hazard_maps
             if h.hazard_type != "screening"
         }
-        missing = set(_HAZARD_TYPES) - fetched_types
+        missing = set(_fetched_by_default(self._state)) - fetched_types
+        self._autofetch_failed: dict[str, str] = {}
+        if not _confirm_gem_licence(self, self._state, missing):
+            missing.discard("earthquake")
+            self._autofetch_failed["earthquake"] = tr(
+                "risk_panels.gem_licence_declined")
 
         if missing:
             logger.info(
@@ -1511,8 +1743,7 @@ class RiskDashboardPanel(QWidget):
                 len(missing), ", ".join(sorted(missing)),
             )
             self._autofetch_queue = sorted(missing)
-            self._autofetch_failed: dict[str, str] = {}
-            self._autofetch_rps = [100, 475, 500]
+            self._autofetch_rps = list(_RETURN_PERIODS)
             self._autofetch_done = 0
             self._autofetch_total = len(missing)
             self._progress.setRange(0, self._autofetch_total * 100)
@@ -1522,6 +1753,7 @@ class RiskDashboardPanel(QWidget):
             self._autofetch_next()
             return
 
+        _warn_hazards_without_data(self, self._autofetch_failed)
         self._execute_assessment()
 
     def _autofetch_next(self):
@@ -1534,11 +1766,9 @@ class RiskDashboardPanel(QWidget):
         hazard_type = self._autofetch_queue.pop(0)
         self._autofetch_current = hazard_type
 
-        from esfex.models.hazard_assessment import create_fetcher
-        fetcher = create_fetcher(hazard_type, source="")
-
+        fetcher, kwargs = _fetcher_and_kwargs(self._state, hazard_type)
         self._worker = _HazardFetchWorker(
-            fetcher, self._state.node_coordinates, self._autofetch_rps,
+            fetcher, self._state.node_coordinates, self._autofetch_rps, kwargs,
         )
         self._worker.progress.connect(
             lambda pct, msg: (
@@ -1602,6 +1832,7 @@ class RiskDashboardPanel(QWidget):
             risk_measure=self._state.risk_measure,
             cvar_alpha=self._state.cvar_alpha,
             cvar_lambda=self._state.cvar_lambda,
+            restoration_days=self._state.restoration_days,
         )
         self._assessment = assessment
         self._node_components = node_components
@@ -1654,15 +1885,19 @@ class RiskDashboardPanel(QWidget):
         except Exception:
             logger.debug("Sensitivity sweep failed", exc_info=True)
 
-        # Auto-generate hazard scenarios if none exist (for resilience curve)
+        # Auto-generate hazard scenarios if none exist (for the metrics)
         if not self._state.hazard_scenarios and profiles:
             try:
                 from esfex.models.hazard_assessment import ScenarioGenerator
-                gen = ScenarioGenerator(self._state.fragility_library)
+                gen = ScenarioGenerator(
+                    self._state.fragility_library,
+                    restoration_days=self._state.restoration_days,
+                )
                 auto_scenarios = gen.generate_hazard_scenarios(
                     profiles,
                     self._state.generator_map,
                     self._state.battery_map,
+                    self._state.element_capacity_mw,
                 )
                 self._state.hazard_scenarios = auto_scenarios
                 self._state.scenarios_changed.emit()
@@ -1673,44 +1908,18 @@ class RiskDashboardPanel(QWidget):
             except Exception:
                 logger.debug("Auto scenario generation failed", exc_info=True)
 
-        # Resilience metrics (with real system parameters)
-        try:
-            from esfex.models.hazard_assessment import ResilienceAnalyzer
-            analyzer = ResilienceAnalyzer()
-            metrics = analyzer.compute_metrics(
-                profiles,
-                self._state.hazard_scenarios,
-                total_demand_mwh=self._state.total_demand_mwh or 8760.0,
-                total_capacity_mw=self._state.total_capacity_mw or 100.0,
-                n_generators=self._state.n_generator_types or 6,
-            )
-            self._state.resilience_metrics = metrics
-
-            if metrics.time_steps is not None and metrics.performance_curve is not None:
-                self._resilience_chart.update_chart(
-                    metrics.time_steps, metrics.performance_curve,
-                    metrics.resilience_index,
-                )
-
-            capacities = {
-                "Anticipatory": metrics.anticipatory_capacity,
-                "Absorptive": metrics.absorptive_capacity,
-                "Adaptive": metrics.adaptive_capacity,
-                "Restorative": metrics.restorative_capacity,
-            }
-            logger.info(
-                "Resilience: R=%.3f, LOLP=%.4f, EENS=%.1f MWh, "
-                "capacities=%s",
-                metrics.resilience_index, metrics.lolp, metrics.eens_mwh,
-                capacities,
-            )
-            # Resilience capacities logged but not charted — no standard
-            # prescribes quantitative formulas for these indicators.
-        except Exception:
-            logger.warning("Resilience metrics failed", exc_info=True)
+        # System metrics (LOLE, LOLP, EENS; Λ and E per scenario)
+        self._on_scenarios_changed()
 
         # Update IM exceedance and hazard IM heatmap from fetched data
         self._update_im_charts()
+
+    def _on_scenarios_changed(self):
+        """Recompute LOLE, LOLP, EENS and each scenario's Λ and E."""
+        if not self._state:
+            return
+        metrics = update_resilience_metrics(self._state)
+        self._resilience_chart.update_chart(metrics)
 
     def _on_exceedance_hazard_changed(self, _index: int):
         """Redraw exceedance chart, aggregated to system nodes (max IM per RP)."""
@@ -2235,9 +2444,10 @@ class ScenarioTreePanel(QWidget):
         btn_del.clicked.connect(self._delete_scenario)
         btn_row.addWidget(btn_del)
         btn_row.addStretch()
-        self._lbl_prob_sum = QLabel(tr("risk_panels.hazard_prob_sum", value="0.0000"))
-        self._lbl_prob_sum.setStyleSheet("font-weight: bold;")
-        btn_row.addWidget(self._lbl_prob_sum)
+        self._lbl_no_event = QLabel(tr("risk_panels.no_event_probability", value="1.0000"))
+        self._lbl_no_event.setToolTip(tr("risk_panels.no_event_probability_tip"))
+        self._lbl_no_event.setStyleSheet("font-weight: bold;")
+        btn_row.addWidget(self._lbl_no_event)
         left_lay.addLayout(btn_row)
 
         splitter.addWidget(left)
@@ -2281,14 +2491,17 @@ class ScenarioTreePanel(QWidget):
             battery_map = {}
 
         from esfex.models.hazard_assessment import ScenarioGenerator
-        gen = ScenarioGenerator(self._state.fragility_library)
+        gen = ScenarioGenerator(
+            self._state.fragility_library,
+            restoration_days=self._state.restoration_days,
+        )
 
         self._progress.setVisible(True)
         self._btn_generate.setEnabled(False)
 
         self._worker = _ScenarioWorker(
             gen, self._state.risk_profiles,
-            generator_map, battery_map,
+            generator_map, battery_map, self._state.element_capacity_mw,
         )
         self._worker.finished.connect(self._on_scenarios_done)
         self._worker.error.connect(self._on_scenario_error)
@@ -2311,7 +2524,7 @@ class ScenarioTreePanel(QWidget):
         QMessageBox.critical(self, tr("risk_panels.scenario_error"), msg)
 
     def _reduce_tree(self):
-        """Apply forward reduction to scenario tree."""
+        """Keep the most probable hazard events up to the limit."""
         if not self._state:
             return
         from esfex.models.hazard_assessment import ScenarioGenerator
@@ -2360,42 +2573,64 @@ class ScenarioTreePanel(QWidget):
             dmg = sc.get("damage_fraction", {})
             max_dmg = max(dmg.values()) if dmg else 0.0
             self._scenario_table.setItem(r, 5, QTableWidgetItem(f"{max_dmg:.2%}"))
-            self._scenario_table.setItem(r, 6, QTableWidgetItem(
-                str(sc.get("recovery_hours", ""))))
+            # Editable recovery (hours) of a hazard scenario
+            rec = sc.get("recovery_hours", "")
+            rec_item = QTableWidgetItem(
+                f"{float(rec):.1f}" if isinstance(rec, (int, float)) else "")
+            if stype == "hazard":
+                rec_item.setFlags(rec_item.flags() | Qt.ItemFlag.ItemIsEditable)
+            else:
+                rec_item.setFlags(rec_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+            self._scenario_table.setItem(r, 6, rec_item)
 
         self._scenario_table.blockSignals(False)
         self._all_scenarios = all_scenarios
-        self._update_prob_sum()
+        self._update_no_event()
 
     def _on_prob_edited(self, row, col):
-        """Allow editing probability column."""
-        if col != 2 or not self._state:
+        """Probability (column 2) or recovery hours (column 6) typed in."""
+        if col not in (2, 6) or not self._state:
             return
         if row >= len(self._all_scenarios):
             return
         try:
-            new_prob = float(self._scenario_table.item(row, col).text())
-            stype, sc = self._all_scenarios[row]
-            sc["probability"] = max(0.0, min(1.0, new_prob))
-            self._update_prob_sum()
+            value = float(self._scenario_table.item(row, col).text())
         except (ValueError, AttributeError):
-            pass
+            return
+        stype, sc = self._all_scenarios[row]
+        if col == 2:
+            sc["probability"] = max(0.0, min(1.0, value))
+        elif stype == "hazard":
+            sc["recovery_hours"] = max(0.0, min(8760.0, value))
+        self._update_no_event()
+        self._state.scenarios_changed.emit()
 
-    def _update_prob_sum(self):
+    def _update_no_event(self):
+        """Probability of a year without any event (RISK-24): shown, and
+        given to the baseline entry when the list has one."""
         if not self._state:
             return
-        total = sum(sc.get("probability", 0)
-                    for sc in self._state.hazard_scenarios)
-        from esfex.visualization.theme import current_theme
-        c = current_theme().colors
-        color = c.status_success if abs(total - 1.0) < 0.01 else c.status_error
-        self._lbl_prob_sum.setText(tr("risk_panels.hazard_prob_sum", value=f"{total:.4f}"))
-        self._lbl_prob_sum.setStyleSheet(f"font-weight: bold; color: {color};")
+        from esfex.models.hazard_assessment import (
+            BASELINE_SCENARIO,
+            no_event_probability,
+        )
+        p0 = no_event_probability(self._state.hazard_scenarios)
+        for sc in self._state.hazard_scenarios:
+            if sc.get("name") == BASELINE_SCENARIO:
+                sc["probability"] = round(p0, 6)
+        self._lbl_no_event.setText(
+            tr("risk_panels.no_event_probability", value=f"{p0:.4f}"))
 
     def _add_manual_scenario(self):
-        """Add a manually-defined scenario."""
+        """Add a manually-defined scenario.
+
+        Its recovery is the restoration of a generation facility after
+        complete damage, 65 days (Hazus 6.1 Table 8-27); the user can type
+        other hours in the table.
+        """
         if not self._state:
             return
+        from esfex.models.hazard_assessment import MANUAL_SCENARIO_RECOVERY_HOURS
         n = len(self._state.hazard_scenarios)
         self._state.hazard_scenarios.append({
             "name": f"manual_scenario_{n}",
@@ -2403,7 +2638,7 @@ class ScenarioTreePanel(QWidget):
             "hazard_type": "earthquake",
             "affected_nodes": [],
             "damage_fraction": {},
-            "recovery_hours": 8760,
+            "recovery_hours": MANUAL_SCENARIO_RECOVERY_HOURS,
             "intensity_measure": 0.0,
             "description": "Manually created scenario",
         })
@@ -2454,15 +2689,17 @@ class ExportApplyPanel(QWidget):
         self._map_widget = None
         self._model = None
         self._all_states: dict = {}
+        self._config_provider = None
         self._build_ui()
 
     def set_state(self, state: RiskWorkbenchState) -> None:
         self._state = state
 
-    def set_context(self, map_widget, model, all_states):
+    def set_context(self, map_widget, model, all_states, config_provider=None):
         self._map_widget = map_widget
         self._model = model
         self._all_states = all_states
+        self._config_provider = config_provider
 
     def _build_ui(self):
         layout = QVBoxLayout(self)
@@ -2557,8 +2794,9 @@ class ExportApplyPanel(QWidget):
             lines.append(line(tr("risk_panels.sum_ssp_pathways"), ", ".join(names)))
 
         if s.hazard_scenarios:
-            prob_sum = sum(sc.get("probability", 0) for sc in s.hazard_scenarios)
-            lines.append(line(tr("risk_panels.sum_hazard_prob_sum"), f"{prob_sum:.4f}"))
+            from esfex.models.hazard_assessment import no_event_probability
+            lines.append(line(tr("risk_panels.sum_no_event_probability"),
+                              f"{no_event_probability(s.hazard_scenarios):.4f}"))
 
         # Risk evaluation
         evaluations = getattr(s, "risk_evaluations", [])
@@ -2571,21 +2809,35 @@ class ExportApplyPanel(QWidget):
                 line(tr("risk_panels.sum_intolerable_nodes"), intolerable),
             ])
 
-        # Resilience metrics
-        rm = getattr(s, "resilience_metrics", None)
+        # System metrics (recomputed: the scenarios may have been edited)
+        rm = update_resilience_metrics(s) if s.hazard_scenarios else None
         if rm:
             lines.extend([
                 "",
                 tr("risk_panels.sum_section_resilience"),
-                line(_colon("LOLP"), f"{rm.lolp:.4f}"),
+                tr("risk_panels.sum_demand_year")
+                if s.hourly_demand_mw is not None
+                else tr("risk_panels.sum_no_demand"),
+                tr("risk_panels.sum_nameplate_note"),
+                line(tr("risk_panels.sum_annual_demand"),
+                     tr("risk_panels.mwh_per_year", value=f"{rm.annual_demand_mwh:,.0f}")),
+                line(tr("risk_panels.sum_peak_demand"), f"{rm.peak_demand_mw:,.1f} MW"),
+                line(tr("risk_panels.sum_intact_capacity"),
+                     f"{rm.intact_capacity_mw:,.1f} MW"),
+                line(_colon("LOLE"), tr("risk_panels.hours_per_year",
+                                        value=f"{rm.lole_hours:,.3f}")),
+                line(_colon("LOLP"), f"{rm.lolp:.6f}"),
                 line(_colon("EENS"), tr("risk_panels.mwh_per_year", value=f"{rm.eens_mwh:,.1f}")),
-                line(tr("risk_panels.sum_resilience_index"), f"{rm.resilience_index:.3f}"),
-                line(_colon("SART"), tr("risk_panels.hours_value", value=f"{rm.sart_hours:.0f}")),
-                line(tr("risk_panels.sum_anticipatory"), f"{rm.anticipatory_capacity:.2f}"),
-                line(tr("risk_panels.sum_absorptive"), f"{rm.absorptive_capacity:.2f}"),
-                line(tr("risk_panels.sum_adaptive"), f"{rm.adaptive_capacity:.2f}"),
-                line(tr("risk_panels.sum_restorative"), f"{rm.restorative_capacity:.2f}"),
             ])
+            if rm.scenarios:
+                lines.append("")
+                lines.append(tr("risk_panels.sum_scenario_header"))
+                for sc in rm.scenarios:
+                    lines.append(tr(
+                        "risk_panels.sum_scenario_row", name=sc.name,
+                        prob=f"{sc.probability:.6f}", drop=f"{sc.drop_mw:,.1f}",
+                        share=f"{100 * sc.drop_share:.1f}",
+                        hours=f"{sc.duration_hours:,.1f}"))
 
         self._summary.setText("\n".join(lines))
 
@@ -2647,6 +2899,10 @@ class ExportApplyPanel(QWidget):
                 for c in s.fragility_library.get_all_curves()
             ],
         }
+        metrics = update_resilience_metrics(s) if s.hazard_scenarios else None
+        if metrics is not None:
+            import dataclasses
+            data["resilience_metrics"] = dataclasses.asdict(metrics)
         with open(path, "w") as f:
             json.dump(data, f, indent=2, default=str)
 
@@ -2709,13 +2965,23 @@ class ExportApplyPanel(QWidget):
         gs.risk_climate_scenarios = list(s.climate_scenarios)
         gs.risk_hazard_scenarios = list(s.hazard_scenarios)
 
+        from esfex.models.hazard_assessment import CompositeRiskAssessment
+        assessment = CompositeRiskAssessment(
+            s.fragility_library, s.combination_method,
+            s.risk_measure, s.cvar_alpha, s.cvar_lambda,
+            restoration_days=s.restoration_days,
+        )
+
+        # Candidate technologies: one coefficient per node of each system,
+        # written into the loaded configuration's technologies, which the
+        # project file saves (RISK-17b at each node's centroid)
+        config = self._config_provider() if self._config_provider else None
+        n_techs = 0
+        if config is not None and s.hazard_maps:
+            n_techs = apply_technology_risk_coefficients(s, config, assessment)
+
         # Compute and persist per-element risk coefficients
         if s.risk_profiles and (s.generator_map or s.battery_map):
-            from esfex.models.hazard_assessment import CompositeRiskAssessment
-            assessment = CompositeRiskAssessment(
-                s.fragility_library, s.combination_method,
-                s.risk_measure, s.cvar_alpha, s.cvar_lambda,
-            )
             gen_coeffs, bat_coeffs = assessment.compute_risk_coefficients(
                 s.risk_profiles, s.generator_map, s.battery_map,
             )
@@ -2730,31 +2996,13 @@ class ExportApplyPanel(QWidget):
                     if inst_id in bat_coeffs:
                         bat_inst.risk_coefficient = bat_coeffs[inst_id]
 
-            # Compute per-node risk coefficients for investment technologies
-            from esfex.visualization.workflows.risk_wizard import _FUEL_TO_COMPONENT
-            n_nodes = len(s.node_coordinates)
-            tech_risk_map: dict[str, list[float]] = {}
-            for sys_state in self._all_states.values():
-                for tid, tech in getattr(sys_state, "technologies", {}).items():
-                    fuel = getattr(tech, "fuel", "")
-                    comp_type = _FUEL_TO_COMPONENT.get(fuel, "solar_pv")
-                    if tech.category == "Storage":
-                        comp_type = "battery"
-                    rc = assessment.compute_technology_risk_coefficients(
-                        s.risk_profiles, comp_type, n_nodes,
-                    )
-                    tech_risk_map[tid] = rc
-
-            gs.risk_technology_coefficients = tech_risk_map
-
             logger.info(
                 "Applied risk coefficients: %d generators, %d batteries, "
                 "%d technologies",
-                len(gen_coeffs), len(bat_coeffs), len(tech_risk_map),
+                len(gen_coeffs), len(bat_coeffs), n_techs,
             )
         else:
             gs.risk_coefficients = {}
-            gs.risk_technology_coefficients = {}
 
         self._model.globalSettingsUpdated.emit()
 
@@ -2798,7 +3046,7 @@ class ExportApplyPanel(QWidget):
         n_coeffs = len(gs.risk_coefficients) if hasattr(gs, "risk_coefficients") else 0
         QMessageBox.information(
             self, tr("risk_panels.applied_title"),
-            tr("risk_panels.applied_msg", n_coeffs=n_coeffs,
+            tr("risk_panels.applied_msg", n_coeffs=n_coeffs, n_techs=n_techs,
                n_climate=len(s.climate_scenarios), n_hazard=len(s.hazard_scenarios),
                measure=_measure_label(s.risk_measure)),
         )
@@ -2840,7 +3088,8 @@ class ExportApplyPanel(QWidget):
         html = gen.generate_html(
             state_dict=state_dict,
             risk_evaluations=getattr(s, "risk_evaluations", None),
-            resilience_metrics=getattr(s, "resilience_metrics", None),
+            resilience_metrics=(
+                update_resilience_metrics(s) if s.hazard_scenarios else None),
             mc_result=getattr(s, "mc_result", None),
         )
         with open(path, "w", encoding="utf-8") as f:
@@ -2940,12 +3189,13 @@ class RiskAnalysisPanel(QWidget):
 
 
 class ScenariosPanel(QWidget):
-    """Step 3: Configure climate and hazard scenarios for the optimizer.
+    """Step 3: Configure climate and hazard scenarios.
 
     Climate scenarios define SSP pathways with temperature, GHI, and
     wind speed deltas. Hazard scenarios define discrete disaster events
-    with per-element damage fractions. Both feed into the stochastic
-    master problem.
+    with per-element damage fractions. Both feed the resilience metrics
+    and the exports; the optimization does not read them (risk reaches
+    it only through each element's risk coefficient).
     """
 
     def __init__(self, parent=None):
@@ -3005,8 +3255,9 @@ class ResultsExportPanel(QWidget):
         self._state = state
         self._export_panel.set_state(state)
 
-    def set_context(self, map_widget, model, all_states):
-        self._export_panel.set_context(map_widget, model, all_states)
+    def set_context(self, map_widget, model, all_states, config_provider=None):
+        self._export_panel.set_context(map_widget, model, all_states,
+                                       config_provider)
 
     def _build_ui(self):
         layout = QVBoxLayout(self)

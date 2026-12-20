@@ -921,6 +921,9 @@ class GuiGlobalSettings:
     risk_insurance_premium_rate: float = 0.0
     risk_monte_carlo_samples: int = 1000
     risk_monte_carlo_seed: int = 42
+    # ``risk.restoration_days``: component type → damage state → days.
+    # Empty keeps the schema's built-in table.
+    risk_restoration_days: dict[str, dict[str, float]] = field(default_factory=dict)
     # Scenarios set by the Risk & Resilience Workbench (Apply), saved as
     # ``risk.climate_scenarios`` / ``risk.hazard_scenarios`` (dicts with the
     # ClimateScenarioConfig / HazardScenarioConfig fields).

@@ -766,7 +766,7 @@ Candidate generation technology for the master problem, under `technologies: {<k
 | `current_type` | `AC` \| `DC` \| `AC_DC` | `"AC"` | Current type |
 | `reservable` | bool | `true` | Can provide reserves (not a variable renewable technology: sun, wind, ocean, water) |
 | `decommissioning_cost` | list[float] | `[0.0]` | Decommissioning cost per node ($/MW) |
-| `risk_coefficient` | list[float] | `[1.0]` | Per-node geographic risk derating (0-1). Reduces effective capacity credit to account for hazard exposure. Computed from node hazard intensity and component fragility via the Risk Workbench. |
+| `risk_coefficient` | list[float] | `[1.0]` | Per-node geographic risk derating (0-1), one value per node of the system. Reduces effective capacity credit to account for hazard exposure. The Risk Workbench's Apply writes it: \(1 - U\) of RISK-17b at each node's centroid, by the component type of the technology's fuel. |
 | `color` | str \| null | `null` | Display color hex code (e.g. '#FF0000') for results visualization |
 
 ---
@@ -796,7 +796,7 @@ Candidate storage technology, under `battery_technologies: {<key>: {...}}`. Ever
 | `spillage` | bool | `true` | Allow energy spillage |
 | `current_type` | `AC` \| `DC` | `"DC"` | Current type |
 | `decommissioning_cost` | list[float] | `[0.0]` | Decommissioning cost ($/MW) |
-| `risk_coefficient` | list[float] | `[1.0]` | Per-node geographic risk derating (0-1). Reduces effective capacity credit to account for hazard exposure. |
+| `risk_coefficient` | list[float] | `[1.0]` | Per-node geographic risk derating (0-1), one value per node of the system. Reduces effective capacity credit to account for hazard exposure. The Risk Workbench's Apply writes it: \(1 - U\) of RISK-17b at each node's centroid, component type `battery`. |
 | `ramp_up` | list[float] | `[0.0]` | Ramp-up limit of the batteries it builds (fraction of the power built per hour; 0 = no limit), as [BatteryConfig](#batteryconfig) |
 | `ramp_down` | list[float] | `[0.0]` | Ramp-down limit, likewise |
 | `fixed_cost` | list[float] | `[0.0]` | Fixed O&M ($ per MW of power built per year), charged every year the build is in service, on the power built (not degraded) |
@@ -1136,6 +1136,7 @@ The block holds the settings of the Studio's Risk & Resilience Workbench (analys
 | `climate_scenarios` | list[[ClimateScenarioConfig](#climatescenarioconfig)] | `[]` | Climate scenarios; probabilities must sum to 1 (±0.01) |
 | `hazard_scenarios` | list[[HazardScenarioConfig](#hazardscenarioconfig)] | `[]` | Hazard events |
 | `combination_method` | `independent` \| `copula` \| `mcda` | `"independent"` | Method for combining multi-hazard failure probabilities |
+| `restoration_days` | dict[str, dict[str, float]] (≥ 0) | Hazus 6.1 Table 8-27 / tower repair, see [RISK-17b](../formulation/risk-resilience.md#61-hazard-aware-capacity-constraints) | Component type → damage state (`slight`, `moderate`, `extensive`, `complete`) → mean days out of service. Listed values replace the built-in ones; a type not listed takes the row of generation facilities |
 | `voll` | [VOLLConfig](#vollconfig) | see [VOLLConfig](#vollconfig) | Value of lost load by sector |
 | `demand_base_temperature` | float | `24` | Base temperature for HDD/CDD calculation (°C). Default 24°C is appropriate for tropical SIDS; use 18°C for temperate regions. |
 | `demand_heating_coefficient` | float (≥ 0) | `0.5` | Heating demand sensitivity (%/°C below base temperature). Refs: Sailor & Munoz (1997). Typical 0.5 for tropical SIDS. |
@@ -1177,7 +1178,7 @@ The block holds the settings of the Studio's Risk & Resilience Workbench (analys
 | `year_of_occurrence` | int | `0` | Planning year when event strikes (0 = any year / steady-state) |
 | `affected_nodes` | list[int] | `[]` | Affected node indices |
 | `damage_fraction` | dict[str, float] | `{}` | gen_key or bat_key → fraction of capacity lost (0-1) |
-| `recovery_hours` | int (≥ 0) | `8760` | Hours to fully restore damaged capacity |
+| `recovery_hours` | float (≥ 0) | `1560` | Hours the damaged capacity stays out of service: 65 days, the complete-damage restoration of a generation facility (Hazus 6.1 Table 8-27). The Workbench's own scenarios carry the expected downtime of their damage (RISK-17c) |
 | `intensity_measure` | float | `0` | Event intensity (PGA in g, wind in m/s, flood depth in m, …) |
 | `description` | str | `""` | Free text |
 

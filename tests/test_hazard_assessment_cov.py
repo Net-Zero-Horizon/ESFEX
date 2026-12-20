@@ -4,25 +4,14 @@ These tests focus on the pure / deterministic, network-free parts of the
 module: utility functions, fragility curves, the fragility library, composite
 risk assessment, scenario generation, resilience metrics, ISO report
 generation, risk-criteria evaluation, and the offline fetcher paths
-(ScreeningFetcher with empty input, AR6 SLR lookup, factory + registry).
+(ScreeningFetcher with empty input, factory + registry).
 
 Networked fetchers are NOT exercised against live endpoints.
 """
 from __future__ import annotations
 
-import math
-
 import numpy as np
 import pytest
-
-# compute_resilience_index() / compute_metrics() integrate via the module's
-# _trapezoid shim, which uses np.trapezoid (NumPy >= 2.0) or np.trapz (older).
-# One of the two always exists, so these tests run on every supported NumPy.
-_HAS_TRAPZ = hasattr(np, "trapezoid") or hasattr(np, "trapz")
-_requires_trapz = pytest.mark.skipif(
-    not _HAS_TRAPZ,
-    reason="neither numpy.trapezoid nor numpy.trapz is available",
-)
 
 from esfex.models import hazard_assessment as ha
 from esfex.models.hazard_assessment import (
@@ -43,64 +32,6 @@ from esfex.models.hazard_assessment import (
     evaluate_risk_criteria,
     get_available_sources,
 )
-
-
-# ---------------------------------------------------------------------------
-# Utility functions
-# ---------------------------------------------------------------------------
-
-def test_haversine_zero_distance():
-    assert ha._haversine(10.0, 20.0, 10.0, 20.0) == pytest.approx(0.0, abs=1e-9)
-
-
-def test_haversine_known_distance():
-    # 1 degree of latitude ~ 111 km
-    d = ha._haversine(0.0, 0.0, 1.0, 0.0)
-    assert d == pytest.approx(111.19, abs=1.0)
-
-
-def test_haversine_symmetric():
-    a = ha._haversine(40.0, -70.0, 34.0, -118.0)
-    b = ha._haversine(34.0, -118.0, 40.0, -70.0)
-    assert a == pytest.approx(b)
-
-
-@pytest.mark.parametrize("lat,lon,expected", [
-    (20.0, -110.0, "EP"),   # eastern pacific
-    (25.0, -70.0, "NA"),    # north atlantic
-    (15.0, 70.0, "NI"),     # north indian
-    (15.0, 130.0, "WP"),    # western pacific
-    (-15.0, 70.0, "SI"),    # south indian
-    (-15.0, 150.0, "SP"),   # south pacific
-    (-15.0, -40.0, "SA"),   # south atlantic
-    (0.0, 0.0, "ALL"),      # fall-through
-])
-def test_determine_tc_basin(lat, lon, expected):
-    assert ha._determine_tc_basin(lat, lon) == expected
-
-
-def test_fit_gumbel_few_points_returns_peak():
-    # < 3 points => peak repeated for each RP
-    out = ha._fit_gumbel_return_periods([5.0, 9.0], [10, 100])
-    assert out == {10: 9.0, 100: 9.0}
-
-
-def test_fit_gumbel_empty_returns_zero():
-    out = ha._fit_gumbel_return_periods([], [50])
-    assert out == {50: 0.0}
-
-
-def test_fit_gumbel_monotonic_in_return_period():
-    data = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]
-    out = ha._fit_gumbel_return_periods(data, [10, 100, 1000])
-    # Higher return period => higher (or equal) estimated value
-    assert out[10] <= out[100] <= out[1000]
-
-
-def test_api_get_json_failure_raises():
-    """A request that fails is not an empty answer."""
-    with pytest.raises(OSError):
-        ha._api_get_json("http://localhost:1/nonexistent", timeout=1)
 
 
 # ---------------------------------------------------------------------------
@@ -341,92 +272,21 @@ def test_create_fetcher_unknown_raises():
 
 
 def test_create_fetcher_source_selection():
-    f = create_fetcher("earthquake", source="isc")
-    assert f._active_source == "isc"
+    f = create_fetcher("earthquake", source="user_raster")
+    assert f._active_source == "user_raster"
     # invalid source ignored, falls back to default
     f2 = create_fetcher("earthquake", source="bogus")
-    assert f2._active_source == "usgs"
+    assert f2._active_source == "gem"
 
 
 def test_get_available_sources():
-    src = get_available_sources("earthquake")
-    assert "usgs" in src and "isc" in src
+    assert set(get_available_sources("earthquake")) == {"gem", "user_raster"}
+    assert set(get_available_sources("cyclone")) == {"storm"}
+    assert set(get_available_sources("flood")) == {"aqueduct"}
+    assert set(get_available_sources("sea_level_rise")) == {"aqueduct"}
+    assert set(get_available_sources("tsunami")) == {"gtm"}
+    assert set(get_available_sources("volcanic")) == {"user_raster"}
     assert get_available_sources("nonexistent") == {}
-
-
-def test_seismic_estimate_pga_no_events():
-    out = SeismicFetcher._estimate_pga([], 10.0, 20.0, [475, 975])
-    assert out == {475: 0.0, 975: 0.0}
-
-
-def test_seismic_estimate_pga_scaling():
-    events = [(10.0, 20.0, 7.0)]
-    out = SeismicFetcher._estimate_pga(events, 10.0, 20.0, [475, 2475])
-    assert out[2475] > out[475]
-    assert all(v >= 0 for v in out.values())
-
-
-def test_cyclone_winds_to_rp_empty():
-    out = CycloneFetcher._winds_to_rp([], [100, 500], 30)
-    assert out == {100: 0.0, 500: 0.0}
-
-
-def test_flood_discharge_to_depth():
-    assert FloodFetcher._discharge_to_depth(0.0, 10.0) == 0.0
-    assert FloodFetcher._discharge_to_depth(10.0, 0.0) == 0.0
-    d = FloodFetcher._discharge_to_depth(100.0, 10.0)
-    assert 0.0 < d <= 10.0
-    # capped at 10
-    assert FloodFetcher._discharge_to_depth(1e12, 1.0) == 10.0
-
-
-def test_flood_parse_annual_maxima():
-    daily = {
-        "time": ["2020-01-01", "2020-06-01", "2021-01-01"],
-        "river_discharge": [5.0, 9.0, 3.0],
-    }
-    out = FloodFetcher._parse_annual_maxima(daily)
-    # 2020 max = 9, 2021 = 3 => sorted
-    assert out == [3.0, 9.0]
-
-
-def test_flood_parse_annual_maxima_empty():
-    assert FloodFetcher._parse_annual_maxima({"time": [], "river_discharge": []}) == []
-
-
-# ---------------------------------------------------------------------------
-# SeaLevelFetcher offline AR6 lookup
-# ---------------------------------------------------------------------------
-
-def test_ar6_interpolate_baseline_and_growth():
-    f = SeaLevelFetcher()
-    assert f._ar6_interpolate("ssp245", 2020) == 0.0
-    assert f._ar6_interpolate("ssp245", 2010) == 0.0
-    mid = f._ar6_interpolate("ssp245", 2050)
-    assert mid == pytest.approx(0.24, abs=1e-9)
-    later = f._ar6_interpolate("ssp245", 2100)
-    assert later == pytest.approx(0.56, abs=1e-9)
-    # monotonic between
-    assert f._ar6_interpolate("ssp245", 2035) < mid
-    assert mid < f._ar6_interpolate("ssp245", 2075) < later
-
-
-def test_ar6_interpolate_unknown_ssp_defaults():
-    f = SeaLevelFetcher()
-    # unknown ssp falls back to ssp245 table values
-    assert f._ar6_interpolate("unknown", 2050) == pytest.approx(0.24, abs=1e-9)
-
-
-def test_sealevel_fetch_ar6_lookup_offline():
-    f = create_fetcher("sea_level_rise", source="ar6_lookup")
-    hmap = f.fetch([(25.0, -80.0), (26.0, -81.0)], ssp="ssp585", year=2100)
-    assert hmap.hazard_type == "sea_level_rise"
-    assert hmap.source == "ar6_lookup"
-    assert hmap.return_periods == [0]
-    assert set(hmap.node_intensities.keys()) == {0, 1}
-    # ssp585 2100 == 0.77
-    assert hmap.node_intensities[0][0] == pytest.approx(0.77, abs=1e-3)
-    assert hmap.metadata["ssp"] == "ssp585"
 
 
 # ---------------------------------------------------------------------------
@@ -511,18 +371,144 @@ def test_compute_eal_single_rp():
     assert eal >= 0.0
 
 
+def _in_state(lib, comp, hazard, im):
+    """P(DS = ds) by hand from the exceedance curves, slight to complete."""
+    exceed = lib.evaluate_damage_probability(comp, hazard, im)
+    states = [s for s in ("slight", "moderate", "extensive", "complete") if s in exceed]
+    return {s: exceed[s] - (exceed[states[i + 1]] if i + 1 < len(states) else 0.0)
+            for i, s in enumerate(states)}
+
+
 def test_compute_eal_follows_risk_16():
-    """Each level's loss counts with 1/RP_k - 1/RP_{k+1}, the last with 1/RP_K."""
+    """Each level's loss counts with 1/RP_k - 1/RP_{k+1}, the last with 1/RP_K,
+    and the loss of a level is the damage ratio of each state (Hazus Table
+    11-18, generation plants) weighted by the probability of being in it."""
     cra = CompositeRiskAssessment()
     ims = {100: 0.6, 475: 1.0, 500: 1.5}
     hmap = _hazard_map("earthquake", {0: ims})
-    p = {rp: cra.fragility.get_complete_damage_probability("solar_pv", "earthquake", im)
-         for rp, im in ims.items()}
-    assert 0.0 < p[100] < p[475] < p[500]
+    ratio = {"slight": 0.08, "moderate": 0.35, "extensive": 0.72, "complete": 1.00}
+    loss = {rp: sum(p * ratio[s] for s, p in
+                    _in_state(cra.fragility, "solar_pv", "earthquake", im).items())
+            for rp, im in ims.items()}
+    assert 0.0 < loss[100] < loss[475] < loss[500]
     expected = 1000.0 * (
-        (1 / 100 - 1 / 475) * p[100] + (1 / 475 - 1 / 500) * p[475] + (1 / 500) * p[500]
+        (1 / 100 - 1 / 475) * loss[100] + (1 / 475 - 1 / 500) * loss[475]
+        + (1 / 500) * loss[500]
     )
     assert cra.compute_eal(0, hmap, "solar_pv", 1000.0) == pytest.approx(expected, rel=1e-12)
+
+
+def test_damage_ratios_by_component_class():
+    """Hazus 6.1 Table 11-18: substations, generation plants, electric default."""
+    assert ha.damage_ratios("transformer") == ha.damage_ratios("substation") == {
+        "slight": 0.05, "moderate": 0.11, "extensive": 0.55, "complete": 1.00}
+    assert ha.damage_ratios("transmission_line") == {
+        "slight": 0.05, "moderate": 0.15, "extensive": 0.60, "complete": 1.00}
+    assert ha.damage_ratios("wind_turbine") == ha.damage_ratios("anything") == {
+        "slight": 0.08, "moderate": 0.35, "extensive": 0.72, "complete": 1.00}
+    cra = CompositeRiskAssessment()
+    hmap = _hazard_map("cyclone", {0: {100: 45.0}})
+    p = _in_state(cra.fragility, "substation", "cyclone", 45.0)
+    assert cra.compute_eal(0, hmap, "substation", 1000.0) == pytest.approx(
+        1000.0 / 100 * (0.05 * p["slight"] + 0.11 * p["moderate"] + p["complete"]))
+
+
+def test_damage_state_probabilities_skip_the_states_a_curve_set_lacks():
+    """Transmission line under cyclone has slight, moderate and complete:
+    moderate takes the difference to complete, complete keeps its own."""
+    lib = FragilityLibrary()
+    exceed = lib.evaluate_damage_probability("transmission_line", "cyclone", 40.0)
+    probs = lib.damage_state_probabilities("transmission_line", "cyclone", 40.0)
+    assert list(probs) == ["slight", "moderate", "complete"]
+    assert probs["slight"] == pytest.approx(exceed["slight"] - exceed["moderate"])
+    assert probs["moderate"] == pytest.approx(exceed["moderate"] - exceed["complete"])
+    assert probs["complete"] == pytest.approx(exceed["complete"])
+    assert sum(probs.values()) == pytest.approx(exceed["slight"])
+
+
+def test_damage_state_probabilities_of_crossing_curves_are_not_negative():
+    lib = FragilityLibrary()
+
+    class _C:
+        def __init__(self, ds, median, beta):
+            self.damage_state, self.im_median, self.beta = ds, median, beta
+
+    class _Cfg:
+        component_type, hazard_type, source = "x", "flood", "custom"
+        # complete listed first and steeper: it crosses slight at low depth
+        curves = [_C("complete", 1.0, 0.1), _C("slight", 0.5, 2.0)]
+
+    lib.load_from_config([_Cfg()])
+    assert list(lib.evaluate_damage_probability("x", "flood", 0.9)) == [
+        "slight", "complete"]
+    probs = lib.damage_state_probabilities("x", "flood", 1.5)
+    assert lib.evaluate_damage_probability("x", "flood", 1.5)["complete"] > (
+        lib.evaluate_damage_probability("x", "flood", 1.5)["slight"])
+    assert probs["slight"] == 0.0
+    assert probs["complete"] == pytest.approx(
+        lib.evaluate_damage_probability("x", "flood", 1.5)["complete"])
+
+
+def test_expected_downtime_is_hazus_eq_8_3():
+    """Substation under a 45 m/s cyclone: slight 1 d, moderate 3 d, complete
+    30 d (Hazus Table 8-27), each weighted by the probability of the state."""
+    cra = CompositeRiskAssessment()
+    probs = _in_state(cra.fragility, "substation", "cyclone", 45.0)
+    expected = 24.0 * (probs["slight"] * 1.0 + probs["moderate"] * 3.0
+                       + probs["complete"] * 30.0)
+    assert cra.expected_downtime_hours("substation", "cyclone", 45.0) == (
+        pytest.approx(expected, rel=1e-12))
+    assert cra.expected_downtime_hours("substation", "cyclone", 45.0) == (
+        pytest.approx(214.57, abs=0.01))
+    assert cra.expected_downtime_hours("substation", "cyclone", 0.0) == 0.0
+    assert cra.expected_downtime_hours("foo", "bar", 45.0) == 0.0
+
+
+def test_restoration_days_by_component_class():
+    cra = CompositeRiskAssessment()
+    # a transmission line is 3 days in any state (Ouyang & Dueñas-Osorio)
+    p = cra.fragility.evaluate_damage_probability("transmission_line", "cyclone", 40.0)
+    assert cra.expected_downtime_hours("transmission_line", "cyclone", 40.0) == (
+        pytest.approx(72.0 * p["slight"]))
+    # a transformer takes the substation row, a battery the generation row
+    p = cra.fragility.evaluate_damage_probability("transformer", "flood", 0.5)
+    assert list(p) == ["complete"]
+    assert cra.expected_downtime_hours("transformer", "flood", 0.5) == (
+        pytest.approx(24 * 30.0 * p["complete"]))
+    p = _in_state(cra.fragility, "battery", "flood", 0.2)
+    assert cra.expected_downtime_hours("battery", "flood", 0.2) == pytest.approx(
+        24 * (0.5 * p["slight"] + 3.6 * p["moderate"] + 65.0 * p["complete"]))
+
+
+def test_restoration_days_of_the_config_replace_the_built_in_ones():
+    from esfex.config.schema import RiskConfig
+
+    cfg = RiskConfig(restoration_days={"substation": {"complete": 60.0},
+                                       "my_plant": {"complete": 10.0}})
+    cra = CompositeRiskAssessment(restoration_days=cfg.restoration_days)
+    assert cra.restoration_days["substation"] == {
+        "slight": 1.0, "moderate": 3.0, "extensive": 7.0, "complete": 60.0}
+    # a type the table does not list takes the generation row for the rest
+    assert cra._restoration_days_of("my_plant") == {
+        "slight": 0.5, "moderate": 3.6, "extensive": 22.0, "complete": 10.0}
+    assert cra._restoration_days_of("unknown") == {
+        "slight": 0.5, "moderate": 3.6, "extensive": 22.0, "complete": 65.0}
+    assert RiskConfig().restoration_days["transmission_line"] == {
+        s: 3.0 for s in ("slight", "moderate", "extensive", "complete")}
+    with pytest.raises(ValueError, match="unknown damage state"):
+        RiskConfig(restoration_days={"substation": {"total": 1.0}})
+    with pytest.raises(ValueError, match=">= 0"):
+        RiskConfig(restoration_days={"substation": {"complete": -1.0}})
+
+
+def test_coastal_flooding_takes_the_flood_curves():
+    lib = FragilityLibrary()
+    for comp in lib.component_types:
+        flood = [(c.damage_state, c.im_median, c.beta)
+                 for c in lib.get_curves(comp, "flood")]
+        coastal = [(c.damage_state, c.im_median, c.beta)
+                   for c in lib.get_curves(comp, "sea_level_rise")]
+        assert coastal == flood, comp
 
 
 def test_compute_eal_ignores_an_intensity_without_return_period():
@@ -539,12 +525,16 @@ def test_annual_unavailability_is_a_rate_not_the_extreme_event():
     ims = {100: 0.6, 475: 1.0, 500: 1.5}
     p = {rp: cra.fragility.get_complete_damage_probability("solar_pv", "earthquake", im)
          for rp, im in ims.items()}
+    hours = {rp: cra.expected_downtime_hours("solar_pv", "earthquake", im)
+             for rp, im in ims.items()}
     expected = (
-        (1 / 100 - 1 / 475) * p[100] + (1 / 475 - 1 / 500) * p[475] + (1 / 500) * p[500]
-    )
+        (1 / 100 - 1 / 475) * hours[100] + (1 / 475 - 1 / 500) * hours[475]
+        + (1 / 500) * hours[500]
+    ) / 8760
     u = cra.annual_unavailability("solar_pv", "earthquake", ims)
     assert u == pytest.approx(expected, rel=1e-12)
-    assert u <= 1 / 100
+    # no event keeps it out longer than the 65 days of complete damage
+    assert u <= (1 / 100) * 65 / 365
     assert u < p[500]
 
 
@@ -555,27 +545,32 @@ def test_compute_eal_of_an_annual_probability_hazard():
     assert cra.compute_eal(0, hmap, "solar_pv", 1000.0) == pytest.approx(0.1 * 0.30 * 1000.0)
 
 
-def test_annual_unavailability_of_a_burn_probability(monkeypatch):
-    """Burning once in 20 years and losing 30 % of the plant for a year when
-    it happens is 1.5 % of the time out of service."""
+def test_annual_unavailability_of_a_burn_probability():
+    """Burning once in 20 years and losing 30 % of the plant, out for the 65
+    days of complete damage of a generation plant when it happens."""
     cra = CompositeRiskAssessment()
     assert cra.annual_unavailability(
-        "solar_pv", "wildfire", {0: 0.05}) == pytest.approx(0.015)
-    # it is an event: its outage lasts the recovery time, unlike a lasting state
-    monkeypatch.setattr(ha, "COMPLETE_DAMAGE_RECOVERY_HOURS", 876)
-    assert cra.annual_unavailability(
-        "solar_pv", "wildfire", {0: 0.05}) == pytest.approx(0.0015)
-    p = cra.fragility.get_complete_damage_probability("solar_pv", "flood", 5.0)
-    assert cra.annual_unavailability("solar_pv", "flood", {0: 5.0}) == pytest.approx(p)
+        "solar_pv", "wildfire", {0: 0.05}) == pytest.approx(0.05 * 0.30 * 65 / 365)
+    # the complete-state restoration of the configuration counts
+    short = CompositeRiskAssessment(
+        restoration_days={"solar_pv": {"complete": 6.5}})
+    assert short.annual_unavailability(
+        "solar_pv", "wildfire", {0: 0.05}) == pytest.approx(0.05 * 0.30 * 6.5 / 365)
 
 
-def test_annual_unavailability_of_a_lasting_state():
-    """An intensity without a return period counts with its damage probability."""
+def test_an_intensity_without_return_period_is_no_event():
+    """Only a hazard given as an annual probability has an event at key 0."""
     cra = CompositeRiskAssessment()
-    p = cra.fragility.get_complete_damage_probability("solar_pv", "flood", 5.0)
-    assert p > 0.0
-    assert cra.annual_unavailability("solar_pv", "flood", {0: 5.0}) == pytest.approx(p)
+    assert cra.fragility.get_complete_damage_probability("solar_pv", "flood", 5.0) > 0.0
+    assert cra.annual_unavailability("solar_pv", "flood", {0: 5.0}) == 0.0
+    assert cra.annual_unavailability("solar_pv", "sea_level_rise", {0: 5.0}) == 0.0
     assert cra.annual_unavailability("solar_pv", "flood", {}) == 0.0
+
+
+def test_annual_unavailability_is_capped_at_one():
+    cra = CompositeRiskAssessment(
+        restoration_days={"substation": {"complete": 1e6}})
+    assert cra.annual_unavailability("substation", "flood", {2: 5.0}) == 1.0
 
 
 def test_assess_basic_pipeline():
@@ -640,10 +635,11 @@ def test_compute_risk_coefficients():
     gen_map = {"g0": (0, "solar_pv"), "g_missing": (99, "solar_pv")}
     bat_map = {"b0": (0, "battery")}
     gen_co, bat_co = cra.compute_risk_coefficients(profiles, gen_map, bat_map)
-    # A 475-year event takes the unit out at most 1/475 of the time
+    # A 475-year event takes the unit out its expected downtime, 1/475 a year
     p_fail = profiles[0].component_failure_probs["solar_pv"]["earthquake"]
     assert p_fail > 0.0
-    assert gen_co["g0"] == pytest.approx(1.0 - p_fail / 475, abs=1e-4)
+    hours = cra.expected_downtime_hours("solar_pv", "earthquake", 1.5)
+    assert gen_co["g0"] == pytest.approx(1.0 - hours / 475 / 8760, abs=1e-4)
     assert gen_co["g0"] < 1.0
     # Missing node => 1.0 (no derating)
     assert gen_co["g_missing"] == 1.0
@@ -659,6 +655,22 @@ def test_compute_technology_risk_coefficients():
     assert all(0.0 <= c <= 1.0 for c in coeffs)
     # nodes 1,2 absent => 1.0
     assert coeffs[1] == 1.0 and coeffs[2] == 1.0
+
+
+def test_technology_risk_coefficient_where_no_element_of_its_type_is():
+    """A candidate technology is derated where it would be built, though no
+    element of its type sits there (only a substation was assessed)."""
+    cra = CompositeRiskAssessment()
+    quake = _hazard_map("earthquake", {0: {475: 1.5}})
+    profiles = cra.assess([quake], {0: ["substation"]})
+    assert "wind_turbine" not in profiles[0].component_annual_unavailability
+
+    (coeff,) = cra.compute_technology_risk_coefficients(profiles, "wind_turbine", 1)
+    hours = cra.expected_downtime_hours("wind_turbine", "earthquake", 1.5)
+    assert coeff == pytest.approx(1.0 - hours / 475 / 8760, abs=1e-4)
+    assert coeff < 1.0
+    assert cra.risk_coefficient_at({"earthquake": {475: 1.5}}, "wind_turbine") == coeff
+    assert cra.risk_coefficient_at({}, "wind_turbine") == 1.0
 
 
 def test_monte_carlo_eal_runs():
@@ -730,19 +742,61 @@ def test_hazard_scenarios_one_per_hazard_and_return_period():
     assert baseline["damage_fraction"] == {} and baseline["recovery_hours"] == 0
 
     lib = cra.fragility
+
+    def out(component, im):
+        """Probability of any damage state: the element is out of service."""
+        return round(sum(lib.damage_state_probabilities(
+            component, "earthquake", im).values()), 4)
+
     assert rp500["affected_nodes"] == [0, 1]
     assert rp500["damage_fraction"] == {
-        "g0": round(lib.get_complete_damage_probability("solar_pv", "earthquake", 1.8), 4),
-        "g1": round(lib.get_complete_damage_probability("solar_pv", "earthquake", 0.9), 4),
-        "b0": round(lib.get_complete_damage_probability("battery", "earthquake", 1.8), 4),
+        "g0": out("solar_pv", 1.8), "g1": out("solar_pv", 0.9),
+        "b0": out("battery", 1.8),
     }
     assert rp500["intensity_measure"] == 1.8
-    assert rp500["recovery_hours"] == 8760
+    # Recovery: the elements' expected downtimes over their damage, each
+    # weighing 1 without capacities (RISK-17c)
+    downtime = sum(cra.expected_downtime_hours(c, "earthquake", im)
+                   for c, im in (("solar_pv", 1.8), ("solar_pv", 0.9), ("battery", 1.8)))
+    assert rp500["recovery_hours"] == pytest.approx(
+        downtime / sum(rp500["damage_fraction"].values()), rel=1e-3)
+    assert 0 < rp500["recovery_hours"] < 8760
+
+
+def test_hazard_scenarios_recovery_weighs_the_capacity_lost():
+    """The scenario's capacity lost times its recovery is the elements'
+    expected MWh out of service, Σ_g C_g E[T_g | im]."""
+    cra = CompositeRiskAssessment()
+    quake = _hazard_map("earthquake", {0: {500: 1.8}, 1: {500: 0.9}})
+    profiles = cra.assess([quake], {0: ["solar_pv"], 1: ["battery"]})
+    caps = {"g0": 300.0, "b1": 20.0}
+
+    rp500 = ScenarioGenerator().generate_hazard_scenarios(
+        profiles, {"g0": (0, "solar_pv")}, {"b1": (1, "battery")}, caps)[1]
+
+    lost_mw = sum(caps[k] * f for k, f in rp500["damage_fraction"].items())
+    lost_mwh = (300.0 * cra.expected_downtime_hours("solar_pv", "earthquake", 1.8)
+                + 20.0 * cra.expected_downtime_hours("battery", "earthquake", 0.9))
+    assert lost_mw * rp500["recovery_hours"] == pytest.approx(lost_mwh, rel=1e-3)
+
+
+def test_hazard_scenarios_follow_the_restoration_table():
+    """The user's restoration days set the recovery of the scenarios."""
+    quake = _hazard_map("earthquake", {0: {500: 1.8}})
+    profiles = CompositeRiskAssessment().assess([quake], {0: ["solar_pv"]})
+    default = ScenarioGenerator().generate_hazard_scenarios(
+        profiles, {"g0": (0, "solar_pv")})[1]
+    doubled = ScenarioGenerator(restoration_days={"solar_pv": {
+        s: 2 * d for s, d in ha.GENERATION_RESTORATION_DAYS.items()}},
+    ).generate_hazard_scenarios(profiles, {"g0": (0, "solar_pv")})[1]
+    assert doubled["recovery_hours"] == pytest.approx(
+        2 * default["recovery_hours"], rel=1e-3)
 
 
 def test_hazard_scenarios_add_up_to_the_annual_unavailability():
-    """Probability times damage over a hazard's scenarios is the element's
-    annual unavailability (RISK-17b), the figure behind its coefficient."""
+    """Probability × damage × recovery / 8760 over a hazard's scenarios is
+    the element's annual unavailability (RISK-17b), the figure behind its
+    coefficient."""
     cra = CompositeRiskAssessment()
     intensities = {100: 45.0, 475: 60.0, 500: 62.0}
     profiles = cra.assess([_hazard_map("cyclone", {0: intensities})], {0: ["solar_pv"]})
@@ -751,25 +805,29 @@ def test_hazard_scenarios_add_up_to_the_annual_unavailability():
         profiles, {"g0": (0, "solar_pv")})
 
     expected = sum(s["probability"] * s["damage_fraction"].get("g0", 0.0)
-                   for s in scenarios)
+                   * s["recovery_hours"] / 8760 for s in scenarios)
     assert expected > 0
     assert expected == pytest.approx(
         cra.annual_unavailability("solar_pv", "cyclone", intensities), rel=1e-3)
-    assert sum(s["probability"] for s in scenarios) == pytest.approx(1.0)
+    # The events are independent: the baseline is the year without any
+    events = [s for s in scenarios if s["name"] != ha.BASELINE_SCENARIO]
+    assert scenarios[0]["probability"] == pytest.approx(
+        1 - sum(s["probability"] for s in events))
 
 
-def test_hazard_scenarios_leave_out_a_lasting_state():
-    """Sea level rise has no return period: it is not an event."""
+def test_baseline_probability_of_independent_hazards():
+    """RISK-24: P_0 = Π_h (1 − Σ_k π_h,k); the hazards' events are not
+    exclusive, so the baseline is not 1 minus all of them."""
     cra = CompositeRiskAssessment()
-    rise = _hazard_map("sea_level_rise", {0: {0: 5.0}})
-    profiles = cra.assess([rise], {0: ["solar_pv"]})
-    assert profiles[0].component_failure_probs["solar_pv"]["sea_level_rise"] > 0
-
+    quake = _hazard_map("earthquake", {0: {100: 1.0, 500: 1.8}})
+    wind = _hazard_map("cyclone", {0: {50: 50.0, 500: 70.0}})
+    profiles = cra.assess([quake, wind], {0: ["solar_pv"]})
     scenarios = ScenarioGenerator().generate_hazard_scenarios(
         profiles, {"g0": (0, "solar_pv")})
-
-    assert [s["name"] for s in scenarios] == ["baseline_no_disaster"]
-    assert scenarios[0]["probability"] == 1.0
+    assert scenarios[0]["probability"] == pytest.approx(
+        (1 - 1 / 100) * (1 - 1 / 50), abs=1e-6)
+    assert ha.no_event_probability(scenarios) == pytest.approx(
+        scenarios[0]["probability"], abs=1e-6)
 
 
 def test_hazard_scenarios_leave_out_the_burn_probability():
@@ -779,7 +837,7 @@ def test_hazard_scenarios_leave_out_the_burn_probability():
     fire = _hazard_map("wildfire", {0: {0: 0.05}})
     profiles = cra.assess([fire], {0: ["solar_pv"]})
     assert profiles[0].component_annual_unavailability["solar_pv"]["wildfire"] == (
-        pytest.approx(0.015))
+        pytest.approx(0.05 * 0.30 * 65 / 365))
 
     scenarios = ScenarioGenerator().generate_hazard_scenarios(
         profiles, {"g0": (0, "solar_pv")})
@@ -847,104 +905,96 @@ def test_build_scenario_tree_reduction():
     ]
     rc, rh = gen.build_scenario_tree(climate, hazard, max_scenarios=3)
     assert rc == climate
-    # max_scenarios - len(climate) = 2 kept
-    assert len(rh) == 2
-    assert sum(s["probability"] for s in rh) == pytest.approx(1.0, abs=1e-3)
+    # max_scenarios - len(climate) = 2 kept: the baseline and h1. An event
+    # left out becomes a year without it; h1 keeps its probability.
+    assert [s["name"] for s in rh] == ["baseline_no_disaster", "h1"]
+    assert rh[1]["probability"] == 0.3
+    assert rh[0]["probability"] == pytest.approx(1 - 0.3)
 
 
 # ---------------------------------------------------------------------------
-# ResilienceAnalyzer
+# ResilienceAnalyzer (RISK-22 to RISK-24)
 # ---------------------------------------------------------------------------
 
-def _scenarios():
-    return [
-        {"name": "baseline_no_disaster", "probability": 0.7,
+def _load_50_90():
+    """Half the year at 50 MW, half at 90 MW."""
+    return np.array([50.0] * 4380 + [90.0] * 4380)
+
+
+def _event(name, prob, damage, hours, hazard="earthquake"):
+    return {"name": name, "probability": prob, "hazard_type": hazard,
+            "damage_fraction": damage, "recovery_hours": hours}
+
+
+def test_resilience_metrics_by_state_enumeration():
+    """C_s = 40 MW under a load of 50/90 MW for D = 876 h from a random
+    start: every hour short, 30 MW short on average."""
+    ra = ResilienceAnalyzer()
+    scenarios = [
+        {"name": ha.BASELINE_SCENARIO, "probability": 0.99,
          "damage_fraction": {}, "recovery_hours": 0},
-        {"name": "quake0", "probability": 0.3,
-         "damage_fraction": {"g0": 0.8}, "recovery_hours": 48},
+        _event("quake", 0.01, {"g0": 0.6}, 876),
     ]
+    m = ra.compute_metrics(scenarios, _load_50_90(), {"g0": 100.0})
+    (sc,) = m.scenarios
+    assert (sc.capacity_mw, sc.drop_mw, sc.drop_share, sc.duration_hours) == (
+        40.0, 60.0, 0.6, 876.0)
+    assert sc.lole_hours == pytest.approx(876.0)
+    assert sc.eens_mwh == pytest.approx(876.0 * 30.0)
+    # the intact 100 MW covers the 90 MW peak: only the event counts
+    assert m.lole_hours == pytest.approx(0.01 * 876.0)
+    assert m.eens_mwh == pytest.approx(0.01 * 876.0 * 30.0)
+    assert m.lolp == pytest.approx(m.lole_hours / 8760)
+    assert (m.intact_capacity_mw, m.peak_demand_mw) == (100.0, 90.0)
+    assert m.annual_demand_mwh == pytest.approx(4380 * 140.0)
+    assert m.no_event_probability == pytest.approx(0.99)
 
 
-def test_resilience_compute_lolp_empty():
+def test_resilience_metrics_partial_shortfall():
+    """C_s = 70 MW: only the 90 MW hours are short, by 20 MW."""
+    m = ResilienceAnalyzer().compute_metrics(
+        [_event("quake", 0.02, {"g0": 0.3}, 876)], _load_50_90(), {"g0": 100.0})
+    assert m.scenarios[0].lole_hours == pytest.approx(876.0 / 2)
+    assert m.scenarios[0].eens_mwh == pytest.approx(876.0 * 10.0)
+    assert m.eens_mwh == pytest.approx(0.02 * 876.0 * 10.0)
+
+
+def test_resilience_metrics_intact_state_counts_the_rest_of_the_year():
+    """An intact system below the peak is short in the hours it is intact."""
+    m = ResilienceAnalyzer().compute_metrics(
+        [_event("quake", 0.1, {"g0": 1.0}, 876)], _load_50_90(), {"g0": 80.0})
+    intact_share = 1 - 0.1 * 876 / 8760
+    assert m.lole_hours == pytest.approx(0.1 * 876 + intact_share * 4380)
+    assert m.eens_mwh == pytest.approx(
+        0.1 * 876 * 70 + intact_share * 8760 * 5)
+
+
+def test_resilience_metrics_of_independent_hazards_add_up():
+    load = _load_50_90()
+    caps = {"g0": 60.0, "g1": 60.0}
+    quake = _event("quake", 0.01, {"g0": 1.0}, 500)
+    storm = _event("storm", 0.05, {"g1": 0.5}, 200, hazard="cyclone")
     ra = ResilienceAnalyzer()
-    assert ra.compute_lolp([], 100.0, 70.0) == 0.0
+    both = ra.compute_metrics([quake, storm], load, caps)
+    one = ra.compute_metrics([quake], load, caps)
+    other = ra.compute_metrics([storm], load, caps)
+    assert both.eens_mwh == pytest.approx(one.eens_mwh + other.eens_mwh)
+    assert both.no_event_probability == pytest.approx(0.99 * 0.95)
 
 
-def test_resilience_compute_lolp():
+def test_resilience_metrics_edge_cases():
     ra = ResilienceAnalyzer()
-    # demand 70; scenario quake0 reduces cap to 100*0.2=20 < 70 => prob 0.3 counts
-    lolp = ra.compute_lolp(_scenarios(), 100.0, 70.0)
-    assert lolp == pytest.approx(0.3)
-
-
-def test_resilience_compute_eens():
-    ra = ResilienceAnalyzer()
-    eens, sc = ra.compute_eens(_scenarios(), 100.0, total_demand_mwh=8760.0)
-    assert eens >= 0.0
-    assert "quake0" in sc
-
-
-def test_resilience_compute_eens_empty():
-    ra = ResilienceAnalyzer()
-    assert ra.compute_eens([], 100.0, 8760.0) == (0.0, {})
-
-
-def test_resilience_compute_resilience_index_no_scenarios():
-    ra = ResilienceAnalyzer()
-    r, t, perf = ra.compute_resilience_index([], 70.0, 100.0)
-    assert r == 1.0
-    assert isinstance(t, np.ndarray) and isinstance(perf, np.ndarray)
-    assert np.allclose(perf, 1.0)
-
-
-@_requires_trapz
-def test_resilience_compute_resilience_index_with_damage():
-    ra = ResilienceAnalyzer()
-    r, t, perf = ra.compute_resilience_index(_scenarios(), 70.0, 100.0)
-    assert 0.0 <= r <= 1.0
-    assert perf.min() >= 0.0 and perf.max() <= 1.0
-
-
-def test_resilience_compute_sart():
-    ra = ResilienceAnalyzer()
-    # 0.7*0 + 0.3*48 = 14.4
-    assert ra.compute_sart(_scenarios()) == pytest.approx(14.4)
-    assert ra.compute_sart([]) == 0.0
-
-
-@_requires_trapz
-def test_resilience_compute_metrics_full():
-    ra = ResilienceAnalyzer()
-    profiles = [_profile(0, 1000.0, 0.2)]
-    metrics = ra.compute_metrics(
-        profiles, _scenarios(),
-        total_demand_mwh=8760.0, total_capacity_mw=100.0, n_generators=4,
-    )
-    assert 0.0 <= metrics.lolp <= 1.0
-    assert metrics.eens_mwh >= 0.0
-    assert 0.0 <= metrics.resilience_index <= 1.0
-    assert 0.0 <= metrics.anticipatory_capacity <= 1.0
-    assert 0.0 <= metrics.absorptive_capacity <= 1.0
-    assert 0.0 <= metrics.adaptive_capacity <= 1.0
-    assert 0.0 <= metrics.restorative_capacity <= 1.0
-    assert metrics.rto_hours == 48.0
-    assert metrics.scenario_eens is not None
-
-
-def test_resilience_compute_metrics_no_scenarios():
-    ra = ResilienceAnalyzer()
-    metrics = ra.compute_metrics([_profile(0, 0.0, 0.0)], None)
-    assert metrics.redundancy_index == 1.0
-    assert metrics.rto_hours == 0.0
-
-
-def test_four_capacities_adaptive_increases_with_generators():
-    ra = ResilienceAnalyzer()
-    a1 = ra._compute_four_capacities([], [], 100.0, 1)[2]
-    a2 = ra._compute_four_capacities([], [], 100.0, 8)[2]
-    assert a1 < a2 <= 1.0
-    # matches formula
-    assert a2 == pytest.approx(min(1.0, math.log(9) / math.log(11)))
+    # no scenario, no load
+    m = ra.compute_metrics(None, [], {"g0": 10.0})
+    assert (m.lole_hours, m.eens_mwh, m.scenarios) == (0.0, 0.0, [])
+    # damage of an element without capacity is no drop; a recovery past a
+    # year lasts the year
+    m = ra.compute_metrics(
+        [_event("a", 0.01, {"other": 1.0}, 100), _event("b", 0.01, {"g0": 1.0}, 9e9)],
+        _load_50_90(), {"g0": 100.0})
+    a, b = m.scenarios
+    assert (a.drop_mw, a.duration_hours, a.lole_hours) == (0.0, 0.0, 0.0)
+    assert b.duration_hours == 8760.0 and b.lole_hours == pytest.approx(8760.0)
 
 
 # ---------------------------------------------------------------------------
@@ -964,10 +1014,9 @@ def test_iso_report_full_sections():
     gen = ISOReportGenerator()
     profiles = [_profile(0, 600_000.0, 0.5)]
     evals = evaluate_risk_criteria(profiles)
-    ra = ResilienceAnalyzer()
-    # Use the no-scenario path so the report renders resilience metrics
-    # without relying on np.trapz (removed in NumPy 2.x).
-    metrics = ra.compute_metrics(profiles, None)
+    metrics = ResilienceAnalyzer().compute_metrics(
+        [_event("quake_rp500", 0.002, {"g0": 0.6}, 876)],
+        _load_50_90(), {"g0": 100.0})
     flib = FragilityLibrary()
     state = {
         "risk_profiles": [{"expected_annual_loss": 600_000.0}],
@@ -988,6 +1037,10 @@ def test_iso_report_full_sections():
     assert "Immediate Action" in html
     # appendix curve count
     assert f"{len(flib.get_all_curves())} curves loaded" in html
+    # the system metrics and the scenario's drop and duration
+    assert "LOLE" in html and "EENS" in html and "quake_rp500" in html
+    for removed in ("Resilience Index", "SART", "Absorptive", "Redundancy", "RTO"):
+        assert removed not in html
 
 
 def test_iso_report_handles_dict_hazard_maps():
