@@ -456,11 +456,11 @@ The dispatch electrolyzers (ELZ-1/ELZ-2 in `power_system.jl`) have no constraint
 
 ### MGA — Classical Hop-Skip-Jump diversity objective
 
-The HSJ objective replaces the cost objective after the cost-optimal solution is found. Frequency-based scoring assigns scores based on how often each investment variable has been selected in previous alternatives.
+The HSJ objective (DeCarolis 2011) replaces the cost objective after the cost-optimal solution is found. Each investment variable is weighted by the number of earlier plans in which it was above `investment_threshold` MW. No auxiliary variables or constraints.
 
 | Label Pattern | Family | Description |
 |---------------|--------|-------------|
-| `max sum(score_k * x_k / x_max_k)` | MGA-2 | Maximize weighted diversity: `score = 1 - 2 * frequency`, where frequency is the fraction of previous alternatives that invested in variable `k`. Used by `run_mga_spores` and reusable inside a SPORES sweep when `:hsj_diversity` is in the objective list |
+| `min sum(w_i * x_i)` | MGA-4 | Hop-Skip-Jump: \(\min \sum_i w_i x_i\) over every investment variable of every period (candidate technology site, battery technology site power, corridor; MW, not divided by limits), \(w_i\) = number of earlier plans (cost-optimal first) with \(x_i > \tau\) (MGA-2, MGA-3). Used by `run_mga_spores` and by a SPORES sweep when `:hsj_diversity` is in the objective list. Implemented by `set_capacity_scores_objective!` with `hsj_elements` and `hsj_weights` |
 
 ### SPORES — Per-objective sweep
 

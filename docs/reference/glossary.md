@@ -127,7 +127,7 @@
 :   Structured evaluation of alternatives against multiple criteria. Used in the GUI's analysis wizards for renewable energy site selection.
 
 **MGA (Modeling to Generate Alternatives)**
-:   Explores the near-optimal solution space by generating \(K\) structurally diverse alternatives within a user-defined cost slack (e.g., 5% above optimum). ESFEX uses the classical Hop-Skip-Jump (HSJ) formulation [**[8]**](bibliography.md#ref8): each alternative is found by maximising a single diversity objective that penalises investment variables seen in previous alternatives. Configuration: `master_problem.mga.method = "mga"`, `num_alternatives`, `slack_fraction`. **Distinct from [SPORES](#s)**, which minimises the builds weighted by scores computed from the plans before each alternative.
+:   Explores the near-optimal solution space by generating \(K\) structurally diverse alternatives within a user-defined cost slack (e.g., 5% above optimum). ESFEX uses the Hop-Skip-Jump (HSJ) formulation of DeCarolis [**[8]**](bibliography.md#ref8), after Brill et al. [**[113]**](bibliography.md#ref113): each alternative minimises the builds, each weighted by the number of earlier plans that used it. Configuration: `master_problem.mga.method = "mga"`, `num_alternatives`, `slack_fraction`. **Distinct from [SPORES](#s)**, which minimises the builds weighted by scores computed from the plans before each alternative.
 
 ---
 

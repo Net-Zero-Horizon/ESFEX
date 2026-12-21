@@ -69,6 +69,8 @@ This section provides the full bibliography for the ESFEX documentation. Referen
 
 <a id="ref8"></a>**[8]** DeCarolis JF. Using modeling to generate alternatives (MGA) to expand our thinking on energy futures. *Energy Economics* 2011;33(2):145–152. [doi:10.1016/j.eneco.2010.05.002](https://doi.org/10.1016/j.eneco.2010.05.002)
 
+<a id="ref113"></a>**[113]** Brill ED Jr, Chang SY, Hopkins LD. Modeling to Generate Alternatives: The HSJ Approach and an Illustration Using a Problem in Land Use Planning. *Management Science* 1982;28(3):221–235. [doi:10.1287/mnsc.28.3.221](https://doi.org/10.1287/mnsc.28.3.221)
+
 <a id="ref38"></a>**[38]** Neumann F, Brown T. The near-optimal feasible space of a renewable power system model. *Electric Power Systems Research* 2021;190:106690. [doi:10.1016/j.epsr.2020.106690](https://doi.org/10.1016/j.epsr.2020.106690)
 
 <a id="ref111"></a>**[111]** Lombardi F, Pickering B, Pfenninger S. What is redundant and what is not? Computational trade-offs in modelling to generate alternatives for energy infrastructure deployment. *Applied Energy* 2023;339:121002. [doi:10.1016/j.apenergy.2023.121002](https://doi.org/10.1016/j.apenergy.2023.121002)

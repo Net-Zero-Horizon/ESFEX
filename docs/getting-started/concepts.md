@@ -259,9 +259,9 @@ The classical formulation, due to DeCarolis [**[8]**](../reference/bibliography.
 
 1. Solve the cost-optimal master problem \(\to\) \(C^*\), \(x_0^*\).
 2. Add the slack constraint \(Z \leq (1+\varepsilon) \cdot C^*\).
-3. For \(k = 1, \ldots, K\): maximise a single **Hop-Skip-Jump** diversity objective that penalises investment variables seen in \(\{x_0^*, \ldots, x_{k-1}^*\}\), then solve.
+3. For \(k = 1, \ldots, K\): minimise the **Hop-Skip-Jump** objective \(\sum_i w_i x_i\), where \(w_i\) is the number of plans in \(\{x_0^*, \ldots, x_{k-1}^*\}\) that built more than `investment_threshold` MW of investment variable \(i\), then solve.
 
-Every alternative optimises the same diversity score \(\sigma = 1 - 2 \cdot \mathrm{freq}\); the score history is the only thing that changes between iterations. Configuration: `master_problem.mga.method = "mga"`, `num_alternatives`, `slack_fraction`.
+Every alternative minimises the same kind of objective; only the weights change between iterations, as each new plan is counted. Configuration: `master_problem.mga.method = "mga"`, `num_alternatives`, `slack_fraction`.
 
 ### SPORES — Spatially-explicit Practically Optimal Results
 
@@ -271,7 +271,7 @@ Introduced by Lombardi et al. (2020) [**[7]**](../reference/bibliography.md#ref7
 |-----------|---------|--------------|---------------------|
 | `capacity_scores` | \(\min \sum_k w_k\, x_k\), scores \(w_k\) from the plans before | `num_alternatives` | Which different plans reach the same cost, away from what earlier plans built? |
 | `min_total_build` | \(\min \sum I\) | 1 | What is the *smallest* near-optimal portfolio? |
-| `hsj_diversity` | the MGA objective | 1 | The MGA step inside a SPORES sweep |
+| `hsj_diversity` | the MGA objective, weighted by every plan before it | 1 | The MGA step inside a SPORES sweep |
 
 Configuration: `master_problem.mga.method = "spores"`, `objectives = [...]`, `num_alternatives` (for `capacity_scores`), `scoring_algorithm` (`evolving_average` or `relative_deployment`).
 

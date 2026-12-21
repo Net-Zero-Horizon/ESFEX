@@ -1230,7 +1230,7 @@ MGA (Modeling to Generate Alternatives) [**[8]**](../reference/bibliography.md#r
 
 ESFEX implements **both methods** as distinct paths through the same machinery:
 
-- **MGA** (\(\S 15.2\)–\(\S 15.8\)): the classical Hop-Skip-Jump (HSJ) loop. One diversity objective is applied \(K\) times, each iteration penalising investment variables seen in the previous solutions.
+- **MGA** (\(\S 15.2\)–\(\S 15.8\)): the Hop-Skip-Jump (HSJ) loop of DeCarolis [**[8]**](../reference/bibliography.md#ref8), after Brill et al. [**[113]**](../reference/bibliography.md#ref113). One objective is applied \(K\) times: each alternative minimises the builds weighted by the number of earlier plans that used them.
 - **SPORES** (\(\S 15.9\)–\(\S 15.14\)): a list of objectives solved in turn under the shared cost-slack constraint. `capacity_scores` is the SPORES loop of Lombardi et al. [**[7]**](../reference/bibliography.md#ref7), [**[111]**](../reference/bibliography.md#ref111): `num_alternatives` alternatives, each minimising the builds weighted by scores computed from the plans before it. `min_total_build` and `hsj_diversity` give one alternative each.
 
 Both share the near-optimal constraint \(Z \leq (1+\varepsilon) C^*\) and the per-alternative cost recovery; only the objective family differs.
@@ -1242,12 +1242,13 @@ Both share the near-optimal constraint \(Z \leq (1+\varepsilon) C^*\) and the pe
 1. Solve cost-optimal Master Problem → C*, x*₀
 2. Add near-optimal constraint: total_cost ≤ (1 + ε) × C*
 3. For k = 1, ..., K:
-   a. Compute frequency scores from {x*₀, ..., x*_{k-1}}
-   b. Set diversity-maximizing LP objective
+   a. Weigh each investment variable by the number of plans in
+      {x*₀, ..., x*_{k-1}} that used it
+   b. Set the objective: minimise the weighted builds
    c. Solve → x*_k
 ```
 
-**Key property**: The diversity objective is LP-compatible -- no binary variables are introduced.
+**Key property**: The objective is linear -- no binary variables are introduced.
 
 ### 15.2 Near-Optimal Constraint
 
@@ -1260,45 +1261,39 @@ Z \leq (1 + \varepsilon) \cdot C^* \tag{MGA-1}
 
 where \(\varepsilon\) is the `slack_fraction` (e.g., 0.05 for 5% cost increase).
 
-### 15.3 Frequency Scoring
+### 15.3 HSJ Weights
 
 
-**Julia function**: `compute_frequency_scores(alternatives, input; investment_threshold=0.1)`
+**Julia functions**: `hsj_elements(spores_elements(vars, input))`, `hsj_weights(history, investment_threshold)`
 
-For each investment variable indexed by technology \(k\), node \(n\), and year \(y\), the frequency of investment across all previous alternatives is:
+HSJ weighs the decision variables one by one, each by the number of earlier solutions in which it held a non-zero value (DeCarolis [**[8]**](../reference/bibliography.md#ref8), after Brill et al. [**[113]**](../reference/bibliography.md#ref113)). In ESFEX a variable \(i \in \mathcal{V}\) is the build of one investment period (§3.1) at one site of a candidate technology (MW), at one site of a battery technology (power, MW), or on one transmission corridor (MW). Existing units and battery energy (MWh) are not variables of the objective.
 
-\[
-\text{freq}_{k,n,y} = \frac{|\{a : I^{(a)}_{k,n,y} > \tau\}|}{K_{prev}} \tag{MGA-2}
-\]
-
-where \(\tau\) is the `investment_threshold` (MW) and \(K_{prev}\) is the number of alternatives found so far. The diversity score is:
+With \(x^{(0)}\) the cost-optimal plan and \(x^{(1)}, \ldots, x^{(k-1)}\) the alternatives found before alternative \(k\), a plan \(a\) used variable \(i\) when it built more than the threshold \(\tau\):
 
 \[
-\sigma_{k,n,y} = 1 - 2 \cdot \text{freq}_{k,n,y} \tag{MGA-3}
+u^{(a)}_i = \begin{cases} 1 & x^{(a)}_i > \tau \\ 0 & \text{otherwise} \end{cases} \tag{MGA-2}
 \]
 
-| Score range | Meaning | Effect |
-|-------------|---------|--------|
-| \(\sigma \approx +1\) | Rarely invested | Encourage |
-| \(\sigma \approx 0\) | Invested ~50% of the time | Neutral |
-| \(\sigma \approx -1\) | Always invested | Discourage |
+\[
+w^{(k)}_i = \sum_{a=0}^{k-1} u^{(a)}_i \tag{MGA-3}
+\]
 
-Variables that have never appeared receive a default score of +1 (maximum encouragement).
+where \(\tau\) is the `investment_threshold` (MW, default 0.1). A variable that no earlier plan used has weight 0 and costs the objective nothing; one that every earlier plan used has weight \(k\).
 
 ### 15.4 Diversity Objective
 
 
-**Julia function**: `set_spores_objective!(model, vars, input, frequency_scores)`
+**Julia function**: `set_capacity_scores_objective!(model, elements, weights)`
 
-The diversity-maximizing objective replaces the cost objective:
+The objective of alternative \(k\) replaces the cost objective:
 
 \[
-\max \sum_{y,k,n} \frac{\sigma_{k,n,y}}{\bar{I}_{k,n}} \cdot I^{tech}_{y,k,n} + \sum_{y,k,n} \frac{\sigma^{P}_{k,n,y}}{\bar{I}^{P}_{k,n}} \cdot I^{bat,P}_{y,k,n} + \sum_{y,k,n} \frac{\sigma^{E}_{k,n,y}}{\bar{I}^{E}_{k,n}} \cdot I^{bat,E}_{y,k,n} + \sum_{y,\{i,j\}} \frac{\sigma^{tr}_{i,j,y}}{\bar{I}^{tr}_i} \cdot I^{tr}_{y,\{i,j\}} \tag{MGA-4}
+\min \sum_{i \in \mathcal{V}} w^{(k)}_i \, x_i \tag{MGA-4}
 \]
 
-Each investment variable (period-start years only, each transmission corridor once) is weighted by its diversity score and normalized by its maximum investment \(\bar{I}\). This normalization ensures technologies with different scales (e.g., 10 MW solar vs. 1000 MW wind) are treated comparably.
+The builds are in MW and are not divided by their limits. Variables with weight 0 are left out of the objective. Minimising (MGA-4) looks for a plan within the cost slack that builds as little as it can of what the earlier plans built.
 
-**Scale given to the solver.** Divided by limits of hundreds to hundreds of thousands of MW, the coefficients of (MGA-4) are 1e-6 to 1e-2 and its value a few units, in a model whose costs and near-optimal bound are in \$. The solver gets the objective in the dollars of the cost slack (`set_alternative_objective!`): multiplied by \(\varepsilon C^* / D\), where \(D = \sum |\sigma|\) is the largest magnitude the objective can reach (every build at its limit). The factor changes neither the feasible plans nor which of them is optimal, and the diversity reported for an alternative is the value of (MGA-4) as written (`alternative_objective_value`). The SPORES objectives of § 15.10–§ 15.11 are set the same way, each with its own \(D\). The near-optimal bound (MGA-1) stays in \$: divided by its right-hand side, its smallest coefficients fall under the 1e-9 below which HiGHS drops a matrix entry.
+**Scale given to the solver.** The solver gets the objective in the dollars of the cost slack (`set_alternative_objective!`), in a model whose costs and near-optimal bound are in \$: (MGA-4) multiplied by \(\varepsilon C^* / D\), where \(D = \sum_i w^{(k)}_i \bar{I}_i\) over the variables with a finite build limit \(\bar{I}_i\) is the largest value the objective can reach (every weighted build at its limit). The factor changes neither the feasible plans nor which of them is optimal. The diversity reported for an alternative (`diversity_objective`) is (MGA-4) of the alternative's own plan, as written: MW times weight (`alternative_objective_value`). The SPORES objectives of § 15.10–§ 15.11 are set the same way, each with its own \(D\). The near-optimal bound (MGA-1) stays in \$: divided by its right-hand side, its smallest coefficients fall under the 1e-9 below which HiGHS drops a matrix entry.
 
 ### 15.5 Cost Evaluation
 
@@ -1331,12 +1326,15 @@ run_mga_spores(input)
   |-- objective_function(model)           # Save cost expression
   |-- extract_master_solution(...)        # Alternative 0
   |-- @constraint(cost ≤ (1+ε)×C*)       # Near-optimal bound
+  |-- hsj_elements(spores_elements(...))  # One element per investment variable
+  |-- history = [spores_capacities(...)] # What the cost-optimal plan built
   +-- loop k = 1..K:
-        |-- compute_frequency_scores()    # MGA-2, MGA-3
-        |-- set_spores_objective!()       # MGA-4 (replaces obj)
+        |-- hsj_weights(history, τ)       # MGA-2, MGA-3
+        |-- set_capacity_scores_objective!()  # MGA-4 (replaces obj)
         |-- optimize!(model)              # Diversity solve
         |-- value(total_cost_expr)        # MGA-5 (actual cost)
-        +-- extract_master_solution(...)  # Alternative k
+        |-- extract_master_solution(...)  # Alternative k
+        +-- push!(history, spores_capacities(...))
 ```
 
 **Alternatives the solver does not solve.** An alternative whose solve does not end optimal is left out with a warning. The MGA loop stops there, since each alternative builds on the ones before it; so does the SPORES scores' loop (§ 15.11), whose next scores need the plan, as in Calliope. The unsolved alternative is listed in the failures with the status of its solve, and each alternative of the loop after it as `capacity_scores: not attempted after SPORE n`. A SPORES sweep then goes on with its next objective. The results record how many alternatives were asked for and which were not solved (`/mga/@requested_alternatives`, `/mga/@failures`). A run that asked for alternatives and got none is aborted after writing the cost-optimal plan: `esfex run` reports which alternative failed, with the status of its solve, and exits with a non-zero code.
@@ -1350,7 +1348,7 @@ run_mga_spores(input)
 | `mga.method` | `"mga"` | Generation method: `"mga"` (HSJ loop, \(\S 15.2\)–\(\S 15.7\)) or `"spores"` (per-objective sweep, \(\S 15.9\)–\(\S 15.14\)) |
 | `mga.num_alternatives` | 10 | Number of alternatives \(K\) besides the cost-optimal plan: of the MGA loop, or of the SPORES scores' loop (objective `capacity_scores`, § 15.11) |
 | `mga.slack_fraction` | 0.05 | Near-optimal slack \(\varepsilon\) — shared by both methods |
-| `mga.investment_threshold` | 0.1 MW | Threshold \(\tau\) for frequency counting. Used by HSJ and by the SPORES `hsj_diversity` objective; ignored by the other SPORES objectives |
+| `mga.investment_threshold` | 0.1 MW | Threshold \(\tau\): the MW a plan builds for HSJ to count the build as used (MGA-2). Used by HSJ and by the SPORES `hsj_diversity` objective; ignored by the other SPORES objectives |
 | `mga.objectives` | `[]` | SPORES objectives, solved in the order listed (list of [`SporesObjective`](../api/config-schema.md#sporesobjective)). **Required when `method = "spores"`**; refused under MGA |
 | `mga.scoring_algorithm` | `"evolving_average"` | Scores of the SPORES objective `capacity_scores`: `"evolving_average"` (SPORES-3) or `"relative_deployment"` (SPORES-4) |
 
@@ -1369,7 +1367,7 @@ SPORES solves the objectives listed in `objectives`, in the order listed, under 
 |--------|-------|--------------|---------|
 | `:capacity_scores` | \(\min\) | `num_alternatives` | § 15.11 (SPORES of Lombardi et al. [**[7]**](../reference/bibliography.md#ref7), [**[111]**](../reference/bibliography.md#ref111)) |
 | `:min_total_build` | \(\min\) | 1 | § 15.10 |
-| `:hsj_diversity` | \(\max\) | 1 | § 15.4 (same as MGA — reusable inside a SPORES sweep) |
+| `:hsj_diversity` | \(\min\) | 1 | § 15.3–§ 15.4 (same as MGA, weighted by every plan before it) |
 
 All objectives are linear and add no variables or constraints to the master. The number of alternatives asked for (`/mga/@requested_alternatives`) is `num_alternatives` for `capacity_scores` plus one for each other objective. Every alternative, of either method, reports the equity of its builds (§ 15.12).
 
@@ -1445,18 +1443,16 @@ G = 1 - \sum_{k} \left(X_k - X_{k-1}\right)\left(Y_k + Y_{k-1}\right) \tag{SPORE
 
 \(G = 0\) when every unit builds in proportion to its weight (every node in proportion to its demand); \(G = 1\) when all builds are at one unit without weight (a node without demand). The attribute is NaN when the plan builds nothing.
 
-### 15.13 Dispatcher
+### 15.13 Objective selection
 
 
-**Julia function**: `apply_spores_objective!(model, vars, input, objective::Symbol; frequency_scores = nothing)`
+`run_spores` picks each objective itself. Before the cost-optimal solve it refuses any symbol other than `:capacity_scores`, `:min_total_build` and `:hsj_diversity` with an error that lists the three, and any `scoring_algorithm` other than `:evolving_average` and `:relative_deployment`. Then, for each entry of `objectives`:
 
-Routes a single-alternative SPORES objective to its `set_*_objective!` function:
+- `:capacity_scores`: `spores_scores` and `set_capacity_scores_objective!` over the elements of § 15.11, `spores_number` times.
+- `:min_total_build`: `set_min_build_objective!` (SPORES-1).
+- `:hsj_diversity`: `set_capacity_scores_objective!` over the investment variables of § 15.3 (`hsj_elements`), with the weights `hsj_weights` of every plan before it: the cost-optimal plan and every alternative found so far, of any objective.
 
-- `:hsj_diversity` requires `frequency_scores` (a `Dict{String, Float64}`).
-- `:min_total_build` needs none.
-- `:capacity_scores` is a loop of alternatives and is run by `run_spores` itself (§ 15.14).
-
-Each `set_*_objective!` of SPORES first calls `_clear_spores_aux!(model)`, which deletes the auxiliary variables and constraints an objective stashed in `model[:_spores_objective_aux]`. None of the current objectives adds any, so the model keeps the size of the base master through the sweep.
+No objective adds variables or constraints to the master.
 
 ### 15.14 SPORES sweep loop
 
@@ -1484,13 +1480,13 @@ run_spores(input, objectives = [:capacity_scores, :min_total_build])
         |           |-- extract_master_solution(...)
         |           +-- push!(history, spores_capacities(...))
         +-- else
-              |-- apply_spores_objective!(...)      # § 15.13
+              |-- set_min_build_objective!(...)     # or HSJ weights, § 15.13
               |-- optimize!(model)                  # Solve under cost cap
               |-- value(total_cost_expr)            # MGA-5 (actual cost)
               +-- extract_master_solution(...)
 ```
 
-A `:hsj_diversity` objective computes its frequency scores (§ 15.3) from every alternative solved before it, the SPORES ones included. The result is an `MGAResult` whose `alternatives[1]` is the cost-optimal seed, `alternatives[2:end]` are the SPORES solutions, and `objective_labels[k]` carries the symbol that produced `alternatives[k+1]`.
+A `:hsj_diversity` objective takes its weights (§ 15.3) from every plan solved before it, the cost-optimal one and the SPORES ones included. The result is an `MGAResult` whose `alternatives[1]` is the cost-optimal seed, `alternatives[2:end]` are the SPORES solutions, and `objective_labels[k]` carries the symbol that produced `alternatives[k+1]`.
 
 ### 15.15 When to use MGA vs SPORES
 
@@ -1499,11 +1495,11 @@ A `:hsj_diversity` objective computes its frequency scores (§ 15.3) from every 
 |----------|---------|------------|
 | "Show me K alternatives, surprise me" | ✅ | ✅ (`capacity_scores`) |
 | "Show me the smallest near-optimal plan" | — | ✅ (`min_total_build`) |
-| Move each alternative away from what the plans before it built, by how much they built | indirect (counts builds above \(\tau\)) | ✅ (`capacity_scores`) |
+| Move each alternative away from what the plans before it built, by how much they built | indirect (counts the plans that built more than \(\tau\)) | ✅ (`capacity_scores`) |
 | Compare how evenly alternatives spread their builds over nodes and technologies | ✅ (`gini_*` attributes) | ✅ (`gini_*` attributes) |
 | Cost cap is the only constraint | ✅ | ✅ |
 
-The two loops differ in their scores. HSJ counts how often each investment variable was built above \(\tau\) and maximises the weighted builds (§ 15.3–§ 15.4). SPORES scores each element by the capacity the plans before it built and minimises the weighted builds (§ 15.11).
+Both loops minimise weighted builds; they differ in the weights. HSJ weighs each investment variable of each period by the number of earlier plans that built more than \(\tau\) of it (§ 15.3–§ 15.4). SPORES scores each site or corridor, over the horizon, by the capacity the plans before it built (§ 15.11).
 
 ---
 

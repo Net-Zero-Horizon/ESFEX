@@ -506,24 +506,23 @@ Types: `FuelConfig`, `FuelInfrastructureConfig`, `NonElectricDemandConfig`, `Fue
 
 | Function | Description |
 |----------|-------------|
-| `run_mga_spores(input; num_alternatives=10, slack_fraction=0.05, use_representative_days=true, investment_threshold=0.1)` | Run the classical MGA Hop-Skip-Jump algorithm. Returns an `MGAResult` whose `objective_labels` are all `"hsj_diversity"`. |
-| `compute_frequency_scores(alternatives, input; investment_threshold)` | Compute SPORES frequency scores: `score[var] = 1 - 2 * frequency[var]`. Variables appearing in many alternatives get negative scores. |
-| `set_spores_objective!(model, vars, input, frequency_scores)` | Replace the objective with `max sum(score[var] * var / var_max)` to maximize diversity. |
+| `run_mga_spores(input; num_alternatives=10, slack_fraction=0.05, use_representative_days=true, investment_threshold=0.1, custom_constraints=nothing)` | Run the Hop-Skip-Jump loop of DeCarolis (2011): each alternative minimises the builds weighted by `hsj_weights` of every plan before it ([MGA-4](../formulation/capacity-expansion.md#154-diversity-objective)), set by `set_capacity_scores_objective!`. Stops at the first alternative not solved. Returns an `MGAResult` whose `objective_labels` are all `"hsj_diversity"` and whose `diversity_objectives` are \(\sum_i w_i x_i\) of each alternative's own plan (MW times weight). |
+| `hsj_elements(elements) -> Vector{SporesElement}` | One element per investment variable: each build of each investment period of `elements` (from `spores_elements`), with the element's limit. |
+| `hsj_weights(history, threshold) -> Vector{Float64}` | Weight of each investment variable: the number of earlier plans (`history`, the cost-optimal plan first) in which it was above `threshold` MW ([MGA-2, MGA-3](../formulation/capacity-expansion.md#153-hsj-weights)). |
 
 ### SPORES (Phase 2)
 
 | Function | Description |
 |----------|-------------|
-| `run_spores(input; objectives = [:capacity_scores], spores_number = 3, scoring_algorithm = :evolving_average, slack_fraction = 0.05, use_representative_days = true, investment_threshold = 0.1, custom_constraints = nothing)` | Run the SPORES sweep: the entries of `objectives` in turn. `:capacity_scores` gives `spores_number` alternatives (the Python adapter passes `num_alternatives`), each other entry one. The scores' loop stops at the first alternative not solved. Returns an `MGAResult` whose `objective_labels[k]` names the objective of the \(k\)-th non-optimal alternative. |
-| `apply_spores_objective!(model, vars, input, objective::Symbol; frequency_scores)` | Dispatcher for the single-alternative objectives `:hsj_diversity` (needs `frequency_scores`) and `:min_total_build`. `:capacity_scores` is run by `run_spores` itself. |
+| `run_spores(input; objectives = [:capacity_scores], spores_number = 3, scoring_algorithm = :evolving_average, slack_fraction = 0.05, use_representative_days = true, investment_threshold = 0.1, custom_constraints = nothing)` | Run the SPORES sweep: the entries of `objectives` in turn. `:capacity_scores` gives `spores_number` alternatives (the Python adapter passes `num_alternatives`), each other entry one; `:hsj_diversity` is weighted by `hsj_weights` of every plan before it, of any objective. Refuses any other objective symbol with an error that lists `:capacity_scores`, `:min_total_build`, `:hsj_diversity`. The scores' loop stops at the first alternative not solved. Returns an `MGAResult` whose `objective_labels[k]` names the objective of the \(k\)-th non-optimal alternative. |
 | `set_min_build_objective!(model, vars, input)` | \(\min \sum I^{tech} + \sum I^{bat,P} + \sum I^{tr}\) — see [SPORES-1](../formulation/capacity-expansion.md#1510-minimum-total-build-objective). |
 | `SporesElement(builds::Vector{VariableRef}, limit::Float64)` | One place where the master can build, as SPORES scores it: a site of a candidate technology, a site of a battery technology (power) or a transmission corridor. `builds` holds its investment variable of each investment period, `limit` its build limit (MW; `Inf` for a corridor without an investment bound). |
 | `spores_elements(vars, input) -> Vector{SporesElement}` | Every element of the master. Existing units are not scored. |
 | `spores_capacities(elements) -> Vector{Float64}` | What the last solve built at each element, over the horizon (MW). |
 | `spores_scores(history, elements, scoring, old_scores; threshold = 0.1) -> Vector{Float64}` | Scores of the next alternative from the capacities of the plans before it (`history`, the cost-optimal plan first): `:evolving_average` ([SPORES-3](../formulation/capacity-expansion.md#1511-spores-scores-objective)) or `:relative_deployment` (SPORES-4), as Calliope 0.7 computes them. `:relative_deployment` raises an error when an element has no finite limit. |
-| `set_capacity_scores_objective!(model, elements, scores)` | \(\min \sum_k w_k \sum_y I_{k,y}\) — see [SPORES-2](../formulation/capacity-expansion.md#1511-spores-scores-objective). Given to the solver times the factor of `set_alternative_objective!`, with span \(\sum_k w_k \bar{I}_k\). |
+| `set_capacity_scores_objective!(model, elements, scores)` | \(\min \sum_k w_k \sum_y I_{k,y}\) — see [SPORES-2](../formulation/capacity-expansion.md#1511-spores-scores-objective); with `hsj_elements` and `hsj_weights`, the HSJ objective (MGA-4). Given to the solver times the factor of `set_alternative_objective!`, with span \(\sum_k w_k \bar{I}_k\). |
 
-No SPORES objective adds variables or constraints to the master. `_clear_spores_aux!(model)`, called by each `set_*_objective!` of SPORES, deletes any that an objective stashed in `model[:_spores_objective_aux]`.
+No MGA or SPORES objective adds variables or constraints to the master.
 
 ### Utility Functions
 

@@ -182,7 +182,7 @@ These are the defaults. Planning modes, Benders, TSAM and the RE trajectory are 
 
 ESFEX offers two near-optimal exploration methods. Both share the cost-slack envelope \(Z \leq (1+\varepsilon) C^*\) but differ in how alternatives are produced:
 
-- **`method: mga`** (default) runs the Hop-Skip-Jump (HSJ) loop `num_alternatives` times. Each iteration maximises a diversity objective that penalises investment variables used in earlier alternatives.
+- **`method: mga`** (default) runs the Hop-Skip-Jump (HSJ) loop `num_alternatives` times. Each iteration minimises the builds, each weighted by the number of earlier plans that used it.
 - **`method: spores`** solves the declared objectives in turn (see [SporesObjective](../api/config-schema.md#sporesobjective)). `capacity_scores` is the SPORES loop of Lombardi et al.: `num_alternatives` alternatives, each minimising the builds weighted by scores computed from the plans before it (`scoring_algorithm`). `min_total_build` and `hsj_diversity` give one alternative each.
 
 ```yaml
