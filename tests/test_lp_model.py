@@ -258,3 +258,39 @@ def test_the_file_of_a_master_has_every_group(tmp_path):
     kpis = model.solve()
     assert kpis["total_cost"] == pytest.approx(master.get_objective_value(), rel=1e-6)
     assert kpis["inv_gen_total"] > 0.0
+
+
+@pytest.mark.julia
+@pytest.mark.parametrize("mode, suffix", [("dcopf", ".lp"), ("acopf_soc", ".mof.json")])
+def test_a_dispatch_window_is_written_in_a_format_that_holds_it(tmp_path, mode, suffix):
+    """A window of a conic relaxation could not be written: the LP format
+    holds no cone. It is written as MathOptFormat, which JuMP reads back."""
+    sys.path.insert(0, "tests")
+    from test_runner import _make_esfex_config, _make_generator
+    from test_zones import _make_system_config
+
+    from esfex.bridge.adapters import PowerSystemAdapter
+    from esfex.bridge.julia_setup import get_julia
+    from esfex.config.schema import BusConfig, SolverConfig, TransmissionLineGeo
+
+    # Two nodes and a line: the SOC relaxation holds the line's cone
+    gas = _make_generator("Gas", "Non-renewable", "Gas", [60.0, 0.0],
+                          degradation_rate=[0.0, 0.0], fuel_cost=[50.0, 50.0],
+                          start_up_cost=[0.0, 0.0], initial_age=[0, 0],
+                          invest_max_power=[0.0, 0.0])
+    sysc = _make_system_config(num_nodes=2, coords=[(23.0, -82.0), (23.1, -81.9)],
+                               generators={"gas": gas})
+    sysc = sysc.model_copy(update={
+        "power_flow_mode": mode,
+        "buses": [BusConfig(bus_id="b0", parent_node=0), BusConfig(bus_id="b1", parent_node=1)],
+        "transmission_lines_geo": [TransmissionLineGeo(
+            line_id="L", from_node=0, to_node=1, from_bus=0, to_bus=1, capacity_mw=200.0,
+            reactance_pu=0.2, resistance_pu=0.1)]})
+    cfg = _make_esfex_config(sysc, solver=SolverConfig(name="clarabel" if mode != "dcopf" else "highs"))
+    ps = PowerSystemAdapter(config=cfg, demand=np.full((2, 2), 10.0), hours=2, num_nodes=2,
+                            year=2025, base_year=2025, mode="economic_dispatch")
+    ps.build_model()
+    written = ps.write_lp(str(tmp_path / "window_infeasible_y2025_w1.lp"))
+    assert written == str(tmp_path / ("window_infeasible_y2025_w1" + suffix))
+    back = get_julia().seval("ESFEX.JuMP.read_from_file")(written)
+    assert get_julia().seval("ESFEX.JuMP.num_variables")(back) > 0

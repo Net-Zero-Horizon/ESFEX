@@ -8592,8 +8592,8 @@ class Orchestrator:
                 lp_file = lp_dir / (f"mid_term_infeasible_y{year}.lp" if mid_term else
                                     f"window_infeasible_y{year}_w{window + 1}.lp")
                 try:
-                    ps.write_lp(str(lp_file))
-                    logger.debug(f"Non-optimal window LP exported to: {lp_file}")
+                    written = ps.write_lp(str(lp_file))
+                    logger.debug(f"Non-optimal window model exported to: {written}")
                 except Exception as e:
                     logger.warning(f"Could not export LP: {e}")
                 return None
