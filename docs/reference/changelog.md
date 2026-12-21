@@ -6,6 +6,15 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
 
 ### Performance
 
+- **MGA and SPORES alternatives are solved by HiGHS's dual simplex when
+  the configuration sets no LP method.** HiGHS's interior points stalled on
+  the alternatives' objectives ("no progress", a feasible point 15 % above
+  the optimum), and the fallback reached the simplex after about 5 minutes
+  per alternative. On the Cuba master (2 years, 2 % slack) the MGA run with
+  3 alternatives took 10.1 minutes instead of 27.3 and the SPORES run with
+  4 alternatives 23.6 minutes instead of 22.7, with the same objective
+  values. The cost-optimal plan keeps the interior point, and a method set
+  in the configuration is kept for the alternatives.
 - **The Grid Builder ties a substation's voltage levels without measuring
   every pair of a node's buses.** The step that adds the transformer
   between co-located voltage levels measured the distance between every

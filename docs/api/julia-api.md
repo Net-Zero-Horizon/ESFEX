@@ -509,6 +509,7 @@ Types: `FuelConfig`, `FuelInfrastructureConfig`, `NonElectricDemandConfig`, `Fue
 | `run_mga_spores(input; num_alternatives=10, slack_fraction=0.05, use_representative_days=true, investment_threshold=0.1, custom_constraints=nothing)` | Run the Hop-Skip-Jump loop of DeCarolis (2011): each alternative minimises the builds weighted by `hsj_weights` of every plan before it ([MGA-4](../formulation/capacity-expansion.md#154-diversity-objective)), set by `set_capacity_scores_objective!`. Stops at the first alternative not solved. Returns an `MGAResult` whose `objective_labels` are all `"hsj_diversity"` and whose `diversity_objectives` are \(\sum_i w_i x_i\) of each alternative's own plan (MW times weight). |
 | `hsj_elements(elements) -> Vector{SporesElement}` | One element per investment variable: each build of each investment period of `elements` (from `spores_elements`), with the element's limit. |
 | `hsj_weights(history, threshold) -> Vector{Float64}` | Weight of each investment variable: the number of earlier plans (`history`, the cost-optimal plan first) in which it was above `threshold` MW ([MGA-2, MGA-3](../formulation/capacity-expansion.md#153-hsj-weights)). |
+| `use_alternative_method!(model)` | Set the master's fallback options (`model.ext[:method_fallback]`, HiGHS's dual simplex) for the MGA and SPORES alternatives when the master's LP method is ESFEX's; a method set in the configuration stays ([§ 15.6](../formulation/capacity-expansion.md#156-computational-cost)). |
 
 ### SPORES (Phase 2)
 
