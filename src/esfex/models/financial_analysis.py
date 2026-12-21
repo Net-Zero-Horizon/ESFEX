@@ -643,11 +643,21 @@ def _load_year_builds(h5_path: Path | str, info: dict) -> dict[int, dict] | None
     return builds
 
 
+def _steps(ds) -> np.ndarray:
+    """An hourly dataset with the steps of a failed dispatch window (NaN)
+    read as 0: every use here is a sum over the steps, or a peak of
+    non-negative values, of the dispatched steps."""
+    a = ds[:]
+    return np.where(np.isnan(a), 0.0, a) if np.issubdtype(a.dtype, np.floating) else a
+
+
 def _load_year_data(h5_path: Path | str, scenario_key: str) -> dict:
     """Load operational data for one year from HDF5.
 
     Returns dict with generation (per-gen arrays), prices, demand,
     curtailment, load_shed, co2_emissions, battery data, investment data.
+    The hourly series hold 0 at the steps of a failed dispatch window
+    (:func:`_steps`).
     """
     import h5py
 
@@ -662,7 +672,7 @@ def _load_year_data(h5_path: Path | str, scenario_key: str) -> dict:
         data["generation"] = {}
         if "generation" in grp:
             for name in grp["generation"]:
-                data["generation"][name] = grp["generation"][name][:]
+                data["generation"][name] = _steps(grp["generation"][name])
 
         # MW in service of each unit, {group: {name: [node]}}
         data["power_in_service"] = {}
@@ -674,9 +684,9 @@ def _load_year_data(h5_path: Path | str, scenario_key: str) -> dict:
 
         # Prices
         if "nodal_electricity_prices" in grp:
-            data["nodal_prices"] = grp["nodal_electricity_prices"][:]
+            data["nodal_prices"] = _steps(grp["nodal_electricity_prices"])
         if "electricity_prices" in grp:
-            data["system_prices"] = grp["electricity_prices"][:]
+            data["system_prices"] = _steps(grp["electricity_prices"])
 
         # Demand [node, step] (old files may store it [step, node])
         if "demand" in grp:
@@ -687,13 +697,13 @@ def _load_year_data(h5_path: Path | str, scenario_key: str) -> dict:
 
         # Curtailment & load shed
         if "curtailment" in grp:
-            data["curtailment"] = grp["curtailment"][:]
+            data["curtailment"] = _steps(grp["curtailment"])
         if "loss_load" in grp:
-            data["loss_load"] = grp["loss_load"][:]
+            data["loss_load"] = _steps(grp["loss_load"])
 
         # CO2
         if "CO2_emissions" in grp:
-            data["co2_emissions"] = grp["CO2_emissions"][:]
+            data["co2_emissions"] = _steps(grp["CO2_emissions"])
 
         # Startup: units started, and the units per node each start is a
         # share of (older files: one unit)
@@ -702,7 +712,7 @@ def _load_year_data(h5_path: Path | str, scenario_key: str) -> dict:
             data["gen_num_units"] = {}
             for name in grp["gen_startup"]:
                 ds = grp["gen_startup"][name]
-                data["gen_startup"][name] = ds[:]
+                data["gen_startup"][name] = _steps(ds)
                 if "num_units" in ds.attrs:
                     data["gen_num_units"][name] = np.asarray(ds.attrs["num_units"])
 
@@ -711,7 +721,7 @@ def _load_year_data(h5_path: Path | str, scenario_key: str) -> dict:
             if key in grp:
                 data[key] = {}
                 for name in grp[key]:
-                    data[key][name] = grp[key][name][:]
+                    data[key][name] = _steps(grp[key][name])
 
         # Investments
         for key in ("gen_investment_power", "bat_investment_power",
@@ -1801,13 +1811,15 @@ def load_price_series(
     key = info["scenarios"].get(target)
     if key is None:
         return np.array([])
-    data = _load_year_data(h5_path, key)
-    nodal = data.get("nodal_prices")
-    if nodal is not None:
-        return np.asarray(nodal, dtype=float).ravel()
-    sys_prices = data.get("system_prices")
-    if sys_prices is not None:
-        return np.asarray(sys_prices, dtype=float).ravel()
+    import h5py
+
+    with h5py.File(h5_path, "r") as f:
+        grp = f[f"detailed_results/{key}"]
+        for name in ("nodal_electricity_prices", "electricity_prices"):
+            if name in grp:
+                prices = np.asarray(grp[name][:], dtype=float).ravel()
+                # Steps of a failed dispatch window are NaN: no price
+                return prices[~np.isnan(prices)]
     return np.array([])
 
 

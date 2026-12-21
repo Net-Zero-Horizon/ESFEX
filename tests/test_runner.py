@@ -752,6 +752,70 @@ class TestOperationalDispatchAllWindowsFail:
                 )
 
 
+class TestFailedWindowKeepsTheTimeAxis:
+    """A window that fails to solve leaves its steps in the year's hourly
+    results as NaN (the later steps stay at their own time), the year's
+    totals sum the solved windows, and the year records which windows failed
+    and how many steps the totals cover."""
+
+    def _run(self, tmp_path, fail):
+        orch = _create_orchestrator(tmp_path=tmp_path)
+        orch.state = SimulationState(year=2025, base_year=2025, units_config={})
+        orch._sector_shares = {}
+        orch._total_hours = 96
+        orch._rooftop_generation = None
+        orch._ev_charging_profiles = None
+        orch._progress = None
+        orch._bus_to_node = None
+        windows = []
+
+        def fake_solve(**kw):
+            w, n, keep = kw["window"], kw["hours"], kw["keep_hours"]
+            windows.append((kw["start_hour"], keep))
+            if w in fail:
+                return None
+            t = kw["start_hour"] + np.arange(n, dtype=float)
+            return {"gen_output": np.broadcast_to(t, (1, 2, n)).copy(),
+                    "power_flow": {(0, 1): t.copy()},
+                    "objective": 100.0, "total_generation": 10.0,
+                    "load_shed_total": 1.0, "boundary_conditions": {}}
+
+        with patch.object(orch, "_solve_window", side_effect=fake_solve), \
+                patch.object(orch, "_compute_derived_metrics"):
+            res = orch._run_operational_dispatch(
+                year=2025, year_idx=0, num_years=1,
+                demand=np.ones((2, 96)), hours=96, num_nodes=2,
+            )
+        return res, windows
+
+    def test_failed_window_steps_are_nan_in_place(self, tmp_path):
+        res, windows = self._run(tmp_path, fail={1})
+        assert len(windows) == 3
+        (s1, k1) = windows[1]
+        assert res.gen_output.shape == (1, 2, 96)
+        gen = res.gen_output[0, 0]
+        assert np.isnan(gen[s1:s1 + k1]).all()
+        solved = np.ones(96, dtype=bool)
+        solved[s1:s1 + k1] = False
+        # Every solved step holds its own hour of the year
+        assert np.array_equal(gen[solved], np.arange(96.0)[solved])
+        flow = res.power_flow[(0, 1)]
+        assert flow.shape == (96,) and np.isnan(flow[~solved]).all()
+        assert res.feasible is False
+        assert res.failed_windows == [2]
+        assert res.dispatched_steps == 96 - k1 and res.year_steps == 96
+        assert np.array_equal(res.dispatched_mask, solved)
+        # The totals sum the two solved windows
+        assert res.objective == 200.0
+        assert res.load_shed == 2.0
+
+    def test_all_windows_solved_record_none_failed(self, tmp_path):
+        res, _ = self._run(tmp_path, fail=set())
+        assert res.failed_windows == [] and res.dispatched_mask is None
+        assert res.dispatched_steps == res.year_steps == 96
+        assert not np.isnan(res.gen_output).any()
+
+
 class TestWindowBoundaryState:
     """The next rolling-horizon window starts after the committed steps, so
     the state it inherits must be taken there, not at the end of the

@@ -24,6 +24,18 @@ Per-release notes are also published on the
 
 ### Fixed
 
+- **A dispatch window that fails to solve keeps its hours in the year.**
+  Its hours were left out of the year's time series, so every later hour
+  sat at an earlier time: a year of the Cuba case with the SOC relaxation,
+  where some windows failed, had 5,358 steps of generation against 8,760 of
+  demand. The failed window's steps are now NaN in every hourly result of the
+  year (derived metrics, flows, prices and fuel series included), the
+  year's totals add up the windows that solved, and the year records the
+  windows that failed and the steps its totals cover (`failed_windows`,
+  `dispatched_steps`, `year_steps` on the year's group of the results file
+  and on `YearResults`; `dispatch` in `esfex summary`). The readers of the
+  results file (Studio, financial analysis, export) skip the NaN steps.
+
 - **A rolling-horizon window that starts inside a fuel supply period no
   longer gets a new quota for it.** The supply limit of a fuel source and
   the capacity of a transport route are set per primary-energy period

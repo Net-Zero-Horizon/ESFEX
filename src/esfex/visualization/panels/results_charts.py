@@ -7,6 +7,7 @@ Qt via FigureCanvasQTAgg for use inside the Results Dialog.
 from __future__ import annotations
 
 import logging
+import math
 from pathlib import Path
 from typing import Optional
 
@@ -176,6 +177,13 @@ def _sum_nodes(arr: np.ndarray) -> np.ndarray:
     return arr
 
 
+def _nan_stat(fn, arr, empty: float = 0.0) -> float:
+    """``fn`` (``np.nanmax``, ``np.nanmin``, ...) of *arr*, skipping NaN
+    (the steps of a failed dispatch window); *empty* when no step is left."""
+    a = np.asarray(arr, dtype=float)
+    return float(fn(a)) if (~np.isnan(a)).any() else empty
+
+
 def _year_hours(temporal_res: int = 1) -> int:
     """Expected number of time-steps in one year."""
     return HOURS_STD_YEAR // max(temporal_res, 1)
@@ -197,7 +205,9 @@ def _aggregate(data: np.ndarray, resolution: str, temporal_res: int = 1) -> np.n
     """Aggregate hourly-resolution data to daily/monthly/yearly.
 
     Data is first trimmed to at most one year (8760 / temporal_res steps)
-    to avoid length mismatches from rolling-horizon overlap.
+    to avoid length mismatches from rolling-horizon overlap. Steps of a
+    failed dispatch window are NaN: a sum skips them, and a day or month
+    with no dispatched step stays NaN (a gap in the chart).
     """
     yh = _year_hours(temporal_res)
     data = data[:yh]
@@ -207,18 +217,19 @@ def _aggregate(data: np.ndarray, resolution: str, temporal_res: int = 1) -> np.n
         n_chunks = n // chunk
         if n_chunks == 0:
             return data
-        trimmed = data[: n_chunks * chunk]
-        return trimmed.reshape(n_chunks, chunk).sum(axis=1)
+        trimmed = data[: n_chunks * chunk].reshape(n_chunks, chunk)
+        return np.where(np.isnan(trimmed).all(axis=1), np.nan,
+                        np.nansum(trimmed, axis=1))
     if resolution == "monthly":
         chunk = max(1, 730 // temporal_res)
         n_chunks = max(1, n // chunk)
         out = []
         for i in range(n_chunks):
             s = data[i * chunk: (i + 1) * chunk]
-            out.append(s.sum())
+            out.append(np.nan if s.size and np.isnan(s).all() else np.nansum(s))
         return np.array(out)
     if resolution == "yearly":
-        return np.array([data.sum()])
+        return np.array([np.nansum(data)])
     return data  # hourly
 
 
@@ -662,9 +673,13 @@ class _SlicedScenarioView:
             if "nodal_electricity_prices" in self._g:
                 nep = self._g["nodal_electricity_prices"]
                 if nep.ndim == 2 and nep.shape[0] >= self._hi:
-                    return _ArrayShim(
-                        np.nan_to_num(nep[self._lo:self._hi, :], nan=0.0).mean(axis=0)
-                    )
+                    sl = nep[self._lo:self._hi, :]
+                    avg = np.nan_to_num(sl, nan=0.0).mean(axis=0)
+                    # A step of a failed dispatch window is NaN at every
+                    # node: it stays NaN, not a price of 0
+                    if sl.shape[0]:
+                        avg[np.isnan(sl).all(axis=0)] = np.nan
+                    return _ArrayShim(avg)
             # Fall through to raw root dataset when nodal data is absent.
         obj = self._g[key]
         if (key == "demand" and isinstance(obj, _DATASET_T)
@@ -1171,12 +1186,13 @@ class _SyntheticSummary:
                 if "CO2_emissions" not in sc:
                     vals.append(0.0); continue
                 arr = sc["CO2_emissions"][self._lo:self._hi]
-                vals.append(float(np.sum(arr)))
+                # steps of a failed dispatch window are NaN
+                vals.append(float(np.nansum(arr)))
             elif key == "loss_of_load":
                 if "loss_load" not in sc:
                     vals.append(0.0); continue
                 arr = sc["loss_load"][self._lo:self._hi]
-                vals.append(float(np.sum(arr)))
+                vals.append(float(np.nansum(arr)))
             elif key == "renewable_penetration":
                 vals.append(self._renewable_penetration_for(sc))
         return np.asarray(vals)
@@ -1262,7 +1278,7 @@ class _SyntheticSummary:
                 continue
             ds = g[name]
             arr = ds[self._lo:self._hi]
-            tot = float(np.sum(np.clip(arr, 0, None)))
+            tot = float(np.nansum(np.clip(arr, 0, None)))
             all_total += tot
             if re_lookup is not None:
                 is_re = name in re_lookup
@@ -2274,6 +2290,28 @@ class ResultsChartBase(FigureCanvasQTAgg):
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
 
+def _finite_or_none(obj):
+    """*obj* with every NaN or infinite float replaced by None."""
+    if isinstance(obj, float):
+        return obj if math.isfinite(obj) else None
+    if isinstance(obj, dict):
+        return {k: _finite_or_none(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_finite_or_none(v) for v in obj]
+    return obj
+
+
+def _payload_json(payload) -> str:
+    """JSON of a chart payload for the page's ``JSON.parse``, which
+    rejects NaN: the steps of a failed dispatch window (NaN) are written
+    as null, which Plotly draws as a gap."""
+    import json
+    try:
+        return json.dumps(payload, allow_nan=False)
+    except ValueError:
+        return json.dumps(_finite_or_none(payload), allow_nan=False)
+
+
 class _MixChartBridge(QObject):
     """QWebChannel bridge — exposes the payload to the JS renderer."""
 
@@ -2290,7 +2328,7 @@ class _MixChartBridge(QObject):
         if self._payload is None:
             return json.dumps({"error": tr("results_charts.err_no_data_loaded")})
         try:
-            return json.dumps(self._payload)
+            return _payload_json(self._payload)
         except Exception as e:
             logger.exception("get_data serialization failed")
             return json.dumps({"error": str(e)})
@@ -2870,7 +2908,7 @@ class _BatteryHeatmapBridge(QObject):
         if self._payload is None:
             return json.dumps({"error": tr("results_charts.err_no_data_loaded")})
         try:
-            return json.dumps(self._payload)
+            return _payload_json(self._payload)
         except Exception as e:
             logger.exception("get_data serialization failed")
             return json.dumps({"error": str(e)})
@@ -3060,9 +3098,10 @@ class BatteryHeatmapChart(QWidget):
                         p = prices[:n]
                         c_mwh = total_c[:n] * tres
                         d_mwh = total_d[:n] * tres
-                        rev = float(np.sum(p * d_mwh)) / 1e6
-                        cost = float(np.sum(p * c_mwh)) / 1e6
-                        d_mwh_total = float(np.sum(d_mwh))
+                        # steps of a failed dispatch window are NaN
+                        rev = float(np.nansum(p * d_mwh)) / 1e6
+                        cost = float(np.nansum(p * c_mwh)) / 1e6
+                        d_mwh_total = float(np.nansum(d_mwh))
                     revenue_musd.append(rev)
                     cost_musd.append(cost)
                     discharge_mwh_yr.append(d_mwh_total)
@@ -3118,7 +3157,7 @@ class _BatteryOperationBridge(QObject):
         if self._payload is None:
             return json.dumps({"error": tr("results_charts.err_no_data_loaded")})
         try:
-            return json.dumps(self._payload)
+            return _payload_json(self._payload)
         except Exception as e:
             logger.exception("get_data serialization failed")
             return json.dumps({"error": str(e)})
@@ -3391,7 +3430,7 @@ class _NetLoadHeatmapBridge(QObject):
         if self._payload is None:
             return json.dumps({"error": tr("results_charts.err_no_data_loaded")})
         try:
-            return json.dumps(self._payload)
+            return _payload_json(self._payload)
         except Exception as e:
             logger.exception("get_data serialization failed")
             return json.dumps({"error": str(e)})
@@ -3734,7 +3773,7 @@ class _TechPerformanceBridge(QObject):
         if self._payload is None:
             return json.dumps({"error": tr("results_charts.err_no_data_loaded")})
         try:
-            return json.dumps(self._payload)
+            return _payload_json(self._payload)
         except Exception as e:
             logger.exception("get_data serialization failed")
             return json.dumps({"error": str(e)})
@@ -4094,7 +4133,7 @@ class _ElectricityCostBridge(QObject):
         if self._payload is None:
             return json.dumps({"error": tr("results_charts.err_no_data_loaded")})
         try:
-            return json.dumps(self._payload)
+            return _payload_json(self._payload)
         except Exception as e:
             logger.exception("get_data serialization failed")
             return json.dumps({"error": str(e)})
@@ -4378,7 +4417,7 @@ class _InterNodeFlowsBridge(QObject):
         if self._payload is None:
             return json.dumps({"error": tr("results_charts.err_no_data_loaded")})
         try:
-            return json.dumps(self._payload)
+            return _payload_json(self._payload)
         except Exception as e:
             logger.exception("get_data serialization failed")
             return json.dumps({"error": str(e)})
@@ -4499,8 +4538,9 @@ class InterNodeFlowsChart(QWidget):
                     for other in range(n):
                         if other == node:
                             continue
-                        imp_val += float(np.maximum(pf[other, node, :], 0).sum())
-                        exp_val += float(np.maximum(pf[node, other, :], 0).sum())
+                        # steps of a failed dispatch window are NaN
+                        imp_val += float(np.nansum(np.maximum(pf[other, node, :], 0)))
+                        exp_val += float(np.nansum(np.maximum(pf[node, other, :], 0)))
                     imp[node] = imp_val * tres / 1e3
                     exp[node] = exp_val * tres / 1e3
                 imports_by_yr[int(year)] = imp
@@ -4571,7 +4611,8 @@ class InterNodeFlowsChart(QWidget):
         for node in range(n_nodes):
             label = node_names[node] if node < len(node_names) else _default_node_label(node)
             series = net[node].tolist()
-            if max(abs(v) for v in series) < 1e-3:
+            # NaN-safe: steps of a failed dispatch window are NaN
+            if not np.any(np.abs(net[node]) >= 1e-3):
                 continue
             nodes_payload.append({
                 "label": str(label),
@@ -5601,7 +5642,7 @@ class _MGAChartBridge(QObject):
         if self._payload is None:
             return json.dumps({"error": tr("results_charts.err_no_data_loaded")})
         try:
-            return json.dumps(self._payload)
+            return _payload_json(self._payload)
         except Exception as e:
             logger.exception("get_data serialization failed")
             return json.dumps({"error": str(e)})
@@ -6061,7 +6102,7 @@ class _FuelSupplyBridge(QObject):
         if self._payload is None:
             return json.dumps({"error": tr("results_charts.err_no_data_loaded")})
         try:
-            return json.dumps(self._payload)
+            return _payload_json(self._payload)
         except Exception as e:
             logger.exception("get_data serialization failed")
             return json.dumps({"error": str(e)})
@@ -6153,7 +6194,8 @@ class FuelSupplyChart(QWidget):
 
                 for gen_name, arr in gen_data.items():
                     total = _sum_nodes(arr) if arr.ndim >= 2 else arr
-                    gen_mwh = float(np.sum(total)) * tres
+                    # steps of a failed dispatch window are NaN
+                    gen_mwh = float(np.nansum(total)) * tres
                     # The unit's (or a master-built unit's technology's) fuel
                     # and fuel cost averaged over the per-node vector
                     cfg = unit_config(gen_name)
@@ -6247,7 +6289,7 @@ class _SankeyBridge(QObject):
         if self._payload is None:
             return json.dumps({"error": tr("results_charts.err_no_data_loaded")})
         try:
-            return json.dumps(self._payload)
+            return _payload_json(self._payload)
         except Exception as e:
             logger.exception("get_data serialization failed")
             return json.dumps({"error": str(e)})
@@ -6550,7 +6592,8 @@ class SankeyEnergyFlowChart(QWidget):
             # Generation by technology
             for name, arr in gen_data.items():
                 tech = CFLcoeVallcoeChart._resolve_tech(name, gen_to_tech)
-                gwh = float(np.sum(arr)) * tres / 1000.0
+                # steps of a failed dispatch window are NaN
+                gwh = float(np.nansum(arr)) * tres / 1000.0
                 if gwh > 0:
                     gen_by_tech[tech] = gen_by_tech.get(tech, 0) + gwh
 
@@ -6561,7 +6604,7 @@ class SankeyEnergyFlowChart(QWidget):
                 for bname, arr in bd.items():
                     bt = _bat_to_tech.get(bname, bname.split(" - ", 1)[-1]
                                           if " - " in bname else bname)
-                    gwh = float(np.sum(arr)) * tres / 1000.0
+                    gwh = float(np.nansum(arr)) * tres / 1000.0
                     if gwh > 0:
                         accum[bt] = accum.get(bt, 0) + gwh
 
@@ -6570,31 +6613,31 @@ class SankeyEnergyFlowChart(QWidget):
                 dem = _demand_node_hours(sc)
                 for ni in range(dem.shape[0]):
                     nname = node_names[ni] if ni < len(node_names) else _default_node_label(ni)
-                    gwh = float(np.sum(dem[ni, :])) * tres / 1000.0
+                    gwh = float(np.nansum(dem[ni, :])) * tres / 1000.0
                     if gwh > 0:
                         demand_by_node[nname] = demand_by_node.get(nname, 0) + gwh
 
             # Curtailment & loss of load
             if "curtailment" in sc:
-                curtailment_total = float(np.sum(sc["curtailment"][:])) * tres / 1000.0
+                curtailment_total = float(np.nansum(sc["curtailment"][:])) * tres / 1000.0
             if "loss_load" in sc:
-                loss_load_total = float(np.sum(sc["loss_load"][:])) * tres / 1000.0
+                loss_load_total = float(np.nansum(sc["loss_load"][:])) * tres / 1000.0
 
             # Transmission losses: the dispatch's own (line_losses); files
             # without it are estimated from node loss factors or flows
             if "line_losses" in sc:
-                tx_loss_total = float(np.sum(sc["line_losses"][:])) * tres / 1000.0
+                tx_loss_total = float(np.nansum(sc["line_losses"][:])) * tres / 1000.0
             elif node_losses and "demand" in sc:
                 dem = _demand_node_hours(sc)
                 for ni in range(dem.shape[0]):
                     if ni < len(node_losses) and node_losses[ni] > 0:
-                        node_dem = float(np.sum(dem[ni, :])) * tres / 1000.0
+                        node_dem = float(np.nansum(dem[ni, :])) * tres / 1000.0
                         tx_loss_total += node_dem * node_losses[ni]
             # Fallback: estimate from power_flow if no loss factors
             if "line_losses" not in sc and tx_loss_total < 0.01 and "power_flow" in sc:
                 pf = sc["power_flow"][:]
                 if pf.ndim == 3:
-                    total_flow = float(np.sum(np.abs(pf))) * tres / 1000.0
+                    total_flow = float(np.nansum(np.abs(pf))) * tres / 1000.0
                     tx_loss_total = total_flow * 0.02
 
         # ── Build the Sankey ──
@@ -6798,7 +6841,7 @@ class _RevenueProfitabilityBridge(QObject):
         if self._payload is None:
             return json.dumps({"error": tr("results_charts.err_no_data_loaded")})
         try:
-            return json.dumps(self._payload)
+            return _payload_json(self._payload)
         except Exception as e:
             logger.exception("get_data serialization failed")
             return json.dumps({"error": str(e)})
@@ -7037,7 +7080,7 @@ class _PriceDurationBridge(QObject):
         if self._payload is None:
             return json.dumps({"error": tr("results_charts.err_no_data_loaded")})
         try:
-            return json.dumps(self._payload)
+            return _payload_json(self._payload)
         except Exception as e:
             logger.exception("get_data serialization failed")
             return json.dumps({"error": str(e)})
@@ -7199,12 +7242,15 @@ class PriceDurationChart(QWidget):
                 e_monthly = _aggregate(energy, "monthly", tres) if energy is not None else None
                 c_monthly = _aggregate(congestion, "monthly", tres) if congestion is not None else None
                 # For prices we want averages, not sums — _aggregate
-                # returns sums, so divide by hours-per-month at this tres.
-                hpm = max(1, (HOURS_STD_YEAR // tres) // 12)
+                # returns sums, so divide by the month's dispatched steps
+                # (steps of a failed dispatch window are NaN).
+                def _steps(series):
+                    n_ok = _aggregate(np.isfinite(series).astype(float), "monthly", tres)
+                    return np.maximum(np.asarray(n_ok), 1.0)
                 if e_monthly is not None:
-                    e_monthly = np.array(e_monthly) / hpm
+                    e_monthly = np.array(e_monthly) / _steps(energy)
                 if c_monthly is not None:
-                    c_monthly = np.array(c_monthly) / hpm
+                    c_monthly = np.array(c_monthly) / _steps(congestion)
 
                 months = _month_short_names()
                 ref = e_monthly if e_monthly is not None else c_monthly
@@ -7255,7 +7301,7 @@ class _CarbonPenaltyBridge(QObject):
         if self._payload is None:
             return json.dumps({"error": tr("results_charts.err_no_data_loaded")})
         try:
-            return json.dumps(self._payload)
+            return _payload_json(self._payload)
         except Exception as e:
             logger.exception("get_data serialization failed")
             return json.dumps({"error": str(e)})
@@ -7333,7 +7379,8 @@ class CarbonPenaltyChart(QWidget):
             return 0.0
         a = sc[key][:]
         flat = _sum_nodes(a) if a.ndim >= 2 else a
-        return float(np.sum(flat)) * tres
+        # steps of a failed dispatch window are NaN
+        return float(np.nansum(flat)) * tres
 
     def _build_payload(self, h5_path: Path, years: list[int], **kw) -> dict:
         bp = kw.get("base_prefix", "")
@@ -7358,7 +7405,7 @@ class CarbonPenaltyChart(QWidget):
                 if "demand" in sc:
                     d = _demand_node_hours(sc)
                     df = _sum_nodes(d) if d.ndim >= 2 else d
-                    demand_mwh.append(float(np.sum(df)) * tres)
+                    demand_mwh.append(float(np.nansum(df)) * tres)
                 else:
                     demand_mwh.append(0.0)
 
@@ -7406,7 +7453,7 @@ class _CashFlowBridge(QObject):
         if self._payload is None:
             return json.dumps({"error": tr("results_charts.err_no_data_loaded")})
         try:
-            return json.dumps(self._payload)
+            return _payload_json(self._payload)
         except Exception as e:
             logger.exception("get_data serialization failed")
             return json.dumps({"error": str(e)})
@@ -7610,7 +7657,8 @@ class CashFlowChart(QWidget):
                 co2_total_t = 0.0
                 if "CO2_emissions" in sc:
                     a = sc["CO2_emissions"][:]
-                    co2_total_t = float(np.sum(
+                    # steps of a failed dispatch window are NaN
+                    co2_total_t = float(np.nansum(
                         _sum_nodes(a) if a.ndim >= 2 else a
                     )) * tres
                 # Average $/ton across configs (weighted by their gen
@@ -7621,7 +7669,7 @@ class CashFlowChart(QWidget):
 
                 for gen_name, arr in gen_data.items():
                     total = _sum_nodes(arr) if arr.ndim >= 2 else arr
-                    gen_mwh = float(np.sum(total)) * tres
+                    gen_mwh = float(np.nansum(total)) * tres
                     if gen_mwh <= 0:
                         continue
                     # The unit's (or its technology's) mean fuel cost
@@ -7634,7 +7682,7 @@ class CashFlowChart(QWidget):
                 year_loss_mwh = 0.0
                 if "loss_load" in sc:
                     a = sc["loss_load"][:]
-                    year_loss_mwh = float(np.sum(
+                    year_loss_mwh = float(np.nansum(
                         _sum_nodes(a) if a.ndim >= 2 else a
                     )) * tres
                 loss_load_cost.append(year_loss_mwh * self._voll)
@@ -7763,7 +7811,7 @@ class _SystemMetricsBridge(QObject):
         if self._payload is None:
             return json.dumps({"error": tr("results_charts.err_no_data_loaded")})
         try:
-            return json.dumps(self._payload)
+            return _payload_json(self._payload)
         except Exception as e:
             logger.exception("get_data serialization failed")
             return json.dumps({"error": str(e)})
@@ -7904,9 +7952,11 @@ class SystemMetricsEvolutionChart(QWidget):
         dem = self._flat(sc, "demand")
         if ll is not None and len(ll) > 0:
             deficit = ll > 1e-6
-            # LoLP: fraction of timesteps with any unserved energy
-            out["lolp"] = float(np.sum(deficit)) / float(len(ll))
-            out["ens"] = float(np.sum(ll)) * tres  # MWh/yr
+            # LoLP: fraction of the dispatched timesteps with any unserved
+            # energy (steps of a failed dispatch window are NaN)
+            n_ok = int(np.count_nonzero(~np.isnan(ll)))
+            out["lolp"] = float(np.sum(deficit)) / float(max(n_ok, 1))
+            out["ens"] = float(np.nansum(ll)) * tres  # MWh/yr
             # LoLH: hours/yr with a shortfall (each step spans `tres` h)
             out["lolh"] = float(np.sum(deficit)) * tres
             # LoLF: number of distinct shortfall events — count rising
@@ -7916,9 +7966,9 @@ class SystemMetricsEvolutionChart(QWidget):
             edges = int(np.sum(np.diff(di) == 1))
             out["lolf"] = float(edges + (1 if di[0] == 1 else 0))
             # Peak unserved power: worst instantaneous system shortfall.
-            out["peak_uns"] = float(np.max(ll))
+            out["peak_uns"] = _nan_stat(np.nanmax, ll)
         if dem is not None and len(dem) > 0:
-            peak_dem = float(np.max(dem))
+            peak_dem = _nan_stat(np.nanmax, dem)
             # Reserve margin = (installed capacity − peak demand) / peak
             # demand, with the generator MW in service this year (the
             # master's builds and retirements included)
@@ -7935,16 +7985,17 @@ class SystemMetricsEvolutionChart(QWidget):
             if r is not None and len(r) > 0:
                 _saw_reserve = True
                 # Adequacy = % of timesteps WITHOUT a reserve violation
-                out[mkey] = (1.0 - float(np.sum(r > 1e-6)) / float(len(r))) * 100.0
+                n_ok = max(int(np.count_nonzero(~np.isnan(r))), 1)
+                out[mkey] = (1.0 - float(np.sum(r > 1e-6)) / float(n_ok)) * 100.0
                 # Accumulate the absolute unmet-reserve energy (MWh/yr)
                 # across both dynamic and static reserve products.
-                rsv_shortfall_mwh += float(np.sum(r)) * tres
+                rsv_shortfall_mwh += float(np.nansum(r)) * tres
         if _saw_reserve:
             out["rsv_shortfall"] = rsv_shortfall_mwh
 
         cur = self._flat(sc, "curtailment")
         if cur is not None:
-            out["curtailment"] = float(np.sum(cur)) * tres / 1e3  # GWh
+            out["curtailment"] = float(np.nansum(cur)) * tres / 1e3  # GWh
 
         # Net load = demand - (wind + solar generation)
         if dem is not None and len(dem) > 0:
@@ -7957,11 +8008,11 @@ class SystemMetricsEvolutionChart(QWidget):
                     ml = min(len(re_gen), len(t))
                     re_gen[:ml] += t[:ml]
             net_load = dem - re_gen
-            out["nl_var"] = float(np.std(net_load))
+            out["nl_var"] = _nan_stat(np.nanstd, net_load)
             if len(net_load) > 1:
                 ramp = np.diff(net_load) / tres  # MW per hour
-                out["ramp_up"] = float(np.max(ramp))
-                out["ramp_down"] = float(np.min(ramp))
+                out["ramp_up"] = _nan_stat(np.nanmax, ramp)
+                out["ramp_down"] = _nan_stat(np.nanmin, ramp)
 
         # Storage utilisation: how much of the rated capacity the battery
         # actually swings through over the year. (max−min)/max × 100 —
@@ -7978,8 +8029,8 @@ class SystemMetricsEvolutionChart(QWidget):
                     ml = min(len(soc_total), len(t))
                     soc_total[:ml] += t[:ml]
             if soc_total is not None and len(soc_total) > 0:
-                max_soc = float(np.max(soc_total))
-                min_soc = float(np.min(soc_total))
+                max_soc = _nan_stat(np.nanmax, soc_total)
+                min_soc = _nan_stat(np.nanmin, soc_total)
                 if max_soc > 0:
                     out["storage_util"] = (max_soc - min_soc) / max_soc * 100.0
                 out["storage_cap"] = max_soc
@@ -7987,7 +8038,7 @@ class SystemMetricsEvolutionChart(QWidget):
         # V2G annual provision (GWh)
         ev = self._flat(sc, "EV_V2G")
         if ev is not None:
-            out["v2g"] = float(np.sum(ev)) * tres / 1e3
+            out["v2g"] = float(np.nansum(ev)) * tres / 1e3
         else:
             out["v2g"] = 0.0
 
@@ -8005,7 +8056,7 @@ class SystemMetricsEvolutionChart(QWidget):
             tot_g = 0.0
             for name, arr in gen_data.items():
                 t = _sum_nodes(arr) if arr.ndim >= 2 else arr
-                v = float(np.sum(t)) * tres
+                v = float(np.nansum(t)) * tres
                 tot_g += v
                 if _is_renewable(name):
                     re_g += v
@@ -8018,7 +8069,7 @@ class SystemMetricsEvolutionChart(QWidget):
         gen_data = _load_gen_data(sc)
         for name, arr in gen_data.items():
             t = _sum_nodes(arr) if arr.ndim >= 2 else arr
-            total_gen_mwh += float(np.sum(t)) * tres
+            total_gen_mwh += float(np.nansum(t)) * tres
         if total_cost is not None and total_gen_mwh > 0:
             try:
                 out["lcoe_sys"] = float(total_cost) / total_gen_mwh
@@ -8055,7 +8106,7 @@ class SystemMetricsEvolutionChart(QWidget):
         # CO₂ totals + rate
         co2 = self._flat(sc, "CO2_emissions")
         if co2 is not None:
-            co2_t = float(np.sum(co2)) * tres
+            co2_t = float(np.nansum(co2)) * tres
             out["co2_total"] = co2_t / 1e6
             if total_gen_mwh > 0:
                 # tons / MWh × 1000 g/kg / 1000 kg = kg/MWh
@@ -8240,7 +8291,7 @@ class _FlexReliabilityBridge(QObject):
         if self._payload is None:
             return json.dumps({"error": tr("results_charts.err_no_data_loaded")})
         try:
-            return json.dumps(self._payload)
+            return _payload_json(self._payload)
         except Exception as e:
             logger.exception("get_data serialization failed")
             return json.dumps({"error": str(e)})
@@ -8368,8 +8419,10 @@ class FlexReliabilityChart(QWidget):
                 yr_list.append(int(year))
                 net = self._net_load(sc, yh)
                 if net is not None and len(net) >= 2:
-                    net = np.nan_to_num(net, nan=0.0, posinf=0.0, neginf=0.0)
                     ramp = np.diff(net) / max(tres, 1)
+                    # Steps of a failed dispatch window are NaN: left out
+                    # of the duration curve
+                    ramp = ramp[np.isfinite(ramp)]
                     ramp_curves.append(np.sort(ramp)[::-1].tolist())
                 else:
                     ramp_curves.append([])
@@ -8454,7 +8507,9 @@ class FlexReliabilityChart(QWidget):
             rs = _hourly("loss_of_reserve_static")
             inertia = _hourly("loss_of_inertia")
 
-        ramp_sorted = np.sort(ramp)[::-1]
+        # Steps of a failed dispatch window are NaN: left out of the
+        # duration curve, which spans its own steps
+        ramp_sorted = np.sort(ramp[np.isfinite(ramp)])[::-1]
         return {
             "mode": "uc",
             "year": int(year),
@@ -8463,7 +8518,8 @@ class FlexReliabilityChart(QWidget):
             "ramp_mw_h": [float(v) for v in ramp],
             "ramp_sorted_mw_h": [float(v) for v in ramp_sorted],
             "x_pct": [float(v) for v in
-                      (np.arange(n_hours) / max(n_hours - 1, 1) * 100.0)],
+                      (np.arange(ramp_sorted.size)
+                       / max(ramp_sorted.size - 1, 1) * 100.0)],
             # Hourly stress events (MW). Cumulative MWh on the side
             # gives totals consistent with the planning bar chart.
             "loss_load_mw": [float(v) for v in ls],
@@ -8954,7 +9010,7 @@ class _CustomBridge(QObject):
         if self._payload is None:
             return json.dumps({"error": tr("results_charts.err_no_data_loaded")})
         try:
-            return json.dumps(self._payload)
+            return _payload_json(self._payload)
         except Exception as e:
             logger.exception("get_data serialization failed")
             return json.dumps({"error": str(e)})
@@ -9101,7 +9157,9 @@ class CustomChart(QWidget):
                     yr = _custom_extract(sc, vid, yh)
                     if yr is None:
                         continue
-                    y_parts.append(_custom_aggregate(np.nan_to_num(yr), agg_v, tres, stat))
+                    # NaN (steps of a failed dispatch window) are skipped by
+                    # the bucket's stat; a raw step stays a gap
+                    y_parts.append(_custom_aggregate(yr, agg_v, tres, stat))
                 if not y_parts:
                     continue
                 yfull = np.concatenate(y_parts)
@@ -9119,7 +9177,7 @@ class CustomChart(QWidget):
                         xr = _custom_extract(sc, x_id, yh)
                         if xr is None:
                             continue
-                        x_parts.append(_custom_aggregate(np.nan_to_num(xr), agg_v, tres))
+                        x_parts.append(_custom_aggregate(xr, agg_v, tres))
                     if not x_parts:
                         continue
                     xfull = np.concatenate(x_parts)
@@ -9214,7 +9272,7 @@ class _UCChartBridge(QObject):
         if self._payload is None:
             return json.dumps({"error": tr("results_charts.err_no_data_loaded")})
         try:
-            return json.dumps(self._payload)
+            return _payload_json(self._payload)
         except Exception as e:
             logger.exception("UC chart payload serialization failed")
             return json.dumps({"error": str(e)})
@@ -9439,14 +9497,19 @@ class UCCommitmentHeatmapChart(QWidget):
                     n_hours = arr.shape[1]
                 for n_i in range(arr.shape[0]):
                     row = np.round(arr[n_i, :].astype(float))
-                    if row.max() < 0.5 or row.min() == row.max():
+                    # Steps of a failed dispatch window are NaN (null in
+                    # the payload)
+                    if np.isnan(row).all():
+                        continue
+                    r_max, r_min = np.nanmax(row), np.nanmin(row)
+                    if r_max < 0.5 or r_min == r_max:
                         # Never on, or the same units online all along —
                         # not interesting for the commitment heatmap.
                         continue
                     units.append(f"{gen_name} @ n{node_offset + n_i}")
-                    rows.append([int(v) for v in row])
+                    rows.append([None if np.isnan(v) else int(v) for v in row])
                     num_units.append(max(num_units_at(ds, node_offset + n_i),
-                                         int(row.max())))
+                                         int(r_max)))
         return {
             "year": int(year),
             "hours": list(range(n_hours)),
@@ -9796,8 +9859,9 @@ class UCLoadShedCurtailmentChart(QWidget):
         curt = _fit(curt)
         dem = _fit(dem)
 
-        ls_cum = np.cumsum(ls)
-        curt_cum = np.cumsum(curt)
+        # Steps of a failed dispatch window are NaN: totals skip them
+        ls_cum = np.nancumsum(ls)
+        curt_cum = np.nancumsum(curt)
 
         return {
             "year": int(year),
@@ -9806,11 +9870,11 @@ class UCLoadShedCurtailmentChart(QWidget):
             "curtailment_mw": [float(v) for v in curt],
             "load_shed_cum_mwh": [float(v) for v in ls_cum],
             "curtailment_cum_mwh": [float(v) for v in curt_cum],
-            "demand_total_mwh": float(dem.sum()),
-            "load_shed_total_mwh": float(ls.sum()),
-            "load_shed_max_mw": float(ls.max()) if ls.size else 0.0,
-            "curtailment_total_mwh": float(curt.sum()),
-            "curtailment_max_mw": float(curt.max()) if curt.size else 0.0,
+            "demand_total_mwh": float(np.nansum(dem)),
+            "load_shed_total_mwh": float(np.nansum(ls)),
+            "load_shed_max_mw": _nan_stat(np.nanmax, ls),
+            "curtailment_total_mwh": float(np.nansum(curt)),
+            "curtailment_max_mw": _nan_stat(np.nanmax, curt),
         }
 
 
@@ -9970,7 +10034,7 @@ class UCMarginalTechChart(QWidget):
                 var_costs[gi] = fc + mc
                 # MW in service, fall back to observed max.
                 rp = _config_mw(cfg, "rated_power", rng)
-                rated[gi] = rp if rp > 0 else float(np.max(gen_total[gi, :]))
+                rated[gi] = rp if rp > 0 else _nan_stat(np.nanmax, gen_total[gi, :])
                 techs.append(_tech_bucket_for_gen(cfg, gname))
 
         if n_gen == 0:
@@ -10020,10 +10084,14 @@ class UCMarginalTechChart(QWidget):
             best = candidates[np.argmax(var_costs[candidates])]
             marginal_idx[h] = label_to_idx[techs[best]]
 
+        # Steps of a failed dispatch window (NaN output) have no marginal
+        # unit: left out of the counts, null in the heatmap
+        failed = np.isnan(gen_total).any(axis=0)
+
         # Count hours per tech.
         hours_marginal = {}
         for lbl in unique_techs:
-            hours_marginal[lbl] = int((marginal_idx == label_to_idx[lbl]).sum())
+            hours_marginal[lbl] = int(((marginal_idx == label_to_idx[lbl]) & ~failed).sum())
 
         return {
             "year": int(year),
@@ -10033,7 +10101,8 @@ class UCMarginalTechChart(QWidget):
             # hours_marginal keys against tech_labels, so both use it.
             "tech_labels": [_series_label(t) for t in unique_techs],
             "tech_colors": tech_colors,
-            "marginal_idx": [int(v) for v in marginal_idx],
+            "marginal_idx": [None if f else int(v)
+                             for v, f in zip(marginal_idx, failed)],
             "hours_marginal": {
                 _series_label(t): n for t, n in hours_marginal.items()
             },
@@ -10110,6 +10179,9 @@ class UCPriceDurationChart(QWidget):
             if "electricity_prices" not in sc:
                 return {"error": tr("results_charts.err_dataset_missing", name="electricity_prices")}
             prices = np.asarray(sc["electricity_prices"][:], dtype=float)
+        # Steps of a failed dispatch window are NaN: the curve and its
+        # statistics are of the dispatched steps
+        prices = prices[~np.isnan(prices)]
         if prices.size == 0:
             return {"error": tr("results_charts.err_empty_price_series")}
         sorted_prices = np.sort(prices)[::-1]
@@ -10236,7 +10308,8 @@ class UCStorageSOCChart(QWidget):
             # Capacity (MWh): prefer the peak of the summed SOC; fall back
             # to the battery's configured energy capacity over the system's
             # nodes (its config found by name)
-            cap_mwh = float(soc_arr.sum(axis=0).max()) if soc_arr.size else 0.0
+            # (steps of a failed dispatch window are NaN)
+            cap_mwh = _nan_stat(np.nanmax, soc_arr.sum(axis=0)) if soc_arr.size else 0.0
             if cap_mwh <= 0:
                 cap_mwh = _config_mw(bat_config(bname, bi), "capacity", rng)
             soc_total = soc_arr.sum(axis=0)[:n_hours]
@@ -10246,15 +10319,18 @@ class UCStorageSOCChart(QWidget):
             )
             dh_total = dh_arr.sum(axis=0)[:usable]
             # Equivalent full cycles per day = sum(daily discharge MWh) / cap
-            day_disc = dh_total.reshape(n_days, steps_per_day).sum(axis=1) * tres
+            # (a day with no dispatched step stays NaN)
+            dh_days = dh_total.reshape(n_days, steps_per_day)
+            day_disc = np.where(np.isnan(dh_days).all(axis=1), np.nan,
+                                np.nansum(dh_days, axis=1)) * tres
             cycles_per_day = (
                 day_disc / cap_mwh if cap_mwh > 0 else np.zeros(n_days)
             )
             out["soc_pct"][bname] = [float(v) for v in soc_pct]
             out["daily_cycles"][bname] = [float(v) for v in cycles_per_day]
             out["totals"][bname] = {
-                "charge_mwh": float(ch_arr.sum() * tres),
-                "discharge_mwh": float(dh_arr.sum() * tres),
+                "charge_mwh": float(np.nansum(ch_arr) * tres),
+                "discharge_mwh": float(np.nansum(dh_arr) * tres),
                 "capacity_mwh": cap_mwh,
             }
 
@@ -10361,20 +10437,25 @@ class UCNetLoadDurationChart(QWidget):
         if n_hours == 0:
             return {"error": tr("results_charts.err_empty_horizon")}
         net_load = demand - re_total
-        demand_sorted = np.sort(demand)[::-1]
-        net_sorted = np.sort(net_load)[::-1]
+        # Steps of a failed dispatch window are NaN: each curve is of its
+        # dispatched steps
+        demand_ok = demand[~np.isnan(demand)]
+        net_ok = net_load[~np.isnan(net_load)]
+        if demand_ok.size == 0 or net_ok.size == 0:
+            return {"error": tr("results_charts.err_empty_horizon")}
+        demand_sorted = np.sort(demand_ok)[::-1]
+        net_sorted = np.sort(net_ok)[::-1]
         pct = np.linspace(0.0, 100.0, 101)
-        source_x = np.linspace(0.0, 100.0, n_hours)
-        demand_rs = np.interp(pct, source_x, demand_sorted)
-        net_rs = np.interp(pct, source_x, net_sorted)
+        demand_rs = np.interp(pct, np.linspace(0.0, 100.0, demand_ok.size), demand_sorted)
+        net_rs = np.interp(pct, np.linspace(0.0, 100.0, net_ok.size), net_sorted)
         return {
             "year": int(year),
             "pct_hours": [float(v) for v in pct],
             "demand_sorted": [float(v) for v in demand_rs],
             "net_load_sorted": [float(v) for v in net_rs],
-            "peak_demand_mw": float(demand.max()),
-            "peak_netload_mw": float(net_load.max()),
-            "min_netload_mw": float(net_load.min()),
+            "peak_demand_mw": float(demand_ok.max()),
+            "peak_netload_mw": float(net_ok.max()),
+            "min_netload_mw": float(net_ok.min()),
             "hours_negative_netload": int((net_load < 0).sum()),
         }
 
@@ -10459,9 +10540,11 @@ class UCRampDistributionChart(QWidget):
                 if hourly.size < 2:
                     continue
                 d = np.abs(np.diff(hourly))
+                # Steps of a failed dispatch window are NaN: no ramp
+                d = d[~np.isnan(d)]
                 # Skip series that never moved (always 0 or always
                 # constant) — they'd add a 0-only box of noise.
-                if d.max() < 1e-6:
+                if d.size == 0 or d.max() < 1e-6:
                     continue
                 ramps_by_tech.setdefault(tech, []).extend(float(v) for v in d)
         if not ramps_by_tech:
@@ -10599,7 +10682,8 @@ class UCLMPByNodeChart(QWidget):
             "hours": list(range(nodal.shape[1])),
             "nodes": node_labels,
             "z": [[float(v) for v in row] for row in nodal],
-            "mean_by_node": [float(v) for v in nodal.mean(axis=1)],
+            # mean over the dispatched steps (a failed window's are NaN)
+            "mean_by_node": [_nan_stat(np.nanmean, row) for row in nodal],
             "system_avg": [float(v) for v in nodal.mean(axis=0)],
         }
 

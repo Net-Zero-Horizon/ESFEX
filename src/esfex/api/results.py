@@ -230,10 +230,11 @@ def _year_dataset(sc, name: str):
 
 
 def _step_totals(ds, num_nodes: Optional[int]):
-    """A ``(nodes, steps)`` (or old ``(steps,)``) dataset summed over nodes."""
+    """A ``(nodes, steps)`` (or old ``(steps,)``) dataset summed over nodes.
+    The steps of a dispatch window that failed (NaN) count as zero."""
     import numpy as np
 
-    arr = np.asarray(ds[()], dtype=float)
+    arr = np.nan_to_num(np.asarray(ds[()], dtype=float), nan=0.0)
     if arr.ndim == 1:
         return arr
     if arr.ndim == 2:
@@ -470,6 +471,14 @@ def summary(path: Union[str, Path], years: Optional[Iterable[int]] = None,
                        "demand_mwh": _f(attrs.get("total_demand")),
                        "generation_mwh": _f(attrs.get("total_generation")),
                        "solve_time_s": _f(attrs.get("solve_time"))}
+            failed = attrs.get("failed_windows")
+            failed = [int(w) for w in (failed if isinstance(failed, list) else
+                                       [] if failed is None else [failed])]
+            if "year_steps" in attrs:
+                # The dispatch windows that failed and the steps the totals cover
+                y["dispatch"] = {"failed_windows": failed,
+                                 "dispatched_steps": int(attrs.get("dispatched_steps", 0)),
+                                 "year_steps": int(attrs["year_steps"])}
             if "costs" in secs:
                 y["costs"] = _costs(path, f, year, attrs, out.checks)
             if "re" in secs:
@@ -496,9 +505,14 @@ def summary(path: Union[str, Path], years: Optional[Iterable[int]] = None,
                     "energy_mwh": _f(attrs.get("transmission_losses")),
                     "share_of_demand": None, "loss_repair": None}
             if not y["feasible"]:
+                d = y.get("dispatch")
+                detail = ("no dispatch for their hours" if not d or not d["failed_windows"] else
+                          f"{len(d['failed_windows'])} windows, no dispatch for "
+                          f"{d['year_steps'] - d['dispatched_steps']} of {d['year_steps']} "
+                          "steps; the year's totals cover the others")
                 out.checks.append({"code": "infeasible_year", "year": year,
                                    "message": f"Year {year}: some dispatch windows failed "
-                                              "(no dispatch for their hours)"})
+                                              f"({detail})"})
             out.years.append(y)
         # One note per kind, not one per year
         out.notes.extend(dict.fromkeys(notes))

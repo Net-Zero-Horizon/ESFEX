@@ -260,6 +260,9 @@ Node axes are at node level: when the operational network has buses that differ 
 | `total_demand` | float | Total energy demand (MWh) |
 | `load_shed` | float | Total unserved energy (MWh) |
 | `transmission_losses` | float | Energy lost on the lines (MWh), the sum of `line_losses` × `temporal_resolution_hours` |
+| `failed_windows` | int[] | Dispatch windows of the year that failed to solve (1-based; empty when all solved). Their steps are NaN in every time series of the year, and the totals above add up the other steps |
+| `dispatched_steps` | int | Steps of the year with a dispatch: the steps the totals cover |
+| `year_steps` | int | Steps in the year |
 | `master_re_target` | float | RE penetration target the dispatch used this year: the master's trajectory value, capped at what the year's fixed plan can deliver (the master's own target can be higher). In a multi-system run the dispatch has a target per system, and this is their mean weighted by each system's demand |
 | `master_re_target_systems` | str[] | Multi-system runs only: the systems, in the order of `master_re_target_by_system` |
 | `master_re_target_by_system` | float[] | Multi-system runs only: each system's own RE target the dispatch used this year (its own path to its own `target_re_penetration`, capped at what the plan can deliver); `master_re_target` is their demand-weighted mean |

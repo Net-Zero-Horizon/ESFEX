@@ -403,3 +403,24 @@ class TestSldLineFlows:
         lines = loader.get_timestep(2030, 0)["lines"]
         assert lines["edge_a"]["flow_mw"] == pytest.approx(-20.0)
         assert lines["edge_a"]["utilization_pct"] == pytest.approx(20.0)
+
+
+def test_step_of_a_failed_dispatch_window_has_no_nan(tmp_path):
+    """A step of a failed dispatch window is NaN in every hourly dataset:
+    the snapshot shows it as 0 (no result) and stays strict JSON."""
+    import json
+
+    from esfex.visualization.sld.sld_results_loader import SldResultsLoader
+    h5_path = _create_test_hdf5(tmp_path)
+    with h5py.File(h5_path, "r+") as f:
+        def _blank(_name, obj):
+            if isinstance(obj, h5py.Dataset) and obj.shape[-1:] == (24,):
+                arr = obj[()].astype(float)
+                arr[..., 3] = np.nan
+                obj[...] = arr
+        f["detailed_results"].visititems(_blank)
+    snap = SldResultsLoader(h5_path, _create_mock_state()).get_timestep(2030, 3)
+    json.dumps(snap, allow_nan=False)
+    assert snap["generators"] and all(
+        g["output_mw"] == 0.0 for g in snap["generators"].values())
+    assert snap["system"]["total_gen_mw"] == 0.0

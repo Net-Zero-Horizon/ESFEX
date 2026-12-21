@@ -16,7 +16,7 @@ import math
 import os
 import time
 from copy import deepcopy
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, field, fields, replace
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -327,18 +327,37 @@ def _concat_window_series(windows) -> dict:
     the window's committed steps (the overlap tail belongs to the next
     window), and a key missing from a window (no variable or no binding
     dual there) is zero-filled so every series stays aligned with the
-    year's time axis.
+    year's time axis. A window that failed to solve has ``None`` for its
+    dict: its steps are NaN in every series.
     """
     keys: list = []
     for d, _ in windows:
-        keys.extend(k for k in d if k not in keys)
+        keys.extend(k for k in (d or {}) if k not in keys)
     return {
         k: np.concatenate([
-            np.asarray(d[k], dtype=float)[:n] if k in d else np.zeros(n)
+            np.full(n, np.nan) if d is None
+            else np.asarray(d[k], dtype=float)[:n] if k in d else np.zeros(n)
             for d, n in windows
         ])
         for k in keys
     }
+
+
+def _with_failed_windows(parts: list, windows: list) -> list:
+    """Per-window arrays of a year, with a NaN block for each window that
+    failed to solve, so their concatenation keeps the year's time axis.
+
+    ``parts`` holds the committed steps (last axis) of each solved window, in
+    order; ``windows`` is ``(keep_steps, solved)`` for every window of the
+    year. A series that is not in every solved window cannot be placed in
+    time and is returned as is.
+    """
+    solved = sum(1 for _, ok in windows if ok)
+    if not parts or solved == len(windows) or len(parts) != solved:
+        return parts
+    lead = np.asarray(parts[0]).shape[:-1]
+    it = iter(parts)
+    return [next(it) if ok else np.full(lead + (keep,), np.nan) for keep, ok in windows]
 
 
 def _stamp_power_in_service(ds, in_service: list, i: int) -> None:
@@ -456,6 +475,9 @@ def _merge_pe_windows(windows, period_steps: int) -> dict:
     ``fuel_for_power`` (``{unit: [node x step]}``) is cut to the committed
     steps and joined like the dispatch arrays. Investments and end-of-year
     tank levels come from the last window.
+    A window that failed to solve has ``None`` for its result: its steps are
+    NaN in the step series, a period sums the steps that were solved (NaN
+    when none was), and it adds no cost.
     """
     def _committed_steps(arr, n_steps, keep):
         arr = np.asarray(arr, dtype=float)
@@ -466,13 +488,21 @@ def _merge_pe_windows(windows, period_steps: int) -> dict:
         return arr[..., :keep]
 
     def _steps(pe, key):
-        return (pe.get("step_series") or {}).get(key) or {}
+        return ((pe or {}).get("step_series") or {}).get(key) or {}
 
     def _to_periods(series):
         total = series.shape[-1]
-        return np.stack(
-            [series[..., s:e].sum(axis=-1) for s, e in _pe_period_bounds(total, period_steps)],
-            axis=-1)
+        sums = []
+        for s, e in _pe_period_bounds(total, period_steps):
+            seg = series[..., s:e]
+            sums.append(np.where(np.isnan(seg).all(axis=-1), np.nan,
+                                 np.nansum(seg, axis=-1)))
+        return np.stack(sums, axis=-1)
+
+    def _missing(pe, shape):
+        # A step series the window lacks: none of it (zeros), or NaN when
+        # the window failed to solve
+        return np.full(shape, np.nan) if pe is None else np.zeros(shape)
 
     merged: dict = {}
     for key in ("total_fuel_supply", "total_ne_demand_satisfied",
@@ -488,25 +518,27 @@ def _merge_pe_windows(windows, period_steps: int) -> dict:
             for pe, n_steps, keep in windows:
                 arr = _steps(pe, key).get(fuel)
                 parts.append(_committed_steps(arr, n_steps, keep) if arr is not None
-                             else np.zeros(shape + (keep,)))
+                             else _missing(pe, shape + (keep,)))
             merged[key][fuel] = _to_periods(np.concatenate(parts, axis=-1))
-    last_pe = windows[-1][0]
+    solved = [w for w in windows if w[0] is not None]
+    last_pe = solved[-1][0] if solved else {}
     merged["final_storage_levels"] = last_pe.get("final_storage_levels", {})
     merged["transport_investments"] = last_pe.get("transport_investments", {})
     merged["storage_investments"] = last_pe.get("storage_investments", {})
     for cost_key in ("total_fuel_cost", "total_transport_cost", "total_loss_penalty"):
-        merged[cost_key] = sum(float(pe.get(cost_key, 0.0)) for pe, _, _ in windows)
+        merged[cost_key] = sum(float(pe.get(cost_key, 0.0)) for pe, _, _ in solved)
     units: list = []
-    for pe, _, _ in windows:
+    for pe, _, _ in solved:
         units.extend(u for u in (pe.get("fuel_for_power") or {}) if u not in units)
     if units:
         merged["fuel_for_power"] = {}
         for unit in units:
-            n_nodes = next(np.asarray(pe["fuel_for_power"][unit]).shape[0] for pe, _, _ in windows
+            n_nodes = next(np.asarray(pe["fuel_for_power"][unit]).shape[0] for pe, _, _ in solved
                            if unit in (pe.get("fuel_for_power") or {}))
             merged["fuel_for_power"][unit] = np.concatenate([
                 np.asarray(pe["fuel_for_power"][unit], dtype=float)[:, :keep]
-                if unit in (pe.get("fuel_for_power") or {}) else np.zeros((n_nodes, keep))
+                if unit in ((pe or {}).get("fuel_for_power") or {})
+                else _missing(pe, (n_nodes, keep))
                 for pe, _, keep in windows], axis=-1)
     return merged
 
@@ -687,6 +719,14 @@ class YearResults:
     dispatch_loss_repair: Optional[dict] = None
     # Granular cost decomposition (accumulated from operational windows)
     cost_breakdown: Optional[dict] = None
+    # Dispatch windows that failed to solve (1-based): their steps are NaN
+    # in the hourly results and the totals above cover the other steps
+    failed_windows: list[int] = field(default_factory=list)
+    # Steps of the year with a dispatch, and steps in the year
+    dispatched_steps: int = 0
+    year_steps: int = 0
+    # Per step of the year, whether its window solved; None when all did
+    dispatched_mask: Optional[np.ndarray] = None
     # The results file the year is written to, and whether the hourly
     # results above were dropped once it was (run() without keep_arrays)
     results_file: Optional[str] = None
@@ -708,10 +748,11 @@ class YearResults:
 
 # Fields of ``YearResults`` that are not scalars and stay when a year's
 # hourly results are released: the master's decisions for the year, its
-# cost terms, its line-loss repair bounds and each system's RE target
+# cost terms, its line-loss repair bounds, each system's RE target and the
+# dispatch windows that failed
 YEAR_TOTALS = frozenset({"investments", "retirements", "cost_breakdown",
                          "master_loss_repair", "dispatch_loss_repair",
-                         "master_re_target_by_system"})
+                         "master_re_target_by_system", "failed_windows"})
 
 
 
@@ -7363,6 +7404,10 @@ class Orchestrator:
         accumulated_cost_breakdown: dict[str, float] = {}
         feasible = True
         num_solved = 0
+        # (committed steps, solved) of every window, in order: a failed
+        # window's steps stay in the year's time axis as NaN
+        window_slots: list[tuple[int, bool]] = []
+        failed_windows: list[int] = []
 
         # Annual operating budget (max_annual_operating_cost, $/yr): each
         # window gets what is left of it in proportion to its committed
@@ -7546,6 +7591,13 @@ class Orchestrator:
             if window_result is None:
                 logger.warning(f"Window {window+1} failed - marking year as infeasible")
                 feasible = False
+                window_slots.append((keep_hours, False))
+                failed_windows.append(window + 1)
+                # Keyed series and fuel results: NaN over the window's steps
+                all_power_flow.append((None, keep_hours))
+                all_n1_trans_duals.append((None, keep_hours))
+                all_n1_gen_duals.append((None, keep_hours))
+                all_pe_results.append((None, end_hour - start_hour, keep_hours))
                 if self._progress and len(self._progress.task_ids) > 1:
                     self._progress.advance(self._progress.task_ids[1])
                 # Early-abort guard: if the first 3 windows all failed, the
@@ -7564,6 +7616,7 @@ class Orchestrator:
                 continue
 
             num_solved += 1
+            window_slots.append((keep_hours, True))
             if self._progress and len(self._progress.task_ids) > 1:
                 self._progress.advance(self._progress.task_ids[1])
 
@@ -7717,41 +7770,42 @@ class Orchestrator:
             self._warn_operating_budget_excess(year, op_budget, accumulated_cost_breakdown,
                                                total_load_shed)
 
-        # Concatenate arrays along time axis (last axis = hours)
-        gen_output = np.concatenate(all_gen_output, axis=-1) if all_gen_output else None
-        gen_status = np.concatenate(all_gen_status, axis=-1) if all_gen_status else None
-        gen_startup = np.concatenate(all_gen_startup, axis=-1) if all_gen_startup else None
-        curtailment_arr = np.concatenate(all_curtailment, axis=-1) if all_curtailment else None
-        bat_charge = np.concatenate(all_bat_charge, axis=-1) if all_bat_charge else None
-        bat_discharge = np.concatenate(all_bat_discharge, axis=-1) if all_bat_discharge else None
-        bat_soc = np.concatenate(all_bat_soc, axis=-1) if all_bat_soc else None
-        reserve_static = np.concatenate(all_reserve_static, axis=-1) if all_reserve_static else None
-        reserve_dynamic = np.concatenate(all_reserve_dynamic, axis=-1) if all_reserve_dynamic else None
-        loss_reserve_static = np.concatenate(all_loss_reserve_static, axis=-1) if all_loss_reserve_static else None
-        loss_reserve_dynamic = np.concatenate(all_loss_reserve_dynamic, axis=-1) if all_loss_reserve_dynamic else None
-        load_shed_arr = np.concatenate(all_load_shed, axis=-1) if all_load_shed else None
-        line_losses_arr = np.concatenate(all_line_losses, axis=-1) if all_line_losses else None
-        co2_emissions_arr = np.concatenate(all_co2_emissions, axis=-1) if all_co2_emissions else None
-        prices = np.concatenate(all_prices, axis=-1) if all_prices else None
-        voltage_angle = np.concatenate(all_voltage_angle, axis=-1) if all_voltage_angle else None
-        voltage_magnitude = (np.concatenate(all_voltage_magnitude, axis=-1)
-                             if all_voltage_magnitude else None)
-        reactive_generation = (np.concatenate(all_reactive_generation, axis=-1)
-                               if all_reactive_generation else None)
+        # Concatenate arrays along time axis (last axis = hours); a failed
+        # window's steps are NaN
+        def _join(parts):
+            return (np.concatenate(_with_failed_windows(parts, window_slots), axis=-1)
+                    if parts else None)
 
-        bat_spillage = np.concatenate(all_bat_spillage, axis=-1) if all_bat_spillage else None
-        ev_charging = np.concatenate(all_ev_charging, axis=-1) if all_ev_charging else None
-        ev_v2g = np.concatenate(all_ev_v2g, axis=-1) if all_ev_v2g else None
-        ev_soc_arr = np.concatenate(all_ev_soc, axis=-1) if all_ev_soc else None
-        ev_loss = np.concatenate(all_ev_loss, axis=-1) if all_ev_loss else None
-        loss_of_inertia_arr = np.concatenate(all_loss_of_inertia) if all_loss_of_inertia else None
-        reservoir_level = np.concatenate(all_reservoir_level, axis=-1) if all_reservoir_level else None
-        reservoir_spillage = np.concatenate(all_reservoir_spillage, axis=-1) if all_reservoir_spillage else None
-        reservoir_pump = np.concatenate(all_reservoir_pump, axis=-1) if all_reservoir_pump else None
-        electrolyzer_power = (np.concatenate(all_electrolyzer_power, axis=-1)
-                              if all_electrolyzer_power else None)
-        electrolyzer_h2 = (np.concatenate(all_electrolyzer_h2, axis=-1)
-                           if all_electrolyzer_h2 else None)
+        gen_output = _join(all_gen_output)
+        gen_status = _join(all_gen_status)
+        gen_startup = _join(all_gen_startup)
+        curtailment_arr = _join(all_curtailment)
+        bat_charge = _join(all_bat_charge)
+        bat_discharge = _join(all_bat_discharge)
+        bat_soc = _join(all_bat_soc)
+        reserve_static = _join(all_reserve_static)
+        reserve_dynamic = _join(all_reserve_dynamic)
+        loss_reserve_static = _join(all_loss_reserve_static)
+        loss_reserve_dynamic = _join(all_loss_reserve_dynamic)
+        load_shed_arr = _join(all_load_shed)
+        line_losses_arr = _join(all_line_losses)
+        co2_emissions_arr = _join(all_co2_emissions)
+        prices = _join(all_prices)
+        voltage_angle = _join(all_voltage_angle)
+        voltage_magnitude = _join(all_voltage_magnitude)
+        reactive_generation = _join(all_reactive_generation)
+
+        bat_spillage = _join(all_bat_spillage)
+        ev_charging = _join(all_ev_charging)
+        ev_v2g = _join(all_ev_v2g)
+        ev_soc_arr = _join(all_ev_soc)
+        ev_loss = _join(all_ev_loss)
+        loss_of_inertia_arr = _join(all_loss_of_inertia)
+        reservoir_level = _join(all_reservoir_level)
+        reservoir_spillage = _join(all_reservoir_spillage)
+        reservoir_pump = _join(all_reservoir_pump)
+        electrolyzer_power = _join(all_electrolyzer_power)
+        electrolyzer_h2 = _join(all_electrolyzer_h2)
 
         # Combine keyed series across windows (committed steps only)
         combined_power_flow = _concat_window_series(all_power_flow)
@@ -7760,7 +7814,7 @@ class Orchestrator:
 
         # Merge primary energy results across windows (committed steps only)
         pe_merged = (_merge_pe_windows(all_pe_results, self._pe_period_steps())
-                     if all_pe_results else None)
+                     if any(pe is not None for pe, _, _ in all_pe_results) else None)
 
         # The year's RE share, energy-weighted: renewable over total
         # generation of the committed steps (not a mean of the windows')
@@ -7803,13 +7857,48 @@ class Orchestrator:
             prices = self._aggregate_buses_to_nodes(prices, "max")
             voltage_angle = self._aggregate_buses_to_nodes(voltage_angle, "max")
 
+        # A failed window's steps are NaN at every node, a node without a bus
+        # included (the bus-to-node sums leave it at zero)
+        step_ok = np.concatenate([np.full(keep, ok) for keep, ok in window_slots])
+        if failed_windows:
+            def _blank(arr):
+                if arr is None or arr.shape[-1] != step_ok.size:
+                    return arr
+                arr = arr.astype(float, copy=False)
+                arr[..., ~step_ok] = np.nan
+                return arr
+            (gen_output, gen_status, gen_startup, curtailment_arr, bat_charge,
+             bat_discharge, bat_soc, reserve_static, reserve_dynamic,
+             loss_reserve_static, loss_reserve_dynamic, load_shed_arr, line_losses_arr,
+             co2_emissions_arr, prices, voltage_angle, voltage_magnitude,
+             reactive_generation, bat_spillage, ev_charging, ev_v2g, ev_soc_arr,
+             ev_loss, loss_of_inertia_arr, reservoir_level, reservoir_spillage,
+             reservoir_pump, electrolyzer_power, electrolyzer_h2) = (
+                _blank(a) for a in (
+                    gen_output, gen_status, gen_startup, curtailment_arr, bat_charge,
+                    bat_discharge, bat_soc, reserve_static, reserve_dynamic,
+                    loss_reserve_static, loss_reserve_dynamic, load_shed_arr,
+                    line_losses_arr, co2_emissions_arr, prices, voltage_angle,
+                    voltage_magnitude, reactive_generation, bat_spillage, ev_charging,
+                    ev_v2g, ev_soc_arr, ev_loss, loss_of_inertia_arr, reservoir_level,
+                    reservoir_spillage, reservoir_pump, electrolyzer_power,
+                    electrolyzer_h2))
+
         # Demand of nodes without a load bus: in no power balance, so it is
         # reported as unserved load at its node (the adapter already added it
         # to load_shed_total, the cost breakdown and the objective).
         if all_unattached_shed and len(all_unattached_shed) == len(all_load_shed):
-            unattached = np.concatenate(all_unattached_shed, axis=-1)
+            unattached = _join(all_unattached_shed)
             if load_shed_arr is not None and load_shed_arr.shape == unattached.shape:
                 load_shed_arr = load_shed_arr + unattached
+
+        dispatched_steps = sum(keep for keep, ok in window_slots if ok)
+        if failed_windows:
+            logger.warning(
+                f"Year {year}: {len(failed_windows)} of {num_windows} dispatch windows "
+                f"failed to solve ({', '.join(map(str, failed_windows))}). Their "
+                f"{hours - dispatched_steps} of {hours} steps are NaN in the hourly "
+                "results, and the year's totals cover the other steps only.")
 
         logger.debug(f"Year {year} dispatch: obj=${total_objective:,.0f}, "
                       f"RE={avg_re:.1%}, CO2={total_emissions:.0f}t, time={total_solve_time:.1f}s")
@@ -7878,6 +7967,10 @@ class Orchestrator:
             n1_binding_contingencies=all_n1_binding if all_n1_binding else None,
             n1_security_cost=total_n1_security_cost,
             cost_breakdown=accumulated_cost_breakdown if accumulated_cost_breakdown else None,
+            failed_windows=failed_windows,
+            dispatched_steps=dispatched_steps,
+            year_steps=hours,
+            dispatched_mask=step_ok if failed_windows else None,
         )
 
         # Compute derived metrics (LCOE, VALLCOE, capacity factors, etc.)
@@ -7885,12 +7978,51 @@ class Orchestrator:
 
         return year_result
 
+    # Hourly inputs and outputs of the derived metrics (last axis = steps;
+    # demand is [step x node])
+    _DERIVED_INPUTS = ("gen_output", "gen_startup", "prices", "bat_charge", "bat_discharge")
+    _DERIVED_OUTPUTS = ("capacity_factor", "lcoe", "vallcoe", "bat_capacity_factor",
+                        "bat_lcoe", "bat_vallcoe", "price_energy_component",
+                        "price_congestion_component")
+
     def _compute_derived_metrics(self, result: YearResults):
         """Compute derived metrics from raw optimization results (in-place).
 
         Computes: capacity_factor, LCOE, VALLCOE, battery metrics,
-        technology selling prices, and price decomposition.
+        technology selling prices, and price decomposition. With dispatch
+        windows that failed, over the steps that were dispatched: the
+        others are NaN in the hourly metrics.
         """
+        mask = result.dispatched_mask
+        steps = 0 if mask is None else mask.size
+        if mask is None or result.gen_output is None \
+                or result.gen_output.shape[-1] != steps:
+            self._derived_metrics_of(result)
+            return
+        cols = np.flatnonzero(mask)
+        part = replace(result, **{
+            name: getattr(result, name)[..., cols] for name in self._DERIVED_INPUTS
+            if getattr(result, name) is not None})
+        if result.demand is not None and np.asarray(result.demand).shape[0] == steps:
+            part.demand = np.asarray(result.demand)[cols]
+        self._derived_metrics_of(part)
+        for name in self._DERIVED_OUTPUTS:
+            arr = getattr(part, name)
+            if arr is None:
+                continue
+            full = np.full(arr.shape[:-1] + (steps,), np.nan)
+            full[..., cols] = arr
+            setattr(result, name, full)
+        # Selling prices keep the step of each row in the year
+        result.technology_selling_prices = part.technology_selling_prices
+        for tech in (part.technology_selling_prices or {}).values():
+            rows = tech.get("prices_weights")
+            if rows is not None and len(rows):
+                rows[:, 2] = cols[rows[:, 2].astype(int)]
+
+    def _derived_metrics_of(self, result: YearResults):
+        """The derived metrics of ``_compute_derived_metrics`` over every
+        step of *result*'s arrays."""
         sys = self.primary_system
         num_nodes = self._num_nodes
 
@@ -9995,6 +10127,11 @@ class Orchestrator:
             scenario.attrs["load_shed"] = result.load_shed
             scenario.attrs["transmission_losses"] = result.transmission_losses
             scenario.attrs["master_re_target"] = result.master_re_target
+            # Dispatch windows that failed (1-based; their steps are NaN in
+            # the hourly datasets) and the steps the totals above cover
+            scenario.attrs["failed_windows"] = np.asarray(result.failed_windows, dtype=np.int64)
+            scenario.attrs["dispatched_steps"] = int(result.dispatched_steps)
+            scenario.attrs["year_steps"] = int(result.year_steps)
             if result.master_re_target_by_system:
                 # A merged run: each system's own target, in the order of
                 # the names beside it
@@ -10248,9 +10385,13 @@ class Orchestrator:
             # --- Electricity prices ---
             if result.prices is not None:
                 # Nodal prices [node x hour]
+                nodal = np.nan_to_num(result.prices, nan=0.0)
+                if result.dispatched_mask is not None \
+                        and nodal.shape[-1] == result.dispatched_mask.size:
+                    # No price in a step of a failed window
+                    nodal[..., ~result.dispatched_mask] = np.nan
                 ds = scenario.create_dataset(
-                    "nodal_electricity_prices",
-                    data=np.nan_to_num(result.prices, nan=0.0),
+                    "nodal_electricity_prices", data=nodal,
                     compression="gzip",
                 )
                 ds.attrs["dimensions"] = "nodes x hours"

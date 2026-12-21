@@ -682,3 +682,66 @@ def test_run_monte_carlo_custom_distributions(h5_basic):
                              distributions=dists, n_samples=6, seed=3)
     assert res.n_samples == 6
     assert res.npv_samples.size == 6
+
+
+# ---------------------------------------------------------------------------
+# A year whose dispatch window failed: its steps are NaN in every hourly
+# dataset, and every number is that of the dispatched steps
+# ---------------------------------------------------------------------------
+
+
+def _blank_steps(path, steps, value):
+    """Set *steps* of every hourly dataset of detailed_results to *value*."""
+    with h5py.File(path, "r+") as f:
+        def _visit(_name, obj):
+            if isinstance(obj, h5py.Dataset) and obj.ndim >= 1 and obj.shape[-1] == 24:
+                arr = obj[()].astype(float)
+                arr[..., steps] = value
+                obj[...] = arr
+        f["detailed_results"].visititems(_visit)
+
+
+@pytest.fixture()
+def h5_failed_pair(tmp_path):
+    """The same results with steps 6-11 failed (NaN) and with them 0."""
+    nan_p, zero_p = tmp_path / "nan.h5", tmp_path / "zero.h5"
+    for p, value in ((nan_p, np.nan), (zero_p, 0.0)):
+        _build_h5(p, with_investment_gen=True, num_nodes=2)
+        _blank_steps(p, slice(6, 12), value)
+    return nan_p, zero_p
+
+
+def test_failed_window_system_financials_skip_nan_steps(h5_failed_pair):
+    nan_p, zero_p = h5_failed_pair
+    for assumptions in (fa.FinancialAssumptions(),
+                        fa.FinancialAssumptions(ppa_price=70.0, carbon_price=30.0)):
+        got = fa.compute_system_financials(nan_p, assumptions)
+        ref = fa.compute_system_financials(zero_p, assumptions)
+        for name in ("npv_revenue", "npv_fuel", "npv_om", "npv_capex",
+                     "npv_penalties", "npv_total", "lcoe_system"):
+            assert math.isfinite(getattr(got, name)), name
+            assert getattr(got, name) == pytest.approx(getattr(ref, name)), name
+        cf = got.cash_flows.select_dtypes("number")
+        assert np.isfinite(cf.to_numpy()).all()
+        assert cf.to_numpy() == pytest.approx(
+            ref.cash_flows.select_dtypes("number").to_numpy())
+
+
+def test_failed_window_technology_financials_skip_nan_steps(h5_failed_pair):
+    nan_p, zero_p = h5_failed_pair
+    got = fa.compute_technology_financials(nan_p)
+    ref = fa.compute_technology_financials(zero_p)
+    assert set(got) == set(ref)
+    for name, tf in got.items():
+        for attr in ("generation_mwh", "revenue_total", "fuel_cost_total",
+                     "om_cost_total", "capacity_factor", "lcoe"):
+            assert getattr(tf, attr) == pytest.approx(getattr(ref[name], attr)), (name, attr)
+        assert math.isfinite(tf.generation_mwh) and tf.generation_mwh > 0
+
+
+def test_failed_window_price_series_has_dispatched_steps_only(h5_failed_pair):
+    nan_p, _ = h5_failed_pair
+    series = fa.load_price_series(nan_p)
+    # 2 nodes x (24 - 6 failed) steps
+    assert series.size == 2 * 18
+    assert np.isfinite(series).all()

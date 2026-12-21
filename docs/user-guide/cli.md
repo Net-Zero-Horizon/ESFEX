@@ -157,7 +157,7 @@ The run logged 9 warnings in 7 kinds:
 
 The same groups are written to `/diagnostics/warnings` in the results file (see [The Run's Warnings](scripts-and-agents.md#the-runs-warnings)).
 
-A run that does not finish its work ends instead with `Optimization failed: …` (for instance when the master problem of a `development` run finds no plan: nothing is dispatched) or, when some operational windows of a year failed to solve, with `Optimization finished with errors: operational windows of year(s) … failed to solve and have no dispatch` (the results of the other hours are saved). Both exit with code 1.
+A run that does not finish its work ends instead with `Optimization failed: …` (for instance when the master problem of a `development` run finds no plan: nothing is dispatched) or, when some operational windows of a year failed to solve, with `Optimization finished with errors: operational windows of year(s) … failed to solve and have no dispatch` (the results of the other hours are saved; the failed windows' hours are NaN in the results file and the year's totals cover the other hours, see `esfex summary`). Both exit with code 1.
 
 #### Dry-Run Output
 

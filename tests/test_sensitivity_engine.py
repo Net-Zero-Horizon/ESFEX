@@ -1135,6 +1135,15 @@ class TestExtractKpisFromResults:
         assert kpis["inv_gen_total"] == pytest.approx(50.0)   # MW over both years
         assert kpis["inv_bat_total"] == pytest.approx(5.0)    # MW, not MWh
 
+    def test_curtailment_skips_failed_dispatch_steps(self, tmp_path):
+        """Steps of a failed dispatch window are NaN: the KPI sums the others."""
+        _write_results_h5(str(tmp_path), "results_main.h5", {"total_cost": [1.0]})
+        with h5py.File(os.path.join(str(tmp_path), "results_main.h5"), "a") as f:
+            y = f.create_group("detailed_results").create_group("year_2025_threshold_0")
+            y.create_dataset("curtailment", data=np.array([[10.0, np.nan, 20.0]]))
+        kpis = _extract_kpis_from_results(str(tmp_path))
+        assert kpis["curtailment"] == pytest.approx(30.0)
+
     def test_no_investment_is_zero(self, tmp_path):
         _write_results_h5(str(tmp_path), "results_main.h5", {"total_cost": [1.0]})
         with h5py.File(os.path.join(str(tmp_path), "results_main.h5"), "a") as f:

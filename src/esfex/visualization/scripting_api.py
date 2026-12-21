@@ -152,7 +152,8 @@ class _PlotNamespace:
             total = demand.sum(axis=0)
         else:
             total = demand
-        sorted_load = np.sort(total)[::-1]
+        # Steps of a failed dispatch window are NaN: left out of the curve
+        sorted_load = np.sort(total[~np.isnan(total)])[::-1]
         ax.plot(sorted_load)
         ax.set_xlabel("Hours")
         ax.set_ylabel("MW")
@@ -698,7 +699,9 @@ class ESFEXAPI:
         when a file has none). ``investments`` is the new capacity of each
         technology in the year, in MW, summed over nodes. ``summary`` holds
         the year's scalars (``total_cost``, ``renewable_penetration``,
-        ``co2_emissions``, ``loss_of_load``, ``solve_time``, ...).
+        ``co2_emissions``, ``loss_of_load``, ``solve_time``, ...). The steps
+        of a dispatch window that failed to solve are NaN in every hourly
+        series: aggregate them with ``np.nansum`` / ``np.nanmean``.
 
         Parameters
         ----------
@@ -810,7 +813,10 @@ class ESFEXAPI:
                                 name = names_by_kind[kind].get(idx, f"{kind}_{idx}")
                                 investments[name] = investments.get(name, 0.0) + float(value)
                     elif not attr.startswith("retirement_"):
-                        summary[attr] = value.item() if hasattr(value, "item") else value
+                        # Array attributes (failed_windows, a merged run's
+                        # targets per system) as lists
+                        summary[attr] = (value.tolist() if isinstance(value, np.ndarray)
+                                         else value.item() if hasattr(value, "item") else value)
                 out["summary"][yr] = summary
                 if investments:
                     out["investments"][yr] = investments
