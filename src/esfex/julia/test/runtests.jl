@@ -9552,6 +9552,19 @@ import Ipopt
             @test ESFEX.hsj_weights([[5.0, 0.0, 0.05], [3.0, 2.0, 0.0]], 0.1) ==
                 [2.0, 1.0, 0.0]
             @test ESFEX.hsj_weights(Vector{Float64}[], 0.1) == Float64[]
+            # The alternatives take the fallback method of a master whose LP
+            # method is ESFEX's; a method of the configuration stays
+            let m = ESFEX.JuMP.Model(ESFEX.HiGHS.Optimizer)
+                ESFEX.JuMP.set_attribute(m, "solver", "ipm")
+                m.ext[:method_fallback] = Dict{String, Any}("solver" => "simplex")
+                ESFEX.use_alternative_method!(m)
+                @test ESFEX.JuMP.get_attribute(m, "solver") == "simplex"
+                @test !haskey(m.ext, :method_fallback)
+                m2 = ESFEX.JuMP.Model(ESFEX.HiGHS.Optimizer)
+                ESFEX.JuMP.set_attribute(m2, "solver", "hipo")
+                ESFEX.use_alternative_method!(m2)
+                @test ESFEX.JuMP.get_attribute(m2, "solver") == "hipo"
+            end
             mga = ESFEX.run_mga_spores(inp; num_alternatives = 2, slack_fraction = 0.10)
             @test length(mga.alternatives) == 3
             @test isempty(mga.failures)

@@ -78,6 +78,36 @@ function unsolved_status(model::Model)
 end
 
 """
+    use_alternative_method!(model)
+
+Solve the alternatives of MGA and SPORES with the master's fallback method
+(`model.ext[:method_fallback]`: HiGHS's dual simplex) when the LP method of
+the master is ESFEX's and not the user's; a method the configuration sets
+stays. The cost-optimal plan keeps the interior point.
+
+HiGHS's interior points stall on the alternatives' objectives, which weigh
+a few builds and leave the operation without cost. On the Cuba master
+(2 years, 2 % slack) HiPO and then IPX ended "no progress" in 5 of the 6
+alternatives of a SPORES and an MGA run, with a feasible iterate 15 % above
+the optimum: the dual side does not converge. The dual simplex solved all
+six in about 4 minutes each, and Gurobi's barrier solves the same LP in
+9 s, so the LP is sound. Without this the fallback (`optimize_falling_back!`)
+came to the simplex after about 5 minutes of interior point per
+alternative.
+"""
+function use_alternative_method!(model::Model)
+    fallback = get(model.ext, :method_fallback, nothing)
+    (fallback === nothing || isempty(fallback)) && return
+    for (name, val) in fallback
+        set_attribute(model, name, val)
+    end
+    # The alternatives' method is the fallback: its status stands
+    delete!(model.ext, :method_fallback)
+    return
+end
+
+
+"""
     run_mga_spores(
         input::MasterProblemInput;
         num_alternatives = 10,
@@ -162,6 +192,7 @@ function run_mga_spores(
     max_cost = optimal_cost * (1.0 + slack_fraction)
     @constraint(model, mga_near_optimal, total_cost_expr <= max_cost)
     set_alternative_budget!(model, optimal_cost, max_cost)
+    use_alternative_method!(model)
 
     @info "MGA/SPORES: Added near-optimal constraint (cost ≤ $(max_cost))"
 
@@ -521,6 +552,7 @@ function run_spores(
     max_cost = optimal_cost * (1.0 + slack_fraction)
     @constraint(model, spores_near_optimal, total_cost_expr <= max_cost)
     set_alternative_budget!(model, optimal_cost, max_cost)
+    use_alternative_method!(model)
     @info "SPORES: Added near-optimal constraint (cost ≤ $(max_cost))"
 
     # Solve the model with its alternative objective and keep the plan;
