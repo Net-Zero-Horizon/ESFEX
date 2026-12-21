@@ -407,7 +407,7 @@ class TransmissionDCAdapter:
 
 Wraps near-optimal alternative exploration (`mga.jl`). Two methods share this adapter, dispatched by `MGAConfig.method`:
 
-- **`"mga"`** (default): wraps Julia's `run_mga_spores` — the classical Hop-Skip-Jump loop. Produces `num_alternatives` alternatives, each maximising a diversity objective weighted by the frequency score `1 − 2·freq`.
+- **`"mga"`** (default): wraps Julia's `run_mga_spores` — the classical Hop-Skip-Jump loop. Produces `num_alternatives` alternatives, each minimising the builds weighted by the number of earlier plans that used them (DeCarolis 2011).
 - **`"spores"`**: wraps Julia's `run_spores` — the per-objective sweep. Solves the entries of `MGAConfig.objectives` in turn, each mapped to its matching `Symbol` (see [§ SPORES](julia-api.md#spores-phase-2)): `capacity_scores` gives `num_alternatives` alternatives (passed as `spores_number`, with `scoring_algorithm`), each other entry one.
 
 Both paths return a uniform dictionary; each alternative carries an `objective` tag so downstream consumers (runner export, viewer) render them with one code path.

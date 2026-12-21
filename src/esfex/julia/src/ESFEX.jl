@@ -300,9 +300,8 @@ export extract_unit_operation, retire_units, solve_with_npv_iteration, npv_round
 
 # MGA / SPORES
 export MGAResult
-export run_mga_spores, compute_frequency_scores, set_spores_objective!
-# SPORES roadmap (Phase 2): distinct objective functions and dispatcher
-export run_spores, apply_spores_objective!
+export run_mga_spores, hsj_elements, hsj_weights
+export run_spores
 export set_min_build_objective!, set_capacity_scores_objective!
 export SporesElement, spores_elements, spores_capacities, spores_scores
 

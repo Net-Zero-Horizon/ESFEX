@@ -143,7 +143,7 @@ The reduction removes only passive buses: buses with role `connection` that have
 | `objectives` | list[[SporesObjective](#sporesobjective)] | `[]` | Objectives of method='spores', solved in turn under the cost slack: capacity_scores gives num_alternatives alternatives, min_total_build and hsj_diversity one each. Only with method='spores'. |
 | `num_alternatives` | int (1–100) | `10` | Number of alternatives besides the cost-optimal plan: of the MGA loop, or of the SPORES scores (objective capacity_scores). |
 | `slack_fraction` | float (0.0–0.5) | `0.05` | Near-optimal slack ε (e.g., 0.05 = allow up to 5% cost increase) |
-| `investment_threshold` | float (≥ 0.0) | `0.1` | MW threshold to count as 'invested' for diversity scoring |
+| `investment_threshold` | float (≥ 0.0) | `0.1` | MW a plan builds for Hop-Skip-Jump to count the build as used |
 | `scoring_algorithm` | `evolving_average` \| `relative_deployment` | `"evolving_average"` | Scores of the SPORES objective capacity_scores (Lombardi, Pickering and Pfenninger 2023, as Calliope 0.7 computes them). 'evolving_average': 1 over the relative change of each build from the mean of the plans before it (the first alternative weighs 1000 every build over 0.1 times the largest). 'relative_deployment': each alternative adds to a build's score the share of its limit the last plan built, over 0.1. See [SPORES-3 and SPORES-4](../formulation/capacity-expansion.md#1511-spores-scores-objective). |
 
 A cross-field validator enforces the method/objectives constraint when `enabled = true`:
@@ -160,7 +160,7 @@ String enum of the objectives of `method = "spores"`, solved in the order listed
 |-------|-------|-----------------|-------------|
 | `"capacity_scores"` | \(\min\) | [SPORES-2](../formulation/capacity-expansion.md#1511-spores-scores-objective) | SPORES (Lombardi et al. 2020; 2023, as Calliope 0.7 runs it): `num_alternatives` alternatives, each minimising every build weighted by a score computed from the plans before it (`scoring_algorithm`) |
 | `"min_total_build"` | \(\min\) | [SPORES-1](../formulation/capacity-expansion.md#1510-minimum-total-build-objective) | One alternative with the fewest MW built |
-| `"hsj_diversity"` | \(\max\) | [MGA-4](../formulation/capacity-expansion.md#154-diversity-objective) | One Hop-Skip-Jump alternative, the objective the `mga` method repeats |
+| `"hsj_diversity"` | \(\min\) | [MGA-4](../formulation/capacity-expansion.md#154-diversity-objective) | One Hop-Skip-Jump alternative, the objective the `mga` method repeats |
 
 ---
 

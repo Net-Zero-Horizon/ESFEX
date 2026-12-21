@@ -114,7 +114,7 @@ Part of the Master Problem group. Generates a set of investment portfolios near 
 | Scores | `Evolving average` | Scores of `SPORES scores`: `Evolving average` or `Relative deployment` (`scoring_algorithm`). **Hidden when Method = MGA** |
 | Alternatives | 10 | Number of alternatives \(K\): of the HSJ loop, or of `SPORES scores`. Shown for both methods |
 | Cost Slack (fraction) | 0.05 | Maximum cost increase allowed (0.05 = alternatives can cost up to 105% of optimal), from 0 to 0.5. Shared by both methods |
-| Invest. Threshold (MW) | 0.1 | Minimum investment to count as "selected" by HSJ frequency scoring. Used by `method = mga` and by the SPORES `hsj_diversity` objective; the other SPORES objectives ignore it |
+| Invest. Threshold (MW) | 0.1 | MW a plan builds for HSJ to count the build as used: each build is weighted by the number of earlier plans that used it. Used by `method = mga` and by the SPORES `hsj_diversity` objective; the other SPORES objectives ignore it |
 
 The visible field set updates automatically: choosing `SPORES (per-objective)` reveals SPORES Objectives and Scores; choosing `MGA (HSJ loop)` hides them.
 

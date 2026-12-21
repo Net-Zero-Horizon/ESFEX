@@ -9545,24 +9545,30 @@ import Ipopt
             optimize!(tiny)
             @test ESFEX.unsolved_status(tiny) == "INFEASIBLE (kHighsModelStatusInfeasible)"
 
-            # The diversity of an alternative is Σ score × build / limit of
-            # its own plan, whatever the factor the solver worked with
-            mga = ESFEX.run_mga_spores(inp; num_alternatives = 1, slack_fraction = 0.10)
-            @test length(mga.alternatives) == 2
+            # Hop-Skip-Jump (DeCarolis 2011): each build weighs the number of
+            # earlier plans that used it (over 0.1 MW); the alternative's
+            # value is Σ weight × MW of its own plan, whatever the factor the
+            # solver worked with
+            @test ESFEX.hsj_weights([[5.0, 0.0, 0.05], [3.0, 2.0, 0.0]], 0.1) ==
+                [2.0, 1.0, 0.0]
+            @test ESFEX.hsj_weights(Vector{Float64}[], 0.1) == Float64[]
+            mga = ESFEX.run_mga_spores(inp; num_alternatives = 2, slack_fraction = 0.10)
+            @test length(mga.alternatives) == 3
             @test isempty(mga.failures)
-            first_plan, alt = mga.alternatives
-            builds(plan) = (plan.tech_investment[1][1][1],
-                            plan.bat_tech_power_investment[1][1][1],
-                            plan.bat_tech_capacity_investment[1][1][1])
             limits = (pv_ok.invest_max[1], li_ok.invest_max_power[1],
                       li_ok.invest_max_capacity[1])
             @test all(l -> l > 1, limits)
-            # built in the cost-optimal plan: score -1; not built: +1
-            scores = map(x -> x > 0.1 ? -1.0 : 1.0, builds(first_plan))
-            expected = sum(scores .* builds(alt) ./ limits)
-            @test abs(expected) > 1e-3
-            @test only(mga.diversity_objectives) ≈ expected rtol = 1e-6
-            @test mga.alternative_costs[2] <= 1.10 * mga.optimal_cost * (1 + 1e-6)
+            mw(plan) = [plan.tech_investment[1][1][1], plan.bat_tech_power_investment[1][1][1]]
+            plans = mga.alternatives
+            @test any(>(0.1), mw(plans[1]))
+            for k in 1:2
+                w = [count(p -> mw(p)[i] > 0.1, plans[1:k]) for i in 1:2]
+                @test mga.diversity_objectives[k] ≈ sum(w .* mw(plans[k + 1])) rtol = 1e-6 atol = 1e-6
+                @test mga.alternative_costs[k + 1] <= 1.10 * mga.optimal_cost * (1 + 1e-6)
+            end
+            # the first alternative builds less of what the cost optimum used
+            w1 = [count(p -> mw(p)[i] > 0.1, plans[1:1]) for i in 1:2]
+            @test sum(w1 .* mw(plans[2])) <= sum(w1 .* mw(plans[1])) + 1e-6
 
             # SPORES scores, as Calliope computes them (Lombardi et al.
             # 2023): three places to build with limits 100, 10 and 50 MW
@@ -9603,7 +9609,6 @@ import Ipopt
                 built.bat_tech_power_investment[1][1][1] rtol = 1e-6
             # the first SPORE: the builds weighted by the integer scores of
             # the cost-optimal plan, in MW
-            mw(plan) = [plan.tech_investment[1][1][1], plan.bat_tech_power_investment[1][1][1]]
             x0 = mw(sp.alternatives[1])
             w1 = [x > 0.1 * maximum(x0) ? 1000.0 : 0.0 for x in x0]
             @test any(>(0), w1)
@@ -9613,8 +9618,10 @@ import Ipopt
                 [ESFEX.SporesElement(ESFEX.JuMP.VariableRef[], l) for l in limits[1:2]],
                 :evolving_average, zeros(2))
             @test sp.diversity_objectives[3] ≈ sum(w2 .* mw(sp.alternatives[4])) rtol = 1e-6 atol = 1e-6
-            # hsj_diversity sees every plan before it
-            @test isfinite(sp.diversity_objectives[4])
+            # hsj_diversity weighs every plan before it, of any objective
+            w4 = [count(p -> mw(p)[i] > 0.1, sp.alternatives[1:4]) for i in 1:2]
+            @test sp.diversity_objectives[4] ≈ sum(w4 .* mw(sp.alternatives[5])) rtol = 1e-6 atol = 1e-6
+            @test_throws ErrorException ESFEX.run_spores(inp; objectives = [:max_tech_equity])
             @test_throws ErrorException ESFEX.run_spores(inp; scoring_algorithm = :random)
         end
 

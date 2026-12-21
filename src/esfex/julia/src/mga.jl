@@ -1,121 +1,14 @@
 """
-mga.jl - MGA/SPORES (Modeling to Generate Alternatives)
+mga.jl - MGA (Modeling to Generate Alternatives) and SPORES
 
-Implements the SPORES algorithm (Lombardi et al. 2020) for generating
-diverse near-optimal investment alternatives in capacity expansion planning.
-
-Algorithm:
-1. Solve cost-optimal problem → C*, x*₀
-2. Add near-optimal constraint: total_cost ≤ (1 + ε) × C*
-3. For k = 1..K:
-   a. Compute frequency scores from previous solutions
-   b. Set diversity-maximizing LP objective
-   c. Solve → x*_k
+1. Solve the cost-optimal problem → C*, x*₀
+2. Add the near-optimal constraint: total_cost ≤ (1 + ε) × C*
+3. Solve the alternatives, each with its own objective over the builds:
+   - MGA: Hop-Skip-Jump (DeCarolis 2011): minimise every build weighted by
+     the number of earlier plans that used it (`hsj_weights`);
+   - SPORES (Lombardi et al. 2020; 2023): the scores' loop
+     (`spores_scores`), the fewest MW built, or one HSJ alternative.
 """
-
-"""
-    compute_frequency_scores(
-        alternatives, input;
-        investment_threshold = 0.1
-    )
-
-Compute SPORES frequency scores for each (technology, site, year) combination
-(`candidate_sites`) based on investment patterns in previous solutions.
-
-For each investment variable:
-- `frequency = count(invested > threshold) / num_solutions`
-- `score = 1 - 2 × frequency`
-
-Score ranges from +1 (never invested → encourage) to -1 (always invested → discourage).
-
-# Returns
-- `Dict{String, Float64}`: Variable key → diversity score
-"""
-function compute_frequency_scores(
-    alternatives::Vector{MasterProblemResult},
-    input::MasterProblemInput;
-    investment_threshold::Float64 = 0.1
-)::Dict{String, Float64}
-    if isempty(alternatives)
-        return Dict{String, Float64}()
-    end
-
-    num_alts = length(alternatives)
-    num_years = length(input.years)
-    n_tech = length(input.technologies)
-    n_bat_tech = length(input.battery_technologies)
-    # The master's sites (build_master_variables!)
-    tech_sites = master_tech_sites(input)
-    bat_tech_sites = master_bat_tech_sites(input)
-
-    counts = Dict{String, Int}()
-
-    for alt in alternatives
-        for y_idx in 1:num_years
-            # Technology investments, per site (the alternatives hold them
-            # per bus)
-            if haskey(alt.tech_investment, y_idx)
-                for t in 1:n_tech
-                    if haskey(alt.tech_investment[y_idx], t)
-                        for (n, site) in enumerate(tech_sites[t])
-                            if site_total(site, alt.tech_investment[y_idx][t]) > investment_threshold
-                                key = "tech_$(t)_$(n)_$(y_idx)"
-                                counts[key] = get(counts, key, 0) + 1
-                            end
-                        end
-                    end
-                end
-            end
-
-            # Battery technology power investments
-            if haskey(alt.bat_tech_power_investment, y_idx)
-                for bt in 1:n_bat_tech
-                    if haskey(alt.bat_tech_power_investment[y_idx], bt)
-                        for (n, site) in enumerate(bat_tech_sites[bt])
-                            if site_total(site, alt.bat_tech_power_investment[y_idx][bt]) > investment_threshold
-                                key = "bat_tech_pow_$(bt)_$(n)_$(y_idx)"
-                                counts[key] = get(counts, key, 0) + 1
-                            end
-                        end
-                    end
-                end
-            end
-
-            # Battery technology capacity investments
-            if haskey(alt.bat_tech_capacity_investment, y_idx)
-                for bt in 1:n_bat_tech
-                    if haskey(alt.bat_tech_capacity_investment[y_idx], bt)
-                        for (n, site) in enumerate(bat_tech_sites[bt])
-                            if site_total(site, alt.bat_tech_capacity_investment[y_idx][bt]) > investment_threshold
-                                key = "bat_tech_cap_$(bt)_$(n)_$(y_idx)"
-                                counts[key] = get(counts, key, 0) + 1
-                            end
-                        end
-                    end
-                end
-            end
-
-            # Transmission investments
-            if haskey(alt.transfer_investment, y_idx)
-                for ((i, j), inv_value) in alt.transfer_investment[y_idx]
-                    if inv_value > investment_threshold
-                        key = "trans_$(i)_$(j)_$(y_idx)"
-                        counts[key] = get(counts, key, 0) + 1
-                    end
-                end
-            end
-        end
-    end
-
-    # Convert counts to scores: score = 1 - 2 × frequency
-    scores = Dict{String, Float64}()
-    for (key, count) in counts
-        frequency = count / num_alts
-        scores[key] = 1.0 - 2.0 * frequency
-    end
-
-    return scores
-end
 
 """
     set_alternative_objective!(model, objective, sense, span) -> Float64
@@ -185,114 +78,6 @@ function unsolved_status(model::Model)
 end
 
 """
-    set_spores_objective!(model, vars, input, frequency_scores)
-
-Replace the model objective with a diversity-maximizing SPORES objective.
-
-Objective: max Σ score_{g,n,y} × x_{g,n,y} / x_max_{g,n}
-
-Each investment variable is weighted by its frequency score (encouraging
-under-represented investments) and normalized by maximum capacity.
-
-The model sense is changed to MAX_SENSE.
-"""
-function set_spores_objective!(
-    model::Model,
-    vars::MasterProblemVariables,
-    input::MasterProblemInput,
-    frequency_scores::Dict{String, Float64}
-)
-    num_years = length(input.years)
-    n_buses = input.network.num_buses
-    b2n = input.network.bus_to_node
-    n_tech = length(input.technologies)
-    n_bat_tech = length(input.battery_technologies)
-
-    diversity_obj = AffExpr(0.0)
-    # Each term is at most |score| (a build at its limit)
-    span = 0.0
-
-    # Technology investments (only at investment period starts)
-    ypp = vars.years_per_inv_period
-    for y_idx in 1:ypp:num_years
-        for t in 1:n_tech
-            tech = input.technologies[t]
-            for (n, site) in enumerate(vars.tech_sites[t])
-                x_max = site_limit(site, tech.invest_max)
-                if x_max <= 0
-                    continue
-                end
-
-                key = "tech_$(t)_$(n)_$(y_idx)"
-                # Default score = 1.0 for variables never invested (encourage new)
-                score = get(frequency_scores, key, 1.0)
-                coeff = score / x_max
-                span += abs(score)
-                add_to_expression!(diversity_obj, vars.tech_investment[y_idx][t][n], coeff)
-            end
-        end
-    end
-
-    # Battery technology power investments
-    for y_idx in 1:ypp:num_years
-        for bt in 1:n_bat_tech
-            bat_tech = input.battery_technologies[bt]
-            for (n, site) in enumerate(vars.bat_tech_sites[bt])
-                x_max = site_limit(site, bat_tech.invest_max_power)
-                if x_max <= 0
-                    continue
-                end
-
-                key = "bat_tech_pow_$(bt)_$(n)_$(y_idx)"
-                score = get(frequency_scores, key, 1.0)
-                coeff = score / x_max
-                span += abs(score)
-                add_to_expression!(diversity_obj, vars.bat_tech_power_investment[y_idx][bt][n], coeff)
-            end
-        end
-    end
-
-    # Battery technology capacity investments
-    for y_idx in 1:ypp:num_years
-        for bt in 1:n_bat_tech
-            bat_tech = input.battery_technologies[bt]
-            for (n, site) in enumerate(vars.bat_tech_sites[bt])
-                x_max = site_limit(site, bat_tech.invest_max_capacity)
-                if x_max <= 0
-                    continue
-                end
-
-                key = "bat_tech_cap_$(bt)_$(n)_$(y_idx)"
-                score = get(frequency_scores, key, 1.0)
-                coeff = score / x_max
-                span += abs(score)
-                add_to_expression!(diversity_obj, vars.bat_tech_capacity_investment[y_idx][bt][n], coeff)
-            end
-        end
-    end
-
-    # Transmission investments
-    for y_idx in 1:ypp:num_years
-        for ((i, j), var) in vars.transfer_investment[y_idx]
-            # The corridor's room (`corridor_invest_room`)
-            x_max = has_upper_bound(var) ? upper_bound(var) : 0.0
-            if x_max <= 0
-                continue
-            end
-
-            key = "trans_$(i)_$(j)_$(y_idx)"
-            score = get(frequency_scores, key, 1.0)
-            coeff = score / x_max
-            span += abs(score)
-            add_to_expression!(diversity_obj, var, coeff)
-        end
-    end
-
-    # Replace objective: maximize diversity
-    set_alternative_objective!(model, diversity_obj, MAX_SENSE, span)
-end
-
-"""
     run_mga_spores(
         input::MasterProblemInput;
         num_alternatives = 10,
@@ -307,14 +92,15 @@ Run the MGA/SPORES algorithm to generate diverse near-optimal alternatives.
 # Algorithm
 1. Solve cost-optimal problem → C*, x*₀
 2. Add constraint: cost ≤ (1+ε)×C*
-3. For k=1..K: maximize diversity from previous solutions
+3. For k=1..K: Hop-Skip-Jump (DeCarolis 2011): minimise every build
+   weighted by the number of earlier plans that used it (`hsj_weights`)
 
 # Arguments
 - `input`: Master problem specification
 - `num_alternatives`: Number of diversity alternatives K (excludes cost-optimal)
 - `slack_fraction`: Near-optimal slack ε (0.05 = 5% cost increase allowed)
 - `use_representative_days`: Use representative days for operations
-- `investment_threshold`: MW threshold to count as "invested" for scoring
+- `investment_threshold`: MW a plan builds for HSJ to count the build as used
 - `custom_constraints`: the user's constraints on the investment model, as
   `create_master_problem` takes them; every plan, the cost-optimal one
   included, keeps them
@@ -355,6 +141,9 @@ function run_mga_spores(
 
     # Extract cost-optimal solution
     optimal_solution = extract_master_solution(model, vars, input)
+    # Every build of every investment period, and what each plan built
+    elements = hsj_elements(spores_elements(vars, input))
+    history = [spores_capacities(elements)]
     # Alternatives curtail above the annual limit no more than this plan
     hold_curtailment_excess!(model)
 
@@ -382,14 +171,9 @@ function run_mga_spores(
     for k in 1:num_alternatives
         @info "MGA/SPORES: Generating alternative $(k)/$(num_alternatives)..."
 
-        # Compute frequency scores from all previous solutions
-        freq_scores = compute_frequency_scores(
-            alternatives, input;
-            investment_threshold = investment_threshold
-        )
-
-        # Set diversity-maximizing objective
-        set_spores_objective!(model, vars, input, freq_scores)
+        # Each build weighted by the plans before it that used it
+        set_capacity_scores_objective!(model, elements,
+                                       hsj_weights(history, investment_threshold))
 
         # Solve
         optimize_master!(model)
@@ -415,6 +199,7 @@ function run_mga_spores(
         # Extract solution (note: .objective field will contain diversity value)
         alt_solution = extract_master_solution(model, vars, input)
         push!(alternatives, alt_solution)
+        push!(history, spores_capacities(elements))
 
         cost_increase_pct = 100.0 * (alt_cost / optimal_cost - 1.0)
         @info "  Cost: $(alt_cost) ($(round(cost_increase_pct, digits=1))% above optimal)"
@@ -440,37 +225,10 @@ end
 # SPORES — distinct objectives for spatially-explicit practically-optimal runs
 # =============================================================================
 #
-# Each ``set_*_objective!`` replaces the model's current objective with a new
-# linear program suitable for the spatially-explicit SPORES family
-# (Lombardi et al. 2020). The cost-cap constraint added by the caller stays in
-# place so every alternative is feasible against the same near-optimal envelope.
-#
-# Auxiliary variables / constraints introduced by these objectives are stashed
-# in ``model[_SPORES_AUX_KEY]`` so that successive calls on the same model
-# (one per SPORES objective) can clean up the previous batch before installing
-# their own — otherwise the model would accumulate dead variables across
-# alternatives and the solver would slow down.
-
-const _SPORES_AUX_KEY = :_spores_objective_aux
-
-function _clear_spores_aux!(model::Model)
-    od = JuMP.object_dictionary(model)
-    if haskey(od, _SPORES_AUX_KEY)
-        for ref in od[_SPORES_AUX_KEY]
-            try
-                JuMP.delete(model, ref)
-            catch
-                # The ref might have been deleted in a previous pass; the
-                # try/catch keeps cleanup idempotent.
-            end
-        end
-        delete!(od, _SPORES_AUX_KEY)
-    end
-end
-
-function _stash_spores_aux!(model::Model, refs::AbstractVector)
-    JuMP.object_dictionary(model)[_SPORES_AUX_KEY] = collect(refs)
-end
+# Each ``set_*_objective!`` replaces the model's current objective with a
+# linear objective over the builds. The cost-cap constraint added by the
+# caller stays in place so every alternative is feasible against the same
+# near-optimal envelope.
 
 
 """
@@ -484,14 +242,13 @@ Replace the model objective with the SPORES *minimum-total-build* objective:
 
 i.e. the smallest cumulative MW commitment that still satisfies every other
 constraint (including the cost-cap added by the caller). Investment-period
-gating mirrors ``set_spores_objective!`` so only period-start years count.
+gating: only the period-start years have investment variables.
 """
 function set_min_build_objective!(
     model::Model,
     vars::MasterProblemVariables,
     input::MasterProblemInput,
 )
-    _clear_spores_aux!(model)
 
     num_years = length(input.years)
     n_buses = input.network.num_buses
@@ -628,18 +385,44 @@ end
 
 
 """
+    hsj_elements(elements) -> Vector{SporesElement}
+
+One element per investment variable: each build of each investment period
+of `elements`, with the element's limit. Hop-Skip-Jump weighs the decision
+variables one by one (DeCarolis 2011).
+"""
+hsj_elements(elements::Vector{SporesElement}) =
+    SporesElement[SporesElement([v], e.limit) for e in elements for v in e.builds]
+
+
+"""
+    hsj_weights(history, threshold) -> Vector{Float64}
+
+The Hop-Skip-Jump weight of each investment variable (DeCarolis 2011, after
+Brill et al. 1982): the number of earlier plans (`history`, the
+cost-optimal plan first) in which it was above `threshold` MW. Minimising
+the builds so weighted looks for a plan that uses as few of the variables
+used before as it can.
+"""
+function hsj_weights(history::Vector{Vector{Float64}}, threshold::Real)
+    isempty(history) && return Float64[]
+    return Float64[count(plan -> plan[i] > threshold, history)
+                   for i in eachindex(history[1])]
+end
+
+
+"""
     set_capacity_scores_objective!(model, elements, scores)
 
 Replace the model objective with the one of SPORES (Lombardi et al. 2020,
-Eq. 3; Calliope's `min_spores`): minimise every build weighted by its
-element's score, `min Σ_k w_k Σ_y x_{k,y}`.
+Eq. 3; Calliope's `min_spores`) and of Hop-Skip-Jump: minimise every build
+weighted by its element's score, `min Σ_k w_k Σ_y x_{k,y}`.
 """
 function set_capacity_scores_objective!(
     model::Model,
     elements::Vector{SporesElement},
     scores::Vector{Float64},
 )
-    _clear_spores_aux!(model)
     obj = AffExpr(0.0)
     # Every build at its limit
     span = 0.0
@@ -651,40 +434,6 @@ function set_capacity_scores_objective!(
         isfinite(e.limit) && (span += w * e.limit)
     end
     set_alternative_objective!(model, obj, MIN_SENSE, span)
-end
-
-
-"""
-    apply_spores_objective!(model, vars, input, objective::Symbol;
-                            frequency_scores = nothing)
-
-Dispatcher that routes a SPORES objective symbol to the matching
-``set_*_objective!`` function. Each call cleans up auxiliary variables
-the previous objective installed (see :func:`_clear_spores_aux!`) so the
-model can be reused across an entire SPORES sweep without bloat.
-
-The Symbol values mirror :class:`SporesObjective` in the Python schema:
-``:hsj_diversity``, ``:min_total_build``. ``:capacity_scores`` is a loop of
-alternatives and is run by :func:`run_spores` itself.
-"""
-function apply_spores_objective!(
-    model::Model,
-    vars::MasterProblemVariables,
-    input::MasterProblemInput,
-    objective::Symbol;
-    frequency_scores::Union{Nothing, Dict{String, Float64}} = nothing,
-)
-    if objective === :hsj_diversity
-        frequency_scores === nothing &&
-            error("apply_spores_objective!: :hsj_diversity requires frequency_scores")
-        set_spores_objective!(model, vars, input, frequency_scores)
-    elseif objective === :min_total_build
-        set_min_build_objective!(model, vars, input)
-    else
-        error("apply_spores_objective!: unknown SPORES objective :$(objective). " *
-              "Valid values: :hsj_diversity, :min_total_build " *
-              "(:capacity_scores is run by run_spores)")
-    end
 end
 
 
@@ -709,7 +458,9 @@ of ``objectives`` in turn:
   the plans before it (:func:`spores_scores`, `scoring_algorithm`
   `:evolving_average` or `:relative_deployment`). The loop stops at the
   first alternative not solved, as Calliope's does: the next scores need it.
-- ``:min_total_build``, ``:hsj_diversity``: one alternative each.
+- ``:min_total_build``: one alternative with the fewest MW built;
+- ``:hsj_diversity``: one Hop-Skip-Jump alternative, weighted by every
+  plan before it (`hsj_weights`).
 
 Returns an :class:`MGAResult` whose ``alternatives[1]`` is the cost-optimal
 plan and whose ``alternatives[2:end]`` are tagged in
@@ -725,6 +476,11 @@ function run_spores(
     investment_threshold::Float64 = 0.1,
     custom_constraints = nothing,
 )::MGAResult
+    for obj in objectives
+        obj in (:capacity_scores, :min_total_build, :hsj_diversity) ||
+            error("SPORES: unknown objective :$(obj). Valid values: " *
+                  ":capacity_scores, :min_total_build, :hsj_diversity")
+    end
     scoring_algorithm in (:evolving_average, :relative_deployment) ||
         error("SPORES: unknown scoring algorithm :$(scoring_algorithm). " *
               "Valid values: :evolving_average, :relative_deployment")
@@ -746,6 +502,9 @@ function run_spores(
     elements = spores_elements(vars, input)
     # What each plan of the scores' loop built, the cost-optimal plan first
     history = [spores_capacities(elements)]
+    # HSJ: every plan so far, per investment variable
+    hsj_vars = hsj_elements(elements)
+    hsj_history = [spores_capacities(hsj_vars)]
     scores = zeros(length(elements))
     # Alternatives curtail above the annual limit no more than this plan
     hold_curtailment_excess!(model)
@@ -780,6 +539,7 @@ function run_spores(
         push!(alternative_costs, alt_cost)
         push!(objective_values, obj_val)
         push!(objective_labels, String(obj_sym))
+        push!(hsj_history, spores_capacities(hsj_vars))
         cost_increase_pct = 100.0 * (alt_cost / optimal_cost - 1.0)
         @info "  Cost: $(alt_cost) ($(round(cost_increase_pct, digits=1))% above optimal)"
         @info "  Objective value: $(obj_val)"
@@ -806,17 +566,16 @@ function run_spores(
         end
 
         @info "SPORES: Solving objective $(k)/$(length(objectives)) — :$(obj_sym)"
-        # HSJ within a SPORES sweep treats earlier SPORES alternatives as
-        # priors.
-        freq_scores = obj_sym === :hsj_diversity ?
-            compute_frequency_scores(
-                alternatives, input;
-                investment_threshold = investment_threshold,
-            ) : nothing
-        apply_spores_objective!(
-            model, vars, input, obj_sym;
-            frequency_scores = freq_scores,
-        )
+        if obj_sym === :min_total_build
+            set_min_build_objective!(model, vars, input)
+        elseif obj_sym === :hsj_diversity
+            # Every plan before it, of any objective
+            set_capacity_scores_objective!(model, hsj_vars,
+                                           hsj_weights(hsj_history, investment_threshold))
+        else
+            error("SPORES: unknown objective :$(obj_sym). Valid values: " *
+                  ":capacity_scores, :min_total_build, :hsj_diversity")
+        end
         solve_alternative!(obj_sym, "Objective :$(obj_sym)")
     end
 

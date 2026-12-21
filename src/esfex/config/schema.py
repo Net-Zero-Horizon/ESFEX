@@ -1880,7 +1880,7 @@ class MGAConfig(BaseModel):
     investment_threshold: float = Field(
         default=0.1,
         ge=0.0,
-        description="MW threshold to count as 'invested' for diversity scoring",
+        description="MW a plan builds for Hop-Skip-Jump to count the build as used",
     )
     scoring_algorithm: Literal["evolving_average", "relative_deployment"] = Field(
         default="evolving_average",

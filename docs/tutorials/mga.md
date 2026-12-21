@@ -4,7 +4,7 @@ The cost-optimal plan answers *what should we build?* with a single deterministi
 
 ESFEX implements both methods. They share the cost-slack envelope \(Z \leq (1+\varepsilon) C^*\) but answer different questions:
 
-- **[MGA](#mga-classical-hop-skip-jump-loop)** (Modeling to Generate Alternatives [**[8]**](../reference/bibliography.md#ref8)) — runs a single diversity objective \(K\) times. Each iteration penalises investment variables seen in earlier alternatives. Good for "surprise me, show me \(K\) different plans."
+- **[MGA](#mga-classical-hop-skip-jump-loop)** (Modeling to Generate Alternatives [**[8]**](../reference/bibliography.md#ref8)) — runs a single diversity objective \(K\) times. Each iteration minimises the builds, each weighted by the number of earlier plans that used it. Good for "surprise me, show me \(K\) different plans."
 - **[SPORES](#spores-per-objective-sweep)** (Spatially-explicit Practically Optimal REsultS [**[7]**](../reference/bibliography.md#ref7)) — solves a list of objectives in turn. Its own, `capacity_scores`, gives \(K\) alternatives, each minimising the builds weighted by scores computed from the plans before it; `min_total_build` gives the smallest portfolio under the cost cap.
 
 A [decision matrix](#when-to-use-which) at the end of this tutorial helps you choose.
@@ -25,7 +25,7 @@ What changes between the methods is the **objective function** in step 3. The fu
 
 ## MGA — Classical Hop-Skip-Jump Loop
 
-In the HSJ formulation, every iteration \(k\) maximises a single LP objective weighted by **frequency scores** \(\sigma = 1 - 2 \cdot \mathrm{freq}\). The frequency \(\mathrm{freq}_{g,n,y}\) tracks how often investment variable \((g, n, y)\) was non-zero across \(\{x_0^*, \ldots, x_{k-1}^*\}\), so technologies / locations seen in many previous alternatives are pushed out, encouraging the model to find structurally different solutions.
+In the Hop-Skip-Jump formulation of DeCarolis [**[8]**](../reference/bibliography.md#ref8) (after Brill et al. [**[113]**](../reference/bibliography.md#ref113)), every iteration \(k\) minimises the builds, each weighted by the number of earlier plans that used it. The weight \(w_i\) of investment variable \(i\) (the MW built in one investment period at one site of a candidate technology, at one site of a battery technology, or on one corridor) counts the plans in \(\{x_0^*, \ldots, x_{k-1}^*\}\) that built more than `investment_threshold` MW of it. Builds no earlier plan used cost the objective nothing, so the next plan moves to them where the cost slack allows.
 
 ### Step 1: Enable MGA in the YAML
 
@@ -36,7 +36,7 @@ master_problem:
     method: mga                # classical Hop-Skip-Jump (default)
     num_alternatives: 10       # generate 10 alternatives beyond the cost-optimal
     slack_fraction: 0.05       # allow up to 5% cost increase
-    investment_threshold: 0.1  # 0.1 MW counts as "invested" for HSJ scoring
+    investment_threshold: 0.1  # MW a plan builds for HSJ to count the build as used
 ```
 
 ### Step 2: Run
@@ -68,19 +68,7 @@ with h5py.File(h5_path, "r") as f:
         print(f"  {k}: cost=${alt.attrs['cost']/1e9:.2f}B  objective={obj}")
 ```
 
-Sample output for a Cuba system with 10 alternatives:
-
-```
-Method: mga
-Cost optimal: $29.74B
-  alternative_0: cost=$29.74B  objective=cost_optimal
-  alternative_1: cost=$31.23B  objective=hsj_diversity
-  alternative_2: cost=$31.23B  objective=hsj_diversity
-  ...
-  alternative_10: cost=$31.23B  objective=hsj_diversity
-```
-
-Every non-optimal alternative typically saturates the cost cap (the HSJ objective has no incentive to leave cost on the table).
+The listing has one line per alternative: `alternative_0` is the cost-optimal plan (`objective=cost_optimal`), followed by the alternatives the loop solved, each tagged `hsj_diversity`, with its cost. `alt.attrs["diversity_objective"]` holds the value of the HSJ objective at each alternative's own plan: its builds in MW, each times its weight.
 
 ---
 
@@ -92,7 +80,7 @@ SPORES solves a list of objectives in turn under the same cost-slack envelope. I
 |--------|--------------|---------------------|
 | `capacity_scores` | `num_alternatives` | Which different plans reach the same cost, away from the sites, technologies and corridors earlier plans built? |
 | `min_total_build` | 1 | What is the *smallest* near-optimal portfolio? |
-| `hsj_diversity` | 1 | Same as MGA — included for sweeps that want both flavours |
+| `hsj_diversity` | 1 | Same as MGA, weighted by every plan before it (the cost-optimal one and the alternatives of any objective) |
 
 The scores follow `scoring_algorithm`:
 
@@ -227,7 +215,7 @@ See the [MGAAdapter API reference](../api/bridge-adapters.md#mgaadapter) for the
 
 ## Caveats
 
-- **The cost cap may bind tightly.** Most non-optimal alternatives saturate the slack envelope. This is usually correct but means a 5% slack rarely yields visibly cheaper alternatives — slack measures *how much you let the model spend*, not *how much you actually save*.
+- **The cost cap may bind.** An alternative can spend the whole slack: slack measures *how much you let the model spend*, not *how much you actually save*.
 - **HSJ tries to be different from previous alternatives.** Run an HSJ loop with `num_alternatives=20` and the late alternatives can be visually similar — the search space within 5% of the optimum is not infinite.
 - **The SPORES scores' loop stops at its first unsolved alternative.** The next scores need that plan; the alternatives left are listed in `/mga/@failures`.
 - **Battery *energy* (MWh) is not scored by `min_total_build` or `capacity_scores`.** The mixing of MW and MWh units is intentional: power and energy have different roles in the deployment story and should not compete in the same objective. The energy investment variable is still constrained through the per-tech duration limit.
@@ -236,18 +224,15 @@ See the [MGAAdapter API reference](../api/bridge-adapters.md#mgaadapter) for the
 
 ## Case Study: Cuba SPORES Sweep
 
-The table below keeps the alternatives of a SPORES run on the Cuba multi-system test case (two systems, 10 nodes, 25-year horizon, 5% cost slack) whose objectives ESFEX still has. That run also solved alternatives 5–9 with objectives ESFEX no longer has; their rows are left out. The run predates `capacity_scores`, so none of its alternatives are in the table. The cost-optimal seed is `Alt 0`.
+The table below keeps the alternatives of a SPORES run on the Cuba multi-system test case (two systems, 10 nodes, 25-year horizon, 5% cost slack) whose objectives ESFEX still has. That run also solved alternatives 2–9 with objectives ESFEX no longer has or has changed since (the HSJ objective of alternatives 2–4 is now the one of DeCarolis); their rows are left out. The run predates `capacity_scores`, so none of its alternatives are in the table. The cost-optimal seed is `Alt 0`.
 
 | Alt | Objective | Cost (B USD) | +% vs opt | Total build (GW) | Where the slack went |
 |:---:|-----------|----------:|----------:|----------------:|----------------------|
 | 0 | `cost_optimal` | 29.74 | — | 14.0 | seed (cost-minimising plan) |
 | 1 | `min_total_build` | 30.12 | +1.28% | **12.7** | smallest portfolio — fewer MW, same demand |
-| 2 | `hsj_diversity` | 31.23 | +5.00% | 16.5 | structural drift away from the seed |
-| 3 | `hsj_diversity` | 31.23 | +5.00% | 16.5 | drifted further from alts 0 + 2 |
-| 4 | `hsj_diversity` | 31.23 | +5.00% | 17.0 | continues to push away from prior set |
 | 10 | `min_total_build` | 30.11 | +1.25% | 12.7 | reaches the same minimum-build basin as `Alt 1` |
 
-**`min_total_build` is the cheapest non-optimal alternative.** It does not saturate the cost cap because the cost-optimal plan is already efficient — there is a regime where you can reduce the build by ~9% with only a ~1.3% cost penalty. The HSJ alternatives saturate the 5% cap.
+**`min_total_build` did not use the whole cost slack.** The smallest portfolio built about 9% fewer MW than the cost-optimal plan, at about 1.3% higher cost.
 
 The MGA / SPORES section of the GUI Result Viewer colours every chart by the `objective` tag when the HDF5 reports `method = "spores"`, so this kind of comparison is one click away — no post-processing required.
 
@@ -264,3 +249,4 @@ The MGA / SPORES section of the GUI Result Viewer colours every chart by the `ob
 - Lombardi F, Pickering B, Pfenninger S. *What is redundant and what is not? Computational trade-offs in modelling to generate alternatives for energy infrastructure deployment*. **Applied Energy** 2023;339:121002. [[bib]](../reference/bibliography.md#ref111)
 - Sasse JP, Trutnevyte E. *Distributional trade-offs between regionally equitable and cost-efficient allocation of renewable electricity generation*. **Applied Energy** 2019;254:113724. [[bib]](../reference/bibliography.md#ref112)
 - DeCarolis JF. *Using modeling to generate alternatives (MGA) to expand our thinking on energy futures*. **Energy Economics** 2011;33(2):145–152. [[bib]](../reference/bibliography.md#ref8)
+- Brill ED Jr, Chang SY, Hopkins LD. *Modeling to Generate Alternatives: The HSJ Approach and an Illustration Using a Problem in Land Use Planning*. **Management Science** 1982;28(3):221–235. [[bib]](../reference/bibliography.md#ref113)

@@ -19,6 +19,22 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
 
 ### Changed
 
+- **MGA's Hop-Skip-Jump objective is DeCarolis's: it minimises the builds
+  the earlier plans used.** Each alternative maximised Σ (1 − 2f) x / x_max,
+  with f the share of earlier plans that built more than
+  `investment_threshold` MW of a build: every build never used before was
+  pushed toward its limit, and every build used in every plan toward zero.
+  That was not HSJ. Each alternative now minimises Σ w x, the builds in MW
+  of every investment variable (candidate technology site, battery
+  technology site power, corridor, per investment period), each weighted by
+  the number of earlier plans, the cost-optimal one first, that built more
+  than `investment_threshold` MW of it (DeCarolis 2011, after Brill, Chang
+  and Hopkins 1982). `diversity_objective` is Σ w x of the alternative's own
+  plan. SPORES's `hsj_diversity` is the same objective, weighted by every
+  plan before it of any objective. `apply_spores_objective!`,
+  `compute_frequency_scores` and `set_spores_objective!` are removed from
+  the Julia API; `hsj_elements` and `hsj_weights` are new.
+
 - **SPORES is the scores' loop of Lombardi et al.; the distance and equity
   objectives are gone, and each alternative reports the Gini of its
   builds.** `evolutionary_dist` maximised the deviations d⁺ + d⁻ from the
