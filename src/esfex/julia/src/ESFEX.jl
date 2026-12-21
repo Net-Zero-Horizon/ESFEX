@@ -198,6 +198,7 @@ include("log_forwarding.jl")   # Julia logs → the Python logger
 # Configuration types
 export NetworkConfig, GeneratorConfig, BatteryConfig, BusData
 export UnitProfile
+export write_debug_model
 export TechnologyConfig, BatteryTechnologyConfig
 export CostSegment, CO2BudgetGroup
 export TransmissionLineData, TransformerData

@@ -594,6 +594,35 @@ function clear_solver_state!(model)
 end
 
 """
+    write_debug_model(model, path) -> String
+
+Write `model` to `path` (an `.lp` file) when the LP format holds it, and
+otherwise, for a model with cones (the SOC and QC relaxations), a PSD
+matrix (SDP) or nonlinear constraints (polar AC), to the same name with
+`.mof.json` (MathOptFormat, which holds every constraint JuMP builds and
+which `read_from_file` reads back). Returns the path written.
+"""
+function write_debug_model(model::JuMP.Model, path::AbstractString)
+    out = String(path)
+    if !lp_format_holds(model)
+        out = replace(out, r"\.lp$" => "") * ".mof.json"
+    end
+    JuMP.write_to_file(model, out)
+    return out
+end
+
+# Whether the LP file format holds every constraint and the objective of `model`
+function lp_format_holds(model::JuMP.Model)
+    lp = MOI.FileFormats.Model(format = MOI.FileFormats.FORMAT_LP)
+    for (F, S) in JuMP.list_of_constraint_types(model)
+        MOI.supports_constraint(lp, JuMP.moi_function_type(F), S) || return false
+    end
+    G = JuMP.moi_function_type(JuMP.objective_function_type(model))
+    return MOI.supports(lp, MOI.ObjectiveFunction{G}())
+end
+
+
+"""
     solve_retrying!(solve!, model, retry; again = solve!, label)
 
 Run `solve!()`. When it ends `retry_worthy` and `retry` holds solver

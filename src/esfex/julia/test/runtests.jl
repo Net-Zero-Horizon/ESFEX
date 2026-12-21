@@ -9552,6 +9552,27 @@ import Ipopt
             @test ESFEX.hsj_weights([[5.0, 0.0, 0.05], [3.0, 2.0, 0.0]], 0.1) ==
                 [2.0, 1.0, 0.0]
             @test ESFEX.hsj_weights(Vector{Float64}[], 0.1) == Float64[]
+            # A model the LP format cannot hold is written as MathOptFormat
+            let dir = mktempdir()
+                lin = ESFEX.JuMP.Model()
+                ESFEX.JuMP.@variable(lin, x[1:3] >= 0)
+                ESFEX.JuMP.@constraint(lin, x[1] + x[2] >= 1)
+                ESFEX.JuMP.@objective(lin, Min, sum(x))
+                p = ESFEX.write_debug_model(lin, joinpath(dir, "w.lp"))
+                @test p == joinpath(dir, "w.lp") && isfile(p)
+                ESFEX.JuMP.@constraint(lin, x[1]^2 + x[2]^2 <= x[3])
+                @test ESFEX.write_debug_model(lin, joinpath(dir, "q.lp")) == joinpath(dir, "q.lp")
+                ESFEX.JuMP.@constraint(lin, soc, [x[3], x[1], x[2]] in ESFEX.JuMP.SecondOrderCone())
+                p = ESFEX.write_debug_model(lin, joinpath(dir, "c.lp"))
+                @test p == joinpath(dir, "c.mof.json") && isfile(p)
+                back = ESFEX.JuMP.read_from_file(p)
+                @test any(t -> t[2] == ESFEX.MOI.SecondOrderCone,
+                          ESFEX.JuMP.list_of_constraint_types(back))
+                nl = ESFEX.JuMP.Model()
+                ESFEX.JuMP.@variable(nl, y)
+                ESFEX.JuMP.@constraint(nl, sin(y) <= 0.5)
+                @test endswith(ESFEX.write_debug_model(nl, joinpath(dir, "n.lp")), "n.mof.json")
+            end
             # The alternatives take the fallback method of a master whose LP
             # method is ESFEX's; a method of the configuration stays
             let m = ESFEX.JuMP.Model(ESFEX.HiGHS.Optimizer)

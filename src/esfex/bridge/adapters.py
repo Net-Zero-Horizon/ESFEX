@@ -2434,22 +2434,29 @@ class PowerSystemAdapter:
             ))
         return groups
 
-    def write_lp(self, filepath: str) -> None:
+    def write_lp(self, filepath: str) -> str:
         """
-        Export the model to LP format for debugging.
+        Export the model for debugging: to *filepath* (an ``.lp`` file) when
+        the LP format holds it, otherwise to the same name with ``.mof.json``
+        (cones of the SOC/QC relaxations, SDP, polar AC; Julia's
+        ``write_debug_model``).
 
         Args:
-            filepath: Path to write the LP file
+            filepath: Path of the LP file
+
+        Returns:
+            The path written.
         """
         jl = get_julia()
 
         if self._jl_model is None:
             raise RuntimeError("Model not built. Call build_model() first.")
 
-        jl.seval("using JuMP")
-        jl.seval("write_to_file")(self._jl_model, filepath.replace(chr(92), "/"))
+        written = str(jl.seval("ESFEX.write_debug_model")(
+            self._jl_model, filepath.replace(chr(92), "/")))
 
-        logger.debug(f"PowerSystem LP exported to: {filepath}")
+        logger.debug(f"PowerSystem model exported to: {written}")
+        return written
 
     def solve(self) -> int:
         """

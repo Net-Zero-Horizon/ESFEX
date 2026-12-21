@@ -197,24 +197,20 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
 
 ### Fixed
 
-- **MGA alternatives are solved by HiGHS's interior point.** The objective
-  of an alternative weighs each build by one over its limit: its
-  coefficients were 1e-6 to 1e-2 and its value a few units, in a model
-  whose costs and near-optimal bound are in $. HiGHS's interior points
-  (HiPO, then IPX) stopped with "no progress" on the first alternative, 2 %
-  short of its optimum, and the run ended with the cost-optimal plan alone
-  and a warning. The solver now gets the objective in the dollars of the
-  cost slack: multiplied by the slack over the largest value the objective
-  can reach (`set_alternative_objective!`). The factor changes neither the
-  feasible plans nor which of them is optimal, and the diversity written to
-  the results is in the objective's own units, as before. On a 136-bus
-  master with a 2 % slack: of 2 years and 4 representative days (0.5 M
-  rows), the three alternatives asked for are found (diversity 5.083, 3.557
-  and 2.810; the dual simplex gives 5.083 for the first on the unscaled
-  model), one of them by the IPX retry; of 5 years and 12 representative
-  days (3.2 M rows), HiPO alone solves each of the first three in 11 minutes
-  (diversity 10.689, 6.410 and 4.839), against 6 for the cost optimum.
-  The SPORES objectives are set the same way.
+- **A dispatch window that is not optimal is written to a file with any
+  AC formulation.** The runner wrote it as `.lp`, which cannot hold the
+  cones of the SOC and QC relaxations, the PSD matrix of SDP or the
+  nonlinear constraints of polar AC: those windows left only a "Could not
+  export LP" warning. They are now written as
+  `window_infeasible_y<year>_w<window>.mof.json` (MathOptFormat, read back
+  by JuMP's `read_from_file`); linear and quadratic windows keep `.lp`.
+- **The objective of an MGA or SPORES alternative reaches the solver in
+  the dollars of the cost slack.** It is multiplied by the slack over the
+  largest value the objective can reach (`set_alternative_objective!`), so
+  its coefficients are not orders of magnitude below the costs and the
+  near-optimal bound, which are in $. The factor changes neither the
+  feasible plans nor which of them is optimal, and the values written to
+  the results are in the objective's own units.
 - **A run that asks for MGA or SPORES alternatives and gets none ends with
   an error.** When the solver did not solve the first alternative, the run
   warned, kept the cost-optimal plan and ended as a success. It is now
