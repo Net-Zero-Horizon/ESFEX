@@ -12,6 +12,7 @@ generator-index × node-index × hour.  The SLD uses *element IDs*
 from __future__ import annotations
 
 import logging
+import math
 from pathlib import Path
 from typing import Any
 
@@ -31,19 +32,25 @@ log = logging.getLogger(__name__)
 
 
 def _safe_read_2d(ds, row: int, col: int) -> float:
-    """Read from a dataset that might be 1D or 2D, returning 0.0 on bounds error."""
+    """Read from a dataset that might be 1D or 2D, returning 0.0 on bounds
+    error and for a step of a failed dispatch window (NaN: no result)."""
     if ds is None:
         return 0.0
     s = ds.shape
     ndim = len(s)
     try:
         if ndim >= 2 and row < s[0] and col < s[1]:
-            return float(ds[row, col])
+            return _finite(float(ds[row, col]))
         if ndim == 1 and col < s[0]:
-            return float(ds[col])
+            return _finite(float(ds[col]))
     except (IndexError, ValueError):
         pass
     return 0.0
+
+
+def _finite(v: float) -> float:
+    """*v*, or 0.0 when it is NaN (a step of a failed dispatch window)."""
+    return v if math.isfinite(v) else 0.0
 
 
 class SldResultsLoader:
@@ -301,10 +308,10 @@ class SldResultsLoader:
                         # Net node-pair flow from -> to (lines of the pair
                         # oriented the other way are stored at [to, from]),
                         # this line's share of it.
-                        flow_mw = share * (float(flow_ds[from_n, to_n, h])
-                                           - float(flow_ds[to_n, from_n, h]))
+                        flow_mw = _finite(share * (float(flow_ds[from_n, to_n, h])
+                                                   - float(flow_ds[to_n, from_n, h])))
                     elif len(fshape) == 2 and from_n < fshape[0] and h < fshape[1]:
-                        flow_mw = float(flow_ds[from_n, h])
+                        flow_mw = _finite(float(flow_ds[from_n, h]))
                     util = abs(flow_mw) / cap_mw * 100 if cap_mw > 0 else 0.0
                     result["lines"][edge_id] = {
                         "flow_mw": round(flow_mw, 2),

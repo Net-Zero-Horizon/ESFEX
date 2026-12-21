@@ -141,7 +141,7 @@ Without `--json` the same data is printed as tables. `--year` (repeatable) keeps
 | `warnings` | (run-wide) the run's warnings, from `/diagnostics/warnings` |
 | `binding` | (run-wide) `master`: per master year, the binding constraint families (`family`, `count_binding`, `count_total`, `max_abs_dual`, `sum_abs_dual`, `units`) and the paid slacks (`name`, `value`, `unit_cost`, `cost`), from `/diagnostics/master` |
 
-Each year also has `year`, `feasible`, `total_cost`, `demand_mwh`, `generation_mwh` and `solve_time_s`. The document adds:
+Each year also has `year`, `feasible`, `total_cost`, `demand_mwh`, `generation_mwh` and `solve_time_s`, and, in files from this version on, `dispatch`: `failed_windows` (the dispatch windows that failed to solve, 1-based), `dispatched_steps` (the steps the year's totals cover) and `year_steps`. A failed window's steps are NaN in the file's time series and count as zero in the shedding and curtailment sections. The document adds:
 
 - `metadata`: `esfex_version`, `config_file`, `solver`, `simulation_mode`, `years_range`, `years`, `num_nodes`, `systems`, `temporal_resolution_hours`, `created`, `finished`, `file_size_mb` and `status`: `complete`, `incomplete` (the run did not finish writing the file: still running, or it stopped), `failed_windows` or `empty`.
 - `totals`: sums over the years shown (`total_cost`, `load_shed_mwh`, `curtailment_mwh`, `co2_t`, `demand_mwh`).

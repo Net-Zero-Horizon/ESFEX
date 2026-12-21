@@ -565,7 +565,8 @@ def _extract_kpis_from_results(output_dir: str) -> dict[str, float]:
                             continue
                         found_years = True
                         if "curtailment" in yg:
-                            curtailment += float(np.sum(yg["curtailment"][...]))
+                            # steps of a failed dispatch window are NaN
+                            curtailment += float(np.nansum(yg["curtailment"][...]))
                             found_curt = True
                         # Investments below 0.1 MW are not written (count as 0)
                         for key, val in yg.attrs.items():
