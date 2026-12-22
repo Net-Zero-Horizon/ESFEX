@@ -1384,14 +1384,25 @@ import Ipopt
             # Measured on demand, which is data: only the renewables'
             # generation and the slack are in the row, E ≤ (5 % + 10 %) × D
             # in year 1, E₂ ≤ E₁ × D₂/D₁ + 10 % × D₂ after. On total
-            # generation, energy lost in the lines raised the cap
+            # generation, energy lost in the lines raised the cap. The row is
+            # in GWh, and the year's generation is its own variable
+            # (re_cap_energy, defined by its row): a cap row holds one or two
+            # of them and its slack, no day variable
             D = 50.0 * 8760
+            u = ESFEX.RE_CAP_ROW_UNIT
             c1 = constraint_by_name(m, "re_max_increment_s1_y1")
-            @test normalized_rhs(c1) ≈ 0.15 * D rtol = 1e-9
-            @test normalized_rhs(constraint_by_name(m, "re_max_increment_s1_y2")) ≈
-                  0.10 * D rtol = 1e-9
-            @test all(startswith(name(x), "tech_out_") || startswith(name(x), "slack_re_cap_")
-                      for x in keys(constraint_object(c1).func.terms))
+            c2 = constraint_by_name(m, "re_max_increment_s1_y2")
+            @test normalized_rhs(c1) ≈ 0.15 * D / u rtol = 1e-9
+            @test normalized_rhs(c2) ≈ 0.10 * D / u rtol = 1e-9
+            @test sort(name.(collect(keys(constraint_object(c2).func.terms)))) ==
+                  ["re_cap_energy_s1_y1", "re_cap_energy_s1_y2", "slack_re_cap_s1_y2"]
+            @test normalized_coefficient(c2, variable_by_name(m, "re_cap_energy_s1_y1")) ≈ -1.0
+            d1 = constraint_by_name(m, "re_cap_energy_s1_y1")
+            @test all(startswith(name(x), "tech_out_") || name(x) == "re_cap_energy_s1_y1"
+                      for x in keys(constraint_object(d1).func.terms))
+            @test value(variable_by_name(m, "re_cap_energy_s1_y1")) * u ≈ 0.15 * D rtol = 1e-6
+            @test coefficient(objective_function(m), variable_by_name(m, "slack_re_cap_s1_y1")) ≈
+                  ESFEX.re_cap_penalty(inp) * u rtol = 1e-9
             # The cap is measured from the previous year's actual share: no
             # sun in 2025 (share 0) lets 2026 reach 10 %, not 25 %
             dark = vcat(zeros(8760, 1), ones(2 * 8760, 1))
@@ -1500,7 +1511,9 @@ import Ipopt
             binp = g20(max_re_increment = 1.0, max_annual_investment = 4.0e6)
             bm, bv, bres = solve_g20(binp)
             @test bres.total_investment_by_year ≈ fill(4.0e6, 3) rtol = 1e-6
-            @test all(value(bv.slack_budget[y]) < 1.0 for y in 1:3)
+            # The row and its slack are in M$
+            @test all(value(bv.slack_budget[y]) * ESFEX.BUDGET_ROW_UNIT < 1.0 for y in 1:3)
+            @test normalized_rhs(constraint_by_name(bm, "budget_y1")) ≈ 4.0 rtol = 1e-12
             bbr = run_benders_decomposition(binp; max_iterations = 60, tolerance = 1e-7,
                                             verbose_benders = false)
             @test all(bbr.solution.total_investment_by_year .<= 4.0e6 + 100.0)
@@ -1556,18 +1569,33 @@ import Ipopt
                                    reserve_static_default_ratio = 0.0; kw...)
             ibm, ibv, ibres = solve_g20(tb(false))
             @test ibres.total_investment_by_year ≈ [4.0e7, 1.0e7, 0.0] atol = 1.0
-            @test all(value(ibv.slack_budget[y]) < 1.0 for y in 1:3)
+            @test all(value(ibv.slack_budget[y]) * ESFEX.BUDGET_ROW_UNIT < 1.0 for y in 1:3)
             tbm, tbv, tbres = solve_g20(tb(true))
             @test tbres.total_investment_by_year ≈ [5.0e7, 0.0, 0.0] atol = 1.0
-            @test value(tbv.slack_budget[1]) ≈ 1.0e7 atol = 1.0
+            @test value(tbv.slack_budget[1]) * ESFEX.BUDGET_ROW_UNIT ≈ 1.0e7 atol = 1.0
+            # The overrun is reported in $ at 10 $ per $, and so is the dual
+            # of the row it binds (written in M$)
+            tbd = master_diagnostics(tbm, tbv, tb(true))
+            over = only(r for r in tbd.slacks if r.family == "budget")
+            @test over.value ≈ 1.0e7 rtol = 1e-6
+            @test over.value_units == "\$"
+            @test over.unit_cost ≈ ESFEX.BUDGET_SLACK_PENALTY rtol = 1e-6
+            @test only(r for r in tbd.binding if r.family == "budget" && r.year == 1).max_abs_dual ≈
+                  ESFEX.BUDGET_SLACK_PENALTY rtol = 1e-6
+            @test ESFEX.diagnose_infeasibility(tbm, tbv, tb(true))["budget_y1"] ≈ 1.0e7 rtol = 1e-6
             op = ESFEX.budget_operating_cost(tbm, tbv, tb(true))
             @test value(op[1]) ≈ 0.0 atol = 1.0
             @test objective_value(tbm) > objective_value(ibm)
-            # The budget row holds the year's operating cost as the objective
-            # values it (2025 is undiscounted)
+            # The budget row holds the year's operating money, budget_op_y1
+            # (M$), whose own row holds the operating cost as the objective
+            # values it (2025 is undiscounted), in M$
             gv = first(v for v in all_variables(tbm) if startswith(name(v), "op_y1_d1_gen"))
-            @test normalized_coefficient(constraint_by_name(tbm, "budget_y1"), gv) ≈
-                  coefficient(objective_function(tbm), gv) rtol = 1e-9
+            u = ESFEX.BUDGET_ROW_UNIT
+            spend = variable_by_name(tbm, "budget_op_y1")
+            @test normalized_coefficient(constraint_by_name(tbm, "budget_y1"), spend) ≈ 1.0
+            @test normalized_coefficient(constraint_by_name(tbm, "budget_y1"), gv) == 0.0
+            @test normalized_coefficient(constraint_by_name(tbm, "budget_op_y1"), gv) ≈
+                  coefficient(objective_function(tbm), gv) / u rtol = 1e-9
             @test coefficient(objective_function(tbm), gv) > 0
             # Only money in the budget row: with the static reserve on (no
             # unit here is reservable, so it is short all year) and a CO2
@@ -1576,7 +1604,7 @@ import Ipopt
             pinp = tb(true; reserve_static_default_ratio = 0.15, co2_cost = 100.0,
                       fuel_co2 = Dict("Gas" => 0.2))
             pm, _, _ = solve_g20(pinp)
-            row = constraint_by_name(pm, "budget_y1")
+            row = constraint_by_name(pm, "budget_op_y1")
             rl = first(v for v in all_variables(pm) if startswith(name(v), "op_y1_d1_rs_loss"))
             @test value(rl) > 0
             @test coefficient(objective_function(pm), rl) > 0
@@ -1585,7 +1613,7 @@ import Ipopt
             @test normalized_coefficient(row, pg) > 0
             @test normalized_coefficient(row, pg) < coefficient(objective_function(pm), pg)
             @test normalized_coefficient(row, pg) ≈
-                  coefficient(objective_function(tbm), gv) rtol = 1e-9   # fuel only
+                  coefficient(objective_function(tbm), gv) / u rtol = 1e-9   # fuel only
             # TSAM periods and stochastic scenarios too
             _, _, tbtres = solve_g20(tb(true; use_tsam = true,
                 tsam_period_start_hours = [[1], [8761], [17521]],
@@ -9834,7 +9862,9 @@ import Ipopt
             @test bres.tech_investment[1][1][1] ≈ 10.0 rtol = 1e-6
             @test value(bv.slack_budget[1]) ≈ 0.0 atol = 1.0
             @test bres.total_investment_by_year[1] ≈ 1.0e5 rtol = 1e-6
-            @test coefficient(objective_function(bm), bv.slack_budget[1]) ≈ ESFEX.BUDGET_SLACK_PENALTY
+            # The slack is in M$
+            @test coefficient(objective_function(bm), bv.slack_budget[1]) ≈
+                  ESFEX.BUDGET_SLACK_PENALTY * ESFEX.BUDGET_ROW_UNIT
             bbr = run_benders_decomposition(binp; max_iterations = 40, tolerance = 1e-7,
                                             verbose_benders = false)
             @test bbr.objective ≈ objective_value(bm) rtol = 1e-6

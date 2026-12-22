@@ -3046,10 +3046,11 @@ Container for Master Problem decision variables.
 - `slack_re_target`: renewable energy missing from the RE target (MWh/year)
   per (scenario, system, year), scenario 0 when deterministic; created with
   the representative days (`add_re_target_constraints!`). The renewable
-  energy over the growth cap (`add_re_growth_cap!`) is in
+  energy over the growth cap (`add_re_growth_cap!`, GWh/year) is in
   `model.ext[:re_cap_slack]`, keyed the same way.
 - `slack_capacity`: Capacity adequacy shortfall (MW) per year per node
-- `slack_budget`: Investment over the annual budget per year
+- `slack_budget`: Investment over the annual budget per year (M\$,
+  `BUDGET_ROW_UNIT`)
 
 # Capacity in service
 - `capacity_state`: per year, the capacity built and still in service of each

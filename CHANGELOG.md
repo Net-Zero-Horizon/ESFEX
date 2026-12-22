@@ -22,6 +22,23 @@ Per-release notes are also published on the
   A build of 8000 substations and lines in 200 nodes went from 5.0 s to
   1.9 s (3.3 s in 0.4.0).
 
+- **The master's annual budget is written in M$ and its RE growth cap in
+  GWh.** In dollars, one budget row per year held the overnight cost of a
+  build (up to ~10⁷ $/MW) beside every day variable that spends, against a
+  budget of ~10⁹ $, and the growth cap held two years of day variables
+  against a right side of ~10⁶ MWh. HiGHS's interior point (HiPO) stalled
+  on them. Now the year's operating money (`budget_op_y{y}`, with
+  `budget_scope: total`) and the year's renewable generation
+  (`re_cap_energy_s{s}_y{y}`) are variables of their own, each defined by
+  one row, and the budget and the cap work on them, with their slacks in
+  M$ and GWh at the same price per $ and per MWh. The optimum is the same.
+  On a three-year master of Cuba (136 buses, a 3.2 G$ budget with
+  `budget_scope: total`, a 10 % growth cap) HiPO stalled and HiGHS finished
+  with IPX in 1,094 s; now HiPO converges by itself in 84 iterations
+  (264 s), to the same objective and the same duals of the budget
+  (9.15 $/$) and of the cap (3,559 $/MWh). Reports still give the slacks in
+  $ and MWh and the duals in $/$ and $/MWh.
+
 ### Fixed
 
 - **A dispatch window that fails to solve keeps its hours in the year.**

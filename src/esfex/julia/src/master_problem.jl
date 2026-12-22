@@ -2033,6 +2033,17 @@ operating cost counts against the same budget. The slack is priced at
 `BUDGET_SLACK_PENALTY` per unit over the budget (`master_slack_cost`), so
 the budget binds unless keeping it would cost more than that, and never
 makes the master infeasible. Nothing without a budget (`has_budget`).
+
+The row is written in M\$ (`BUDGET_ROW_UNIT`), and so is its slack:
+
+    Σ cost/10⁶ × build + budget_op_y ≤ max_annual_investment/10⁶ + slack_budget_y
+
+and the year's operating money, which sums every day variable that spends,
+is its own variable `budget_op_y` (M\$), defined by the row of that name
+(`budget_op_y = operating/10⁶`). In dollars the row held the overnight cost
+of a build (up to ~10⁷ \$/MW) beside the day terms (~1 \$/MWh) and a budget
+of ~10⁹ \$: HiGHS's interior point (HiPO) stalled on a 26-year master with
+it. The feasible set and the optimum are the same.
 """
 function add_budget_constraints!(
     model::Model,
@@ -2041,21 +2052,28 @@ function add_budget_constraints!(
     operating::Union{Nothing, AbstractDict} = nothing
 )
     has_budget(input) || return nothing
+    unit = BUDGET_ROW_UNIT
     annual_cost = Dict{Int, AffExpr}(y => AffExpr(0.0)
         for y in 1:vars.years_per_inv_period:length(input.years))
     for t in master_investment_terms(vars, input)
         t.kind in BUDGET_KINDS || continue
-        add_to_expression!(annual_cost[t.year], t.var, t.cost)
+        add_to_expression!(annual_cost[t.year], t.var, t.cost / unit)
     end
     if operating !== nothing
-        for (y_idx, cost) in annual_cost
+        for (y_idx, cost) in sort(collect(annual_cost); by = first)
             op = get(operating, y_idx, nothing)
-            op === nothing || add_to_expression!(cost, op)
+            op === nothing && continue
+            spend = @variable(model, base_name = "budget_op_y$(y_idx)")
+            definition = AffExpr(0.0)
+            add_to_expression!(definition, op, 1.0 / unit)
+            add_to_expression!(definition, spend, -1.0)
+            @constraint(model, definition == 0.0, base_name = "budget_op_y$(y_idx)")
+            add_to_expression!(cost, spend)
         end
     end
     for (y_idx, cost) in sort(collect(annual_cost); by = first)
         @constraint(model,
-            cost <= input.max_annual_investment + vars.slack_budget[y_idx],
+            cost <= input.max_annual_investment / unit + vars.slack_budget[y_idx],
             base_name = "budget_y$(y_idx)"
         )
     end
@@ -2749,20 +2767,53 @@ cap, so the master lost energy it did not need to. `over` (MWh/year,
 the year's operating cost. Existing renewables above the cap are curtailed
 instead, beyond the curtailment limit (`re_cap_exemption`), so the slack is
 a last resort. Nothing when `max_re_increment` ≥ 1.
+
+The row is written in GWh (`RE_CAP_ROW_UNIT`), and so is its slack; the
+year's renewable generation, which sums every renewable day variable, is
+its own variable `re_cap_energy` (GWh), defined by the row of that name
+(`re_cap_energy = energy/10³`), and kept in `model.ext[:re_cap_energy]` for
+the next year's allowance. In MWh the row summed two years' day variables
+against a demand of ~10⁶ MWh: HiGHS's interior point (HiPO) stalled on a
+26-year master with it. The feasible set and the optimum are the same.
 """
 function add_re_growth_cap!(model::Model, input::MasterProblemInput, s::Int, y_idx::Int,
                             energy, demand::Real, allowance; scenario_idx::Int = 0)
     cost = AffExpr(0.0)
     max_inc = master_systems(input)[s].max_re_increment
     max_inc < 1.0 || return cost
+    unit = RE_CAP_ROW_UNIT
     tag = scenario_idx > 0 ? "_sc$(scenario_idx)" : ""
+    held = @variable(model, base_name = "re_cap_energy$(tag)_s$(s)_y$(y_idx)")
+    definition = AffExpr(0.0)
+    add_to_expression!(definition, energy, 1.0 / unit)
+    add_to_expression!(definition, held, -1.0)
+    @constraint(model, definition == 0.0, base_name = "re_cap_energy$(tag)_s$(s)_y$(y_idx)")
+    get!(() -> Dict{Tuple{Int,Int,Int}, VariableRef}(), model.ext,
+         :re_cap_energy)[(scenario_idx, s, y_idx)] = held
     over = @variable(model, lower_bound = 0, base_name = "slack_re_cap$(tag)_s$(s)_y$(y_idx)")
-    @constraint(model, energy - allowance <= max_inc * demand + over,
+    row = AffExpr(0.0)
+    add_to_expression!(row, held)
+    add_to_expression!(row, allowance, -1.0 / unit)
+    @constraint(model, row <= max_inc * demand / unit + over,
         base_name = "re_max_increment$(tag)_s$(s)_y$(y_idx)")
     get!(() -> Dict{Tuple{Int,Int,Int}, VariableRef}(), model.ext,
          :re_cap_slack)[(scenario_idx, s, y_idx)] = over
-    add_to_expression!(cost, re_cap_penalty(input), over)
+    add_to_expression!(cost, re_cap_penalty(input) * unit, over)
     return cost
+end
+
+"""
+    re_cap_held_energy(model, scenario_idx, s, y_idx) -> Union{AffExpr, Nothing}
+
+System `s`'s renewable generation in year `y_idx` (MWh/year) as its growth
+cap holds it, `RE_CAP_ROW_UNIT` × `re_cap_energy` (`add_re_growth_cap!`),
+or nothing where that year has no cap. The next year's allowance reads it,
+so its row holds one variable per year and not two years' day variables.
+"""
+function re_cap_held_energy(model::Model, scenario_idx::Int, s::Int, y_idx::Int)
+    held = get(get(model.ext, :re_cap_energy, Dict{Tuple{Int,Int,Int}, VariableRef}()),
+               (scenario_idx, s, y_idx), nothing)
+    return held === nothing ? nothing : RE_CAP_ROW_UNIT * held
 end
 
 """
@@ -2823,8 +2874,11 @@ function add_re_target_constraints!(
             add_to_expression!(cost, re_shortfall_penalty(input), slack)
         end
         prev = get(record, (scenario_idx, s, y_idx - 1), nothing)
+        # Last year's renewable generation as its own cap holds it, where it has one
+        held = re_cap_held_energy(model, scenario_idx, s, y_idx - 1)
         allowance = re_cap_prev_allowance(
-            prev === nothing ? re_share_anchor(input, s) : (prev[1], prev[3]), demand)
+            prev === nothing ? re_share_anchor(input, s) :
+                (something(held, prev[1]), prev[3]), demand)
         add_to_expression!(cost, add_re_growth_cap!(model, input, s, y_idx, re_energy[s],
                                                     demand, allowance; scenario_idx))
         record[(scenario_idx, s, y_idx)] = (re_energy[s], re_generation[s], demand)
@@ -3265,6 +3319,19 @@ over the budget must save ten times its cost.
 const BUDGET_SLACK_PENALTY = 10.0
 
 """
+Dollars per unit of the annual budget's row (`add_budget_constraints!`):
+the row, its slack `slack_budget` and the year's operating money
+`budget_op_y` are in M\$.
+"""
+const BUDGET_ROW_UNIT = 1.0e6
+
+"""
+MWh per unit of the RE growth cap's row (`add_re_growth_cap!`): the row,
+its slack and the year's renewable generation `re_cap_energy` are in GWh.
+"""
+const RE_CAP_ROW_UNIT = 1.0e3
+
+"""
 Investment kinds the annual budget covers (`add_budget_constraints!`):
 converters and the fuel builds are outside it.
 """
@@ -3448,7 +3515,8 @@ function master_slack_cost(vars::MasterProblemVariables, input::MasterProblemInp
     for y_idx in eachindex(input.years)
         df = 1.0 / (1.0 + discount_rate)^(y_idx - 1)
         v = get(vars.slack_budget, y_idx, nothing)
-        v === nothing || add_to_expression!(cost, v, BUDGET_SLACK_PENALTY * df)
+        # The slack is in M$ (BUDGET_ROW_UNIT)
+        v === nothing || add_to_expression!(cost, v, BUDGET_SLACK_PENALTY * BUDGET_ROW_UNIT * df)
         for ni in 1:input.network.num_nodes
             v = get(vars.slack_capacity, (y_idx, ni), nothing)
             v === nothing && continue
@@ -7253,10 +7321,11 @@ function diagnose_infeasibility(
                 violations[key] = get(violations, key, 0.0) + re_slack_val
             end
         end
-        # Renewable energy over the RE growth cap (MWh/year)
+        # Renewable energy over the RE growth cap (MWh/year; the slack is in
+        # GWh, RE_CAP_ROW_UNIT)
         total_re_cap_slack = 0.0
         for ((_, s, y_idx), v) in get(model.ext, :re_cap_slack, Dict{Tuple{Int,Int,Int}, VariableRef}())
-            val = value(v)
+            val = value(v) * RE_CAP_ROW_UNIT
             if val > 1e-6
                 total_re_cap_slack += val
                 key = "re_max_increment_s$(s)_y$(y_idx)"
@@ -7266,7 +7335,8 @@ function diagnose_infeasibility(
 
         for y_idx in 1:num_years
             haskey(vars.slack_budget, y_idx) || continue   # no budget
-            budget_slack_val = value(vars.slack_budget[y_idx])
+            # \$ (the slack is in M\$, BUDGET_ROW_UNIT)
+            budget_slack_val = value(vars.slack_budget[y_idx]) * BUDGET_ROW_UNIT
             if budget_slack_val > 1.0   # \$: below a dollar is the solver's tolerance
                 total_budget_slack += budget_slack_val
                 violations["budget_y$(y_idx)"] = budget_slack_val
