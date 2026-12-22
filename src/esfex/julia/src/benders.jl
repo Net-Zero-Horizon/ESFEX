@@ -2296,11 +2296,13 @@ function log_benders_plan(vars::MasterProblemVariables, input::MasterProblemInpu
             push!(builds, "$(bt.name) $(r(total(vars.bat_tech_power_investment[y], i))) MW / " *
                           "$(r(total(vars.bat_tech_capacity_investment[y], i))) MWh")
         end
+        # The constraint holds capex − slack ≤ budget, in M$ (BUDGET_ROW_UNIT)
         slack = haskey(vars.slack_budget, y) ? value(vars.slack_budget[y]) : 0.0
         cref = haskey(vars.slack_budget, y) ?
             constraint_by_name(owner_model(vars.slack_budget[y]), "budget_y$(y)") : nothing
-        # The constraint holds capex − slack ≤ budget
-        capex = cref === nothing ? "" : ", capex $(r(value(cref) + slack))"
+        capex = cref === nothing ? "" :
+            ", capex $(r((value(cref) + slack) * BUDGET_ROW_UNIT))"
+        slack *= BUDGET_ROW_UNIT
         shares = ["$(r(value(v)))" for ((s, yy), v) in vars.re_energy_ratio
                   if yy == y && !is_fixed(v)]
         @debug "    plan y$(y): " * join(builds, ", ") * capex * " (budget " *

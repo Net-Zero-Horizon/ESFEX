@@ -433,6 +433,14 @@ With `budget_scope: total` the same row also holds the money the year spends on 
 
 One row per budget year, with the same slack and price. A build that lowers the year's fuel bill by more than its overnight cost then makes room in the budget, and one that does not uses it up. In a stochastic master the row holds the scenarios' operating costs weighted by their probabilities (each with its own multipliers). The default, `budget_scope: investment`, is BUD-1 alone. The Benders master has no operating cost: with `total`, the run solves the monolithic master instead (with a warning). The dispatch has its own, separate operating budget, `max_annual_operating_cost` ([COST-1](operational-dispatch.md#annual-operating-budget)).
 
+The model writes BUD-1 and BUD-2 in M\$ (`BUDGET_ROW_UNIT`): every cost and \(\bar{B}\) divided by \(10^6\), the slack \(s^{bud}_y\) in M\$ at \(10^6 \pi^{bud}\) per M\$. With `budget_scope: total` the year's operating money is its own variable, `budget_op_y{y}` (M\$), defined by the row of that name, and BUD-2 holds that one variable instead of every day variable that spends:
+
+\[
+\beta^{op}_y = \frac{S^{op}_y + C^{asset}_y}{10^6} \tag{BUD-2a}
+\]
+
+The feasible set and the optimum are those of the rows in \$. Written in \$, one row held the overnight cost of a build (up to about \(10^7\) \$/MW) next to tens of thousands of day terms (about 1 \$ per MWh) against a budget of about \(10^9\) \$, and with RE-3b in MWh (§7.5) HiGHS's interior point (HiPO) stalled. On a three-year master of Cuba (136 buses, 5 representative and 3 critical days, a budget of 3.2 G\$ with `budget_scope: total` and a 10 % growth cap) HiPO stopped and HiGHS finished with IPX in 1,094 s. With the rows in M\$ and GWh HiPO converges by itself in 84 iterations (264 s), to the same optimum (difference below \(10^{-10}\)) and the same duals. Reports give the slack in \$ and the dual in \$/\$.
+
 ### 7.3 Transmission Corridors
 
 
@@ -555,6 +563,14 @@ E^{RE}_{\sigma,y} \leq \frac{D_{\sigma,y}}{D_{\sigma,y-1}}\, E^{RE}_{\sigma,y-1}
 \]
 
 (`re_cap_prev_allowance`), that is \(\rho_{\sigma,y} \leq \rho_{\sigma,y-1} + \Delta\rho^{max}\). The demand is data, so every year is exact and both bounds are linear. The initial share is usable renewable energy over demand as well, and a myopic year's anchor is the \(\rho\) the year before achieved. The cap is measured on demand, as GenX's energy share requirement and the renewable shares of PyPSA-Earth and Switch are: earlier versions measured it on total generation \(G\), which the model decides, and energy lost in the lines raised the cap, so the master lost energy it did not need to wherever the cap bound (on a one-year master of Cuba with line losses, 3,492 of the 4,249 MW·step the lines lost were beyond their flows' losses, repaired by a second solve). The RE target of RE-2 stays on total generation: at 100 % no fossil unit runs, even to cover the losses. A system with a 5 % share and \(\Delta\rho^{max} = 0.10\) reaches at most 15 % in year 1 and 25 % in year 2, however cheap new renewables are; a year that grows less (a dark year, or a held-back build) lowers the next year's cap with it. Renewable energy above the cap is **curtailed**: it does not count toward the share and pays `curtailment_cost` per MWh, like any curtailment. Curtailing the existing variable renewables down to the cap is exempt from the curtailment limit `max_curtailment_ratio` (RE-3c), so a year whose existing units alone would pass the cap curtails the excess instead of paying for it at the value of lost load. Building renewables above the cap still does not pay, since their energy would be lost: the exemption covers only the existing units. The slack \(s^{grow}_{\sigma,y}\) (MWh/year, `slack_re_cap_s{σ}_y{y}`) is a last resort, priced at `re_cap_penalty` (the value of lost load \(c^{VOLL}\), at least \(c^{fre}\)) in the year's operating cost, for renewable output that cannot be curtailed (a reservoir's minimum release, say); `diagnose_infeasibility` reports it as `re_max_increment_s{σ}_y{y}`.
+
+The model writes RE-3b in GWh (`RE_CAP_ROW_UNIT`): the demand terms divided by \(10^3\), the slack in GWh at \(10^3\) `re_cap_penalty` per GWh. The year's renewable generation is its own variable, `re_cap_energy_s{σ}_y{y}` (GWh), defined by the row of that name. RE-3b of year \(y\) holds that variable and the one of year \(y-1\) instead of two years' day variables:
+
+\[
+\varepsilon_{\sigma,y} = \frac{E^{RE}_{\sigma,y}}{10^3} \tag{RE-3d}
+\]
+
+The feasible set and the optimum are those of the rows in MWh, where the right side reached about \(3 \times 10^6\) MWh (see §7.2 for what the rows in MWh and \$ did to HiGHS's interior point). Reports give the slack in MWh and the dual in \$/MWh.
 
 **RE-3c: curtailment the cap forces** (`re_cap_exemption`, `re_cap_exempt_energy`). With \(A_{\sigma,y}\) the energy the existing variable renewables of system \(\sigma\) can produce over the year's representative days, scaled to the year (power in service within their lifetime × availability; life-extended units and candidates do not count), \(D_{\sigma,y}\) its demand scaled the same way and \(\hat{k}_{\sigma,y}\) the cap's share (the previous year's share plus \(\Delta\rho^{max}\), at most 1), the system may curtail beyond the limit the share
 

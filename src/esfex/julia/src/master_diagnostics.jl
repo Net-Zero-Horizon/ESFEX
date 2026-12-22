@@ -32,7 +32,9 @@ family, `units` the unit of its dual, `kind` one of "policy",
 "build_limit", "operation" and "structural" (definitions and dynamics:
 always tight, left out of the top rows and the digest), `slack` the base
 name of the row's own slack variable (`""` without one: the row's suffix
-after `prefix` names it).
+after `prefix` names it), `row_unit` the units of `units`' denominator in
+one unit of the row (10⁶ for a row written in M\$ whose dual is reported in
+\$/\$: `BUDGET_ROW_UNIT`).
 """
 struct ConstraintFamily
     prefix::String
@@ -42,10 +44,11 @@ struct ConstraintFamily
     units::String
     kind::String
     slack::String
+    row_unit::Float64
 end
 
-CF(prefix, id, code, label, units, kind; slack = "") =
-    ConstraintFamily(prefix, id, code, label, units, kind, slack)
+CF(prefix, id, code, label, units, kind; slack = "", row_unit = 1.0) =
+    ConstraintFamily(prefix, id, code, label, units, kind, slack, row_unit)
 
 """
 The master's constraint families (rows), longest prefix first. Rows of
@@ -57,11 +60,11 @@ const CONSTRAINT_FAMILIES = sort!([
     # Policy rows and their slacks
     CF("re_target", "re_target", "RE-2", "RE target", "\$/MWh", "policy"; slack = "slack_re"),
     CF("re_max_increment", "re_growth_cap", "RE-3b", "RE growth cap (max_re_increment)",
-       "\$/MWh", "policy"; slack = "slack_re_cap"),
+       "\$/MWh", "policy"; slack = "slack_re_cap", row_unit = RE_CAP_ROW_UNIT),
     CF("max_curtailment", "curtailment_cap", "CURT-1", "Curtailment cap", "\$/MWh", "policy";
        slack = "curtailment_excess"),
     CF("budget_y", "budget", "BUD-1", "Annual budget", "\$/\$", "policy";
-       slack = "slack_budget_y"),
+       slack = "slack_budget_y", row_unit = BUDGET_ROW_UNIT),
     CF("cap_adequacy", "adequacy", "CAP-1", "Capacity adequacy (reserve margin)", "\$/MW",
        "policy"; slack = "slack_cap"),
     CF("cap_import_max", "adequacy_import", "CAP-3", "Adequacy import limit", "\$/MW", "policy"),
@@ -183,6 +186,11 @@ const CONSTRAINT_FAMILIES = sort!([
     CF("reslvl_intra_lo", "intra_period_range", "TSAM-SOC2", "Intra-period level range",
        "\$/MWh", "structural"),
     CF("def_", "capacity_state", "CUM-5", "Capacity state definitions", "\$/MW", "structural"),
+    CF("budget_op", "budget_operating", "BUD-2a", "Budget: the year's operating money",
+       "\$/\$", "structural"; row_unit = BUDGET_ROW_UNIT),
+    CF("re_cap_energy", "re_growth_cap_energy", "RE-3d",
+       "RE growth cap: the year's renewable generation", "\$/MWh", "structural";
+       row_unit = RE_CAP_ROW_UNIT),
     CF("bt_soc_init", "storage_soc", "OP-2b", "Storage SOC (initial, dynamics, cyclic)",
        "\$/MWh", "structural"),
     CF("bt_soc_dyn", "storage_soc", "OP-2b", "Storage SOC (initial, dynamics, cyclic)",
@@ -406,7 +414,8 @@ function master_diagnostics(model::Model, vars::MasterProblemVariables,
     function record!(f::ConstraintFamily, y::Int, nm::String, d::Float64, tight::Bool,
                      active::Bool)
         st = get!(() -> FamilyStats(f.id == "budget" ? CF(f.prefix, f.id, f.code, budget_label,
-                                                          f.units, f.kind; slack = f.slack) : f),
+                                                          f.units, f.kind; slack = f.slack,
+                                                          row_unit = f.row_unit) : f),
                   stats, (y, f.id))
         st.count_total += 1
         a = abs(d)
@@ -445,7 +454,7 @@ function master_diagnostics(model::Model, vars::MasterProblemVariables,
                     coef != 0 && (t *= abs(coef))
                 end
             end
-            t /= df(y)
+            t /= df(y) * f.row_unit
             tight = false
             active = true
             if values_ok && sense != 0
@@ -515,19 +524,21 @@ function master_paid_slacks(model::Model, vars::MasterProblemVariables,
     # a slack the objective charges less for is not one the plan pays for
     resolution = 1e-8 * abs(JuMP.objective_value(model))
     # Annual slacks: one row each, paid above `floor` (in the slack's unit)
-    function annual!(v::VariableRef, y::Int, family, label, units; floor = tol)
+    # `unit`: `units` in one unit of the slack (a slack in M$: 10⁶ $)
+    function annual!(v::VariableRef, y::Int, family, label, units; floor = tol, unit = 1.0)
         x = JuMP.value(v)
-        (x > floor && paid(v, x) && coefficient(aff, v) * x > resolution) || return
+        (x * unit > floor && paid(v, x) && coefficient(aff, v) * x > resolution) || return
         cost = coefficient(aff, v) * x / df(y)
         push!(out, (year = num_years == 1 ? 1 : y, name = name(v), family = family,
-                    label = label, value = x, value_units = units,
-                    unit_cost = cost / x, cost = cost, count = 1))
+                    label = label, value = x * unit, value_units = units,
+                    unit_cost = cost / (x * unit), cost = cost, count = 1))
         return
     end
     for (y, v) in vars.slack_budget
         # A budget is billions of dollars: less than a dollar over it is the
         # solver's tolerance, not an overrun
-        annual!(v, y, "budget", "Budget overrun", "\$"; floor = max(tol, 1.0))
+        annual!(v, y, "budget", "Budget overrun", "\$"; floor = max(tol, 1.0),
+                unit = BUDGET_ROW_UNIT)
     end
     for ((y, _), v) in vars.slack_capacity
         annual!(v, y, "adequacy", "Capacity adequacy shortfall", "MW")
@@ -536,7 +547,8 @@ function master_paid_slacks(model::Model, vars::MasterProblemVariables,
         annual!(v, y, "re_target", "RE target shortfall", "MWh/yr")
     end
     for ((_, _, y), v) in get(model.ext, :re_cap_slack, Dict{Tuple{Int,Int,Int}, VariableRef}())
-        annual!(v, y, "re_growth_cap", "RE above the growth cap", "MWh/yr")
+        annual!(v, y, "re_growth_cap", "RE above the growth cap", "MWh/yr";
+                unit = RE_CAP_ROW_UNIT)
     end
     for e in get(model.ext, :curtailment_excess, CurtailmentExcess[])
         y = something(findfirst(==(e.year), input.years), 0)

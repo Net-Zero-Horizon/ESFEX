@@ -259,7 +259,8 @@ Investment variables are per technology and battery technology and per site, the
 
 | Label Pattern | Family | Description |
 |---------------|--------|-------------|
-| `budget_y{y}` | BUD-1 | Technology, battery-technology, transmission (once per corridor, at `max(c_i, c_j)`) and reservoir investment <= budget + slack, per period start; not built with `max_annual_investment: null` |
+| `budget_y{y}` | BUD-1, BUD-2 | Technology, battery-technology, transmission (once per corridor, at `max(c_i, c_j)`) and reservoir investment (+ `budget_op_y{y}` with `budget_scope: total`) <= budget + `slack_budget_y{y}`, per period start, in M$; not built with `max_annual_investment: null` |
+| `budget_op_y{y}` | BUD-2a | Only with a budget and `budget_scope: total`: the variable `budget_op_y{y}` (M$) = the year's operating money (`budget_operating_cost`) / 10⁶ |
 
 ### Capacity Adequacy
 
@@ -275,7 +276,8 @@ Investment variables are per technology and battery technology and per site, the
 | Label Pattern | Family | Description |
 |---------------|--------|-------------|
 | `re_target_s{s}_y{y}` | RE-2, RE-3a | Annual renewable generation of system `s` (representative days scaled to the year) + `slack_re_s{s}_y{y}` (MWh, at `fre_penetration_loss` per MWh) >= max(target, initial + y × `min_re_increment`) × its total generation; one per scenario (`_sc{k}`) in a stochastic master. Not built where that share is 0 (`target_re_penetration: 0` and `min_annual_increment: 0`) |
-| `re_max_increment_s{s}_y{y}` | RE-3b | Renewable generation <= what the previous year's renewable share of demand allows + `max_re_increment` × demand + `slack_re_cap_s{s}_y{y}` (MWh, at VOLL); year 1 from the initial share × demand (myopic: the share of demand last year achieved), later years last year's renewable generation × the demand growth; one per scenario (`_sc{k}`) in a stochastic master |
+| `re_max_increment_s{s}_y{y}` | RE-3b | Renewable generation <= what the previous year's renewable share of demand allows + `max_re_increment` × demand + `slack_re_cap_s{s}_y{y}` (at VOLL), in GWh; year 1 from the initial share × demand (myopic: the share of demand last year achieved), later years last year's `re_cap_energy` × the demand growth; one per scenario (`_sc{k}`) in a stochastic master |
+| `re_cap_energy_s{s}_y{y}` | RE-3d | Only with `max_re_increment` < 1: the variable `re_cap_energy_s{s}_y{y}` (GWh) = the year's renewable generation (representative days scaled to the year) / 10³; one per scenario (`_sc{k}`) in a stochastic master |
 
 ### Retirement and Life Extension
 
@@ -367,6 +369,8 @@ After each master solve the rows are grouped into these families for the binding
 | `converter_capacity` | Converter capacity (hourly) | `acdc_cap*`, `freq_cap*` | DC-6a, DC-6b | operation | $/MW |
 | `electrolyzer_power` | Electrolyzer power (hourly) | `electrolyzer_max*`, `electrolyzer_ramp*` | ELZ-1, ELZ-2 | operation | $/MW |
 | `capacity_state` | Capacity state definitions | `def_*` | CUM-5 | structural | $/MW |
+| `budget_operating` | Budget: the year's operating money | `budget_op*` | BUD-2a | structural | $/$ |
+| `re_growth_cap_energy` | RE growth cap: the year's renewable generation | `re_cap_energy*` | RE-3d | structural | $/MWh |
 | `storage_soc` | Storage SOC (initial, dynamics, cyclic) | `bt_soc_init*`, `bt_soc_dyn*`, `bt_soc_cyc*` | OP-2b | structural | $/MWh |
 | `storage_zero` | Storage fixed to 0 | `bt_soc_zero*`, `bt_dis_zero*`, `bt_ch_zero*` | OP-2c | structural | $/unit |
 | `battery_soc` | Battery SOC (dynamics, initial, links) | `bat_soc_dyn*`, other `bat_soc*` | BAT-2, BAT-M | structural | $/MWh |
