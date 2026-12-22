@@ -41,6 +41,19 @@ Per-release notes are also published on the
 
 ### Fixed
 
+- **HiGHS's feasibility tolerances reach every LP method.**
+  `primal_feasibility_tolerance` and `dual_feasibility_tolerance` were
+  listed as simplex options, so ESFEX dropped them, with a warning, unless
+  `solver_method: simplex` was set: with `choose`, the default, and with
+  `ipm`, `ipx`, `hipo` or `pdlp` a run kept HiGHS's 1e-7 whatever the
+  configuration said, and the Studio greyed both fields out under the last
+  four. HiGHS uses them in every method. They are now always passed and
+  always editable. A configuration without them, or with 1e-7, solves as
+  before; one that sets another value now runs with it.
+- **The Studio keeps a small solver tolerance.** The tolerance fields held
+  fewer decimals than their own minimum, so a value such as 1e-9 in a HiGHS
+  feasibility tolerance was shown, and saved, as 0, which the solver
+  rejects.
 - **A dispatch window that fails to solve keeps its hours in the year.**
   Its hours were left out of the year's time series, so every later hour
   sat at an earlier time: a year of the Cuba case with the SOC relaxation,

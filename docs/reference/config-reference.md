@@ -62,7 +62,7 @@ Every configuration key ESFEX 0.4.5 accepts, generated from the Pydantic models 
 | `verbose` | bool | `false` | Print solver output |
 | `options` | dict[str, any] | `{}` | Solver-specific options passed to JuMP, for every solve of the run; `master_problem.solver_options` override them in the master solves. See [Solver Guide](../user-guide/solver-guide.md) |
 
-HiGHS options that apply to one LP method only (for example `primal_feasibility_tolerance` or `simplex_scale_strategy` for simplex, `ipm_optimality_tolerance` for IPM) are dropped with a warning unless `options.solver_method` is set explicitly to a matching method. See the [Solver Guide](../user-guide/solver-guide.md).
+HiGHS options that apply to one LP method only (for example `simplex_scale_strategy` for simplex, `ipm_optimality_tolerance` for IPM) are dropped with a warning unless `options.solver_method` is set explicitly to a matching method. See the [Solver Guide](../user-guide/solver-guide.md).
 
 ---
 

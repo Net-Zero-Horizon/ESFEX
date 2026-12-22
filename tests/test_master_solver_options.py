@@ -217,3 +217,17 @@ def test_master_input_carries_the_fallback_of_the_default_method(solver_options,
                                   years=[2025], base_year=2025,
                                   demand=np.full((24, 1), 30.0))
     assert dict(master._create_input().method_fallback) == fallback
+
+
+@pytest.mark.julia
+@pytest.mark.parametrize("method", [None, "simplex", "ipm", "hipo", "pdlp"])
+def test_master_input_carries_the_feasibility_tolerances(method):
+    """They were dropped unless the simplex was asked for, and HiGHS stopped
+    and checked the solution at its own 1e-7."""
+    tolerances = {"primal_feasibility_tolerance": 1e-6, "dual_feasibility_tolerance": 1e-5}
+    options = {**tolerances, **({"solver": method} if method else {})}
+    master = MasterProblemAdapter(config=_config(options, {}, "highs"),
+                                  years=[2025], base_year=2025,
+                                  demand=np.full((24, 1), 30.0))
+    sent = dict(master._create_input().solver_options)
+    assert {k: sent[k] for k in tolerances} == tolerances

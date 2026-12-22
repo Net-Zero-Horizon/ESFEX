@@ -1360,8 +1360,10 @@ class GlobalSettingsForm(QWidget):
                     self._refresh_solver_option_states)
             elif opt["type"] == "float":
                 widget = QDoubleSpinBox()
-                widget.setRange(opt.get("min", 0), opt.get("max", 1e6))
+                # The decimals first: a range set before them is rounded to
+                # the widget's two, and a tolerance's minimum became 0
                 widget.setDecimals(opt.get("decimals", 4))
+                widget.setRange(opt.get("min", 0), opt.get("max", 1e6))
                 widget.setValue(opt.get("default", 0))
                 widget.editingFinished.connect(self._on_changed)
             elif opt["type"] == "int":
