@@ -341,8 +341,8 @@ Keys that are not in any table are passed to the solver unchanged, so any native
 | `parallel` | combo | `choose`, `off`, `on` | `choose` | always | Parallel computation |
 | `simplex_strategy` | combo | `choose`, `dual_serial`, `dual_pami`, `dual_sip`, `primal` | `choose` | `solver_method: simplex` | Simplex variant |
 | `run_crossover` | combo | `off`, `choose`, `on` | `on` | `solver_method: ipm`, `ipx` or `hipo` | Crossover after interior point |
-| `primal_feasibility_tolerance` | float | 1e-10 to 1.0 | 1e-7 | `solver_method: simplex` | Primal feasibility tolerance |
-| `dual_feasibility_tolerance` | float | 1e-10 to 1.0 | 1e-7 | `solver_method: simplex` | Dual feasibility tolerance |
+| `primal_feasibility_tolerance` | float | 1e-10 to 1.0 | 1e-7 | always | Primal feasibility tolerance. The interior-point methods stop on the smaller of the two feasibility tolerances, and HiGHS checks the solution of every method against both |
+| `dual_feasibility_tolerance` | float | 1e-10 to 1.0 | 1e-7 | always | Dual feasibility tolerance (as above) |
 | `ipm_optimality_tolerance` | float | 1e-12 to 1.0 | 1e-8 | `solver_method: ipm`, `ipx` or `hipo` | IPM optimality tolerance |
 | `pdlp_scaling` | combo | `off`, `on` | `on` | `solver_method: pdlp` | PDLP scaling |
 | `pdlp_iteration_limit` | int | 0 to 2,147,483,647 | 2,147,483,647 | `solver_method: pdlp` | Max PDLP iterations |

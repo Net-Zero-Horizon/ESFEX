@@ -252,6 +252,40 @@ def test_solver_time_limit_round_trips_form(qapp, limit):
     assert model.global_settings.solver_time_limit == limit
 
 
+@pytest.mark.parametrize("method", ["choose", "simplex", "ipm", "ipx", "hipo", "pdlp"])
+def test_highs_feasibility_tolerances_under_every_method(qapp, method):
+    """Both tolerances are editable whatever the LP method, and a small one
+    comes back as written (the field rounded 1e-9 to 0, which HiGHS
+    rejects)."""
+    from esfex.visualization.panels.global_settings_form import GlobalSettingsForm
+
+    written = {"solver": method, "primal_feasibility_tolerance": 1e-9,
+               "dual_feasibility_tolerance": 1e-6}
+    model = GuiModel()
+    model.global_settings.solver_name = "highs"
+    model.global_settings.solver_specific_options = dict(written)
+    form = GlobalSettingsForm(model)
+    form.load_element()
+    for key in ("primal_feasibility_tolerance", "dual_feasibility_tolerance"):
+        assert form._solver_opt_widgets[key].isEnabledTo(form)
+        assert form._solver_opt_widgets[key].minimum() == pytest.approx(1e-10)
+    form._on_changed()
+    saved = model.global_settings.solver_specific_options
+    assert saved["solver"] == method
+    assert saved["primal_feasibility_tolerance"] == pytest.approx(1e-9)
+    assert saved["dual_feasibility_tolerance"] == pytest.approx(1e-6)
+
+
+def test_solver_float_options_keep_their_minimum_in_the_form():
+    """The minimum of a tolerance must be a value its field can show."""
+    from esfex.config.solver import SOLVER_OPTIONS
+
+    lost = [(solver, o["key"]) for solver, opts in SOLVER_OPTIONS.items() for o in opts
+            if o["type"] == "float" and o.get("min", 0) > 0
+            and round(o["min"], o.get("decimals", 4)) == 0]
+    assert lost == []
+
+
 @pytest.mark.parametrize("hours", [1, 24, 168])
 def test_mid_term_resolution_round_trips_form(qapp, hours):
     """The step of the year's mid-term run (temporal.mid_term_resolution_hours)

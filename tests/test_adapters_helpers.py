@@ -243,6 +243,18 @@ class TestMethodGatedDrops:
         assert "pdlp_scaling" in drops
         assert "simplex_strategy" not in drops
 
+    @pytest.mark.parametrize(
+        "method", [None, "choose", "simplex", "ipm", "ipx", "hipo", "pdlp"])
+    def test_feasibility_tolerances_reach_every_method(self, method):
+        # HiGHS's IPX, HiPO and PDLP stop on them and every method's solution
+        # is checked against them; as simplex options they were dropped
+        from esfex.bridge.adapters import _method_gated_drops
+        opts = {"primal_feasibility_tolerance": 1e-6,
+                "dual_feasibility_tolerance": 1e-6}
+        if method:
+            opts["solver"] = method
+        assert _method_gated_drops(opts, "highs") == set()
+
     def test_missing_method_defaults_to_choose(self):
         from esfex.bridge.adapters import _method_gated_drops
         drops = _method_gated_drops({"pdlp_scaling": True}, "highs")

@@ -58,21 +58,22 @@ SOLVER_OPTIONS: dict[str, list[dict[str, Any]]] = {
             "attr": "run_crossover",
             "enabled_when": {"solver_method": ["choose", "ipm", "ipx", "hipo"]},
         },
+        # Both feasibility tolerances apply to every LP method: IPX, HiPO and
+        # PDLP stop on them as the simplex does, and HiGHS checks the final
+        # solution of any method against them
         {
             "key": "primal_feasibility_tolerance", "label": "Primal Tol.",
-            "type": "float", "min": 1e-10, "max": 1.0, "decimals": 8,
+            "type": "float", "min": 1e-10, "max": 1.0, "decimals": 10,
             "default": 1e-7, "attr": "primal_feasibility_tolerance",
-            "enabled_when": {"solver_method": ["choose", "simplex"]},
         },
         {
             "key": "dual_feasibility_tolerance", "label": "Dual Tol.",
-            "type": "float", "min": 1e-10, "max": 1.0, "decimals": 8,
+            "type": "float", "min": 1e-10, "max": 1.0, "decimals": 10,
             "default": 1e-7, "attr": "dual_feasibility_tolerance",
-            "enabled_when": {"solver_method": ["choose", "simplex"]},
         },
         {
             "key": "ipm_optimality_tolerance", "label": "IPM Tol.",
-            "type": "float", "min": 1e-12, "max": 1.0, "decimals": 10,
+            "type": "float", "min": 1e-12, "max": 1.0, "decimals": 12,
             "default": 1e-8, "attr": "ipm_optimality_tolerance",
             "enabled_when": {"solver_method": ["choose", "ipm", "ipx", "hipo"]},
         },
@@ -140,7 +141,7 @@ SOLVER_OPTIONS: dict[str, list[dict[str, Any]]] = {
         },
         {
             "key": "bar_conv_tol", "label": "Barrier Conv. Tol.",
-            "type": "float", "min": 1e-12, "max": 1.0, "decimals": 10,
+            "type": "float", "min": 1e-12, "max": 1.0, "decimals": 12,
             "default": 1e-8, "attr": "BarConvTol",
             "enabled_when": {"method": ["auto", "barrier", "concurrent"]},
         },
@@ -245,17 +246,17 @@ SOLVER_OPTIONS: dict[str, list[dict[str, Any]]] = {
         },
         {
             "key": "tol_bnd", "label": "Primal Tol.",
-            "type": "float", "min": 1e-12, "max": 1e-1, "decimals": 10,
+            "type": "float", "min": 1e-12, "max": 1e-1, "decimals": 12,
             "default": 1e-7, "attr": "tol_bnd",
         },
         {
             "key": "tol_dj", "label": "Dual Tol.",
-            "type": "float", "min": 1e-12, "max": 1e-1, "decimals": 10,
+            "type": "float", "min": 1e-12, "max": 1e-1, "decimals": 12,
             "default": 1e-7, "attr": "tol_dj",
         },
         {
             "key": "tol_piv", "label": "Pivot Tol.",
-            "type": "float", "min": 1e-12, "max": 1.0, "decimals": 10,
+            "type": "float", "min": 1e-12, "max": 1.0, "decimals": 12,
             "default": 1e-10, "attr": "tol_piv",
         },
         {
@@ -278,12 +279,12 @@ SOLVER_OPTIONS: dict[str, list[dict[str, Any]]] = {
         },
         {
             "key": "primalTolerance", "label": "Primal Tol.",
-            "type": "float", "min": 1e-10, "max": 1.0, "decimals": 8,
+            "type": "float", "min": 1e-10, "max": 1.0, "decimals": 10,
             "default": 1e-7, "attr": "primalTolerance",
         },
         {
             "key": "dualTolerance", "label": "Dual Tol.",
-            "type": "float", "min": 1e-10, "max": 1.0, "decimals": 8,
+            "type": "float", "min": 1e-10, "max": 1.0, "decimals": 10,
             "default": 1e-7, "attr": "dualTolerance",
         },
         {
@@ -313,12 +314,12 @@ SOLVER_OPTIONS: dict[str, list[dict[str, Any]]] = {
         },
         {
             "key": "numerics/feastol", "label": "Feasibility Tol.",
-            "type": "float", "min": 1e-12, "max": 1e-1, "decimals": 10,
+            "type": "float", "min": 1e-12, "max": 1e-1, "decimals": 12,
             "default": 1e-6, "attr": "numerics/feastol",
         },
         {
             "key": "numerics/dualfeastol", "label": "Dual Feas. Tol.",
-            "type": "float", "min": 1e-12, "max": 1e-1, "decimals": 10,
+            "type": "float", "min": 1e-12, "max": 1e-1, "decimals": 12,
             "default": 1e-7, "attr": "numerics/dualfeastol",
         },
         {
@@ -355,17 +356,17 @@ SOLVER_OPTIONS: dict[str, list[dict[str, Any]]] = {
         },
         {
             "key": "FEASTOL", "label": "Feasibility Tol.",
-            "type": "float", "min": 1e-12, "max": 1e-1, "decimals": 10,
+            "type": "float", "min": 1e-12, "max": 1e-1, "decimals": 12,
             "default": 1e-6, "attr": "FEASTOL",
         },
         {
             "key": "OPTIMALITYTOL", "label": "Optimality Tol.",
-            "type": "float", "min": 1e-12, "max": 1e-1, "decimals": 10,
+            "type": "float", "min": 1e-12, "max": 1e-1, "decimals": 12,
             "default": 1e-6, "attr": "OPTIMALITYTOL",
         },
         {
             "key": "BARGAPSTOP", "label": "Barrier Gap Stop",
-            "type": "float", "min": 1e-12, "max": 1.0, "decimals": 10,
+            "type": "float", "min": 1e-12, "max": 1.0, "decimals": 12,
             "default": 1e-8, "attr": "BARGAPSTOP",
             "enabled_when": {"DEFAULTALG": ["auto", "barrier"]},
         },
