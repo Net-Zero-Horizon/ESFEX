@@ -1388,7 +1388,7 @@ def grid_fetch(
     system: str = _SYSTEM_OPT,
     country: Optional[str] = typer.Option(
         None, "--country", help="Region of a country or territory: ISO code (JM, JAM) "
-        "or English name (Natural Earth 1:10m, downloaded once)"),
+        "or English name (Natural Earth 1:10m, downloaded once), with its waters"),
     region: Optional[Path] = typer.Option(
         None, "--region", help="Region of a GeoJSON file (its polygons are dissolved)"),
     bbox: Optional[str] = typer.Option(None, "--bbox", help="Region of a box: S,W,N,E"),

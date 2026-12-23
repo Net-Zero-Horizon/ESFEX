@@ -10,7 +10,9 @@ project dependency).
 
 from __future__ import annotations
 
+import copy
 import logging
+import math
 
 logger = logging.getLogger(__name__)
 
@@ -21,6 +23,10 @@ LatLng = tuple[float, float]
 # amount (``build_shapes.country_cover``): a line that ends at the shore, on a
 # coast the polygon simplifies, ends inside.
 LINE_DOMAIN_MARGIN_DEG = 0.02
+
+# Reach of a country's waters: the 200 nautical miles of an exclusive
+# economic zone (60 nautical miles to a degree of latitude).
+WATERS_DEG = 200 / 60
 
 
 def _polygon_geoms(geojson: dict) -> list:
@@ -156,19 +162,82 @@ def domain_shapely(polygon):
     return polys[0] if len(polys) == 1 else MultiPolygon(polys)
 
 
+class CountryArea:
+    """A country with its waters, to test points against.
+
+    Ports, power stations on reclaimed land and offshore wind farms lie
+    outside a country's outline. PyPSA-Eur and PyPSA-Earth add the exclusive
+    economic zone to it; here a point at sea belongs to the country of the
+    nearest land, up to :data:`WATERS_DEG` (PyPSA-Eur's rule for a bus outside
+    every shape, and the median line a zone follows between two coasts). A
+    point on the land of another country never does.
+
+    Natural Earth's 1:10m outlines leave 2,278 of GEM's operating plants at
+    sea; this gives 2,245 of them to the country GEM states.
+
+    *country* and *others* (the rest of the countries) are shapely geometries
+    in ``(lng, lat)``.
+    """
+
+    def __init__(self, country, others=()):
+        import shapely
+
+        def parts(geom):
+            geom = geom if geom.is_valid else geom.buffer(0)
+            return [p for p in shapely.get_parts(geom) if not p.is_empty]
+
+        west, south, east, north = country.bounds
+        # A degree of longitude counted as long as one of latitude
+        self._k = max(math.cos(math.radians((south + north) / 2)), 0.01)
+        own = parts(country)
+        land = own + [p for g in others for p in parts(g)]
+        self._own = len(own)
+        self._land = shapely.transform(land, lambda xy: xy * [self._k, 1.0])
+        self._tree = shapely.STRtree(self._land)
+        self._country = shapely.union_all(own)
+        self._inside = self._prepared(self._country)
+        reach = WATERS_DEG / self._k
+        self.bounds = (max(south - WATERS_DEG, -90.0), max(west - reach, -180.0),
+                       min(north + WATERS_DEG, 90.0), min(east + reach, 180.0))
+
+    @staticmethod
+    def _prepared(geom):
+        from shapely.prepared import prep
+        return prep(geom)
+
+    def contains(self, point) -> bool:
+        """Whether a shapely point ``(lng, lat)`` lies in the country or in
+        its waters."""
+        from shapely.geometry import Point
+
+        if self._inside.contains(point):
+            return True
+        p = Point(point.x * self._k, point.y)
+        i = int(self._tree.nearest(p))
+        return i < self._own and p.distance(self._land[i]) <= WATERS_DEG
+
+    def widened(self, margin_deg: float) -> CountryArea:
+        """The same area with the country's outline widened by *margin_deg*."""
+        out = copy.copy(self)
+        out._inside = self._prepared(self._country.buffer(margin_deg))
+        return out
+
+
 def line_domain(polygon, margin_deg: float = LINE_DOMAIN_MARGIN_DEG):
     """The area a line must end in: the domain widened by *margin_deg*.
 
-    *polygon* is a single ring, a multi-ring or a shapely geometry in
-    ``(lng, lat)``. Returns a prepared shapely geometry for
-    :func:`line_ends_in`, or ``None`` when there is no domain (every line is
-    then kept).
+    *polygon* is a single ring, a multi-ring, a shapely geometry in
+    ``(lng, lat)`` or a :class:`CountryArea`. Returns what
+    :func:`line_ends_in` takes, or ``None`` when there is no domain (every
+    line is then kept).
     """
     from shapely.geometry import Polygon
     from shapely.geometry.base import BaseGeometry
     from shapely.ops import unary_union
     from shapely.prepared import prep
 
+    if isinstance(polygon, CountryArea):
+        return polygon.widened(margin_deg)
     if isinstance(polygon, BaseGeometry):
         geom = polygon
     else:

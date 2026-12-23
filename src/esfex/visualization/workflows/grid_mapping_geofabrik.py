@@ -90,12 +90,13 @@ def should_use_geofabrik(bounds, polygon, min_span_deg: float = 2.0) -> bool:
 
 
 def make_osm_fetcher(bounds, *, min_voltage_kv, min_capacity_mw,
-                     element_types, polygon, parent=None):
+                     element_types, polygon, parent=None, area=None):
     """Return the appropriate OSM fetcher for the domain: Geofabrik for
-    country-scale study areas, Overpass for small bounding boxes."""
+    country-scale study areas, Overpass for small bounding boxes. *area* is
+    the domain's :class:`~.geo_domain.CountryArea` when it is a country."""
     kw = dict(
         min_voltage_kv=min_voltage_kv, min_capacity_mw=min_capacity_mw,
-        element_types=element_types, parent=parent, polygon=polygon,
+        element_types=element_types, parent=parent, polygon=polygon, area=area,
     )
     if should_use_geofabrik(bounds, polygon):
         logger.info("OSM backend: Geofabrik local extract (country-scale).")
@@ -364,9 +365,10 @@ class GeofabrikGridFetcher(OSMGridFetcher):
         from shapely.geometry import Point
         from shapely.prepared import prep
 
-        prepared = prep(domain) if domain is not None else None
+        # A country is read with its waters
+        prepared = self._area or (prep(domain) if domain is not None else None)
         # A power line is kept by its two ends (see line_ends_in)
-        lines_in = line_domain(domain) if domain is not None else None
+        lines_in = line_domain(self._area or domain) if prepared else None
 
         def in_domain(lat, lng):
             return prepared is None or prepared.contains(Point(lng, lat))

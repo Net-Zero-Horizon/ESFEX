@@ -175,6 +175,41 @@ class TestGeofabrikStreaming:
         assert reached == len(ids)
         assert run({"line"}) == ({"way/1", "way/2"}, 2)
 
+    def test_a_country_is_read_with_its_waters(self, tmp_path):
+        import osmium
+        from osmium.osm import mutable
+
+        from esfex.visualization.workflows.geo_domain import CountryArea
+
+        pbf = tmp_path / "coast.osm.pbf"
+        w = osmium.SimpleWriter(str(pbf))
+        for i, lon in enumerate((139.5, 138.95, 140.02), start=1):
+            w.add_node(mutable.Node(id=i, location=(lon, 35.5),
+                                    tags={"power": "substation"}))
+        w.add_way(mutable.Way(id=1, nodes=[1, 2], tags={"power": "cable"}))
+        w.close()
+        home = box(139.0, 35.0, 140.0, 36.0)
+        f = _silence(GeofabrikGridFetcher(
+            (35.0, 139.0, 36.0, 140.0), element_types=_ALL,
+            area=CountryArea(home, [box(140.0, 35.0, 141.0, 36.0)])))
+        ids = {ft.osm_id for ft in f._stream_pbf(pbf, home)}
+        assert ids == {"node/1", "node/2", "way/1"}
+
+    def test_overpass_tiles_cover_the_shore_of_a_country(self):
+        """A bounding box of the outline leaves out a quay beyond its
+        westernmost point."""
+        from esfex.visualization.workflows.geo_domain import CountryArea
+
+        ring = [(1.2, 103.65), (1.2, 104.0), (1.4, 104.0), (1.4, 103.65)]
+        home = box(103.65, 1.2, 104.0, 1.4)
+        bounds = (1.2, 103.65, 1.4, 104.0)
+
+        def covered(lat, lng, area):
+            tiles = OSMGridFetcher(bounds, polygon=ring, area=area)._tile_bboxes()
+            return any(s <= lat <= n and w <= lng <= e for s, w, n, e in tiles)
+        assert not covered(1.3, 103.62, None)
+        assert covered(1.3, 103.62, CountryArea(home))
+
     def test_relevance_filter_respects_element_types(self):
         # A fetcher that only wants substations must ignore generators/roads.
         f = GeofabrikGridFetcher((34.0, 138.0, 37.0, 141.5),

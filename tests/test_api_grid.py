@@ -101,6 +101,54 @@ def test_a_country_region_comes_from_natural_earth(monkeypatch):
     assert e.value.error.code == "unknown_country"
 
 
+def test_a_country_is_fetched_with_its_waters(tmp_path, monkeypatch):
+    """What stands on the shore, outside the 1:10m outline, or at sea is the
+    country's; what stands in the country next door is not."""
+    import geopandas as gpd
+    from shapely.geometry import box
+
+    from esfex.visualization.workflows import grid_mapping_fetchers as fetchers
+    from esfex.visualization.workflows import grid_mapping_geofabrik as geofabrik
+
+    gdf = gpd.GeoDataFrame({"ISO_A2": ["XY", "XZ"], "NAME": ["Testland", "Next"],
+                            "geometry": [box(10, 1, 11, 2), box(11, 1, 12, 2)]},
+                           crs="EPSG:4326")
+    monkeypatch.setattr(G, "_natural_earth_countries", lambda data_dir=None: gdf)
+    asked = {}
+
+    def source(name, feats):
+        class S:
+            def __init__(self, bounds, **k):
+                from unittest.mock import MagicMock
+                self.progress = MagicMock()
+                asked[name] = (bounds, k.get("area"))
+
+            def _fetch(self):
+                return feats
+        return S
+
+    def plant(src, name, lat, lng):
+        return GridFeature(source=src, feature_type="generator", name=name,
+                           latitude=lat, longitude=lng, capacity_mw=100.0, fuel="Coal")
+
+    monkeypatch.setattr(geofabrik, "make_osm_fetcher", source("osm", [
+        plant("osm", "Inland", 1.5, 10.5), plant("osm", "Quay", 1.5, 9.97),
+        plant("osm", "Next door", 1.5, 11.01)]))
+    monkeypatch.setattr(fetchers, "GEMGridFetcher", source("gem", [
+        plant("gem", "Offshore", 1.5, 9.0), plant("gem", "Their quay", 1.5, 12.02)]))
+    region = G.region_from_country("XY")
+    proj = G.open_project(tmp_path / "p", create=True)
+    rep = G.fetch(proj, "S", region, sources=("osm", "gem"))
+    assert not rep["errors"]
+    names = {f.name for f in G.load_features(proj.features_path("S"))}
+    assert names == {"Inland", "Quay", "Offshore"}
+    # Plants are asked for as far as the waters reach; the region kept is the
+    # country's outline
+    assert asked["osm"] == (region.bounds, region.area)
+    assert asked["gem"][0] == region.area.bounds
+    assert proj.region("S").bounds == pytest.approx((1, 10, 2, 11))
+
+
 def test_one_region_kind_at_a_time():
     with pytest.raises(G.GridError):
         G.resolve_region()

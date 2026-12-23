@@ -216,3 +216,69 @@ class TestLineEndsInDomain:
                            latitude=0.5, longitude=1.2,
                            line_coords=[(0.5, 0.5), (0.5, 2.0)])
         assert road in filter_features_by_polygon([road], [self.WEST])
+
+
+class TestCountryArea:
+    """A country is fetched with its waters. Clipped to Natural Earth's 1:10m
+    outline, South Korea lost 62 GW of plants on reclaimed land or on the
+    shore: a point at sea now belongs to the country of the nearest land, and
+    one on the land of another country never does."""
+
+    @staticmethod
+    def _area():
+        from shapely.geometry import MultiPolygon, Polygon, box
+
+        from esfex.visualization.workflows.geo_domain import CountryArea
+        enclave = box(0.4, 0.4, 0.6, 0.6)
+        home = MultiPolygon([Polygon(box(0, 0, 1, 1).exterior,
+                                     [enclave.exterior.coords])])
+        east = box(1, 0, 2, 1)          # shares a land border
+        south = box(0, -1.2, 1, -1.0)   # across a strait 1 degree wide
+        return CountryArea(home, [east, south, enclave])
+
+    def _in(self, lat, lng, area=None):
+        from shapely.geometry import Point
+        return (area or self._area()).contains(Point(lng, lat))
+
+    def test_the_sea_belongs_to_the_nearest_land(self):
+        assert self._in(0.2, 0.2)
+        assert self._in(0.5, -0.05) and self._in(0.5, -2.0)   # off its coast
+        assert not self._in(0.5, -3.5)                         # over 200 nm
+        assert self._in(-0.4, 0.5) and not self._in(-0.6, 0.5)  # the strait
+        assert not self._in(1.1, 1.5)                          # off the neighbour's
+
+    def test_the_land_of_another_country_does_not_belong_to_it(self):
+        assert not self._in(0.5, 1.001)
+        assert not self._in(0.5, 0.5)       # an enclave
+
+    def test_bounds_reach_as_far_as_the_waters(self):
+        s, w, n, e = self._area().bounds
+        assert (s, n) == pytest.approx((-200 / 60, 1 + 200 / 60))
+        assert w < -200 / 60 and e > 1 + 200 / 60
+
+    def test_the_clip_of_a_country(self):
+        from esfex.visualization.workflows.grid_mapping_fetchers import (
+            GridFeature,
+            filter_features_by_polygon,
+        )
+
+        def point(name, lat, lng):
+            return GridFeature(source="osm", feature_type="generator",
+                               name=name, latitude=lat, longitude=lng)
+
+        def way(name, coords, kind="line"):
+            return GridFeature(source="osm", feature_type=kind, name=name,
+                               latitude=0.5, longitude=0.5, line_coords=coords)
+        feats = [
+            point("inland", 0.2, 0.2), point("quay", 0.5, -0.01),
+            point("wind farm", 0.5, -1.0), point("next door", 0.5, 1.01),
+            point("their quay", 0.5, 2.01),
+            way("export cable", [(0.5, 0.1), (0.5, -1.0)]),
+            way("to the border station", [(0.3, 0.9), (0.3, 1.015)]),
+            way("interconnector", [(0.3, 0.9), (0.3, 1.5)]),
+            way("road", [(0.3, 0.9), (0.3, 1.5)], "road"),
+            way("their road", [(0.3, 1.2), (0.3, 1.5)], "road"),
+        ]
+        kept = [f.name for f in filter_features_by_polygon(feats, self._area())]
+        assert kept == ["inland", "quay", "wind farm", "export cable",
+                        "to the border station", "road"]

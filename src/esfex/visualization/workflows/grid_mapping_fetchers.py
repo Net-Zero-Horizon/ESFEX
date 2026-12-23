@@ -595,17 +595,6 @@ def _point_in_polygon(
     return inside
 
 
-def _line_intersects_polygon(
-    line_coords: list[tuple[float, float]],
-    polygon: list[tuple[float, float]],
-) -> bool:
-    """Return True if any vertex of the line lies inside the polygon."""
-    for lat, lng in line_coords:
-        if _point_in_polygon(lat, lng, polygon):
-            return True
-    return False
-
-
 def filter_features_by_polygon(
     features: list[GridFeature],
     polygon,
@@ -620,17 +609,31 @@ def filter_features_by_polygon(
     in the domain (:func:`~esfex.visualization.workflows.geo_domain.line_ends_in`,
     the rule of PyPSA-Earth), whatever its course in between; a road, when at
     least one vertex does.
+
+    A country's :class:`~esfex.visualization.workflows.geo_domain.CountryArea`
+    in place of the rings also keeps what lies in its waters.
     """
+    from shapely.geometry import Point
+
     from esfex.visualization.workflows.geo_domain import (
+        CountryArea,
         as_rings,
         line_domain,
         line_ends_in,
     )
 
-    rings = as_rings(polygon)
-    if not rings:
-        return features  # no polygon → keep all
-    lines_in = line_domain(rings)
+    if isinstance(polygon, CountryArea):
+        def inside(lat, lng):
+            return polygon.contains(Point(lng, lat))
+        lines_in = line_domain(polygon)
+    else:
+        rings = as_rings(polygon)
+        if not rings:
+            return features  # no polygon → keep all
+
+        def inside(lat, lng):
+            return any(_point_in_polygon(lat, lng, r) for r in rings)
+        lines_in = line_domain(rings)
 
     filtered: list[GridFeature] = []
     for f in features:
@@ -638,12 +641,10 @@ def filter_features_by_polygon(
             if line_ends_in(f.line_coords, lines_in):
                 filtered.append(f)
         elif f.feature_type == "road" and f.line_coords:
-            if any(_line_intersects_polygon(f.line_coords, r) for r in rings):
+            if any(inside(lat, lng) for lat, lng in f.line_coords):
                 filtered.append(f)
-        else:
-            if any(_point_in_polygon(f.latitude, f.longitude, r)
-                   for r in rings):
-                filtered.append(f)
+        elif inside(f.latitude, f.longitude):
+            filtered.append(f)
     return filtered
 
 
@@ -1179,9 +1180,13 @@ class OSMGridFetcher(QThread):
         element_types: set[str] | None = None,
         parent=None,
         polygon=None,
+        area=None,
     ):
         super().__init__(parent)
         self.south, self.west, self.north, self.east = bounds
+        # The domain's CountryArea when it is a country: its waters are read
+        # too, by Overpass as far as _TERRITORIAL_SEA_DEG
+        self._area = area
         # Domain ring(s). Used to skip tiles that fall entirely outside the
         # study region: for an archipelago the bounding box spans huge tracts
         # of open ocean between islands (Japan: 24-45°N × 123-154°E), and
@@ -1509,6 +1514,10 @@ class OSMGridFetcher(QThread):
     _MAX_TILE_DEG = 1.0
     _MIN_TILE_DEG = 0.25
 
+    # Sea queried around a country: the 12 nautical miles a country's own
+    # boundary in OSM takes in, the area PyPSA-Eur queries.
+    _TERRITORIAL_SEA_DEG = 12 / 60
+
     # Seconds to wait before the retry pass, so a transient Overpass load spike
     # (the usual cause of a lone failed tile) has time to clear.
     _RETRY_PAUSE_S = 20
@@ -1529,6 +1538,9 @@ class OSMGridFetcher(QThread):
         import math
 
         s, w, n, e = self.south, self.west, self.north, self.east
+        if self._area is not None:
+            sea = self._TERRITORIAL_SEA_DEG
+            s, w, n, e = s - sea, w - sea, n + sea, e + sea
         n_lat = max(1, math.ceil((n - s) / self._MAX_TILE_DEG))
         n_lon = max(1, math.ceil((e - w) / self._MAX_TILE_DEG))
         d_lat = (n - s) / n_lat
@@ -1568,6 +1580,8 @@ class OSMGridFetcher(QThread):
             dom = polys[0] if len(polys) == 1 else MultiPolygon(polys)
             if not dom.is_valid:
                 dom = dom.buffer(0)
+            if self._area is not None:
+                dom = dom.buffer(self._TERRITORIAL_SEA_DEG)
             # tile = (s, w, n, e); shapely box takes (minx, miny, maxx, maxy)
             # in (lng, lat) order.
             kept = [t for t in tiles
@@ -2791,9 +2805,8 @@ class GEMGridFetcher(QThread):
             self._XLSX_URL, timeout=180,
             cancelled_cb=lambda: self._cancelled,
         )
-
         if self._cancelled:
-            return []
+            return None
 
         self.progress.emit(40, tr("grid_builder.progress_parsing_excel"))
         df = pd.read_excel(

@@ -425,7 +425,7 @@ Downloads the grid of a region from the sources of the Studio's fetch step and k
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `--country` | | A country or territory by ISO code (`JM`, `JAM`) or English name, from Natural Earth's 1:10m countries (public domain; downloaded once under the ESFEX data folder) |
+| `--country` | | A country or territory by ISO code (`JM`, `JAM`) or English name, from Natural Earth's 1:10m countries (public domain; downloaded once under the ESFEX data folder). It is fetched [with its waters](../workflows/grid-auto-mapping.md#step-1-region-fetch): the plants and substations on the shore and at sea |
 | `--region` | | A GeoJSON file; its polygons are dissolved into one boundary, as for a GeoAsset |
 | `--bbox` | | A box `S,W,N,E` |
 | `--sources` | all | Comma-separated: `osm`, `wri`, `gem` |
