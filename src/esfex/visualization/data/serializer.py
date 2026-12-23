@@ -773,6 +773,7 @@ def _system_to_gui_state(sys: SystemConfig,
                 fuel=bat.fuel,
                 node=node_idx,
                 reservable=bat.reservable,
+                inter_period_linking=bat.inter_period_linking,
                 life_extension=bat.life_extension,
                 spillage=bat.spillage,
                 min_duration_hours=bat.min_duration_hours,
@@ -1711,6 +1712,17 @@ def _system_to_gui_state(sys: SystemConfig,
                         tech_counter = num + 1
                 except ValueError:
                     pass
+
+    # The battery technology each catalog entry stands for: the one of its id,
+    # else the one of its name
+    bat_techs = getattr(sys, 'battery_technologies', None) or {}
+    key_by_name = {bt.name.strip().lower(): key for key, bt in bat_techs.items()
+                   if key not in technologies}
+    for tid, tech in technologies.items():
+        key = tid if tid in bat_techs else key_by_name.pop(tech.name.strip().lower(), "")
+        if key:
+            tech.battery_tech_key = key
+            tech.inter_period_linking = bat_techs[key].inter_period_linking
 
     # ── Phase 1: Wire lines to bus-type endpoints ──
     # Lines: wire to buses, creating endpoint-specific buses when a line
@@ -3163,6 +3175,7 @@ def _apply_gui_state_to_dict(state: GuiSystemState, sys_dict: dict):
             "type": "Storage",
             "fuel": rep.fuel,
             "reservable": rep.reservable,
+            "inter_period_linking": rep.inter_period_linking,
             "spillage": rep.spillage,
         }
         if rep.life_extension is not None:
@@ -4046,3 +4059,8 @@ def _apply_gui_state_to_dict(state: GuiSystemState, sys_dict: dict):
             if tech.style.color and tech.category == "Storage":
                 if tid in opt_bt and isinstance(opt_bt[tid], dict):
                     opt_bt[tid]["color"] = tech.style.color
+        for tech in state.technologies.values():
+            bt = opt_bt.get(tech.battery_tech_key)
+            if isinstance(bt, dict) and (
+                    not tech.inter_period_linking or "inter_period_linking" in bt):
+                bt["inter_period_linking"] = tech.inter_period_linking

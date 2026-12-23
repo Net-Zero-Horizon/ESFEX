@@ -247,6 +247,8 @@ class GuiBatteryInstance:
     bus: str = "bus_0"     # bus_id this battery is connected to
     node: int = 0          # DEPRECATED: kept for backward compat, derived from bus
     reservable: bool = True
+    # The master carries its level across the TSAM periods
+    inter_period_linking: bool = True
     # Life extension past life_time: None = the system's setting
     life_extension: Optional[bool] = None
     spillage: bool = True
@@ -1041,6 +1043,10 @@ class GuiTechnology:
     degradation_rate: float = 0.0
     eff_at_rated: float = 0.35
     eff_at_min: float = 0.25
+    # The system's battery_technologies entry it stands for ("" = none), and
+    # that entry's inter_period_linking
+    battery_tech_key: str = ""
+    inter_period_linking: bool = True
     # Investment cost/limit fields were removed: per-node × per-technology
     # investment is defined in the Investment Portfolio (the only path that
     # reaches the optimizer), not on the technology catalog entry.

@@ -755,6 +755,9 @@ Battery/storage configuration.
 - `reservable::Bool`: Whether the battery's headroom counts towards reserves
 - `availability::UnitProfile`: Factor on the charge and discharge power
   limits, `[step × bus]`; a 0-row matrix means fully available
+- `inter_period_linking::Bool`: With the master's `tsam_inter_period_linking`,
+  whether its level runs through the days of the year (true) or each TSAM
+  period closes on itself
 """
 struct BatteryConfig
     name::String
@@ -786,7 +789,11 @@ struct BatteryConfig
     fixed_cost::Vector{Float64}    # per MW of discharge power per year
     reservable::Bool
     availability::UnitProfile  # [step × bus]; 0 rows = always 1.0
+    inter_period_linking::Bool  # its level links the TSAM periods
 end
+
+# Without inter_period_linking: linked
+BatteryConfig(args::Vararg{Any, 29}) = BatteryConfig(args..., true)
 
 # Without the operating fields added later: no ramp limit, no fixed cost,
 # reservable, fully available.
@@ -935,7 +942,11 @@ struct BatteryTechnologyConfig
     fixed_cost::Vector{Float64}    # per MW of power built per year
     reservable::Bool
     availability::UnitProfile  # [step × bus]; 0 rows = always 1.0
+    inter_period_linking::Bool  # its level links the TSAM periods
 end
+
+# Without inter_period_linking: linked
+BatteryTechnologyConfig(args::Vararg{Any, 26}) = BatteryTechnologyConfig(args..., true)
 
 # Without the operating fields added later (see BatteryConfig)
 function BatteryTechnologyConfig(

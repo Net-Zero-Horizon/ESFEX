@@ -125,7 +125,7 @@ The reduction removes only passive buses: buses with role `connection` that have
 | `use_tsam` | bool | `false` | Enable TSAM clustering for representative period selection, once for the horizon (the same periods every year). When true, representative_days is ignored (min_day_separation still spaces the critical days, which are added to the periods). The master rescales the renewable availability profiles on the periods (not on the critical days) so their weighted energy equals each year's, capped at full availability; the demand is not rescaled. |
 | `tsam_num_periods` | int (2–365) | `10` | Number of representative periods for TSAM clustering. |
 | `tsam_method` | `kmedoids` \| `kmeans` | `"kmedoids"` | Clustering method for TSAM. |
-| `tsam_inter_period_linking` | bool | `true` | Seasonal storage across the TSAM periods: the SOC of batteries, existing and candidate, and reservoir levels carried through every day of the year (Kotzur et al. 2018). |
+| `tsam_inter_period_linking` | bool | `true` | Seasonal storage across the TSAM periods: the SOC of batteries, existing and candidate, and reservoir levels carried through every day of the year (Kotzur et al. 2018). A battery or battery technology with `inter_period_linking: false` closes each period on itself instead. |
 | `use_uc_in_dispatch` | bool | `false` | Use unit commitment (binary gen_status, startup costs, min up/down times) in operational dispatch windows during development mode. Slower but more realistic operational costs. The master problem then models start-ups too (LP relaxation, see [Capacity Expansion](../formulation/capacity-expansion.md)). |
 | `planning_mode` | `perfect_foresight` \| `myopic` | `"perfect_foresight"` | Investment planning mode. 'perfect_foresight' solves all years simultaneously (knows future costs, demand, and targets). 'myopic' solves year by year sequentially (only uses information available at decision time). |
 | `mga` | [MGAConfig](#mgaconfig) | see [MGAConfig](#mgaconfig) | MGA near-optimal alternative generation settings |
@@ -631,6 +631,7 @@ Existing storage units, under `batteries: {<key>: {...}}` or as legacy `bat_<n>`
 | `fuel` | str | `"None"` | Normally `None` |
 | `technology` | str \| null | `null` | Battery technology (key or name). Where `invest_cost` is 0, its `invest_cost_power` prices life extension (no match: the system's first battery technology) |
 | `reservable` | bool | `true` | Its headroom counts towards the static and dynamic reserve (and the preventive N-1 cover) |
+| `inter_period_linking` | bool | `true` | With the master's `use_tsam` and `tsam_inter_period_linking`: carry its level through every day of the year (`true`), or close each TSAM period on itself (`false`), which makes the master smaller and faster ([when to turn it off](../user-guide/master-problem.md#tsam-clustering)) |
 | `life_extension` | bool or unset | unset | Whether the master may keep the battery past its `life_time` (at `invest_cost × life_extension_cost_factor` per MW per year). Unset: the system's `life_extension` |
 | `spillage` | bool | `true` | Allow energy spillage |
 | `min_duration_hours` | int \| null | `null` | Minimum energy-to-power ratio (hours, integer) |
@@ -800,6 +801,7 @@ Candidate storage technology, under `battery_technologies: {<key>: {...}}`. Ever
 | `ramp_down` | list[float] | `[0.0]` | Ramp-down limit, likewise |
 | `fixed_cost` | list[float] | `[0.0]` | Fixed O&M ($ per MW of power built per year), charged every year the build is in service, on the power built (not degraded) |
 | `reservable` | bool | `true` | The batteries it builds hold reserve in the dispatch (the master's candidate technologies hold none) |
+| `inter_period_linking` | bool | `true` | Whether the level of what it builds links the TSAM periods, as [BatteryConfig](#batteryconfig) |
 | `Availability` / `availability_file` | str \| null | `null` | Availability profile: factor on the charge and discharge power of what it builds, in the master and in the dispatch |
 | `color` | str \| null | `null` | Display color hex code (e.g. '#FF0000') for results visualization |
 

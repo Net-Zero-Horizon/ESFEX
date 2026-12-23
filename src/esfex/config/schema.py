@@ -840,6 +840,11 @@ class BatteryConfig(BaseModel):
         description="Battery technology (key or name) whose invest_cost_power prices life "
         "extension where invest_cost is 0 (no match: the system's first battery technology)")
     reservable: bool = Field(default=True, description="Headroom counts towards reserves")
+    inter_period_linking: bool = Field(
+        default=True,
+        description="With master_problem.use_tsam and tsam_inter_period_linking: carry the "
+        "battery's level through every day of the year (true), or close each "
+        "TSAM period on itself (false), which makes a smaller, faster master")
     life_extension: Optional[bool] = Field(
         default=None,
         description="Whether the master may keep the battery in service past its life_time, "
@@ -1046,6 +1051,11 @@ class BatteryTechnologyConfig(BaseModel):
         default_factory=lambda: [0.0],
         description="Fixed O&M per node ($/MW of power built per year)")
     reservable: bool = Field(default=True, description="Headroom counts towards reserves")
+    inter_period_linking: bool = Field(
+        default=True,
+        description="With master_problem.use_tsam and tsam_inter_period_linking: carry the "
+        "level of what it builds through every day of the year (true), or close each "
+        "TSAM period on itself (false), which makes a smaller, faster master")
     availability_file: Optional[str] = Field(
         None, alias="Availability",
         description="Availability profile: hourly factor (0-1) on the charge and discharge power")

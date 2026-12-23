@@ -97,6 +97,67 @@ def test_battery_technology_reads_operating_fields():
     assert bt.availability_file == "avail.csv"
 
 
+def test_inter_period_linking_defaults_to_on(tmp_path):
+    """A project without the field links its batteries, as before."""
+    raw = yaml.safe_load(FIXTURE.read_text(encoding="utf-8"))
+    system = raw["systems"]["island"]
+    tech = _make_battery_technology("li", 2).model_dump()
+    del tech["inter_period_linking"]
+    system["battery_technologies"] = {"li": tech}
+    cfg = load_config(_write(tmp_path, raw)).systems["island"]
+    assert cfg.batteries["bess"].inter_period_linking is True
+    assert cfg.battery_technologies["li"].inter_period_linking is True
+
+    system["batteries"]["bess"]["inter_period_linking"] = False
+    tech["inter_period_linking"] = False
+    cfg = load_config(_write(tmp_path, raw))
+    assert cfg.unknown_keys == []
+    cfg = cfg.systems["island"]
+    assert cfg.batteries["bess"].inter_period_linking is False
+    assert cfg.battery_technologies["li"].inter_period_linking is False
+
+
+def test_inter_period_linking_survives_the_studio(tmp_path):
+    pytest.importorskip("PySide6")
+    from esfex.visualization.data.serializer import (
+        config_to_global_settings,
+        config_to_gui_states,
+        gui_state_to_yaml,
+    )
+
+    def resave(raw, edit=lambda state: None):
+        cfg = load_config(_write(tmp_path, raw))
+        states = config_to_gui_states(cfg, base_dir=FIXTURE.parent)
+        edit(next(iter(states.values())))
+        out = tmp_path / "resaved.yaml"
+        gui_state_to_yaml(states, cfg, out, global_settings=config_to_global_settings(cfg))
+        saved = yaml.safe_load(out.read_text(encoding="utf-8"))
+        system = load_config(out).systems["island"]
+        return saved, ([system.batteries["bess"].inter_period_linking]
+                       + [bt.inter_period_linking
+                          for bt in system.battery_technologies.values()])
+
+    raw = yaml.safe_load(FIXTURE.read_text(encoding="utf-8"))
+    island = raw["systems"]["island"]
+    island["batteries"]["bess"]["inter_period_linking"] = False
+    island["battery_technologies"] = {
+        key: {**_make_battery_technology(key, 2).model_dump(), "inter_period_linking": on}
+        for key, on in (("li", False), ("h2", True))}
+    saved, flags = resave(raw)
+    assert flags == [False, False, True]
+
+    def flip(state):
+        for bat in state.batteries.values():
+            bat.inter_period_linking = True
+        for tech in state.technologies.values():
+            if tech.battery_tech_key:
+                tech.inter_period_linking = not tech.inter_period_linking
+
+    # From the project's catalog (`_technologies`), once it has one
+    assert saved["systems"]["island"]["_technologies"]
+    assert resave(saved, flip)[1] == [True, True, False]
+
+
 def test_old_studio_project_resaves_without_the_battery_generator_fields(tmp_path):
     pytest.importorskip("PySide6")
     from esfex.visualization.data.serializer import (
@@ -142,6 +203,50 @@ def test_battery_form_edits_reservable_and_drops_generator_fields(qapp):
     assert model.state.batteries[iid].reservable is False
 
 
+def test_battery_form_edits_inter_period_linking(qapp):
+    from PySide6.QtCore import Qt
+
+    from esfex.visualization.data.gui_model import GuiModel
+    from esfex.visualization.panels.battery_form import BatteryForm
+
+    model = GuiModel()
+    model.add_node(name="N0")
+    ids = [model.add_battery_instance(unit_key=k, name=k, node=0) for k in ("a", "b")]
+    form = BatteryForm(model)
+    form.load_element(ids[0])
+    assert form._inter_period_linking.isChecked()
+    form._inter_period_linking.setChecked(False)
+    assert [model.state.batteries[i].inter_period_linking for i in ids] == [False, True]
+    # Two batteries that differ keep their values until the box is set
+    form.load_elements(ids)
+    assert form._inter_period_linking.checkState() == Qt.PartiallyChecked
+    form._reservable.setChecked(False)
+    assert [model.state.batteries[i].inter_period_linking for i in ids] == [False, True]
+    form._inter_period_linking.setCheckState(Qt.Checked)
+    assert [model.state.batteries[i].inter_period_linking for i in ids] == [True, True]
+    assert not any(model.state.batteries[i].reservable for i in ids)
+
+
+def test_technology_form_shows_inter_period_linking_for_battery_technologies(qapp):
+    from esfex.visualization.data.gui_model import GuiModel
+    from esfex.visualization.panels.technology_form import TechnologyForm
+
+    model = GuiModel()
+    li = model.add_technology("Li-ion", "Storage", battery_tech_key="li")
+    pv = model.add_technology("PV", "Renewable")
+    form = TechnologyForm(model)
+    form.load_element(pv)
+    assert not form._ops_layout.isRowVisible(form._inter_period_linking)
+    form.load_elements([li, pv])
+    assert not form._ops_layout.isRowVisible(form._inter_period_linking)
+    form.load_element(li)
+    assert form._ops_layout.isRowVisible(form._inter_period_linking)
+    assert form._inter_period_linking.isChecked()
+    form._inter_period_linking.setChecked(False)
+    assert model.state.technologies[li].inter_period_linking is False
+    assert model.state.technologies[pv].inter_period_linking is True
+
+
 # ── Runner and converters ───────────────────────────────────────────────
 
 
@@ -152,13 +257,35 @@ def test_battery_technology_unit_fields_carry_the_operating_fields():
 
     bt = _make_battery_technology("li", 2).model_copy(update=dict(
         ramp_up=[0.25, 0.25], ramp_down=[0.5, 0.5], fixed_cost=[9.0, 9.0],
-        reservable=False, availability_file="bat_avail.csv"))
+        reservable=False, inter_period_linking=False, availability_file="bat_avail.csv"))
     f = battery_technology_unit_fields(bt, lambda arr, d: list(arr))
     assert f["ramp_up"] == [0.25, 0.25]
     assert f["ramp_down"] == [0.5, 0.5]
     assert f["fixed_cost"] == [9.0, 9.0]
     assert f["reservable"] is False
+    assert f["inter_period_linking"] is False
     assert f["availability_file"] == "bat_avail.csv"
+
+
+def test_merged_systems_keep_inter_period_linking():
+    from test_merge_node_connections import _two_systems
+
+    from esfex.runner import Orchestrator
+
+    cfg = _two_systems()
+    systems = {
+        name: sysc.model_copy(update={
+            "batteries": {"bess": _make_battery("B" + name, n).model_copy(
+                update={"inter_period_linking": on})},
+            "battery_technologies": {"li": _make_battery_technology("li" + name, n).model_copy(
+                update={"inter_period_linking": on})}})
+        for (name, sysc), on in zip(cfg.systems.items(), (False, True))
+        for n in [sysc.nodes.num_nodes]}
+    merged = Orchestrator._merge_systems(cfg.model_copy(update={"systems": systems}))
+    for system in merged[:2]:
+        for units in (system.batteries, system.battery_technologies):
+            assert {u.name[-1]: u.inter_period_linking for u in units.values()} == {
+                "A": False, "B": True}
 
 
 def test_battery_availability_is_preloaded_under_its_own_key(tmp_path):
@@ -187,7 +314,7 @@ def test_convert_battery_config_passes_the_operating_fields():
 
     bat = _make_battery("BESS", 2).model_copy(update=dict(
         ramp_up=[0.25, 0.0], ramp_down=[0.5, 0.0], fixed_cost=[1.0e4, 0.0],
-        reservable=False))
+        reservable=False, inter_period_linking=False))
     avail = np.array([[0.5, 1.0], [1.0, 0.2]])
     # node 0 has buses 0 and 2, node 1 bus 1
     jl = convert_battery_config(bat, bus_to_node=[0, 1, 0], availability=avail)
@@ -195,6 +322,7 @@ def test_convert_battery_config_passes_the_operating_fields():
     assert list(jl.ramp_down) == [0.5, 0.0, 0.5]
     assert list(jl.fixed_cost) == pytest.approx([1.0e4, 0.0, 1.0e4])
     assert jl.reservable is False
+    assert jl.inter_period_linking is False
     a = np.asarray(jl.availability)
     assert a.shape == (2, 3)
     assert np.allclose(a, [[0.5, 1.0, 0.5], [1.0, 0.2, 1.0]])
@@ -202,6 +330,7 @@ def test_convert_battery_config_passes_the_operating_fields():
     # ramp value applies to every node
     jl = convert_battery_config(_make_battery("B", 2).model_copy(update={"ramp_up": [0.3]}))
     assert np.asarray(jl.availability).shape == (0, 2)
+    assert jl.inter_period_linking is True
     assert list(jl.ramp_up) == [0.3, 0.3]
 
 
@@ -210,10 +339,12 @@ def test_convert_battery_technology_config_passes_the_operating_fields():
     from esfex.bridge.converters import convert_battery_technology_config
 
     bt = _make_battery_technology("li", 2).model_copy(update=dict(
-        ramp_up=[0.2, 0.2], fixed_cost=[5.0e3, 5.0e3], reservable=False))
+        ramp_up=[0.2, 0.2], fixed_cost=[5.0e3, 5.0e3], reservable=False,
+        inter_period_linking=False))
     jl = convert_battery_technology_config(bt, availability=np.full((3, 2), 0.7))
     assert list(jl.ramp_up) == [0.2, 0.2]
     assert jl.reservable is False
+    assert jl.inter_period_linking is False
     assert np.asarray(jl.availability).shape == (3, 2)
 
 
