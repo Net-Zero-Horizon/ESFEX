@@ -311,7 +311,7 @@ Existing units go under `generators`, keyed by a unit id. Every list has one ent
         bus_id_per_node: {1: bus_3}  # bus of the South node in the example above
 ```
 
-**Required keys.** `type`, `life_time`, `initial_age`, `degradation_rate`, `decommissioning_cost`, `rated_power`, `min_power`, `min_up`, `min_down`, `ramp_up`, `ramp_down`, `eff_at_rated`, `eff_at_min`, `inertia`, `start_up_cost`, `fuel_cost`, `fixed_cost`, `maintenance_cost` and `invest_cost`. A missing one aborts loading with `Failed to load configuration: '<key>'`. `fuel` defaults to `"None"`, `name` to the unit key. Optional keys: `technology`, `reservable`, `Availability` (profile file, see [Availability Profiles](availability-profiles.md)), `frequency_hz`, `current_type`, `bus_id_per_node`, `bus_index` and the reservoir fields below.
+**Required keys.** `type`, `life_time`, `initial_age`, `degradation_rate`, `decommissioning_cost`, `rated_power`, `min_power`, `min_up`, `min_down`, `ramp_up`, `ramp_down`, `eff_at_rated`, `eff_at_min`, `inertia`, `start_up_cost`, `fuel_cost`, `fixed_cost`, `maintenance_cost` and `invest_cost`. A missing one aborts loading with `Failed to load configuration: '<key>'`. `fuel` defaults to `"None"`, `name` to the unit key. Optional keys: `technology`, `reservable`, `Availability` (profile file, see [Availability Profiles](availability-profiles.md)), `frequency_hz`, `current_type`, `bus_id_per_node`, `bus_index`, `in_service_year` ([below](#units-under-construction)) and the reservoir fields below.
 
 **Units.** `fixed_cost` is fixed O&M in $ per MW per year, charged on the power in service (rated power, degraded with age; none past `life_time` unless the master extends the unit's life) whether or not the unit runs; each dispatch window pays its share of the year. `maintenance_cost` (variable O&M) is charged per MWh generated. `min_power` is a fraction of rated power (0–1) and ramp limits are fractions of capacity per hour (0 = no limit); with `resolution_hours` > 1 the allowed change per step is `ramp × resolution_hours` (at most the full capacity). The loader clamps values outside these ranges (`min_power` to 0–1, a negative ramp to 0) and names each one in a warning. `decommissioning_cost` and `invest_cost` are per MW. Investment in new capacity is modelled with `technologies`; a generator's `invest_cost` is used to price life extension.
 
@@ -331,6 +331,26 @@ These derived values are for the run only. The Studio shows and saves the file's
 #### Age, lifetime and retirement
 
 A unit's age in planning year `y` (1-based) is `initial_age + y − 1`. Once the age reaches `life_time` the capacity retires. Where life extension is on (`life_extension: true` on the system, or on the unit, whose own setting overrides the system's), the master problem can keep the capacity through a paid life extension, costing `invest_cost × life_extension_cost_factor` per MW per year. Setting `initial_age: [20]` with `life_time: [25]` makes the unit reach end of life in year 6. See [Master Problem](master-problem.md). A unit that leaves service for good during the horizon is retired the same way, with a `life_time` that ends its service in the year after it leaves, not with an outage window: see [Scheduled Interruptions](scheduled-interruptions.md#a-unit-that-leaves-for-good).
+
+#### Units under construction
+
+A generator or battery that enters service after the first year of the run, such as a plant under construction, gives the calendar year it enters in `in_service_year`, one value per node (`0` = not given):
+
+```yaml
+    generators:
+      ccgt_new:
+        rated_power: [0.0, 380.0]
+        life_time: [30, 30]
+        initial_age: [0, 0]
+        in_service_year: [0, 2028]   # in service from 1 January 2028
+```
+
+- **Before that year the unit does not exist**, in the master and in the dispatch: no output, no reserve, no firm capacity, no fixed O&M, and for a reservoir plant or a battery no stored energy.
+- **From that year it is a new unit.** Its age, and so its degradation and its retirement, count from the year, whatever the run's first year: `age = year − in_service_year`. `initial_age` is not read at that node.
+- **Its investment is not charged.** The decision is already taken; what the master may still decide is modelled with `technologies`.
+- **A past year works too**: `in_service_year: [2015]` is the age 10 in a run that starts in 2025 and 15 in one that starts in 2030.
+
+It works in every planning mode but `solver_method: benders`, whose master does not model it: the run stops with an error when a unit enters service after the first year. The log says at the start how many MW enter each year.
 
 #### Reservoir hydro
 

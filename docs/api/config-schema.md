@@ -205,7 +205,8 @@ class GeneratorConfig(BaseModel):
     reservable: bool = True
     life_extension: Optional[bool] = None  # past life_time; None = the system's life_extension
     life_time: list[int]
-    initial_age: list[int]
+    initial_age: list[int]                 # in the first year
+    in_service_year: list[int] = []        # calendar year it enters service; 0 = initial_age holds
     degradation_rate: list[float]          # fraction/year
     decommissioning_cost: list[float]      # $/MW
     rated_power: list[float]               # MW
@@ -265,6 +266,7 @@ class BatteryConfig(BaseModel):
     availability_file: Optional[str] = None   # alias "Availability"
     bus_index: Optional[int] = None
     bus_id_per_node: Optional[dict[int, str]] = None
+    in_service_year: list[int] = []        # calendar year it enters service; 0 = initial_age holds
     # plus the per-node lists life_time, initial_age, degradation_rate,
     # decommissioning_cost, rated_power, inertia, maintenance_cost,
     # invest_cost (prices life extension), invest_max_power (> 0 places the

@@ -139,7 +139,7 @@ Reservoir level, spillage and pumping variables are added for reservoir units.
 | \(c^{inv}_{k,n}\) | \$/MW | Technology investment cost | `tech.invest_cost[n]` |
 | \(\bar{I}_{k,n}\) | MW | Maximum cumulative technology investment | `tech.invest_max[n]` |
 | \(\tau_{g,n}\), \(\tau_{k,n}\) | years | Lifetime | `life_time[n]` |
-| \(a^0_{g,n}\) | years | Initial age of an existing unit | `gen.initial_age[n]` |
+| \(a^0_{g,n}\) | years | Age of an existing unit in the first year; negative when it enters service later (`in_service_year`) | `gen.initial_age[n]` |
 | \(\delta_{g,n}\), \(\delta_{k,n}\) | [0,1] | Annual degradation rate | `degradation_rate[n]` |
 | \(\alpha_{g,t,n}\) | [0,1] | Availability factor | `availability[t,n]` |
 | \(c^{fuel}_{g,n}\) | \$/MWh | Fuel cost in year \(y\): `fuel_cost` × \((1 + g^{price}_f)^{y - y_0}\) when the unit's `fuel` \(f\) is in the `fuels` block (its `price_growth_rate`, from the run's first year \(y_0\), also for a myopic year's master; candidate technologies alike), else `fuel_cost`. With primary energy on, fuel-coupled units pay the fuel price through the fuel balance instead (§8.3.12) | `year_master_input(input, y).generators[g].fuel_cost[n]` |
@@ -314,7 +314,7 @@ For each unit and bus, the capacity available in year \(y\) combines existing (d
 
 
 \[
-\bar{P}^{cum}_{y,g,n} = \begin{cases} \bar{P}_{g,n} (1 - \delta_{g,n})^{a_{y,g,n}} & a_{y,g,n} < \tau_{g,n} \\ X_{y,g,n} & \text{otherwise} \end{cases}, \qquad a_{y,g,n} = a^0_{g,n} + y - 1 \tag{CUM-1}
+\bar{P}^{cum}_{y,g,n} = \begin{cases} 0 & a_{y,g,n} < 0 \\ \bar{P}_{g,n} (1 - \delta_{g,n})^{a_{y,g,n}} & 0 \leq a_{y,g,n} < \tau_{g,n} \\ X_{y,g,n} & \text{otherwise} \end{cases}, \qquad a_{y,g,n} = a^0_{g,n} + y - 1 \tag{CUM-1}
 \]
 
 ### 6.2 Candidate Technologies
@@ -590,7 +590,7 @@ In myopic planning, year \(k\) (0-based) anchors the floor at \(\min(\rho^{init}
 
 **Julia function**: `add_retirement_cascade_constraints!()`
 
-**RET-1: Age-based retirement.** An existing unit contributes its degraded capacity while \(a^0 + y - 1 < \tau\); an investment made in year \(y'\) contributes while \(y - y' < \tau\). These conditions are evaluated at model construction time.
+**RET-1: Age-based retirement.** An existing unit contributes its degraded capacity while \(0 \leq a^0 + y - 1 < \tau\); an investment made in year \(y'\) contributes while \(y - y' < \tau\). These conditions are evaluated at model construction time.
 
 **RET-2: Life-extension cascade.** Past its lifetime a unit contributes only \(X_{y,g,n}\) (CUM-1), which can only decrease over time, so a retired MW cannot come back (`cascade_gen_g*_n*_y*`, `cascade_bat_b*_n*_y*`):
 

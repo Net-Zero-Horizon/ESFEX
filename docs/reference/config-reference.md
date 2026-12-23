@@ -556,6 +556,7 @@ Existing generating units, under `generators: {<key>: {...}}` or as legacy `unit
 | `life_extension` | bool or unset | unset | Whether the master may keep the unit past its `life_time` (at `invest_cost × life_extension_cost_factor` per MW per year). Unset: the system's `life_extension` |
 | `life_time` | list[int] | required | Lifetime per node (years) |
 | `initial_age` | list[int] | required | Age at the start of the horizon per node (years) |
+| `in_service_year` | list[int] | `[]` | Calendar year the unit enters service per node, on 1 January; `0` or not given: `initial_age` holds. Before it the unit does not exist; from it its age is counted from the year and `initial_age` is not read ([Units under construction](../user-guide/configuration.md#units-under-construction)) |
 | `degradation_rate` | list[float] | required | Capacity degradation per node (fraction/year, `0.01` = 1 %) |
 | `decommissioning_cost` | list[float] | required | Decommissioning cost per node ($/MW) |
 | `rated_power` | list[float] | required | Installed capacity per node (MW) |
@@ -638,6 +639,7 @@ Existing storage units, under `batteries: {<key>: {...}}` or as legacy `bat_<n>`
 | `max_duration_hours` | int \| null | `null` | Maximum energy-to-power ratio (hours, integer) |
 | `life_time` | list[int] | required | Lifetime per node (years) |
 | `initial_age` | list[int] | required | Age at the start of the horizon per node (years) |
+| `in_service_year` | list[int] | `[]` | Calendar year the battery enters service per node, on 1 January; `0` or not given: `initial_age` holds. Before it the battery does not exist; from it its age is counted from the year and `initial_age` is not read ([Units under construction](../user-guide/configuration.md#units-under-construction)) |
 | `degradation_rate` | list[float] | required | Capacity degradation per node (fraction/year, `0.01` = 1 %) |
 | `decommissioning_cost` | list[float] | required | Decommissioning cost per node ($/MW) |
 | `rated_power` | list[float] | required | Power rating per node (MW) |

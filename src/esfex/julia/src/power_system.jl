@@ -270,14 +270,16 @@ function build_variables!(model, input::PowerSystemInput)
 
     # =========================================================================
     # Pre-compute sparse lookup maps: which (gen, bus) and (bat, bus) pairs
-    # have capacity.
+    # have capacity in this year. A unit outside its lifetime (retired, or
+    # not in service yet) has no variable and no row, as in the master's days
+    # (generator_in_year): its reservoir would keep filling with no way out.
     # =========================================================================
     buses_of_gen = [Int[] for _ in 1:n_gen]
     gens_at_bus = [Int[] for _ in 1:n_bus]
     for g in 1:n_gen
         gen = input.generators[g]
         for b in 1:n_bus
-            if gen.rated_power[b] > 0
+            if gen.rated_power[b] > 0 && in_lifetime(unit_age_in_year(gen, b, input)...)
                 push!(buses_of_gen[g], b)
                 push!(gens_at_bus[b], g)
             end
@@ -292,7 +294,7 @@ function build_variables!(model, input::PowerSystemInput)
             has_cap = bat.max_charge_power[b] > 0 ||
                       bat.max_discharge_power[b] > 0 ||
                       bat.capacity[b] > 0
-            if has_cap
+            if has_cap && in_lifetime(unit_age_in_year(bat, b, input)...)
                 push!(buses_of_bat[bi], b)
                 push!(bats_at_bus[b], bi)
             end
@@ -1550,11 +1552,21 @@ function online_capacity(model, vars, input, g::Int, b::Int, t::Int, p_gb)
 end
 
 """
+    in_lifetime(age, life) -> Bool
+
+Whether an existing unit of that age is in service: from the year it enters
+(age 0) until its `life_time`. The age of a unit that enters service later in
+the horizon (`in_service_year`) is negative until then: it is not built yet
+and has no capacity, as a PyPSA component before its `build_year`.
+"""
+in_lifetime(age::Real, life::Real)::Bool = 0 <= age < life
+
+"""
     unit_age_in_year(unit, b, input) -> (age, life)
 
 Age of an existing generator or battery at bus `b` in the dispatch's year
-(`initial_age` + years since the base year) and its `life_time` (Inf when
-the unit has none at that bus).
+(`initial_age` + years since the base year; negative before it enters
+service) and its `life_time` (Inf when the unit has none at that bus).
 """
 function unit_age_in_year(unit, b::Int, input)
     base_age = length(unit.initial_age) >= b ? unit.initial_age[b] : 0.0
@@ -1567,9 +1579,9 @@ end
     generator_power_in_service(gen, b, input) -> Float64
 
 Power (MW) of existing generator `gen` at bus `b` in the dispatch's year:
-zero once the unit is past its `life_time` (age = `initial_age` + years
-since the base year, with or without degradation, as in the master), and
-otherwise shrunk by `(1 − degradation_rate)^age`. After a master run the
+zero before the unit enters service and once it is past its `life_time`
+(age = `initial_age` + years since the base year, `in_lifetime`; with or
+without degradation, as in the master), and otherwise shrunk by `(1 − degradation_rate)^age`. After a master run the
 dispatch receives the master's capacity (retirement and life extension
 included) as `rated_power` with no degradation and no end of life, so it is
 used as is.
@@ -1578,7 +1590,7 @@ function generator_power_in_service(gen, b::Int, input)
     rated = gen.rated_power[b]
     rated > 0 || return rated
     age, life = unit_age_in_year(gen, b, input)
-    life - age <= 0 && return 0.0
+    in_lifetime(age, life) || return 0.0
     if length(gen.degradation_rate) >= b && gen.degradation_rate[b] > 0
         return rated * (1 - gen.degradation_rate[b])^age
     end
@@ -1603,7 +1615,7 @@ function fixed_om_annual_cost(vars, input)
     end
     for (bi, bat) in enumerate(input.batteries), b in vars.buses_of_bat[bi]
         fc = bat.fixed_cost[b]
-        # Rated (not degraded) power; nothing once past its life_time
+        # Rated (not degraded) power; nothing outside its lifetime
         (fc > 0 && battery_power_limits(bat, b, input)[3] > 0) || continue
         add_to_expression!(cost, fc * bat.max_discharge_power[b])
     end
@@ -1614,9 +1626,10 @@ end
     battery_power_limits(bat, b, input) -> (capacity, max_charge, max_discharge)
 
 Energy capacity (MWh) and charge / discharge power (MW) of battery `bat` at
-bus `b` in the dispatch's year: zero once the battery is past its
-`life_time` (age = `initial_age` + years since the base year, with or
-without degradation, as in the master), and otherwise shrunk by
+bus `b` in the dispatch's year: zero before the battery enters service and
+once it is past its `life_time` (age = `initial_age` + years since the base
+year, `in_lifetime`; with or without degradation, as in the master), and
+otherwise shrunk by
 `(1 − degradation_rate)^age`. After a master run a battery the master keeps
 past its lifetime arrives with the kept capacity and no end of life.
 Energy with neither charge nor discharge power is no storage: the capacity
@@ -1629,7 +1642,7 @@ function battery_power_limits(bat, b::Int, input)
     max_discharge = bat.max_discharge_power[b]
     max_charge <= 0 && max_discharge <= 0 && return 0.0, 0.0, 0.0
     age, life = unit_age_in_year(bat, b, input)
-    life - age <= 0 && return 0.0, 0.0, 0.0
+    in_lifetime(age, life) || return 0.0, 0.0, 0.0
     if length(bat.degradation_rate) >= b && bat.degradation_rate[b] > 0
         f = (1 - bat.degradation_rate[b])^age
         return capacity * f, max_charge * f, max_discharge * f

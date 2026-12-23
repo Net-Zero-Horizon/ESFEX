@@ -114,7 +114,8 @@ def _normalize_voltage_kv(value: float) -> float:
 
 # Generator scalar fields (batteries use a subset, _BAT_SCALAR_FIELDS)
 _COMMON_SCALAR_FIELDS = [
-    "life_time", "initial_age", "degradation_rate", "decommissioning_cost",
+    "life_time", "initial_age", "in_service_year", "degradation_rate",
+    "decommissioning_cost",
     "rated_power", "min_power", "min_up", "min_down", "ramp_up", "ramp_down",
     "eff_at_rated", "eff_at_min", "inertia", "risk_coefficient",
     "start_up_cost",
@@ -142,7 +143,8 @@ _GEN_SCALAR_FIELDS = _GEN_SCALAR_FIELDS_BASE + _GEN_RESERVOIR_FIELDS
 # Batteries share only these generator fields (no commitment, efficiency
 # curve, start-up or fuel cost)
 _BAT_SCALAR_FIELDS = [
-    "life_time", "initial_age", "degradation_rate", "decommissioning_cost",
+    "life_time", "initial_age", "in_service_year", "degradation_rate",
+    "decommissioning_cost",
     "rated_power", "ramp_up", "ramp_down", "inertia", "risk_coefficient",
     "fixed_cost", "maintenance_cost",
     "efficiency_charge", "efficiency_discharge", "soc_initial",
@@ -3131,12 +3133,15 @@ def _apply_gui_state_to_dict(state: GuiSystemState, sys_dict: dict):
         for field_name in _GEN_SCALAR_FIELDS:
             if field_name == "num_units":
                 arr = [1] * n   # at least one unit, also where there is none
-            elif field_name in ("life_time", "initial_age", "min_up", "min_down"):
+            elif field_name in ("life_time", "initial_age", "in_service_year",
+                                "min_up", "min_down"):
                 arr = [0] * n
             else:
                 arr = [0.0] * n
             for node_idx, inst in node_instances.items():
                 arr[node_idx] = getattr(inst, field_name)
+            if field_name == "in_service_year" and not any(arr):
+                continue  # written only where a unit gives the year
             gen_dict[field_name] = arr
         # Add invest cost from portfolio
         inv_cost_arr = [0.0] * n
@@ -3197,9 +3202,11 @@ def _apply_gui_state_to_dict(state: GuiSystemState, sys_dict: dict):
             bat_dict["Availability"] = rep.availability_file
         bat_dict["current_type"] = getattr(rep, 'current_type', 'DC')
         for field_name in _BAT_SCALAR_FIELDS:
-            arr = [0] * n if field_name in ("life_time", "initial_age", "min_up", "min_down") else [0.0] * n
+            arr = [0] * n if field_name in ("life_time", "initial_age", "in_service_year") else [0.0] * n
             for node_idx, inst in node_instances.items():
                 arr[node_idx] = getattr(inst, field_name)
+            if field_name == "in_service_year" and not any(arr):
+                continue
             bat_dict[field_name] = arr
         # Add invest fields from portfolio
         inv_cost_arr = [0.0] * n

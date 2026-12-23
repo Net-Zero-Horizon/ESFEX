@@ -1636,23 +1636,26 @@ or may be extended past it. A unit past its lifetime that may not be
 extended is retired, and the year's days have nothing of it: no output, no
 commitment, no reservoir and no state of charge, as the dispatch has none
 for a retired unit and PyPSA none for a component outside its
-`build_year + lifetime`. (Its water is not modelled either: a reservoir
+`build_year + lifetime`. The same holds before it enters service (a negative
+age, `in_lifetime`). (Its water is not modelled either: a reservoir
 without spillage whose plant is retired would otherwise have no way out for
 its inflow.) A battery bus with an investment limit of its own stays.
 """
 function generator_in_year(input, g::Int, b::Int, year_idx::Int)::Bool
     gen = input.generators[g]
     gen.rated_power[b] > 0 || return false
-    return gen.initial_age[b] + (year_idx - 1) < gen.life_time[b] ||
-        may_extend_generator(input, g)
+    age = gen.initial_age[b] + (year_idx - 1)
+    return in_lifetime(age, gen.life_time[b]) ||
+        (age >= 0 && may_extend_generator(input, g))
 end
 
 function battery_in_year(input, bi::Int, b::Int, year_idx::Int)::Bool
     bat = input.batteries[bi]
     length(bat.invest_max_power) >= b && bat.invest_max_power[b] > 0 && return true
     bat.max_discharge_power[b] > 0 || return false
-    return bat.initial_age[b] + (year_idx - 1) < bat.life_time[b] ||
-        may_extend_battery(input, bi)
+    age = bat.initial_age[b] + (year_idx - 1)
+    return in_lifetime(age, bat.life_time[b]) ||
+        (age >= 0 && may_extend_battery(input, bi))
 end
 
 """
@@ -1675,8 +1678,9 @@ end
 
 Discharge power (MW) and energy capacity (MWh) of existing battery `bat`
 (index `bi`) at bus `b` in service in year `year_idx`: its rated values
-degraded by its age (`battery_degradation_factor`, as the dispatch) while
-younger than its `life_time`; afterwards the MW the master extends its life
+degraded by its age (`battery_degradation_factor`, as the dispatch) from the
+year it enters service while younger than its `life_time` (`in_lifetime`; 0
+before); afterwards the MW the master extends its life
 by (`bat_life_extension`, at most the degraded power), the energy at the
 battery's own energy-to-power ratio; 0 if not extended. Every master
 constraint on an existing battery's size (the day's power and SOC bounds,
@@ -1687,7 +1691,7 @@ function battery_power_in_service(vars::MasterProblemVariables, bat, bi::Int, b:
     cap = AffExpr(0.0)
     base_power = bat.max_discharge_power[b]
     base_power > 0 || return cap
-    if bat.initial_age[b] + (year_idx - 1) < bat.life_time[b]
+    if in_lifetime(bat.initial_age[b] + (year_idx - 1), bat.life_time[b])
         add_to_expression!(cap, base_power * battery_degradation_factor(bat, b, year_idx))
     else
         ext = vars.bat_life_extension[year_idx][bi][b]
@@ -1702,7 +1706,7 @@ function battery_energy_in_service(vars::MasterProblemVariables, bat, bi::Int, b
     base_cap = bat.capacity[b]
     base_cap > 0 || return cap
     base_power = bat.max_discharge_power[b]
-    if bat.initial_age[b] + (year_idx - 1) < bat.life_time[b]
+    if in_lifetime(bat.initial_age[b] + (year_idx - 1), bat.life_time[b])
         add_to_expression!(cap, base_cap * battery_degradation_factor(bat, b, year_idx))
     elseif base_power > 0
         ext = vars.bat_life_extension[year_idx][bi][b]
@@ -2652,7 +2656,7 @@ function existing_vre_available(input::MasterProblemInput, y_idx::Int,
             b <= length(gen.rated_power) && gen.rated_power[b] > 0 || continue
             is_variable_renewable(gen, b) || continue
             age = gen.initial_age[b] + (y_idx - 1)
-            age < gen.life_time[b] || continue
+            in_lifetime(age, gen.life_time[b]) || continue
             power = gen.rated_power[b] * (1.0 - gen.degradation_rate[b])^age
             node = input.network.bus_to_node[b]
             for t in 1:hours
@@ -3123,8 +3127,8 @@ function add_capacity_adequacy_constraints!(
                     # Risk coefficient: geographic hazard derating (default 1.0)
                     risk_coef = n <= length(gen.risk_coefficient) ? gen.risk_coefficient[n] : 1.0
 
-                    # Existing: active if age < lifetime, with degradation
-                    if age_at_year < lifetime && rated_power > 0
+                    # Existing: active within its lifetime, with degradation
+                    if in_lifetime(age_at_year, lifetime) && rated_power > 0
                         deg_factor = (1.0 - degradation_rate) ^ age_at_year
                         add_to_expression!(total_capacity, rated_power * deg_factor * capacity_credit * risk_coef)
                     elseif rated_power > 0
@@ -3269,8 +3273,8 @@ function build_cumulative_capacity_expressions(
 
             cap = AffExpr(0.0)
 
-            # Existing: active if age < lifetime, with degradation
-            if age_at_year < lifetime && rated_power > 0
+            # Existing: active within its lifetime, with degradation
+            if in_lifetime(age_at_year, lifetime) && rated_power > 0
                 deg_factor = (1.0 - degradation_rate) ^ age_at_year
                 add_to_expression!(cap, rated_power * deg_factor)
             elseif rated_power > 0
@@ -3631,7 +3635,7 @@ function build_annual_asset_cost(
         for n in 1:n_buses
             fc = bat.fixed_cost[n] * m_fixed
             (fc > 0 && bat.max_discharge_power[n] > 0) || continue
-            if bat.initial_age[n] + (y_idx - 1) < bat.life_time[n]
+            if in_lifetime(bat.initial_age[n] + (y_idx - 1), bat.life_time[n])
                 charge!((:bat, b, n), fc * bat.max_discharge_power[n])
             else
                 lev = vars.bat_life_extension[y_idx][b][n]
@@ -4409,7 +4413,7 @@ function add_day_operational_constraints!(
             age_at_year = initial_age + (year_idx - 1)
             degradation_rate = gen.degradation_rate[b]
 
-            if age_at_year < lifetime && rated_power > 0
+            if in_lifetime(age_at_year, lifetime) && rated_power > 0
                 deg_factor = (1.0 - degradation_rate) ^ age_at_year
                 add_to_expression!(cap, rated_power * deg_factor)
             elseif rated_power > 0
@@ -6084,7 +6088,7 @@ function extract_master_solution(
             for n in 1:n_buses
                 age_at_year = gen.initial_age[n] + (y_idx - 1)
                 deg_rate = gen.degradation_rate[n]
-                if age_at_year < gen.life_time[n] && gen.rated_power[n] > 0
+                if in_lifetime(age_at_year, gen.life_time[n]) && gen.rated_power[n] > 0
                     cumul_gen[y_idx][g][n] = gen.rated_power[n] * (1.0 - deg_rate) ^ age_at_year
                 elseif gen.rated_power[n] > 0
                     life_ext_var = vars.gen_life_extension[y_idx][g][n]
@@ -6093,7 +6097,8 @@ function extract_master_solution(
                     end
                 end
             end
-            # Share in service: 1 within the lifetime; past it, the share of
+            # Share not retired: 1 within the lifetime (and before the unit
+            # enters service: nothing is retired); past it, the share of
             # the (degraded) capacity the master keeps by life extension
             gen_life[y_idx][g] = zeros(n_buses)
             for n in 1:n_buses
@@ -6117,7 +6122,7 @@ function extract_master_solution(
             cumul_bat_power[y_idx][b] = zeros(n_buses)
             for n in 1:n_buses
                 age_at_year = bat.initial_age[n] + (y_idx - 1)
-                if age_at_year < bat.life_time[n]
+                if in_lifetime(age_at_year, bat.life_time[n])
                     deg = battery_degradation_factor(bat, n, y_idx)
                     if bat.capacity[n] > 0
                         cumul_bat[y_idx][b][n] = bat.capacity[n] * deg
@@ -6137,7 +6142,7 @@ function extract_master_solution(
                     end
                 end
             end
-            # Share in service, as for generators: past the lifetime, the
+            # Share not retired, as for generators: past the lifetime, the
             # share of the degraded power the master keeps
             bat_life[y_idx][b] = zeros(n_buses)
             for n in 1:n_buses
@@ -7025,7 +7030,9 @@ it retires at the end of its `life_time` and pays its decommissioning then;
 discounted on from the last modelled year (`extra_unit_npv`). An
 approximation: the later years' dispatch is not modelled.
 
-`recommend_retirement` when the NPV is below `npv_threshold`;
+`recommend_retirement` when the NPV is below `npv_threshold` (never for a
+unit that enters service later in the horizon: retiring takes a unit out from
+the first year, and its construction is already decided);
 `remaining_lifetime` is the number of years it is in service (modelled and
 extra).
 """
@@ -7061,10 +7068,11 @@ function calculate_unit_npv(
         npv += op.probability * v
     end
     in_service = Float64(count(>(1e-6), caps))
+    unit = kind === :gen ? input.generators[unit_idx] : input.batteries[unit_idx]
     extra_years > 0 && (in_service += extra_unit_npv(result.unit_operation[1], input, kind,
         unit_idx, node, caps[end], extra_years)[2])
     return UnitNPV(unit_type, unit_idx, node, input.system_name, npv, in_service,
-                   npv < npv_threshold)
+                   npv < npv_threshold && unit.initial_age[node] >= 0)
 end
 
 """
@@ -7837,10 +7845,13 @@ function log_solution_summary(
                 # Sum capacity across nodes for this tech
                 active_cap = 0.0
                 retired_cap = 0.0
+                coming_cap = 0.0
                 for n in 1:n_buses
                     if gen.rated_power[n] > 0
                         age = gen.initial_age[n] + (y_idx - 1)
-                        if age < gen.life_time[n]
+                        if age < 0
+                            coming_cap += gen.rated_power[n]
+                        elseif age < gen.life_time[n]
                             deg = (1.0 - gen.degradation_rate[n]) ^ age
                             active_cap += gen.rated_power[n] * deg
                         else
@@ -7852,6 +7863,8 @@ function log_solution_summary(
                     row *= rpad("RETIRED", col_width)
                 elseif retired_cap > 0
                     row *= rpad("PARTIAL", col_width)
+                elseif coming_cap > 0 && active_cap == 0
+                    row *= rpad("NOT BUILT", col_width)
                 else
                     row *= rpad("ACTIVE", col_width)
                 end
@@ -8037,7 +8050,8 @@ function export_solution_to_dict(
     export_dict["bat_tech_power_investment"] = bat_tech_pow_export
     export_dict["bat_tech_capacity_investment"] = bat_tech_cap_export
 
-    # Share in service (1.0 = active or fully life-extended, 0.0 = retired)
+    # Share not retired (1.0 = active, not in service yet or fully
+    # life-extended, 0.0 = retired)
     gen_life_export = Dict{String, Any}()
     for (y_idx, gen_dict) in result.gen_life_extension
         year_str = string(input.years[y_idx])

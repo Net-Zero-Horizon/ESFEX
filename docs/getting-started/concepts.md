@@ -111,7 +111,7 @@ The number of days (`master_problem.representative_days`, default 5) controls th
 
 Retirement is driven by age — no binary retirement decisions are introduced, preserving the LP structure.
 
-- **Existing units**: `age = initial_age + (year - 1)`. The unit runs at full capacity while `age < life_time`.
+- **Existing units**: `age = initial_age + (year - 1)`. The unit runs at full capacity while `age < life_time`. A unit under construction gives the calendar year it enters service in `in_service_year`: it does not exist before, and its age counts from that year.
 - **Life extension**: an existing unit retires when it reaches its `life_time`. With `life_extension: true` on the system or on the unit, the master problem may instead keep any part of its capacity online, as a continuous decision. Each MW kept costs `invest_cost × life_extension_cost_factor` per year (`life_extension_cost_factor` defaults to 0.2). With `invest_cost: 0` the extension is priced at the cost of the unit's candidate technology, and is free only if there is none, so set a realistic `invest_cost` on existing units.
 - **New investments**: `age = year - investment_year`. The capacity is active while `age < lifetime`.
 

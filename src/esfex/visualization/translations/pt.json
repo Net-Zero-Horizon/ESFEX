@@ -5403,6 +5403,11 @@
     "ctg_option_line": "Perda: {element} ({mw} MW de capacidade)",
     "ctg_option_transformer": "Perda: transformador {element} ({mw} MVA)"
   },
+  "in_service_year": {
+    "label": "Ano de entrada em serviço:",
+    "not_given": "Não indicado",
+    "tooltip": "Ano em que a unidade entra em serviço, a 1 de janeiro. Antes não existe; a partir daí a sua idade conta desde esse ano e a Idade inicial não é usada. O seu investimento não é cobrado."
+  },
   "life_extension": {
     "system": "Conforme o sistema",
     "on": "Sim",

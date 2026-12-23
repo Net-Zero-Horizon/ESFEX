@@ -307,7 +307,7 @@ Flows are one variable vector per physical branch, `vars.power_flow_by_line[ℓ]
 
 #### Age-Based Retirement
 
-The master problem retires units by age without binary variables: an existing unit is active while `initial_age + (year_idx - 1) < life_time`, and an investment made in year `y` is active for `life_time` years after it.
+The master problem retires units by age without binary variables: an existing unit is active while its age `initial_age + (year_idx - 1)` is at least 0 (negative until it enters service) and below `life_time`, and an investment made in year `y` is active for `life_time` years after it.
 
 
 ---

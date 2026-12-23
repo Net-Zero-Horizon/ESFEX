@@ -581,10 +581,10 @@ Units are retired based on age exceeding lifetime:
 
 | Unit Type | Age Formula | Active Condition |
 |-----------|-------------|-----------------|
-| Existing | `age = initial_age + (year_idx - 1)` | `age < lifetime` |
+| Existing | `age = initial_age + (year_idx - 1)` | `0 <= age < lifetime` (`in_lifetime`) |
 | Investment | `age = year_idx - investment_year` | `age < lifetime` |
 
-Pure LP formulation: life extension of a unit past its lifetime is a continuous variable (no binaries), created only for the units named in `extendable_generators` / `extendable_batteries` (`may_extend_generator`, `may_extend_battery`); the others retire at their lifetime and are left out of the days of the years that follow (`generator_in_year`, `battery_in_year`).
+Pure LP formulation: life extension of a unit past its lifetime is a continuous variable (no binaries), created only for the units named in `extendable_generators` / `extendable_batteries` (`may_extend_generator`, `may_extend_battery`); the others retire at their lifetime and are left out of the days of the years that follow (`generator_in_year`, `battery_in_year`). A unit that enters service later in the horizon has a negative `initial_age` and is left out the same way until its age is 0.
 
 ### Free Generation Prevention
 

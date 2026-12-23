@@ -74,7 +74,7 @@ The starting values follow the network where it gives one (its discount rate, it
 | 16 | `investment_period`, `scenario` | the first | ESFEX imports one of each |
 | 18 | `carriers` | from the carrier's name and CO2 | Type (renewable or not) and fuel of each carrier's units; Sun, Wind and Water follow their availability profile |
 | 19 | `existing_capacity` | `p_nom_min`, `p_nom`, `p_nom_opt` | What of an extendable element is installed; the rest up to `p_nom_max` is a candidate |
-| 20 | `initial_age` | `build_year`, `zero` | Age at the start; a unit past its lifetime retires unless its life is extended |
+| 20 | `initial_age` | `build_year`, `zero` | Age at the start; a unit past its lifetime retires unless its life is extended. A generator or storage unit with a later `build_year` enters service in that year (`in_service_year`) |
 | 21 | `unlimited_factor` | `1.0` | ESFEX needs a finite investment limit where PyPSA sets none: the system's peak demand (for a variable renewable, what covers the year's demand at its mean availability) times this factor |
 | 22 | `unit_commitment` | `auto`, `on`, `off` | ESFEX applies minimum outputs and committable units only with unit commitment in the dispatch; `auto` turns it on when a unit has either |
 | 23 | `pumped_hydro` | `battery`, `reservoir` | A storage unit without inflow |

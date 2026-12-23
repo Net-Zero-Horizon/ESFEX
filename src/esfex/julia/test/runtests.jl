@@ -973,6 +973,17 @@ import Clarabel
             # with degradation (as before)
             gen, _, _ = run_old(31.0; deg = 0.01)
             @test gen ≈ 0.0 atol = 1e-6
+            # A unit that enters service in 2027 has age -2 in 2025: nothing
+            # of it until then, and new (not "less than new") from that year
+            for year in (2025, 2026)
+                gen, shed, fom = run_old(-2.0; deg = 0.01, year = year)
+                @test gen ≈ 0.0 atol = 1e-6
+                @test shed ≈ 100.0 atol = 1e-6
+                @test fom ≈ 0.0 atol = 1e-12
+            end
+            gen, shed, fom = run_old(-2.0; deg = 0.01, year = 2027)
+            @test gen ≈ 100.0 atol = 1e-6
+            @test fom ≈ run_old(0.0)[3] rtol = 1e-9
             # Batteries alike
             yr = (year = 2025, base_year = 2025)
             bat(age) = BatteryConfig("Li1", [40.0], [20.0], [20.0], [0.95], [0.95],
@@ -981,6 +992,9 @@ import Clarabel
                                      [0.0], false, "AC", [0.0], [0.0], [0.0])
             @test ESFEX.battery_power_limits(bat(9.0), 1, yr) == (40.0, 20.0, 20.0)
             @test ESFEX.battery_power_limits(bat(10.0), 1, yr) == (0.0, 0.0, 0.0)
+            @test ESFEX.battery_power_limits(bat(-1.0), 1, yr) == (0.0, 0.0, 0.0)
+            @test ESFEX.battery_power_limits(bat(-1.0), 1, (year = 2026, base_year = 2025)) ==
+                  (40.0, 20.0, 20.0)
         end
 
         @testset "charge and discharge share the converter" begin
@@ -9733,6 +9747,66 @@ import Clarabel
             me, _ = master1(ext)
             @test length(mvals(me, "op_y2_d1_res_level")) == H24 + 1
             @test sum(mvals(me, "op_y2_d1_gen[2,")) ≈ 20.0 * H24 rtol = 1e-6
+
+            # The same plant under construction, in service from year 2 (age
+            # -1 in year 1): year 1 has nothing of it, extendable or not,
+            # and nothing is retired
+            for extendable in (false, true)
+                late = two_years(res_plant(-1.0); extendable_generators = [false, extendable])
+                @test !ESFEX.generator_in_year(late, 2, 1, 1) &&
+                      ESFEX.generator_in_year(late, 2, 1, 2)
+                ml, vl = master1(late)
+                @test isempty(mvals(ml, "op_y1_d1_gen[2,")) && isempty(mvals(ml, "op_y1_d1_res_"))
+                @test sum(mvals(ml, "op_y1_d1_gen[1,")) ≈ 60.0 * H24 rtol = 1e-6
+                @test sum(mvals(ml, "op_y2_d1_gen[2,")) ≈ 20.0 * H24 rtol = 1e-6
+                @test isempty(mvals(ml, "gen_life_ext"))
+                rl = ESFEX.extract_master_solution(ml, vl, late)
+                @test rl.cumulative_gen_capacity[1][2][1] == 0.0
+                @test rl.cumulative_gen_capacity[2][2][1] ≈ 50.0 rtol = 1e-9
+                @test rl.gen_life_extension[1][2][1] == 1.0
+            end
+        end
+
+        @testset "a unit under construction counts from its year" begin
+            # 60 MW of demand, 45 MW of coal and a 40 MW gas unit with a
+            # 20 MW / 40 MWh battery that enter service in year 2. Year 1:
+            # neither serves, counts as firm capacity nor pays fixed O&M.
+            fc = 1.0e-3
+            coal = ESFEX.with_fields(fo_coal(); rated_power = [45.0])
+            late(age) = ESFEX.with_fields(fo_gas(fc; initial_age = [age], life_time = [30.0]);
+                                          degradation_rate = [0.02])
+            batt(age) = ESFEX.with_fields(mkbat(fixed = 2.0e-3); life_time = [15.0],
+                                          initial_age = [age])
+            inp(age) = MasterProblemInput(;
+                years = [2025, 2026], network = net1, generators = [coal, late(age)],
+                batteries = [batt(age)], base_demand = fill(60.0, 2 * H24, 1),
+                hours_per_year = [H24, H24], target_re_penetration = 0.0,
+                initial_re_penetration = 0.0, representative_days_per_year = 1,
+                min_day_separation = 1, loss_of_load_penalty = 0.01,
+                reserve_static_default_ratio = 0.0, reserve_margin = 1.0,
+                verbose = false)
+            i = inp(-1.0)
+            m, v = master1(i)
+            @test isempty(mvals(m, "op_y1_d1_gen[2,")) && isempty(mvals(m, "op_y1_d1_bat_"))
+            # Year 1: the coal at its 45 MW, the rest unserved; year 2: the
+            # gas gives the rest (and what the battery loses)
+            @test sum(mvals(m, "op_y1_d1_gen[1,")) ≈ 45.0 * H24 rtol = 1e-6
+            @test sum(mvals(m, "op_y2_d1_gen[1,")) + sum(mvals(m, "op_y2_d1_gen[2,")) >=
+                  60.0 * H24 - 1e-6
+            r = ESFEX.extract_master_solution(m, v, i)
+            @test r.cumulative_gen_capacity[1][2] == [0.0]
+            @test r.cumulative_gen_capacity[2][2] ≈ [fo_gas(fc).rated_power[1]] rtol = 1e-9
+            caps = ESFEX.build_cumulative_capacity_expressions(v, i, 1)
+            @test caps["bat_power"][1][1] == 0 && caps["bat_capacity"][1][1] == 0
+            # Fixed O&M: none in year 1, the whole rating in year 2
+            @test constant(ESFEX.build_annual_asset_cost(v, i, 1)) ≈ 0.0 atol = 1e-12
+            @test constant(ESFEX.build_annual_asset_cost(v, i, 2)) ≈
+                  fc * fo_gas(fc).rated_power[1] + 2.0e-3 * batt(0.0).max_discharge_power[1] rtol = 1e-9
+            # Its construction is decided: it is never retired by its NPV
+            m2, v2 = master1(i)
+            sol = ESFEX.extract_master_solution(m2, v2, i; unit_operation = true)
+            @test !any(u.recommend_retirement for u in unit_npvs(sol, i; npv_threshold = 1.0e12)
+                       if (u.unit_type, u.unit_idx) != ("generator", 1))
         end
 
         @testset "gen_fixed_cost scales generator, technology and battery fixed O&M" begin

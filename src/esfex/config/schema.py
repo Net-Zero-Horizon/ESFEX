@@ -694,6 +694,31 @@ def is_committed_unit(unit_type, fuel, reservoir_capacity=None) -> bool:
     return any(not is_variable_renewable(unit_type, fuel, r) for r in res)
 
 
+def unit_ages(unit, start_year: int) -> list[int]:
+    """Age (years) of an existing generator or battery at each node in
+    *start_year*, the first year of a run: ``start_year - in_service_year``
+    where the unit gives the year, negative before it enters service; its
+    ``initial_age`` elsewhere."""
+    ages = [int(a) for a in unit.initial_age]
+    years = list(unit.in_service_year or [])
+    if not any(years):
+        return ages
+    n = max(len(ages), len(years), len(unit.rated_power))
+    ages += ages[-1:] * (n - len(ages))
+    years += years[-1:] * (n - len(years))
+    return [int(start_year) - int(y) if y else a for a, y in zip(ages, years)]
+
+
+def _check_in_service_year(unit):
+    """Validator shared by generators and batteries."""
+    if any(y < 0 for y in unit.in_service_year):
+        raise ValueError("in_service_year must be a calendar year, or 0 where it is not given")
+    if any(a < 0 for a in unit.initial_age) and not any(unit.in_service_year):
+        raise ValueError("initial_age cannot be negative; for a unit that enters service "
+                         "after the start, give its year in in_service_year")
+    return unit
+
+
 class GeneratorConfig(BaseModel):
     """Generator unit configuration."""
 
@@ -727,9 +752,16 @@ class GeneratorConfig(BaseModel):
             raise ValueError("num_units must be at least 1 at every node")
         return v
 
+    _in_service = model_validator(mode="after")(_check_in_service_year)
+
     # Per-node arrays (length = num_nodes)
     life_time: list[int] = Field(description="Lifetime per node (years)")
-    initial_age: list[int] = Field(description="Initial age per node (years)")
+    initial_age: list[int] = Field(description="Age in the first year per node (years)")
+    in_service_year: list[int] = Field(
+        default_factory=list,
+        description="Calendar year the unit enters (or entered) service per node, on 1 January; "
+        "0 or not given = initial_age holds. Before that year the unit does not exist; from it, "
+        "its age counts from the year and initial_age is not read. Its investment is not charged")
     degradation_rate: list[float] = Field(description="Degradation rate per node (fraction per year, 0.005 = 0.5 %/yr)")
     decommissioning_cost: list[float] = Field(description="Decommissioning cost per node ($/MW)")
     rated_power: list[float] = Field(description="Installed capacity per node (MW)")
@@ -854,9 +886,17 @@ class BatteryConfig(BaseModel):
     min_duration_hours: Optional[int] = None
     max_duration_hours: Optional[int] = None
 
+    _in_service = model_validator(mode="after")(_check_in_service_year)
+
     # Per-node arrays
     life_time: list[int]
-    initial_age: list[int]
+    initial_age: list[int] = Field(description="Age in the first year per node (years)")
+    in_service_year: list[int] = Field(
+        default_factory=list,
+        description="Calendar year the battery enters (or entered) service per node, on 1 "
+        "January; 0 or not given = initial_age holds. Before that year the battery does not "
+        "exist; from it, its age counts from the year and initial_age is not read. Its "
+        "investment is not charged")
     degradation_rate: list[float]
     decommissioning_cost: list[float]
     rated_power: list[float] = Field(description="Power rating per node (MW)")

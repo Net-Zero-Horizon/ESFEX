@@ -473,8 +473,9 @@ def existing_power_in_service(unit: dict, power_key: str, num_nodes: int,
                               year_offset: int, degrade: bool = True) -> list[float]:
     """Per-node MW in service of an existing unit in the dispatch's year, as
     the dispatch charges its fixed O&M (``fixed_om_annual_cost`` in
-    power_system.jl): ``unit[power_key]``, nothing at a node past its
-    ``life_time`` (age = ``initial_age`` + *year_offset*) and, with
+    power_system.jl): ``unit[power_key]``, nothing at a node where the unit
+    has not entered service or is past its ``life_time`` (age =
+    ``initial_age`` + *year_offset*, negative before it enters) and, with
     *degrade* (generators), shrunk by ``(1 - degradation_rate)^age``.
 
     *unit* is the dispatch's config of the unit: after a master run it holds
@@ -488,7 +489,7 @@ def existing_power_in_service(unit: dict, power_key: str, num_nodes: int,
     out = []
     for p, a0, lt, d in zip(power, age0, life, deg):
         p, age = float(p), float(a0) + year_offset
-        if p > 0 and float(lt) - age <= 0:
+        if p > 0 and not 0 <= age < float(lt):
             p = 0.0
         elif p > 0 and degrade and float(d) > 0:
             p *= (1.0 - float(d)) ** age
@@ -1711,7 +1712,8 @@ class Orchestrator:
                         if field_name == "num_units":
                             # At least one unit everywhere (no capacity there)
                             d[alias if alias in d else field_name] = _pad_int(val, si, 1)
-                        elif field_name in ("life_time", "initial_age", "min_up", "min_down"):
+                        elif field_name in ("life_time", "initial_age", "in_service_year",
+                                            "min_up", "min_down"):
                             d[alias if alias in d else field_name] = _pad_int(val, si)
                         else:
                             d[alias if alias in d else field_name] = _pad(val, si)
@@ -1741,7 +1743,8 @@ class Orchestrator:
                     alias = field_info.alias or field_name
                     val = d.get(alias, d.get(field_name))
                     if isinstance(val, list) and len(val) in (1, node_counts[si]):
-                        if field_name in ("life_time", "initial_age", "min_up", "min_down"):
+                        if field_name in ("life_time", "initial_age", "in_service_year",
+                                          "min_up", "min_down"):
                             d[alias if alias in d else field_name] = _pad_int(val, si)
                         else:
                             d[alias if alias in d else field_name] = _pad(val, si)
@@ -2725,6 +2728,7 @@ class Orchestrator:
             end_year = years_range[-1] + 1
         run_years = [y for y in years_range if ops_only is None or y in ops_only]
 
+        self._set_unit_ages(start_year, years_range)
         logger.info(f"Starting simulation: {run_years[0]} to {run_years[-1] + 1}")
         self._log_model_clock()
         self._log_re_shortfall_price()
@@ -3412,6 +3416,45 @@ class Orchestrator:
                 f"penalties.fre_penetration_loss is {price:g}: a MWh missing from the RE "
                 f"target costs the default, {DEFAULT_RE_SHORTFALL_PRICE:g} $/MWh, in the "
                 "master and in the dispatch")
+
+    def _set_unit_ages(self, start_year: int, years_range: list[int]) -> None:
+        """Turn each existing unit's ``in_service_year`` into its age in the
+        run's first year (:func:`unit_ages`), negative for a unit that enters
+        service later: the master, the dispatch and the reports read only the
+        age. Logs the units that enter within the horizon or after it."""
+        from esfex.config.schema import unit_ages
+
+        for sysc in [*self.config.systems.values(), self.master_system, self.primary_system]:
+            for unit in [*sysc.generators.values(), *sysc.batteries.values()]:
+                unit.initial_age = unit_ages(unit, start_year)
+
+        sysc = self.primary_system
+        entering: dict[int, float] = {}
+        n_units = 0
+        for units, power_key in ((sysc.generators, "rated_power"),
+                                 (sysc.batteries, "MaxDischargePower")):
+            for unit in units.values():
+                power = _per_node_list(getattr(unit, power_key) or [], sysc.num_nodes)
+                ages = _per_node_list(unit.initial_age, sysc.num_nodes, 0)
+                coming = [(start_year - int(a), float(p))
+                          for a, p in zip(ages, power) if a < 0 and p > 0]
+                n_units += bool(coming)
+                for year, mw in coming:
+                    entering[year] = entering.get(year, 0.0) + mw
+        if not entering:
+            return
+        if (self.config.simulation_mode == "development"
+                and getattr(self.config.master_problem, "solver_method", None) == "benders"):
+            raise ValueError(
+                "in_service_year: the Benders master does not model units that enter service "
+                "after the first year; use master_problem.solver_method: monolithic")
+        within = {y: mw for y, mw in sorted(entering.items()) if y <= years_range[-1]}
+        later = sum(mw for y, mw in entering.items() if y > years_range[-1])
+        text = ", ".join(f"{mw:,.0f} MW in {y}" for y, mw in within.items())
+        if later:
+            text += (", " if text else "") + f"{later:,.0f} MW after the horizon"
+        logger.info(f"Units under construction: {n_units} existing unit(s) enter service "
+                    f"later than {start_year}: {text}")
 
     def _resolve_start_date(self, start_year: Optional[int] = None) -> datetime:
         """Timestamp of hour 0: ``date_start``, moved to ``start_year`` if given."""
@@ -4105,10 +4148,14 @@ class Orchestrator:
         return re_available
 
     def _existing_renewables(self, num_nodes: int):
-        """``(key, rated_per_node)`` of the configured renewable generators."""
+        """``(key, rated_per_node)`` of the configured renewable generators,
+        without the ones that enter service after the first year."""
+        def rated(gen, n):
+            age = gen.initial_age[n] if n < len(gen.initial_age) else 0
+            return gen.rated_power[n] if n < len(gen.rated_power) and age >= 0 else 0.0
+
         return [
-            (key, [gen.rated_power[n] if n < len(gen.rated_power) else 0.0
-                   for n in range(num_nodes)])
+            (key, [rated(gen, n) for n in range(num_nodes)])
             for key, gen in self.primary_system.generators.items()
             if gen.type == "Renewable"
         ]

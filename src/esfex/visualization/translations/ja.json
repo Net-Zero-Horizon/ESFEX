@@ -5403,6 +5403,11 @@
     "ctg_option_line": "脱落: {element} (容量 {mw} MW)",
     "ctg_option_transformer": "脱落: 変圧器 {element} ({mw} MVA)"
   },
+  "in_service_year": {
+    "label": "運転開始年:",
+    "not_given": "指定なし",
+    "tooltip": "ユニットが運転を開始する暦年 (1月1日)。それ以前は存在せず、以後の経年はこの年から数え、初期経年は使いません。投資費用は計上しません。"
+  },
   "life_extension": {
     "system": "システムに従う",
     "on": "はい",

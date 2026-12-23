@@ -119,6 +119,10 @@ class BatteryForm(QWidget):
         fl_life.addRow(tr("battery_form.life_time"), self._life_time)
         self._initial_age = self._int_spin(0, 100)
         fl_life.addRow(tr("battery_form.initial_age"), self._initial_age)
+        self._in_service_year = self._int_spin(0, 2200)
+        self._in_service_year.setSpecialValueText(tr("in_service_year.not_given"))
+        self._in_service_year.setToolTip(tr("in_service_year.tooltip"))
+        fl_life.addRow(tr("in_service_year.label"), self._in_service_year)
         self._life_extension = life_extension_combo(tr("battery_form.life_extension_tooltip"))
         self._life_extension.currentIndexChanged.connect(self._on_changed)
         fl_life.addRow(tr("battery_form.life_extension"), self._life_extension)
@@ -317,6 +321,7 @@ class BatteryForm(QWidget):
 
         self._life_time.setValue(inst.life_time)
         self._initial_age.setValue(inst.initial_age)
+        self._in_service_year.setValue(inst.in_service_year)
         load_life_extension(self._life_extension, [inst])
         self._degradation_rate.setValue(inst.degradation_rate)
         self._risk_coefficient.setValue(getattr(inst, "risk_coefficient", 1.0))
@@ -397,6 +402,7 @@ class BatteryForm(QWidget):
             ("max_DoD", self._max_DoD),
             ("life_time", self._life_time),
             ("initial_age", self._initial_age),
+            ("in_service_year", self._in_service_year),
             ("degradation_rate", self._degradation_rate),
             ("risk_coefficient", self._risk_coefficient),
             ("ramp_up", self._ramp_up),

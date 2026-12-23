@@ -768,6 +768,7 @@ def apply_assignments(
                     min_power=_prop_float(p, "min_power"),
                     life_time=_prop_int(p, "life_time", "lifetime", default=25),
                     initial_age=_prop_int(p, "initial_age", "age"),
+                    in_service_year=_prop_int(p, "in_service_year"),
                     fuel_cost=_prop_float(p, "fuel_cost"),
                     fixed_cost=_prop_float(p, "fixed_cost"),
                     maintenance_cost=_prop_float(p, "maintenance_cost"),
@@ -808,6 +809,7 @@ def apply_assignments(
                                                      default=0.9),
                     life_time=_prop_int(p, "life_time", "lifetime", default=20),
                     initial_age=_prop_int(p, "initial_age", "age"),
+                    in_service_year=_prop_int(p, "in_service_year"),
                     latitude=lat,
                     longitude=lng,
                 )

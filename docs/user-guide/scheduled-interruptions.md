@@ -54,6 +54,10 @@ systems:
         label: "Leaves on 2 August"
 ```
 
+### A unit that enters service later
+
+A plant under construction gives the year it enters service in `in_service_year` ([Units under construction](configuration.md#units-under-construction)), not a window from the start: with a window the unit is in service from the first year, pays its fixed O&M and grows old before it exists. When it enters during a year, cover that year up to the day with a window of availability 0.
+
 ---
 
 ## From the Studio

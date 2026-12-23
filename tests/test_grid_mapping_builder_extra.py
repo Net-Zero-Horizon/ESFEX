@@ -14,6 +14,7 @@ GuiModel mutation methods the builder calls so no live QApplication is needed.
 
 from __future__ import annotations
 
+import datetime
 import sys
 from types import ModuleType
 
@@ -513,6 +514,16 @@ class TestCreateGenerator:
         gmb._create_generator(state, gen, 5.0, result, {}, None)
         inst = next(iter(state.generators.values()))
         assert inst.initial_age > 0
+
+    def test_a_plant_to_be_commissioned_enters_service_in_its_year(self):
+        state = _make_state()
+        result = ParseResult()
+        gen = _feat("generator", name="G1", capacity_mw=10.0, fuel="coal",
+                    commissioning_year=datetime.date.today().year + 3)
+        gmb._create_generator(state, gen, 5.0, result, {}, None)
+        inst = next(iter(state.generators.values()))
+        assert inst.initial_age == 0
+        assert inst.in_service_year == datetime.date.today().year + 3
 
     def test_no_commissioning_year_zero_age(self):
         state = _make_state()
