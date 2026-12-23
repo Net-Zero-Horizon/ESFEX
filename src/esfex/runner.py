@@ -1236,6 +1236,7 @@ def battery_technology_unit_fields(bat_tech, rep) -> dict:
         "ramp_down": rep(bat_tech.ramp_down, 0.0),
         "fixed_cost": rep(bat_tech.fixed_cost, 0.0),
         "reservable": bat_tech.reservable,
+        "inter_period_linking": bat_tech.inter_period_linking,
         "availability_file": bat_tech.availability_file,
         "spillage": bat_tech.spillage,
         "current_type": bat_tech.current_type,

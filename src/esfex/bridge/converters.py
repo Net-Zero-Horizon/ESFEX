@@ -1685,6 +1685,7 @@ def convert_battery_config(
         py_to_julia_vector(fixed_cost),
         bool(bat.reservable),
         py_to_julia_profile(_storage_availability_matrix(availability, num_nodes, bus_to_node)),
+        bool(bat.inter_period_linking),
     )
 
 
@@ -1894,6 +1895,7 @@ def convert_battery_technology_config(
         py_to_julia_vector(fixed_cost),
         bool(bat_tech.reservable),
         py_to_julia_profile(_storage_availability_matrix(availability, num_nodes, bus_to_node)),
+        bool(bat_tech.inter_period_linking),
     )
 
 

@@ -2005,6 +2005,7 @@ class PowerSystemAdapter:
                 type="Storage",
                 fuel="None",
                 reservable=vdata.get("reservable", True),
+                inter_period_linking=vdata.get("inter_period_linking", True),
                 spillage=vdata.get("spillage", True),
                 capacity=cap,
                 MaxChargePower=charge_pow,

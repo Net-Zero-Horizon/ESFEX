@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from typing import Any, Sequence
 
-from PySide6.QtWidgets import QComboBox, QDoubleSpinBox, QLineEdit, QSpinBox
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QCheckBox, QComboBox, QDoubleSpinBox, QLineEdit, QSpinBox
 
 from esfex.visualization.i18n import tr
 
@@ -99,6 +100,26 @@ def store_life_extension(combo: QComboBox, instances: Sequence) -> None:
     value = LIFE_EXTENSION_VALUES[combo.currentData()]
     for inst in instances:
         inst.life_extension = value
+
+
+# ── Check boxes ───────────────────────────────────────────────────
+
+
+def load_flag(box: QCheckBox, instances: Sequence, attr: str) -> None:
+    """Show the instances' common flag, or the partial state if they differ."""
+    flags = {bool(getattr(inst, attr)) for inst in instances}
+    box.setTristate(len(flags) > 1)
+    box.setCheckState(Qt.PartiallyChecked if len(flags) > 1
+                      else Qt.Checked if flags.pop() else Qt.Unchecked)
+
+
+def store_flag(box: QCheckBox, instances: Sequence, attr: str) -> None:
+    """Write the flag to the instances unless the box shows mixed values."""
+    if box.checkState() == Qt.PartiallyChecked:
+        return
+    box.setTristate(False)
+    for inst in instances:
+        setattr(inst, attr, box.isChecked())
 
 
 # ── Widget setters ────────────────────────────────────────────────

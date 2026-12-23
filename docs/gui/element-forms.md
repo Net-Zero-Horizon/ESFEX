@@ -92,7 +92,7 @@ The **Reservoir** section appears for a generator whose fuel is `Water`, and for
 | Cascade Travel Delay | h | Water travel time before the release reaches the downstream reservoir (0 to 168) |
 
 !!! tip "Seasonal hydro"
-    Enable **Inter-Period Storage Linking** in [Global Settings](global-settings.md) to let reservoirs carry water across representative periods — water banked in a wet season is then available in a later dry one, instead of the level being cyclic within each period. The same toggle drives seasonal carry-over for batteries.
+    Enable **Inter-Period Storage Linking** in [Global Settings](global-settings.md) to let reservoirs carry water across representative periods — water banked in a wet season is then available in a later dry one, instead of the level being cyclic within each period. The same toggle drives seasonal carry-over for batteries, except those with **Link across periods** off.
 
 ### Battery
 
@@ -118,6 +118,7 @@ All forms of energy storage: lithium-ion, flow batteries, pumped hydro, compress
 | | Risk Coefficient | 0-1 | Geographic risk derating factor. 1.0 = no derating. |
 | **Operating Parameters** | Ramp Up / Ramp Down | pu/h | How fast charge or discharge power may rise / fall, as a fraction of Max Charge / Max Discharge per hour. 0 = no limit. |
 | | Provides reserves | checkbox | Its headroom (unused discharge power plus the charging it can stop) counts towards the static and dynamic reserve. |
+| | Link across periods | checkbox | With [Inter-Period Storage Linking](global-settings.md), carry this battery's level through every day of the year in the master. Off: each TSAM period closes on itself, which makes the master smaller and faster. |
 | | Inertia H | s | Inertia constant. |
 | **Costs** | Fixed | $/MW·yr | Fixed O&M per MW of Max Discharge per year, charged while the battery is in service whether or not it is used. |
 | | Maintenance | $/MWh | Variable O&M cost. |
@@ -439,6 +440,7 @@ Technology catalogue entries (Element Tree: right-click **Technologies > Add Tec
 | **Basic Operations** | Lifetime | Expected life (years) |
 | | Degradation Rate | Annual degradation (fraction) |
 | | Efficiency at Rated / Efficiency at Min | Conversion efficiencies |
+| | Link across periods | Only for an entry of the system's `battery_technologies` (same key, or same name): whether the level of the batteries it builds links the TSAM periods in the master |
 | | Delete Technology | Deletes the entry after a confirmation |
 
 Investment costs and limits are not stored on the technology; they are set in the Investment Portfolio.

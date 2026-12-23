@@ -905,7 +905,7 @@ The runner logs the weighted mean of each profile on the periods over its annual
 
 #### 8.5.3 Seasonal Storage (Inter-Period Linking)
 
-Each period's cost, energy balance, CO2, RE target and curtailment count \(w_p\) times in the year; its storage must count as often. The master uses the superposition of inter- and intra-period states of Kotzur et al. [**[85]**](../reference/bibliography.md#ref85) for every existing battery (at a bus where it has energy in service that year), every battery technology (at a [site](#candidate-sites) where it can have energy in service that year) and every reservoir, per year (and per scenario of a stochastic master):
+Each period's cost, energy balance, CO2, RE target and curtailment count \(w_p\) times in the year; its storage must count as often. The master uses the superposition of inter- and intra-period states of Kotzur et al. [**[85]**](../reference/bibliography.md#ref85) for every existing battery (at a bus where it has energy in service that year), every battery technology (at a [site](#candidate-sites) where it can have energy in service that year) and every reservoir, per year (and per scenario of a stochastic master). A battery or battery technology with `inter_period_linking: false` is left out: each of its periods is cyclic on its own (BAT-M).
 
 **Intra-period state.** Period \(p\) keeps its own trajectory \(E^{(p)}_{t}\), \(t = 1 \ldots H+1\) (BAT-2, or the reservoir balance HYD-1), from a free start level \(s_p \ge 0\) (`soc_start_*`, `reslvl_start_*`; for a battery technology its own first level, `bat_tech_soc_*[…,0]`) to
 
@@ -945,7 +945,7 @@ Size per linked storage and year: \(D\) inter-day variables and \(3D\) rows (\(D
 
 Earlier versions chained the \(K\) periods once each, in chronological order, between \(K+1\) boundary levels, while their costs and energy balances counted \(w_p\) times. A period that discharged on the chain counted that discharge \(w_p\) times in the energy balance, and the one that recharged it counted it its own \(w\) times: \(\sum_p w_p \Delta_p \ne 0\), energy from nowhere. In the Cuba 2049 master (12 periods + 3 critical days) the weighted change of stored energy was −1.28 TWh/yr, and an existing battery's weighted net discharge +170 GWh/yr, making the master's renewable share several points higher than the dispatch's.
 
-When `tsam_inter_period_linking = false`, each period is cyclic on its own (BAT-M), and only the weighted cost scaling is active.
+When `tsam_inter_period_linking = false`, each period of every storage is cyclic on its own (BAT-M), and only the weighted cost scaling is active.
 
 ---
 

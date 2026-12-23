@@ -245,6 +245,7 @@ class BatteryConfig(BaseModel):
     fuel: str = "None"
     technology: Optional[str] = None       # battery technology pricing life extension
     reservable: bool = True
+    inter_period_linking: bool = True      # its level links the master's TSAM periods
     life_extension: Optional[bool] = None  # past life_time; None = the system's life_extension
     spillage: bool = True
     min_duration_hours: Optional[int] = None
@@ -322,6 +323,7 @@ class BatteryTechnologyConfig(BaseModel):
     ramp_down: list[float] = [0.0]
     fixed_cost: list[float] = [0.0]        # $/MW built per year
     reservable: bool = True
+    inter_period_linking: bool = True
     availability_file: Optional[str] = None   # alias "Availability"
     ...
 ```

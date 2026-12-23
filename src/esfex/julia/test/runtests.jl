@@ -9158,6 +9158,26 @@ import Clarabel
             @test ESFEX.constraint_family("bt_soc_inter_y1_bt1_n1_max_d0",
                 ESFEX.CONSTRAINT_FAMILY_INDEX).id == "storage_inter_day"
 
+            # `inter_period_linking = false`: that battery or technology closes
+            # each period on itself, whatever the others do
+            off(b) = ESFEX.with_fields(b; inter_period_linking = false)
+            @test old.inter_period_linking && li(1).inter_period_linking
+            om, ov = master1(linp([off(old)], BatteryTechnologyConfig[]))
+            @test objective_value(om) ≈ ucost rtol = 1e-6
+            @test isempty(ov.inter_period_soc) && isempty(mvals(om, "soc_inter"))
+            om, ov = master1(linp(BatteryConfig[], [off(li(1))]))
+            @test objective_value(om) ≈ ucost rtol = 1e-6
+            @test isempty(ov.inter_period_bat_tech_soc) && isempty(mvals(om, "bt_soc_inter"))
+            half(b) = ESFEX.with_fields(b; capacity = [300.0], max_charge_power = [10.0],
+                                        max_discharge_power = [10.0])
+            rows(m, pfx) = count(c -> startswith(name(c), pfx),
+                all_constraints(m; include_variable_in_set_constraints = false))
+            bm, bv = master1(linp([half(old), off(half(old))], [li(1), off(li(1))]))
+            @test keys(bv.inter_period_soc[1]) == Set((1, 1, d) for d in 0:(Dy - 1))
+            @test keys(bv.inter_period_bat_tech_soc[1]) == Set((1, 1, d) for d in 0:(Dy - 1))
+            @test rows(bm, "bat_soc_cyclic_") == rows(bm, "bat_soc_link_") > 0
+            @test rows(bm, "bt_soc_cyc_") == rows(bm, "bt_soc_link_") > 0
+
             # A scenario of the stochastic master links its own periods
             sm, sv = master1(linp(BatteryConfig[], [li(1)]); mult = ScenarioMultipliers())
             @test objective_value(sm) ≈ cost rtol = 1e-6

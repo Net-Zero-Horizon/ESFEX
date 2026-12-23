@@ -5628,9 +5628,10 @@ storage. Replaces add_representative_days_validation! when use_tsam=true.
 
 Each period's costs, energy balance, CO2, RE target and curtailment count
 × its weight (the days it stands for). With `tsam_inter_period_linking`,
-batteries, the battery technologies the master may build and reservoirs
-carry energy across the year by the superposition of Kotzur et al. (2018,
-Applied Energy 213:123-135): each period keeps its own storage trajectory
+reservoirs and the batteries and battery technologies with
+`inter_period_linking` (the others close each period on themselves) carry
+energy across the year by the superposition of Kotzur et al. (2018, Applied
+Energy 213:123-135): each period keeps its own storage trajectory
 from a free start level (the intra-period state: its change Δ and its
 highest and lowest level relative to the start), and an
 inter-day state runs through every day of the year on the period of that
@@ -5685,20 +5686,23 @@ function add_tsam_periods_validation!(
         # Batteries with energy in service this year (the capacity the
         # period's SOC bounds use) at the buses the day model has them;
         # battery technologies at the sites that can hold energy this year;
-        # reservoirs at the buses of their generator
+        # reservoirs at the buses of their generator. A battery or technology
+        # without `inter_period_linking` closes each period on itself
         day_period = Int[]
         bat_caps = Dict{Tuple{Int,Int}, AffExpr}()
         bt_caps = Dict{Tuple{Int,Int}, AffExpr}()
         res_keys = Tuple{Int,Int}[]
         if input.tsam_inter_period_linking
             for b in 1:n_bat, n in 1:n_buses
-                battery_in_year(input, b, n, y_idx) || continue
+                input.batteries[b].inter_period_linking &&
+                    battery_in_year(input, b, n, y_idx) || continue
                 cap = battery_energy_in_service(vars, input.batteries[b], b, n, y_idx)
                 iszero(cap) || (bat_caps[(b, n)] = cap)
             end
             for (bt, btech) in enumerate(input.battery_technologies),
                     (s, site) in enumerate(vars.bat_tech_sites[bt])
-                site_value(site, btech.charge_efficiency) > 0 &&
+                btech.inter_period_linking &&
+                    site_value(site, btech.charge_efficiency) > 0 &&
                     site_value(site, btech.discharge_efficiency) > 0 || continue
                 cap = bat_tech_site_energy(vars, input, bt, s, y_idx)
                 iszero(cap) || (bt_caps[(bt, s)] = cap)

@@ -131,6 +131,20 @@ With `use_tsam: true`, the default selection is replaced by time-series clusteri
 
 Weighted by the cluster sizes, the periods rarely hold exactly the year's sun and wind (Cuba, 12 periods: 8 % more PV and 13 % less wind than the year). Once the periods are fixed (with the critical days and their weights), every master rescales each renewable availability profile on the periods so that their weighted energy equals the year's, for every planning year: each period keeps its shape, values are capped at full availability, and the energy a capped hour cannot take goes to the other hours of the periods (the rescaling of the `tsam` library). The critical days are kept as they are (raising their sun and wind would remove the shortage they stand for); the other periods carry the correction, so the year still matches. Only the master's copy of the periods changes; the dispatch reads the original profiles. The demand is not rescaled: it is the main clustering feature and its periods stay close to the year (Cuba: within 1 %). The log lists the weighted mean of each profile on the periods over its annual mean before the rescaling ("TSAM periods (before rescaling the renewable profiles) mean / annual mean: …") and after it ("TSAM periods with the renewable profiles rescaled to the year's energy, mean / annual mean: …"), 1.000 unless the cap stopped a profile, which a separate line names. If a series is still off by more than 10 % (the demand, or a profile held back by the cap), a warning advises more TSAM periods (`tsam_num_periods`). With `tsam_inter_period_linking: true`, existing batteries and reservoirs carry energy across the year (seasonal storage), as in Kotzur et al. (2018): each period keeps its own charge and discharge pattern from a free start level, and an inter-day level, one per day of the year, moves by the change of the period that day belongs to and stays within the storage's range on every day. Each period thus counts in the storage as many times as in the costs and energy balance (its weight): over the year a battery discharges no more than its charge less its losses, and a reservoir releases no more than its inflow. A battery kept past its `life_time` by life extension carries its life-extended energy. Candidate battery technologies stay cyclic within each period. Earlier versions linked each period once, in calendar order, while its energy counted for all the days it stands for, which let the master draw energy from nowhere and overstate the renewable share it could reach. The model grows by about 3 × 365 rows and 365 columns per battery bus and reservoir per year.
 
+With `tsam_inter_period_linking: true` (the default), the levels of the batteries, existing and candidate, and of the reservoirs run through every day of the year, so storage filled on some days can be used weeks later. For each battery or battery technology, at each node (or zone) and in each year, that adds 365 variables and 1,095 rows, plus the variables and rows of each period. On synthetic systems of 4 to 8 nodes with three battery technologies (1–8 h, 8–48 h and 24–500 h), linking the three made the master take 4 to 5 times longer to solve with HiGHS than linking none; linking only the 24–500 h one, about twice as long.
+
+`inter_period_linking: false` on a battery or battery technology closes each of its periods on itself (it ends at the level it starts with, which the model chooses), as with `tsam_inter_period_linking: false`, while the others stay linked:
+
+```yaml
+    battery_technologies:
+      li_ion:
+        name: Li-ion
+        inter_period_linking: false    # 1-8 h: shifts energy within the day
+        # ...
+```
+
+Turn it off, when the master is too slow, for batteries of a few hours, which hold too little energy to carry it between days. In those synthetic systems the plan was the same with only the 24–500 h technology linked as with the three (energy built within 0.1 %, cost within 0.02 %). Keep it on for storage meant to hold energy for days or weeks: without it, the master did not build the 24–500 h technology at all.
+
 
 ### Time Resolution
 
@@ -436,7 +450,7 @@ temporal:
 | `use_tsam` | false | Cluster days instead of the default selection |
 | `tsam_num_periods` | 10 | Number of clustered representative days per year (2 to 365) |
 | `tsam_method` | `kmedoids` | `kmedoids` or `kmeans` |
-| `tsam_inter_period_linking` | true | Seasonal storage: the levels of batteries (existing and candidate) and reservoirs carried through every day of the year across the clustered days (Kotzur et al. 2018) |
+| `tsam_inter_period_linking` | true | Seasonal storage: the levels of batteries (existing and candidate) and reservoirs carried through every day of the year across the clustered days (Kotzur et al. 2018); `inter_period_linking: false` leaves a battery or battery technology out |
 | `use_uc_in_dispatch` | false | Run the operational windows of a development run as unit commitment (binary on/off, start-up costs, minimum up/down times) instead of economic dispatch. Slower, more realistic operating cost. The master then models start-ups too, as a linear relaxation |
 | `stochastic` | false | Scenario-weighted objective (see [Stochastic Mode](#stochastic-mode)) |
 | `benders_max_iterations` | 50 | Benders only |
