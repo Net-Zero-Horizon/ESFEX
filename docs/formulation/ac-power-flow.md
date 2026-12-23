@@ -148,7 +148,7 @@ The AC formulations and the Newton-Raphson verification run on the same lines an
 
 A line with `current_type: DC` has no admittance and ties no voltages. Its converters set its flow \(f_{l,t}\) (`dc_line_flow_{k}_{t}`), within its capacity times its scheduled-outage factor, and it loses \(p_{l,t} = r_l f_{l,t}^2 / S_{base}\) (`dc_line_loss_{k}_{t}`): an equality in the exact formulations, and \(p_{l,t} \geq r_l f_{l,t}^2 / S_{base}\) as a cone in the relaxations (`dc_line_loss_def_{k}_{t}`). Its first bus gives \(f + p/2\) and its second receives \(f - p/2\) in AC-1; it exchanges no reactive power. A network that DC lines or converters alone join to the slack bus has an angle reference of its own in the exact formulations.
 
-The Newton-Raphson verification leaves DC lines out of \(Y_{bus}\) and takes the power the dispatch gives them as an injection at each end.
+The Newton-Raphson verification leaves out the branches that are open in the dispatch at that step (below 0.1 MW, or on a scheduled outage). It also leaves DC lines out of \(Y_{bus}\) and takes the power the dispatch gives them as an injection at each end.
 
 ### Branch Admittance
 
