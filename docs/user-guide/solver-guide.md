@@ -318,6 +318,17 @@ One dispatch window of Cuba (136 buses, HiGHS 1.16, 8 threads):
 
 The three reach the same objective (within 1e-8). A year in one window (9.2 million variables) took 385 s and 23 GB of memory with `ipm` and crossover off. A year of 48 h rolling windows gains nothing (9 min with either method): each window is a small LP.
 
+On a network of hundreds of buses a 48 h window is already a large LP, and interior point pays off there too. The first window, solved once with 4 threads:
+
+| Network | Variables | `choose` (dual simplex) | `hipo`, crossover off |
+|---------|-----------|-------------------------|-----------------------|
+| Jamaica, 61 buses | 55,000 | 1.2 s | 3.7 s |
+| Japan, 443 buses, 3 h steps | 190,000 | 33 s | 17 s |
+| South Korea, 160 buses | 244,000 | 82 s | 28 s |
+| South Korea, 1,280 buses | 950,000 | not finished in 900 s | 113 s |
+
+In the three that both methods solved, the objective is the same (within 1e-8) and the nodal prices differ by more than 1 $/MWh in 1 to 5 % of the bus-hours, where the optimum has more than one set of prices. On small systems keep `choose`: in Jamaica a window of a rolling run took 1.9 s with it and 6.1 s with `hipo` (medians).
+
 Without crossover the solution is not a vertex. Values that are zero in a simplex solution come out as small positive numbers (a thousandth of a MWh of curtailment in a year, builds of 1e-12 MW), and where costs tie, units share an output that a simplex solution gives to one. On some models HiGHS also reports a finished solve as `Unknown` (the run stops with `OTHER_ERROR`) because its primal and dual objectives differ by more than its tolerance; go back to `choose` for that model. Crossover gives a vertex, but on these LPs it took longer than the dual simplex.
 
 
