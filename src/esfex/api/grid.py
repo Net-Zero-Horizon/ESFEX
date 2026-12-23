@@ -67,12 +67,16 @@ def _say(progress: Progress, text: str) -> None:
 @dataclass
 class Region:
     """A study region: its rings of ``(lat, lng)`` and their bounding box
-    ``(south, west, north, east)``."""
+    ``(south, west, north, east)``. The region of a country also has its
+    ``area``, the country with its waters
+    (:class:`~esfex.visualization.workflows.geo_domain.CountryArea`), which
+    :func:`fetch` takes the elements of."""
 
     rings: list
     bounds: tuple
     name: str = ""
     source: str = ""
+    area: Optional[object] = field(default=None, repr=False, compare=False)
 
     def to_geojson(self) -> dict:
         polys = [[[[lng, lat] for lat, lng in ring]] for ring in self.rings]
@@ -156,7 +160,10 @@ def _natural_earth_countries(data_dir: Optional[Path] = None):
 
 def region_from_country(code: str, data_dir: Optional[Path] = None) -> Region:
     """The region of a country or territory by ISO code (``JM``, ``JAM``) or
-    English name, from Natural Earth's 1:10m countries."""
+    English name, from Natural Earth's 1:10m countries. A fetch also takes
+    what lies in its waters (``Region.area``)."""
+    from esfex.visualization.workflows.geo_domain import CountryArea
+
     gdf = _natural_earth_countries(data_dir)
     want = code.strip().upper()
     hit = None
@@ -174,7 +181,9 @@ def region_from_country(code: str, data_dir: Optional[Path] = None) -> Region:
     polys = list(geom.geoms) if geom.geom_type == "MultiPolygon" else [geom]
     rings = [[(y, x) for x, y in p.exterior.coords] for p in polys]
     name = str(hit.get("NAME", code))
-    return _region(rings, name, f"country:{hit.get('ADM0_A3', want)}")
+    region = _region(rings, name, f"country:{hit.get('ADM0_A3', want)}")
+    region.area = CountryArea(geom, gdf.geometry.drop(hit.name))
+    return region
 
 
 def resolve_region(country: Optional[str] = None, geojson=None,
@@ -421,12 +430,14 @@ def fetch(project: GridProject, system: str, region: Region, *,
         min_capacity_mw = suggested_min_capacity_mw(min_voltage_kv)
     etypes = set(element_types)
     bounds = region.bounds
+    plant_bounds = region.area.bounds if region.area else bounds
     makers = {
         "osm": lambda: make_osm_fetcher(bounds, min_voltage_kv=min_voltage_kv,
                                         min_capacity_mw=min_capacity_mw,
-                                        element_types=etypes, polygon=region.rings),
-        "wri": lambda: WRIGridFetcher(bounds, min_capacity_mw=min_capacity_mw),
-        "gem": lambda: GEMGridFetcher(bounds, min_capacity_mw=min_capacity_mw),
+                                        element_types=etypes, polygon=region.rings,
+                                        area=region.area),
+        "wri": lambda: WRIGridFetcher(plant_bounds, min_capacity_mw=min_capacity_mw),
+        "gem": lambda: GEMGridFetcher(plant_bounds, min_capacity_mw=min_capacity_mw),
     }
     raw: list = []
     by_source: dict = {}
@@ -446,7 +457,7 @@ def fetch(project: GridProject, system: str, region: Region, *,
             feats = []
         by_source[name] = dict(Counter(f.feature_type for f in feats))
         raw.extend(feats)
-    feats = filter_features_by_polygon(raw, region.rings)
+    feats = filter_features_by_polygon(raw, region.area or region.rings)
     feats = deduplicate_features(feats)
     path = project.features_path(system)
     save_features(feats, path)
