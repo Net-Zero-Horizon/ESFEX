@@ -896,7 +896,7 @@ function optimize_exact_losses!(model; kwargs...)
     sync_highs_threads!(model)
     reg = get(model.ext, :pwl_loss_repair, nothing)
     if !(reg isa PWLLossRepair) || isempty(reg.blocks)
-        return optimize!(model; ignore_optimize_hook = true, kwargs...)
+        return optimize_synced!(model; kwargs...)
     end
     delete!(model.ext, :loss_repair_bounds)
     # A master or a dispatch window (`optimize_retrying!` sets the key for
@@ -904,7 +904,9 @@ function optimize_exact_losses!(model; kwargs...)
     # holds the solver parameters for one more attempt at a solve that stalls
     retrying = haskey(model.ext, :solve_retry)
     retry = get(model.ext, :solve_retry, nothing)
-    resolve!() = optimize_like_first!(model; kwargs...)
+    # Each solve of a SCOPF is that of the model with every contingency
+    contingencies!(solve!) = optimize_contingencies!(solve!, model; kwargs...)
+    resolve!() = contingencies!(() -> optimize_like_first!(model; kwargs...))
     for b in reg.blocks
         b.releases = 0
         b.prefer = 0
@@ -912,8 +914,8 @@ function optimize_exact_losses!(model; kwargs...)
     if restore_pwl_losses!(reg)
         solve_retrying!(resolve!, model, retry)
     else
-        solve_retrying!(() -> optimize!(model; ignore_optimize_hook = true, kwargs...),
-                        model, retry; again = resolve!)
+        first!() = optimize!(model; ignore_optimize_hook = true, kwargs...)
+        solve_retrying!(() -> contingencies!(first!), model, retry; again = resolve!)
     end
     if has_values(model) && !loss_repair_solved(model)
         # Cuba on HiGHS: "no progress" after 12.8 h (relative primal-dual

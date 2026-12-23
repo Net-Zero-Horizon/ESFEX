@@ -931,7 +931,7 @@ With `generation_reserve_type: percentage` the right-hand side of N1-1 is `gener
 
 #### SCOPF variant
 
-With `scopf_enabled`, post-contingency line limits replace N1-2. For every pair of lines \(l \neq k\) with non-negligible LODF, one set of constraints is added once (no iteration, no reserve factor), on each physical line's flow in its from→to direction:
+With `scopf_enabled`, post-contingency line limits replace N1-2. For every pair of lines \(l \neq k\) with non-negligible LODF, the post-contingency flow stays within the line's whole capacity (no reserve factor), on each physical line's flow in its from→to direction:
 
 \[
 -\bar{F}_l - o_{l,t} \leq f_{l,t} + \text{LODF}_{l,k} \, f_{k,t} \leq \bar{F}_l + o_{l,t} \quad \forall l, k, t \tag{N1-3}
@@ -943,7 +943,7 @@ With `scopf_enabled`, post-contingency line limits replace N1-2. For every pair 
 \sum_{(g,n) \neq (g^*,n^*)} r_{g,n,t} + \sum_{b,n} \left( \bar{P}^{\text{dis}}_{b,n} \, o_{b,t} - p^{\text{dis}}_{b,n,t} + p^{\text{ch}}_{b,n,t} \right) + s^{\text{N1,g}}_t \geq p_{g^*,n^*,t}, \quad r_{g,n,t} \leq \min\left(h_{g,n,t}, \bar{P}_{g,n} R^{\text{up}}_{g,n} \Delta t\right) \tag{N1-4}
 \]
 
-All SCOPF slacks are priced like the preventive ones.
+All SCOPF slacks are priced like the preventive ones. The N1-3 rows are not in the model when it is built: the solve adds the ones its solution passes and solves again until none is passed, which gives the optimum with all of them (see [Limits on demand](dc-power-flow.md#limits-on-demand)).
 
 **Configuration parameters** (section `n1_security:`):
 
@@ -1091,6 +1091,7 @@ Penalty coefficients and their YAML keys. Keys under `penalties:` belong to each
 | `add_sectoral_demand_constraints!()` | SEC-1, SEC-2, SHIFT-1 | `power_system.jl` |
 | `add_n1_security_constraints!()` | N1-1, N1-2 | `power_system.jl` |
 | `add_scopf_constraints!()` | N1-3, N1-4 | `power_system.jl` |
+| `optimize_contingencies!()` | N1-3 | `contingency_limits.jl` |
 | `add_operating_budget!()` | COST-1 | `power_system.jl` |
 | `extract_solution()` | Solution extraction and metrics | `power_system.jl` |
 

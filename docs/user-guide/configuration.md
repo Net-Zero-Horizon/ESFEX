@@ -148,7 +148,7 @@ n1_security:
   generation_reserve_percentage: 0.15     # used with generation_reserve_type: percentage
 ```
 
-The values shown are the defaults. Further fields select iterative SCOPF (`scopf_enabled`), corrective actions, N-1-1 depth, screening and transformer/battery contingencies; see [N1SecurityConfig](../reference/config-reference.md#n1securityconfig).
+The values shown are the defaults. Further fields select SCOPF (`scopf_enabled`), corrective actions, N-1-1 depth, screening and transformer/battery contingencies; see [N1SecurityConfig](../reference/config-reference.md#n1securityconfig).
 
 ---
 

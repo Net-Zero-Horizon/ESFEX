@@ -3605,7 +3605,7 @@ import Clarabel
             model, _, solves = sink_model((m, mk) ->
                 linearised(m) && MOI.get(mk, BH) != 1 ? MOI.LOCALLY_SOLVED : MOI.OPTIMAL)
             @test_logs (:warn, r"ended LOCALLY_SOLVED.*solving again with BarHomogeneous = 1") match_mode = :any ESFEX.optimize_master!(model; retry = ["BarHomogeneous" => 1])
-            @test termination_status(model) == MOI.OPTIMAL
+            @test string(termination_status(model)) == "OPTIMAL"
             @test linearised(model)
             @test MOI.LOCALLY_SOLVED in solves
             @test ESFEX.JuMP.get_attribute(model, "BarHomogeneous") == 0
@@ -3616,7 +3616,7 @@ import Clarabel
             model, vars, solves = sink_model((m, mk) ->
                 linearised(m) ? MOI.LOCALLY_SOLVED : MOI.OPTIMAL)
             @test_logs (:warn, r"repair round 2 ended LOCALLY_SOLVED, not proven optimal; keeping the model of round 1") match_mode = :any ESFEX.optimize_master!(model; retry = ["BarHomogeneous" => 1])
-            @test termination_status(model) == MOI.OPTIMAL
+            @test string(termination_status(model)) == "OPTIMAL"
             @test !linearised(model)
             @test solves == [MOI.OPTIMAL, MOI.LOCALLY_SOLVED, MOI.LOCALLY_SOLVED, MOI.OPTIMAL]
             # Back to the model as built: segments and loss slopes
@@ -3631,7 +3631,7 @@ import Clarabel
             model, _, solves = sink_model((m, mk) ->
                 linearised(m) ? MOI.LOCALLY_SOLVED : MOI.OPTIMAL)
             ESFEX.optimize_master!(model; retry = nothing)
-            @test termination_status(model) == MOI.OPTIMAL
+            @test string(termination_status(model)) == "OPTIMAL"
             @test solves == [MOI.OPTIMAL, MOI.LOCALLY_SOLVED, MOI.OPTIMAL]
             # A plain optimize! (what the dispatch ran until round 39) keeps
             # the stalled round: no retry, no undo
@@ -3646,7 +3646,7 @@ import Clarabel
             model, _, solves = sink_model((m, mk) ->
                 MOI.get(mk, BH) != 1 ? MOI.LOCALLY_SOLVED : MOI.OPTIMAL)
             ESFEX.optimize_master!(model; retry = ["BarHomogeneous" => 1])
-            @test termination_status(model) == MOI.OPTIMAL
+            @test string(termination_status(model)) == "OPTIMAL"
             @test solves[1:2] == [MOI.LOCALLY_SOLVED, MOI.OPTIMAL]
             exact_losses(model)
             @test :solve_retry ∉ keys(model.ext)
@@ -3707,7 +3707,7 @@ import Clarabel
             model, solves = lossy_window((m, mk) ->
                 linearised(m) && MOI.get(mk, BH) != 1 ? MOI.LOCALLY_SOLVED : MOI.OPTIMAL)
             @test_logs (:warn, r"^Dispatch window 3: the solve ended LOCALLY_SOLVED.*solving again with BarHomogeneous = 1") match_mode = :any ESFEX.optimize_dispatch!(model; retry = gurobi, label = "Dispatch window 3")
-            @test termination_status(model) == MOI.OPTIMAL
+            @test string(termination_status(model)) == "OPTIMAL"
             @test linearised(model)
             @test ESFEX.JuMP.get_attribute(model, "BarHomogeneous") == 0
             for b in model.ext[:pwl_loss_repair].blocks
@@ -3720,7 +3720,7 @@ import Clarabel
             model, solves = lossy_window((m, mk) ->
                 linearised(m) ? MOI.LOCALLY_SOLVED : MOI.OPTIMAL)
             @test_logs (:warn, r"repair round 2 ended LOCALLY_SOLVED, not proven optimal; keeping the model of round 1") match_mode = :any ESFEX.optimize_dispatch!(model; retry = gurobi)
-            @test termination_status(model) == MOI.OPTIMAL
+            @test string(termination_status(model)) == "OPTIMAL"
             @test !linearised(model)
             @test solves == [MOI.OPTIMAL, MOI.LOCALLY_SOLVED, MOI.LOCALLY_SOLVED, MOI.OPTIMAL]
             # Without retry parameters (HiGHS) the stalled round is undone at once
@@ -3728,7 +3728,7 @@ import Clarabel
                 linearised(m) ? MOI.LOCALLY_SOLVED : MOI.OPTIMAL)
             ESFEX.optimize_dispatch!(model; retry = nothing)
             @test solves == [MOI.OPTIMAL, MOI.LOCALLY_SOLVED, MOI.OPTIMAL]
-            @test termination_status(model) == MOI.OPTIMAL
+            @test string(termination_status(model)) == "OPTIMAL"
 
             # The first solve stalls whatever the parameters: retried once,
             # then its feasible point is what the window has (the adapter
@@ -5109,6 +5109,112 @@ import Clarabel
             shed, cost = line_n1(true)
             @test shed ≈ 0.0 atol = 1e-6
             @test cost ≈ 80.0 * H atol = 1e-6
+        end
+
+        @testset "SCOPF adds only the contingency limits in use" begin
+            # Every line-outage limit was a row of the model: 2 L (L - 1) per
+            # step, 3.4 million in a window of Cuba. The solve now adds those
+            # its solution passes; it must be the model with all of them.
+            H = 3
+            nb = 4
+            function mkunit(name, rated, cost)
+                z = zeros(nb)
+                GeneratorConfig(
+                    name, "Non-renewable", "Gas", rated, fill(0.3, nb),
+                    fill(0.5, nb), fill(0.4, nb), ones(nb), ones(nb), z, z, fill(20.0, nb),
+                    fill(cost, nb), z, z, z, z, ones(H, nb), true,
+                    fill(30.0, nb), z, z, z, 50.0, "AC",
+                    z, z, z, z, zeros(H, nb), z, z, z, z, false, z, z, ones(nb),
+                )
+            end
+            gens = [mkunit("Cheap", [300.0, 0.0, 0.0, 0.0], 10.0),
+                    mkunit("Mid", [0.0, 150.0, 0.0, 0.0], 30.0),
+                    mkunit("Dear", [0.0, 0.0, 0.0, 90.0], 80.0)]
+            buses = [BusData(b, b, 220.0, 50.0, "AC", b == 1 ? "slack" : "PQ", "mixed", 1.0)
+                     for b in 1:nb]
+            # (from, to, MW, x): one stored high → low, to test the sign
+            ends = [(1, 2, 100.0, 0.1), (1, 3, 110.0, 0.08), (4, 2, 70.0, 0.12),
+                    (3, 4, 75.0, 0.1), (2, 3, 60.0, 0.15)]
+            lines = [TransmissionLineData("L$l", i, j, cap, x, 0.02, 0.0, 100.0, 220.0, 1, 50.0, "AC")
+                     for (l, (i, j, cap, x)) in enumerate(ends)]
+            C = zeros(nb, nb)
+            for (i, j, cap, _) in ends
+                C[i, j] = C[j, i] = cap
+            end
+            net = NetworkConfig(nb, nb, buses, collect(1:nb), C, fill(100.0, nb, nb),
+                                100.0, 0.4, 220.0, 0.6, 1, zeros(nb), zeros(nb), lines,
+                                TransformerData[], ACDCConverterData[], FrequencyConverterData[], 0.1)
+            demand = [0.0 0.0 60.0 40.0; 10.0 20.0 90.0 80.0; 0.0 30.0 130.0 95.0]
+            function scopf(; mode, segments, every, corrective = false)
+                input = PowerSystemInput(
+                    name = "scopf", year = 2025, network = net, generators = gens,
+                    batteries = BatteryConfig[], demand = demand,
+                    temporal = TemporalConfig(H, 1, H, 0, H, H, 1, 1, 1),
+                    reserve_static_default_ratio = 0.0, loss_of_reserve_static = 500.0,
+                    loss_of_load_penalty = 5000.0, pwl_loss_segments = segments,
+                    n1_security_enabled = true, n1_transmission_enabled = true,
+                    n1_generation_enabled = true, n1_scopf_enabled = true,
+                    n1_corrective_enabled = corrective, gap = 1e-9,
+                    mode = mode, solver_name = "highs", verbose = false)
+                model, vars = create_power_system(input)
+                limits = model.ext[:contingency_limits]
+                @test isempty(limits.rows) && isempty(limits.over)
+                all_of_them = [(l, k, t, dir) for l in 1:5, k in 1:5, t in 1:H, dir in (1, -1)
+                               if limits.lodf[l, k] != 0]
+                every && ESFEX.add_contingency_limits!(model, limits, vec(all_of_them))
+                optimize_dispatch!(model)
+                @test string(termination_status(model)) == "OPTIMAL"
+                n = length(limits.rows)
+                every && @test n == length(all_of_them) == 5 * 4 * H * 2
+                @test isempty(ESFEX.violated_contingencies(limits))
+                compute_n1_security_cost!(model, input)
+                @test length(limits.rows) == n      # the re-solve leaves the model alone
+                res = extract_solution(model, vars, input)
+                prices = recover_uc_duals_via_copy(model, vars, input)
+                return (; model, res, n, prices = prices === nothing ? res.energy_prices : prices)
+            end
+            for mode in ("economic_dispatch", "unit_commitment"), segments in (0, 3)
+                all_rows = scopf(; mode, segments, every = true)
+                some = scopf(; mode, segments, every = false)
+                @test 0 < some.n < all_rows.n / 3
+                @test some.res.objective ≈ all_rows.res.objective rtol = 1e-7
+                cost(r) = r.res.cost_breakdown.n1_security_shortfall_cost
+                @test cost(all_rows) > 1.0
+                @test cost(some) ≈ cost(all_rows) rtol = 1e-6
+                @test some.res.n1_security_cost ≈ all_rows.res.n1_security_cost rtol = 1e-6
+                @test some.prices ≈ all_rows.prices rtol = 1e-6
+                @test some.res.n1_binding_contingencies == all_rows.res.n1_binding_contingencies
+                duals, expected = some.res.n1_trans_reserve_duals, all_rows.res.n1_trans_reserve_duals
+                if mode == "economic_dispatch"
+                    @test !isempty(expected) && keys(duals) == keys(expected)
+                    @test all(duals[r] ≈ expected[r] for r in keys(expected))
+                    # An overload costs its price, shared by the outages behind it
+                    @test sum(abs, sum(values(duals))) > 100.0
+                    @test all(all(<=(1e-9), d) for ((_, _, dir), d) in duals if dir == 1)
+                    @test all(all(>=(-1e-9), d) for ((_, _, dir), d) in duals if dir == -1)
+                else
+                    @test duals === expected === nothing    # a MIP has none
+                end
+                # Limits stay for the next solve, which needs no round
+                optimize_dispatch!(some.model)
+                @test length(some.model.ext[:contingency_limits].rows) == some.n
+                @test objective_value(some.model) ≈ some.res.objective rtol = 1e-9
+            end
+
+            # Every dispatch the adapter accepts has its outages checked, also
+            # HiGHS's OPTIMAL with an unscaled residual (INFEASIBLE_POINT)
+            MOI = ESFEX.MOI
+            @test ESFEX.has_dispatch(MOI.OPTIMAL, MOI.INFEASIBLE_POINT)
+            @test ESFEX.has_dispatch(MOI.TIME_LIMIT, MOI.FEASIBLE_POINT)
+            @test !ESFEX.has_dispatch(MOI.TIME_LIMIT, MOI.INFEASIBLE_POINT)
+            @test !ESFEX.has_dispatch(MOI.INFEASIBLE, MOI.INFEASIBLE_POINT)
+            @test !ESFEX.has_dispatch(MOI.OTHER_ERROR, MOI.FEASIBLE_POINT)
+
+            # No limit passed: one solve, no row and no overload variable
+            demand .*= 0.3
+            idle = scopf(mode = "economic_dispatch", segments = 0, every = false, corrective = true)
+            @test idle.n == 0
+            @test !any(startswith("scopf_over"), name.(all_variables(idle.model)))
         end
 
         @testset "generation N-1 per system" begin

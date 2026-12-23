@@ -430,11 +430,11 @@ Post-contingency flow on line \(l\) when line \(k\) trips:
 f_l^{(k)} = f_l + \text{LODF}_{l,k} \cdot f_k
 \]
 
-For a radial line (denominator ≈ 0) the LODF column is set to 0. The Python `ContingencyAnalyzer` uses LODF for `analyze_line_loss_fast()`, while the Julia SCOPF embeds LODF constraints in the optimization.
+For a radial line (denominator ≈ 0) the LODF column is set to 0. The Python `ContingencyAnalyzer` uses LODF for `analyze_line_loss_fast()`, while the Julia SCOPF writes its line-outage constraints with them.
 
 ### Security-Constrained OPF (SCOPF)
 
-When `scopf_enabled: true`, the preventive constraints are replaced, in a single solve, by:
+When `scopf_enabled: true`, the preventive constraints are replaced by:
 
 **Line outages** (if `transmission_enabled`): for every pair of transmission lines \(l \neq k\) with capacity and \(|\text{LODF}_{l,k}| \geq 10^{-6}\),
 
@@ -443,7 +443,7 @@ When `scopf_enabled: true`, the preventive constraints are replaced, in a single
 \tag{SCOPF-1}
 \]
 
-with \(C_l\) the base capacity (`capacity_mw`), \(f\) the flow of each physical line in its own from→to direction, and \(o_{l,t} \geq 0\) the worst post-contingency overload of line \(l\) over all outages (`scopf_over_l{l}_t{t}`). Constraint names `scopf_line{l}_outage{k}_t{t}_pos` / `_neg`. All pairs are added at once; there is no iteration.
+with \(C_l\) the base capacity (`capacity_mw`), \(f\) the flow of each physical line in its own from→to direction, and \(o_{l,t} \geq 0\) the worst post-contingency overload of line \(l\) over all outages (`scopf_over_l{l}_t{t}`). Constraint names `scopf_line{l}_outage{k}_t{t}_pos` / `_neg`. The solve adds the ones it needs (see [Limits on demand](#limits-on-demand)).
 
 **Generation** (if `generation_enabled`):
 
@@ -457,7 +457,20 @@ with \(C_l\) the base capacity (`capacity_mw`), \(f\) the flow of each physical 
 
 with \(h_{g,n,t}\) the unit's headroom as in N1-1 and no ramp cap when `ramp_up` is 0 or \(R^{up} \Delta t \geq 1\) (`n1_corrective_gen_t{t}`, shortfall `n1_corrective_gen_shortfall_t{t}`). `corrective_enabled` has no effect without `scopf_enabled`.
 
-All slacks are priced at `penalties.loss_of_reserve_static` and reported as `n1_security_shortfall_cost`. The number of line-outage constraints grows with the square of the number of lines.
+All slacks are priced at `penalties.loss_of_reserve_static` and reported as `n1_security_shortfall_cost`.
+
+#### Limits on demand
+
+A network of \(L\) lines has up to \(2L(L-1)\) SCOPF-1 constraints per step, and few of them bind. The model is built without them. `optimize_contingencies!()` solves it, computes \(f_l + \text{LODF}_{l,k} f_k\) for every pair and step from the solution, adds each constraint the solution violates (by more than \(10^{-4}\) MW plus \(10^{-6}\) of the capacity) with the overload \(o_{l,t}\) it needs, and solves again until none is violated. This is the method of PowerModelsSecurityConstrained (`run_c1_scopf_ptdf_cuts!`).
+
+The result is the optimum of the model with every constraint: the ones left out hold at the solution, with \(o_{l,t} = 0\) where line \(l\) has none at step \(t\), and their duals are 0. A model without them is also a relaxation, so if it is infeasible the full one is too.
+
+- With line losses, each solve of the loss repair adds the constraints its own solution violates, so the repair takes the steps it would take with all of them.
+- In unit commitment each round solves the MIP to the solver's `gap`. The prices come from the LP with the commitment fixed, which checks the outages of its own solution.
+- `trans_reserve_duals` and `binding_contingencies` cover the constraints with a dual other than 0.
+- Only the constraints in use appear in the model by name, and a model file written before the solve has none. The solver log shows one solve per round, and `solver.time_limit` applies to each.
+
+In a 48 h unit commitment window of a Cuba case (266 lines) the model has 127,572 rows at the end, 41 of them line-outage constraints, instead of 3,382,411, with the same objective.
 
 ### Post-Optimization Contingency Analysis
 
@@ -557,9 +570,9 @@ is the window's `n1_security_cost`: the re-dispatch, commitment and shortfall co
 
 ### Computational Impact
 
-Preventive N-1 adds two constraints and one slack per critical line and hour, plus one constraint per hour for generation. SCOPF adds two constraints per ordered pair of lines and hour, which grows quickly with network size. To keep the model small, apply N-1 only to the modes where it is needed (`apply_to_modes`), use the network reduction (`network_reduction`, see [Config Reference](../reference/config-reference.md#networkreductionconfig)) for large networks, and use the post-optimization analysis to study contingencies in detail.
+Preventive N-1 adds two constraints and one slack per critical line and hour, plus one constraint per hour for generation. SCOPF adds the line-outage constraints its solutions violate, and solves the window once more per round. To keep the model small, apply N-1 only to the modes where it is needed (`apply_to_modes`), use the network reduction (`network_reduction`, see [Config Reference](../reference/config-reference.md#networkreductionconfig)) for large networks, and use the post-optimization analysis to study contingencies in detail.
 
-Implemented in `add_n1_security_constraints!()` and `add_scopf_constraints!()` in `power_system.jl`.
+Implemented in `add_n1_security_constraints!()` and `add_scopf_constraints!()` in `power_system.jl`, and in `contingency_limits.jl`.
 
 ---
 
