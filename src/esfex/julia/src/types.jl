@@ -148,7 +148,8 @@ In AC power flow: full model with tap ratio, resistance, and reactance.
 - `impedance_pu::Float64`: Series impedance magnitude (p.u. on transformer base)
 - `resistance_pu::Float64`: Series resistance (p.u.), derived from losses
 - `reactance_pu::Float64`: Series reactance (p.u.), sqrt(z² - r²)
-- `tap_ratio::Float64`: Off-nominal tap ratio = from_voltage / to_voltage (p.u.)
+- `tap_ratio::Float64`: Off-nominal tap ratio: from_voltage / to_voltage over the same
+  ratio of its two buses (1 where they agree)
 - `losses_fraction::Float64`: Active power losses as fraction of rated
 """
 struct TransformerData

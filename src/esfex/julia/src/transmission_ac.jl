@@ -82,17 +82,21 @@ end
 # Y-bus Matrix Construction
 # =============================================================================
 
-"""
-    offnominal_tap(trafo::TransformerData) -> Float64
-
-Tap ratio of the transformer's branch model. A ratio outside [0.5, 2] is the
-one between its two voltage levels, not a tap: 1 (see transmission_acopf.jl).
-"""
-offnominal_tap(trafo::TransformerData) =
-    0.5 <= trafo.tap_ratio <= 2.0 ? trafo.tap_ratio : 1.0
+# Defaults of `tap_ratio_min` and `tap_ratio_max`
+const TAP_LIMITS = (0.5, 2.0)
 
 """
-    build_ybus(lines, transformers, num_buses) -> Matrix{ComplexF64}
+    offnominal_tap(trafo::TransformerData, limits = TAP_LIMITS) -> Float64
+
+Tap ratio of the transformer's branch model. No tap reaches a ratio outside
+`limits` (`tap_ratio_min`, `tap_ratio_max`): the voltages given do not match
+the buses, and it is 1.
+"""
+offnominal_tap(trafo::TransformerData, limits = TAP_LIMITS) =
+    limits[1] <= trafo.tap_ratio <= limits[2] ? trafo.tap_ratio : 1.0
+
+"""
+    build_ybus(lines, transformers, num_buses; tap_limits) -> Matrix{ComplexF64}
 
 DC lines (`is_dc_line`) are not in it.
 
@@ -113,7 +117,7 @@ For transformers with impedance z, tap ratio t:
 """
 function build_ybus(lines::Vector{TransmissionLineData},
                     transformers::Vector{TransformerData},
-                    num_buses::Int)
+                    num_buses::Int; tap_limits = TAP_LIMITS)
     Y = zeros(ComplexF64, num_buses, num_buses)
 
     # Process transmission lines
@@ -142,7 +146,7 @@ function build_ybus(lines::Vector{TransmissionLineData},
         i, j = trafo.from_node, trafo.to_node
         r = trafo.resistance_pu
         x = trafo.reactance_pu
-        t = offnominal_tap(trafo)
+        t = offnominal_tap(trafo, tap_limits)
 
         if abs(x) < 1e-12
             x = trafo.impedance_pu * 0.99  # Fallback: mostly reactive
@@ -383,7 +387,7 @@ end
 # =============================================================================
 
 """
-    calculate_line_flows(V, theta, lines, transformers, base_mva)
+    calculate_line_flows(V, theta, lines, transformers, base_mva; tap_limits)
         -> (p_from, p_to, q_from, q_to, p_losses, q_losses)
 
 Calculate active and reactive power flows on each branch after NR convergence.
@@ -394,7 +398,7 @@ Branch ordering: transmission lines first, then transformers.
 function calculate_line_flows(V::Vector{Float64}, theta::Vector{Float64},
                               lines::Vector{TransmissionLineData},
                               transformers::Vector{TransformerData},
-                              base_mva::Float64)
+                              base_mva::Float64; tap_limits = TAP_LIMITS)
     n_branches = length(lines) + length(transformers)
     p_from = zeros(n_branches)
     p_to = zeros(n_branches)
@@ -436,7 +440,7 @@ function calculate_line_flows(V::Vector{Float64}, theta::Vector{Float64},
         i, j = trafo.from_node, trafo.to_node
         r = trafo.resistance_pu
         x = trafo.reactance_pu
-        t = offnominal_tap(trafo)
+        t = offnominal_tap(trafo, tap_limits)
 
         if abs(x) < 1e-12
             x = trafo.impedance_pu * 0.99
@@ -590,7 +594,8 @@ function run_ac_power_flow(input::PowerSystemInput, result::PowerSystemResult,
     trafo_on = findall(tr -> closed(tr.name, tr.rated_power_mva), trafos)
 
     # Build Y-bus
-    Y = build_ybus(lines[line_on], trafos[trafo_on], n_bus)
+    tap_limits = (input.acopf_tap_ratio_min, input.acopf_tap_ratio_max)
+    Y = build_ybus(lines[line_on], trafos[trafo_on], n_bus; tap_limits)
 
     # Scheduled active power injections of the dispatch, in p.u.
     P_scheduled = dispatch_bus_injections(input, result, hour) ./ base_mva
@@ -640,7 +645,8 @@ function run_ac_power_flow(input::PowerSystemInput, result::PowerSystemResult,
     # Calculate line flows
     in_network = vcat(line_on, length(lines) .+ trafo_on)
     p_from, p_to, q_from, q_to, p_losses, q_losses = map(
-        calculate_line_flows(V, theta, lines[line_on], trafos[trafo_on], base_mva)) do flow
+        calculate_line_flows(V, theta, lines[line_on], trafos[trafo_on], base_mva;
+                             tap_limits)) do flow
         whole = zeros(length(lines) + length(trafos))
         whole[in_network] = flow
         whole

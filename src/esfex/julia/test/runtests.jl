@@ -863,10 +863,10 @@ import Clarabel
             vbus(i, role, f) = BusData(i, i, 220.0, 50.0, "AC", i == 1 ? "slack" : "PQ", role, f)
             vline(id, i, j, cap, type) = TransmissionLineData(id, i, j, cap, 0.02, 0.01, 0.0,
                                                              10.0, 220.0, 1, 50.0, type)
-            # 220/66 kV: the ratio of its voltages, 3.33, is not an off-nominal tap
+            # A ratio no tap reaches, 3.33, is taken as 1
             trafo = TransformerData("T", 1, 2, 220.0, 66.0, 32.0, 0.02, 0.001, 0.02,
                                     220.0 / 66.0, 0.0)
-            function verify(lines, trafos, demand; segments = 0)
+            function verify(lines, trafos, demand; segments = 0, tap = (0.5, 2.0))
                 n = length(demand)
                 net = NetworkConfig(n, n, [vbus(i, "mixed", 1.0) for i in 1:n], collect(1:n),
                                     zeros(n, n), zeros(n, n), 100.0, 0.4, 220.0, 0.5, 1,
@@ -879,6 +879,7 @@ import Clarabel
                     batteries = BatteryConfig[], demand = reshape(demand, 1, n),
                     temporal = TemporalConfig(1, 1, 1, 0, 1, 1, 1, 1, 1),
                     reserve_static_default_ratio = 0.0, pwl_loss_segments = segments,
+                    acopf_tap_ratio_min = tap[1], acopf_tap_ratio_max = tap[2],
                     mode = "economic_dispatch", solver_name = "highs", verbose = false)
                 model, vars = create_power_system(input)
                 optimize!(model)
@@ -898,6 +899,14 @@ import Clarabel
                 @test 30.0 / 0.9 < ac.s_flow[k] < 34.0
             end
             @test ac.line_overloads == [(1, ac.s_flow[1], 32.0), (2, ac.s_flow[2], 32.0)]
+
+            # A tap within the limits moves the voltage of the to side; the
+            # limits are the user's (`tap_ratio_min`, `tap_ratio_max`)
+            tapped(t) = TransformerData("T", 1, 2, 220.0, 66.0, 100.0, 0.02, 0.001, 0.02, t, 0.0)
+            volts(t; kw...) = verify([vline("L", 1, 3, 100.0, "AC")], [tapped(t)],
+                                     [0.0, 30.0, 30.0]; kw...)[2].voltage_magnitude[2]
+            @test volts(1.05) ≈ volts(1.0) / 1.05 atol = 2e-3
+            @test volts(1.05; tap = (0.99, 1.01)) == volts(1.0)
 
             # A DC line carries what the dispatch sets, within its rating; its
             # losses, half at each end, are not an overload

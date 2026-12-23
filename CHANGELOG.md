@@ -175,6 +175,17 @@ Per-release notes are also published on the
 
 ### Fixed
 
+- **A transformer between two voltage levels has no tap in the AC modes.**
+  The ratio of its two voltages was taken as an off-nominal tap ratio when it
+  lay between 0.5 and 2, so a 230/138 kV transformer had a tap of 1.67. In a
+  two-bus system with one, the AC verification put the low side at 0.57 p.u.,
+  and the SOC and polar AC-OPF were infeasible. The tap ratio is now the ratio
+  of the transformer's voltages over that of its buses, as in pandapower: 1
+  where they agree. `tap_ratio_min` and `tap_ratio_max` now hold in the AC
+  verification and in the admittance matrix of the AC-OPF too, which used
+  0.5 and 2. The PyPSA importer names the transformers whose tap ratio it
+  takes as 1.
+
 - **`acopf_sdp` solves with Clarabel on Julia 1.13.** Clarabel 0.7.1 ended
   every semidefinite problem tried there without an optimum, down to three
   buses (it solves them with Julia 1.11 and 1.12). ESFEX now takes Clarabel
