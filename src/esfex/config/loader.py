@@ -60,6 +60,7 @@ from esfex.config.legacy_keys import (
     penalty_field,
 )
 from esfex.config.unknown_keys import find_unknown_keys, find_unknown_system_keys
+from esfex.utils.yaml_io import read_yaml
 
 
 class ConfigLoadError(Exception):
@@ -164,7 +165,7 @@ def load_yaml(path: Union[str, Path]) -> dict[str, Any]:
 
     try:
         with open(path, "r", encoding="utf-8") as f:
-            content = yaml.safe_load(f)
+            content = read_yaml(f)
     except yaml.YAMLError as e:
         raise ConfigLoadError(f"Invalid YAML in {path}: {e}", [{
             "key": "", "type": "yaml", "message": f"Invalid YAML in {path}: {e}",

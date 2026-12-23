@@ -8,9 +8,9 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-import yaml
 
 from esfex.utils.temporal import HOURS_STD_YEAR
+from esfex.utils.yaml_io import write_yaml
 from esfex.config.legacy_keys import LEGACY_SYSTEM_KEYS
 from esfex.config.schema import (
     ESFEXConfig,
@@ -2665,7 +2665,7 @@ def gui_state_to_yaml(
             last_results_file, output_path.parent)
 
     with open(output_path, "w", encoding="utf-8") as f:
-        yaml.dump(config_dict, f, default_flow_style=False, sort_keys=False)
+        write_yaml(config_dict, f)
 
 
 def _rebase_data_paths(config_dict: dict, src_dir: Path, dest_dir: Path) -> None:

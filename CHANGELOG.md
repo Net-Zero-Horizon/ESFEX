@@ -11,6 +11,14 @@ Per-release notes are also published on the
 
 ### Performance
 
+- **Projects are read and written with libyaml.** PyYAML's own parser and
+  emitter, in Python, took minutes on the `config.yaml` of a large network,
+  and every Grid Builder step reads and writes it several times. Exporting
+  a project of two systems with 4,126 buses (a file of 27 MB) went from
+  742 s to 245 s, with the same content. The Studio's open, save and
+  export, `load_config` and the sensitivity runs use it too. In the file,
+  only long names with non-Latin characters break their lines elsewhere.
+
 - **The SCOPF adds only the line-outage limits in use.** With
   `n1_security.scopf_enabled`, every pair of lines and hour had two rows in
   the model, almost all of them slack: 3.4 million in a 48 h window of a
@@ -124,6 +132,12 @@ Per-release notes are also published on the
   in the technology form of an entry of `battery_technologies`.
 
 ### Changed
+
+- **The MCP server's `grid_export` is a job, as the other Grid Builder
+  steps.** It waited for the command and gave a `timeout` error after
+  600 s, although the export went on to write its file on a large project.
+  It now returns an `esfex.job/1` document at once, and `job_status` gives
+  the `esfex.grid-export/1` document when it ends.
 
 - **A node delivers its demand at every one of its substations.** The delivery
   points of a node, which decide the places whose demand the forecast gives

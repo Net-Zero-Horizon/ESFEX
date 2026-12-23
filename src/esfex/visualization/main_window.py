@@ -300,11 +300,11 @@ class _ConfigParseWorker(QThread):
 
     def run(self):
         try:
-            import yaml as _yaml
             from esfex.config.loader import load_config
+            from esfex.utils.yaml_io import read_yaml
 
             with open(self._path, "r", encoding="utf-8") as fh:
-                raw_dict = _yaml.safe_load(fh) or {}
+                raw_dict = read_yaml(fh) or {}
             config = load_config(self._path)
             states = config_to_gui_states(config, base_dir=self._base_dir)
             self.done.emit(config, raw_dict, states)
@@ -3373,9 +3373,11 @@ class MainWindow(QMainWindow):
         """``True`` if ``path`` is a YAML config defining at least one system
         with content (generators, storage, technologies or several nodes)."""
         import yaml as _yaml
+
+        from esfex.utils.yaml_io import read_yaml
         try:
             with open(path, encoding="utf-8") as fh:
-                data = _yaml.safe_load(fh)
+                data = read_yaml(fh)
         except (OSError, _yaml.YAMLError):
             return False
         systems = data.get("systems") if isinstance(data, dict) else None

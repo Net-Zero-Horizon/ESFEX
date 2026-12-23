@@ -213,6 +213,23 @@ def test_an_osemosys_option_naming_a_file_outside_the_roots_is_refused(server):
     assert doc["errors"][0]["key"] == "hour_map"
 
 
+def test_a_grid_export_is_a_job(server):
+    """Packing a large project can take longer than a quick command may."""
+    doc = _call(server, "grid_export", {"project": "missing", "out": "p.esfexp"})
+    assert doc["schema"] == "esfex.job/1" and doc["ok"] is True
+    assert doc["job"]["kind"] == "grid-export"
+    job_id = doc["job"]["id"]
+    deadline = time.monotonic() + 300
+    while doc["job"]["state"] == "running" and time.monotonic() < deadline:
+        time.sleep(0.5)
+        doc = _call(server, "job_status", {"job_id": job_id})
+    result = doc["job"]["result"]
+    assert result["schema"] == "esfex.grid-export/1" and result["ok"] is False
+    doc = _call(server, "grid_export", {"project": "p", "out": "/etc/p.esfexp"})
+    assert doc["schema"] == "esfex.job/1" and doc["job"] is None
+    assert doc["errors"][0]["key"] == "out"
+
+
 def test_a_command_s_usage_error_is_a_document(server):
     doc = _call(server, "summary", {"results": "missing.h5"})
     assert doc["schema"] == "esfex.summary/1" and doc["ok"] is False
