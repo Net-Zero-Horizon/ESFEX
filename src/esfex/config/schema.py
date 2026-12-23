@@ -1763,7 +1763,8 @@ class N1SecurityConfig(BaseModel):
         default=False,
         description=(
             "Use SCOPF instead of preventive N-1 reserves: post-contingency "
-            "flow limits (LODF factors) for every single-line outage, added "
+            "flow limits (LODF factors) for every outage of a line or a "
+            "transformer, added "
             "where the solution passes them (soft, priced at "
             "loss_of_reserve_static)."
         ),

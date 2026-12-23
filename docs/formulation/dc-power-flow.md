@@ -401,17 +401,17 @@ With `generation_reserve_type: percentage` the requirement of N1-1 is `generatio
 
 ### PTDF Matrix Construction
 
-The PTDF (Power Transfer Distribution Factor) matrix is computed from the network susceptances:
+The PTDF (Power Transfer Distribution Factor) matrix is computed from the susceptances of the branches, lines and transformers:
 
 \[
 \text{PTDF} = \mathbf{B}_f \cdot \mathbf{B}^{-1}_{bus}
 \]
 
 where:
-- \(\mathbf{B}_{bus}\) is the bus susceptance matrix with \(b_l = 1/X_l\) (\(X_l\) the reactance of the whole line)
+- \(\mathbf{B}_{bus}\) is the bus susceptance matrix with \(b_l = 1/X_l\) (\(X_l\) the reactance of the whole line, or of the transformer)
 - \(\mathbf{B}_f\) is the branch-bus susceptance matrix
 
-The slack bus row and column are removed before inversion (pseudo-inverse). Only AC transmission lines are included, not transformers. A DC line follows no injection: it is not in \(\mathbf{B}_{bus}\) and its PTDF row is 0.
+One bus per island is grounded before the inversion. The branches are those of the DC flow itself, in service at each step: a line or transformer out for scheduled maintenance is not in \(\mathbf{B}_{bus}\) for those steps, so each distinct set of branches in service has its own factors (`outage_factors`). A DC line follows no injection: it is not in \(\mathbf{B}_{bus}\) and its PTDF row is 0.
 
 ### LODF-Based Contingency Analysis
 
@@ -422,28 +422,28 @@ Line Outage Distribution Factors (LODFs) give the post-contingency flows without
 \tag{LODF}
 \]
 
-When a DC line \(k\) trips, the denominator is 1 and the AC lines between its two ends take its flow. If no AC path joins them, no line can, and its column is 0, as for a radial line.
+When a DC line \(k\) trips, the denominator is 1 and the AC branches between its two ends take its flow. If no AC path joins them, none can, and its column is 0, as for a radial branch.
 
-Post-contingency flow on line \(l\) when line \(k\) trips:
+Post-contingency flow on branch \(l\) when branch \(k\) trips:
 
 \[
 f_l^{(k)} = f_l + \text{LODF}_{l,k} \cdot f_k
 \]
 
-For a radial line (denominator ≈ 0) the LODF column is set to 0. The Python `ContingencyAnalyzer` uses LODF for `analyze_line_loss_fast()`, while the Julia SCOPF writes its line-outage constraints with them.
+A radial branch is in no cycle of the network (denominator 0): nothing can take its flow and its LODF column is 0. The Python `ContingencyAnalyzer` uses LODF for `analyze_line_loss_fast()`, while the Julia SCOPF writes its outage constraints with them.
 
 ### Security-Constrained OPF (SCOPF)
 
 When `scopf_enabled: true`, the preventive constraints are replaced by:
 
-**Line outages** (if `transmission_enabled`): for every pair of transmission lines \(l \neq k\) with capacity and \(|\text{LODF}_{l,k}| \geq 10^{-6}\),
+**Branch outages** (if `transmission_enabled`): for every pair of branches \(l \neq k\), lines and transformers alike, with capacity and \(|\text{LODF}_{l,k}| \geq 10^{-6}\),
 
 \[
--C_l - o_{l,t} \leq f_{l,t} + \text{LODF}_{l,k} \cdot f_{k,t} \leq C_l + o_{l,t} \quad \forall t
+-C_{l,t} - o_{l,t} \leq f_{l,t} + \text{LODF}_{l,k,t} \cdot f_{k,t} \leq C_{l,t} + o_{l,t} \quad \forall t
 \tag{SCOPF-1}
 \]
 
-with \(C_l\) the base capacity (`capacity_mw`), \(f\) the flow of each physical line in its own from→to direction, and \(o_{l,t} \geq 0\) the worst post-contingency overload of line \(l\) over all outages (`scopf_over_l{l}_t{t}`). Constraint names `scopf_line{l}_outage{k}_t{t}_pos` / `_neg`. The solve adds the ones it needs (see [Limits on demand](#limits-on-demand)).
+with \(C_{l,t}\) the capacity (`capacity_mw` of a line, `rated_power_mva` of a transformer, × its scheduled outage factor), \(\text{LODF}_{l,k,t}\) the factor of the branches in service at step \(t\), \(f\) the flow of each branch from its lower-numbered bus to the higher, and \(o_{l,t} \geq 0\) the worst post-contingency overload of branch \(l\) over all outages (`scopf_over_l{l}_t{t}`). A transformer is limited after the outage of any other branch and its own outage is checked, as in PyPSA's `optimize_security_constrained`; `transformer_contingencies` does not affect it. The numbers `l` and `k` count the lines in the order of the configuration, without those whose two ends are the same bus, and then the transformers. Constraint names `scopf_line{l}_outage{k}_t{t}_pos` / `_neg`. The solve adds the ones it needs (see [Limits on demand](#limits-on-demand)).
 
 **Generation** (if `generation_enabled`):
 
@@ -461,16 +461,16 @@ All slacks are priced at `penalties.loss_of_reserve_static` and reported as `n1_
 
 #### Limits on demand
 
-A network of \(L\) lines has up to \(2L(L-1)\) SCOPF-1 constraints per step, and few of them bind. The model is built without them. `optimize_contingencies!()` solves it, computes \(f_l + \text{LODF}_{l,k} f_k\) for every pair and step from the solution, adds each constraint the solution violates (by more than \(10^{-4}\) MW plus \(10^{-6}\) of the capacity) with the overload \(o_{l,t}\) it needs, and solves again until none is violated. This is the method of PowerModelsSecurityConstrained (`run_c1_scopf_ptdf_cuts!`).
+A network of \(L\) branches has up to \(2L(L-1)\) SCOPF-1 constraints per step, and few of them bind. The model is built without them. `optimize_contingencies!()` solves it, computes \(f_l + \text{LODF}_{l,k} f_k\) for every pair and step from the solution, adds each constraint the solution violates (by more than \(10^{-4}\) MW plus \(10^{-6}\) of the capacity) with the overload \(o_{l,t}\) it needs, and solves again until none is violated. This is the method of PowerModelsSecurityConstrained (`run_c1_scopf_ptdf_cuts!`).
 
-The result is the optimum of the model with every constraint: the ones left out hold at the solution, with \(o_{l,t} = 0\) where line \(l\) has none at step \(t\), and their duals are 0. A model without them is also a relaxation, so if it is infeasible the full one is too.
+The result is the optimum of the model with every constraint: the ones left out hold at the solution, with \(o_{l,t} = 0\) where branch \(l\) has none at step \(t\), and their duals are 0. A model without them is also a relaxation, so if it is infeasible the full one is too.
 
 - With line losses, each solve of the loss repair adds the constraints its own solution violates, so the repair takes the steps it would take with all of them.
 - In unit commitment each round solves the MIP to the solver's `gap`. The prices come from the LP with the commitment fixed, which checks the outages of its own solution.
 - `trans_reserve_duals` and `binding_contingencies` cover the constraints with a dual other than 0.
 - Only the constraints in use appear in the model by name, and a model file written before the solve has none. The solver log shows one solve per round, and `solver.time_limit` applies to each.
 
-In a 48 h unit commitment window of a Cuba case (266 lines) the model has 127,572 rows at the end, 41 of them line-outage constraints, instead of 3,382,411, with the same objective.
+In a 48 h unit commitment window of a Cuba case (266 lines) the model has 127,572 rows at the end, 41 of them outage constraints, instead of 3,382,411, with the same objective.
 
 ### Post-Optimization Contingency Analysis
 
@@ -538,7 +538,7 @@ When N-1 security is active, the following data is exported to the HDF5 output f
 | Dataset | Shape | Description |
 |---------|-------|-------------|
 | `gen_reserve_duals` | `[hours]` | Dual of generation N-1 reserve constraint (USD/MW) |
-| `trans_reserve_duals/` | Group | Duals of SCOPF transmission constraints per line/outage pair |
+| `trans_reserve_duals/` | Group | Duals of SCOPF transmission constraints per branch/outage pair |
 | `binding_contingencies` | String array | Names of binding contingency constraints |
 | `security_cost` | Scalar attr | Cost of N-1 security ($): objective with N-1 minus objective without it, with `compute_security_cost: true`; 0 otherwise |
 

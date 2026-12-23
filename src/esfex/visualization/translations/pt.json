@@ -978,7 +978,7 @@
     "n1_gen_type": "Tipo de reserva:",
     "n1_gen_pct": "Percentagem de reserva (frac):",
     "n1_scopf": "Usar SCOPF",
-    "n1_scopf_tip": "Substituir as reservas preventivas N-1 por um OPF com restrições de segurança: limites de fluxo pós-contingência (LODF) para a saída de cada linha.",
+    "n1_scopf_tip": "Substituir as reservas preventivas N-1 por um OPF com restrições de segurança: limites de fluxo pós-contingência (LODF) para a saída de cada linha e de cada transformador.",
     "n1_corrective": "Permitir ações corretivas",
     "n1_corrective_tip": "Permitir o redespacho pós-contingência de baterias e geradores em vez de reservar capacidade preventiva. Menos conservador, mas mais realista para sistemas ricos em armazenamento.",
     "n1_security_cost": "Calcular o custo de segurança N-1",

@@ -1,9 +1,9 @@
 """
-contingency_limits.jl - Post-contingency line limits of the SCOPF, on demand
+contingency_limits.jl - Post-contingency branch limits of the SCOPF, on demand
 
-A network of L lines has 2·L·(L-1) limits per step (line l after the outage
-of line k, in each direction), 3.4 million in a 48 h window of Cuba, and few
-of them bind. The model is solved without them, the flows after every outage
+A network of L branches (lines and transformers) has 2·L·(L-1) limits per
+step (branch l after the outage of branch k, in each direction), 3.4 million
+in a 48 h window of Cuba, and few of them bind. The model is solved without them, the flows after every outage
 are computed from the solution with the LODF, the limits passed are added,
 and the model is solved again until none is (`optimize_contingencies!`), as
 PowerModelsSecurityConstrained does in `run_c1_scopf_ptdf_cuts!`.
@@ -19,10 +19,10 @@ The post-contingency limits of a model (`model.ext[:contingency_limits]`):
 what each one is made of, and those the model already holds.
 """
 struct ContingencyLimits
-    lodf::Matrix{Float64}                   # [l, k]; 0 = l has no limit after the outage of k
-    caps::Vector{Float64}                   # MW, by line
-    flows::Vector{Union{Nothing, Tuple{Vector{VariableRef}, Float64}}}   # `_line_flows`
-    hours::Int
+    lodf::Vector{Matrix{Float64}}           # by set of branches in service: [l, k]; 0 = l has no limit after the outage of k
+    step_lodf::Vector{Int}                  # the one of each step
+    caps::Matrix{Float64}                   # MW, [l, t]
+    flows::Vector{Vector{VariableRef}}      # `power_flow_by_line`
     price::Float64                          # of an overload, per MW and step
     step_cost::Float64                      # the same in the objective (× step length)
     cost::AffExpr                           # Σ price × overload: `n1_security_shortfall_cost`
@@ -33,21 +33,29 @@ end
 """
     contingency_limits(vars, input, cost::AffExpr) -> ContingencyLimits
 
-The limits |f_l + LODF[l,k] f_k| ≤ cap_l + over_l,t of every pair of lines
-with a capacity and a non-negligible LODF, none of them in the model yet.
-Flows are per physical line, in each line's from→to direction.
+The limits |f_l + LODF[l,k] f_k| ≤ cap_l,t + over_l,t of every pair of
+branches with a capacity and a non-negligible LODF, none of them in the model
+yet. The branches are those of the DC flow, lines and transformers, numbered
+and directed as its flows (`power_flow_by_line`), with the factors
+(`outage_factors`) of the ones in service at each step (`angle_network`) and
+their capacity after the scheduled derating.
 """
 function contingency_limits(vars::PowerSystemVariables, input::PowerSystemInput, cost::AffExpr)
-    lines = input.network.transmission_lines
-    flows = _line_flows(vars, input)
-    caps = [line.capacity_mw for line in lines]
-    lodf = _build_lodf_matrix(_build_ptdf_matrix(input), lines)
-    counts = [caps[l] > 0 && flows[l] !== nothing for l in eachindex(lines)]
-    for k in eachindex(lines), l in eachindex(lines)
-        (l != k && counts[l] && counts[k] && abs(lodf[l, k]) >= 1e-6) || (lodf[l, k] = 0.0)
+    net = vars.angle_network
+    branches = TransmissionDC(input.network)
+    hours = input.temporal.hours
+    caps = [branches.line_capacities[l] * branch_outage_factor(input, branches.line_ids[l], t)
+            for l in eachindex(net.lines), t in 1:hours]
+    counts = branches.line_capacities .> 0
+    lodf = map(net.patterns) do in_service
+        d = outage_factors(net, in_service, input.network.num_buses)
+        for k in eachindex(net.lines), l in eachindex(net.lines)
+            (l != k && counts[l] && counts[k] && abs(d[l, k]) >= 1e-6) || (d[l, k] = 0.0)
+        end
+        d
     end
     tres = input.temporal.resolution_hours > 0 ? input.temporal.resolution_hours : 1
-    return ContingencyLimits(lodf, caps, flows, input.temporal.hours,
+    return ContingencyLimits(lodf, net.step_pattern, caps, vars.power_flow_by_line,
         input.loss_of_reserve_static, tres * input.loss_of_reserve_static, cost,
         Dict{Tuple{Int, Int}, VariableRef}(), Dict{NTuple{4, Int}, ConstraintRef}())
 end
@@ -62,20 +70,18 @@ const CONTINGENCY_RTOL = 1e-6
 The limits (l, k, t, ±1) the solution passes and the model does not hold.
 """
 function violated_contingencies(limits::ContingencyLimits)
-    n = length(limits.caps)
-    f = zeros(n, limits.hours)
-    for (l, lf) in enumerate(limits.flows)
-        lf === nothing || (f[l, :] = lf[2] .* value.(lf[1]))
-    end
-    room = [cap * (1 + CONTINGENCY_RTOL) + CONTINGENCY_TOL_MW for cap in limits.caps, _ in 1:limits.hours]
+    n, hours = size(limits.caps)
+    f = [value(limits.flows[l][t]) for l in 1:n, t in 1:hours]
+    room = limits.caps .* (1 + CONTINGENCY_RTOL) .+ CONTINGENCY_TOL_MW
     for (lt, v) in limits.over
         room[lt...] += value(v)
     end
     found = NTuple{4, Int}[]
-    for t in 1:limits.hours, k in 1:n
+    for t in 1:hours, k in 1:n
         f[k, t] == 0 && continue
+        lodf = limits.lodf[limits.step_lodf[t]]
         for l in 1:n
-            d = limits.lodf[l, k]
+            d = lodf[l, k]
             d == 0 && continue
             post = f[l, t] + d * f[k, t]
             abs(post) > room[l, t] || continue
@@ -90,9 +96,9 @@ end
     add_contingency_limits!(model, limits, which)
 
 Add the limits `which` ((l, k, t, ±1) each) to the model:
-`f_l + LODF[l,k] f_k ≤ cap_l + over_l,t` (`scopf_line*_outage*_t*_pos`) or
-`≥ -cap_l - over_l,t` (`..._neg`),
-with the line's overload `over_l,t` (`scopf_over_l*_t*`), one for all its
+`f_l + LODF[l,k] f_k ≤ cap_l,t + over_l,t` (`scopf_line*_outage*_t*_pos`) or
+`≥ -cap_l,t - over_l,t` (`..._neg`),
+with the branch's overload `over_l,t` (`scopf_over_l*_t*`), one for all the
 outages, priced in the objective with the first of them.
 """
 function add_contingency_limits!(model, limits::ContingencyLimits, which)
@@ -103,12 +109,11 @@ function add_contingency_limits!(model, limits::ContingencyLimits, which)
             add_to_expression!(limits.cost, limits.price, v)
             v
         end
-        (pf_l, s_l), (pf_k, s_k) = limits.flows[l], limits.flows[k]
-        post = s_l * pf_l[t] + limits.lodf[l, k] * s_k * pf_k[t]
+        post = limits.flows[l][t] + limits.lodf[limits.step_lodf[t]][l, k] * limits.flows[k][t]
         row = "scopf_line$(l)_outage$(k)_t$(t)"
         limits.rows[(l, k, t, dir)] = dir > 0 ?
-            @constraint(model, post <= limits.caps[l] + over, base_name = row * "_pos") :
-            @constraint(model, post >= -limits.caps[l] - over, base_name = row * "_neg")
+            @constraint(model, post <= limits.caps[l, t] + over, base_name = row * "_pos") :
+            @constraint(model, post >= -limits.caps[l, t] - over, base_name = row * "_neg")
     end
     return
 end
@@ -164,10 +169,9 @@ end
 function copy_contingency_limits!(new_model, model, reference_map)
     limits = get(model.ext, :contingency_limits, nothing)
     limits === nothing && return
-    here(lf) = lf === nothing ? nothing : (VariableRef[reference_map[x] for x in lf[1]], lf[2])
     new_model.ext[:contingency_limits] = ContingencyLimits(
-        limits.lodf, limits.caps, map(here, limits.flows), limits.hours,
-        limits.price, limits.step_cost, AffExpr(0.0),
+        limits.lodf, limits.step_lodf, limits.caps,
+        [VariableRef[reference_map[x] for x in pf] for pf in limits.flows], limits.price, limits.step_cost, AffExpr(0.0),
         Dict(lt => reference_map[v] for (lt, v) in limits.over),
         Dict{NTuple{4, Int}, ConstraintRef}(r => reference_map[c] for (r, c) in limits.rows))
     return

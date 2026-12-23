@@ -3413,121 +3413,59 @@ end
 # =============================================================================
 
 """
-    _build_ptdf_matrix(input::PowerSystemInput) -> Matrix{Float64}
+    outage_factors(net::DCAngleNetwork, in_service, n_bus) -> Matrix{Float64}
 
-Build the Power Transfer Distribution Factor matrix.
-PTDF[l, b] = sensitivity of flow on line l to injection at bus b.
+Outage distribution factors of a DC flow's branches (lines, then
+transformers, as in `power_flow_by_line`) with those `in_service` under
+Kirchhoff's voltage law: `[l, k]` is the change of the flow of branch l per
+MW that branch k carried before it trips, both in their stored direction.
 
-PTDF = diag(1/x) × A × B_bus^(-1)
-where A is the branch-bus incidence matrix, B_bus is the bus susceptance matrix.
-A DC line (`is_dc_line`) follows no injection: it is not in B and its row is 0.
+With `M[l, k] = b_l (e_l' B⁻¹ e_k)`, the flow on l of 1 MW sent between the
+ends of k (`e` a branch's two ends, B the susceptance matrix, one grounded
+bus per island), `LODF[l, k] = M[l, k] / (1 - M[k, k])`.
+
+- A branch in no cycle (a radial line, the only transformer of a substation)
+  is the only way between its two sides: nothing can take its flow and its
+  column is 0. The cycles tell it, not a small `1 - M[k, k]`, which rounding
+  leaves anywhere near 0.
+- A branch outside the law (a DC line) leaves its flow to the AC branches
+  between its two ends, `M[k, k] = 0`; its column is 0 when none joins them.
+  Its row is 0: it follows no other branch.
 """
-function _build_ptdf_matrix(input::PowerSystemInput)
-    n_bus = input.network.num_buses
-    lines = input.network.transmission_lines
-    n_lines = length(lines)
-    slack = input.network.slack_bus
-
-    # Build bus susceptance matrix B, of the AC lines
+function outage_factors(net::DCAngleNetwork, in_service::AbstractVector{Bool}, n_bus::Int)
+    n = length(net.lines)
     B = zeros(n_bus, n_bus)
-    for line in lines
-        i, j = line.from_node, line.to_node
-        x = line.reactance_pu
-        if abs(x) < 1e-12 || i == j || is_dc_line(line)
-            continue
-        end
-        b = 1.0 / x
+    for (ℓ, (i, j)) in enumerate(net.lines)
+        in_service[ℓ] || continue
+        b = net.susceptance[ℓ]
         B[i, i] += b
         B[j, j] += b
         B[i, j] -= b
         B[j, i] -= b
     end
-
-    # Remove slack bus, invert, then restore
-    non_slack = setdiff(1:n_bus, [slack])
-    B_red = B[non_slack, non_slack]
-
-    # Use pseudo-inverse for robustness
-    B_inv_red = zeros(n_bus, n_bus)
-    if size(B_red, 1) > 0
-        B_inv_full = pinv(B_red)
-        for (ri, i) in enumerate(non_slack)
-            for (ci, j) in enumerate(non_slack)
-                B_inv_red[i, j] = B_inv_full[ri, ci]
-            end
-        end
+    island = zeros(Int, n_bus)
+    X = zeros(n_bus, n_bus)             # B⁻¹ of each island, 0 at its grounded bus
+    for (a, buses) in enumerate(ybus_islands(B))
+        island[buses] .= a
+        free = buses[2:end]
+        isempty(free) || (X[free, free] = inv(cholesky(Symmetric(B[free, free]))))
+    end
+    meshed = falses(n)
+    for cycle in kvl_cycle_basis(n_bus, net.lines, in_service), (ℓ, _) in cycle
+        meshed[ℓ] = true
     end
 
-    # Build PTDF: for each line l from i to j with reactance x_l
-    # PTDF[l, b] = (B_inv[i,b] - B_inv[j,b]) / x_l
-    ptdf = zeros(n_lines, n_bus)
-    for (l, line) in enumerate(lines)
-        i, j = line.from_node, line.to_node
-        x = line.reactance_pu
-        if abs(x) < 1e-12 || i == j || is_dc_line(line)
-            continue
-        end
-        for b in 1:n_bus
-            ptdf[l, b] = (B_inv_red[i, b] - B_inv_red[j, b]) / x
+    lodf = zeros(n, n)
+    for (k, (ik, jk)) in enumerate(net.lines)
+        lodf[k, k] = -1.0               # the tripped branch carries nothing
+        (in_service[k] ? meshed[k] : island[ik] == island[jk]) || continue
+        sent(l) = ((il, jl) = net.lines[l];
+                   net.susceptance[l] * (X[il, ik] - X[il, jk] - X[jl, ik] + X[jl, jk]))
+        left = in_service[k] ? 1.0 - sent(k) : 1.0
+        for l in 1:n
+            (l != k && in_service[l]) && (lodf[l, k] = sent(l) / left)
         end
     end
-
-    return ptdf
-end
-
-"""
-    _build_lodf_matrix(ptdf::Matrix{Float64}, lines) -> Matrix{Float64}
-
-Build Line Outage Distribution Factor matrix from PTDF.
-LODF[l, k] = change in flow on line l per unit of pre-outage flow on line k,
-when line k is removed.
-
-LODF[l, k] = (PTDF[l, from_k] - PTDF[l, to_k]) / (1 - (PTDF[k, from_k] - PTDF[k, to_k]))
-
-The outage of a DC line leaves its flow to the AC lines between its two ends
-(its own PTDF row is 0, so the denominator is 1). When no AC path joins them
-nothing can take it, as with a radial line: its column is 0.
-"""
-function _build_lodf_matrix(ptdf::Matrix{Float64}, lines)
-    n_lines = length(lines)
-    lodf = zeros(n_lines, n_lines)
-    n_bus = size(ptdf, 2)
-    area = zeros(Int, n_bus)            # synchronous area of each bus
-    if any(is_dc_line, lines)
-        Y = zeros(n_bus, n_bus)
-        for line in lines
-            is_dc_line(line) || (Y[line.from_node, line.to_node] = Y[line.to_node, line.from_node] = 1.0)
-        end
-        for (a, island) in enumerate(ybus_islands(Y))
-            area[island] .= a
-        end
-    end
-
-    for k in 1:n_lines
-        i_k, j_k = lines[k].from_node, lines[k].to_node
-        denom = is_dc_line(lines[k]) && area[i_k] != area[j_k] ? 0.0 :
-                1.0 - (ptdf[k, i_k] - ptdf[k, j_k])
-
-        if abs(denom) < 1e-10
-            # Line k is a bridge (radial) — its outage isolates buses
-            # LODF is undefined; set to zero (no redistribution possible)
-            for l in 1:n_lines
-                if l != k
-                    lodf[l, k] = 0.0
-                end
-            end
-            continue
-        end
-
-        for l in 1:n_lines
-            if l == k
-                lodf[l, k] = -1.0  # Flow on tripped line goes to zero
-                continue
-            end
-            lodf[l, k] = (ptdf[l, i_k] - ptdf[l, j_k]) / denom
-        end
-    end
-
     return lodf
 end
 
@@ -3535,9 +3473,10 @@ end
     add_scopf_constraints!(model, vars::PowerSystemVariables, input::PowerSystemInput)
 
 Security-constrained OPF (`n1_scopf_enabled`):
-1. Transmission: for every outage of line k, every other line l stays within
-   its capacity after the flow of k redistributes through the LODF:
-   |f_l + LODF[l,k] f_k| ≤ cap_l + over_l,t (`scopf_line*_outage*_t*_pos/neg`).
+1. Transmission: for every outage of branch k (a line or a transformer),
+   every other branch l stays within its capacity after the flow of k
+   redistributes through the LODF:
+   |f_l + LODF[l,k] f_k| ≤ cap_l,t + over_l,t (`scopf_line*_outage*_t*_pos/neg`).
    The model is built without these rows: its solve adds the ones the
    solution passes (`optimize_contingencies!`).
 2. Generation: preventive N-1 (`scopf_n1_gen_reserve_t*`, as in
@@ -3550,8 +3489,7 @@ function add_scopf_constraints!(model, vars::PowerSystemVariables, input::PowerS
     input.n1_security_enabled || return
     n1_cost = AffExpr(0.0)
 
-    if input.n1_transmission_enabled && vars.power_flow_by_line !== nothing &&
-       !isempty(input.network.transmission_lines)
+    if input.n1_transmission_enabled && vars.angle_network !== nothing
         model.ext[:contingency_limits] = contingency_limits(vars, input, n1_cost)
     end
 

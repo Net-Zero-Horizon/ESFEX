@@ -931,13 +931,13 @@ With `generation_reserve_type: percentage` the right-hand side of N1-1 is `gener
 
 #### SCOPF variant
 
-With `scopf_enabled`, post-contingency line limits replace N1-2. For every pair of lines \(l \neq k\) with non-negligible LODF, the post-contingency flow stays within the line's whole capacity (no reserve factor), on each physical line's flow in its from→to direction:
+With `scopf_enabled`, post-contingency limits replace N1-2. For every pair of branches \(l \neq k\), lines and transformers, with non-negligible LODF, the post-contingency flow stays within the branch's whole capacity (no reserve factor; × its scheduled outage factor):
 
 \[
 -\bar{F}_l - o_{l,t} \leq f_{l,t} + \text{LODF}_{l,k} \, f_{k,t} \leq \bar{F}_l + o_{l,t} \quad \forall l, k, t \tag{N1-3}
 \]
 
-(`scopf_line*_outage*_t*_pos/neg`), where \(o_{l,t}\) is line \(l\)'s worst post-contingency overload (`scopf_over_l*_t*`). Generation N-1 is either N1-1 (`scopf_n1_gen_reserve_t*`) or, with `corrective_enabled`, a re-dispatch form: every unit other than \((g^*, n^*)\) and the variable renewables, reservable or not, contributes its headroom \(h_{g,n,t}\) up to what it can ramp in one step, plus the headroom of every battery, reservable or not (`n1_corrective_gen_t*`):
+(`scopf_line*_outage*_t*_pos/neg`), where \(o_{l,t}\) is branch \(l\)'s worst post-contingency overload (`scopf_over_l*_t*`). Generation N-1 is either N1-1 (`scopf_n1_gen_reserve_t*`) or, with `corrective_enabled`, a re-dispatch form: every unit other than \((g^*, n^*)\) and the variable renewables, reservable or not, contributes its headroom \(h_{g,n,t}\) up to what it can ramp in one step, plus the headroom of every battery, reservable or not (`n1_corrective_gen_t*`):
 
 \[
 \sum_{(g,n) \neq (g^*,n^*)} r_{g,n,t} + \sum_{b,n} \left( \bar{P}^{\text{dis}}_{b,n} \, o_{b,t} - p^{\text{dis}}_{b,n,t} + p^{\text{ch}}_{b,n,t} \right) + s^{\text{N1,g}}_t \geq p_{g^*,n^*,t}, \quad r_{g,n,t} \leq \min\left(h_{g,n,t}, \bar{P}_{g,n} R^{\text{up}}_{g,n} \Delta t\right) \tag{N1-4}

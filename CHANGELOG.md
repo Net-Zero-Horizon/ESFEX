@@ -175,6 +175,22 @@ Per-release notes are also published on the
 
 ### Fixed
 
+- **The SCOPF sees transformers and scheduled outages.** The factors that
+  say where the flow of a tripped line goes (LODF) were computed on the
+  lines alone and on the whole network at every step. A line that closes a
+  loop through a transformer looked radial and its outage was not checked,
+  and the flows after other outages were wrong: by more than 5 % of the
+  tripped line's flow for 162 of the 190 lines of a Puerto Rico network and
+  78 of the 187 of a Dominican one. The factors now come from the branches
+  of the DC flow itself, those in service at each step. Transformers have
+  post-outage limits and outages of their own, as in PyPSA's
+  `optimize_security_constrained`, and a derated branch keeps its derated
+  limit. In the results, `trans_reserve_duals` and `binding_contingencies`
+  number the branches as their flows: lines, without those with both ends
+  on one bus, then transformers; the direction is from the lower-numbered
+  bus to the higher. Without transformers or scheduled outages the factors
+  are the same as before.
+
 - **Downloads no longer carry a personal email address.** The Grid Builder's
   requests to Overpass and to the servers of the WRI and GEM plant databases
   gave the author's address in their `User-Agent`, from every installation.
