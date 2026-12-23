@@ -6,7 +6,7 @@ the ESFEX operational dispatch model. The user selects one via power_flow_mode:
 
   - "acopf_soc"   : Second-Order Cone relaxation (W-space)  — convex, conic solver
   - "acopf_qc"    : Quadratic Convex relaxation (W-space + McCormick) — convex, conic solver
-  - "acopf_sdp"   : Semidefinite Programming relaxation — convex, SCS/Mosek
+  - "acopf_sdp"   : Semidefinite Programming relaxation — convex, Clarabel/SCS
   - "acopf_polar"  : Polar NLP (exact, V-θ) — nonlinear, Ipopt
   - "acopf_rect"   : Rectangular NLP (exact, e-f) — nonlinear, Ipopt
 
@@ -17,6 +17,8 @@ Reference:
   - Jabr (2006): Radial distribution load flow using conic programming
   - Coffrin et al. (2015): The QC relaxation
   - Bai et al. (2008): SDP relaxation of OPF
+  - Jabr (2012), Molzahn et al. (2013): its chordal decomposition
+  - Gan and Low (2014): voltages and currents in place of voltages
   - Cain et al. (2012): History of optimal power flow
 """
 
@@ -295,11 +297,6 @@ mutable struct ACOPFVariables
     wr::Union{Matrix{VariableRef}, Nothing}               # Re(V_i⋅V_j*) [branch, hour]
     wi::Union{Matrix{VariableRef}, Nothing}               # Im(V_i⋅V_j*) [branch, hour]
 
-    # Full W matrix for SDP (all bus pairs, upper triangle)
-    # Dict[(i,j)] → [hour] where i < j for off-diagonal
-    wr_full::Union{Dict{Tuple{Int,Int}, Vector{VariableRef}}, Nothing}
-    wi_full::Union{Dict{Tuple{Int,Int}, Vector{VariableRef}}, Nothing}
-
     # Polar NLP variables
     vm::Union{Matrix{VariableRef}, Nothing}               # |V| [bus, hour]
     va::Union{Matrix{VariableRef}, Nothing}               # θ   [bus, hour]
@@ -330,7 +327,6 @@ function ACOPFVariables(formulation::String)
     return ACOPFVariables(
         formulation,
         nothing, nothing, nothing,    # w, wr, wi
-        nothing, nothing,             # wr_full, wi_full
         nothing, nothing,             # vm, va
         nothing, nothing,             # vr, vi_rect
         nothing,                      # q_gen
@@ -502,78 +498,55 @@ function _build_voltage_variables!(model, net, av, input, hours,
 end
 
 # ---------------------------------------------------------------------------
-# SDP variables: W-space + full matrix
+# SDP variables: W-space, one entry per bus pair
 # ---------------------------------------------------------------------------
 function _build_voltage_variables!(model, net, av, input, hours, ::SDPFormulation)
-    n_bus = net.num_buses
-
-    # Warn for large systems
-    if n_bus > 30
-        @warn "SDP relaxation with $n_bus buses creates a $(2*n_bus)×$(2*n_bus) PSD constraint. " *
-              "Consider using acopf_soc or acopf_qc for better performance."
-    end
-
-    # Diagonal: w[i,t] = V_i²
-    av.w = @variable(model, [i=1:n_bus, t=1:hours],
+    # w[i,t] = V_i² (voltage magnitude squared)
+    av.w = @variable(model, [i=1:net.num_buses, t=1:hours],
         lower_bound = net.v_min^2,
         upper_bound = net.v_max^2,
         base_name = "w")
-
     for t in 1:hours
         fix(av.w[net.slack_bus, t], 1.0; force=true)
     end
 
-    # Branch-indexed wr/wi (for power flow expressions in KCL)
+    # wr + j wi [l,t] = V_i × V_j* of branch l: an entry of the voltage matrix,
+    # the same one for the branches in parallel. SDP-1 bounds it: |W_ij| ≤ v_max²
     n_br = length(net.branches)
-    av.wr = @variable(model, [l=1:n_br, t=1:hours],
-        lower_bound = -net.v_max^2, upper_bound = net.v_max^2,
-        base_name = "wr")
-    av.wi = @variable(model, [l=1:n_br, t=1:hours],
-        lower_bound = -net.v_max^2, upper_bound = net.v_max^2,
-        base_name = "wi")
-
-    # Full off-diagonal W for PSD constraint: all (i,j) pairs with i < j
-    av.wr_full = Dict{Tuple{Int,Int}, Vector{VariableRef}}()
-    av.wi_full = Dict{Tuple{Int,Int}, Vector{VariableRef}}()
-
-    # Map from (from_bus, to_bus) → branch index (for linking)
-    branch_map = Dict{Tuple{Int,Int}, Int}()
-    for (l, br) in enumerate(net.branches)
-        branch_map[(br.from_bus, br.to_bus)] = l
-    end
-
-    for i in 1:n_bus
-        for j in (i+1):n_bus
-            key = (i, j)
-            if haskey(branch_map, (i, j))
-                # This pair has a branch — link to branch-indexed variables
-                l = branch_map[(i, j)]
-                av.wr_full[key] = [av.wr[l, t] for t in 1:hours]
-                av.wi_full[key] = [av.wi[l, t] for t in 1:hours]
-            elseif haskey(branch_map, (j, i))
-                # Branch exists in reverse direction
-                l = branch_map[(j, i)]
-                # W_ij = conj(W_ji), so wr is same, wi is negated
-                av.wr_full[key] = [av.wr[l, t] for t in 1:hours]
-                av.wi_full[key] = [@variable(model,
-                    lower_bound=-net.v_max^2, upper_bound=net.v_max^2,
-                    base_name="wi_full_$(i)_$(j)_$(t)") for t in 1:hours]
-                # Link: wi_full[(i,j)] = -wi[(j,i)]
-                for t in 1:hours
-                    @constraint(model, av.wi_full[key][t] == -av.wi[l, t],
-                                base_name = "wi_full_link_$(i)_$(j)_$(t)")
-                end
-            else
-                # No branch — free variables constrained only by PSD
-                av.wr_full[key] = [@variable(model,
-                    lower_bound=-net.v_max^2, upper_bound=net.v_max^2,
-                    base_name="wr_full_$(i)_$(j)_$(t)") for t in 1:hours]
-                av.wi_full[key] = [@variable(model,
-                    lower_bound=-net.v_max^2, upper_bound=net.v_max^2,
-                    base_name="wi_full_$(i)_$(j)_$(t)") for t in 1:hours]
+    av.wr = Matrix{VariableRef}(undef, n_br, hours)
+    av.wi = Matrix{VariableRef}(undef, n_br, hours)
+    first_of = _pair_branches(net)
+    for (l, br) in enumerate(net.branches), t in 1:hours
+        i, j = br.from_bus, br.to_bus
+        f = i == j ? l : first_of[minmax(i, j)]
+        if i == j                       # both ends at one bus: V_i V_i*
+            av.wr[l, t] = av.w[i, t]
+            av.wi[l, t] = @variable(model, base_name = "wi[$l,$t]")
+            fix(av.wi[l, t], 0.0)
+        elseif f == l
+            av.wr[l, t] = @variable(model, base_name = "wr[$l,$t]")
+            av.wi[l, t] = @variable(model, base_name = "wi[$l,$t]")
+        else
+            av.wr[l, t] = av.wr[f, t]
+            if net.branches[f].from_bus == i
+                av.wi[l, t] = av.wi[f, t]
+            else                        # drawn the other way: W_ji = W_ij*
+                av.wi[l, t] = @variable(model, base_name = "wi[$l,$t]")
+                @constraint(model, av.wi[l, t] == -av.wi[f, t],
+                            base_name = "wi_reversed_$(l)_$(t)")
             end
         end
     end
+end
+
+# The first branch of each pair of buses (lower, higher) joined by any
+function _pair_branches(net::ACOPFNetwork)
+    first_of = Dict{Tuple{Int, Int}, Int}()
+    for (l, br) in enumerate(net.branches)
+        br.from_bus == br.to_bus && continue
+        get!(first_of, minmax(br.from_bus, br.to_bus), l)
+    end
+    return first_of
 end
 
 # ---------------------------------------------------------------------------
@@ -755,63 +728,120 @@ function add_acopf_voltage_constraints!(model, net, av, hours, ::QCFormulation)
     end
 end
 
+"""
+    chordal_cliques(n, pairs) -> Vector{Vector{Int}}
+
+The maximal cliques of a chordal extension of the graph with vertices `1:n`
+and edges `pairs`: vertices are eliminated by minimum degree, and each one
+forms a clique with the neighbours it has left, which become adjacent to one
+another. Vertices without edges have none.
+"""
+function chordal_cliques(n::Int, pairs)
+    adjacent = [Set{Int}() for _ in 1:n]
+    for (i, j) in pairs
+        push!(adjacent[i], j)
+        push!(adjacent[j], i)
+    end
+    cliques = Vector{Int}[]
+    holding = [Int[] for _ in 1:n]      # the cliques found so far with each vertex
+    left = Set(i for i in 1:n if !isempty(adjacent[i]))
+    while !isempty(left)
+        v = argmin(i -> (length(adjacent[i]), i), left)
+        delete!(left, v)
+        rest = adjacent[v]
+        for i in rest
+            union!(adjacent[i], rest)
+            delete!(adjacent[i], i)
+            delete!(adjacent[i], v)
+        end
+        clique = sort!([v; collect(rest)])
+        any(k -> issubset(clique, cliques[k]), holding[v]) && continue
+        push!(cliques, clique)
+        foreach(i -> push!(holding[i], length(cliques)), clique)
+    end
+    return cliques
+end
+
+"""
+    clique_currents(buses, admittance) -> Vector{Vector{Tuple{Int, Float64}}}
+
+The quantities SDP-1 is written in for a clique, each as `(position in buses,
+coefficient)` of its voltages: the voltage of the first bus, and then for each
+other the current `|y| (V_i - V_j)` toward the bus of the clique its strongest
+branch joins it to (`admittance` by pair of buses; 1 for a pair without one).
+"""
+function clique_currents(buses, admittance)
+    y(i, j) = get(admittance, minmax(buses[i], buses[j]), 1.0)
+    placed = [1]
+    rows = [[(1, 1.0)]]
+    while length(placed) < length(buses)
+        (s, i, j) = maximum((y(i, j), i, j) for i in eachindex(buses) if !(i in placed)
+                            for j in placed)
+        push!(rows, [(i, s), (j, -s)])
+        push!(placed, i)
+    end
+    return rows
+end
+
 function add_acopf_voltage_constraints!(model, net, av, hours, ::SDPFormulation)
-    n_bus = net.num_buses
-
-    # Add per-branch SOC constraints (baseline)
-    add_acopf_voltage_constraints!(model, net, av, hours, SOCFormulation())
-
-    # Full W matrix PSD constraint (tighter than per-branch SOC)
-    # W_real[i,j] = wr(i,j), W_imag[i,j] = wi(i,j)
-    # The real representation [W_R  -W_I; W_I  W_R] ∈ PSD
-
+    # W ⪰ 0 on the voltage matrix, clique by clique (SDP-1): the entries that
+    # no branch uses only have to exist, and they do when the submatrix of each
+    # clique of a chordal extension of the network is positive semidefinite
+    # (Grone et al. 1984; Jabr 2012). A single matrix over all the buses has
+    # n² of them per step, and a PSD cone whose cost grows with n⁶.
+    first_of = _pair_branches(net)
+    cliques = chordal_cliques(net.num_buses, keys(first_of))
+    admittance = Dict{Tuple{Int, Int}, Float64}()
+    for br in net.branches
+        pair = minmax(br.from_bus, br.to_bus)
+        admittance[pair] = get(admittance, pair, 0.0) + hypot(br.g_ft, br.b_ft)
+    end
+    # The products of a clique's voltages differ by the square of a voltage
+    # drop, 1e-6 beside 1: its matrix is as good as singular everywhere, and
+    # Clarabel stopped far from the optimum. T W Tᴴ, the products of one
+    # voltage and the currents, is semidefinite when W is, and its entries are
+    # of one size (the branch flow model of Gan and Low 2014).
+    rows = [clique_currents(buses, admittance) for buses in cliques]
     for t in 1:hours
-        # Build the 2n × 2n real matrix using uniform AffExpr type
-        # to avoid Vector{AbstractJuMPScalar} from mixed VariableRef + AffExpr
-        M = Matrix{AffExpr}(undef, 2*n_bus, 2*n_bus)
-
-        for i in 1:n_bus
-            for j in 1:n_bus
+        added = Dict{Tuple{Int, Int}, NTuple{2, VariableRef}}()
+        # Re and Im of W_ij: columns and the sign of Im
+        function entry(i, j)
+            pair = minmax(i, j)
+            l = get(first_of, pair, 0)
+            wr, wi = l > 0 ? (av.wr[l, t], av.wi[l, t]) :
+                get!(added, pair) do
+                    (@variable(model, base_name = "wr_fill[$(pair[1]),$(pair[2]),$t]"),
+                     @variable(model, base_name = "wi_fill[$(pair[1]),$(pair[2]),$t]"))
+                end
+            from = l > 0 ? net.branches[l].from_bus : pair[1]
+            return wr, wi, i == from ? 1.0 : -1.0
+        end
+        for (c, buses) in enumerate(cliques)
+            if length(buses) == 2
+                # A 2×2 matrix is a second-order cone: |W_ij|² ≤ w_i w_j
+                i, j = buses
+                l = first_of[(i, j)]
+                @constraint(model,
+                    [0.5 * av.w[i,t], av.w[j,t], av.wr[l,t], av.wi[l,t]]
+                        in RotatedSecondOrderCone(),
+                    base_name = "soc_$(l)_$(t)")
+                continue
+            end
+            n = length(buses)
+            Re = [AffExpr(0.0) for _ in 1:n, _ in 1:n]
+            Im = [AffExpr(0.0) for _ in 1:n, _ in 1:n]
+            for p in 1:n, q in 1:n, (i, a) in rows[c][p], (j, b) in rows[c][q]
                 if i == j
-                    # Diagonal: w[i,t] — convert VariableRef to AffExpr
-                    M[i, j] = AffExpr(0.0, av.w[i, t] => 1.0)
-                    M[i + n_bus, j + n_bus] = AffExpr(0.0, av.w[i, t] => 1.0)
-                    M[i, j + n_bus] = AffExpr(0.0)
-                    M[i + n_bus, j] = AffExpr(0.0)
+                    add_to_expression!(Re[p, q], a * b, av.w[buses[i], t])
                 else
-                    # Off-diagonal: wr, wi
-                    ii, jj = min(i,j), max(i,j)
-                    key = (ii, jj)
-                    if haskey(av.wr_full, key)
-                        # Convert VariableRef → AffExpr for uniform matrix type
-                        wr_val = AffExpr(0.0, av.wr_full[key][t] => 1.0)
-                        wi_val = AffExpr(0.0, av.wi_full[key][t] => 1.0)
-                        # W_R is symmetric: W_R[i,j] = W_R[j,i] = wr
-                        M[i, j] = copy(wr_val)
-                        M[j, i] = copy(wr_val)
-                        # W_I is antisymmetric: W_I[i,j] = wi, W_I[j,i] = -wi
-                        sign = i < j ? 1.0 : -1.0
-                        # [W_R  -W_I; W_I  W_R]
-                        M[i, j + n_bus] = -sign * wi_val
-                        M[j, i + n_bus] = sign * wi_val
-                        M[i + n_bus, j] = sign * wi_val
-                        M[j + n_bus, i] = -sign * wi_val
-                        M[i + n_bus, j + n_bus] = copy(wr_val)
-                        M[j + n_bus, i + n_bus] = copy(wr_val)
-                    else
-                        M[i, j] = AffExpr(0.0)
-                        M[i, j + n_bus] = AffExpr(0.0)
-                        M[i + n_bus, j] = AffExpr(0.0)
-                        M[i + n_bus, j + n_bus] = AffExpr(0.0)
-                    end
+                    wr, wi, sign = entry(buses[i], buses[j])
+                    add_to_expression!(Re[p, q], a * b, wr)
+                    p == q || add_to_expression!(Im[p, q], a * b * sign, wi)
                 end
             end
+            @constraint(model, Symmetric([Re -Im; Im Re]) in PSDCone(),
+                        base_name = "psd_$(c)_$(t)")
         end
-
-        # Build symmetric JuMP matrix expression
-        W_mat = @expression(model, [i=1:2*n_bus, j=1:2*n_bus], M[i, j])
-        @constraint(model, W_mat in PSDCone(),
-            base_name = "psd_$(t)")
     end
 end
 
@@ -1572,7 +1602,7 @@ function _validate_solver_for_formulation(model, ::Union{SOCFormulation, QCFormu
 end
 
 function _validate_solver_for_formulation(model, ::SDPFormulation)
-    @info "SDP formulation requires an SDP-capable solver (SCS, Mosek, CSDP). " *
+    @info "SDP formulation requires a solver with semidefinite cones (Clarabel, SCS). " *
           "Set solver_name accordingly."
 end
 

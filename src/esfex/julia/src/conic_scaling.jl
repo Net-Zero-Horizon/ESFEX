@@ -255,3 +255,18 @@ end
 # Units of the dispatch's columns: the fuel block's in thousands
 _dispatch_column_unit(name::AbstractString) =
     startswith(name, "hr_") || startswith(name, "pp_") || startswith(name, "pe_") ? 1e3 : 1.0
+
+"""
+    mode_solver_options(input) -> Dict{String, Any}
+
+The case's solver options, over those the AC mode needs of its solver:
+Clarabel solves the semidefinite relaxation (`acopf_sdp`) with ten times its
+default static regularization. With the default, the factorization of its last
+iterations lost the digits it needed: a 48 h window of Cuba ended
+NUMERICAL_ERROR at a gap of 6e-5, and with 1e-7 goes down to 1e-6.
+"""
+function mode_solver_options(input::PowerSystemInput)
+    input.power_flow_mode == "acopf_sdp" && lowercase(input.solver_name) == "clarabel" ||
+        return input.solver_options
+    return merge(Dict{String, Any}("static_regularization_constant" => 1e-7), input.solver_options)
+end

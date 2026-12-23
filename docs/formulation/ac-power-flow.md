@@ -17,7 +17,7 @@ The formulation is selected with the system's `power_flow_mode`:
 |------|-------------|------|-----------|
 | `acopf_soc` | SOC Relaxation | Convex (relaxed) | \(w, w^r, w^i\) |
 | `acopf_qc` | QC Relaxation | Convex (relaxed, tighter) | \(w, w^r, w^i\) |
-| `acopf_sdp` | SDP Relaxation | Convex (relaxed, tightest) | \(w, w^r, w^i\) + full \(W\) matrix |
+| `acopf_sdp` | SDP Relaxation | Convex (relaxed, tightest) | \(w, w^r, w^i\), one \(w^r, w^i\) per bus pair of a clique |
 | `acopf_polar` | Polar NLP | Exact (nonlinear) | \(V, \theta\) |
 | `acopf_rect` | Rectangular NLP | Exact (nonlinear) | \(e, f\) |
 
@@ -84,14 +84,25 @@ The QC relaxation is strictly tighter than SOC — it excludes more of the non-p
 
 ### SDP Relaxation
 
-The semidefinite relaxation keeps the per-branch SOC constraints (SOC-1) and adds, for each hour, a positive-semidefinite constraint on the full voltage-product matrix \(W = W_R + j W_I\) in its real form:
+The semidefinite relaxation asks that the matrix of voltage products \(W = W_R + j W_I\), whose entry \(W_{ij}\) stands for \(V_i V_j^*\), be positive semidefinite. Its diagonal holds \(w_i\), and the entry of two buses joined by a branch is that branch's \(w^r, w^i\) (the same one for branches in parallel). No equation uses the other entries: they only have to exist. They do when the submatrix of every clique of a chordal extension of the network is positive semidefinite [**[116]**](../reference/bibliography.md#ref116), so the constraint is written for each clique \(C\) and hour, in real form:
 
 \[
-\begin{bmatrix} W_R & -W_I \\ W_I & W_R \end{bmatrix} \succeq 0 \quad \forall t
+\begin{bmatrix} W_R[C] & -W_I[C] \\ W_I[C] & W_R[C] \end{bmatrix} \succeq 0 \quad \forall C, t
 \tag{SDP-1}
 \]
 
-(`psd_{t}`). The diagonal holds \(w_i\); off-diagonal entries of bus pairs joined by a branch are that branch's \(w^r, w^i\), and the other pairs get free variables constrained only by SDP-1. The matrix is \(2N \times 2N\) per hour, so the model grows quickly: a warning is logged above 30 buses. Like SOC, the SDP relaxation has no angle-difference limit.
+This is the decomposition of Jabr [**[114]**](../reference/bibliography.md#ref114) and Molzahn et al. [**[115]**](../reference/bibliography.md#ref115), and the one of PowerModels' `SparseSDPWRMPowerModel`. The optimum is that of one matrix over all the buses.
+
+- `chordal_cliques()` finds the cliques: it eliminates the buses by minimum degree, and each forms a clique with the neighbours it has left. The pairs this joins without a branch between them get an entry of their own (`wr_fill`, `wi_fill`). Cliques that share buses share the entries.
+- A clique of two buses is a branch, and SDP-1 is then the cone SOC-1 (`soc_{l}_{t}`). In a radial network every clique is one, and the SDP relaxation is the SOC relaxation where no branches are in parallel (SOC gives each of these a \(w^r, w^i\) of its own).
+- A clique of three buses or more is a \(2|C| \times 2|C|\) matrix (`psd_{c}_{t}`).
+- That matrix is not written in the voltages. The products of a clique's voltages differ by the square of a voltage drop, around \(10^{-6}\) beside 1, so \(W[C]\) is as good as singular at every point and an interior-point solver stops before the optimum. `clique_currents()` gives the rows of a matrix \(T\) that takes the voltages to one voltage and the currents \(|y_{ij}| (V_i - V_j)\) of a tree of branches of the clique, and SDP-1 is set on \(T\, W[C]\, T^\top\), which is positive semidefinite when \(W[C]\) is. These are the quantities of the branch flow model of Gan and Low [**[117]**](../reference/bibliography.md#ref117), who found it solvable on networks where the products of voltages were not.
+- DC lines and converters exchange power, not voltage products, so they join no buses here. Each AC island has its own cliques, and a bus without branches has none.
+- A branch in scheduled outage carries nothing, and its entry of \(W\) stays, used by no equation.
+
+The size and the time grow with the number and the size of the cliques. With Clarabel on two threads, a 48 h window of a Cuba case (136 buses, 266 branches, cliques of up to 8 buses) has 116,000 variables and solves in 320 to 415 s with 2.5 GB, where SOC takes 65 to 96 s; its optimum is 0.04 to 0.2 % above SOC's. A single hour of a synthetic network of 1,000 buses and 1,349 branches takes 2 s, and 24 h of one of 600 buses 66 s. Use Clarabel for networks of this size: SCS reaches the same optimum on a 30-bus network, but on one hour of a network of the size of Cuba's it stopped at its iteration limit after 480 s.
+
+Like SOC, the SDP relaxation has no angle-difference limit.
 
 ### Polar NLP
 
@@ -433,6 +444,8 @@ Clarabel takes a problem as it comes: it has no presolve, and its equilibration 
 
 Values, duals and the objective come back in the model's units, so nothing else changes. With it, 48 h windows of that case solve in 60 to 105 s with SOC, to Gurobi's optimum. The other solvers get the model as it is written.
 
+For the SDP relaxation ESFEX also sets Clarabel's `static_regularization_constant` to \(10^{-7}\), ten times its default; a value in `solver.options` replaces it. Clarabel often ends a semidefinite problem with `ALMOST_OPTIMAL`, a solution within its reduced tolerance (\(5 \cdot 10^{-5}\)), which ESFEX accepts.
+
 ### KCL Scaling
 
 The power balance constraints are written in MW (not per-unit):
@@ -527,7 +540,8 @@ The ACOPF module is organized around Julia's multiple dispatch pattern:
 | `setup_acopf!()` | Main entry point — orchestrates variable creation, constraints, and line limits |
 | `ACOPFNetwork()` | Builds precomputed branch admittance data from network configuration |
 | `build_acopf_variables!()` | Creates formulation-specific voltage and reactive generation variables |
-| `add_acopf_voltage_constraints!()` | Adds SOC cones, QC bounds, the SDP PSD constraint, angle limits (dispatched by formulation) |
+| `add_acopf_voltage_constraints!()` | Adds SOC cones, QC bounds, the SDP cones of each clique, angle limits (dispatched by formulation) |
+| `chordal_cliques()`, `clique_currents()` | Cliques of the network over which the SDP relaxation holds, and the quantities it is written in |
 | `add_acopf_power_balance!()` | Adds active and reactive KCL at each bus |
 | `add_acopf_line_limits!()` | Adds apparent power limits on branches (Polar, Rectangular) or registers them (SOC, QC, SDP) |
 | `optimize_thermal_limits!()` | Solves a relaxation, adding the limits its solution passes |
@@ -541,6 +555,6 @@ All functions dispatch on the `ACOPFFormulation` abstract type (`SOCFormulation`
 
 ## References
 
-The ACOPF formulations implemented in ESFEX draw from the following foundational works. For a historical survey of OPF formulations, see Cain et al. [**[56]**](../reference/bibliography.md#ref56). The SOC relaxation follows Jabr [**[2]**](../reference/bibliography.md#ref2); the QC relaxation follows Coffrin et al. [**[3]**](../reference/bibliography.md#ref3); the SDP formulation follows Bai et al. [**[57]**](../reference/bibliography.md#ref57). For a comprehensive theoretical treatment of convex relaxations applied to OPF, see Low [**[27]**](../reference/bibliography.md#ref27) and the survey by Molzahn and Hiskens [**[58]**](../reference/bibliography.md#ref58). The NLP formulations (Polar and Rectangular) solve the exact AC power flow equations using the Ipopt interior-point solver [**[4]**](../reference/bibliography.md#ref4).
+The ACOPF formulations implemented in ESFEX draw from the following foundational works. For a historical survey of OPF formulations, see Cain et al. [**[56]**](../reference/bibliography.md#ref56). The SOC relaxation follows Jabr [**[2]**](../reference/bibliography.md#ref2); the QC relaxation follows Coffrin et al. [**[3]**](../reference/bibliography.md#ref3); the SDP formulation follows Bai et al. [**[57]**](../reference/bibliography.md#ref57), decomposed as in Jabr [**[114]**](../reference/bibliography.md#ref114) and Molzahn et al. [**[115]**](../reference/bibliography.md#ref115). For a comprehensive theoretical treatment of convex relaxations applied to OPF, see Low [**[27]**](../reference/bibliography.md#ref27) and the survey by Molzahn and Hiskens [**[58]**](../reference/bibliography.md#ref58). The NLP formulations (Polar and Rectangular) solve the exact AC power flow equations using the Ipopt interior-point solver [**[4]**](../reference/bibliography.md#ref4).
 
 See the [full bibliography](../reference/bibliography.md) for complete citation details.

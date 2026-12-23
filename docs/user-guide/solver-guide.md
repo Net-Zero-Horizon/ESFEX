@@ -434,7 +434,7 @@ Method-specific: `BARGAPSTOP` needs `DEFAULTALG: auto` or `barrier`.
 
 ### Clarabel, SCS and Ipopt
 
-These have no option tables; any key in `options` is passed to the solver as a native parameter. ESFEX sets `time_limit` and `verbose` for Clarabel, which it gives the problem in [units of its own](../formulation/ac-power-flow.md#units-for-clarabel); `max_iters = 100000`, `eps_abs = eps_rel = 1e-6` and `verbose` for SCS; `max_cpu_time`, `tol` (from `solver.gap`) and `print_level` for Ipopt. Because `gap` defaults to 0.01, set a tighter value (e.g. `gap: 1.0e-6`) when running Ipopt.
+These have no option tables; any key in `options` is passed to the solver as a native parameter. ESFEX sets `time_limit` and `verbose` for Clarabel, which it gives the problem in [units of its own](../formulation/ac-power-flow.md#units-for-clarabel), and its `static_regularization_constant` in `acopf_sdp` mode; `max_iters = 100000`, `eps_abs = eps_rel = 1e-6` and `verbose` for SCS; `max_cpu_time`, `tol` (from `solver.gap`) and `print_level` for Ipopt. Because `gap` defaults to 0.01, set a tighter value (e.g. `gap: 1.0e-6`) when running Ipopt.
 
 
 ---
