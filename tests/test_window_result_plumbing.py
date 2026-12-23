@@ -275,9 +275,11 @@ class TestPrimaryEnergyWindowMerge:
 
 
 @pytest.mark.julia
-def test_an_ac_relaxation_reaches_the_results_file(tmp_path):
+@pytest.mark.parametrize("with_line_list", [True, False])
+def test_an_ac_relaxation_reaches_the_results_file(tmp_path, with_line_list):
     """SOC with Clarabel: flows and losses computed from the voltages, prices
-    from the conic duals, and no angles, which the relaxation does not have."""
+    from the conic duals, and no angles, which the relaxation does not have.
+    The network is a line, or only the 200 MW of the connection matrix."""
     from esfex.config.schema import TransmissionLineGeo
     from esfex.runner import Orchestrator
 
@@ -286,14 +288,15 @@ def test_an_ac_relaxation_reaches_the_results_file(tmp_path):
     cfg.solver.name = "clarabel"
     for system in cfg.systems.values():
         system.power_flow_mode = "acopf_soc"
-        # The AC formulations need the line's impedance
-        system.transmission_lines_geo = [TransmissionLineGeo(
-            line_id="L", from_node=0, to_node=1, from_bus=0, to_bus=1,
-            capacity_mw=200.0, voltage_kv=220.0,
-            reactance_pu=0.1, resistance_pu=0.05, susceptance_pu=0.0)]
+        if with_line_list:
+            system.transmission_lines_geo = [TransmissionLineGeo(
+                line_id="L", from_node=0, to_node=1, from_bus=0, to_bus=1,
+                capacity_mw=200.0, voltage_kv=220.0,
+                reactance_pu=0.1, resistance_pu=0.05, susceptance_pu=0.0)]
     orch = Orchestrator(cfg, output_dir=tmp_path / "out")
     res = orch.run(years=1, keep_arrays=True)[0]
     assert res.failed_windows == []
+    assert res.load_shed == pytest.approx(0.0, abs=1.0)
 
     with h5py.File(next((tmp_path / "out").glob("*.h5")), "r") as f:
         sc = f["detailed_results/year_2025_threshold_0"]
@@ -306,3 +309,25 @@ def test_an_ac_relaxation_reaches_the_results_file(tmp_path):
     assert np.isfinite(losses).all() and losses.sum() > 0
     assert lost == pytest.approx(losses.sum() * 24, rel=1e-6)
     assert np.isfinite(prices).all() and prices.max() > 40.0
+
+
+@pytest.mark.julia
+def test_ac_verification_runs_on_a_network_given_by_its_matrix(tmp_path, monkeypatch):
+    """The verification skipped a system without a list of lines."""
+    from esfex.runner import Orchestrator
+
+    cfg = _case(tmp_path)
+    cfg.n1_security.enabled = False
+    cfg.simulation_mode = "unit_commitment"
+    for system in cfg.systems.values():
+        system.power_flow_mode = "dcopf_ac_verify"
+    checks = []
+    verify = Orchestrator._run_ac_verification
+    monkeypatch.setattr(Orchestrator, "_run_ac_verification",
+                        lambda self, *a: checks.append(verify(self, *a)) or checks[-1])
+    Orchestrator(cfg, output_dir=tmp_path / "out").run(years=1)
+    assert checks
+    for check in checks:
+        assert check["converged_count"] == check["hours_checked"] > 0
+    # The load of node 0 or 1 comes over the connection, with its losses
+    assert sum(sum(c["total_p_losses_mw"]) for c in checks) > 0

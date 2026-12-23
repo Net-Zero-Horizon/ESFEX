@@ -8934,7 +8934,7 @@ class Orchestrator:
             )
             if (run_ac_verify
                     and ps_mode == "unit_commitment"
-                    and system_config.transmission_lines_geo):
+                    and ps._jl_input.network.num_buses > 1):
                 ac_results = self._run_ac_verification(
                     ps, system_config, hours, window, year
                 )

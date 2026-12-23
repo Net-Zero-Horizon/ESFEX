@@ -530,7 +530,7 @@ function run_ac_power_flow(input::PowerSystemInput, result::PowerSystemResult,
     n_bus = input.network.num_buses
     n = n_bus  # alias used by the Newton-Raphson state vectors below
     base_mva = config.base_mva
-    lines = input.network.transmission_lines
+    lines = network_lines(input.network)
     trafos = input.network.transformers
 
     # Build Y-bus

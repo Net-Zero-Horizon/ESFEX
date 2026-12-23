@@ -52,25 +52,20 @@ has_dc_network(network::NetworkConfig) = network.num_buses > 1
     TransmissionDC(network::NetworkConfig) -> TransmissionDC
 
 Construct TransmissionDC from network configuration.
-Uses per-line data if available, otherwise falls back to adjacency matrix.
+Its lines are `network_lines(network)`: the line data, or the links of the
+adjacency matrix without any.
 Transformer branches are appended as additional lines.
 All indexing is per bus (electrical), not per node (geographic).
 """
 function TransmissionDC(network::NetworkConfig)
-    if !isempty(network.transmission_lines)
-        # Enhanced mode: per-line data with individual impedances
-        raw_lines, raw_capacities, raw_reactances = build_from_line_data(network)
-    else
-        # Legacy mode: adjacency matrix with uniform reactance
-        raw_lines, raw_capacities, raw_reactances = build_from_adjacency(network)
-    end
+    line_data = network_lines(network)
+    raw_lines, raw_capacities, raw_reactances = build_from_line_data(line_data)
 
     # Track which raw transmission lines are valid (non-self-loop)
-    # Also track per-line loss data source indices
     lines = Tuple{Int, Int}[]
     capacities = Float64[]
     reactances = Float64[]
-    transmission_src_indices = Int[]  # index into network.transmission_lines or 0 for adjacency
+    transmission_src_indices = Int[]  # index into line_data
 
     for (idx, (i, j)) in enumerate(raw_lines)
         if i == j
@@ -105,14 +100,8 @@ function TransmissionDC(network::NetworkConfig)
     losses = Float64[]
     for (idx, (i, j)) in enumerate(lines)
         if idx <= n_transmission
-            # Transmission line
-            src = transmission_src_indices[idx]
-            if !isempty(network.transmission_lines) && src <= length(network.transmission_lines)
-                # Whole-line R, like the reactance in build_from_line_data
-                push!(losses, network.transmission_lines[src].resistance_pu)
-            else
-                push!(losses, reactances[idx] * network.default_r_to_x_ratio)
-            end
+            # Whole-line R, like the reactance in build_from_line_data
+            push!(losses, line_data[transmission_src_indices[idx]].resistance_pu)
         else
             # Transformer branch: use actual series resistance (not losses_fraction)
             # resistance_pu is the proper R for conductance g = R/(R²+X²)
@@ -127,12 +116,7 @@ function TransmissionDC(network::NetworkConfig)
     line_ids = String[]
     for idx in 1:length(lines)
         if idx <= n_transmission
-            src = transmission_src_indices[idx]
-            if !isempty(network.transmission_lines) && src >= 1 && src <= length(network.transmission_lines)
-                push!(line_ids, network.transmission_lines[src].line_id)
-            else
-                push!(line_ids, "")
-            end
+            push!(line_ids, line_data[transmission_src_indices[idx]].line_id)
         else
             # Transformer branch: use the transformer name so its outage mask
             # (keyed under "transformer") can be looked up on this same flow.
@@ -314,17 +298,17 @@ function compute_pwl_loss_segments(transmission::TransmissionDC, num_segments::I
 end
 
 """
-    build_from_line_data(network::NetworkConfig) -> (lines, capacities, reactances)
+    build_from_line_data(line_data) -> (lines, capacities, reactances)
 
 Build line list from explicit TransmissionLineData.
 Each physical line gets its own entry (supports parallel lines between same node pair).
 """
-function build_from_line_data(network::NetworkConfig)
+function build_from_line_data(line_data::Vector{TransmissionLineData})
     lines = Tuple{Int, Int}[]
     capacities = Float64[]
     reactances = Float64[]
 
-    for tl in network.transmission_lines
+    for tl in line_data
         i, j = tl.from_node, tl.to_node
         edge = i < j ? (i, j) : (j, i)
         push!(lines, edge)
@@ -337,35 +321,31 @@ function build_from_line_data(network::NetworkConfig)
 end
 
 """
-    build_from_adjacency(network::NetworkConfig) -> (lines, capacities, reactances)
+    network_lines(network::NetworkConfig) -> Vector{TransmissionLineData}
 
-Legacy mode: build line list from adjacency matrix with uniform reactance.
-X_ij = reactance_per_km × distance_km / Z_base, Z_base = voltage_level_kv² / s_base
-(0.01 p.u. without a distance)
-Adjacency matrix is now bus×bus.
+The lines the power flow of `network` runs on, in every formulation (DC, the
+AC ones and the AC verification): its line data or, without any, one line per
+link of the adjacency matrix (bus × bus), from the lower bus to the higher,
+with the larger of the pair's two capacities.
+
+Such a line has no id, X = reactance_per_km × distance_km / Z_base with
+Z_base = voltage_level_kv² / s_base (0.01 p.u. without a distance),
+R = X × default_r_to_x_ratio, and no charging.
 """
-function build_from_adjacency(network::NetworkConfig)
-    lines = Tuple{Int, Int}[]
-    capacities = Float64[]
-    reactances = Float64[]
-    n = network.num_buses
-
-    for i in 1:n
-        for j in (i+1):n
-            cap_ij = network.connections[i, j]
-            cap_ji = network.connections[j, i]
-            if cap_ij > 0 || cap_ji > 0
-                push!(lines, (i, j))
-                push!(capacities, max(cap_ij, cap_ji))
-                distance_km = network.distances[i, j]
-                z_base = network.voltage_level_kv^2 / network.s_base
-                x_pu = distance_km > 0 ? network.reactance_per_km * distance_km / z_base : 0.01
-                push!(reactances, x_pu)
-            end
-        end
+function network_lines(network::NetworkConfig)
+    isempty(network.transmission_lines) || return network.transmission_lines
+    lines = TransmissionLineData[]
+    z_base = network.voltage_level_kv^2 / network.s_base
+    for i in 1:network.num_buses, j in (i + 1):network.num_buses
+        cap = max(network.connections[i, j], network.connections[j, i])
+        cap > 0 || continue
+        km = network.distances[i, j]
+        x = km > 0 ? network.reactance_per_km * km / z_base : 0.01
+        push!(lines, TransmissionLineData(
+            "", i, j, cap, x, x * network.default_r_to_x_ratio, 0.0, km,
+            network.voltage_level_kv, 1, 50.0, "AC"))
     end
-
-    return lines, capacities, reactances
+    return lines
 end
 
 """

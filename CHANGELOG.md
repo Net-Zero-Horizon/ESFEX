@@ -68,6 +68,13 @@ Per-release notes are also published on the
   with the DC results' layout and direction. The relaxations do not
   determine the angles, so their results have none, and the Studio shows
   none.
+- **The AC modes use a network given only by `nodes_connections`.** The DC
+  formulation turns each connection of the matrix into a line; the five AC
+  modes read only `transmission_lines_geo`, so without it the nodes were
+  islands, and their load went unserved without a warning. All of them, and
+  the AC verification of a unit-commitment dispatch, which skipped such a
+  system, now run on the lines of the DC formulation, with its reactance and
+  `default_r_to_x_ratio`.
 - **SOC and QC have prices with Gurobi.** Gurobi returns no duals for a
   conic problem, and ESFEX wrote the prices as 0. When the solver returns
   none, ESFEX now solves one more LP, with each cone replaced by its tangent
