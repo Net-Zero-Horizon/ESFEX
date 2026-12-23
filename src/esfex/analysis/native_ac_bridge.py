@@ -397,10 +397,10 @@ class NativeACBridge:
             result.line_q_from_mvar[edge_id] = round(q_from, 2)
             result.line_p_loss_mw[edge_id] = round(p_loss, 3)
 
-            # Loading percentage
+            # Loading percentage: MVA of the more loaded end
             cap = self._line_capacity_mw[self._line_id_to_idx[lid]]
             if cap > 0:
-                loading = abs(p_from) / cap * 100.0
+                loading = float(jl_result.s_flow[k]) / cap * 100.0
             else:
                 loading = 0.0
             result.line_loading_pct[edge_id] = round(loading, 1)
@@ -419,7 +419,7 @@ class NativeACBridge:
                 result.line_p_loss_mw[edge_id] = round(p_loss, 3)
 
                 cap = self._trafo_rated_mva[k]
-                loading = (abs(p_from) / cap * 100.0) if cap > 0 else 0.0
+                loading = (float(jl_result.s_flow[jk]) / cap * 100.0) if cap > 0 else 0.0
                 result.line_loading_pct[edge_id] = round(loading, 1)
 
         result.total_losses_mw = round(total_losses, 3)

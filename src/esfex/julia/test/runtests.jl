@@ -819,6 +819,71 @@ import Clarabel
             @test res.load_shed[7, 1] ≈ 5.0 atol = 1e-6
         end
 
+        @testset "AC verification loads the branches in MVA" begin
+            # The slack bus feeds 30 MW and 14.53 MVAr (0.9 lagging) at bus 2,
+            # through a transformer, and at bus 3: 33.3 MVA against ratings
+            # of 32, which the 30 MW alone respect.
+            bus(i, role, f) = BusData(i, i, 220.0, 50.0, "AC", i == 1 ? "slack" : "PQ", role, f)
+            line(id, i, j, cap, type) = TransmissionLineData(id, i, j, cap, 0.02, 0.01, 0.0,
+                                                             10.0, 220.0, 1, 50.0, type)
+            # 220/66 kV: the ratio of its voltages, 3.33, is not an off-nominal tap
+            trafo = TransformerData("T", 1, 2, 220.0, 66.0, 32.0, 0.02, 0.001, 0.02,
+                                    220.0 / 66.0, 0.0)
+            function verify(lines, trafos, demand; segments = 0)
+                n = length(demand)
+                net = NetworkConfig(n, n, [bus(i, "mixed", 1.0) for i in 1:n], collect(1:n),
+                                    zeros(n, n), zeros(n, n), 100.0, 0.4, 220.0, 0.5, 1,
+                                    zeros(n), zeros(n), lines, trafos,
+                                    ACDCConverterData[], FrequencyConverterData[], 0.1)
+                gen = mkgen("Gas", "Non-renewable", "Gas", [i == 1 ? 200.0 : 0.0 for i in 1:n],
+                            fill(30.0, n), ones(1, n); nb = n, H = 1)
+                input = PowerSystemInput(
+                    name = "mva", year = 2025, network = net, generators = [gen],
+                    batteries = BatteryConfig[], demand = reshape(demand, 1, n),
+                    temporal = TemporalConfig(1, 1, 1, 0, 1, 1, 1, 1, 1),
+                    reserve_static_default_ratio = 0.0, pwl_loss_segments = segments,
+                    mode = "economic_dispatch", solver_name = "highs", verbose = false)
+                model, vars = create_power_system(input)
+                optimize!(model)
+                @test string(termination_status(model)) == "OPTIMAL"
+                res = extract_solution(model, vars, input)
+                return res, run_ac_power_flow(input, res, ACPowerFlowConfig(), 1)
+            end
+
+            res, ac = verify([line("L", 1, 3, 32.0, "AC")], [trafo], [0.0, 30.0, 30.0])
+            @test ac.converged
+            for k in 1:2   # the line, then the transformer
+                @test abs(res.power_flow_by_line[k][1]) ≈ 30.0 atol = 1e-6
+                @test 30.0 < ac.p_flow_from[k] < 32.0
+                @test ac.p_flow_to[k] ≈ -30.0 atol = 1e-3
+                @test ac.q_flow_to[k] ≈ -30.0 * tan(acos(0.9)) atol = 1e-3
+                @test ac.s_flow[k] ≈ hypot(ac.p_flow_from[k], ac.q_flow_from[k])
+                @test 30.0 / 0.9 < ac.s_flow[k] < 34.0
+            end
+            @test ac.line_overloads == [(1, ac.s_flow[1], 32.0), (2, ac.s_flow[2], 32.0)]
+
+            # A DC line carries what the dispatch sets, within its rating; its
+            # losses, half at each end, are not an overload
+            res, ac = verify([line("DC", 1, 2, 30.0, "DC")], TransformerData[], [0.0, 29.95];
+                             segments = 3)
+            @test res.power_flow_by_line[1][1] ≈ 30.0 atol = 0.05
+            @test res.line_losses[1, 1] > 0.0
+            # Neither is a branch without a rating (0)
+            @test isempty(ESFEX.branch_overloads([5.0, 40.0, 40.0],
+                [line("no rating", 1, 2, 0.0, "AC"), line("DC", 1, 2, 30.0, "DC")],
+                [TransformerData("T0", 1, 2, 220.0, 66.0, 0.0, 0.02, 0.001, 0.02, 1.0, 0.0)]))
+            @test isempty(ac.line_overloads)
+
+            # The Studio's power flow uses the same check
+            gui = ESFEX.GuiACPowerFlowInput(3, ["a", "b", "c"], [220.0, 66.0, 220.0], [3, 1, 1],
+                zeros(3), zeros(3), [0.0, 30.0, 30.0], [0.0, 1.0, 1.0] .* 30.0 .* tan(acos(0.9)),
+                [1], [3], [0.01], [0.02], [0.0], [32.0], ["L"],
+                [1], [2], [0.001], [0.02], [220.0 / 66.0], [32.0], [0.02], ["T"])
+            ac = ESFEX.solve_gui_ac_power_flow(gui)
+            @test ac.converged
+            @test [o[1] for o in ac.line_overloads] == [1, 2]
+        end
+
         @testset "units retire at the end of life_time, degraded or not" begin
             # Only degraded units were retired: with degradation 0 a unit past
             # its life_time kept its full capacity in the dispatch (the master

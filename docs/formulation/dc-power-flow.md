@@ -625,7 +625,7 @@ The AC verification serves as a validation layer, not a re-optimization:
 1. **Voltage profile validation** — Verify that bus voltage magnitudes remain within acceptable bounds (typically 0.90–1.10 p.u.) under the dispatch solution determined by the DC-OPF.
 2. **Reactive power assessment** — Compute reactive power flows and generator reactive power output, which are invisible to the DC approximation.
 3. **Accurate loss computation** — Calculate true \(I^2R\) + \(I^2X\) losses on each branch, including both active and reactive components.
-4. **Thermal limit verification** — Check branch MVA flows against thermal ratings using the full apparent power (not just active power as in DC).
+4. **Thermal limit verification** — Check each branch's apparent power, \(\max(\sqrt{P_{from}^2+Q_{from}^2}, \sqrt{P_{to}^2+Q_{to}^2})\) in MVA, against its rating: `rated_power_mva` for a transformer and `capacity_mw` for a line, its MW taken as MVA as in the [AC-OPF](ac-power-flow.md). A rating of 0 is no limit. DC lines and converters are not checked: they carry the flow the dispatch set within their rating, and exchange no reactive power.
 5. **Violation detection** — Flag voltage violations and line overloads that the DC approximation may miss, providing feedback for the planner.
 
 ### Dual Implementation

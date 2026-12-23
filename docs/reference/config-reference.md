@@ -403,7 +403,7 @@ See [Nodes and buses](../user-guide/configuration.md#nodes-and-buses) in the gui
 | `to_node` | int (≥ 0) | required | Destination node (0-based) |
 | `from_bus` | int \| null | `null` | Origin bus (0-based index into `buses`). **Without it (or a `bus` endpoint) the line is skipped** |
 | `to_bus` | int \| null | `null` | Destination bus (0-based). **Without it (or a `bus` endpoint) the line is skipped** |
-| `capacity_mw` | float \| null | `null` | Thermal rating of the whole line, all its circuits together (MW). Missing → 0 |
+| `capacity_mw` | float \| null | `null` | Thermal rating of the whole line, all its circuits together (MW). The AC-OPF modes and the AC verification take it as MVA. Missing → 0 |
 | `waypoints` | list[[GeoCoordinate](#geocoordinate)] | `[]` | Intermediate geographic waypoints for line routing |
 | `voltage_kv` | float \| null | `null` | Voltage (kV). Missing → `dc_power_flow.voltage_level_kv` |
 | `line_type` | `overhead` \| `underground` \| `submarine` \| null | `null` | `overhead`, `underground` or `submarine` |
