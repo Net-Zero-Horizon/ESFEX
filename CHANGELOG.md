@@ -208,8 +208,7 @@ Per-release notes are also published on the
   (`_gui_layout.delivery_points`, `[lat, lng, bus_id]`), and that bus takes
   its demand, as PyPSA adds up the loads of the buses of a cluster. The
   shares by voltage are those of the network before the reduction. In that
-  network one bus stays above its capacity, by 0.3 GW, and the unserved
-  demand of the first day falls from 268 to 112 GWh. In Puerto Rico the peak
+  network one bus stays above its capacity, by 0.3 GW. In Puerto Rico the peak
   that lines and transformers cannot carry falls from 5.1 % to zero. The
   split by building footprints follows the same points, and before a
   forecast the demand of a node is shared in equal parts per substation. A
