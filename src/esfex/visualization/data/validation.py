@@ -5302,15 +5302,22 @@ def reduce_to_node_mesh(state: GuiSystemState) -> int:
     # Where each node delivers demand, before its substations become one bus:
     # the demand forecast gives each place to the nearest of these points, so
     # the node keeps the area of the substations it absorbs (PyPSA dissolves
-    # the regions of the buses a cluster takes in the same way). A node that
-    # was reduced before keeps the points of its first reduction.
+    # the regions of the buses a cluster takes in the same way). Each point
+    # names its bus, turned into the reduced bus that takes it in below. A
+    # node that was reduced before keeps the points of its first reduction.
     from esfex.visualization.workflows.grid_mapping_quality import (
-        node_delivery_points,
+        _delivery_sets,
+        delivery_buses,
     )
-    points = node_delivery_points(state)
+    sets = _delivery_sets(state)
     for nd in nodes:
         if not getattr(nd, "delivery_points", None):
-            nd.delivery_points = list(points.get(nd.index, ()))
+            nd.delivery_points = [
+                (float(b.latitude), float(b.longitude), b.bus_id)
+                for b in delivery_buses(
+                    state, [b for b in B.values() if b.parent_node == nd.index],
+                    sets)
+                if b.latitude or b.longitude]
 
     # AC and DC buses are reduced apart (the bus states the current type)
     dc_ids = {bid for bid, b in B.items() if is_dc(b)}
@@ -5587,7 +5594,8 @@ def reduce_to_node_mesh(state: GuiSystemState) -> int:
 
     # One reduced bus per group. The node's demand is shared between its
     # groups in proportion to the demand its member buses already carried, so
-    # a split node does not duplicate or lose load.
+    # a split node does not duplicate or lose load. Before any demand is on
+    # the network, each group counts its delivery points.
     groups_of_node: dict[int, list[int]] = defaultdict(list)
     for g, i in enumerate(group_node):
         if g not in folded:
@@ -5610,6 +5618,14 @@ def reduce_to_node_mesh(state: GuiSystemState) -> int:
                        sum(p[1] for p in pts) / len(pts)) if pts
                       else (nd.centroid_lat, nd.centroid_lng))
 
+    n_points: dict[str, int] = defaultdict(int)
+    for nd in nodes:
+        nd.delivery_points = sorted({
+            (la, lo, grp_bus_id[group_of[bid]] if bid in group_of else "")
+            for la, lo, bid in nd.delivery_points})
+        for _, _, bid in nd.delivery_points:
+            n_points[bid] += 1
+
     new_buses: dict[str, GuiBus] = {}
     for i, gs in groups_of_node.items():
         nd = nodes[i]
@@ -5620,7 +5636,11 @@ def reduce_to_node_mesh(state: GuiSystemState) -> int:
                 for b in group_members[g]) for g in gs
         ]
         total_w = sum(weights)
-        if total_w <= 0:                       # no load anywhere → largest group
+        if total_w <= 0:                       # no load anywhere yet
+            weights = [0.0 if grp_dc[g] else float(n_points[grp_bus_id[g]])
+                       for g in gs]
+            total_w = sum(weights)
+        if total_w <= 0:                       # nor a point → largest group
             pool = ([k for k, g in enumerate(gs) if not grp_dc[g]]
                     or list(range(len(gs))))
             weights = [0.0] * len(gs)

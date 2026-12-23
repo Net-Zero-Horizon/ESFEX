@@ -872,9 +872,23 @@ def _buses_without_plant(state) -> set:
     return {bid for bid in root if find(bid) not in fed} if fed else set()
 
 
-def _delivery_sets(state) -> tuple[set, set, set, set]:
+def bus_delivery_points(state) -> dict[str, list[tuple[float, float]]]:
+    """Where each bus of a reduced node delivers demand: the ``(lat, lng)`` of
+    the delivery points of its node (``GuiNode.delivery_points``) it took in.
+    A bus that is not listed delivers at its own position."""
+    buses = getattr(state, "buses", None) or {}
+    out: dict[str, list[tuple[float, float]]] = {}
+    for nd in (getattr(state, "nodes", None) or []):
+        for la, lo, bid in (getattr(nd, "delivery_points", None) or []):
+            if bid in buses and buses[bid].parent_node == nd.index:
+                out.setdefault(bid, []).append((float(la), float(lo)))
+    return out
+
+
+def _delivery_sets(state) -> tuple[set, set, set, set, dict]:
     """The buses at a line end, those that host supply, those that end a
-    transformer, and those of a fragment without a plant."""
+    transformer, those of a fragment without a plant, and the delivery points
+    of the buses of a reduced node."""
     on_lines = {bid for ln in (getattr(state, "transmission_lines", None) or [])
                 if not getattr(ln, "decorative", False)
                 for bid in (ln.from_bus, ln.to_bus)}
@@ -883,7 +897,8 @@ def _delivery_sets(state) -> tuple[set, set, set, set]:
               for u in (getattr(state, name, None) or {}).values()}
     stations = {bid for tr in (getattr(state, "transformers", None) or [])
                 for bid in (tr.from_bus, tr.to_bus)}
-    return on_lines, supply, stations, _buses_without_plant(state)
+    return (on_lines, supply, stations, _buses_without_plant(state),
+            bus_delivery_points(state))
 
 
 def delivery_buses(state, buses: list, sets=None, served: bool = False) -> list:
@@ -899,9 +914,15 @@ def delivery_buses(state, buses: list, sets=None, served: bool = False) -> list:
     position. Of its buses that carry lines or host no generation (a
     generator terminal behind its step-up transformer is not a delivery
     point) those that end a transformer count, or all where none does, and
-    the lowest voltage among them takes the demand. The buses of a node
-    reduced to one bus per voltage level share its position, so the node is
-    one substation there: a 230 kV line that only crosses it leaves a bus
+    the lowest voltage among them takes the demand.
+
+    A node reduced to one bus per voltage level holds many substations at one
+    position. Each of its buses takes the demand of the substations whose
+    delivery bus it took in, as PyPSA adds up the loads of the buses of a
+    cluster: the reduction left that in the node's delivery points
+    (:func:`bus_delivery_points`), and the buses they name take the demand.
+    Without them (a project saved before they named the bus) the node counts
+    as one substation: a 230 kV line that only crosses it leaves a bus
     without load (finding 23 of the Caribbean case: Puerto Rico had up to
     62 % of a node's demand on such a bus), and so does a distribution line
     that ends in it, one feeder and not the node's supply (Caguas, Puerto
@@ -928,7 +949,7 @@ def delivery_buses(state, buses: list, sets=None, served: bool = False) -> list:
 
     buses = [b for b in buses if not (chosen(b) and b.role == "connection")]
     buses = [b for b in buses if not is_dc(b)] or buses
-    on_lines, supply, stations, dead = sets or _delivery_sets(state)
+    on_lines, supply, stations, dead, points = sets or _delivery_sets(state)
     if served:
         buses = [b for b in buses if chosen(b) or b.bus_id not in dead] or buses
     root = {b.bus_id: b.bus_id for b in buses}
@@ -953,6 +974,9 @@ def delivery_buses(state, buses: list, sets=None, served: bool = False) -> list:
     out: list = []
     for site in sites.values():
         out += [b for b in site if chosen(b)]
+        if any(b.bus_id in points for b in site):
+            out += [b for b in site if b.bus_id in points and not chosen(b)]
+            continue
         eligible = [b for b in site if (b.voltage_kv or 0) > 0
                     and (b.bus_id in on_lines or b.bus_id not in supply)]
         eligible = [b for b in eligible if b.bus_id in stations] or eligible
@@ -1002,7 +1026,7 @@ def demand_anchors(state) -> list[tuple[float, float, int]]:
         pts = (list(getattr(nd, "delivery_points", None) or [])
                or live[nd.index]
                or [(nd.centroid_lat, nd.centroid_lng)])
-        out.extend((float(la), float(lo), nd.index) for la, lo in pts)
+        out.extend((float(p[0]), float(p[1]), nd.index) for p in pts)
     return out
 
 
@@ -1014,8 +1038,9 @@ def repair_bus_roles_and_demand(state) -> dict[str, int]:
     from the demand step, the Grid Builder or the user. Otherwise its
     demand goes to its delivery buses (:func:`delivery_buses`, the buses the
     demand step splits it among), with the fractions they have if those sum
-    to 1, or else in equal parts: without a forecast nothing says which
-    substation serves more people. Every other bus takes none.
+    to 1, or else in equal parts per substation (a bus of a reduced node
+    counts once per delivery point it took in): without a forecast nothing
+    says which substation serves more people. Every other bus takes none.
 
     The role follows (``BusConfig``): ``load`` for a bus that takes demand,
     ``mixed`` for one that takes demand and hosts a generator, a battery or
@@ -1045,7 +1070,7 @@ def repair_bus_roles_and_demand(state) -> dict[str, int]:
         return bool(getattr(b, "role_user_set", False))
 
     sets = _delivery_sets(state)
-    supply = sets[1]
+    supply, points = sets[1], sets[4]
     by_node: dict[int, list] = defaultdict(list)
     for b in state.buses.values():
         by_node[b.parent_node].append(b)
@@ -1072,12 +1097,12 @@ def repair_bus_roles_and_demand(state) -> dict[str, int]:
                 )
             own = sum(b.demand_fraction for b in deliver)
             keep = own > 0 and abs(own - 1.0) <= SUM_TOL
-            ids = {b.bus_id for b in deliver}
+            parts = {b.bus_id: len(points.get(b.bus_id, "1")) for b in deliver}
             for b in bs:
-                if b.bus_id not in ids:
+                if b.bus_id not in parts:
                     b.demand_fraction = 0.0
                 elif not keep:
-                    b.demand_fraction = 1.0 / len(deliver)
+                    b.demand_fraction = parts[b.bus_id] / sum(parts.values())
             if deliver and not keep:
                 counts["nodes_redistributed"] += 1
         counts["buses_demand_changed"] += sum(

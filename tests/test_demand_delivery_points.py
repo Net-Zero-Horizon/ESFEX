@@ -120,8 +120,10 @@ class TestDeliveryPoints:
         # One 110 kV bus is left in node 0, where two substations delivered
         assert sum(1 for b in st.buses.values()
                    if b.parent_node == 0 and b.voltage_kv == 110.0) == 1
-        assert st.nodes[0].delivery_points == [(21.0, -80.0), (21.2, -80.0)]
-        assert st.nodes[1].delivery_points == [(22.0, -80.0)]
+        low = next(b.bus_id for b in st.buses.values()
+                   if b.parent_node == 0 and b.voltage_kv == 110.0)
+        assert st.nodes[0].delivery_points == [(21.0, -80.0, low), (21.2, -80.0, low)]
+        assert [p[:2] for p in st.nodes[1].delivery_points] == [(22.0, -80.0)]
         assert st.nodes[2].delivery_points == []
         assert Q.demand_anchors(st) == [
             (21.0, -80.0, 0), (21.2, -80.0, 0), (22.0, -80.0, 1)]
@@ -142,7 +144,7 @@ class TestDeliveryPoints:
         assert points[0] == [(21.0, -80.0), (21.2, -80.0), (21.3, -80.0),
                              (21.4, -80.0)]
         validation.reduce_to_node_mesh(st)
-        assert st.nodes[0].delivery_points == points[0]
+        assert [p[:2] for p in st.nodes[0].delivery_points] == points[0]
 
     def test_the_voltage_floor_does_not_move_the_points(self):
         """The same network with its 66 kV level and without it."""
@@ -163,8 +165,13 @@ class TestDeliveryPoints:
     def test_a_second_reduction_keeps_the_first_points(self):
         st = _two_substation_state()
         validation.reduce_to_node_mesh(st)
+        # The line between its two 110 kV buses is gone, so the second one
+        # joins that level to the 220 kV bus: the points follow it
         validation.reduce_to_node_mesh(st)
-        assert st.nodes[0].delivery_points == [(21.0, -80.0), (21.2, -80.0)]
+        assert [p[:2] for p in st.nodes[0].delivery_points] == [
+            (21.0, -80.0), (21.2, -80.0)]
+        assert {p[2] for p in st.nodes[0].delivery_points} == {
+            b.bus_id for b in st.buses.values() if b.parent_node == 0}
 
     def test_the_points_are_saved_with_the_project(self, tmp_path):
         from esfex.config.loader import load_config
@@ -177,15 +184,17 @@ class TestDeliveryPoints:
             "bus_0": _bus("bus_0", 0, 110.0, 21.1, df=1.0)},
             nodes=[GuiNode(index=0, name="N", centroid_lat=21.1,
                            centroid_lng=-80.0)])
-        state.nodes[0].delivery_points = [(21.0, -80.0), (21.2, -80.0)]
+        # The second point is of a project saved before points named the bus
+        points = [(21.0, -80.0, "bus_0"), (21.2, -80.0, "")]
+        state.nodes[0].delivery_points = points
         out = tmp_path / "points.yaml"
         gui_state_to_yaml({name: state}, base_config=_default_config(name),
                           output_path=out)
         data = yaml.safe_load(out.read_text())
         assert data["systems"][name]["_gui_layout"]["delivery_points"] == {
-            "0": [[21.0, -80.0], [21.2, -80.0]]}
+            "0": [[21.0, -80.0, "bus_0"], [21.2, -80.0]]}
         again = config_to_gui_states(load_config(out), base_dir=str(tmp_path))[name]
-        assert again.nodes[0].delivery_points == [(21.0, -80.0), (21.2, -80.0)]
+        assert again.nodes[0].delivery_points == points
 
 
 class TestForecastInputs:
@@ -236,3 +245,104 @@ class TestSplitAmongBuses:
         share = {a["bus_id"]: a["new_fraction"] for a in out}
         assert share["a110"] == pytest.approx(0.8)
         assert share["c110"] == pytest.approx(0.2)
+
+
+class TestReducedNodeDeliversAtEveryLevel:
+    """Finding 18 of the Japan-Korea case: a reduced node counted as one
+    substation and put all its demand on its lowest level. Node 68 of Japan
+    had 2,124 MW on a 22 kV bus behind 500 MVA of transformers."""
+
+    # One place beside each substation: 21.0 (220/110), 21.2 (220/110),
+    # 21.3 (110/22, a small one), 21.5 (220, its transformer is not in the data)
+    PLACES = dict(cell_lats=[21.0, 21.2, 21.3, 21.5], cell_lons=[-80.0] * 4,
+                  cell_annual_mwh=[400.0, 300.0, 100.0, 200.0], cell_nodes=[0] * 4)
+    BY_LEVEL = {110.0: 0.7, 22.0: 0.1, 220.0: 0.2}
+
+    @staticmethod
+    def _state():
+        st = _two_substation_state()
+        for b in (_bus("d110", 0, 110.0, 21.3), _bus("d22", 0, 22.0, 21.3),
+                  _bus("e220", 0, 220.0, 21.5), _bus("b22", 1, 22.0, 22.0)):
+            st.buses[b.bus_id] = b
+        for b in st.buses.values():
+            b.demand_fraction = 0.0
+        st.transmission_lines += [_line("cd", "c110", "d110", 110.0),
+                                  _line("ce", "c220", "e220", 220.0),
+                                  _line("db", "d22", "b22", 22.0)]
+        st.transformers += [_tr("TD", "d110", "d22"), _tr("TB2", "b110", "b22")]
+        return st
+
+    @staticmethod
+    def _by_level(st, share):
+        out: dict = {}
+        for bid, f in share.items():
+            if f:
+                kv = st.buses[bid].voltage_kv
+                out[kv] = out.get(kv, 0.0) + f
+        return out
+
+    def _forecast(self, st):
+        out, _, _ = grid_demand.spatial_assignments(
+            st, st.nodes[:1], NS(**self.PLACES))
+        return {a["bus_id"]: a["new_fraction"] for a in out}
+
+    def test_the_forecast_split_is_that_of_the_network_before(self):
+        st = self._state()
+        assert self._by_level(st, self._forecast(st)) == pytest.approx(self.BY_LEVEL)
+        validation.reduce_to_node_mesh(st)
+        assert sum(b.parent_node == 0 for b in st.buses.values()) == 3
+        assert self._by_level(st, self._forecast(st)) == pytest.approx(self.BY_LEVEL)
+
+    def test_without_a_forecast_each_substation_counts_once(self):
+        st = self._state()
+        validation.reduce_to_node_mesh(st)
+        equal = {110.0: 0.5, 22.0: 0.25, 220.0: 0.25}
+        for _ in range(2):
+            share = {b.bus_id: b.demand_fraction for b in st.buses.values()
+                     if b.parent_node == 0}
+            assert self._by_level(st, share) == pytest.approx(equal)
+            for bid in share:                    # and a save finds the same
+                st.buses[bid].demand_fraction = 0.0
+            Q.repair_bus_roles_and_demand(st)
+
+    def test_a_bus_the_user_set_to_connection_leaves_its_places_to_the_nearest(self):
+        st = self._state()
+        validation.reduce_to_node_mesh(st)
+        low = next(b for b in st.buses.values()
+                   if b.parent_node == 0 and b.voltage_kv == 22.0)
+        low.role, low.role_user_set = "connection", True
+        assert self._by_level(st, self._forecast(st)) == pytest.approx(
+            {110.0: 0.8, 220.0: 0.2})
+
+    def test_a_project_saved_without_the_buses_counts_as_one_substation(self):
+        st = self._state()
+        validation.reduce_to_node_mesh(st)
+        for nd in st.nodes:
+            nd.delivery_points = [(la, lo, "") for la, lo, _ in nd.delivery_points]
+        assert self._by_level(st, self._forecast(st)) == pytest.approx({22.0: 1.0})
+
+    def test_buildings_go_to_the_bus_of_the_nearest_substation(self):
+        gpd = pytest.importorskip("geopandas")
+        from shapely.geometry import box
+
+        from esfex.visualization.workflows.demand_analysis import (
+            ClassifyDistributeWorker,
+        )
+        st = self._state()
+        validation.reduce_to_node_mesh(st)
+        gdf = gpd.GeoDataFrame({"footprint_area_m2": [100.0] * 4}, geometry=[
+            box(-80.0, la, -79.9999, la + 0.0001)
+            for la in self.PLACES["cell_lats"]], crs="EPSG:4326")
+        got: list = []
+        worker = ClassifyDistributeWorker(gdf, [], 1.0, [{
+            "node_index": 0, "node_name": "A",
+            "buses": grid_demand.distribution_buses(st, 0),
+            "points": Q.bus_delivery_points(st)}])
+        worker.finished.connect(lambda a, _s: got.extend(a))
+        errors: list = []
+        worker.error.connect(errors.append)
+        worker.run()
+        assert not errors
+        assert self._by_level(
+            st, {a["bus_id"]: a["building_count"] for a in got}) == {
+                110.0: 2, 22.0: 1, 220.0: 1}

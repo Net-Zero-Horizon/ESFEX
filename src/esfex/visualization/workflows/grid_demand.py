@@ -285,10 +285,12 @@ def spatial_assignments(state, nodes, result):
     when the forecast has no spatial cells (no density model).
 
     Each of the node's demand points (its parts of the forecast's cells,
-    at the centre of their people) goes to the nearest delivery bus of the
-    node's substations (``distribution_buses``). It is the rule the
-    forecast gave the node its demand by, so on a network that was not
-    reduced each substation takes the demand of the places nearest to it.
+    at the centre of their people) goes to the nearest of the node's
+    substations, on the bus that delivers for it (``distribution_buses``): in
+    a reduced node, the bus that took the substation in
+    (``bus_delivery_points``). It is the rule the forecast gave the node its
+    demand by, so each substation takes the demand of the places nearest to
+    it, reduced or not.
     The node's other buses get a zero share, so its shares still sum to 1.
     An assignment is
     ``{"node_name", "bus_id", "bus_name", "building_count" (MWh/yr served),
@@ -324,6 +326,7 @@ def spatial_assignments(state, nodes, result):
     out: list[dict] = []
     n_multi = n_single = 0
     sets = _delivery_sets(state)
+    points = sets[4]
     for ni, nd in enumerate(nodes):
         bs = distribution_buses(state, nd.index, sets)
         if not bs:
@@ -348,24 +351,23 @@ def spatial_assignments(state, nodes, result):
         n_multi += 1
         if sel.size:
             mlng = math.cos(math.radians(float(np.mean(clat[sel]))))
-            blat = np.array([b.latitude for b in bs], dtype=float)
-            blon = np.array([b.longitude for b in bs], dtype=float)
-            d2 = ((clon[sel][:, None] - blon[None, :]) * mlng) ** 2 \
-                + (clat[sel][:, None] - blat[None, :]) ** 2
-            served = np.bincount(np.argmin(d2, axis=1), weights=cann[sel],
-                                 minlength=len(bs))
+            sites: dict[tuple[float, float], list[int]] = {}
+            for j, b in enumerate(bs):
+                for at in points.get(b.bus_id) or [(b.latitude, b.longitude)]:
+                    sites.setdefault(at, []).append(j)
+            slat, slon = np.array(list(sites), dtype=float).T
+            d2 = ((clon[sel][:, None] - slon[None, :]) * mlng) ** 2 \
+                + (clat[sel][:, None] - slat[None, :]) ** 2
+            taken = np.bincount(np.argmin(d2, axis=1), weights=cann[sel],
+                                minlength=len(sites))
             # Buses at one position (the sides of a converter in a reduced
             # node) cannot be told apart by distance: they share what the
             # position takes as they shared the node's demand before
-            sites: dict[tuple[float, float], list[int]] = {}
-            for j, b in enumerate(bs):
-                sites.setdefault((b.latitude, b.longitude), []).append(j)
-            for js in sites.values():
-                if len(js) > 1:
-                    prior = np.array([float(bs[j].demand_fraction or 0.0) for j in js])
-                    prior = prior / prior.sum() if prior.sum() > 0 \
-                        else np.full(len(js), 1.0 / len(js))
-                    served[js] = served[js].sum() * prior
+            served = np.zeros(len(bs))
+            for js, mwh in zip(sites.values(), taken):
+                prior = np.array([float(bs[j].demand_fraction or 0.0) for j in js])
+                served[js] += mwh * (prior / prior.sum() if prior.sum() > 0
+                                     else np.full(len(js), 1.0 / len(js)))
             tot = float(np.sum(served))
         else:
             served, tot = None, 0.0

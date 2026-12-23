@@ -92,12 +92,14 @@ class GuiNode:
     demand: GuiNodeDemand = field(default_factory=GuiNodeDemand)
     technologies: list[NodeTechnology] = field(default_factory=list)
     # Where the node's substations delivered demand before the network was
-    # reduced to one bus per node and level: ``(lat, lng)`` of the delivery
-    # bus of each. The demand forecast gives each place to the nearest
-    # delivery point, so the node keeps the area of the substations it
-    # absorbed. Empty on a network that was not reduced: its buses are the
-    # delivery points. Saved as ``_gui_layout.delivery_points``.
-    delivery_points: list[tuple[float, float]] = field(default_factory=list)
+    # reduced to one bus per node and level: ``(lat, lng, bus_id)`` of the
+    # delivery bus of each, *bus_id* being the reduced bus that took it in.
+    # The demand forecast gives each place to the nearest delivery point, so
+    # the node keeps the area of the substations it absorbed and each of its
+    # buses the demand of its own ("" in a project saved without the bus).
+    # Empty on a network that was not reduced: its buses are the delivery
+    # points. Saved as ``_gui_layout.delivery_points``.
+    delivery_points: list[tuple[float, float, str]] = field(default_factory=list)
 
 
 @dataclass

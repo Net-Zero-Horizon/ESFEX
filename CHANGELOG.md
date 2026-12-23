@@ -197,6 +197,25 @@ Per-release notes are also published on the
 
 ### Fixed
 
+- **The demand of a reduced node goes to every voltage level that
+  delivered it.** Simplification level 2 leaves one bus per node and
+  voltage level, all at one position, and the demand step read them as one
+  substation: the whole demand of the node went to its lowest level, however
+  small the transformers behind it. In Japan (137 nodes, 443 buses) a 22 kV
+  bus behind 500 MVA took 2,124 MW, and 15 buses had a peak above the
+  capacity of their branches, by 9.0 GW in all. Each delivery point a reduced
+  node keeps now names the reduced bus that absorbed it
+  (`_gui_layout.delivery_points`, `[lat, lng, bus_id]`), and that bus takes
+  its demand, as PyPSA adds up the loads of the buses of a cluster. The
+  shares by voltage are those of the network before the reduction. In that
+  network one bus stays above its capacity, by 0.3 GW, and the unserved
+  demand of the first day falls from 268 to 112 GWh. In Puerto Rico the peak
+  that lines and transformers cannot carry falls from 5.1 % to zero. The
+  split by building footprints follows the same points, and before a
+  forecast the demand of a node is shared in equal parts per substation. A
+  project reduced earlier keeps its split until its network is built and its
+  demand forecast again.
+
 - **A substation tagged only with its highest voltage gets its
   transformer.** The Grid Builder joined two voltage levels when their buses
   lay within 300 m, but in a large yard the lower-voltage lines end up to
