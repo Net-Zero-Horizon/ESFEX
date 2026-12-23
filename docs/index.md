@@ -182,7 +182,7 @@ for year in results:
 |----------|-------|
 | Current version | 0.4.5 (alpha) |
 | Python support | 3.10, 3.11, 3.12, 3.13 |
-| Julia support | 1.9+ (via juliacall) |
+| Julia support | 1.11, 1.12 and 1.13 (via juliacall) |
 | Default solver | HiGHS (open-source LP/MIP); GLPK, Clarabel, SCS and Ipopt also bundled |
 | License | Apache-2.0 |
 | Status | Active development |

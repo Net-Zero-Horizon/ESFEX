@@ -133,6 +133,14 @@ Per-release notes are also published on the
 
 ### Changed
 
+- **ESFEX says which Julia versions it runs on: 1.11, 1.12 and 1.13.**
+  `esfex/juliapkg.json` gives juliacall that range, those the tests pass
+  on. Without it juliacall installed the newest Julia whatever ESFEX had
+  been tested with. The documentation asked for 1.9 or later, but the
+  Julia dependencies do not install on 1.10. An environment that already
+  works resolves its Julia again the first time, and with juliaup that
+  installs the newest of the three.
+
 - **The MCP server's `grid_export` is a job, as the other Grid Builder
   steps.** It waited for the command and gave a `timeout` error after
   600 s, although the export went on to write its file on a large project.

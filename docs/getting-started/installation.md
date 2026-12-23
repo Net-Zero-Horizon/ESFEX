@@ -5,7 +5,7 @@
 
 - **Python 3.10, 3.11, 3.12 or 3.13**.
 - **pip 21.0+** or **conda** package manager.
-- **Julia 1.9+**: managed by `juliacall`. If a suitable Julia is on your `PATH` it is used; otherwise `juliacall` downloads one on first use. A `julia` executable on `PATH` is needed only for [`esfex precompile`](../user-guide/cli.md#esfex-precompile).
+- **Julia 1.11, 1.12 or 1.13**: managed by `juliacall`, within the versions ESFEX is tested with (`esfex/juliapkg.json`). With [juliaup](https://github.com/JuliaLang/juliaup) installed, `juliacall` takes the newest of them and installs it if it is missing; without it, a suitable Julia on your `PATH` is used, or one is downloaded on first use. `PYTHON_JULIAPKG_EXE=/path/to/julia` makes it use one of your own. A `julia` executable on `PATH` is needed only for [`esfex precompile`](../user-guide/cli.md#esfex-precompile).
 - **At least 4 GB of free RAM** for typical simulations. Large multi-node, multi-year studies may require 8--16 GB.
 - **Several GB of free disk space**: the Python dependencies include the GIS stack and Qt WebEngine, and the Julia environment, compiled packages and an optional sysimage add more.
 

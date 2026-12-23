@@ -143,6 +143,7 @@ where = ["src"]
 [tool.setuptools.package-data]
 esfex = [
     "julia/**/*",
+    "juliapkg.json",
     "visualization/resources/**/*",
     "visualization/translations/**/*.json",
     "icons/**/*",
