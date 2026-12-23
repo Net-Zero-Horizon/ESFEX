@@ -37,7 +37,7 @@ ESFEX is implemented as a hybrid Python/Julia system. Python handles configurati
 - **AC power flow verification** — Post-DC Newton-Raphson AC power flow for validating voltage profiles, reactive power flows, and actual transmission losses. Dual implementation: a native Julia solver (`transmission_ac.jl`) and a pandapower bridge (`pandapower_bridge.py`) for IEC 60909 short-circuit analysis. Detects voltage magnitude violations and line overloads not captured by the DC approximation.
 - **N-1 security** — Automatic identification of critical contingencies; post-contingency flow redistribution constraints for both generation and transmission elements. Supports both DC and AC contingency analysis with automatic fallback.
 - **Frequency stability** — Post-contingency frequency metrics via center-of-inertia (COI) model [**[5]**](reference/bibliography.md#ref5), [**[6]**](reference/bibliography.md#ref6): ROCOF, frequency nadir, and steady-state frequency. N-1 screening for all online generators with configurable protection thresholds.
-- **Battery storage** — Cyclic SOC constraints (final SOC = initial SOC per day), charge/discharge efficiency, calendar and throughput degradation, power/energy co-optimization with duration bounds.
+- **Battery storage** — Daily cyclic SOC in the master at a level the model chooses, SOC carried from window to window in the dispatch, charge/discharge efficiency, calendar and throughput degradation, power/energy co-optimization with duration bounds.
 - **Flexible demand** — Multi-sector decomposition with criticality-weighted load shedding and intra-day temporal shifting for deferrable loads.
 
 ### Sector Coupling

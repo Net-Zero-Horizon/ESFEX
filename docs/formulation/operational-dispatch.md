@@ -529,7 +529,7 @@ E_{b,n,T+1} + s^{\text{end}}_{b,n} \geq E^{\text{year}}_{b,n} \cdot (1 - \epsilo
 where \(\epsilon\) is the `soc_end_tolerance`. The shortfall \(s^{\text{end}}\) costs \(0.1 \cdot C^{\text{LOL}} / \Delta t\) per MWh in the objective: well above any generation cost, so the battery is refilled from generation, but below the cost of load shedding, so load is never shed to refill it, and a last window too short to refill stays feasible. It is reported in the cost breakdown's `soc_violation_cost` (earlier versions left it out of every component, so the breakdown's total exceeded the sum of its parts).
 
 !!! note "Why the year-end floor matters"
-    Each year restarts from the configured `soc_initial`. Without the floor the last window would empty the batteries and the year would get that stored energy for free. The master problem applies the same rule (year-cyclic SOC).
+    Each year restarts from the configured `soc_initial`. Without the floor the last window would empty the batteries and the year would get that stored energy for free. The master problem creates no stored energy either: each of its days ends at the level it starts with ([Capacity Expansion](capacity-expansion.md), BAT-M).
 
 #### BAT-6: Charge and Discharge Share the Converter
 

@@ -68,6 +68,15 @@ Per-release notes are also published on the
   with the DC results' layout and direction. The relaxations do not
   determine the angles, so their results have none, and the Studio shows
   none.
+- **The master chooses the level at which a battery starts and ends each
+  day.** Every representative day of every year started and ended at
+  `soc_initial` × the energy, for the existing batteries and for those it
+  builds, a limit the dispatch does not have. Each day still ends at the
+  level it starts with. `soc_initial` is now only the level at the start of
+  a dispatched year. On a 26-year master of Cuba (4 representative days and
+  1 critical day), with the level fixed at 20, 50 and 80 % the plan had
+  17.5, 27.9 and 27.3 GWh of new batteries; with it free, 30.7 GWh, at a
+  total cost 0.06 to 0.12 % lower.
 - **An inter-system link has its own investment cost and limit.** They were
   written into its two end nodes, so the nodes' own lines cost what the
   link did, and the link could grow up to what its nodes allowed their

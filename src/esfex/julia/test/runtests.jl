@@ -6430,9 +6430,12 @@ import Clarabel
                 @test cap > 1.0
                 @test op.curtailment ≈ cap .* permutedims(sun) .- op.technology_generation[1] atol = 1e-5
                 @test all(op.curtailment .>= -1e-6)
-                # SOC at the start of each step: a representative day starts
-                # at the initial SOC (a TSAM period at its linked level)
-                tsam || @test op.battery_soc[1][1, 1] ≈ 0.5 * 40.0 atol = 1e-6
+                # SOC at the start of each step, each day closed on itself
+                bat = only(inp.batteries)
+                stored = bat.charge_efficiency[1] .* op.battery_charge[1][1, :] .-
+                         op.battery_discharge[1][1, :] ./ bat.discharge_efficiency[1]
+                soc = op.battery_soc[1][1, :]
+                @test diff(vcat(soc, soc[1])) ≈ stored atol = 1e-5
                 @test size(op.battery_technology_soc[1]) == (1, H)
                 # No reservoir in this system
                 @test isempty(op.reservoir_level)
@@ -8700,6 +8703,41 @@ import Clarabel
                 @test br.gap < 1e-6
                 @test br.objective ≈ objective_value(model) rtol = 1e-6
             end
+        end
+
+        @testset "the master chooses the level each day starts and ends at" begin
+            # The gas unit falls 19 MW short in the first four hours: 76 MWh
+            # from a battery that starts the day with 80. Held at soc_initial
+            # (0.5), 100 MWh gave 47.5 and the master shed the rest, or built
+            # twice the energy.
+            early = vcat(fill(59.0, 4), fill(20.0, 20))
+            o = [0.0]
+            li(soc0) = BatteryTechnologyConfig("LiNew", [1.0e-4], [1.0e-4], [50.0], [200.0],
+                1.0, 8.0, [0.95], [0.95], o, [15.0], [soc0], [0.0], [1.0], o, o, [1.0e-7],
+                false, "AC", o, [1.0], o, o, o, true, zeros(0, 1))
+            costs = Float64[]
+            for soc0 in (0.0, 0.5, 1.0)
+                existing = ESFEX.with_fields(mkbat(); soc_initial = [soc0])
+                for (bats, btechs, var) in (([existing], BatteryTechnologyConfig[], "op_y1_d1_bat_soc["),
+                                            (BatteryConfig[], [li(soc0)], "bat_tech_soc_y1_d1["))
+                    inp = bat_master(bats, early; btechs, reserve_static_default_ratio = 0.0)
+                    m, _ = master1(inp)
+                    shed = mvals(m, "op_y1_d1_ll[")
+                    @test length(shed) == H24 && sum(shed) <= 1e-6
+                    soc = mvals(m, var)
+                    @test length(soc) == H24 + 1
+                    @test first(soc) >= 80.0 - 1e-6
+                    @test last(soc) ≈ first(soc) atol = 1e-6
+                    isempty(btechs) || @test sum(mvals(m, "bat_tech_cap_inv")) ≈ 80.0 rtol = 1e-6
+                    push!(costs, objective_value(m))
+                    br = run_benders_decomposition(inp; max_iterations = 60, tolerance = 1e-7,
+                                                   verbose_benders = false)
+                    @test br.objective ≈ objective_value(m) rtol = 1e-6
+                end
+            end
+            # soc_initial says nothing to the master
+            @test costs[1] ≈ costs[3] ≈ costs[5]
+            @test costs[2] ≈ costs[4] ≈ costs[6]
         end
 
         # ── Fixed O&M per MW-year (round 9, F9) ─────────────────────────────

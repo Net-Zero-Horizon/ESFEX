@@ -62,7 +62,7 @@ The HYD- numbers are the sections of [Reservoir Hydropower](../formulation/reser
 | `bat_soc_dyn_bi{bi}_b{b}_t{t}` | BAT-2 | `soc[t+1] = soc[t]*(1-self_discharge) + (eta_c*charge - discharge/eta_d - spillage)*Δt`: SOC dynamics |
 | `bat_soc_min_bi{bi}_b{b}_t{t}` | BAT-4a | `soc >= soc_min * capacity`: minimum SOC; after steps where the battery cannot charge (outage, zero availability) the floor is what full charging can hold against self-discharge |
 | `bat_soc_max_bi{bi}_b{b}_t{t}` | BAT-4b | `soc <= soc_max * capacity`: maximum SOC (firm) |
-| `bat_soc_initial_{bi}_{b}` | BAT-3 | Initial SOC (config, or the previous window's energy in MWh) |
+| `bat_soc_initial_{bi}_{b}` | BAT-3 | Initial SOC (config, or the previous window's energy in MWh). In the master, only for a period linked to the others (TSAM): its free start level |
 | `bat_soc_end_lower_{bi}_{b}` | BAT-5a | End-of-horizon SOC lower bound (only with `cyclic_end_soc = true`, the Julia default; the Python runner turns it off), at most the SOC that charging at every step can reach |
 | `bat_soc_end_upper_{bi}_{b}` | BAT-5b | End-of-horizon SOC upper bound (same) |
 | `bat_soc_end_floor_{bi}_{b}` | BAT-5c | Soft floor at the year-start SOC on the year's last window; shortfall `bat_soc_end_short_{bi}_{b}` priced at 10 % of VOLL per time step |
@@ -71,7 +71,7 @@ The HYD- numbers are the sections of [Reservoir Hydropower](../formulation/reser
 | `bat_spill_max_bi{bi}_b{b}_t{t}` | BAT-8 | `spillage <= MaxDischargePower`: spillage power limit (batteries with `spillage = true`) |
 | `bat_charge_bi{bi}_b{b}_ramp_{up,down}_t{t}`, `bat_discharge_bi{bi}_b{b}_ramp_{up,down}_t{t}` | BAT-9 | `±(charge[t] - charge[t-1]) <= ramp × Δt × MaxChargePower`, likewise discharge: ramp limits (`ramp_up` rising, `ramp_down` falling; none when 0 or ramp × Δt ≥ 1); at t = 1 from the previous window, `bat_charge_bi{bi}_b{b}_ramp_{up,down}_seam`, `bat_discharge_bi{bi}_b{b}_ramp_{up,down}_seam` |
 | `bat_soc_link_{bi}_{b}` | BAT-M1 | Master/TSAM: end SOC equals the period's start level plus its intra-period change (TSAM-SOC1) |
-| `bat_soc_cyclic_{bi}_{b}` | BAT-M2 | Master: end SOC equals initial SOC on each representative day |
+| `bat_soc_cyclic_{bi}_{b}` | BAT-M2 | Master: each representative day ends at the SOC it starts with, a level the model chooses |
 
 ### PWL Cost Curve Constraints (Batteries)
 
@@ -295,7 +295,7 @@ The days reuse the dispatch constraints above (generators and batteries with cap
 | `tech_cap_t{t}_n{n}_ts{ts}_y{y}_d{d}` | OP-1 | Technology output <= cumulative capacity `cap_tech_y{y}_t{t}_n{n}` (× availability for renewables) |
 | `tech_seg_cap_t{t}_n{n}_k{k}_ts{ts}_y{y}_d{d}` | OP-1b | Technology with a `fuel_cost_curve`: segment `k` <= `fraction_k` × cumulative capacity (× availability); the segments sum to the output (`tech_seg_sum_t{t}_n{n}_ts{ts}_y{y}_d{d}`) and are charged their marginal costs instead of `fuel_cost` |
 | `bt_pow_cap_*`, `bt_soc_cap_*` | OP-2a | Battery-technology power (charge + discharge <= power built × availability, one converter) and energy limits; BAT-9 ramp limits on the power built (`bt_charge_bt{bt}_n{n}_ramp_{up,down}_t{t}_y{y}_d{d}`, likewise `bt_discharge_*`) |
-| `bt_soc_init_*`, `bt_soc_dyn_*`, `bt_soc_cyc_*` | OP-2b | Battery-technology SOC: initial, dynamics (`× Δt`), cyclic |
+| `bt_soc_dyn_*`, `bt_soc_cyc_*` | OP-2b | Battery-technology SOC: dynamics (`× Δt`), cyclic |
 | `bt_soc_zero_*`, `bt_dis_zero_*`, `bt_ch_zero_*` | OP-2c | Battery technology fixed to 0 where its efficiency is 0 |
 | `lol_sec_ub_{sector}_y{y}_d{d}_n{n}_t{t}` | OP-5 | Sectoral LOL <= sector demand at the bus |
 | `lol_sec_sum_y{y}_d{d}_n{n}_t{t}`, `lol_sec_residual_y{y}_d{d}_n{n}_t{t}` | OP-5 | Bus load shed minus sectoral LOL is in [0, bus demand not covered by any sector] (the sectoral LOL is part of the load shed) |
@@ -371,7 +371,7 @@ After each master solve the rows are grouped into these families for the binding
 | `capacity_state` | Capacity state definitions | `def_*` | CUM-5 | structural | $/MW |
 | `budget_operating` | Budget: the year's operating money | `budget_op*` | BUD-2a | structural | $/$ |
 | `re_growth_cap_energy` | RE growth cap: the year's renewable generation | `re_cap_energy*` | RE-3d | structural | $/MWh |
-| `storage_soc` | Storage SOC (initial, dynamics, cyclic) | `bt_soc_init*`, `bt_soc_dyn*`, `bt_soc_cyc*` | OP-2b | structural | $/MWh |
+| `storage_soc` | Storage SOC (dynamics, cyclic) | `bt_soc_dyn*`, `bt_soc_cyc*` | OP-2b | structural | $/MWh |
 | `storage_zero` | Storage fixed to 0 | `bt_soc_zero*`, `bt_dis_zero*`, `bt_ch_zero*` | OP-2c | structural | $/unit |
 | `battery_soc` | Battery SOC (dynamics, initial, links) | `bat_soc_dyn*`, other `bat_soc*` | BAT-2, BAT-M | structural | $/MWh |
 | `sector_load_shed_split` | Sectoral load shed split | `lol_sec_sum*`, `lol_sec_residual*` | OP-5 | structural | $/MW |

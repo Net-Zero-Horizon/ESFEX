@@ -885,7 +885,7 @@ class BatteryConfig(BaseModel):
     # Storage-specific parameters
     efficiency_charge: list[float]
     efficiency_discharge: list[float]
-    soc_initial: list[float] = Field(description="Initial SOC fraction per node")
+    soc_initial: list[float] = Field(description="SOC fraction per node at the start of each dispatched year")
     max_DoD: list[float] = Field(description="Max depth of discharge per node")
     capacity: list[float] = Field(description="Energy capacity per node (MWh)")
     MaxChargePower: list[float] = Field(description="Max charge power per node (MW)")
@@ -1013,7 +1013,7 @@ class BatteryTechnologyConfig(BaseModel):
     efficiency_discharge: list[float] = Field(description="Discharge efficiency per node (0-1)")
     degradation_rate: list[float] = Field(description="Degradation rate per node (fraction per year, 0.005 = 0.5 %/yr)")
     lifetime: int = Field(description="Economic lifetime (years)")
-    soc_initial: list[float] = Field(default_factory=lambda: [0.5], description="Initial SOC fraction per node")
+    soc_initial: list[float] = Field(default_factory=lambda: [0.5], description="SOC fraction per node at the start of each dispatched year")
     max_DoD: list[float] = Field(default_factory=lambda: [0.9], description="Max depth of discharge per node")
     maintenance_cost: list[float] = Field(default_factory=lambda: [0.0], description="Maintenance cost per node ($/MWh)")
     inertia: list[float] = Field(default_factory=lambda: [0.0], description="Inertia constant per node (s)")

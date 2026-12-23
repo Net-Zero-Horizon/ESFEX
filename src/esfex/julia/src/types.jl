@@ -732,7 +732,7 @@ Battery/storage configuration.
 - `discharge_efficiency::Vector{Float64}`: Discharging efficiency (0-1)
 - `soc_min::Vector{Float64}`: Minimum SOC as fraction (0-1)
 - `soc_max::Vector{Float64}`: Maximum SOC as fraction (0-1)
-- `soc_initial::Vector{Float64}`: Initial SOC as fraction (0-1)
+- `soc_initial::Vector{Float64}`: SOC as fraction (0-1) at the start of a dispatched year (the master closes each day at a level of its choice)
 - `self_discharge::Vector{Float64}`: Self-discharge rate per hour
 - `invest_cost_power::Vector{Float64}`: Power investment cost (\$/MW); prices the master's life extension
 - `invest_max_power::Vector{Float64}`: Power (MW) > 0 places the battery at a bus in the master's representative days
