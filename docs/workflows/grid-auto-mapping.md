@@ -36,7 +36,7 @@ All three sources are enabled by default. The network itself is built from OSM: 
 |--------|---------|-------------|
 | **OpenStreetMap** | Enabled | Crowd-sourced geographic data. Provides substations, generators, transmission lines, transformers, AC/DC converters, energy storage, fuel entry points and fuel storage. The authoritative source for network topology. Fetched from the Overpass API or from a local Geofabrik extract (see [Country-scale OSM (Geofabrik)](#country-scale-osm-geofabrik)). |
 | **WRI Global Power Plant Database** | Enabled | World Resources Institute database (~30,000 plants worldwide) with capacity and fuel type. |
-| **GEM Global Power Plants (2025)** | Enabled | Global Energy Monitor database (February 2025 update): capacity, fuel, commissioning year, owner and technology sub-type. Only units with status "operating" (or a blank status) are kept. |
+| **GEM Global Power Plants (2025)** | Enabled | Global Energy Monitor database (February 2025 update): capacity, fuel, commissioning year, owner and technology sub-type. Only units with status "operating" (or a blank status) are kept. The workbook is downloaded once and its sheet kept as a CSV under the ESFEX data directory (`data/gem`), reused for 30 days. |
 
 **Filters:**
 

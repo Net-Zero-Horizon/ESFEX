@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import io
 import math
 import os
 from types import SimpleNamespace
@@ -110,9 +111,10 @@ def test_gem_status_filter(value, kept):
     assert _gem_status_kept(value) is kept
 
 
-def test_gem_fetch_keeps_blank_status_rows(monkeypatch):
+def test_gem_fetch_keeps_blank_status_rows(tmp_path, monkeypatch):
     import pandas as pd
 
+    import esfex.paths
     from esfex.visualization.workflows import grid_mapping_fetchers as F
 
     df = pd.DataFrame({
@@ -126,10 +128,50 @@ def test_gem_fetch_keeps_blank_status_rows(monkeypatch):
     monkeypatch.setattr(F, "_http_get_with_retry",
                         lambda *a, **k: SimpleNamespace(content=b""))
     monkeypatch.setattr(pd, "read_excel", lambda *a, **k: df.copy())
+    monkeypatch.setattr(esfex.paths, "GEM_DIR", tmp_path / "gem")
     fetcher = F.GEMGridFetcher((0.0, 0.0, 2.0, 2.0), min_capacity_mw=1.0)
     feats = fetcher._fetch()
     names = sorted(f.name for f in feats)
     assert names == ["A", "B", "D"]
+
+
+def test_gem_workbook_is_downloaded_and_read_once(tmp_path, monkeypatch):
+    """Its sheet is kept as a CSV and used for 30 days, as an OSM extract."""
+    import os
+    import time
+
+    import pandas as pd
+
+    import esfex.paths
+    from esfex.visualization.workflows import grid_mapping_fetchers as fetchers
+
+    buf = io.BytesIO()
+    pd.DataFrame({
+        "Type": ["coal", "wind"], "Country/area": ["X", "X"],
+        "Plant / Project name": ["A", 7], "Capacity (MW)": [50.5, 60],
+        "Status": ["operating", None],
+        "Latitude": [1.0, 1.123456789012345], "Longitude": [1.0, 115.185257],
+    }).to_excel(buf, sheet_name="Power facilities", index=False)
+    downloads = []
+
+    def get(url, **k):
+        downloads.append(url)
+        return SimpleNamespace(content=buf.getvalue())
+
+    monkeypatch.setattr(fetchers, "_http_get_with_retry", get)
+    monkeypatch.setattr(esfex.paths, "GEM_DIR", tmp_path / "gem")
+
+    def fetch():
+        return fetchers.GEMGridFetcher((0.0, 0.0, 2.0, 120.0), min_capacity_mw=1.0)._fetch()
+
+    first = fetch()
+    assert [f.name for f in first] == ["A", "7"]
+    assert fetch() == first and len(downloads) == 1
+    (kept,) = (tmp_path / "gem").iterdir()
+    assert kept.stem in fetchers.GEMGridFetcher._XLSX_URL and kept.suffix == ".csv"
+    old = time.time() - 31 * 86400
+    os.utime(kept, (old, old))
+    assert fetch() == first and len(downloads) == 2
 
 
 # ── Simplification levels (#21) ──────────────────────────────────────
