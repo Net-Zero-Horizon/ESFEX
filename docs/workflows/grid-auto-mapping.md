@@ -88,7 +88,7 @@ There is no manual review table: the fetched features go straight to Step 2.
 
 The OSM backend is chosen automatically:
 
-- **Geofabrik**: used when the domain spans 2 degrees or more (latitude or longitude) and is a polygon. The smallest Geofabrik regional `.osm.pbf` extract covering the domain is downloaded once, cached under the ESFEX data directory (`data/geofabrik`), and filtered locally with `pyosmium`. A cached extract younger than 30 days is reused. The extracted elements go through the same conversion and filters as the Overpass path, so the resulting features are the same.
+- **Geofabrik**: used when the domain spans 2 degrees or more (latitude or longitude) and is a polygon. The smallest Geofabrik regional `.osm.pbf` extract covering the domain is downloaded once, cached under the ESFEX data directory (`data/geofabrik`), and filtered locally by tag with `pyosmium` (South Korea, 295 MB: 12 s, or 40 s with fuel infrastructure and roads; Japan, 2.6 GB: 104 s and 2.6 GB of memory). A cached extract younger than 30 days is reused. The extracted elements go through the same conversion and filters as the Overpass path, so the resulting features are the same.
 - **Overpass API**: used for smaller domains.
 
 Set the environment variable `ESFEX_OSM_BACKEND` to `geofabrik`, `overpass` or `auto` (default) to override the choice. The Geofabrik backend needs the `osmium` Python package (`pip install osmium`); if it is not importable, the fetch falls back to Overpass and logs a warning.

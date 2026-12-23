@@ -3767,7 +3767,6 @@
     "progress_geofabrik_cached": "キャッシュ済みの抽出データ「{region}」を使用します。",
     "progress_geofabrik_downloading": "Geofabrik 抽出データ「{region}」をダウンロード中...",
     "progress_geofabrik_download_bytes": "「{region}」をダウンロード中: {done}/{total} GB",
-    "progress_geofabrik_scanning": "抽出データを走査中（{millions}M 要素、{kept} 件を保持）...",
     "report_timing_line": "{label}: {seconds} 秒",
     "cluster_fetching_buildings_from": "{source} から建物を取得中…",
     "cluster_naming_nodes": "OpenStreetMap からノード名を付与中…",
