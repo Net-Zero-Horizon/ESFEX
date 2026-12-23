@@ -848,9 +848,33 @@ def repair_fuel_consistency(state) -> dict[str, int]:
     return counts
 
 
-def _delivery_sets(state) -> tuple[set, set, set]:
-    """The buses at a line end, those that host supply, and those that end a
-    transformer."""
+def _buses_without_plant(state) -> set:
+    """The buses of the fragments of the network that hold no generator and no
+    battery, where demand can never be served. Empty in a network without any
+    of them, which is one whose plants are not there yet."""
+    root = {bid: bid for bid in (getattr(state, "buses", None) or {})}
+
+    def find(x):
+        while root[x] != x:
+            root[x] = root[root[x]]
+            x = root[x]
+        return x
+
+    for name in ("transmission_lines", "transformers", "acdc_converters",
+                 "freq_converters"):
+        for br in (getattr(state, name, None) or []):
+            if (not getattr(br, "decorative", False)
+                    and br.from_bus in root and br.to_bus in root):
+                root[find(br.from_bus)] = find(br.to_bus)
+    fed = {find(u.bus) for name in ("generators", "batteries")
+           for u in (getattr(state, name, None) or {}).values()
+           if getattr(u, "bus", None) in root}
+    return {bid for bid in root if find(bid) not in fed} if fed else set()
+
+
+def _delivery_sets(state) -> tuple[set, set, set, set]:
+    """The buses at a line end, those that host supply, those that end a
+    transformer, and those of a fragment without a plant."""
     on_lines = {bid for ln in (getattr(state, "transmission_lines", None) or [])
                 if not getattr(ln, "decorative", False)
                 for bid in (ln.from_bus, ln.to_bus)}
@@ -859,10 +883,10 @@ def _delivery_sets(state) -> tuple[set, set, set]:
               for u in (getattr(state, name, None) or {}).values()}
     stations = {bid for tr in (getattr(state, "transformers", None) or [])
                 for bid in (tr.from_bus, tr.to_bus)}
-    return on_lines, supply, stations
+    return on_lines, supply, stations, _buses_without_plant(state)
 
 
-def delivery_buses(state, buses: list, sets=None) -> list:
+def delivery_buses(state, buses: list, sets=None, served: bool = False) -> list:
     """The buses that take the demand of one node, of its *buses*.
 
     Every substation of the network supplies the places nearest to it, at
@@ -884,6 +908,12 @@ def delivery_buses(state, buses: list, sets=None) -> list:
     Rico, had its 127 MW peak on a 13.2 kV bus fed by two 9 MW lines, beside
     its 38 kV bus behind a 900 MVA 115/38 kV transformer).
 
+    With *served*, as the demand step asks, a bus of a fragment of the
+    network without a generator or a battery takes none while the node has
+    another: OSM leaves many such fragments, and the dispatch could not serve
+    what they took. Saving a project does not ask, since its lines may still
+    be missing.
+
     A DC bus is a point of a link and takes no demand while the node has an
     AC bus. A bus whose role the user chose is obeyed: a ``connection`` bus
     takes none, and a ``load`` or ``mixed`` one always takes a part.
@@ -898,7 +928,9 @@ def delivery_buses(state, buses: list, sets=None) -> list:
 
     buses = [b for b in buses if not (chosen(b) and b.role == "connection")]
     buses = [b for b in buses if not is_dc(b)] or buses
-    on_lines, supply, stations = sets or _delivery_sets(state)
+    on_lines, supply, stations, dead = sets or _delivery_sets(state)
+    if served:
+        buses = [b for b in buses if chosen(b) or b.bus_id not in dead] or buses
     root = {b.bus_id: b.bus_id for b in buses}
 
     def find(x):
@@ -931,9 +963,10 @@ def delivery_buses(state, buses: list, sets=None) -> list:
     return out or buses
 
 
-def node_delivery_points(state) -> dict[int, list[tuple[float, float]]]:
+def node_delivery_points(state, served: bool = False) -> dict[int, list[tuple[float, float]]]:
     """Per node index, where its network delivers demand: the positions of
-    its delivery buses (:func:`delivery_buses`), one per site."""
+    its delivery buses (:func:`delivery_buses`, with its *served*), one per
+    site."""
     by_node: dict[int, list] = {}
     for b in (getattr(state, "buses", None) or {}).values():
         by_node.setdefault(b.parent_node, []).append(b)
@@ -941,7 +974,7 @@ def node_delivery_points(state) -> dict[int, list[tuple[float, float]]]:
     out: dict[int, list[tuple[float, float]]] = {}
     for ni, buses in by_node.items():
         out[ni] = sorted({(float(b.latitude), float(b.longitude))
-                          for b in delivery_buses(state, buses, sets)
+                          for b in delivery_buses(state, buses, sets, served)
                           if b.latitude or b.longitude})
     return out
 
@@ -954,12 +987,17 @@ def demand_anchors(state) -> list[tuple[float, float, int]]:
     substations take, the order of PyPSA-Eur and PyPSA-Earth. The points of
     a node are those its reduction kept (``GuiNode.delivery_points``), or
     else the positions of its delivery buses (:func:`node_delivery_points`).
-    A node without a bus has none: the dispatch could not serve its demand.
+    A node without a bus, or with all of them in fragments without a plant,
+    has none: the dispatch could not serve its demand.
     """
-    live = node_delivery_points(state)
+    live = node_delivery_points(state, served=True)
+    dead = _buses_without_plant(state)
+    fed = {b.parent_node for b in (getattr(state, "buses", None) or {}).values()
+           if b.bus_id not in dead or (getattr(b, "role_user_set", False)
+                                       and b.role in ("load", "mixed"))}
     out: list[tuple[float, float, int]] = []
     for nd in (getattr(state, "nodes", None) or []):
-        if nd.index not in live:
+        if nd.index not in live or nd.index not in fed:
             continue
         pts = (list(getattr(nd, "delivery_points", None) or [])
                or live[nd.index]

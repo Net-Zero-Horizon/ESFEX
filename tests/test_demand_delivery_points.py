@@ -78,6 +78,42 @@ class TestDeliveryPoints:
     def test_a_node_without_a_bus_has_none(self):
         assert 2 not in {a[2] for a in Q.demand_anchors(_two_substation_state())}
 
+    def test_a_fragment_without_a_plant_takes_no_demand(self):
+        """OSM leaves fragments joined to nothing: their places go to the
+        substations of a grid with plants, and a separate grid with a plant
+        of its own keeps them."""
+        from types import SimpleNamespace as NS
+        st = _two_substation_state()
+        for b in (_bus("f1", 0, 110.0, 21.4), _bus("f2", 0, 110.0, 21.5),
+                  _bus("i1", 1, 110.0, 22.4), _bus("i2", 1, 110.0, 22.5),
+                  _bus("e1", 2, 110.0, 21.6), _bus("e2", 2, 110.0, 21.7)):
+            st.buses[b.bus_id] = b
+        st.transmission_lines += [_line("f", "f1", "f2", 110.0),
+                                  _line("i", "i1", "i2", 110.0),
+                                  _line("e", "e1", "e2", 110.0)]
+        everything = {(b.latitude, b.parent_node) for b in st.buses.values()}
+
+        # No plant in the network yet: nothing tells the fragments apart
+        assert {(a[0], a[2]) for a in Q.demand_anchors(st)} == everything
+
+        st.generators = {"g": NS(bus="b220"), "island": NS(bus="i1")}
+        assert {(a[0], a[2]) for a in Q.demand_anchors(st)} == {
+            (21.0, 0), (21.2, 0), (22.0, 1), (22.4, 1), (22.5, 1)}
+        assert {b.bus_id for b in grid_demand.distribution_buses(st, 0)} == {
+            "a110", "c110"}
+        # A battery is a plant too, and a role the user picked is obeyed
+        st.batteries = {"b": NS(bus="e2")}
+        st.buses["f1"].role, st.buses["f1"].role_user_set = "load", True
+        assert {(a[0], a[2]) for a in Q.demand_anchors(st)} == everything - {
+            (21.5, 0)}
+
+        # Saving leaves the shares of a node alone, plant or not: the lines of
+        # a project being drawn may be missing
+        for b in st.buses.values():
+            b.demand_fraction = 0.0
+        Q.repair_bus_roles_and_demand(st)
+        assert st.buses["f2"].demand_fraction > 0
+
     def test_the_reduction_keeps_the_points_of_the_substations(self):
         st = _two_substation_state()
         validation.reduce_to_node_mesh(st)
