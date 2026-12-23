@@ -651,7 +651,7 @@ Existing storage units, under `batteries: {<key>: {...}}` or as legacy `bat_<n>`
 | `invest_max_power` | list[float] | required by loader | Per-node MW. Required by the loader. A value > 0 places the battery at the node in the master's representative days even where it has no power yet; new storage is built from `battery_technologies` |
 | `efficiency_charge` | list[float] | required | Charge efficiency per node (0–1) |
 | `efficiency_discharge` | list[float] | required | Discharge efficiency per node (0–1) |
-| `soc_initial` | list[float] | required | Initial state of charge per node (fraction) |
+| `soc_initial` | list[float] | required | State of charge per node at the start of each dispatched year (fraction). The master does not use it: it chooses the level of each day |
 | `max_DoD` | list[float] | required | Maximum depth of discharge per node (fraction) |
 | `capacity` | list[float] | required | Energy capacity per node (MWh) |
 | `MaxChargePower` | list[float] | required | Maximum charge power per node (MW), degraded and life-extended like `MaxDischargePower`; the master problem bounds the charge by it as the dispatch does |
@@ -787,7 +787,7 @@ Candidate storage technology, under `battery_technologies: {<key>: {...}}`. Ever
 | `efficiency_discharge` | list[float] | required | Discharge efficiency per node (0-1) |
 | `degradation_rate` | list[float] | required | Degradation per node (fraction/year): the power and energy of each build shrink by `(1 - degradation_rate)^age`, age counted from the build year, in the master and in the dispatch (fixed O&M stays on the power built) |
 | `lifetime` | int | required | Economic lifetime (years, scalar) |
-| `soc_initial` | list[float] | `[0.5]` | Initial SOC fraction per node |
+| `soc_initial` | list[float] | `[0.5]` | State of charge per node at the start of each dispatched year (fraction), of the batteries the master builds |
 | `max_DoD` | list[float] | `[0.9]` | Max depth of discharge per node |
 | `maintenance_cost` | list[float] | `[0.0]` | Maintenance cost per node ($/MWh) |
 | `inertia` | list[float] | `[0.0]` | Inertia constant per node (s) |

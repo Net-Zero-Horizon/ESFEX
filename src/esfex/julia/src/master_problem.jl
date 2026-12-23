@@ -4230,11 +4230,13 @@ TSAM period, as the dispatch runs the batteries they build, one battery per
 technology and site: charge plus discharge within the power built ×
 availability (one converter, `add_shared_power_limit!`), ramp limits
 (BatteryConfig), SOC between `soc_min` and
-`soc_max` of the energy built (`max_DoD`), cyclic at `soc_initial`.
+`soc_max` of the energy built (`max_DoD`). The day ends at the level it
+starts with, which the model chooses for each day (`soc_initial` is the
+dispatch's, at the start of a year).
 `pow_cap(bt, s)` and `en_cap(bt, s)` give the capacity built at site `s`: an
 expression of the investment variables in the master, a number in a Benders
 subproblem. With `store`, each constraint whose right-hand side holds the
-power (energy: the SOC limits and the initial and cyclic SOC) is recorded in
+power (energy: the SOC limits) is recorded in
 `store["bt_pow"]` (`store["bt_cap"]`) as `(constraint, coefficient, bt, s)`,
 for the cut. Constraint names end in `suffix`, variable names in
 `var_suffix`. The three results are per-bus views (`BusShares`).
@@ -4270,10 +4272,11 @@ function add_battery_tech_day!(model::Model, input::MasterProblemInput,
             rec("bt_pow", c, avail, bt, s)
         end
         # SOC between soc_min and soc_max of the energy built, as the
-        # dispatch runs the batteries it builds (max_DoD)
+        # dispatch runs the batteries it builds (max_DoD). The start of the
+        # day is its end
         lo_frac = site_value(site, btech.soc_min)
         hi_frac = max(site_value(site, btech.soc_max), lo_frac)
-        for ts in 0:hours
+        for ts in 1:hours
             c = @constraint(model, e(ts) <= hi_frac * E,
                 base_name = "bt_soc_cap_$(tag)_ts$(ts)$(suffix)")
             rec("bt_cap", c, hi_frac, bt, s)
@@ -4293,8 +4296,6 @@ function add_battery_tech_day!(model::Model, input::MasterProblemInput,
         end
         ch_eff = site_value(site, btech.charge_efficiency)
         dis_eff = site_value(site, btech.discharge_efficiency)
-        # Clamp to the SOC bounds above, so the start and the cyclic end fit
-        initial_soc_frac = clamp(site_value(site, btech.soc_initial), lo_frac, hi_frac)
         # Skip SOC dynamics if efficiency is zero (tech not at this node)
         if dis_eff <= 0.0 || ch_eff <= 0.0
             for ts in 0:hours
@@ -4308,9 +4309,6 @@ function add_battery_tech_day!(model::Model, input::MasterProblemInput,
                     base_name = "bt_ch_zero_$(tag)_ts$(ts)$(suffix)")
             end
         else
-            c = @constraint(model, e(0) == E * initial_soc_frac,
-                base_name = "bt_soc_init_$(tag)$(suffix)")
-            rec("bt_cap", c, initial_soc_frac, bt, s)
             # SOC in MWh; charge/discharge in MW over a step of tres hours
             for ts in 1:hours
                 @constraint(model,
@@ -4318,9 +4316,9 @@ function add_battery_tech_day!(model::Model, input::MasterProblemInput,
                         + tres * (ch_eff * c_(ts) - (1.0/dis_eff) * d(ts)),
                     base_name = "bt_soc_dyn_$(tag)_ts$(ts)$(suffix)")
             end
-            c = @constraint(model, e(hours) == E * initial_soc_frac,
+            # The day closes on itself, at the level that suits it
+            @constraint(model, e(hours) == e(0),
                 base_name = "bt_soc_cyc_$(tag)$(suffix)")
-            rec("bt_cap", c, initial_soc_frac, bt, s)
         end
     end
     return dis, ch, soc

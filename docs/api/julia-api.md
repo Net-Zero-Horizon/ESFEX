@@ -548,11 +548,10 @@ No MGA or SPORES objective adds variables or constraints to the master.
 
 ### Battery Cyclic SOC
 
-In the master problem, each representative day starts and ends at the initial SOC, for example for candidate battery technologies:
+In the master problem, each representative day ends at the SOC it starts with, at a level the model chooses for each day. For candidate battery technologies:
 
 ```julia
-@constraint(model, bat_tech_soc[bt, b, 0]     == en_cap * initial_soc_frac)
-@constraint(model, bat_tech_soc[bt, b, hours] == en_cap * initial_soc_frac)
+@constraint(model, bat_tech_soc[bt, b, hours] == bat_tech_soc[bt, b, 0])
 ```
 
 With TSAM inter-period linking, an existing battery's period starts at a free level and ends at that level plus the period's change, and an inter-day SOC (`inter_period_soc[y][(b, n, d)]`, the SOC at the start of day `d` = 0…364) runs through the year on the period of each day (`tsam_day_period`), cyclic over the year (Kotzur et al. 2018; `add_inter_day_state!`, `tsam_day_map`). Each period then counts in the storage as often as in the costs and energy balance (its weight), so a battery cannot act as a free generator across periods. Reservoirs use the same state (`inter_period_reservoir`). In the operational model, rolling windows pass SOC on through boundary conditions; see `add_battery_constraints!` above.

@@ -457,7 +457,7 @@ All keys above except `name`, `type`, `bus_id_per_node`, `ramp_up`, `ramp_down` 
 
 **Availability.** An `Availability` file ([Availability Profiles](availability-profiles.md)) multiplies the battery's charge and discharge power each hour, and the power it can offer as reserve, in the dispatch and in the master problem.
 
-**State of charge.** In operational dispatch the SOC is carried from one window to the next, and a window's own end SOC is free. The year's last window (or the single window of a year without rolling horizon) has a soft floor: each battery must end the year with at least (1 − `soc_end_tolerance`) × its year-start SOC; a shortfall is allowed but priced below load shedding (10 % of VOLL, BAT-5c, `bat_soc_end_floor_*`), so it is refilled from generation, never by shedding load. In the master problem's representative periods, SOC is cyclic within each period, or linked across periods when TSAM inter-period linking is on.
+**State of charge.** In operational dispatch the SOC is carried from one window to the next, and a window's own end SOC is free. The year's last window (or the single window of a year without rolling horizon) has a soft floor: each battery must end the year with at least (1 − `soc_end_tolerance`) × its year-start SOC; a shortfall is allowed but priced below load shedding (10 % of VOLL, BAT-5c, `bat_soc_end_floor_*`), so it is refilled from generation, never by shedding load. In the master problem, each representative period ends at the SOC it starts with, at a level the model chooses for each period, or the periods are linked when TSAM inter-period linking is on. `soc_initial` is the SOC at the start of each dispatched year; the master does not use it.
 
 ### Fuels
 

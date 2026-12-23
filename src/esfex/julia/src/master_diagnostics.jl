@@ -191,11 +191,9 @@ const CONSTRAINT_FAMILIES = sort!([
     CF("re_cap_energy", "re_growth_cap_energy", "RE-3d",
        "RE growth cap: the year's renewable generation", "\$/MWh", "structural";
        row_unit = RE_CAP_ROW_UNIT),
-    CF("bt_soc_init", "storage_soc", "OP-2b", "Storage SOC (initial, dynamics, cyclic)",
+    CF("bt_soc_dyn", "storage_soc", "OP-2b", "Storage SOC (dynamics, cyclic)",
        "\$/MWh", "structural"),
-    CF("bt_soc_dyn", "storage_soc", "OP-2b", "Storage SOC (initial, dynamics, cyclic)",
-       "\$/MWh", "structural"),
-    CF("bt_soc_cyc", "storage_soc", "OP-2b", "Storage SOC (initial, dynamics, cyclic)",
+    CF("bt_soc_cyc", "storage_soc", "OP-2b", "Storage SOC (dynamics, cyclic)",
        "\$/MWh", "structural"),
     CF("bt_soc_zero", "storage_zero", "OP-2c", "Storage fixed to 0", "\$/unit", "structural"),
     CF("bt_dis_zero", "storage_zero", "OP-2c", "Storage fixed to 0", "\$/unit", "structural"),

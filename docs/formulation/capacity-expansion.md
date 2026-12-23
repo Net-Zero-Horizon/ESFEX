@@ -157,7 +157,6 @@ Reservoir level, spillage and pumping variables are added for reservoir units.
 | \(\bar{P}^{bat}_{b,n}\) | MW | Max discharge power of an existing battery | `bat.max_discharge_power[n]` |
 | \(\bar{E}_{b,n}\) | MWh | Energy capacity of an existing battery | `bat.capacity[n]` |
 | \(\eta^{ch}\), \(\eta^{dis}\) | [0,1] | Charge and discharge efficiency | `charge_efficiency[n]`, `discharge_efficiency[n]` |
-| \(E^0_{b,n}\) | [0,1] | Initial SOC fraction | `soc_initial[n]` |
 | \(c^{inv,P}_{k,n}\), \(c^{inv,E}_{k,n}\) | \$/MW, \$/MWh | Battery-technology power and energy investment cost | `invest_cost_power[n]`, `invest_cost_capacity[n]` |
 | \(h^{min}_{k}\), \(h^{max}_k\) | hours | Minimum and maximum duration of a battery technology | `min_duration_hours`, `max_duration_hours` |
 | \(c^{\text{thr}}_{b,n}\) | \$/MWh | Throughput degradation cost | `bat.throughput_degradation_cost[n]` |
@@ -718,10 +717,10 @@ E^{day}_{b,n,t+1} = E^{day}_{b,n,t} + \left( \eta^{ch}_{b,n} P^{ch,day}_{b,n,t} 
 \]
 
 \[
-E^{day}_{b,n,1} = E^{day}_{b,n,H+1} = \min(\max(E^0_{b,n}, \underline{e}_{b,n}), \bar{e}_{b,n}) \cdot \bar{E}^{cum}_{y,b,n} \tag{BAT-3}
+E^{day}_{b,n,H+1} = E^{day}_{b,n,1} \tag{BAT-M}
 \]
 
-The day starts and ends at the initial SOC (`bat_soc_initial_*`, `bat_soc_cyclic_*`); with TSAM inter-period linking the period starts at a free level and ends at that level plus its intra-period change instead (`bat_soc_link_*`, §8.5.3). There is no self-discharge or spillage in the master. Charge and discharge share the converter as in the dispatch (BAT-6 of the [Operational Dispatch](operational-dispatch.md), `add_shared_power_limit!`):
+The day ends at the level it starts with (`bat_soc_cyclic_*`), and the model chooses that level for each day, within the battery's SOC bounds, as GenX does for its short-duration storage. Closing the day creates no energy, whatever the weight of the day. `soc_initial` is the dispatch's: the level at the start of a year. Earlier versions fixed the level of every day of every year at `soc_initial`, which the dispatch, where the windows hand their level on, does not; with TSAM inter-period linking the period starts at a free level and ends at that level plus its intra-period change instead (`bat_soc_link_*`, §8.5.3). There is no self-discharge or spillage in the master. Charge and discharge share the converter as in the dispatch (BAT-6 of the [Operational Dispatch](operational-dispatch.md), `add_shared_power_limit!`):
 
 \[
 \frac{\bar{P}^{bat}_{b,n}}{\bar{P}^{ch}_{b,n}} \, P^{ch,day}_{b,n,t} + P^{dis,day}_{b,n,t} \leq \bar{P}^{bat,cum}_{y,b,n} \, a^{bat}_{b,n,t'} \tag{BAT-6}
@@ -729,7 +728,7 @@ The day starts and ends at the initial SOC (`bat_soc_initial_*`, `bat_soc_cyclic
 
 Earlier versions limited each flow on its own, so a master day ran both at full power in a step with a surplus curtailed at a cost, which the dispatch's converter does not allow.
 
-Battery technologies have the same structure (`add_battery_tech_day!`: `bt_pow_cap_*`, `bt_soc_cap_*`, `bt_soc_init_*`, `bt_soc_dyn_*`, `bt_soc_cyc_*`), with charge plus discharge bounded by \(\bar{P}^{bt}\) × the technology's availability (one row, `bt_pow_cap_*`: the technology charges and discharges at the same power, and the power is a variable, so the row holds both flows' limits), the technology's ramp limits on charge and discharge (BAT-9 with \(\bar{P}^{bt}\)), SOC between \(\underline{e}\,\bar{E}^{bt}\) and \(\bar{e}\,\bar{E}^{bt}\) (`bt_soc_cap_*`, `bt_soc_min_*`; \(\underline{e} = 1 -\) `max_DoD` of the technology), and cyclic SOC at `soc_initial` × \(\bar{E}^{bt}\), within those bounds; their SOC dynamics are multiplied by \(\Delta t\) as in BAT-2. A `reservable` battery technology holds reserve as the battery it becomes in the dispatch (§8.3.4).
+Battery technologies have the same structure (`add_battery_tech_day!`: `bt_pow_cap_*`, `bt_soc_cap_*`, `bt_soc_dyn_*`, `bt_soc_cyc_*`), with charge plus discharge bounded by \(\bar{P}^{bt}\) × the technology's availability (one row, `bt_pow_cap_*`: the technology charges and discharges at the same power, and the power is a variable, so the row holds both flows' limits), the technology's ramp limits on charge and discharge (BAT-9 with \(\bar{P}^{bt}\)), SOC between \(\underline{e}\,\bar{E}^{bt}\) and \(\bar{e}\,\bar{E}^{bt}\) (`bt_soc_cap_*`, `bt_soc_min_*`; \(\underline{e} = 1 -\) `max_DoD` of the technology), and the same free daily level (BAT-M); their SOC dynamics are multiplied by \(\Delta t\) as in BAT-2. A `reservable` battery technology holds reserve as the battery it becomes in the dispatch (§8.3.4).
 
 #### 8.3.4 Transmission Constraints Linked to Investment
 
@@ -946,7 +945,7 @@ Size per linked storage and year: \(D\) inter-day variables and \(3D\) rows (\(D
 
 Earlier versions chained the \(K\) periods once each, in chronological order, between \(K+1\) boundary levels, while their costs and energy balances counted \(w_p\) times. A period that discharged on the chain counted that discharge \(w_p\) times in the energy balance, and the one that recharged it counted it its own \(w\) times: \(\sum_p w_p \Delta_p \ne 0\), energy from nowhere. In the Cuba 2049 master (12 periods + 3 critical days) the weighted change of stored energy was −1.28 TWh/yr, and an existing battery's weighted net discharge +170 GWh/yr, making the master's renewable share several points higher than the dispatch's.
 
-When `tsam_inter_period_linking = false`, each period is cyclic on its own (BAT-3), and only the weighted cost scaling is active.
+When `tsam_inter_period_linking = false`, each period is cyclic on its own (BAT-M), and only the weighted cost scaling is active.
 
 ---
 

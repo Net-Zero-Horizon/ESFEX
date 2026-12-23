@@ -1782,28 +1782,16 @@ function add_battery_constraints!(model, vars::PowerSystemVariables, input;
                     η_charge = 1.0
                 end
 
-                # Initial SOC (override or config-based)
-                soc_init_fraction = if b <= length(bat.soc_initial)
-                    bat.soc_initial[b]
-                else
-                    # @debug not @warn: fires once per (battery × bus)
-                    # at every window — would emit thousands of lines.
-                    # Missing soc_initial is a config gap, not a fault.
-                    @debug "Battery $bi bus $b: soc_initial not specified, defaulting to 0.5"
-                    0.5
-                end
-                # Clamp to [soc_min, soc_max] to avoid a start outside the
-                # SOC bounds below
                 soc_min_b = bat.soc_min[b]
                 soc_max_b = max(b <= length(bat.soc_max) ? bat.soc_max[b] : 1.0, soc_min_b)
-                soc_init_fraction = clamp(soc_init_fraction, soc_min_b, soc_max_b)
-                soc_init = effective_capacity * soc_init_fraction
+                # A period linked to the others starts at the level handed in.
+                # The rest close on themselves (below) at the level that
+                # suits each: soc_initial is the dispatch's
                 if initial_soc_overrides !== nothing && haskey(initial_soc_overrides, (bi, b))
-                    soc_init = initial_soc_overrides[(bi, b)]
+                    @constraint(model,
+                        vars.bat_soc[bi, b, 1] == initial_soc_overrides[(bi, b)],
+                        base_name = "bat_soc_initial_$(bi)_$(b)$(sfx)")
                 end
-                @constraint(model,
-                    vars.bat_soc[bi, b, 1] == soc_init,
-                    base_name = "bat_soc_initial_$(bi)_$(b)$(sfx)")
 
                 for t in 1:hours
                     avail = storage_availability(bat.availability, t, b)
@@ -1851,15 +1839,15 @@ function add_battery_constraints!(model, vars::PowerSystemVariables, input;
                     end
                 end
 
-                # End-of-horizon SOC: TSAM linking target or cyclic
+                # End of the period: TSAM linking target or cyclic
                 if final_soc_targets !== nothing && haskey(final_soc_targets, (bi, b))
                     @constraint(model,
                         vars.bat_soc[bi, b, hours+1] == final_soc_targets[(bi, b)],
                         base_name = "bat_soc_link_$(bi)_$(b)$(sfx)")
                 else
-                    # Cyclic: SOC at end == initial SOC
+                    # The period ends at the level it starts with
                     @constraint(model,
-                        vars.bat_soc[bi, b, hours+1] == soc_init,
+                        vars.bat_soc[bi, b, hours+1] == vars.bat_soc[bi, b, 1],
                         base_name = "bat_soc_cyclic_$(bi)_$(b)$(sfx)")
                 end
             else
