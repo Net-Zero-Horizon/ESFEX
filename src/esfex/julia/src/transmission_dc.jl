@@ -1180,6 +1180,10 @@ const KVL_SCALE = 1.0e5
 flow_reactance(t::TransmissionDC, ℓ::Int) =
     t.line_reactances[ℓ] > 0.0 ? t.line_reactances[ℓ] : 0.01
 
+# A branch below this rating (MW) is electrically nothing: it carries no power
+# in any formulation, unless investment can expand it
+const BRANCH_MIN_MW = 0.1
+
 """
     branches_in_service(transmission, input, hours, expandable_lines)
         -> (carries, patterns, step_pattern)
@@ -1214,7 +1218,7 @@ service:
 function branches_in_service(transmission::TransmissionDC, input, hours::Int,
                              expandable_lines::Set{Int})
     n_line = length(transmission.lines)
-    exists = [transmission.line_capacities[ℓ] >= 0.1 for ℓ in 1:n_line]
+    exists = [transmission.line_capacities[ℓ] >= BRANCH_MIN_MW for ℓ in 1:n_line]
     carries = [exists[ℓ] || ℓ in expandable_lines for ℓ in 1:n_line]
     tied = [exists[ℓ] && !transmission.controlled[ℓ] for ℓ in 1:n_line]
     outages = Tuple{Int, Any}[]
@@ -1443,7 +1447,7 @@ function add_dc_constraints!(model, transmission::TransmissionDC,
             for ℓ in 1:n_line
                 g_l = pwl.conductances[ℓ]
                 cap_ℓ = transmission.line_capacities[ℓ]
-                if g_l <= 0 || (cap_ℓ < 0.1 && !(ℓ in expandable_lines))  # lossless or negligible capacity
+                if g_l <= 0 || (cap_ℓ < BRANCH_MIN_MW && !(ℓ in expandable_lines))  # lossless or negligible capacity
                     # Lossless line: loss = 0
                     ploss = @variable(model, lower_bound=0, upper_bound=0,
                         base_name="ploss_$(ℓ)_$(t)$(sfx)")

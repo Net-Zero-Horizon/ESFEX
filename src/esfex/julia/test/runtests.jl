@@ -4750,6 +4750,41 @@ import Clarabel
                 @test lodf[3, 1] ≈ 1.0 && lodf[2, 1] ≈ -1.0
                 @test lodf[1, 2] ≈ 0.0 atol = 1e-9
             end
+            # A line without capacity (none given, a candidate not built yet)
+            # carries nothing and ties no voltages in any formulation. The AC
+            # ones took a capacity of 0 as no limit: an unbuilt line served
+            # the load that the DC flow left unserved.
+            for (mode, solver) in (("dcopf", "highs"), ("acopf_soc", "clarabel"),
+                                   ("acopf_qc", "clarabel"), ("acopf_polar", "ipopt"),
+                                   ("acopf_rect", "ipopt")), cap in (0.0, 0.05)
+                full = triangle(; mode, solver, cap, b12 = 0.4)
+                l12, l23, l13 = full.network.transmission_lines
+                for (lines, shed, flows) in (
+                        ([l12], 90.0, [0.0]),                       # bus 2 alone
+                        ([dcline("L12", 1, 2, cap)], 90.0, [0.0]),  # a DC one
+                        ([l12, l23, l13], 0.0, [0.0, -90.0, 90.0]))
+                    input = relined(full, lines)
+                    m, v = create_power_system(input)
+                    optimize!(m)
+                    @test solved(m)
+                    r = extract_solution(m, v, input)
+                    @test sum(r.load_shed) ≈ shed * H atol = 1e-2
+                    @test r.power_flow_by_line[1] == zeros(H)
+                    @test all(iszero, r.power_flow[(1, 2)])
+                    # 90 MW, and the losses of two lines (0.8 MW each)
+                    @test [f[1] for f in r.power_flow_by_line] ≈ flows atol = 3.0
+                end
+            end
+            # A transformer too (the schema asks for more than 0 MVA)
+            let full = triangle(mode = "acopf_soc", solver = "clarabel")
+                tr = TransformerData("T12", 1, 2, 220.0, 220.0, 0.0, 0.1, 0.01, 0.1, 1.0, 0.0)
+                net = NetworkConfig((g === :transformers ? [tr] : g === :transmission_lines ?
+                                     full.network.transmission_lines[2:3] : getfield(full.network, g)
+                                     for g in fieldnames(NetworkConfig))...)
+                ac = ESFEX.ACOPFNetwork(net, full)
+                @test ac.ends == [(2, 3), (1, 3), (1, 2)] && ac.listed == [1, 2] && ac.ybus[1, 2] == 0
+            end
+
             # Two AC networks joined by a DC line alone: each has its angle
             # reference, the line its scheduled outage, and no AC line takes
             # its flow when it trips

@@ -4468,7 +4468,6 @@ function extract_solution(model, vars::PowerSystemVariables, input::PowerSystemI
         pair_lines = Dict{Tuple{Int,Int}, Vector{Int}}()
         bus_losses = zeros(n_bus, hours)
         for (ℓ, (i, j)) in enumerate(ac_lines)
-            i == 0 && continue          # a line without impedance: not in the AC network
             push!(get!(pair_lines, (i, j), Int[]), ℓ)
             @views bus_losses[i, :] .+= 0.5 .* ac_losses[ℓ]
             @views bus_losses[j, :] .+= 0.5 .* ac_losses[ℓ]
