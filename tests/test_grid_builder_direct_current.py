@@ -248,6 +248,34 @@ class TestDirectCurrentLink:
             "South", "Rail"}
         assert "Converter station" not in {b.name for b in st.buses.values()}
 
+    @pytest.mark.parametrize("far_hz,expected", [
+        ("60", 50.0), ("50", 60.0), (None, 60.0)])
+    def test_a_station_with_two_frequencies_gives_the_other_one(self, far_hz, expected):
+        # Shin-Shinano, Japan: 50 and 60 Hz buses of one voltage in one
+        # station. The link's far end tells which side it is for; an end
+        # that states no frequency has the map's (Hokkaido, 50 Hz)
+        def ac(name, a, b, hz):
+            f = _line(name, a, b, 275.0)
+            f.frequency_hz = float(hz or 0)
+            f.raw_tags = {"voltage": "275000", **({"frequency": hz} if hz else {})}
+            return f
+
+        for near_60 in (0.001, 0.004):      # whichever bus is the nearer one
+            m = _model([("Far", 43.0, 143.0), ("Station", 43.5, 143.0)])
+            feats = [
+                ac("F", (43.000, 143.0), (42.700, 143.0), far_hz),
+                ac("S50", (43.505 - near_60, 143.0), (43.505, 143.5), "50"),
+                ac("S60", (43.500 + near_60, 143.0), (43.520, 142.5), "60"),
+                _line("DC", (43.001, 143.0), (43.500, 143.0), 250.0, dc=True),
+            ]
+            res = gmb.build_grid_from_features(m, feats, station_radius_km=1.0)
+            st = m.state
+            assert len(st.acdc_converters) == 2
+            (bus,) = [st.buses[c.from_bus] for c in st.acdc_converters
+                      if st.buses[c.from_bus].latitude > 43.2]
+            assert bus.frequency_hz == expected
+            assert any(f"(275 kV, {expected:g} Hz, " in w for w in res.warnings)
+
     def test_a_converter_no_dc_line_reaches_is_left_out_and_named(self):
         # A back-to-back station: the data gives it no DC side
         m = _model([("A", 41.0, 140.5), ("B", 41.5, 140.5)])
