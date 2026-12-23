@@ -1,5 +1,6 @@
 """Unit tests for pandapower bridge and AC contingency analyzer."""
 
+import math
 from unittest.mock import MagicMock
 
 import pytest
@@ -570,6 +571,23 @@ class TestNativeACBridgePowerFlow:
         scenario = _make_scenario()
         result = bridge.run_power_flow(scenario)
         assert len(result.line_p_from_mw) >= 1
+
+    def test_line_loading_counts_reactive_power(self):
+        """The loading is the MVA of the more loaded end over the capacity."""
+        from esfex.analysis.native_ac_bridge import NativeACBridge
+        state = _make_state(num_lines=1)
+        bridge = NativeACBridge(state)
+        # Node 1 is fed over the line at the bridge's power factor of 0.95
+        result = bridge.run_power_flow(_make_scenario(
+            gen_outputs={"gen_0": 90.0, "gen_1": 0.0},
+            gen_status={"gen_0": True, "gen_1": False},
+            node_demands={0: 0.0, 1: 90.0}))
+        assert result.converged
+        (edge, loading), = result.line_loading_pct.items()
+        cap = state.transmission_lines[0].capacity_mw
+        assert loading >= 90.0 / 0.95 / cap * 100 - 0.05
+        assert loading == pytest.approx(100 / cap * math.hypot(
+            result.line_p_from_mw[edge], result.line_q_from_mvar[edge]), abs=0.1)
 
     def test_losses_computed(self):
         from esfex.analysis.native_ac_bridge import NativeACBridge

@@ -67,6 +67,7 @@ struct ACPowerFlowResult
     p_flow_to::Vector{Float64}          # P flow at to-end (MW)
     q_flow_from::Vector{Float64}        # Q flow at from-end (MVAr)
     q_flow_to::Vector{Float64}          # Q flow at to-end (MVAr)
+    s_flow::Vector{Float64}             # Apparent power, the larger of the two ends (MVA)
     p_losses::Vector{Float64}           # Active power losses per branch (MW)
     q_losses::Vector{Float64}           # Reactive power losses per branch (MVAr)
     # Summary
@@ -74,12 +75,21 @@ struct ACPowerFlowResult
     total_q_losses::Float64             # Total reactive losses (MVAr)
     # Violations
     voltage_violations::Vector{Tuple{Int,Float64}}          # (bus, V_pu)
-    line_overloads::Vector{Tuple{Int,Float64,Float64}}      # (branch, flow_mw, capacity_mw)
+    line_overloads::Vector{Tuple{Int,Float64,Float64}}      # (branch, flow_mva, rating_mva)
 end
 
 # =============================================================================
 # Y-bus Matrix Construction
 # =============================================================================
+
+"""
+    offnominal_tap(trafo::TransformerData) -> Float64
+
+Tap ratio of the transformer's branch model. A ratio outside [0.5, 2] is the
+one between its two voltage levels, not a tap: 1 (see transmission_acopf.jl).
+"""
+offnominal_tap(trafo::TransformerData) =
+    0.5 <= trafo.tap_ratio <= 2.0 ? trafo.tap_ratio : 1.0
 
 """
     build_ybus(lines, transformers, num_buses) -> Matrix{ComplexF64}
@@ -132,18 +142,10 @@ function build_ybus(lines::Vector{TransmissionLineData},
         i, j = trafo.from_node, trafo.to_node
         r = trafo.resistance_pu
         x = trafo.reactance_pu
-        t = trafo.tap_ratio
+        t = offnominal_tap(trafo)
 
         if abs(x) < 1e-12
             x = trafo.impedance_pu * 0.99  # Fallback: mostly reactive
-        end
-        if abs(t) < 1e-12
-            t = 1.0  # Fallback: nominal tap
-        end
-
-        # Normalize extreme tap ratios (see transmission_acopf.jl for rationale)
-        if t < 0.5 || t > 2.0
-            t = 1.0
         end
 
         y_series = 1.0 / complex(r, x)
@@ -434,13 +436,10 @@ function calculate_line_flows(V::Vector{Float64}, theta::Vector{Float64},
         i, j = trafo.from_node, trafo.to_node
         r = trafo.resistance_pu
         x = trafo.reactance_pu
-        t = trafo.tap_ratio
+        t = offnominal_tap(trafo)
 
         if abs(x) < 1e-12
             x = trafo.impedance_pu * 0.99
-        end
-        if abs(t) < 1e-12
-            t = 1.0
         end
 
         y = 1.0 / complex(r, x)
@@ -469,6 +468,32 @@ function calculate_line_flows(V::Vector{Float64}, theta::Vector{Float64},
     q_losses = q_from .+ q_to
 
     return p_from, p_to, q_from, q_to, p_losses, q_losses
+end
+
+"""
+    apparent_flows(p_from, p_to, q_from, q_to) -> Vector{Float64}
+
+Apparent power (MVA) of each branch: `sqrt(P² + Q²)` at the end where it is
+larger.
+"""
+apparent_flows(p_from, p_to, q_from, q_to) =
+    max.(hypot.(p_from, q_from), hypot.(p_to, q_to))
+
+"""
+    branch_overloads(s_flow, lines, transformers) -> Vector{Tuple{Int,Float64,Float64}}
+
+`(branch, flow, rating)` in MVA of the branches (lines, then transformers)
+whose apparent power is above their rating: `rated_power_mva` of a transformer
+and `capacity_mw` of a line, whose MW are taken as MVA as in the AC-OPF. A
+rating of 0 is no limit. A DC line is not checked: it carries what the
+dispatch set, within its rating.
+"""
+function branch_overloads(s_flow::Vector{Float64}, lines::Vector{TransmissionLineData},
+                          transformers::Vector{TransformerData})
+    ratings = vcat([is_dc_line(line) ? 0.0 : line.capacity_mw for line in lines],
+                   [trafo.rated_power_mva for trafo in transformers])
+    return [(k, s, cap) for (k, (s, cap)) in enumerate(zip(s_flow, ratings))
+            if cap > 0 && s > cap]
 end
 
 # =============================================================================
@@ -636,32 +661,14 @@ function run_ac_power_flow(input::PowerSystemInput, result::PowerSystemResult,
         end
     end
 
-    # Check line overloads
-    line_overloads = Tuple{Int,Float64,Float64}[]
-    for (k, line) in enumerate(lines)
-        flow = max(abs(p_from[k]), abs(p_to[k]))
-        cap = line.capacity_mw
-        if cap > 0 && flow > cap
-            push!(line_overloads, (k, flow, cap))
-        end
-    end
-    # Check transformer overloads
-    offset = length(lines)
-    for (k, trafo) in enumerate(trafos)
-        idx = offset + k
-        flow = max(abs(p_from[idx]), abs(p_to[idx]))
-        cap = trafo.rated_power_mva
-        if cap > 0 && flow > cap
-            push!(line_overloads, (idx, flow, cap))
-        end
-    end
+    s_flow = apparent_flows(p_from, p_to, q_from, q_to)
 
     return ACPowerFlowResult(
         converged, iters, max_mismatch,
         V, theta, P_calc, Q_calc,
-        p_from, p_to, q_from, q_to, p_losses, q_losses,
+        p_from, p_to, q_from, q_to, s_flow, p_losses, q_losses,
         sum(p_losses), sum(q_losses),
-        voltage_violations, line_overloads
+        voltage_violations, branch_overloads(s_flow, lines, trafos)
     )
 end
 
@@ -691,7 +698,7 @@ from the Python GUI without building a full optimization model.
 - `line_r_pu::Vector{Float64}`: Series resistance per line (p.u.).
 - `line_x_pu::Vector{Float64}`: Series reactance per line (p.u.).
 - `line_b_pu::Vector{Float64}`: Shunt susceptance per line (p.u.).
-- `line_capacity_mw::Vector{Float64}`: Thermal limit per line (MW).
+- `line_capacity_mw::Vector{Float64}`: Thermal limit per line (MW, taken as MVA; 0 = none).
 - `line_ids::Vector{String}`: Line identifiers.
 - `trafo_from::Vector{Int}`: From-bus index (1-based) for each transformer.
 - `trafo_to::Vector{Int}`: To-bus index (1-based) for each transformer.
@@ -839,31 +846,13 @@ function solve_gui_ac_power_flow(gui::GuiACPowerFlowInput;
         end
     end
 
-    # ── Line overloads ──
-    line_overloads = Tuple{Int,Float64,Float64}[]
-    for k in 1:n_lines
-        flow = max(abs(p_from[k]), abs(p_to[k]))
-        cap = gui.line_capacity_mw[k]
-        if cap > 0 && flow > cap
-            push!(line_overloads, (k, flow, cap))
-        end
-    end
-    # Transformer overloads
-    offset = n_lines
-    for k in 1:n_trafo
-        idx = offset + k
-        flow = max(abs(p_from[idx]), abs(p_to[idx]))
-        cap = gui.trafo_rated_mva[k]
-        if cap > 0 && flow > cap
-            push!(line_overloads, (idx, flow, cap))
-        end
-    end
+    s_flow = apparent_flows(p_from, p_to, q_from, q_to)
 
     return ACPowerFlowResult(
         converged, iters, max_mismatch,
         V, theta, P_calc, Q_calc,
-        p_from, p_to, q_from, q_to, p_losses, q_losses,
+        p_from, p_to, q_from, q_to, s_flow, p_losses, q_losses,
         sum(p_losses), sum(q_losses),
-        voltage_violations, line_overloads
+        voltage_violations, branch_overloads(s_flow, lines, trafos)
     )
 end
