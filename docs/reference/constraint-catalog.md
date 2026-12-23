@@ -296,7 +296,7 @@ The days reuse the dispatch constraints above (generators and batteries with cap
 | `tech_cap_t{t}_n{n}_ts{ts}_y{y}_d{d}` | OP-1 | Technology output <= cumulative capacity `cap_tech_y{y}_t{t}_n{n}` (× availability for renewables) |
 | `tech_seg_cap_t{t}_n{n}_k{k}_ts{ts}_y{y}_d{d}` | OP-1b | Technology with a `fuel_cost_curve`: segment `k` <= `fraction_k` × cumulative capacity (× availability); the segments sum to the output (`tech_seg_sum_t{t}_n{n}_ts{ts}_y{y}_d{d}`) and are charged their marginal costs instead of `fuel_cost` |
 | `bt_pow_cap_*`, `bt_soc_cap_*` | OP-2a | Battery-technology power (charge + discharge <= power built × availability, one converter) and energy limits; BAT-9 ramp limits on the power built (`bt_charge_bt{bt}_n{n}_ramp_{up,down}_t{t}_y{y}_d{d}`, likewise `bt_discharge_*`) |
-| `bt_soc_dyn_*`, `bt_soc_cyc_*` | OP-2b | Battery-technology SOC: dynamics (`× Δt`), cyclic |
+| `bt_soc_dyn_*`, `bt_soc_cyc_*`, `bt_soc_link_*` | OP-2b | Battery-technology SOC: dynamics (`× Δt`), cyclic; in a linked TSAM period the end is the start plus the period's change (`bt_soc_delta_*`) |
 | `bt_soc_zero_*`, `bt_dis_zero_*`, `bt_ch_zero_*` | OP-2c | Battery technology fixed to 0 where its efficiency is 0 |
 | `lol_sec_ub_{sector}_y{y}_d{d}_n{n}_t{t}` | OP-5 | Sectoral LOL <= sector demand at the bus |
 | `lol_sec_sum_y{y}_d{d}_n{n}_t{t}`, `lol_sec_residual_y{y}_d{d}_n{n}_t{t}` | OP-5 | Bus load shed minus sectoral LOL is in [0, bus demand not covered by any sector] (the sectoral LOL is part of the load shed) |
@@ -312,6 +312,7 @@ Seasonal storage by the superposition of inter- and intra-period states (Kotzur 
 | `soc_intra_hi_y{y}_b{b}_n{n}_p{p}_t{t}`, `soc_intra_lo_y{y}_b{b}_n{n}_p{p}_t{t}` (on the variables `soc_intra_max_y{y}_b{b}_n{n}_p{p}`, `soc_intra_min_y{y}_b{b}_n{n}_p{p}`) | TSAM-SOC2 | The period's highest and lowest SOC relative to its start (`soc_start_*`; its change `soc_delta_*`) |
 | `soc_inter_y{y}_b{b}_n{n}_chain_d{d}` | TSAM-CHAIN | Inter-day SOC: start of day d+1 = start of day d + the change of day d's period (year-cyclic, d = 0…364) |
 | `soc_inter_y{y}_b{b}_n{n}_max_d{d}`, `soc_inter_y{y}_b{b}_n{n}_min_d{d}` | TSAM-CAP | Day d's SOC within [0, the battery's energy in service that year] (life-extended energy included, as the period's SOC bound) |
+| `bt_soc_intra_hi_*`, `bt_soc_intra_lo_*`, `bt_soc_inter_*_chain_d{d}`, `bt_soc_inter_*_max_d{d}`, `bt_soc_inter_*_min_d{d}` (`…_y{y}_bt{bt}_n{n}…`, `n` the first node of the site) | TSAM-SOC2, TSAM-CHAIN, TSAM-CAP | The same rows for the battery technologies, within `soc_min` and `soc_max` × the energy built and in service that year |
 | `reslvl_intra_hi_y{y}_g{g}_n{n}_p{p}_t{t}`, `reslvl_intra_lo_y{y}_g{g}_n{n}_p{p}_t{t}` (on the variables `reslvl_intra_max_y{y}_g{g}_n{n}_p{p}`, `reslvl_intra_min_y{y}_g{g}_n{n}_p{p}`) | TSAM-SOC2 | The period's highest and lowest reservoir level relative to its (evaporating) start (`reslvl_start_*`; its change `reslvl_delta_*`) |
 | `reslvl_inter_y{y}_g{g}_n{n}_chain_d{d}` | TSAM-CHAIN | Inter-day reservoir level, decayed by the period's evaporation, plus the change of day d's period (year-cyclic) |
 | `reslvl_inter_y{y}_g{g}_n{n}_max_d{d}`, `reslvl_inter_y{y}_g{g}_n{n}_min_d{d}` | TSAM-CAP | Day d's levels within [min level, max level] × the in-service reservoir capacity |
@@ -352,7 +353,7 @@ After each master solve the rows are grouped into these families for the binding
 | `reserve_dynamic` | Dynamic reserve | `reserve_dynamic_req*`, `reserve_dynamic_avail*` | RES-2b, RES-2a | operation | $/MW |
 | `inertia` | Inertia floor | `inertia*` | INE-1 | operation | $/MWs |
 | `sector_load_shed_limit` | Sectoral load shed limit | `lol_sec_ub*` | OP-5 | operation | $/MW |
-| `storage_inter_day` | Storage inter-day level | `soc_inter*` | TSAM-CAP | operation | $/MWh |
+| `storage_inter_day` | Storage inter-day level | `soc_inter*`, `bt_soc_inter*` | TSAM-CAP | operation | $/MWh |
 | `reservoir_inter_day` | Reservoir inter-day level | `reslvl_inter*` | TSAM-CAP | operation | $/MWh |
 | `reservoir_level` | Reservoir level bounds | `res_max_level*`, `res_min_level*` | HYD-2 | operation | $/MWh |
 | `reservoir_min_release` | Reservoir minimum release | `res_min_release*` | HYD-4 | operation | $/MW |
@@ -372,7 +373,7 @@ After each master solve the rows are grouped into these families for the binding
 | `capacity_state` | Capacity state definitions | `def_*` | CUM-5 | structural | $/MW |
 | `budget_operating` | Budget: the year's operating money | `budget_op*` | BUD-2a | structural | $/$ |
 | `re_growth_cap_energy` | RE growth cap: the year's renewable generation | `re_cap_energy*` | RE-3d | structural | $/MWh |
-| `storage_soc` | Storage SOC (dynamics, cyclic) | `bt_soc_dyn*`, `bt_soc_cyc*` | OP-2b | structural | $/MWh |
+| `storage_soc` | Storage SOC (dynamics, cyclic) | `bt_soc_dyn*`, `bt_soc_cyc*`, `bt_soc_link*` | OP-2b | structural | $/MWh |
 | `storage_zero` | Storage fixed to 0 | `bt_soc_zero*`, `bt_dis_zero*`, `bt_ch_zero*` | OP-2c | structural | $/unit |
 | `battery_soc` | Battery SOC (dynamics, initial, links) | `bat_soc_dyn*`, other `bat_soc*` | BAT-2, BAT-M | structural | $/MWh |
 | `sector_load_shed_split` | Sectoral load shed split | `lol_sec_sum*`, `lol_sec_residual*` | OP-5 | structural | $/MW |
@@ -386,7 +387,7 @@ After each master solve the rows are grouped into these families for the binding
 | `line_flow_abs` | Line flow for its cost (absolute value) | `line_flow_abs*` | OBJ-17 | structural | $/MW |
 | `curtailment_definition` | Curtailment definition | `curtailment_def*` | CUR-1 | structural | $/MWh |
 | `cost_curve_segments` | Cost-curve segments | `gseg_sum*`, `bseg_sum*`, `tech_seg_sum*` | PWL-G1, PWL-B1, OP-1b | structural | $/MW |
-| `intra_period_range` | Intra-period level range | `soc_intra_hi*`, `soc_intra_lo*`, `reslvl_intra_hi*`, `reslvl_intra_lo*` | TSAM-SOC2 | structural | $/MWh |
+| `intra_period_range` | Intra-period level range | `soc_intra_hi*`, `soc_intra_lo*`, `bt_soc_intra_hi*`, `bt_soc_intra_lo*`, `reslvl_intra_hi*`, `reslvl_intra_lo*` | TSAM-SOC2 | structural | $/MWh |
 | `transmission_build_limit` | Transmission build limit | `cumul_trans*`; upper bound of `trans_inv*` | TECH-6 | build_limit | $/MW |
 | `life_extension_limit` | Life extension up to the rating | upper bound of `gen_life_ext*`, `bat_life_ext*` | RET-1 | build_limit | $/MW |
 

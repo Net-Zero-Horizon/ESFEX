@@ -2011,8 +2011,9 @@ class MasterProblemConfig(BaseModel):
     tsam_inter_period_linking: bool = Field(
         default=True,
         description=(
-            "Seasonal storage across the TSAM periods: battery SOC and reservoir "
-            "levels carried through every day of the year (Kotzur et al. 2018)."
+            "Seasonal storage across the TSAM periods: the SOC of batteries, "
+            "existing and candidate, and reservoir levels carried through every "
+            "day of the year (Kotzur et al. 2018)."
         ),
     )
 

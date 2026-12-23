@@ -728,7 +728,7 @@ The day ends at the level it starts with (`bat_soc_cyclic_*`), and the model cho
 
 Earlier versions limited each flow on its own, so a master day ran both at full power in a step with a surplus curtailed at a cost, which the dispatch's converter does not allow.
 
-Battery technologies have the same structure (`add_battery_tech_day!`: `bt_pow_cap_*`, `bt_soc_cap_*`, `bt_soc_dyn_*`, `bt_soc_cyc_*`), with charge plus discharge bounded by \(\bar{P}^{bt}\) × the technology's availability (one row, `bt_pow_cap_*`: the technology charges and discharges at the same power, and the power is a variable, so the row holds both flows' limits), the technology's ramp limits on charge and discharge (BAT-9 with \(\bar{P}^{bt}\)), SOC between \(\underline{e}\,\bar{E}^{bt}\) and \(\bar{e}\,\bar{E}^{bt}\) (`bt_soc_cap_*`, `bt_soc_min_*`; \(\underline{e} = 1 -\) `max_DoD` of the technology), and the same free daily level (BAT-M); their SOC dynamics are multiplied by \(\Delta t\) as in BAT-2. A `reservable` battery technology holds reserve as the battery it becomes in the dispatch (§8.3.4).
+Battery technologies have the same structure (`add_battery_tech_day!`: `bt_pow_cap_*`, `bt_soc_cap_*`, `bt_soc_dyn_*`, `bt_soc_cyc_*`), with charge plus discharge bounded by \(\bar{P}^{bt}\) × the technology's availability (one row, `bt_pow_cap_*`: the technology charges and discharges at the same power, and the power is a variable, so the row holds both flows' limits), the technology's ramp limits on charge and discharge (BAT-9 with \(\bar{P}^{bt}\)), SOC between \(\underline{e}\,\bar{E}^{bt}\) and \(\bar{e}\,\bar{E}^{bt}\) (`bt_soc_cap_*`, `bt_soc_min_*`; \(\underline{e} = 1 -\) `max_DoD` of the technology), and the same free daily level (BAT-M), or, with TSAM inter-period linking, the change over the period (`bt_soc_link_*`, §8.5.3); their SOC dynamics are multiplied by \(\Delta t\) as in BAT-2. A `reservable` battery technology holds reserve as the battery it becomes in the dispatch (§8.3.4).
 
 #### 8.3.4 Transmission Constraints Linked to Investment
 
@@ -905,23 +905,23 @@ The runner logs the weighted mean of each profile on the periods over its annual
 
 #### 8.5.3 Seasonal Storage (Inter-Period Linking)
 
-Each period's cost, energy balance, CO2, RE target and curtailment count \(w_p\) times in the year; its storage must count as often. The master uses the superposition of inter- and intra-period states of Kotzur et al. [**[85]**](../reference/bibliography.md#ref85) for every existing battery (at a bus where it has energy in service that year) and every reservoir, per year (and per scenario of a stochastic master):
+Each period's cost, energy balance, CO2, RE target and curtailment count \(w_p\) times in the year; its storage must count as often. The master uses the superposition of inter- and intra-period states of Kotzur et al. [**[85]**](../reference/bibliography.md#ref85) for every existing battery (at a bus where it has energy in service that year), every battery technology (at a [site](#candidate-sites) where it can have energy in service that year) and every reservoir, per year (and per scenario of a stochastic master):
 
-**Intra-period state.** Period \(p\) keeps its own trajectory \(E^{(p)}_{t}\), \(t = 1 \ldots H+1\) (BAT-2, or the reservoir balance HYD-1), from a free start level \(s_p \ge 0\) (`soc_start_*`, `reslvl_start_*`) to
+**Intra-period state.** Period \(p\) keeps its own trajectory \(E^{(p)}_{t}\), \(t = 1 \ldots H+1\) (BAT-2, or the reservoir balance HYD-1), from a free start level \(s_p \ge 0\) (`soc_start_*`, `reslvl_start_*`; for a battery technology its own first level, `bat_tech_soc_*[…,0]`) to
 
 \[
 E^{(p)}_{H+1} = \rho_p \, s_p + \Delta_p \tag{TSAM-SOC1}
 \]
 
-with \(\Delta_p\) free (`soc_delta_*`, `reslvl_delta_*`), the period's change of a storage started empty, and \(\rho_p = (1-\epsilon)^{H}\) the decay of a level over the period by the reservoir's evaporation \(\epsilon\) per step (1 for a battery: the master has no self-discharge). The period's highest and lowest level relative to its start:
+with \(\Delta_p\) free (`soc_delta_*`, `bt_soc_delta_*`, `reslvl_delta_*`), the period's change of a storage started empty, and \(\rho_p = (1-\epsilon)^{H}\) the decay of a level over the period by the reservoir's evaporation \(\epsilon\) per step (1 for a battery: the master has no self-discharge). The period's highest and lowest level relative to its start:
 
 \[
 l_p \le E^{(p)}_{t} - (1-\epsilon)^{t-1} s_p \le u_p \quad t = 2 \ldots H+1, \qquad l_p \le 0 \le u_p \tag{TSAM-SOC2}
 \]
 
-(`soc_intra_max_*`, `soc_intra_min_*`, `reslvl_intra_max_*`, `reslvl_intra_min_*`).
+(`soc_intra_max_*`, `soc_intra_min_*`, the same with `bt_soc_` for the battery technologies and `reslvl_` for the reservoirs).
 
-**Inter-day state.** \(S_d\) (`soc_inter_*_d{d}`, `reslvl_inter_*_d{d}`), the level at the start of day \(d = 0 \ldots 364\), runs through every day of the year on the period of that day, year-cyclic:
+**Inter-day state.** \(S_d\) (`soc_inter_*_d{d}`, `bt_soc_inter_*_d{d}`, `reslvl_inter_*_d{d}`), the level at the start of day \(d = 0 \ldots 364\), runs through every day of the year on the period of that day, year-cyclic:
 
 \[
 S_{d+1} = \rho_{k(d)} \, S_d + \Delta_{k(d)}, \qquad S_{365} \equiv S_0 \tag{TSAM-CHAIN}
@@ -931,7 +931,7 @@ S_{d+1} = \rho_{k(d)} \, S_d + \Delta_{k(d)}, \qquad S_{365} \equiv S_0 \tag{TSA
 S_d + u_{k(d)} \le \overline{E}, \qquad \rho_{k(d)} \, S_d + l_{k(d)} \ge \underline{E} \tag{TSAM-CAP}
 \]
 
-so the level within each day, \(S_d\) plus the period's swing, stays within the storage's range: \([\underline{e}_{b,n}, \bar{e}_{b,n}] \times \bar{E}^{cum}_{y,b,n}\) for a battery (its SOC bounds of BAT-1 × its energy in service that year, CUM-2, the period's own SOC bound BAT-1: the rated energy within its lifetime, afterwards the life-extended energy, `battery_energy_in_service`), \([\underline{\ell}, \overline{\ell}] \times\) the in-service reservoir capacity (existing + built, `reservoir_in_service`) for a reservoir. With evaporation the two rows are sufficient conditions (the decay of \(S_d\) within the day lies between 1 and \(\rho\)); without, they are exact. Summing TSAM-CHAIN over the year (no losses):
+so the level within each day, \(S_d\) plus the period's swing, stays within the storage's range: \([\underline{e}_{b,n}, \bar{e}_{b,n}] \times \bar{E}^{cum}_{y,b,n}\) for a battery (its SOC bounds of BAT-1 × its energy in service that year, CUM-2, the period's own SOC bound BAT-1: the rated energy within its lifetime, afterwards the life-extended energy, `battery_energy_in_service`), \([\underline{e}, \bar{e}] \times \bar{E}^{bt}\) for a battery technology (the energy built up to that year and still within its lifetime, degraded by its age, CUM-3, `bat_tech_site_energy`), \([\underline{\ell}, \overline{\ell}] \times\) the in-service reservoir capacity (existing + built, `reservoir_in_service`) for a reservoir. With evaporation the two rows are sufficient conditions (the decay of \(S_d\) within the day lies between 1 and \(\rho\)); without, they are exact. Summing TSAM-CHAIN over the year (no losses):
 
 \[
 \sum_{d} \Delta_{k(d)} = \sum_{p} w_p \, \Delta_p = 0
@@ -941,7 +941,7 @@ the weighted net charge of each storage is zero, as for a real year: a battery's
 
 A reservoir whose turbine power depends on its head (`reservoir_head_min_factor` < 1) reads the head from the period's own level. Each period's start level is then bounded by the inter-day state of each of its days, \(s_p \le S_d\) for \(k(d) = p\) (`reslvl_inter_*_head_d{d}`), so the period's level never exceeds the reservoir's on any day it stands for and the head is not overstated.
 
-Size per linked storage and year: \(D\) inter-day variables and \(3D\) rows (\(D\) = 365; \(4D\) with head dependence), plus 4 variables and \(2H\) rows per period. The master's candidate battery technologies stay cyclic within each period (no seasonal shift, no free energy either).
+Size per linked storage and year: \(D\) inter-day variables and \(3D\) rows (\(D\) = 365; \(4D\) with head dependence), plus 4 variables and \(2H\) rows per period (3 variables for a battery technology). A battery the master builds thus shifts energy between days as an identical existing one. Earlier versions closed each period of a battery technology on itself, so what the master built could not carry energy from one day to another, and a battery built in one myopic year was linked from the next.
 
 Earlier versions chained the \(K\) periods once each, in chronological order, between \(K+1\) boundary levels, while their costs and energy balances counted \(w_p\) times. A period that discharged on the chain counted that discharge \(w_p\) times in the energy balance, and the one that recharged it counted it its own \(w\) times: \(\sum_p w_p \Delta_p \ne 0\), energy from nowhere. In the Cuba 2049 master (12 periods + 3 critical days) the weighted change of stored energy was −1.28 TWh/yr, and an existing battery's weighted net discharge +170 GWh/yr, making the master's renewable share several points higher than the dispatch's.
 

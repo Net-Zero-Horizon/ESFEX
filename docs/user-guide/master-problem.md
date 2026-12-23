@@ -436,7 +436,7 @@ temporal:
 | `use_tsam` | false | Cluster days instead of the default selection |
 | `tsam_num_periods` | 10 | Number of clustered representative days per year (2 to 365) |
 | `tsam_method` | `kmedoids` | `kmedoids` or `kmeans` |
-| `tsam_inter_period_linking` | true | Seasonal storage: battery and reservoir levels carried through every day of the year across the clustered days (Kotzur et al. 2018) |
+| `tsam_inter_period_linking` | true | Seasonal storage: the levels of batteries (existing and candidate) and reservoirs carried through every day of the year across the clustered days (Kotzur et al. 2018) |
 | `use_uc_in_dispatch` | false | Run the operational windows of a development run as unit commitment (binary on/off, start-up costs, minimum up/down times) instead of economic dispatch. Slower, more realistic operating cost. The master then models start-ups too, as a linear relaxation |
 | `stochastic` | false | Scenario-weighted objective (see [Stochastic Mode](#stochastic-mode)) |
 | `benders_max_iterations` | 50 | Benders only |

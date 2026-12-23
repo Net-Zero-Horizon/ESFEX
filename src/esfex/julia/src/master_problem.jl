@@ -1343,6 +1343,7 @@ function build_master_variables!(
         slack_capacity,
         slack_budget,
         Dict{Int, Dict{Tuple{Int,Int,Int}, VariableRef}}(),  # inter_period_soc (TSAM)
+        Dict{Int, Dict{Tuple{Int,Int,Int}, VariableRef}}(),  # inter_period_bat_tech_soc (TSAM)
         Dict{Int, Dict{Tuple{Int,Int,Int}, VariableRef}}(),  # inter_period_reservoir (TSAM seasonal hydro)
         reservoir_investment,
         years_per_inv_period,
@@ -4223,7 +4224,8 @@ end
 
 """
     add_battery_tech_day!(model, input, sites, pow_cap, en_cap, start_hour, hours;
-                          suffix="", store=nothing) -> (discharge, charge, soc)
+                          suffix="", store=nothing, soc_change=nothing)
+        -> (discharge, charge, soc)
 
 The candidate battery technologies' operation on one representative day or
 TSAM period, as the dispatch runs the batteries they build, one battery per
@@ -4232,7 +4234,9 @@ availability (one converter, `add_shared_power_limit!`), ramp limits
 (BatteryConfig), SOC between `soc_min` and
 `soc_max` of the energy built (`max_DoD`). The day ends at the level it
 starts with, which the model chooses for each day (`soc_initial` is the
-dispatch's, at the start of a year).
+dispatch's, at the start of a year). A battery with an entry `(bt, s)` in
+`soc_change`, the change of its SOC over a TSAM period linked to the others
+(`add_tsam_periods_validation!`), ends that much above its start instead.
 `pow_cap(bt, s)` and `en_cap(bt, s)` give the capacity built at site `s`: an
 expression of the investment variables in the master, a number in a Benders
 subproblem. With `store`, each constraint whose right-hand side holds the
@@ -4246,7 +4250,8 @@ function add_battery_tech_day!(model::Model, input::MasterProblemInput,
                                pow_cap::Function, en_cap::Function,
                                start_hour::Int, hours::Int;
                                suffix::String = "", var_suffix::String = suffix,
-                               store = nothing)
+                               store = nothing,
+                               soc_change::Union{Nothing, Dict{Tuple{Int,Int}, Any}} = nothing)
     tres = input.temporal_resolution_hours
     vsfx = var_suffix
     dis = BusShares(sites, site_step_variables(model, sites, 1:hours, "bat_tech_dis$(vsfx)"), 1)
@@ -4273,7 +4278,7 @@ function add_battery_tech_day!(model::Model, input::MasterProblemInput,
         end
         # SOC between soc_min and soc_max of the energy built, as the
         # dispatch runs the batteries it builds (max_DoD). The start of the
-        # day is its end
+        # day is its end, or held by the inter-day state (add_inter_day_state!)
         lo_frac = site_value(site, btech.soc_min)
         hi_frac = max(site_value(site, btech.soc_max), lo_frac)
         for ts in 1:hours
@@ -4316,9 +4321,14 @@ function add_battery_tech_day!(model::Model, input::MasterProblemInput,
                         + tres * (ch_eff * c_(ts) - (1.0/dis_eff) * d(ts)),
                     base_name = "bt_soc_dyn_$(tag)_ts$(ts)$(suffix)")
             end
-            # The day closes on itself, at the level that suits it
-            @constraint(model, e(hours) == e(0),
-                base_name = "bt_soc_cyc_$(tag)$(suffix)")
+            if soc_change !== nothing && haskey(soc_change, (bt, s))
+                @constraint(model, e(hours) == e(0) + soc_change[(bt, s)],
+                    base_name = "bt_soc_link_$(tag)$(suffix)")
+            else
+                # The day closes on itself, at the level that suits it
+                @constraint(model, e(hours) == e(0),
+                    base_name = "bt_soc_cyc_$(tag)$(suffix)")
+            end
         end
     end
     return dis, ch, soc
@@ -4357,6 +4367,9 @@ function add_day_operational_constraints!(
     # TSAM inter-period SOC linking overrides (optional)
     initial_soc_overrides::Union{Nothing, Dict{Tuple{Int,Int}, Any}} = nothing,
     final_soc_targets::Union{Nothing, Dict{Tuple{Int,Int}, Any}} = nothing,
+    # The same for the candidate battery technologies: (technology, site) =>
+    # the change of the SOC over the period (add_battery_tech_day!)
+    bat_tech_soc_change::Union{Nothing, Dict{Tuple{Int,Int}, Any}} = nothing,
     # TSAM inter-period reservoir-level linking overrides (optional, seasonal hydro)
     initial_reservoir_overrides::Union{Nothing, Dict{Tuple{Int,Int}, Any}} = nothing,
     final_reservoir_targets::Union{Nothing, Dict{Tuple{Int,Int}, Any}} = nothing,
@@ -4451,7 +4464,8 @@ function add_day_operational_constraints!(
             model, input, vars.bat_tech_sites,
             (bt, s) -> bat_tech_site_power(vars, input, bt, s, year_idx),
             (bt, s) -> bat_tech_site_energy(vars, input, bt, s, year_idx),
-            start_hour, hours; suffix = "_y$(year_idx)_d$(day_idx)")
+            start_hour, hours; suffix = "_y$(year_idx)_d$(day_idx)",
+            soc_change = bat_tech_soc_change)
     end
     # The day's candidate units, for its operation in the results
     # (record_master_day!, extract_master_operation)
@@ -5586,6 +5600,27 @@ function add_inter_day_state!(model::Model, day_period::Vector{Int}, Δ, u, l, �
 end
 
 """
+    add_intra_period_range!(model, rel, hours, name, tag) -> (u, l)
+
+The highest and lowest level of a linked storage within a period, relative to
+its start (Kotzur et al. 2018): `u ≥ rel(t) ≥ l` with `u ≥ 0 ≥ l`, for the
+relative level `rel(t)` at the end of each step `t`. `(u, l)` go to
+`add_inter_day_state!`. Variables `{name}_max{tag}`, `{name}_min{tag}`; rows
+`{name}_hi{tag}_t{t}`, `{name}_lo{tag}_t{t}`.
+"""
+function add_intra_period_range!(model::Model, rel::Function, hours::Int,
+                                 name::String, tag::String)
+    u = @variable(model, lower_bound = 0, base_name = "$(name)_max$(tag)")
+    l = @variable(model, upper_bound = 0, base_name = "$(name)_min$(tag)")
+    for t in 1:hours
+        level = rel(t)
+        @constraint(model, level <= u, base_name = "$(name)_hi$(tag)_t$(t)")
+        @constraint(model, level >= l, base_name = "$(name)_lo$(tag)_t$(t)")
+    end
+    return 1.0 * u, 1.0 * l
+end
+
+"""
     add_tsam_periods_validation!(model, vars, input, targets)
 
 Add operational validation using TSAM representative periods with seasonal
@@ -5593,15 +5628,16 @@ storage. Replaces add_representative_days_validation! when use_tsam=true.
 
 Each period's costs, energy balance, CO2, RE target and curtailment count
 × its weight (the days it stands for). With `tsam_inter_period_linking`,
-batteries and reservoirs carry energy across the year by the superposition
-of Kotzur et al. (2018, Applied Energy 213:123-135): each period keeps its
-own storage trajectory from a free start level (the intra-period state: its
-change Δ and its highest and lowest level relative to the start), and an
+batteries, the battery technologies the master may build and reservoirs
+carry energy across the year by the superposition of Kotzur et al. (2018,
+Applied Energy 213:123-135): each period keeps its own storage trajectory
+from a free start level (the intra-period state: its change Δ and its
+highest and lowest level relative to the start), and an
 inter-day state runs through every day of the year on the period of that
 day (`tsam_day_map`, `add_inter_day_state!`), stored in
-`vars.inter_period_soc` / `vars.inter_period_reservoir`. Each period thus
-counts in the storage exactly as often as in the costs and balances. The
-master's candidate battery technologies stay cyclic within each period.
+`vars.inter_period_soc`, `vars.inter_period_bat_tech_soc` and
+`vars.inter_period_reservoir`. Each period thus counts in the storage exactly
+as often as in the costs and balances.
 """
 function add_tsam_periods_validation!(
     model::Model,
@@ -5615,9 +5651,6 @@ function add_tsam_periods_validation!(
     n_bat = length(base_input.batteries)
     n_buses = base_input.network.num_buses
     timesteps_per_day = 24 ÷ base_input.temporal_resolution_hours
-    # Seasonal hydro: any reservoir unit makes the inter-period reservoir state
-    # relevant (gated on the same tsam_inter_period_linking flag as batteries).
-    has_reservoir = any(any(g.reservoir_capacity .> 0) for g in base_input.generators)
     # Distinct names per stochastic scenario (each has its own periods and states)
     day_offset = 1000 * scenario_idx
     stag = scenario_idx > 0 ? "_s$(scenario_idx)" : ""
@@ -5651,29 +5684,42 @@ function add_tsam_periods_validation!(
         # --- Seasonal storage: what is linked this year ---
         # Batteries with energy in service this year (the capacity the
         # period's SOC bounds use) at the buses the day model has them;
+        # battery technologies at the sites that can hold energy this year;
         # reservoirs at the buses of their generator
         day_period = Int[]
         bat_caps = Dict{Tuple{Int,Int}, AffExpr}()
+        bt_caps = Dict{Tuple{Int,Int}, AffExpr}()
         res_keys = Tuple{Int,Int}[]
-        if input.tsam_inter_period_linking && (n_bat > 0 || has_reservoir)
+        if input.tsam_inter_period_linking
             for b in 1:n_bat, n in 1:n_buses
                 battery_in_year(input, b, n, y_idx) || continue
                 cap = battery_energy_in_service(vars, input.batteries[b], b, n, y_idx)
                 iszero(cap) || (bat_caps[(b, n)] = cap)
             end
+            for (bt, btech) in enumerate(input.battery_technologies),
+                    (s, site) in enumerate(vars.bat_tech_sites[bt])
+                site_value(site, btech.charge_efficiency) > 0 &&
+                    site_value(site, btech.discharge_efficiency) > 0 || continue
+                cap = bat_tech_site_energy(vars, input, bt, s, y_idx)
+                iszero(cap) || (bt_caps[(bt, s)] = cap)
+            end
             for (g, gen) in enumerate(input.generators), n in 1:n_buses
                 gen.reservoir_capacity[n] > 0 && generator_in_year(input, g, n, y_idx) &&
                     push!(res_keys, (g, n))
             end
-            isempty(bat_caps) && isempty(res_keys) || (day_period = tsam_day_map(input, y_idx))
+            isempty(bat_caps) && isempty(bt_caps) && isempty(res_keys) ||
+                (day_period = tsam_day_map(input, y_idx))
         end
         bat_keys = sort!(collect(keys(bat_caps)))
+        bt_keys = sort!(collect(keys(bt_caps)))
+        bt_tag(bt, s) = "$(stag)_y$(y_idx)_bt$(bt)_n$(vars.bat_tech_sites[bt][s].node)"
         # Per linked storage and period: start level, intra-period change Δ,
         # highest (u) and lowest (l) level relative to the start, decay ρ
         intra() = (s0 = Any[nothing for _ in 1:K], Δ = [AffExpr(0.0) for _ in 1:K],
                    u = [AffExpr(0.0) for _ in 1:K], l = [AffExpr(0.0) for _ in 1:K],
                    ρ = ones(K))
         bat_intra = Dict(key => intra() for key in bat_keys)
+        bt_intra = Dict(key => intra() for key in bt_keys)
         res_intra = Dict(key => intra() for key in res_keys)
 
         # --- Each period ---
@@ -5704,6 +5750,14 @@ function add_tsam_periods_validation!(
                 soc_initial[(b, n)] = st.s0[k]
                 soc_final[(b, n)] = st.s0[k] + st.Δ[k]
             end
+            # A battery technology's start level is its own SOC variable at
+            # step 0, which no other row holds
+            bt_change = isempty(bt_keys) ? nothing : Dict{Tuple{Int,Int}, Any}()
+            for (bt, s) in bt_keys
+                st = bt_intra[(bt, s)]
+                st.Δ[k] = 1.0 * @variable(model, base_name = "bt_soc_delta$(bt_tag(bt, s))_p$(k)")
+                bt_change[(bt, s)] = st.Δ[k]
+            end
             res_initial = isempty(res_keys) ? nothing : Dict{Tuple{Int,Int}, Any}()
             res_final = isempty(res_keys) ? nothing : Dict{Tuple{Int,Int}, Any}()
             for (g, n) in res_keys
@@ -5723,6 +5777,7 @@ function add_tsam_periods_validation!(
                 day_demand, start_hour;
                 initial_soc_overrides=soc_initial,
                 final_soc_targets=soc_final,
+                bat_tech_soc_change=bt_change,
                 initial_reservoir_overrides=res_initial,
                 final_reservoir_targets=res_final,
                 re_cap_exempt=cap_exempt,
@@ -5737,16 +5792,18 @@ function add_tsam_periods_validation!(
             for (b, n) in bat_keys
                 st = bat_intra[(b, n)]
                 tag = "$(stag)_y$(y_idx)_b$(b)_n$(n)_p$(k)"
-                u = @variable(model, lower_bound = 0, base_name = "soc_intra_max$(tag)")
-                l = @variable(model, upper_bound = 0, base_name = "soc_intra_min$(tag)")
-                for t in 2:(hours + 1)
-                    @constraint(model, ps_vars.bat_soc[b, n, t] - st.s0[k] <= u,
-                                base_name = "soc_intra_hi$(tag)_t$(t - 1)")
-                    @constraint(model, ps_vars.bat_soc[b, n, t] - st.s0[k] >= l,
-                                base_name = "soc_intra_lo$(tag)_t$(t - 1)")
+                st.u[k], st.l[k] = add_intra_period_range!(model,
+                    t -> ps_vars.bat_soc[b, n, t + 1] - st.s0[k], hours, "soc_intra", tag)
+            end
+            if !isempty(bt_keys)
+                bt_soc = model.ext[:master_day_candidates][(y_idx, k + day_offset)].bat_tech_soc
+                for (bt, s) in bt_keys
+                    st = bt_intra[(bt, s)]
+                    e0 = site_var(bt_soc, bt, s, 0)
+                    st.u[k], st.l[k] = add_intra_period_range!(model,
+                        t -> site_var(bt_soc, bt, s, t) - e0, hours, "bt_soc_intra",
+                        "$(bt_tag(bt, s))_p$(k)")
                 end
-                st.u[k] = 1.0 * u
-                st.l[k] = 1.0 * l
             end
             for (g, n) in res_keys
                 st = res_intra[(g, n)]
@@ -5754,15 +5811,9 @@ function add_tsam_periods_validation!(
                 # Share of the level left after a step (the rate is per hour)
                 keep = (1.0 - input.generators[g].reservoir_evaporation_rate[n])^max(
                     1.0, input.temporal_resolution_hours)
-                u = @variable(model, lower_bound = 0, base_name = "reslvl_intra_max$(tag)")
-                l = @variable(model, upper_bound = 0, base_name = "reslvl_intra_min$(tag)")
-                for t in 2:(hours + 1)
-                    rel = ps_vars.reservoir_level[g, n, t] - keep^(t - 1) * st.s0[k]
-                    @constraint(model, rel <= u, base_name = "reslvl_intra_hi$(tag)_t$(t - 1)")
-                    @constraint(model, rel >= l, base_name = "reslvl_intra_lo$(tag)_t$(t - 1)")
-                end
-                st.u[k] = 1.0 * u
-                st.l[k] = 1.0 * l
+                st.u[k], st.l[k] = add_intra_period_range!(model,
+                    t -> ps_vars.reservoir_level[g, n, t + 1] - keep^t * st.s0[k], hours,
+                    "reslvl_intra", tag)
             end
 
             # Weighted operational cost (candidate technologies' too)
@@ -5811,6 +5862,24 @@ function add_tsam_periods_validation!(
                     "soc_inter$(stag)_y$(y_idx)_b$(b)_n$(n)")
                 for (d, v) in enumerate(S)
                     vars.inter_period_soc[y_idx][(b, n, d - 1)] = v
+                end
+            end
+        end
+        if !isempty(bt_keys)
+            vars.inter_period_bat_tech_soc[y_idx] = Dict{Tuple{Int,Int,Int}, VariableRef}()
+            for (bt, s) in bt_keys
+                st = bt_intra[(bt, s)]
+                # Between soc_min and soc_max of the energy built, as each
+                # period's own SOC (add_battery_tech_day!)
+                btech = input.battery_technologies[bt]
+                site = vars.bat_tech_sites[bt][s]
+                lo_frac = site_value(site, btech.soc_min)
+                hi_frac = max(site_value(site, btech.soc_max), lo_frac)
+                S = add_inter_day_state!(model, day_period, st.Δ, st.u, st.l, st.ρ,
+                    lo_frac * bt_caps[(bt, s)], hi_frac * bt_caps[(bt, s)],
+                    "bt_soc_inter$(bt_tag(bt, s))")
+                for (d, v) in enumerate(S)
+                    vars.inter_period_bat_tech_soc[y_idx][(bt, s, d - 1)] = v
                 end
             end
         end
@@ -6370,6 +6439,7 @@ function create_stochastic_master_problem(input::StochasticMasterInput;
 
     scenario_costs = Dict{Int, Vector{AffExpr}}[]
     first_soc = nothing
+    first_bt_soc = nothing
     first_res = nothing
     for (k, scenario) in enumerate(input.scenarios)
         empty!(vars.operational_costs)
@@ -6384,10 +6454,12 @@ function create_stochastic_master_problem(input::StochasticMasterInput;
         if k == 1
             # Report the first scenario's seasonal chains (each scenario owns its own)
             first_soc = copy(vars.inter_period_soc)
+            first_bt_soc = copy(vars.inter_period_bat_tech_soc)
             first_res = copy(vars.inter_period_reservoir)
         end
     end
     merge!(empty!(vars.inter_period_soc), first_soc)
+    merge!(empty!(vars.inter_period_bat_tech_soc), first_bt_soc)
     merge!(empty!(vars.inter_period_reservoir), first_res)
 
     # Expected operating cost per year, for anything that reads operational_costs
