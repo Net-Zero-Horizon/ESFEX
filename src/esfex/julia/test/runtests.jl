@@ -824,14 +824,14 @@ import Clarabel
             # L12 has no capacity, or is on outage in hour 2: the dispatch
             # sends the 60 MW by bus 3, and so must the power flow.
             H = 2
-            bus(i) = BusData(i, i, 220.0, 50.0, "AC", i == 1 ? "slack" : "PQ", "mixed", 1.0)
-            line(i, j, cap) = TransmissionLineData("L$(i)$(j)", i, j, cap, 0.02, 0.001, 0.0,
+            vbus(i) = BusData(i, i, 220.0, 50.0, "AC", i == 1 ? "slack" : "PQ", "mixed", 1.0)
+            vline(i, j, cap) = TransmissionLineData("L$(i)$(j)", i, j, cap, 0.02, 0.001, 0.0,
                                                    10.0, 220.0, 1, 50.0, "AC")
             for (cap, masks) in ((0.0, Dict{String, Any}()),
                                  (100.0, Dict{String, Any}("line" => Dict("L12" => [1.0, 0.0]))))
-                net = NetworkConfig(3, 3, [bus(i) for i in 1:3], [1, 2, 3], zeros(3, 3),
+                net = NetworkConfig(3, 3, [vbus(i) for i in 1:3], [1, 2, 3], zeros(3, 3),
                     zeros(3, 3), 100.0, 0.4, 220.0, 0.5, 1, zeros(3), zeros(3),
-                    [line(1, 2, cap), line(1, 3, 100.0), line(2, 3, 100.0)], TransformerData[],
+                    [vline(1, 2, cap), vline(1, 3, 100.0), vline(2, 3, 100.0)], TransformerData[],
                     ACDCConverterData[], FrequencyConverterData[], 0.1)
                 gen = mkgen("Gas", "Non-renewable", "Gas", [200.0, 0.0, 0.0], fill(30.0, 3),
                             ones(H, 3); nb = 3, H = H)
@@ -860,15 +860,15 @@ import Clarabel
             # The slack bus feeds 30 MW and 14.53 MVAr (0.9 lagging) at bus 2,
             # through a transformer, and at bus 3: 33.3 MVA against ratings
             # of 32, which the 30 MW alone respect.
-            bus(i, role, f) = BusData(i, i, 220.0, 50.0, "AC", i == 1 ? "slack" : "PQ", role, f)
-            line(id, i, j, cap, type) = TransmissionLineData(id, i, j, cap, 0.02, 0.01, 0.0,
+            vbus(i, role, f) = BusData(i, i, 220.0, 50.0, "AC", i == 1 ? "slack" : "PQ", role, f)
+            vline(id, i, j, cap, type) = TransmissionLineData(id, i, j, cap, 0.02, 0.01, 0.0,
                                                              10.0, 220.0, 1, 50.0, type)
             # 220/66 kV: the ratio of its voltages, 3.33, is not an off-nominal tap
             trafo = TransformerData("T", 1, 2, 220.0, 66.0, 32.0, 0.02, 0.001, 0.02,
                                     220.0 / 66.0, 0.0)
             function verify(lines, trafos, demand; segments = 0)
                 n = length(demand)
-                net = NetworkConfig(n, n, [bus(i, "mixed", 1.0) for i in 1:n], collect(1:n),
+                net = NetworkConfig(n, n, [vbus(i, "mixed", 1.0) for i in 1:n], collect(1:n),
                                     zeros(n, n), zeros(n, n), 100.0, 0.4, 220.0, 0.5, 1,
                                     zeros(n), zeros(n), lines, trafos,
                                     ACDCConverterData[], FrequencyConverterData[], 0.1)
@@ -887,7 +887,7 @@ import Clarabel
                 return res, run_ac_power_flow(input, res, ACPowerFlowConfig(), 1)
             end
 
-            res, ac = verify([line("L", 1, 3, 32.0, "AC")], [trafo], [0.0, 30.0, 30.0])
+            res, ac = verify([vline("L", 1, 3, 32.0, "AC")], [trafo], [0.0, 30.0, 30.0])
             @test ac.converged
             for k in 1:2   # the line, then the transformer
                 @test abs(res.power_flow_by_line[k][1]) ≈ 30.0 atol = 1e-6
@@ -901,13 +901,13 @@ import Clarabel
 
             # A DC line carries what the dispatch sets, within its rating; its
             # losses, half at each end, are not an overload
-            res, ac = verify([line("DC", 1, 2, 30.0, "DC")], TransformerData[], [0.0, 29.95];
+            res, ac = verify([vline("DC", 1, 2, 30.0, "DC")], TransformerData[], [0.0, 29.95];
                              segments = 3)
             @test res.power_flow_by_line[1][1] ≈ 30.0 atol = 0.05
             @test res.line_losses[1, 1] > 0.0
             # Neither is a branch without a rating (0)
             @test isempty(ESFEX.branch_overloads([5.0, 40.0, 40.0],
-                [line("no rating", 1, 2, 0.0, "AC"), line("DC", 1, 2, 30.0, "DC")],
+                [vline("no rating", 1, 2, 0.0, "AC"), vline("DC", 1, 2, 30.0, "DC")],
                 [TransformerData("T0", 1, 2, 220.0, 66.0, 0.0, 0.02, 0.001, 0.02, 1.0, 0.0)]))
             @test isempty(ac.line_overloads)
 
