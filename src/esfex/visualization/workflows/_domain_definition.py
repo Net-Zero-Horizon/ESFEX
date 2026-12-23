@@ -251,13 +251,14 @@ class DomainDefinitionWidget(QWidget):
         self.domainChanged.emit()
 
     def _area_km2(self) -> float:
-        if not self._bounds:
-            return 0.0
-        s, w, n, e = self._bounds
-        lat_mid = (s + n) / 2.0
-        lat_km = (n - s) * 111.32
-        lon_km = (e - w) * 111.32 * math.cos(math.radians(lat_mid))
-        return abs(lat_km * lon_km)
+        """The area of the domain's rings on the sphere."""
+        total = 0.0
+        for ring in as_rings(self._polygon):
+            pts = [(math.radians(lat), math.radians(lng)) for lat, lng in ring]
+            total += abs(sum(
+                (b[1] - a[1]) * (2 + math.sin(a[0]) + math.sin(b[0]))
+                for a, b in zip(pts, pts[1:] + pts[:1], strict=True))) / 2
+        return total * 6371.0 ** 2
 
     # ------------------------------------------------------------------
     # Public API
