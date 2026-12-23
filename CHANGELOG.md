@@ -64,6 +64,14 @@ Per-release notes are also published on the
   no day creates water. `reservoir_initial_level` is now only the level at
   the start of a dispatched year; periods linked by TSAM do not change.
 
+- **A direct-current link reaches the right frequency at a station that
+  has both.** The Grid Builder joined each end of a DC link to the AC bus
+  of the closest voltage in its station, whatever its frequency. At
+  Shin-Shinano (Japan), the link that comes from the 60 Hz side at Hida
+  ended on a loose 60 Hz stub, three buses in all. Where the station's
+  AC buses state two frequencies, the end now takes the one the other end
+  of the link does not run at, and the build report gives it.
+
 - **SOC and QC windows no longer end in `NUMERICAL_ERROR` over idle line
   limits.** The relaxations carried two second-order cones per branch
   and hour, and Gurobi's barrier stopped after a few iterations in some

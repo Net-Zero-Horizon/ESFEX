@@ -847,8 +847,10 @@ def build_grid_from_features(
     # The ends of each direct-current link reach the AC network through a
     # converter: without it the link carries nothing. Done before the
     # substations without lines are joined, so that the converter follows the
-    # AC bus of its station to where the lines are.
+    # AC bus of its station to where the lines are. A bus of a station with
+    # two frequencies is told by its network's.
     try:
+        _propagate_stated_frequency(model.state)
         connected, loose = _connect_dc_terminals(
             model.state, result, station_radius_km, dc_station_converters)
         if connected:
@@ -1000,6 +1002,13 @@ def _connect_dc_terminals(state, result, station_radius_km: float,
     is a point the link passes, a cable landing for instance, and takes
     none, whatever AC substation lies beside it.
 
+    At a station whose AC buses state two frequencies, a link whose other
+    ends run at one of them takes the bus of the other: that is what the
+    station is for (Shin-Shinano, Japan, reached from the 60 Hz side at Hida;
+    Foz do Iguaçu, Brazil, whose link sends Itaipu's 50 Hz generation to the
+    60 Hz grid). An end whose frequency the data does not state has that of
+    the 50/60 Hz map.
+
     The converter is rated as the DC lines it serves, so that the link is
     limited by its lines alone, unless a converter of the data (``stations``,
     the ``power=converter`` features at DC line ends) within the station
@@ -1028,19 +1037,48 @@ def _connect_dc_terminals(state, result, station_radius_km: float,
     ac = [(bid, b) for bid, b in buses.items()
           if not is_dc(b) and (b.voltage_kv or 0) > 0]
 
-    connected: list[str] = []
-    loose: list[str] = []
+    # The AC buses in the station of each end of a link, and the frequencies
+    # they state
+    near: dict = {}
     for bid in sorted(neighbours):
-        if len(neighbours[bid]) != 1 or bid in served:
+        if len(neighbours[bid]) != 1:
             continue
         b = buses[bid]
-        best = None
-        for oid, o in ac:
-            d = _haversine_km(b.latitude, b.longitude, o.latitude, o.longitude)
-            if d <= station_radius_km:
-                key = (abs(float(o.voltage_kv) - float(b.voltage_kv or 0)), d, oid)
-                if best is None or key < best:
-                    best = key
+        near[bid] = [(d, oid) for oid, o in ac
+                     if (d := _haversine_km(b.latitude, b.longitude,
+                                            o.latitude, o.longitude))
+                     <= station_radius_km]
+    stated = {bid: {float(buses[oid].frequency_hz) for _, oid in hits
+                    if (buses[oid].frequency_hz or 0) > 0}
+              for bid, hits in near.items()}
+
+    def other_ends(start) -> set:
+        """The ends of the link *start* belongs to, but for *start*."""
+        seen, stack = {start}, [start]
+        while stack:
+            for y in neighbours[stack.pop()] - seen:
+                seen.add(y)
+                stack.append(y)
+        return (seen & near.keys()) - {start}
+
+    connected: list[str] = []
+    loose: list[str] = []
+    for bid, hits in near.items():
+        if bid in served:
+            continue
+        b = buses[bid]
+        hz = ""
+        if len(stated[bid]) == 2:
+            far = {f for e in other_ends(bid) if len(stated[e]) < 2
+                   for f in (stated[e] or {infer_frequency_hz(
+                       buses[e].latitude, buses[e].longitude)})}
+            across = stated[bid] - far
+            if len(across) == 1:
+                hits = [(d, oid) for d, oid in hits
+                        if buses[oid].frequency_hz in across]
+                hz = f"{min(across):g} Hz, "
+        best = min(((abs(float(buses[oid].voltage_kv) - float(b.voltage_kv or 0)), d, oid)
+                    for d, oid in hits), default=None)
         label = f"{b.name or bid} ({float(b.voltage_kv or 0):g} kV)"
         if best is None:
             loose.append(label)
@@ -1066,7 +1104,7 @@ def _connect_dc_terminals(state, result, station_radius_km: float,
         ))
         result.acdc_converters_added += 1
         connected.append(
-            f"{label} → {o.name or oid} ({float(o.voltage_kv):g} kV, "
+            f"{label} → {o.name or oid} ({float(o.voltage_kv):g} kV, {hz}"
             f"{rated:,.0f} MW)")
     return connected, loose
 
