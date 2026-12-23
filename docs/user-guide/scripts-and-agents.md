@@ -6,7 +6,7 @@ Everything a study needs can be done from the command line, without the Studio o
 |---------|--------|---------------|
 | `esfex validate -c CASE --json` | `esfex.validate/1` | Whether the case loads, each error with the YAML key it is about, missing data files, warnings, a description of the case |
 | `esfex run -c CASE --json` | `esfex.run/1` | Status, results file, wall time, the run's warnings, the KPIs of the last year |
-| `esfex summary RESULTS.h5 --json` | `esfex.summary/1` | Per-year costs, RE share, shedding, curtailment, emissions, builds, capacity, storage, losses; the run's warnings; the master's binding constraints |
+| `esfex summary RESULTS.h5 --json` | `esfex.summary/1` | Per-year costs, RE share, shedding, curtailment, emissions, builds, capacity, storage, losses, AC power flow verification; the run's warnings; the master's binding constraints |
 | `esfex info --json` | `esfex.info/1` | ESFEX, Python and Julia versions, solvers installed and licensed, data assets, paths |
 | `esfex grid <step> --json` | `esfex.grid-<step>/1` | A system built from open grid data: the fetch, the network, the demand forecast, the availability profiles (see [below](#building-a-system-esfex-grid)) |
 
@@ -138,6 +138,7 @@ Without `--json` the same data is printed as tables. `--year` (repeatable) keeps
 | `capacity` | `generation_mw_by_fuel`: MW in service by fuel |
 | `storage` | `in_service_mw` per battery, `built_mw`, `built_mwh` |
 | `losses` | `energy_mwh`, `share_of_demand`, `loss_repair` (the loss-repair bounds, when the file records them) |
+| `ac_power_flow` | The [AC power flow verification](../formulation/dc-power-flow.md#ac-power-flow-verification) of the dispatch, `null` when the run made none: `steps_checked`, `steps_converged`, `steps_with_voltage_violations`, `steps_with_overloads`, `voltage_limits_pu`, `voltage_range_pu` (lowest and highest), `highest_loading` (MVA over rating) |
 | `warnings` | (run-wide) the run's warnings, from `/diagnostics/warnings` |
 | `binding` | (run-wide) `master`: per master year, the binding constraint families (`family`, `count_binding`, `count_total`, `max_abs_dual`, `sum_abs_dual`, `units`) and the paid slacks (`name`, `value`, `unit_cost`, `cost`), from `/diagnostics/master` |
 

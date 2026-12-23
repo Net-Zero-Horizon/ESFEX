@@ -56,6 +56,7 @@ from esfex.models.ev import (
     generate_v2g_availability,
 )
 from esfex.api._common import ApiError
+from esfex.io import ac_verification
 from esfex.io.checkpoint import PHASE_COMPLETE, PHASE_DISPATCH, PHASE_MASTER, ResumeError
 from esfex.io.demand import _read_tabular, read_hourly_table, sector_shares
 from esfex.utils import aggregate_demand_to_resolution
@@ -745,6 +746,8 @@ class YearResults:
     # AC-specific outputs — populated only when power_flow_mode is acopf_*.
     voltage_magnitude: Optional[np.ndarray] = None        # [bus x hour] in p.u.
     reactive_generation: Optional[np.ndarray] = None      # [gen x bus x hour] in MVAr
+    # AC power flow verification of the DC dispatch (esfex.io.ac_verification)
+    ac_power_flow: Optional[dict] = None
     # Prices [node x hour]
     prices: Optional[np.ndarray] = None
     # Demand [hour x node]
@@ -7500,6 +7503,7 @@ class Orchestrator:
         all_voltage_angle = []
         all_voltage_magnitude = []
         all_reactive_generation = []
+        all_ac_power_flow = []
         all_power_flow = []
         all_line_losses = []
         all_bat_spillage = []
@@ -7724,6 +7728,7 @@ class Orchestrator:
                 failed_windows.append(window + 1)
                 # Keyed series and fuel results: NaN over the window's steps
                 all_power_flow.append((None, keep_hours))
+                all_ac_power_flow.append((None, keep_hours))
                 all_n1_trans_duals.append((None, keep_hours))
                 all_n1_gen_duals.append((None, keep_hours))
                 all_pe_results.append((None, end_hour - start_hour, keep_hours))
@@ -7839,6 +7844,7 @@ class Orchestrator:
             # Keyed series (power flow, N-1 duals) keep
             # only the committed steps too, with keys aligned across windows.
             all_power_flow.append((window_result.get("power_flow") or {}, keep_hours))
+            all_ac_power_flow.append((window_result.get("ac_power_flow"), keep_hours))
             if window_result.get("bat_spillage") is not None:
                 all_bat_spillage.append(_trim(window_result["bat_spillage"], keep_hours))
             if window_result.get("ev_charging") is not None:
@@ -7938,6 +7944,9 @@ class Orchestrator:
 
         # Combine keyed series across windows (committed steps only)
         combined_power_flow = _concat_window_series(all_power_flow)
+        ac_power_flow = ac_verification.join_windows(all_ac_power_flow)
+        if ac_power_flow is not None:
+            self._report_ac_verification(year, ac_power_flow)
         combined_n1_trans_duals = _concat_window_series(all_n1_trans_duals)
         n1_gen_duals_arr = _concat_window_series(all_n1_gen_duals).get("d")
 
@@ -8064,6 +8073,7 @@ class Orchestrator:
             voltage_angle=voltage_angle,
             voltage_magnitude=voltage_magnitude,
             reactive_generation=reactive_generation,
+            ac_power_flow=ac_power_flow,
             prices=prices,
             demand=demand,
             bat_spillage=bat_spillage,
@@ -9023,10 +9033,9 @@ class Orchestrator:
             if (run_ac_verify
                     and ps_mode == "unit_commitment"
                     and ps._jl_input.network.num_buses > 1):
-                ac_results = self._run_ac_verification(
-                    ps, system_config, hours, window, year
+                result["ac_power_flow"] = self._run_ac_verification(
+                    ps, system_config, k, window, year
                 )
-                result["ac_power_flow"] = ac_results
 
             # Energy balance of the committed steps (MWh), with the terms of
             # the power balance. Reserves are headroom, not energy, so they
@@ -9097,26 +9106,25 @@ class Orchestrator:
         self,
         ps: PowerSystemAdapter,
         sys_cfg: SystemConfig,
-        hours: int,
+        steps: int,
         window: int,
         year: int,
     ) -> dict:
         """
-        Run Newton-Raphson AC power flow verification on selected hours.
-
-        Uses the Julia-side PowerSystemInput and extracts a PowerSystemResult
-        to pass to run_ac_power_flow(), which reads generator outputs and
-        demand at each hour.
+        Newton-Raphson AC power flow of the solved window at the committed
+        steps that ``ac_power_flow.check_hours`` selects.
 
         Args:
             ps: Solved PowerSystemAdapter instance (model must be solved)
             sys_cfg: System configuration
-            hours: Number of hours in this window
+            steps: Committed steps of the window (its look-ahead left out)
             window: Window index (for logging)
             year: Current year (for logging)
 
         Returns:
-            Dictionary with AC PF summary results
+            The buses and branches of the verified network, the voltage
+            limits, and ``series``: the per-step results
+            (:data:`esfex.io.ac_verification.SERIES`) over *steps*.
         """
         from esfex.bridge.julia_setup import get_esfex_module
 
@@ -9135,73 +9143,76 @@ class Orchestrator:
         # Extract Julia PowerSystemResult struct (needed by run_ac_power_flow)
         jl_result = ESFEX.extract_solution(ps._jl_model, ps._jl_vars, ps._jl_input)
 
-        # Select hours to check
         if ac_cfg.check_hours == "all":
-            check_hours = list(range(1, hours + 1))  # Julia 1-indexed
+            check = range(steps)
         elif ac_cfg.check_hours == "peak":
-            # Find peak demand hour from the Julia result
-            try:
-                gen_out = np.array(jl_result.gen_output)
-                if gen_out.ndim >= 2:
-                    hourly_gen = gen_out.sum(axis=tuple(range(gen_out.ndim - 1)))
-                    peak_hour = int(np.argmax(hourly_gen)) + 1  # Julia 1-indexed
-                    check_hours = [peak_hour]
-                else:
-                    check_hours = [1]
-            except Exception:
-                check_hours = [1]
+            # The step with the most generation
+            generation = np.asarray(jl_result.gen_output)[..., :steps]
+            check = [int(np.argmax(generation.sum(axis=(0, 1))))]
         else:  # "sample"
-            step = max(1, hours // ac_cfg.sample_count)
-            check_hours = list(range(1, hours + 1, step))[:ac_cfg.sample_count]
+            check = range(0, steps, max(1, steps // ac_cfg.sample_count))[:ac_cfg.sample_count]
 
-        # Run AC PF for each selected hour
-        results_summary = {
-            "hours_checked": len(check_hours),
-            "converged_count": 0,
-            "total_p_losses_mw": [],
-            "voltage_violations": [],
-            "line_overloads": [],
-            "max_mismatch": [],
+        # The network the dispatch solved (reduced with network_reduction),
+        # branches in the order of the power flow's: lines, then transformers
+        network = ps._jl_input.network
+        bus_id = ps.bus_ids
+        lines = list(ESFEX.network_lines(network))
+        trafos = list(network.transformers)
+        ends = [(int(b.from_node) - 1, int(b.to_node) - 1) for b in lines + trafos]
+        # A line of the adjacency matrix has no id: its two buses
+        names = [str(ln.line_id) for ln in lines] + [str(tr.name) for tr in trafos]
+
+        series = ac_verification.empty_series(steps, len(bus_id), len(ends))
+        for t in check:
+            series["converged"][t] = 0.0
+            try:
+                ac = ESFEX.run_ac_power_flow(ps._jl_input, jl_result, jl_ac_config, t + 1)
+            except Exception as e:
+                logger.warning(f"AC PF failed for step {t + 1} (y{year}/w{window}): {e}")
+                continue
+            series["max_mismatch"][t] = float(ac.max_mismatch)
+            if not bool(ac.converged):
+                continue
+            series["converged"][t] = 1.0
+            series["losses"][t] = float(ac.total_p_losses)
+            series["voltage_violations"][t] = len(ac.voltage_violations)
+            series["branch_overloads"][t] = len(ac.line_overloads)
+            series["voltage_magnitude"][:, t] = np.asarray(ac.voltage_magnitude)
+            series["voltage_angle"][:, t] = np.asarray(ac.voltage_angle)
+            series["branch_flow"][:, t] = np.asarray(ac.s_flow)
+
+        return {
+            "voltage_min_pu": ac_cfg.voltage_min_pu,
+            "voltage_max_pu": ac_cfg.voltage_max_pu,
+            "bus_id": bus_id,
+            "branch_id": [name or f"{bus_id[i]}-{bus_id[j]}"
+                          for name, (i, j) in zip(names, ends)],
+            "branch_type": ["dc_line" if ln.current_type == "DC" else "line" for ln in lines]
+                           + ["transformer"] * len(trafos),
+            "branch_from_bus": [i for i, _ in ends],
+            "branch_to_bus": [j for _, j in ends],
+            "branch_rating": [float(ln.capacity_mw) for ln in lines]
+                             + [float(tr.rated_power_mva) for tr in trafos],
+            "series": series,
         }
 
-        for hour in check_hours:
-            try:
-                ac_result = ESFEX.run_ac_power_flow(
-                    ps._jl_input, jl_result, jl_ac_config, hour
-                )
-                if bool(ac_result.converged):
-                    results_summary["converged_count"] += 1
-                results_summary["total_p_losses_mw"].append(float(ac_result.total_p_losses))
-                results_summary["max_mismatch"].append(float(ac_result.max_mismatch))
-
-                # Log violations
-                v_viols = list(ac_result.voltage_violations)
-                l_overloads = list(ac_result.line_overloads)
-                if v_viols:
-                    results_summary["voltage_violations"].extend(
-                        [(int(v[0]), float(v[1]), hour) for v in v_viols]
-                    )
-                if l_overloads:
-                    results_summary["line_overloads"].extend(
-                        [(int(o[0]), float(o[1]), float(o[2]), hour) for o in l_overloads]
-                    )
-            except Exception as e:
-                logger.warning(f"AC PF failed for hour {hour} (y{year}/w{window}): {e}")
-
-        # Log summary
-        conv_pct = (results_summary["converged_count"] / max(1, len(check_hours))) * 100
-        avg_losses = np.mean(results_summary["total_p_losses_mw"]) if results_summary["total_p_losses_mw"] else 0
-        n_v_viols = len(results_summary["voltage_violations"])
-        n_l_overloads = len(results_summary["line_overloads"])
-
-        logger.debug(
-            f"AC PF verification (y{year}/w{window}): "
-            f"{conv_pct:.0f}% converged ({results_summary['converged_count']}/{len(check_hours)}), "
-            f"avg losses={avg_losses:.1f} MW, "
-            f"voltage violations={n_v_viols}, line overloads={n_l_overloads}"
-        )
-
-        return results_summary
+    @staticmethod
+    def _report_ac_verification(year: int, ver: dict) -> None:
+        """One line on the year's AC verification: a warning when a power flow
+        did not converge or a limit is exceeded."""
+        t = ac_verification.totals(ver)
+        failed = t["steps_checked"] - t["steps_converged"]
+        bad = failed or t["steps_with_voltage_violations"] or t["steps_with_overloads"]
+        voltages = (f", voltages {t['lowest_voltage']:.3f}-{t['highest_voltage']:.3f} p.u."
+                    if "lowest_voltage" in t else "")
+        loading = (f", highest loading {t['highest_loading']:.0%}"
+                   if "highest_loading" in t else "")
+        logger.log(
+            logging.WARNING if bad else logging.INFO,
+            f"Year {year} AC power flow verification: {t['steps_converged']} of "
+            f"{t['steps_checked']} steps checked converged; voltage limits exceeded in "
+            f"{t['steps_with_voltage_violations']}, branch ratings in "
+            f"{t['steps_with_overloads']}{voltages}{loading}.")
 
     def _apply_master_builds(self, investments: dict[str, float]) -> None:
         """Add one year's master builds (transmission, converters) to the
@@ -10493,6 +10504,10 @@ class Orchestrator:
                 )
                 ds.attrs["units"] = "MVAr"
                 ds.attrs["description"] = "Reactive power dispatch (ACOPF only)"
+
+            # --- AC power flow verification of the DC dispatch ---
+            if result.ac_power_flow is not None:
+                ac_verification.write(scenario, result.ac_power_flow)
 
             # --- Demand data ---
             if result.demand is not None:

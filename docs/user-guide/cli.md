@@ -382,7 +382,7 @@ The file attributes (`metadata`), the `summary_results` datasets (`summary`), an
 
 ## `esfex summary`
 
-Summarises a results file without opening it in the Studio: per year the cost and its components (with a check that they add up to the total), the RE share against the target, load shedding, curtailment, emissions, what the master built and retired, capacity in service, storage and transmission losses; then the run's warnings and the master's binding constraints when the file records them.
+Summarises a results file without opening it in the Studio: per year the cost and its components (with a check that they add up to the total), the RE share against the target, load shedding, curtailment, emissions, what the master built and retired, capacity in service, storage, transmission losses and the AC power flow verification of the dispatch, when the run made one; then the run's warnings and the master's binding constraints when the file records them.
 
 ```bash
 esfex summary RESULTS.h5 [--year Y ...] [--section S,...] [--json]
@@ -392,7 +392,7 @@ esfex summary RESULTS.h5 [--year Y ...] [--section S,...] [--json]
 |--------|------|---------|-------------|
 | `RESULTS` | Path | *required* | HDF5 file written by `esfex run` |
 | `--year` | Integer, repeatable | all years | Only these years |
-| `--section` | String, repeatable or comma-separated | all | `costs`, `re`, `shedding`, `curtailment`, `emissions`, `builds`, `capacity`, `storage`, `losses`, `warnings`, `binding` |
+| `--section` | String, repeatable or comma-separated | all | `costs`, `re`, `shedding`, `curtailment`, `emissions`, `builds`, `capacity`, `storage`, `losses`, `ac_power_flow`, `warnings`, `binding` |
 | `--json` | Flag | off | One JSON object (`esfex.summary/1`); see [Using ESFEX from Scripts and Agents](scripts-and-agents.md#esfex-summary-json) for the fields |
 
 It reads attributes and two small datasets per year, never the generation time series, so it is quick on multi-GB files. Files written by older versions are read too; what they do not record is listed as a note. Exit code 0 when the file was read, 1 when it is not an ESFEX results file, 2 for an unknown section or a file that does not exist.

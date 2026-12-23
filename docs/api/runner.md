@@ -292,6 +292,7 @@ class YearResults:
 | `voltage_angle` | `Optional[np.ndarray]` | `(node, hour)` | Voltage angles (rad), computed from the DC flows; the AC formulation's own angles in the polar and rectangular ACOPF modes; `None` in the relaxations (SOC, QC, SDP) |
 | `voltage_magnitude` | `Optional[np.ndarray]` | `(bus, hour)` | Voltage magnitude (p.u.), ACOPF modes only |
 | `reactive_generation` | `Optional[np.ndarray]` | `(gen, bus, hour)` | Reactive power (MVAr), ACOPF modes only |
+| `ac_power_flow` | `Optional[dict]` | | AC power flow verification of the DC dispatch: buses, branches, voltage limits and `series`, the per-step results the file's [`ac_power_flow/`](../reference/hdf5-output-schema.md#ac_power_flow) holds; `None` without the verification |
 | `transfer_investment` | `Optional[dict]` | `{(from,to): float}` | Transmission investment (MW) |
 | `prices` | `Optional[np.ndarray]` | `(node, hour)` | Nodal prices ($/MWh, dual of power balance) |
 | `price_energy_component` | `Optional[np.ndarray]` | `(hour,)` | Mean of `prices` over nodes ($/MWh) |

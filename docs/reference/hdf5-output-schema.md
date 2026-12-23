@@ -45,6 +45,7 @@ The runner writes one HDF5 file per run, named `<config_stem>_<ddmmyyyy>_<HHMM>.
 │       ├── primary_energy/        # Fuel supply chain results (if enabled)
 │       ├── master_fuel_capacity/  # Fuel storage, routes and electrolyzers the master built (if any)
 │       ├── n1_security/           # N-1 security results (if enabled)
+│       ├── ac_power_flow/         # AC power flow verification of the DC dispatch (if enabled)
 │       └── [datasets]             # Per-node and system-level time series
 ├── global/
 │   ├── summary_results/           # Per-year scalars for the whole meta-network
@@ -610,6 +611,33 @@ Written when N-1 security results exist.
 | `gen_reserve_duals` | dataset (hours,) | Dual of the generation N-1 reserve constraint (USD/MW) |
 | `trans_reserve_duals/line_{l}_outage_{k}_dir_{d}` | datasets | Duals of the transmission contingency constraints (USD/MW) |
 | `binding_contingencies` | dataset (bytes) | IDs of binding contingencies |
+
+#### ac_power_flow/
+
+Written in unit-commitment dispatch with the [AC power flow verification](../formulation/dc-power-flow.md#ac-power-flow-verification) on (`power_flow_mode: dcopf_ac_verify` or `ac_power_flow.enabled: true`) and more than one bus. The time axis is the year's, and a step that was not checked (`check_hours`), or whose window failed, is NaN in every series. A step whose power flow did not converge has `converged` 0 and NaN in the other series but `max_mismatch`.
+
+| Content | Kind | Units | Description |
+|---------|------|-------|-------------|
+| `converged` | dataset (hours,) | | 1 when the power flow converged, 0 when it did not |
+| `max_mismatch` | dataset (hours,) | p.u. | Largest bus power mismatch at the last iteration |
+| `losses` | dataset (hours,) | MW | Active power losses of the network |
+| `voltage_violations` | dataset (hours,) | | Buses with a voltage outside `voltage_min_pu`-`voltage_max_pu` |
+| `branch_overloads` | dataset (hours,) | | Branches above their rating. DC lines, which carry what the dispatch set, and branches with a rating of 0 are not checked |
+| `voltage_magnitude` | dataset (buses, hours) | p.u. | Voltage magnitude |
+| `voltage_angle` | dataset (buses, hours) | radians | Voltage angle |
+| `branch_flow` | dataset (branches, hours) | MVA | Apparent power of each branch, the larger of its two ends |
+| `bus_id` | dataset (buses,), string | | Name of each bus of the bus axis |
+| `branch_id` | dataset (branches,), string | | Name of each branch of the branch axis (lines, then transformers); `{bus}-{bus}` for a line that comes from `nodes_connections` |
+| `branch_type` | dataset (branches,), string | | `line`, `dc_line` or `transformer` |
+| `branch_from_bus`, `branch_to_bus` | datasets (branches,) | | The branch's end buses, 0-based positions in `bus_id` |
+| `branch_rating` | dataset (branches,) | MVA | `rated_power_mva` of a transformer, `capacity_mw` of a line (MW taken as MVA); 0: no limit |
+| `steps_checked`, `steps_converged` | attributes | | Steps with a power flow, and those that converged |
+| `steps_with_voltage_violations`, `steps_with_overloads` | attributes | | Converged steps with at least one |
+| `lowest_voltage`, `highest_voltage` | attributes | p.u. | Extremes over buses and steps; absent when no step converged |
+| `highest_loading` | attribute | | Highest `branch_flow` / `branch_rating` of the checked branches; absent without one |
+| `voltage_min_pu`, `voltage_max_pu` | attributes | p.u. | The limits the voltages were checked against |
+
+The buses and branches are those of the network the dispatch solved: with `network_reduction`, the reduced one.
 
 ---
 

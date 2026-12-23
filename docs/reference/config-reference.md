@@ -530,8 +530,8 @@ Nested under `dc_power_flow`. There is no `enabled` switch; the network formulat
 | `base_mva` | float (> 0) | `100` | System power base (MVA) of all per-unit line and transformer data; the DC flow (MW/rad) and losses use it too, whatever `power_flow_mode` is |
 | `voltage_min_pu` | float (> 0, ≤ 1.0) | `0.9` | Minimum voltage (p.u.) |
 | `voltage_max_pu` | float (≥ 1.0) | `1.1` | Maximum voltage (p.u.) |
-| `check_hours` | `all` \| `peak` \| `sample` | `"peak"` | Hours checked: `all`, `peak` or `sample` |
-| `sample_count` | int (≥ 1) | `24` | Hours sampled when `check_hours: sample` |
+| `check_hours` | `all` \| `peak` \| `sample` | `"peak"` | Steps of each dispatch window the check runs on: `all`, `peak` (the one with the most generation) or `sample` |
+| `sample_count` | int (≥ 1) | `24` | Steps per window when `check_hours: sample` |
 | `default_power_factor` | float (> 0, ≤ 1.0) | `0.85` | Generator power factor used to estimate Q limits |
 | `load_power_factor` | float (> 0, ≤ 1.0) | `0.9` | Load power factor for reactive demand |
 | `q_slack_penalty` | float (≥ 0) | `100` | Reactive-power slack penalty ($/MVAr) |
