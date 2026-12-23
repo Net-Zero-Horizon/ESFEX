@@ -1748,13 +1748,14 @@ class N1SecurityConfig(BaseModel):
     generation_reserve_type: Literal["largest_unit", "percentage"] = "largest_unit"
     generation_reserve_percentage: float = Field(default=0.15, ge=0, le=1)
 
-    # SCOPF (Security-Constrained OPF), built in a single pass
+    # SCOPF (Security-Constrained OPF)
     scopf_enabled: bool = Field(
         default=False,
         description=(
             "Use SCOPF instead of preventive N-1 reserves: post-contingency "
-            "flow limits (LODF factors) for every single-line outage, built "
-            "in one pass (soft, priced at loss_of_reserve_static)."
+            "flow limits (LODF factors) for every single-line outage, added "
+            "where the solution passes them (soft, priced at "
+            "loss_of_reserve_static)."
         ),
     )
 

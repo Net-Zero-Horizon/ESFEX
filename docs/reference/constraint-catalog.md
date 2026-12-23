@@ -113,7 +113,7 @@ A node without a dynamic requirement has no dynamic reserve variable and no row 
 |---------------|--------|-------------|
 | `n1_gen_reserve_system_t{t}` | N1-1 | Headroom of the other reservable units and batteries + `n1_gen_reserve_system_shortfall_t{t}` >= output of the largest unit. In a merged multi-system run one per system `k` (`n1_gen_reserve_system_s{k}_t{t}`), over that system's units, batteries and largest unit (likewise `scopf_n1_gen_reserve_s{k}_t{t}`, `n1_corrective_gen_s{k}_t{t}`) |
 | `n1_trans_reserve_l{l}_t{t}_pos`, `_neg` | N1-2 | Per physical line: `±flow <= reserve_factor * capacity + n1_trans_over_l{l}_t{t}` |
-| `scopf_line{l}_outage{k}_t{t}_pos`, `_neg` | N1-3 | SCOPF: `|f_l + LODF[l,k]·f_k| <= cap_l + scopf_over_l{l}_t{t}` |
+| `scopf_line{l}_outage{k}_t{t}_pos`, `_neg` | N1-3 | SCOPF: `|f_l + LODF[l,k]·f_k| <= cap_l + scopf_over_l{l}_t{t}`. Added by the solve, only where the solution passes the limit |
 | `scopf_n1_gen_reserve_t{t}` | N1-1 | SCOPF: same headroom test as `n1_gen_reserve_system_t{t}`, slack `scopf_n1_gen_reserve_shortfall_t{t}` |
 | `n1_corrective_gen_t{t}` | N1-4 | SCOPF + corrective: ramp-limited headroom of all non-renewable units (`n1_corrective_gen_response_*`, each at most the unit's headroom, `n1_corrective_gen_response_max_g{g}_b{b}_t{t}`) + battery headroom + shortfall >= output of the largest unit |
 

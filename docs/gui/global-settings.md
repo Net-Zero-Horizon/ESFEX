@@ -131,7 +131,7 @@ Adds security constraints for the loss of a single element to the dispatch. See 
 | Generation | On | Generator outage constraints |
 | Reserve Type | Largest Unit | `Largest Unit`: the headroom of the other units and batteries must cover the output of the largest unit. `Percentage`: the headroom of all units and batteries must cover Reserve Percentage × the system demand of each step. In a multi-system run each system meets it on its own, with its own largest unit and demand. |
 | Reserve Percentage (frac) | 0.15 | Used when Reserve Type is `Percentage` |
-| Use SCOPF | Off | Replace preventive N-1 reserves with post-contingency (LODF) line limits for every pair of lines, added in one solve (not iterative) |
+| Use SCOPF | Off | Replace preventive N-1 reserves with post-contingency (LODF) line limits for every pair of lines |
 | Allow Corrective Actions | Off | Allow post-contingency battery and generator re-dispatch instead of preventive reserve |
 | Compute N-1 Security Cost | Off | Re-solve each operational window without the N-1 constraints and report the objective difference as the N-1 security cost (`compute_security_cost`). Roughly doubles the solve time; off, the cost is reported as 0 |
 | *SLD contingency analysis* | | The fields below do not change the optimisation: they set up **Run All N-1** and **Run Screening** in the SLD Analysis panel |

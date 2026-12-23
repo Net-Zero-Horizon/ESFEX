@@ -121,11 +121,14 @@ function sync_highs_threads!(model::JuMP.Model)
     return
 end
 
-# The optimize hook of a model ESFEX builds (`solver_model`); the loss
-# repair's hook (`optimize_exact_losses!`) replaces it and syncs too
+# The optimize hook of a model ESFEX builds (`solver_model`). The loss
+# repair's hook (`optimize_exact_losses!`) replaces it, syncs too and adds the
+# SCOPF's limits in each of its solves
 function optimize_synced!(model; kwargs...)
     sync_highs_threads!(model)
-    return JuMP.optimize!(model; ignore_optimize_hook = true, kwargs...)
+    return optimize_contingencies!(model; kwargs...) do
+        JuMP.optimize!(model; ignore_optimize_hook = true, kwargs...)
+    end
 end
 
 # Solvers whose native problem form is the one ESFEX writes for a DC model:
@@ -182,6 +185,7 @@ include("transmission_dc.jl")
 include("transmission_ac.jl")
 include("transmission_acopf.jl")
 include("power_system.jl")
+include("contingency_limits.jl")   # post-contingency limits of the SCOPF
 include("primary_energy.jl")
 include("committed_steps.jl")
 include("master_problem.jl")

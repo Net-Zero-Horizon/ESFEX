@@ -3409,7 +3409,7 @@ function _charge_n1_shortfall!(model, n1_cost::AffExpr, input::PowerSystemInput)
 end
 
 # =============================================================================
-# SCOPF (Security-Constrained OPF) — Iterative Contingency Analysis
+# SCOPF (Security-Constrained OPF)
 # =============================================================================
 
 """
@@ -3538,7 +3538,8 @@ Security-constrained OPF (`n1_scopf_enabled`):
 1. Transmission: for every outage of line k, every other line l stays within
    its capacity after the flow of k redistributes through the LODF:
    |f_l + LODF[l,k] f_k| ≤ cap_l + over_l,t (`scopf_line*_outage*_t*_pos/neg`).
-   Flows are per physical line, in each line's from→to direction.
+   The model is built without these rows: its solve adds the ones the
+   solution passes (`optimize_contingencies!`).
 2. Generation: preventive N-1 (`scopf_n1_gen_reserve_t*`, as in
    add_n1_security_constraints!) or, with `n1_corrective_enabled`, corrective
    re-dispatch within ramp limits (`n1_corrective_gen_t*`).
@@ -3547,32 +3548,11 @@ All are soft: overloads and shortfalls are priced at `loss_of_reserve_static`.
 """
 function add_scopf_constraints!(model, vars::PowerSystemVariables, input::PowerSystemInput)
     input.n1_security_enabled || return
-    hours = input.temporal.hours
-    lines = input.network.transmission_lines
     n1_cost = AffExpr(0.0)
 
-    if input.n1_transmission_enabled && !isempty(lines)
-        lodf = _build_lodf_matrix(_build_ptdf_matrix(input), lines)
-        flows = _line_flows(vars, input)
-        caps = [line.capacity_mw for line in lines]
-        over = Dict{Tuple{Int,Int}, VariableRef}()   # (l, t) → worst overload of l
-        for k in eachindex(lines), l in eachindex(lines)
-            (l == k || caps[k] <= 0 || caps[l] <= 0 || abs(lodf[l, k]) < 1e-6) && continue
-            (flows[l] === nothing || flows[k] === nothing) && continue
-            (pf_l, s_l), (pf_k, s_k) = flows[l], flows[k]
-            for t in 1:hours
-                o = get!(over, (l, t)) do
-                    v = @variable(model, lower_bound = 0, base_name = "scopf_over_l$(l)_t$(t)")
-                    add_to_expression!(n1_cost, input.loss_of_reserve_static, v)
-                    v
-                end
-                post = s_l * pf_l[t] + lodf[l, k] * s_k * pf_k[t]
-                @constraint(model, post <= caps[l] + o,
-                    base_name = "scopf_line$(l)_outage$(k)_t$(t)_pos")
-                @constraint(model, post >= -caps[l] - o,
-                    base_name = "scopf_line$(l)_outage$(k)_t$(t)_neg")
-            end
-        end
+    if input.n1_transmission_enabled && vars.power_flow_by_line !== nothing &&
+       !isempty(input.network.transmission_lines)
+        model.ext[:contingency_limits] = contingency_limits(vars, input, n1_cost)
     end
 
     if input.n1_generation_enabled
@@ -3978,6 +3958,7 @@ function _copy_with_optimizer(model, input::PowerSystemInput, what::String)
                   add_bridges = needs_bridges(input.solver_name, input.power_flow_mode))
     set_optimize_hook(new_model, optimize_synced!)
     copy_thermal_limits!(new_model, model, reference_map)
+    copy_contingency_limits!(new_model, model, reference_map)
     return new_model, reference_map
 end
 
@@ -4012,6 +3993,7 @@ function compute_n1_security_cost!(model, input::PowerSystemInput)
     copied = _copy_with_optimizer(model, input, "N-1 security cost")
     copied === nothing && return 0.0
     new_model, reference_map = copied
+    delete!(new_model.ext, :contingency_limits)     # without N-1 no limit is added
     tres = input.temporal.resolution_hours > 0 ? input.temporal.resolution_hours : 1
     free = AffExpr(0.0)        # the N-1 penalty terms, in the original's variables
     for (v, c) in n1_cost.terms
@@ -4577,45 +4559,22 @@ function extract_solution(model, vars::PowerSystemVariables, input::PowerSystemI
             end
         end
 
-        # Transmission SCOPF duals (scopf_line*_outage*_t*_pos/neg)
-        if input.n1_transmission_enabled && input.n1_scopf_enabled
+        # Transmission SCOPF duals (scopf_line*_outage*_t*_pos/neg), by
+        # (line, outage, ±1). A limit the solve left out has dual 0.
+        limits = get(model.ext, :contingency_limits, nothing)
+        if limits isa ContingencyLimits
             trans_duals = Dict{Tuple{Int,Int,Int}, Vector{Float64}}()
-            n_lines = length(input.network.transmission_lines)
-            for k in 1:n_lines, l in 1:n_lines
-                if l == k
-                    continue
+            for (l, k, t, dir) in sort!(collect(keys(limits.rows)); by = r -> (r[2], r[1], r[3], r[4]))
+                d = priced(limits.rows[(l, k, t, dir)])
+                abs(d) > 1e-6 || continue
+                if !haskey(trans_duals, (l, k, 1))
+                    trans_duals[(l, k, 1)] = zeros(hours)
+                    trans_duals[(l, k, -1)] = zeros(hours)
+                    push!(binding_names, "scopf_line$(l)_outage$(k)")
                 end
-                duals_pos = zeros(hours)
-                duals_neg = zeros(hours)
-                has_any = false
-                for t in 1:hours
-                    for (suffix, dvec) in [("pos", duals_pos), ("neg", duals_neg)]
-                        cname = "scopf_line$(l)_outage$(k)_t$(t)_$(suffix)"
-                        try
-                            con = constraint_by_name(model, cname)
-                            if con !== nothing
-                                d = priced(con)
-                                dvec[t] = d
-                                if abs(d) > 1e-6
-                                    has_any = true
-                                    key_name = "scopf_line$(l)_outage$(k)"
-                                    if !(key_name in binding_names)
-                                        push!(binding_names, key_name)
-                                    end
-                                end
-                            end
-                        catch
-                        end
-                    end
-                end
-                if has_any
-                    trans_duals[(l, k, 1)] = duals_pos   # dir=1 for positive
-                    trans_duals[(l, k, -1)] = duals_neg  # dir=-1 for negative
-                end
+                trans_duals[(l, k, dir)][t] = d
             end
-            if !isempty(trans_duals)
-                n1_trans_duals = trans_duals
-            end
+            isempty(trans_duals) || (n1_trans_duals = trans_duals)
         end
 
         n1_binding = isempty(binding_names) ? nothing : binding_names
