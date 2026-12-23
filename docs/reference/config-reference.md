@@ -434,7 +434,7 @@ A line enters the operational model only if both bus indices are known: `from_bu
 | `to_node` | int (≥ 0) | required | LV-side node index (0-indexed) |
 | `from_bus` | int \| null | `null` | HV-side bus index (0-based) |
 | `to_bus` | int \| null | `null` | LV-side bus index (0-based) |
-| `from_voltage_kv` | float (> 0) | required | HV-side voltage (kV) |
+| `from_voltage_kv` | float (> 0) | required | HV-side voltage (kV). In the AC modes, the ratio of the two voltages over that of the buses is the [tap ratio](../formulation/ac-power-flow.md#transformer-tap-ratio) |
 | `to_voltage_kv` | float (> 0) | required | LV-side voltage (kV) |
 | `rated_power_mva` | float (> 0) | required | Rating (MVA). The master can raise it through the transmission investment of its buses' nodes (`transference_invest_max`) when no line joins its two buses |
 | `impedance_pu` | float (> 0) | `0.1` | Series impedance (p.u.) |

@@ -28,7 +28,7 @@ One ESFEX system holds the network. Each electric bus becomes one node.
 | `Link` between two AC buses (HVDC) | A DC bus beside each end, a converter at each end and a DC line, which grows with its corridor |
 | `GlobalConstraint` on CO2 (`primary_energy`, `co2_emissions`, `<=`) | The system's CO2 budget |
 
-Not translated, and named in the report: buses of other carriers (heat, gas, hydrogen) with what is on them, links with more than two buses, other global constraints, `max_growth` of carriers, shunt impedances. Translated with a difference, and named: time-varying marginal costs (their mean), quadratic and shut-down costs (left out), one-way links (ESFEX's converters carry power both ways), the phase shift of transformers, `standing_loss` of storage, and branches that ESFEX may expand although PyPSA may not (both of their nodes allow transmission investment).
+Not translated, and named in the report: buses of other carriers (heat, gas, hydrogen) with what is on them, links with more than two buses, other global constraints, `max_growth` of carriers, shunt impedances. Translated with a difference, and named: time-varying marginal costs (their mean), quadratic and shut-down costs (left out), one-way links (ESFEX's converters carry power both ways), the phase shift of transformers, their tap ratio (taken as 1), `standing_loss` of storage, and branches that ESFEX may expand although PyPSA may not (both of their nodes allow transmission investment).
 
 ### Costs
 

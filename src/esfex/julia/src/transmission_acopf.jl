@@ -210,29 +210,17 @@ function ACOPFNetwork(network::NetworkConfig, input::PowerSystemInput)
     end
 
     # Process transformers
+    tap_limits = (input.acopf_tap_ratio_min, input.acopf_tap_ratio_max)
     for trafo in network.transformers
         i, j = trafo.from_node, trafo.to_node
         i == j || push!(ends, minmax(i, j))
         trafo.rated_power_mva >= BRANCH_MIN_MW || continue
         r = trafo.resistance_pu
         x = trafo.reactance_pu
-        t = trafo.tap_ratio
+        t = offnominal_tap(trafo, tap_limits)
 
         if abs(x) < 1e-12
             x = trafo.impedance_pu * 0.99
-        end
-        if abs(t) < 1e-12
-            t = 1.0
-        end
-
-        # Normalize tap ratios that represent voltage level changes (e.g.
-        # 480V/34.5kV = 0.014) to 1.0.  In a single-base per-unit system,
-        # extreme taps create enormous admittances that make the ACOPF
-        # numerically intractable.  Setting tap=1.0 treats the transformer
-        # as a simple series impedance — an appropriate approximation for
-        # operational dispatch when not modeling voltage regulation.
-        if t < input.acopf_tap_ratio_min || t > input.acopf_tap_ratio_max
-            t = 1.0
         end
 
         y_s = 1.0 / complex(r, x)
@@ -262,7 +250,7 @@ function ACOPFNetwork(network::NetworkConfig, input::PowerSystemInput)
     # Build Y-bus from existing function (for NLP and SDP)
     ybus = build_ybus(filter(l -> l.capacity_mw >= BRANCH_MIN_MW, line_data),
                       filter(tr -> tr.rated_power_mva >= BRANCH_MIN_MW, network.transformers),
-                      n_bus)
+                      n_bus; tap_limits)
 
     # Read ACOPF parameters from input
     base_mva = input.acopf_base_mva

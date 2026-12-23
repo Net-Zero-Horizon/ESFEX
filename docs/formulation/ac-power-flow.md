@@ -193,9 +193,17 @@ Very short lines or bus-ties can have near-zero reactance, producing extreme adm
 
 This limits the maximum admittance magnitude to \(|b| \leq 1/x_{min} = 100\) p.u. per line. Configured via `min_reactance_pu`. Transformers are not clamped; a transformer with zero reactance uses \(0.99 \times\) `impedance_pu`.
 
-### Transformer Tap Ratio Normalization
+### Transformer Tap Ratio
 
-Transformer tap ratios that represent voltage level changes (e.g., 480V/34.5kV = 0.014) create enormous admittances in a single-base per-unit system. Tap ratios outside the range \([\tau_{min}, \tau_{max}]\) are reset to 1.0, treating the transformer as a simple series impedance:
+Each bus is in per unit of its own nominal voltage, so the tap ratio of a transformer is the ratio of its two voltages over that of its buses, as in pandapower:
+
+\[
+\tau = \frac{V^{from}_{trafo} / V^{to}_{trafo}}{V^{from}_{bus} / V^{to}_{bus}}
+\]
+
+with `from_voltage_kv` and `to_voltage_kv` of the transformer and `voltage_kv` of its buses. A 230/138 kV transformer between buses of 230 and 138 kV has \(\tau = 1\); one of 235/138 kV there raises the turns ratio by 2 % (\(\tau = 1.02\)). It is 1 where the system has no buses. The Studio gives a transformer the voltages of its buses, so its projects have \(\tau = 1\).
+
+A ratio outside \([\tau_{min}, \tau_{max}]\), which no tap reaches, means that the voltages do not match the buses, and it is reset to 1:
 
 \[
 \tau = \begin{cases}
@@ -204,7 +212,7 @@ Transformer tap ratios that represent voltage level changes (e.g., 480V/34.5kV =
 \end{cases}
 \]
 
-Default bounds: \(\tau_{min} = 0.5\), \(\tau_{max} = 2.0\). Configured via `tap_ratio_min` and `tap_ratio_max`.
+Default bounds: \(\tau_{min} = 0.5\), \(\tau_{max} = 2.0\). Configured via `tap_ratio_min` and `tap_ratio_max`, which the AC-OPF modes and the AC verification of a DC dispatch both use.
 
 ## Power Flow Expressions
 
@@ -478,7 +486,7 @@ On a 48 h window of a Cuba case, Ipopt went from 1,219 iterations (1,794 s) to 5
 
 ### Tap Ratio Normalization
 
-See [Transformer Tap Ratio Normalization](#transformer-tap-ratio-normalization).
+See [Transformer Tap Ratio](#transformer-tap-ratio).
 
 ### Reactance Clamping
 

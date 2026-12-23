@@ -155,3 +155,37 @@ def test_the_verification_reaches_the_results_file(tmp_path, with_line_list):
     ResultsExporter(h5).to_csv(tmp_path / "csv")
     csv = tmp_path / "csv/year_2025_threshold_0/ac_power_flow/voltage_magnitude.csv"
     assert csv.exists()
+
+
+@pytest.mark.julia
+def test_a_transformer_between_two_levels_has_no_tap(tmp_path):
+    """The 70 MW of a 230/138 kV transformer drop its low side by a few per
+    cent. The ratio of its two voltages, 1.67, was taken as an off-nominal
+    tap: the low side came out at 0.57 p.u."""
+    from esfex.config.schema import BusConfig, TransformerConfig
+    from esfex.runner import Orchestrator
+    from tests.test_window_result_plumbing import _case
+
+    cfg = _case(tmp_path)
+    cfg.n1_security.enabled = False
+    cfg.simulation_mode = "unit_commitment"
+    cfg.unit_commitment_hours = 8760
+    np.savetxt(tmp_path / "demand.csv", np.tile([0.0, 70.0], (8760, 1)), delimiter=",")
+    for system in cfg.systems.values():
+        system.power_flow_mode = "dcopf_ac_verify"
+        system.nodes.nodes_connections = [0.0] * 4   # the transformer alone
+        system.buses = [
+            BusConfig(bus_id="hv", parent_node=0, voltage_kv=230.0, bus_type="slack"),
+            BusConfig(bus_id="lv", parent_node=1, voltage_kv=138.0)]
+        system.transformers = [TransformerConfig(
+            name="T", from_node=0, to_node=1, from_bus=0, to_bus=1, from_voltage_kv=230.0,
+            to_voltage_kv=138.0, rated_power_mva=200.0, impedance_pu=0.05)]
+    Orchestrator(cfg, output_dir=tmp_path / "out").run(years=1)
+
+    with h5py.File(next((tmp_path / "out").glob("*.h5")), "r") as f:
+        g = f["detailed_results/year_2025_threshold_0/ac_power_flow"]
+        checked = np.isfinite(g["converged"][()])
+        assert checked.any() and (g["converged"][()][checked] == 1).all()
+        volts = g["voltage_magnitude"][()][:, checked]
+        assert (volts[0] == 1.0).all()
+        assert ((volts[1] > 0.95) & (volts[1] <= 1.0)).all()

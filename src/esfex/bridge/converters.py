@@ -741,8 +741,23 @@ def transformer_bus_pairs(transformers, transmission_lines_geo=None, buses=None,
             for i, trafo in enumerate(transformers or [])]
 
 
+def transformer_tap_ratio(trafo: TransformerConfig, bus_kv=None) -> float:
+    """Off-nominal tap ratio of *trafo*: the ratio of its two voltages over
+    that of its buses, whose ``(from, to)`` nominal voltages *bus_kv* gives
+    (pandapower's ``_calc_nominal_ratio_from_dataframe``). The AC models work
+    in p.u. of each bus's voltage, so a 230/138 kV transformer between buses
+    of 230 and 138 kV has a ratio of 1, and a 235/138 kV one of 1.02. It is 1
+    too where a bus states no voltage.
+    """
+    from_kv, to_kv = bus_kv or (0.0, 0.0)
+    if not (from_kv and to_kv and from_kv > 0 and to_kv > 0):
+        return 1.0
+    return (trafo.from_voltage_kv / from_kv) / (trafo.to_voltage_kv / to_kv)
+
+
 def convert_transformer_data(trafo: TransformerConfig,
-                             ends: Optional[tuple[int, int]] = None) -> Any:
+                             ends: Optional[tuple[int, int]] = None,
+                             bus_kv: Optional[tuple[float, float]] = None) -> Any:
     """
     Convert a Python TransformerConfig to Julia TransformerData struct.
 
@@ -752,6 +767,8 @@ def convert_transformer_data(trafo: TransformerConfig,
         trafo: Python TransformerConfig
         ends: 0-based ``(from, to)`` buses (``_transformer_ends``); the
             transformer's buses, else its nodes, when omitted
+        bus_kv: nominal voltages of those buses, for the tap ratio
+            (``transformer_tap_ratio``)
 
     Returns:
         Julia TransformerData struct
@@ -773,8 +790,6 @@ def convert_transformer_data(trafo: TransformerConfig,
     x_pu_sq = z_pu**2 - r_pu**2
     x_pu = math.sqrt(max(x_pu_sq, 1e-12))
 
-    tap_ratio = trafo.from_voltage_kv / trafo.to_voltage_kv
-
     from_idx, to_idx = ends if ends is not None else _transformer_ends(trafo, 0, {})
 
     return ESFEX.TransformerData(
@@ -787,7 +802,7 @@ def convert_transformer_data(trafo: TransformerConfig,
         z_pu,
         r_pu,
         x_pu,
-        tap_ratio,
+        transformer_tap_ratio(trafo, bus_kv),
         losses_frac,
     )
 
@@ -1058,8 +1073,10 @@ def convert_network_config(
     jl_transformers = jl.seval("TransformerData[]")
     if transformers:
         for i, trafo in enumerate(transformers):
-            jl_trafo = convert_transformer_data(
-                trafo, _transformer_ends(trafo, i, trafo_to_bus))
+            ends = _transformer_ends(trafo, i, trafo_to_bus)
+            bus_kv = (tuple(buses[e].voltage_kv for e in ends)
+                      if buses and max(ends) < len(buses) else None)
+            jl_trafo = convert_transformer_data(trafo, ends, bus_kv)
             jl.seval("push!")(jl_transformers, jl_trafo)
 
     # Convert AC/DC converter data

@@ -1198,6 +1198,8 @@ class _Importer:
                 continue
             if _num(t.get("phase_shift")):
                 r.approx("Transformer", name, "phase_shift", "The phase shift is left out.")
+            if (tap := _num(t.get("tap_ratio"), 1.0) or 1.0) != 1.0:
+                r.approx("Transformer", name, "tap_ratio", f"Its tap ratio of {tap:g} is taken as 1.")
             smax = self._rating("Transformer", name, t)
             s_nom, ext = self.existing("Transformer", name, t, "s_nom")
             x = _num(t.get("x_pu_eff")) * self.base_mva

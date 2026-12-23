@@ -1077,14 +1077,24 @@ class TestConvertTransformerData:
 
         mock_esfex.TransformerData.assert_called_once()
 
-    def test_tap_ratio_calculation(self, mock_esfex):
-        trafo = self._make_trafo(from_voltage_kv=220.0, to_voltage_kv=110.0)
+    @pytest.mark.parametrize("kv, bus_kv, tap", [
+        ((230.0, 138.0), (230.0, 138.0), 1.0),
+        ((138.0, 230.0), (138.0, 230.0), 1.0),
+        ((235.0, 138.0), (230.0, 138.0), 235.0 / 230.0),
+        ((230.0, 142.0), (230.0, 138.0), 138.0 / 142.0),
+        ((230.0, 138.0), None, 1.0),          # a system without buses
+        ((230.0, 138.0), (230.0, 0.0), 1.0),  # a bus without a voltage
+    ])
+    def test_the_tap_ratio_is_against_the_buses(self, mock_esfex, kv, bus_kv, tap):
+        """Each bus is in p.u. of its own voltage: the ratio between the two
+        levels of a transformer is no tap."""
+        trafo = self._make_trafo(from_voltage_kv=kv[0], to_voltage_kv=kv[1])
 
         with patch(_PATCH_GET_ESFEX, return_value=mock_esfex):
-            convert_transformer_data(trafo)
+            convert_transformer_data(trafo, bus_kv=bus_kv)
 
         call_args = mock_esfex.TransformerData.call_args[0]
-        assert call_args[9] == pytest.approx(2.0)
+        assert call_args[9] == pytest.approx(tap)
 
     def test_resistance_derived_from_losses(self, mock_esfex):
         trafo = self._make_trafo(impedance_pu=0.1, losses_fraction=0.01, resistance_pu=None)
