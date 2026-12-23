@@ -396,11 +396,34 @@ The relaxations are conic problems; the exact formulations are nonlinear program
 | Rectangular (`acopf_rect`) | NLP (polynomial), nonconvex | `ipopt` |
 
 !!! note "Conic solvers"
-    HiGHS solves LP, MIP and QP but not second-order cone programs, so it cannot solve SOC or QC (JuMP reports that `RotatedSecondOrderCone` constraints are not supported); use Clarabel, SCS or a commercial conic solver. Real networks can produce wide coefficient ranges, which first-order (SCS) and interior-point (Clarabel) conic solvers may handle poorly; if one reports an infeasible or unbounded status, try another.
+    HiGHS solves LP, MIP and QP but not second-order cone programs, so it cannot solve SOC or QC (JuMP reports that `RotatedSecondOrderCone` constraints are not supported); use Clarabel, SCS or a commercial conic solver. Real networks can produce wide coefficient ranges, which a first-order solver (SCS) may handle poorly; if one reports an infeasible or unbounded status, try another.
 
 The solver is set in the top-level `solver` section (see [Configuration](#configuration)).
 
+## Results
+
+**Flows and losses.** The AC formulations have no flow variables: `extract_acopf_flows()` computes the active power at both ends of each branch from the voltages of the solution (the products \(w, w^r, w^i\) in the relaxations). They are reported as the DC formulation's: one flow per branch, from its lower-numbered bus to the higher, \((P_{from} - P_{to})/2\), and the loss \(P_{from} + P_{to}\), half of it at each end bus.
+
+**Angles.** Polar and Rectangular report their own. SOC, QC and SDP do not determine the angles: the products they hold need not come from one set of bus voltages in a meshed network. Their results have voltage magnitudes and no `voltage_angle`.
+
+**Prices** are the duals of the active power balance. Clarabel and SCS return them. Gurobi gives none for a conic problem by default, and when asked for them it computes them only in some windows, so ESFEX solves one more LP (`tangent_lp()`), in which each cone is replaced by its tangent plane at the solution:
+
+\[
+t^* t - \mathbf{x}^{*\top} \mathbf{x} \geq 0 \quad \text{for} \quad \|\mathbf{x}\| \leq t
+\]
+
+Every point of the cone meets it, since the cone is its own dual, so the LP is a relaxation of the problem; and with the plane in the place of the cone the solution is still optimal, so the LP's duals are duals of the conic problem. In the 48 h windows of a Cuba case the prices differ from the duals Clarabel gives by less than 0.01 $/MWh, and the LP adds 10 to 20 s to a window. A window whose LP does not solve has no prices (NaN), and a warning says so. The mid-term reservoir schedule skips the LP, because nothing reads its prices.
+
 ## Numerical Considerations
+
+### Units for Clarabel
+
+Clarabel takes a problem as it comes: it has no presolve, and its equilibration does not see how large the values are. In a dispatch with fuel tanks (contents of up to 60,000 units, costs in dollars) it ended `DUAL_INFEASIBLE` in the first iteration. ESFEX puts a layer between the model and Clarabel (`ScaledConic`, in `conic_scaling.jl`) that:
+
+- measures the fuel quantities in thousands and divides the objective by its largest coefficient;
+- turns rows with one variable into bounds, and variables with a single value into constants.
+
+Values, duals and the objective come back in the model's units, so nothing else changes. With it, 48 h windows of that case solve in 60 to 105 s with SOC, to Gurobi's optimum. The other solvers get the model as it is written.
 
 ### KCL Scaling
 
@@ -502,6 +525,8 @@ The ACOPF module is organized around Julia's multiple dispatch pattern:
 | `optimize_thermal_limits!()` | Solves a relaxation, adding the limits its solution passes |
 | `optimize_from_dc!()` | Solves an exact formulation from the DC dispatch |
 | `extract_acopf_voltages()` | Extracts voltage magnitude and angle from the solved model |
+| `extract_acopf_flows()` | Computes branch flows and losses from the solved voltages |
+| `tangent_lp()` | Prices of a relaxation whose solver returns no duals |
 | `extract_acopf_reactive_gen()` | Extracts reactive generation from the solved model |
 
 All functions dispatch on the `ACOPFFormulation` abstract type (`SOCFormulation`, `QCFormulation`, `SDPFormulation`, `PolarNLPFormulation`, `RectNLPFormulation`), allowing formulation-specific behavior without conditional branching.

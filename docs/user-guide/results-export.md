@@ -99,7 +99,7 @@ Most arrays carry the global node axis as their first dimension; the viewer appl
 | `nodal_electricity_prices_congestion` | (N, T) | $/MWh | Nodal price minus the system average |
 | `electricity_prices` | (T,) | $/MWh | Mean of the nodal prices |
 | `electricity_prices_energy` | (T,) | $/MWh | Energy component (same values as `electricity_prices`) |
-| `voltage_angle` | (N, T) | radians | Voltage angles |
+| `voltage_angle` | (N, T) | radians | Voltage angles; absent in the AC relaxations (SOC, QC, SDP) |
 | `voltage_magnitude` | (buses, T) | p.u. | ACOPF modes only |
 | `reactive_generation` | (G, buses, T) | MVAr | ACOPF modes only |
 | `power_flow` | (N, N, T) | MW | Inter-node flows aggregated from bus-pair flows |
@@ -131,7 +131,7 @@ Where `N` = `num_nodes` and `T` = time steps in the year at `temporal_resolution
 | `co2_emissions` | (num_years,) | Annual CO₂ (tonnes) |
 | `loss_of_load` | (num_years,) | Total unserved energy (MWh) |
 | `n1_security_cost` | (num_years,) | N-1 security cost ($) |
-| `transmission_losses` | (num_years,) | Energy lost on the lines (MWh); 0 without a loss model |
+| `transmission_losses` | (num_years,) | Energy lost on the lines (MWh); 0 in DC without a loss model |
 
 ### Virtual Generator/Battery Naming
 

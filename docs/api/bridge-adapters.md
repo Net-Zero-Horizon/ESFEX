@@ -185,11 +185,11 @@ Extract all variable values from the solved model. Calls `ESFEX.extract_solution
 | `curtailment`, `load_shed` | `(bus, hour)` MW |
 | `reserve_static`, `reserve_dynamic`, `loss_of_reserve_static`, `loss_of_reserve_dynamic` | Reserves and their shortfalls |
 | `co2_emissions` | `(bus, hour)` tCO2/h (× `resolution_hours` for tonnes per step) |
-| `voltage_angle` | `(bus, hour)` rad, computed from the DC flows; the AC formulation's own angles in the polar and rectangular ACOPF modes |
+| `voltage_angle` | `(bus, hour)` rad, computed from the DC flows; the AC formulation's own angles in the polar and rectangular ACOPF modes; `None` in the relaxations (SOC, QC, SDP) |
 | `voltage_magnitude`, `reactive_generation` | ACOPF modes only, otherwise `None` |
-| `energy_prices` | Balance-constraint duals, `(bus, hour)` USD/MWh (recovered by a fixed-commitment LP re-solve in UC mode) |
+| `energy_prices` | Balance-constraint duals, `(bus, hour)` USD/MWh (recovered by a fixed-commitment LP re-solve in UC mode, and by the tangent-plane LP in a conic mode whose solver has no duals; NaN without any) |
 | `power_flow`, `power_flow_by_line` | Flow per bus pair `{(i, j): array}` and per physical line |
-| `line_losses` | `(bus, hour)` MW: transmission losses of the DC loss model, half of each line's loss at each end bus (present only with a loss model) |
+| `line_losses` | `(bus, hour)` MW: transmission losses, half of each line's loss at each end bus (present with a DC loss model and in the ACOPF modes) |
 | `bat_spillage`, `ev_*`, `loss_of_inertia`, `reservoir_*` | Present when the feature is active |
 | `n1_gen_reserve_duals`, `n1_trans_reserve_duals`, `n1_binding_contingencies`, `n1_security_cost` | N-1 security outputs |
 | `unattached_load_shed` | `(node, hour)` MW: the demand of nodes with no load bus, unserved (present only when such nodes exist); it is included in `load_shed_total`, `objective` and `cost_breakdown` |

@@ -170,6 +170,9 @@ end
 # Include type definitions first (depends on JuMP and MOI imports above)
 include("types.jl")
 
+# Units, bounds and constants of the problem Clarabel gets
+include("conic_scaling.jl")
+
 # User-defined constraint registry + built-in declarative hook (additive;
 # applied at the end of a model build). Must precede the builders that call it.
 include("user_constraints.jl")
@@ -341,7 +344,7 @@ const HIGHS_OPTIONS_KNOWN = Dict{String, Bool}()
     highs_has_option(name) -> Bool
 
 Whether the HiGHS library in use has the option `name` (HiPO's `hipo_system`
-came with HiGHS 1.12).
+came with HiGHS 1.12, `pdlp_scaling_mode` after it).
 """
 highs_has_option(name::String) = get!(HIGHS_OPTIONS_KNOWN, name) do
     probe = HiGHS.Optimizer()
@@ -369,8 +372,10 @@ function create_optimizer(; solver_name::String="highs", threads::Int=4,
         # Apply user-provided solver_options (override defaults)
         for (k, v) in solver_options
             # HiGHS before 1.12 has no HiPO: its interior point is IPX, and
-            # the Newton system of HiPO is not an option it knows
-            string(k) == "hipo_system" && !highs_has_option("hipo_system") && continue
+            # the Newton system of HiPO is not an option it knows. An older
+            # PDLP has no scaling mode either
+            string(k) in ("hipo_system", "pdlp_scaling_mode") &&
+                !highs_has_option(string(k)) && continue
             push!(attrs, string(k) => v)
         end
         # LP algorithm: when the user does not pin "solver", let HiGHS choose
@@ -473,7 +478,8 @@ function create_optimizer(; solver_name::String="highs", threads::Int=4,
         for (k, v) in solver_options
             push!(attrs, string(k) => v)
         end
-        return optimizer_with_attributes(OptimizerType, attrs...)
+        return optimizer_with_attributes(
+            () -> ScaledConic(OptimizerType(), _dispatch_column_unit), attrs...)
     elseif name == "scs"
         attrs = Pair{String,Any}[
             "max_iters" => 100_000,

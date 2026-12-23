@@ -1950,7 +1950,9 @@ def convert_power_system_result(jl_result: Any) -> dict:
         "load_shed": julia_to_py_array(jl_result.load_shed),
         "co2_emissions": julia_to_py_array(jl_result.co2_emissions),
         # Network
-        "voltage_angle": julia_to_py_array(jl_result.voltage_angle),
+        # None in the AC relaxations, which do not determine the angles
+        "voltage_angle": (julia_to_py_array(jl_result.voltage_angle)
+                          if jl_result.voltage_angle is not None else None),
         # AC-specific outputs (None on DC runs, populated when power_flow_mode
         # is acopf_*). voltage_magnitude is per-bus per-hour in p.u.;
         # reactive_generation is [gen × bus × hour] in MVAr.
@@ -1958,7 +1960,7 @@ def convert_power_system_result(jl_result: Any) -> dict:
                               if jl_result.voltage_magnitude is not None else None),
         "reactive_generation": (julia_to_py_array(jl_result.reactive_generation)
                                 if jl_result.reactive_generation is not None else None),
-        # Prices: the duals of the balance rows, $/MWh
+        # Prices: the duals of the balance rows, $/MWh (NaN without duals)
         "energy_prices": julia_to_py_array(jl_result.energy_prices),
         # System metrics
         "total_generation": float(jl_result.total_generation),

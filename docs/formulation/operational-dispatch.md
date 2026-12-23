@@ -1020,7 +1020,7 @@ In LP mode (economic dispatch or relaxed unit commitment), the shadow prices of 
 The constraint references are stored in `vars.balance_constraints[(n,t)]` during construction of either `add_demand_constraints!()` (single bus) or `add_dc_constraints!()` (multi-bus). Prices are extracted in `extract_solution()` using JuMP's `dual()` function.
 
 !!! warning "Duals are unavailable in MIP mode"
-    When the model contains binary variables (unit commitment mode), dual prices are not directly available from the solver. The model must be fixed and re-solved as an LP to obtain meaningful price signals.
+    When the model contains binary variables (unit commitment mode), dual prices are not directly available from the solver. The model must be fixed and re-solved as an LP to obtain meaningful price signals. The conic AC relaxations also need an LP when their solver returns no duals ([Results](ac-power-flow.md#results)). A window that gets no price from any of these has NaN prices.
 
 ---
 
@@ -1146,7 +1146,7 @@ where the last window may have fewer than \(K\) kept hours (remainder of the yea
 
 The year's totals are stitched the same way: the objective, the cost breakdown, generation, demand, curtailment, load shedding and CO2 add up each window's first \(K\) hours only (the overlap tail is solved again by the next window). A cost term counts for the hours it belongs to; a term without an hour (investment annuities, the CO2-budget slack) counts for the window's share \(K / H_w\); a primary-energy period's purchases, shipments and non-electric use count for those of its hours among the first \(K\) (they may be taken in any hour of the period), and its slacks for the share of its hours among them; and fuel drawn from a tank is valued from the window's start to the end of hour \(K\). `n1_security_cost` is valued the same way: the objectives with and without N-1 both over the first \(K\) hours.
 
-A window that does not solve keeps its \(K\) hours in the year: they are NaN in every hourly result, so the later hours stay at their own time, and the year's totals add up the windows that solved. The next window starts from the state where the last solved window's kept hours end. The year is marked infeasible (`feasible` = 0), and the results file records the windows that failed and the steps the totals cover (`failed_windows`, `dispatched_steps`, `year_steps`); the run ends with an error ([CLI](../user-guide/cli.md)). The model of the failed window is written to `logs/` for inspection.
+A window that does not solve keeps its \(K\) hours in the year: they are NaN in every hourly result, so the later hours stay at their own time, and the year's totals add up the windows that solved. The next window starts from what is still known, the stocks (batteries, reservoirs, tanks) where the last solved window's kept hours end. The state of the hour before it is unknown, so it has no ramp limit or commitment carried into its first hour. Fuel in transit keeps its arrival date, and what was due in the failed hours enters the tank in the first one. The supply quota left of a period that has ended is dropped. The year is marked infeasible (`feasible` = 0), and the results file records the windows that failed and the steps the totals cover (`failed_windows`, `dispatched_steps`, `year_steps`); the run ends with an error ([CLI](../user-guide/cli.md)). The model of the failed window is written to `logs/` for inspection.
 
 ### 10.5 Time Resolution
 

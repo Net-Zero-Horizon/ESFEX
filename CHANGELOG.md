@@ -61,6 +61,41 @@ Per-release notes are also published on the
   optimum with every limit. In a year of a Cuba case in 48 h windows
   (209), 81 windows failed with SOC; now all of them solve, with SOC and
   with QC.
+- **The AC-OPF modes write their line flows and losses, and no invented
+  angles.** Flows were missing from the results and losses were 0 in the
+  five AC modes, and the SOC, QC and SDP relaxations wrote every voltage
+  angle as 0. Flows and losses are now computed from the solved voltages,
+  with the DC results' layout and direction. The relaxations do not
+  determine the angles, so their results have none, and the Studio shows
+  none.
+- **SOC and QC have prices with Gurobi.** Gurobi returns no duals for a
+  conic problem, and ESFEX wrote the prices as 0. When the solver returns
+  none, ESFEX now solves one more LP, with each cone replaced by its tangent
+  plane at the solution, and takes the prices from it. In the Cuba windows
+  tried they match Clarabel's, and the LP adds 10 to 20 s per window. A
+  step without a price is NaN in the results file, no longer 0, and the
+  selling prices and VALLCOE average the steps that have one.
+- **Clarabel solves a dispatch with fuel tanks.** On Cuba it ended
+  `DUAL_INFEASIBLE` in the first iteration: it has no presolve, and fuel
+  stocks of up to 60,000 units beside costs in dollars were out of its
+  range. ESFEX now gives it the fuel in thousands, the objective over its
+  largest coefficient, bounds in place of rows with one variable, and no
+  variable whose value is fixed, and returns values and duals in the model's
+  units. The 48 h windows tried solve in 60 to 105 s, to Gurobi's optimum.
+- **The window after a failed one starts from what is still known.** It
+  received the state of the last solved window as if no time had passed: its
+  ramps were measured against an output of a window before, and fuel in
+  transit arrived a window late. The stocks (batteries, reservoirs, tanks)
+  stay at their last known level; the last step's outputs and commitment and
+  the quota of a supply period that is over are dropped, and fuel in transit
+  keeps its arrival date.
+- **HiGHS's option table matches the HiGHS that ships.** `pdlp_scaling` no
+  longer exists in HiGHS and is replaced by `pdlp_scaling_mode` (a
+  configuration that has it gets a warning and runs without it); the labels
+  of `simplex_strategy` and `simplex_scale_strategy` were those of other
+  values; and with `solver_method: choose`, the default, the simplex, IPM
+  and PDLP options were dropped. They are now passed, as with the other
+  solvers.
 - **A branch on a scheduled outage is open in the AC-OPF.** Its limit went
   to 0 MVA but it stayed in the network: a line with charging had no
   feasible flow, so the window had no solution, and one without it tied the

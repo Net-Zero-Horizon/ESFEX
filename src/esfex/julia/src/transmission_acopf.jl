@@ -114,6 +114,10 @@ struct ACOPFNetwork
     # without a limit, 0 while the branch is out of service (open: it
     # carries nothing and ties no voltages, as in the DC flow)
     limit_pu::Matrix{Float64}
+    # Position of each branch in the DC formulation's list (`TransmissionDC`:
+    # lines, then transformers, without self-loops), whose length is `n_listed`
+    listed::Vector{Int}
+    n_listed::Int
 end
 
 in_service(net::ACOPFNetwork, l::Int, t::Int) = net.limit_pu[l, t] > 0
@@ -126,6 +130,8 @@ Build ACOPF network data from the system configuration.
 function ACOPFNetwork(network::NetworkConfig, input::PowerSystemInput)
     n_bus = network.num_buses
     branches = ACOPFBranch[]
+    listed = Int[]
+    n_listed = 0
 
     # Minimum reactance to prevent extreme admittances from very short
     # lines/bus-ties. With x_min=0.01: max |b| = 100 p.u. per branch.
@@ -137,6 +143,7 @@ function ACOPFNetwork(network::NetworkConfig, input::PowerSystemInput)
     for line in network.transmission_lines
         i, j = line.from_node, line.to_node
         i == j && continue  # skip self-loops
+        n_listed += 1
 
         r = line.resistance_pu
         x = line.reactance_pu
@@ -166,6 +173,7 @@ function ACOPFNetwork(network::NetworkConfig, input::PowerSystemInput)
             1.0,                         # tap
             line.line_id
         ))
+        push!(listed, n_listed)
     end
 
     # Process transformers
@@ -206,6 +214,8 @@ function ACOPFNetwork(network::NetworkConfig, input::PowerSystemInput)
             t,                           # tap
             trafo.name
         ))
+        i == j || (n_listed += 1)
+        push!(listed, i == j ? 0 : n_listed)
     end
 
     # Build bus → branch index
@@ -232,7 +242,7 @@ function ACOPFNetwork(network::NetworkConfig, input::PowerSystemInput)
     return ACOPFNetwork(
         n_bus, branches, bus_branches,
         network.slack_bus, base_mva, v_min, v_max,
-        network.max_angle_diff_rad, ybus, limit_pu
+        network.max_angle_diff_rad, ybus, limit_pu, listed, n_listed
     )
 end
 
@@ -276,6 +286,9 @@ mutable struct ACOPFVariables
     # Net active injection [bus, hour] in MW (exact formulations): the DC
     # dispatch that Ipopt starts from balances it with DC flows
     injection::Union{Matrix{AffExpr}, Nothing}
+
+    # The branches, for the flows of the solved model
+    net::Union{ACOPFNetwork, Nothing}
 end
 
 function ACOPFVariables(formulation::String)
@@ -287,7 +300,8 @@ function ACOPFVariables(formulation::String)
         nothing, nothing,             # vr, vi_rect
         nothing,                      # q_gen
         Dict{Tuple{Int,Int}, Any}(),  # q_balance_constraints
-        nothing                       # injection
+        nothing,                      # injection
+        nothing                       # net
     )
 end
 
@@ -308,6 +322,7 @@ function build_acopf_variables!(model::Model, net::ACOPFNetwork,
     n_br = length(net.branches)
     hours = size(input.demand, 1)
     av = ACOPFVariables(input.power_flow_mode)
+    av.net = net
 
     # --- Reactive generation variables (shared across all formulations) ---
     # Sparse: only for gen-bus pairs with capacity
@@ -1480,7 +1495,9 @@ end
     extract_acopf_voltages(av::ACOPFVariables, n_bus, hours) → (vm, va)
 
 Extract voltage magnitude and angle from the solved ACOPF model.
-Returns matrices [bus × hour].
+Returns matrices [bus × hour]. `va` is `nothing` in the W-space relaxations
+(SOC, QC, SDP), which do not determine the angles: the products they hold
+need not come from one set of bus voltages in a meshed network.
 """
 function extract_acopf_voltages(av::ACOPFVariables, n_bus::Int, hours::Int)
     vm_result = ones(n_bus, hours)
@@ -1505,13 +1522,48 @@ function extract_acopf_voltages(av::ACOPFVariables, n_bus::Int, hours::Int)
         for i in 1:n_bus, t in 1:hours
             w_val = value(av.w[i, t])
             vm_result[i, t] = sqrt(max(w_val, 0.0))
-            # Angle: can be estimated from wr/wi of incident branches
-            # but is not uniquely determined in relaxed formulations
-            va_result[i, t] = 0.0  # Not available from W-space
         end
+        va_result = nothing
     end
 
     return vm_result, va_result
+end
+
+"""
+    extract_acopf_flows(av::ACOPFVariables) → (lines, flow, loss)
+
+Active flow and loss (MW) of every branch of the solved ACOPF model, each a
+vector per branch with one value per step, in the DC formulation's order and
+direction: lines, then transformers, from the lower bus of `lines[ℓ]` to the
+higher. The flow is the one in the middle of the branch, `(P_from - P_to)/2`:
+with half of the loss `P_from + P_to` at each end, as the DC loss model has
+it, it gives the power that leaves each bus.
+"""
+function extract_acopf_flows(av::ACOPFVariables)
+    net = av.net
+    hours = size(net.limit_pu, 2)
+    lines = fill((0, 0), net.n_listed)
+    flow = [zeros(hours) for _ in 1:net.n_listed]
+    loss = [zeros(hours) for _ in 1:net.n_listed]
+    # Voltage products V_i V_j* at the solution, whatever the variables are
+    V = av.vm !== nothing ? value.(av.vm) .* cis.(value.(av.va)) :
+        av.vr !== nothing ? complex.(value.(av.vr), value.(av.vi_rect)) : nothing
+    w, wr, wi = V === nothing ? (value.(av.w), value.(av.wr), value.(av.wi)) :
+                (abs2.(V), nothing, nothing)
+    for (l, br) in enumerate(net.branches)
+        ℓ = net.listed[l]
+        ℓ == 0 && continue                       # both ends at the same bus
+        i, j = br.from_bus, br.to_bus
+        lines[ℓ] = minmax(i, j)
+        for t in 1:hours
+            in_service(net, l, t) || continue
+            w_ij = V === nothing ? complex(wr[l, t], wi[l, t]) : V[i, t] * conj(V[j, t])
+            p_from, _, p_to, _ = _w_space_flows(br, w[i, t], w[j, t], real(w_ij), imag(w_ij))
+            flow[ℓ][t] = (i < j ? 1 : -1) * 0.5 * (p_from - p_to) * net.base_mva
+            loss[ℓ][t] = (p_from + p_to) * net.base_mva
+        end
+    end
+    return lines, flow, loss
 end
 
 """

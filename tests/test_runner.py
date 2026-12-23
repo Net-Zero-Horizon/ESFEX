@@ -752,6 +752,73 @@ class TestOperationalDispatchAllWindowsFail:
                 )
 
 
+class TestStateAfterAFailedWindow:
+    """The next window starts from what is still known: the stocks. What
+    described the step before the failed window is gone, and what has a date
+    keeps it."""
+
+    def test_keeps_stocks_and_drops_the_last_step(self):
+        from esfex.runner import _state_after_failed_window
+        state = {k: np.ones((1, 2)) for k in (
+            "battery_soc", "reservoir_level", "gen_status_init", "gen_output_prev",
+            "battery_charge_prev", "battery_discharge_prev")}
+        state["pe_storage_levels"] = {"Diesel": [5.0, 3.0]}
+        out = _state_after_failed_window(state, 42, 42, 24)
+        assert set(out) == {"battery_soc", "reservoir_level", "pe_storage_levels"}
+        assert "gen_output_prev" in state                      # not changed in place
+
+    def test_fuel_in_transit_keeps_its_date(self):
+        from esfex.runner import _state_after_failed_window
+        arrivals = np.zeros((2, 60))
+        arrivals[0, [0, 41, 42, 50]] = [1.0, 2.0, 4.0, 8.0]
+        arrivals[1, 10] = 3.0
+        state = {"pe_in_transit": {"Diesel": arrivals, "Gas": arrivals[:, :12]}}
+        out = _state_after_failed_window(state, 0, 42, 24)["pe_in_transit"]
+        # Due in the 42 failed steps: in the tank from the first one
+        assert out["Diesel"].shape == (2, 18)
+        assert out["Diesel"][0, 0] == 7.0 and out["Diesel"][0, 8] == 8.0
+        assert out["Diesel"][1, 0] == 3.0
+        assert out["Diesel"].sum() == arrivals.sum()
+        assert out["Gas"].tolist() == [[1.0], [3.0]]
+        assert arrivals[0, 0] == 1.0
+
+    @pytest.mark.parametrize("period,kept", [(24, False), (168, True)])
+    def test_quota_of_a_supply_period_goes_with_it(self, period, kept):
+        from esfex.runner import _state_after_failed_window
+        state = {"pe_period_quota": {"supply": {"Diesel": [1.0]}}}
+        assert ("pe_period_quota" in _state_after_failed_window(state, 42, 42, period)) == kept
+
+    def test_the_next_window_gets_it(self, tmp_path):
+        orch = _create_orchestrator(tmp_path=tmp_path)
+        orch.state = SimulationState(year=2025, base_year=2025, units_config={})
+        orch._sector_shares, orch._total_hours = {}, 96
+        orch._rooftop_generation = orch._ev_charging_profiles = orch._progress = None
+        orch._bus_to_node = None
+        given = {}
+
+        def fake_solve(**kw):
+            given[kw["window"]] = kw["boundary_conditions"]
+            if kw["window"] == 1:
+                return None
+            return {"gen_output": np.ones((1, 2, kw["hours"])), "objective": 1.0,
+                    "boundary_conditions": {"battery_soc": np.full((1, 2), 7.0),
+                                            "gen_output_prev": np.ones((1, 2))}}
+
+        with patch.object(orch, "_solve_window", side_effect=fake_solve), \
+                patch.object(orch, "_compute_derived_metrics"):
+            orch._run_operational_dispatch(year=2025, year_idx=0, num_years=1,
+                                           demand=np.ones((2, 96)), hours=96, num_nodes=2)
+        assert "gen_output_prev" in given[1] and "gen_output_prev" not in given[2]
+        assert given[2]["battery_soc"][0, 0] == 7.0
+
+
+def test_average_price_skips_steps_without_one():
+    from esfex.runner import _average_price
+    energy, prices = np.array([1.0, 3.0, 5.0]), np.array([10.0, 20.0, np.nan])
+    assert _average_price(energy, prices) == pytest.approx(17.5)
+    assert np.isnan(_average_price(energy, np.full(3, np.nan)))
+
+
 class TestFailedWindowKeepsTheTimeAxis:
     """A window that fails to solve leaves its steps in the year's hourly
     results as NaN (the later steps stay at their own time), the year's

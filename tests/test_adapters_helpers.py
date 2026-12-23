@@ -207,41 +207,31 @@ class TestRenewableFuels:
 
 
 # ──────────────────────────────────────────────────────────────────────
-# _method_gated_drops — method-specific solver options must not be sent
-# while the controlling LP/QP method is on auto/"choose"
+# _method_gated_drops — options of an LP method other than the selected one
 # ──────────────────────────────────────────────────────────────────────
 
 
 class TestMethodGatedDrops:
-    """A HiGHS config that carries PDLP options while the LP method is left on
-    'choose' must not forward them — some HiGHS builds reject `pdlp_scaling`
-    with UnsupportedAttribute and abort the entire model build (the real
-    Hokkaido failure)."""
-
-    def test_choose_drops_all_method_specific(self):
+    @pytest.mark.parametrize("options", [
+        {"solver_method": "choose"}, {"solver": "choose"}, {}])
+    def test_choose_keeps_the_options_of_every_method(self, options):
+        # HiGHS's own choice for the dispatch is the simplex: its options
+        # were dropped unless the simplex was named
         from esfex.bridge.adapters import _method_gated_drops
-        opts = {"solver_method": "choose", "pdlp_scaling": True,
-                "simplex_strategy": 1, "presolve": "on"}
-        drops = _method_gated_drops(opts, "highs")
-        assert "pdlp_scaling" in drops
-        assert "simplex_strategy" in drops
-        assert "presolve" not in drops  # ungated option is kept
+        opts = {**options, "simplex_strategy": 1, "simplex_scale_strategy": 0,
+                "simplex_iteration_limit": 1000, "run_crossover": "off",
+                "pdlp_iteration_limit": 5, "presolve": "on"}
+        assert _method_gated_drops(opts, "highs") == set()
 
-    def test_pdlp_method_keeps_pdlp_options(self):
+    def test_a_method_keeps_only_its_own_options(self):
         from esfex.bridge.adapters import _method_gated_drops
-        opts = {"solver_method": "pdlp", "pdlp_scaling": True,
-                "simplex_strategy": 1}
-        drops = _method_gated_drops(opts, "highs")
-        assert "pdlp_scaling" not in drops
-        assert "simplex_strategy" in drops  # simplex-only, wrong method
-
-    def test_simplex_method_keeps_simplex_options(self):
-        from esfex.bridge.adapters import _method_gated_drops
-        opts = {"solver_method": "simplex", "pdlp_scaling": True,
-                "simplex_strategy": 1}
-        drops = _method_gated_drops(opts, "highs")
-        assert "pdlp_scaling" in drops
-        assert "simplex_strategy" not in drops
+        opts = {"pdlp_iteration_limit": 5, "simplex_strategy": 1,
+                "ipm_optimality_tolerance": 1e-6}
+        for method, kept in (("pdlp", "pdlp_iteration_limit"),
+                             ("simplex", "simplex_strategy"),
+                             ("hipo", "ipm_optimality_tolerance")):
+            for key in ("solver", "solver_method"):
+                assert _method_gated_drops({key: method, **opts}, "highs") == set(opts) - {kept}
 
     @pytest.mark.parametrize(
         "method", [None, "choose", "simplex", "ipm", "ipx", "hipo", "pdlp"])
@@ -254,19 +244,6 @@ class TestMethodGatedDrops:
         if method:
             opts["solver"] = method
         assert _method_gated_drops(opts, "highs") == set()
-
-    def test_missing_method_defaults_to_choose(self):
-        from esfex.bridge.adapters import _method_gated_drops
-        drops = _method_gated_drops({"pdlp_scaling": True}, "highs")
-        assert "pdlp_scaling" in drops
-
-    def test_controller_under_solver_attr(self):
-        # Controller may be stored under its solver attr ("solver") rather than
-        # the GUI key ("solver_method").
-        from esfex.bridge.adapters import _method_gated_drops
-        drops = _method_gated_drops({"solver": "pdlp", "pdlp_scaling": True},
-                                    "highs")
-        assert "pdlp_scaling" not in drops
 
     def test_empty_options_no_drops(self):
         from esfex.bridge.adapters import _method_gated_drops
@@ -309,10 +286,48 @@ class TestMethodGatedDropsCommercialSolvers:
         assert _method_gated_drops(opts, "cplex") == {
             "CPXPARAM_Barrier_ConvergeTol", "barrier_conv_tol"}
 
-    def test_highs_stays_strict_under_choose(self):
-        from esfex.bridge.adapters import _method_gated_drops
-        assert "pdlp_scaling" in _method_gated_drops(
-            {"solver": "choose", "pdlp_scaling": True}, "highs")
+
+class TestHighsOptionTable:
+    """The names and values of the table are those of HiGHS."""
+
+    @pytest.mark.julia
+    def test_highs_takes_every_value(self):
+        # `simplex_scale_strategy` offered 5 and 6, which HiGHS rejects
+        from esfex.bridge.adapters import _solver_options_to_julia
+        from esfex.bridge.julia_setup import get_julia
+        from esfex.config.solver import SOLVER_OPTIONS
+        build = get_julia().seval(
+            'o -> (ESFEX.JuMP.Model(ESFEX.create_optimizer(solver_name = "highs",'
+            ' solver_options = o)); true)')
+        for opt in SOLVER_OPTIONS["highs"]:
+            for v in opt.get("values") or opt.get("choices") or [opt["default"]]:
+                assert build(_solver_options_to_julia({opt["attr"]: v}, "highs"))
+
+    @pytest.mark.julia
+    def test_a_retired_option_is_dropped_and_an_unknown_name_is_refused(self, caplog):
+        from esfex.bridge.adapters import _solver_options_to_julia, reset_run_warnings
+        reset_run_warnings()
+        # Written by the Studio until 0.4.5; HiGHS renamed it
+        d = _solver_options_to_julia({"solver": "pdlp", "pdlp_scaling": True}, "highs")
+        assert {str(k) for k in d.keys()} == {"solver"}
+        assert "no longer has it" in caplog.text
+        d = _solver_options_to_julia({"simplex_scale_strategy": "max_value"}, "highs")
+        assert d["simplex_scale_strategy"] == 4
+        with pytest.raises(ValueError, match="max_equilibration.*equilibration, forced"):
+            _solver_options_to_julia({"simplex_scale_strategy": "max_equilibration"}, "highs")
+
+    def test_labels_name_highs_values(self):
+        # 2, 3 and 4 of the scaling were named as something else, and PAMI
+        # and SIP were the other way round
+        from esfex.config.solver import SOLVER_OPTIONS
+        table = {o["key"]: dict(zip(o["choices"], o["values"]))
+                 for o in SOLVER_OPTIONS["highs"] if o.get("values")}
+        assert table["simplex_strategy"] == {
+            "choose": 0, "dual_serial": 1, "dual_sip": 2, "dual_pami": 3, "primal": 4}
+        assert table["simplex_scale_strategy"] == {
+            "off": 0, "choose": 1, "equilibration": 2, "forced_equilibration": 3,
+            "max_value": 4}
+        assert table["pdlp_scaling_mode"]["ruiz_pc"] == 5
 
 
 class TestBarrierOptionsUnderAutoMethod:
