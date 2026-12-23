@@ -2043,7 +2043,13 @@
     "invalid": "Polígono inválido. Clique em Desenhar domínio para tentar novamente.",
     "no_map": "Nenhum mapa disponível.",
     "status_polygon": "Polígono: {n} vértices · ~{area:.1f} km²",
-    "status_geoasset": "GeoAsset '{name}': {n} vértices · ~{area:.1f} km²"
+    "status_geoasset": "GeoAsset '{name}': {n} vértices · ~{area:.1f} km²",
+    "country_group": "País, com as suas águas",
+    "country_search": "Procure por nome ou código",
+    "country_loading_list": "A carregar os países…",
+    "country_loading": "A carregar {name}…",
+    "country_failed": "Não foi possível carregar os países do Natural Earth: {error}",
+    "status_country": "{name}, com as suas águas: {n} vértices · ~{area:.1f} km²"
   },
   "messages": {
     "export_project_title": "Projeto exportado",
@@ -3514,7 +3520,7 @@
     "fetching_building_footprints": "A obter áreas de edifícios...",
     "classifying_buildings": "A classificar edifícios...",
     "b_step_1_region_fetch_b": "<b>Passo 1: Região e obtenção</b><br>Desenhe um polígono no mapa, configure as fontes de dados e depois transfira os dados de rede para a região selecionada.",
-    "define_the_extraction_area_draw_a": "Defina a área de extração: desenhe um polígono no mapa ou aplique um GeoAsset importado.",
+    "define_the_extraction_area_draw_a": "Defina a área de extração: desenhe um polígono no mapa, aplique um GeoAsset importado ou escolha um país.",
     "no_sources_selected": "Nenhuma fonte selecionada.",
     "no_features_found_in_the_selected": "Não foram encontrados elementos na região selecionada.",
     "b_step_2_build_connect_b": "<b>Passo 2: Construir e ligar</b><br>Selecione o sistema de destino, crie nós (agrupamento automático ou defina-os manualmente no mapa) e construa a rede: as linhas ligam-se às subestações dentro do raio de fusão de estações e as pequenas sub-redes isoladas são descartadas.",

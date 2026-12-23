@@ -96,6 +96,8 @@ def test_a_country_region_comes_from_natural_earth(monkeypatch):
     assert r.rings[0][0] == (1.0, 10.0)          # (lat, lng)
     # Natural Earth gives France ISO_A3 -99; its ADM0_A3 still finds it
     assert G.region_from_country("FRA").name == "France"
+    # The list the Studio offers: codes that function takes
+    assert [r["code"] for r in G.countries()] == ["FRA", "XYZ"]
     with pytest.raises(G.GridError) as e:
         G.region_from_country("QQQ")
     assert e.value.error.code == "unknown_country"

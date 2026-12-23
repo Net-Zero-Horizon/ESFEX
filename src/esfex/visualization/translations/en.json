@@ -2043,7 +2043,13 @@
     "invalid": "Invalid polygon. Click Draw domain to retry.",
     "no_map": "No map available.",
     "status_polygon": "Polygon: {n} vertices · ~{area:.1f} km²",
-    "status_geoasset": "GeoAsset '{name}': {n} vertices · ~{area:.1f} km²"
+    "status_geoasset": "GeoAsset '{name}': {n} vertices · ~{area:.1f} km²",
+    "country_group": "Country, with its waters",
+    "country_search": "Search by name or code",
+    "country_loading_list": "Loading the countries…",
+    "country_loading": "Loading {name}…",
+    "country_failed": "The countries of Natural Earth could not be loaded: {error}",
+    "status_country": "{name}, with its waters: {n} vertices · ~{area:.1f} km²"
   },
   "messages": {
     "export_project_title": "Project Exported",
@@ -3514,7 +3520,7 @@
     "fetching_building_footprints": "Fetching building footprints...",
     "classifying_buildings": "Classifying buildings...",
     "b_step_1_region_fetch_b": "<b>Step 1: Region & Fetch</b><br>Draw a polygon on the map, configure data sources, then download grid data for the selected region.",
-    "define_the_extraction_area_draw_a": "Define the extraction area: draw a polygon on the map or apply an imported GeoAsset.",
+    "define_the_extraction_area_draw_a": "Define the extraction area: draw a polygon on the map, apply an imported GeoAsset or choose a country.",
     "no_sources_selected": "No sources selected.",
     "no_features_found_in_the_selected": "No features found in the selected region.",
     "b_step_2_build_connect_b": "<b>Step 2: Build & Connect</b><br>Select the target system, create nodes (auto-cluster or define them manually on the map), then build the network: lines join the substations within the station merge radius, and small isolated sub-networks are dropped.",

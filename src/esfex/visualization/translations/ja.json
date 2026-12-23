@@ -2043,7 +2043,13 @@
     "invalid": "ポリゴンが無効です。「ドメインを描画」をクリックして再試行してください。",
     "no_map": "地図が利用できません。",
     "status_polygon": "ポリゴン: {n} 頂点 · 約 {area:.1f} km²",
-    "status_geoasset": "GeoAsset '{name}': {n} 頂点 · 約 {area:.1f} km²"
+    "status_geoasset": "GeoAsset '{name}': {n} 頂点 · 約 {area:.1f} km²",
+    "country_group": "国（領海・水域を含む）",
+    "country_search": "国名またはコードで検索",
+    "country_loading_list": "国の一覧を読み込み中…",
+    "country_loading": "{name} を読み込み中…",
+    "country_failed": "Natural Earth の国データを読み込めませんでした: {error}",
+    "status_country": "{name}（水域を含む）: {n} 頂点 · 約 {area:.1f} km²"
   },
   "messages": {
     "export_project_title": "プロジェクトをエクスポートしました",
@@ -3514,7 +3520,7 @@
     "fetching_building_footprints": "建物フットプリントを取得中...",
     "classifying_buildings": "建物を分類中...",
     "b_step_1_region_fetch_b": "<b>ステップ1：地域と取得</b><br>地図上にポリゴンを描画し、データソースを設定してから、選択した地域のグリッドデータをダウンロードします。",
-    "define_the_extraction_area_draw_a": "抽出範囲を定義：地図上にポリゴンを描画するか、インポートした GeoAsset を適用します。",
+    "define_the_extraction_area_draw_a": "抽出範囲を定義：地図上にポリゴンを描画するか、インポートした GeoAsset を適用するか、国を選択します。",
     "no_sources_selected": "ソースが選択されていません。",
     "no_features_found_in_the_selected": "選択した地域にフィーチャが見つかりませんでした。",
     "b_step_2_build_connect_b": "<b>ステップ2：構築と接続</b><br>対象システムを選択し、ノードを作成（自動クラスタリングまたは地図上で手動定義）してネットワークを構築します。送電線は変電所統合半径内の変電所に接続され、小さな孤立サブネットワークは除去されます。",
