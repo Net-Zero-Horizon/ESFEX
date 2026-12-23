@@ -56,6 +56,8 @@ class ParseResult:
     voltage_decisions: list[dict] = field(default_factory=list)
     # Bus ids the Grid Builder created from substation features
     substation_bus_ids: set = field(default_factory=set)
+    # Line ids whose rating the data states; the others have an estimate
+    rated_line_ids: set = field(default_factory=set)
     # Indices of the nodes the build left without a bus when it moved their
     # plants to the network (generation islands)
     emptied_nodes: set = field(default_factory=set)

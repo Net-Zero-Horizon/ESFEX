@@ -3691,6 +3691,7 @@
     "report_line_same_bus": "送電線「{name}」: 両端が同じ母線 ({bus}) にスナップされるためスキップ",
     "report_transformer_selfloop": "変圧器「{name}」: 両側が {bus} にスナップされたためスキップ（自己ループ）",
     "report_transformer_selfloop_untagged": "変圧器「{name}」: 両側が {bus} にスナップされたためスキップ（自己ループ）（片側の電圧にタグがないため、変電所の電圧階級は単巻変圧器で連系します）",
+    "report_dc_links_registered": "直流: 直流連系線 {count} 本の定格容量を ESFEX のインフラデータベースから設定しました: {names}",
     "report_dc_terminals_connected": "直流: 直流連系線の端に変換器を {count} 台配置しました: {names}",
     "report_dc_terminals_loose": "直流: 直流連系線の端 {count} か所は {km} km 以内に交流母線がなく、未接続のままです: {names}",
     "report_dc_terminals_error": "直流: 直流連系線の端を接続できませんでした: {error}",

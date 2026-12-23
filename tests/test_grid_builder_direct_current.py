@@ -143,6 +143,14 @@ def _link_features():
     ]
 
 
+@pytest.fixture
+def _empty_register(monkeypatch):
+    """The link of these tests runs where Hokkaido–Honshu does; without the
+    register its lines keep their estimate."""
+    from esfex.utils import infrastructure_register
+    monkeypatch.setattr(infrastructure_register, "registered_links", lambda: ())
+
+
 def _built_link():
     m = _model([("North", 41.93, 140.66), ("Mid", 41.45, 140.90),
                 ("South", 40.80, 141.20)])
@@ -150,6 +158,81 @@ def _built_link():
     return m.state, res
 
 
+class TestRegisteredLinks:
+    """Finding 8 of the Japan–Korea case: the bundled database holds the
+    rated power of the HVDC links, and the build estimated it from the
+    voltage (819 MW for Hokkaido–Honshu, which is 600 MW)."""
+
+    NODES = [("North", 41.93, 140.66), ("Mid", 41.45, 140.90),
+             ("South", 40.80, 141.20)]
+
+    def _build(self, feats):
+        m = _model(self.NODES)
+        res = gmb.build_grid_from_features(m, feats, station_radius_km=1.0)
+        return m.state, res
+
+    @staticmethod
+    def _dc(st):
+        return [ln for ln in st.transmission_lines if is_dc(ln)]
+
+    def test_the_link_has_its_rated_power_whatever_its_circuits(self):
+        # One circuit, two in the cable, one again: 600 MW, not 600 each
+        st, res = self._build(_link_features())
+        assert [ln.capacity_mw for ln in self._dc(st)] == [pytest.approx(600.0)] * 3
+        assert [c.rated_power_mva for c in st.acdc_converters] == [
+            pytest.approx(600.0)] * 2
+        assert any("600 MW (jp-hokkaido-honshu-hvdc)" in w for w in res.warnings)
+        validation.reduce_to_node_mesh(st)
+        assert [ln.capacity_mw for ln in self._dc(st)] == [pytest.approx(600.0)]
+
+    def test_two_cables_laid_apart_share_it(self):
+        # Two cables by routes of their own between the two landings, and
+        # overhead parts that carry more than both
+        feats = [f for f in _link_features() if f.name != "DC cable"]
+        for f in feats:
+            if f.name in ("DC south", "DC north"):
+                f.num_circuits = 4
+        for i, lng in enumerate((140.80, 140.95)):
+            mid = (41.6, lng)
+            feats += [_line(f"DC {i} a", LANDING_S, mid, 250.0, dc=True, circuits=2),
+                      _line(f"DC {i} b", mid, LANDING_N, 250.0, dc=True)]
+        st, _ = self._build(feats)
+        ends = {c.to_bus for c in st.acdc_converters}
+        by_part = {True: [], False: []}
+        for ln in self._dc(st):
+            by_part[bool({ln.from_bus, ln.to_bus} & ends)].append(ln.capacity_mw)
+        # Each cable's 300 MW is that of its smaller part
+        assert by_part[True] == [pytest.approx(600.0)] * 2
+        assert sorted(by_part[False]) == [pytest.approx(300.0)] * 2 + [
+            pytest.approx(600.0)] * 2
+
+    def test_a_rating_the_data_states_wins(self):
+        feats = _link_features()
+        next(f for f in feats if f.name == "DC cable").capacity_mw = 250.0
+        st, _ = self._build(feats)
+        assert sorted(ln.capacity_mw for ln in self._dc(st)) == [
+            pytest.approx(409.5), pytest.approx(409.5), pytest.approx(500.0)]
+
+    def test_a_link_with_one_end_elsewhere_is_another_link(self):
+        feats = [f for f in _link_features() if f.name != "DC south"]
+        st, res = self._build(feats)
+        assert {round(ln.capacity_mw, 1) for ln in self._dc(st)} == {409.5, 819.0}
+        assert not any("jp-hokkaido" in w for w in res.warnings)
+
+
+def test_the_register_gives_one_rating_for_the_whole_link():
+    from esfex.utils.infrastructure_register import registered_links
+    mw = {link.asset_id: link.rated_mw for link in registered_links()}
+    # neither a pole (450, 700), nor a design not built (2,800), nor the
+    # second pole under construction
+    assert mw["jp-hida-shinano-hvdc"] == 900.0
+    assert mw["jp-kii-channel-hvdc"] == 1400.0
+    assert mw["jp-new-hokkaido-honshu-hvdc"] == 300.0
+    # sources that disagree, several terminals, out of service
+    assert not {"gb-western-link", "cn-kunliulong", "se-gotland-1"} & mw.keys()
+
+
+@pytest.mark.usefixtures("_empty_register")
 class TestDirectCurrentLink:
     def test_dc_lines_end_on_dc_buses(self):
         st, _ = _built_link()
@@ -311,6 +394,7 @@ class TestDirectCurrentLink:
 
 
 class TestDirectCurrentReduction:
+    @pytest.mark.usefixtures("_empty_register")
     def test_the_chain_is_one_link_between_its_ends(self):
         st, _ = _built_link()
         full = sum(float(ln.length_km) for ln in st.transmission_lines if is_dc(ln))

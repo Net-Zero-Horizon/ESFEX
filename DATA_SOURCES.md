@@ -122,7 +122,8 @@ OpenStreetMap. A fact ships only when a reader who did not see its value read th
 from its source; `scripts/infrastructure_db/README.md` in the repository describes the
 checks and the build. The database is a Frictionless Data Package (`datapackage.json`)
 of CSV tables: assets, facts, sources (with a Wayback Machine copy where one exists),
-identifiers and the vocabulary.
+identifiers and the vocabulary. The Grid Builder takes from it the rated power of the
+HVDC links it builds.
 
 - Licence: Open Data Commons Open Database License 1.0 (`ODbL-1.0`), for the whole
   database. The station locations are a substantial extract of OpenStreetMap, so the

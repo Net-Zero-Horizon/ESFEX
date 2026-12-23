@@ -3691,6 +3691,7 @@
     "report_line_same_bus": "Ligne « {name} » : les deux extrémités se raccordent au même jeu de barres ({bus}), ignorée",
     "report_transformer_selfloop": "Transformateur « {name} » : les deux côtés raccordés à {bus}, ignoré (boucle sur lui-même)",
     "report_transformer_selfloop_untagged": "Transformateur « {name} » : les deux côtés raccordés à {bus}, ignoré (boucle sur lui-même) (la tension d'un côté n'est pas étiquetée ; les niveaux du poste sont reliés par son autotransformateur)",
+    "report_dc_links_registered": "Courant continu : {count} liaison(s) HVDC prennent leur puissance nominale dans la base de données d'infrastructures d'ESFEX : {names}",
     "report_dc_terminals_connected": "Courant continu : {count} convertisseur(s) placé(s) aux extrémités des liaisons en courant continu : {names}",
     "report_dc_terminals_loose": "Courant continu : {count} extrémité(s) de liaisons en courant continu n'ont pas de jeu de barres alternatif à moins de {km} km et restent non raccordées : {names}",
     "report_dc_terminals_error": "Courant continu : impossible de raccorder les extrémités des liaisons en courant continu : {error}",
