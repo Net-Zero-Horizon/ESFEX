@@ -1,11 +1,11 @@
-"""Demand distribution across busbars for faithful HV grids.
+"""Which buses of a node take its demand: the delivery bus of each of its
+substations, whatever role the last save left on them.
 
-A faithful OSM import produces HV-only substations, so every busbar starts as
-``role="connection"``. ``repair_bus_roles_and_demand`` then promotes exactly
-ONE bus per node to ``load`` (so node demand has a carrier). That left the Grid
-Builder's demand distribution — which required >= 2 ``load``/``mixed`` buses —
-seeing "0 multi-bus nodes" and doing nothing. The fix falls back to *all* of a
-node's busbars when it has fewer than two load/mixed ones.
+``repair_bus_roles_and_demand`` runs on every save. It used to give the
+``load`` role by a rule of its own (voltage below 100 kV, or a transformer's
+low side) and the demand split took only the ``load``/``mixed`` buses, so a
+network built from 110 kV up and saved offered a few of its substations
+(finding 11 b of the Japan-Korea case: 196 of Korea's 1,280 buses).
 """
 from __future__ import annotations
 
@@ -35,18 +35,18 @@ def _state(*buses):
 
 
 class TestDistributionBuses:
-    def test_prefers_load_mixed_when_enough(self, _dist_buses):
+    def test_the_role_of_a_bus_does_not_choose_it(self, _dist_buses):
         st = _state(_bus("b1", 0, "load"), _bus("b2", 0, "mixed"),
                     _bus("b3", 0, "connection"))
-        got = {b.bus_id for b in _dist_buses(st, 0)}
-        assert got == {"b1", "b2"}  # the connection bus is not needed
+        assert {b.bus_id for b in _dist_buses(st, 0)} == {"b1", "b2", "b3"}
 
-    def test_hv_node_falls_back_to_all_busbars(self, _dist_buses):
-        # One promoted load bus + two HV connection busbars → split across all.
-        st = _state(_bus("b1", 0, "load"), _bus("b2", 0, "connection"),
-                    _bus("b3", 0, "connection"))
-        got = {b.bus_id for b in _dist_buses(st, 0)}
-        assert got == {"b1", "b2", "b3"}
+    def test_a_role_the_user_chose_is_obeyed(self, _dist_buses):
+        buses = [_bus("b1", 0, "load"), _bus("b2", 0, "connection"),
+                 _bus("b3", 0, "load")]
+        buses[1].role_user_set = True
+        buses[2].voltage_kv, buses[2].role_user_set = 500.0, True
+        # b2 is off by choice, b3 on though its station has a lower level
+        assert {b.bus_id for b in _dist_buses(_state(*buses), 0)} == {"b1", "b3"}
 
     def test_single_busbar_node_not_eligible(self, _dist_buses):
         st = _state(_bus("b1", 0, "connection"), _bus("bx", 1, "load"))
@@ -140,34 +140,10 @@ class TestDemandAtTheDeliveryLevel:
         return NS(buses={b.bus_id: b for b in buses}, transformers=[],
                   transmission_lines=lines, generators=gens, batteries={})
 
-    def test_only_the_lowest_level_with_lines_or_load_takes_demand(self):
-        from esfex.visualization.workflows.grid_mapping_quality import delivery_buses
-        st = self._state()
-        got = delivery_buses(st, list(st.buses.values()))
-        assert sorted(b.bus_id for b in got) == ["d38a", "d38b"]
-
-    def test_a_feeder_end_beside_a_substation_takes_no_demand(self):
-        # Caguas, Puerto Rico: a 13.2 kV distribution line ends in the node
-        # away from its substation, whose lowest level is 38 kV behind a
-        # 115/38 kV transformer; the node's demand is the substation's
-        from esfex.visualization.workflows.grid_mapping_quality import delivery_buses
-        buses = [self._bus("s115", 115.0, 18.40), self._bus("s38", 38.0, 18.40),
-                 self._bus("f13", 13.2, 18.45)]
-        lines = [NS(line_id="l1", from_bus="s115", to_bus="x1"),
-                 NS(line_id="l2", from_bus="s38", to_bus="x2"),
-                 NS(line_id="f1", from_bus="f13", to_bus="x3")]
-        st = NS(buses={b.bus_id: b for b in buses}, transmission_lines=lines,
-                transformers=[NS(from_bus="s115", to_bus="s38")],
-                generators={}, batteries={})
-        got = delivery_buses(st, list(st.buses.values()))
-        assert [b.bus_id for b in got] == ["s38"]
-
     def test_each_substation_delivers_at_its_lowest_level(self):
         # Two substations 0.05 degrees apart: 230/38 kV, and a 115 kV one
         # whose transformer is below the network's lowest voltage
-        from esfex.visualization.workflows.grid_mapping_quality import (
-            substation_delivery_buses,
-        )
+        from esfex.visualization.workflows.grid_mapping_quality import delivery_buses
         buses = [self._bus("s230", 230.0, 18.400), self._bus("s38", 38.0, 18.402),
                  self._bus("r115", 115.0, 18.45), self._bus("g13", 13.8, 18.47)]
         lines = [NS(line_id="l1", from_bus="s230", to_bus="x1"),
@@ -176,16 +152,14 @@ class TestDemandAtTheDeliveryLevel:
         st = NS(buses={b.bus_id: b for b in buses}, transmission_lines=lines,
                 transformers=[NS(from_bus="s230", to_bus="s38")],
                 generators={"g": NS(bus="g13")}, batteries={})
-        got = substation_delivery_buses(st, buses)
+        got = delivery_buses(st, buses)
         assert sorted(b.bus_id for b in got) == ["r115", "s38"]
 
     def test_a_reduced_node_is_one_substation(self):
         # The buses of a reduced node share its position: a level that only
-        # crosses it and the end of a feeder take no demand
-        from esfex.visualization.workflows.grid_mapping_quality import (
-            delivery_buses,
-            substation_delivery_buses,
-        )
+        # crosses it (finding 23) and the end of a distribution feeder
+        # (Caguas, Puerto Rico) take no demand
+        from esfex.visualization.workflows.grid_mapping_quality import delivery_buses
         buses = [self._bus("n230", 230.0, 18.4), self._bus("n115", 115.0, 18.4),
                  self._bus("n38", 38.0, 18.4), self._bus("n13", 13.2, 18.4)]
         lines = [NS(line_id=f"l{b.bus_id}", from_bus=b.bus_id, to_bus="x")
@@ -193,9 +167,8 @@ class TestDemandAtTheDeliveryLevel:
         st = NS(buses={b.bus_id: b for b in buses}, transmission_lines=lines,
                 transformers=[NS(from_bus="n115", to_bus="n38")],
                 generators={}, batteries={})
-        got = substation_delivery_buses(st, buses)
+        got = delivery_buses(st, buses)
         assert [b.bus_id for b in got] == ["n38"]
-        assert got == delivery_buses(st, buses)
 
     def test_the_split_gives_the_other_buses_nothing(self, _demand_step_cls):
         cls = _demand_step_cls
@@ -220,3 +193,75 @@ class TestDemandAtTheDeliveryLevel:
         assert share["t230"] == 0.0 and share["g13"] == 0.0
         assert share["d38a"] + share["d38b"] == pytest.approx(1.0)
         assert share["d38a"] > 0 and share["d38b"] > 0
+
+
+class TestOneRuleFromBuildToForecast:
+    """The equal split of a build, the roles a save writes and the spatial
+    split choose the same buses."""
+
+    def _state(self):
+        from esfex.visualization.data.gui_model import (
+            GuiBus,
+            GuiNode,
+            GuiSystemState,
+            GuiTransformer,
+            GuiTransmissionLine,
+        )
+
+        # Node 0: a 345/154 kV substation, two 154 kV substations whose
+        # transformer is below the network's floor, and one below 100 kV
+        spec = [("a345", 345.0, 37.00), ("a154", 154.0, 37.00), ("b154", 154.0, 37.10),
+                ("c154", 154.0, 37.20), ("d66", 66.0, 37.30)]
+        buses = {i: GuiBus(bus_id=i, name=i, parent_node=0, voltage_kv=kv,
+                           latitude=la, longitude=127.0) for i, kv, la in spec}
+        lines = [GuiTransmissionLine(line_id=f"{a}-{b}", from_bus=a, to_bus=b,
+                                     from_node=0, to_node=0, voltage_kv=154.0)
+                 for a, b in (("a154", "b154"), ("b154", "c154"), ("c154", "d66"))]
+        return GuiSystemState(
+            name="S", buses=buses, transmission_lines=lines,
+            nodes=[GuiNode(index=0, name="N0", centroid_lat=37.1, centroid_lng=127.0)],
+            transformers=[GuiTransformer(name="T", from_bus="a345", to_bus="a154",
+                                         rated_power_mva=500.0)])
+
+    def test_every_substation_keeps_its_demand_through_a_save(self):
+        from esfex.visualization.workflows.grid_demand import (
+            distribution_buses,
+            spatial_assignments,
+        )
+        from esfex.visualization.workflows.grid_mapping_quality import repair_bus_roles_and_demand
+
+        st = self._state()
+        deliver = {"a154", "b154", "c154", "d66"}
+        repair_bus_roles_and_demand(st)
+        assert {b.bus_id: b.demand_fraction for b in st.buses.values()
+                if b.demand_fraction} == dict.fromkeys(deliver, 0.25)
+        assert {i for i, b in st.buses.items() if b.role == "load"} == deliver
+        assert {b.bus_id for b in distribution_buses(st, 0)} == deliver
+
+        res = NS(cell_lats=[37.0, 37.1, 37.2], cell_lons=[127.0] * 3,
+                 cell_annual_mwh=[100.0, 300.0, 600.0], cell_nodes=[0, 0, 0])
+        got = {a["bus_id"]: a["new_fraction"]
+               for a in spatial_assignments(st, st.nodes, res)[0]}
+        assert {k: v for k, v in got.items() if v} == pytest.approx(
+            {"a154": 0.1, "b154": 0.3, "c154": 0.6})
+        for bid, f in got.items():
+            st.buses[bid].demand_fraction = f
+        repair_bus_roles_and_demand(st)          # the save after the forecast
+        assert {i: b.demand_fraction for i, b in st.buses.items()} == got
+        # A bus the forecast gave nothing is still offered to the next one
+        assert st.buses["d66"].role == "connection"
+        assert {b.bus_id for b in distribution_buses(st, 0)} == deliver
+
+    def test_new_shares_replace_those_of_buses_no_longer_offered(self):
+        from esfex.visualization.data.gui_model import GuiModel
+        from esfex.visualization.workflows.grid_demand import store_demand
+
+        model = GuiModel()
+        model.state = self._state()
+        old = model.state.buses["a345"]
+        old.role, old.demand_fraction = "load", 1.0
+        store_demand(model, model.state.nodes, [],
+                     [{"bus_id": "b154", "new_fraction": 0.4},
+                      {"bus_id": "c154", "new_fraction": 0.6}])
+        assert {i: b.demand_fraction for i, b in model.state.buses.items()
+                if b.demand_fraction} == {"b154": 0.4, "c154": 0.6}

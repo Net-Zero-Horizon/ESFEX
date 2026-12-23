@@ -643,18 +643,17 @@ def test_repair_bus_roles_transformer_to_bus_lv_load():
     assert hv.role == "connection"
 
 
-def test_repair_bus_roles_mixed_fallback_when_no_load():
-    # Node with only a mixed bus (has supply) and one connection HV bus.
-    # No "load" bus → demand split falls back to mixed bus.
+def test_repair_bus_roles_plant_bus_beside_a_substation():
+    # A plant's bus that no line reaches is not a delivery point: the node's
+    # other bus takes the demand
     mb = bus("bus_m", parent_node=0, voltage_kv=220.0, role="connection")
     hv = bus("bus_h", parent_node=0, voltage_kv=220.0, role="connection")
     g = Gen(fuel="coal", rated_power=100, bus="bus_m")
     state = make_state(buses={"bus_m": mb, "bus_h": hv},
                        generators={"g": g})
     Q.repair_bus_roles_and_demand(state)
-    assert mb.role == "mixed"
-    # demand falls back onto the mixed bus → df becomes 1.0
-    assert mb.demand_fraction == pytest.approx(1.0)
+    assert (hv.role, hv.demand_fraction) == ("load", 1.0)
+    assert (mb.role, mb.demand_fraction) == ("connection", 0.0)
 
 
 def test_repair_bus_roles_clears_non_load_demand():

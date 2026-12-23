@@ -2071,17 +2071,15 @@ class GridMappingDemandStep(QWidget):
         """Scope the whole step to one node (launched from its attributes panel).
 
         Derives a study region from the node's own electrical infrastructure:
-        the bounding box of its load/mixed buses (padded), or — when the node
+        the bounding box of its delivery buses (padded), or — when the node
         has no buses yet — a box around its centroid. Hides the bus-distribution
         section when the node has fewer than two demand-carrying buses.
         """
         self._target_node = node_index
         node = model.get_node(node_index)
-        buses = [
-            b for b in model.state.buses.values()
-            if b.parent_node == node_index and b.role in ("load", "mixed")
-            and (b.latitude or b.longitude)
-        ] if node is not None else []
+        split = (self._distribution_buses(model.state, node_index)
+                 if node is not None else [])
+        buses = [b for b in split if b.latitude or b.longitude]
         if buses:
             lats = [b.latitude for b in buses]
             lons = [b.longitude for b in buses]
@@ -2098,11 +2096,7 @@ class GridMappingDemandStep(QWidget):
             bounds = None
         # Adaptive infrastructure filter: distribution only makes sense with ≥2
         # demand-carrying buses to split between.
-        load_buses = [
-            b for b in model.state.buses.values()
-            if b.parent_node == node_index and b.role in ("load", "mixed")
-        ] if node is not None else []
-        self._dist_group.setVisible(len(load_buses) >= 2)
+        self._dist_group.setVisible(len(split) >= 2)
         self.set_inputs(bounds, model, self._all_states)
 
     def set_inputs(self, bounds, model, all_states, polygon=None):
@@ -2706,8 +2700,8 @@ class GridMappingDemandStep(QWidget):
     def _detect_eligible_nodes(self):
         """Find all nodes with >= 2 busbars to split demand across.
 
-        Prefers load/mixed buses; for HV-only nodes (all ``connection`` after
-        role-repair) falls back to every busbar so distribution still works.
+        The busbars are the delivery buses of the node's substations
+        (``grid_demand.distribution_buses``).
         """
         self._targets.clear()
         self._all_eligible: list[dict] = []

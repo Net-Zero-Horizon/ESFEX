@@ -848,21 +848,6 @@ def repair_fuel_consistency(state) -> dict[str, int]:
     return counts
 
 
-def _delivery_level(buses: list, on_lines: set, supply: set, stations: set) -> list:
-    """The buses at the lowest voltage among those that carry lines or host
-    no generation and, where any does, end a transformer (see
-    :func:`delivery_buses`)."""
-    from esfex.visualization.workflows.grid_mapping_fetchers import _normalize_voltage_kv
-
-    eligible = [b for b in buses if (b.voltage_kv or 0) > 0
-                and (b.bus_id in on_lines or b.bus_id not in supply)]
-    if not eligible:
-        return []
-    eligible = [b for b in eligible if b.bus_id in stations] or eligible
-    v_min = min(_normalize_voltage_kv(b.voltage_kv) for b in eligible)
-    return [b for b in eligible if _normalize_voltage_kv(b.voltage_kv) == v_min]
-
-
 def _delivery_sets(state) -> tuple[set, set, set]:
     """The buses at a line end, those that host supply, and those that end a
     transformer."""
@@ -877,38 +862,8 @@ def _delivery_sets(state) -> tuple[set, set, set]:
     return on_lines, supply, stations
 
 
-def _ac_buses(buses: list) -> list:
-    """The AC buses, or all of them when there is none: a DC bus is a point
-    of a link and takes no demand while the node has an AC bus."""
-    from esfex.visualization.data.gui_model import is_dc
-    return [b for b in buses if not is_dc(b)] or list(buses)
-
-
-def delivery_buses(state, buses: list) -> list:
-    """The buses of one node that take its demand when its places are not
-    told apart.
-
-    Demand is delivered at the lowest voltage level of the node's
-    substations: the lowest voltage among its buses that carry lines or host
-    no generation (a generator terminal behind its step-up transformer is
-    not a delivery point) and end a transformer. A 230 kV line that only
-    crosses a node leaves a bus there, but no load is connected to it
-    (finding 23 of the Caribbean case: Puerto Rico had up to 62 % of a
-    node's demand on such a bus). A distribution line that ends in the node
-    away from its substations leaves a bus at the bottom voltage, but it
-    is one feeder, not the node's supply: Puerto Rico's Caguas had its
-    127 MW peak on a 13.2 kV bus fed by two 9 MW lines, beside its 38 kV
-    bus behind a 900 MVA 115/38 kV transformer. A node without a transformer
-    delivers at the lowest voltage of those buses. A DC bus is a point of a
-    link and takes no demand while the node has an AC bus. Returns ``buses``
-    itself when none qualifies.
-    """
-    buses = _ac_buses(buses)
-    return _delivery_level(buses, *_delivery_sets(state)) or buses
-
-
-def substation_delivery_buses(state, buses: list, sets=None) -> list:
-    """The delivery buses of each substation among *buses*, one node's.
+def delivery_buses(state, buses: list, sets=None) -> list:
+    """The buses that take the demand of one node, of its *buses*.
 
     Every substation of the network supplies the places nearest to it, at
     the lowest voltage the network keeps there: ``substation_lv`` of
@@ -917,13 +872,33 @@ def substation_delivery_buses(state, buses: list, sets=None) -> list:
     voltage; they deliver demand as those with a transformer do.
 
     A substation is the buses that transformers join, or that share a
-    position; the rule of :func:`delivery_buses` applies within each. The
-    buses of a node reduced to one bus per voltage level share its position,
-    so there it is the rule of the node. *sets* is ``_delivery_sets(state)``,
-    for a caller that asks for many nodes.
+    position. Of its buses that carry lines or host no generation (a
+    generator terminal behind its step-up transformer is not a delivery
+    point) those that end a transformer count, or all where none does, and
+    the lowest voltage among them takes the demand. The buses of a node
+    reduced to one bus per voltage level share its position, so the node is
+    one substation there: a 230 kV line that only crosses it leaves a bus
+    without load (finding 23 of the Caribbean case: Puerto Rico had up to
+    62 % of a node's demand on such a bus), and so does a distribution line
+    that ends in it, one feeder and not the node's supply (Caguas, Puerto
+    Rico, had its 127 MW peak on a 13.2 kV bus fed by two 9 MW lines, beside
+    its 38 kV bus behind a 900 MVA 115/38 kV transformer).
+
+    A DC bus is a point of a link and takes no demand while the node has an
+    AC bus. A bus whose role the user chose is obeyed: a ``connection`` bus
+    takes none, and a ``load`` or ``mixed`` one always takes a part.
+    Without a substation that qualifies, every bus left takes it. *sets* is
+    ``_delivery_sets(state)``, for a caller that asks for many nodes.
     """
-    buses = _ac_buses(buses)
-    sets = sets or _delivery_sets(state)
+    from esfex.visualization.data.gui_model import is_dc
+    from esfex.visualization.workflows.grid_mapping_fetchers import _normalize_voltage_kv
+
+    def chosen(b) -> bool:
+        return bool(getattr(b, "role_user_set", False))
+
+    buses = [b for b in buses if not (chosen(b) and b.role == "connection")]
+    buses = [b for b in buses if not is_dc(b)] or buses
+    on_lines, supply, stations = sets or _delivery_sets(state)
     root = {b.bus_id: b.bus_id for b in buses}
 
     def find(x):
@@ -942,14 +917,23 @@ def substation_delivery_buses(state, buses: list, sets=None) -> list:
     sites: dict[str, list] = {}
     for b in buses:
         sites.setdefault(find(b.bus_id), []).append(b)
-    return [b for site in sites.values()
-            for b in _delivery_level(site, *sets)] or buses
+
+    out: list = []
+    for site in sites.values():
+        out += [b for b in site if chosen(b)]
+        eligible = [b for b in site if (b.voltage_kv or 0) > 0
+                    and (b.bus_id in on_lines or b.bus_id not in supply)]
+        eligible = [b for b in eligible if b.bus_id in stations] or eligible
+        if eligible:
+            v_min = min(_normalize_voltage_kv(b.voltage_kv) for b in eligible)
+            out += [b for b in eligible if not chosen(b)
+                    and _normalize_voltage_kv(b.voltage_kv) == v_min]
+    return out or buses
 
 
 def node_delivery_points(state) -> dict[int, list[tuple[float, float]]]:
     """Per node index, where its network delivers demand: the positions of
-    the delivery buses of its substations
-    (:func:`substation_delivery_buses`), one per site."""
+    its delivery buses (:func:`delivery_buses`), one per site."""
     by_node: dict[int, list] = {}
     for b in (getattr(state, "buses", None) or {}).values():
         by_node.setdefault(b.parent_node, []).append(b)
@@ -957,7 +941,7 @@ def node_delivery_points(state) -> dict[int, list[tuple[float, float]]]:
     out: dict[int, list[tuple[float, float]]] = {}
     for ni, buses in by_node.items():
         out[ni] = sorted({(float(b.latitude), float(b.longitude))
-                          for b in substation_delivery_buses(state, buses, sets)
+                          for b in delivery_buses(state, buses, sets)
                           if b.latitude or b.longitude})
     return out
 
@@ -985,42 +969,30 @@ def demand_anchors(state) -> list[tuple[float, float, int]]:
 
 
 def repair_bus_roles_and_demand(state) -> dict[str, int]:
-    """Assign bus roles + demand_fraction based on physical topology.
+    """Give every node one distribution of its demand among its buses, and
+    every bus the role that says what it does there.
 
-    Rationale: with the legacy default ``role="load", demand_fraction=1.0``
-    on every bus, the operational LP fragments node demand equally across
-    *all* buses in the node — including HV transmission junctions that
-    physically have no consumers attached. The bus-balance constraints
-    then force phantom demand at those junctions, requiring transit
-    through internal lines that often have no capacity for it. The model
-    becomes spuriously infeasible.
+    A node whose ``demand_fraction`` already sum to 1 keeps them: they come
+    from the demand step, the Grid Builder or the user. Otherwise its
+    demand goes to its delivery buses (:func:`delivery_buses`, the buses the
+    demand step splits it among), with the fractions they have if those sum
+    to 1, or else in equal parts: without a forecast nothing says which
+    substation serves more people. Every other bus takes none.
 
-    Physical heuristic (PowerFactory / ETAP convention):
+    The role follows (``BusConfig``): ``load`` for a bus that takes demand,
+    ``mixed`` for one that takes demand and hosts a generator, a battery or
+    an electrolyzer, ``connection`` for a bus without demand, be it a
+    junction, a transmission yard or a plant's bus (finding 28 of the
+    Caribbean case: Jamaica's 138 kV buses of Old Harbour and Parnassus,
+    set to ``connection`` with their plants on them, were saved as
+    ``mixed``).
 
-    * **mixed** — bus with supply-side equipment (generator, battery,
-      electrolyzer) that also takes demand: a node without a ``load`` bus
-      puts its demand there.
-    * **load** — bus is a feeder terminal: low-voltage (< ``HV_THRESHOLD``)
-      OR is the *to_bus* of a step-down transformer. Hosts demand only.
-    * **connection** — junction that takes no demand: a transmission bus
-      without equipment, or a bus whose generator or battery is its only
-      use (``BusConfig``: a connection bus connects generators, batteries,
-      transformers or lines; a mixed bus has generation and demand).
-
-    After role assignment the function redistributes ``demand_fraction``
-    across each node's ``load`` + ``mixed`` buses, weighted by the
-    rated_power_mva of any step-down transformer ending at that bus
-    (its rough downstream capacity) or equally if no such transformer
-    is found.
-
-    Buses whose role the user picked in the bus form
-    (``role_user_set``) keep that role: they are never re-classified or
-    promoted, a user ``connection`` bus never receives demand, and a user
-    ``mixed`` bus counts as a demand carrier like a ``load`` bus.
+    A role the user picked in the bus form (``role_user_set``) stays, and a
+    ``connection`` bus of theirs never takes demand.
 
     Returns counts of buses whose role / demand changed.
     """
-    HV_THRESHOLD_KV = 100.0  # Above this, presume transmission-only by default
+    from collections import defaultdict
 
     counts = {
         "buses_role_changed": 0,
@@ -1030,222 +1002,52 @@ def repair_bus_roles_and_demand(state) -> dict[str, int]:
     }
     if not state.buses:
         return counts
-    roles_before = {bid: b.role for bid, b in state.buses.items()}
 
     def _fixed(b) -> bool:
         return bool(getattr(b, "role_user_set", False))
 
-    # Index supply-equipment buses
-    supply_buses: set[str] = set()
-    for gen in state.generators.values():
-        if gen.bus:
-            supply_buses.add(gen.bus)
-    for bat in state.batteries.values():
-        if bat.bus:
-            supply_buses.add(bat.bus)
-    for el in state.electrolyzers.values():
-        if el.bus:
-            supply_buses.add(el.bus)
-    for fe in state.fuel_entry_points:
-        # FE is anchored at a node, but if any storage/route lands at a
-        # specific bus we'd index it; for now node-level entry points
-        # don't pin a bus.
-        pass
-
-    # Index transformer endpoints. The `to_bus` end is the downstream
-    # (LV) side and is where feeders / loads typically hang.
-    transformer_to_bus_capacity: dict[str, float] = {}
-    transformer_from_bus: set[str] = set()
-    for tr in state.transformers:
-        if tr.from_bus:
-            transformer_from_bus.add(tr.from_bus)
-        if tr.to_bus:
-            cap = float(getattr(tr, "rated_power_mva", 0) or 0)
-            transformer_to_bus_capacity[tr.to_bus] = (
-                transformer_to_bus_capacity.get(tr.to_bus, 0) + cap
-            )
-
-    # Index buses that are endpoints of real transmission lines
-    transmission_endpoints: set[str] = set()
-    for ln in state.transmission_lines:
-        if ln.from_bus:
-            transmission_endpoints.add(ln.from_bus)
-        if ln.to_bus:
-            transmission_endpoints.add(ln.to_bus)
-
-    # Buses per node — a node with a single bus MUST host its demand on that
-    # bus (it is the node's only possible demand sink), so it can never be a
-    # pure HV "connection". This is exactly the case after the L2+
-    # equivalent-network reduction (one node bus carrying all gen+demand):
-    # without this guard those HV node buses are demoted to "connection" and
-    # the node's demand is silently dropped.
-    from collections import Counter as _Counter
-    _buses_per_node = _Counter(b.parent_node for b in state.buses.values())
-
-    # ── Phase 1: assign role per bus ──
-    new_roles: dict[str, str] = {}
-    for bid, bus in state.buses.items():
-        if _fixed(bus):
-            new_roles[bid] = bus.role
-            continue
-        v = float(bus.voltage_kv or 0)
-        has_supply = bid in supply_buses
-        is_xfm_to = bid in transformer_to_bus_capacity
-        is_xfm_from = bid in transformer_from_bus
-
-        if has_supply:
-            # Bus hosts generation / storage: a demand carrier only when the
-            # node has no load bus (Phase 3); without demand it ends as a
-            # connection bus (Phase 4).
-            role = "mixed"
-        elif _buses_per_node.get(bus.parent_node, 0) <= 1:
-            # Sole bus of its node — the only demand sink, so it must carry
-            # load regardless of voltage or transformer topology.
-            role = "load"
-        elif is_xfm_to and v <= HV_THRESHOLD_KV:
-            # Down-stream side of a step-down transformer, LV side.
-            # Feeders attach here → load.
-            role = "load"
-        elif v < HV_THRESHOLD_KV and not is_xfm_from:
-            # Low-voltage, not a primary side → likely distribution feeder.
-            role = "load"
-        else:
-            # HV junction or pure transit node.
-            role = "connection"
-
-        new_roles[bid] = role
-
-    # ── Phase 2: apply role changes (preserve existing demand_fraction) ──
-    # IMPORTANT: do NOT reset demand_fraction here.  A non-trivial
-    # existing distribution (e.g. ``bus_14=0.7, bus_17=0.2, bus_18=0.1``)
-    # encodes Grid Builder / GIS knowledge about feeder sizes that
-    # equal-split would destroy.  Phase 3 only touches nodes whose
-    # current demand_fraction sum does not reconcile to 1.0.
-    for bid, bus in state.buses.items():
-        bus.role = new_roles[bid]
-        # A user "connection" bus carries no demand (schema invariant).
-        if _fixed(bus) and bus.role == "connection" and bus.demand_fraction != 0.0:
-            bus.demand_fraction = 0.0
-            counts["buses_demand_changed"] += 1
-
-    # ── Phase 3: validate / repair demand_fraction per node ──
-    from collections import defaultdict
-    buses_by_node: dict[int, list] = defaultdict(list)
-    for bid, bus in state.buses.items():
-        buses_by_node[bus.parent_node].append(bus)
+    sets = _delivery_sets(state)
+    supply = sets[1]
+    by_node: dict[int, list] = defaultdict(list)
+    for b in state.buses.values():
+        by_node[b.parent_node].append(b)
 
     SUM_TOL = 0.01  # accept node distributions summing to 1 ± 1 %
 
-    for node_idx, bs in buses_by_node.items():
-        # If a valid demand distribution already exists (sum of ALL buses ≈
-        # 1.0), it came from the demand-distribution step or the Grid Builder
-        # and must be preserved verbatim. Redistributing it here is actively
-        # harmful when every bus shares parent_node 0 (Grid Builder networks):
-        # the per-node split is then GLOBAL, so it drains demand out of
-        # electrically-isolated micro-grids (a wind/hydro island with its own
-        # local load) onto the main grid, turning that island into a
-        # gen-with-no-demand "surplus" component on every save/load. Only
-        # ensure demand-bearing buses keep a demand-eligible role so the solver
-        # and the topology audit still count them.
-        total_df = sum(b.demand_fraction for b in bs)
-        if total_df > 0 and abs(total_df - 1.0) <= SUM_TOL:
-            for b in bs:
-                if (b.demand_fraction > 0 and b.role not in ("load", "mixed")
-                        and not _fixed(b)):
-                    b.role = "mixed" if b.bus_id in supply_buses else "load"
-            continue
-
-        # Demand only goes to true load buses (feeders / distribution
-        # terminals). "mixed" buses host equipment too but their primary
-        # role in the planning model is supply, so we exclude them from
-        # the demand split — otherwise an HV bus where Termoeléctrica
-        # connects would soak up most of the node's residential load
-        # despite physically being a generation point.
-        # A "mixed" role the user chose is a deliberate demand carrier.
-        loads = [b for b in bs
-                 if b.role == "load" or (b.role == "mixed" and _fixed(b))]
-        if not loads:
-            # No load bus → fall back to "mixed" buses.
-            loads = [b for b in bs if b.role == "mixed"]
-        if not loads:
-            # Still nothing — promote the first reasonable bus to load
-            # (never one whose role the user fixed).
-            free = [b for b in bs if not _fixed(b)]
-            fallback = next((b for b in free if b.voltage_kv > 0), None)
-            if fallback is None and free:
-                fallback = free[0]
-            if fallback is None:
+    for node_idx, bs in by_node.items():
+        before = [b.demand_fraction for b in bs]
+        for b in bs:
+            if _fixed(b) and b.role == "connection":
+                b.demand_fraction = 0.0
+        # A network built on one node shares its demand over the whole
+        # system, so a distribution that already sums to 1 also keeps the
+        # local load of an electrically isolated grid where it is
+        total = sum(b.demand_fraction for b in bs)
+        if not (total > 0 and abs(total - 1.0) <= SUM_TOL):
+            deliver = delivery_buses(state, bs, sets)
+            if not deliver:
                 counts["nodes_without_demand_bus"] += 1
                 logger.warning(
                     "Node %s: every bus has a user-set 'connection' role, so "
                     "its demand has no bus to go to. Set one bus to 'load' "
                     "or 'mixed'.", node_idx,
                 )
-                continue
-            if fallback is not None:
-                # Clear stale fractions on other buses of the node.
-                for b in bs:
-                    if b is not fallback and b.demand_fraction != 0.0:
-                        b.demand_fraction = 0.0
-                        counts["buses_demand_changed"] += 1
-                fallback.role = "load"
-                if abs(fallback.demand_fraction - 1.0) > 1e-9:
-                    fallback.demand_fraction = 1.0
-                    counts["buses_demand_changed"] += 1
+            own = sum(b.demand_fraction for b in deliver)
+            keep = own > 0 and abs(own - 1.0) <= SUM_TOL
+            ids = {b.bus_id for b in deliver}
+            for b in bs:
+                if b.bus_id not in ids:
+                    b.demand_fraction = 0.0
+                elif not keep:
+                    b.demand_fraction = 1.0 / len(deliver)
+            if deliver and not keep:
                 counts["nodes_redistributed"] += 1
-            continue
-
-        # If the existing distribution is plausible (sum ≈ 1.0 and all
-        # demand falls on load buses), preserve it — the source carries
-        # information about feeder weights that equal-split would erase.
-        sum_load_df = sum(b.demand_fraction for b in loads)
-        # Stale demand on buses outside the chosen demand-carrier set:
-        # cleared here so the load split is the only contribution to the
-        # node KCL. Using `loads` as the source of truth covers both
-        # branches above — when `loads` is the fallback list of `mixed`
-        # buses, those `mixed` are inside `loads` and survive; when true
-        # `load` buses exist, any `mixed` with residual df from the
-        # importer is treated as stale (mixed buses host generation, not
-        # demand — see rationale above).
-        loads_ids = {b.bus_id for b in loads}
-        non_load_with_df = [b for b in bs
-                            if b.bus_id not in loads_ids
-                            and b.demand_fraction > 0.0]
-        for b in non_load_with_df:
-            b.demand_fraction = 0.0
-            counts["buses_demand_changed"] += 1
-
-        if abs(sum_load_df - 1.0) <= SUM_TOL and sum_load_df > 0:
-            # Distribution already valid — leave it intact.
-            continue
-
-        # Otherwise, repair: equal split as a last-resort prior when
-        # the Grid Builder hasn't supplied feeder weights.  Real
-        # consumer-population weights would require population/GIS
-        # data unavailable at planning resolution. Only the node's
-        # delivery level takes it (delivery_buses).
-        deliver = {b.bus_id for b in delivery_buses(state, loads)}
-        for b in loads:
-            if b.bus_id not in deliver and b.demand_fraction != 0.0:
-                b.demand_fraction = 0.0
-                counts["buses_demand_changed"] += 1
-        loads = [b for b in loads if b.bus_id in deliver]
-        equal_share = 1.0 / len(loads)
-        for b in loads:
-            if abs(b.demand_fraction - equal_share) > 1e-9:
-                b.demand_fraction = equal_share
-                counts["buses_demand_changed"] += 1
-        counts["nodes_redistributed"] += 1
-
-    # ── Phase 4: a supply bus that takes no demand is a connection bus ──
-    # (finding 28 of the Caribbean case: Jamaica's 138 kV buses of Old
-    # Harbour and Parnassus, set to "connection" with their plants on them,
-    # were saved as "mixed", which offers them to the demand distribution.)
-    for b in state.buses.values():
-        if b.role == "mixed" and not _fixed(b) and not b.demand_fraction > 0:
-            b.role = "connection"
-            b.demand_fraction = 0.0
-
-    counts["buses_role_changed"] = sum(
-        b.role != roles_before[bid] for bid, b in state.buses.items())
+        counts["buses_demand_changed"] += sum(
+            abs(b.demand_fraction - old) > 1e-9 for b, old in zip(bs, before))
+        for b in bs:
+            role = ("connection" if not b.demand_fraction > 0
+                    else "mixed" if b.bus_id in supply else "load")
+            if not _fixed(b) and b.role != role:
+                b.role = role
+                counts["buses_role_changed"] += 1
     return counts
