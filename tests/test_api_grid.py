@@ -228,6 +228,24 @@ def test_build_places_the_nodes_and_builds_the_network(project):
     assert len(s.generators) == 2 and s.transmission_lines
 
 
+def test_the_build_report_counts_a_plant_of_several_units_once(project):
+    """``rated_power`` is the plant's total, ``num_units`` how many units it
+    is made of: units merged by the simplification count with their sum."""
+    proj = G.open_project(project)
+    unit = {"feature_type": "generator", "source": "osm", "frequency_hz": 60.0,
+            "capacity_mw": 50.0, "fuel": "gas", "gen_type": "Non-renewable"}
+    G.save_features(_features() + [
+        GridFeature(name=f"Unit {i}", latitude=21.001 + i * 1e-4,
+                    longitude=-80.001, **unit) for i in range(4)],
+        proj.features_path("Island"))
+    rep = G.build(proj, "Island", min_nodes=1, max_nodes=2, availability=False,
+                  simplify_level=1)
+    gens = G.open_project(project).states["Island"].generators.values()
+    assert max(g.num_units for g in gens) > 1
+    assert rep["generation_mw"] == pytest.approx(500.0)
+    assert rep["generation_mw"] == pytest.approx(sum(g.rated_power for g in gens))
+
+
 def test_a_built_system_is_rebuilt_only_on_request(project):
     G.build(G.open_project(project), "Island", min_nodes=1, max_nodes=2,
             availability=False)
