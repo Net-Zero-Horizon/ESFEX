@@ -26,7 +26,7 @@ ESFEX builds its models with JuMP [**[20]**](../reference/bibliography.md#ref20)
 
 ### Formulation and Solver Compatibility
 
-The operational dispatch formulation is chosen per system with `power_flow_mode`. ESFEX passes the configured solver to the model unchanged; it does not switch solvers for you, so an incompatible choice makes the operational solve fail. The Studio greys out incompatible solvers once a formulation is selected. One solve of the year is linear in every mode: the [mid-term schedule of the reservoirs](../formulation/reservoir-hydro.md#hyd-7-mid-term-schedule-rolling-horizon). When the configured solver is `ipopt`, `clarabel` or `scs`, HiGHS solves it, without the keys of `options`.
+The operational dispatch formulation is chosen per system with `power_flow_mode`. ESFEX passes the configured solver to the dispatch unchanged; it does not switch solvers for you, so an incompatible choice makes the operational solve fail. The Studio greys out incompatible solvers once a formulation is selected. Two solves are linear in every mode: the master problem and the [mid-term schedule of the reservoirs](../formulation/reservoir-hydro.md#hyd-7-mid-term-schedule-rolling-horizon). When the configured solver is `ipopt`, `clarabel` or `scs`, HiGHS solves both, with the same `threads`, `time_limit` and `verbose` and without the keys of `options`; the master takes those of `master_problem.solver_options`, which are then HiGHS's.
 
 | `power_flow_mode` | Problem class | Compatible solvers |
 |-------------------|---------------|--------------------|
@@ -35,7 +35,7 @@ The operational dispatch formulation is chosen per system with `power_flow_mode`
 | `acopf_sdp` | Semidefinite relaxation | `scs`, `clarabel` |
 | `acopf_polar`, `acopf_rect` | Exact nonlinear AC-OPF | `ipopt` |
 
-The master problem (capacity expansion) is always an LP and uses the same `solver` settings.
+The master problem (capacity expansion) is always an LP and uses the same `solver` settings when the solver takes an LP formulation (first row of the table), and HiGHS otherwise.
 
 
 ---

@@ -28,6 +28,7 @@ from esfex.bridge.adapters import (  # noqa: E402
     HIGHS_MASTER_FALLBACK, HIGHS_MASTER_METHOD, MasterProblemAdapter,
     master_default_method, master_method_fallback, master_solver_options,
 )
+from esfex.bridge.julia_setup import get_julia  # noqa: E402
 from esfex.config.schema import (  # noqa: E402
     ESFEXConfig, MasterProblemConfig, MetaNetworkConfig, SolverConfig, SystemConfig,
 )
@@ -129,6 +130,20 @@ def test_benders_and_other_solvers_keep_their_own_method():
         assert master_solver_options(_config({}, {}, solver)) == {}
 
 
+@pytest.mark.parametrize("solver", ["ipopt", "clarabel", "scs"])
+def test_highs_solves_the_master_of_a_run_with_an_ac_solver(solver):
+    """The master is a linear program whatever the dispatch is. It went to
+    Ipopt, with Ipopt's options."""
+    cfg = _config({"mu_strategy": "adaptive"}, {"random_seed": 7}, solver)
+    assert master_solver_options(cfg) == {**IPM, "random_seed": 7}
+    assert master_method_fallback(cfg) == {"solver": "simplex"}
+    master = MasterProblemAdapter(config=cfg, years=[2025], base_year=2025,
+                                  demand=np.full((24, 1), 30.0))
+    assert master._solver.name == "highs"
+    assert master._solver.threads == cfg.solver.threads
+    assert cfg.solver.name == solver            # the dispatch keeps it
+
+
 def test_the_simplex_follows_the_method_the_configuration_did_not_ask_for():
     assert HIGHS_MASTER_FALLBACK == {"solver": "simplex"}
     assert master_method_fallback(_config({}, {}, "highs")) == {"solver": "simplex"}
@@ -196,6 +211,17 @@ def test_studio_round_trips_the_master_solver_options():
     global_settings_to_config_dict(g, d)
     assert d["master_problem"]["solver_options"] == {"Method": 2, "Crossover": 0}
     assert "options" not in d["solver"]
+
+
+@pytest.mark.julia
+def test_the_master_of_a_run_with_ipopt_is_solved_by_highs():
+    master = MasterProblemAdapter(
+        config=_config({"mu_strategy": "adaptive"}, {}, "ipopt"), years=[2025],
+        base_year=2025, demand=np.full((24, 1), 30.0))
+    master.build_model()
+    assert master.solve() == 1
+    solver_name = get_julia().seval("ESFEX.JuMP.solver_name")
+    assert str(solver_name(master._jl_model)) == "HiGHS"
 
 
 @pytest.mark.julia

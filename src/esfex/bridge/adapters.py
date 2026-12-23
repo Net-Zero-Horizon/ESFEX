@@ -24,6 +24,7 @@ from esfex.config.schema import (
     TemporalConfig,
     fuel_price_factor,
 )
+from esfex.config.solver import linear_solver
 
 if TYPE_CHECKING:
     from esfex.topology import ReductionMap, ResultExpander
@@ -329,6 +330,15 @@ def _option_attrs(solver_name: str) -> dict[str, str]:
     return attr_of
 
 
+def _master_solver(esfex_config: Any) -> Any:
+    """The configured solver as the master takes it. The master is a linear
+    program whatever ``power_flow_mode`` the dispatch has: with a solver only
+    an AC formulation takes (Ipopt, Clarabel, SCS), HiGHS solves it
+    (:func:`~esfex.config.solver.linear_solver`)."""
+    solver = getattr(esfex_config, "solver", None)
+    return linear_solver(solver) if isinstance(solver, SolverConfig) else solver
+
+
 def master_default_method(esfex_config: Any) -> dict:
     """:data:`HIGHS_MASTER_METHOD` when it applies, else ``{}``: the solver is
     HiGHS, the master is monolithic (Benders keeps the solver's own choice
@@ -336,7 +346,7 @@ def master_default_method(esfex_config: Any) -> dict:
     ``master_problem.solver_options`` sets an LP method (``solver``, or the
     Studio's ``solver_method``; HiGHS's ``choose`` sets none). A configuration
     with no solver section is HiGHS."""
-    solver = getattr(esfex_config, "solver", None)
+    solver = _master_solver(esfex_config)
     if str(getattr(solver, "name", "highs")).lower() != "highs":
         return {}
     mp = getattr(esfex_config, "master_problem", None)
@@ -371,7 +381,7 @@ def master_solver_options(esfex_config: Any) -> dict:
     gives way to the master's, and one in ``master_problem.solver_options``
     stands. A ``hipo_system`` written in either stands.
     """
-    solver = getattr(esfex_config, "solver", None)
+    solver = _master_solver(esfex_config)
     mp = getattr(esfex_config, "master_problem", None)
     attr_of = _option_attrs(str(getattr(solver, "name", "highs")).lower())
 
@@ -3245,7 +3255,7 @@ class MasterProblemAdapter:
         self._master_converters: Dict[str, List[int]] = {}
 
         # Get solver config
-        self._solver = self.esfex_config.solver if self.esfex_config else SolverConfig()
+        self._solver = _master_solver(self.esfex_config) or SolverConfig()
         self._solver_options = master_solver_options(self.esfex_config)
 
         logger.debug(f"MasterProblemAdapter initialized: {len(years)} years, base_year={base_year}")
