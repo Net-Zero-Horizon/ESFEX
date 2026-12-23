@@ -268,13 +268,15 @@ def density_model_missing(result) -> Optional[tuple[str, str]]:
 
 def distribution_buses(state, node_index, sets=None):
     """The buses one node's demand is split among: the delivery bus of each
-    of its substations (``delivery_buses``, whose *sets* this is). The role
+    of its substations (``delivery_buses``, whose *sets* this is), those of
+    a fragment without a plant left out while the node has another. The role
     a bus has is no guide, since it follows from the demand put on it; only
     one the user picked in the bus form counts."""
     from esfex.visualization.workflows.grid_mapping_quality import delivery_buses
 
     return delivery_buses(
-        state, [b for b in state.buses.values() if b.parent_node == node_index], sets)
+        state, [b for b in state.buses.values() if b.parent_node == node_index], sets,
+        served=True)
 
 
 def spatial_assignments(state, nodes, result):

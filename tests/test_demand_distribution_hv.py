@@ -136,7 +136,11 @@ class TestDemandAtTheDeliveryLevel:
                  self._bus("g13", 13.8, 18.42)]        # generator terminal
         lines = [NS(line_id="l1", from_bus="t230", to_bus="x1"),
                  NS(line_id="l2", from_bus="d38a", to_bus="d38b")]
-        gens = {"g": NS(bus="g13")}
+        gens = {"g": NS(bus="g13"), "far": NS(bus="x1")}
+        buses.append(NS(bus_id="x1", name="x1", parent_node=1, role="connection",
+                        latitude=19.0, longitude=-66.0, voltage_kv=230.0,
+                        demand_fraction=0.0))
+        lines.append(NS(line_id="l3", from_bus="t230", to_bus="d38a"))
         return NS(buses={b.bus_id: b for b in buses}, transformers=[],
                   transmission_lines=lines, generators=gens, batteries={})
 
