@@ -3767,7 +3767,6 @@
     "progress_geofabrik_cached": "A usar o extrato em cache '{region}'.",
     "progress_geofabrik_downloading": "A transferir o extrato Geofabrik '{region}'...",
     "progress_geofabrik_download_bytes": "A transferir '{region}': {done}/{total} GB",
-    "progress_geofabrik_scanning": "A percorrer o extrato ({millions} M elementos, {kept} mantidos)...",
     "report_timing_line": "{label}: {seconds} s",
     "cluster_fetching_buildings_from": "A descarregar edifícios de {source}…",
     "cluster_naming_nodes": "A nomear nós a partir do OpenStreetMap…",

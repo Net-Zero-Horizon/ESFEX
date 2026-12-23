@@ -132,6 +132,49 @@ class TestGeofabrikStreaming:
         ids = {ft.osm_id for ft in f._stream_pbf(pbf, dom)}
         assert ids == {"way/10"}
 
+    def test_only_objects_with_a_tag_it_reads_reach_python(self, tmp_path):
+        """The tag filter runs in C++: it passes every object that becomes a
+        feature, fuel sites and roads included, and none without such a tag."""
+        import osmium
+        from osmium.osm import mutable
+
+        read = [
+            {"power": "substation"}, {"power": "generator"}, {"power": "plant"},
+            {"power": "transformer", "voltage": "110000"}, {"power": "converter"},
+            {"power": "storage"}, {"industrial": "refinery"},
+            {"industrial": "fuel_depot"}, {"industrial": "petroleum_terminal"},
+            {"industrial": "oil"}, {"industrial": "tank_farm"},
+            {"man_made": "oil_terminal"},
+            {"man_made": "storage_tank", "content": "oil"},
+            {"landuse": "port", "cargo": "fuel"}, {"harbour": "yes", "cargo": "lng"},
+        ]
+        rest = [{}, {"power": "tower"}, {"building": "yes"},
+                {"industrial": "factory"}, {"highway": "crossing"}]
+        pbf = tmp_path / "tags.osm.pbf"
+        w = osmium.SimpleWriter(str(pbf))
+        for i, tags in enumerate(read + rest, start=1):
+            w.add_node(mutable.Node(id=i, location=(139.5, 35.5), tags=tags))
+        ways = [{"power": "line"}, {"power": "cable"}, {"highway": "motorway"},
+                {"highway": "trunk"}, {"highway": "primary"},
+                {"highway": "secondary"}, {"highway": "residential"}]
+        for i, tags in enumerate(ways, start=1):
+            w.add_way(mutable.Way(id=i, nodes=[1, 2], tags=tags))
+        w.close()
+
+        def run(types):
+            f = _silence(GeofabrikGridFetcher((35.0, 139.0, 36.0, 140.0),
+                                              element_types=types))
+            seen = []
+            relevant = f._pbf_relevant
+            f._pbf_relevant = lambda t: seen.append(1) or relevant(t)
+            return {ft.osm_id for ft in f._stream_pbf(pbf, None)}, len(seen)
+
+        ids, reached = run(_ALL)
+        assert ids == ({f"node/{i}" for i in range(1, len(read) + 1)}
+                       | {f"way/{i}" for i in range(1, 7)})
+        assert reached == len(ids)
+        assert run({"line"}) == ({"way/1", "way/2"}, 2)
+
     def test_relevance_filter_respects_element_types(self):
         # A fetcher that only wants substations must ignore generators/roads.
         f = GeofabrikGridFetcher((34.0, 138.0, 37.0, 141.5),

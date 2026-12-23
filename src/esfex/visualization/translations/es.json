@@ -3767,7 +3767,6 @@
     "progress_geofabrik_cached": "Usando el extracto en caché '{region}'.",
     "progress_geofabrik_downloading": "Descargando el extracto de Geofabrik '{region}'...",
     "progress_geofabrik_download_bytes": "Descargando '{region}': {done}/{total} GB",
-    "progress_geofabrik_scanning": "Recorriendo el extracto ({millions} M de elementos, {kept} conservados)...",
     "report_timing_line": "{label}: {seconds} s",
     "cluster_fetching_buildings_from": "Descargando edificios de {source}…",
     "cluster_naming_nodes": "Nombrando nodos a partir de OpenStreetMap…",

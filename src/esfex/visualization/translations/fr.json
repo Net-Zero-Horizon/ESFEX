@@ -3767,7 +3767,6 @@
     "progress_geofabrik_cached": "Utilisation de l'extrait en cache « {region} ».",
     "progress_geofabrik_downloading": "Téléchargement de l'extrait Geofabrik « {region} »...",
     "progress_geofabrik_download_bytes": "Téléchargement de « {region} » : {done}/{total} Go",
-    "progress_geofabrik_scanning": "Parcours de l'extrait ({millions} M d'éléments, {kept} conservés)...",
     "report_timing_line": "{label} : {seconds} s",
     "cluster_fetching_buildings_from": "Téléchargement des bâtiments depuis {source}…",
     "cluster_naming_nodes": "Nommage des nœuds à partir d'OpenStreetMap…",
