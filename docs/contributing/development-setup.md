@@ -418,7 +418,7 @@ ESFEX's own variables:
 | `ESFEX_BENDERS_DEBUG_LP` | `1` = Benders writes the master and subproblem LPs that fail to `<output>/logs/` | unset |
 | `ESFEX_MASTER_DEBUG_LP` | `1` = the perfect-foresight master LP is written to `<output>/logs/master_problem_debug.lp` before it is solved | unset |
 | `ESFEX_OPS_ONLY_YEARS` | Debug: run operational dispatch only for these years (comma- or space-separated); same as `Orchestrator.run(dispatch_years=...)`, which takes precedence | unset |
-| `ESFEX_DATA_ROOT` | Dataset root (`esfex.paths`): demand-model training data and the caches the Studio writes (Geofabrik extracts, OSM tiles, CMIP6 subsets, the forecast's population and GDP rasters); `~` is expanded. A model in its `data/models` folder replaces the one shipped in `esfex/assets/models` | `~/.esfex/data` |
+| `ESFEX_DATA_ROOT` | Dataset root (`esfex.paths`): demand-model training data and the caches the Studio writes (Geofabrik extracts, OSM tiles, the GEM plant database, CMIP6 subsets, the forecast's population and GDP rasters); `~` is expanded. A model in its `data/models` folder replaces the one shipped in `esfex/assets/models` | `~/.esfex/data` |
 | `ESFEX_ASSETS_URL` | Base URL of the demand-forecast rasters (`esfex.data_assets`); the test suite points it at a missing local folder so tests never download | ESFEX `data-v1` release |
 | `ESFEX_XGB_DEVICE` | XGBoost device for demand models: `auto`, `cpu`, `cuda` | `auto` |
 | `ESFEX_CMIP6_MODEL` | CMIP6 model used for climate projections | `MPI-ESM1-2-HR` |

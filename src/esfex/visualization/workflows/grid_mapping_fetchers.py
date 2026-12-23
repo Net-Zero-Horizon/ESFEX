@@ -2749,8 +2749,8 @@ class GEMGridFetcher(QThread):
     """Fetch power plants from the GEM Global Integrated Power database.
 
     Downloads the Feb 2025 Excel file from GitHub (open-energy-transition/
-    gem_per_country) and filters by bounding box.  More recent than WRI
-    (2021) with similar global coverage.
+    gem_per_country), keeps it on disk and filters by bounding box.  More
+    recent than WRI (2021) with similar global coverage.
     """
 
     progress = Signal(int, str)
@@ -2788,8 +2788,26 @@ class GEMGridFetcher(QThread):
             logger.exception("GEMGridFetcher error")
             self.error.emit(str(exc))
 
-    def _fetch(self) -> list[GridFeature]:
+    def _load_table(self):
+        """The database as a data frame, ``None`` if cancelled.
+
+        The workbook takes about a minute to read, so its sheet is kept as a
+        CSV under ``GEM_DIR`` and used for 30 days, as an OSM extract is. The
+        file is named after the workbook: another release is another file.
+        """
+        import os
+        import time
+        from pathlib import PurePosixPath
+
         import pandas as pd
+
+        from esfex.paths import GEM_DIR
+
+        dest = GEM_DIR / f"{PurePosixPath(self._XLSX_URL).stem}.csv"
+        if dest.exists() and (time.time() - dest.stat().st_mtime) < 30 * 86400:
+            logger.info("Using cached GEM database: %s", dest)
+            return pd.read_csv(dest, low_memory=False,
+                               float_precision="round_trip")
 
         self.progress.emit(10, tr("grid_builder.progress_gem_download"))
         resp = _http_get_with_retry(
@@ -2806,8 +2824,17 @@ class GEMGridFetcher(QThread):
             engine="openpyxl",
             sheet_name=self._SHEET_NAME,
         )
+        GEM_DIR.mkdir(parents=True, exist_ok=True)
+        tmp = dest.with_suffix(".part")
+        df.to_csv(tmp, index=False)
+        os.replace(tmp, dest)
+        return df
 
-        if self._cancelled:
+    def _fetch(self) -> list[GridFeature]:
+        import pandas as pd
+
+        df = self._load_table()
+        if df is None or self._cancelled:
             return []
 
         # Status is filtered per row below (operating + blank kept, the
