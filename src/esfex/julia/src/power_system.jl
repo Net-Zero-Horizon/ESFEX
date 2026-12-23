@@ -3963,6 +3963,7 @@ function _copy_with_optimizer(model, input::PowerSystemInput, what::String)
     set_optimizer(new_model, optimizer;
                   add_bridges = needs_bridges(input.solver_name, input.power_flow_mode))
     set_optimize_hook(new_model, optimize_synced!)
+    copy_thermal_limits!(new_model, model, reference_map)
     return new_model, reference_map
 end
 

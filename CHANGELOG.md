@@ -11,6 +11,17 @@ Per-release notes are also published on the
 
 ### Performance
 
+- **The exact AC-OPF starts from the DC dispatch.** Ipopt takes 0 for
+  every variable without a start value, so a tank or reservoir that opens
+  the window with stock left that much error in its first balance, and
+  most of the iterations went into closing it. Before a Polar or
+  Rectangular solve, HiGHS now solves the same window with lossless DC
+  flows, and Ipopt starts from that dispatch, with the DC angles; rows with
+  one variable go to Ipopt as bounds. The constraints and the objective are
+  the same. In a year of a Cuba case the first 48 h window went from
+  1,474 s to 93 s and the mid-term reservoir schedule from 5,758 s to
+  698 s.
+
 - **The Grid Builder ties a substation's voltage levels without measuring
   every pair of a node's buses.** The step that adds the transformer
   between co-located voltage levels measured the distance between every
@@ -41,6 +52,20 @@ Per-release notes are also published on the
 
 ### Fixed
 
+- **SOC and QC windows no longer end in `NUMERICAL_ERROR` over idle line
+  limits.** The relaxations carried two second-order cones per branch
+  and hour, and Gurobi's barrier stopped after a few iterations in some
+  windows. The model is now solved without the cones, those of the
+  branches and hours that pass their MVA limit are added, and it is
+  solved again until none does, as PowerModels does; the result is the
+  optimum with every limit. In a year of a Cuba case in 48 h windows
+  (209), 81 windows failed with SOC; now all of them solve, with SOC and
+  with QC.
+- **A branch on a scheduled outage is open in the AC-OPF.** Its limit went
+  to 0 MVA but it stayed in the network: a line with charging had no
+  feasible flow, so the window had no solution, and one without it tied the
+  voltages of its ends. It now carries nothing and ties nothing, as in the
+  DC flow.
 - **HiGHS's feasibility tolerances reach every LP method.**
   `primal_feasibility_tolerance` and `dual_feasibility_tolerance` were
   listed as simplex options, so ESFEX dropped them, with a warning, unless

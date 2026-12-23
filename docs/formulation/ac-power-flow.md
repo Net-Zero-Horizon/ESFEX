@@ -342,12 +342,14 @@ P_{to,l,t}^2 + Q_{to,l,t}^2 \leq \left(\frac{S^{max}_l}{S_{base}}\right)^2 \quad
 
 where \(S^{max}_l\) is the branch thermal capacity in MVA. Unlike the DC formulation which limits only active power flow (\(|f_l| \leq \bar{F}_l\)), the ACOPF limits the full apparent power magnitude. The form depends on the formulation:
 
-- **SOC, QC, SDP**: a second-order cone, \(\left(S^{max}_l/S_{base},\, P,\, Q\right) \in \mathcal{Q}\).
+- **SOC, QC, SDP**: a second-order cone, \(\left(S^{max}_l/S_{base},\, P,\, Q\right) \in \mathcal{Q}\), added only where the solution passes the limit (see below).
 - **Polar, Rectangular**: the quadratic inequality \(P^2 + Q^2 \leq (S^{max}_l/S_{base})^2\), since Ipopt does not take cone constraints on nonlinear expressions.
 
-Constraint names `sline_from_{l}_{t}` and `sline_to_{l}_{t}`. A branch with capacity \(\leq 0\) has no limit. \(S^{max}_l\) is multiplied by the scheduled-outage factor of the line or transformer. Lines the master built are part of \(S^{max}_l\) in the following years' dispatch. N-1 transmission constraints act on DC flow variables and are therefore skipped in ACOPF.
+Constraint names `sline_from_{l}_{t}` and `sline_to_{l}_{t}`. A branch with capacity \(\leq 0\) has no limit. \(S^{max}_l\) is multiplied by the scheduled-outage factor of the line or transformer. While that factor is 0 the branch is open: it carries no flow, its charging leaves the reactive balance, and the constraints that tie the voltages of its two ends (SOC-1, QC, AC-5) are not written. Lines the master built are part of \(S^{max}_l\) in the following years' dispatch. N-1 transmission constraints act on DC flow variables and are therefore skipped in ACOPF.
 
-Implemented in `add_acopf_line_limits!()`.
+**Limits on demand in the relaxations.** The model of SOC, QC and SDP is built without the cones. `optimize_thermal_limits!()` solves it, computes the flow at both ends of every branch, adds the two cones of each branch and step that passes its limit (by more than \(10^{-6}\) p.u. plus \(10^{-6}\) of the limit), and solves again until none does. This is the method of PowerModels' `solve_opf_branch_power_cuts!`. The result is the optimum of the model with every limit, because the limits left out hold at the solution. Few limits bind in a real network, and thousands of slack cones made Gurobi's barrier end in `NUMERICAL_ERROR` in some of the windows of a Cuba case. Only the limits in use appear in the model by name, and the solver log shows one solve per round.
+
+Implemented in `add_acopf_line_limits!()` and `optimize_thermal_limits!()`.
 
 ### AC-7: Reactive Generation Limits
 
@@ -410,9 +412,9 @@ The power balance constraints are written in MW (not per-unit):
 
 This keeps both sides of the KCL equation in comparable magnitude ranges (MW on the left, \(S_{base} \times\) small p.u. values on the right). The alternative — dividing injection by \(S_{base}\) to get p.u. — would introduce a factor of \(1/S_{base} = 0.01\) that creates 260,000:1 coefficient ratios when combined with summed admittances.
 
-### Flat Voltage Start Values
+### Start Values
 
-All formulations initialize voltage variables to the flat start (\(V = 1.0\) p.u., \(\theta = 0\)):
+All formulations are built with the voltage variables at the flat start (\(V = 1.0\) p.u., \(\theta = 0\)):
 
 | Formulation | Start Values |
 |-------------|-------------|
@@ -421,7 +423,14 @@ All formulations initialize voltage variables to the flat start (\(V = 1.0\) p.u
 | Polar | \(V = 1.0\), \(\theta = 0.0\) |
 | Rectangular | \(e = 1.0\), \(f = 0.0\) |
 
-For NLP formulations, these start values are critical for convergence. Without them, Ipopt often starts from \((0, 0)\), which violates the voltage magnitude lower bound and leads to `LOCALLY_INFEASIBLE` status.
+The conic solvers do not use them. Ipopt does, for every variable, and takes 0 where there is none, so before each solve of a Polar or Rectangular model `optimize_from_dc!()` gives it a start:
+
+1. **Rows with one variable become bounds.** Ipopt has no presolve. A row such as \(x \leq 0\) (solar output at night) beside \(x \geq 0\) leaves its interior empty; as two equal bounds it makes the variable a constant. The rows of the power balance and of N-1, whose duals or names are read later, stay rows.
+2. **The DC dispatch of the same model is solved with HiGHS**: its linear part (units, storage, fuel, user constraints and the same objective) with lossless DC flows on the same branches, limits and scheduled outages. Every variable starts at its value there, and the voltages at 1 p.u. with the DC angles.
+
+The start changes the path, not the model: the constraints and the objective are the same. Both formulations are nonconvex, so Ipopt reports a local optimum (`LOCALLY_SOLVED`) from any start. If the DC dispatch does not solve, a warning says so and Ipopt starts from the flat voltages.
+
+On a 48 h window of a Cuba case, Ipopt went from 1,219 iterations (1,794 s) to 56 (98 s) in Polar, with the same objective. The tanks open the window with up to 60,000 units in stock, and from 0 almost all the iterations went into closing that error.
 
 ### Tap Ratio Normalization
 
@@ -489,7 +498,9 @@ The ACOPF module is organized around Julia's multiple dispatch pattern:
 | `build_acopf_variables!()` | Creates formulation-specific voltage and reactive generation variables |
 | `add_acopf_voltage_constraints!()` | Adds SOC cones, QC bounds, the SDP PSD constraint, angle limits (dispatched by formulation) |
 | `add_acopf_power_balance!()` | Adds active and reactive KCL at each bus |
-| `add_acopf_line_limits!()` | Adds apparent power limits on branches |
+| `add_acopf_line_limits!()` | Adds apparent power limits on branches (Polar, Rectangular) or registers them (SOC, QC, SDP) |
+| `optimize_thermal_limits!()` | Solves a relaxation, adding the limits its solution passes |
+| `optimize_from_dc!()` | Solves an exact formulation from the DC dispatch |
 | `extract_acopf_voltages()` | Extracts voltage magnitude and angle from the solved model |
 | `extract_acopf_reactive_gen()` | Extracts reactive generation from the solved model |
 
