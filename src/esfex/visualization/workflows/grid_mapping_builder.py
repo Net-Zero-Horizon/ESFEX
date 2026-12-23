@@ -921,7 +921,7 @@ def build_grid_from_features(
     # electrically separate, fragmenting the real OSM grid by voltage level.
     try:
         vt = _connect_colocated_voltage_levels(
-            model.state, result, station_radius_km,
+            model.state, result, station_radius_km, stations=substations,
         )
         if vt:
             result.warnings.append(_tr(
@@ -2264,30 +2264,44 @@ def _create_line(
 # 138 kV substation 620 m away have no transformer between them).
 _SAME_SITE_KM = 0.3
 
+# Values of OSM's ``substation`` tag of the stations that do not transform
+# between two levels of the grid: a converter station, a switching station, a
+# railway's feeding station.
+_STATIONS_WITHOUT_TRANSFORMER = frozenset({"converter", "switching", "traction"})
+
 
 def _connect_colocated_voltage_levels(
     state: GuiSystemState, result: ParseResult, radius_km: float,
-    same_site_km: float = _SAME_SITE_KM,
+    same_site_km: float = _SAME_SITE_KM, stations=(),
 ) -> int:
     """Tie the voltage levels of one substation with an auto-transformer.
 
     Voltage-aware line endpoints (#18) can leave a substation with a separate
     bus per voltage level — correct, but electrically disconnected. Adjacent
     levels (sorted high→low) of AC buses in the same node get a transformer,
-    unless one already bridges them there, in two cases (a DC bus takes
+    unless one already bridges them there, in three cases (a DC bus takes
     none: a converter joins it to the AC side, see
     :func:`_connect_dc_terminals`):
 
     * **Same site.** The two buses lie within ``same_site_km`` of each other:
       they are one substation, and its transformer physically exists.
+    * **Same station.** The same substation of the data (``stations``, the
+      substation features) is the nearest to both, within ``radius_km``, and
+      its tag gives the higher level or one above. In a large yard the
+      lower-voltage lines end up to 1 km from the centre OSM gives for it: a
+      Korean 345 kV station tagged with that level alone kept its 154 kV
+      lines apart from it. As a line end belongs to its nearest station in
+      :func:`_reconcile_station_voltages`. A 345 kV line that ends beside a
+      station tagged 154 kV says nothing of a transformer there, nor does
+      one of :data:`_STATIONS_WITHOUT_TRANSFORMER`.
     * **Needed.** The two buses lie within ``radius_km`` (chained) and their
       levels are not connected at all through the rest of the network: without
       the transformer one of them would be an island.
 
     Two different-voltage substations farther apart than ``same_site_km``
     whose levels the network already connects elsewhere are separate sites
-    and get none: a transformer there would open a path the real grid does
-    not have.
+    (each has its own substation in the data) and get none: a transformer
+    there would open a path the real grid does not have.
     """
     if not state.buses:
         return 0
@@ -2409,11 +2423,44 @@ def _connect_colocated_voltage_levels(
             out.append((v_hi, v_lo, bh, bl, d))
         return out
 
+    def _by_station(bids):
+        """The buses of each substation of the data: those it is the nearest
+        one to, within ``radius_km``, up to the highest level of its tag."""
+        out: dict[int, list[str]] = {}
+        for bid in bids:
+            b = state.buses[bid]
+            d, k = min(((_haversine_km(b.latitude, b.longitude, st.latitude, st.longitude), k)
+                        for k, st in stations_near(b)), default=(math.inf, -1))
+            if d <= radius_km and b.voltage_kv <= _SAME_LEVEL_RATIO * tops[k]:
+                out.setdefault(k, []).append(bid)
+        return [m for m in out.values() if len(m) > 1]
+
+    # 0: a station that says nothing of its levels, or has no transformer
+    tops = [0.0 if (st.raw_tags or {}).get("substation") in _STATIONS_WITHOUT_TRANSFORMER
+            else max(st.voltage_kv or 0.0, st.voltage_kv_secondary or 0.0) for st in stations]
+
+    cell = max(radius_km, 0.1) / 111.0
+    station_cells: dict[tuple[int, int], list] = {}
+    for k, st in enumerate(stations):
+        station_cells.setdefault(
+            (int(st.latitude // cell), int(st.longitude // cell)), []).append((k, st))
+
+    def stations_near(b):
+        # A degree of longitude is shorter than one of latitude
+        reach = math.ceil(1.0 / max(math.cos(math.radians(b.latitude)), 0.05))
+        ci, cj = int(b.latitude // cell), int(b.longitude // cell)
+        for di in (-1, 0, 1):
+            for dj in range(-reach, reach + 1):
+                yield from station_cells.get((ci + di, cj + dj), ())
+
     # Every site's own transformers first: whether two levels are connected
     # elsewhere depends on them
-    for rule_km in (same_site_km, radius_km):
+    rules = (("site", lambda bids: _clusters(bids, same_site_km)),
+             ("station", _by_station),
+             ("needed", lambda bids: _clusters(bids, radius_km)))
+    for rule, groups_of in rules:
         for node, bids in by_node.items():
-            for members in _clusters(bids, rule_km):
+            for members in groups_of(bids):
                 mset = set(members)
                 bridged = {
                     frozenset((
@@ -2424,9 +2471,8 @@ def _connect_colocated_voltage_levels(
                 for v_hi, v_lo, bh, bl, d in _level_pairs(members):
                     if frozenset((v_hi, v_lo)) in bridged:
                         continue
-                    same_site = rule_km == same_site_km and d <= same_site_km
-                    needed = rule_km == radius_km and _root(bh) != _root(bl)
-                    if same_site or needed:
+                    if (rule == "station" or (rule == "site" and d <= same_site_km)
+                            or (rule == "needed" and _root(bh) != _root(bl))):
                         _add(node, bh, bl, v_hi, v_lo)
                         bridged.add(frozenset((v_hi, v_lo)))
 
