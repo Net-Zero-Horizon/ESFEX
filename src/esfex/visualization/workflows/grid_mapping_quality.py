@@ -848,8 +848,45 @@ def repair_fuel_consistency(state) -> dict[str, int]:
     return counts
 
 
+def _delivery_level(buses: list, on_lines: set, supply: set, stations: set) -> list:
+    """The buses at the lowest voltage among those that carry lines or host
+    no generation and, where any does, end a transformer (see
+    :func:`delivery_buses`)."""
+    from esfex.visualization.workflows.grid_mapping_fetchers import _normalize_voltage_kv
+
+    eligible = [b for b in buses if (b.voltage_kv or 0) > 0
+                and (b.bus_id in on_lines or b.bus_id not in supply)]
+    if not eligible:
+        return []
+    eligible = [b for b in eligible if b.bus_id in stations] or eligible
+    v_min = min(_normalize_voltage_kv(b.voltage_kv) for b in eligible)
+    return [b for b in eligible if _normalize_voltage_kv(b.voltage_kv) == v_min]
+
+
+def _delivery_sets(state) -> tuple[set, set, set]:
+    """The buses at a line end, those that host supply, and those that end a
+    transformer."""
+    on_lines = {bid for ln in (getattr(state, "transmission_lines", None) or [])
+                if not getattr(ln, "decorative", False)
+                for bid in (ln.from_bus, ln.to_bus)}
+    supply = {getattr(u, "bus", None)
+              for name in ("generators", "batteries", "electrolyzers")
+              for u in (getattr(state, name, None) or {}).values()}
+    stations = {bid for tr in (getattr(state, "transformers", None) or [])
+                for bid in (tr.from_bus, tr.to_bus)}
+    return on_lines, supply, stations
+
+
+def _ac_buses(buses: list) -> list:
+    """The AC buses, or all of them when there is none: a DC bus is a point
+    of a link and takes no demand while the node has an AC bus."""
+    from esfex.visualization.data.gui_model import is_dc
+    return [b for b in buses if not is_dc(b)] or list(buses)
+
+
 def delivery_buses(state, buses: list) -> list:
-    """The buses of one node that take its demand.
+    """The buses of one node that take its demand when its places are not
+    told apart.
 
     Demand is delivered at the lowest voltage level of the node's
     substations: the lowest voltage among its buses that carry lines or host
@@ -866,39 +903,61 @@ def delivery_buses(state, buses: list) -> list:
     link and takes no demand while the node has an AC bus. Returns ``buses``
     itself when none qualifies.
     """
-    from esfex.visualization.data.gui_model import is_dc
-    from esfex.visualization.workflows.grid_mapping_fetchers import _normalize_voltage_kv
+    buses = _ac_buses(buses)
+    return _delivery_level(buses, *_delivery_sets(state)) or buses
 
-    buses = [b for b in buses if not is_dc(b)] or list(buses)
 
-    ids = {b.bus_id for b in buses}
-    on_lines = {bid for ln in (getattr(state, "transmission_lines", None) or [])
-                if not getattr(ln, "decorative", False)
-                for bid in (ln.from_bus, ln.to_bus) if bid in ids}
-    supply = {getattr(u, "bus", None)
-              for name in ("generators", "batteries", "electrolyzers")
-              for u in (getattr(state, name, None) or {}).values()}
-    eligible = [b for b in buses if (b.voltage_kv or 0) > 0
-                and (b.bus_id in on_lines or b.bus_id not in supply)]
-    if not eligible:
-        return list(buses)
-    stations = {bid for tr in (getattr(state, "transformers", None) or [])
-                for bid in (tr.from_bus, tr.to_bus) if bid in ids}
-    eligible = [b for b in eligible if b.bus_id in stations] or eligible
-    v_min = min(_normalize_voltage_kv(b.voltage_kv) for b in eligible)
-    return [b for b in eligible if _normalize_voltage_kv(b.voltage_kv) == v_min]
+def substation_delivery_buses(state, buses: list, sets=None) -> list:
+    """The delivery buses of each substation among *buses*, one node's.
+
+    Every substation of the network supplies the places nearest to it, at
+    the lowest voltage the network keeps there: ``substation_lv`` of
+    PyPSA-Eur and PyPSA-Earth. A network built from 110 kV up holds many
+    substations whose transformer to distribution is below its lowest
+    voltage; they deliver demand as those with a transformer do.
+
+    A substation is the buses that transformers join, or that share a
+    position; the rule of :func:`delivery_buses` applies within each. The
+    buses of a node reduced to one bus per voltage level share its position,
+    so there it is the rule of the node. *sets* is ``_delivery_sets(state)``,
+    for a caller that asks for many nodes.
+    """
+    buses = _ac_buses(buses)
+    sets = sets or _delivery_sets(state)
+    root = {b.bus_id: b.bus_id for b in buses}
+
+    def find(x):
+        while root[x] != x:
+            root[x] = root[root[x]]
+            x = root[x]
+        return x
+
+    for tr in (getattr(state, "transformers", None) or []):
+        if tr.from_bus in root and tr.to_bus in root:
+            root[find(tr.from_bus)] = find(tr.to_bus)
+    at: dict = {}
+    for b in buses:
+        first = at.setdefault((b.latitude, b.longitude), b.bus_id)
+        root[find(b.bus_id)] = find(first)
+    sites: dict[str, list] = {}
+    for b in buses:
+        sites.setdefault(find(b.bus_id), []).append(b)
+    return [b for site in sites.values()
+            for b in _delivery_level(site, *sets)] or buses
 
 
 def node_delivery_points(state) -> dict[int, list[tuple[float, float]]]:
     """Per node index, where its network delivers demand: the positions of
-    its delivery buses (:func:`delivery_buses`), one per site."""
+    the delivery buses of its substations
+    (:func:`substation_delivery_buses`), one per site."""
     by_node: dict[int, list] = {}
     for b in (getattr(state, "buses", None) or {}).values():
         by_node.setdefault(b.parent_node, []).append(b)
+    sets = _delivery_sets(state)
     out: dict[int, list[tuple[float, float]]] = {}
     for ni, buses in by_node.items():
         out[ni] = sorted({(float(b.latitude), float(b.longitude))
-                          for b in delivery_buses(state, buses)
+                          for b in substation_delivery_buses(state, buses, sets)
                           if b.latitude or b.longitude})
     return out
 

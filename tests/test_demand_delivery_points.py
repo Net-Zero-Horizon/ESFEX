@@ -90,6 +90,40 @@ class TestDeliveryPoints:
         assert Q.demand_anchors(st) == [
             (21.0, -80.0, 0), (21.2, -80.0, 0), (22.0, -80.0, 1)]
 
+    def test_a_substation_without_a_transformer_in_the_network_delivers(self):
+        """A network built from 110 kV up: the substations at 110 kV have
+        their transformer below the network, and a 220 kV one has it at
+        66 kV. Only the one 220/110 kV station used to deliver, and Seoul
+        kept 1 point of its 110 substations."""
+        st = _two_substation_state()
+        st.buses["d110"] = _bus("d110", 0, 110.0, 21.3)
+        st.buses["e220"] = _bus("e220", 0, 220.0, 21.4)
+        st.transformers = [t for t in st.transformers if t.name != "TC"]
+        st.transmission_lines += [_line("cd", "c110", "d110", 110.0),
+                                  _line("ce", "c220", "e220", 220.0)]
+        points = Q.node_delivery_points(st)
+        # c220 and c110 share a position: one substation, one point
+        assert points[0] == [(21.0, -80.0), (21.2, -80.0), (21.3, -80.0),
+                             (21.4, -80.0)]
+        validation.reduce_to_node_mesh(st)
+        assert st.nodes[0].delivery_points == points[0]
+
+    def test_the_voltage_floor_does_not_move_the_points(self):
+        """The same network with its 66 kV level and without it."""
+        def points(floor):
+            st = _two_substation_state()
+            low = {"a110": 66.0, "c110": 66.0, "b110": 66.0}
+            for bid, kv in low.items():
+                st.buses[bid].voltage_kv = kv
+            st.transmission_lines[-1].voltage_kv = 66.0
+            if floor > 66.0:
+                for bid in low:
+                    del st.buses[bid]
+                st.transformers = []
+                st.transmission_lines = st.transmission_lines[:-1]
+            return Q.demand_anchors(st)
+        assert points(110.0) == points(0.0)
+
     def test_a_second_reduction_keeps_the_first_points(self):
         st = _two_substation_state()
         validation.reduce_to_node_mesh(st)

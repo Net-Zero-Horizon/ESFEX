@@ -162,9 +162,45 @@ class TestDemandAtTheDeliveryLevel:
         got = delivery_buses(st, list(st.buses.values()))
         assert [b.bus_id for b in got] == ["s38"]
 
+    def test_each_substation_delivers_at_its_lowest_level(self):
+        # Two substations 0.05 degrees apart: 230/38 kV, and a 115 kV one
+        # whose transformer is below the network's lowest voltage
+        from esfex.visualization.workflows.grid_mapping_quality import (
+            substation_delivery_buses,
+        )
+        buses = [self._bus("s230", 230.0, 18.400), self._bus("s38", 38.0, 18.402),
+                 self._bus("r115", 115.0, 18.45), self._bus("g13", 13.8, 18.47)]
+        lines = [NS(line_id="l1", from_bus="s230", to_bus="x1"),
+                 NS(line_id="l2", from_bus="s38", to_bus="x2"),
+                 NS(line_id="l3", from_bus="r115", to_bus="x3")]
+        st = NS(buses={b.bus_id: b for b in buses}, transmission_lines=lines,
+                transformers=[NS(from_bus="s230", to_bus="s38")],
+                generators={"g": NS(bus="g13")}, batteries={})
+        got = substation_delivery_buses(st, buses)
+        assert sorted(b.bus_id for b in got) == ["r115", "s38"]
+
+    def test_a_reduced_node_is_one_substation(self):
+        # The buses of a reduced node share its position: a level that only
+        # crosses it and the end of a feeder take no demand
+        from esfex.visualization.workflows.grid_mapping_quality import (
+            delivery_buses,
+            substation_delivery_buses,
+        )
+        buses = [self._bus("n230", 230.0, 18.4), self._bus("n115", 115.0, 18.4),
+                 self._bus("n38", 38.0, 18.4), self._bus("n13", 13.2, 18.4)]
+        lines = [NS(line_id=f"l{b.bus_id}", from_bus=b.bus_id, to_bus="x")
+                 for b in buses]
+        st = NS(buses={b.bus_id: b for b in buses}, transmission_lines=lines,
+                transformers=[NS(from_bus="n115", to_bus="n38")],
+                generators={}, batteries={})
+        got = substation_delivery_buses(st, buses)
+        assert [b.bus_id for b in got] == ["n38"]
+        assert got == delivery_buses(st, buses)
+
     def test_the_split_gives_the_other_buses_nothing(self, _demand_step_cls):
         cls = _demand_step_cls
         st = self._state()
+        st.transformers = [NS(from_bus="t230", to_bus="d38a")]
         st.buses["t230"].demand_fraction = 0.6    # a split made before
         stub = NS(
             _forecast_result=NS(cell_lats=[18.40, 18.43], cell_lons=[-66.0, -66.0],
