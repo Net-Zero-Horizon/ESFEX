@@ -124,10 +124,12 @@ def build_server(roots: Roots) -> MCPServer:
         years: Annotated[Optional[list[int]], Field(description="Keep these years")] = None,
         sections: Annotated[Optional[list[str]], Field(
             description="Keep these sections: costs, re, shedding, curtailment, emissions, "
-                        "builds, capacity, storage, losses, warnings, binding")] = None,
+                        "builds, capacity, storage, losses, ac_power_flow, warnings, "
+                        "binding")] = None,
     ) -> dict[str, Any]:
         """Per-year results of a run: costs, RE share, shedding, curtailment, emissions,
-        builds, capacity, storage, losses; the run's warnings; the master's binding
+        builds, capacity, storage, losses, the AC power flow check of the dispatch when
+        the run made one; the run's warnings; the master's binding
         constraints and paid slacks (schema esfex.summary/1). Reads only small datasets."""
         try:
             args = ["summary", path(results, "results"), "--json"]

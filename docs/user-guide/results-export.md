@@ -114,6 +114,7 @@ Most arrays carry the global node axis as their first dimension; the viewer appl
 | `technology_selling_prices/{gen_name}/prices_weights` | (K, 3) | mixed | Revenue analysis per generator (price, MW, timestep), named like its `generation/` dataset |
 | `primary_energy/` | groups | various | Fuel supply chain results (if enabled) |
 | `n1_security/` | group | various | N-1 duals and binding contingencies (if enabled) |
+| `ac_power_flow/` | group | various | AC power flow verification of the DC dispatch: convergence, voltages, branch MVA and violations per step (if enabled) |
 
 Scenario attributes include `year`, `feasible`, `total_cost`, `renewable_penetration`, `co2_emissions`, `solve_time`, `total_generation`, `total_demand`, `load_shed`, `transmission_losses` (MWh lost on the lines), `master_re_target`, and the master problem's investment and retirement decisions as `investment_*` / `retirement_*` attributes (see [HDF5 Output Schema](../reference/hdf5-output-schema.md#detailed_resultsyear_yyyy_threshold_0)).
 

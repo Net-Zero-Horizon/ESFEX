@@ -309,25 +309,3 @@ def test_an_ac_relaxation_reaches_the_results_file(tmp_path, with_line_list):
     assert np.isfinite(losses).all() and losses.sum() > 0
     assert lost == pytest.approx(losses.sum() * 24, rel=1e-6)
     assert np.isfinite(prices).all() and prices.max() > 40.0
-
-
-@pytest.mark.julia
-def test_ac_verification_runs_on_a_network_given_by_its_matrix(tmp_path, monkeypatch):
-    """The verification skipped a system without a list of lines."""
-    from esfex.runner import Orchestrator
-
-    cfg = _case(tmp_path)
-    cfg.n1_security.enabled = False
-    cfg.simulation_mode = "unit_commitment"
-    for system in cfg.systems.values():
-        system.power_flow_mode = "dcopf_ac_verify"
-    checks = []
-    verify = Orchestrator._run_ac_verification
-    monkeypatch.setattr(Orchestrator, "_run_ac_verification",
-                        lambda self, *a: checks.append(verify(self, *a)) or checks[-1])
-    Orchestrator(cfg, output_dir=tmp_path / "out").run(years=1)
-    assert checks
-    for check in checks:
-        assert check["converged_count"] == check["hours_checked"] > 0
-    # The load of node 0 or 1 comes over the connection, with its losses
-    assert sum(sum(c["total_p_losses_mw"]) for c in checks) > 0

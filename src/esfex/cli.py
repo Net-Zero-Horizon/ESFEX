@@ -736,7 +736,8 @@ def summary(
     section: Optional[list[str]] = typer.Option(
         None, "--section", callback=_split_sections,
         help="Only these sections (repeat or comma-separate): costs, re, shedding, "
-             "curtailment, emissions, builds, capacity, storage, losses, warnings, binding",
+             "curtailment, emissions, builds, capacity, storage, losses, ac_power_flow, "
+             "warnings, binding",
     ),
 ):
     """
@@ -837,6 +838,19 @@ def _show_summary(s) -> None:
                 row.append(_fmt((y.get("losses") or {}).get("energy_mwh"), ",.0f"))
             t.add_row(*row)
         console.print(t)
+    for y in s.years:
+        ac = y.get("ac_power_flow")
+        if ac:
+            span = ac["voltage_range_pu"]
+            console.print(
+                f"AC power flow, {y['year']}: {ac['steps_converged']} of "
+                f"{ac['steps_checked']} steps checked converged; voltage limits exceeded in "
+                f"{ac['steps_with_voltage_violations']}, branch ratings in "
+                f"{ac['steps_with_overloads']}"
+                + (f"; voltages {span[0]:.3f}-{span[1]:.3f} p.u." if span else "")
+                + (f"; highest loading {ac['highest_loading']:.0%}"
+                   if ac["highest_loading"] is not None else ""),
+                markup=False, highlight=False)
 
     last = s.years[-1] if s.years else None
     if last and "costs" in secs and (last.get("costs") or {}).get("components"):

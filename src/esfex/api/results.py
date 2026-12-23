@@ -4,7 +4,8 @@
 run is sound and what it decided: cost and its components (with a check
 that they add up to the total), RE share against the target, load shed,
 curtailment, emissions, builds and retirements, capacity in service,
-storage, transmission losses, and the run's warnings and the master's
+storage, transmission losses, the AC power flow verification of the
+dispatch, and the run's warnings and the master's
 binding constraints when the file records them.
 
 It reads lazily: attributes, the per-year scalars and only the two
@@ -27,7 +28,7 @@ from esfex.api._common import ApiError
 
 # Sections of a summary, in display order (``esfex summary --section``)
 SECTIONS = ("costs", "re", "shedding", "curtailment", "emissions", "builds",
-            "capacity", "storage", "losses", "warnings", "binding")
+            "capacity", "storage", "losses", "ac_power_flow", "warnings", "binding")
 
 # A cost total and the sum of its components may differ by this much
 _COST_ABS_TOL = 1.0      # $
@@ -389,6 +390,25 @@ def _losses(f, sc, attrs, year: int) -> dict:
             "loss_repair": _loss_repair(f, sc, year)}
 
 
+def _ac_power_flow(sc) -> Optional[dict]:
+    """The AC power flow verification of the year's dispatch in figures
+    (attributes of ``ac_power_flow``); None when the run made none."""
+    grp = sc.get("ac_power_flow") if sc is not None else None
+    if grp is None:
+        return None
+    a = {k: _txt(v) for k, v in grp.attrs.items()}
+    return {
+        "steps_checked": a.get("steps_checked"),
+        "steps_converged": a.get("steps_converged"),
+        "steps_with_voltage_violations": a.get("steps_with_voltage_violations"),
+        "steps_with_overloads": a.get("steps_with_overloads"),
+        "voltage_limits_pu": [a.get("voltage_min_pu"), a.get("voltage_max_pu")],
+        "voltage_range_pu": ([a["lowest_voltage"], a["highest_voltage"]]
+                             if "lowest_voltage" in a else None),
+        "highest_loading": a.get("highest_loading"),
+    }
+
+
 # ── Public ────────────────────────────────────────────────────────────────
 
 def _normalise_sections(sections: Optional[Iterable[str]]) -> tuple:
@@ -504,6 +524,8 @@ def summary(path: Union[str, Path], years: Optional[Iterable[int]] = None,
                 y["losses"] = _losses(f, sc, attrs, year) if sc is not None else {
                     "energy_mwh": _f(attrs.get("transmission_losses")),
                     "share_of_demand": None, "loss_repair": None}
+            if "ac_power_flow" in secs:
+                y["ac_power_flow"] = _ac_power_flow(sc)
             if not y["feasible"]:
                 d = y.get("dispatch")
                 detail = ("no dispatch for their hours" if not d or not d["failed_windows"] else

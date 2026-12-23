@@ -1692,6 +1692,8 @@ class PowerSystemAdapter:
         ]
         bus_to_node_0idx = [b.parent_node for b in buses]
         num_buses = len(buses)
+        # Names of the model's buses (reduced network included), in its order
+        self.bus_ids = [str(b.bus_id) for b in buses]
         need_expansion = node_bus_mapping_required(buses, num_nodes)
         b2n_arg = bus_to_node_0idx if need_expansion else None
         self._unattached_nodes = _nodes_without_load_bus(buses, num_nodes)

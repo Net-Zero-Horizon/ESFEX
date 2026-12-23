@@ -651,6 +651,8 @@ The native solver implements the standard Newton-Raphson method in polar coordin
 
 The solver takes the DC-OPF dispatch result and network data as input, and returns per-bus voltages, per-branch active/reactive power flows, total losses, voltage violations, and line overloads.
 
+The verification runs on the steps `check_hours` selects among those each window commits (its look-ahead is dispatched again by the next window). Its results go to the group [`ac_power_flow/`](../reference/hdf5-output-schema.md#ac_power_flow) of the results file, on the year's time axis, and its figures to `esfex summary`. The run logs one line per year, as a warning when a power flow did not converge or a limit is exceeded.
+
 #### Native AC Power Flow Bridge (`native_ac_bridge.py`)
 
 The native AC bridge uses the Julia Newton-Raphson solver (`transmission_ac.jl`) directly from the GUI, without requiring external dependencies. It converts the Studio state (`GuiSystemState`) into flat arrays, passes them to Julia via `solve_gui_ac_power_flow()`, and returns results in the same `ACPowerFlowResult` format used throughout the analysis pipeline.
@@ -682,6 +684,8 @@ Settings are read from the system's `ac_power_flow` section:
 | `base_mva` | 100.0 | System base power for per-unit conversion |
 | `voltage_min_pu` | 0.90 | Lower voltage magnitude limit |
 | `voltage_max_pu` | 1.10 | Upper voltage magnitude limit |
+| `check_hours` | `peak` | Steps checked in each dispatch window: `all`, `peak` (the one with the most generation) or `sample` (`sample_count` at a regular interval from the first) |
+| `sample_count` | 24 | Steps per window with `check_hours: sample` |
 
 ### References
 
