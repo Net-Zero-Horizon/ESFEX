@@ -3691,6 +3691,7 @@
     "report_line_same_bus": "Linha '{name}': ambas as extremidades ajustam-se ao mesmo barramento ({bus}), ignorada",
     "report_transformer_selfloop": "Transformador '{name}': ambos os lados ajustados a {bus}, ignorado (laço)",
     "report_transformer_selfloop_untagged": "Transformador '{name}': ambos os lados ajustados a {bus}, ignorado (laço) (a tensão de um dos lados não está etiquetada; os níveis da estação são ligados pelo respetivo autotransformador)",
+    "report_dc_links_registered": "Corrente contínua: {count} ligação(ões) HVDC recebem a potência nominal da base de dados de infraestrutura do ESFEX: {names}",
     "report_dc_terminals_connected": "Corrente contínua: {count} conversor(es) colocado(s) nas extremidades de ligações em corrente contínua: {names}",
     "report_dc_terminals_loose": "Corrente contínua: {count} extremidade(s) de ligações em corrente contínua não têm barra alternada a menos de {km} km e ficam sem ligação: {names}",
     "report_dc_terminals_error": "Corrente contínua: não foi possível ligar as extremidades das ligações em corrente contínua: {error}",

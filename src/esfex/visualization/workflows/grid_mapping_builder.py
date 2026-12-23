@@ -851,6 +851,13 @@ def build_grid_from_features(
     # two frequencies is told by its network's.
     try:
         _propagate_stated_frequency(model.state)
+        registered = _rate_registered_dc_links(
+            model.state, result, station_radius_km)
+        if registered:
+            result.warnings.append(_tr(
+                "grid_builder.report_dc_links_registered",
+                count=len(registered), names="; ".join(registered[:20])
+                + (" …" if len(registered) > 20 else "")))
         connected, loose = _connect_dc_terminals(
             model.state, result, station_radius_km, dc_station_converters)
         if connected:
@@ -985,6 +992,71 @@ def _converter_rating_mw(feature) -> float:
         )
         return float(_parse_capacity_tag(str(tags.get("rating", ""))) or 0.0)
     return float(getattr(feature, "capacity_mw", 0.0) or 0.0)
+
+
+def _rate_registered_dc_links(state, result, station_radius_km: float) -> list[str]:
+    """Give the HVDC links of the bundled register their rated power.
+
+    A built link is a registered one when its two ends lie within
+    ``station_radius_km`` of the two converter stations of that link and of
+    no other. The register states the power of the link as a whole. The
+    lines the data draws for it, whatever their circuits, poles and parts,
+    keep their proportions and are scaled so that together they carry that
+    power from end to end, no two buses being joined by more than it. A link
+    with a line whose rating the data states is left alone.
+
+    Returns one text per link rated.
+    """
+    from collections import defaultdict
+
+    import networkx as nx
+
+    from esfex.utils.infrastructure_register import registered_links
+
+    buses = state.buses
+    pairs: dict[frozenset, list] = defaultdict(list)
+    for ln in state.transmission_lines:
+        if (not getattr(ln, "decorative", False) and ln.from_bus != ln.to_bus
+                and ln.from_bus in buses and ln.to_bus in buses
+                and is_dc(buses[ln.from_bus]) and is_dc(buses[ln.to_bus])):
+            pairs[frozenset((ln.from_bus, ln.to_bus))].append(ln)
+    net = nx.Graph()
+    for pair, lines in pairs.items():
+        net.add_edge(*sorted(pair), capacity=sum(
+            float(ln.capacity_mw or 0.0) for ln in lines))
+
+    def near(bid, station) -> bool:
+        b = buses[bid]
+        return _haversine_km(b.latitude, b.longitude, *station) <= station_radius_km
+
+    rated: list[str] = []
+    for part in list(nx.connected_components(net)):
+        ends = sorted(bid for bid in part if net.degree(bid) == 1)
+        if len(ends) != 2:
+            continue
+        a, b = ends
+        found = [link for link in registered_links()
+                 if (near(a, link.stations[0]) and near(b, link.stations[1]))
+                 or (near(b, link.stations[0]) and near(a, link.stations[1]))]
+        if len(found) != 1:
+            continue
+        link = found[0]
+        edges = [frozenset(e) for e in net.subgraph(part).edges]
+        if any(ln.line_id in result.rated_line_ids
+               for e in edges for ln in pairs[e]):
+            continue
+        carried = nx.maximum_flow_value(net.subgraph(part), a, b)
+        if carried <= 0:
+            continue
+        for e in edges:
+            total = net.edges[tuple(e)]["capacity"]
+            if total <= 0:
+                continue
+            k = min(link.rated_mw / carried, link.rated_mw / total)
+            for ln in pairs[e]:
+                ln.capacity_mw = float(ln.capacity_mw or 0.0) * k
+        rated.append(f"{link.name}: {link.rated_mw:,.0f} MW ({link.asset_id})")
+    return rated
 
 
 def _connect_dc_terminals(state, result, station_radius_km: float,
@@ -2181,6 +2253,8 @@ def _create_line(
         susceptance_pu=b_pu,
     ))
     result.lines_added += 1
+    if line.capacity_mw > 0:
+        result.rated_line_ids.add(lid)
     return lid
 
 

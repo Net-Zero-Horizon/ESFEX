@@ -3691,6 +3691,7 @@
     "report_line_same_bus": "Line '{name}': endpoints snap to same bus ({bus}), skipped",
     "report_transformer_selfloop": "Transformer '{name}': both sides snapped to {bus}, skipped (self-loop)",
     "report_transformer_selfloop_untagged": "Transformer '{name}': both sides snapped to {bus}, skipped (self-loop) (one side's voltage is untagged; the station's levels are tied by its auto-transformer instead)",
+    "report_dc_links_registered": "Direct current: {count} HVDC link(s) take their rated power from ESFEX's infrastructure database: {names}",
     "report_dc_terminals_connected": "Direct current: {count} converter(s) placed at the ends of DC links: {names}",
     "report_dc_terminals_loose": "Direct current: {count} end(s) of DC links have no AC bus within {km} km and stay unconnected: {names}",
     "report_dc_terminals_error": "Direct current: could not connect the ends of the DC links: {error}",

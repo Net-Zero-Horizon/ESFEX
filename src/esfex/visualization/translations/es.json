@@ -3691,6 +3691,7 @@
     "report_line_same_bus": "Línea '{name}': ambos extremos se ajustan a la misma barra ({bus}), omitida",
     "report_transformer_selfloop": "Transformador '{name}': ambos lados ajustados a {bus}, omitido (bucle)",
     "report_transformer_selfloop_untagged": "Transformador '{name}': ambos lados ajustados a {bus}, omitido (bucle) (la tensión de un lado no está etiquetada; los niveles de la estación se enlazan mediante su autotransformador)",
+    "report_dc_links_registered": "Corriente continua: {count} enlace(s) HVDC toman su potencia nominal de la base de datos de infraestructura de ESFEX: {names}",
     "report_dc_terminals_connected": "Corriente continua: {count} convertidor(es) colocado(s) en los extremos de enlaces en continua: {names}",
     "report_dc_terminals_loose": "Corriente continua: {count} extremo(s) de enlaces en continua no tienen barra alterna a menos de {km} km y quedan sin conectar: {names}",
     "report_dc_terminals_error": "Corriente continua: no se pudieron conectar los extremos de los enlaces en continua: {error}",
