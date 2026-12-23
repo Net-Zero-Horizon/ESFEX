@@ -278,7 +278,8 @@ Per-release notes are also published on the
   Those places now go to the nearest substation of a grid with a generator
   or a battery. A separate grid with plants of its own, such as an island,
   keeps its demand, and the role `load` picked in the bus form gives a bus
-  demand all the same.
+  demand all the same. In the same 110 kV networks, what cannot be served
+  falls to 23.3 GW of 90 in South Korea and 11.9 GW of 150 in Japan.
 
 - **The master chooses the level at which a reservoir starts and ends each
   representative day.** Every day of every year started and ended at
