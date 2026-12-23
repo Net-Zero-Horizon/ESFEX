@@ -19,9 +19,10 @@ using JuMP: optimize!, termination_status, value, constraint_by_name, variable_b
              coefficient, objective_function, all_variables, name, fix, constant, is_binary,
              list_of_constraint_types, all_constraints, constraint_object, AffExpr,
              normalized_coefficient, normalized_rhs, VariableRef
-# Pre-import Ipopt into Main so create_optimizer's lazy ("ipopt") path resolves
-# the optimizer type without the world-age @eval import (see _load_solver_module).
+# Pre-import Ipopt and Clarabel into Main so create_optimizer's lazy path resolves
+# the optimizer types without the world-age @eval import (see _load_solver_module).
 import Ipopt
+import Clarabel
 
 @testset "ESFEX" begin
 
@@ -4483,6 +4484,130 @@ import Ipopt
             res = extract_solution(model, vars, input)
             @test sum(res.load_shed[:, 1]) ≈ 30.0 atol = 0.5
             @test sum(res.load_shed[:, 2]) ≈ 0.0 atol = 0.01
+        end
+
+        @testset "AC-OPF: open branches, limits on demand, start from the DC dispatch" begin
+            # Three buses in a triangle: the cheap unit at bus 1, a dear one
+            # at bus 3, 90 MW at bus 2. L12 is short and rated `cap` MVA.
+            H = 2
+            function triangle(; mode, solver, cap = 500.0, b12 = 0.0, masks = nothing,
+                              batteries = BatteryConfig[], qpen = 100.0)
+                z(v...) = collect(Float64, v)
+                cheap = mkgen("Cheap", "Non-renewable", "Gas", z(200, 0, 0), fill(10.0, 3),
+                              ones(H, 3); nb = 3, H = H)
+                dear = mkgen("Dear", "Non-renewable", "Gas", z(0, 0, 200), fill(100.0, 3),
+                             ones(H, 3); nb = 3, H = H)
+                buses = [BusData(i, i, 220.0, 50.0, "AC", i == 1 ? "slack" : "PQ",
+                                 i == 2 ? "load" : "mixed", 1.0) for i in 1:3]
+                ln(id, i, j, c, b) = TransmissionLineData(id, i, j, c, 0.1, 0.01, b, 100.0,
+                                                          220.0, 1, 50.0, "AC")
+                lines = [ln("L12", 1, 2, cap, b12), ln("L23", 2, 3, 500.0, 0.0),
+                         ln("L13", 1, 3, 500.0, 0.0)]
+                conn = 500.0 .* (ones(3, 3) .- [i == j for i in 1:3, j in 1:3])
+                net = NetworkConfig(3, 3, buses, [1, 2, 3], conn, conn, 100.0, 0.4, 220.0, 0.6,
+                                    1, zeros(3), zeros(3), lines, TransformerData[],
+                                    ACDCConverterData[], FrequencyConverterData[], 0.5)
+                PowerSystemInput(
+                    name = "tri", year = 2025, network = net, generators = [cheap, dear],
+                    batteries = batteries, demand = repeat([0.0 90.0 0.0], H),
+                    temporal = TemporalConfig(H, 1, H, 0, H, H, 1, 1, 1),
+                    outage_masks = masks === nothing ? Dict{String, Any}() :
+                                   Dict{String, Any}("line" => masks),
+                    reserve_static_default_ratio = 0.0, acopf_q_slack_penalty = qpen,
+                    power_flow_mode = mode, mode = "economic_dispatch",
+                    solver_name = solver, gap = 1e-6, verbose = false)
+            end
+            solved(m) = string(ESFEX.termination_status(m)) in ("LOCALLY_SOLVED", "OPTIMAL")
+
+            # A branch out of service is open. Rated 0 MVA but still closed,
+            # its charging (20 MVAr) had no way to be 0: no solution.
+            for (mode, solver) in (("acopf_soc", "clarabel"), ("acopf_qc", "clarabel"),
+                                   ("acopf_polar", "ipopt"), ("acopf_rect", "ipopt"))
+                input = triangle(; mode, solver, b12 = 0.4, masks = Dict("L12" => [0.0, 1.0]))
+                m, v = create_power_system(input)
+                optimize!(m)
+                @test solved(m)
+                @test sum(value, v.load_shed) ≈ 0.0 atol = 1e-3
+                net = ESFEX.ACOPFNetwork(input.network, input)
+                @test net.limit_pu[1, :] == [0.0, 5.0]
+            end
+
+            # A relaxation holds the cones of the limits its solution passes,
+            # and no others; the result keeps every limit
+            flow(m, l, t) = begin
+                L = m.ext[:thermal_limits]
+                br = L.net.branches[l]
+                f = ESFEX._w_space_flows(br, value(L.w[br.from_bus, t]), value(L.w[br.to_bus, t]),
+                                         value(L.wr[l, t]), value(L.wi[l, t]))
+                100.0 * max(hypot(f[1], f[2]), hypot(f[3], f[4]))
+            end
+            loose, _ = create_power_system(triangle(mode = "acopf_soc", solver = "clarabel"))
+            optimize!(loose)
+            @test solved(loose) && isempty(loose.ext[:thermal_limits].active)
+            @test ESFEX.JuMP.constraint_by_name(loose, "sline_from_1_1") === nothing
+            @test flow(loose, 1, 1) > 45.0
+            tight_input = triangle(mode = "acopf_soc", solver = "clarabel", cap = 30.0)
+            tight, tv = create_power_system(tight_input)
+            optimize!(tight)
+            active = tight.ext[:thermal_limits].active
+            @test solved(tight) && (1, 1) in active && (1, 2) in active && length(active) == 2
+            @test flow(tight, 1, 1) ≈ 30.0 atol = 0.01
+            @test objective_value(tight) > objective_value(loose)
+            # ... the optimum of the model with every cone from the start
+            all_in, _ = create_power_system(tight_input)
+            L = all_in.ext[:thermal_limits]
+            for l in 1:3, t in 1:H
+                br = L.net.branches[l]
+                f = ESFEX._w_space_flows(br, L.w[br.from_bus, t], L.w[br.to_bus, t],
+                                         L.wr[l, t], L.wi[l, t])
+                cap = L.net.limit_pu[l, t]
+                ESFEX.JuMP.@constraint(all_in, [cap, f[1], f[2]] in ESFEX.SecondOrderCone())
+                ESFEX.JuMP.@constraint(all_in, [cap, f[3], f[4]] in ESFEX.SecondOrderCone())
+                push!(L.active, (l, t))
+            end
+            optimize!(all_in)
+            @test objective_value(all_in) ≈ objective_value(tight) rtol = 1e-5
+            # A copy (N-1 cost, unit commitment prices) keeps its own limits
+            fresh, _ = create_power_system(tight_input)
+            twin, _ = ESFEX._copy_with_optimizer(fresh, tight_input, "test")
+            optimize!(twin)
+            @test objective_value(twin) ≈ objective_value(tight) rtol = 1e-5
+            @test isempty(fresh.ext[:thermal_limits].active)
+
+            # The exact formulations start from the DC dispatch of the model:
+            # the cheap unit carries the 90 MW, with the DC angles
+            for (mode, dc_angle) in (("acopf_polar", v -> ESFEX.JuMP.start_value(v.acopf_vars.va[2, 1])),
+                                     ("acopf_rect", v -> atan(ESFEX.JuMP.start_value(v.acopf_vars.vi_rect[2, 1]),
+                                                              ESFEX.JuMP.start_value(v.acopf_vars.vr[2, 1]))))
+                m, v = create_power_system(triangle(; mode, solver = "ipopt"))
+                optimize!(m)
+                @test solved(m)
+                @test ESFEX.JuMP.start_value(v.gen_output[1, 1, 1]) ≈ 90.0 atol = 1e-4
+                @test ESFEX.JuMP.start_value(v.gen_output[2, 3, 1]) ≈ 0.0 atol = 1e-4
+                @test dc_angle(v) ≈ -0.06 atol = 1e-6          # 60 MW over x = 0.1 p.u.
+                # The relaxation is a lower bound of the exact optimum
+                @test objective_value(loose) <= objective_value(m) * (1 + 1e-5)
+            end
+            # A DC dispatch that does not solve leaves the flat start
+            m, v = create_power_system(triangle(mode = "acopf_polar", solver = "ipopt"))
+            ESFEX.JuMP.@constraint(m, v.gen_output[1, 1, 1] + v.gen_output[2, 3, 1] >= 1000.0)
+            @test (@test_logs (:warn, r"DC dispatch to start from did not solve") match_mode = :any ESFEX.start_from_dc!(
+                m, m.ext[:acopf_start])) == false
+
+            # Rows with one variable become bounds
+            bm = ESFEX.JuMP.Model()
+            ESFEX.JuMP.@variable(bm, 0 <= x[1:5] <= 10)
+            ESFEX.JuMP.@constraint(bm, 2x[1] <= 6)
+            ESFEX.JuMP.@constraint(bm, -x[2] <= -4)
+            ESFEX.JuMP.@constraint(bm, x[3] == 7)
+            ESFEX.JuMP.@constraint(bm, x[4] <= 0)
+            clash = ESFEX.JuMP.@constraint(bm, x[5] >= 11)
+            kept = ESFEX.JuMP.@constraint(bm, x[1] >= 1, base_name = "kcl_p_1_1")
+            both = ESFEX.JuMP.@constraint(bm, x[1] + x[2] <= 9)
+            @test ESFEX.single_rows_to_bounds!(bm) == 4
+            @test ESFEX.JuMP.upper_bound(x[1]) == 3.0 && ESFEX.JuMP.lower_bound(x[2]) == 4.0
+            @test ESFEX.JuMP.fix_value(x[3]) == 7.0 && ESFEX.JuMP.fix_value(x[4]) == 0.0
+            @test all(c -> ESFEX.JuMP.is_valid(bm, c), (clash, kept, both))
         end
 
         @testset "Kirchhoff's voltage law on cycles" begin

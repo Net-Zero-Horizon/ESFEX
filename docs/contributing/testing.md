@@ -159,7 +159,7 @@ Or from the Julia REPL:
 ] test
 ```
 
-The test dependencies (Ipopt, JuMP, Test) are declared in `src/esfex/julia/test/Project.toml`.
+The test dependencies (Clarabel, Ipopt, JuMP, Test) are declared in `src/esfex/julia/test/Project.toml`.
 
 ### Julia Test Structure
 

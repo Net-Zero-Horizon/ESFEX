@@ -506,7 +506,7 @@ Each SPORES objective replaces the cost objective under the same cost-slack enve
 
 | Label Pattern | Family | Description |
 |---------------|--------|-------------|
-| `sline_from_{l}_{t}` | AC-SL1 | Apparent power from-side: second-order cone for SOC/QC/SDP, quadratic `P² + Q² ≤ cap²` for Polar/Rect |
+| `sline_from_{l}_{t}` | AC-SL1 | Apparent power from-side: second-order cone for SOC/QC/SDP, only where the solution passes the limit; quadratic `P² + Q² ≤ cap²` for Polar/Rect |
 | `sline_to_{l}_{t}` | AC-SL2 | Apparent power to-side (same form) |
 
 ---

@@ -516,7 +516,7 @@ end
 julia --project=src/esfex/julia -e 'using Pkg; Pkg.test()'
 ```
 
-The test dependencies (Ipopt, JuMP, Test) are in `src/esfex/julia/test/Project.toml`. CI runs this suite on Julia 1.11.
+The test dependencies (Clarabel, Ipopt, JuMP, Test) are in `src/esfex/julia/test/Project.toml`. CI runs this suite on Julia 1.11.
 
 ### Writing Tests
 

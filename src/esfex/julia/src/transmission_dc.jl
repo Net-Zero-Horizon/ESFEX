@@ -672,9 +672,10 @@ and a repair round whose re-solve is still not `OPTIMAL` is undone.
 """
 function optimize_retrying!(model, retry, label::AbstractString)
     reg = get(model.ext, :pwl_loss_repair, nothing)
-    if reg isa PWLLossRepair && !isempty(reg.blocks)
-        # Each solve of the loss repair is retried there: retrying the whole
-        # repair would solve every round again
+    if (reg isa PWLLossRepair && !isempty(reg.blocks)) || haskey(model.ext, :thermal_limits)
+        # Each solve of the loss repair, or of the branch limits of an AC
+        # relaxation (`optimize_thermal_limits!`), is retried there: retrying
+        # the whole sequence would solve every round again
         model.ext[:solve_retry] = retry
         model.ext[:solve_label] = label
         try
