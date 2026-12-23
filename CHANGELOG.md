@@ -175,6 +175,14 @@ Per-release notes are also published on the
 
 ### Fixed
 
+- **The master is solved by HiGHS when the configured solver is one of the
+  AC formulations.** With `ipopt`, `clarabel` or `scs`, which the exact
+  formulations and the relaxations need for the dispatch, the master, a
+  linear program, went to that solver too, with its options. HiGHS now
+  solves it with its default method for the master, the same threads, time
+  limit and log, and the options of `master_problem.solver_options`. The
+  mid-term schedule already did this.
+
 - **The SCOPF sees transformers and scheduled outages.** The factors that
   say where the flow of a tripped line goes (LODF) were computed on the
   lines alone and on the whole network at every step. A line that closes a

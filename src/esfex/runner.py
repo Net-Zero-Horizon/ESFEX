@@ -4643,6 +4643,11 @@ class Orchestrator:
         planning_mode = getattr(master_cfg, 'planning_mode', 'perfect_foresight')
 
         from esfex.bridge.adapters import master_default_method
+        if linear_solver(self.config.solver) is not self.config.solver:
+            logger.info(f"Master solver: HiGHS, because the master is a linear program "
+                        f"and the configured solver, {self.config.solver.name}, is one "
+                        "only the AC formulations of the dispatch take; solver.options "
+                        "are not passed to it, master_problem.solver_options are")
         if master_default_method(self.config):
             logger.info("Master LP method: HiGHS interior point on the augmented system, "
                         "without crossover (no method is set; solver.options or "
