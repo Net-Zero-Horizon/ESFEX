@@ -204,6 +204,8 @@ class ClassifyDistributeWorker(QThread):
     ``(latitude, longitude, (system_name, node_index))``; defaults to the
     targets' buses), then to the nearest bus of that node. A node's split
     therefore uses only its own buildings, not every building of the domain.
+    A target's ``"points"`` give, by bus id, the ``(lat, lng)`` where a bus
+    delivers when that is not its own position (a reduced node).
 
     Emits
     -----
@@ -274,12 +276,17 @@ class ClassifyDistributeWorker(QThread):
                 if n_buses == 0:
                     continue
 
-                bus_lats = np.array([b.latitude for b in buses])
-                bus_lngs = np.array([b.longitude for b in buses])
+                points = target.get("points") or {}
+                sites = [(la, lo, i) for i, b in enumerate(buses)
+                         for la, lo in points.get(b.bus_id)
+                         or [(b.latitude, b.longitude)]]
+                bus_of_site = np.array([s[2] for s in sites], dtype=np.intp)
 
                 own = bld_node == key_id.get(_target_key(target), -2)
-                nearest = _nearest_index(
-                    bld_lats[own], bld_lngs[own], bus_lats, bus_lngs)
+                nearest = bus_of_site[_nearest_index(
+                    bld_lats[own], bld_lngs[own],
+                    np.array([s[0] for s in sites], dtype=float),
+                    np.array([s[1] for s in sites], dtype=float))]
                 # bincount accumulates far faster than np.add.at.
                 bus_weights = np.bincount(
                     nearest, weights=bld_weights[own], minlength=n_buses,

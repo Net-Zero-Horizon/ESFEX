@@ -2710,6 +2710,10 @@ class GridMappingDemandStep(QWidget):
         if state is None:
             return
 
+        from esfex.visualization.workflows.grid_mapping_quality import (
+            bus_delivery_points,
+        )
+        points = bus_delivery_points(state)
         for node in self._nodes_in_scope():
             buses = self._distribution_buses(state, node.index)
             if len(buses) >= 2:
@@ -2718,6 +2722,7 @@ class GridMappingDemandStep(QWidget):
                     "node_name": node.name,
                     "peak_mw": node.demand.peak_mw if node.demand else 0.0,
                     "buses": buses,
+                    "points": points,
                 })
                 self._targets.append(self._all_eligible[-1])
 
@@ -2896,10 +2901,15 @@ class GridMappingDemandStep(QWidget):
         stop_thread(getattr(self, "_classify_worker", None))
         # Every bus of the state decides which node a building belongs to,
         # so a node's split counts only its own buildings.
+        from esfex.visualization.workflows.grid_mapping_quality import (
+            bus_delivery_points,
+        )
         state = self._model.state if self._model else None
+        points = bus_delivery_points(state) if state is not None else {}
         reference = [
-            (b.latitude, b.longitude, (None, b.parent_node))
+            (la, lo, (None, b.parent_node))
             for b in (state.buses.values() if state is not None else [])
+            for la, lo in points.get(b.bus_id) or [(b.latitude, b.longitude)]
         ]
         self._classify_worker = ClassifyDistributeWorker(
             self._buildings_gdf, rules, fallback, list(self._targets),
