@@ -2366,11 +2366,6 @@ class OSMGridFetcher(QThread):
 
     # ── Filters ──────────────────────────────────────────────────
 
-    # Hard ceiling on features handed to the GUI. Dense countries (e.g. Japan)
-    # map hundreds of thousands of rooftop PV panels; even after dropping them,
-    # cap the rest so the single-threaded GUI/dedup never chokes.
-    _MAX_GUI_FEATURES = 25000
-
     @staticmethod
     def _is_rooftop_solar(f: GridFeature) -> bool:
         """A ``power=generator`` point tagged solar with no usable capacity is
@@ -2388,7 +2383,7 @@ class OSMGridFetcher(QThread):
         return not (f.capacity_mw and f.capacity_mw > 0)
 
     def _apply_filters(self, features: list[GridFeature]) -> list[GridFeature]:
-        """Apply voltage/capacity filters, drop rooftop PV, and cap the total.
+        """Apply voltage/capacity filters and drop rooftop PV.
 
         ``voltage_levels`` keeps what the voltage floor leaves out, per level
         (:func:`voltage_level_summary`).
@@ -2416,25 +2411,7 @@ class OSMGridFetcher(QThread):
                 if f.capacity_mw > 0 and f.capacity_mw < self.min_capacity_mw:
                     continue
             filtered.append(f)
-        return self._cap_features(filtered)
-
-    def _cap_features(self, features: list[GridFeature]) -> list[GridFeature]:
-        """Keep all network infrastructure; if the total still exceeds
-        ``_MAX_GUI_FEATURES``, keep only the largest generators so the GUI
-        stays responsive. Logs what was dropped instead of silently truncating."""
-        if len(features) <= self._MAX_GUI_FEATURES:
-            return features
-        infra = [f for f in features if f.feature_type != "generator"]
-        gens = [f for f in features if f.feature_type == "generator"]
-        budget = max(0, self._MAX_GUI_FEATURES - len(infra))
-        gens.sort(key=lambda g: g.capacity_mw, reverse=True)
-        kept = infra + gens[:budget]
-        logger.warning(
-            "OSM features capped %d -> %d (dropped %d low-priority generators; "
-            "raise min_voltage/min_capacity or select a smaller region)",
-            len(features), len(kept), len(features) - len(kept),
-        )
-        return kept
+        return filtered
 
 
 def _is_dc_frequency(raw: str) -> bool:

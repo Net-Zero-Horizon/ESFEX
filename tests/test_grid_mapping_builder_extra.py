@@ -1288,20 +1288,14 @@ class TestOSMFeatureReduction:
         assert "x" not in names                      # rooftop PV dropped
         assert {"farm", "sized", "thermal", "ss"} <= names
 
-    def test_feature_cap_keeps_infra_and_largest_gens(self):
-        f = self._fetcher()
-        f._MAX_GUI_FEATURES = 100
+    def test_a_dense_country_keeps_its_plants(self):
+        """The fetch kept 25,000 features, the network first: Japan's 39,634
+        network elements left no room for any of its OSM plants."""
         feats = [self._gf(feature_type="substation", name=f"ss{i}",
-                          voltage_kv=275.0) for i in range(60)]
+                          voltage_kv=275.0) for i in range(26000)]
         feats += [self._gf(feature_type="generator", name=f"g{i}",
-                           capacity_mw=float(i)) for i in range(200)]
-        out = f._cap_features(feats)
-        assert len(out) == 100
-        # all 60 substations survive; 40 largest generators kept
-        assert sum(1 for x in out if x.feature_type == "substation") == 60
-        gens = [x for x in out if x.feature_type == "generator"]
-        assert len(gens) == 40
-        assert min(g.capacity_mw for g in gens) == 160.0  # 200-40
+                           capacity_mw=50.0) for i in range(10)]
+        assert self._fetcher()._apply_filters(feats) == feats
 
     def test_dedup_osm_authoritative_gapfill(self):
         from esfex.visualization.workflows.grid_mapping_fetchers import (
