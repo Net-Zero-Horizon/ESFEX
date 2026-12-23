@@ -52,6 +52,18 @@ Per-release notes are also published on the
 
 ### Fixed
 
+- **The master chooses the level at which a reservoir starts and ends each
+  representative day.** Every day of every year started and ended at
+  `reservoir_initial_level` × the capacity in service, as the batteries
+  did at `soc_initial`. A small reservoir could not use its whole
+  capacity at the hours that need it: in a test with 300 MWh to move from
+  the first half of the day to the second, the master built a 600 MWh
+  reservoir so that the day could start half full; it now builds 300 MWh.
+  An initial level below the minimum level also made the master
+  infeasible. Each day still ends at the level it starts with, so
+  no day creates water. `reservoir_initial_level` is now only the level at
+  the start of a dispatched year; periods linked by TSAM do not change.
+
 - **SOC and QC windows no longer end in `NUMERICAL_ERROR` over idle line
   limits.** The relaxations carried two second-order cones per branch
   and hour, and Gurobi's barrier stopped after a few iterations in some

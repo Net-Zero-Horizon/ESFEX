@@ -4533,7 +4533,7 @@ function add_day_operational_constraints!(
     add_reservoir_constraints!(model, ps_vars, day_input;
         initial_reservoir_overrides=initial_reservoir_overrides,
         final_reservoir_targets=final_reservoir_targets,
-        capacity_override=res_cap)
+        capacity_override=res_cap, close_day=true)
     # The units the master builds hold reserve as they will in the dispatch
     add_reserve_constraints!(model, ps_vars, day_input;
         capacity_override=total_cap_gen,

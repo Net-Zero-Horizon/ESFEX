@@ -6994,14 +6994,13 @@ import Clarabel
         end
 
         @testset "master reservoir builds raise the reservoir's level bounds" begin
-            # 50 MW hydro with 25 MWh/h of inflow and a 100 MWh reservoir
-            # that starts and ends half full; no load for 12 h, then 50 MW
-            # for 12 h, with diesel at 1e-3 as the alternative. Storing the
-            # first half's 300 MWh on top of the half-full start needs 600
-            # MWh: the master builds 500. The build used to be charged but
-            # never added to the reservoir; then the start level stayed at
-            # half the existing 100 MWh (a 350 MWh reservoir, 250 built),
-            # while the dispatch starts half the in-service capacity full.
+            # 50 MW hydro with 25 MWh/h of inflow and a 100 MWh reservoir;
+            # no load for 12 h, then 50 MW for 12 h, with diesel at 1e-3 as
+            # the alternative. Storing the first half's 300 MWh needs a 300
+            # MWh reservoir, empty at the start: the master builds 200. The
+            # build used to be charged but never added to the reservoir;
+            # then the day started half full, whatever suited it, and 500
+            # were built.
             hydro = ESFEX.with_fields(
                 mkgen("Hydro", "Renewable", "Water", [50.0], [0.0], ones(H24, 1);
                       nb = 1, H = H24);
@@ -7022,14 +7021,51 @@ import Clarabel
                 hours_per_year = [24, 24], verbose = false)
             model, mvars = master1(inp)
             res = extract_master_solution(model, mvars, inp)
-            @test res.reservoir_investment[1][1][1] ≈ 500.0 rtol = 1e-6
+            @test res.reservoir_investment[1][1][1] ≈ 200.0 rtol = 1e-6
             # Built once: year 2 already has it
             @test get(res.reservoir_investment[2], 1, [0.0])[1] ≈ 0.0 atol = 1e-6
-            @test res.total_investment_by_year[1] ≈ 500.0 * 1.0e-6 rtol = 1e-6
+            @test res.total_investment_by_year[1] ≈ 200.0 * 1.0e-6 rtol = 1e-6
             # Year 2 still has it: the hydro covers all 600 MWh of the load
             @test sum(mvals(model, "op_y2_d1_gen[1,")) ≈ 600.0 rtol = 1e-6
-            # The day starts half the in-service 600 MWh full
-            @test mvals(model, "op_y1_d1_res_level[1,1,1]")[1] ≈ 300.0 rtol = 1e-6
+            # The day starts and ends empty
+            @test mvals(model, "op_y1_d1_res_level[1,1,1]")[1] ≈ 0.0 atol = 1e-4
+            @test mvals(model, "op_y1_d1_res_level[1,1,25]")[1] ≈ 0.0 atol = 1e-4
+        end
+
+        @testset "the master chooses the level each reservoir day starts and ends at" begin
+            # 50 MW hydro, 300 MWh of storage, 25 MWh/h of inflow: the load
+            # of the second half of the day needs the reservoir empty at the
+            # start. Whatever reservoir_initial_level says (0.9 used to leave
+            # 30 MWh of room, and a level below the minimum no solution), the
+            # hydro covers it, and the subproblems of Benders agree.
+            diesel = mkgen("Diesel", "Non-renewable", "Diesel", [100.0], [1.0e-3],
+                           ones(H24, 1); nb = 1, H = H24)
+            for l0 in (0.0, 0.5, 0.9), hmf in (1.0, 0.3)
+                hydro = ESFEX.with_fields(
+                    mkgen("Hydro", "Renewable", "Water", [50.0], [0.0], ones(H24, 1);
+                          nb = 1, H = H24);
+                    reservoir_capacity = [400.0], reservoir_initial_level = [l0],
+                    reservoir_min_level = [0.25], reservoir_max_level = [1.0],
+                    reservoir_inflow = fill(25.0, H24, 1), reservoir_turbine_efficiency = [1.0],
+                    reservoir_evaporation_rate = [0.0], reservoir_pump_capacity = [0.0],
+                    reservoir_pump_efficiency = [1.0], reservoir_spillage_allowed = true,
+                    reservoir_head_min_factor = [hmf])
+                inp = MasterProblemInput(
+                    years = [2025], network = net1, generators = [hydro, diesel],
+                    batteries = BatteryConfig[],
+                    base_demand = reshape(vcat(zeros(12), fill(50.0, 12)), H24, 1),
+                    target_re_penetration = 0.0, initial_re_penetration = 0.0,
+                    representative_days_per_year = 1, min_day_separation = 1,
+                    hours_per_year = [24], verbose = false)
+                model, _ = master1(inp)
+                level = mvals(model, "op_y1_d1_res_level[1,1,")
+                @test level[end] ≈ level[1] atol = 1e-4
+                @test all(100.0 - 1e-4 .<= level .<= 400.0 + 1e-4)
+                hmf == 1.0 && @test sum(mvals(model, "op_y1_d1_gen[2,")) ≈ 0.0 atol = 1e-4
+                br = run_benders_decomposition(inp; max_iterations = 60, tolerance = 1e-7,
+                                               verbose_benders = false)
+                @test br.objective ≈ objective_value(model) rtol = 1e-6 atol = 1e-6
+            end
         end
 
         @testset "TSAM reservoir boundaries and head fraction use the in-service capacity" begin
@@ -9785,9 +9821,9 @@ import Clarabel
             @test mono.cumulative_gen_capacity[1][1][1] ≈ 50.0 atol = 1e-6
             @test bend.cumulative_gen_capacity[1][1][1] ≈ 50.0 atol = 1e-4
 
-            # Reservoir build: storing the dry half-day's 300 MWh of inflow
-            # on top of the half-full start needs 600 MWh of reservoir, 500
-            # more than the 100 it has (see "master reservoir builds raise
+            # Reservoir build: storing the 300 MWh that flow in during the
+            # half-day without load needs 300 MWh of reservoir, 200 more
+            # than the 100 it has (see "master reservoir builds raise
             # the reservoir's level bounds")
             hydro = ESFEX.with_fields(
                 mkgen("Hydro", "Renewable", "Water", [50.0], [0.0], ones(H24, 1);
@@ -9805,8 +9841,8 @@ import Clarabel
                 target_re_penetration = 0.0, initial_re_penetration = 0.0,
                 representative_days_per_year = 1, min_day_separation = 1,
                 hours_per_year = [24, 24], verbose = false))
-            @test mono.reservoir_investment[1][1][1] ≈ 500.0 rtol = 1e-6
-            @test bend.reservoir_investment[1][1][1] ≈ 500.0 rtol = 1e-4
+            @test mono.reservoir_investment[1][1][1] ≈ 200.0 rtol = 1e-6
+            @test bend.reservoir_investment[1][1][1] ≈ 200.0 rtol = 1e-4
 
             # Curtailment cost on candidate PV: at 20 $ per MWh curtailed the
             # 16.7 MW that would saturate the peak hours no longer pay off,

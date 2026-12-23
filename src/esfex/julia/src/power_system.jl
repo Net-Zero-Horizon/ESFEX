@@ -2212,8 +2212,9 @@ the level by the flows × the step's hours.
 End level: pinned by the TSAM seasonal linking when the caller hands targets
 in; at or above the year's mid-term schedule in a rolling window
 (`input.reservoir_level_end_min`, soft: the shortfall is priced as the
-batteries' year-end floor); otherwise cyclic (within `soc_end_tolerance` of
-the start level).
+batteries' year-end floor); a representative day of the master
+(`close_day = true`) ends at the level it starts with, which the model
+chooses; otherwise cyclic (within `soc_end_tolerance` of the start level).
 """
 function add_reservoir_constraints!(model, vars::PowerSystemVariables, input;
     # TSAM seasonal hydro linking: when present, the reservoir starts a period
@@ -2225,7 +2226,10 @@ function add_reservoir_constraints!(model, vars::PowerSystemVariables, input;
     final_reservoir_targets::Union{Nothing, Dict{Tuple{Int,Int}, Any}} = nothing,
     # Total reservoir capacity (MWh) per (g, b) where the caller adds its own
     # builds (the master's reservoir investment).
-    capacity_override::Union{Nothing, Dict{Tuple{Int,Int}, Any}} = nothing)
+    capacity_override::Union{Nothing, Dict{Tuple{Int,Int}, Any}} = nothing,
+    # A representative day of the master or of Benders: it closes on itself
+    # at the level that suits it (reservoir_initial_level is the dispatch's).
+    close_day::Bool = false)
     sfx = name_suffix(input)
     if vars.reservoir_level === nothing
         return  # No reservoir generators
@@ -2295,7 +2299,7 @@ function add_reservoir_constraints!(model, vars::PowerSystemVariables, input;
 
             # In-service reservoir capacity: the existing one, or the caller's
             # existing + built expression (master, Benders). The level bounds,
-            # the initial/end level and the head fraction all use it. (The
+            # the initial level and the head fraction all use it. (The
             # dispatch receives the master's builds as existing capacity.)
             total_res_cap = capacity_override !== nothing && haskey(capacity_override, (g, b)) ?
                 capacity_override[(g, b)] : res_cap
@@ -2309,7 +2313,8 @@ function add_reservoir_constraints!(model, vars::PowerSystemVariables, input;
             head_span = (max_level_frac - min_level_frac) * res_cap
 
             # Initial level. Precedence: TSAM seasonal start level >
-            # rolling-horizon seam value > configured initial fraction.
+            # free (a day closed on itself) > rolling-horizon seam value >
+            # configured initial fraction.
             seasonal_init = initial_reservoir_overrides === nothing ? nothing :
                 get(initial_reservoir_overrides, (g, b), nothing)
             prev_level = get(get(input.reservoir_level_prev, g, Dict{Int,Float64}()), b, NaN)
@@ -2318,7 +2323,7 @@ function add_reservoir_constraints!(model, vars::PowerSystemVariables, input;
                 @constraint(model,
                     vars.reservoir_level[g, b, 1] == seasonal_init,
                     base_name = "res_initial_g$(g)_b$(b)$(sfx)")
-            else
+            elseif !close_day
                 @constraint(model,
                     vars.reservoir_level[g, b, 1] == initial_level_energy,
                     base_name = "res_initial_g$(g)_b$(b)$(sfx)")
@@ -2431,6 +2436,10 @@ function add_reservoir_constraints!(model, vars::PowerSystemVariables, input;
                 @constraint(model,
                     vars.reservoir_level[g, b, hours+1] == seasonal_final,
                     base_name = "res_end_seasonal_g$(g)_b$(b)$(sfx)")
+            elseif close_day
+                @constraint(model,
+                    vars.reservoir_level[g, b, hours+1] == vars.reservoir_level[g, b, 1],
+                    base_name = "res_cyclic_g$(g)_b$(b)$(sfx)")
             elseif scheduled !== nothing
                 # Never above what the reservoir holds
                 target = min(get(get(scheduled, g, Dict{Int,Float64}()), b, 0.0),

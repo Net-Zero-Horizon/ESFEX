@@ -259,7 +259,7 @@ end
 Check the existing conventions before adding a storage element:
 
 - Batteries are not cyclic per dispatch window. State of charge carries over between rolling-horizon windows in MWh (`battery_soc_prev`). The last window of each year has a soft floor that brings the SOC back to at least its year-start level; `cyclic_end_soc` forces an exact cycle for single full-year solves.
-- Reservoirs are cyclic over a year solved as one window and over a master day (`res_end_lower_…`, `res_end_upper_…`). A rolling window ends instead at or above the level of the year's mid-term schedule (`reservoir_level_end_min`, a soft minimum, `res_end_target_…`).
+- Reservoirs are cyclic over a year solved as one window (`res_end_lower_…`, `res_end_upper_…`) and over a master day, at a level the master chooses (`res_cyclic_…`). A rolling window ends instead at or above the level of the year's mid-term schedule (`reservoir_level_end_min`, a soft minimum, `res_end_target_…`).
 - The EV fleet is cyclic within each window (`ev_soc_cyclic_n…`).
 - The master problem makes battery SOC cyclic over each representative day; with TSAM seasonal linking, SOC is carried across periods and cyclic over the year.
 
