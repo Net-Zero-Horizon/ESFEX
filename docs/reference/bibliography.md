@@ -27,6 +27,14 @@ This section provides the full bibliography for the ESFEX documentation. Referen
 
 <a id="ref58"></a>**[58]** Molzahn DK, Hiskens IA. A Survey of Relaxations and Approximations of the Power Flow Equations. *Foundations and Trends in Electric Energy Systems* 2019;4(1–2):1–221. [doi:10.1561/3100000012](https://doi.org/10.1561/3100000012)
 
+<a id="ref114"></a>**[114]** Jabr RA. Exploiting Sparsity in SDP Relaxations of the OPF Problem. *IEEE Transactions on Power Systems* 2012;27(2):1138–1139. [doi:10.1109/TPWRS.2011.2170772](https://doi.org/10.1109/TPWRS.2011.2170772)
+
+<a id="ref115"></a>**[115]** Molzahn DK, Holzer JT, Lesieutre BC, DeMarco CL. Implementation of a Large-Scale Optimal Power Flow Solver Based on Semidefinite Programming. *IEEE Transactions on Power Systems* 2013;28(4):3987–3998. [doi:10.1109/TPWRS.2013.2258044](https://doi.org/10.1109/TPWRS.2013.2258044)
+
+<a id="ref116"></a>**[116]** Grone R, Johnson CR, Sá EM, Wolkowicz H. Positive definite completions of partial Hermitian matrices. *Linear Algebra and its Applications* 1984;58:109–124. [doi:10.1016/0024-3795(84)90207-6](https://doi.org/10.1016/0024-3795%2884%2990207-6)
+
+<a id="ref117"></a>**[117]** Gan L, Low SH. Convex relaxations and linear approximation for optimal power flow in multiphase radial networks. *2014 Power Systems Computation Conference*, Wroclaw; 2014. [doi:10.1109/PSCC.2014.7038399](https://doi.org/10.1109/PSCC.2014.7038399)
+
 ## Software and Solvers
 
 <a id="ref4"></a>**[4]** Wächter A, Biegler LT. On the implementation of an interior-point filter line-search algorithm for large-scale nonlinear programming. *Mathematical Programming* 2006;106(1):25–57. [doi:10.1007/s10107-004-0559-y](https://doi.org/10.1007/s10107-004-0559-y). Repository: [github.com/coin-or/Ipopt](https://github.com/coin-or/Ipopt)

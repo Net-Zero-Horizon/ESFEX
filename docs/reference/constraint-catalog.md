@@ -484,8 +484,9 @@ Each SPORES objective replaces the cost objective under the same cost-slack enve
 
 | Label Pattern | Family | Description |
 |---------------|--------|-------------|
-| `soc_{l}_{t}` | AC-SOC | SOC relaxation as a rotated second-order cone: `w_i · w_j >= wr² + wi²` per branch |
-| `psd_{t}` | AC-SDP | SDP relaxation: voltage matrix positive semidefinite |
+| `soc_{l}_{t}` | AC-SOC | SOC relaxation as a rotated second-order cone: `w_i · w_j >= wr² + wi²` per branch (in SDP, of the cliques of two buses) |
+| `psd_{c}_{t}` | AC-SDP | SDP relaxation: voltage matrix positive semidefinite over the buses of clique `c` (three or more) |
+| `wi_reversed_{l}_{t}` | AC-SDP | `wi` of a branch in parallel with an earlier one drawn the other way: minus that one's |
 | `qc_wr_lb_{l}_{t}`, `qc_wr_ub_{l}_{t}` | AC-QC1 | QC tighter bounds on wr using cos bounds |
 | `qc_wi_lb_{l}_{t}`, `qc_wi_ub_{l}_{t}` | AC-QC2 | QC tighter bounds on wi using sin bounds |
 | `qc_cos_env_{l}_{t}` | AC-QC3 | QC convex envelope for cos relaxation |

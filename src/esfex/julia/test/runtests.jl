@@ -4906,6 +4906,137 @@ import Clarabel
             @test all(c -> ESFEX.JuMP.is_valid(bm, c), (clash, kept, both))
         end
 
+        @testset "SDP relaxation, clique by clique" begin
+            cliques(n, pairs) = sort(ESFEX.chordal_cliques(n, pairs))
+            # A tree: its branches. A bus without any has no clique
+            @test cliques(5, [(1, 2), (2, 3), (4, 2)]) == [[1, 2], [2, 3], [2, 4]]
+            # A square takes one diagonal, a hexagon three
+            @test length.(cliques(4, [(1, 2), (2, 3), (3, 4), (1, 4)])) == [3, 3]
+            @test length.(cliques(6, [(i, mod1(i + 1, 6)) for i in 1:6])) == fill(3, 4)
+            # A complete graph is one clique, its subsets none
+            @test cliques(4, [(i, j) for i in 1:4 for j in i+1:4]) == [[1, 2, 3, 4]]
+            # Every pair is in a clique
+            pairs = [(1, 2), (2, 3), (3, 4), (4, 5), (5, 6), (1, 6), (2, 5), (3, 7), (7, 8), (4, 8)]
+            found = cliques(8, pairs)
+            @test all(p -> any(c -> p ⊆ c, found), pairs)
+            @test maximum(length, found) == 3
+
+            # Eight buses: two loops with a shared side and a branch out of
+            # each; two lines in parallel between 1 and 2, a third drawn from
+            # 2 to 1, a DC line 6-8, a transformer 3-7, and bus 9 with nothing
+            # but its load and unit. Line 2-3 is out in step 2.
+            H = 2
+            function meshed(mode; solver = "clarabel", radial = false)
+                nb = 9
+                gen(name, at, cost) = mkgen(name, "Non-renewable", "Gas",
+                    [i in at ? 300.0 : 0.0 for i in 1:nb], fill(cost, nb), ones(H, nb); nb, H)
+                gens = [gen("Cheap", (1, 9), 10.0), gen("Mid", (4,), 40.0), gen("Dear", (6,), 90.0)]
+                buses = [BusData(i, i, 220.0, 50.0, "AC", i == 1 ? "slack" : "PQ", "mixed", 1.0)
+                         for i in 1:nb]
+                ln(id, i, j, x, cap, cur = "AC") = TransmissionLineData(
+                    id, i, j, cap, x, 0.3x, 0.03, 100.0, 220.0, 1, 50.0, cur)
+                lines = [ln("L12", 1, 2, 0.10, 60.0), ln("L23", 2, 3, 0.15, 60.0),
+                         ln("L34", 3, 4, 0.12, 60.0), ln("L45", 4, 5, 0.20, 50.0),
+                         ln("L25", 2, 5, 0.08, 40.0), ln("L16", 1, 6, 0.30, 50.0),
+                         ln("L56", 5, 6, 0.25, 50.0), ln("L78", 7, 8, 0.10, 60.0),
+                         ln("L12b", 1, 2, 0.10, 60.0), ln("L21", 2, 1, 0.20, 60.0),
+                         ln("DC", 6, 8, 0.10, 10.0, "DC")]
+                radial && filter!(b -> !(b.line_id in ("L25", "L56", "L12b", "L21")), lines)
+                trafo = TransformerData("T37", 3, 7, 220.0, 220.0, 80.0, 0.08, 0.01, 0.08, 1.02, 0.0)
+                grid = NetworkConfig(nb, nb, buses, collect(1:nb), zeros(nb, nb), zeros(nb, nb),
+                                    100.0, 0.4, 220.0, 0.6, 1, zeros(nb), zeros(nb), lines, [trafo],
+                                    ACDCConverterData[], FrequencyConverterData[], 0.5)
+                PowerSystemInput(
+                    name = "mesh", year = 2025, network = grid, generators = gens,
+                    batteries = BatteryConfig[],
+                    demand = [0.0 20.0 30.0 10.0 45.0 5.0 15.0 20.0 12.0;
+                              0.0 15.0 25.0 10.0 40.0 5.0 10.0 15.0 9.0],
+                    temporal = TemporalConfig(H, 1, H, 0, H, H, 1, 1, 1),
+                    outage_masks = Dict{String, Any}("line" => Dict("L23" => [1.0, 0.0])),
+                    reserve_static_default_ratio = 0.0, power_flow_mode = mode,
+                    mode = "economic_dispatch", solver_name = solver, gap = 1e-8, verbose = false)
+            end
+            function solve(input)
+                local m, v
+                m, v = create_power_system(input)
+                optimize!(m)
+                # Clarabel gives a semidefinite optimum to 5e-5 at worst
+                @test string(termination_status(m)) in ("OPTIMAL", "ALMOST_OPTIMAL", "LOCALLY_SOLVED")
+                m, v, objective_value(m)
+            end
+            input = meshed("acopf_sdp")
+            m, v, sdp = solve(input)
+            av = v.acopf_vars
+            net = av.net
+
+            # The optimum of the whole matrix: with W ⪰ 0 over all the buses
+            # and steps added, nothing changes
+            whole, wv = create_power_system(input)
+            wav, wrc = wv.acopf_vars, ESFEX._pair_branches(net)
+            for t in 1:H
+                Re = Matrix{AffExpr}(undef, 9, 9)
+                Im = Matrix{AffExpr}(undef, 9, 9)
+                for i in 1:9, j in i:9
+                    wr, wi = if i == j
+                        1.0 * wav.w[i, t], AffExpr(0.0)
+                    elseif haskey(wrc, (i, j))
+                        l = wrc[(i, j)]
+                        1.0 * wav.wr[l, t], (net.branches[l].from_bus == i ? 1.0 : -1.0) * wav.wi[l, t]
+                    else
+                        found = ESFEX.JuMP.variable_by_name(whole, "wr_fill[$i,$j,$t]")
+                        found === nothing ?
+                            (1.0 * ESFEX.JuMP.@variable(whole), 1.0 * ESFEX.JuMP.@variable(whole)) :
+                            (1.0 * found, 1.0 * ESFEX.JuMP.variable_by_name(whole, "wi_fill[$i,$j,$t]"))
+                    end
+                    Re[i, j] = Re[j, i] = wr
+                    Im[i, j], Im[j, i] = wi, -wi
+                end
+                ESFEX.JuMP.@constraint(whole, ESFEX.Symmetric([Re -Im; Im Re]) in ESFEX.PSDCone())
+            end
+            optimize!(whole)
+            @test objective_value(whole) ≈ sdp rtol = 1e-5
+            # Its largest matrix has 3 buses of the 9, and lines in parallel
+            # have one voltage product
+            sides = [constraint_object(c).set.side_dimension
+                     for (F, S) in list_of_constraint_types(m)
+                     if S <: ESFEX.MOI.PositiveSemidefiniteConeTriangle
+                     for c in all_constraints(m, F, S)]
+            @test !isempty(sides) && maximum(sides) == 6
+            at(id) = findfirst(b -> b.id == id, net.branches)
+            @test av.wr[at("L12"), 1] === av.wr[at("L12b"), 1] === av.wr[at("L21"), 1]
+            @test value(av.wi[at("L21"), 1]) ≈ -value(av.wi[at("L12"), 1]) atol = 1e-7
+
+            # Between the SOC relaxation and the exact optimum
+            _, _, soc = solve(meshed("acopf_soc"))
+            exact_input = meshed("acopf_polar"; solver = "ipopt")
+            em, ev, exact = solve(exact_input)
+            @test soc < 0.8 * sdp
+            @test sdp <= exact * (1 + 1e-5)
+
+            # On a radial network every clique is a branch: no semidefinite
+            # cone, and the optimum of the SOC relaxation
+            tree, _, tree_sdp = solve(meshed("acopf_sdp"; radial = true))
+            _, _, tree_soc = solve(meshed("acopf_soc"; radial = true))
+            @test tree_sdp ≈ tree_soc rtol = 1e-5
+            @test !any(S <: ESFEX.MOI.PositiveSemidefiniteConeTriangle
+                       for (F, S) in list_of_constraint_types(tree))
+
+            # The results it gives: the balance closes, the limits hold, and
+            # the prices are the exact ones, as the relaxation is tight here
+            r = extract_solution(m, v, input)
+            @test sum(r.load_shed) ≈ 0.0 atol = 1e-2
+            @test r.voltage_angle === nothing
+            @test r.total_generation ≈ r.total_demand + r.total_losses atol = 0.05
+            @test r.energy_prices[9, 1] ≈ 10.0 atol = 0.01
+            @test r.energy_prices ≈ extract_solution(em, ev, exact_input).energy_prices rtol = 1e-3
+            for (l, br) in enumerate(net.branches), t in 1:H
+                f = ESFEX._w_space_flows(br, value(av.w[br.from_bus, t]), value(av.w[br.to_bus, t]),
+                                         value(av.wr[l, t]), value(av.wi[l, t]))
+                net.limit_pu[l, t] > 0 || continue
+                @test max(hypot(f[1], f[2]), hypot(f[3], f[4])) <= net.limit_pu[l, t] + 1e-5
+            end
+        end
+
         @testset "The units Clarabel solves in" begin
             # Columns in thousands, the objective over its largest
             # coefficient, rows with one variable as bounds, variables with
