@@ -197,6 +197,18 @@ Per-release notes are also published on the
 
 ### Fixed
 
+- **A substation tagged only with its highest voltage gets its
+  transformer.** The Grid Builder joined two voltage levels when their buses
+  lay within 300 m, but in a large yard the lower-voltage lines end up to
+  1 km from the centre OpenStreetMap gives for it. The buses whose nearest
+  substation is the same one, within the station merge radius and up to the
+  voltage of its tag, are now one station and get the transformer.
+  Converter, switching and traction stations do not count, and two
+  substations of their own still get none between them. South Korea goes
+  from 73 to 89 transformers (12 of them 345/154 kV and 4 of 765/345 kV)
+  and Japan from 735 to 777; those of Cuba, the Dominican Republic, Haiti,
+  Jamaica and Puerto Rico do not change.
+
 - **The master is solved by HiGHS when the configured solver is one of the
   AC formulations.** With `ipopt`, `clarabel` or `scs`, which the exact
   formulations and the relaxations need for the dispatch, the master, a

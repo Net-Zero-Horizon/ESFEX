@@ -1896,6 +1896,43 @@ class TestVoltageConsistency:
         assert {(t.from_bus, t.to_bus) for t in state.transformers} == {("y230", "s138")}
 
     @staticmethod
+    def _station(kv, tag="transmission", lat=18.4935):
+        return GridFeature(
+            source="osm", feature_type="substation", name=f"{kv:.0f} kV station",
+            latitude=lat, longitude=-69.3490, voltage_kv=kv, voltage_kv_secondary=0.0,
+            raw_tags={"substation": tag})
+
+    def _tied(self, *stations):
+        """Whether y230 and s138, 620 m apart, are joined with ``stations``."""
+        state = self._two_sites([("y230", "f230"), ("s138", "f138")])
+        gmb._connect_colocated_voltage_levels(
+            state, ParseResult(), 1.0, stations=stations)
+        return ("y230", "s138") in {(t.from_bus, t.to_bus) for t in state.transformers}
+
+    def test_the_line_ends_of_one_large_station_get_its_transformer(self):
+        """A Korean 345 kV station OSM tags with that level alone: its 154 kV
+        lines end up to 1 km from its centre, with no other substation there."""
+        assert self._tied(self._station(230.0))
+
+    def test_a_substation_of_its_own_keeps_the_lower_level_apart(self):
+        # San Pedro de Macorís: each level has its own substation in the data
+        other = self._station(138.0)
+        other.latitude, other.longitude = 18.4933, -69.3437
+        assert not self._tied(self._station(230.0), other)
+
+    def test_a_station_ties_no_level_above_its_tag(self):
+        # A 230 kV line that ends beside a 138 kV substation
+        assert not self._tied(self._station(138.0))
+        assert not self._tied(self._station(0.0))
+
+    @pytest.mark.parametrize("tag", ["converter", "switching", "traction"])
+    def test_a_station_without_grid_transformers_ties_nothing(self, tag):
+        assert not self._tied(self._station(230.0, tag))
+
+    def test_a_station_beyond_the_merge_radius_ties_nothing(self):
+        assert not self._tied(self._station(230.0, lat=18.5100))
+
+    @staticmethod
     def _random_sites(seed):
         """Stations of several voltage levels, buses 0-3 km apart (around
         the 0.3 km and 1 km rules), at any latitude, some across the
