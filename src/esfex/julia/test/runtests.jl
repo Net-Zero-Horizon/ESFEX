@@ -142,7 +142,7 @@ import Clarabel
                                100.0, 0.4, 220.0, 0.6, 1, zeros(3), zeros(3), dc_lines,
                                TransformerData[], ACDCConverterData[],
                                FrequencyConverterData[], 0.1)
-        _, dc_caps, dc_x = ESFEX.build_from_line_data(dc_net)
+        _, dc_caps, dc_x = ESFEX.build_from_line_data(ESFEX.network_lines(dc_net))
         @test dc_caps == [100.0, 100.0]
         @test dc_x == [0.05, 0.1]
 
@@ -4600,6 +4600,42 @@ import Clarabel
                 relaxed = mode in ("acopf_soc", "acopf_qc")
                 @test (r.voltage_angle === nothing) == relaxed
                 relaxed || @test r.voltage_angle[2, 2] < -0.03
+            end
+
+            # A network given only by the matrix of connections: every
+            # formulation runs on the lines the DC one derives from it. The
+            # AC ones had none, and left the load of bus 2 unserved.
+            for (mode, solver) in (("dcopf", "highs"), ("acopf_soc", "clarabel"),
+                                   ("acopf_polar", "ipopt"))
+                full = triangle(; mode, solver)
+                net = full.network
+                conn = [0.0 200.0 0.0; 150.0 0.0 0.0; 0.0 0.0 0.0]
+                km = [0.0 100.0 0.0; 100.0 0.0 0.0; 0.0 0.0 0.0]
+                bare = NetworkConfig(3, 3, net.buses, [1, 2, 3], conn, km, 100.0, 0.4, 220.0,
+                                     0.6, 1, zeros(3), zeros(3), TransmissionLineData[],
+                                     TransformerData[], ACDCConverterData[],
+                                     FrequencyConverterData[], 0.1)
+                fields = fieldnames(PowerSystemInput)
+                input = PowerSystemInput((f === :network ? bare : getfield(full, f) for f in fields)...)
+                lines = ESFEX.network_lines(bare)
+                x = 0.4 * 100 / (220.0^2 / 100.0)
+                @test length(lines) == 1 && lines[1].capacity_mw == 200.0
+                @test (lines[1].from_node, lines[1].to_node) == (1, 2)
+                @test lines[1].reactance_pu ≈ x && lines[1].resistance_pu ≈ 0.1x
+                dc = TransmissionDC(bare)
+                @test dc.lines == [(1, 2)] && dc.line_reactances ≈ [x]
+                @test dc.line_losses ≈ [0.1x] && dc.line_ids == [""]
+                m, v = create_power_system(input)
+                optimize!(m)
+                @test solved(m)
+                r = extract_solution(m, v, input)
+                @test sum(r.load_shed) ≈ 0.0 atol = 1e-3
+                @test r.power_flow_by_line[1][1] ≈ 90.0 atol = 1.0
+                # The verification of a dispatch runs on them too
+                mode == "dcopf" || continue
+                ac = ESFEX.run_ac_power_flow(input, r, ESFEX.ACPowerFlowConfig(), 1)
+                @test ac.converged && length(ac.p_flow_from) == 1
+                @test ac.p_flow_from[1] ≈ 90.0 atol = 1.0
             end
 
             # Prices when the solver has no duals for cones (Gurobi): those of

@@ -140,7 +140,8 @@ function ACOPFNetwork(network::NetworkConfig, input::PowerSystemInput)
     x_min_pu = input.acopf_min_reactance_pu
 
     # Process transmission lines
-    for line in network.transmission_lines
+    line_data = network_lines(network)
+    for line in line_data
         i, j = line.from_node, line.to_node
         i == j && continue  # skip self-loops
         n_listed += 1
@@ -226,7 +227,7 @@ function ACOPFNetwork(network::NetworkConfig, input::PowerSystemInput)
     end
 
     # Build Y-bus from existing function (for NLP and SDP)
-    ybus = build_ybus(network.transmission_lines, network.transformers, n_bus)
+    ybus = build_ybus(line_data, network.transformers, n_bus)
 
     # Read ACOPF parameters from input
     base_mva = input.acopf_base_mva

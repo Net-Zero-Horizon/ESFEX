@@ -613,7 +613,7 @@ The DC power flow approximation is computationally efficient and well-suited for
 
 ### Purpose
 
-It runs in unit-commitment dispatch, for systems with `transmission_lines_geo`, when `power_flow_mode: dcopf_ac_verify` or `ac_power_flow.enabled: true`.
+It runs in unit-commitment dispatch, for systems with more than one bus, when `power_flow_mode: dcopf_ac_verify` or `ac_power_flow.enabled: true`.
 
 The AC verification serves as a validation layer, not a re-optimization:
 

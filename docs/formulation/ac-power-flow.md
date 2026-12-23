@@ -142,6 +142,8 @@ The slack bus is fixed: \(e_{slack} = 1.0\), \(f_{slack} = 0.0\).
 
 ## Network Model
 
+The AC formulations and the Newton-Raphson verification run on the same lines and transformers as the DC formulation (`network_lines()`). In a system without `transmission_lines_geo`, each pair of nodes connected in `nodes_connections` is a line with that capacity, the reactance the DC formulation derives from its length, \(R = X \cdot\) `default_r_to_x_ratio` and no charging.
+
 ### Branch Admittance
 
 Each branch (transmission line or transformer) is modeled using the 4-terminal admittance representation. The complex current injections are:
