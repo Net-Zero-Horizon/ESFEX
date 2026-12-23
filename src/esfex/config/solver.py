@@ -42,7 +42,7 @@ SOLVER_OPTIONS: dict[str, list[dict[str, Any]]] = {
         },
         {
             "key": "simplex_strategy", "label": "Simplex Strategy", "type": "combo",
-            "choices": ["choose", "dual_serial", "dual_pami", "dual_sip", "primal"],
+            "choices": ["choose", "dual_serial", "dual_sip", "dual_pami", "primal"],
             "values": [0, 1, 2, 3, 4], "default": "choose",
             "attr": "simplex_strategy",
             "enabled_when": {"solver_method": ["choose", "simplex"]},
@@ -78,10 +78,13 @@ SOLVER_OPTIONS: dict[str, list[dict[str, Any]]] = {
             "enabled_when": {"solver_method": ["choose", "ipm", "ipx", "hipo"]},
         },
         {
-            "key": "pdlp_scaling", "label": "PDLP Scaling", "type": "combo",
-            "choices": ["off", "on"],
-            "values": [False, True], "default": "on",
-            "attr": "pdlp_scaling",
+            # A sum of 1 (Ruiz), 2 (L2) and 4 (Pock-Chambolle); it replaced
+            # the on/off `pdlp_scaling` in later HiGHS versions
+            "key": "pdlp_scaling_mode", "label": "PDLP Scaling", "type": "combo",
+            "choices": ["off", "ruiz", "l2", "ruiz_l2", "pc", "ruiz_pc",
+                        "l2_pc", "ruiz_l2_pc"],
+            "values": [0, 1, 2, 3, 4, 5, 6, 7], "default": "ruiz_pc",
+            "attr": "pdlp_scaling_mode",
             "enabled_when": {"solver_method": ["choose", "pdlp"]},
         },
         {
@@ -98,10 +101,9 @@ SOLVER_OPTIONS: dict[str, list[dict[str, Any]]] = {
         },
         {
             "key": "simplex_scale_strategy", "label": "Scaling", "type": "combo",
-            "choices": ["off", "choose", "forced_equilibration",
-                        "mean_equilibration", "max_equilibration",
-                        "max_value_0", "max_value_1"],
-            "values": [0, 1, 2, 3, 4, 5, 6], "default": "choose",
+            "choices": ["off", "choose", "equilibration",
+                        "forced_equilibration", "max_value"],
+            "values": [0, 1, 2, 3, 4], "default": "choose",
             "attr": "simplex_scale_strategy",
             "enabled_when": {"solver_method": ["choose", "simplex"]},
         },

@@ -558,7 +558,7 @@ function run_ac_power_flow(input::PowerSystemInput, result::PowerSystemResult,
     V_init = ones(n)
     theta_init = zeros(n)
     # Use DC voltage angles as better initial guess if available
-    if size(result.voltage_angle, 2) >= hour
+    if result.voltage_angle !== nothing && size(result.voltage_angle, 2) >= hour
         theta_init = result.voltage_angle[:, hour]
     end
 

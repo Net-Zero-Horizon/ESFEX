@@ -346,9 +346,9 @@ class SldResultsLoader:
                     _safe_read_2d(res_dynamic_loss_ds, ni, h), 2,
                 )
 
-            # ── Voltage angles ──
+            # ── Voltage angles (none in the AC relaxations) ──
             angle_ds = grp.get("voltage_angle")
-            for ni in range(self._num_nodes):
+            for ni in range(self._num_nodes) if angle_ds is not None else ():
                 angle_rad = _safe_read_2d(angle_ds, ni, h)
                 result["nodes"][ni]["voltage_angle_deg"] = round(
                     float(np.degrees(angle_rad)), 2,

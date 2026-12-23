@@ -81,17 +81,9 @@ def _warn_once(key, msg: str, *args) -> None:
     logger.warning(msg, *args)
 
 
-# Values of a controlling combo (HiGHS "solver_method", Gurobi "method") that
-# mean "let the solver decide" — no specific algorithm is pinned.
-_METHOD_AUTO_SENTINELS = frozenset({"choose", "auto"})
-
-# Solvers that reject an option of an algorithm that is not selected (some
-# HiGHS builds raise UnsupportedAttribute for `pdlp_scaling`): there a
-# method-specific option is forwarded only when its method is pinned. Gurobi,
-# CPLEX and Xpress accept every parameter whatever the algorithm, and their
-# automatic method can run barrier, so under it an option is forwarded when
-# its `enabled_when` lists the automatic choice.
-_STRICT_METHOD_GATING = frozenset({"highs"})
+# Options of earlier ESFEX versions that the solver no longer has: a Studio
+# project saved with one must still run
+_RETIRED_SOLVER_OPTIONS = {"highs": frozenset({"pdlp_scaling"})}
 
 
 def _solver_option_labels(catalog: list[dict]) -> tuple[dict, dict, dict]:
@@ -130,19 +122,13 @@ def _method_gated_drops(options: dict, solver_name: str = "highs") -> set[str]:
     """Identifiers of solver options to drop because they are method-specific
     and the controlling combo selects a method they do not apply to.
 
-    Some options (e.g. HiGHS ``pdlp_scaling``) only apply when an LP-method
-    combo (``solver_method``) is set to a specific algorithm. The GUI collects
-    them under ``solver_method='choose'`` too (their ``enabled_when`` lists
-    ``choose``), so a saved config carries them even when no method is pinned.
-    Forwarding such an option makes HiGHS reject an inapplicable parameter —
-    on some builds ``pdlp_scaling`` raises ``UnsupportedAttribute`` and aborts
-    the *entire* model build — so for HiGHS (``_STRICT_METHOD_GATING``) a
-    method-gated option is forwarded only when its controller is explicitly
-    set to a matching, non-auto method. The other solvers accept any
-    parameter: an option is dropped only when the method selected is one it
-    does not list (Gurobi ``Crossover`` with primal simplex), and kept under
-    the automatic method when its gate lists it (Gurobi ``Crossover`` and
-    ``BarConvTol`` with ``Method`` -1: the concurrent optimizer runs barrier).
+    Some options only apply to some LP algorithms, those their
+    ``enabled_when`` lists. An option is dropped when the method selected is
+    one it does not list (HiGHS ``simplex_strategy`` with ``ipm``, Gurobi
+    ``Crossover`` with primal simplex). It is kept under the automatic method
+    when its gate lists it: the solver may run that algorithm (HiGHS's
+    ``choose`` solves the dispatch with the simplex, Gurobi's ``Method`` -1
+    runs barrier beside it) and accepts the options of the others.
 
     The controller may be saved as its label (``"barrier"``) or, as the
     Studio writes it, as its integer value (``Method: 2``).
@@ -157,7 +143,6 @@ def _method_gated_drops(options: dict, solver_name: str = "highs") -> set[str]:
         return drops
 
     catalog = SOLVER_OPTIONS.get(active, [])
-    strict = active in _STRICT_METHOD_GATING
 
     for opt in catalog:
         gate = opt.get("enabled_when")
@@ -166,9 +151,7 @@ def _method_gated_drops(options: dict, solver_name: str = "highs") -> set[str]:
         applies = True
         for ctrl_key, allowed in gate.items():
             allowed_set = {str(a) for a in allowed}
-            active_val = _active_method(options, ctrl_key, catalog)
-            if (strict and active_val in _METHOD_AUTO_SENTINELS) \
-                    or active_val not in allowed_set:
+            if _active_method(options, ctrl_key, catalog) not in allowed_set:
                 applies = False
                 break
         if not applies:
@@ -416,14 +399,15 @@ def master_solver_options(esfex_config: Any) -> dict:
 def _solver_options_to_julia(options: dict, solver_name: str = "highs") -> Any:
     """Convert Python solver options dict to Julia Dict{String, Any}.
 
-    Repairs legacy GUI configs in two ways:
+    Repairs saved configurations in two ways:
 
     1. **Key remapping**: Older GUI builds saved options under their internal
        ``key`` (e.g. ``solver_method``) instead of the real solver attribute
        (``attr``, e.g. ``solver``). HiGHS rejects unknown keys.
     2. **Value normalization**: Combo options with a ``values`` array map
        label strings to integers (e.g. ``simplex_scale_strategy: "choose"``
-       → ``1``). HiGHS rejects strings for those options.
+       → ``1``). HiGHS rejects strings for those options, so a name that is
+       not one of the option's raises ``ValueError`` with the valid ones.
 
     Both lookups are per-solver via SOLVER_OPTIONS metadata, because the
     same name can mean different things across solvers.
@@ -466,8 +450,8 @@ def _solver_options_to_julia(options: dict, solver_name: str = "highs") -> Any:
     except Exception:
         pass
 
-    # Method-specific options whose controlling combo is on auto/'choose' (or a
-    # different method) must not be forwarded — see _method_gated_drops.
+    # Options of an LP method other than the selected one — see
+    # _method_gated_drops
     method_drops = _method_gated_drops(options, active)
     if _barrier_options_under_auto_method(options, active):
         _warn_once(
@@ -484,13 +468,18 @@ def _solver_options_to_julia(options: dict, solver_name: str = "highs") -> Any:
         key_str = str(k)
         # Remap legacy GUI key → real solver attribute
         attr_str = key_to_attr.get(key_str, key_str)
-        # Drop method-inapplicable options (e.g. PDLP flags while LP method is
-        # left on "choose") before they reach — and are rejected by — the solver.
+        if key_str in _RETIRED_SOLVER_OPTIONS.get(active, ()):
+            _warn_once(
+                ("solver_option_retired", active, key_str),
+                "Dropping solver option %r: %s no longer has it.",
+                key_str, solver_name,
+            )
+            continue
         if key_str in method_drops or attr_str in method_drops:
             _warn_once(
                 ("solver_option_method", active, key_str),
-                "Dropping solver option %r: it only applies to a specific "
-                "LP/QP method that is not currently selected.",
+                "Dropping solver option %r: it does not apply to the LP/QP "
+                "method selected.",
                 key_str,
             )
             continue
@@ -507,7 +496,11 @@ def _solver_options_to_julia(options: dict, solver_name: str = "highs") -> Any:
             )
             continue
         # Repair label-as-string for combo-with-integer-values
-        if attr_str in value_map and isinstance(v, str) and v in value_map[attr_str]:
+        if attr_str in value_map and isinstance(v, str):
+            if v not in value_map[attr_str]:
+                raise ValueError(
+                    f"Solver option {key_str!r}: unknown value {v!r}; "
+                    f"one of {', '.join(map(str, value_map[attr_str]))}")
             v = value_map[attr_str][v]
         jl.seval("setindex!")(jl_dict, v, attr_str)
     return jl_dict
@@ -2737,7 +2730,7 @@ class PowerSystemAdapter:
 
         # Override LMPs with the ones recovered via UC fix-and-resolve
         # on a copied model (see ``solve``). In UC runs ``energy_prices``
-        # from ``extract_solution`` is all zeros because the MIP has no
+        # from ``extract_solution`` is all NaN because the MIP has no
         # duals; the copy-based LP solve gave us a meaningful matrix.
         # Both are duals of the balance rows, in $/MWh.
         recovered_prices = getattr(self, "_recovered_prices", None)
@@ -2752,7 +2745,7 @@ class PowerSystemAdapter:
             else:
                 logger.warning(
                     "UC recovered prices shape %s does not match "
-                    "expected %s — keeping the zero matrix from MIP",
+                    "expected %s: this window has no prices",
                     recovered.shape, _np.asarray(expected).shape,
                 )
 

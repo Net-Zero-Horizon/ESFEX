@@ -4574,6 +4574,61 @@ import Clarabel
             @test objective_value(twin) ≈ objective_value(tight) rtol = 1e-5
             @test isempty(fresh.ext[:thermal_limits].active)
 
+            # Flows and losses of the AC modes come from the voltages, in the
+            # DC convention: one flow per line from its lower bus to the
+            # higher, half of the loss at each end; and they close the balance
+            for (mode, solver) in (("acopf_soc", "clarabel"), ("acopf_qc", "clarabel"),
+                                   ("acopf_polar", "ipopt"), ("acopf_rect", "ipopt"))
+                input = triangle(; mode, solver, masks = Dict("L13" => [0.0, 1.0]))
+                m, v = create_power_system(input)
+                optimize!(m)
+                r = extract_solution(m, v, input)
+                f12, f23, f13 = r.power_flow_by_line
+                @test f13[1] == 0.0 && f12[1] > 90.0         # L13 open
+                @test f23[1] ≈ 0.0 atol = 0.1                # its losses
+                @test f12[2] ≈ 60.0 atol = 2.0
+                @test f13[2] ≈ 30.0 atol = 2.0
+                @test f23[2] ≈ -30.0 atol = 2.0              # from bus 3 to bus 2
+                @test r.power_flow[(1, 2)] == f12 && r.power_flow[(2, 3)] == f23
+                @test r.total_losses ≈ sum(r.line_losses) && r.total_losses > 0.1
+                for t in 1:H, (bus, out) in ((1, f12[t] + f13[t]), (2, f23[t] - f12[t]),
+                                             (3, -f13[t] - f23[t]))
+                    inj = sum(r.gen_output[:, bus, t]) - input.demand[t, bus]
+                    @test inj - r.line_losses[bus, t] ≈ out atol = 0.01
+                end
+                # A relaxation holds no angles
+                relaxed = mode in ("acopf_soc", "acopf_qc")
+                @test (r.voltage_angle === nothing) == relaxed
+                relaxed || @test r.voltage_angle[2, 2] < -0.03
+            end
+
+            # Prices when the solver has no duals for cones (Gurobi): those of
+            # the LP with each cone's tangent plane are the conic duals
+            for (mode, cap) in (("acopf_soc", 500.0), ("acopf_soc", 30.0), ("acopf_qc", 30.0))
+                input = triangle(; mode, solver = "clarabel", cap)
+                m, v = create_power_system(input)
+                optimize!(m)
+                conic = ESFEX.balance_prices(ESFEX.dual, v, input)
+                lp, refs = ESFEX.tangent_lp(m, input)
+                @test objective_value(lp) ≈ objective_value(m) rtol = 1e-4
+                @test all(!(S <: ESFEX.MOI.AbstractVectorSet)
+                          for (_, S) in ESFEX.JuMP.list_of_constraint_types(lp))
+                plane = ESFEX.balance_prices(c -> ESFEX.dual(refs[c]), v, input)
+                @test plane ≈ conic rtol = 1e-3
+                # The load pays the cheap unit's cost and the losses to reach it
+                @test conic[1, 1] ≈ 10.0 atol = 0.01
+                @test 10.1 < conic[2, 1] < 11.0
+                @test extract_solution(m, v, input).energy_prices ≈ conic
+            end
+            # ... and nothing gives them in a model with integers: no price,
+            # which is not a price of 0
+            m, v = create_power_system(triangle(mode = "dcopf", solver = "highs"))
+            ESFEX.set_binary(ESFEX.JuMP.@variable(m))
+            optimize!(m)
+            r = extract_solution(m, v, triangle(mode = "dcopf", solver = "highs"))
+            @test all(isnan, r.energy_prices)
+            @test r.total_generation ≈ 180.0 + r.total_losses atol = 0.01
+
             # The exact formulations start from the DC dispatch of the model:
             # the cheap unit carries the 90 MW, with the DC angles
             for (mode, dc_angle) in (("acopf_polar", v -> ESFEX.JuMP.start_value(v.acopf_vars.va[2, 1])),
@@ -4608,6 +4663,49 @@ import Clarabel
             @test ESFEX.JuMP.upper_bound(x[1]) == 3.0 && ESFEX.JuMP.lower_bound(x[2]) == 4.0
             @test ESFEX.JuMP.fix_value(x[3]) == 7.0 && ESFEX.JuMP.fix_value(x[4]) == 0.0
             @test all(c -> ESFEX.JuMP.is_valid(bm, c), (clash, kept, both))
+        end
+
+        @testset "The units Clarabel solves in" begin
+            # Columns in thousands, the objective over its largest
+            # coefficient, rows with one variable as bounds, variables with
+            # one value as constants: the same values and duals as without
+            unit(n) = startswith(n, "f") ? 1e3 : 1.0
+            plain = () -> Clarabel.Optimizer()
+            layer = () -> ESFEX.ScaledConic(Clarabel.Optimizer(), unit)
+            function solved(make, k, sense)
+                m = ESFEX.Model(ESFEX.optimizer_with_attributes(make, "verbose" => false))
+                ESFEX.JuMP.@variables(m, begin
+                    0 <= x[1:4] <= 10
+                    f[1:2] >= 0
+                    p == 2.5
+                    t
+                end)
+                c = [ESFEX.JuMP.@constraint(m, x[1] + x[2] + k * f[1] - p == 4),
+                     ESFEX.JuMP.@constraint(m, f[1] + f[2] <= 5 + k),
+                     ESFEX.JuMP.@constraint(m, 2x[3] >= 3), ESFEX.JuMP.@constraint(m, -x[2] >= -1.5),
+                     ESFEX.JuMP.@constraint(m, 3x[4] == 6), ESFEX.JuMP.@constraint(m, x[4] <= 9),
+                     ESFEX.JuMP.@constraint(m, x[4] + p >= 1), ESFEX.JuMP.@constraint(m, f[2] >= 0.2)]
+                cone = ESFEX.JuMP.@constraint(m, [t, x[1], x[2], x[3]] in ESFEX.SecondOrderCone())
+                cost = (10 + k) * x[1] + 3x[2] + 7x[3] - 5x[4] + 20f[1] + 2f[2] + 4p + t + 3
+                sense > 0 ? ESFEX.JuMP.@objective(m, Min, cost) : ESFEX.JuMP.@objective(m, Max, -cost)
+                optimize!(m)
+                @test string(termination_status(m)) == "OPTIMAL"
+                return [objective_value(m); value.(all_variables(m)); value.(c); value(cone);
+                        ESFEX.dual.(c); ESFEX.dual(cone)]
+            end
+            for k in (0.1, 0.5, 0.9), sense in (1, -1)
+                @test solved(layer, k, sense) ≈ solved(plain, k, sense) atol = 1e-3
+            end
+            m = ESFEX.Model(layer)
+            ESFEX.set_silent(m)
+            ESFEX.JuMP.@variable(m, x >= 1)
+            ESFEX.JuMP.@constraint(m, x <= 0)
+            ESFEX.JuMP.@objective(m, Min, x)
+            optimize!(m)
+            @test string(termination_status(m)) == "INFEASIBLE"
+            # create_optimizer puts it around Clarabel, and only there
+            @test ESFEX.MOI.instantiate(ESFEX.create_optimizer(solver_name = "clarabel")) isa
+                  ESFEX.ScaledConic
         end
 
         @testset "Kirchhoff's voltage law on cycles" begin

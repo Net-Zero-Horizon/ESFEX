@@ -360,6 +360,45 @@ def _with_failed_windows(parts: list, windows: list) -> list:
     return [next(it) if ok else np.full(lead + (keep,), np.nan) for keep, ok in windows]
 
 
+def _state_after_failed_window(state: dict, start: int, steps: int,
+                               period_steps: int) -> dict:
+    """The state the next window starts from after one that did not solve.
+
+    *state* is the one the failed window was given, at step *start* of the
+    year; the next window starts *steps* later. The stocks (batteries,
+    reservoirs, tanks) stay at their last known level, the best estimate
+    there is. What describes the step just before the window (outputs and
+    battery flows for the ramps, commitment) is dropped: it is unknown now.
+    The fuel in transit keeps its arrival dates, and what was due in the
+    failed steps enters in the first one. The quota left of a supply period
+    (*period_steps* long) goes when that period is over.
+    """
+    out = {k: v for k, v in state.items() if k not in (
+        "gen_status_init", "gen_output_prev",
+        "battery_charge_prev", "battery_discharge_prev")}
+    if start // period_steps != (start + steps) // period_steps:
+        out.pop("pe_period_quota", None)
+    if out.get("pe_in_transit"):
+        moved = {}
+        for fuel, arrivals in out["pe_in_transit"].items():
+            arrivals = np.asarray(arrivals, dtype=float)
+            later = arrivals[:, steps:].copy()
+            if not later.shape[1]:
+                later = np.zeros((arrivals.shape[0], 1))
+            later[:, 0] += arrivals[:, :steps].sum(axis=1)
+            moved[fuel] = later
+        out["pe_in_transit"] = moved
+    return out
+
+
+def _average_price(energy: np.ndarray, prices: np.ndarray) -> float:
+    """Mean of *prices* weighted by *energy*, over the steps that have a
+    price; NaN when no step with energy has one."""
+    priced = np.isfinite(prices)
+    total = energy[priced].sum()
+    return float((energy[priced] * prices[priced]).sum() / total) if total > 0 else np.nan
+
+
 def _stamp_power_in_service(ds, in_service: list, i: int) -> None:
     """Record on results dataset ``ds`` the MW in service per node of unit
     ``i`` (``in_service[i]``, see ``Orchestrator._rebuild_unit_names``): the
@@ -7591,6 +7630,8 @@ class Orchestrator:
             if window_result is None:
                 logger.warning(f"Window {window+1} failed - marking year as infeasible")
                 feasible = False
+                boundary_conditions = _state_after_failed_window(
+                    boundary_conditions, start_hour, keep_hours, self._pe_period_steps())
                 window_slots.append((keep_hours, False))
                 failed_windows.append(window + 1)
                 # Keyed series and fuel results: NaN over the window's steps
@@ -8242,8 +8283,7 @@ class Orchestrator:
 
                     # Energy adjustment (capture rate)
                     prices_n = result.prices[n, :] if n < result.prices.shape[0] else sys_avg_price
-                    revenue = (output * prices_n).sum()
-                    unit_avg_price = revenue / total_gen
+                    unit_avg_price = _average_price(output, prices_n)
                     capture_rate = unit_avg_price / overall_sys_price if overall_sys_price > 0 else 1.0
                     energy_adj = 1.0 - capture_rate
 
@@ -8334,8 +8374,7 @@ class Orchestrator:
                         continue
 
                     prices_n = result.prices[n, :] if n < result.prices.shape[0] else sys_avg_price
-                    revenue = (discharge * prices_n).sum()
-                    avg_sell = revenue / total_dis
+                    avg_sell = _average_price(discharge, prices_n)
                     capture_rate = avg_sell / overall_sys_price if overall_sys_price > 0 else 1.0
                     energy_adj = 1.0 - capture_rate
 
@@ -8376,7 +8415,7 @@ class Orchestrator:
                     prices_n = result.prices[n, :] if n < result.prices.shape[0] else np.zeros(hours)
                     for t in range(hours):
                         output = result.gen_output[g, n, t]
-                        if output > 1e-6:
+                        if output > 1e-6 and np.isfinite(prices_n[t]):
                             rows.append([prices_n[t], output, t])
                             total_gen += output
                             total_rev += prices_n[t] * output
@@ -10385,13 +10424,10 @@ class Orchestrator:
             # --- Electricity prices ---
             if result.prices is not None:
                 # Nodal prices [node x hour]
-                nodal = np.nan_to_num(result.prices, nan=0.0)
-                if result.dispatched_mask is not None \
-                        and nodal.shape[-1] == result.dispatched_mask.size:
-                    # No price in a step of a failed window
-                    nodal[..., ~result.dispatched_mask] = np.nan
+                # NaN in a step without a price: a failed window, or one
+                # whose solve gave no duals
                 ds = scenario.create_dataset(
-                    "nodal_electricity_prices", data=nodal,
+                    "nodal_electricity_prices", data=result.prices,
                     compression="gzip",
                 )
                 ds.attrs["dimensions"] = "nodes x hours"

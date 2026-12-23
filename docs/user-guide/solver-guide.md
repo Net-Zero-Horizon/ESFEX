@@ -328,7 +328,7 @@ Without crossover the solution is not a vertex. Values that are zero in a simple
 
 Each solver exposes tunable parameters through the `options` dictionary. The tables list the options the Studio offers; the key in the first column is what you write in `options`.
 
-**Method-specific options.** Some options apply to some LP algorithms only (column *Applies when*, or the *Method-specific* line under a table). With another method selected, the option is dropped with a warning in the log (once per run). With HiGHS, the method must be set **explicitly**: under `solver_method: choose` the option is dropped too, because some HiGHS builds reject an option of an algorithm that is not running. For example, `simplex_scale_strategy` takes effect only together with `solver_method: simplex`. Gurobi, CPLEX and Xpress accept every parameter whatever the algorithm, and their automatic method may run barrier, so with the method on `auto` the option is passed when the line under the table lists `auto`. The method may be written as its name (`method: barrier`) or, as the Studio saves it, as the solver's value (`Method: 2`).
+**Method-specific options.** Some options apply to some LP algorithms only (column *Applies when*, or the *Method-specific* line under a table). With another method selected, the option is dropped with a warning in the log (once per run). With the method on the solver's own choice (`choose` in HiGHS, `auto` in the others) the option is passed when that column or line lists it, and takes effect if the solver runs that algorithm: `simplex_scale_strategy` applies to the dispatch under `choose`, and is dropped with `solver_method: ipm`. The monolithic master runs `ipm` unless a method is set, so it takes no simplex option. The method may be written as its name (`method: barrier`) or, as the Studio saves it, as the solver's value (`Method: 2`).
 
 Keys that are not in any table are passed to the solver unchanged, so any native solver parameter can be set. Keys that belong to another solver's table are dropped with a warning (this keeps a Gurobi option from breaking a HiGHS run after `-s highs`).
 
@@ -339,15 +339,15 @@ Keys that are not in any table are passed to the solver unchanged, so any native
 | `presolve` | combo | `off`, `on`, `choose` | `choose` | always | Presolve reduction |
 | `solver_method` | combo | `choose`, `simplex`, `ipm`, `ipx`, `hipo`, `pdlp` | `choose` | always | LP algorithm; `choose`: HiGHS's own for the dispatch, interior point on the augmented system, without crossover, for the monolithic master |
 | `parallel` | combo | `choose`, `off`, `on` | `choose` | always | Parallel computation |
-| `simplex_strategy` | combo | `choose`, `dual_serial`, `dual_pami`, `dual_sip`, `primal` | `choose` | `solver_method: simplex` | Simplex variant |
-| `run_crossover` | combo | `off`, `choose`, `on` | `on` | `solver_method: ipm`, `ipx` or `hipo` | Crossover after interior point |
+| `simplex_strategy` | combo | `choose`, `dual_serial`, `dual_sip`, `dual_pami`, `primal` | `choose` | `solver_method: choose` or `simplex` | Simplex variant |
+| `run_crossover` | combo | `off`, `choose`, `on` | `on` | `solver_method: choose`, `ipm`, `ipx` or `hipo` | Crossover after interior point |
 | `primal_feasibility_tolerance` | float | 1e-10 to 1.0 | 1e-7 | always | Primal feasibility tolerance. The interior-point methods stop on the smaller of the two feasibility tolerances, and HiGHS checks the solution of every method against both |
 | `dual_feasibility_tolerance` | float | 1e-10 to 1.0 | 1e-7 | always | Dual feasibility tolerance (as above) |
-| `ipm_optimality_tolerance` | float | 1e-12 to 1.0 | 1e-8 | `solver_method: ipm`, `ipx` or `hipo` | IPM optimality tolerance |
-| `pdlp_scaling` | combo | `off`, `on` | `on` | `solver_method: pdlp` | PDLP scaling |
-| `pdlp_iteration_limit` | int | 0 to 2,147,483,647 | 2,147,483,647 | `solver_method: pdlp` | Max PDLP iterations |
-| `simplex_iteration_limit` | int | 0 to 2,147,483,647 | 2,147,483,647 | `solver_method: simplex` | Max simplex iterations |
-| `simplex_scale_strategy` | combo | `off`, `choose`, `forced_equilibration`, `mean_equilibration`, `max_equilibration`, `max_value_0`, `max_value_1` | `choose` | `solver_method: simplex` | Scaling strategy |
+| `ipm_optimality_tolerance` | float | 1e-12 to 1.0 | 1e-8 | `solver_method: choose`, `ipm`, `ipx` or `hipo` | IPM optimality tolerance |
+| `pdlp_scaling_mode` | combo | `off`, `ruiz`, `l2`, `ruiz_l2`, `pc`, `ruiz_pc`, `l2_pc`, `ruiz_l2_pc` | `ruiz_pc` | `solver_method: choose` or `pdlp` | PDLP scaling (Ruiz, L2, Pock-Chambolle) |
+| `pdlp_iteration_limit` | int | 0 to 2,147,483,647 | 2,147,483,647 | `solver_method: choose` or `pdlp` | Max PDLP iterations |
+| `simplex_iteration_limit` | int | 0 to 2,147,483,647 | 2,147,483,647 | `solver_method: choose` or `simplex` | Max simplex iterations |
+| `simplex_scale_strategy` | combo | `off`, `choose`, `equilibration`, `forced_equilibration`, `max_value` | `choose` | `solver_method: choose` or `simplex` | Scaling strategy |
 
 When `solver_method: simplex` is set, ESFEX also turns crossover off. With no method set, the monolithic master runs `ipm` with `hipo_system: augmented` and crossover off (see [Large LP Master Problems](#large-lp-master-problems)). `hipo_system` (`choose`, `augmented`, `normaleq`) is HiGHS's own option for the Newton system of `ipm` and `hipo`; it is not in the table and is passed as written.
 
@@ -434,7 +434,7 @@ Method-specific: `BARGAPSTOP` needs `DEFAULTALG: auto` or `barrier`.
 
 ### Clarabel, SCS and Ipopt
 
-These have no option tables; any key in `options` is passed to the solver as a native parameter. ESFEX sets `time_limit` and `verbose` for Clarabel; `max_iters = 100000`, `eps_abs = eps_rel = 1e-6` and `verbose` for SCS; `max_cpu_time`, `tol` (from `solver.gap`) and `print_level` for Ipopt. Because `gap` defaults to 0.01, set a tighter value (e.g. `gap: 1.0e-6`) when running Ipopt.
+These have no option tables; any key in `options` is passed to the solver as a native parameter. ESFEX sets `time_limit` and `verbose` for Clarabel, which it gives the problem in [units of its own](../formulation/ac-power-flow.md#units-for-clarabel); `max_iters = 100000`, `eps_abs = eps_rel = 1e-6` and `verbose` for SCS; `max_cpu_time`, `tol` (from `solver.gap`) and `print_level` for Ipopt. Because `gap` defaults to 0.01, set a tighter value (e.g. `gap: 1.0e-6`) when running Ipopt.
 
 
 ---
@@ -460,13 +460,12 @@ This creates a coefficient range spanning 6-9 orders of magnitude, which can cau
 
 HiGHS uses automatic scaling by default. Other solvers also enable scaling. If you encounter numerical issues, try:
 
-**HiGHS** (the scaling option needs simplex to be selected explicitly):
+**HiGHS** (simplex scaling):
 ```yaml
 solver:
   name: highs
   options:
-    solver_method: simplex
-    simplex_scale_strategy: max_equilibration
+    simplex_scale_strategy: forced_equilibration
 ```
 
 **Gurobi**:
@@ -560,7 +559,7 @@ WARNING: Numerical issues detected
 The solver encountered precision issues during solution:
 
 1. **Wide coefficient range**: Check penalty/cost ratios. Reduce the largest penalties.
-2. **Enable scaling**: For HiGHS, set `solver_method: simplex` and `simplex_scale_strategy: max_equilibration`.
+2. **Enable scaling**: For HiGHS with the simplex, set `simplex_scale_strategy: forced_equilibration`.
 3. **Increase tolerance**: Slightly relax feasibility tolerances if the solution is acceptable.
 4. **Switch method**: Try barrier method instead of simplex (or vice versa).
 

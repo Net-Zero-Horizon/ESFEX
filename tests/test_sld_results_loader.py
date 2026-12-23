@@ -232,6 +232,19 @@ class TestSldResultsLoaderEnhanced:
             # Angle should be in degrees (small values for our test data)
             assert abs(node_data["voltage_angle_deg"]) < 10.0
 
+    def test_no_voltage_angle_without_the_dataset(self, tmp_path):
+        """The AC relaxations write no angles: the snapshot has none, not 0°."""
+        h5_path = _create_test_hdf5(tmp_path)
+        with h5py.File(h5_path, "a") as f:
+            for year in f["detailed_results"].values():
+                del year["voltage_angle"]
+
+        from esfex.visualization.sld.sld_results_loader import SldResultsLoader
+        snapshot = SldResultsLoader(h5_path, _create_mock_state()).get_timestep(2030, 0)
+
+        assert all("voltage_angle_deg" not in n for n in snapshot["nodes"].values())
+        assert "co2_tons" in snapshot["nodes"][0]
+
     def test_co2_per_node_in_snapshot(self, tmp_path):
         """CO₂ tons should appear in node data."""
         h5_path = _create_test_hdf5(tmp_path)

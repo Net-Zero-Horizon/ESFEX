@@ -4048,6 +4048,94 @@ function n1_security_cost(model, committed = nothing)
 end
 
 """
+    tangent_lp(model, input) -> Union{Tuple{Model, ReferenceMap}, Nothing}
+
+The solved LP that prices a solved conic model (the SOC and QC relaxations of
+the AC-OPF): `model` with each second-order cone replaced by its tangent plane
+at the solution, `t*⋅t - x*⋅x ≥ 0`. Every point of the cone is on that side of
+the plane (the cone is its own dual), so the LP is a relaxation, and at the
+solution the plane holds with the multipliers of the cone: the LP has the same
+optimum, and its duals are duals of the conic model.
+
+`nothing` (with a warning) when the LP does not solve, and for a model that has
+other constraints than linear rows and second-order cones, or integers.
+"""
+function tangent_lp(model, input::PowerSystemInput)
+    types = list_of_constraint_types(model)
+    cone(S) = S <: MOI.SecondOrderCone || S <: MOI.RotatedSecondOrderCone
+    any(((F, S),) -> cone(S), types) || return nothing
+    all(((F, S),) -> cone(S) || (F in (VariableRef, AffExpr) &&
+                                 !(S in (MOI.Integer, MOI.ZeroOne))), types) || return nothing
+
+    saved_ext = copy(model.ext)     # see _copy_with_optimizer
+    empty!(model.ext)
+    lp, refs = try
+        copy_model(model; filter_constraints = _is_linear)
+    finally
+        merge!(model.ext, saved_ext)
+    end
+    for (F, S) in types
+        cone(S) || continue
+        for c in all_constraints(model, F, S)
+            f = constraint_object(c).func
+            x = value.(f)
+            # (t, x) with t ≥ |x|; rotated: (t, u, x) with 2tu ≥ |x|²
+            y = S <: MOI.RotatedSecondOrderCone ? [x[2]; x[1]; -x[3:end]] : [x[1]; -x[2:end]]
+            plane = AffExpr(0.0)
+            for (e, a) in zip(f, y)
+                plane.constant += a * e.constant
+                for (v, k) in e.terms
+                    add_to_expression!(plane, a * k, refs[v])
+                end
+            end
+            @constraint(lp, plane >= 0, base_name = "tangent")
+        end
+    end
+    set_optimizer(lp, create_optimizer(solver_name = input.solver_name, threads = input.threads,
+                                       time_limit = input.time_limit, gap = input.gap,
+                                       verbose = false, solver_options = input.solver_options);
+                  add_bridges = needs_bridges(input.solver_name))
+    set_optimize_hook(lp, optimize_synced!)
+    optimize!(lp)
+    if !has_duals(lp)
+        @warn "Prices: the LP of the relaxation's tangent planes ended " *
+              "$(termination_status(lp)); no prices for this window"
+        return nothing
+    end
+    return lp, refs
+end
+
+"""
+    price_model(model, input) -> Union{Function, Nothing}
+
+What gives the dual of a row of a solved `model`: the model itself, or, when
+its solver has no duals for a conic problem (Gurobi), its [`tangent_lp`](@ref).
+`nothing` when neither does (a MIP), and for the year's mid-term schedule,
+whose prices nothing reads.
+"""
+function price_model(model, input::PowerSystemInput)
+    has_duals(model) && return dual
+    input.mode == "mid_term_scheduling" && return nothing
+    found = tangent_lp(model, input)
+    found === nothing && return nothing
+    refs = found[2]
+    return con -> dual(refs[con])
+end
+
+# Prices [bus × hour] ($/MWh): the duals of the balance rows. The objective is
+# scaled by the hours of a step, and so are they
+function balance_prices(dual_of, vars::PowerSystemVariables, input::PowerSystemInput;
+                        con_of = identity)
+    prices = zeros(input.network.num_buses, input.temporal.hours)
+    vars.balance_constraints === nothing && return prices
+    tres = max(1.0, Float64(input.temporal.resolution_hours))
+    for ((b, t), con) in vars.balance_constraints
+        prices[b, t] = dual_of(con_of(con)) / tres
+    end
+    return prices
+end
+
+"""
     recover_uc_duals_via_copy(model, vars::PowerSystemVariables, input::PowerSystemInput) -> Union{Matrix{Float64}, Nothing}
 
 Recover locational marginal prices from a UC (MIP) solution without
@@ -4134,27 +4222,13 @@ function recover_uc_duals_via_copy(
         return nothing
     end
 
-    if !has_duals(new_model)
+    # An AC relaxation is still conic with the commitment fixed
+    priced = price_model(new_model, input)
+    if priced === nothing
         @warn "UC dual recovery (copy): LP duals not available after re-solve"
         return nothing
     end
-
-    # Extract balance-constraint duals → $/MWh. The objective is
-    # scaled by ``temporal_resolution_hours``, so raw duals need to be
-    # divided by ``tres`` to land in real prices (same convention as
-    # the original LP path in ``extract_solution``).
-    prices = zeros(n_bus, hours)
-    tres_norm = max(1.0, Float64(input.temporal.resolution_hours))
-    if vars.balance_constraints !== nothing
-        for ((b, t), old_con) in vars.balance_constraints
-            try
-                new_con = reference_map[old_con]
-                prices[b, t] = dual(new_con) / tres_norm
-            catch
-                prices[b, t] = 0.0
-            end
-        end
-    end
+    prices = balance_prices(priced, vars, input; con_of = con -> reference_map[con])
 
     @info "UC dual recovery (copy): recovered LMPs for $(n_bus)×$(hours) cells"
     return prices
@@ -4191,6 +4265,9 @@ function extract_solution(model, vars::PowerSystemVariables, input::PowerSystemI
     n_node = input.network.num_nodes
     b2n = input.network.bus_to_node
     hours = input.temporal.hours
+
+    # What gives the rows' duals (`price_model`), if anything does
+    priced = nothing
 
     # Extract values (with default for infeasible)
     # SparseAxisArray variables must be manually converted to dense arrays
@@ -4299,21 +4376,13 @@ function extract_solution(model, vars::PowerSystemVariables, input::PowerSystemI
             res_dynamic_loss[b, :] = res_dynamic_loss_node[b2n[b], :] .* df
         end
 
-        # Try to extract dual prices from balance constraints
+        # Prices: the duals of the balance rows, NaN when nothing gives them
+        # (a MIP; its caller has recover_uc_duals_via_copy).
         # The objective is `temporal_resolution_hours × energy_costs`, so raw duals
         # are scaled by tres.  Divide by tres to get actual $/MWh prices.
-        prices = zeros(n_bus, hours)
-        tres_norm = max(1.0, Float64(input.temporal.resolution_hours))
-        if vars.balance_constraints !== nothing && has_duals(model)
-            for ((b, t), con) in vars.balance_constraints
-                try
-                    prices[b, t] = dual(con) / tres_norm
-                catch
-                    # Dual not available (MIP or solver limitation)
-                    prices[b, t] = 0.0
-                end
-            end
-        end
+        priced = price_model(model, input)
+        prices = priced === nothing ? fill(NaN, n_bus, hours) :
+                 balance_prices(priced, vars, input)
     else
         gen_out = zeros(n_gen, n_bus, hours)
         gen_stat = nothing
@@ -4342,7 +4411,8 @@ function extract_solution(model, vars::PowerSystemVariables, input::PowerSystemI
     total_demand = sum(@view input.demand[kept, :]) * tres_tot
     total_curt = sum(@view curt[:, kept]) * tres_tot
     total_ls = sum(@view ls[:, kept]) * tres_tot
-    # Transmission losses of the DC loss model (0 when lossless), per bus:
+    # Transmission losses of the DC loss model (0 when lossless; the AC
+    # formulations' come with their flows below), per bus:
     # half of each line's loss at each end, as the bus balances take it
     total_losses = 0.0
     bus_losses = nothing
@@ -4373,10 +4443,23 @@ function extract_solution(model, vars::PowerSystemVariables, input::PowerSystemI
         total_co2 += sum(@view gen_out[g, b, kept]) * co2_factor * tres_tot
     end
 
-    # Per-line power flow values
+    # Per-line power flow values. The AC formulations have no flow
+    # variables: their flows and losses come from the voltages
     pf_by_line = nothing
+    pair_lines = vars.pair_lines
     if has_values(model) && vars.power_flow_by_line !== nothing
         pf_by_line = [value.(pf_var) for pf_var in vars.power_flow_by_line]
+    elseif has_values(model) && vars.acopf_vars !== nothing
+        ac_lines, pf_by_line, ac_losses = extract_acopf_flows(vars.acopf_vars)
+        pair_lines = Dict{Tuple{Int,Int}, Vector{Int}}()
+        bus_losses = zeros(n_bus, hours)
+        for (ℓ, (i, j)) in enumerate(ac_lines)
+            i == 0 && continue          # a line without impedance: not in the AC network
+            push!(get!(pair_lines, (i, j), Int[]), ℓ)
+            @views bus_losses[i, :] .+= 0.5 .* ac_losses[ℓ]
+            @views bus_losses[j, :] .+= 0.5 .* ac_losses[ℓ]
+        end
+        total_losses = sum(@view bus_losses[:, kept]) * tres_tot
     end
 
     # Bus voltage angles of the DC flow, from its flows (it has no angle
@@ -4388,7 +4471,7 @@ function extract_solution(model, vars::PowerSystemVariables, input::PowerSystemI
     # Bus-pair flows: sum of every branch between the pair (parallel lines)
     pf = Dict{Tuple{Int,Int}, Vector{Float64}}()
     if pf_by_line !== nothing
-        for (key, lines) in vars.pair_lines
+        for (key, lines) in pair_lines
             pf[key] = sum(pf_by_line[ℓ] for ℓ in lines)
         end
     end
@@ -4448,7 +4531,7 @@ function extract_solution(model, vars::PowerSystemVariables, input::PowerSystemI
     n1_binding = nothing
     n1_cost = 0.0
 
-    if has_values(model) && has_duals(model) && input.n1_security_enabled
+    if priced !== nothing && input.n1_security_enabled
         binding_names = String[]
 
         # Generation N-1 duals: preventive, SCOPF or corrective constraint
@@ -4466,7 +4549,7 @@ function extract_solution(model, vars::PowerSystemVariables, input::PowerSystemI
                     try
                         con = constraint_by_name(model, cname)
                         if con !== nothing
-                            d = dual(con)
+                            d = priced(con)
                             gen_duals[t] += d
                             if abs(d) > 1e-6 && !(cname in binding_names)
                                 push!(binding_names, cname)
@@ -4498,7 +4581,7 @@ function extract_solution(model, vars::PowerSystemVariables, input::PowerSystemI
                         try
                             con = constraint_by_name(model, cname)
                             if con !== nothing
-                                d = dual(con)
+                                d = priced(con)
                                 dvec[t] = d
                                 if abs(d) > 1e-6
                                     has_any = true
@@ -4585,8 +4668,7 @@ function extract_solution(model, vars::PowerSystemVariables, input::PowerSystemI
     qgen_out = nothing
     if vars.acopf_vars !== nothing
         n_bus = input.network.num_buses
-        # The AC formulation's own angles (the polar and rectangular ones;
-        # 0 in the W-space relaxations, which do not determine them)
+        # The AC formulation's own angles (none in the W-space relaxations)
         vm_out, v_angle = extract_acopf_voltages(vars.acopf_vars, n_bus, hours)
         qgen_out = extract_acopf_reactive_gen(vars.acopf_vars, n_gen, n_bus, hours)
     end

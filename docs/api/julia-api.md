@@ -482,7 +482,9 @@ Internal helpers (not exported): `create_benders_master(input; rep_days_by_year=
 |----------|-------------|
 | `setup_acopf!(model, vars, input; extra_injections_fn=nothing) -> ACOPFVariables` | Install the ACOPF formulation selected by `input.power_flow_mode`: `acopf_soc`, `acopf_qc`, `acopf_sdp` (relaxations), `acopf_polar` or `acopf_rect` (NLP). Checks that the solver supports the formulation. |
 | `parse_acopf_formulation(mode) -> ACOPFFormulation` | Map a mode string to `SOCFormulation`, `QCFormulation`, `SDPFormulation`, `PolarNLPFormulation` or `RectNLPFormulation`. |
-| `extract_acopf_voltages(av, n_bus, hours)`, `extract_acopf_reactive_gen(av, ...)` | Voltage magnitudes and reactive generation after the solve. |
+| `extract_acopf_voltages(av, n_bus, hours)`, `extract_acopf_reactive_gen(av, ...)` | Voltage magnitudes and angles (`nothing` in the relaxations) and reactive generation after the solve. |
+| `extract_acopf_flows(av)` | Active flow and loss (MW) of each branch after the solve, in the DC formulation's order and direction. Not exported. |
+| `tangent_lp(model, input)` | The LP that prices a solved SOC or QC model whose solver has no duals: each cone replaced by its tangent plane at the solution. Returns the LP and its reference map, or `nothing`. Not exported. |
 | `run_ac_power_flow(input, result, config::ACPowerFlowConfig, hour)` | Newton-Raphson AC power flow for one hour of a solved dispatch (verification). |
 | `solve_ac_power_flow(Y_bus, P, Q, bus_types, V_init, theta_init, config)` | Newton-Raphson solver core; `build_ybus`, `classify_buses` and `calculate_line_flows` are the helpers. |
 | `solve_gui_ac_power_flow(gui::GuiACPowerFlowInput; max_iterations=50, tolerance=1e-6, base_mva=100.0, voltage_min_pu=0.90, voltage_max_pu=1.10)` | AC power flow on a network drawn in the Studio. |
@@ -530,7 +532,8 @@ No MGA or SPORES objective adds variables or constraints to the master.
 
 | Function | Description |
 |----------|-------------|
-| `create_optimizer(; solver_name="highs", threads=4, time_limit=3600.0, gap=0.01, verbose=false, solver_options=Dict())` | Configure a JuMP optimizer with solver-specific parameter mapping. Supports HiGHS, Gurobi, CPLEX, SCIP, Xpress, CBC, GLPK, Ipopt, Clarabel, SCS. |
+| `create_optimizer(; solver_name="highs", threads=4, time_limit=3600.0, gap=0.01, verbose=false, solver_options=Dict())` | Configure a JuMP optimizer with solver-specific parameter mapping. Supports HiGHS, Gurobi, CPLEX, SCIP, Xpress, CBC, GLPK, Ipopt, Clarabel, SCS. Clarabel comes inside `ScaledConic`. |
+| `ScaledConic(optimizer, column_unit)` | MathOptInterface layer that gives a conic solver the problem in units of its own and returns values and duals in the model's ([Units for Clarabel](../formulation/ac-power-flow.md#units-for-clarabel)). Not exported. |
 | `needs_bridges(solver_name, power_flow_mode="dcopf") -> Bool` | Whether a model needs MathOptInterface's bridges. False for the DC formulations (`dcopf`, `dcopf_ac_verify`, the master) with an LP/MIP solver (HiGHS, GLPK, Gurobi, CPLEX, Xpress, SCIP, CBC): they are written in its native form and built without the bridge layer, so a construct the solver does not take natively is refused when added. True for the AC formulations and for Clarabel, SCS and Ipopt. Not exported. |
 | `solver_model(optimizer; add_bridges=true) -> Model` | The JuMP model ESFEX builds: every `optimize!` first syncs HiGHS's thread scheduler; `add_bridges=false` leaves out the bridge layer. Not exported. |
 | `diagnose_infeasibility(model, vars::MasterProblemVariables, input) -> Dict{String, Float64}` | For a solved master problem, report the RE-target, budget and capacity slack values by category. |

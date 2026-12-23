@@ -1928,7 +1928,7 @@ struct PowerSystemResult
     # Transmission
     power_flow::Dict{Tuple{Int,Int}, Vector{Float64}}
     power_flow_by_line::Union{Vector{Vector{Float64}}, Nothing}  # Per physical line flows
-    voltage_angle::Matrix{Float64}
+    voltage_angle::Union{Matrix{Float64}, Nothing}
     # ACOPF AC-specific outputs (filled when power_flow_mode is acopf_*).
     # Default to nothing for DC runs.
     voltage_magnitude::Union{Matrix{Float64}, Nothing}              # [bus × hour] in p.u.

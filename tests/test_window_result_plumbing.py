@@ -272,3 +272,37 @@ class TestPrimaryEnergyWindowMerge:
         supply = merged["total_fuel_supply"]["gas"]
         assert supply[0] == supply[3] == 12.0
         assert np.isnan(supply[1]) and np.isnan(supply[2])
+
+
+@pytest.mark.julia
+def test_an_ac_relaxation_reaches_the_results_file(tmp_path):
+    """SOC with Clarabel: flows and losses computed from the voltages, prices
+    from the conic duals, and no angles, which the relaxation does not have."""
+    from esfex.config.schema import TransmissionLineGeo
+    from esfex.runner import Orchestrator
+
+    cfg = _case(tmp_path)
+    cfg.n1_security.enabled = False
+    cfg.solver.name = "clarabel"
+    for system in cfg.systems.values():
+        system.power_flow_mode = "acopf_soc"
+        # The AC formulations need the line's impedance
+        system.transmission_lines_geo = [TransmissionLineGeo(
+            line_id="L", from_node=0, to_node=1, from_bus=0, to_bus=1,
+            capacity_mw=200.0, voltage_kv=220.0,
+            reactance_pu=0.1, resistance_pu=0.05, susceptance_pu=0.0)]
+    orch = Orchestrator(cfg, output_dir=tmp_path / "out")
+    res = orch.run(years=1, keep_arrays=True)[0]
+    assert res.failed_windows == []
+
+    with h5py.File(next((tmp_path / "out").glob("*.h5")), "r") as f:
+        sc = f["detailed_results/year_2025_threshold_0"]
+        assert "voltage_angle" not in sc and "voltage_magnitude" in sc
+        flow, losses = sc["power_flow"][()], sc["line_losses"][()]
+        prices = sc["nodal_electricity_prices"][()]
+        lost = sc.attrs["transmission_losses"]
+    # What the hydro of node 1 leaves of its 20 MW of load comes over the line
+    assert np.abs(flow).max() > 1.0
+    assert np.isfinite(losses).all() and losses.sum() > 0
+    assert lost == pytest.approx(losses.sum() * 24, rel=1e-6)
+    assert np.isfinite(prices).all() and prices.max() > 40.0

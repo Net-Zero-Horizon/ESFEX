@@ -158,7 +158,7 @@ Expandable arrays that grow as each year completes. One row per simulated year.
 | `renewable_penetration` | (num_years,) | float | RE share (0-1): renewable over total generation of the year, energy-weighted; battery discharge is neither |
 | `co2_emissions` | (num_years,) | float | Annual CO2 (tonnes) |
 | `loss_of_load` | (num_years,) | float | Total unserved energy (MWh) |
-| `transmission_losses` | (num_years,) | float | Energy lost on the lines by the DC loss model (MWh); 0 without a loss model (`loss_model: none`) and in ACOPF modes |
+| `transmission_losses` | (num_years,) | float | Energy lost on the lines (MWh): by the DC loss model, or by the AC formulation in the ACOPF modes; 0 in DC without a loss model (`loss_model: none`) |
 
 Energy and CO2 totals here and in the scenario attributes below are sums of the per-step rates times `temporal_resolution_hours`, so they are MWh and tonnes at any time step.
 | `n1_security_cost` | (num_years,) | float | Cost of N-1 security ($): objective with N-1 minus objective without it, with `n1_security.compute_security_cost: true`; 0 otherwise. The shortfall penalty alone is `n1_security_shortfall_cost` in `cost_breakdown/` |
@@ -514,7 +514,7 @@ The dispatch builds nothing: in a `development` run the master's builds reach ea
 | `loss_of_reserve_dynamic` | (num_nodes, hours) | float64 | MW | Dynamic reserve deficit, split like the static one |
 | `loss_load` | (num_nodes, hours) | float64 | MW | Load shedding |
 | `CO2_emissions` | (num_nodes, hours) | float64 | tCO2/h | CO2 emission rate per step; × `temporal_resolution_hours` gives the tonnes emitted in the step |
-| `voltage_angle` | (num_nodes, hours) | float64 | radians | Voltage angles (max over a node's buses) |
+| `voltage_angle` | (num_nodes, hours) | float64 | radians | Voltage angles (max over a node's buses). Absent with `acopf_soc`, `acopf_qc` and `acopf_sdp`, which do not determine them |
 | `voltage_magnitude` | (num_buses, hours) | float64 | p.u. | Voltage magnitude, ACOPF modes only |
 | `reactive_generation` | (generators, num_buses, hours) | float64 | MVAr | Reactive power, ACOPF modes only |
 | `rooftop_generation` | (hours, num_nodes) | float64 | MW | Behind-the-meter rooftop solar, already subtracted from the demand sent to the model; diagnostic only |
@@ -527,7 +527,7 @@ The detailed `demand` is always `(num_nodes, hours)` and carries `dimensions = "
 |---------|-------|-------|-------------|
 | `electricity_prices` | (hours,) | $/MWh | Mean of the nodal prices over nodes |
 | `electricity_prices_energy` | (hours,) | $/MWh | Energy component: same values as `electricity_prices` |
-| `nodal_electricity_prices` | (num_nodes, hours) | $/MWh | Locational marginal prices (max over a node's buses; NaN written as 0) |
+| `nodal_electricity_prices` | (num_nodes, hours) | $/MWh | Locational marginal prices (max over a node's buses; NaN in a step without a price: its window failed, or its solve gave no duals) |
 | `nodal_electricity_prices_congestion` | (num_nodes, hours) | $/MWh | Congestion component: nodal price minus the energy component |
 
 ### Network Data
@@ -535,7 +535,7 @@ The detailed `demand` is always `(num_nodes, hours)` and carries `dimensions = "
 | Dataset | Shape | Units | Description |
 |---------|-------|-------|-------------|
 | `power_flow` | (num_nodes, num_nodes, hours) | MW | Flow from node i to node j, aggregated from bus-pair flows (all parallel lines summed); lines inside one node are dropped |
-| `line_losses` | (num_nodes, hours) | MW | Transmission losses of the DC loss model, per node: half of each line's loss at each of its two end buses (as the bus balances take it), summed over the node's buses, lines inside a node included. Its sum over nodes is the system's loss in each step. Written when the dispatch has a loss model (`loss_model` `pwl` or `linear`); attribute `dimensions = "nodes x hours"` |
+| `line_losses` | (num_nodes, hours) | MW | Transmission losses, per node: half of each line's loss at each of its two end buses (as the bus balances take it), summed over the node's buses, lines inside a node included. Its sum over nodes is the system's loss in each step. Written when the dispatch has a loss model (`loss_model` `pwl` or `linear`) and in the ACOPF modes; attribute `dimensions = "nodes x hours"` |
 
 Losses are kept per node rather than per line: the file has no stable identity for the operational lines (buses, parallel lines, transformers), and a node-pair array like `power_flow` would add another `(num_nodes, num_nodes, hours)` array to every year. Files written before this version have no `line_losses` and no `transmission_losses`; the energy-flow Sankey then estimates the losses from the nodes' `losses` factors or the flows, as before.
 
