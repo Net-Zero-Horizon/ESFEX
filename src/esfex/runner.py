@@ -8834,6 +8834,7 @@ class Orchestrator:
                         # Quota of the supply period in progress that the
                         # previous window left
                         period_quota_carry=boundary_conditions.get('pe_period_quota'),
+                        keep_steps=min(keep_hours, hours) if keep_hours else hours,
                         **self._pe_inputs(system_config, num_nodes),
                     )
 

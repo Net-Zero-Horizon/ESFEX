@@ -10,6 +10,8 @@
 - The dispatch electrolyzers' hydrogen never reached the primary-energy
   ``Hydrogen`` tank (they were a plain load); a hydrogen-fuelled unit ran on
   fuel supply or shortfall instead.
+- Fuel left in the tanks at a window's end was worth its price, so buying it
+  to store it cost nothing and what was bought was the solver's choice.
 """
 
 import sys
@@ -165,11 +167,66 @@ def test_runner_hands_fuel_in_transit_to_the_next_window(tmp_path):
                                  "pe_period_quota": earlier_quota}, keep_hours=4)
     assert pe_cls.call_args.kwargs["scheduled_arrivals"] is earlier
     assert pe_cls.call_args.kwargs["period_quota_carry"] is earlier_quota
+    assert pe_cls.call_args.kwargs["keep_steps"] == 4
     pe.get_period_quota_carry.assert_called_once_with(step=4)
     assert res["boundary_conditions"]["pe_period_quota"] is quota
     pe.get_in_transit_arrivals.assert_called_once_with(step=4)
     pe.get_final_storage_levels.assert_called_once_with(step=4)
     assert res["boundary_conditions"]["pe_in_transit"] is in_transit
+
+
+@pytest.mark.julia
+@pytest.mark.parametrize("supply, end_level", [(300.0, 250.0), (200.0, 90.0)])
+def test_a_year_buys_the_fuel_it_burns(tmp_path, supply, end_level):
+    """Four days in 48 h windows that keep 42: the tank is back at its initial
+    level at the end, a fuel with a source and a tank but no user is not
+    bought, and the reported cost is that of the fuel burnt. With less supply
+    than use the tank gives the rest, no load is shed and the price of the
+    missing stock is not in the results."""
+    from test_results_hdf5_fixes import _rolling_orch
+    from test_runner import _make_generator, _make_system_config
+
+    from esfex.config.schema import FuelConfig, PrimaryEnergySourceConfig
+
+    def source(name, per_day, tank):
+        return PrimaryEnergySourceConfig(
+            name=name, unit="t", max_availability=[365.0 * per_day, 0.0],
+            import_cost=[0.0, 0.0], storage_capacity=[tank, 0.0],
+            initial_storage_level=[0.5, 0.0], min_storage_level=0.0)
+
+    hours = 96
+    orch = _rolling_orch(tmp_path, hours=hours)
+    gas = _make_generator("Gas", "Non-renewable", "Gas", [100.0, 0.0])
+    sysc = _make_system_config(generators={"gas": gas}).model_copy(update={
+        "primary_energy_sources": {"Gas": source("Gas", supply, 500.0),
+                                   "Idle": source("Idle", 40.0, 100.0)},
+        "fuels": {f: FuelConfig(name=f, unit="t", emission_factor=0.2, energy_content=10.0,
+                                price_base=30.0) for f in ("Gas", "Idle")}})
+    orch.config.systems[sysc.name] = sysc
+    orch.primary_system = sysc
+    orch.config.enable_primary_energy = True
+    orch._availability_cache, orch._inflow_cache = {}, {}
+    orch._gen_names, orch._bat_names, orch._num_nodes = [], [], 2
+    t = orch.config.temporal
+    t.rolling_horizon_hours, t.overlap_hours, t.primary_energy_resolution = 48, 6, 24
+    # 45 MW at 4.5 MWh per unit: 240 units a day
+    demand = np.column_stack([np.full(hours, 45.0), np.zeros(hours)])
+    yr = orch._run_operational_dispatch(
+        year=2025, year_idx=0, num_years=1, demand=demand, hours=hours,
+        num_nodes=2, units_config=orch._gather_units())
+    pe, costs = yr.primary_energy, yr.cost_breakdown
+    burnt = 4 * 240.0
+    bought = np.sum(pe["total_fuel_supply"]["Gas"])
+    level = np.sum(pe["final_storage_levels"]["Gas"])
+    assert yr.load_shed == pytest.approx(0.0, abs=1e-6)
+    assert level == pytest.approx(end_level, abs=1e-3)
+    assert bought == pytest.approx(burnt + level - 250.0, abs=1e-3)
+    assert np.sum(pe["total_fuel_supply"]["Idle"]) == pytest.approx(0.0, abs=1e-6)
+    assert np.sum(pe["final_storage_levels"]["Idle"]) == pytest.approx(50.0, abs=1e-6)
+    assert costs["pe_supply_cost"] == pytest.approx(30.0 * burnt, rel=1e-6)
+    parts = sum(v for k, v in costs.items() if k not in (
+        "total", "v2g_compensation", "pe_electrolyzer_cost", "operating_budget_excess"))
+    assert yr.objective == pytest.approx(parts, rel=1e-6)
 
 
 @pytest.mark.julia

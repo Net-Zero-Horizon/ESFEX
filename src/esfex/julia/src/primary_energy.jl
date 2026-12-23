@@ -387,6 +387,27 @@ function fuel_shortage_penalty(input::PrimaryEnergyInput, fuel::FuelConfig, pric
     return max(input.loss_of_fuel_supply_penalty, FUEL_SHORTAGE_PRICE_FACTOR * bought)
 end
 
+# $/MWh of fuel that stands for the price of a free fuel in the end levels of
+# its tanks, so that they too decide what is bought; the size of the costs
+# PyPSA-Eur adds to separate equal solutions (`noisy_costs`)
+const FREE_FUEL_END_PRICE = 0.01
+
+"""
+    end_level_prices(fuel, price) -> (short, over)
+
+Prices of a unit of `fuel` a tank is below (`short`) and above (`over`) its
+initial level at the end of a dispatch window, on top of the stock's value in
+`pe_supply_cost` (`add_tank_end_levels!`). `short` is the dearest unit bought
+(the year's `price` plus the fuel's largest import cost), so refilling pays
+wherever fuel can be had; `over` is the `price` the stock was credited, so
+fuel above the level is worth nothing.
+"""
+function end_level_prices(fuel::FuelConfig, price::Float64)
+    free = FREE_FUEL_END_PRICE * (fuel.energy_content > 0 ? fuel.energy_content : 1.0)
+    return (short = max(price + maximum(fuel.import_cost; init = 0.0), free),
+            over = max(price, free))
+end
+
 # A sector's demand for a fuel below this (fuel units in a period) is none
 const NE_DEMAND_MIN = 1e-6
 
@@ -719,6 +740,8 @@ function build_primary_energy_variables!(
         arrival_overflow_hr,
         ne_short_pp,
         transport_step,
+        Dict{String, Dict{Int, VariableRef}}(),   # add_tank_end_levels!
+        Dict{String, Dict{Int, VariableRef}}(),
         nodes,
         unused
     )
@@ -1196,11 +1219,69 @@ function add_primary_energy_constraints!(
         end
     end
 
+    # A representative day ends at the level it starts with instead
+    cyclic || add_tank_end_levels!(model, vars, input,
+        (fuel_name, n) -> tank_capacity(fuel_by_name[fuel_name], fuel_name, n, 1)[3]; nodes)
+
     if HYDROGEN_FUEL in fuel_names
         model.ext[:pe_hydrogen_balance] = (h2_balance, _storage_efficiency(input, HYDROGEN_FUEL))
     end
     # For period_quota_carry: the routes' capacity depends on their outages
     model.ext[:pe_route_masks] = route_masks
+end
+
+"""
+    add_tank_end_levels!(model, vars, input, total_capacity; nodes = nothing)
+
+End levels of a dispatch window's tanks. Each tank goes back to its configured
+initial level (`initial_storage_level` × configured capacity, at most
+`total_capacity(fuel_name, n)`), at the last step the window commits
+(`input.keep_steps`) and at its last step; `fuel_end_short` is the larger of
+the two shortfalls, `fuel_end_over` what the tank holds above the level at the
+last step, both priced by `end_level_prices`. Without the committed step's
+row, a window could leave the refill to its look-ahead, which the next window
+decides again.
+
+The end stock has the fuel's price in `pe_supply_cost`, and where the fuel
+has no import cost, buying it to store it cost nothing: what was bought was
+the solver's choice. The `Hydrogen` tank has no end level: electrolyzers fill
+it, and its stock keeps its full value.
+"""
+function add_tank_end_levels!(model::Model, vars::PrimaryEnergyVariables,
+                              input::PrimaryEnergyInput, total_capacity;
+                              nodes::Union{Nothing, PENodeRoles} = nothing)
+    last_step = input.hours
+    keep = 0 < input.keep_steps < last_step ? input.keep_steps : last_step
+    for fuel in input.fuels
+        name = fuel.name
+        name == HYDROGEN_FUEL && continue
+        level = vars.fuel_storage_level_hourly[name]
+        short = Dict{Int, VariableRef}()
+        over = Dict{Int, VariableRef}()
+        for n in 1:input.num_nodes
+            _has(nodes, :holds, name, n) || continue
+            capacity = total_capacity(name, n)
+            capacity > 0 || continue
+            target = min(fuel.initial_storage_level[n] * fuel.storage_capacity[n], capacity)
+            if target > 0
+                short[n] = @variable(model, lower_bound = 0,
+                                     base_name = "hr_storage_end_short_$(name)[$(n)]")
+                for t in unique((keep, last_step))
+                    @constraint(model, level[n, t+1] + short[n] >= target,
+                                base_name = "hr_storage_end_$(name)_$(n)_$(t)")
+                end
+            end
+            if target < capacity
+                over[n] = @variable(model, lower_bound = 0,
+                                    base_name = "hr_storage_end_over_$(name)[$(n)]")
+                @constraint(model, level[n, last_step+1] - over[n] <= target,
+                            base_name = "hr_storage_end_over_$(name)_$(n)")
+            end
+        end
+        vars.fuel_end_short[name] = short
+        vars.fuel_end_over[name] = over
+    end
+    return nothing
 end
 
 # =============================================================================
@@ -1221,6 +1302,10 @@ Buckets:
   :pe_loss_cost           — fuel shortfall (hourly) and unmet non-electric demand penalties
   :pe_excess_cost         — excess-supply penalty
   :pe_transport_cost      — route transport cost × periodic flow
+  :pe_end_level_cost      — tanks below or above their initial level at the
+                            window's end (`end_level_prices`). It steers what a
+                            window buys and is no spending: the reported costs
+                            and objective leave it out
 """
 function get_primary_energy_objective_terms(
     vars::PrimaryEnergyVariables,
@@ -1279,6 +1364,7 @@ function get_primary_energy_objective_terms(
 
     # Fuel drawn from the tanks is valued at the fuel price too (stock at the
     # window's start minus at its end), so burning stored fuel is not free.
+    # What a tank holds above its initial level gives this value back below.
     # With that, the fuel cost is the price of what is used whether it was
     # bought now or before; the dispatch drops the coupled units' fuel_cost.
     for fuel_name in fuel_names
@@ -1312,12 +1398,23 @@ function get_primary_energy_objective_terms(
         add_to_expression!(pe_loss_cost, v, input.non_electric_demand_loss_penalty)
     end
 
+    pe_end_level_cost = AffExpr(0.0)
+    for fuel_name in fuel_names
+        c = end_level_prices(fuel_by_name[fuel_name], adjusted_prices[fuel_name])
+        for (by_node, price) in ((vars.fuel_end_short, c.short), (vars.fuel_end_over, c.over))
+            for v in values(get(by_node, fuel_name, Dict{Int, VariableRef}()))
+                add_to_expression!(pe_end_level_cost, v, price)
+            end
+        end
+    end
+
     return Dict{Symbol, AffExpr}(
         :pe_investment_cost     => pe_investment_cost,
         :pe_supply_cost         => pe_supply_cost,
         :pe_loss_cost           => pe_loss_cost,
         :pe_excess_cost         => pe_excess_cost,
         :pe_transport_cost      => pe_transport_cost,
+        :pe_end_level_cost      => pe_end_level_cost,
     )
 end
 

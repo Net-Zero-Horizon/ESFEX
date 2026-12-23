@@ -68,6 +68,8 @@ Fuel is stored in one tank per fuel and node, balanced every time step; there is
 | \(L^{hr}_{f,n,t}\) | fuel, node, hour | units/step | Fuel shortfall: use the tank cannot cover (penalized) |
 | \(o_{f,n,t}\) | fuel, node, hour | units/step | Overflow of a shipment sent in an earlier window that the tank has no room for (only where one arrives) |
 | \(X^{supply}_{f,n,p}\) | fuel, node, period | units/period | Supply above the period's limit (penalized) |
+| \(v^-_{f,n}\) | fuel, node | units | What the tank is short of its initial level at the end of a dispatch window (`hr_storage_end_short_*`, priced in the objective only) |
+| \(v^+_{f,n}\) | fuel, node | units | What the tank holds above that level there (`hr_storage_end_over_*`) |
 | \(U^{ne}_{f,s,n,p}\) | fuel, sector, node, period | units/period | Unmet non-electric demand (penalized), where the sector demands the fuel |
 
 Built by `build_primary_energy_variables!()`. A variable exists only where it can be non-zero: a route flow on the routes that carry the fuel (a fuel in the route's `fuel_params`), and a sector's consumption and shortfall at the nodes and periods where it demands the fuel (\(D^{ne}_{f,s,n,p} > 0\)). A fuel that no route carries has no flow, and a fuel that a sector does not demand has no consumption there.
@@ -203,7 +205,29 @@ The tank starts from the configured initial level or, in rolling-horizon dispatc
 V^{hr}_{f,n,1} = V^{init}_{f,n} \cdot \bar{V}_{f,n}
 \]
 
-with \(V^{init}_{f,n}\) = `initial_storage_level[n]` and \(\bar{V}_{f,n}\) = `storage_capacity[n]` (`hr_storage_initial_{fuel}_{n}`). There is no cyclic (end = start) storage condition. In a development run (`simulation_mode: development`, whatever formulation its dispatch windows use), for fuels with a `fuel_infrastructure` entry, each window must end with each tank (configured or built by the master) at least 10 % full, \(V^{hr}_{f,n,H+1} \ge 0.1\,(\bar{V}_{f,n} + C^{cumul,stor}_{f,n} + I^{stor}_{f,n,ip})\) (`hr_storage_min_last_*`, fixed fraction). Fuel bought beyond the source's availability to meet it goes through the penalised excess-supply slack. Operations runs (`economic_dispatch`, `unit_commitment`) have no end condition.
+with \(V^{init}_{f,n}\) = `initial_storage_level[n]` and \(\bar{V}_{f,n}\) = `storage_capacity[n]` (`hr_storage_initial_{fuel}_{n}`).
+
+**End of a dispatch window.** A window of a day or two gives fuel kept for later no use of its own, so each tank goes back to its configured initial level:
+
+\[
+V^{hr}_{f,n,K+1} + v^-_{f,n} \ge V^{end}_{f,n}, \qquad
+V^{hr}_{f,n,H+1} + v^-_{f,n} \ge V^{end}_{f,n}, \qquad
+V^{hr}_{f,n,H+1} - v^+_{f,n} \le V^{end}_{f,n}, \qquad
+V^{end}_{f,n} = \min\left(V^{init}_{f,n} \bar{V}_{f,n},\; \bar{V}^{tot}_{f,n}\right)
+\tag{PE-5f}
+\]
+
+(`hr_storage_end_{fuel}_{n}_{t}` for \(t = K\) and \(t = H\), `hr_storage_end_over_{fuel}_{n}`), with \(K\) the last step the window commits and \(H\) its last one. The level is the same in every window, whatever level the window starts from. With the row at \(H\) only, the refill could be left to the look-ahead steps, which the next window decides again. \(v^-\) is the larger of the two shortfalls, so fuel missing at both steps is priced once.
+
+The level is a target, not a limit: \(v^-\) costs the fuel's price once more, on top of the fuel the tank gave (see [End-Level Prices](#end-level-prices)). A window therefore buys what it uses plus what the tank is short of, as far as the supply limits, the routes and the tank allow. When the supply does not reach, the tank serves the use whose alternative costs more than about twice the fuel, and later windows refill it. What a tank holds above the level is worth nothing at the end, so no fuel is bought to be kept, and none is bought that nothing can use.
+
+There is no end level for:
+
+- the `Hydrogen` tank, which the electrolyzers fill: its stock keeps the fuel's full price at the window's end;
+- capacity built by the master at a node, beyond the configured tank's level: \(V^{end}\) is a share of the configured capacity;
+- the representative days of the master, whose tanks end each day at the level it starts with (`hr_storage_cyclic_{fuel}_{n}`, [Capacity Expansion](capacity-expansion.md#fuel-block)).
+
+In a development run (`simulation_mode: development`, whatever formulation its dispatch windows use), for fuels with a `fuel_infrastructure` entry, each window must end with each tank (configured or built by the master) at least 10 % full, \(V^{hr}_{f,n,H+1} \ge 0.1\,(\bar{V}_{f,n} + C^{cumul,stor}_{f,n} + I^{stor}_{f,n,ip})\) (`hr_storage_min_last_*`, fixed fraction). Fuel bought beyond the source's availability to meet it goes through the penalised excess-supply slack. It is a firm limit, unlike the end level above, and also covers tanks with a lower initial level and those the master built. Operations runs (`economic_dispatch`, `unit_commitment`) do not have it.
 
 ### Storage Bounds
 
@@ -324,7 +348,21 @@ The variable cost of fuel supply is the fuel price, escalated to the simulated y
 C^{supply} = \sum_{f,n,p} \left( c^{base}_f (1 + g^{price}_f)^{y - y_0} + c^{imp}_{f,n} \right) S_{f,n,p}
 \]
 
-where \(c^{base}_f\) and \(g^{price}_f\) are `fuels.<fuel>.price_base` and `price_growth_rate`, and \(c^{imp}_{f,n}\) is `import_cost[n]` of the fuel's source ($/unit). Fuel taken from the tanks is valued at the same price, \(c^{base}_f (1 + g^{price}_f)^{y - y_0} \left( V^{hr}_{f,n,\text{first}} - V^{hr}_{f,n,\text{last}} \right)\) per node (the window's drawdown; a refill is a credit), so burning stored fuel is not free within a window. Both are reported as `pe_supply_cost`.
+where \(c^{base}_f\) and \(g^{price}_f\) are `fuels.<fuel>.price_base` and `price_growth_rate`, and \(c^{imp}_{f,n}\) is `import_cost[n]` of the fuel's source ($/unit). Fuel taken from the tanks is valued at the same price, \(c^{base}_f (1 + g^{price}_f)^{y - y_0} \left( V^{hr}_{f,n,\text{first}} - V^{hr}_{f,n,\text{last}} \right)\) per node (the window's drawdown; a refill is a credit), so burning stored fuel is not free within a window. Both are reported as `pe_supply_cost`, over the committed steps of a rolling-horizon window: the cost of the fuel used.
+
+### End-Level Prices
+
+The end levels of PE-5f are priced in the objective of a dispatch window:
+
+\[
+C^{end} = \sum_{f,n} \left( \pi^-_f \, v^-_{f,n} + \pi^+_f \, v^+_{f,n} \right), \qquad
+\pi^-_f = c^{price}_{f,y} + \max_n c^{imp}_{f,n}, \qquad
+\pi^+_f = c^{price}_{f,y}
+\]
+
+with \(c^{price}_{f,y} = c^{base}_f (1 + g^{price}_f)^{y - y_0}\) (`end_level_prices`). A unit drawn from the tank and not replaced costs the fuel's price as fuel used plus \(\pi^-\), so buying it back is cheaper even where it has an import cost, unless the transport costs more than \(\pi^-\). \(\pi^+\) takes back the value the drawdown gives the stock above the level. A fuel with neither price nor import cost gets 0.01 \$/MWh of its energy content for both, so that its purchases are decided too.
+
+\(C^{end}\) steers what a window buys and is no spending. The reported costs, the reported objective and the operating budget leave it out.
 
 ### Transport Costs
 
@@ -420,7 +458,7 @@ Fuel availability is limited only by the prorated annual availability per period
 ## Objective Terms
 
 \[
-C^{PE} = C^{supply} + C^{transport} + C^{invest} + C^{penalty}
+C^{PE} = C^{supply} + C^{transport} + C^{invest} + C^{penalty} + C^{end}
 \tag{PE-OBJ}
 \]
 
@@ -435,6 +473,7 @@ with the terms defined above. The PE terms are added to the operational dispatch
 | Storage investment | Master only: annuities of the tanks it builds |
 | Transport investment | Master only: annuities of the route capacity it builds |
 | Shortfall penalties | Fuel shortfall, unmet non-electric demand, excess supply |
+| End levels | Dispatch only, not reported: tanks below or above their initial level at the window's end |
 
 ## Power System Coupling
 
@@ -482,7 +521,7 @@ systems:
         max_availability: [50000.0, 0.0]    # tonnes/year per node
         import_cost: [20.0, 0.0]            # $/tonne per node
         storage_capacity: [5000.0, 1000.0]  # tonnes per node
-        initial_storage_level: [0.5, 0.5]   # fraction of capacity
+        initial_storage_level: [0.5, 0.5]   # fraction of capacity, also each window's end level
         min_storage_level: 0.1              # safety stock (fraction)
 
     fuel_infrastructure:

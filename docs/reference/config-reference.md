@@ -851,7 +851,7 @@ Candidate storage technology, under `battery_technologies: {<key>: {...}}`. Ever
 | `max_availability` | list[float] | required | Max availability per node (unit/year) |
 | `import_cost` | list[float] | required | Import cost per node ($/unit) |
 | `storage_capacity` | list[float] | required | Storage capacity per node (units) |
-| `initial_storage_level` | list[float] | required | Initial storage fraction per node |
+| `initial_storage_level` | list[float] | required | Storage fraction per node at the start of the run, and the level each dispatch window brings the tank back to (a priced target, see [Primary Energy](../formulation/primary-energy.md#storage)) |
 | `min_storage_level` | float (0–1) | `0.1` | Minimum storage level (fraction) |
 | `transport_transit_days_per_100km` | float (≥ 0) | `0` | Source->tank replenishment lead time, in days per 100 km of route distance. 0 = instantaneous transport. |
 | `disruption_start_hour` | int (≥ 0) | `0` | Supply-disruption window start, absolute horizon hour (hour 0 = 1 January of `base_year`, 8760 h per year), inclusive. |

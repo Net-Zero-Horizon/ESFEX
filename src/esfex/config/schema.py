@@ -1099,7 +1099,7 @@ class PrimaryEnergySourceConfig(BaseModel):
     max_availability: list[float] = Field(description="Max availability per node (unit/year)")
     import_cost: list[float] = Field(description="Import cost per node ($/unit)")
     storage_capacity: list[float] = Field(description="Storage capacity per node (units)")
-    initial_storage_level: list[float] = Field(description="Initial storage fraction per node")
+    initial_storage_level: list[float] = Field(description="Storage fraction per node at the start of the run, and the level each dispatch window brings the tank back to")
     min_storage_level: float = Field(default=0.1, ge=0, le=1)
     transport_transit_days_per_100km: float = Field(
         default=0.0, ge=0,

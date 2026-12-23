@@ -212,7 +212,7 @@ This group is present when the optimizer exports per-component cost data. The [F
 | `reservoir_spillage_cost` | float | $ | Reservoir overflow penalty |
 | `demand_shift_cost` | float | $ | Demand shifting cost |
 | `rooftop_curtailment_cost` | float | $ | Rooftop solar curtailment penalty |
-| `pe_supply_cost` | float | $ | Primary energy supply cost |
+| `pe_supply_cost` | float | $ | Cost of the fuel used: what was bought, plus what the tanks gave and less what they took at the fuel price |
 | `pe_loss_cost` | float | $ | Primary energy loss-of-supply penalty |
 | `pe_excess_cost` | float | $ | Primary energy excess penalty |
 | `pe_transport_cost` | float | $ | Primary energy transport cost |
@@ -222,7 +222,7 @@ This group is present when the optimizer exports per-component cost data. The [F
 | `line_flow_cost` | float | $ | Flow cost of lines with a `cost_per_mw_km` (inter-system links: length × `cost_per_mw_km` × MWh carried) |
 | `operating_budget_excess` | float | $ | Operating spending above the dispatch's operating budget (`max_annual_operating_cost`, COST-1). Money already in `fuel_cost`, `maintenance_cost`, `fixed_om_cost` and the primary-energy fuel costs, not an extra cost: not part of `total`. 0 without an operating budget |
 | `operating_budget_penalty` | float | $ | Penalty on that excess (1000 $ per $), part of `total` |
-| `total` | float | $ | Objective value of the dispatch, the sum of the other entries. Reporting-only entries, `pe_electrolyzer_cost` (a view of `electrolyzer_cost`), `v2g_compensation` (a transfer) and `operating_budget_excess` (money already in the costs), are not part of it |
+| `total` | float | $ | Objective value of the dispatch, the sum of the other entries (without the price of the fuel tanks' end levels, PE-5f, which is no cost). Reporting-only entries, `pe_electrolyzer_cost` (a view of `electrolyzer_cost`), `v2g_compensation` (a transfer) and `operating_budget_excess` (money already in the costs), are not part of it |
 
 ### Reading Cost Breakdown
 

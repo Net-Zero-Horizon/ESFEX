@@ -5265,6 +5265,7 @@ class PrimaryEnergyAdapter:
         year_hour_offset: int = 0,
         scheduled_arrivals: Optional[Dict[str, np.ndarray]] = None,
         period_quota_carry: Optional[Dict[str, Dict[str, Any]]] = None,
+        keep_steps: Optional[int] = None,
     ):
         """
         Initialize the PrimaryEnergy adapter.
@@ -5304,6 +5305,9 @@ class PrimaryEnergyAdapter:
                 the window's start, left by the window before it (from its
                 :meth:`get_period_quota_carry`); used when the window starts
                 inside a period
+            keep_steps: Steps of a rolling-horizon window that are committed
+                (the next window solves the rest again): the tanks go back
+                to their initial level by then too. Default: all steps
         """
         self.year = year
         self.base_year = base_year
@@ -5328,6 +5332,7 @@ class PrimaryEnergyAdapter:
         self.year_hour_offset = year_hour_offset
         self.scheduled_arrivals = scheduled_arrivals or {}
         self.period_quota_carry = period_quota_carry or {}
+        self.keep_steps = keep_steps
 
         self._jl_model = None
         self._jl_vars = None
@@ -5633,6 +5638,7 @@ class PrimaryEnergyAdapter:
             int(self.year_hour_offset),
             jl_arrivals,
             jl_carry,
+            int(self.keep_steps or 0),
         )
 
         return jl_input

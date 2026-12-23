@@ -586,7 +586,7 @@ Wraps the stand-alone electrolyzer model (`electrolyzer.jl`). The runner does no
 
 ## PrimaryEnergyAdapter
 
-Wraps the primary energy model (`primary_energy.jl`). Optimizes fuel supply chains including storage, transport, and procurement.
+Wraps the primary energy model (`primary_energy.jl`). Optimizes fuel supply chains including storage, transport, and procurement. `keep_steps` is the number of steps a rolling-horizon window commits (default: all): the tanks are back at their initial level by then.
 
 `integrate_with_power_system(ps)` adds the block to the dispatch model: the fuel coupling of the generators and the hydrogen of the dispatch's electrolyzers into the `Hydrogen` tank. `get_results(keep_steps=None)` returns the per-period series, the investments, the cost totals in $ (`total_fuel_cost`, `total_transport_cost`, `total_loss_penalty`, over the first `keep_steps` steps when given) and `fuel_for_power` (`{generator index: [node, step]}`, fuel burnt per step by each coupled unit). `step_series` holds the per-period quantities step by step (`{fuel: [step]}`, `transport_flows`: `{fuel: [route, step]}`), which the runner joins over the committed steps of the windows. For rolling horizons, `get_final_storage_levels(step=k)`, `get_in_transit_arrivals(step=k)` and `get_period_quota_carry(step=k)` give the tank levels, the fuel still in transit and the supply and route quota left of the period in progress after the `k` committed steps; the runner passes them to the next window's adapter as `initial_storage_levels`, `scheduled_arrivals` (`{fuel: array [node, step]}`) and `period_quota_carry` (`{"supply": {fuel: [node]}, "transport": {fuel: [route]}}`).
 

@@ -441,7 +441,8 @@ Each step's shipment `hr_transport_{f}_r{r}[t]` leaves its origin in that step a
 | `hr_storage_dispatch_rate_*` | PE-H3 | Drawn <= rate × Δt × capacity (rate per hour; only at nodes with a tank) |
 | `hr_storage_min_*`, `hr_storage_max_*`, `hr_storage_min_final_*` | PE-5 | Tank level bounds (after each step; minimum also at period ends, and not during a tank outage). The maximum is 0 at a node without a tank |
 | `hr_storage_outage_lo_{f}_{n}_{t}`, `hr_storage_outage_hi_{f}_{n}_{t}` | PE-5d | `fuel_storage` outage: the locked share of the level at the outage start stays, only the available share of the capacity is used |
-| `hr_storage_min_last_{f}_{n}` | PE-5 | Development mode: the window ends with the tank >= 10 % of capacity (no cyclic storage) |
+| `hr_storage_min_last_{f}_{n}` | PE-5 | Development mode: the window ends with the tank >= 10 % of capacity |
+| `hr_storage_end_{f}_{n}_{t}`, `hr_storage_end_over_{f}_{n}` | PE-5f | Dispatch windows, every fuel but `Hydrogen`: `V[t+1] + short >= initial level` at the last committed step and at the last step, `V[H+1] - over <= initial level`; both priced in the objective, not reported |
 | `hr_demand_coverage_{f}_{n}_{t}` | PE-5e | Drawn + shortfall = fuel for power + non-electric use (equality) |
 | `hr_ne_limit_{f}_{s}_{n}_{t}` | PE-H6 | Hourly non-electric use limit |
 | `link_supply_storage_in_*`, `link_ne_*` | PE-LINK | A period's local supply and non-electric use add up over its steps |
