@@ -390,8 +390,8 @@ THREADS_INERT_WHEN: dict[str, dict[str, list[str]]] = {
 }
 
 # Solvers compatible with each OPF formulation (``power_flow_mode``). The
-# runner uses the configured solver verbatim — there is NO internal override —
-# so picking an incompatible solver makes the operational solve fail. The GUI
+# runner uses the configured solver verbatim in the dispatch windows — there is
+# NO internal override — so picking an incompatible solver makes them fail. The GUI
 # greys out incompatible solvers once a formulation is selected.
 #   dcopf / dcopf_ac_verify : linear program → any LP/MIP solver
 #   acopf_soc / acopf_qc    : convex SOCP/QC  → conic-capable solvers (not HiGHS,
@@ -407,6 +407,17 @@ FORMULATION_SOLVERS: dict[str, set[str]] = {
     "acopf_polar":     {"ipopt"},
     "acopf_rect":      {"ipopt"},
 }
+
+
+def linear_solver(solver: SolverConfig) -> SolverConfig:
+    """The solver of a linear program of a run configured with ``solver``:
+    itself, or HiGHS with the same threads, limits and log when ``solver`` is
+    one only an AC formulation takes (Ipopt, Clarabel, SCS), whose options
+    mean nothing to it."""
+    if solver.name in FORMULATION_SOLVERS["dcopf"]:
+        return solver
+    return solver.model_copy(update={"name": "highs", "options": {}})
+
 
 # ── Lightweight solver availability detection ─────────────────────
 

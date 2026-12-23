@@ -29,6 +29,7 @@ from test_runner import (  # noqa: E402
     _make_system_config,
 )
 
+from esfex import runner  # noqa: E402
 from esfex.runner import SimulationState, schedule_level_at  # noqa: E402
 
 
@@ -235,11 +236,15 @@ def test_units_built_by_the_master_count_as_reservoirs(tmp_path):
 # End to end: the water of the wet days reaches the dry ones
 # ---------------------------------------------------------------------------
 
-def _run_year(tmp_path, scheduled):
+def _run_year(tmp_path, scheduled, mode="dcopf", solver="highs"):
     """Four days: two wet ones with a load the gas unit covers, then two dry
     ones with a load 40 MW above it. Rolling windows of 24 h that keep 12."""
     hours = 96
     orch = _orch(tmp_path, hours=hours, window=24, overlap=12)
+    orch.primary_system.power_flow_mode = mode
+    orch.config.solver.name = solver
+    if solver == "ipopt":
+        orch.config.solver.gap = 1e-6       # its convergence tolerance
     inflow = np.zeros((hours, 2))
     inflow[:48, 0] = 40.0
     # The merged system names its units "<system>__<key>"
@@ -282,3 +287,28 @@ def test_without_the_schedule_the_dry_days_run_on_the_peaker(tmp_path):
     assert gen[2, :, 48:].sum() < 0.1 * 40.0 * 48
     assert gen[1].sum() > 0.9 * 40.0 * 48
     assert yr.objective > 1.5 * _run_year(tmp_path, scheduled=True).objective
+
+
+@pytest.mark.julia
+@pytest.mark.parametrize("mode, solver", [("acopf_soc", "clarabel"), ("acopf_polar", "ipopt")])
+def test_the_schedule_is_a_linear_program_in_the_ac_modes(tmp_path, mode, solver):
+    """The mid-term run of an AC-OPF system takes the DC flow and an LP
+    solver; the windows keep their formulation and follow its levels."""
+    built = []
+    adapter = runner.PowerSystemAdapter
+
+    def recorded(**kw):
+        built.append((kw["run_mode"], kw["system_config"].power_flow_mode,
+                      kw["config"].solver.name))
+        return adapter(**kw)
+
+    with patch.object(runner, "PowerSystemAdapter", recorded):
+        yr = _run_year(tmp_path, scheduled=True, mode=mode, solver=solver)
+    assert built[0] == ("mid_term_scheduling", "dcopf", "highs")
+    assert len(built) > 2
+    assert {b[1:] for b in built[1:]} == {(mode, solver)}
+
+    gen = np.asarray(yr.gen_output)
+    assert gen[2, :, :48].sum() == pytest.approx(0.0, abs=1.0)
+    assert gen[2, :, 48:].sum() == pytest.approx(40.0 * 48, rel=1e-3)
+    assert yr.load_shed == pytest.approx(0.0, abs=1e-2)

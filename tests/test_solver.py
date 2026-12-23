@@ -178,6 +178,16 @@ class TestFormulationSolvers:
         for names in FORMULATION_SOLVERS.values():
             assert names <= solvers
 
+    def test_a_linear_program_takes_an_lp_solver(self):
+        from esfex.config.solver import linear_solver
+        lp = SolverConfig(name="gurobi", options={"Method": 2})
+        assert linear_solver(lp) is lp
+        nlp = SolverConfig(name="ipopt", threads=3, time_limit=60, gap=0.02,
+                           options={"mu_strategy": "adaptive"})
+        assert linear_solver(nlp) == SolverConfig(
+            name="highs", threads=3, time_limit=60, gap=0.02)
+        assert nlp.name == "ipopt"
+
 
 # ---------------------------------------------------------------------------
 # _can_import
