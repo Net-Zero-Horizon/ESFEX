@@ -25,6 +25,10 @@ from esfex.visualization.i18n import tr
 
 logger = logging.getLogger(__name__)
 
+# How the downloads name themselves to Overpass and the other servers: the
+# program and its public page, never a person (every user's requests carry it)
+USER_AGENT = "ESFEX-Grid/1.0 (+https://github.com/Net-Zero-Horizon/ESFEX)"
+
 # Voltage tag parsing (see _parse_voltage_tag).
 _VOLT_CIRCUITS = re.compile(r"\b\d+\s*[x×*]\s*(?=\d)", re.IGNORECASE)
 # One decimal only ("13,8 kV"): "33,11 kV" is a list of 33 and 11 kV.
@@ -1241,12 +1245,7 @@ class OSMGridFetcher(QThread):
         # Overpass rejects urllib's default User-Agent with HTTP 406, so bypass
         # overpy's urlopen-based transport and POST via requests with an
         # identifying UA; parse_json still does the heavy lifting.
-        headers = {
-            "User-Agent": (
-                "esfex-gridbuilder/1.0 "
-                "(+https://github.com/; contact: manuel.sotocalvo@gmail.com)"
-            ),
-        }
+        headers = {"User-Agent": USER_AGENT}
 
         tiles = self._tile_bboxes()
         n_tiles = len(tiles)
@@ -2510,12 +2509,7 @@ def _http_get_with_retry(
     import time
     import requests
 
-    hdrs = {
-        "User-Agent": (
-            "esfex-gridbuilder/1.0 "
-            "(+https://github.com/; contact: manuel.sotocalvo@gmail.com)"
-        ),
-    }
+    hdrs = {"User-Agent": USER_AGENT}
     if headers:
         hdrs.update(headers)
 

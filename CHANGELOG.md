@@ -175,6 +175,11 @@ Per-release notes are also published on the
 
 ### Fixed
 
+- **Downloads no longer carry a personal email address.** The Grid Builder's
+  requests to Overpass and to the servers of the WRI and GEM plant databases
+  gave the author's address in their `User-Agent`, from every installation.
+  They now name the program and its public page.
+
 - **A transformer between two voltage levels has no tap in the AC modes.**
   The ratio of its two voltages was taken as an off-nominal tap ratio when it
   lay between 0.5 and 2, so a 230/138 kV transformer had a tap of 1.67. In a
