@@ -819,6 +819,43 @@ import Clarabel
             @test res.load_shed[7, 1] ≈ 5.0 atol = 1e-6
         end
 
+        @testset "AC verification leaves open the branches the dispatch does" begin
+            # A triangle: 60 MW from bus 1 to bus 2, over L12 or by bus 3.
+            # L12 has no capacity, or is on outage in hour 2: the dispatch
+            # sends the 60 MW by bus 3, and so must the power flow.
+            H = 2
+            bus(i) = BusData(i, i, 220.0, 50.0, "AC", i == 1 ? "slack" : "PQ", "mixed", 1.0)
+            line(i, j, cap) = TransmissionLineData("L$(i)$(j)", i, j, cap, 0.02, 0.001, 0.0,
+                                                   10.0, 220.0, 1, 50.0, "AC")
+            for (cap, masks) in ((0.0, Dict{String, Any}()),
+                                 (100.0, Dict{String, Any}("line" => Dict("L12" => [1.0, 0.0]))))
+                net = NetworkConfig(3, 3, [bus(i) for i in 1:3], [1, 2, 3], zeros(3, 3),
+                    zeros(3, 3), 100.0, 0.4, 220.0, 0.5, 1, zeros(3), zeros(3),
+                    [line(1, 2, cap), line(1, 3, 100.0), line(2, 3, 100.0)], TransformerData[],
+                    ACDCConverterData[], FrequencyConverterData[], 0.1)
+                gen = mkgen("Gas", "Non-renewable", "Gas", [200.0, 0.0, 0.0], fill(30.0, 3),
+                            ones(H, 3); nb = 3, H = H)
+                input = PowerSystemInput(
+                    name = "open", year = 2025, network = net, generators = [gen],
+                    batteries = BatteryConfig[], demand = repeat([0.0 60.0 0.0], H),
+                    temporal = TemporalConfig(H, 1, H, 0, H, H, 1, 1, 1),
+                    reserve_static_default_ratio = 0.0, outage_masks = masks, pwl_loss_segments = 0,
+                    mode = "economic_dispatch", solver_name = "highs", verbose = false)
+                model, vars = create_power_system(input)
+                optimize!(model)
+                @test string(termination_status(model)) == "OPTIMAL"
+                res = extract_solution(model, vars, input)
+                for t in 1:H
+                    ac = run_ac_power_flow(input, res, ACPowerFlowConfig(), t)
+                    @test ac.converged
+                    open12 = cap == 0.0 || t == 2
+                    @test res.power_flow_by_line[1][t] ≈ (open12 ? 0.0 : 40.0) atol = 1e-6
+                    @test ac.p_flow_from[1] ≈ (open12 ? 0.0 : 40.0) atol = 0.5
+                    @test ac.p_flow_from[2] ≈ (open12 ? 60.0 : 20.0) atol = 0.5
+                end
+            end
+        end
+
         @testset "AC verification loads the branches in MVA" begin
             # The slack bus feeds 30 MW and 14.53 MVAr (0.9 lagging) at bus 2,
             # through a transformer, and at bus 3: 33.3 MVA against ratings

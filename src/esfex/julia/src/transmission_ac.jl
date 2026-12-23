@@ -583,8 +583,14 @@ function run_ac_power_flow(input::PowerSystemInput, result::PowerSystemResult,
     lines = network_lines(input.network)
     trafos = input.network.transformers
 
+    # The branches the dispatch leaves out are open here too: those without a
+    # capacity and those on a scheduled outage at this hour
+    closed(id, rating) = rating >= BRANCH_MIN_MW && branch_outage_factor(input, id, hour) > 0
+    line_on = findall(l -> closed(l.line_id, l.capacity_mw), lines)
+    trafo_on = findall(tr -> closed(tr.name, tr.rated_power_mva), trafos)
+
     # Build Y-bus
-    Y = build_ybus(lines, trafos, n_bus)
+    Y = build_ybus(lines[line_on], trafos[trafo_on], n_bus)
 
     # Scheduled active power injections of the dispatch, in p.u.
     P_scheduled = dispatch_bus_injections(input, result, hour) ./ base_mva
@@ -632,8 +638,13 @@ function run_ac_power_flow(input::PowerSystemInput, result::PowerSystemResult,
                            V_init, theta_init, config)
 
     # Calculate line flows
-    p_from, p_to, q_from, q_to, p_losses, q_losses =
-        calculate_line_flows(V, theta, lines, trafos, base_mva)
+    in_network = vcat(line_on, length(lines) .+ trafo_on)
+    p_from, p_to, q_from, q_to, p_losses, q_losses = map(
+        calculate_line_flows(V, theta, lines[line_on], trafos[trafo_on], base_mva)) do flow
+        whole = zeros(length(lines) + length(trafos))
+        whole[in_network] = flow
+        whole
+    end
     for (k, (pf_k, pt_k)) in dc_ends
         p_from[k], p_to[k], p_losses[k] = pf_k, pt_k, pf_k + pt_k
     end
