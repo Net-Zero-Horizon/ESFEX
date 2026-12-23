@@ -438,7 +438,7 @@ Generator/technology configuration.
 - `frequency_hz::Float64`: Operating frequency (Hz), default 50.0
 - `current_type::String`: Current type ("AC", "DC", or "AC_DC")
 - `reservoir_capacity::Vector{Float64}`: Reservoir capacity per node (MWh-eq), 0 = no reservoir
-- `reservoir_initial_level::Vector{Float64}`: Initial reservoir level fraction (0-1)
+- `reservoir_initial_level::Vector{Float64}`: Reservoir level fraction (0-1) at the start of a dispatched year (the master closes each day at a level of its choice)
 - `reservoir_min_level::Vector{Float64}`: Minimum reservoir level fraction (0-1)
 - `reservoir_max_level::Vector{Float64}`: Maximum reservoir level fraction (0-1)
 - `reservoir_inflow::UnitProfile`: Inflow time series [hours × nodes] (MW-eq; a matrix converts)

@@ -64,17 +64,25 @@ Pumping is bounded by the pump capacity. A bus without pump capacity has no pump
 
 ### HYD-3: Boundary condition
 
-The starting level is fixed, \(L_{g,b,1} = L^{0}_{g,b}\) (`res_initial_*`): \(L^0_{g,b} = \ell^0 C\) in the first window of a year and in the master problem; in rolling-horizon dispatch, later windows start from the level at the end of the previous window's last kept step.
+In the dispatch the starting level is fixed, \(L_{g,b,1} = L^{0}_{g,b}\) (`res_initial_*`): \(L^0_{g,b} = \ell^0 C\) in the first window of a year; in rolling-horizon dispatch, later windows start from the level at the end of the previous window's last kept step.
 
 The end level depends on what the model spans:
 
-- **A year solved as one window** (`use_rolling_horizon: false`), **a representative day of the master** and **the mid-term run** (HYD-7) are **cyclic**: the end level returns to the start, within `soc_end_tolerance` \(\epsilon\) (a master day takes \(\epsilon = 0\): it ends exactly at its start level),
+- **A year solved as one window** (`use_rolling_horizon: false`) and **the mid-term run** (HYD-7) are **cyclic**: the end level returns to the start, within `soc_end_tolerance` \(\epsilon\),
 
     \[
     (1-\epsilon)\,L^{0}_{g,b} \le L_{g,b,H+1} \le (1+\epsilon)\,L^{0}_{g,b}
     \]
 
     Constraints `res_end_lower_*`, `res_end_upper_*`.
+
+- **A representative day of the master** ends exactly at the level it starts with, and the model chooses that level for each day, within the level band, as GenX does for its reservoirs:
+
+    \[
+    L_{g,b,H+1} = L_{g,b,1}
+    \]
+
+    Constraint `res_cyclic_*`. Closing the day creates no water, whatever the weight of the day; \(\ell^0\) plays no part. With head dependence (HYD-6) the model can hold the reservoir full on every day, so the master may count on more head than the dispatch finds; the seasonal storage below ties the head to the level the year gives.
 
 - **A rolling window** ends at or above the level the year's mid-term schedule has at its last step (HYD-7). The cyclic band does not apply: relative to the window's start, it kept an empty reservoir empty and let no water pass from one season to the next.
 
@@ -129,7 +137,7 @@ The scheduled level is absolute, not relative to the window's start: a window th
 
 In the capacity-expansion master problem the same balance (HYD-1–HYD-6) is enforced inside every representative-day subproblem, so investment decisions see hydro as an energy-limited resource rather than firm MW. Each representative day (TSAM period, Benders subproblem) uses the inflow \(W_t\) of its own hours, like the availability profiles.
 
-**Reservoir investment.** Where a unit has a reservoir and `reservoir_invest_max` > 0, the master may enlarge it (`reservoir_investment`, at `reservoir_invest_cost` per MWh, cumulative cap `cumul_res_*`). Everything that scales with the reservoir size uses the in-service capacity, the existing one plus what was built up to that year: the level band of each representative day, its initial and end level (`reservoir_initial_level` × the in-service capacity, as the dispatch starts it), the TSAM inter-day levels and the minimum level of the head fraction (HYD-6, whose span keeps the existing capacity). Earlier versions kept the existing capacity for the initial level, the TSAM boundaries and the head fraction, so water could not be carried across TSAM periods in the capacity built and the day started at a lower level than the dispatch. The capacity built reaches the dispatch as existing reservoir capacity from its build year on, in perfect-foresight and myopic runs; a myopic year's master also counts what earlier years built and has that much less left to build. Benders subproblems include it too, as a copy of the capacity the master built.
+**Reservoir investment.** Where a unit has a reservoir and `reservoir_invest_max` > 0, the master may enlarge it (`reservoir_investment`, at `reservoir_invest_cost` per MWh, cumulative cap `cumul_res_*`). Everything that scales with the reservoir size uses the in-service capacity, the existing one plus what was built up to that year: the level band of each representative day, the TSAM inter-day levels and the minimum level of the head fraction (HYD-6, whose span keeps the existing capacity). Earlier versions kept the existing capacity for the initial level, the TSAM boundaries and the head fraction, so water could not be carried across TSAM periods in the capacity built and the day started at a lower level than the dispatch. The capacity built reaches the dispatch as existing reservoir capacity from its build year on, in perfect-foresight and myopic runs; a myopic year's master also counts what earlier years built and has that much less left to build. Benders subproblems include it too, as a copy of the capacity the master built.
 
 **Seasonal storage.** When `tsam_inter_period_linking` is enabled (TSAM time aggregation), the master carries the reservoir level through the year as for the batteries, by the superposition of Kotzur et al. [**[85]**](../reference/bibliography.md#ref85) ([capacity expansion §8.5.3](capacity-expansion.md#853-seasonal-storage-inter-period-linking)): each period keeps its own level trajectory from a free start, and an inter-day level, one per day of the year and year-cyclic, moves by the change of the period that day maps to and keeps each day's levels within the minimum and maximum level of the in-service capacity. A reservoir can thus be filled in a wet season and drawn down in a dry one, while each period's water counts in the year as often as its cost and energy (its weight): the weighted release equals the weighted inflow less spill and evaporation. The evaporation decays the inter-day level by \((1-\epsilon)^{H}\) per day. With head dependence (HYD-6) each period's start level is held at or below the inter-day level of each of its days, so the head the period sees is never more than the year gives. Earlier versions chained the periods once each in chronological order while their water counted × weight, which let the master release more water over the year than flowed in.
 

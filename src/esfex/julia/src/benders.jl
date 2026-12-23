@@ -1240,7 +1240,8 @@ function create_benders_subproblem(
         (g, b) => input.generators[g].reservoir_capacity[b] +
                   copy_of((:reservoir, string(g), b))
         for (g, b) in benders_reservoir_builds(master_vars, input, year_idx))
-    add_reservoir_constraints!(sp_model, ps_vars, day_input; capacity_override=res_cap)
+    add_reservoir_constraints!(sp_model, ps_vars, day_input;
+        capacity_override=res_cap, close_day=true)
     # The units the master builds hold reserve, as in the monolithic master;
     # their capacity is a constant of the reserve constraints, recorded for
     # the cut like the capacity limits ("tech_pow", "bt_pow")

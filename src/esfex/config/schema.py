@@ -785,7 +785,9 @@ class GeneratorConfig(BaseModel):
 
     # Reservoir hydroelectric (optional — empty lists = no reservoir)
     reservoir_capacity: list[float] = Field(default_factory=list, description="Reservoir capacity per node (MWh)")
-    reservoir_initial_level: list[float] = Field(default_factory=list, description="Initial level fraction (0-1)")
+    reservoir_initial_level: list[float] = Field(
+        default_factory=list,
+        description="Level fraction (0-1) at the start of each dispatched year")
     reservoir_min_level: list[float] = Field(default_factory=list, description="Min level fraction (0-1)")
     reservoir_max_level: list[float] = Field(default_factory=list, description="Max level fraction (0-1)")
     reservoir_inflow_file: Optional[str] = Field(None, description="Inflow time series file (MW-eq)")

@@ -600,7 +600,7 @@ Empty lists mean no reservoir. With `reservoir_capacity` set, the unit is dispat
 | Field | Type | Default | Description |
 |---|---|---|---|
 | `reservoir_capacity` | list[float] | `[]` | Reservoir capacity per node (MWh) |
-| `reservoir_initial_level` | list[float] | `[]` | Initial level fraction (0-1) |
+| `reservoir_initial_level` | list[float] | `[]` | Level fraction (0-1) at the start of each dispatched year |
 | `reservoir_min_level` | list[float] | `[]` | Min level fraction (0-1) |
 | `reservoir_max_level` | list[float] | `[]` | Max level fraction (0-1) |
 | `reservoir_inflow_file` | str \| null | `null` | Inflow time series file (MW-eq) |
