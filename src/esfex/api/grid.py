@@ -297,8 +297,6 @@ class GridProject:
 def open_project(path: Union[str, Path], create: bool = False) -> GridProject:
     """The project of a folder (its ``config.yaml``) or of a config file.
     With *create*, a missing project starts empty."""
-    import yaml
-
     p = Path(path)
     cfg_path = p / "config.yaml" if (p.is_dir() or not p.suffix) else p
     if not cfg_path.is_file():
@@ -312,6 +310,7 @@ def open_project(path: Union[str, Path], create: bool = False) -> GridProject:
     from types import SimpleNamespace
 
     from esfex.config.loader import load_config
+    from esfex.utils.yaml_io import read_yaml
     from esfex.visualization.data.serializer import (
         config_to_global_settings,
         config_to_gui_states,
@@ -320,7 +319,7 @@ def open_project(path: Union[str, Path], create: bool = False) -> GridProject:
     )
 
     cfg_path = cfg_path.resolve()
-    raw = yaml.safe_load(cfg_path.read_text(encoding="utf-8")) or {}
+    raw = read_yaml(cfg_path.read_text(encoding="utf-8")) or {}
     config = load_config(str(cfg_path))
     states = config_to_gui_states(config, base_dir=str(cfg_path.parent))
     geo = {aid: SimpleNamespace(name=e.get("name") or aid, geojson_data=e.get("geojson") or {},

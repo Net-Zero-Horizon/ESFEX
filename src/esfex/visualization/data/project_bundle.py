@@ -172,8 +172,8 @@ def export_project(
     exports no results and the config remembers none. Results are stored
     uncompressed: they can be GBs and HDF5 compresses its own datasets.
     """
-    import yaml
 
+    from esfex.utils.yaml_io import read_yaml, write_yaml
     from esfex.visualization.data.project_results import RESULTS_DIRNAME, RESULTS_KEY
     from esfex.visualization.data.serializer import gui_state_to_yaml
 
@@ -191,7 +191,7 @@ def export_project(
             geo_assets=geo_assets,
         )
         with open(cfg_yaml, encoding="utf-8") as f:
-            cfg = yaml.safe_load(f) or {}
+            cfg = read_yaml(f) or {}
 
         bundler = _Bundler(staging, src_base)
         _rewrite_refs(cfg, bundler)
@@ -206,7 +206,7 @@ def export_project(
                 bundler.missing.append(str(results_src))
 
         with open(cfg_yaml, "w", encoding="utf-8") as f:
-            yaml.dump(cfg, f, default_flow_style=False, sort_keys=False)
+            write_yaml(cfg, f)
 
         manifest = {
             "name": project_name or dest_path.stem,

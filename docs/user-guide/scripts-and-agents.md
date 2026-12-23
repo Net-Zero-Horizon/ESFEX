@@ -265,9 +265,8 @@ Register it with the client, giving the folders it may use. Most clients take a 
 | `summary` | `esfex summary RESULTS --json [--year] [--section]` | `esfex.summary/1` |
 | `pypsa_inspect` | `esfex import pypsa NETWORK --inspect --json` | `esfex.import-pypsa/1` |
 | `osemosys_inspect` | `esfex import osemosys MODEL --inspect --json [--otoole-config]` | `esfex.import-osemosys/1` |
-| `grid_export` | `esfex grid export --json` | `esfex.grid-export/1` |
 | `run` | `esfex run -c CASE --json` and its options | a job (`esfex.job/1`) |
-| `grid_fetch`, `grid_build`, `grid_demand`, `grid_availability` | `esfex grid <step> --json` and its options | a job |
+| `grid_fetch`, `grid_build`, `grid_demand`, `grid_availability`, `grid_export` | `esfex grid <step> --json` and its options | a job |
 | `pypsa_import` | `esfex import pypsa NETWORK -o PROJECT --json`; `options` is the dict of `--options` | a job |
 | `osemosys_import` | `esfex import osemosys MODEL -o PROJECT --json`; `options` is the dict of `--options` (its files, such as `config` or `hour_map`, inside the roots) | a job |
 | `job_status` | | `esfex.job/1`: the job's state and, once it ended, the command's document in `result` |
@@ -278,7 +277,7 @@ The arguments are the command's options (`years`, `mode`, `solver`, `output`, `d
 
 ### Jobs
 
-A run, a Grid Builder step that downloads or builds, and an import can take minutes to hours, longer than a client waits for one tool call. Their tool starts the command in its own process and returns at once with the job:
+A run, a Grid Builder step and an import can take minutes to hours, longer than a client waits for one tool call. Their tool starts the command in its own process and returns at once with the job:
 
 ```json
 {
