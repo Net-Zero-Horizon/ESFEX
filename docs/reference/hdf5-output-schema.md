@@ -609,7 +609,7 @@ Written when N-1 security results exist.
 |---------|------|-------------|
 | `security_cost` | attribute | Cost of N-1 security ($); 0 unless `compute_security_cost` is on (see `n1_security_cost` above) |
 | `gen_reserve_duals` | dataset (hours,) | Dual of the generation N-1 reserve constraint (USD/MW) |
-| `trans_reserve_duals/line_{l}_outage_{k}_dir_{d}` | datasets | Duals of the transmission contingency constraints (USD/MW) |
+| `trans_reserve_duals/line_{l}_outage_{k}_dir_{d}` | datasets | Duals of the transmission contingency constraints (USD/MW). `l` and `k` count from 1 the lines of the configuration, without those with both ends on one bus, and then the transformers; `d` is 1 or -1, the direction of the overload from the lower-numbered bus to the higher or back |
 | `binding_contingencies` | dataset (bytes) | IDs of binding contingencies |
 
 #### ac_power_flow/

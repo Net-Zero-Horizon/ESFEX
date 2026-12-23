@@ -978,7 +978,7 @@
     "n1_gen_type": "Reserve Type:",
     "n1_gen_pct": "Reserve Percentage (frac):",
     "n1_scopf": "Use SCOPF",
-    "n1_scopf_tip": "Replace preventive N-1 reserves with security-constrained OPF: post-contingency flow limits (LODF) for every single-line outage.",
+    "n1_scopf_tip": "Replace preventive N-1 reserves with security-constrained OPF: post-contingency flow limits (LODF) for the outage of every line and transformer.",
     "n1_corrective": "Allow Corrective Actions",
     "n1_corrective_tip": "Allow post-contingency battery and generator re-dispatch instead of reserving preventive capacity. Less conservative but more realistic for storage-rich systems.",
     "n1_security_cost": "Compute N-1 Security Cost",

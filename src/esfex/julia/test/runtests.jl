@@ -4791,8 +4791,7 @@ import Clarabel
                 # its flow to the AC lines between its ends
                 @test !any(any(ℓ == 1 for (ℓ, _) in c) for c in ESFEX.kvl_cycle_basis(
                     3, [(1, 2), (2, 3), (1, 3)], v.angle_network.patterns[1]))
-                lodf = ESFEX._build_lodf_matrix(ESFEX._build_ptdf_matrix(input),
-                                                input.network.transmission_lines)
+                lodf = ESFEX.outage_factors(v.angle_network, v.angle_network.patterns[1], 3)
                 @test lodf[3, 1] ≈ 1.0 && lodf[2, 1] ≈ -1.0
                 @test lodf[1, 2] ≈ 0.0 atol = 1e-9
             end
@@ -4847,9 +4846,9 @@ import Clarabel
                 @test r.power_flow_by_line[1][1] ≈ 90.0 atol = 1.0
                 @test r.power_flow_by_line[1][2] ≈ 0.0 atol = 1e-3
                 @test r.power_flow_by_line[2][2] ≈ -90.0 atol = 1.0
-                lodf = ESFEX._build_lodf_matrix(ESFEX._build_ptdf_matrix(input),
-                                                input.network.transmission_lines)
-                @test lodf[2, 1] == 0.0
+                net = v.angle_network
+                net === nothing || @test all(
+                    ESFEX.outage_factors(net, p, 3)[2, 1] == 0.0 for p in net.patterns)
             end
 
             # Prices when the solver has no duals for cones (Gurobi): those of
@@ -5300,7 +5299,7 @@ import Clarabel
                 limits = model.ext[:contingency_limits]
                 @test isempty(limits.rows) && isempty(limits.over)
                 all_of_them = [(l, k, t, dir) for l in 1:5, k in 1:5, t in 1:H, dir in (1, -1)
-                               if limits.lodf[l, k] != 0]
+                               if limits.lodf[1][l, k] != 0]
                 every && ESFEX.add_contingency_limits!(model, limits, vec(all_of_them))
                 optimize_dispatch!(model)
                 @test string(termination_status(model)) == "OPTIMAL"
@@ -5355,6 +5354,100 @@ import Clarabel
             idle = scopf(mode = "economic_dispatch", segments = 0, every = false, corrective = true)
             @test idle.n == 0
             @test !any(startswith("scopf_over"), name.(all_variables(idle.model)))
+        end
+
+        @testset "SCOPF: transformers and scheduled outages in the factors" begin
+            # The factors of any network against its flow solved again without
+            # the branch: parallel branches, two islands, a radial branch (8)
+            # and a DC line (9) between two buses of the first island
+            ends = [(1, 2), (2, 3), (1, 3), (1, 3), (3, 4), (2, 4), (5, 6), (4, 7), (1, 4),
+                    (5, 8), (6, 8)]
+            b = [1000.0, 700.0, 90.0, 400.0, 1.0e6, 250.0, 300.0, 500.0, 800.0, 20.0, 60.0]
+            law = trues(11)
+            law[9] = false
+            net = ESFEX.DCAngleNetwork(ends, b, 1, [law], [1])
+            inj = [300.0, -40.0, 25.0, -205.0, 90.0, -60.0, -80.0, -30.0]
+            function dcflow(on, inj)
+                f = zeros(11)
+                for isl in ([1, 2, 3, 4, 7], [5, 6, 8])
+                    free = isl[2:end]
+                    B = zeros(8, 8)
+                    for (l, (i, j)) in enumerate(ends)
+                        on[l] && (B[[i, j], [i, j]] += b[l] * [1.0 -1.0; -1.0 1.0])
+                    end
+                    θ = zeros(8)
+                    θ[free] = B[free, free] \ inj[free]
+                    for (l, (i, j)) in enumerate(ends)
+                        on[l] && i in isl && (f[l] = b[l] * (θ[i] - θ[j]))
+                    end
+                end
+                return f
+            end
+            lodf = ESFEX.outage_factors(net, law, 8)
+            dc = 50.0                                   # the DC line carries 1 → 4
+            with_dc = copy(inj)
+            with_dc[1] -= dc
+            with_dc[4] += dc
+            before = dcflow(law, with_dc)
+            before[9] = dc
+            for k in setdiff(1:11, 8)
+                on = copy(law)
+                on[k] = false
+                after = dcflow(on, k == 9 ? inj : with_dc)
+                k == 9 || (after[9] = dc)
+                @test before + lodf[:, k] * before[k] ≈ after atol = 1e-6
+            end
+            @test count(!iszero, lodf[:, 8]) == 1 && lodf[8, 8] == -1.0     # radial
+
+            # A 220 kV line L1 beside a 110 kV one, L2, between two
+            # transformers. The factors saw lines alone: both lines radial,
+            # no outage checked and 90 MW on L1 for the 60 MVA of T1.
+            # Step 2: L2 out for maintenance, L1 is the only way. Step 3: T1
+            # at half its rating.
+            H = 3
+            nb = 4
+            unit(name, bus, cost) = GeneratorConfig(
+                name, "Non-renewable", "Gas", [b == bus ? 200.0 : 0.0 for b in 1:nb],
+                fill(0.3, nb), fill(0.5, nb), fill(0.4, nb), ones(nb), ones(nb), zeros(nb),
+                zeros(nb), fill(20.0, nb), fill(cost, nb), zeros(nb), zeros(nb), zeros(nb),
+                zeros(nb), ones(H, nb), true, fill(30.0, nb), zeros(nb), zeros(nb), zeros(nb),
+                50.0, "AC", zeros(nb), zeros(nb), zeros(nb), zeros(nb), zeros(H, nb), zeros(nb),
+                zeros(nb), zeros(nb), zeros(nb), false, zeros(nb), zeros(nb), ones(nb))
+            buses = [BusData(b, b, b <= 2 ? 220.0 : 110.0, 50.0, "AC", b == 1 ? "slack" : "PQ",
+                             "mixed", 1.0) for b in 1:nb]
+            line(id, i, j, kv) = TransmissionLineData(id, i, j, 100.0, 0.05, 0.0, 0.0, 50.0, kv, 1, 50.0, "AC")
+            trafo(id, i, j) = TransformerData(id, i, j, 220.0, 110.0, 60.0, 0.1, 0.0, 0.1, 1.0, 0.0)
+            # A line between two ends of one bus (a wire of the drawing) is no branch
+            lines = [line("W", 2, 2, 220.0), line("L1", 1, 2, 220.0), line("L2", 4, 3, 110.0)]
+            C = zeros(nb, nb)
+            C[1, 2] = C[2, 1] = C[3, 4] = C[4, 3] = 100.0
+            net4 = NetworkConfig(nb, nb, buses, collect(1:nb), C, fill(50.0, nb, nb), 100.0, 0.4,
+                                 220.0, 0.6, 1, zeros(nb), zeros(nb), lines,
+                                 [trafo("T1", 1, 3), trafo("T2", 2, 4)],
+                                 ACDCConverterData[], FrequencyConverterData[], 0.1)
+            input = PowerSystemInput(
+                name = "scopf", year = 2025, network = net4,
+                generators = [unit("Cheap", 1, 10.0), unit("Dear", 2, 50.0)],
+                batteries = BatteryConfig[], demand = fill(90.0, H) .* [0.0 1.0 0.0 0.0],
+                temporal = TemporalConfig(H, 1, H, 0, H, H, 1, 1, 1),
+                reserve_static_default_ratio = 0.0, loss_of_reserve_static = 1.0e5,
+                loss_of_load_penalty = 1.0e6, pwl_loss_segments = 0,
+                n1_security_enabled = true, n1_transmission_enabled = true,
+                n1_generation_enabled = false, n1_scopf_enabled = true,
+                outage_masks = Dict{String, Any}(
+                    "line" => Dict("L2" => [1.0, 0.0, 1.0]),
+                    "transformer" => Dict("T1" => [1.0, 1.0, 0.5])),
+                mode = "economic_dispatch", solver_name = "highs", verbose = false)
+            model, vars = create_power_system(input)
+            optimize_dispatch!(model)
+            res = extract_solution(model, vars, input)
+            @test sum(res.load_shed) ≈ 0.0 atol = 1e-6
+            @test res.cost_breakdown.n1_security_shortfall_cost ≈ 0.0 atol = 1e-6
+            @test vec(sum(res.gen_output[1, :, :]; dims = 1)) ≈ [60.0, 90.0, 30.0] atol = 1e-3
+            # Numbered as the flows: L1, L2, T1, T2. L1 trips and T1 or T2
+            # (as loaded) reaches its rating
+            @test !isempty(res.n1_binding_contingencies)
+            @test res.n1_binding_contingencies ⊆ ["scopf_line3_outage1", "scopf_line4_outage1"]
         end
 
         @testset "generation N-1 per system" begin
