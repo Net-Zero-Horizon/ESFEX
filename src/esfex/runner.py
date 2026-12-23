@@ -36,6 +36,7 @@ from esfex.config.schema import (
     fuel_price_factor,
     is_committed_unit,
 )
+from esfex.config.solver import linear_solver
 from esfex.bridge.adapters import (
     LOSS_REPAIR_GAP_INFO,
     MasterProblemAdapter,
@@ -8728,9 +8729,13 @@ class Orchestrator:
             else:
                 ps_mode = self.config.simulation_mode
 
-            # The mid-term schedule: a linear program on its own time step
+            # The mid-term schedule: a linear program on its own time step,
+            # with the linear (DC) flow whatever the windows' formulation is,
+            # as Dispa-SET's (trade limits) and PyPSA's (linearised flow)
             run_config = self.config
             run_mode = self.config.simulation_mode
+            # With the electrolyzers the master built up to this year
+            run_system = self._dispatch_system(year)
             if mid_term:
                 ps_mode = "economic_dispatch"
                 # No simulation mode of n1_security.apply_to_modes
@@ -8739,7 +8744,9 @@ class Orchestrator:
                     "temporal": self.config.temporal.model_copy(update={
                         "resolution_hours": int(mid_term_step_hours),
                         "use_rolling_horizon": False,
-                    })})
+                    }),
+                    "solver": linear_solver(self.config.solver)})
+                run_system = run_system.model_copy(update={"power_flow_mode": "dcopf"})
 
             # Create PowerSystem adapter with cached availability and inflow
             # Pass ESFEXConfig (not just SystemConfig) so the adapter can
@@ -8765,8 +8772,7 @@ class Orchestrator:
                 ev_config_data=ev_config_data,
                 rooftop_generation=rooftop_generation,
                 re_penetration_target=re_penetration_target,
-                # With the electrolyzers the master built up to this year
-                system_config=self._dispatch_system(year),
+                system_config=run_system,
                 config_path=self.config_path,
             )
 

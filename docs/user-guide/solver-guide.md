@@ -26,7 +26,7 @@ ESFEX builds its models with JuMP [**[20]**](../reference/bibliography.md#ref20)
 
 ### Formulation and Solver Compatibility
 
-The operational dispatch formulation is chosen per system with `power_flow_mode`. ESFEX passes the configured solver to the model unchanged; it does not switch solvers for you, so an incompatible choice makes the operational solve fail. The Studio greys out incompatible solvers once a formulation is selected.
+The operational dispatch formulation is chosen per system with `power_flow_mode`. ESFEX passes the configured solver to the model unchanged; it does not switch solvers for you, so an incompatible choice makes the operational solve fail. The Studio greys out incompatible solvers once a formulation is selected. One solve of the year is linear in every mode: the [mid-term schedule of the reservoirs](../formulation/reservoir-hydro.md#hyd-7-mid-term-schedule-rolling-horizon). When the configured solver is `ipopt`, `clarabel` or `scs`, HiGHS solves it, without the keys of `options`.
 
 | `power_flow_mode` | Problem class | Compatible solvers |
 |-------------------|---------------|--------------------|
