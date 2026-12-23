@@ -3116,6 +3116,10 @@ mutable struct MasterProblemVariables
     # start of day `day` (0-based, 0..D-1) of the year; year-cyclic
     inter_period_soc::Dict{Int, Dict{Tuple{Int,Int,Int}, VariableRef}}
 
+    # The same state for the candidate battery technologies: year_idx =>
+    # (bat_tech_idx, site_idx, day), the site as in bat_tech_sites
+    inter_period_bat_tech_soc::Dict{Int, Dict{Tuple{Int,Int,Int}, VariableRef}}
+
     # Inter-period reservoir-level linking (TSAM seasonal hydro): year_idx =>
     # (gen_idx, node_idx, day) => the reservoir energy (MWh-eq) at the start
     # of each day of the year, the same inter-day state as inter_period_soc,

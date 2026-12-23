@@ -554,7 +554,7 @@ In the master problem, each representative day ends at the SOC it starts with, a
 @constraint(model, bat_tech_soc[bt, b, hours] == bat_tech_soc[bt, b, 0])
 ```
 
-With TSAM inter-period linking, an existing battery's period starts at a free level and ends at that level plus the period's change, and an inter-day SOC (`inter_period_soc[y][(b, n, d)]`, the SOC at the start of day `d` = 0…364) runs through the year on the period of each day (`tsam_day_period`), cyclic over the year (Kotzur et al. 2018; `add_inter_day_state!`, `tsam_day_map`). Each period then counts in the storage as often as in the costs and energy balance (its weight), so a battery cannot act as a free generator across periods. Reservoirs use the same state (`inter_period_reservoir`). In the operational model, rolling windows pass SOC on through boundary conditions; see `add_battery_constraints!` above.
+With TSAM inter-period linking, an existing battery's period starts at a free level and ends at that level plus the period's change, and an inter-day SOC (`inter_period_soc[y][(b, n, d)]`, the SOC at the start of day `d` = 0…364) runs through the year on the period of each day (`tsam_day_period`), cyclic over the year (Kotzur et al. 2018; `add_inter_day_state!`, `tsam_day_map`). Each period then counts in the storage as often as in the costs and energy balance (its weight), so a battery cannot act as a free generator across periods. The battery technologies the master may build use the same state, per site and within the energy built (`inter_period_bat_tech_soc[y][(bt, s, d)]`), and so do the reservoirs (`inter_period_reservoir`). In the operational model, rolling windows pass SOC on through boundary conditions; see `add_battery_constraints!` above.
 
 ### Curtailment Limit
 

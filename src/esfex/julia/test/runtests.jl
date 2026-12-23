@@ -9075,6 +9075,112 @@ import Clarabel
             @test msg(sinp([pv, diesel], BatteryConfig[]; tsam_day_period = Vector{Int}[])) == ""
         end
 
+        @testset "TSAM links the battery the master builds as an identical existing one" begin
+            # 30 days of three day types in seasonal blocks (10 sunny, 15
+            # dark, 5 mild), two years. A 20 MW / 600 MWh battery that
+            # exists, or that the master builds for free in the first year:
+            # the same cost. The candidate closed each period on itself, so
+            # it could not carry the sunny days' surplus to the dark ones.
+            Dy = 30
+            types = vcat(fill(1, 10), fill(2, 15), fill(3, 5))
+            sunday = [max(0.0, sin(pi * (h - 6) / 12)) for h in 0:23]
+            dayav = Dict(1 => sunday, 2 => 0.1 .* sunday, 3 => 0.5 .* sunday)
+            H = Dy * H24
+            yav = reshape(repeat(reduce(vcat, [dayav[t] for t in types]), 2), 2H, 1)
+            two(v) = [v, v]
+            w3 = [10.0, 15.0, 5.0]
+            deg, dod, eff = 0.05, 0.1, 0.9
+            old = BatteryConfig("B", [600.0], [20.0], [20.0], [eff], [eff], [dod], [1.0], [0.5],
+                                [0.0], [0.0], [0.0], [15.0], [0.0], [0.0], 0.0, 100.0, [1.0e-7],
+                                [0.0], false, "AC", [deg], [0.0], [1.0], [0.0], [0.0], [0.0],
+                                true, zeros(0, 1))
+            li(n) = BatteryTechnologyConfig("New", fill(0.0, n), fill(0.0, n),
+                fill(20.0 / n, n), fill(600.0 / n, n), 30.0, 30.0, fill(eff, n), fill(eff, n),
+                fill(deg, n), fill(15.0, n), fill(0.5, n), fill(dod, n), fill(1.0, n),
+                fill(1.0e-7, n), fill(0.0, n), fill(0.0, n), false, "AC", fill(0.0, n),
+                fill(1.0, n), fill(0.0, n), fill(0.0, n), fill(0.0, n), true, zeros(0, n))
+            function linp(bats, btechs; starts = [1, 10H24 + 1, 25H24 + 1], w = w3,
+                          dmap = types, link = true, net = net1, kw...)
+                n = net.num_buses
+                first_bus(x) = vcat(x, zeros(n - 1))
+                pv = mkgen("PV", "Renewable", "Solar", first_bus(60.0), zeros(n),
+                           repeat(yav, 1, n); nb = n, H = 2H)
+                diesel = mkgen("Diesel", "Non-renewable", "Diesel", first_bus(100.0),
+                               fill(1.0e-3, n), ones(2H, n); nb = n, H = 2H)
+                MasterProblemInput(;
+                    years = [2025, 2026], network = net, generators = [pv, diesel],
+                    batteries = bats, battery_technologies = btechs,
+                    base_demand = fill(5.0 / net.num_nodes, 2H, net.num_nodes),
+                    target_re_penetration = 0.0, initial_re_penetration = 0.0,
+                    loss_of_load_penalty = 0.01, reserve_margin = 0.0,
+                    reserve_static_default_ratio = 0.0, max_curtailment_ratio = 1.0,
+                    hours_per_year = two(H), use_tsam = true, tsam_inter_period_linking = link,
+                    tsam_period_start_hours = [starts, starts .+ H],
+                    tsam_period_weights = two(w), tsam_day_period = two(dmap),
+                    verbose = false, kw...)
+            end
+            em, ev = master1(linp([old], BatteryTechnologyConfig[]))
+            nm, nv = master1(linp(BatteryConfig[], [li(1)]))
+            cost = objective_value(em)
+            @test objective_value(nm) ≈ cost rtol = 1e-6
+            # Closed on themselves the two are alike too, and dearer
+            ucost = objective_value(first(master1(linp([old], BatteryTechnologyConfig[]; link = false))))
+            um, uv = master1(linp(BatteryConfig[], [li(1)]; link = false))
+            @test objective_value(um) ≈ ucost rtol = 1e-6
+            @test ucost > 1.05 * cost
+            @test isempty(uv.inter_period_bat_tech_soc) && isempty(mvals(um, "bt_soc_inter"))
+            # Three periods with the day map give the plan of every day
+            days = [(d - 1) * H24 + 1 for d in 1:Dy]
+            fm, _ = master1(linp(BatteryConfig[], [li(1)]; starts = days, w = ones(Dy),
+                                 dmap = collect(1:Dy)))
+            @test objective_value(nm) ≈ objective_value(fm) rtol = 1e-6
+
+            # No energy is created over the year, and the level stays within
+            # the energy built, degraded in the second year
+            for y in 1:2
+                per(pfx) = [sum(mvals(nm, "$(pfx)_y$(y)_d$(k)[")) for k in 1:3]
+                @test w3' * per("bat_tech_dis") > 1.0
+                @test w3' * per("bat_tech_dis") ≈ eff^2 * (w3' * per("bat_tech_ch")) rtol = 1e-6
+                Δ = [value(variable_by_name(nm, "bt_soc_delta_y$(y)_bt1_n1_p$k")) for k in 1:3]
+                @test w3' * Δ ≈ 0.0 atol = 1e-5
+                @test Δ[1] > 1.0 && Δ[2] < -1.0
+                S = nv.inter_period_bat_tech_soc[y]
+                @test length(S) == Dy
+                E = 600.0 * (1 - deg)^(y - 1)
+                @test all(dod * E - 1e-5 <= value(S[(1, 1, d)]) <= E + 1e-5 for d in 0:(Dy - 1))
+            end
+            row(m, nm_) = only(c for c in all_constraints(m; include_variable_in_set_constraints = false)
+                               if name(c) == nm_)
+            cap2 = variable_by_name(nm, "cap_bt_en_y2_bt1_n1")
+            nc(m, c, v) = ESFEX.JuMP.normalized_coefficient(row(m, c), v)
+            @test nc(nm, "bt_soc_inter_y2_bt1_n1_max_d7", cap2) ≈ -1.0
+            @test nc(nm, "bt_soc_inter_y2_bt1_n1_min_d7", cap2) ≈ -dod
+            @test ESFEX.constraint_family("bt_soc_inter_y1_bt1_n1_max_d0",
+                ESFEX.CONSTRAINT_FAMILY_INDEX).id == "storage_inter_day"
+
+            # A scenario of the stochastic master links its own periods
+            sm, sv = master1(linp(BatteryConfig[], [li(1)]); mult = ScenarioMultipliers())
+            @test objective_value(sm) ≈ cost rtol = 1e-6
+            @test length(sv.inter_period_bat_tech_soc[1]) == Dy
+
+            # A zone of two nodes: one state for the site
+            net2 = NetworkConfig(2, 2, [BusData(1, 1, 220.0, 50.0, "AC", "slack", "mixed", 1.0),
+                                       BusData(2, 2, 220.0, 50.0, "AC", "PQ", "mixed", 1.0)],
+                [1, 2], [0 500.0; 500.0 0], zeros(2, 2), 100.0, 0.4, 220.0, 0.6, 1,
+                [0.0, 0.0], [0.0, 0.0],
+                [TransmissionLineData("l1", 1, 2, 100.0, 0.1, 0.0, 0.0, 500.0, 220.0, 1, 50.0, "AC")],
+                TransformerData[], ACDCConverterData[], FrequencyConverterData[], 0.1)
+            zm, zv = master1(linp(BatteryConfig[], [li(2)]; net = net2,
+                                  investment_zones = [[1, 2]]))
+            @test objective_value(zm) ≈ cost rtol = 1e-6
+            @test length(zv.inter_period_bat_tech_soc[1]) == Dy
+
+            # Nothing to link (no energy can be built): no day map needed
+            none = ESFEX.with_fields(li(1); invest_max_power = [0.0], invest_max_capacity = [0.0])
+            @test create_master_problem(linp(BatteryConfig[], [none]; tsam_day_period = Vector{Int}[],
+                )) isa Tuple
+        end
+
         @testset "battery technologies: fixed cost, ramp and availability (master, Benders)" begin
             o = [0.0]
             function li(; fixed = 0.0, ramp = 0.0, avail = zeros(0, 1))
