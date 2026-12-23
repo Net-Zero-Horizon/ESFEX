@@ -104,6 +104,8 @@ class GridMappingSourceFetchStep(QWidget):
         self._errors: list[str] = []
         self._polygon: list[tuple[float, float]] = []
         self._bounds: Optional[tuple[float, float, float, float]] = None
+        # A chosen country with its waters (None for a polygon)
+        self._area = None
 
         outer_layout = QVBoxLayout(self)
         outer_layout.setContentsMargins(0, 0, 0, 0)
@@ -127,12 +129,13 @@ class GridMappingSourceFetchStep(QWidget):
         region_hint = QLabel(tr("grid_builder.define_the_extraction_area_draw_a"))
         region_hint.setWordWrap(True)
         region_lay.addWidget(region_hint)
-        # Standard two-column domain selector: draw a polygon OR apply a GeoAsset.
+        # Standard domain selector: draw a polygon, apply a GeoAsset or
+        # choose a country.
         from esfex.visualization.workflows._domain_definition import (
             DomainDefinitionWidget,
         )
         self._domain = DomainDefinitionWidget(
-            self._map_widget, self._geo_assets_provider
+            self._map_widget, self._geo_assets_provider, countries=True
         )
         self._domain.domainChanged.connect(self._on_domain_changed)
         region_lay.addWidget(self._domain)
@@ -361,9 +364,10 @@ class GridMappingSourceFetchStep(QWidget):
     # ------------------------------------------------------------------
 
     def _on_domain_changed(self):
-        """The shared widget set a new domain (drawn polygon or GeoAsset)."""
+        """The shared widget set a new domain (polygon, GeoAsset or country)."""
         self._polygon = self._domain.get_polygon()
         self._bounds = self._domain.get_bounds()
+        self._area = self._domain.get_area()
         self._btn_fetch.setEnabled(self._bounds is not None)
 
     def _on_min_cap_edited(self, _value):
@@ -438,6 +442,10 @@ class GridMappingSourceFetchStep(QWidget):
         return len(self._features) > 0
 
     def cancel_all(self):
+        self._stop_fetchers()
+        self._domain.cancel_all()
+
+    def _stop_fetchers(self):
         # Stop *and wait* — a fetcher QThread destroyed while still
         # running aborts the process. stop_thread cancels cooperatively,
         # then waits (terminating only as a last resort on teardown).
@@ -470,15 +478,16 @@ class GridMappingSourceFetchStep(QWidget):
         # Stop any fetchers still running from a previous click before we
         # drop our references to them (reassigning the list would orphan a
         # running QThread → "Destroyed while thread is still running").
-        self.cancel_all()
+        self._stop_fetchers()
+        self._domain.drop_pending()
         self._features = []
         self._errors = []
         self._pending = 0
         self._fetchers = []
 
-        self._start_fetch(self._bounds, config, self._polygon)
+        self._start_fetch(self._bounds, config, self._polygon, self._area)
 
-    def _start_fetch(self, bounds, config, polygon):
+    def _start_fetch(self, bounds, config, polygon, area=None):
         from esfex.visualization.workflows.grid_mapping_fetchers import (
             GEMGridFetcher,
             WRIGridFetcher,
@@ -488,6 +497,8 @@ class GridMappingSourceFetchStep(QWidget):
         min_v = config["min_voltage_kv"]
         min_cap = config["min_capacity_mw"]
         etypes = config["element_types"]
+        # As `esfex grid fetch --country`: plants over all of the waters
+        plant_bounds = area.bounds if area else bounds
 
         # Reset progress bars
         for bar in (self._bar_osm, self._bar_wri, self._bar_gem):
@@ -521,7 +532,7 @@ class GridMappingSourceFetchStep(QWidget):
             # reproducible, no Overpass rate-limits); small bboxes use Overpass.
             fetcher = make_osm_fetcher(
                 bounds, min_voltage_kv=min_v, min_capacity_mw=min_cap,
-                element_types=etypes, polygon=polygon,
+                element_types=etypes, polygon=polygon, area=area,
             )
             self._osm_fetcher = fetcher
             fetcher.progress.connect(
@@ -539,7 +550,7 @@ class GridMappingSourceFetchStep(QWidget):
         if wri_on:
             self._pending += 1
             fetcher = WRIGridFetcher(
-                bounds, min_capacity_mw=min_cap,
+                plant_bounds, min_capacity_mw=min_cap,
             )
             fetcher.progress.connect(
                 lambda pct, msg: self._on_progress("wri", pct, msg)
@@ -556,7 +567,7 @@ class GridMappingSourceFetchStep(QWidget):
         if gem_on:
             self._pending += 1
             fetcher = GEMGridFetcher(
-                bounds, min_capacity_mw=min_cap,
+                plant_bounds, min_capacity_mw=min_cap,
             )
             fetcher.progress.connect(
                 lambda pct, msg: self._on_progress("gem", pct, msg)
@@ -619,7 +630,7 @@ class GridMappingSourceFetchStep(QWidget):
         self._fetch_elapsed = time.perf_counter() - (self._fetch_t0 or
                                                       time.perf_counter())
         self._summary_label.setText(tr("grid_builder.processing_results"))
-        worker = FetchFinalizeWorker(self._features, self._polygon, self)
+        worker = FetchFinalizeWorker(self._features, self._area or self._polygon, self)
         worker.progress.connect(self._on_finalize_progress)
         worker.finished.connect(self._on_finalize_done)
         self._finalize_worker = worker
@@ -1234,9 +1245,12 @@ class GridMappingBuildStep(QWidget):
             return
         # Seed the centroid at the domain centre so it's immediately valid;
         # the user refines lat/lng in the table or by dragging on the map.
-        if self._polygon:
-            lat = sum(p[0] for p in self._polygon) / len(self._polygon)
-            lng = sum(p[1] for p in self._polygon) / len(self._polygon)
+        from esfex.visualization.workflows.geo_domain import as_rings
+        rings = as_rings(self._polygon)
+        if rings:
+            ring = max(rings, key=len)  # an archipelago: on its main island
+            lat = sum(p[0] for p in ring) / len(ring)
+            lng = sum(p[1] for p in ring) / len(ring)
         else:
             lat, lng = 0.0, 0.0
         idx = self._model.add_node()
@@ -1298,7 +1312,7 @@ class GridMappingBuildStep(QWidget):
 
         nodes = list(self._model.state.nodes) if self._model else []
         centroids = [(n.centroid_lat, n.centroid_lng) for n in nodes]
-        if not centroids or len(self._polygon) < 3:
+        if not centroids or not self._polygon:
             self._clear_voronoi()
             return
         cells = compute_voronoi_cells(centroids, self._polygon)

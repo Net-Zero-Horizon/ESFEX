@@ -2043,7 +2043,13 @@
     "invalid": "Polygone invalide. Cliquez sur Dessiner le domaine pour réessayer.",
     "no_map": "Aucune carte disponible.",
     "status_polygon": "Polygone : {n} sommets · ~{area:.1f} km²",
-    "status_geoasset": "GeoAsset '{name}' : {n} sommets · ~{area:.1f} km²"
+    "status_geoasset": "GeoAsset '{name}' : {n} sommets · ~{area:.1f} km²",
+    "country_group": "Pays, avec ses eaux",
+    "country_search": "Rechercher par nom ou code",
+    "country_loading_list": "Chargement des pays…",
+    "country_loading": "Chargement de {name}…",
+    "country_failed": "Impossible de charger les pays de Natural Earth : {error}",
+    "status_country": "{name}, avec ses eaux : {n} sommets · ~{area:.1f} km²"
   },
   "messages": {
     "export_project_title": "Projet exporté",
@@ -3514,7 +3520,7 @@
     "fetching_building_footprints": "Récupération des emprises du bâti...",
     "classifying_buildings": "Classification des bâtiments...",
     "b_step_1_region_fetch_b": "<b>Étape 1 : Région et récupération</b><br>Dessinez un polygone sur la carte, configurez les sources de données, puis téléchargez les données du réseau pour la région sélectionnée.",
-    "define_the_extraction_area_draw_a": "Définissez la zone d'extraction : dessinez un polygone sur la carte ou appliquez un GeoAsset importé.",
+    "define_the_extraction_area_draw_a": "Définissez la zone d'extraction : dessinez un polygone sur la carte, appliquez un GeoAsset importé ou choisissez un pays.",
     "no_sources_selected": "Aucune source sélectionnée.",
     "no_features_found_in_the_selected": "Aucun élément trouvé dans la région sélectionnée.",
     "b_step_2_build_connect_b": "<b>Étape 2 : Construction et raccordement</b><br>Sélectionnez le système cible, créez des nœuds (regroupement automatique ou définition manuelle sur la carte), puis construisez le réseau : les lignes se raccordent aux postes situés dans le rayon de fusion des postes et les petits sous-réseaux isolés sont supprimés.",

@@ -116,3 +116,12 @@ def test_node_outside_domain_gets_empty_or_small():
     assert _poly_area_latlng(cells[0]) == pytest.approx(_domain_area(), rel=0.05)
     # The outside node contributes no real area.
     assert _poly_area_latlng(cells[1]) == pytest.approx(0.0, abs=1e-6)
+
+
+def test_the_domain_may_have_islands():
+    def square(lng):
+        return [(0.0, lng), (0.0, lng + 1), (1.0, lng + 1), (1.0, lng)]
+
+    cells = compute_voronoi_cells([(0.5, 0.5), (0.5, 5.5)], [square(0), square(5)])
+    assert [min(lng for _, lng in c) for c in cells] == pytest.approx([0.0, 5.0])
+    assert [max(lng for _, lng in c) for c in cells] == pytest.approx([1.0, 6.0])

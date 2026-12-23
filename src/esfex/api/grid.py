@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Callable, Optional, Union
@@ -146,16 +147,38 @@ def _natural_earth_countries(data_dir: Optional[Path] = None):
     folder = Path(data_dir) if data_dir else SHAPEFILES_DIR / "ne_10m_admin_0"
     zpath = folder / "ne_10m_admin_0_countries.zip"
     if not zpath.is_file():
+        import threading
+
         import requests
 
         folder.mkdir(parents=True, exist_ok=True)
         resp = requests.get(NATURAL_EARTH_URL, timeout=120,
                             headers={"User-Agent": "ESFEX-Grid/1.0"})
         resp.raise_for_status()
-        tmp = zpath.with_suffix(".part")
+        # A name of its own: the Studio may ask for the file from two threads
+        tmp = zpath.with_suffix(f".{os.getpid()}-{threading.get_ident()}.part")
         tmp.write_bytes(resp.content)
         tmp.replace(zpath)
     return gpd.read_file(zpath)
+
+
+def countries(lang: str = "en", data_dir: Optional[Path] = None) -> list:
+    """The countries and territories :func:`region_from_country` takes, as
+    ``{"code", "name"}`` in the order of their names in *lang* (a language
+    Natural Earth lacks falls back to English)."""
+    gdf = _natural_earth_countries(data_dir)
+    col = next(c for c in (f"NAME_{lang.upper()}", "NAME_EN", "NAME") if c in gdf.columns)
+    rows = [{"code": str(code), "name": str(name)}
+            for code, name in zip(gdf["ADM0_A3"], gdf[col].fillna(gdf["NAME"]))]
+    return sorted(rows, key=lambda r: _sort_key(r["name"]))
+
+
+def _sort_key(name: str) -> str:
+    """*name* without accents or case, so that Åland sorts with the A."""
+    import unicodedata
+
+    return "".join(c for c in unicodedata.normalize("NFKD", name)
+                   if not unicodedata.combining(c)).casefold()
 
 
 def region_from_country(code: str, data_dir: Optional[Path] = None) -> Region:

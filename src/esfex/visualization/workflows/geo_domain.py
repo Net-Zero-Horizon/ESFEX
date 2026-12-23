@@ -70,6 +70,20 @@ def has_polygon(geojson: dict) -> bool:
     return any(g.get("type") in ("Polygon", "MultiPolygon") for g in geoms)
 
 
+def country_code(geojson: dict) -> str:
+    """Code of the country a GeoAsset is the region of, or ``""``.
+
+    ``esfex grid fetch --country`` keeps the region in the project with
+    ``source: country:<code>``.
+    """
+    try:
+        source = str(geojson["features"][0]["properties"]["source"])
+    except (KeyError, IndexError, TypeError):
+        return ""
+    kind, _, code = source.partition(":")
+    return code if kind == "country" else ""
+
+
 def as_rings(polygon) -> list[list[LatLng]]:
     """Normalize a domain to a list of rings.
 
