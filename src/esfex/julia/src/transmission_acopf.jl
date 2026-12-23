@@ -94,6 +94,23 @@ struct ACOPFBranch
 end
 
 """
+    ACOPFDCLine
+
+A DC line of an ACOPF network: a flow its converters set, within its rating
+(`limit` [step], MW, scheduled outages included), from `from_bus` to
+`to_bus`, with a loss of `r f²` MW, half at each end. It ties no voltages and
+exchanges no reactive power. `listed` is its position in the DC formulation's
+list of branches.
+"""
+struct ACOPFDCLine
+    from_bus::Int
+    to_bus::Int
+    r::Float64                 # MW lost per MW² carried
+    limit::Vector{Float64}
+    listed::Int
+end
+
+"""
     ACOPFNetwork
 
 Precomputed network data for ACOPF formulations.
@@ -118,6 +135,7 @@ struct ACOPFNetwork
     # lines, then transformers, without self-loops), whose length is `n_listed`
     listed::Vector{Int}
     n_listed::Int
+    dc_lines::Vector{ACOPFDCLine}
 end
 
 in_service(net::ACOPFNetwork, l::Int, t::Int) = net.limit_pu[l, t] > 0
@@ -132,6 +150,7 @@ function ACOPFNetwork(network::NetworkConfig, input::PowerSystemInput)
     branches = ACOPFBranch[]
     listed = Int[]
     n_listed = 0
+    dc_lines = ACOPFDCLine[]
 
     # Minimum reactance to prevent extreme admittances from very short
     # lines/bus-ties. With x_min=0.01: max |b| = 100 p.u. per branch.
@@ -145,6 +164,12 @@ function ACOPFNetwork(network::NetworkConfig, input::PowerSystemInput)
         i, j = line.from_node, line.to_node
         i == j && continue  # skip self-loops
         n_listed += 1
+        if is_dc_line(line)
+            push!(dc_lines, ACOPFDCLine(i, j, line.resistance_pu / network.s_base,
+                [line.capacity_mw * max(branch_outage_factor(input, line.line_id, t), 0.0)
+                 for t in 1:size(input.demand, 1)], n_listed))
+            continue
+        end
 
         r = line.resistance_pu
         x = line.reactance_pu
@@ -243,7 +268,7 @@ function ACOPFNetwork(network::NetworkConfig, input::PowerSystemInput)
     return ACOPFNetwork(
         n_bus, branches, bus_branches,
         network.slack_bus, base_mva, v_min, v_max,
-        network.max_angle_diff_rad, ybus, limit_pu, listed, n_listed
+        network.max_angle_diff_rad, ybus, limit_pu, listed, n_listed, dc_lines
     )
 end
 
@@ -290,6 +315,10 @@ mutable struct ACOPFVariables
 
     # The branches, for the flows of the solved model
     net::Union{ACOPFNetwork, Nothing}
+
+    # Flow and loss of the DC lines [line, step] in MW
+    dc_flow::Union{Matrix{VariableRef}, Nothing}
+    dc_loss::Union{Matrix{VariableRef}, Nothing}
 end
 
 function ACOPFVariables(formulation::String)
@@ -302,7 +331,8 @@ function ACOPFVariables(formulation::String)
         nothing,                      # q_gen
         Dict{Tuple{Int,Int}, Any}(),  # q_balance_constraints
         nothing,                      # injection
-        nothing                       # net
+        nothing,                      # net
+        nothing, nothing              # dc_flow, dc_loss
     )
 end
 
@@ -349,8 +379,51 @@ function build_acopf_variables!(model::Model, net::ACOPFNetwork,
     # --- Formulation-specific voltage variables ---
     _build_voltage_variables!(model, net, av, input, hours, formulation)
 
+    isempty(net.dc_lines) || _build_dc_lines!(model, net, av, hours, formulation)
+
     return av
 end
+
+"""
+    _build_dc_lines!(model, net, av, hours, formulation)
+
+Flow `f` and loss `p = r f²` (MW) of the DC lines (`ACOPFDCLine`): an
+equality in the exact formulations, `p ≥ r f²` as a cone in the relaxations,
+where `p` is at most the loss at the rating.
+"""
+function _build_dc_lines!(model, net, av, hours, formulation)
+    exact = formulation isa Union{PolarNLPFormulation, RectNLPFormulation}
+    lines = net.dc_lines
+    av.dc_flow = [@variable(model, lower_bound = -d.limit[t], upper_bound = d.limit[t],
+                            base_name = "dc_line_flow_$(k)_$(t)")
+                  for (k, d) in enumerate(lines), t in 1:hours]
+    av.dc_loss = [@variable(model, lower_bound = 0, upper_bound = d.r * d.limit[t]^2,
+                            base_name = "dc_line_loss_$(k)_$(t)")
+                  for (k, d) in enumerate(lines), t in 1:hours]
+    for (k, d) in enumerate(lines), t in 1:hours
+        d.r * d.limit[t] > 0 || continue
+        f, p = av.dc_flow[k, t], av.dc_loss[k, t]
+        # In units of the rating: MW² beside MW spreads the coefficients
+        F = d.limit[t]
+        if exact
+            @constraint(model, p / (d.r * F^2) == (f / F)^2,
+                        base_name = "dc_line_loss_def_$(k)_$(t)")
+        else
+            @constraint(model, [0.5, p / (d.r * F^2), f / F] in RotatedSecondOrderCone(),
+                        base_name = "dc_line_loss_def_$(k)_$(t)")
+        end
+    end
+end
+
+"""
+    _angle_references(net) -> Vector{Int}
+
+The lowest bus of every island of the AC network without the slack bus. The
+angles of an island joined to the rest by DC lines or converters alone need a
+reference of their own.
+"""
+_angle_references(net::ACOPFNetwork) =
+    [first(island) for island in ybus_islands(net.ybus) if !(net.slack_bus in island)]
 
 # Q limit helpers
 # Note: rated_power is per-bus (not per-node) when num_buses > num_nodes.
@@ -517,6 +590,9 @@ function _build_voltage_variables!(model, net, av, input, hours, ::PolarNLPFormu
     for t in 1:hours
         fix(av.vm[net.slack_bus, t], 1.0; force=true)
         fix(av.va[net.slack_bus, t], 0.0; force=true)
+        for i in _angle_references(net)
+            fix(av.va[i, t], 0.0; force=true)
+        end
     end
 
     # Flat voltage start: V=1, θ=0
@@ -547,6 +623,10 @@ function _build_voltage_variables!(model, net, av, input, hours, ::RectNLPFormul
     for t in 1:hours
         fix(av.vr[net.slack_bus, t], 1.0; force=true)
         fix(av.vi_rect[net.slack_bus, t], 0.0; force=true)
+        for i in _angle_references(net)
+            fix(av.vi_rect[i, t], 0.0; force=true)
+            set_lower_bound(av.vr[i, t], 0.0)
+        end
     end
 
     # Set flat voltage starting point: e = 1.0, f = 0.0 (V=1, θ=0)
@@ -977,13 +1057,21 @@ function add_acopf_power_balance!(model::Model, net::ACOPFNetwork,
             extra_term = extra_injections_fn !== nothing ?
                 extra_injections_fn(i, t) : AffExpr(0.0)
 
+            # DC lines: what each takes from the bus, its half of the loss included
+            dc_term = AffExpr(0.0)
+            for (k, d) in enumerate(net.dc_lines)
+                i == d.from_bus || i == d.to_bus || continue
+                add_to_expression!(dc_term, i == d.from_bus ? -1.0 : 1.0, av.dc_flow[k, t])
+                add_to_expression!(dc_term, -0.5, av.dc_loss[k, t])
+            end
+
             # Demand moved into this step by demand shifting (net, may be < 0)
             shift_term = haskey(shift_net, (ni, t)) ? shift_net[(ni, t)] * bus_df : AffExpr(0.0)
 
             # Net active injection (same as DC KCL).  load_shed is per-bus (B2).
             net_inj_p = @expression(model,
                 gen_sum + bat_discharge + ev_v2g_term + vars.load_shed[i, t] +
-                rooftop_gen_term + acdc_term + freq_term + extra_term -
+                rooftop_gen_term + acdc_term + freq_term + extra_term + dc_term -
                 bus_demand - shift_term - electrolyzer_term - bat_charge_sum - reservoir_pump_term -
                 ev_charging_term - rooftop_curt_term
             )
@@ -1563,6 +1651,11 @@ function extract_acopf_flows(av::ACOPFVariables)
             flow[ℓ][t] = (i < j ? 1 : -1) * 0.5 * (p_from - p_to) * net.base_mva
             loss[ℓ][t] = (p_from + p_to) * net.base_mva
         end
+    end
+    for (k, d) in enumerate(net.dc_lines)
+        lines[d.listed] = minmax(d.from_bus, d.to_bus)
+        flow[d.listed] = (d.from_bus < d.to_bus ? 1 : -1) .* value.(av.dc_flow[k, :])
+        loss[d.listed] = value.(av.dc_loss[k, :])
     end
     return lines, flow, loss
 end

@@ -68,6 +68,28 @@ Per-release notes are also published on the
   with the DC results' layout and direction. The relaxations do not
   determine the angles, so their results have none, and the Studio shows
   none.
+- **An inter-system link has its own investment cost and limit.** They were
+  written into its two end nodes, so the nodes' own lines cost what the
+  link did, and the link could grow up to what its nodes allowed their
+  lines. In a test with domestic lines at 0.1 M$/MW and a link at
+  1.5 M$/MW limited to 2,000 MW, the domestic lines of the end nodes cost
+  1.5 M$/MW and the link could gain 5,000 MW.
+- **The master can build an inter-system link of 0 MW.** Such a link, the
+  way the guide proposes a new interconnection, had no line in the master's
+  network. The same holds for a domestic line of 0 MW between two nodes
+  that allow transmission investment.
+- **Links between the same two nodes add up in the master**, which counted
+  only the largest while the dispatch had them all.
+- **The flow of a DC line is controlled.** The models did not read
+  `current_type`: a DC line beside AC ones took the share of the flow its
+  reactance gave it. DC lines, domestic or between systems, are now outside
+  Kirchhoff's voltage law in the master and the dispatch, out of the PTDF of
+  SCOPF, and a controlled transfer in the AC formulations and the AC
+  verification. The network reduction leaves them as they are.
+- **An inter-system link keeps its current type, voltage, frequency,
+  circuits, susceptance and bus.** A DC link of 60 Hz ran as an AC one of
+  50 Hz between the first buses of its nodes. In the Studio, the current
+  type of a link between AC buses can now be chosen.
 - **The AC modes use a network given only by `nodes_connections`.** The DC
   formulation turns each connection of the matrix into a line; the five AC
   modes read only `transmission_lines_geo`, so without it the nodes were

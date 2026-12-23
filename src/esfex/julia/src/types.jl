@@ -94,6 +94,15 @@ TransmissionLineData(line_id, from_node, to_node, capacity_mw, reactance_pu,
                          num_circuits, frequency_hz, current_type, 0.0)
 
 """
+    is_dc_line(line::TransmissionLineData) -> Bool
+
+Whether the line is DC. Its converters set its flow, so in every formulation
+it carries what its capacity allows, less its losses, and Kirchhoff's voltage
+law does not tie it to the AC network (PyPSA's `Link`).
+"""
+is_dc_line(line::TransmissionLineData) = line.current_type == "DC"
+
+"""
     BusData
 
 Electrical bus within a geographic node.
@@ -293,6 +302,11 @@ Network configuration for DC power flow modeling.
 - `transformers::Vector{TransformerData}`: Transformer branches (empty = none)
 - `acdc_converters::Vector{ACDCConverterData}`: AC/DC converter branches (empty = none)
 - `freq_converters::Vector{FrequencyConverterData}`: Frequency converter branches (empty = none)
+- `default_r_to_x_ratio::Float64`: R/X of a line without a resistance
+- `corridor_invest::Dict{Tuple{Int,Int},Tuple{Float64,Float64}}`: investment
+  cost (\$/MW) and MW it may gain over the horizon of each corridor (buses
+  low→high) with values of its own, an inter-system link. Every other
+  corridor takes those of its two ends (`transference_invest_*`). Optional.
 """
 struct NetworkConfig
     num_nodes::Int
@@ -313,7 +327,18 @@ struct NetworkConfig
     acdc_converters::Vector{ACDCConverterData}
     freq_converters::Vector{FrequencyConverterData}
     default_r_to_x_ratio::Float64       # Default R/X ratio when resistance not specified (0.1)
+    corridor_invest::Dict{Tuple{Int,Int},Tuple{Float64,Float64}}
 end
+
+NetworkConfig(num_nodes, num_buses, buses, bus_to_node, connections, distances, s_base,
+              reactance_per_km, voltage_level_kv, max_angle_diff_rad, slack_bus,
+              transference_invest_cost, transference_invest_max, transmission_lines,
+              transformers, acdc_converters, freq_converters, default_r_to_x_ratio) =
+    NetworkConfig(num_nodes, num_buses, buses, bus_to_node, connections, distances, s_base,
+                  reactance_per_km, voltage_level_kv, max_angle_diff_rad, slack_bus,
+                  transference_invest_cost, transference_invest_max, transmission_lines,
+                  transformers, acdc_converters, freq_converters, default_r_to_x_ratio,
+                  Dict{Tuple{Int,Int},Tuple{Float64,Float64}}())
 
 """
     UnitProfile <: AbstractMatrix{Float64}

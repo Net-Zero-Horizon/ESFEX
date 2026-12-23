@@ -184,23 +184,23 @@ One entry of `meta_network.systems_links`. Each list holds one value per link; a
 | `link_type` | `transmission` \| `fuel_route` | `transmission` | Electrical lines, or fuel transport routes for `fuel` |
 | `fuel` | str | `null` | Fuel carried by a `fuel_route` link (a fuel name). A fuel route without a fuel is ignored, with a warning |
 | `existing_capacity_mw` / `existing_capacity_MW` | list[float] | required | Existing capacity per link (MW). Fuel route: route capacity (fuel units/day) |
-| `max_investment_mw` / `max_investment_MW` | list[float] | required | Maximum new capacity per link (MW). Fuel route: not used (route investment follows `fuel_infrastructure`) |
-| `investment_cost_per_mw` / `investment_cost_per_MW` | list[float] | required | Investment cost per link ($/MW). Fuel route: not used (route investment follows `fuel_infrastructure`) |
+| `max_investment_mw` / `max_investment_MW` | list[float] | required | Maximum new capacity per link (MW), whatever its nodes' `transference_invest_max`. 0 = no expansion. Fuel route: not used (route investment follows `fuel_infrastructure`) |
+| `investment_cost_per_mw` / `investment_cost_per_MW` | list[float] | required | Investment cost per link ($/MW), whatever its nodes' `transference_invest_cost`. Links between the same two nodes: the highest of those that can grow. Fuel route: not used (route investment follows `fuel_infrastructure`) |
 | `loss_factor` | list[float] | `[]` | Fuel route: route `losses_fraction` (fraction per 100 km) per connection; a missing entry is 0. Transmission: not used, may be left out (losses come from `resistance_pu`) |
 | `distance_km` | list[float] | required | Length per link (km) |
 | `cost_per_mw_km` | list[float] | required | Transmission: operating cost of the flow, `distance_km` × `cost_per_mw_km` per MWh carried in either direction, charged by the master and the dispatch (expansion is costed with `investment_cost_per_MW`). Fuel route: route `transport_cost` ($/unit/km) |
 | `reactance_pu` | list[float] | `[]` | Series reactance per link (p.u.). Empty: derived from length × `reactance_per_km` / Z_base, Z_base = `voltage_level_kv`² / `ac_power_flow.base_mva`; 0.01 without a length |
 | `resistance_pu` | list[float] | `[]` | Series resistance per link (p.u.). Empty: 0 |
 | `waypoints` | list[list[dict]] | `[]` | GUI-only: per-link waypoints (list of {lat, lng}) for map polyline |
-| `endpoints` | list[list[dict]] | `[]` | GUI-only: per-link [from, to] endpoint refs ({element_type, element_id}) for stable map redraw |
-| `voltage_kv` | list[float] | `[]` | Voltage per link (kV) |
+| `endpoints` | list[list[dict]] | `[]` | Per-link [from, to] endpoint refs ({element_type, element_id}). A `bus` of the connection's node is the bus the link joins in the dispatch; otherwise, the node's first bus |
+| `voltage_kv` | list[float] | `[]` | Voltage per link (kV). Empty or 0: `voltage_level_kv` |
 | `line_type` | list[str] | `[]` | Construction type per link |
-| `length_km` | list[float] | `[]` | Length per link (km) |
-| `reactance_per_km` | list[float] | `[]` | Reactance per link (Ω/km) |
+| `length_km` | list[float] | `[]` | Studio: length per link (km); the model uses `distance_km` |
+| `reactance_per_km` | list[float] | `[]` | Reactance per link (Ω/km), used where `reactance_pu` is empty |
 | `susceptance_pu` | list[float] | `[]` | Susceptance per link (p.u.) |
 | `num_circuits` | list[int] | `[]` | Parallel circuits per link (descriptive: `existing_capacity_MW` and the impedances are per link, all circuits together) |
-| `frequency_hz` | list[float] | `[]` | Frequency per link (Hz) |
-| `current_type` | list[str] | `[]` | `AC` or `DC` per link |
+| `frequency_hz` | list[float] | `[]` | Frequency per link (Hz). Empty or 0: 50 |
+| `current_type` | list[str] | `[]` | `AC` or `DC` per link. `DC`: an HVDC link with its converters, whose flow Kirchhoff's voltage law does not set |
 | `decorative` | list[bool] | `[]` | Studio: draw-only link |
 | `style` | list[dict] | `[]` | GUI-only: per-link {color, width, opacity} for the map polyline |
 
@@ -415,7 +415,7 @@ See [Nodes and buses](../user-guide/configuration.md#nodes-and-buses) in the gui
 | `num_circuits` | int | `1` | Parallel circuits. Descriptive: `capacity_mw` and the impedances above already include every circuit, so the model does not multiply or divide them by this count. It only divides a reactance derived from `reactance_per_km` |
 | `cost_per_mw_km` | float (≥ 0) | `0` | Operating cost of the flow ($ per MWh and km): the master and the dispatch (DC power flow, not ACOPF) charge `length_km` × `cost_per_mw_km` × \|flow\|. Set by a multi-system run on its inter-system links |
 | `frequency_hz` | float (> 0) | `50` | Operating frequency (Hz) |
-| `current_type` | `AC` \| `DC` | `"AC"` | Current type |
+| `current_type` | `AC` \| `DC` | `"AC"` | Current type. The flow of a `DC` line is controlled: its capacity and losses bound it, not Kirchhoff's voltage law |
 | `from_endpoint_type` | str \| null | `null` | Studio endpoint reference (`bus`, `generator`, `battery`, `transformer`, ...) |
 | `from_endpoint_id` | str \| null | `null` | Studio endpoint id. A `bus` endpoint fills a missing `from_bus` |
 | `to_endpoint_type` | str \| null | `null` | Studio endpoint reference |

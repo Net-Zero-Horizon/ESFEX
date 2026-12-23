@@ -387,6 +387,10 @@ class NodeConfig(BaseModel):
     losses: list[float] = Field(default_factory=list, description="Transmission losses per node (fraction)")
     transference_invest_cost: list[float] = Field(default_factory=list, description="Transmission investment cost per node ($/MW); a corridor costs the higher of its two ends")
     transference_invest_max: list[float] = Field(default_factory=list, description="Max transmission investment over the horizon (MW)")
+    # Investment cost ($/MW) and limit (MW) of the node pairs (i < j) that
+    # inter-system links join: theirs, not those of the two nodes. Written by
+    # the merge of the systems, never read from a file.
+    _corridor_invest: dict[tuple[int, int], tuple[float, float]] = PrivateAttr(default_factory=dict)
 
     # GIS metadata (optional, backward-compatible)
     node_coordinates: Optional[list[GeoCoordinate]] = Field(
@@ -2638,9 +2642,7 @@ class SystemLinkConfig(BaseModel):
         default_factory=list,
         description="Series resistance per link (p.u.) for DC-OPF PWL losses",
     )
-    # GUI-only metadata: per-link map geometry. The solver does not
-    # consume these, but the GUI needs them to redraw the polyline after
-    # a save→load round-trip.
+    # Per-link map geometry.
     #   waypoints[i]: list of {"lat": float, "lng": float} dicts for link i
     #   endpoints[i]: [from_endpoint_dict, to_endpoint_dict] where each
     #                 dict is {"element_type": str, "element_id": str}
@@ -2650,14 +2652,13 @@ class SystemLinkConfig(BaseModel):
     )
     endpoints: list[list[dict]] = Field(
         default_factory=list,
-        description="GUI-only: per-link [from, to] endpoint refs "
-                    "({element_type, element_id}) for stable map redraw",
+        description="Per-link [from, to] endpoint refs ({element_type, element_id}). "
+                    "A bus of the connection's node is the bus the link joins in the "
+                    "dispatch; without one, the node's first bus",
     )
-    # GUI-only metadata: extra electrical properties the link form
-    # exposes for parity with LineForm. The solver still consumes only
-    # the canonical fields above (capacity, distance, reactance_pu,
-    # resistance_pu) — these are persisted so the properties form
-    # round-trips visually.
+    # Electrical properties of the line each connection becomes. length_km,
+    # decorative and style are only kept for the Studio (the length is
+    # distance_km)
     voltage_kv: list[float] = Field(default_factory=list)
     line_type: list[str] = Field(default_factory=list)
     length_km: list[float] = Field(default_factory=list)

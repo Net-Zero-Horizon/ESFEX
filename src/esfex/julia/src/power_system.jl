@@ -3423,6 +3423,7 @@ PTDF[l, b] = sensitivity of flow on line l to injection at bus b.
 
 PTDF = diag(1/x) × A × B_bus^(-1)
 where A is the branch-bus incidence matrix, B_bus is the bus susceptance matrix.
+A DC line (`is_dc_line`) follows no injection: it is not in B and its row is 0.
 """
 function _build_ptdf_matrix(input::PowerSystemInput)
     n_bus = input.network.num_buses
@@ -3430,12 +3431,12 @@ function _build_ptdf_matrix(input::PowerSystemInput)
     n_lines = length(lines)
     slack = input.network.slack_bus
 
-    # Build bus susceptance matrix B
+    # Build bus susceptance matrix B, of the AC lines
     B = zeros(n_bus, n_bus)
     for line in lines
         i, j = line.from_node, line.to_node
         x = line.reactance_pu
-        if abs(x) < 1e-12 || i == j
+        if abs(x) < 1e-12 || i == j || is_dc_line(line)
             continue
         end
         b = 1.0 / x
@@ -3466,7 +3467,7 @@ function _build_ptdf_matrix(input::PowerSystemInput)
     for (l, line) in enumerate(lines)
         i, j = line.from_node, line.to_node
         x = line.reactance_pu
-        if abs(x) < 1e-12 || i == j
+        if abs(x) < 1e-12 || i == j || is_dc_line(line)
             continue
         end
         for b in 1:n_bus
@@ -3485,14 +3486,30 @@ LODF[l, k] = change in flow on line l per unit of pre-outage flow on line k,
 when line k is removed.
 
 LODF[l, k] = (PTDF[l, from_k] - PTDF[l, to_k]) / (1 - (PTDF[k, from_k] - PTDF[k, to_k]))
+
+The outage of a DC line leaves its flow to the AC lines between its two ends
+(its own PTDF row is 0, so the denominator is 1). When no AC path joins them
+nothing can take it, as with a radial line: its column is 0.
 """
 function _build_lodf_matrix(ptdf::Matrix{Float64}, lines)
     n_lines = length(lines)
     lodf = zeros(n_lines, n_lines)
+    n_bus = size(ptdf, 2)
+    area = zeros(Int, n_bus)            # synchronous area of each bus
+    if any(is_dc_line, lines)
+        Y = zeros(n_bus, n_bus)
+        for line in lines
+            is_dc_line(line) || (Y[line.from_node, line.to_node] = Y[line.to_node, line.from_node] = 1.0)
+        end
+        for (a, island) in enumerate(ybus_islands(Y))
+            area[island] .= a
+        end
+    end
 
     for k in 1:n_lines
         i_k, j_k = lines[k].from_node, lines[k].to_node
-        denom = 1.0 - (ptdf[k, i_k] - ptdf[k, j_k])
+        denom = is_dc_line(lines[k]) && area[i_k] != area[j_k] ? 0.0 :
+                1.0 - (ptdf[k, i_k] - ptdf[k, j_k])
 
         if abs(denom) < 1e-10
             # Line k is a bridge (radial) — its outage isolates buses

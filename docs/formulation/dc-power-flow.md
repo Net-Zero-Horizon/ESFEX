@@ -92,6 +92,7 @@ This is the cycle-flow formulation of Hörsch et al. [**[87]**](../reference/bib
 - **Missing reactance**: a line without `reactance_pu` gets `length_km × reactance_per_km / Z_base / num_circuits` (the per-km value is that of one circuit), with \(Z_{base} = V^2 / S_{base}\) and \(V\) the line's `voltage_kv` (else `dc_power_flow.voltage_level_kv`); 0.01 p.u. / `num_circuits` when it has no length. A reactance \(\leq 0\) is replaced by 0.01 p.u.
 - **Negligible lines**: a branch with capacity below 0.1 MW has its flow fixed to zero (`flow_zero_{l}_{t}`) and is in no cycle, unless investment can expand it.
 - **Candidate corridors**: a corridor of 0 MW that the master problem can build, such as a development-zone link, is a link until it exists: it carries what is built on it (DC-1 and DC-3) and is in no cycle. In the cycles with its reactance, an unbuilt candidate that closes a cycle with existing lines would hold the flows of the path between its two ends to a zero sum, as a line that is there with no capacity. This is the hybrid model of transmission expansion planning [**[88]**](../reference/bibliography.md#ref88): the existing network obeys both of Kirchhoff's laws, the candidates the first one. Once built, the corridor is a line with its reactance in the dispatch and in the later masters of a myopic run; the master that builds it does not tie its flow to its reactance. A line that exists and that investment reinforces stays in the cycles, with the reactance it has.
+- **DC lines**: a line with `current_type: DC` is a link too, built or not: its converters set its flow, which DC-1 and DC-3 and its losses bound, and it is in no cycle, as PyPSA models HVDC with its `Link`. The master holds the DC lines between two nodes apart from their AC lines.
 
 ### DC-3: Line Capacity
 
@@ -324,13 +325,15 @@ The model selects the formulation from `network.num_buses`.
 
 ## Inter-System Links
 
-When several systems are coupled by inter-system links (`meta_network.systems_links`), the runner merges all systems into one network before building the models. Each connection of a `link_type: transmission` link (the default) becomes an ordinary transmission line between the first bus of each endpoint node, with:
+When several systems are coupled by inter-system links (`meta_network.systems_links`), the runner merges all systems into one network before building the models. Each connection of a `link_type: transmission` link (the default) becomes an ordinary transmission line with:
 
+- its two ends at the buses its `endpoints` name, or at the first bus of the node on a side that names none
 - capacity `existing_capacity_MW`
 - length `distance_km`
 - `reactance_pu` and `resistance_pu` when given (otherwise the usual defaults for lines)
+- `voltage_kv`, `reactance_per_km`, `susceptance_pu`, `num_circuits`, `line_type`, `frequency_hz` and `current_type`, when given
 
-The link then follows DC-1 to DC-3 and the configured loss model like any other line of the merged network. Investment uses `max_investment_MW` and `investment_cost_per_MW`, which are written into `transference_invest_max` and `transference_invest_cost` at both endpoint nodes (the larger value where a node already has one). `loss_factor` is not used by this path. `cost_per_mw_km` is the link's flow cost: the master problem ([Capacity Expansion](capacity-expansion.md), §8.3.9) and the dispatch charge `distance_km` × `cost_per_mw_km` per MWh it carries, in either direction. In the dispatch it is the line's `flow_cost` \(c^{\text{flow}}_l\), charged as \(\Delta t \sum_t c^{\text{flow}}_l a_{l,t}\) with \(a_{l,t} \geq \pm f_{l,t}\) (`line_flow_abs_l*_t*_pos/neg`, `add_line_flow_costs!`) and reported as `line_flow_cost` in the cost breakdown.
+The link then follows DC-1 to DC-3 and the configured loss model like any other line of the merged network; with `current_type: DC` it is a controlled link, outside DC-2, whether its buses are AC (an HVDC link with its converters) or DC. Its investment has its own cost, `investment_cost_per_MW`, and its own limit, `max_investment_MW`: the `transference_invest_*` of its two nodes are those of the nodes' other lines. A link of 0 MW with a limit above 0 is a candidate the master can build. Links between the same two nodes add their capacities and their limits, and the master, which decides one amount per pair of nodes, charges the highest of their costs (with a warning when they differ). `loss_factor` is not used by this path. `cost_per_mw_km` is the link's flow cost: the master problem ([Capacity Expansion](capacity-expansion.md), §8.3.9) and the dispatch charge `distance_km` × `cost_per_mw_km` per MWh it carries, in either direction. In the dispatch it is the line's `flow_cost` \(c^{\text{flow}}_l\), charged as \(\Delta t \sum_t c^{\text{flow}}_l a_{l,t}\) with \(a_{l,t} \geq \pm f_{l,t}\) (`line_flow_abs_l*_t*_pos/neg`, `add_line_flow_costs!`) and reported as `line_flow_cost` in the cost breakdown.
 
 A `link_type: fuel_route` link is not part of the electrical network: its connections become primary-energy fuel transport routes for its `fuel` (see [Inter-System Links](../gui/inter-system-links.md#how-links-enter-the-model) for the field mapping).
 
@@ -408,7 +411,7 @@ where:
 - \(\mathbf{B}_{bus}\) is the bus susceptance matrix with \(b_l = 1/X_l\) (\(X_l\) the reactance of the whole line)
 - \(\mathbf{B}_f\) is the branch-bus susceptance matrix
 
-The slack bus row and column are removed before inversion (pseudo-inverse). Only transmission lines are included, not transformers.
+The slack bus row and column are removed before inversion (pseudo-inverse). Only AC transmission lines are included, not transformers. A DC line follows no injection: it is not in \(\mathbf{B}_{bus}\) and its PTDF row is 0.
 
 ### LODF-Based Contingency Analysis
 
@@ -418,6 +421,8 @@ Line Outage Distribution Factors (LODFs) give the post-contingency flows without
 \text{LODF}_{l,k} = \frac{\text{PTDF}_{l,\text{from}_k} - \text{PTDF}_{l,\text{to}_k}}{1 - (\text{PTDF}_{k,\text{from}_k} - \text{PTDF}_{k,\text{to}_k})}
 \tag{LODF}
 \]
+
+When a DC line \(k\) trips, the denominator is 1 and the AC lines between its two ends take its flow. If no AC path joins them, no line can, and its column is 0, as for a radial line.
 
 Post-contingency flow on line \(l\) when line \(k\) trips:
 

@@ -5419,10 +5419,10 @@ class MainWindow(QMainWindow):
     def _propagate_islink_bus_properties(self, link_id: str) -> None:
         """Mirror GuiModel._propagate_line_properties for inter-system links.
 
-        Reads voltage_kv / frequency_hz / current_type from the endpoint
-        buses (each living in its respective system's GuiSystemState) and
-        copies them onto the link so the properties form auto-fills them
-        the same way a standard transmission line does.
+        Reads voltage_kv / frequency_hz from the endpoint buses (each living
+        in its respective system's GuiSystemState) and copies them onto the
+        link so the properties form auto-fills them the same way a standard
+        transmission line does.
 
         NOTE: this function only mutates the dataclass — it does NOT
         refresh the form. The caller is responsible for repainting the
@@ -5447,8 +5447,11 @@ class MainWindow(QMainWindow):
             src = from_bus or to_bus
             if src is not None:
                 lk.voltage_kv = src.voltage_kv
-                lk.frequency_hz = src.frequency_hz
-                lk.current_type = src.current_type
+                # A DC bus makes the link DC. Between AC buses the user says
+                # which it is: an HVDC link includes its converters
+                if "DC" in {b.current_type for b in (from_bus, to_bus) if b is not None}:
+                    lk.current_type = "DC"
+                lk.frequency_hz = 0.0 if lk.current_type == "DC" else src.frequency_hz
             return
 
     def _on_islink_edit_trace_toggled(self, link_id: str, enabled: bool):

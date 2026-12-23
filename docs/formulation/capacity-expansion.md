@@ -448,11 +448,13 @@ The feasible set and the optimum are those of the rows in \$. Written in \$, one
 
 Transmission investment exists only on corridors that have a line or transformer between buses \(i\) and \(j\), possibly a candidate line of 0 MW such as a development zone's interconnection. A corridor has one investment variable, \(I^{tr}_{y,i,j}\) with \(i < j\), as a line has one capacity: what is built serves both directions of flow. An end of the corridor takes part in its limit where the corridor already has capacity or where that end's bus allows investment (`transference_invest_max > 0`); a candidate from a development zone takes its limit from the zone's end only. The corridor's room \(\bar{I}^{tr}_{ij}\) is the smallest room of the ends that take part (TECH-6), and the variable is created only where it can be non-zero: a line without room at one of its ends has none. Capacity bought between buses with no line or transformer could not reach the dispatch, so it is not offered. A line of 0 MW base capacity carries flow once capacity is built on it.
 
+A corridor that an inter-system link joins has a limit and a cost of its own (`corridor_invest`): \(\bar{I}^{tr}_{ij}\) is the link's `max_investment_MW`, less what earlier years of a myopic run built, and its cost is the link's `investment_cost_per_MW`. The two nodes' `transference_invest_*` do not enter, and the link's values do not reach the nodes' other corridors. See [Inter-System Links](dc-power-flow.md#inter-system-links).
+
 Every bus takes the `transference_invest_max` and `transference_invest_cost` of its node, so two buses of one node joined by a transformer are a corridor too. What is built on a pair joined by transformers only raises their limit, is charged at the buses' `transference_invest_cost` per MW like a line, and reaches the dispatch as `rated_power_mva` of the transformers (1 MVA per MW, split by rating). Leave `transference_invest_max` at 0 on a node whose transformers must keep their rating.
 
 A line's capacity in year \(y\) is its base capacity plus its share \(\sigma_\ell\) of the cumulative investment on its corridor (CUM-4). The dispatch receives each corridor's investment split among its lines the same way.
 
-Each corridor is charged once, at the higher of its two ends' `transference_invest_cost` per MW, \(\max(c_i, c_j)\). An end left at 0 (the default) does not make the line cheaper. A development zone's interconnection therefore costs the larger of the zone's interconnection cost and the connection node's `transference_invest_cost`.
+Each corridor without a cost of its own is charged once, at the higher of its two ends' `transference_invest_cost` per MW, \(\max(c_i, c_j)\). An end left at 0 (the default) does not make the line cheaper. A development zone's interconnection therefore costs the larger of the zone's interconnection cost and the connection node's `transference_invest_cost`.
 
 ### 7.4 Capacity Adequacy (CAP)
 
@@ -1036,7 +1038,7 @@ In the run, the retired generators have no capacity in the dispatch from the fir
 ## 10. Multi-System Planning
 
 
-For planning across several interconnected systems (e.g. countries or regions), the runner merges all systems listed in `meta_network.systems` into one system before building the master (`Orchestrator._merge_systems` in `runner.py`). Per-node arrays are padded so that each system's units sit on its own nodes, and the inter-system links (`meta_network.systems_links`) are added to the merged network as ordinary transmission lines. The merged system is then solved by the single master described above: one set of investment variables, one objective and one discount rate, with the RE targets of §7.5 set per system (`system_node_ranges`). The operational dispatch runs on the merged bus-level network in the same way.
+For planning across several interconnected systems (e.g. countries or regions), the runner merges all systems listed in `meta_network.systems` into one system before building the master (`Orchestrator._merge_systems` in `runner.py`). Per-node arrays are padded so that each system's units sit on its own nodes, and the inter-system links (`meta_network.systems_links`) are added to the merged network as transmission lines with an investment cost and limit of their own (§7.3). The merged system is then solved by the single master described above: one set of investment variables, one objective and one discount rate, with the RE targets of §7.5 set per system (`system_node_ranges`). The operational dispatch runs on the merged bus-level network in the same way.
 
 ---
 

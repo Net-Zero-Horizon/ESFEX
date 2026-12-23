@@ -84,6 +84,8 @@ end
 """
     build_ybus(lines, transformers, num_buses) -> Matrix{ComplexF64}
 
+DC lines (`is_dc_line`) are not in it.
+
 Build the bus admittance matrix Y_bus from transmission line and transformer data.
 
 For lines with series impedance z = r + jx and shunt susceptance b_sh:
@@ -112,8 +114,8 @@ function build_ybus(lines::Vector{TransmissionLineData},
         x = line.reactance_pu
         b_sh = line.susceptance_pu
 
-        if abs(x) < 1e-12 && abs(r) < 1e-12
-            continue  # Skip zero-impedance lines
+        if (abs(x) < 1e-12 && abs(r) < 1e-12) || is_dc_line(line)
+            continue  # Skip zero-impedance and DC lines
         end
 
         y_series = 1.0 / complex(r, x)
@@ -404,7 +406,7 @@ function calculate_line_flows(V::Vector{Float64}, theta::Vector{Float64},
         x = line.reactance_pu
         b_sh = line.susceptance_pu
 
-        if abs(x) < 1e-12 && abs(r) < 1e-12
+        if (abs(x) < 1e-12 && abs(r) < 1e-12) || is_dc_line(line)
             continue
         end
 
@@ -499,6 +501,29 @@ function dispatch_bus_injections(input::PowerSystemInput, result::PowerSystemRes
 end
 
 """
+    dc_line_powers(input, result, lines, hour) -> Vector{Tuple{Int, Tuple{Float64, Float64}}}
+
+`(k, (P_from, P_to))` in MW of every DC line `lines[k]` at `hour` of the
+dispatch: the power each end takes from its bus. The dispatch reports the
+losses per bus, so the line's are `R f²`, or none in a lossless dispatch.
+"""
+function dc_line_powers(input::PowerSystemInput, result::PowerSystemResult,
+                        lines::Vector{TransmissionLineData}, hour::Int)
+    ends = Tuple{Int, Tuple{Float64, Float64}}[]
+    lossy = result.line_losses !== nothing && any(>(0), result.line_losses)
+    ℓ = 0
+    for (k, line) in enumerate(lines)
+        line.from_node == line.to_node && continue
+        ℓ += 1
+        is_dc_line(line) || continue
+        f = result.power_flow_by_line[ℓ][hour] * (line.from_node < line.to_node ? 1 : -1)
+        loss = lossy ? line.resistance_pu * f^2 / input.network.s_base : 0.0
+        push!(ends, (k, (f + loss / 2, -f + loss / 2)))
+    end
+    return ends
+end
+
+"""
     served_bus_load(input, result, hour) -> Vector{Float64}
 
 Load (MW) served at each bus at `hour`: the bus's share of its node's demand
@@ -538,6 +563,13 @@ function run_ac_power_flow(input::PowerSystemInput, result::PowerSystemResult,
 
     # Scheduled active power injections of the dispatch, in p.u.
     P_scheduled = dispatch_bus_injections(input, result, hour) ./ base_mva
+    # A DC line carries what the dispatch set: to the AC network it is a load
+    # at one end and a source at the other
+    dc_ends = dc_line_powers(input, result, lines, hour)
+    for (k, (p_from, p_to)) in dc_ends
+        P_scheduled[lines[k].from_node] -= p_from / base_mva
+        P_scheduled[lines[k].to_node] -= p_to / base_mva
+    end
 
     # Reactive power: assume power factor 0.9 lagging for the served load
     pf_load = 0.9
@@ -577,6 +609,9 @@ function run_ac_power_flow(input::PowerSystemInput, result::PowerSystemResult,
     # Calculate line flows
     p_from, p_to, q_from, q_to, p_losses, q_losses =
         calculate_line_flows(V, theta, lines, trafos, base_mva)
+    for (k, (pf_k, pt_k)) in dc_ends
+        p_from[k], p_to[k], p_losses[k] = pf_k, pt_k, pf_k + pt_k
+    end
 
     # Compute bus injections from converged solution
     G_mat = real.(Y)

@@ -1545,9 +1545,12 @@ corridor gained in earlier years of a myopic run (`transfer_built`), at
 least 0.
 """
 function transfer_invest_room(input::MasterProblemInput, i::Int, j::Int)::Float64
-    built = get(input.transfer_built, (i, j), get(input.transfer_built, (j, i), 0.0))
-    return max(input.network.transference_invest_max[i] - built, 0.0)
+    return max(input.network.transference_invest_max[i] - corridor_built(input, i, j), 0.0)
 end
+
+# MW the corridor gained in earlier years of a myopic run
+corridor_built(input::MasterProblemInput, i::Int, j::Int)::Float64 =
+    get(input.transfer_built, (i, j), get(input.transfer_built, (j, i), 0.0))
 
 """
     corridor_invest_room(input, corridors, i, j) -> Float64
@@ -1560,10 +1563,17 @@ has a line already or that end's bus allows investment (a candidate from a
 development zone allows it at the zone's end only). The corridor's room is
 the smallest `transfer_invest_room` of the ends that take part, 0 when none
 does: a pair of buses with a line and no room at one end has no variable.
+A corridor with a limit of its own (`corridor_invest`, an inter-system link)
+takes that one, less what it gained already, whatever its ends allow.
 Lines do not retire, so the room bounds the sum of the corridor's
 investments (`cumul_trans_*`).
 """
 function corridor_invest_room(input::MasterProblemInput, corridors, i::Int, j::Int)::Float64
+    own = get(input.network.corridor_invest, minmax(i, j), nothing)
+    if own !== nothing
+        (i, j) in corridors || return 0.0
+        return max(own[2] - corridor_built(input, i, j), 0.0)
+    end
     takes_part(a, b) = a != b && (a, b) in corridors &&
         (input.network.connections[a, b] > 0 || input.network.transference_invest_max[a] > 0)
     rooms = [transfer_invest_room(input, a, b) for (a, b) in ((i, j), (j, i)) if takes_part(a, b)]
@@ -1990,14 +2000,18 @@ when the corridor has no investment option.
 corridor_investment(inv::AbstractDict, from::Int, to::Int) = get(inv, minmax(from, to), nothing)
 
 """
-    corridor_cost_terms(inv, costs)
+    corridor_cost_terms(inv, costs, own = Dict())
 
 `(variable, cost per MW)` of each corridor. A corridor costs the higher of
 its two ends' `costs`: an end left at 0, as the grid's end of a development
-zone's interconnection, does not make the line cheaper.
+zone's interconnection, does not make the line cheaper. One in `own`
+(`corridor_invest`, an inter-system link) has a cost of its own.
 """
-function corridor_cost_terms(inv::AbstractDict, costs::AbstractVector)
-    return Tuple{Any, Float64}[(var, max(costs[i], costs[j])) for ((i, j), var) in inv]
+function corridor_cost_terms(inv::AbstractDict, costs::AbstractVector,
+                             own::AbstractDict = Dict{Tuple{Int,Int},Tuple{Float64,Float64}}())
+    return Tuple{Any, Float64}[
+        (var, haskey(own, (i, j)) ? own[(i, j)][1] : max(costs[i], costs[j]))
+        for ((i, j), var) in inv]
 end
 
 """
@@ -3435,7 +3449,8 @@ function master_investment_terms(vars::MasterProblemVariables, input::MasterProb
                   site_value(site, btech.invest_cost_capacity) * m_bat_e, life)
         end
         for (v, cost) in corridor_cost_terms(vars.transfer_investment[y],
-                                             input.network.transference_invest_cost)
+                                             input.network.transference_invest_cost,
+                                             input.network.corridor_invest)
             term!(:transfer, y, v, cost * m_tx, DEFAULT_ASSET_LIFETIME)
         end
         for (key, conv) in master_converters(input.network)

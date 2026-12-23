@@ -4638,6 +4638,74 @@ import Clarabel
                 @test ac.p_flow_from[1] ≈ 90.0 atol = 1.0
             end
 
+            # A DC line beside AC lines: its converters set its flow. The 90 MW
+            # of bus 2 come from bus 1, 30 over L12 at its rating and the rest
+            # over bus 3; as an AC line it would take two thirds of them, more
+            # than its rating, and the dear unit of bus 3 served the load.
+            relined(full, lines) = PowerSystemInput((f === :network ?
+                NetworkConfig((g === :transmission_lines ? lines : getfield(full.network, g)
+                               for g in fieldnames(NetworkConfig))...) :
+                getfield(full, f) for f in fieldnames(PowerSystemInput))...)
+            dcline(id, i, j, c) = TransmissionLineData(id, i, j, c, 0.1, 0.01, 0.4, 100.0,
+                                                       220.0, 1, 50.0, "DC")
+            for (mode, solver) in (("dcopf", "highs"), ("acopf_soc", "clarabel"),
+                                   ("acopf_qc", "clarabel"), ("acopf_polar", "ipopt"),
+                                   ("acopf_rect", "ipopt"))
+                full = triangle(; mode, solver, cap = 30.0)
+                l23, l13 = full.network.transmission_lines[2:3]
+                input = relined(full, [dcline("L12", 1, 2, 30.0), l23, l13])
+                m, v = create_power_system(input)
+                optimize!(m)
+                @test solved(m)
+                r = extract_solution(m, v, input)
+                @test sum(r.load_shed) ≈ 0.0 atol = 1e-3
+                @test sum(r.gen_output[2, :, :]) ≈ 0.0 atol = 0.05
+                @test r.power_flow_by_line[1][1] ≈ 30.0 atol = 0.05
+                @test r.power_flow_by_line[3][1] ≈ 60.0 atol = 2.0
+                if mode != "dcopf"
+                    # 0.01 pu × (0.3 pu)² × 100 MVA, half at each end
+                    _, _, loss = ESFEX.extract_acopf_flows(v.acopf_vars)
+                    @test loss[1][1] ≈ 0.09 atol = 1e-3
+                    @test sum(r.gen_output[:, :, 1]) ≈ 90.0 + sum(l[1] for l in loss) atol = 1e-2
+                    continue
+                end
+                net = ESFEX.build_ybus(input.network.transmission_lines, TransformerData[], 3)
+                @test net[1, 2] == 0 && net[1, 1] == -net[1, 3]
+                ac = ESFEX.run_ac_power_flow(input, r, ESFEX.ACPowerFlowConfig(), 1)
+                @test ac.converged
+                @test ac.p_flow_from[1] ≈ 30.0 atol = 0.1
+                @test ac.p_flow_to[1] ≈ -30.0 atol = 0.1
+                @test ac.p_flow_from[3] ≈ 60.0 atol = 2.0
+                # Out of the voltage law, and of the PTDF: its outage leaves
+                # its flow to the AC lines between its ends
+                @test !any(any(ℓ == 1 for (ℓ, _) in c) for c in ESFEX.kvl_cycle_basis(
+                    3, [(1, 2), (2, 3), (1, 3)], v.angle_network.patterns[1]))
+                lodf = ESFEX._build_lodf_matrix(ESFEX._build_ptdf_matrix(input),
+                                                input.network.transmission_lines)
+                @test lodf[3, 1] ≈ 1.0 && lodf[2, 1] ≈ -1.0
+                @test lodf[1, 2] ≈ 0.0 atol = 1e-9
+            end
+            # Two AC networks joined by a DC line alone: each has its angle
+            # reference, the line its scheduled outage, and no AC line takes
+            # its flow when it trips
+            for (mode, solver) in (("dcopf", "highs"), ("acopf_soc", "clarabel"),
+                                   ("acopf_polar", "ipopt"), ("acopf_rect", "ipopt"))
+                full = triangle(; mode, solver, masks = Dict("L12" => [1.0, 0.0]))
+                input = relined(full, [dcline("L12", 1, 2, 500.0),
+                                       full.network.transmission_lines[2]])
+                m, v = create_power_system(input)
+                optimize!(m)
+                @test solved(m)
+                r = extract_solution(m, v, input)
+                @test sum(r.load_shed) ≈ 0.0 atol = 1e-3
+                @test r.power_flow_by_line[1][1] ≈ 90.0 atol = 1.0
+                @test r.power_flow_by_line[1][2] ≈ 0.0 atol = 1e-3
+                @test r.power_flow_by_line[2][2] ≈ -90.0 atol = 1.0
+                lodf = ESFEX._build_lodf_matrix(ESFEX._build_ptdf_matrix(input),
+                                                input.network.transmission_lines)
+                @test lodf[2, 1] == 0.0
+            end
+
             # Prices when the solver has no duals for cones (Gurobi): those of
             # the LP with each cone's tangent plane are the conic duals
             for (mode, cap) in (("acopf_soc", 500.0), ("acopf_soc", 30.0), ("acopf_qc", 30.0))
@@ -7161,6 +7229,16 @@ import Clarabel
             @test ESFEX.corridor_invest_room(mk(network = one_end), both, 1, 2) == 0.0
             @test ESFEX.corridor_invest_room(mk(), both, 2, 1) == 30.0
             @test ESFEX.corridor_invest_room(mk(), Set{Tuple{Int,Int}}(), 1, 2) == 0.0
+            # An inter-system link has a limit and a cost of its own,
+            # whatever its two nodes allow
+            own(; kw...) = mk(; network = NetworkConfig((f === :corridor_invest ?
+                Dict((1, 2) => (7.0, 80.0)) : getfield(mk().network, f)
+                for f in fieldnames(NetworkConfig))...), kw...)
+            @test ESFEX.corridor_invest_room(own(), both, 1, 2) == 80.0
+            @test ESFEX.corridor_invest_room(own(transfer_built = Dict((1, 2) => 50.0)),
+                                             both, 2, 1) == 30.0
+            @test Set(ESFEX.corridor_cost_terms(Dict((1, 2) => :link, (2, 3) => :line),
+                [5.0, 1.0, 2.0], Dict((1, 2) => (3.0, 80.0)))) == Set([(:link, 3.0), (:line, 2.0)])
             # A candidate from a zone: only the zone's end allows investment,
             # and its room is the corridor's, whichever bus the zone is
             candidate(room) = NetworkConfig(2, 2, buses, [1, 2], zeros(2, 2), zeros(2, 2),
