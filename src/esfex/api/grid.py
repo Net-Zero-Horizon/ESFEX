@@ -541,7 +541,8 @@ def build(project: GridProject, system: str, *, min_nodes: int = 2,
             "lines": sum(1 for ln in s.transmission_lines if not getattr(ln, "decorative", False)),
             "transformers": len(s.transformers), "generators": len(s.generators),
             "batteries": len(s.batteries),
-            "generation_mw": round(sum((g.rated_power or 0) * (g.num_units or 1)
+            # rated_power is the plant's total, whatever its num_units
+            "generation_mw": round(sum(g.rated_power or 0
                                        for g in s.generators.values()), 1),
             "criterion": nodes.criterion_used,
             "report": {k: r.get(k, "") for k in ("build_summary", "inference_summary",
