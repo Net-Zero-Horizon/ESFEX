@@ -5774,6 +5774,163 @@ import Clarabel
             @test end_level("economic_dispatch"; built = true) ≈ 0.0 atol = 1e-6
         end
 
+        @testset "primary energy: each window brings the tanks back to their initial level" begin
+            # Fuel left at a window's end was worth its price, so buying it to
+            # store it cost nothing and the solver chose what was bought: on the
+            # same Cuba case Gurobi bought 65,589 t of a fuel no unit burnt and
+            # HiGHS none. `Gas` has 20 a day of non-electric use, 30 a day of
+            # supply and a tank of 100, half full; `Idle` and `Free` have a
+            # source and a tank but no use.
+            H, KEEP = 48, 42
+            function window(offset, levels, carry; supply = 30.0, use = 20.0, keep = KEEP,
+                            init = 0.5, import_cost = 0.0)
+                fuel(name, price, q; ic = 0.0) = FuelConfig(name, price, 0.0, 10.0, 0.0,
+                    [365.0 * q], [100.0], [init], 0.0, [ic], 0.0, 0.0, 0.0)
+                ned = NonElectricDemandConfig("Industrial", "Gas", [365.0 * use], 0.0, ones(12))
+                inp = PrimaryEnergyInput(2025, 2025, 1, H,
+                    [fuel("Gas", 10.0, supply; ic = import_cost), fuel("Idle", 30.0, 25.0),
+                     fuel("Free", 0.0, 25.0)],
+                    Dict{String, FuelInfrastructureConfig}(), [ned], TransportRoute[],
+                    Dict{Int, Tuple{String, Float64, Float64, Float64}}(), 24, H, 0.05,
+                    1000.0, "economic_dispatch", Dict{String, Any}(), levels,
+                    Dict{Int, Vector{Float64}}(), 300.0, 1, offset, nothing, carry, keep)
+                m = ESFEX.solver_model(create_optimizer(solver_name = "highs"))
+                ESFEX.set_silent(m)
+                vars, temporal, prices = ESFEX.create_primary_energy_model(m, inp)
+                terms = ESFEX.get_primary_energy_objective_terms(vars, inp, temporal, prices)
+                total = sum(values(terms))
+                ESFEX.@objective(m, Min, total)
+                optimize!(m)
+                @test string(termination_status(m)) == "OPTIMAL"
+                into(f) = value.(vars.fuel_storage_in_hourly[f][1, :])
+                return (; m, vars, inp, temporal, terms, total, into, cost = objective_value(m),
+                        level = f -> value.(vars.fuel_storage_level_hourly[f][1, :]),
+                        lost = sum(value.(vars.ne_demand_shortfall_periodic[("Gas", "Industrial")])),
+                        levels = ESFEX.final_storage_levels(vars, keep),
+                        carry = period_quota_carry(m, vars, inp, temporal, keep))
+            end
+            # Least and most of `expr` among the window's optimal solutions
+            function range_at_optimum(r, expr)
+                ESFEX.@constraint(r.m, r.total <= r.cost + 1e-7)
+                ends = map((ESFEX.JuMP.MIN_SENSE, ESFEX.JuMP.MAX_SENSE)) do sense
+                    ESFEX.JuMP.set_objective_sense(r.m, sense)
+                    ESFEX.JuMP.set_objective_function(r.m, expr)
+                    optimize!(r.m)
+                    objective_value(r.m)
+                end
+                return ends
+            end
+
+            # Four windows of 48 h keeping 42 (a week): the tank is back at
+            # its level at every hand-over, and what is bought is what is used
+            levels, carry, bought = nothing, nothing, 0.0
+            for w in 1:4
+                r = window((w - 1) * KEEP, levels, carry)
+                @test r.lost ≈ 0.0 atol = 1e-6
+                @test r.levels["Gas"][1] >= 50.0 - 1e-6
+                @test r.level("Gas")[end] ≈ 50.0 atol = 1e-6
+                @test all(≈(50.0; atol = 1e-6), r.level("Idle"))
+                @test all(≈(50.0; atol = 1e-6), r.level("Free"))
+                bought += sum(r.into("Gas")[1:KEEP])
+                levels, carry = r.levels, isempty(r.carry) ? nothing : r.carry
+            end
+            used = 20.0 * 4 * KEEP / 24
+            @test bought ≈ used + levels["Gas"][1] - 50.0 atol = 1e-6
+
+            # Every optimal solution of a window buys the same: what it uses
+            # of `Gas`, none of the fuels nothing burns
+            for (f, amount) in (("Gas", 40.0), ("Idle", 0.0), ("Free", 0.0))
+                r = window(0, nothing, nothing)
+                lo, hi = range_at_optimum(r, sum(r.vars.fuel_supply_periodic[f]))
+                @test lo ≈ amount atol = 1e-3
+                @test hi ≈ amount atol = 1e-3
+            end
+            # ... and hands on at least the initial level. With the end level at
+            # the window's last step only, the refill could wait for the
+            # look-ahead, which the next window decides again
+            handed_on(keep) = (r = window(0, nothing, nothing; keep = keep);
+                range_at_optimum(r, r.vars.fuel_storage_level_hourly["Gas"][1, KEEP+1])[1])
+            @test handed_on(KEEP) ≈ 50.0 atol = 1e-3
+            @test handed_on(H) < 40.0
+
+            # Handed 20, the target stays the configured 50: 20 a day of the 30
+            # are used and the other 10 go into the tank
+            below = Dict("Gas" => [20.0], "Idle" => [50.0], "Free" => [50.0])
+            r = window(0, below, nothing)
+            @test r.level("Gas")[end] ≈ 40.0 atol = 1e-6
+            @test r.lost ≈ 0.0 atol = 1e-6
+            # An import cost above the price does not stop the refill
+            r = window(0, below, nothing; import_cost = 40.0)
+            @test r.level("Gas")[end] ≈ 40.0 atol = 1e-6
+
+            # The tank serves the use its supply cannot, and no use is left
+            # unserved to keep or refill it
+            r = window(0, nothing, nothing; supply = 5.0)
+            @test r.lost ≈ 0.0 atol = 1e-6
+            @test r.level("Gas")[end] ≈ 20.0 atol = 1e-6
+            r = window(0, Dict("Gas" => [0.0], "Idle" => [50.0], "Free" => [50.0]), nothing;
+                       supply = 20.0)
+            @test r.lost ≈ 0.0 atol = 1e-6
+            @test r.level("Gas")[end] ≈ 0.0 atol = 1e-6
+            @test value(r.vars.fuel_end_short["Gas"][1]) ≈ 50.0 atol = 1e-6
+
+            # The committed cost is that of the fuel used: 5 a day bought and 15
+            # drawn over 42 of the 48 h; the 30 + 0 below the level at the end
+            # are priced in the objective only
+            r = window(0, nothing, nothing; supply = 5.0)
+            cs = ESFEX.committed_steps(nothing, H, KEEP; pe_vars = r.vars, pe_temporal = r.temporal)
+            @test ESFEX.committed_value(cs, r.terms[:pe_supply_cost]) ≈ 10.0 * 20.0 * KEEP / 24 atol = 1e-6
+            @test value(r.terms[:pe_end_level_cost]) ≈ 10.0 * 30.0 atol = 1e-6
+            @test ESFEX.committed_value(cs, r.terms[:pe_end_level_cost]) == 0.0
+            @test ESFEX.committed_value(cs, r.total) ≈ 10.0 * 20.0 * KEEP / 24 atol = 1e-6
+        end
+
+        @testset "a tank below its level serves before a much dearer unit" begin
+            # 50 MW of demand for 48 h with fuel for 25 MW of it. `Gas` costs
+            # 20 $/MWh of fuel. With a 90 $/MWh second unit the tank covers the
+            # rest (a unit short costs 40 $/MWh in all); with a 30 $/MWh one it
+            # stays at its level. The reported cost has the fuel used only.
+            H = 48
+            bus = BusData(1, 1, 220.0, 50.0, "AC", "slack", "mixed", 1.0)
+            net = NetworkConfig(1, 1, [bus], [1], zeros(1, 1), zeros(1, 1),
+                                100.0, 0.4, 220.0, 0.5, 1, [0.0], [0.0],
+                                TransmissionLineData[], TransformerData[],
+                                ACDCConverterData[], FrequencyConverterData[], 0.1)
+            for (other, from_tank) in ((90.0, 240.0), (30.0, 0.0))
+                gas = mkgen("Gas", "Non-renewable", "Gas", [100.0], [20.0], ones(H, 1); nb = 1, H = H)
+                peak = mkgen("Peak", "Non-renewable", "Diesel", [100.0], [other], ones(H, 1); nb = 1, H = H)
+                input = PowerSystemInput(
+                    name = "tank", year = 2025, network = net, generators = [gas, peak],
+                    batteries = BatteryConfig[], demand = fill(50.0, H, 1),
+                    temporal = TemporalConfig(H, 1, H, 0, H, H, 1, 1, 1),
+                    loss_of_load_penalty = 1.0e4,
+                    mode = "economic_dispatch", solver_name = "highs", verbose = false)
+                model, vars = create_power_system(input)
+                # 5 MWh per unit: 25 MW need 120 units a day
+                fuel = FuelConfig("Gas", 100.0, 0.0, 10.0, 0.0, [365.0 * 120.0], [1000.0], [0.5],
+                                  0.0, [0.0], 0.0, 0.0, 0.0)
+                pe_in = PrimaryEnergyInput(2025, 2025, 1, H, [fuel],
+                    Dict{String, FuelInfrastructureConfig}(), NonElectricDemandConfig[],
+                    TransportRoute[], Dict(1 => ("Gas", 5.0, 10.0, 0.5)), 24, 8760, 0.05,
+                    1000.0, "economic_dispatch", Dict{String, Any}(), nothing,
+                    Dict(1 => [100.0]))
+                pe_vars, temporal, prices = ESFEX.create_primary_energy_model(model, pe_in)
+                ESFEX.couple_primary_energy_to_power_system!(model, pe_vars, vars, pe_in;
+                    generators = input.generators)
+                terms = ESFEX.get_primary_energy_objective_terms(pe_vars, pe_in, temporal, prices)
+                merge!(model.ext[:cost_expressions], terms)
+                ESFEX.@objective(model, Min, objective_function(model) + sum(values(terms)))
+                optimize!(model)
+                @test string(termination_status(model)) == "OPTIMAL"
+                level = value.(pe_vars.fuel_storage_level_hourly["Gas"][1, :])
+                @test level[1] - level[end] ≈ from_tank atol = 1e-4
+                res = extract_solution(model, vars, input)
+                @test res.load_shed_total ≈ 0.0 atol = 1e-6
+                @test res.cost_breakdown.pe_supply_cost ≈ 100.0 * (240.0 + from_tank) rtol = 1e-6
+                @test res.objective ≈ objective_value(model) - 100.0 * from_tank rtol = 1e-6
+            end
+        end
+
         @testset "primary energy: scheduled tank and route outages, no-tank nodes" begin
             # One day per period, 48 hourly steps, a 10/day (or 30/day)
             # non-electric demand. Returns the fuel shortfall of the window.

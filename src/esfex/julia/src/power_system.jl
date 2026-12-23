@@ -4015,13 +4015,27 @@ function compute_n1_security_cost!(model, input::PowerSystemInput)
               "($(termination_status(new_model))); n1_security_cost left at 0"
         return 0.0
     end
-    cost = objective_value(model) - objective_value(new_model)
+    cost = objective_value(model) - end_level_cost(model) -
+           (objective_value(new_model) - end_level_cost(model; val = v -> value(reference_map[v])))
     model.ext[:n1_security_cost] = cost
     model.ext[:n1_security_resolve] = (
         values = Dict{VariableRef, Float64}(v => value(reference_map[v])
                                             for v in all_variables(model)),
         free = free)
     return cost
+end
+
+"""
+    end_level_cost(model; val = value) -> Float64
+
+What the fuel tanks' end levels add to the solved window's objective
+(`:pe_end_level_cost`, 0 without primary energy). It is no spending, so the
+reported objective leaves it out; `val` gives a variable's value.
+"""
+function end_level_cost(model; val = value)
+    ex = get(get(model.ext, :cost_expressions, Dict{Symbol, Any}()), :pe_end_level_cost, nothing)
+    ex === nothing && return 0.0
+    return sum(c * val(v) for (v, c) in ex.terms; init = 0.0)
 end
 
 """
@@ -4251,7 +4265,7 @@ function extract_solution(model, vars::PowerSystemVariables, input::PowerSystemI
                           committed = nothing)
     status = termination_status(model)
     obj = !has_values(model) ? NaN :
-        committed === nothing ? objective_value(model) :
+        committed === nothing ? objective_value(model) - end_level_cost(model) :
         committed_value(committed, objective_function(model))
     solve_t = solve_time(model)
 

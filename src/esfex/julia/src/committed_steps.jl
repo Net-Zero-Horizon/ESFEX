@@ -27,6 +27,8 @@ window's `hours` steps:
   period's quantity;
 - any other primary-energy period variable (the slacks of a period): the
   kept fraction of the period's steps;
+- how far a tank ends from its initial level (`:pe_end_level_cost`): 0, it is
+  no spending;
 - a variable with no step (investments, budget slacks) and every constant:
   `keep / hours`, as a share of the window.
 
@@ -189,6 +191,11 @@ function committed_steps(ps_vars::Union{PowerSystemVariables, Nothing}, hours::I
                 end
             end
             _add_period_sums!(cs, pe_vars, pe_temporal)
+        end
+        # The end levels of the tanks are no spending (:pe_end_level_cost)
+        for f in (:fuel_end_short, :fuel_end_over), by_node in values(getfield(pe_vars, f)),
+            v in values(by_node)
+            cs.share[v] = 0.0
         end
     end
     return cs

@@ -96,7 +96,7 @@ Each source is keyed by the fuel it supplies. All per-node values are lists with
 | `max_availability` | units/year, per node | Fuel that can enter the system at each node. Each primary-energy period gets its share of the year. 0 = no supply at that node |
 | `import_cost` | $/unit, per node | Landed cost added to `price_base` (shipping, handling, duties) |
 | `storage_capacity` | units, per node | Fuel tank capacity |
-| `initial_storage_level` | fraction, per node | Starting inventory as a fraction of capacity |
+| `initial_storage_level` | fraction, per node | Starting inventory as a fraction of capacity, and the level each dispatch window brings the tank back to when it can |
 | `min_storage_level` | fraction | Safety stock that must be kept (default 0.1) |
 | `transport_transit_days_per_100km` | days | Optional delivery lead time along routes (default 0, instantaneous): a shipment reaches the destination tank that many days per 100 km after it leaves |
 | `disruption_start_hour`, `disruption_end_hour`, `disruption_availability` | hour, hour, fraction | Optional supply cut: availability is scaled to `disruption_availability` inside the window. Hours count from 1 January of the base year (8760 per year), like [scheduled interruptions](../user-guide/scheduled-interruptions.md) |

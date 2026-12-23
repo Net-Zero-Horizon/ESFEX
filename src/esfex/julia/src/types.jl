@@ -2283,7 +2283,13 @@ struct PrimaryEnergyInput
     # Quota of the period in progress left by the window before this one:
     # "supply" => fuel => [node], "transport" => fuel => [route]
     period_quota_carry::Union{Nothing, Dict{String, Dict{String, Vector{Float64}}}}
+    # Steps the window commits, the rest being solved again by the next
+    # window (0 = all)
+    keep_steps::Int
 end
+
+# Without the committed steps: all of them.
+PrimaryEnergyInput(args::Vararg{Any, 22}) = PrimaryEnergyInput(args..., 0)
 
 # Without a carried quota: the window's first period has its own quota only.
 PrimaryEnergyInput(args::Vararg{Any, 21}) = PrimaryEnergyInput(args..., nothing)
@@ -2458,6 +2464,11 @@ mutable struct PrimaryEnergyVariables
 
     # Shipments per step
     fuel_transport_step::Dict{String, Dict{Int, Vector{VariableRef}}}  # fuel => route => [step]
+
+    # A dispatch window's tanks below and above their initial level at its
+    # end (add_tank_end_levels!): fuel => node => variable
+    fuel_end_short::Dict{String, Dict{Int, VariableRef}}
+    fuel_end_over::Dict{String, Dict{Int, VariableRef}}
 
     # What each node does with each fuel, and the fixed-zero stand-in
     nodes::Union{Nothing, PENodeRoles}
