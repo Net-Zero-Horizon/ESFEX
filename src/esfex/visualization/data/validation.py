@@ -651,7 +651,8 @@ def _validate_generators(state: GuiSystemState) -> list[ValidationIssue]:
                 ))
 
         # Lifetime already expired
-        if gen.rated_power > 0 and gen.initial_age >= gen.life_time:
+        if (gen.rated_power > 0 and not gen.in_service_year
+                and gen.initial_age >= gen.life_time):
             issues.append(ValidationIssue(
                 severity="warning", category="Generator",
                 message=tr("validation.msg_gen_retired", name=gen.name,
@@ -724,7 +725,8 @@ def _validate_batteries(state: GuiSystemState) -> list[ValidationIssue]:
             ))
 
         # Lifetime already expired
-        if bat.rated_power > 0 and bat.initial_age >= bat.life_time:
+        if (bat.rated_power > 0 and not bat.in_service_year
+                and bat.initial_age >= bat.life_time):
             issues.append(ValidationIssue(
                 severity="warning", category="Battery",
                 message=tr("validation.msg_bat_retired", name=bat.name,
@@ -1933,6 +1935,7 @@ def _merged_generator_params(units: list) -> dict:
         "min_down": int(round(_merge_avg(units, "min_down", w))),
         "life_time": min(u.life_time for u in units),
         "initial_age": max(u.initial_age for u in units),
+        "in_service_year": min(u.in_service_year for u in units),
     }
     for attr in ("min_power", "eff_at_rated", "eff_at_min", "fuel_cost",
                  "fixed_cost", "maintenance_cost", "degradation_rate",
@@ -1968,6 +1971,7 @@ def _merged_battery_params(units: list) -> dict:
         "max_DoD": min(u.max_DoD for u in units),
         "life_time": min(u.life_time for u in units),
         "initial_age": max(u.initial_age for u in units),
+        "in_service_year": min(u.in_service_year for u in units),
     }
     for attr in ("efficiency_charge", "efficiency_discharge", "soc_initial",
                  "degradation_rate"):
@@ -2022,16 +2026,18 @@ def find_infrastructure_simplifications(
                     bus_to_scope[bid] = key
                     scope_to_buses.setdefault(key, set()).add(bid)
 
-    # -- Group generators by (scope, fuel, gen_type, availability_file) --
+    # -- Group generators by (scope, fuel, gen_type, availability_file, year
+    #    they enter service): units entering in different years stay apart --
     gen_groups: dict[tuple, list[str]] = defaultdict(list)
     for gid, gen in state.generators.items():
         scope = bus_to_scope.get(gen.bus)
         if scope is None:
             continue
-        key = (scope, gen.fuel, gen.gen_type, gen.availability_file or "")
+        key = (scope, gen.fuel, gen.gen_type, gen.availability_file or "",
+               gen.in_service_year)
         gen_groups[key].append(gid)
 
-    for (scope, fuel, gen_type, avail), gids in gen_groups.items():
+    for (scope, fuel, gen_type, avail, _year), gids in gen_groups.items():
         if len(gids) < 2:
             continue
         instances = [state.generators[gid] for gid in gids]
@@ -2101,10 +2107,10 @@ def find_infrastructure_simplifications(
         scope = bus_to_scope.get(bat.bus)
         if scope is None:
             continue
-        key = (scope, bat.fuel, bat.availability_file or "")
+        key = (scope, bat.fuel, bat.availability_file or "", bat.in_service_year)
         bat_groups[key].append(bid)
 
-    for (scope, fuel, avail), bids in bat_groups.items():
+    for (scope, fuel, avail, _year), bids in bat_groups.items():
         if len(bids) < 2:
             continue
         instances = [state.batteries[bid] for bid in bids]
@@ -3814,15 +3820,15 @@ def _find_small_generators(
         if bus:
             node_gen_cap[bus.parent_node] += gen.rated_power
 
-    # Group generators by (node, fuel, gen_type)
+    # Group generators by (node, fuel, gen_type, year they enter service)
     groups: dict[tuple, list[str]] = defaultdict(list)
     for gid, gen in state.generators.items():
         bus = state.buses.get(gen.bus)
         if bus is None:
             continue
-        groups[(bus.parent_node, gen.fuel, gen.gen_type)].append(gid)
+        groups[(bus.parent_node, gen.fuel, gen.gen_type, gen.in_service_year)].append(gid)
 
-    for (node_idx, fuel, gen_type), gids in groups.items():
+    for (node_idx, fuel, gen_type, _year), gids in groups.items():
         if len(gids) < 2:
             continue
 
@@ -4787,7 +4793,7 @@ def _aggregate_equipment(state: GuiSystemState, model: "GuiModel") -> int:
             continue
         comp = comp_of_bus.get(gen.bus, -1)
         key = (comp, bus.parent_node, gen.fuel, gen.gen_type,
-               gen.availability_file or "")
+               gen.availability_file or "", gen.in_service_year)
         gen_groups[key].append(gid)
 
     for key, gids in gen_groups.items():
@@ -4820,7 +4826,8 @@ def _aggregate_equipment(state: GuiSystemState, model: "GuiModel") -> int:
         if bus is None:
             continue
         comp = comp_of_bus.get(bat.bus, -1)
-        key = (comp, bus.parent_node, bat.fuel, bat.availability_file or "")
+        key = (comp, bus.parent_node, bat.fuel, bat.availability_file or "",
+               bat.in_service_year)
         bat_groups[key].append(bid)
 
     for key, bids in bat_groups.items():
@@ -6286,7 +6293,7 @@ def _find_aggregatable_equipment(
             continue
         comp = comp_of_bus.get(gen.bus, -1)
         key = (comp, bus.parent_node, gen.fuel, gen.gen_type,
-               gen.availability_file or "")
+               gen.availability_file or "", gen.in_service_year)
         gen_groups[key].append(gid)
 
     for key, gids in gen_groups.items():
@@ -6323,7 +6330,8 @@ def _find_aggregatable_equipment(
         if bus is None:
             continue
         comp = comp_of_bus.get(bat.bus, -1)
-        key = (comp, bus.parent_node, bat.fuel, bat.availability_file or "")
+        key = (comp, bus.parent_node, bat.fuel, bat.availability_file or "",
+               bat.in_service_year)
         bat_groups[key].append(bid)
 
     for key, bids in bat_groups.items():

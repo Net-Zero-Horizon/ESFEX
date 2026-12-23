@@ -80,7 +80,7 @@ The starting values follow the model where it gives one (its electricity fuels, 
 | — | `corridor_cost` | `cheapest`, `mean`, `dearest` | OSeMOSYS prices each line technology, ESFEX each node; a corridor costs the dearer of its two nodes |
 | — | `investment_zones` | `0` | The master of a large model is faster with zones |
 | 16 | `technologies`, `backstop` | from `RETagTechnology` and the input fuel; none | Type (renewable or not) and fuel of each technology producing electricity; a backstop is left out and its demand is shed at ESFEX's cost of shedding load |
-| 18 | `residual_capacity` | `tranches`, `one_unit` | Each step of the `ResidualCapacity` trajectory is a unit that retires by age the year it ends; a step that starts later is out of service until then |
+| 18 | `residual_capacity` | `tranches`, `one_unit` | Each step of the `ResidualCapacity` trajectory is a unit that retires by age the year it ends; a step that starts later enters service in that year (`in_service_year`) |
 | 19 | `mode` | `electric`, `first` | An ESFEX unit has one way of producing: the cheapest mode that produces electricity, or the first of them |
 | 20 | `availability_factor` | `multiply`, `ignore` | OSeMOSYS limits a year's output with it; ESFEX multiplies every hour's availability |
 | 21 | — | | See `backstop` (point 16) |

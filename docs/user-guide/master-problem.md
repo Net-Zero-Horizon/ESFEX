@@ -275,10 +275,12 @@ A zone gives up the choice among its nodes: the build lands on them in proportio
 
 | Unit type | Age in year \(y\) | In service while |
 |-----------|-------------------|------------------|
-| Existing generator / battery | `initial_age + (y - 1)` | `age < life_time` |
+| Existing generator / battery | `initial_age + (y - 1)`, or the year less its `in_service_year` | `0 ≤ age < life_time` |
 | Technology investment | `y - y_built` | `age < lifetime` |
 
 **Example:** a diesel generator with `initial_age: [10]` and `life_time: [30]` is in service in years 1 to 20. In year 21 its age reaches 30 and its base capacity drops out: the unit is retired, as the dispatch alone retires it, and pays its `decommissioning_cost`. From that year on the master's days hold nothing of it: no output, no reservoir (its inflow is not modelled any more) and, for a battery, no state of charge.
+
+The same holds before a unit under construction enters service: with [`in_service_year`](configuration.md#units-under-construction) its age is negative until that year, and the plan has nothing of it.
 
 **Life extension** is a choice. With `life_extension: true` on the system, or on the unit, the master may keep any part of a unit online from that year on, with a continuous variable up to its degraded capacity. A unit's own `life_extension` (`true` or `false`) overrides the system's, so the switch can be on for a few plants only, or on for all but a few:
 

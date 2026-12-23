@@ -199,7 +199,7 @@ def test_grid_builder_merge_adds_units():
     from esfex.visualization.data.validation import _merged_generator_params
     a = SimpleNamespace(rated_power=250.0, num_units=1, start_up_cost=1000.0,
                         ramp_up=0.0, ramp_down=0.0, min_up=4, min_down=2,
-                        life_time=30, initial_age=10, min_power=0.4, eff_at_rated=0.4,
+                        life_time=30, initial_age=10, in_service_year=0, min_power=0.4, eff_at_rated=0.4,
                         eff_at_min=0.3, fuel_cost=50.0, fixed_cost=1.0,
                         maintenance_cost=2.0, degradation_rate=0.0, inertia=4.0,
                         governor_time_const=5.0, decommissioning_cost=0.0,

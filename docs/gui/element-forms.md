@@ -49,6 +49,7 @@ All forms of electricity production: solar PV, wind turbines, diesel engines, ga
 | **Existing Capacity** | Rated Power | MW | Nameplate capacity. |
 | | Life Time | years | Expected operational life. |
 | | Initial Age | years | Age of the unit at the start of the horizon. |
+| | In-Service Year | year | Calendar year the unit enters service, for a plant under construction ([Units under construction](../user-guide/configuration.md#units-under-construction)). **Not given**: Initial Age holds. |
 | | Degradation | fraction/yr | Annual capacity degradation, as a fraction per year: 0.005 means 0.5 %/yr. |
 | | Risk Coefficient | 0-1 | Geographic risk derating factor, normally computed by the Risk workflow. 1.0 = no derating. |
 | **Operating Parameters** | Units | - | Identical units the plant at this node is made of (`num_units`, default 1). Unit commitment commits a whole number of them, each of Rated Power / Units with its own Min Power, start-ups and Min Up / Min Down; the availability is the share of units available. Merging generators in the Grid Builder adds their units up. |
@@ -114,6 +115,7 @@ All forms of energy storage: lithium-ion, flow batteries, pumped hydro, compress
 | | SOC Initial | frac | Starting state of charge (0.0 to 1.0) at the start of each year. Rolling windows carry the SOC from one to the next; at the end of the year the battery must be back to at least this level (within `soc_end_tolerance`, soft). |
 | | Max DoD | frac | Maximum depth of discharge. |
 | **Lifetime** | Life Time / Initial Age | years | Expected life and age at the start of the horizon. |
+| | In-Service Year | year | Calendar year the battery enters service. **Not given**: Initial Age holds. |
 | | Degradation | fraction/yr | Annual capacity degradation, as a fraction per year (0.01 = 1 %/yr). |
 | | Risk Coefficient | 0-1 | Geographic risk derating factor. 1.0 = no derating. |
 | **Operating Parameters** | Ramp Up / Ramp Down | pu/h | How fast charge or discharge power may rise / fall, as a fraction of Max Charge / Max Discharge per hour. 0 = no limit. |

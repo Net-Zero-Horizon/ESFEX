@@ -750,6 +750,7 @@ def test_primary_energy_power_system_coupling():
     # Add primary energy costs to objective
     jl._pe_temporal = pe_temporal
     jl._pe_prices = pe_prices
+    jl.seval("using JuMP")
     jl.seval("""
     pe_costs = get_primary_energy_objective_terms(_pe_vars, _pe_input, _pe_temporal, _pe_prices)
     current_obj = objective_function(_ps_model)

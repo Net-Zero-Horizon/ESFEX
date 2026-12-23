@@ -138,6 +138,10 @@ class GeneratorForm(QWidget):
         fl_cap.addRow(tr("generator_form.life_time"), self._life_time)
         self._initial_age = self._int_spin(0, 100)
         fl_cap.addRow(tr("generator_form.initial_age"), self._initial_age)
+        self._in_service_year = self._int_spin(0, 2200)
+        self._in_service_year.setSpecialValueText(tr("in_service_year.not_given"))
+        self._in_service_year.setToolTip(tr("in_service_year.tooltip"))
+        fl_cap.addRow(tr("in_service_year.label"), self._in_service_year)
         self._life_extension = life_extension_combo(tr("generator_form.life_extension_tooltip"))
         self._life_extension.currentIndexChanged.connect(self._on_changed)
         fl_cap.addRow(tr("generator_form.life_extension"), self._life_extension)
@@ -428,6 +432,7 @@ class GeneratorForm(QWidget):
         self._rated_power.setValue(inst.rated_power)
         self._life_time.setValue(inst.life_time)
         self._initial_age.setValue(inst.initial_age)
+        self._in_service_year.setValue(inst.in_service_year)
         load_life_extension(self._life_extension, [inst])
         self._degradation_rate.setValue(inst.degradation_rate)
         self._risk_coefficient.setValue(getattr(inst, "risk_coefficient", 1.0))
@@ -545,6 +550,7 @@ class GeneratorForm(QWidget):
             ("rated_power", self._rated_power),
             ("life_time", self._life_time),
             ("initial_age", self._initial_age),
+            ("in_service_year", self._in_service_year),
             ("degradation_rate", self._degradation_rate),
             ("risk_coefficient", self._risk_coefficient),
             ("num_units", self._num_units),

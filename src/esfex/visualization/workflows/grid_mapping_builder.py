@@ -2055,10 +2055,13 @@ def _create_generator(
     unit_key = _unique_unit_key(fuel_key, node_idx, state.generators)
     inst_id = _make_instance_id("gen", unit_key, node_idx, state.generators)
 
-    # Compute initial age from commissioning year if available
-    initial_age = 0
+    # Age from the commissioning year if available; a plant still to be
+    # commissioned enters service in its year
+    initial_age = in_service_year = 0
     if gen.commissioning_year:
-        initial_age = max(0, datetime.date.today().year - gen.commissioning_year)
+        initial_age = datetime.date.today().year - int(gen.commissioning_year)
+        if initial_age < 0:
+            initial_age, in_service_year = 0, int(gen.commissioning_year)
 
     # Pull in operating defaults by canonical fuel; never override
     # explicit values from the source.
@@ -2088,6 +2091,7 @@ def _create_generator(
         node=node_idx,
         rated_power=rp,
         initial_age=initial_age,
+        in_service_year=in_service_year,
         latitude=gen.latitude,
         longitude=gen.longitude,
         eff_at_rated=gen_defaults.get("eff_at_rated", 0.35),

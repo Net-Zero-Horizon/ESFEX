@@ -193,6 +193,7 @@ class GuiGeneratorInstance:
     min_power: float = 0.0
     life_time: int = 25
     initial_age: int = 0
+    in_service_year: int = 0  # calendar year it enters service (0 = initial_age holds)
     degradation_rate: float = 0.0
     fuel_cost: float = 0.0
     fixed_cost: float = 0.0          # $/MW/year of rated power
@@ -269,6 +270,7 @@ class GuiBatteryInstance:
     MaxDischargePower: float = 0.0
     life_time: int = 20
     initial_age: int = 0
+    in_service_year: int = 0  # calendar year it enters service (0 = initial_age holds)
     degradation_rate: float = 0.0
     ramp_up: float = 1.0           # fraction of charge/discharge power per hour
     ramp_down: float = 1.0

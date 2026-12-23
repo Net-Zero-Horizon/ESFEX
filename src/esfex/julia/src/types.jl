@@ -433,7 +433,8 @@ Generator/technology configuration.
 - `availability::UnitProfile`: Availability [hours × nodes] (a matrix converts)
 - `reservable::Bool`: Whether this generator can provide reserves
 - `life_time::Vector{Float64}`: Economic lifetime per node (years)
-- `initial_age::Vector{Float64}`: Initial age per node (years)
+- `initial_age::Vector{Float64}`: Age in the first year per node (years;
+    negative: years until the unit enters service)
 - `degradation_rate::Vector{Float64}`: Annual degradation rate per node
 - `decommissioning_cost::Vector{Float64}`: Decommissioning cost per node (\$/MW)
 - `frequency_hz::Float64`: Operating frequency (Hz), default 50.0
@@ -738,7 +739,8 @@ Battery/storage configuration.
 - `invest_cost_power::Vector{Float64}`: Power investment cost (\$/MW); prices the master's life extension
 - `invest_max_power::Vector{Float64}`: Power (MW) > 0 places the battery at a bus in the master's representative days
 - `life_time::Vector{Float64}`: Economic lifetime per node (years)
-- `initial_age::Vector{Float64}`: Initial age per node (years)
+- `initial_age::Vector{Float64}`: Age in the first year per node (years;
+    negative: years until the unit enters service)
 - `decommissioning_cost::Vector{Float64}`: Decommissioning cost per node (\$/MW)
 - `min_duration_hours::Float64`: Minimum energy-to-power ratio (hours)
 - `max_duration_hours::Float64`: Maximum energy-to-power ratio (hours)
@@ -3230,7 +3232,8 @@ Solution output from the Master Problem.
 
 ## Life Decisions
 - `gen_life_extension`: [year, gen, node] share of the generator in service:
-    1.0 within its original `life_time`; past it, the life-extended MW over
+    1.0 within its original `life_time` (and before it enters service, when
+    nothing is retired); past it, the life-extended MW over
     the (degraded) capacity the master could keep (0.0 = retired). Not MW: the
     capacity is in `cumulative_gen_capacity`
 - `bat_life_extension`: the same share for batteries [year, bat, node]

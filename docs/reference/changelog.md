@@ -26,6 +26,21 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
   A build of 8000 substations and lines in 200 nodes went from 5.0 s to
   1.9 s (3.3 s in 0.4.0).
 
+### Added
+
+- **Existing units can enter service after the first year
+  (`in_service_year`).** An existing generator or battery had only its age at
+  the start, so a plant under construction was in service from the first year
+  or had to be put behind an outage window, paying its fixed O&M and growing
+  old before it existed. `in_service_year` gives the calendar year per node:
+  before it the unit has no output, no firm capacity, no fixed O&M and no
+  stored energy, in the master and in the dispatch, and from it its age
+  counts from the year. Its investment is not charged. It is a field of the
+  generator and battery forms of the Studio, and the Grid Builder fills it
+  for a plant whose commissioning year is still to come. The Benders master
+  does not model it and stops with an error. A project without the field
+  runs as before.
+
 ### Changed
 
 - **MGA's Hop-Skip-Jump objective is DeCarolis's: it minimises the builds
@@ -197,6 +212,12 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
 
 ### Fixed
 
+- **The PyPSA and OSeMOSYS importers bring units built later in with their
+  year.** A PyPSA generator or storage unit whose `build_year` is after the
+  first year was imported as new and in service from the start; an OSeMOSYS
+  step of `ResidualCapacity` that starts later was kept out by an outage
+  window, paying its fixed O&M meanwhile and with its age counted from the
+  first year. Both now set `in_service_year`.
 - **A dispatch window that is not optimal is written to a file with any
   AC formulation.** The runner wrote it as `.lp`, which cannot hold the
   cones of the SOC and QC relaxations, the PSD matrix of SDP or the
