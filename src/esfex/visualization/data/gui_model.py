@@ -1003,11 +1003,8 @@ class GuiInterSystemLink:
     ))
     from_endpoint: Optional[EndpointRef] = None
     to_endpoint: Optional[EndpointRef] = None
-    # Electrical metadata for visual parity with GuiTransmissionLine.
-    # These do NOT change the solver behaviour (the merged config
-    # forwards distance_km/capacity/reactance_pu/resistance_pu only) —
-    # they live here so the properties form can offer the same
-    # editing experience as the intra-system line form.
+    # Electrical data of the line the link becomes, as GuiTransmissionLine's.
+    # Only length_km and decorative do not reach the model.
     voltage_kv: Optional[float] = None
     line_type: Optional[str] = None     # "overhead", "underground", "submarine"
     length_km: Optional[float] = None   # alias of distance_km when shown to user

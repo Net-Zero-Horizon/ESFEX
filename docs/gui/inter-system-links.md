@@ -65,11 +65,11 @@ The link form mirrors the transmission line form. A read-only header shows the t
 | | Voltage | kV | Nominal voltage |
 | | Type | -- | overhead, underground, or submarine |
 | | Length | km | Physical length. Computed from the trace and the endpoints (read-only; move the endpoints or edit the trace to change it). |
-| | Reactance per km | ohm/km | Series reactance per km; stored with the link, not used by the run (set the per-unit reactance) |
+| | Reactance per km | ohm/km | Series reactance per km; the run uses it only when the per-unit reactance is not given |
 | | Reactance / Resistance / Susceptance | pu | Per-unit line parameters |
 | | Circuits | -- | Number of circuits (1–10) |
 | | Frequency | Hz | Nominal frequency |
-| | Current Type | -- | AC or DC |
+| | Current Type | -- | DC: an HVDC link with its converters, whose flow is controlled. AC: a line whose flow follows the network. A DC bus at either end makes the link DC |
 | **Economic** | Investment cost | $/MW | Cost per MW of new transfer capacity |
 | | Max investment | MW | Maximum new capacity the optimizer may build. 0 means no expansion. |
 | | Operational cost | $/MW·km | Transmission links: flow cost; each MWh the link carries, in either direction, costs length × this value in the master problem and in the dispatch. Fuel routes: transport cost in $ per fuel unit per km. |
@@ -80,7 +80,7 @@ Buttons at the bottom: **Delete Line** and **Edit Trace**.
 
 ### How Links Enter the Model
 
-When the systems are merged for the simulation, each transmission link becomes a transmission line between the first bus of each endpoint node, with the link's capacity, length, and per-unit reactance and resistance. The investment cost and maximum are applied as transfer-investment parameters at both endpoint nodes (the larger value wins if several links meet at a node). The operational cost becomes the line's flow cost, length × cost per MWh carried, charged in the master and the dispatch (`line_flow_cost` in the dispatch cost breakdown). Voltage, type, circuits, frequency, and current type are kept for display and do not change the solver. Multiple links between the same pair of systems are allowed and act as separate lines.
+When the systems are merged for the simulation, each transmission link becomes a transmission line between its two endpoint buses (the first bus of the node where an endpoint is not a bus), with the link's capacity, length, voltage and electrical parameters. The investment cost and maximum are the link's own: they do not change what the other lines of its two nodes cost or may gain. A link with capacity 0 and a maximum investment above 0 is a candidate the master can build. The operational cost becomes the line's flow cost, length × cost per MWh carried, charged in the master and the dispatch (`line_flow_cost` in the dispatch cost breakdown). The flow of a **DC** link is controlled by its converters, which are part of the link: only its capacity and its losses bound it. The flow of an **AC** link follows the impedances of the network. Type, circuits, frequency and loss factor do not change the solution. Multiple links between the same pair of systems are allowed and act as separate lines in the dispatch; between the same two nodes, the master problem decides one amount for them, up to the sum of their maxima and at the highest of their investment costs.
 
 Each fuel route link becomes two one-way fuel transport routes (`link<k>_<A>_<B>_<fuel>_<i>_fwd` and `_rev`, where `k` is the link's position in `systems_links` and `i` its connection, so several fuel links between the same systems keep distinct ids) between its two nodes, added to the merged `fuel_transport_routes`. It is not part of the electrical network. The link fields map as follows:
 
@@ -136,9 +136,9 @@ The Validate dialog does not check inter-system links. They are checked by the a
 | Capacity, costs, and distance are not negative | Error |
 | Loss factor is between 0 and 1 | Error |
 | Endpoint buses exist in their systems | Warning (the line may not be drawn) |
-| A transmission link has a capacity above 0 | Warning (it carries no power otherwise) |
+| A transmission link has a capacity or a maximum investment above 0 | Warning (it carries no power otherwise) |
 | A fuel route link has a fuel | Warning (the run ignores it otherwise) |
-| No two links of the same kind join the same pair of nodes (a transmission link and a fuel route, or fuel routes for different fuels, may share a pair) | Warning (the second one is ignored) |
+| No two links of the same kind join the same pair of nodes (a transmission link and a fuel route, or fuel routes for different fuels, may share a pair) | Warning (transmission links add up; merge the two fuel routes into one) |
 
 
 ---

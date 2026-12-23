@@ -1076,6 +1076,16 @@ def convert_network_config(
             jl_conv = convert_freq_converter_data(conv)
             jl.seval("push!")(jl_freq, jl_conv)
 
+    # Corridors with an investment cost and limit of their own (inter-system
+    # links), by node pair: the network that invests in them, the master's,
+    # has one bus per node
+    jl_corridors = jl.seval("Dict{Tuple{Int,Int},Tuple{Float64,Float64}}()")
+    corridors = getattr(config, "_corridor_invest", None) or {}
+    if corridors and num_buses == num_nodes:
+        put = jl.seval("(d, i, j, c, m) -> (d[(Int(i), Int(j))] = (Float64(c), Float64(m)); nothing)")
+        for (i, j), (cost, room) in corridors.items():
+            put(jl_corridors, i + 1, j + 1, float(cost), float(room))
+
     # Use full constructor with bus data
     return ESFEX.NetworkConfig(
         num_nodes,
@@ -1096,6 +1106,7 @@ def convert_network_config(
         jl_acdc,
         jl_freq,
         getattr(dc_config, 'default_r_to_x_ratio', 0.1),
+        jl_corridors,
     )
 
 

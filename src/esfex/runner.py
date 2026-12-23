@@ -93,27 +93,21 @@ def _node_link_impedances(lines, buses, dc_config, s_base_mva,
     dispatch network. A transformer whose ends sit in two nodes joins them
     too, with the R and X the bridge gives it (convert_transformer_data).
     """
-    def _ends(br):
-        a = buses[br.from_bus].parent_node if br.from_bus is not None and br.from_bus < len(buses) else br.from_node
-        b = buses[br.to_bus].parent_node if br.to_bus is not None and br.to_bus < len(buses) else br.to_node
-        return a, b
-
     by_pair: dict[tuple[int, int], list[tuple[float, float]]] = {}
     for line in lines:
-        a, b = _ends(line)
+        a, b = _node_pair(line, buses)
         if a == b:
             continue
         x = line_reactance_pu(line, line.length_km, dc_config, s_base_mva)
-        by_pair.setdefault((min(a, b), max(a, b)), []).append(
-            (line.resistance_pu or 0.0, x))
+        by_pair.setdefault((a, b), []).append((line.resistance_pu or 0.0, x))
     for tr in transformers:
-        a, b = _ends(tr)
+        a, b = _node_pair(tr, buses)
         if a == b:
             continue
         z = float(tr.impedance_pu)
         r = tr.resistance_pu if tr.resistance_pu is not None else tr.losses_fraction * z
         x = math.sqrt(max(z * z - r * r, 1e-12))
-        by_pair.setdefault((min(a, b), max(a, b)), []).append((r, x))
+        by_pair.setdefault((a, b), []).append((r, x))
     result = {}
     for pair, rx in by_pair.items():
         total_b = sum(1.0 / x for _, x in rx)
@@ -143,6 +137,62 @@ def _converter_investment_key(key: str) -> tuple[Optional[str], int]:
     if kind not in ("acdc", "freq") or not idx.isdigit():
         return None, -1
     return kind, int(idx)
+
+
+def _dc_link_resistances(lines, buses) -> dict[tuple[int, int], float]:
+    """Equivalent resistance (p.u.) of the DC lines between each node pair.
+
+    Their flows are free, so parallel lines share a flow in the way that
+    loses least, in proportion to 1/R: the equivalent is 1 / Σ 1/R_k, and 0
+    when one of them has no resistance.
+    """
+    by_pair: dict[tuple[int, int], list[float]] = {}
+    for line in lines:
+        by_pair.setdefault(_node_pair(line, buses), []).append(line.resistance_pu or 0.0)
+    return {pair: 1.0 / sum(1.0 / r for r in rs) if min(rs) > 0 else 0.0
+            for pair, rs in by_pair.items()}
+
+
+def _node_pair(line, buses) -> tuple[int, int]:
+    """The two nodes a line joins, in ascending order: those of its buses, or
+    its own when it names none."""
+    a = buses[line.from_bus].parent_node if line.from_bus is not None and line.from_bus < len(buses) else line.from_node
+    b = buses[line.to_bus].parent_node if line.to_bus is not None and line.to_bus < len(buses) else line.to_node
+    return min(a, b), max(a, b)
+
+
+def _link_investment(links, offsets: dict[str, int]) -> dict[tuple[int, int], tuple[float, float]]:
+    """Investment cost ($/MW) and limit (MW) of the merged node pairs
+    ``(i, j)``, ``i < j``, that electrical inter-system links join.
+
+    They are the link's own, whatever its two nodes allow their other lines.
+    The master decides one amount per node pair: links that join the same
+    pair add their limits, and cost the highest of those that can grow.
+    """
+    acc: dict[tuple[int, int], list[tuple[float, float]]] = {}
+    for link in links:
+        if len(link.systems) < 2 or any(s not in offsets for s in link.systems[:2]):
+            continue
+        sa, sb = link.systems[0], link.systems[1]
+        for idx, (na, nb) in enumerate(link.connections):
+            ga, gb = offsets[sa] + na, offsets[sb] + nb
+            cost = float(link.investment_cost_per_mw[idx]) if idx < len(link.investment_cost_per_mw) else 0.0
+            room = float(link.max_investment_mw[idx]) if idx < len(link.max_investment_mw) else 0.0
+            acc.setdefault((min(ga, gb), max(ga, gb)), []).append((cost, max(room, 0.0)))
+            if room > 0 and cost <= 0:
+                logger.warning(
+                    f"Inter-system link {sa}-{sb} (nodes {na}-{nb}) can grow {room:g} MW at no "
+                    f"cost: set its investment_cost_per_MW.")
+    out: dict[tuple[int, int], tuple[float, float]] = {}
+    for pair, entries in acc.items():
+        costs = {c for c, room in entries if room > 0}
+        if len(costs) > 1:
+            logger.warning(
+                f"{len(entries)} inter-system links join merged nodes {pair[0]} and {pair[1]} at "
+                f"different investment costs ({min(costs):g} to {max(costs):g} $/MW): the master "
+                f"decides one amount for the pair, at the highest.")
+        out[pair] = (max(costs, default=0.0), sum(room for _, room in entries))
+    return out
 
 
 def _link_flow_costs(links, offsets: dict[str, int]) -> dict[tuple[int, int], dict]:
@@ -1556,8 +1606,9 @@ class Orchestrator:
                 cap = link.existing_capacity_mw[idx] if idx < len(link.existing_capacity_mw) else 0.0
                 gi = (off_a + na) * total_nodes + (off_b + nb)
                 gj = (off_b + nb) * total_nodes + (off_a + na)
-                merged_adj[gi] = max(merged_adj[gi], cap)
-                merged_adj[gj] = max(merged_adj[gj], cap)
+                # Links between the same two nodes add up, as their lines do
+                merged_adj[gi] += cap
+                merged_adj[gj] += cap
 
         # --- 3. Merge per-node scalar lists (reserves, losses, …) -------
         def _concat_node_list(attr: str, default=0.0):
@@ -1577,24 +1628,6 @@ class Orchestrator:
         # transference_invest_cost/max are per-node vectors (Julia indexes by [i])
         trans_inv_cost = _concat_node_list("transference_invest_cost")
         trans_inv_max = _concat_node_list("transference_invest_max")
-
-        # Inject inter-system link investment data (per-node: set at both endpoints)
-        for link in electrical_links:
-            if len(link.systems) < 2:
-                continue
-            sa, sb = link.systems[0], link.systems[1]
-            if sa not in offsets or sb not in offsets:
-                continue
-            off_a, off_b = offsets[sa], offsets[sb]
-            for idx, (na, nb) in enumerate(link.connections):
-                src_a = off_a + na
-                src_b = off_b + nb
-                if idx < len(link.investment_cost_per_mw):
-                    trans_inv_cost[src_a] = max(trans_inv_cost[src_a], link.investment_cost_per_mw[idx])
-                    trans_inv_cost[src_b] = max(trans_inv_cost[src_b], link.investment_cost_per_mw[idx])
-                if idx < len(link.max_investment_mw):
-                    trans_inv_max[src_a] = max(trans_inv_max[src_a], link.max_investment_mw[idx])
-                    trans_inv_max[src_b] = max(trans_inv_max[src_b], link.max_investment_mw[idx])
 
         # Concat node names / coordinates
         node_names: list[str] = []
@@ -1618,6 +1651,8 @@ class Orchestrator:
             node_names=node_names,
             node_coordinates=node_coords_clean,
         )
+        corridor_invest = _link_investment(electrical_links, offsets)
+        merged_nodes._corridor_invest = corridor_invest
 
         # --- 4. Helper: pad a per-node list for a given system ----------
         def _pad(arr: list, sys_idx: int, default=0.0) -> list:
@@ -1934,8 +1969,8 @@ class Orchestrator:
                     'to_bus': (line.to_bus + bus_off) if line.to_bus is not None else None,
                 }))
 
-        # Inter-system links as transmission lines.
-        # CRITICAL: also resolve a representative bus per endpoint node.
+        # Inter-system links as transmission lines, between the buses their
+        # endpoints name or, without one, the first bus of each node.
         # PowerSystemAdapter._build_transmission_lines silently skips lines
         # whose from_bus/to_bus are None (see adapters.py: "if from_bus is
         # not None and to_bus is not None"). Without explicit bus indices
@@ -1944,6 +1979,26 @@ class Orchestrator:
         first_bus_of_node: dict[int, int] = {}
         for bus_idx, bus in enumerate(merged_buses):
             first_bus_of_node.setdefault(bus.parent_node, bus_idx)
+
+        def _link_bus(link, idx: int, side: int, node: int):
+            """Merged bus index of one end of a link's connection."""
+            sname = link.systems[side]
+            ends = link.endpoints[idx] if idx < len(link.endpoints) else []
+            ref = ends[side] if side < len(ends) else None
+            if ref and ref.get("element_type") == "bus":
+                for k, bus in enumerate(config.systems[sname].buses or []):
+                    if bus.bus_id == ref.get("element_id") and bus.parent_node == node:
+                        return bus_offsets[sname] + k
+                logger.warning(
+                    f"Inter-system link {link.systems[0]}-{link.systems[1]}: {sname} has no bus "
+                    f"{ref.get('element_id')!r} in node {node}; the link joins the node's first bus.")
+            return first_bus_of_node.get(offsets[sname] + node)
+
+        def _own(values, idx: int):
+            """The link's own value, None when it gives none (the Studio
+            writes 0 or an empty text for a field left blank)."""
+            return (values[idx] or None) if idx < len(values) else None
+
         link_line_ids: set[str] = set()
         for link in electrical_links:
             if len(link.systems) < 2:
@@ -1960,8 +2015,8 @@ class Orchestrator:
                 r_pu = link.resistance_pu[idx] if idx < len(link.resistance_pu) else None
                 global_node_a = off_a + na
                 global_node_b = off_b + nb
-                from_bus_idx = first_bus_of_node.get(global_node_a)
-                to_bus_idx = first_bus_of_node.get(global_node_b)
+                from_bus_idx = _link_bus(link, idx, 0, na)
+                to_bus_idx = _link_bus(link, idx, 1, nb)
                 # Several links between the same two systems each restart idx
                 line_id = f"link_{sa}_{sb}_{idx}"
                 k = 2
@@ -1979,6 +2034,13 @@ class Orchestrator:
                     length_km=dist,
                     reactance_pu=x_pu,
                     resistance_pu=r_pu,
+                    voltage_kv=_own(link.voltage_kv, idx),
+                    line_type=_own(link.line_type, idx),
+                    reactance_per_km=_own(link.reactance_per_km, idx),
+                    susceptance_pu=_own(link.susceptance_pu, idx),
+                    num_circuits=_own(link.num_circuits, idx) or 1,
+                    frequency_hz=_own(link.frequency_hz, idx) or 50.0,
+                    current_type=_own(link.current_type, idx) or "AC",
                     # The link's flow cost (length × cost per MWh), as in the master
                     cost_per_mw_km=max(0.0, float(cost_km)),
                 ))
@@ -2368,34 +2430,60 @@ class Orchestrator:
         # and load shedding dominates the objective).
         # Each link carries the equivalent impedance of the bus-level lines it
         # stands for, so the master's flow split and losses (loss_model)
-        # follow the network the dispatch sees.
+        # follow the network the dispatch sees. The DC lines of a pair are a
+        # link apart: no voltage law ties their flow.
+        # A pair of 0 MW whose lines the master may build (a candidate) has
+        # its link too, with 0 MW.
         master_lines: list[TransmissionLineGeo] = []
-        link_z = _node_link_impedances(merged_lines_geo, merged_buses, base.dc_power_flow,
+        ac_lines = [ln for ln in merged_lines_geo if ln.current_type != "DC"]
+        dc_lines = [ln for ln in merged_lines_geo if ln.current_type == "DC"]
+        link_z = _node_link_impedances(ac_lines, merged_buses, base.dc_power_flow,
                                        system_s_base(base), merged_transformers)
+        dc_r = _dc_link_resistances(dc_lines, merged_buses)
+        pair_mw: dict[tuple[int, int], dict[str, float]] = {}
+        for ln in merged_lines_geo:
+            mw = pair_mw.setdefault(_node_pair(ln, merged_buses), {})
+            mw[ln.current_type] = mw.get(ln.current_type, 0.0) + (ln.capacity_mw or 0.0)
+        for tr in merged_transformers:
+            mw = pair_mw.setdefault(_node_pair(tr, merged_buses), {})
+            mw["AC"] = mw.get("AC", 0.0) + tr.rated_power_mva
         link_flow_cost = _link_flow_costs(electrical_links, offsets)
-        line_idx = 0
         for i in range(total_nodes):
             for j in range(i + 1, total_nodes):
                 cap = merged_adj[i * total_nodes + j]
-                if cap > 0:
+                mw = pair_mw.get((i, j), {})
+                if cap <= 0:
+                    room = (corridor_invest[(i, j)][1] if (i, j) in corridor_invest
+                            else max(trans_inv_max[i], trans_inv_max[j]))
+                    if not mw or sum(mw.values()) > 0 or room <= 0:
+                        continue
+                # The pair's MW between its AC and its DC lines, as the
+                # dispatch has them; without lines it is an AC connection
+                total = sum(mw.values())
+                shares = ({kind: v / total for kind, v in mw.items() if v > 0} if total > 0
+                          else {"DC": 1.0} if set(mw) == {"DC"} else {"AC": 1.0})
+                for kind in sorted(shares):
+                    r, x = ((dc_r.get((i, j)), None) if kind == "DC"
+                            else link_z.get((i, j), (None, None)))
                     # Master uses one bus per node (num_buses == num_nodes),
                     # so from_bus = from_node and to_bus = to_node.
                     # Without these, convert_transmission_line_data drops
                     # the synthetic node-link → master sees disconnected
                     # nodes and invests as if each were an autonomous island.
                     master_lines.append(TransmissionLineGeo(
-                        line_id=f"node_link_{i}_{j}",
+                        line_id=(f"node_link_{i}_{j}" if kind == "AC" or len(shares) == 1
+                                 else f"node_link_dc_{i}_{j}"),
                         from_node=i,
                         to_node=j,
                         from_bus=i,
                         to_bus=j,
-                        capacity_mw=cap,
-                        resistance_pu=link_z[(i, j)][0] if (i, j) in link_z else None,
-                        reactance_pu=link_z[(i, j)][1] if (i, j) in link_z else None,
+                        capacity_mw=cap * shares[kind],
+                        resistance_pu=r,
+                        reactance_pu=x,
+                        current_type=kind,
                         # Inter-system link: its flow cost per MWh
                         **link_flow_cost.get((i, j), {}),
                     ))
-                    line_idx += 1
 
         # The master has one bus per node: a converter joins the nodes of its
         # buses (its nodes when it names no bus), not the dispatch-network

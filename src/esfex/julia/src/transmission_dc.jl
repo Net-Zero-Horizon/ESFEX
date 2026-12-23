@@ -31,6 +31,7 @@ struct TransmissionDC
     line_losses::Vector{Float64}        # Per-line series resistance R_pu (loss coefficient)
     pwl_losses::Union{PWLLossSegments, Nothing}  # Loss segments, see with_loss_model (nothing = lossless)
     line_ids::Vector{String}            # line_id per entry in `lines` ("" = transformer/adjacency); id-addresses outage masks
+    controlled::Vector{Bool}            # a DC line (`is_dc_line`): its flow is outside Kirchhoff's voltage law
 end
 
 """
@@ -135,7 +136,9 @@ function TransmissionDC(network::NetworkConfig)
         network.slack_bus,
         losses,
         nothing,  # pwl_losses: attached by with_loss_model() after construction
-        line_ids
+        line_ids,
+        [ℓ <= n_transmission && is_dc_line(line_data[transmission_src_indices[ℓ]])
+         for ℓ in eachindex(lines)]
     )
 end
 
@@ -156,7 +159,8 @@ function with_loss_model(t::TransmissionDC, segments::Int, s_base::Float64;
           segments < 0 ? linear_loss_segments(t) : nothing
     losses = segments == 0 ? zeros(length(t.lines)) : t.line_losses
     return TransmissionDC(t.num_buses, t.lines, t.line_reactances, t.line_capacities,
-        t.incidence_matrix, t.max_angle_diff_rad, t.slack_bus, losses, pwl, t.line_ids)
+        t.incidence_matrix, t.max_angle_diff_rad, t.slack_bus, losses, pwl, t.line_ids,
+        t.controlled)
 end
 
 """
@@ -1203,24 +1207,28 @@ service:
   expansion (Villasana, Garver and Salon 1985): the existing network obeys
   both laws, the candidates the first one. An existing branch that
   investment reinforces stays in the law with its reactance.
+- A DC line (`controlled`) is a link too, built or not: its converters set
+  its flow. In the law, an HVDC line beside AC lines carried the share its
+  reactance gave it.
 """
 function branches_in_service(transmission::TransmissionDC, input, hours::Int,
                              expandable_lines::Set{Int})
     n_line = length(transmission.lines)
     exists = [transmission.line_capacities[ℓ] >= 0.1 for ℓ in 1:n_line]
     carries = [exists[ℓ] || ℓ in expandable_lines for ℓ in 1:n_line]
+    tied = [exists[ℓ] && !transmission.controlled[ℓ] for ℓ in 1:n_line]
     outages = Tuple{Int, Any}[]
     for ℓ in 1:n_line
-        exists[ℓ] || continue
+        tied[ℓ] || continue
         mask = branch_outage_mask(input, transmission.line_ids[ℓ])
         mask === nothing || push!(outages, (ℓ, mask))
     end
-    patterns = [BitVector(exists)]
+    patterns = [BitVector(tied)]
     step_pattern = ones(Int, hours)
     isempty(outages) && return carries, patterns, step_pattern
     pattern_of = Dict(patterns[1] => 1)
     for t in 1:hours
-        in_service = BitVector(exists)
+        in_service = BitVector(tied)
         for (ℓ, mask) in outages
             mask[t] > 0 || (in_service[ℓ] = false)
         end

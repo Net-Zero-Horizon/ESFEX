@@ -90,6 +90,8 @@ def _identify_protected_buses(sys_config: "SystemConfig") -> set[int]:
     - Is the bus-side endpoint of a transmission line whose other
       endpoint is a generator or battery (explicit unit placement
       recorded in ``transmission_lines_geo``).
+    - Is an end of a DC line, which stays out of the reduction: its flow
+      follows no reactance.
     - Hosts a generator or battery through ``bus_index`` or
       ``bus_id_per_node``. Removing it would move the unit to another bus
       and drop the limit of the line that connects it.
@@ -127,6 +129,9 @@ def _identify_protected_buses(sys_config: "SystemConfig") -> set[int]:
             add(getattr(line, "to_bus", None))
         if t_type in ("generator", "battery"):
             add(getattr(line, "from_bus", None))
+        if getattr(line, "current_type", "AC") == "DC":
+            add(getattr(line, "from_bus", None))
+            add(getattr(line, "to_bus", None))
 
     # 4) Buses that host a generator or battery.
     bus_id_to_idx = {b.bus_id: i for i, b in enumerate(buses)}
@@ -160,7 +165,8 @@ def _build_graph(
     graph : _ReductionGraph
     skipped_ids : list[str]
         IDs of edges (lines or transformers) that could not be added
-        (e.g. missing from_bus/to_bus). These pass through unchanged.
+        (e.g. missing from_bus/to_bus) and of the DC lines. These pass
+        through unchanged.
     n_lines : int
         Count of transmission lines from the source config.
     n_transformers : int
@@ -192,7 +198,7 @@ def _build_graph(
         if fb is None or tb is None:
             skipped.append(line.line_id or f"line_{orig_idx}")
             continue
-        if fb == tb:
+        if fb == tb or getattr(line, "current_type", "AC") == "DC":
             skipped.append(line.line_id or f"line_{orig_idx}")
             continue
         if not (0 <= fb < len(buses)) or not (0 <= tb < len(buses)):

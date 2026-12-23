@@ -353,12 +353,12 @@ They are not separate optimizations: costs are minimized jointly, and the settin
 |-----------|-------|---------|
 | `connections` | `[[2, 0]]` | Node 2 of main_island to node 0 of small_island |
 | `existing_capacity_MW` | 30 MW | Existing submarine cable capacity |
-| `investment_cost_per_MW` | $800,000/MW | Expansion cost; set as the transmission investment cost of both end nodes |
-| `max_investment_MW` | 100 MW | Maximum cable expansion; set as the transmission investment cap of both end nodes |
+| `investment_cost_per_MW` | $800,000/MW | Expansion cost of the cable |
+| `max_investment_MW` | 100 MW | Maximum cable expansion |
 | `distance_km` | 80 km | Line length; the reactance is derived from it when `reactance_pu` is not given |
 | `resistance_pu` | 0.03 | Series resistance, used for the line losses in the DC power flow |
 
-Each link becomes an ordinary transmission line between the two nodes, in the master problem and in the dispatch. An expansion is costed like any corridor: once, at the higher of the two end nodes' `transference_invest_cost`.
+Each link becomes an ordinary transmission line between the two nodes, in the master problem and in the dispatch. Its expansion has the cost and the limit given here, whatever the `transference_invest_cost` and `transference_invest_max` of its two nodes. Add `current_type: [DC]` for an HVDC cable: its flow is then controlled, not set by the impedances of the network.
 
 A link can carry fuel instead of power. With `link_type: fuel_route` and a `fuel`, each connection becomes two one-way fuel transport routes between the two nodes (used when primary energy is modelled for that fuel), and no electrical line:
 

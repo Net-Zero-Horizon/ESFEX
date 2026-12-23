@@ -6556,7 +6556,8 @@ def validate_inter_system_links(
                 ))
 
         # Capacity for an active transmission link sanity-check
-        if lk.link_type == "transmission" and (lk.capacity_mw or 0.0) <= 0:
+        if (lk.link_type == "transmission" and (lk.capacity_mw or 0.0) <= 0
+                and (lk.max_investment_mw or 0.0) <= 0):
             issues.append(ValidationIssue(
                 severity="warning", category="Inter-System",
                 element_type="inter_system_link", element_id=lid,

@@ -361,9 +361,8 @@ def inter_system_links_to_config_dict(
 
     systems_links = []
     for (from_sys, to_sys, link_type, fuel), group in groups.items():
-        # Per-link GUI metadata so the map polyline survives save→load.
-        # SystemLinkConfig now accepts these as optional fields; the
-        # solver pipeline ignores them.
+        # Per-link geometry, so the map polyline survives save→load. The
+        # run reads the endpoints (the buses the link joins).
         waypoints_per_link: list[list[dict]] = []
         endpoints_per_link: list[list[dict]] = []
         for lk in group:
@@ -410,8 +409,7 @@ def inter_system_links_to_config_dict(
             "resistance_pu": [lk.resistance_pu for lk in group],
             "waypoints": waypoints_per_link,
             "endpoints": endpoints_per_link,
-            # Extra LineForm-parity electrical metadata (GUI-only;
-            # solver doesn't read these).
+            # Electrical data of the line the link becomes
             "voltage_kv":       [lk.voltage_kv or 0.0      for lk in group],
             "line_type":        [lk.line_type or ""        for lk in group],
             "length_km":        [lk.length_km or 0.0       for lk in group],

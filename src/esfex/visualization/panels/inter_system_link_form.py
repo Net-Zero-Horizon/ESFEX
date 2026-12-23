@@ -158,8 +158,7 @@ class InterSystemLinkForm(QWidget):
         self._current_type = QComboBox()
         add_choices(self._current_type, [("AC", "AC"), ("DC", "DC")])
         self._current_type.currentIndexChanged.connect(self._on_changed)
-        self._current_type.setEnabled(False)
-        self._current_type.setToolTip(tr("electrical.inherited_tooltip"))
+        self._current_type.setToolTip(tr("line_form.link_current_type_tip"))
         layout.addRow(tr("line_form.current_type"), self._current_type)
 
         self._props_layout = layout
@@ -385,16 +384,20 @@ class InterSystemLinkForm(QWidget):
         else:
             link.to_node = bus.parent_node
             link.to_endpoint = EndpointRef("bus", new_bus_id)
-        # Re-propagate voltage / frequency and re-compute length from the
-        # new endpoint geometry. Refresh the three inherited widgets
-        # inline (avoid calling load_element here — load_element itself
-        # triggers propagate, which would recurse).
+        # Re-compute the length from the new endpoint geometry
         win = self.window()
-        if win is not None:
-            if hasattr(win, "_propagate_islink_bus_properties"):
-                win._propagate_islink_bus_properties(self._current_id)
-            if hasattr(win, "_auto_update_islink_length"):
-                win._auto_update_islink_length(self._current_id)
+        if win is not None and hasattr(win, "_auto_update_islink_length"):
+            win._auto_update_islink_length(self._current_id)
+        self._refresh_inherited(link)
+        self._emit_updated()
+
+    def _refresh_inherited(self, link) -> None:
+        """Voltage, frequency and current type after a change of bus or type:
+        the values the buses give the link, and their widgets. (Not through
+        load_element, which triggers the propagation itself.)"""
+        win = self.window()
+        if win is not None and hasattr(win, "_propagate_islink_bus_properties"):
+            win._propagate_islink_bus_properties(self._current_id)
         self._updating = True
         try:
             self._voltage.setValue(float(link.voltage_kv or 0.0))
@@ -406,7 +409,6 @@ class InterSystemLinkForm(QWidget):
             self._frequency_hz.setValue(float(freq))
         finally:
             self._updating = False
-        self._emit_updated()
 
     def _on_changed(self) -> None:
         if self._updating or self._current_id is None:
@@ -429,8 +431,10 @@ class InterSystemLinkForm(QWidget):
         link.susceptance_pu = float(self._susceptance_pu.value())
         link.num_circuits = int(self._num_circuits.value())
         ct = combo_value(self._current_type) or "AC"
-        link.current_type = ct
-        link.frequency_hz = 0.0 if ct == "DC" else float(self._frequency_hz.value())
+        if ct != link.current_type:
+            link.current_type = ct
+            link.frequency_hz = 0.0 if ct == "DC" else 50.0
+            self._refresh_inherited(link)
 
         # Economic
         link.investment_cost = float(self._investment_cost.value())
