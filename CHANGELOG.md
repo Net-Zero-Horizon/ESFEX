@@ -11,6 +11,56 @@ Per-release notes are also published on the
 
 ### Performance
 
+- **The SCOPF adds only the line-outage limits in use.** With
+  `n1_security.scopf_enabled`, every pair of lines and hour had two rows in
+  the model, almost all of them slack: 3.4 million in a 48 h window of a
+  Cuba case. The window is now solved without them, the flows after every
+  outage are computed from the solution, the limits it passes are added,
+  and it is solved again until none is passed, as
+  PowerModelsSecurityConstrained does. The optimum is that of the model
+  with every limit, with the same prices. That Cuba window (unit
+  commitment) ends with 41 outage limits and 127,572 rows instead of
+  3,382,411, with the same objective. In 12 h economic dispatch windows
+  the solve with HiGHS went from 105-110 s to 0.4-0.7 s.
+
+- **The SDP relaxation (`acopf_sdp`) is written clique by clique.** Each
+  step had one semidefinite matrix over all the buses, with a variable for
+  every pair of them: 30 buses took 46 s for one hour, and a 48 h window of
+  a Cuba case (136 buses) needed more than 20 GB. The matrix is now
+  asked to be semidefinite over the cliques of a chordal extension of the
+  network (Jabr 2012; Molzahn et al. 2013), which has the same optimum, and
+  each clique is written in one voltage and the currents of its branches,
+  because the products of nearby voltages make a nearly singular matrix.
+  That window solves in 320 to 415 s with 2.5 GB, and one hour of a
+  synthetic network of 1,000 buses in 2 s. Branches in parallel share one
+  voltage product. The warning above 30 buses is gone.
+
+- **A Geofabrik extract is read in seconds.** The Grid Builder took every
+  node, way and relation of the extract through Python to keep one in
+  several hundred. pyosmium now filters them in C++ by the tags that the
+  selected element types read, fuel sites and roads included, and keeps the
+  location of the nodes those ways use, not of all. South Korea (295 MB)
+  went from 285 s to 12 s, and from 438 s to 40 s with fuel infrastructure
+  and roads, with the same features. Japan (2.6 GB) takes 104 s and 2.6 GB
+  of memory.
+
+- **GEM's workbook is downloaded and read once.** Every fetch with the GEM
+  source downloaded the workbook and read its 142,202 rows again, over a
+  minute. The table is now kept under `data/gem` of the ESFEX data
+  directory and used for 30 days, as the Geofabrik extracts are; the
+  plants around South Korea take 2 s from it.
+
+- **The mid-term reservoir schedule is a linear program in the AC-OPF modes
+  too.** The year's run that plans the reservoirs before the rolling windows
+  took the formulation of the windows, so with `acopf_*` it was an AC-OPF of
+  365 daily steps: 698 s in a Cuba case with Polar and 206 s with SOC, and
+  with SDP it ran out of memory. It now uses the DC flow, as Dispa-SET's
+  mid-term scheduling uses trade limits; in the same case it takes about two
+  minutes from the Polar and the SDP configuration, with the same schedule
+  from both. When the configured solver is one that only the AC formulations
+  take (`ipopt`, `clarabel`, `scs`), HiGHS solves this run. The windows keep
+  their formulation and follow the schedule as before.
+
 - **The exact AC-OPF starts from the DC dispatch.** Ipopt takes 0 for
   every variable without a start value, so a tank or reservoir that opens
   the window with stock left that much error in its first balance, and
@@ -50,7 +100,185 @@ Per-release notes are also published on the
   (9.15 $/$) and of the cap (3,559 $/MWh). Reports still give the slacks in
   $ and MWh and the duals in $/$ and $/MWh.
 
+### Added
+
+- **The Grid Builder's region step offers a country.** Besides drawing a
+  polygon or applying a GeoAsset, a searchable list of Natural Earth's
+  countries, in the language of the Studio, sets the study area with the
+  rule of `esfex grid fetch --country`: the outline of the country and its
+  waters, so the plants on the shore and at sea are kept. A drawn or
+  imported polygon stays exact. The region that `--country` keeps in a
+  project is chosen again as a country when it is applied as the domain.
+  `esfex.api.grid.countries` returns the list.
+
+- **A battery can be left out of the link between TSAM periods.**
+  `inter_period_linking` on a battery and on a battery technology (default
+  `true`, as every battery was) acts when `use_tsam` and
+  `tsam_inter_period_linking` are on: `false` closes each of its periods on
+  itself, at a level the master chooses, while the others stay linked. On
+  synthetic systems with three battery technologies, linking all of them
+  made the master take 4 to 5 times longer to solve with HiGHS than
+  linking none, and linking only the one of 24 to 500 hours about twice as
+  long, with the same plan (energy built within 0.1 %, cost within
+  0.02 %). In the Studio, **Link across periods** in the battery form and
+  in the technology form of an entry of `battery_technologies`.
+
+### Changed
+
+- **A node delivers its demand at every one of its substations.** The delivery
+  points of a node, which decide the places whose demand the forecast gives
+  it, were only the substations that end a transformer in the network. In a
+  network built from 110 kV up most substations have their transformer to
+  distribution below that voltage, so a node in Seoul with 60 of them kept 1.
+  Each substation now delivers at the lowest voltage the network has there, as
+  in PyPSA-Eur and PyPSA-Earth (`substation_lv`), and the split of a node's
+  demand among its buses follows the same rule. The minimum voltage of the
+  build now hardly moves demand among nodes: with and without it, 0.3 % of the
+  people of South Korea change node (110 kV; 11.5 % before) and 5.6 % in Japan
+  (187 kV; 17.1 % before). In a network reduced to one bus per node and
+  voltage level, the buses that take the demand are the same as before; the
+  delivery points come from a new build.
+
+- **HVDC links take their rated power from the bundled infrastructure
+  database.** The Grid Builder estimated the rating of every DC line from its
+  voltage and circuits. A link whose two ends lie at the converter stations of
+  one link of the database now has that link's rated power as a whole,
+  whatever its circuits, poles and parts, and so do its converters:
+  Hokkaido–Honshu 600 MW (819 before), Kii Channel 1,400 (819), Hida–Shinano
+  900 (655). A rating stated in the data wins. The build report names the
+  links rated this way.
+
+- **Saving a project no longer takes substations out of the demand split.**
+  Each save gave the buses their role by a rule of its own (`load` below
+  100 kV or at a transformer's low side) and the split offered only the
+  `load` and `mixed` buses, so a network built from 110 kV up and saved gave
+  its demand to a few of them. The equal split of a new network, the roles
+  and the spatial split now choose the same buses, the delivery bus of each
+  substation, and the role follows from the demand a bus takes: a bus
+  without demand is saved as `connection`. A role picked in the bus form is
+  kept. In a 110 kV network of South Korea the demand goes to 1,157 buses
+  instead of 521, and what its lines and plants cannot serve falls from 47.6
+  to 30.7 GW of 90; in Japan 2,131 instead of 785, and from 49.6 to 25.3 GW
+  of 150. Run the demand step again to split a saved project's demand anew.
+
+- **The results file holds the AC power flow verification.** The check of a
+  DC dispatch (`power_flow_mode: dcopf_ac_verify` or
+  `ac_power_flow.enabled`) reached only a debug line of the log. Each year now
+  has a group `ac_power_flow/` with, per step, whether the power flow
+  converged, the losses, the buses outside the voltage limits and the
+  branches above their rating, the voltage magnitude and angle of every bus
+  and the MVA of every branch, with the names of both. A step that was not
+  checked, or whose window failed, is NaN. `esfex summary` and the MCP server
+  give its figures as the section `ac_power_flow`, and the run logs one line
+  per year, a warning when a limit is exceeded or a power flow did not
+  converge.
+
 ### Fixed
+
+- **`acopf_sdp` solves with Clarabel on Julia 1.13.** Clarabel 0.7.1 ended
+  every semidefinite problem tried there without an optimum, down to three
+  buses (it solves them with Julia 1.11 and 1.12). ESFEX now takes Clarabel
+  0.11.1 too, which solves them there. That version needs Julia 1.10; with
+  Julia 1.9, Clarabel 0.7.1 stays.
+
+- **A fetch keeps the plants of a dense country.** The OSM fetch kept
+  25,000 features, the network first. Japan at 60 kV has 39,638 network
+  elements, so all its OSM plants were left out, 1,209 of them with a
+  stated capacity (261 GW), and only the log said so. The limit is gone
+  from the Studio, `esfex grid fetch` and the MCP server.
+
+- **`esfex grid fetch --country` takes in the coast and the sea of the
+  country.** Plants and substations were clipped to the 1:10m outline of
+  Natural Earth, which leaves out harbours and reclaimed land. A point
+  is now the country's when it lies in the outline or, at sea, when the
+  nearest land is the country's and within 200 nautical miles. The land of
+  a neighbour never counts. At 60 kV and 1 MW, South Korea goes from 118.7
+  to 180.5 GW and Japan from 306.9 to 363.9 GW. A region given as a polygon
+  or a file stays exact.
+
+- **`esfex grid build` reports the capacity it builds.** `generation_mw`
+  multiplied each plant's capacity, already the plant's total, by its
+  number of units. Only the report was wrong.
+
+- **Nodes can be placed by hand in a study area with islands.** Adding a
+  node by row and drawing the node territories took the area as one ring
+  and failed on an archipelago.
+
+- **The AC verification checks the steps the dispatch keeps.** With a
+  rolling horizon it chose its steps over the whole window, so with
+  `check_hours: peak` the one step it checked could lie in the look-ahead,
+  which the next window dispatches again.
+
+- **The AC power flow compares apparent power with the ratings.** The
+  overload check of the verification and of the Studio's AC power flow, and
+  the Studio's loading percentages, used the active power alone: a line of
+  32 MW feeding 30 MW at a power factor of 0.9 (33.3 MVA) was not an
+  overload. They now use √(P² + Q²) at the more loaded end, in MVA; the MW of
+  a line's `capacity_mw` count as MVA, as in the AC-OPF.
+
+- **The AC power flow gives the flow of a transformer between distant voltage
+  levels.** The solution treats a voltage ratio outside 0.5-2 as nominal, but
+  the flows were computed with the ratio itself: a 220/66 kV transformer
+  feeding 30 MW was given 164 MW and 3,464 MVAr, and an overload.
+
+- **A DC line at its rating is not an overload of the AC verification.** Half
+  of its losses were added to the flow the dispatch limits.
+
+- **A line without capacity carries nothing in the AC-OPF modes.** A
+  `capacity_mw` of 0 or missing meant no limit there, while the DC flow
+  carries nothing over it, so an AC-OPF dispatch served load over a
+  development zone's interconnection that the master had not built. Lines and
+  transformers below 0.1 MW, the threshold of the DC flow, are now out of the
+  AC network: they carry nothing and tie no voltages.
+
+- **Each dispatch window brings the fuel tanks back to their initial level.**
+  What a tank held at a window's end was worth its price, so where the fuel
+  has no import cost, buying it to store it cost nothing and the solver chose
+  what was bought: on the same 320 h unit commitment of Cuba, Gurobi bought
+  65,589 t of a biomass no unit burnt and HiGHS none, and gross purchases
+  were 91.7 and 20.6 M$ at the same cost. A tank now goes back to
+  `initial_storage_level` by the last step a window commits and by its last
+  step (PE-5f). Fuel it is short of costs its price once more, stock above
+  the level is worth nothing, and when supply does not reach the tank still
+  serves what would cost more than about twice the fuel. No fuel without a
+  use is bought, and on that case both solvers now buy the same within 4 t
+  per fuel. These end-level prices are not in the reported costs. Stocks
+  that used to run down are now shipped back in, which on that case adds
+  1.3 M$ of transport (0.18 % of the total). The `Hydrogen` tank and the
+  master's representative days do not change.
+
+- **With TSAM, a battery the master builds shifts energy between days, as
+  an existing one.** With `tsam_inter_period_linking` (the default), the
+  master carried the level of the existing batteries and of the
+  reservoirs through every day of the year (Kotzur et al. 2018), but
+  closed each period of the battery technologies it may build on itself,
+  so what it built could not carry energy from one day to another. The
+  battery technologies now have the same inter-day state, one per site
+  and year, within `soc_min` and `soc_max` × the energy built and in
+  service that year. A candidate and an identical existing battery give
+  the same cost, and the weighted net charge over the year is zero. New
+  rows and variables `bt_soc_link_*`, `bt_soc_delta_*`, `bt_soc_intra_*`
+  and `bt_soc_inter_*`, in the master diagnostics with those of the
+  existing batteries. The masters with representative days, and Benders,
+  which has no TSAM periods, do not change.
+
+- **The AC verification leaves open the lines the dispatch does.** A line
+  without a capacity, or on a scheduled outage, was still in the network of
+  the verification: in a triangle whose direct line is out, the dispatch
+  sends its 60 MW the other way and the power flow sent 40 of them over the
+  open line.
+
+- **The study region shows its own area.** The status line of the region step
+  gave the area of the box around the region: 394,800 km² for South Korea,
+  which has about 100,000.
+
+- **The demand forecast leaves out the parts of the network without a
+  plant.** OpenStreetMap leaves many of them joined to nothing, and the
+  demand of the places near them went there, where nothing could serve it.
+  Those places now go to the nearest substation of a grid with a generator
+  or a battery. A separate grid with plants of its own, such as an island,
+  keeps its demand, and the role `load` picked in the bus form gives a bus
+  demand all the same.
 
 - **The master chooses the level at which a reservoir starts and ends each
   representative day.** Every day of every year started and ended at
