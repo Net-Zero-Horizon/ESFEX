@@ -3,6 +3,7 @@ third-party code and data carry their own licences and attributions."""
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 
@@ -27,6 +28,25 @@ def test_environment_yml_python_matches_requires_python():
     python = next(d for d in env["dependencies"]
                   if isinstance(d, str) and re.match(r"python\b", d))
     assert re.sub(r"\s", "", python.removeprefix("python")) == re.sub(r"\s", "", requires)
+
+
+def test_juliacall_takes_a_julia_esfex_is_tested_with():
+    """juliapkg reads the range from the package's folder. Without one it
+    installed the newest Julia, whatever ESFEX ran on."""
+    data = tomllib.loads((ROOT / "pyproject.toml").read_text())
+    assert "juliapkg.json" in data["tool"]["setuptools"]["package-data"]["esfex"]
+    julia = json.loads((ROOT / "src/esfex/juliapkg.json").read_text())["julia"]
+    minors = re.findall(r"~(\d+\.\d+)", julia)
+    assert julia == ", ".join(f"~{m}" for m in minors)
+    project = tomllib.loads((ROOT / "src/esfex/julia/Project.toml").read_text())
+    assert project["compat"]["julia"] == minors[0]
+    ci = (ROOT / ".github/workflows/ci.yml").read_text()
+    assert re.search(r"setup-julia@.*?version: '?\"?([\d.]+)", ci, re.S).group(1) in minors
+    deps = pytest.importorskip("juliapkg.deps")
+    with pytest.MonkeyPatch.context() as mp:
+        mp.syspath_prepend(str(ROOT / "src"))
+        assert any(Path(f).samefile(ROOT / "src/esfex/juliapkg.json")
+                   for f in deps.deps_files())
 
 
 # ── Licences and attribution of shipped third-party code and data ───────────

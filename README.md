@@ -28,7 +28,7 @@
     <img src="https://img.shields.io/pypi/pyversions/esfex.svg" alt="Python versions">
   </a>
   <a href="https://julialang.org/">
-    <img src="https://img.shields.io/badge/Julia-1.9%2B-9558B2.svg" alt="Julia">
+    <img src="https://img.shields.io/badge/Julia-1.11--1.13-9558B2.svg" alt="Julia">
   </a>
   <a href="LICENSE">
     <img src="https://img.shields.io/badge/License-Apache%202.0-blue.svg" alt="License">
@@ -155,7 +155,7 @@ ESFEX treats sector coupling as a first-class architectural principle. Any energ
 
 ## Installation
 
-ESFEX is a hybrid Python/Julia package. It needs Python 3.10–3.13. Julia (≥ 1.9) is managed through `juliacall`: a suitable Julia on your `PATH` is used, otherwise one is downloaded on first use, and ESFEX's Julia dependencies are installed automatically.
+ESFEX is a hybrid Python/Julia package. It needs Python 3.10–3.13. Julia (1.11, 1.12 or 1.13) is managed through `juliacall`, which finds or downloads one on first use, and ESFEX's Julia dependencies are installed automatically.
 
 > **Windows note:** install Python from [python.org](https://www.python.org/downloads/windows/) or Anaconda/Miniconda — **not** from the Microsoft Store. The Store build runs in a sandbox with a redirected filesystem that breaks native DLL loading (PySide6/Qt) and per-user `pip` paths.
 
@@ -410,7 +410,7 @@ mkdocs serve
 ## Requirements
 
 - **Python** 3.10, 3.11, 3.12 or 3.13
-- **Julia** ≥ 1.9 (managed via `juliacall`)
+- **Julia** 1.11, 1.12 or 1.13 (managed via `juliacall`)
 - Core Python: NumPy, Pandas, SciPy, h5py, Pydantic, NetworkX, Typer, Rich, PySide6
 - A supported solver: HiGHS (default, open-source), or Gurobi / CPLEX / CBC / GLPK / SCIP / Xpress / Clarabel / SCS / Ipopt
 

@@ -5,7 +5,7 @@
 | Requirement | Version | Purpose |
 |-------------|---------|---------|
 | Python | >= 3.10, < 3.14 | Runtime |
-| Julia | >= 1.9 | Optimization backend (managed by `juliacall`; see [Installation](../getting-started/installation.md#julia-setup)) |
+| Julia | 1.11, 1.12 or 1.13 | Optimization backend (managed by `juliacall`; see [Installation](../getting-started/installation.md#julia-setup)) |
 | Git | Any recent | Version control |
 | pip | >= 22.0 | Package management |
 
