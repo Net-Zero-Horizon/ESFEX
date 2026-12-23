@@ -291,14 +291,18 @@ def spatial_assignments(state, nodes, result):
 
     Each of the node's demand points (its parts of the forecast's cells,
     at the centre of their people) goes to the nearest delivery bus of the
-    node (``delivery_buses``). It is the rule the forecast gave the node its
-    demand by, so on a network that was not reduced each substation takes
-    the demand of the places nearest to it. The node's other buses get a
-    zero share, so its shares still sum to 1. An assignment is
+    node's substations (``substation_delivery_buses``). It is the rule the
+    forecast gave the node its demand by, so on a network that was not
+    reduced each substation takes the demand of the places nearest to it.
+    The node's other buses get a zero share, so its shares still sum to 1.
+    An assignment is
     ``{"node_name", "bus_id", "bus_name", "building_count" (MWh/yr served),
     "old_fraction", "new_fraction"}``.
     """
-    from esfex.visualization.workflows.grid_mapping_quality import delivery_buses
+    from esfex.visualization.workflows.grid_mapping_quality import (
+        _delivery_sets,
+        substation_delivery_buses,
+    )
 
     cells = getattr(result, "cell_annual_mwh", None) if result is not None else None
     if not cells:
@@ -327,11 +331,12 @@ def spatial_assignments(state, nodes, result):
 
     out: list[dict] = []
     n_multi = n_single = 0
+    sets = _delivery_sets(state)
     for ni, nd in enumerate(nodes):
         cand = distribution_buses(state, nd.index)
         if not cand:
             continue
-        bs = delivery_buses(state, cand)
+        bs = substation_delivery_buses(state, cand, sets)
         keep = {b.bus_id for b in bs}
         for b in state.buses.values():
             if b.parent_node == nd.index and b.bus_id not in keep:
