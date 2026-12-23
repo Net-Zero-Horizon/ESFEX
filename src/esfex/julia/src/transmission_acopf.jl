@@ -127,14 +127,15 @@ struct ACOPFNetwork
     max_angle_diff_rad::Float64
     # Y-bus matrix (for NLP bus-injection form and SDP)
     ybus::Matrix{ComplexF64}
-    # Thermal limit [branch, step] in p.u., scheduled outages included: `Inf`
-    # without a limit, 0 while the branch is out of service (open: it
-    # carries nothing and ties no voltages, as in the DC flow)
+    # Thermal limit [branch, step] in p.u., scheduled outages included: 0
+    # while the branch is out of service (open: it carries nothing and ties no
+    # voltages, as in the DC flow)
     limit_pu::Matrix{Float64}
     # Position of each branch in the DC formulation's list (`TransmissionDC`:
-    # lines, then transformers, without self-loops), whose length is `n_listed`
+    # lines, then transformers, without self-loops), and the buses of each
+    # entry of that list, lower first
     listed::Vector{Int}
-    n_listed::Int
+    ends::Vector{Tuple{Int, Int}}
     dc_lines::Vector{ACOPFDCLine}
 end
 
@@ -143,13 +144,16 @@ in_service(net::ACOPFNetwork, l::Int, t::Int) = net.limit_pu[l, t] > 0
 """
     ACOPFNetwork(network::NetworkConfig, input::PowerSystemInput)
 
-Build ACOPF network data from the system configuration.
+Build ACOPF network data from the system configuration. A line or transformer
+below `BRANCH_MIN_MW` is not in it, as it carries nothing in the DC flow: a
+line without a capacity, or a candidate the master has not built, would
+otherwise tie its two ends with no limit.
 """
 function ACOPFNetwork(network::NetworkConfig, input::PowerSystemInput)
     n_bus = network.num_buses
     branches = ACOPFBranch[]
     listed = Int[]
-    n_listed = 0
+    ends = Tuple{Int, Int}[]
     dc_lines = ACOPFDCLine[]
 
     # Minimum reactance to prevent extreme admittances from very short
@@ -163,11 +167,12 @@ function ACOPFNetwork(network::NetworkConfig, input::PowerSystemInput)
     for line in line_data
         i, j = line.from_node, line.to_node
         i == j && continue  # skip self-loops
-        n_listed += 1
+        push!(ends, minmax(i, j))
+        line.capacity_mw >= BRANCH_MIN_MW || continue
         if is_dc_line(line)
             push!(dc_lines, ACOPFDCLine(i, j, line.resistance_pu / network.s_base,
                 [line.capacity_mw * max(branch_outage_factor(input, line.line_id, t), 0.0)
-                 for t in 1:size(input.demand, 1)], n_listed))
+                 for t in 1:size(input.demand, 1)], length(ends)))
             continue
         end
 
@@ -199,12 +204,14 @@ function ACOPFNetwork(network::NetworkConfig, input::PowerSystemInput)
             1.0,                         # tap
             line.line_id
         ))
-        push!(listed, n_listed)
+        push!(listed, length(ends))
     end
 
     # Process transformers
     for trafo in network.transformers
         i, j = trafo.from_node, trafo.to_node
+        i == j || push!(ends, minmax(i, j))
+        trafo.rated_power_mva >= BRANCH_MIN_MW || continue
         r = trafo.resistance_pu
         x = trafo.reactance_pu
         t = trafo.tap_ratio
@@ -240,8 +247,7 @@ function ACOPFNetwork(network::NetworkConfig, input::PowerSystemInput)
             t,                           # tap
             trafo.name
         ))
-        i == j || (n_listed += 1)
-        push!(listed, i == j ? 0 : n_listed)
+        push!(listed, i == j ? 0 : length(ends))
     end
 
     # Build bus → branch index
@@ -252,23 +258,22 @@ function ACOPFNetwork(network::NetworkConfig, input::PowerSystemInput)
     end
 
     # Build Y-bus from existing function (for NLP and SDP)
-    ybus = build_ybus(line_data, network.transformers, n_bus)
+    ybus = build_ybus(filter(l -> l.capacity_mw >= BRANCH_MIN_MW, line_data),
+                      filter(tr -> tr.rated_power_mva >= BRANCH_MIN_MW, network.transformers),
+                      n_bus)
 
     # Read ACOPF parameters from input
     base_mva = input.acopf_base_mva
     v_min = input.acopf_v_min
     v_max = input.acopf_v_max
 
-    limit_pu = [begin
-                    om = branch_outage_factor(input, br.id, t)
-                    om <= 0 ? 0.0 :
-                        br.capacity_mva <= 0 ? Inf : br.capacity_mva * om / base_mva
-                end for br in branches, t in 1:size(input.demand, 1)]
+    limit_pu = [br.capacity_mva * max(branch_outage_factor(input, br.id, t), 0.0) / base_mva
+                for br in branches, t in 1:size(input.demand, 1)]
 
     return ACOPFNetwork(
         n_bus, branches, bus_branches,
         network.slack_bus, base_mva, v_min, v_max,
-        network.max_angle_diff_rad, ybus, limit_pu, listed, n_listed, dc_lines
+        network.max_angle_diff_rad, ybus, limit_pu, listed, ends, dc_lines
     )
 end
 
@@ -1631,9 +1636,8 @@ it, it gives the power that leaves each bus.
 function extract_acopf_flows(av::ACOPFVariables)
     net = av.net
     hours = size(net.limit_pu, 2)
-    lines = fill((0, 0), net.n_listed)
-    flow = [zeros(hours) for _ in 1:net.n_listed]
-    loss = [zeros(hours) for _ in 1:net.n_listed]
+    flow = [zeros(hours) for _ in net.ends]
+    loss = [zeros(hours) for _ in net.ends]
     # Voltage products V_i V_j* at the solution, whatever the variables are
     V = av.vm !== nothing ? value.(av.vm) .* cis.(value.(av.va)) :
         av.vr !== nothing ? complex.(value.(av.vr), value.(av.vi_rect)) : nothing
@@ -1643,7 +1647,6 @@ function extract_acopf_flows(av::ACOPFVariables)
         ℓ = net.listed[l]
         ℓ == 0 && continue                       # both ends at the same bus
         i, j = br.from_bus, br.to_bus
-        lines[ℓ] = minmax(i, j)
         for t in 1:hours
             in_service(net, l, t) || continue
             w_ij = V === nothing ? complex(wr[l, t], wi[l, t]) : V[i, t] * conj(V[j, t])
@@ -1653,11 +1656,10 @@ function extract_acopf_flows(av::ACOPFVariables)
         end
     end
     for (k, d) in enumerate(net.dc_lines)
-        lines[d.listed] = minmax(d.from_bus, d.to_bus)
         flow[d.listed] = (d.from_bus < d.to_bus ? 1 : -1) .* value.(av.dc_flow[k, :])
         loss[d.listed] = value.(av.dc_loss[k, :])
     end
-    return lines, flow, loss
+    return net.ends, flow, loss
 end
 
 """
