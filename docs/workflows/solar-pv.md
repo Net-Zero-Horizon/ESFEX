@@ -22,7 +22,7 @@ All spatial and PV computations use the `solarex` library, which can also be use
 
 ### Domain Definition
 
-Define the study area with the shared domain selector: **Draw domain** on the map, or **Use imported area as domain** with an imported GeoAsset (see [Study area selector](index.md#study-area-selector)). Weather and geospatial data are downloaded for the domain's bounding box; the analysis grid is then clipped to the polygon, so only cells inside it are evaluated.
+Define the study area with the shared domain selector: **Draw domain** on the map, or **Use imported area as domain** with an imported GeoAsset (see [Study area selector](index.md#study-area-selector)). Weather and geospatial data are downloaded and evaluated for the cells of the analysis grid whose centre is inside the polygon.
 
 **Tips:**
 
@@ -64,10 +64,10 @@ A module must be selected before proceeding.
 
 | Parameter | Default | Description |
 |-----------|---------|-------------|
-| Analysis Year | 2022 | Reference year for weather data retrieval (1979-2023 for ERA5). |
+| Analysis Year | 2022 | Calendar year of the weather data (1979-2023). |
 | Grid Resolution | 0.25 degrees | Spatial resolution of the analysis grid. Finer resolution increases accuracy but also computation time and data volume. |
 | Installation Type | Ground-mount | Ground-mount or Floating. Affects the capacity density assumption. |
-| Data Source | Open-Meteo (ERA5) | Weather data source. Open-Meteo provides fast access to ERA5 reanalysis data. NASA POWER uses MERRA-2 reanalysis. ERA5 via atlite is the slowest option (requires a CDS API key) but gives the most control. |
+| Data Source | Open-Meteo, best match | Weather source: Open-Meteo's best match, ERA5 from Open-Meteo, NASA POWER (MERRA-2) or ERA5 from Copernicus, which needs an account and may take hours (see [Weather sources](../user-guide/availability-profiles.md#weather-sources)). |
 | Parallel Workers | Auto | Number of parallel threads for computation. 0 means automatic (uses all available cores). |
 
 **Zone criteria:**
@@ -147,7 +147,7 @@ Run the solar PV resource assessment pipeline. Before execution, an input summar
 
 **Execution pipeline:**
 
-1. **Data fetch** -- Downloads weather data (GHI, DNI, DHI, ambient temperature, wind speed) from the selected data source for the analysis year. For ERA5 via atlite, a valid CDS API key (~/.cdsapirc) is required. Downloads digital elevation model (DEM) and land use / land cover (LULC) classification.
+1. **Data fetch** -- Downloads the hourly global horizontal radiation and air temperature of each grid cell from the selected data source for the analysis year. ERA5 from Copernicus needs a CDS API key (`~/.cdsapirc`). Downloads the elevation and the land cover of the cells.
 2. **PV simulation** -- Takes the horizontal radiation of each grid cell to the plane of the panel (tilt, azimuth and tracking of Step 1, see [SPV-2](#ghi-to-poa-irradiance)) and runs a PV performance model with the selected module parameters (efficiency, temperature coefficient, NOCT). Computes hourly power output, annual energy yield, and capacity factor.
 3. **MCDA scoring** -- Evaluates each criterion for every grid cell, normalizes scores to [0, 1], and computes the weighted composite suitability score. When using entropy or PCA weighting, the weights are computed in this step.
 4. **Zone identification** -- Filters cells by the minimum capacity factor threshold and applies spatial clustering to identify contiguous feasible areas.
@@ -162,7 +162,7 @@ The analysis produces a `SolarPVAnalysisSummary` containing: total grid cells, f
 
 **Tips:**
 
-- Open-Meteo and NASA POWER are the fastest data sources (seconds to minutes). ERA5 via atlite may take hours for large domains.
+- Open-Meteo (best match and ERA5) and NASA POWER answer in seconds to minutes. ERA5 from Copernicus may take hours.
 - Downloaded data is cached for reuse. Re-running the analysis with the same domain and year is faster.
 - The "Next" button is only enabled after the analysis completes successfully.
 
@@ -586,14 +586,11 @@ from solarex import (
     compute_clearness_index,
     compute_peak_sun_hours,
     compute_performance_ratio,
+    compute_solar_hourly_cf,
     load_module_database,
 )
 from solarex.config import SolarConfig
-
-from esfex.plugins.availability_generator.solar_panel import (
-    default_tilt,
-    solar_hourly_cf,
-)
+from solarex.core.panel import default_tilt
 
 # 1. Load module database and select a module
 modules = load_module_database()
@@ -602,7 +599,7 @@ print(f"Selected: {module.manufacturer} {module.name}, {module.stc_power_w:.0f} 
 
 # 2. Compute hourly capacity factors for a location
 #    (panel towards the equator; tilt=, azimuth= and tracking= change it)
-cf_hourly = solar_hourly_cf(
+cf_hourly = compute_solar_hourly_cf(
     lat=21.5, lon=-82.3, year=2022, data_source="open_meteo",
     efficiency=module.efficiency,
     gamma_pmax=module.gamma_pmax,

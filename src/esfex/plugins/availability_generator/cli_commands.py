@@ -29,7 +29,9 @@ def generate(
     ),
     data_source: str = typer.Option(
         "open_meteo", "--source", "-s",
-        help="Data source: open_meteo, nasa_power, era5_atlite.",
+        help="Weather source: open_meteo (best match: ERA5 up to 2016, ECMWF "
+        "IFS from 2017), era5 (ERA5 from Open-Meteo), nasa_power (MERRA-2), "
+        "era5_atlite (ERA5 from Copernicus, needs an account).",
     ),
     years_str: Optional[str] = typer.Option(
         None, "--years", "-y",
@@ -74,15 +76,18 @@ def generate(
         None, "--annual-cf",
         help="Observed annual capacity factor of wind generators, KEY=VALUE "
         "comma-separated (e.g. farm_a=0.30,farm_b=0.28): the hourly wind speed "
-        "is multiplied by the one factor that gives it over the years. Needs "
-        "--source open_meteo or nasa_power.",
+        "is multiplied by the one factor that gives it over the years.",
     ),
 ) -> None:
     """Generate hourly availability CSV profiles for renewable generators."""
+    from solarex.core.panel import TRACKING, uses_azimuth, uses_tilt
+
     from esfex.config.loader import load_config
 
-    from .solar_panel import TRACKING, uses_azimuth, uses_tilt
+    from .sources import SOURCES
 
+    if data_source not in SOURCES:
+        raise typer.BadParameter(f"--source is one of: {', '.join(SOURCES)}")
     if tracking not in TRACKING:
         raise typer.BadParameter(f"--tracking is one of: {', '.join(TRACKING)}")
     if tilt is not None and not uses_tilt(tracking):

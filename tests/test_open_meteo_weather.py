@@ -115,17 +115,34 @@ def test_daily_quota_raises_without_retry(tmp_path, monkeypatch):
     assert len(calls) == 1
 
 
-def test_capacity_factors_match_the_per_location_download(monkeypatch):
+def test_era5_is_asked_for_and_kept_apart(tmp_path, monkeypatch):
+    import requests
+
+    asked = []
+    monkeypatch.setattr(requests, "get", lambda *a, **k: asked.append(k["params"].get(
+        "models")) or _Resp(200, _hourly_payload(seed=len(asked))))
+    lim = om.MinuteRateLimiter()
+    got = {s: om.fetch_cell_weather(22.1, -80.3, 2023, lim, tmp_path, source=s)
+           for s in ("open_meteo", "era5")}
+    assert asked == [None, "era5"]
+    for source, data in got.items():        # each from its own file
+        again = om.fetch_cell_weather(22.1, -80.3, 2023, lim, tmp_path, source=source)
+        np.testing.assert_array_equal(again["wind_speed_100m"], data["wind_speed_100m"])
+    assert len(asked) == 2
+    assert (got["era5"]["wind_speed_100m"] != got["open_meteo"]["wind_speed_100m"]).any()
+
+
+@pytest.mark.parametrize("source", ["open_meteo", "era5"])
+def test_capacity_factors_match_the_per_location_download(monkeypatch, source):
     """Same data in → same CF out as one download per location."""
     import requests
+    from solarex import compute_solar_hourly_cf
     from windrex import compute_wind_hourly_cf
-
-    from esfex.plugins.availability_generator.solar_panel import solar_hourly_cf
 
     payload = _hourly_payload(seed=3)
     monkeypatch.setattr(requests, "get", lambda *a, **k: _Resp(200, payload))
-    ref_solar = solar_hourly_cf(22.0, -80.0, 2023, "open_meteo")
-    ref_wind = compute_wind_hourly_cf(22.0, -80.0, 2023, "open_meteo",
+    ref_solar = compute_solar_hourly_cf(22.0, -80.0, 2023, source)
+    ref_wind = compute_wind_hourly_cf(22.0, -80.0, 2023, source,
                                       rated_power_mw=50.0)
 
     weather = {k: np.asarray(payload["hourly"][k], dtype=np.float32)
@@ -138,15 +155,16 @@ def _gen(lat, lon, rated=10.0):
     return types.SimpleNamespace(latitude=lat, longitude=lon, rated_power=rated)
 
 
-def test_prefetch_one_request_per_cell(tmp_path, monkeypatch):
+@pytest.mark.parametrize("source", ["open_meteo", "era5"])
+def test_prefetch_one_request_per_cell(tmp_path, monkeypatch, source):
     monkeypatch.setenv("ESFEX_WEATHER_CACHE", str(tmp_path))
     payload = _hourly_payload()
     weather = {k: np.asarray(payload["hourly"][k], dtype=np.float32)
                for k in om.VARIABLES}
     cells = []
 
-    def fake_fetch(lat, lon, year, limiter, cache_dir, stop):
-        cells.append((lat, lon))
+    def fake_fetch(lat, lon, year, limiter, cache_dir, stop, source):
+        cells.append((lat, lon, source))
         return weather
 
     monkeypatch.setattr(om, "fetch_cell_weather", fake_fetch)
@@ -156,10 +174,10 @@ def test_prefetch_one_request_per_cell(tmp_path, monkeypatch):
         ("g3", _gen(22.03, -79.98, 3), "wind", "wind"),    # same cell again
         ("g4", _gen(21.50, -78.00, 5), "wind", "wind"),    # another cell
     ]
-    cache = gbh._prefetch_weather_cfs(classified, 2023, "open_meteo", None)
-    assert sorted(cells) == sorted({(22.0, -80.0), (21.5, -78.0)})
+    cache = gbh._prefetch_weather_cfs(classified, 2023, source, None)
+    assert sorted(cells) == [(21.5, -78.0, source), (22.0, -80.0, source)]
     for _gid, gen, _f, kind in classified:
-        assert gbh._weather_cache_key(kind, gen, 2023, "open_meteo") in cache
+        assert gbh._weather_cache_key(kind, gen, 2023, source) in cache
 
 
 def test_prefetch_stops_after_quota_exhausted(tmp_path, monkeypatch):
@@ -167,7 +185,7 @@ def test_prefetch_stops_after_quota_exhausted(tmp_path, monkeypatch):
     monkeypatch.setenv("ESFEX_AVAILABILITY_WORKERS", "1")   # deterministic order
     calls = []
 
-    def fake_fetch(lat, lon, year, limiter, cache_dir, stop):
+    def fake_fetch(lat, lon, year, limiter, cache_dir, stop, source):
         if stop.is_set():
             return None
         calls.append((lat, lon))

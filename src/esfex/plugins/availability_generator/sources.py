@@ -1,31 +1,35 @@
-"""The weather sources of the wind and solar availability profiles.
-
-ESFEX names them ``open_meteo``, ``nasa_power`` and ``era5_atlite``, as
-solarex does; windrex calls ERA5 through atlite ``era5``. Both packages
-take a name they do not know for Open-Meteo, without a word, so a name is
-checked and translated before it reaches them.
-"""
+"""The weather sources of the wind and solar profiles (windrex's and solarex's)
+and the download that all the places of a profile share."""
 
 from __future__ import annotations
 
-SOURCES = ("open_meteo", "nasa_power", "era5_atlite")
+from typing import Iterable
 
-# ESFEX's name -> windrex's, where they differ
-_WINDREX = {"era5_atlite": "era5"}
+from windrex.data.sources import SOURCES, check_source
 
-
-def check_source(name: str) -> str:
-    """*name* if it is a weather source, else a ValueError."""
-    if name not in SOURCES:
-        raise ValueError(f"Unknown weather source {name!r}: use one of {', '.join(SOURCES)}.")
-    return name
+__all__ = ["SOURCES", "check_source", "download_shared", "source_label"]
 
 
-def windrex_source(name: str) -> str:
-    """The name windrex knows the source *name* by."""
-    return _WINDREX.get(check_source(name), name)
+def source_label(name: str) -> str:
+    """Translated name of the source *name*."""
+    from esfex.visualization.i18n import tr
+
+    return tr(f"weather_sources.{name}")
 
 
-def solarex_source(name: str) -> str:
-    """The name solarex knows the source *name* by (ESFEX's own)."""
-    return check_source(name)
+def download_shared(
+    source: str, year: int,
+    solar: Iterable[tuple[float, float]] = (), wind: Iterable[tuple[float, float]] = (),
+) -> None:
+    """Bring at once what the ``(lat, lon)`` places share in *source*. Copernicus
+    takes minutes to hours to answer, so it gets one request for the box of all
+    the solar places and one for the wind ones; the other sources answer place
+    by place, and nothing is done."""
+    if source != "era5_atlite":
+        return
+    if solar := list(solar):
+        from solarex.data.era5 import download_era5
+        download_era5(solar, year)
+    if wind := list(wind):
+        from windrex.data.era5 import download_era5
+        download_era5(wind, year)

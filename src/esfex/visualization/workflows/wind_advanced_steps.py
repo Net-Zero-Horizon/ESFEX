@@ -968,10 +968,11 @@ class _WindProfileWorker(QThread):
         from pathlib import Path
 
         try:
-            from windrex import compute_wind_hourly_cf
-            from windrex.core.capacity_factor import _wind_speed_to_hourly_cf
-
-            from esfex.plugins.availability_generator.sources import windrex_source
+            from windrex import WindConfig, compute_wind_hourly_cf
+            from windrex.core.capacity_factor import (
+                _resolve_power_curve,
+                _wind_speed_to_hourly_cf,
+            )
         except ImportError:
             self.error.emit(tr("wizard_wind.avail_import_error"))
             return
@@ -980,13 +981,11 @@ class _WindProfileWorker(QThread):
             output_dir = Path(self._output_dir)
             output_dir.mkdir(parents=True, exist_ok=True)
 
-            cfg = self._wind_config
-            pc_ws = cfg.wind_speeds if cfg else []
-            pc_mw = cfg.power_curve if cfg else []
-            rated_mw = cfg.turbine_capacity_mw if cfg else 3.0
-            hub_height = cfg.hub_height if cfg else 80
-            data_source = cfg.data_source if cfg else "open_meteo"
-            turbine_key = cfg.turbine if cfg else None
+            cfg = self._wind_config or WindConfig()
+            turbine = cfg.turbine
+            speeds, power, rated_mw = _resolve_power_curve(
+                turbine.wind_speeds, turbine.power_curve,
+                turbine.rated_power_mw, turbine.key)
 
             results = {}
             total = sum(len(insts) for insts in self._gen_groups.values())
@@ -1020,37 +1019,21 @@ class _WindProfileWorker(QThread):
                             lat, lon, self._hourly_data,
                         )
                         if cell is not None and dist < _MAX_DISTANCE_DEG:
-                            ws = self._hourly_data[cell].wind_speed
-                            if pc_ws and pc_mw:
-                                cf = _wind_speed_to_hourly_cf(
-                                    ws, pc_ws, pc_mw, rated_mw,
-                                )
-                            else:
-                                cf = _wind_speed_to_hourly_cf(
-                                    ws,
-                                    list(range(26)),
-                                    [0, 0, 0, 0.03, 0.16, 0.36, 0.67,
-                                     1.08, 1.58, 2.12, 2.58, 2.85, 2.98,
-                                     3.0, 3.0, 3.0, 3.0, 3.0, 3.0, 3.0,
-                                     3.0, 3.0, 3.0, 3.0, 3.0, 0],
-                                    3.0,
-                                )
+                            cf = _wind_speed_to_hourly_cf(
+                                self._hourly_data[cell].wind_speed,
+                                speeds, power, rated_mw)
 
                     if cf is None:
                         cf = compute_wind_hourly_cf(
-                            lat, lon, self._year, windrex_source(data_source),
-                            wind_speeds=pc_ws or None,
-                            power_curve=pc_mw or None,
-                            rated_power_mw=rated_mw,
-                            hub_height=hub_height,
-                            turbine_key=turbine_key,
-                        )
+                            lat, lon, self._year, cfg.data_source,
+                            wind_speeds=speeds, power_curve=power,
+                            rated_power_mw=rated_mw, hub_height=cfg.hub_height_m)
 
                     cf = year_series_8760(cf, self._year)
                     if self._clock is not None:
                         from esfex.utils.model_clock import weather_to_model_clock
                         cf = weather_to_model_clock(
-                            cf, data_source, lon, self._clock, self._year)
+                            cf, cfg.data_source, lon, self._clock, self._year)
 
                     profile_array[:, node] = cf
                     mean_cf = float(np.mean(cf))
