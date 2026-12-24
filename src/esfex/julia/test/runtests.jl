@@ -3555,7 +3555,7 @@ import Clarabel
                   [sum(full.slopes[1] .* full.segment_widths[1])]
         end
 
-        @testset "loss repair: a direction held at zero flow is released (L44, opt-in)" begin
+        @testset "loss repair: a line held without flow is turned round" begin
             # Three buses in a triangle of 50 MW lines, linear losses (5 %),
             # 500 MW of PV for 50 MW of load, curtailment priced. The PWL
             # solve loses the surplus on the lines; the repair held each line
@@ -3564,9 +3564,9 @@ import Clarabel
             # model with exact losses runs all three the other way: the
             # repair ended at 84,000 $ against 83,930 $ (P28: the same path
             # dependence put 4.4 % between two Gurobi methods on Cuba's
-            # master). The direction check releases them, all at once:
-            # released one line at a time, they ended where they started.
-            function triangle(; segments = -1)
+            # master; a dispatch window of Japan left 771 MWh unserved at a
+            # node whose slack lines were all held outwards).
+            function triangle(; segments = -1, mode = "economic_dispatch")
                 N, H = 3, 1
                 pvg = mkgen("PV", "Renewable", "Solar", [300.0, 100.0, 100.0], zeros(N),
                             ones(H, N); nb = N, H = H)
@@ -3591,21 +3591,13 @@ import Clarabel
                     name = "triangle", year = 2025, network = net, generators = [pvg, gas],
                     batteries = BatteryConfig[], demand = [50.0 0.0 0.0],
                     temporal = TemporalConfig(H, 1, H, 0, H, H, 1, 1, 1),
-                    mode = "economic_dispatch", solver_name = "highs", verbose = false,
+                    mode = mode, solver_name = "highs", verbose = false,
                     pwl_loss_segments = segments, curtailment_cost = 20.0)
                 return create_power_system(input)
             end
-            # Off by default (it multiplies a large master's solve time):
-            # the held directions stay, at their 84,000 $
-            model, _ = triangle()
-            optimize!(model)
-            @test termination_status(model) == ESFEX.MOI.OPTIMAL
-            held = objective_value(model)
-            @test held > 83950.0
-            @test loss_repair_bounds(model)["released"] == 0
-            ESFEX.LOSS_REPAIR_DIRECTION_CHECK[] = true
-            try
-                model, vars = triangle()
+            # A MIP (unit commitment) has no duals: it is repaired the same way
+            for mode in ("economic_dispatch", "unit_commitment")
+                model, vars = triangle(; mode)
                 optimize!(model)
                 @test termination_status(model) == ESFEX.MOI.OPTIMAL
                 obj = objective_value(model)
@@ -3614,11 +3606,10 @@ import Clarabel
                 # Lines lose exactly the loss of their net flow
                 for b in reg.blocks
                     @test value(b.ploss) ≈ 0.05 * abs(value(b.pf)) atol = 1e-6
-                    @test b.releases <= ESFEX.LOSS_REPAIR_MAX_RELEASES
                 end
                 # The exact-loss optimum: with one loss segment, each pattern of
                 # held directions is an LP with exact losses; the best of the 8
-                em, _ = triangle()
+                em, _ = triangle(; mode)
                 ereg = em.ext[:pwl_loss_repair]
                 exact = Inf
                 for mask in 0:7
@@ -3631,7 +3622,8 @@ import Clarabel
                         (exact = min(exact, objective_value(em)))
                 end
                 @test obj ≈ exact rtol = 1e-7
-                @test exact < 83950.0      # the held directions cost 84,000 $
+                mode == "economic_dispatch" &&
+                    @test exact < 83950.0      # the held directions cost 84,000 $
 
                 # The bounds of the solve: the PWL solve (over-loss allowed, a
                 # relaxation) below, the repaired one above
@@ -3639,24 +3631,18 @@ import Clarabel
                 @test bounds["objective"] ≈ obj
                 @test bounds["lower_bound"] < bounds["objective"]
                 @test bounds["gap"] ≈ (obj - bounds["lower_bound"]) / obj
-                @test bounds["released"] >= 1
-                @test bounds["rounds"] >= 2
+                @test bounds["turned"] >= 1
+                @test 2 <= bounds["rounds"] < ESFEX.LOSS_REPAIR_MAX_ROUNDS
                 @test bounds["linearised"] == count(b -> b.dir != 0, reg.blocks)
-                # Re-solving starts again from the PWL model (the same lower bound).
-                # From the basis the last round left, the solver can take another
-                # path (L44: the repair depends on it; a cleared HiGHS basis gives
-                # the first solve's end again): a settled round between the best
-                # one and the held directions, never above them.
+                # Re-solving starts again from the PWL model: the same bounds
                 optimize!(model)
-                @test obj * (1 - 1e-7) <= objective_value(model) <= held * (1 + 1e-7)
+                @test objective_value(model) ≈ obj rtol = 1e-7
                 @test loss_repair_bounds(model)["lower_bound"] ≈ bounds["lower_bound"]
-                # No loss model: nothing to repair, no bounds
-                model, _ = triangle(segments = 0)
-                optimize!(model)
-                @test loss_repair_bounds(model) === nothing
-            finally
-                ESFEX.LOSS_REPAIR_DIRECTION_CHECK[] = false
             end
+            # No loss model: nothing to repair, no bounds
+            model, _ = triangle(segments = 0)
+            optimize!(model)
+            @test loss_repair_bounds(model) === nothing
         end
 
         @testset "loss repair: a stalled re-solve is retried or undone (round 37)" begin
