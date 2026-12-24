@@ -443,7 +443,8 @@ def _prefetch_open_meteo(
             return {}
         out = {}
         for key in cells[cell]:
-            cf = om.solar_cf(weather) if key[0] == "solar" else om.wind_cf(weather)
+            cf = (om.solar_cf(weather, *cell, weather_year) if key[0] == "solar"
+                  else om.wind_cf(weather))
             if np.any(cf):
                 out[key] = cf
         return out
@@ -563,17 +564,18 @@ def _fetch_one_weather_cf(
     attempt fails the exception propagates so the caller skips that generator.
     Runs on a worker thread; must not touch Qt or shared mutable state.
     """
-    from esfex.plugins.availability_generator.sources import solarex_source, windrex_source
+    from esfex.plugins.availability_generator.sources import windrex_source
 
     if kind == "solar":
         try:
-            from solarex import compute_solar_hourly_cf
+            import solarex  # noqa: F401
         except ImportError:
             logger.debug("solarex unavailable — using flat default")
             return None
-        query = lambda: np.asarray(compute_solar_hourly_cf(  # noqa: E731
-            gen.latitude, gen.longitude, weather_year, solarex_source(weather_source),
-        ))
+        from esfex.plugins.availability_generator import solar_panel
+
+        query = lambda: solar_panel.solar_hourly_cf(  # noqa: E731
+            gen.latitude, gen.longitude, weather_year, weather_source)
     elif kind == "wind":
         try:
             from windrex import compute_wind_hourly_cf
@@ -636,10 +638,11 @@ def _compute_cf(
     if kind == "solar":
         if use_weather_data:
             try:
-                from solarex import compute_solar_hourly_cf
-                return np.asarray(compute_solar_hourly_cf(
-                    gen.latitude, gen.longitude, weather_year, weather_source,
-                ))
+                from esfex.plugins.availability_generator.solar_panel import (
+                    solar_hourly_cf,
+                )
+                return solar_hourly_cf(
+                    gen.latitude, gen.longitude, weather_year, weather_source)
             except ImportError:
                 logger.debug("solarex unavailable — using flat default")
         from esfex.plugins.availability_generator.synthetic_cf import (

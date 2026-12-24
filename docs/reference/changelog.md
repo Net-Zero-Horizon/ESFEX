@@ -62,6 +62,16 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
 
 ### Changed
 
+- **Solar profiles are those of a tilted panel.** With Open-Meteo and NASA
+  POWER the tilt, the azimuth and the tracking of the panel had no effect:
+  the capacity factor was the one of a horizontal panel. The radiation is now
+  taken to the plane of the panel, which by default faces the equator with
+  the tilt of atlite's `latitude_optimal` rule (0.87 · |latitude| up to 25°,
+  0.76 · |latitude| + 0.31° up to 50°, 40° above). At 34.7° N, 137.7° E, 2023, the
+  annual capacity factor goes from 0.173 to 0.194. The Grid Builder, the
+  `availability_generator` plugin and the Solar PV workflow use the same
+  panel. The angles a tracking mode does not use are disabled in the dialogs
+  and refused by the command. Profiles already in a project do not change.
 - **MGA's Hop-Skip-Jump objective is DeCarolis's: it minimises the builds
   the earlier plans used.** Each alternative maximised Σ (1 − 2f) x / x_max,
   with f the share of earlier plans that built more than
@@ -231,6 +241,14 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
 
 ### Fixed
 
+- **Solar profiles from Open-Meteo no longer come one hour late.** It gives a
+  radiation mean at the end of its hour (13:00 to 14:00 is labelled 14:00),
+  and the profile took the label as the start. At 137.7° E the centre of the
+  day's production was at 12.8 h with solar noon at 11.8 h. NASA POWER labels
+  the start of the hour and was right.
+- **The Studio's Solar PV and wind resource analyses start again.** Both
+  stopped with an error (`unexpected keyword argument 'polygon'`) when the
+  analysis was run. They now score the points inside the drawn domain.
 - **The Studio keeps the investment parameters of the fuel infrastructure.**
   Saving a project wrote each fuel storage facility and route with the
   fields of its form only: `investment_cost`, `expansion_limit`, `lifetime`,

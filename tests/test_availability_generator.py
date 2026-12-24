@@ -97,7 +97,7 @@ class TestGenerator:
         assert tasks_with_map[0][4] == "Wind"
 
     @patch(
-        "esfex.plugins.availability_generator.generator.compute_solar_hourly_cf"
+        "esfex.plugins.availability_generator.generator.solar_hourly_cf"
     )
     def test_single_node_csv_shape(self, mock_solar):
         """Single node, single year should produce (8760, 1) CSV."""
@@ -121,7 +121,7 @@ class TestGenerator:
             assert data.shape == (8760,)  # 1 column collapses to 1D
 
     @patch(
-        "esfex.plugins.availability_generator.generator.compute_solar_hourly_cf"
+        "esfex.plugins.availability_generator.generator.solar_hourly_cf"
     )
     def test_multi_node_csv_shape(self, mock_solar):
         """3 nodes should produce (8760, 3) CSV."""
@@ -144,7 +144,7 @@ class TestGenerator:
             assert data.shape == (8760, 3)
 
     @patch(
-        "esfex.plugins.availability_generator.generator.compute_solar_hourly_cf"
+        "esfex.plugins.availability_generator.generator.solar_hourly_cf"
     )
     def test_multi_year_csv_shape(self, mock_solar):
         """3 years should produce (26280, 1) CSV."""

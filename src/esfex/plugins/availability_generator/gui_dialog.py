@@ -150,7 +150,7 @@ class _AvailabilityDialogImpl:
         sf.addRow(tr("availability_generator.efficiency"), self._efficiency)
 
         self._tilt_combo = QComboBox()
-        # Read by index: 0 = latitude-optimal, 1 = custom tilt.
+        # Read by index: 0 = latitude-optimal, 1 = custom tilt and azimuth.
         self._tilt_combo.addItem(tr("availability_generator.tilt_optimal"))
         self._tilt_combo.addItem(tr("availability_generator.tilt_custom"))
         sf.addRow(tr("availability_generator.tilt"), self._tilt_combo)
@@ -158,11 +158,7 @@ class _AvailabilityDialogImpl:
         self._tilt_value = QDoubleSpinBox()
         self._tilt_value.setRange(0, 90)
         self._tilt_value.setValue(20)
-        self._tilt_value.setEnabled(False)
         sf.addRow("", self._tilt_value)
-        self._tilt_combo.currentIndexChanged.connect(
-            lambda i: self._tilt_value.setEnabled(i == 1)
-        )
 
         self._azimuth = QDoubleSpinBox()
         self._azimuth.setRange(0, 360)
@@ -178,6 +174,9 @@ class _AvailabilityDialogImpl:
         ):
             self._tracking.addItem(tr(key), value)
         sf.addRow(tr("availability_generator.tracking"), self._tracking)
+        self._tilt_combo.currentIndexChanged.connect(self._on_orientation_changed)
+        self._tracking.currentIndexChanged.connect(self._on_orientation_changed)
+        self._on_orientation_changed()
         layout.addWidget(self._solar_group)
 
         # ── Wind parameters ──
@@ -340,6 +339,19 @@ class _AvailabilityDialogImpl:
         """Update Solar/Wind parameter visibility when user changes a combo."""
         self._update_param_visibility()
 
+    def _on_orientation_changed(self, _index: int = 0):
+        """Tilt and azimuth can be edited with a custom orientation, where the
+        tracking mode uses them."""
+        from esfex.plugins.availability_generator.solar_panel import (
+            uses_azimuth,
+            uses_tilt,
+        )
+
+        custom = self._tilt_combo.currentIndex() == 1
+        tracking = self._tracking.currentData()
+        self._tilt_value.setEnabled(custom and uses_tilt(tracking))
+        self._azimuth.setEnabled(custom and uses_azimuth(tracking))
+
     def _update_param_visibility(self):
         """Show Solar/Wind param groups only if at least one gen uses them."""
         has_solar = False
@@ -433,16 +445,15 @@ class _AvailabilityDialogImpl:
 
         years = list(range(self._year_from.value(), self._year_to.value() + 1))
 
-        tilt = None
-        if self._tilt_combo.currentIndex() == 1:
-            tilt = self._tilt_value.value()
+        # None: the default orientation of the site
+        custom = self._tilt_combo.currentIndex() == 1
 
         solar_params = {
             "efficiency": self._efficiency.value(),
             "gamma_pmax": -0.40,
             "t_noct": 45.0,
-            "tilt": tilt,
-            "azimuth": self._azimuth.value(),
+            "tilt": self._tilt_value.value() if custom else None,
+            "azimuth": self._azimuth.value() if custom else None,
             "tracking": self._tracking.currentData(),
         }
 

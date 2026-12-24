@@ -174,7 +174,7 @@ def _avail_config(model_clock=None):
     return cfg
 
 
-@patch("esfex.plugins.availability_generator.generator.compute_solar_hourly_cf")
+@patch("esfex.plugins.availability_generator.generator.solar_hourly_cf")
 def test_generator_saves_series_on_the_model_clock(mock_solar, tmp_path):
     from esfex.plugins.availability_generator.generator import (
         config_model_clock,

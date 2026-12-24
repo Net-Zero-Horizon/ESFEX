@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from esfex.plugins.availability_generator.solar_panel import uses_azimuth, uses_tilt
 from esfex.visualization.i18n import tr
 # From solarex's submodules: the released solarex (0.1.1) does not export
 # these names from its package root.
@@ -42,6 +43,9 @@ from solarex.config import (
 )
 from solarex.config import SolarConfig as SolarPVConfig
 from solarex.data.module_db import load_module_database
+
+#: Order of the tracking control's items
+_TRACKING_BY_INDEX = ("none", "horizontal", "vertical", "dual")
 
 
 class _ModuleLoaderThread(QThread):
@@ -242,6 +246,7 @@ class SolarPVConfigStep(QWidget):
             tr("wizard_solar_pv.tracking_v1"),
             tr("wizard_solar_pv.tracking_dual"),
         ])
+        self._combo_tracking.currentIndexChanged.connect(self._on_orient_changed)
         orient_form.addRow(tr("wizard_solar_pv.tracking"), self._combo_tracking)
 
         layout.addWidget(orient_group)
@@ -469,10 +474,12 @@ class SolarPVConfigStep(QWidget):
     # Orientation
     # ------------------------------------------------------------------
 
-    def _on_orient_changed(self, index: int):
-        custom = (index == 1)
-        self._spin_tilt.setEnabled(custom)
-        self._spin_azimuth.setEnabled(custom)
+    def _on_orient_changed(self, _index: int = 0):
+        """Tilt and azimuth can be edited where the tracking mode uses them."""
+        custom = self._combo_orient.currentIndex() == 1
+        tracking = _TRACKING_BY_INDEX[self._combo_tracking.currentIndex()]
+        self._spin_tilt.setEnabled(custom and uses_tilt(tracking))
+        self._spin_azimuth.setEnabled(custom and uses_azimuth(tracking))
 
     # ------------------------------------------------------------------
     # Public API
@@ -481,7 +488,6 @@ class SolarPVConfigStep(QWidget):
     def get_config(self) -> SolarPVConfig:
         m = self._selected_module
 
-        tracking_map = {0: "none", 1: "horizontal", 2: "vertical", 3: "dual"}
         install_map = {0: "ground", 1: "floating"}
         ds_map = {0: "open_meteo", 1: "nasa_power", 2: "era5_atlite"}
 
@@ -494,9 +500,7 @@ class SolarPVConfigStep(QWidget):
             orientation="latitude_optimal" if self._combo_orient.currentIndex() == 0 else "custom",
             tilt=self._spin_tilt.value(),
             azimuth=self._spin_azimuth.value(),
-            tracking=tracking_map.get(
-                self._combo_tracking.currentIndex(), "none",
-            ),
+            tracking=_TRACKING_BY_INDEX[self._combo_tracking.currentIndex()],
             installation=install_map.get(
                 self._combo_install.currentIndex(), "ground",
             ),
@@ -891,16 +895,14 @@ class SolarPVAnalysisStep(QWidget):
                 )
                 return
 
-        from esfex.visualization.workflows._qt_adapters import (
-            QtSolarPVAnalyzer as SolarPVAnalyzer,
-        )
+        from esfex.visualization.workflows.solar_pv_analyzer import QtPanelAnalyzer
 
         self._btn_run.setEnabled(False)
         self._btn_cancel.setEnabled(True)
         self._progress.setValue(0)
         self._log.clear()
 
-        self._analyzer = SolarPVAnalyzer(
+        self._analyzer = QtPanelAnalyzer(
             self._bounds,
             self._solar_config,
             self._mcda_config,

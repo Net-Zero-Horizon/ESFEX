@@ -245,20 +245,14 @@ def _retry_after(resp) -> Optional[float]:
 # ── Capacity factors (same models as solarex / windrex) ─────────────
 
 
-def solar_cf(weather: dict[str, np.ndarray]) -> np.ndarray:
-    """Hourly PV capacity factor, as ``solarex.compute_solar_hourly_cf``
-    computes it for Open-Meteo data with its default module parameters."""
-    from solarex.core.capacity_factor import (
-        _irradiance_to_hourly_cf,
-        normalize_to_8760,
-    )
-    ghi = np.nan_to_num(weather["shortwave_radiation"].astype(float))
-    temp = weather["temperature_2m"].astype(float)
-    if temp.size < ghi.size:
-        temp = np.full_like(ghi, 25.0)
-    temp = np.nan_to_num(temp[: ghi.size], nan=25.0)
-    cf = _irradiance_to_hourly_cf(ghi, temp, 0.20, -0.40, 45.0)
-    return normalize_to_8760(cf)
+def solar_cf(weather: dict[str, np.ndarray], lat: float, lon: float,
+             year: int) -> np.ndarray:
+    """Hourly PV capacity factor of a cell for the default module and
+    orientation (:func:`solar_panel.panel_cf`)."""
+    from esfex.plugins.availability_generator.solar_panel import panel_cf
+
+    return panel_cf(weather["shortwave_radiation"], weather["temperature_2m"],
+                    lat, lon, year, "open_meteo")
 
 
 def wind_cf(weather: dict[str, np.ndarray], hub_height: int = 80) -> np.ndarray:

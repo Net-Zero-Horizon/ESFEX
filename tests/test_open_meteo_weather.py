@@ -53,7 +53,8 @@ def _hourly_payload(n=8760, seed=0):
     hours = np.arange(n)
     ghi = np.clip(900 * np.sin(np.pi * ((hours % 24) - 6) / 12), 0, None)
     return {"hourly": {
-        "time": [f"t{i}" for i in range(n)],
+        "time": np.datetime_as_string(
+            np.datetime64("2023-01-01T00") + hours, unit="m").tolist(),
         "shortwave_radiation": ghi.tolist(),
         "temperature_2m": (25 + 5 * rng.standard_normal(n)).tolist(),
         "wind_speed_10m": (5 + 2 * rng.random(n)).tolist(),
@@ -114,21 +115,22 @@ def test_daily_quota_raises_without_retry(tmp_path, monkeypatch):
     assert len(calls) == 1
 
 
-def test_capacity_factors_match_solarex_and_windrex(monkeypatch):
-    """Same data in → same CF out as the per-location backends."""
+def test_capacity_factors_match_the_per_location_download(monkeypatch):
+    """Same data in → same CF out as one download per location."""
     import requests
-    from solarex import compute_solar_hourly_cf
     from windrex import compute_wind_hourly_cf
+
+    from esfex.plugins.availability_generator.solar_panel import solar_hourly_cf
 
     payload = _hourly_payload(seed=3)
     monkeypatch.setattr(requests, "get", lambda *a, **k: _Resp(200, payload))
-    ref_solar = compute_solar_hourly_cf(22.0, -80.0, 2023, "open_meteo")
+    ref_solar = solar_hourly_cf(22.0, -80.0, 2023, "open_meteo")
     ref_wind = compute_wind_hourly_cf(22.0, -80.0, 2023, "open_meteo",
                                       rated_power_mw=50.0)
 
     weather = {k: np.asarray(payload["hourly"][k], dtype=np.float32)
                for k in om.VARIABLES}
-    np.testing.assert_allclose(om.solar_cf(weather), ref_solar, atol=1e-4)
+    np.testing.assert_allclose(om.solar_cf(weather, 22.0, -80.0, 2023), ref_solar, atol=1e-4)
     np.testing.assert_allclose(om.wind_cf(weather), ref_wind, atol=1e-4)
 
 

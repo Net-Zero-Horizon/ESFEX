@@ -34,8 +34,10 @@ def test_env_override_still_respected(monkeypatch):
 
 class TestRetryOnZeros:
     def _patch(self, monkeypatch, fn):
-        solarex = pytest.importorskip("solarex")
-        monkeypatch.setattr(solarex, "compute_solar_hourly_cf", fn, raising=False)
+        pytest.importorskip("solarex")
+        from esfex.plugins.availability_generator import solar_panel
+
+        monkeypatch.setattr(solar_panel, "solar_hourly_cf", fn)
         monkeypatch.setattr(gbh, "_WEATHER_BACKOFF_S", 0.001)
 
     def test_persistent_zeros_raises_after_retries(self, monkeypatch):
