@@ -1374,6 +1374,62 @@ struct CO2BudgetGroup
     violation_penalty::Float64
 end
 
+"""
+    NodeData
+
+What each system of a merged run sets for itself, as values per node: its
+penalties and prices (`penalties`, by their name in the configuration, e.g.
+`:co2_cost`) and the data of its fuels (`fuels[:price_base]["LNG"]`; also
+`:price_growth_rate` and `:emission_factor`). Only what differs between the
+systems is here: the rest is the input's one value ([`node_penalty`](@ref),
+[`node_fuel`](@ref)).
+"""
+struct NodeData
+    penalties::Dict{Symbol, Vector{Float64}}
+    fuels::Dict{Symbol, Dict{String, Vector{Float64}}}
+end
+NodeData() = NodeData(Dict{Symbol, Vector{Float64}}(), Dict{Symbol, Dict{String, Vector{Float64}}}())
+
+"""
+    node_penalty(input, name, value, n) -> Float64
+
+Penalty or price `name` (`NodeData`) at node `n`; `value`, the input's own,
+where every system has the same.
+"""
+function node_penalty(input, name::Symbol, value::Real, n::Int)::Float64
+    own = get(input.node_data.penalties, name, nothing)
+    return own === nothing ? value : own[n]
+end
+
+"""
+    area_penalty(input, name, value, nodes) -> Float64
+
+Price of a shortfall that several `nodes` share: the highest of theirs.
+"""
+area_penalty(input, name::Symbol, value::Real, nodes) =
+    maximum(node_penalty(input, name, value, n) for n in nodes)
+
+"""
+    node_fuel(data::NodeData, field, fuel, value, n) -> Float64
+
+`field` of `fuel` at node `n`; `value` where every system has the same.
+"""
+function node_fuel(data::NodeData, field::Symbol, fuel::AbstractString, value::Real, n::Int)::Float64
+    by_fuel = get(data.fuels, field, nothing)
+    own = by_fuel === nothing ? nothing : get(by_fuel, fuel, nothing)
+    return own === nothing ? value : own[n]
+end
+
+"""
+    scale_node_penalties(data::NodeData, factors) -> NodeData
+
+`data` with each penalty of `factors` (`name => factor`) multiplied, as a
+stochastic scenario does with the input's own.
+"""
+scale_node_penalties(data::NodeData, factors) = NodeData(
+    Dict{Symbol, Vector{Float64}}(k => v .* get(factors, k, 1.0) for (k, v) in data.penalties),
+    data.fuels)
+
 struct PowerSystemInput
     # System identification
     name::String
@@ -1559,6 +1615,9 @@ struct PowerSystemInput
     # per system, as in the master. Empty = `re_penetration_target` over all
     # nodes.
     re_penetration_targets::Vector{Float64}
+
+    # What each system of a merged run sets for itself, per node
+    node_data::NodeData
 end
 
 # Constructor with sensible defaults
@@ -1669,7 +1728,8 @@ function PowerSystemInput(;
     gen_q_limits_min::Dict{Int, Vector{Float64}} = Dict{Int, Vector{Float64}}(),
     outage_masks::Dict{String, Any} = Dict{String, Any}(),
     co2_budget_groups::Vector{CO2BudgetGroup} = CO2BudgetGroup[],
-    re_penetration_targets::Vector{Float64} = Float64[]
+    re_penetration_targets::Vector{Float64} = Float64[],
+    node_data::NodeData = NodeData()
 )
     return PowerSystemInput(
         name, year, base_year,
@@ -1743,7 +1803,8 @@ function PowerSystemInput(;
         gen_q_limits_min,
         outage_masks,
         co2_budget_groups,
-        re_penetration_targets
+        re_penetration_targets,
+        node_data
     )
 end
 
@@ -2396,7 +2457,25 @@ struct PrimaryEnergyInput
     # Steps the window commits, the rest being solved again by the next
     # window (0 = all)
     keep_steps::Int
+    # What each system of a merged run sets for itself, per node
+    node_data::NodeData
 end
+
+"""
+    fuel_price(input::PrimaryEnergyInput, fuel::FuelConfig, n) -> Float64
+
+Price of a unit of `fuel` at node `n` in the input's year: the `price_base`
+of the node's system grown at its `price_growth_rate`.
+"""
+fuel_price(input::PrimaryEnergyInput, fuel::FuelConfig, n::Int, year::Int = input.year) =
+    node_fuel(input.node_data, :price_base, fuel.name, fuel.price_base, n) *
+    fuel_price_factor(fuel_price_growth(input, fuel, n), year, input.base_year)
+
+fuel_price_growth(input::PrimaryEnergyInput, fuel::FuelConfig, n::Int) =
+    node_fuel(input.node_data, :price_growth_rate, fuel.name, fuel.price_growth_rate, n)
+
+# Every system with the same prices and penalties.
+PrimaryEnergyInput(args::Vararg{Any, 23}) = PrimaryEnergyInput(args..., NodeData())
 
 # Without the committed steps: all of them.
 PrimaryEnergyInput(args::Vararg{Any, 22}) = PrimaryEnergyInput(args..., 0)
@@ -3000,6 +3079,9 @@ struct MasterProblemInput
     # in order, left of max_annual_investment ($, budget_left)
     years_before::Int
     budget_left_before::Vector{Float64}
+
+    # What each system of a merged run sets for itself, per node
+    node_data::NodeData
 end
 
 # Constructor with defaults
@@ -3091,7 +3173,8 @@ function MasterProblemInput(;
     investment_zones::Vector{Vector{Int}} = Vector{Int}[],
     method_fallback::Dict{String, Any} = Dict{String, Any}(),
     years_before::Int = 0,
-    budget_left_before::Vector{Float64} = Float64[]
+    budget_left_before::Vector{Float64} = Float64[],
+    node_data::NodeData = NodeData()
 )
     return MasterProblemInput(
         years, base_year,
@@ -3131,7 +3214,7 @@ function MasterProblemInput(;
         critical_days, critical_day_offsets, rep_day_weights, storage_firm_hours,
         gen_outage_factors, bat_outage_factors,
         fuel_price_growth, fuel_price_base_year, transfer_built, investment_zones,
-        method_fallback, years_before, budget_left_before
+        method_fallback, years_before, budget_left_before, node_data
     )
 end
 

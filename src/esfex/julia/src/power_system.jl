@@ -40,15 +40,17 @@ rated_efficiency(gen::GeneratorConfig, b::Int) = gen.efficiency_rated[b]
 rated_efficiency(tech::TechnologyConfig, b::Int) = tech.eff_at_rated[b]
 
 """
-    co2_per_mwh(fuel_co2, unit, b)
+    co2_per_mwh(input, unit, b)
 
 Tonnes of CO2 per MWh of electricity from `unit` (generator or technology) at
-bus `b`: the fuel's emission factor, per MWh of fuel (`fuels.*.emission_factor`),
-over the unit's efficiency at rated power there. Without an efficiency (≤ 0)
-the factor is taken as per MWh of electricity. 0 for fuels without a factor.
+bus `b`: the emission factor its system gives the fuel, per MWh of fuel
+(`fuels.*.emission_factor`), over the unit's efficiency at rated power there.
+Without an efficiency (≤ 0) the factor is taken as per MWh of electricity.
+0 for fuels without a factor.
 """
-function co2_per_mwh(fuel_co2::Dict{String, Float64}, unit, b::Int)
-    ef = get(fuel_co2, unit.fuel, 0.0)
+function co2_per_mwh(input, unit, b::Int)
+    ef = node_fuel(input.node_data, :emission_factor, unit.fuel,
+                   get(input.fuel_co2, unit.fuel, 0.0), input.network.bus_to_node[b])
     ef == 0.0 && return 0.0
     eff = rated_efficiency(unit, b)
     return eff > 0 ? ef / eff : ef
@@ -716,18 +718,19 @@ function build_objective!(model, vars::PowerSystemVariables, input::PowerSystemI
     n_node = input.network.num_nodes
     has_sectoral = vars.loss_of_load_sectoral !== nothing &&
                    !isempty(vars.loss_of_load_sectoral)
-    load_shed_cost = @expression(model,
-        input.loss_of_load_penalty *
-        sum(vars.load_shed[b, t] for b in 1:n_bus, t in 1:hours)
-    )
+    voll_at = [node_penalty(input, :loss_of_load, input.loss_of_load_penalty, n) for n in 1:n_node]
+    load_shed_cost = AffExpr(0.0)
+    for b in 1:n_bus, t in 1:hours
+        add_to_expression!(load_shed_cost, voll_at[input.network.bus_to_node[b]], vars.load_shed[b, t])
+    end
     if has_sectoral
-        voll = input.loss_of_load_penalty
         sectors = collect(keys(vars.loss_of_load_sectoral))
         buses_of_node = [Int[] for _ in 1:n_node]
         for b in 1:n_bus
             push!(buses_of_node[input.network.bus_to_node[b]], b)
         end
         for n in 1:n_node, t in 1:hours
+            voll = voll_at[n]
             m = sector_remainder_multiplier(sectors, input.sectoral_criticality,
                                             s -> _sectoral_demand_at(input, s, t, n))
             for b in buses_of_node[n]
@@ -753,28 +756,33 @@ function build_objective!(model, vars::PowerSystemVariables, input::PowerSystemI
     # `curtailment_cost` ($/MWh, ~$20 in cuba.yaml) directly in the operational
     # objective so the LP and the master (via NPV) trade curtailment against
     # storage capex on an explicit economic basis.
-    curtailment_cost = @expression(model,
-        input.curtailment_cost * sum(vars.curtailment; init = AffExpr(0.0))
-    )
-
-    # Static reserve shortage penalty — node-level
-    reserve_static_cost = @expression(model,
-        input.loss_of_reserve_static * sum(vars.reserve_static_loss; init = AffExpr(0.0))
-    )
-
-    # Dynamic reserve shortage penalty — node-level
-    reserve_dynamic_cost = @expression(model,
-        input.loss_of_reserve_dynamic * sum(vars.reserve_dynamic_loss; init = AffExpr(0.0))
-    )
+    # Priced per node, at its system's price: curtailment and the static and
+    # dynamic reserve shortfalls
+    function node_cost(A, name, price)
+        cost = AffExpr(0.0)
+        for n in 1:n_node
+            c = node_penalty(input, name, price, n)
+            for t in 1:hours
+                add_to_expression!(cost, c, node_hour_term(A, n, t))
+            end
+        end
+        return cost
+    end
+    curtailment_cost = node_cost(vars.curtailment, :curtailment_cost, input.curtailment_cost)
+    reserve_static_cost = node_cost(vars.reserve_static_loss, :loss_of_reserve_static,
+                                    input.loss_of_reserve_static)
+    reserve_dynamic_cost = node_cost(vars.reserve_dynamic_loss, :loss_of_reserve_dynamic,
+                                     input.loss_of_reserve_dynamic)
 
     # ==========================================================================
     # CO2 Costs
     # ==========================================================================
     co2_cost_expr = AffExpr(0.0)
-    if input.co2_cost > 0
+    if input.co2_cost > 0   # the highest of a merged run's systems
         # CO2 cost based on fuel type and emissions — sparse iteration
         for g in 1:n_gen, b in vars.buses_of_gen[g]
-            coeff = input.co2_cost * co2_per_mwh(input.fuel_co2, input.generators[g], b)
+            coeff = node_penalty(input, :co2_cost, input.co2_cost, input.network.bus_to_node[b]) *
+                    co2_per_mwh(input, input.generators[g], b)
             coeff == 0.0 && continue
             for t in 1:hours
                 add_to_expression!(co2_cost_expr, coeff, vars.gen_output[g, b, t])
@@ -797,9 +805,12 @@ function build_objective!(model, vars::PowerSystemVariables, input::PowerSystemI
     # ==========================================================================
     ev_loss_cost = AffExpr(0.0)
     if vars.ev_loss !== nothing && input.ev_config !== nothing
-        ev_loss_cost = @expression(model,
-            input.ev_config.loss_penalty * sum(vars.ev_loss[n, t] for n in 1:n_node, t in 1:hours)
-        )
+        for n in 1:n_node
+            c = node_penalty(input, :ev_loss, input.ev_config.loss_penalty, n)
+            for t in 1:hours
+                add_to_expression!(ev_loss_cost, c, vars.ev_loss[n, t])
+            end
+        end
     end
 
     # ==========================================================================
@@ -815,10 +826,12 @@ function build_objective!(model, vars::PowerSystemVariables, input::PowerSystemI
         # The configured penalty, or the default (a penalty derived from the
         # price of unserved load reached 1e9 and broke the simplex). The
         # run says once when the default applies, not every window.
-        fre_penalty = re_shortfall_penalty(input.fre_penetration_penalty)
-        for short in values(vars.re_target_shortfall)
-            add_to_expression!(fre_penetration_cost,
-                fre_penalty / temporal_resolution_hours, short)
+        # Each system pays its own.
+        groups = re_target_groups(input)
+        for (k, short) in vars.re_target_shortfall
+            price = re_shortfall_penalty(area_penalty(input, :fre_penetration_loss,
+                                                      input.fre_penetration_penalty, groups[k].nodes))
+            add_to_expression!(fre_penetration_cost, price / temporal_resolution_hours, short)
         end
     end
 
@@ -860,9 +873,8 @@ function build_objective!(model, vars::PowerSystemVariables, input::PowerSystemI
         for (sector, lol_vars) in vars.loss_of_load_sectoral
             # Get criticality weight for this sector (default 1.0)
             criticality = get(input.sectoral_criticality, sector, 1.0)
-            sector_penalty = input.loss_of_load_penalty * criticality
             for n in 1:n_node, t in 1:hours
-                add_to_expression!(sectoral_load_shed_cost, lol_vars[n, t], sector_penalty)
+                add_to_expression!(sectoral_load_shed_cost, lol_vars[n, t], voll_at[n] * criticality)
             end
         end
     end
@@ -890,10 +902,12 @@ function build_objective!(model, vars::PowerSystemVariables, input::PowerSystemI
     rooftop_curtailment_cost = AffExpr(0.0)
     if vars.rooftop_curtailment !== nothing
         # Use config-based rooftop curtailment penalty (default 5.0)
-        rooftop_curtailment_cost = @expression(model,
-            input.rooftop_curtailment_penalty * sum(vars.rooftop_curtailment[n, t]
-                for n in 1:n_node, t in 1:hours)
-        )
+        for n in 1:n_node
+            c = node_penalty(input, :rooftop_curtailment, input.rooftop_curtailment_penalty, n)
+            for t in 1:hours
+                add_to_expression!(rooftop_curtailment_cost, c, vars.rooftop_curtailment[n, t])
+            end
+        end
     end
 
     # ==========================================================================
@@ -905,14 +919,14 @@ function build_objective!(model, vars::PowerSystemVariables, input::PowerSystemI
     if vars.bat_spillage !== nothing
         # Check if electricity_price is available; if not, use fallback
         has_elec_price = !isempty(input.electricity_price) && length(input.electricity_price) >= hours
-        fallback_price = input.loss_of_load_penalty * 0.01  # Fallback if no price vector
 
         for bi in 1:n_bat
             if input.batteries[bi].spillage
                 for b in vars.buses_of_bat[bi], t in 1:hours
                     if vars.bat_spillage[bi, b, t] !== nothing
                         # Use time-varying electricity price if available (matches Python line 1763)
-                        price_t = has_elec_price ? input.electricity_price[t] : fallback_price
+                        price_t = has_elec_price ? input.electricity_price[t] :
+                            0.01 * voll_at[input.network.bus_to_node[b]]
                         add_to_expression!(spillage_cost,
                             vars.bat_spillage[bi, b, t], price_t)
                     end
@@ -976,13 +990,13 @@ function build_objective!(model, vars::PowerSystemVariables, input::PowerSystemI
     reservoir_spillage_cost = AffExpr(0.0)
     if vars.reservoir_spillage !== nothing
         has_elec_price_res = !isempty(input.electricity_price) && length(input.electricity_price) >= hours
-        fallback_price_res = input.loss_of_load_penalty * 0.01
         for g in 1:n_gen
             gen = input.generators[g]
             if any(gen.reservoir_capacity .> 0) && gen.reservoir_spillage_allowed
                 for b in vars.buses_of_gen[g], t in 1:hours
                     if gen.reservoir_capacity[b] > 0
-                        price_t = has_elec_price_res ? input.electricity_price[t] : fallback_price_res
+                        price_t = has_elec_price_res ? input.electricity_price[t] :
+                            0.01 * voll_at[input.network.bus_to_node[b]]
                         add_to_expression!(reservoir_spillage_cost,
                             vars.reservoir_spillage[g, b, t], price_t)
                     end
@@ -1753,7 +1767,7 @@ end
 
 """
     add_storage_ramp_constraints!(model, power, rated, prev, ramp_up, ramp_down,
-                                  tres, hours; name, suffix="") -> Vector
+                                  tres, hours, avail; name, suffix="") -> Vector
 
 Ramp limits of one power flow of a battery (its charge or its discharge) at
 one bus: from one step to the next it may rise by at most
@@ -2088,7 +2102,8 @@ function add_battery_constraints!(model, vars::PowerSystemVariables, input;
                             end_floor * (1.0 - input.soc_end_tolerance),
                             base_name = "bat_soc_end_floor_$(bi)_$(b)$(sfx)")
                         penalty = input.bat_soc_end_penalty > 0 ? input.bat_soc_end_penalty :
-                            0.1 * input.loss_of_load_penalty / tres
+                            0.1 * node_penalty(input, :loss_of_load, input.loss_of_load_penalty,
+                                               input.network.bus_to_node[b]) / tres
                         JuMP.set_objective_coefficient(model, shortfall, penalty)
                         # In the breakdown with the other SOC penalties (an
                         # energy entry there, × step length at extraction)
@@ -2118,7 +2133,8 @@ function add_battery_constraints!(model, vars::PowerSystemVariables, input;
                         base_name = "bat_min_cycling_$(bi)_$(b)$(sfx)"
                     )
                     JuMP.set_objective_coefficient(model, shortfall,
-                        0.1 * input.loss_of_load_penalty * tres)
+                        0.1 * tres * node_penalty(input, :loss_of_load, input.loss_of_load_penalty,
+                                                  input.network.bus_to_node[b]))
                 end
             end
         end
@@ -2518,7 +2534,8 @@ function add_reservoir_constraints!(model, vars::PowerSystemVariables, input;
                         vars.reservoir_level[g, b, hours+1] + shortfall >= target,
                         base_name = "res_end_target_g$(g)_b$(b)$(sfx)")
                     penalty = input.bat_soc_end_penalty > 0 ? input.bat_soc_end_penalty :
-                        0.1 * input.loss_of_load_penalty / tres
+                        0.1 * node_penalty(input, :loss_of_load, input.loss_of_load_penalty,
+                                           input.network.bus_to_node[b]) / tres
                     JuMP.set_objective_coefficient(model, shortfall, penalty)
                     # In the breakdown with the other end-level penalties (an
                     # energy entry there, × step length at extraction)
@@ -3039,7 +3056,7 @@ function add_co2_constraint!(model, vars::PowerSystemVariables, input::PowerSyst
         total_co2 = AffExpr(0.0)
         for g in 1:n_gen, b in vars.buses_of_gen[g]
             per_system && !(b2n[b] in in_group) && continue
-            co2_factor = co2_per_mwh(input.fuel_co2, input.generators[g], b)
+            co2_factor = co2_per_mwh(input, input.generators[g], b)
             co2_factor == 0.0 && continue
             for t in 1:hours
                 add_to_expression!(total_co2, co2_factor * tres, vars.gen_output[g, b, t])
@@ -3085,7 +3102,7 @@ function add_co2_emissions_definition!(model, vars::PowerSystemVariables, input:
         co2_expr = vars.co2_emissions[ni, t]
         for b in node_buses[ni]
             for g in vars.gens_at_bus[b]
-                co2_factor = co2_per_mwh(input.fuel_co2, input.generators[g], b)
+                co2_factor = co2_per_mwh(input, input.generators[g], b)
                 co2_factor == 0.0 && continue
                 add_to_expression!(co2_expr, co2_factor, vars.gen_output[g, b, t])
             end
@@ -3365,7 +3382,8 @@ function _add_system_gen_n1!(model, vars::PowerSystemVariables, input::PowerSyst
             input.n1_generation_reserve_percentage * sum(input.demand[t, n] for n in nodes) :
             vars.gen_output[g_star, b_star, t]
         @constraint(model, cover + short >= need, base_name = "$(cname)_t$(t)")
-        add_to_expression!(n1_cost, input.loss_of_reserve_static, short)
+        add_to_expression!(n1_cost, area_penalty(input, :loss_of_reserve_static,
+                                                 input.loss_of_reserve_static, nodes), short)
     end
 end
 
@@ -4455,7 +4473,7 @@ function extract_solution(model, vars::PowerSystemVariables, input::PowerSystemI
     # CO2 emissions (using fuel_co2 factors if available)
     total_co2 = 0.0
     for g in 1:n_gen, b in 1:size(gen_out, 2)
-        co2_factor = co2_per_mwh(input.fuel_co2, input.generators[g], b)
+        co2_factor = co2_per_mwh(input, input.generators[g], b)
         co2_factor == 0.0 && continue
         total_co2 += sum(@view gen_out[g, b, kept]) * co2_factor * tres_tot
     end

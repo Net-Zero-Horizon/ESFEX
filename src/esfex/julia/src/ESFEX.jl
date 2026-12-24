@@ -265,7 +265,7 @@ export couple_primary_energy_to_power_system!, in_transit_arrivals, period_quota
 export final_storage_levels, pe_node_roles, pe_generator_nodes, PENodeRoles
 
 # Master Problem types and functions
-export SystemNodeRange
+export SystemNodeRange, NodeData
 export MasterProblemInput, MasterProblemVariables, MasterProblemResult
 export create_master_problem, build_master_variables!
 export add_investment_constraints!, add_budget_constraints!

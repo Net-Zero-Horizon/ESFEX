@@ -197,6 +197,25 @@ Per-release notes are also published on the
 
 ### Fixed
 
+- **Each system of a joint run pays its own prices.** A run of several
+  systems took the highest of each penalty for all of them, and for a fuel
+  that two systems name alike the price, energy content and emission factor
+  of the last one. With Japan at 20 and South Korea at 7 $/t of CO2 both
+  paid 20, and Japan's LNG, given per MMBtu, got the price of a tonne. Each
+  system now keeps its `penalties` and `fuels` over its nodes, in the master
+  and in the dispatch; `loss_of_inertia` and the price of a line's overload,
+  which several systems share, stay at the highest. Two systems without a
+  link between them now cost what they cost in separate runs, in the
+  master's objective and in each cost of the dispatch. A system with
+  `max_curtailment_ratio: 1` no longer removes the limit of the others. The
+  settings a joint run has once (`discount_rate`, `stochastic_scenarios`,
+  reserve margins...) are still the first system's, and a warning now names
+  those another system sets differently. A `fuel_route` link between systems
+  that measure the fuel in different units is an error. The Benders master
+  refuses a run whose systems have different penalties. Results change for
+  runs of several systems with different penalties or fuel data; the others
+  build the same models.
+
 - **Ramps limit the units that stay on.** With unit commitment, a unit whose
   `min_power` was above its ramp in one step could not start, or stop: a
   unit with a minimum of 80 % and a ramp of 5 % per hour never started in

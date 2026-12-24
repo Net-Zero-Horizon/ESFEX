@@ -387,17 +387,17 @@ def expand_config_with_zones(
 
     cfg.nodes.num_nodes = new_num_nodes
 
-    # A zone node belongs to the system of the bus it connects to, so its
-    # emissions count against that system's CO2 budget.
-    if cfg.co2_budget_by_system:
-        budgets = []
-        for b in cfg.co2_budget_by_system:
-            extra = list(b.extra_nodes) + [
-                m.virtual_node_idx for m in mappings
-                if b.first_node <= m.nearest_bus_parent_node < b.first_node + b.num_nodes
-            ]
-            budgets.append(b.model_copy(update={"extra_nodes": extra}))
-        cfg.co2_budget_by_system = budgets
+    # A zone node belongs to the system of the bus it connects to: its
+    # emissions count against that system's CO2 budget, and it has that
+    # system's prices and fuels.
+    def _with_zone_nodes(systems):
+        return [s.model_copy(update={"extra_nodes": list(s.extra_nodes) + [
+                    m.virtual_node_idx for m in mappings
+                    if s.first_node <= m.nearest_bus_parent_node < s.first_node + s.num_nodes]})
+                for s in systems]
+
+    cfg.co2_budget_by_system = _with_zone_nodes(cfg.co2_budget_by_system)
+    cfg.merged_systems = _with_zone_nodes(cfg.merged_systems)
 
     # ── Phase 3: Expand generator per-node arrays ─────────────────────
     for gen_key, gen in cfg.generators.items():

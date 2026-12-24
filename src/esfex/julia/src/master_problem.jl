@@ -2602,7 +2602,7 @@ shortfall price.
 const CURTAILMENT_EXCESS_FACTOR = 100.0
 
 """
-    curtailment_excess_penalty(input) -> Float64
+    curtailment_excess_penalty(input, n=1) -> Float64
 
 Price (\$ per MWh/year) of curtailment above a master's annual curtailment
 limit (`add_curtailment_limit!`): `CURTAILMENT_EXCESS_PENALTY` (10⁴ \$/MWh),
@@ -2612,11 +2612,28 @@ scenario's multipliers. A fixed price was beaten by a shortfall price above
 it: the master then curtailed above the limit to meet its RE target. Well
 above them and what avoiding a MWh of curtailment usually costs (the
 limit's dual), the master pays it only where nothing else can hold the
-limit.
+limit. `n`: a node of the system whose prices apply.
 """
-curtailment_excess_penalty(input::MasterProblemInput) =
+curtailment_excess_penalty(input::MasterProblemInput, n::Int = 1) =
     max(CURTAILMENT_EXCESS_PENALTY,
-        CURTAILMENT_EXCESS_FACTOR * max(re_shortfall_penalty(input), input.curtailment_cost))
+        CURTAILMENT_EXCESS_FACTOR * max(re_shortfall_penalty(input, n),
+            node_penalty(input, :curtailment_cost, input.curtailment_cost, n)))
+
+"""
+    curtailment_ratio(input, system::SystemNodeRange) -> Float64
+
+The system's `max_curtailment_ratio`; 1 and above is no limit.
+"""
+curtailment_ratio(input::MasterProblemInput, system::SystemNodeRange) =
+    node_penalty(input, :max_curtailment_ratio, input.max_curtailment_ratio, system.first_bus)
+
+"""
+    limits_curtailment(input) -> Bool
+
+Whether any system has an annual curtailment limit.
+"""
+limits_curtailment(input::MasterProblemInput) =
+    any(curtailment_ratio(input, s) < 1.0 for s in master_systems(input))
 
 """
     add_curtailment_limit!(model, input, year, y_idx; scenario_idx=0) -> AffExpr
@@ -2642,22 +2659,23 @@ of the year.
 function add_curtailment_limit!(model::Model, input::MasterProblemInput,
                                 year::CurtailmentYear, y_idx::Int; scenario_idx::Int = 0)
     cost = AffExpr(0.0)
-    input.max_curtailment_ratio < 1.0 || return cost
+    limits_curtailment(input) || return cost
     curt, re, exempt, smax = curtailment_year_sums(year)
     tag = scenario_idx > 0 ? "_sc$(scenario_idx)" : ""
     record = get!(() -> CurtailmentExcess[], model.ext, :curtailment_excess)
     systems = master_systems(input)
-    price = curtailment_excess_penalty(input)
     for s in eachindex(curt)
-        isempty(re[s].terms) && continue
+        ratio = curtailment_ratio(input, systems[s])
+        (ratio >= 1.0 || isempty(re[s].terms)) && continue
+        price = curtailment_excess_penalty(input, systems[s].first_bus)
         excess = @variable(model, lower_bound = 0,
             base_name = "curtailment_excess$(tag)_s$(s)_y$(y_idx)")
         @constraint(model,
-            curt[s] <= input.max_curtailment_ratio * re[s] + exempt[s] + excess / smax,
+            curt[s] <= ratio * re[s] + exempt[s] + excess / smax,
             base_name = "max_curtailment$(tag)_s$(s)_y$(y_idx)")
         add_to_expression!(cost, price, excess)
         push!(record, CurtailmentExcess(scenario_idx, systems[s].name, input.years[y_idx],
-                                        input.max_curtailment_ratio, excess, re[s], smax, price))
+                                        ratio, excess, re[s], smax, price))
     end
     return cost
 end
@@ -2760,18 +2778,20 @@ function hold_curtailment_excess!(model::Model)
 end
 
 """
-    re_shortfall_penalty(input) -> Float64
+    re_shortfall_penalty(input, n=1) -> Float64
 
 Price of a MWh of renewable energy missing from an RE target: the
 configured `fre_penetration_loss_penalty` (`penalties.fre_penetration_loss`,
 a stochastic scenario's × `penalty_fre_penetration`), or the dispatch's
-default (`DEFAULT_RE_SHORTFALL_PENALTY`) when it is not positive.
+default (`DEFAULT_RE_SHORTFALL_PENALTY`) when it is not positive. `n`: a node
+of the system that misses its target.
 """
-re_shortfall_penalty(input::MasterProblemInput) =
-    re_shortfall_penalty(input.fre_penetration_loss_penalty)
+re_shortfall_penalty(input::MasterProblemInput, n::Int = 1) =
+    re_shortfall_penalty(node_penalty(input, :fre_penetration_loss,
+                                      input.fre_penetration_loss_penalty, n))
 
 """
-    re_cap_penalty(input) -> Float64
+    re_cap_penalty(input, n=1) -> Float64
 
 Price of a MWh of renewable energy a system uses above its growth cap
 (`add_re_growth_cap!`): the value of lost load (`loss_of_load_penalty`), and
@@ -2781,8 +2801,9 @@ instead (existing renewables beyond the curtailment limit,
 `re_cap_exemption`); the slack only keeps the master feasible where
 renewable output cannot be curtailed (a reservoir's minimum release, say).
 """
-re_cap_penalty(input::MasterProblemInput) =
-    max(input.loss_of_load_penalty, re_shortfall_penalty(input))
+re_cap_penalty(input::MasterProblemInput, n::Int = 1) =
+    max(node_penalty(input, :loss_of_load, input.loss_of_load_penalty, n),
+        re_shortfall_penalty(input, n))
 
 """
     re_share_anchor(input, s) -> Float64
@@ -2902,10 +2923,10 @@ function re_cap_exemption(input::MasterProblemInput,
         avail .+= scale .* existing_vre_available(input, y_idx, start_hour, hours)
         demand .+= scale .* system_day_demand(input, y_idx, start_hour, hours)
     end
-    ratio = input.max_curtailment_ratio
     θ = zeros(n_sys)
     floor = zeros(n_sys)
     for s in 1:n_sys
+        ratio = curtailment_ratio(input, systems[s])
         max_inc = systems[s].max_re_increment
         active = max_inc < 1.0 && ratio < 1.0
         prev = prev_floor === nothing || y_idx == 1 ? re_share_anchor(input, s) :
@@ -3007,7 +3028,7 @@ function add_re_growth_cap!(model::Model, input::MasterProblemInput, s::Int, y_i
         base_name = "re_max_increment$(tag)_s$(s)_y$(y_idx)")
     get!(() -> Dict{Tuple{Int,Int,Int}, VariableRef}(), model.ext,
          :re_cap_slack)[(scenario_idx, s, y_idx)] = over
-    add_to_expression!(cost, re_cap_penalty(input) * unit, over)
+    add_to_expression!(cost, re_cap_penalty(input, master_systems(input)[s].first_bus) * unit, over)
     return cost
 end
 
@@ -3080,7 +3101,7 @@ function add_re_target_constraints!(
             vars.slack_re_target[(scenario_idx, s, y_idx)] = slack
             @constraint(model, re_energy[s] + slack >= required * re_generation[s],
                 base_name = "re_target$(tag)_s$(s)_y$(y_idx)")
-            add_to_expression!(cost, re_shortfall_penalty(input), slack)
+            add_to_expression!(cost, re_shortfall_penalty(input, master_systems(input)[s].first_bus), slack)
         end
         prev = get(record, (scenario_idx, s, y_idx - 1), nothing)
         # Last year's renewable generation as its own cap holds it, where it has one
@@ -3724,7 +3745,7 @@ peak would leave load unserved in each of those hours, so the slack costs
 more than any firm capacity and binds unless no build can close the gap.
 """
 adequacy_slack_penalty(input::MasterProblemInput, y_idx::Int, ni::Int) =
-    input.loss_of_load_penalty * length(adequacy_peak_steps(input, y_idx, ni)) *
+    node_penalty(input, :loss_of_load, input.loss_of_load_penalty, ni) * length(adequacy_peak_steps(input, y_idx, ni)) *
     max(1, input.temporal_resolution_hours)
 
 """
@@ -4877,20 +4898,21 @@ function add_day_operational_constraints!(
     # dispatch's), cap × avail − output, pays curtailment_cost like the
     # existing units' (calculate_day_operational_cost), with or without a
     # curtailment limit: the dispatch charges it on what the master builds
-    if tech_output !== nothing && input.curtailment_cost > 0
+    if tech_output !== nothing && input.curtailment_cost > 0   # the highest of a merged run's systems
         for (tc, tech) in enumerate(input.technologies)
             is_variable_renewable(tech, 1) || continue
-            for (s, site) in enumerate(year_tech_sites[tc]), ts in 1:hours
-                avail = site_value(
-                    b -> tech_availability_at(tech, start_hour + ts - 1, b), site)
-                add_to_expression!(tech_day_cost,
-                    avail * input.curtailment_cost, tech_caps[(tc, s)])
-                add_to_expression!(tech_day_cost,
-                    -input.curtailment_cost, site_var(tech_output, tc, s, ts))
+            for (s, site) in enumerate(year_tech_sites[tc])
+                price = node_penalty(input, :curtailment_cost, input.curtailment_cost, site.node)
+                for ts in 1:hours
+                    avail = site_value(
+                        b -> tech_availability_at(tech, start_hour + ts - 1, b), site)
+                    add_to_expression!(tech_day_cost, avail * price, tech_caps[(tc, s)])
+                    add_to_expression!(tech_day_cost, -price, site_var(tech_output, tc, s, ts))
+                end
             end
         end
     end
-    if input.max_curtailment_ratio < 1.0
+    if limits_curtailment(input)
         curtailment === nothing ||
             add_period_curtailment!(curtailment,
                 system_day_curtailment(ps_vars, tech_output, tech_cap,
@@ -5087,14 +5109,13 @@ VOLL and adds the criticality premium on the sectoral part. `label` names the
 constraints; `nothing` leaves them unnamed (Benders subproblems).
 
 Returns the unscaled premium of the unclassified remainder above VOLL
-(`loss_of_load_penalty`): `VOLL × (m − 1) × (load_shed − Σ sector shed)`, with `m` the remainder's
+(the node's `loss_of_load`): `VOLL × (m − 1) × (load_shed − Σ sector shed)`, with `m` the remainder's
 multiplier (`sector_remainder_multiplier`, the dispatch's rule); the caller
 adds it to the day's cost.
 """
 function add_day_sectoral_shed_constraints!(model, ps_vars, input, demand_slice,
                                             start_hour::Int, growth_factor::Float64;
                                             label::Union{Nothing, String} = nothing)
-    voll = input.loss_of_load_penalty
     premium = AffExpr(0.0)
     lol = ps_vars.loss_of_load_sectoral
     (lol === nothing || isempty(lol)) && return premium
@@ -5126,6 +5147,7 @@ function add_day_sectoral_shed_constraints!(model, ps_vars, input, demand_slice,
         m = sector_remainder_multiplier(keys(lol), input.sectoral_criticality,
                                         s -> sec_vals[s])
         if m != 1.0
+            voll = node_penalty(input, :loss_of_load, input.loss_of_load_penalty, parent)
             add_to_expression!(premium, voll * (m - 1.0), ps_vars.load_shed[b, t])
             add_to_expression!(premium, -voll * (m - 1.0), sector_shed)
         end
@@ -5137,10 +5159,12 @@ end
     co2_cost_per_mwh(input, unit, b)
 
 Carbon cost of one MWh produced by `unit` (generator or technology) at bus `b`
-(\$/t × t/MWh_e, see `co2_per_mwh`), as the dispatch charges it.
+(\$/t × t/MWh_e, see `co2_per_mwh`), as the dispatch charges it: the price of
+the bus's system.
 """
 co2_cost_per_mwh(input::MasterProblemInput, unit, b::Int) =
-    input.co2_cost * co2_per_mwh(input.fuel_co2, unit, b)
+    node_penalty(input, :co2_cost, input.co2_cost, input.network.bus_to_node[b]) *
+    co2_per_mwh(input, unit, b)
 
 """
     tech_curve_segments(input, tc, b)
@@ -5246,6 +5270,9 @@ function day_operational_cost(
     n_nodes = input.network.num_nodes
 
     cost = AffExpr(0.0)
+    b2n = input.network.bus_to_node
+    price(name, value, n) = node_penalty(input, name, value, n)
+    voll(b) = price(:loss_of_load, input.loss_of_load_penalty, b2n[b])
 
     for t in 1:hours
         for g in 1:n_gen
@@ -5273,7 +5300,7 @@ function day_operational_cost(
 
         # load_shed is per-bus (B2 refactor) — iterate over buses.
         for b in 1:n_buses
-            add_to_expression!(cost, ps_vars.load_shed[b, t], input.loss_of_load_penalty)
+            add_to_expression!(cost, ps_vars.load_shed[b, t], voll(b))
         end
 
         # Curtailment penalty (existing renewable generators).
@@ -5286,7 +5313,7 @@ function day_operational_cost(
         # despite the configured max_curtailment_ratio = 5%).
         for n in 1:n_nodes
             add_to_expression!(cost, node_hour_term(ps_vars.curtailment, n, t),
-                input.curtailment_cost)
+                price(:curtailment_cost, input.curtailment_cost, n))
         end
 
         # Sectoral shed is part of load_shed (add_day_sectoral_shed_constraints!),
@@ -5297,9 +5324,8 @@ function day_operational_cost(
         if ps_vars.loss_of_load_sectoral !== nothing && !isempty(ps_vars.loss_of_load_sectoral)
             for (sector, lol_vars) in ps_vars.loss_of_load_sectoral
                 criticality = get(input.sectoral_criticality, sector, 1.0)
-                sector_premium = input.loss_of_load_penalty * (criticality - 1.0)
                 for n in 1:n_buses
-                    add_to_expression!(cost, lol_vars[n, t], sector_premium)
+                    add_to_expression!(cost, lol_vars[n, t], voll(n) * (criticality - 1.0))
                 end
             end
         end
@@ -5317,9 +5343,9 @@ function day_operational_cost(
     for t in 1:hours
         for n in 1:n_nodes
             add_to_expression!(cost, node_hour_term(ps_vars.reserve_static_loss, n, t),
-                input.loss_of_reserve_static)
+                price(:loss_of_reserve_static, input.loss_of_reserve_static, n))
             add_to_expression!(cost, node_hour_term(ps_vars.reserve_dynamic_loss, n, t),
-                input.loss_of_reserve_dynamic)
+                price(:loss_of_reserve_dynamic, input.loss_of_reserve_dynamic, n))
         end
     end
 
@@ -5526,7 +5552,7 @@ function day_co2_by_group(ps_vars::PowerSystemVariables, tech_output,
         in_group = Set(grp.nodes)
         for (g, gen) in enumerate(input.generators), b in ps_vars.buses_of_gen[g]
             b2n[b] in in_group || continue
-            f = co2_per_mwh(input.fuel_co2, gen, b)
+            f = co2_per_mwh(input, gen, b)
             f == 0.0 && continue
             for t in 1:hours
                 add_to_expression!(out[k], f, ps_vars.gen_output[g, b, t])
@@ -5535,7 +5561,7 @@ function day_co2_by_group(ps_vars::PowerSystemVariables, tech_output,
         tech_output === nothing && continue
         for (tc, tech) in enumerate(input.technologies), b in 1:input.network.num_buses
             b2n[b] in in_group || continue
-            f = co2_per_mwh(input.fuel_co2, tech, b)
+            f = co2_per_mwh(input, tech, b)
             f == 0.0 && continue
             for t in 1:hours
                 add_to_expression!(out[k], f, tech_output[tc, b, t])
@@ -6745,16 +6771,27 @@ when no fuel grows. A stochastic scenario builds on it
 price.
 """
 function year_master_input(input::MasterProblemInput, year_idx::Int)::MasterProblemInput
-    rates = input.fuel_price_growth
-    any(!iszero, values(rates)) || return input
-    year = input.years[year_idx]
-    grown(u) = (r = get(rates, u.fuel, 0.0); iszero(r) ? u :
-        with_fields(u; fuel_cost = u.fuel_cost .* fuel_price_factor(r, year,
-                                                                   input.fuel_price_base_year)))
+    own = get(input.node_data.fuels, :price_growth_rate, Dict{String, Vector{Float64}}())
+    any(!iszero, values(input.fuel_price_growth)) || any(v -> any(!iszero, v), values(own)) ||
+        return input
+    factor(u, b) = fuel_price_factor(unit_fuel_growth(input, u, b), input.years[year_idx],
+                                     input.fuel_price_base_year)
+    grown(u) = !haskey(own, u.fuel) && iszero(get(input.fuel_price_growth, u.fuel, 0.0)) ? u :
+        with_fields(u; fuel_cost = [c * factor(u, b) for (b, c) in enumerate(u.fuel_cost)])
     return with_fields(input;
         generators = GeneratorConfig[grown(g) for g in input.generators],
         technologies = TechnologyConfig[grown(t) for t in input.technologies])
 end
+
+"""
+    unit_fuel_growth(input, unit, b) -> Float64
+
+`price_growth_rate` of the fuel of `unit` (generator or technology) at bus
+`b`, in the fuels block of the bus's system; 0 for a fuel not in it.
+"""
+unit_fuel_growth(input::MasterProblemInput, unit, b::Int) =
+    node_fuel(input.node_data, :price_growth_rate, unit.fuel,
+              get(input.fuel_price_growth, unit.fuel, 0.0), input.network.bus_to_node[b])
 
 """
     scenario_master_input(input, mult, year_idx)
@@ -6832,7 +6869,13 @@ function scenario_master_input(
         loss_of_reserve_dynamic=input.loss_of_reserve_dynamic * mult.penalty_loss_of_reserve,
         curtailment_cost=input.curtailment_cost * mult.penalty_curtailment,
         fre_penetration_loss_penalty=input.fre_penetration_loss_penalty *
-                                     mult.penalty_fre_penetration)
+                                     mult.penalty_fre_penetration,
+        node_data=scale_node_penalties(input.node_data, Dict(
+            :co2_cost => mult.carbon_price, :loss_of_load => mult.penalty_loss_of_load,
+            :loss_of_reserve_static => mult.penalty_loss_of_reserve,
+            :loss_of_reserve_dynamic => mult.penalty_loss_of_reserve,
+            :curtailment_cost => mult.penalty_curtailment,
+            :fre_penetration_loss => mult.penalty_fre_penetration)))
 end
 
 """
@@ -7153,7 +7196,7 @@ function add_unit_day_operation!(op::UnitOperation, ps_vars::PowerSystemVariable
         op.fuel_cost[key] = get(op.fuel_cost, key, 0.0) + scale * (fuel + tank)
         if fuel + tank > 0
             growth = tank > 0 ? master_fuel_unit_growth(input, g, n) * fpg : fpg
-            flat = has_curve ? fpg : fpg * (1.0 + get(input.fuel_price_growth, gen.fuel, 0.0))
+            flat = has_curve ? fpg : fpg * (1.0 + unit_fuel_growth(input, gen, n))
             op.fuel_growth[key] = (fuel * flat + tank * growth) / (fuel + tank)
         end
     end

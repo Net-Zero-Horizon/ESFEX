@@ -62,6 +62,13 @@ def fuel_price_factor(fuels: Optional[dict[str, FuelConfig]], fuel: Optional[str
     return (1.0 + rate) ** (year - base_year) if rate else 1.0
 
 
+# Fuel data a system of a merged run keeps for itself, and the penalties it
+# does not: the inertia shortfall is one for the run, and the CO2 budget has
+# its own list (``co2_budget_by_system``)
+_NODE_FUEL_FIELDS = ("price_base", "price_growth_rate", "emission_factor", "energy_content")
+_SHARED_PENALTIES = ("loss_of_inertia", "co2_budget_violation")
+
+
 class PenaltiesConfig(BaseModel):
     """Penalty costs for constraint violations."""
 
@@ -117,6 +124,28 @@ class SystemCO2Budget(BaseModel):
     enabled: bool = True
     annual_budget: float = Field(ge=0, description="tonnes CO2 per year")
     violation_penalty: float = Field(description="$/tCO2 over budget")
+
+
+class MergedSystem(BaseModel):
+    """What one system of a merged multi-system run sets for its own nodes.
+
+    Built by the multi-system merge (not a YAML key): the merged
+    configuration has one ``penalties`` and one ``fuels`` block, and each
+    system keeps its own prices, penalties and fuel data over its nodes
+    (``first_node`` .. ``first_node + num_nodes - 1``, 0-indexed in the
+    merged network, plus ``extra_nodes``, see ``SystemCO2Budget``).
+    """
+
+    system: str
+    first_node: int = Field(ge=0)
+    num_nodes: int = Field(ge=0)
+    extra_nodes: list[int] = Field(default_factory=list)
+    penalties: PenaltiesConfig
+    fuels: dict[str, FuelConfig]
+
+    @property
+    def nodes(self) -> list[int]:
+        return [*range(self.first_node, self.first_node + self.num_nodes), *self.extra_nodes]
 
 
 class CriticalityPenalties(BaseModel):
@@ -2452,6 +2481,9 @@ class SystemConfig(BaseModel):
     co2_budget_by_system: list[SystemCO2Budget] = Field(
         default_factory=list, exclude=True,
     )
+    # Set by the multi-system merge: each system's own penalties and fuels,
+    # where ``penalties`` holds the highest of each. Never written to YAML.
+    merged_systems: list[MergedSystem] = Field(default_factory=list, exclude=True)
     criticality_penalties: CriticalityPenalties = CriticalityPenalties()
 
     # Demand
@@ -2575,6 +2607,40 @@ class SystemConfig(BaseModel):
     )
 
     model_config = {"populate_by_name": True}
+
+    def fuels_at(self, node: int) -> dict[str, FuelConfig]:
+        """The fuels as the system *node* belongs to defines them."""
+        for system in self.merged_systems:
+            if node in system.nodes:
+                return {**self.fuels, **system.fuels}
+        return self.fuels
+
+    def own_values(self) -> dict[str, dict]:
+        """What the systems of a merged run set differently, per node:
+        ``{"penalties": {name: values}, "fuels": {field: {fuel: values}}}``.
+        Empty where they agree. A node of no system, or of a system without
+        the fuel, takes the merged value."""
+        def per_node(merged, own) -> Optional[list[float]]:
+            values = [float(merged or 0.0)] * self.num_nodes
+            for system in self.merged_systems:
+                value = own(system)
+                if value is not None:
+                    for n in system.nodes:
+                        values[n] = float(value)
+            return values if len(set(values)) > 1 else None
+
+        penalties = {name: values for name in PenaltiesConfig.model_fields
+                     if name not in _SHARED_PENALTIES
+                     and (values := per_node(getattr(self.penalties, name),
+                                             lambda s: getattr(s.penalties, name)))}
+        fuels = {field: by_fuel for field in _NODE_FUEL_FIELDS
+                 if (by_fuel := {
+                     fuel: values for fuel, merged in self.fuels.items()
+                     if (values := per_node(
+                         getattr(merged, field),
+                         lambda s: getattr(s.fuels[fuel], field) or 0.0
+                         if fuel in s.fuels else None))})}
+        return {"penalties": penalties, "fuels": fuels}
 
     @property
     def num_nodes(self) -> int:

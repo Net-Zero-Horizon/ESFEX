@@ -91,6 +91,9 @@ struct PowerSystemInput
     # RE target of each system of a merged multi-system run, in the order of
     # co2_budget_groups; empty = re_penetration_target over all nodes
     re_penetration_targets::Vector{Float64}
+    # Penalties and fuel data that differ between the systems of a merged run,
+    # per node; empty = the input's one value everywhere (node_penalty, node_fuel)
+    node_data::NodeData
     # ... additional fields (see types.jl for full list)
 end
 ```
@@ -290,6 +293,7 @@ struct MasterProblemInput
     budget_left_before::Vector{Float64}            # What each of them left of max_annual_investment ($), for what is built with a lead_time
     fuel_price_growth::Dict{String, Float64}       # fuels.<f>.price_growth_rate per fuel (year_master_input)
     fuel_price_base_year::Int                      # Year the fuel prices hold for: the run's first year (default years[1])
+    node_data::NodeData                            # Penalties and fuel data that differ between systems, per node
     # ... additional fields (sectoral demand, primary energy, cost curves)
 end
 ```
