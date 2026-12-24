@@ -13,12 +13,14 @@ from typing import Any, Callable, Optional, Union
 
 import numpy as np
 
-from solarex import compute_solar_hourly_cf
 from windrex import compute_wind_hourly_cf
 
+from esfex.plugins.availability_generator.solar_panel import (
+    check_tracking,
+    solar_hourly_cf,
+)
 from esfex.plugins.availability_generator.sources import (
     check_source,
-    solarex_source,
     windrex_source,
 )
 
@@ -215,6 +217,7 @@ def generate_availability_profiles(
     check_source(data_source)
     output_dir.mkdir(parents=True, exist_ok=True)
     solar_params = solar_params or {}
+    check_tracking(solar_params.get("tracking", "none"))
     wind_params = wind_params or {}
 
     # Collect all renewable generators across systems
@@ -297,13 +300,13 @@ def generate_availability_profiles(
                 )
 
                 if profile_type == "Solar":
-                    cf = compute_solar_hourly_cf(
-                        lat, lon, year, solarex_source(data_source),
+                    cf = solar_hourly_cf(
+                        lat, lon, year, data_source,
                         efficiency=solar_params.get("efficiency", 0.20),
                         gamma_pmax=solar_params.get("gamma_pmax", -0.40),
                         t_noct=solar_params.get("t_noct", 45.0),
                         tilt=solar_params.get("tilt"),
-                        azimuth=solar_params.get("azimuth", 180.0),
+                        azimuth=solar_params.get("azimuth"),
                         tracking=solar_params.get("tracking", "none"),
                     )
                 elif profile_type == "Wind":

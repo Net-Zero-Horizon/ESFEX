@@ -61,7 +61,7 @@ def test_the_availability_generator_asks_each_package_for_era5(monkeypatch, tmp_
     asked = {}
     monkeypatch.setattr(gen, "compute_wind_hourly_cf",
                         lambda lat, lon, y, src, **k: asked.setdefault("wind", src) and CF)
-    monkeypatch.setattr(gen, "compute_solar_hourly_cf",
+    monkeypatch.setattr(gen, "solar_hourly_cf",
                         lambda lat, lon, y, src, **k: asked.setdefault("solar", src) and CF)
     gen.generate_availability_profiles(_config(), [2023], Path(tmp_path),
                                        data_source="era5_atlite", model_clock="UTC")

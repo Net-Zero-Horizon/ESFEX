@@ -25,12 +25,14 @@ class QtWindAnalyzer(QThread):
         mcda_config,
         transmission_lines=None,
         parent=None,
+        polygon=None,
     ):
         super().__init__(parent)
         self._bounds = bounds
         self._wind_config = wind_config
         self._mcda_config = mcda_config
         self._transmission_lines = transmission_lines
+        self._polygon = polygon
         self._analyzer = None
 
     def run(self):
@@ -65,12 +67,28 @@ class QtWindAnalyzer(QThread):
             self._analyzer = WindAnalyzer(
                 config, transmission_lines=self._transmission_lines,
             )
+            if self._polygon:
+                self._keep_inside(self._analyzer)
             result = self._analyzer.run(
                 on_progress=lambda p, m: self.progress.emit(p, m),
             )
             self.finished.emit(result)
         except Exception as e:
             self.error.emit(str(e))
+
+    def _keep_inside(self, analyzer):
+        """The analysis takes a rectangle of points: score those of the domain."""
+        from shapely import contains_xy
+
+        from esfex.visualization.workflows.geo_domain import domain_shapely
+
+        domain, whole = domain_shapely(self._polygon), analyzer._compute_cf_grid
+
+        def inside(*args):
+            points, hourly = whole(*args)
+            return [p for p in points if contains_xy(domain, p["lon"], p["lat"])], hourly
+
+        analyzer._compute_cf_grid = inside
 
     def cancel(self):
         if self._analyzer is not None:

@@ -46,14 +46,19 @@ def generate(
     ),
     # Solar parameters
     tilt: Optional[float] = typer.Option(
-        None, "--tilt", help="Panel tilt in degrees (default: latitude-optimal).",
+        None, "--tilt", min=0.0, max=90.0,
+        help="Panel tilt in degrees (default: optimal for the latitude). Used "
+        "with --tracking none and vertical.",
     ),
-    azimuth: float = typer.Option(
-        180.0, "--azimuth", help="Panel azimuth in degrees (180 = south).",
+    azimuth: Optional[float] = typer.Option(
+        None, "--azimuth", min=0.0, max=360.0,
+        help="Panel azimuth in degrees, 180 = south (default: towards the "
+        "equator); with --tracking horizontal, the direction of the axis.",
     ),
     tracking: str = typer.Option(
         "none", "--tracking",
-        help="Tracking mode: none, horizontal, vertical, dual.",
+        help="Tracking mode: none, horizontal (turns about a horizontal axis), "
+        "vertical (turns about a vertical axis), dual.",
     ),
     efficiency: float = typer.Option(
         0.20, "--efficiency", help="Module STC efficiency (0-1).",
@@ -75,6 +80,15 @@ def generate(
 ) -> None:
     """Generate hourly availability CSV profiles for renewable generators."""
     from esfex.config.loader import load_config
+
+    from .solar_panel import TRACKING, uses_azimuth, uses_tilt
+
+    if tracking not in TRACKING:
+        raise typer.BadParameter(f"--tracking is one of: {', '.join(TRACKING)}")
+    if tilt is not None and not uses_tilt(tracking):
+        raise typer.BadParameter(f"--tilt has no effect with --tracking {tracking}")
+    if azimuth is not None and not uses_azimuth(tracking):
+        raise typer.BadParameter(f"--azimuth has no effect with --tracking {tracking}")
 
     typer.echo(f"Loading config: {config}")
     cfg = load_config(config)

@@ -55,9 +55,9 @@ A module must be selected before proceeding.
 
 | Parameter | Default | Description |
 |-----------|---------|-------------|
-| Orientation | Latitude-optimal | "Latitude-optimal" sets tilt equal to the absolute site latitude and south-facing azimuth (180 degrees in the northern hemisphere). "Custom" enables manual tilt and azimuth entry. |
-| Tilt | 20 degrees | Panel tilt angle. Only editable when orientation is "Custom". |
-| Azimuth | 180 degrees | Panel azimuth. Only editable when orientation is "Custom". |
+| Orientation | Latitude-optimal | "Latitude-optimal" faces the panel to the equator with the default tilt for the latitude (see [Panel orientation](../user-guide/availability-profiles.md#panel-orientation)). "Custom" enables manual tilt and azimuth entry. |
+| Tilt | 20 degrees | Panel tilt angle. Only editable when orientation is "Custom" and the tracking mode uses it (none, vertical). |
+| Azimuth | 180 degrees | Panel azimuth; with horizontal tracking, the direction of the axis. Only editable when orientation is "Custom" and the tracking mode uses it (none, horizontal). |
 | Tracking | None (fixed tilt) | None, Horizontal single-axis, Vertical single-axis, or Dual-axis. Tracking increases energy yield but adds mechanical cost and complexity. |
 
 **Analysis parameters:**
@@ -148,7 +148,7 @@ Run the solar PV resource assessment pipeline. Before execution, an input summar
 **Execution pipeline:**
 
 1. **Data fetch** -- Downloads weather data (GHI, DNI, DHI, ambient temperature, wind speed) from the selected data source for the analysis year. For ERA5 via atlite, a valid CDS API key (~/.cdsapirc) is required. Downloads digital elevation model (DEM) and land use / land cover (LULC) classification.
-2. **PV simulation** -- Runs a PV performance model for each grid cell using the selected module parameters (efficiency, temperature coefficient, NOCT). Computes hourly power output, annual energy yield, and capacity factor.
+2. **PV simulation** -- Takes the horizontal radiation of each grid cell to the plane of the panel (tilt, azimuth and tracking of Step 1, see [SPV-2](#ghi-to-poa-irradiance)) and runs a PV performance model with the selected module parameters (efficiency, temperature coefficient, NOCT). Computes hourly power output, annual energy yield, and capacity factor.
 3. **MCDA scoring** -- Evaluates each criterion for every grid cell, normalizes scores to [0, 1], and computes the weighted composite suitability score. When using entropy or PCA weighting, the weights are computed in this step.
 4. **Zone identification** -- Filters cells by the minimum capacity factor threshold and applies spatial clustering to identify contiguous feasible areas.
 
@@ -373,7 +373,7 @@ The wizard automatically identifies all renewable generators with solar fuel typ
 For each selected generator instance, the wizard:
 
 1. **Locates the nearest grid cell** -- Matches the generator's geographic position to the nearest cell of the analysis domain (up to 0.5 degrees distance).
-2. **Converts irradiance to capacity factors** -- If hourly GHI and temperature data are available from the analysis, applies the irradiance-to-CF model using the module parameters (efficiency, gamma_pmax, NOCT). This avoids a redundant API call.
+2. **Converts irradiance to capacity factors** -- If hourly GHI and temperature data are available from the analysis, takes the irradiance to the plane of the panel and applies the irradiance-to-CF model using the module parameters (efficiency, gamma_pmax, NOCT). This avoids a redundant API call.
 3. **Falls back to fresh data fetch** -- If no nearby analysis data exists (generator is outside the analysis domain), downloads hourly weather data for the generator's location and year from the configured data source, then computes capacity factors.
 4. **Writes CSV file** -- Saves an 8,760-row CSV file (one column per node) in the selected output directory. The file is automatically assigned as the generator's availability profile in the model. The weather comes in UTC (NASA POWER: local solar time); the profile is saved on the [model clock](../user-guide/configuration.md#model-clock), which is recorded in the project's global settings.
 
@@ -423,8 +423,10 @@ For "maximize" criteria, values are normalized as \(c = (x - x_{\min}) / (x_{\ma
 The plane-of-array (POA) irradiance depends on the module tilt and azimuth relative to the sun position:
 
 \[
-G_{\text{POA}} = G_b \cdot \cos\theta_i + G_d \cdot \frac{1 + \cos\beta}{2} + G \cdot \rho \cdot \frac{1 - \cos\beta}{2} \tag{SPV-2}
+G_{\text{POA}} = G_b \cdot \cos\theta_i + G_d \left[ A \frac{\cos\theta_i}{\cos\theta_z} + (1 - A) \frac{1 + \cos\beta}{2} \right] + G \cdot \rho \cdot \frac{1 - \cos\beta}{2} \tag{SPV-2}
 \]
+
+The diffuse part follows Hay and Davies. The weather source gives only \(G\); its beam and diffuse parts come from the Erbs correlation, with the sun at the middle of the hour.
 
 | Symbol | Description |
 |--------|-------------|
@@ -432,8 +434,10 @@ G_{\text{POA}} = G_b \cdot \cos\theta_i + G_d \cdot \frac{1 + \cos\beta}{2} + G 
 | \(G_d\) | Diffuse horizontal irradiance (W/m^2) |
 | \(G\) | Global horizontal irradiance (W/m^2) |
 | \(\theta_i\) | Angle of incidence between the sun vector and the panel normal |
+| \(\theta_z\) | Zenith angle of the sun |
+| \(A\) | Anisotropy index: \(G_b\) over the extraterrestrial normal irradiance |
 | \(\beta\) | Panel tilt angle (degrees from horizontal) |
-| \(\rho\) | Ground reflectance (albedo) |
+| \(\rho\) | Ground reflectance (albedo), 0.2 |
 
 
 ### Capacity Factor
@@ -576,7 +580,6 @@ from solarex import (
     SolarFinancialInputs,
     compute_pv_financials,
     compute_pv_lcoe_sensitivity,
-    compute_solar_hourly_cf,
     compute_gcr_shading_loss,
     compute_gcr_curve,
     compute_bifacial_gain,
@@ -587,13 +590,19 @@ from solarex import (
 )
 from solarex.config import SolarConfig
 
+from esfex.plugins.availability_generator.solar_panel import (
+    default_tilt,
+    solar_hourly_cf,
+)
+
 # 1. Load module database and select a module
 modules = load_module_database()
 module = next(m for m in modules if "Canadian" in m.manufacturer and m.stc_power_w > 400)
 print(f"Selected: {module.manufacturer} {module.name}, {module.stc_power_w:.0f} W")
 
 # 2. Compute hourly capacity factors for a location
-cf_hourly = compute_solar_hourly_cf(
+#    (panel towards the equator; tilt=, azimuth= and tracking= change it)
+cf_hourly = solar_hourly_cf(
     lat=21.5, lon=-82.3, year=2022, data_source="open_meteo",
     efficiency=module.efficiency,
     gamma_pmax=module.gamma_pmax,
@@ -618,9 +627,10 @@ print(f"LCOE: ${results.lcoe:.2f}/MWh, NPV: ${results.npv:,.0f}, IRR: {results.i
 
 # 4. Array shading analysis
 shading_loss = compute_gcr_shading_loss(
-    latitude=21.5, tilt=21.5, gcr=0.40, module_height=2.0,
+    latitude=21.5, tilt=default_tilt(21.5), gcr=0.40, module_height=2.0,
 )
-bifacial = compute_bifacial_gain(albedo=0.25, gcr=0.40, module_height=2.0, tilt=21.5)
+bifacial = compute_bifacial_gain(
+    albedo=0.25, gcr=0.40, module_height=2.0, tilt=default_tilt(21.5))
 net_cf = float(np.mean(cf_hourly)) * (1 - shading_loss) * (1 + bifacial)
 print(f"Shading loss: {shading_loss:.1%}, Bifacial gain: {bifacial:.1%}, Net CF: {net_cf:.3f}")
 
