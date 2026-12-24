@@ -244,7 +244,7 @@ def loss_repair_bounds(jl_model) -> Optional[dict]:
     their flow, a relaxation of the model with exact PWL losses),
     ``objective`` (the repaired solve: an upper bound of it), ``gap`` =
     (objective − lower_bound) / |objective|, ``rounds``, ``linearised`` and
-    ``released`` (line-steps). ``None`` for a model without PWL losses, an
+    ``turned`` (line-steps). ``None`` for a model without PWL losses, an
     unoptimal first solve, or any bridge error."""
     try:
         bounds = get_esfex_module().loss_repair_bounds(jl_model)
@@ -254,7 +254,7 @@ def loss_repair_bounds(jl_model) -> Optional[dict]:
     except Exception as exc:  # diagnostics only: never fail a solve on them
         logger.debug(f"No line-loss repair bounds: {exc}")
         return None
-    for key in ("rounds", "linearised", "released"):
+    for key in ("rounds", "linearised", "turned"):
         out[key] = int(out[key])
     return out
 
@@ -271,7 +271,7 @@ def log_loss_repair_bounds(what: str, bounds: Optional[dict]) -> None:
         f"lines may lose beyond their flows' losses), repaired "
         f"${bounds['objective']:,.0f} (gap {bounds['gap']:.2%}; "
         f"{bounds['rounds']} repair round(s), {bounds['linearised']} line-step(s) "
-        f"held in one direction, {bounds['released']} released)")
+        f"held in one direction, {bounds['turned']} turned round)")
 
 
 def _nodes_without_load_bus(buses, num_nodes: int) -> list[int]:

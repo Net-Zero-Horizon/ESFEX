@@ -237,6 +237,20 @@ Per-release notes are also published on the
 - **The development zones of the wind wizard use the turbine chosen.** Each
   site of a zone counted as 3 MW whatever the turbine.
 
+- **The line-loss repair no longer closes a node's lines the wrong way.**
+  Where a solve loses surplus energy on the lines, the repair holds every
+  lossy line of that hour in the direction the solve gave it. That direction
+  can be the wrong one, and nothing changed it afterwards: in a 48 h window
+  of a Japan case a node with spare capacity on its lines was left with
+  771 MWh unserved, and the window ended 2.6 % above its lower bound. Each
+  repair round now also holds the other way the lines left without flow,
+  unless the objective is within 0.1 % of the lower bound or the last such
+  round gained no more than that. The four windows of that case end 0.06 to
+  0.15 % above the bound, without that unserved energy. It works with unit
+  commitment too. The master uses the same repair. The direction check of
+  0.4, switched off, is removed, and the results record
+  `*_loss_repair_turned` in place of `*_loss_repair_released`.
+
 - **Minimum up and down times last across dispatch windows.** With unit
   commitment, a window knew which units were on in the step before it, but
   not for how long, so what was left of `min_up` or `min_down` was forgotten

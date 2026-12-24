@@ -1022,7 +1022,7 @@ def sum_loss_repairs(windows: list[dict]) -> Optional[dict]:
     (``adapters.loss_repair_bounds``): ``lower_bound`` and ``objective``
     summed ($, whole windows, look-ahead included), ``gap`` of the sums,
     ``gap_max`` (the largest window gap), ``rounds``, ``linearised`` and
-    ``released`` summed, ``windows`` and ``windows_repaired`` (with at
+    ``turned`` summed, ``windows`` and ``windows_repaired`` (with at
     least one repair round). ``None`` without any window bounds."""
     if not windows:
         return None
@@ -1035,7 +1035,7 @@ def sum_loss_repairs(windows: list[dict]) -> Optional[dict]:
         "gap_max": max(w["gap"] for w in windows),
         "rounds": sum(w["rounds"] for w in windows),
         "linearised": sum(w["linearised"] for w in windows),
-        "released": sum(w["released"] for w in windows),
+        "turned": sum(w["turned"] for w in windows),
         "windows": len(windows),
         "windows_repaired": sum(1 for w in windows if w["rounds"] > 0),
     }
@@ -8388,7 +8388,7 @@ class Orchestrator:
                 f"Year {year} dispatch line losses: PWL solves ${r['lower_bound']:,.0f} "
                 f"(lower bound), repaired ${r['objective']:,.0f} (gap {r['gap']:.2%}, "
                 f"largest window {r['gap_max']:.2%}; {r['windows_repaired']} of "
-                f"{r['windows']} windows repaired, {r['released']} line-step(s) released)")
+                f"{r['windows']} windows repaired, {r['turned']} line-step(s) turned round)")
 
         year_result = YearResults(
             year=year,

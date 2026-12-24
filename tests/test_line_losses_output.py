@@ -177,11 +177,11 @@ def test_sum_loss_repairs():
     from esfex.runner import sum_loss_repairs
 
     assert sum_loss_repairs([]) is None
-    w = [dict(lower_bound=90.0, objective=100.0, gap=0.1, rounds=2, linearised=4, released=1),
-         dict(lower_bound=50.0, objective=50.0, gap=0.0, rounds=0, linearised=0, released=0)]
+    w = [dict(lower_bound=90.0, objective=100.0, gap=0.1, rounds=2, linearised=4, turned=1),
+         dict(lower_bound=50.0, objective=50.0, gap=0.0, rounds=0, linearised=0, turned=0)]
     s = sum_loss_repairs(w)
     assert s["lower_bound"] == 140.0 and s["objective"] == 150.0
     assert s["gap"] == pytest.approx(10.0 / 150.0)
     assert s["gap_max"] == 0.1
-    assert (s["rounds"], s["linearised"], s["released"]) == (2, 4, 1)
+    assert (s["rounds"], s["linearised"], s["turned"]) == (2, 4, 1)
     assert (s["windows"], s["windows_repaired"]) == (2, 1)

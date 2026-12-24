@@ -406,9 +406,8 @@ end
 One lossy line at one step, as `add_dc_constraints!` builds it: the loss
 constraint `ploss == Σ m_k (dp_k + dn_k)`, the flow and its segments, and the
 repair state (`dir` 0 = PWL; ±1 = linearised, flow held in that direction
-and `ploss = alpha × |pf|`; `retunes`, times `alpha` was updated;
-`releases`, times the direction check released it in this solve, and
-`prefer`, the direction it is held in when linearised again, 0 for none).
+and `ploss = alpha × |pf|`; `retunes`, times `alpha` was updated since the
+line-step was held that way).
 """
 mutable struct LossBlock
     con::ConstraintRef
@@ -422,9 +421,7 @@ mutable struct LossBlock
     group::Int             # time step (of one add_dc_constraints! call)
     dir::Int
     alpha::Float64
-    retunes::Int           # times alpha followed the flow in this solve
-    releases::Int          # times released by the direction check in this solve
-    prefer::Int            # direction to hold it in when linearised again (0: its flow's)
+    retunes::Int           # times alpha followed the flow since it is held this way
 end
 
 """
@@ -443,18 +440,13 @@ end
 # A copy (copy_model) gets no registry: the hook then solves it as it stands
 JuMP.copy_extension_data(::PWLLossRepair, ::JuMP.AbstractModel, ::JuMP.AbstractModel) = nothing
 
-# Rounds of the repair, the ones that release directions included
+# Rounds of the repair, the ones that turn held lines round included
 const LOSS_REPAIR_MAX_ROUNDS = 8
-# The direction check (step 3 of `optimize_exact_losses!`) is off: on Cuba's
-# master it took the repair from 3 rounds to 19 and the master 2.5 to 10 times
-# longer (a TSAM year from 0.5 h to over 6 h). Tests switch it on.
-const LOSS_REPAIR_DIRECTION_CHECK = Ref(false)
 const LOSS_REPAIR_TOL_MW = 1e-3      # over-loss (MW) ignored as solver noise
-# A line-step released twice by the direction check stays held (no cycling)
-const LOSS_REPAIR_MAX_RELEASES = 2
-# A held line-step is released when reversing it would save more than this
-# share of the objective (first-order: its reduced cost × its first segment)
-const LOSS_REPAIR_REVERSE_RTOL = 1e-7
+# Held lines without flow are turned round while the objective is above its
+# lower bound, the first solve, by more than this share of it, and the last
+# round that did it gained more than that
+const LOSS_REPAIR_TURN_RTOL = 1e-3
 const LOSS_REPAIR_SECANT_RTOL = 0.02 # linearised loss within 2 % of the PWL loss
 const LOSS_REPAIR_SECANT_TOL_MW = 0.1 # ... or within 0.1 MW
 const LOSS_REPAIR_MAX_RETUNES = 2    # then the line-step keeps its alpha
@@ -832,22 +824,22 @@ the PWL loss of the net flow on any line:
    round that would only update alphas is skipped when the linearised
    losses together miss the PWL losses of their flows by at most
    $(100 * LOSS_REPAIR_RETUNE_SHARE) % of all line losses.
-3. Direction check (`reversible_blocks`), off unless
-   `LOSS_REPAIR_DIRECTION_CHECK[]` is set (it multiplies the rounds and the
-   solve time of a large master): once the losses are settled, a
-   held line-step whose flow sits at zero and whose opposite direction
-   would lower the objective (reduced cost of that direction's first
-   segment, held at 0) is released back to the PWL model and the repair
-   goes on from step 2; if it over-loses again it is held in the direction
-   its reduced cost asked for. The direction an over-losing PWL solve
-   happens to put on a line was otherwise kept for the whole solve, and the
-   end point depended on it (Cuba's one-year master: 4.4 % between two
-   Gurobi methods; with the check, 4.3 % lower under barrier).
-   A line-step is released at most $(LOSS_REPAIR_MAX_RELEASES) times per
-   solve, and the repair runs at most $(LOSS_REPAIR_MAX_ROUNDS) rounds. It
-   ends on the round without over-loss of lowest objective: when a later
-   round ends higher (or still over-losing), that model is solved again.
-   Needs duals: a MIP (unit commitment) skips the check.
+3. In each of those rounds, every line-step held in a direction it has no
+   use for (its flow sits at zero) is turned round: held the other way, at
+   the loss of its first segment. The direction of step 2 is that of a
+   solve that was discarding energy on the lines, so it can be the wrong
+   one, and a node all of whose lines are held outwards cannot import: a
+   48 h window of Japan left 771 MWh unserved at a node with slack lines
+   and ended 2.6 % above its first solve, 0.14 % with this step. Turning a
+   line without flow round leaves the solution just found feasible, so it
+   can only lower the objective, and never below the first solve: it is not
+   done once the objective is within $(100 * LOSS_REPAIR_TURN_RTOL) % of that, or
+   after a round that gained no more than that.
+
+The repair runs at most $(LOSS_REPAIR_MAX_ROUNDS) rounds and ends on the round
+without over-loss of lowest objective: when a later round ends higher (or
+still over-losing), that model is solved again. No step needs duals, so a MIP
+(unit commitment) is repaired the same way.
 
 Each re-solve of a changed model uses the LP method of the first solve
 (`optimize_like_first!`): Gurobi and CPLEX would otherwise restart from the
@@ -869,7 +861,7 @@ The bounds of the solve are recorded in `model.ext[:loss_repair_bounds]`
 bound of the model with exact PWL losses (the PWL model with over-loss
 allowed relaxes it), the final objective (a feasible point of it, up to the
 2 % tolerance of the linearised losses: an upper bound), their gap, the
-repair rounds, the line-steps linearised at the end and the releases.
+repair rounds, the line-steps linearised at the end and those turned round.
 
 Under `optimize_master!` or `optimize_dispatch!` (`optimize_retrying!`,
 which sets `model.ext[:solve_retry]`), each solve that ends `NUMERICAL_ERROR`,
@@ -886,10 +878,10 @@ loss_repair_solved(model) =
     termination_status(model) in (MOI.OPTIMAL, MOI.LOCALLY_SOLVED) &&
     primal_status(model) == MOI.FEASIBLE_POINT
 
-# Re-solves and releases of one repair
+# Re-solves of one repair, and the line-steps it turned round
 mutable struct LossRepairStats
     rounds::Int
-    released::Int
+    turned::Int
 end
 
 function optimize_exact_losses!(model; kwargs...)
@@ -907,10 +899,6 @@ function optimize_exact_losses!(model; kwargs...)
     # Each solve of a SCOPF is that of the model with every contingency
     contingencies!(solve!) = optimize_contingencies!(solve!, model; kwargs...)
     resolve!() = contingencies!(() -> optimize_like_first!(model; kwargs...))
-    for b in reg.blocks
-        b.releases = 0
-        b.prefer = 0
-    end
     if restore_pwl_losses!(reg)
         solve_retrying!(resolve!, model, retry)
     else
@@ -927,16 +915,19 @@ function optimize_exact_losses!(model; kwargs...)
     has_values(model) || return
     lower = objective_value(model)
     stats = LossRepairStats(0, 0)
-    repair_losses!(model, reg, resolve!, retry, retrying, stats)
+    repair_losses!(model, reg, lower, resolve!, retry, retrying, stats)
     record_loss_repair_bounds!(model, reg, lower, stats)
     return
 end
 
-# The rounds of `optimize_exact_losses!` after its first (PWL) solve
-function repair_losses!(model, reg::PWLLossRepair, resolve!, retry, retrying,
+# The rounds of `optimize_exact_losses!` after its first (PWL) solve, whose
+# objective is `lower`
+function repair_losses!(model, reg::PWLLossRepair, lower, resolve!, retry, retrying,
                         stats::LossRepairStats)
     repaired = Set{Int}()
     best = nothing      # (objective, state) of the best settled round
+    turning = true      # until a round that turns lines round gains nothing
+    before = nothing    # the objective before such a round
     for r in 1:LOSS_REPAIR_MAX_ROUNDS
         has_values(model) || break
         # Read the whole solution before touching the model
@@ -966,17 +957,18 @@ function repair_losses!(model, reg::PWLLossRepair, resolve!, retry, retrying,
         end
         settled = isempty(over_groups) &&
                   retune_mw <= LOSS_REPAIR_RETUNE_SHARE * sum(L; init = 0.0)
-        release = Int[]
+        obj = objective_value(model)
+        rtol = LOSS_REPAIR_TURN_RTOL * abs(obj)
+        before !== nothing && before - obj <= rtol && (turning = false)
+        # Held one way without using it: held the other way from now on
+        turn = turning && obj - lower > rtol && r < LOSS_REPAIR_MAX_ROUNDS ?
+            [i for (i, b) in enumerate(reg.blocks)
+             if b.dir != 0 && F[i] <= LOSS_REPAIR_TOL_MW] : Int[]
         if settled
-            obj = objective_value(model)
             if best === nothing || obj < best[1]
                 best = (obj, loss_repair_state(reg))
             end
-            # A release needs two more rounds: its solve, and the repair of
-            # the steps that over-lose again
-            LOSS_REPAIR_DIRECTION_CHECK[] && r + 2 <= LOSS_REPAIR_MAX_ROUNDS &&
-                (release = reversible_blocks(model, reg, F, obj))
-            isempty(release) && return keep_best_round!(model, best, obj, resolve!, retry)
+            isempty(turn) && return keep_best_round!(model, best, obj, resolve!, retry)
         elseif r == LOSS_REPAIR_MAX_ROUNDS
             if !isempty(over_groups)
                 msg = "Line losses: lines still lose $(round(over_mw; digits = 1)) MW·step " *
@@ -988,41 +980,38 @@ function repair_losses!(model, reg::PWLLossRepair, resolve!, retry, retrying,
             end
             return keep_best_round!(model, best, nothing, resolve!, retry)
         end
+        # Steps held for the first time raise the objective: what a round that
+        # holds some gains says nothing about the lines it turned round
+        before = isempty(turn) || !isempty(over_groups) ? nothing : obj
+        @debug "Line losses: repairing $(length(over_groups)) step(s) losing " *
+               "$(round(over_mw; digits = 1)) MW·step beyond the PWL loss, updating " *
+               "$(length(retune)) linearised loss(es) off by " *
+               "$(round(retune_mw; digits = 1)) MW·step (all lines lose " *
+               "$(round(sum(L; init = 0.0); digits = 1)) MW·step), turning round " *
+               "$(length(turn)) line-step(s) held without flow (round $(r))"
         # (block, dir, alpha, retunes) before this round, to undo it
         undo = Tuple{LossBlock, Int, Float64, Int}[]
-        if !isempty(release)
-            @debug "Line losses: releasing $(length(release)) linearised line-step(s) " *
-                   "held at zero flow whose reversal would lower the objective (round $(r))"
-            for i in release
-                b = reg.blocks[i]
-                push!(undo, (b, b.dir, b.alpha, b.retunes))
-                b.prefer = -b.dir
-                b.releases += 1
-                restore_block!(b)
-            end
-            stats.released += length(release)
-        else
-            @debug "Line losses: repairing $(length(over_groups)) step(s) losing " *
-                   "$(round(over_mw; digits = 1)) MW·step beyond the PWL loss, updating " *
-                   "$(length(retune)) linearised loss(es) off by " *
-                   "$(round(retune_mw; digits = 1)) MW·step (all lines lose " *
-                   "$(round(sum(L; init = 0.0); digits = 1)) MW·step; round $(r))"
-            for i in retune
-                b = reg.blocks[i]
-                push!(undo, (b, b.dir, b.alpha, b.retunes))
-                set_block_alpha!(b, loss_secant(b, F[i]))
-                b.retunes += 1
-            end
-            for (i, b) in enumerate(reg.blocks)
-                (b.dir == 0 && b.group in over_groups) || continue
-                push!(undo, (b, 0, 0.0, 0))
-                # Held in the direction of its flow (+ at 0), or, released
-                # by the direction check, in the one its reduced cost asked for
-                dir = b.prefer != 0 ? b.prefer : (pf[i] < 0 ? -1 : 1)
-                linearise_block!(b, dir, loss_secant(b, F[i]))
-            end
-            union!(repaired, over_groups)
+        for i in retune
+            b = reg.blocks[i]
+            push!(undo, (b, b.dir, b.alpha, b.retunes))
+            set_block_alpha!(b, loss_secant(b, F[i]))
+            b.retunes += 1
         end
+        for i in turn
+            b = reg.blocks[i]
+            push!(undo, (b, b.dir, b.alpha, b.retunes))
+            dir = -b.dir
+            restore_block!(b)
+            linearise_block!(b, dir, b.slopes[1])
+        end
+        stats.turned += length(turn)
+        for (i, b) in enumerate(reg.blocks)
+            (b.dir == 0 && b.group in over_groups) || continue
+            push!(undo, (b, 0, 0.0, 0))
+            # Held in the direction of its flow (+ at 0)
+            linearise_block!(b, pf[i] < 0 ? -1 : 1, loss_secant(b, F[i]))
+        end
+        union!(repaired, over_groups)
         stats.rounds += 1
         solve_retrying!(resolve!, model, retry)
         if !loss_repair_solved(model)
@@ -1058,51 +1047,6 @@ function repair_losses!(model, reg::PWLLossRepair, resolve!, retry, retrying,
     return
 end
 
-"""
-    reversible_blocks(model, reg, F, obj) -> Vector{Int}
-
-The linearised line-steps (indices into `reg.blocks`, `F` their flows)
-whose held direction costs the model: the flow sits at zero (within
-$(LOSS_REPAIR_TOL_MW) MW) and the first segment of the opposite direction,
-held at 0, has a negative reduced cost, worth more than
-$(LOSS_REPAIR_REVERSE_RTOL) of the objective `obj` over that segment's width.
-
-At zero flow that segment is exactly the PWL model's first segment in the
-other direction (loss slope `m_1`, nothing flowing the held way), so its
-reduced cost is the first-order change of the objective of the exact-loss
-model when the flow starts to reverse: negative, reversing pays. Each
-reduced cost holds for one line moving, the others adjusting (the lines of
-a step are tied by KVL); all of them are released at once all the same. On
-Cuba's one-year master that settled in a few cycles (2377 releases, then
-fewer each cycle) where releasing only the best line of each step moved
-~190 per cycle and was still far from it after 30 rounds; in small meshed
-cases (300 random 3-4 bus cases) it left 64 of the 97 that ended above the
-best direction pattern there, against 50 one line per step at a time.
-A held flow above zero is a local optimum of its direction (moving it is
-free at the margin) and is not checked; neither is a line-step released
-$(LOSS_REPAIR_MAX_RELEASES) times already. Needs the solve's duals (a
-barrier without crossover has them): a MIP, or a solve without duals,
-checks nothing, with a debug note.
-"""
-function reversible_blocks(model, reg::PWLLossRepair, F, obj)
-    held = [i for (i, b) in enumerate(reg.blocks)
-            if b.dir != 0 && b.releases < LOSS_REPAIR_MAX_RELEASES &&
-               F[i] <= LOSS_REPAIR_TOL_MW]
-    isempty(held) && return Int[]
-    if !has_duals(model)
-        @debug "Line losses: the solve has no duals (a MIP, or none returned); the " *
-               "directions of $(length(held)) linearised line-step(s) at zero flow " *
-               "are not checked"
-        return Int[]
-    end
-    tol = max(LOSS_REPAIR_REVERSE_RTOL * abs(obj), 1e-12)
-    return filter(held) do i
-        b = reg.blocks[i]
-        rc = reduced_cost((b.dir > 0 ? b.dn : b.dp)[1])
-        -rc * max(b.widths[1], LOSS_REPAIR_TOL_MW) > tol
-    end
-end
-
 # Every block's (block, dir, alpha, retunes), as `undo_loss_round!` takes it
 loss_repair_state(reg::PWLLossRepair) =
     [(b, b.dir, b.alpha, b.retunes) for b in reg.blocks]
@@ -1129,7 +1073,7 @@ function undo_loss_round!(undo)
             continue
         end
         if b.dir != dir
-            # Released, or held the other way: back to PWL, then held again
+            # Held the other way: back to PWL, then held again
             restore_block!(b)
             linearise_block!(b, dir, alpha)
         elseif b.alpha != alpha
@@ -1147,10 +1091,10 @@ function record_loss_repair_bounds!(model, reg::PWLLossRepair, lower::Float64,
     gap = final == lower ? 0.0 : (final - lower) / max(abs(final), 1e-12)
     linearised = count(b -> b.dir != 0, reg.blocks)
     model.ext[:loss_repair_bounds] = (lower_bound = lower, objective = final, gap = gap,
-        rounds = stats.rounds, linearised = linearised, released = stats.released)
+        rounds = stats.rounds, linearised = linearised, turned = stats.turned)
     stats.rounds > 0 && @debug "Line losses: PWL solve $(lower) (lower bound), repaired " *
         "$(final): gap $(round(100 * gap; digits = 3)) % after $(stats.rounds) round(s), " *
-        "$(linearised) line-step(s) linearised, $(stats.released) released"
+        "$(linearised) line-step(s) linearised, $(stats.turned) turned round"
     return
 end
 
@@ -1163,9 +1107,10 @@ The bounds of the model's last loss-repaired solve (`optimize_exact_losses!`):
 PWL loss of their net flow, so a lower bound of it); `objective`, the final
 objective (losses repaired: an upper bound, within the 2 % tolerance of the
 linearised losses); `gap` = (objective − lower_bound) / |objective|;
-`rounds` (repair rounds, one re-solve each), `linearised` (line-steps held in a direction at the
-end) and `released` (by the direction check). `nothing` for a model without
-PWL losses or whose first solve was not optimal. In \$, as the objective.
+`rounds` (repair rounds, one re-solve each), `linearised` (line-steps held in
+a direction at the end) and `turned` (times one of them, without flow, was
+held the other way instead). `nothing` for a model without PWL losses or
+whose first solve was not optimal. In \$, as the objective.
 """
 function loss_repair_bounds(model)
     nt = get(model.ext, :loss_repair_bounds, nothing)
@@ -1511,7 +1456,7 @@ function add_dc_constraints!(model, transmission::TransmissionDC,
                 pwl_loss_by_line[ℓ][t] = ploss
                 push!(loss_repair.blocks, LossBlock(loss_con, ploss, pf_by_line[ℓ][t],
                     dps, dns, widths, pwl.slopes[ℓ], open_last,
-                    group0 + t, 0, 0.0, 0, 0, 0))
+                    group0 + t, 0, 0.0, 0))
             end
         end
 

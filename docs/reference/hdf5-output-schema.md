@@ -272,12 +272,12 @@ Node axes are at node level: when the operational network has buses that differ 
 | `master_loss_repair_gap` | float | (objective − lower bound) / \|objective\|, 0 when no line over-lost |
 | `master_loss_repair_rounds` | int | Repair rounds (re-solves) of that solve |
 | `master_loss_repair_linearised` | int | Line-steps held in one direction at the end |
-| `master_loss_repair_released` | int | Held line-steps the direction check released (0: the check is off in 0.4) |
+| `master_loss_repair_turned` | int | Times a line-step held in one direction without flow was held in the other instead (files of ESFEX 0.4 have `master_loss_repair_released`, always 0) |
 | `dispatch_loss_repair_lower_bound` | float | Sum over the year's dispatch windows of the objective ($) of their first, PWL, solve (whole windows, look-ahead steps included, so not comparable to `total_cost`). Written when the dispatch has PWL or linear losses |
 | `dispatch_loss_repair_objective` | float | Sum over the windows of their repaired objective ($), on the same steps |
 | `dispatch_loss_repair_gap` | float | Gap of the two sums |
 | `dispatch_loss_repair_gap_max` | float | Largest gap of a window |
-| `dispatch_loss_repair_rounds`, `dispatch_loss_repair_linearised`, `dispatch_loss_repair_released` | int | Summed over the windows, as for the master |
+| `dispatch_loss_repair_rounds`, `dispatch_loss_repair_linearised`, `dispatch_loss_repair_turned` | int | Summed over the windows, as for the master |
 | `dispatch_loss_repair_windows`, `dispatch_loss_repair_windows_repaired` | int | Windows with bounds, and those with at least one repair round |
 
 See [Bounds of the repair](../formulation/dc-power-flow.md#bounds-of-the-repair). Files written before this version have none of the `*_loss_repair_*` attributes.
