@@ -246,6 +246,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
   and the profile took the label as the start. At 137.7° E the centre of the
   day's production was at 12.8 h with solar noon at 11.8 h. NASA POWER labels
   the start of the hour and was right.
+- **The network reduction keeps apart two AC networks that a DC link joins.**
+  Where both ends of a DC link fall in the same node, as on the two shores of
+  a strait, the reduction to one bus per node and voltage level merged the
+  buses of the two networks, which then were one synchronous network.
 - **The Studio's Solar PV and wind resource analyses start again.** Both
   stopped with an error (`unexpected keyword argument 'polygon'`) when the
   analysis was run. They now score the points inside the drawn domain.

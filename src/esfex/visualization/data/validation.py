@@ -5254,6 +5254,64 @@ def _cleanup_fuel_infrastructure(
     return simplify_network(model, fuel_actions)
 
 
+def _ac_networks_a_dc_link_joins(state: GuiSystemState, dc_ids: set
+                                 ) -> tuple[dict[str, str], set[frozenset]]:
+    """The AC network of each AC bus (its lines and transformers reach the
+    others; named by one of its buses), and the pairs of networks that
+    converters and DC lines join, both with buses in more than one node.
+
+    Such a pair is two real networks: a fragment OSM leaves unconnected
+    (a transformer or a line it lacks) has no DC link to the rest, or does
+    not leave its node.
+    """
+    parent = {bid: bid for bid in state.buses}
+
+    def find(x):
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    dc_lines = []
+    for br in list(state.transmission_lines) + list(state.transformers):
+        u, v = getattr(br, "from_bus", None), getattr(br, "to_bus", None)
+        if getattr(br, "decorative", False) or u not in parent or v not in parent:
+            continue
+        if u in dc_ids or v in dc_ids or is_dc(br):
+            dc_lines.append((u, v))
+        else:
+            parent[find(u)] = find(v)
+    network_of = {bid: find(bid) for bid in state.buses if bid not in dc_ids}
+
+    # What the DC side joins: its buses, and the AC networks its converters
+    # and DC lines end at
+    side = {**{bid: bid for bid in dc_ids}, **{n: n for n in network_of.values()}}
+
+    def dc_find(x):
+        while side[x] != x:
+            side[x] = side[side[x]]
+            x = side[x]
+        return x
+    joins = dc_lines + [
+        (c.from_bus, c.to_bus)
+        for c in [*(getattr(state, "acdc_converters", None) or []),
+                  *(getattr(state, "freq_converters", None) or [])]
+        if getattr(c, "from_bus", None) in state.buses
+        and getattr(c, "to_bus", None) in state.buses]
+    for u, v in joins:
+        side[dc_find(network_of.get(u, u))] = dc_find(network_of.get(v, v))
+
+    nodes_of: dict[str, set] = {}
+    for bid, n in network_of.items():
+        nodes_of.setdefault(n, set()).add(state.buses[bid].parent_node)
+    joined: dict[str, list] = {}
+    for n, where in nodes_of.items():
+        if len(where) > 1:
+            joined.setdefault(dc_find(n), []).append(n)
+    return network_of, {frozenset((a, b)) for group in joined.values()
+                        for i, a in enumerate(group) for b in group[i + 1:]}
+
+
 def reduce_to_node_mesh(state: GuiSystemState) -> int:
     """Collapse the bus-level network to a node-level equivalent mesh.
 
@@ -5289,6 +5347,10 @@ def reduce_to_node_mesh(state: GuiSystemState) -> int:
     without a converter that two DC lines meet at (a cable landing) is taken
     out, and the line through it carries the smallest capacity of its parts
     over their summed length and impedance.
+
+    Two AC networks that only direct current joins stay two: a node with
+    buses of both (a cluster across a strait) keeps a bus for each, see
+    :func:`_ac_networks_a_dc_link_joins`.
 
     Mutates ``state`` in place; returns the reduced-bus count.
     """
@@ -5406,6 +5468,30 @@ def reduce_to_node_mesh(state: GuiSystemState) -> int:
             out.append([B[bid] for bid in comp])
         return out
 
+    network_of, dc_joined = _ac_networks_a_dc_link_joins(state, dc_ids)
+
+    def _by_network(nb):
+        """The node's buses as one group, or as one per AC network where two
+        that a DC link joins meet in it. A bus of neither (a fragment the
+        data leaves unconnected) goes with the nearest of theirs."""
+        here = {network_of[b.bus_id] for b in nb}
+        apart = {n for pair in dc_joined if pair <= here for n in pair}
+        if not apart:
+            return [list(nb)]
+        groups: dict[str, list] = defaultdict(list)
+        for b in nb:
+            if network_of[b.bus_id] in apart:
+                groups[network_of[b.bus_id]].append(b)
+        size = {n: len(g) for n, g in groups.items()}
+        anchors = [b for g in groups.values() for b in g]
+        for b in nb:
+            if network_of[b.bus_id] not in apart:
+                near = min(anchors, key=lambda a: (
+                    (a.latitude - b.latitude) ** 2 + (a.longitude - b.longitude) ** 2,
+                    -size[network_of[a.bus_id]]))
+                groups[network_of[near.bus_id]].append(b)
+        return sorted(groups.values(), key=len, reverse=True)
+
     # Voltage levels a reduced bus keeps: those that carry lines, i.e. lines
     # whose two buses are at that voltage.
     line_kv: set = set()
@@ -5462,7 +5548,7 @@ def reduce_to_node_mesh(state: GuiSystemState) -> int:
         nb = buses_of_node.get(i, [])
         if not nb:
             continue
-        islands = _islands(nb) if i in split_nodes else [list(nb)]
+        islands = _islands(nb) if i in split_nodes else _by_network(nb)
         for island in islands:
             freqs = [getattr(b, "frequency_hz", 50.0) or 50.0 for b in island]
             island_levels.append((i, max(set(freqs), key=freqs.count),
@@ -5667,10 +5753,15 @@ def reduce_to_node_mesh(state: GuiSystemState) -> int:
                     tags.append(f"{grp_v[g]:g} kV")
                 if grp_freq[g] != grp_freq[gs[0]]:
                     tags.append(f"{grp_freq[g]:.0f} Hz")
+            name = ((nd.name or grp_bus_id[g]) if k == 0
+                    else f"{base} ({', '.join(tags) or f'{grp_freq[g]:.0f} Hz'})")
+            taken = {new_buses[grp_bus_id[x]].name for x in gs[:k]}
+            same, n = name, 2                  # two networks at one voltage
+            while name in taken:
+                name, n = f"{same[:-1]}, {n})", n + 1
             new_buses[grp_bus_id[g]] = GuiBus(
                 bus_id=grp_bus_id[g],
-                name=(nd.name or grp_bus_id[g]) if k == 0
-                else f"{base} ({', '.join(tags) or f'{grp_freq[g]:.0f} Hz'})",
+                name=name,
                 parent_node=i, voltage_kv=grp_v[g], frequency_hz=grp_freq[g],
                 current_type="DC" if grp_dc[g] else "AC",
                 role="load" if share > 0 else "connection",

@@ -16,6 +16,7 @@ pytest.importorskip("PySide6")
 
 from esfex.visualization.data import validation  # noqa: E402
 from esfex.visualization.data.gui_model import (  # noqa: E402
+    GuiACDCConverter,
     GuiBus,
     GuiGeneratorInstance,
     GuiNode,
@@ -268,3 +269,63 @@ def test_a_node_holding_two_frequencies_keeps_a_bus_for_each():
     hz = {bid: b.frequency_hz for bid, b in st.buses.items()}
     for ln in _lines(st).values():
         assert hz[ln.from_bus] == hz[ln.to_bus] == ln.frequency_hz
+
+
+def _strait(link=True, far_node=2):
+    """North (nodes 0 and 1) and south (nodes 1 and 2) of a strait: node 1
+    holds the shore of both, n1a/n1b and s1, and a fragment f1 beside s1. A
+    DC link joins n1a to s2."""
+    dc = [_bus("d1", 1, 250.0, lat=21.5), _bus("d2", 2, 250.0, lat=22.0)]
+    for b in dc:
+        b.current_type = "DC"
+    buses = [_bus("n0", 0, 275.0, df=0.3, lat=21.0),
+             _bus("n1a", 1, 275.0, df=0.2, lat=21.4), _bus("n1b", 1, 275.0, lat=21.41),
+             _bus("s1", 1, 275.0, df=0.1, lat=21.6), _bus("f1", 1, 275.0, lat=21.61),
+             _bus("s2", far_node, 275.0, df=0.4, lat=22.0), *dc]
+    lines = [_line("N", "n0", "n1a", 275.0), _line("Nb", "n0", "n1b", 275.0),
+             _line("S", "s1", "s2", 275.0, cap=6700.0)]
+    if link:
+        lines.append(_line("DC", "d1", "d2", 250.0, cap=300.0))
+        lines[-1].current_type = "DC"
+    st = _state(buses, lines, [], [GuiGeneratorInstance(
+        "G", unit_key="G", name="G", gen_type="Non-renewable", fuel="Gas", node=1, bus="f1")])
+    if link:
+        st.acdc_converters = [
+            GuiACDCConverter(name=n, from_bus=ac, to_bus=d, from_node=i, to_node=i)
+            for n, ac, d, i in (("C1", "n1a", "d1", 1), ("C2", "s2", "d2", far_node))]
+    return st
+
+
+def test_two_networks_a_dc_link_joins_keep_a_bus_each():
+    # Japan at 150 nodes: a node took in both shores of the Tsugaru strait
+    # and its one bus joined Hokkaido to Honshu by a 6,703 MW AC line, where
+    # there are 900 MW of DC
+    st = _strait()
+    validation.reduce_to_node_mesh(st)
+    ac = [b for b in st.buses.values() if b.current_type == "AC"]
+    assert sorted(b.parent_node for b in ac) == [0, 1, 1, 2]
+    assert len({b.name for b in st.buses.values()}) == len(st.buses)
+    by_node = {i: [b.bus_id for b in ac if b.parent_node == i] for i in range(3)}
+    of = {frozenset((ln.from_bus, ln.to_bus)): ln.capacity_mw
+          for ln in st.transmission_lines if ln.current_type != "DC"}
+    north = next(b for b in by_node[1] if frozenset((by_node[0][0], b)) in of)
+    south = next(b for b in by_node[1] if b != north)
+    assert of == {frozenset((by_node[0][0], north)): 1000.0,
+                  frozenset((south, by_node[2][0])): 6700.0}
+    # The fragment, with its unit, joins the nearer of the two
+    assert st.generators["G"].bus == south
+    # The link still joins them, and each keeps its own load
+    assert len(st.acdc_converters) == 2
+    assert st.buses[north].demand_fraction == pytest.approx(2 / 3)
+    assert st.buses[south].demand_fraction == pytest.approx(1 / 3)
+
+
+@pytest.mark.parametrize("st", [
+    pytest.param(_strait(link=False), id="no DC link"),
+    pytest.param(_strait(far_node=1), id="one of them inside the node")])
+def test_a_network_the_data_does_not_link_joins_the_nodes_bus(st):
+    if len({b.parent_node for b in st.buses.values()}) == 2:
+        st.nodes = st.nodes[:2]
+    validation.reduce_to_node_mesh(st)
+    ac = [b for b in st.buses.values() if b.current_type == "AC" and b.parent_node == 1]
+    assert len(ac) == 1
