@@ -95,7 +95,7 @@ P^{elz}_{b,t-1} - P^{elz}_{b,t} \leq \bar{P}^{elz}_b \cdot \min\left(1, r^{down}
 \tag{ELZ-2b}
 \]
 
-where \(r^{up}_b\), \(r^{down}_b\) are `ramp_up` and `ramp_down` in fractions of rated power per hour and \(\Delta t\) is the time step (`resolution_hours`). A rate of 0 or less means no limit, and the constraint is omitted. The limits apply inside a window only, not across rolling-horizon window boundaries. Constraints `electrolyzer_ramp_up_b{b}_t{t}` and `electrolyzer_ramp_down_b{b}_t{t}` (with `_e{e}` after `up`/`down` for the second and later electrolyzers).
+where \(r^{up}_b\), \(r^{down}_b\) are `ramp_up` and `ramp_down` in fractions of rated power per hour and \(\Delta t\) is the time step (`resolution_hours`). A rate of 0 or less means no limit, and the constraint is omitted. What the electrolyzer loses with its availability, \(\bar{P}^{elz}_b \, [a_{t-1} - a_t]^+\), is added to the right side of ELZ-2b: an outage is not a ramp. The limits apply inside a window only, not across rolling-horizon window boundaries. Constraints `electrolyzer_ramp_up_b{b}_t{t}` and `electrolyzer_ramp_down_b{b}_t{t}` (with `_e{e}` after `up`/`down` for the second and later electrolyzers).
 
 ### Not implemented
 
