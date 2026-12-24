@@ -544,14 +544,19 @@ def _load_system_from_h5(h5_path: Path | str) -> dict:
     return info
 
 
-def _fuel_price_factor(info: dict, fuel, year: int) -> float:
+def _fuel_price_factor(info: dict, fuel, year: int, unit=None) -> float:
     """Growth of *fuel*'s price from the run's base year to *year*, as the
     dispatch charges a unit's ``fuel_cost``: ``(1 + price_growth_rate) **
     (year - base_year)`` of the fuels block (``fuel_price_factor`` in the
     config schema and in Julia); 1 for a fuel without growth and for a file
-    that does not record it (:func:`_note_flat_fuel_prices`)."""
+    that does not record it (:func:`_note_flat_fuel_prices`). In a merged run
+    the rate is that of the system in front of the *unit*'s name
+    (``System/unit``)."""
     base = info.get("fuel_price_base_year")
-    rate = info.get("fuel_price_growth", {}).get(str(fuel or "").strip(), 0.0)
+    rates = info.get("fuel_price_growth", {})
+    fuel = str(fuel or "").strip()
+    system = str(unit or "").split("/", 1)[0]
+    rate = rates.get(f"{system}/{fuel}", rates.get(fuel, 0.0))
     if base is None or not rate:
         return 1.0
     return (1.0 + rate) ** (int(year) - base)
@@ -836,7 +841,7 @@ def _recalculate_costs(
     Used when /cost_breakdown/ is not present in HDF5. The units the
     master built are costed with their technology's config; fixed O&M is
     charged on each unit's MW in service (``year_data["power_in_service"]``,
-    the configured rating for older files). *fuel_factor* (fuel name →
+    the configured rating for older files). *fuel_factor* (unit config →
     factor, see :func:`_fuel_price_factor`) grows each unit's ``fuel_cost``
     to the year's price; flat without it.
     """
@@ -870,7 +875,7 @@ def _recalculate_costs(
         # Get per-node cost arrays (stored as scalar or list in HDF5 attrs)
         fuel_cost = _as_array(cfg.get("fuel_cost", 0.0), gen_output.shape[0])
         if fuel_factor is not None:
-            fuel_cost = fuel_cost * fuel_factor(cfg.get("fuel", cfg.get("fuel_type")))
+            fuel_cost = fuel_cost * fuel_factor(cfg)
         fixed_cost = _as_array(cfg.get("fixed_cost", 0.0), gen_output.shape[0])
         rated = _as_array(cfg.get("rated_power", 0.0), gen_output.shape[0])
         maint_cost = _as_array(cfg.get("maintenance_cost", 0.0), gen_output.shape[0])
@@ -1213,7 +1218,8 @@ def compute_system_financials(
                 year_data, info["gen_configs"], info["bat_configs"],
                 info["temporal_res"], info["tech_configs"],
                 info["bat_tech_configs"],
-                fuel_factor=lambda fuel: _fuel_price_factor(info, fuel, year),
+                fuel_factor=lambda cfg: _fuel_price_factor(
+                    info, cfg.get("fuel", cfg.get("fuel_type")), year, cfg.get("name")),
             )
             annual_fuel[y_idx] = recalc["fuel_cost"]
             annual_om[y_idx] = recalc["om_cost"] + recalc["battery_cost"]
@@ -1312,7 +1318,8 @@ def compute_system_financials(
             inv_generation[y_idx] += float(np.sum(energy_node))
             fc_node, fx_node, mc_node = _technology_opex(
                 tcfg, fuel_opex, n_g)
-            fc_node = fc_node * _fuel_price_factor(info, tcfg.get("fuel"), year)
+            fc_node = fc_node * _fuel_price_factor(
+                info, tcfg.get("fuel"), year, tcfg.get("name"))
             inv_fuel[y_idx] += float(np.sum(energy_node * fc_node))
             # Fixed O&M ($/MW·yr) on the MW in service over the simulated hours
             inv_om[y_idx] += float(np.sum(energy_node * mc_node)) + float(np.sum(
@@ -1690,7 +1697,7 @@ def compute_technology_financials(
             # Per-node costs (a merged system's lists are zero at the other
             # systems' nodes, so the first entry is not the unit's cost)
             fc_n = _as_array(cfg.get("fuel_cost", 0.0), n_g) * _fuel_price_factor(
-                info, cfg.get("fuel", cfg.get("fuel_type")), year)
+                info, cfg.get("fuel", cfg.get("fuel_type")), year, cfg.get("name"))
             fxc_n = _as_array(cfg.get("fixed_cost", 0.0), n_g)
             mc_n = _as_array(cfg.get("maintenance_cost", 0.0), n_g)
 

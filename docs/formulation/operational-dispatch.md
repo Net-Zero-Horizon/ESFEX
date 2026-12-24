@@ -1074,6 +1074,8 @@ Penalty coefficients and their YAML keys. Keys under `penalties:` belong to each
 | \(C^{\text{RC}}\) | `penalties.rooftop_curtailment` | 5 | Rooftop solar curtailment (\$/MWh) |
 | \(\gamma^{\text{shift}}\) | `demand_shift_cost_rate` | 0.1 | Shift cost per MWh and per hour moved (\$/MWh/h) |
 
+In a merged run of several systems each one keeps its own penalties, and its own fuel prices and emission factors, over its nodes. A shortfall that several of them share (inertia, the overload of a line or after a line outage) is priced at the highest.
+
 !!! note "Penalty tuning"
     Penalty coefficients establish a merit order for constraint relaxation. They should be set so that \(C^{\text{VOLL}} \gg C^{\text{CU}} > C^{\text{FRE}}\) to ensure that load shedding is the last resort, curtailment is preferred to shedding, and RE targets create appropriate investment signals without dominating the objective.
 

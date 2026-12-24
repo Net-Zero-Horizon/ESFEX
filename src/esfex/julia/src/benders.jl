@@ -2401,6 +2401,10 @@ function run_benders_decomposition(
     isempty(slow) || error(
         "lead_time: the Benders master does not model construction times " *
         "($(join(first.(slow), ", "))); solve the monolithic master")
+    isempty(input.node_data.penalties) || error(
+        "penalties that differ between systems " *
+        "($(join(sort!(string.(collect(keys(input.node_data.penalties)))), ", "))): the Benders " *
+        "master prices every system alike; solve the monolithic master")
     isempty(input.network.interfaces) || error(
         "transmission interfaces: the Benders master does not model them; " *
         "solve the monolithic master")

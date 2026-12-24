@@ -441,9 +441,7 @@ function master_fuel_unit_price(input::MasterProblemInput, g::Int, b::Int, year_
     fm === nothing && return nothing
     fuel, mwhe = fm
     pe = input.primary_energy.pe
-    price = fuel.price_base * fuel_price_factor(fuel.price_growth_rate,
-                                                input.years[year_idx], pe.base_year)
-    return price / mwhe
+    return fuel_price(pe, fuel, b, input.years[year_idx]) / mwhe
 end
 
 """
@@ -455,7 +453,8 @@ fuel-coupled there.
 """
 function master_fuel_unit_growth(input::MasterProblemInput, g::Int, b::Int)
     fm = _master_unit_fuel(input, g, b)
-    return fm === nothing ? nothing : 1.0 + fm[1].price_growth_rate
+    return fm === nothing ? nothing :
+        1.0 + fuel_price_growth(input.primary_energy.pe, fm[1], b)
 end
 
 # The FuelConfig and MWh per fuel unit of generator g's tank fuel at bus b
@@ -576,7 +575,14 @@ function scale_master_fuel(mf::Union{Nothing, MasterFuelInput}, mult::ScenarioMu
                                      p.transport_losses)
                 for (k, p) in r.fuel_params))
         for r in pe.transport_routes]
-    pe_s = with_fields(pe; fuels = fuels, transport_routes = routes,
+    own = scale_node_penalties(pe.node_data,
+        Dict(:loss_of_fuel_supply => mult.penalty_loss_of_fuel_supply))
+    if haskey(own.fuels, :price_base)
+        own = NodeData(own.penalties, merge(own.fuels, Dict(:price_base =>
+            Dict{String, Vector{Float64}}(k => v .* fuel_factor
+                                          for (k, v) in own.fuels[:price_base]))))
+    end
+    pe_s = with_fields(pe; fuels = fuels, transport_routes = routes, node_data = own,
         loss_of_fuel_supply_penalty = pe.loss_of_fuel_supply_penalty *
                                       mult.penalty_loss_of_fuel_supply)
     elz = ElectrolyzerConfig[with_fields(ec;

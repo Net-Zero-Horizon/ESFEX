@@ -1202,6 +1202,99 @@ import Clarabel
             @test ESFEX.re_shortfall_penalty(250.0) == 250.0
         end
 
+        @testset "each system of a merged run keeps its prices" begin
+            # Two systems apart. Both got the highest penalty of the two, and
+            # the last one's data of each fuel.
+            H = 4
+            buses = [BusData(1, 1, 220.0, 50.0, "AC", "slack", "mixed", 1.0),
+                     BusData(2, 2, 220.0, 50.0, "AC", "slack", "mixed", 1.0)]
+            net = NetworkConfig(2, 2, buses, [1, 2], zeros(2, 2), zeros(2, 2), 100.0,
+                0.4, 220.0, 0.5, 1, [0.0, 0.0], [0.0, 0.0], TransmissionLineData[],
+                TransformerData[], ACDCConverterData[], FrequencyConverterData[], 0.1)
+            own = NodeData(
+                Dict(:loss_of_load => [1000.0, 4000.0], :co2_cost => [20.0, 7.0],
+                     :curtailment_cost => [5.0, 9.0], :fre_penetration_loss => [250.0, 0.0],
+                     :loss_of_reserve_static => [50.0, 70.0],
+                     :loss_of_reserve_dynamic => [30.0, 40.0]),
+                Dict(:emission_factor => Dict("Gas" => [0.2, 0.4])))
+            pv = mkgen("PV", "Renewable", "Sun", [40.0, 40.0], [0.0, 0.0], ones(H, 2);
+                       nb = 2, H = H)
+            gas = mkgen("Gas", "Non-renewable", "Gas", [30.0, 30.0], [1.0, 1.0],
+                        ones(H, 2); nb = 2, H = H)
+            mk(; kw...) = PowerSystemInput(; name = "own", year = 2025, network = net,
+                generators = [pv, gas], batteries = BatteryConfig[], demand = fill(100.0, H, 2),
+                temporal = TemporalConfig(H, 1, H, 0, H, H, 1, 1, 1),
+                re_penetration_targets = [0.9, 0.9],
+                co2_budget_groups = [CO2BudgetGroup("A", [1], Inf, 0.0),
+                                     CO2BudgetGroup("B", [2], Inf, 0.0)],
+                # The merged run's: the highest of each, the last system's fuel
+                loss_of_load_penalty = 4000.0, co2_cost = 20.0, fuel_co2 = Dict("Gas" => 0.4),
+                curtailment_cost = 9.0, fre_penetration_penalty = 250.0,
+                loss_of_reserve_static = 70.0, loss_of_reserve_dynamic = 40.0,
+                mode = "economic_dispatch", solver_name = "highs", verbose = false, kw...)
+            inp = mk(; node_data = own)
+            m, v = create_power_system(inp)
+            c(x) = ESFEX.JuMP.coefficient(objective_function(m), x)
+            @test [c(v.load_shed[b, 1]) for b in 1:2] == [1000.0, 4000.0]
+            @test [c(v.re_target_shortfall[k]) for k in 1:2] == [250.0, 100.0]  # 0: the default
+            for (name, want) in (("curtailment", [5.0, 9.0]), ("reserve_static_loss", [50.0, 70.0]),
+                                 ("reserve_dynamic_loss", [30.0, 40.0]))
+                of(n) = [c(x) for x in all_variables(m) if startswith(name_of(x), "$name[$n,")]
+                name_of(x) = ESFEX.JuMP.name(x)
+                for n in 1:2
+                    @test isempty(of(n)) || all(==(want[n]), of(n))
+                end
+            end
+            eff = gas.efficiency_rated[1]
+            fuel_and_co2 = [c(v.gen_output[2, b, 1]) for b in 1:2]
+            m0, v0 = create_power_system(mk(; co2_cost = 0.0, node_data = own))
+            free = [ESFEX.JuMP.coefficient(objective_function(m0), v0.gen_output[2, b, 1]) for b in 1:2]
+            @test fuel_and_co2 .- free ≈ [20.0 * 0.2, 7.0 * 0.4] ./ eff rtol = 1e-9
+            optimize!(m)
+            sol = extract_solution(m, v, inp)
+            @test sum(sol.co2_emissions[1, :]) ≈ 30.0 * H * 0.2 / eff rtol = 1e-6
+            @test sum(sol.co2_emissions[2, :]) ≈ 30.0 * H * 0.4 / eff rtol = 1e-6
+            @test sol.cost_breakdown.load_shedding_cost ≈ 30.0 * H * 5000.0 rtol = 1e-6
+            # A shortfall that both share is priced at the highest
+            @test ESFEX.area_penalty(inp, :loss_of_load, 4000.0, 1:2) == 4000.0
+            @test ESFEX.area_penalty(inp, :loss_of_load, 4000.0, [1]) == 1000.0
+            # A price the systems share is not a node's
+            @test ESFEX.node_penalty(inp, :ev_loss, 33.0, 2) == 33.0
+
+            # The master: its prices, curtailment limits and fuel growth
+            Hy = 2 * 8760
+            gasy = mkgen("Gas", "Non-renewable", "Gas", [30.0, 30.0], [1.0, 1.0],
+                         ones(Hy, 2); nb = 2, H = Hy)
+            master(data; kw...) = MasterProblemInput(; years = [2025, 2026], network = net,
+                generators = [gasy], batteries = BatteryConfig[], base_demand = fill(100.0, Hy, 2),
+                system_node_ranges = [SystemNodeRange("A", 1, 1, 0.0), SystemNodeRange("B", 2, 1, 0.0)],
+                representative_days_per_year = 1, min_day_separation = 1,
+                loss_of_load_penalty = 4000.0, co2_cost = 20.0, fuel_co2 = Dict("Gas" => 0.4),
+                curtailment_cost = 9.0, fre_penetration_loss_penalty = 250.0,
+                max_curtailment_ratio = 1.0, fuel_price_growth = Dict("Gas" => 0.0),
+                fuel_price_base_year = 2025, node_data = data, verbose = false, kw...)
+            mown = NodeData(merge(own.penalties, Dict(:max_curtailment_ratio => [1.0, 0.05])),
+                            merge(own.fuels, Dict(:price_growth_rate => Dict("Gas" => [0.1, 0.0]))))
+            minp = master(mown)
+            @test [ESFEX.co2_cost_per_mwh(minp, gasy, b) for b in 1:2] ≈
+                  [20.0 * 0.2, 7.0 * 0.4] ./ eff rtol = 1e-9
+            @test [ESFEX.re_shortfall_penalty(minp, n) for n in 1:2] == [250.0, 100.0]
+            @test [ESFEX.re_cap_penalty(minp, n) for n in 1:2] == [1000.0, 4000.0]
+            # One system without a limit does not take the other's away
+            @test [ESFEX.curtailment_ratio(minp, s) for s in ESFEX.master_systems(minp)] == [1.0, 0.05]
+            @test ESFEX.limits_curtailment(minp)
+            @test !ESFEX.limits_curtailment(master(NodeData()))
+            @test ESFEX.year_master_input(minp, 2).generators[1].fuel_cost ≈ [1.1, 1.0] rtol = 1e-12
+            @test ESFEX.year_master_input(minp, 1).generators[1].fuel_cost ≈ [1.0, 1.0] rtol = 1e-12
+            sc = ESFEX.scenario_master_input(minp, ScenarioMultipliers(
+                carbon_price = 2.0, penalty_loss_of_load = 3.0), 1)
+            @test sc.node_data.penalties[:co2_cost] == [40.0, 14.0]
+            @test sc.node_data.penalties[:loss_of_load] == [3000.0, 12000.0]
+            @test sc.node_data.penalties[:curtailment_cost] == [5.0, 9.0]
+            # Its Benders master prices every system alike
+            @test_throws "penalties that differ between systems" run_benders_decomposition(minp)
+        end
+
         @testset "committed steps of a rolling window" begin
             # A window keeps its first `keep` steps: the totals, the cost
             # breakdown and the objective cover those, not keep/H of the window.
@@ -2876,7 +2969,7 @@ import Clarabel
             @test all(iszero, r.curtailment[2, :])
             @test sum(r.curtailment[1, :]) ≈
                   sum(80.0 * pv.availability[t, 1] - r.gen_output[1, 1, t] for t in 1:H) atol = 1e-6
-            @test sum(r.co2_emissions) ≈ sum(ESFEX.co2_per_mwh(Dict("Gas" => 0.5), gas, b) *
+            @test sum(r.co2_emissions) ≈ sum(0.5 / gas.efficiency_rated[b] *
                                              r.gen_output[2, b, t] for b in 1:2, t in 1:H) rtol = 1e-6
             @test sum(r.co2_emissions) > 0
             # With a requirement at node 2 only, node 2 holds it
@@ -7440,7 +7533,8 @@ import Clarabel
             gas = mkgen("Gas", "Non-renewable", "Gas", [100.0], [1.0e-5],
                         ones(H, 1); nb = 1, H = H)
             @test gas.efficiency_rated == [0.5]
-            @test ESFEX.co2_per_mwh(Dict("Gas" => 0.2), gas, 1) ≈ 0.4
+            @test ESFEX.co2_per_mwh((node_data = NodeData(), fuel_co2 = Dict("Gas" => 0.2),
+                                      network = (bus_to_node = [1],)), gas, 1) ≈ 0.4
             input = PowerSystemInput(
                 name = "co2f", year = 2025, network = net, generators = [gas],
                 batteries = BatteryConfig[], demand = fill(50.0, H, 1),

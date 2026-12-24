@@ -277,6 +277,14 @@ function _route_availability(route_masks, route::TransportRoute, steps)
 end
 
 """
+    fuel_prices(input) -> Dict{String, Vector{Float64}}
+
+Price of each fuel at each node in the input's year ([`fuel_price`](@ref)).
+"""
+fuel_prices(input::PrimaryEnergyInput) = Dict{String, Vector{Float64}}(
+    fuel.name => [fuel_price(input, fuel, n) for n in 1:input.num_nodes] for fuel in input.fuels)
+
+"""
     prepare_fuel_data(input, temporal)
 
 Prepare fuel supply limits and demand requirements per period.
@@ -284,12 +292,8 @@ Prepare fuel supply limits and demand requirements per period.
 function prepare_fuel_data(input::PrimaryEnergyInput, temporal::TemporalMapping)
     years_diff = input.year - input.base_year
 
-    # Adjusted fuel prices
-    adjusted_prices = Dict{String, Float64}()
-    for fuel in input.fuels
-        adjusted_prices[fuel.name] = fuel.price_base *
-            fuel_price_factor(fuel.price_growth_rate, input.year, input.base_year)
-    end
+    # The year's fuel prices, per node
+    adjusted_prices = fuel_prices(input)
 
     # Max supply per period: the quota of the period's steps in the window.
     # A first period that began in the window before this one also gets the
@@ -372,19 +376,21 @@ end
 const FUEL_SHORTAGE_PRICE_FACTOR = 10.0
 
 """
-    fuel_shortage_penalty(input, fuel, price)
+    fuel_shortage_penalty(input, fuel, price, n=1)
 
-Price of a unit of `fuel` missing at a node (`fuel_loss_of_supply_hourly`):
-`input.loss_of_fuel_supply_penalty`, or `FUEL_SHORTAGE_PRICE_FACTOR` × the
+Price of a unit of `fuel` missing at node `n` (`fuel_loss_of_supply_hourly`):
+its system's `loss_of_fuel_supply`, or `FUEL_SHORTAGE_PRICE_FACTOR` × the
 dearest unit bought (the year's `price` plus the fuel's largest import cost)
 when that is higher. The fuel a
 unit burns is covered by what is drawn from the tank plus this shortfall, so
 below the fuel price the shortfall was a cheaper fuel: units ran on it instead
 of buying fuel.
 """
-function fuel_shortage_penalty(input::PrimaryEnergyInput, fuel::FuelConfig, price::Float64)
+function fuel_shortage_penalty(input::PrimaryEnergyInput, fuel::FuelConfig, price::Float64,
+                               n::Int = 1)
     bought = price + maximum(fuel.import_cost; init = 0.0)
-    return max(input.loss_of_fuel_supply_penalty, FUEL_SHORTAGE_PRICE_FACTOR * bought)
+    return max(node_penalty(input, :loss_of_fuel_supply, input.loss_of_fuel_supply_penalty, n),
+               FUEL_SHORTAGE_PRICE_FACTOR * bought)
 end
 
 # $/MWh of fuel that stands for the price of a free fuel in the end levels of
@@ -785,7 +791,7 @@ function add_primary_energy_constraints!(
     vars::PrimaryEnergyVariables,
     input::PrimaryEnergyInput,
     temporal::TemporalMapping,
-    adjusted_prices::Dict{String, Float64},
+    adjusted_prices::Dict{String, Vector{Float64}},
     max_supply::Dict{String, Dict{Int, Dict{Int, Float64}}},
     ne_demand::Dict{Tuple{String, String}, Dict{Int, Dict{Int, Float64}}};
     outage_masks::Dict{String, Any} = Dict{String, Any}(),
@@ -1312,7 +1318,7 @@ function get_primary_energy_objective_terms(
     vars::PrimaryEnergyVariables,
     input::PrimaryEnergyInput,
     temporal::TemporalMapping,
-    adjusted_prices::Dict{String, Float64}
+    adjusted_prices::Dict{String, Vector{Float64}}
 )::Dict{Symbol, AffExpr}
     pe_investment_cost     = AffExpr(0.0)
     pe_supply_cost         = AffExpr(0.0)
@@ -1324,7 +1330,7 @@ function get_primary_energy_objective_terms(
     fuel_by_name = Dict(f.name => f for f in input.fuels)
     n_nodes = input.num_nodes
 
-    loss_penalty = input.loss_of_fuel_supply_penalty
+    loss_penalty(n) = node_penalty(input, :loss_of_fuel_supply, input.loss_of_fuel_supply_penalty, n)
     reaches(fuel_name, n) = _has(vars.nodes, :reach, fuel_name, n)
 
     # =========================================================================
@@ -1334,7 +1340,6 @@ function get_primary_energy_objective_terms(
     for p in temporal.primary_period_indices
         for fuel_name in fuel_names
             fuel = fuel_by_name[fuel_name]
-            base_price = adjusted_prices[fuel_name]
 
             for n in 1:n_nodes
                 reaches(fuel_name, n) || continue
@@ -1342,12 +1347,12 @@ function get_primary_energy_objective_terms(
                 import_cost = fuel.import_cost[n]
                 add_to_expression!(pe_supply_cost,
                     vars.fuel_supply_periodic[fuel_name][n, p],
-                    base_price + import_cost)
+                    adjusted_prices[fuel_name][n] + import_cost)
 
                 # Excess supply penalty
                 add_to_expression!(pe_excess_cost,
                     vars.fuel_excess_supply_periodic[fuel_name][n, p],
-                    loss_penalty)
+                    loss_penalty(n))
             end
 
             # Transport cost (route-based, outside node loop to avoid counting N times)
@@ -1371,9 +1376,9 @@ function get_primary_energy_objective_terms(
     for fuel_name in fuel_names
         haskey(vars.fuel_storage_level_hourly, fuel_name) || continue
         level = vars.fuel_storage_level_hourly[fuel_name]
-        price = adjusted_prices[fuel_name]
         for n in 1:n_nodes
             reaches(fuel_name, n) || continue
+            price = adjusted_prices[fuel_name][n]
             add_to_expression!(pe_supply_cost, level[n, 1], price)
             add_to_expression!(pe_supply_cost, level[n, size(level, 2)], -price)
         end
@@ -1384,10 +1389,10 @@ function get_primary_energy_objective_terms(
     # =========================================================================
 
     for fuel_name in fuel_names
-        shortage = fuel_shortage_penalty(input, fuel_by_name[fuel_name],
-                                         adjusted_prices[fuel_name])
         for n in 1:n_nodes
             reaches(fuel_name, n) || continue
+            shortage = fuel_shortage_penalty(input, fuel_by_name[fuel_name],
+                                             adjusted_prices[fuel_name][n], n)
             for t in 1:input.hours
                 add_to_expression!(pe_loss_cost,
                     vars.fuel_loss_of_supply_hourly[fuel_name][n, t],
@@ -1395,17 +1400,18 @@ function get_primary_energy_objective_terms(
             end
         end
     end
-    for short in values(vars.ne_demand_shortfall_periodic), v in values(short.data)
-        add_to_expression!(pe_loss_cost, v, input.non_electric_demand_loss_penalty)
+    for short in values(vars.ne_demand_shortfall_periodic), ((n, _), v) in short.data
+        add_to_expression!(pe_loss_cost, v, node_penalty(input, :non_electric_demand_loss,
+                                                         input.non_electric_demand_loss_penalty, n))
     end
 
     pe_end_level_cost = AffExpr(0.0)
     for fuel_name in fuel_names
-        c = end_level_prices(fuel_by_name[fuel_name], adjusted_prices[fuel_name])
-        for (by_node, price) in ((vars.fuel_end_short, c.short), (vars.fuel_end_over, c.over))
-            for v in values(get(by_node, fuel_name, Dict{Int, VariableRef}()))
-                add_to_expression!(pe_end_level_cost, v, price)
-            end
+        for (by_node, end_) in ((vars.fuel_end_short, :short), (vars.fuel_end_over, :over)),
+            (n, v) in get(by_node, fuel_name, Dict{Int, VariableRef}())
+
+            prices = end_level_prices(fuel_by_name[fuel_name], adjusted_prices[fuel_name][n])
+            add_to_expression!(pe_end_level_cost, v, prices[end_])
         end
     end
 
@@ -1737,7 +1743,7 @@ function extract_primary_energy_solution(
     vars::PrimaryEnergyVariables,
     input::PrimaryEnergyInput,
     temporal::TemporalMapping;
-    adjusted_prices::Dict{String, Float64} = Dict{String, Float64}(),
+    adjusted_prices::Dict{String, Vector{Float64}} = fuel_prices(input),
     keep::Int = input.hours
 )::PrimaryEnergyResult
     fuel_names = [f.name for f in input.fuels]
@@ -1841,12 +1847,12 @@ function extract_primary_energy_solution(
 
     for fuel in input.fuels
         fuel_name = fuel.name
-        price = get(adjusted_prices, fuel_name, fuel.price_base)
+        price = adjusted_prices[fuel_name]
 
         # Fuel supply cost
         if haskey(vars.fuel_storage_in_hourly, fuel_name)
             for t in 1:min(keep, input.hours), n in 1:n_nodes
-                total_fuel_cost += _pe_value(vars, vars.fuel_storage_in_hourly[fuel_name][n, t]) * price
+                total_fuel_cost += _pe_value(vars, vars.fuel_storage_in_hourly[fuel_name][n, t]) * price[n]
             end
         end
 
@@ -1865,10 +1871,10 @@ function extract_primary_energy_solution(
 
         # Fuel shortfall penalty (hourly)
         if haskey(vars.fuel_loss_of_supply_hourly, fuel_name)
-            shortage = fuel_shortage_penalty(input, fuel, price)
+            shortage = [fuel_shortage_penalty(input, fuel, price[n], n) for n in 1:n_nodes]
             for t in 1:min(keep, input.hours), n in 1:n_nodes
                 total_loss_penalty += _pe_value(vars, vars.fuel_loss_of_supply_hourly[fuel_name][n, t]) *
-                    shortage
+                    shortage[n]
             end
         end
     end

@@ -330,8 +330,11 @@ System-level settings are combined as follows:
 | `max_annual_operating_cost` | Sum over the systems when every system sets it; when only some do, none is applied (with a warning), since the merged dispatch has one operating budget |
 | `budget_scope` | The first system's (a warning when the systems differ) |
 | `co2_budget` and `penalties.co2_budget_violation` | Kept per system: the dispatch adds one CO2 budget constraint per system, over that system's nodes (development-zone nodes included, by the bus they connect to), with its own budget and violation penalty |
-| Other `penalties` | The highest value of each penalty across the systems |
-| `discount_rate`, `stochastic_scenarios`, frequency and reserve settings | Taken from the first (primary) system |
+| Other `penalties` | Kept per system, over its nodes, in the master and in the dispatch: `loss_of_load`, `co2_cost`, `curtailment_cost`, `max_curtailment_ratio`, `fre_penetration_loss`, the reserve, fuel, EV and rooftop penalties. `loss_of_inertia` is one for the run, the highest, and so is the price of a line's overload |
+| `fuels` | Kept per system: a fuel with the same name in two systems has in each its own `price_base`, `price_growth_rate`, `energy_content` and `emission_factor`. A `fuel_route` link needs the same `unit` in both systems |
+| `discount_rate`, `stochastic_scenarios`, frequency and reserve settings | Taken from the first (primary) system, with a warning that names the ones another system sets differently |
+
+The Benders master (`solver_method: benders`) prices every system alike and refuses a run whose systems have different penalties or `max_curtailment_ratio`; use the monolithic master.
 
 So in this example the merged network is planned for a 70% RE share with an 8% discount rate. The main island's plants are held to its 900,000 t budget; the small island sets no `co2_budget`, so it gets the default (enabled, 1,000,000 t/year) for its own plants.
 

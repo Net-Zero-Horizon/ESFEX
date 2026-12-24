@@ -134,6 +134,8 @@ Legacy uppercase aliases: `SIM_ROOFTOP`, `TARGET_RE_PENETRATION`, `MIN_ANNUAL_IN
 
 - `num_nodes -> int`: `nodes.num_nodes`.
 - `num_buses -> int`: `len(buses)`, or `num_nodes` when `buses` is empty. In practice `buses` is never empty after validation, because `_ensure_buses` creates one bus per node.
+- `fuels_at(node) -> dict`: the fuels as the system of the node defines them in a merged run (`fuels` otherwise).
+- `own_values() -> dict`: the penalties and fuel data that the systems of a merged run set differently, per node; empty when they agree or there is one system.
 
 **Validators (run after field validation, in this order):**
 

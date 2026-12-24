@@ -124,7 +124,7 @@ def test_primary_energy_costs_of_the_committed_steps():
     np.testing.assert_allclose(bought.reshape(2, 3, 24).sum(axis=-1), supply, atol=1e-9)
     # Node 1's tank keeps emptying after the kept steps (supply < demand)
     assert level[0, keep] - level[0, -1] > 1.0
-    price = float(jl.seval('_p["Gas"]'))   # $/unit
+    price = float(jl.seval('_p["Gas"][1]'))   # $/unit
     kept = bought[:, :keep].sum()
     expected = price * (kept + (level[:, 0] - level[:, keep]).sum())
     assert committed == pytest.approx(expected, rel=1e-9)

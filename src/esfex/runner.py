@@ -243,6 +243,57 @@ def _link_flow_costs(links, offsets: dict[str, int]) -> dict[tuple[int, int], di
     return out
 
 
+# System settings copied to a merged run from its first system: those that no
+# model reads (the frequency analysis takes them from each system's own
+# config, so a 50 Hz + 60 Hz merge keeps both), and those that change results
+_FREQUENCY_SCALARS = (
+    "frequency_nominal", "frequency_nadir_limit", "rocof_limit", "load_damping")
+_BASE_SCALARS = (
+    "reserve_margin", "reserve_static_default_ratio",
+    "dynamic_reserve_contribution", "soc_end_tolerance",
+    "min_cycling_ratio", "min_cycling_period_days",
+    "demand_shift_cost_rate",
+    "npv_annual_return_rate", "npv_retirement",
+    "npv_retirement_max_iterations", "npv_retirement_threshold",
+    "discount_rate", "base_lcoe", "life_extension_cost_factor", "criticality_penalties",
+    "inertia_limit_threshold", "power_flow_mode", "dc_power_flow", "ac_power_flow",
+    "rooftop_solar_emission_reduction", "stochastic_scenarios",
+)
+
+
+def _warn_shared_settings(names: list[str], systems: list) -> None:
+    """Say which settings a merged run has once while its systems set them
+    differently, and whose value it uses: the first system's, or for a
+    sector of ``electric_demand`` the last one's that has it."""
+    kept = [f"{key} (of {names[0]!r})" for key in _BASE_SCALARS
+            if any(getattr(s, key) != getattr(systems[0], key) for s in systems[1:])]
+    for block, which in (("ev_categories", 0), ("base_patterns", 0), ("electric_demand", -1)):
+        by_key: dict[str, list] = {}
+        for name, s in zip(names, systems):
+            for key, value in (getattr(s, block) or {}).items():
+                by_key.setdefault(key, []).append((name, value))
+        kept += [f"{block}.{key} (of {values[which][0]!r})" for key, values in by_key.items()
+                 if any(v != values[0][1] for _, v in values)]
+    if kept:
+        logger.warning("The systems are solved together with one value of these settings, "
+                       "which they set differently: " + ", ".join(kept))
+
+
+def _check_fuel_link_units(links, systems: dict) -> None:
+    """A fuel route between two systems carries units of its fuel: both must
+    measure it in the same one."""
+    for link in links:
+        if link.link_type != "fuel_route" or len(link.systems) < 2 or not link.fuel:
+            continue
+        units = {name: systems[name].fuels[link.fuel].unit for name in link.systems[:2]
+                 if name in systems and link.fuel in systems[name].fuels}
+        if len(set(units.values())) > 1:
+            raise ValueError(
+                f"Fuel-route link {'-'.join(link.systems[:2])}: {link.fuel} is measured in "
+                + " and in ".join(f"{unit!r} in {name}" for name, unit in units.items())
+                + "; give the fuel the same unit in both systems")
+
+
 def _fuel_link_routes(links, offsets: dict[str, int]) -> list[dict]:
     """Primary-energy transport routes for the ``fuel_route`` inter-system links.
 
@@ -1636,7 +1687,7 @@ class Orchestrator:
         from esfex.config.schema import (
             SystemConfig, NodeConfig, TechnologyConfig,
             BatteryTechnologyConfig, GeneratorConfig, BatteryConfig,
-            CO2BudgetConfig, SystemCO2Budget,
+            CO2BudgetConfig, MergedSystem, SystemCO2Budget,
         )
 
         sys_names = list(config.meta_network.systems)
@@ -1943,8 +1994,16 @@ class Orchestrator:
         else:
             merged_co2_budget = base.co2_budget
 
-        # Merge penalties: take max of each penalty across systems
-        # (co2_budget_violation is applied per system, see above)
+        # Each system keeps its own penalties and fuels over its nodes
+        # (merged_systems). The merged block has the highest of each penalty,
+        # the price of a shortfall that several systems share, and the last
+        # system's data of each fuel.
+        merged_systems = [
+            MergedSystem(system=sname, first_node=offsets[sname], num_nodes=nc,
+                         penalties=sys.penalties, fuels=sys.fuels)
+            for sname, sys, nc in zip(sys_names, systems, node_counts)] if multi_sys else []
+        if multi_sys:
+            _warn_shared_settings(sys_names, systems)
         merged_penalties_d = base.penalties.model_dump()
         for sys in systems[1:]:
             pd2 = sys.penalties.model_dump()
@@ -2307,20 +2366,8 @@ class Orchestrator:
         # the merged ``{system}__{key}`` scheme of generators and batteries.
         from esfex.config.schema import ElectrolyzerConfig, PrimaryEnergySourceConfig
 
-        # Scalars: first system wins, as for discount_rate & co. below.
-        # frequency_nominal / frequency_nadir_limit / rocof_limit /
-        # load_damping are not read by the dispatch or the master; the
-        # frequency analysis (SLD gauge, Analysis panel) takes them from each
-        # system's own config, so a 50 Hz + 60 Hz merge keeps both.
-        base_scalars = {f: getattr(base, f) for f in (
-            "frequency_nominal", "frequency_nadir_limit", "rocof_limit",
-            "load_damping", "reserve_margin", "reserve_static_default_ratio",
-            "dynamic_reserve_contribution", "soc_end_tolerance",
-            "min_cycling_ratio", "min_cycling_period_days",
-            "demand_shift_cost_rate",
-            "npv_annual_return_rate", "npv_retirement",
-            "npv_retirement_max_iterations", "npv_retirement_threshold",
-        )}
+        # Scalars: first system wins (_warn_shared_settings says it)
+        base_scalars = {f: getattr(base, f) for f in _FREQUENCY_SCALARS + _BASE_SCALARS}
 
         def _shift_ends(obj, node_off: int, bus_off: int):
             upd = {"from_node": obj.from_node + node_off,
@@ -2388,6 +2435,7 @@ class Orchestrator:
                     if r.get(k) is not None:
                         r[k] = int(r[k]) + off
                 merged_routes.append(r)
+        _check_fuel_link_units(config.meta_network.systems_links, config.systems)
         merged_routes.extend(_fuel_link_routes(config.meta_network.systems_links, offsets))
 
         merged_conv_techs: dict = {}
@@ -2497,7 +2545,6 @@ class Orchestrator:
             demand_scale=1.0,
             # Every merged unit carries its own system's switch
             life_extension=any(s.life_extension for s in systems),
-            life_extension_cost_factor=base.life_extension_cost_factor,
             sim_rooftop=any(s.sim_rooftop for s in systems),
             # Each system keeps its own RE target and increments
             # (_system_re_policy, passed in its SystemNodeRange); these merged
@@ -2508,12 +2555,6 @@ class Orchestrator:
             max_annual_investment=_merged_investment_budget(systems),
             max_annual_operating_cost=_merged_operating_budget(systems),
             budget_scope=_merged_budget_scope(systems),
-            discount_rate=base.discount_rate,
-            base_lcoe=base.base_lcoe,
-            inertia_limit_threshold=base.inertia_limit_threshold,
-            power_flow_mode=base.power_flow_mode,
-            dc_power_flow=base.dc_power_flow,
-            ac_power_flow=base.ac_power_flow,
             nodes=merged_nodes,
             generators=merged_gens,
             batteries=merged_bats,
@@ -2521,9 +2562,9 @@ class Orchestrator:
             battery_technologies=merged_bat_techs,
             fuels=merged_fuels,
             penalties=base.penalties.__class__(**merged_penalties_d),
+            merged_systems=merged_systems,
             co2_budget=merged_co2_budget,
             co2_budget_by_system=co2_by_system,
-            criticality_penalties=base.criticality_penalties,
             ev_initial_soc=merged_ev_soc,
             ev_categories=merged_ev_categories,
             ev_quantity=merged_ev_quantity,
@@ -2532,8 +2573,6 @@ class Orchestrator:
             sector_distribution=merged_sector_dist,
             rooftop_max_potential=merged_rooftop_potential,
             rooftop_solar_config=merged_rooftop_solar_config,
-            rooftop_solar_emission_reduction=base.rooftop_solar_emission_reduction,
-            stochastic_scenarios=base.stochastic_scenarios,
             fuel_entry_points=merged_fuel_entries,
             fuel_infrastructure=merged_fuel_infra,
             non_electric_demand=merged_ne_demand,
@@ -3540,7 +3579,9 @@ class Orchestrator:
                    else [system.target_re_penetration or 0.0])
         if max(targets) <= 0:
             return
-        price = system.penalties.fre_penetration_loss
+        prices = ([s.penalties.fre_penetration_loss for s in system.merged_systems]
+                  or [system.penalties.fre_penetration_loss])
+        price = min(p for p, target in zip(prices, targets) if target > 0)
         if price <= 0:
             logger.warning(
                 f"penalties.fre_penetration_loss is {price:g}: a MWh missing from the RE "
@@ -3996,6 +4037,7 @@ class Orchestrator:
             discount_rate=system_config.discount_rate,
             transport_routes=system_config.fuel_transport_routes,
             outage_schedule=getattr(system_config, "outage_schedule", None),
+            own_values=system_config.own_values(),
         )
 
     def _fuel_price_base_year(self, first_year: int) -> int:
@@ -4236,11 +4278,14 @@ class Orchestrator:
                 avail_arr = aggregate_to_resolution(avail_arr, target_hours=resolution_hours)
                 driving_arr = aggregate_to_resolution(driving_arr, target_hours=resolution_hours)
 
-            pen = sys.penalties
-            if pen.ev_loss < pen.loss_of_load and not getattr(self, "_ev_loss_warned", False):
-                self._ev_loss_warned = True
+            warned = self.__dict__.setdefault("_ev_loss_warned", set())
+            for name, pen in ([(s.system, s.penalties) for s in sys.merged_systems]
+                              or [(sys.name, sys.penalties)]):
+                if pen.ev_loss >= pen.loss_of_load or name in warned:
+                    continue
+                warned.add(name)
                 logger.warning(
-                    f"System '{sys.name}': ev_loss ({pen.ev_loss:g} $/MWh) is below "
+                    f"System '{name}': ev_loss ({pen.ev_loss:g} $/MWh) is below "
                     f"loss_of_load ({pen.loss_of_load:g} $/MWh). The dispatch leaves EV "
                     f"driving unsupplied whenever generating costs more than ev_loss."
                 )
@@ -8498,13 +8543,13 @@ class Orchestrator:
         # this fallback LCOE/VALLCOE come out 0 for every generator that uses
         # the fuel-registry cost model, even when the generator dispatches.
         gui_techs = getattr(sys, 'gui_technologies', None) or {}
-        sys_fuels = getattr(sys, 'fuels', None) or {}
+        fuels_at = getattr(sys, 'fuels_at', lambda n: getattr(sys, 'fuels', None) or {})
 
         def _fuel_based_cost(gen, n) -> float:
             fuel_name = getattr(gen, 'fuel', None)
             if not isinstance(fuel_name, str) or not fuel_name:
                 return 0.0
-            fuel = sys_fuels.get(fuel_name) if hasattr(sys_fuels, 'get') else None
+            fuel = fuels_at(n).get(fuel_name)
             if fuel is None:
                 return 0.0
             price = getattr(fuel, 'price_base', None)
@@ -8533,9 +8578,6 @@ class Orchestrator:
             for g, gen in enumerate(generators):
                 if g >= n_gen:
                     break
-                # The fuel price of this year, as the dispatch charged it
-                growth = fuel_price_factor(sys_fuels, getattr(gen, 'fuel', None), result.year,
-                                           self._fuel_price_base_year(result.year))
                 for n in range(min(n_nodes, len(gen.fuel_cost))):
                     output = result.gen_output[g, n, :]
                     mask = output > 1e-6
@@ -8544,7 +8586,9 @@ class Orchestrator:
                     fc = gen.fuel_cost[n]
                     if fc <= 0:
                         fc = _fuel_based_cost(gen, n)
-                    fc *= growth
+                    # The fuel price of this year, as the dispatch charged it
+                    fc *= fuel_price_factor(fuels_at(n), getattr(gen, 'fuel', None), result.year,
+                                            self._fuel_price_base_year(result.year))
                     mc = gen.maintenance_cost[n]
                     # Fixed O&M ($/MW·yr) of the rated power over these
                     # hours, spread over the energy produced in them
@@ -10393,6 +10437,11 @@ class Orchestrator:
             fg_group.attrs["base_year"] = self._fuel_price_base_year(start_year)
             for fuel_name, fuel in (getattr(self.primary_system, "fuels", None) or {}).items():
                 fg_group.attrs[str(fuel_name)] = float(fuel.price_growth_rate or 0.0)
+            # and each system's own, for the units named "System/unit"
+            for system in getattr(self.primary_system, "merged_systems", None) or []:
+                for fuel_name, fuel in system.fuels.items():
+                    fg_group.attrs[f"{system.system}/{fuel_name}"] = float(
+                        fuel.price_growth_rate or 0.0)
 
             # Store transmission line geometry for results visualization
             sys = self.primary_system

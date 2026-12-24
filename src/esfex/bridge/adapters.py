@@ -743,6 +743,25 @@ def _build_gen_q_limits(sys) -> "Any":
     return jl.seval(f"Dict{{Int64, Vector{{Float64}}}}({', '.join(pairs)})")
 
 
+def _node_data(own_values: Optional[dict]) -> "Any":
+    """``SystemConfig.own_values`` as the Julia ``NodeData`` of the models'
+    inputs (empty without them: every node takes the input's one value)."""
+    jl = get_julia()
+    data = get_esfex_module().NodeData()
+    setindex = jl.seval("setindex!")
+    own_values = own_values or {}
+    for name, values in (own_values.get("penalties") or {}).items():
+        setindex(data.penalties, py_to_julia_vector(values), jl.Symbol(name))
+    for field, by_fuel in (own_values.get("fuels") or {}).items():
+        if field == "energy_content":
+            continue  # in each generator's MWh per fuel unit
+        fuels = jl.seval("Dict{String, Vector{Float64}}()")
+        for fuel, values in by_fuel.items():
+            setindex(fuels, py_to_julia_vector(values), str(fuel))
+        setindex(data.fuels, fuels, jl.Symbol(field))
+    return data
+
+
 def _fuel_price_growth(sys) -> "Any":
     """``price_growth_rate`` of each fuel of the ``fuels`` block that grows,
     as the Julia ``Dict{String, Float64}`` the master input takes."""
@@ -1504,11 +1523,10 @@ class PowerSystemAdapter:
         run's first year (``fuel_price_factor``, as the master charges it).
         A unit whose fuel is not in ``fuels`` keeps its ``fuel_cost``; offer
         curves stay as given."""
-        f = fuel_price_factor(getattr(self.system_config, "fuels", None), gen.fuel,
-                              self.year, self.base_year)
-        if f == 1.0:
-            return gen
-        return gen.model_copy(update={"fuel_cost": [c * f for c in gen.fuel_cost]})
+        grown = [c * fuel_price_factor(self.system_config.fuels_at(n), gen.fuel,
+                                       self.year, self.base_year) if c else c
+                 for n, c in enumerate(gen.fuel_cost)]
+        return gen if grown == gen.fuel_cost else gen.model_copy(update={"fuel_cost": grown})
 
     def _slice_availability(self, cached: np.ndarray, resolution_hours: int) -> Optional[np.ndarray]:
         """Slice a cached hourly profile (availability, inflow) to this window.
@@ -2419,6 +2437,7 @@ class PowerSystemAdapter:
             gen_q_limits=_build_gen_q_limits(sys),
             gen_q_limits_min=_build_gen_q_limits_min(sys),
             co2_budget_groups=self._co2_budget_groups(sys, ESFEX),
+            node_data=_node_data(sys.own_values()),
         )
 
         return jl_input
@@ -3726,6 +3745,7 @@ class MasterProblemAdapter:
             # Each fuel's price growth: the master grows the fuel_cost of the
             # units burning it per year (year_master_input), as the dispatch
             fuel_price_growth=_fuel_price_growth(sys),
+            node_data=_node_data(sys.own_values()),
             fuel_price_base_year=self.fuel_price_base_year,
             transfer_built=jl.seval(
                 "Dict{Tuple{Int,Int}, Float64}(" + ", ".join(
@@ -5296,6 +5316,7 @@ class PrimaryEnergyAdapter:
         initial_storage_levels: Optional[Dict] = None,
         transport_routes: Optional[List[Dict]] = None,
         outage_schedule: Optional[list] = None,
+        own_values: Optional[dict] = None,
         step_hours: int = 1,
         year_hour_offset: int = 0,
         scheduled_arrivals: Optional[Dict[str, np.ndarray]] = None,
@@ -5357,6 +5378,7 @@ class PrimaryEnergyAdapter:
         self.generators = generators
         self.fuels_definition = fuels_definition
         self.penalties_config = penalties_config
+        self.own_values = own_values or {}
         self.primary_energy_resolution = primary_energy_resolution
         self.investment_resolution = investment_resolution
         self.discount_rate = discount_rate
@@ -5413,7 +5435,14 @@ class PrimaryEnergyAdapter:
 
             if fuel_id in self.fuels_definition:
                 fuel_def = self.fuels_definition[fuel_id]
-                energy_content = fuel_def.get('energy_content', 0.0)
+                energy_content = fuel_def.get('energy_content') or 0.0
+                # The one its system gives the fuel, in a merged run
+                own = self.own_values.get("fuels", {}).get("energy_content", {}).get(fuel_id)
+                if own is not None:
+                    # A candidate of the master has no power yet, only a limit
+                    energy_content = next(
+                        (own[n] for key in ('rated_power', 'invest_max_power')
+                         for n, p in enumerate(gen.get(key) or []) if p > 0), energy_content)
 
                 if energy_content > 1e-6:
                     efficiency = _rated_efficiency(gen.get('eff_at_rated', [0.35]),
@@ -5633,6 +5662,7 @@ class PrimaryEnergyAdapter:
             jl_arrivals,
             jl_carry,
             int(self.keep_steps or 0),
+            _node_data(self.own_values),
         )
 
         return jl_input
