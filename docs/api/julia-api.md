@@ -285,6 +285,8 @@ struct MasterProblemInput
     npv_annual_return_rate::Float64                # Battery NPV revenue / power investment cost, per year
     npv_retired_units::Vector{RetiredUnit}         # Retired by retire_units: decommissioned in year 1
     re_share_anchor::Vector{Float64}               # Actual RE share per system before year 1 (myopic: last year's); empty = initial
+    years_before::Int                              # Years of the run planned before years[1] (a myopic year; 0 otherwise)
+    budget_left_before::Vector{Float64}            # What each of them left of max_annual_investment ($), for what is built with a lead_time
     fuel_price_growth::Dict{String, Float64}       # fuels.<f>.price_growth_rate per fuel (year_master_input)
     fuel_price_base_year::Int                      # Year the fuel prices hold for: the run's first year (default years[1])
     # ... additional fields (sectoral demand, primary energy, cost curves)
@@ -327,7 +329,7 @@ struct BatteryTechnologyConfig
 end
 ```
 
-`lead_time` is the last field of both, and the constructors without it give 0; `ACDCConverterData`, `FrequencyConverterData` and `ElectrolyzerConfig` have it too, and `FuelInfrastructureConfig` has `lead_time_transport` and `lead_time_storage`. The investments of the result (`result.tech_investment[y][t]`, `result.transfer_investment[y]`, …) are what enters service in year `y`; `result.total_investment_by_year[y]` is the overnight money spent in year `y`, which for a build with a construction time falls in the years before.
+`lead_time` is the last field of both, and the constructors without it give 0; `ACDCConverterData`, `FrequencyConverterData` and `ElectrolyzerConfig` have it too, and `FuelInfrastructureConfig` has `lead_time_transport` and `lead_time_storage`. The investments of the result (`result.tech_investment[y][t]`, `result.transfer_investment[y]`, …) are what enters service in year `y`; `result.total_investment_by_year[y]` is the overnight money spent in year `y`, which for a build with a construction time falls in the years before. In a myopic year (`years_before` > 0) those are years planned before the model's first one: `result.total_investment_before` has the money of each, in order, and `result.budget_spent` what counts against the annual budget per year index (0 the year before the first, -1 the one before it).
 
 ### MGAResult
 

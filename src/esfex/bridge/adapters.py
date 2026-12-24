@@ -2990,6 +2990,11 @@ class MasterProblemAdapter:
         # MW each transmission corridor {(i, j): MW} (0-based master buses)
         # gained in earlier myopic years, off its transference_invest_max
         transfer_built: Optional[dict] = None,
+        # Years of the run planned before years[0] (myopic), in which what
+        # takes years to build may have been under construction, and what each
+        # of them left of max_annual_investment ($, in order)
+        years_before: int = 0,
+        budget_left_before: Optional[List[float]] = None,
         # Investment zones: lists of nodes (0-based, of the master's network)
         # whose candidates are decided together
         investment_zones: Optional[list] = None,
@@ -3053,6 +3058,12 @@ class MasterProblemAdapter:
                 (0-based master buses) gained in earlier years of a myopic
                 run; the master may add at most ``transference_invest_max``
                 less it. None in perfect foresight
+            years_before: years of the run planned before ``years[0]`` (a
+                myopic year; 0 in perfect foresight). A candidate with a
+                ``lead_time`` can enter service in ``years[0]`` if it is not
+                longer than that, and is paid for in those years
+            budget_left_before: what each of those years left of
+                ``max_annual_investment`` ($, in order); None = all of it
             investment_zones: Investment zones, each a list of nodes
                 (0-based, of the master's network) whose candidate
                 technologies and battery technologies the master decides
@@ -3153,6 +3164,8 @@ class MasterProblemAdapter:
                                         else base_year)
         self.transfer_built = {(int(i), int(j)): float(v)
                                for (i, j), v in (transfer_built or {}).items()}
+        self.years_before = int(years_before)
+        self.budget_left_before = [float(b) for b in (budget_left_before or [])]
         self.investment_zones = [[int(n) for n in zone]
                                  for zone in (investment_zones or [])]
         self.life_extension_cost_factor = life_extension_cost_factor
@@ -3715,6 +3728,9 @@ class MasterProblemAdapter:
                 "Dict{Tuple{Int,Int}, Float64}(" + ", ".join(
                     f"({i + 1}, {j + 1}) => {v!r}"
                     for (i, j), v in self.transfer_built.items()) + ")"),
+            years_before=self.years_before,
+            budget_left_before=(py_to_julia_vector(self.budget_left_before)
+                                if self.budget_left_before else jl.seval("Float64[]")),
             investment_zones=_py_nested_list_to_julia_vec_vec(
                 jl, [[n + 1 for n in zone] for zone in self.investment_zones], "Int"),
         )
@@ -4617,6 +4633,10 @@ class MasterProblemAdapter:
             'solve_time': float(jl_result.solve_time),
             # Overnight cost of each year's builds (what the budget limits)
             'total_investment_by_year': np.array(jl_result.total_investment_by_year),
+            # What counts against the annual budget per year (1-based; 0 and
+            # below = years planned before the first modelled one)
+            'budget_spent': {int(y): float(v) for y, v in
+                             dict(getattr(jl_result, 'budget_spent', {})).items()},
             # Investment annuities paid each year (what the objective charges)
             'annuity_cost_by_year': np.array(getattr(jl_result, 'annuity_cost_by_year', []),
                                              dtype=float),

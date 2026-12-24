@@ -261,6 +261,7 @@ Investment variables are per technology and battery technology and per site, the
 | Label Pattern | Family | Description |
 |---------------|--------|-------------|
 | `budget_y{y}` | BUD-1, BUD-2 | Technology, battery-technology, transmission (once per corridor, at `max(c_i, c_j)`) and reservoir investment (+ `budget_op_y{y}` with `budget_scope: total`) <= budget + `slack_budget_y{y}`, per period start, in M$; not built with `max_annual_investment: null` |
+| `budget_y1_before{k}` | LT-4 | Myopic year: what its builds with a construction time are paid in the year `k` years before it <= what that year left of the budget + `slack_budget_y1_before{k}`, in M$; only for years in which something is paid |
 | `budget_op_y{y}` | BUD-2a | Only with a budget and `budget_scope: total`: the variable `budget_op_y{y}` (M$) = the year's operating money (`budget_operating_cost`) / 10⁶ |
 
 ### Capacity Adequacy

@@ -6761,6 +6761,17 @@ import Clarabel
             m2, _, r2 = solved(slow(storage = 2, transport = 2, electrolyzer = 2))
             @test !any(n -> occursin("_inv_", n), name.(all_variables(m2)))
             @test all(iszero, r2.total_investment_by_year)
+            # A myopic year: from the second year of the run on
+            myopic(before) = ESFEX.with_fields(slow(); years = [2025 + before],
+                base_demand = base.base_demand[1:24, :], hours_per_year = [24],
+                years_before = before)
+            m3, _, _ = solved(myopic(0))
+            @test !any(n -> occursin("_inv_", n), name.(all_variables(m3)))
+            _, _, r4 = solved(myopic(1))
+            for (kind, key) in (("storage", "Gas"), ("transport", "Gas"), ("electrolyzer", 1))
+                @test builds(r4, kind, key, 1) ≈ builds(r1, kind, key, 2) rtol = 1e-6
+            end
+            @test r4.total_investment_before ≈ r1.total_investment_by_year[1:1] rtol = 1e-6
         end
 
         @testset "master's fuel block only where each fuel can be" begin
@@ -11133,8 +11144,103 @@ import Clarabel
             @test rc.tech_investment[3][1][1] ≈ 10.0 rtol = 1e-6
             solve_master(mk([pv(2)]); custom_constraints = force(1, 0.0))
 
+            # --- A myopic run: a one-year master per year that knows how many
+            # years were planned before it. Year `k` of the run, 2024 + k: ---
+            year(k, techs, bats = BatteryTechnologyConfig[]; kw...) =
+                mk(techs, bats; ny = 1, years = [2024 + k], years_before = k - 1, kw...)
+            rows_of(m, p) = sort!([name(c) for c in all_constraints(m;
+                include_variable_in_set_constraints = false) if startswith(name(c), p)])
+            for k in 1:2
+                mk_, _, rk = solve_master(year(k, [pv(2)]))
+                @test isempty(filter(n -> occursin("tech_", n), names_of(mk_)))
+                @test rows_of(mk_, "budget_y") == ["budget_y1"]
+                @test rk.tech_investment[1][1][1] == 0.0
+                @test rk.total_investment_before == zeros(k - 1)
+                @test rk.budget_spent == Dict(1 => 0.0)
+            end
+            # The third year chooses it and pays for it in the first two
+            m3, _, r3 = solve_master(year(3, [pv(2)]))
+            @test r3.tech_investment[1][1][1] ≈ 50.0 rtol = 1e-6
+            @test r3.cumulative_tech_capacity[1][1][1] ≈ 50.0 rtol = 1e-6
+            @test r3.total_investment_by_year ≈ [0.0] atol = 1e-6
+            @test r3.total_investment_before ≈ [1.0e5, 1.0e5] rtol = 1e-6
+            @test r3.annuity_cost_by_year ≈ [2.0e5 * kappa(2) * crf(25)] rtol = 1e-6
+            @test r3.annuity_streams[1][1:2] == (1, 25.0)
+            @test isempty(unconstrained_variables(m3))
+            @test occursin("Paid during construction, in the years before: \$0.2 M",
+                           ESFEX.log_solution_summary(r3, year(3, [pv(2)])))
+            # The three yearly plans cost what perfect foresight's does
+            @test fuel * (1 + 1 / 1.05) + objective_value(m3) / 1.05^2 ≈ objective_value(m2) rtol = 1e-6
+            # With what those years left of their budget: 40,000 $ in the
+            # year before pay for half of 20 MW, whatever the other one left
+            @test rows_of(m3, "budget_y") == ["budget_y1", "budget_y1_before1", "budget_y1_before2"]
+            for (left, mw) in (([1.0e5, 1.0e5], 50.0), ([1.0e5, 4.0e4], 20.0),
+                               ([4.0e4, 1.0e5], 20.0), ([1.0e5, 0.0], 0.0), (Float64[], 50.0))
+                _, _, rb3 = solve_master(year(3, [pv(2)]; max_annual_investment = 1.0e5,
+                                              budget_left_before = left))
+                @test rb3.tech_investment[1][1][1] ≈ mw rtol = 1e-6 atol = 1e-6
+                spent = rb3.budget_spent
+                @test sort!(collect(keys(spent))) == [-1, 0, 1]
+                @test [spent[-1], spent[0], spent[1]] ≈ [2000mw, 2000mw, 0.0] rtol = 1e-6 atol = 1e-3
+            end
+            # Only in the years of its construction; none with what is built
+            # at once, whose master is the one of a run that starts there
+            m4, _, _ = solve_master(year(5, [pv(2), pv(0)], [li(1)]))
+            @test rows_of(m4, "budget_y") == ["budget_y1", "budget_y1_before1", "budget_y1_before2"]
+            m5, _, _ = solve_master(year(5, [pv(0)]))
+            m6, _, _ = solve_master(ESFEX.with_fields(year(5, [pv(0)]); years_before = 0))
+            @test string(m5) == string(m6) && rows_of(m5, "budget_y") == ["budget_y1"]
+            # No budget: no row, and the spending is still reported
+            mu, _, ru = solve_master(year(3, [pv(2)]; max_annual_investment = Inf))
+            @test isempty(rows_of(mu, "budget_y")) && isempty(ru.budget_spent)
+            @test ru.total_investment_before ≈ [1.0e5, 1.0e5] rtol = 1e-6
+            # A budget that also covers the operation: the year's own row has
+            # its fuel, those of the years before only the works
+            _, _, rt = solve_master(year(1, [pv(2)]; budget_total = true))
+            @test rt.budget_spent[1] ≈ fuel rtol = 1e-6
+            _, _, rt3 = solve_master(year(3, [pv(2)]; budget_total = true,
+                max_annual_investment = 1.0e5, budget_left_before = [1.0e5, 4.0e4]))
+            @test rt3.tech_investment[1][1][1] ≈ 20.0 rtol = 1e-6
+            @test rt3.budget_spent[1] ≈ 24 * 30.0 * 30.0 rtol = 1e-6
+            @test rt3.budget_spent[0] ≈ 4.0e4 rtol = 1e-6
+            # What must be built whatever it costs goes over those budgets
+            _, _, ro = solve_master(year(3, [pv(2)]; max_annual_investment = 1.0e5,
+                budget_left_before = [1.0e5, 4.0e4]); custom_constraints = force(1, 30.0))
+            @test ro.tech_investment[1][1][1] ≈ 30.0 rtol = 1e-6
+            @test ro.budget_spent[0] ≈ 6.0e4 rtol = 1e-6
+            mo, vo, _ = solve_master(year(3, [pv(2)]; max_annual_investment = 1.0e5,
+                budget_left_before = [1.0e5, 4.0e4]); custom_constraints = force(1, 30.0))
+            @test value(vo.slack_budget[0]) * ESFEX.BUDGET_ROW_UNIT ≈ 2.0e4 rtol = 1e-6
+            @test coefficient(objective_function(mo), vo.slack_budget[0]) ≈
+                  ESFEX.BUDGET_SLACK_PENALTY * ESFEX.BUDGET_ROW_UNIT * 1.05
+            viol = ESFEX.diagnose_infeasibility(mo, vo, year(3, [pv(2)]))
+            @test viol["budget_y1_before1"] ≈ 2.0e4 rtol = 1e-6
+            @test viol["total_budget_slack"] ≈ 2.0e4 rtol = 1e-6
+            # Years of several per investment period: every year of a myopic
+            # run is a period start
+            _, _, rq = solve_master(year(2, [pv(1)]; investment_resolution_hours = 5 * 8760))
+            @test rq.tech_investment[1][1][1] ≈ 50.0 rtol = 1e-6
+            # A battery, and a stochastic master
+            mb1, _, _ = solve_master(year(1, [pv(0)], [li(1)]))
+            @test isempty(filter(n -> occursin("bat_tech", n), names_of(mb1)))
+            mb2, _, _ = solve_master(year(2, [pv(0)], [li(1)]))
+            @test any(n -> occursin("bat_tech_soc_y1_", n), names_of(mb2))
+            sm3, sv3, _, _ = create_stochastic_master_problem(StochasticMasterInput(
+                year(3, [pv(2)]; max_annual_investment = 1.0e5,
+                     budget_left_before = [1.0e5, 4.0e4]), sc, true))
+            ESFEX.set_silent(sm3); optimize!(sm3)
+            @test value(sv3.tech_investment[1][1][1]) ≈ 20.0 rtol = 1e-6
+            # A custom constraint says from which year of the run
+            msg = try
+                create_master_problem(year(1, [pv(2)]); custom_constraints = force(1, 10.0)); ""
+            catch err
+                sprint(showerror, err)
+            end
+            @test occursin("PV (lead_time 2) from 2027 on", msg)
+
             # --- Not in the Benders master ---
             @test_throws ErrorException run_benders_decomposition(mk([pv(2)]))
+            @test_throws ErrorException run_benders_decomposition(year(3, [pv(2)]))
         end
 
         @testset "lead time of lines, converters and reservoirs" begin
@@ -11266,6 +11372,30 @@ import Clarabel
                                             ESFEX.log_solution_summary(rc, cinp))
             end
 
+            # --- A myopic year: nothing until as many years were planned
+            # before as the works take, which are paid in them ---
+            myopic(net, before; kw...) = mk(net; ny = 1, years = [2025 + before],
+                                            years_before = before, kw...)
+            for (net, base_mw) in ((net2(0.0, [0, 2]), 0.0), (net2(10.0, [0, 2]), 10.0),
+                                   (net2(10.0, [0, 0]; own = Dict((1, 2) => (2.0e-4, 30.0)),
+                                         own_lead = Dict((1, 2) => 2)), 10.0))
+                me, _, re = solved(myopic(net, 1))
+                @test isempty(filter(n -> occursin("trans", n), names_of(me)))
+                @test maximum(abs, mvals(me, "pf_1_1_2_y1_d1")) ≈ base_mw atol = 1e-6
+                ml, _, rl = solved(myopic(net, 2))
+                @test built(rl, 1) ≈ [30.0] atol = 1e-6
+                @test rl.total_investment_before ≈ [3.0e-3, 3.0e-3] atol = 1e-9
+                @test rl.budget_spent[0] ≈ 3.0e-3 atol = 1e-9
+                @test maximum(abs, mvals(ml, "pf_1_1_2_y1_d1")) ≈ base_mw + 30 atol = 1e-6
+            end
+            for (before, mw) in ((0, 0.0), (1, 10.0), (3, 10.0))
+                mc, _, rc = solved(myopic(net2(10.0, Int[]; conv = [conv(1)]), before))
+                @test get(rc.converter_investment[1], ("acdc", 1), 0.0) ≈ mw atol = 1e-6
+                @test sum(rc.total_investment_before; init = 0.0) ≈ mw * 1.0e-4 atol = 1e-9
+                # A converter is outside the budget: no row for its works
+                @test collect(keys(rc.budget_spent)) == [1]
+            end
+
             # --- A reservoir expansion that takes a year (the case of
             # "master reservoir builds raise the reservoir's level bounds") ---
             hydro(lead) = ESFEX.with_fields(
@@ -11301,6 +11431,15 @@ import Clarabel
                 lead == 1 && @test occursin(
                     "Under construction: Reservoir of Hydro 200.0 MWh (in service in 2026)",
                     ESFEX.log_solution_summary(rr, rinp))
+                # A myopic year with one or two planned before it
+                for before in 1:2
+                    yinp = ESFEX.with_fields(rinp; years = [2025 + before], base_demand = dem,
+                                             hours_per_year = [24], years_before = before)
+                    _, _, ry = solved(yinp)
+                    @test get(ry.reservoir_investment[1], 1, [0.0])[1] ≈
+                          (lead == 1 ? 200.0 : 0.0) atol = 1e-6
+                    @test ry.total_investment_before[end] ≈ (lead == 1 ? 2.0e-4 : 0.0) atol = 1e-12
+                end
             end
         end
 

@@ -344,14 +344,14 @@ function spores_elements(vars::MasterProblemVariables, input::MasterProblemInput
     for (t, tech) in enumerate(input.technologies),
             (s, site) in enumerate(tech_sites_in_year(vars, input, num_years)[t])
         push!(out, SporesElement(
-            [vars.tech_investment[y][t][s] for y in build_starts(tech.lead_time, ypp, num_years)],
+            [vars.tech_investment[y][t][s] for y in build_starts(input, tech.lead_time, ypp, num_years)],
             site_limit(site, tech.invest_max)))
     end
     for (bt, btech) in enumerate(input.battery_technologies),
             (s, site) in enumerate(bat_tech_sites_in_year(vars, input, num_years)[bt])
         push!(out, SporesElement(
             [vars.bat_tech_power_investment[y][bt][s]
-             for y in build_starts(btech.lead_time, ypp, num_years)],
+             for y in build_starts(input, btech.lead_time, ypp, num_years)],
             site_limit(site, btech.invest_max_power)))
     end
     for key in sort!(collect(keys(last_builds(vars.transfer_investment, ypp))))

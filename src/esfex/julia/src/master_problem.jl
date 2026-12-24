@@ -855,16 +855,25 @@ starts before the first year, so what it builds enters in year `lead + 1` at
 the earliest (the first period start from there on); with `lead` 0, every
 period start. Works already under way are existing units with an in-service
 year (a negative `initial_age`).
+
+    build_starts(input, lead, years_per_inv_period, last)
+
+The same in the years of `input`, whose first may not be the run's: in a
+myopic year the work may have started in the `years_before` it.
 """
 build_starts(lead::Int, years_per_inv_period::Int, last::Int) =
     (cld(max(lead, 0), years_per_inv_period) * years_per_inv_period + 1):years_per_inv_period:last
+build_starts(input::MasterProblemInput, lead::Int, years_per_inv_period::Int, last::Int) =
+    build_starts(lead - input.years_before, years_per_inv_period, last)
 
 """
     outlay_years(entry, lead) -> UnitRange{Int}
 
 The years in which a build that enters service in year `entry` is paid, in
 equal parts: the `lead` years of its construction, `entry − lead` to
-`entry − 1`; the year of entry itself with `lead` 0.
+`entry − 1`; the year of entry itself with `lead` 0. In a myopic year they
+are years before the first modelled one: 0 the last of `years_before`, -1 the
+one before it.
 """
 outlay_years(entry::Int, lead::Int) = lead > 0 ? (entry - lead:entry - 1) : (entry:entry)
 
@@ -1056,15 +1065,16 @@ capacity in year `year_idx`: its sites, none before the first year it can
 enter service (`build_starts`), so the year's days hold no variable of it.
 """
 tech_sites_in_year(vars::MasterProblemVariables, input::MasterProblemInput, year_idx::Int) =
-    CandidateSites[_sites_from(sites, tech.lead_time, vars.years_per_inv_period, year_idx)
+    CandidateSites[_sites_from(input, sites, tech.lead_time, vars.years_per_inv_period, year_idx)
                    for (sites, tech) in zip(vars.tech_sites, input.technologies)]
 
 bat_tech_sites_in_year(vars::MasterProblemVariables, input::MasterProblemInput, year_idx::Int) =
-    CandidateSites[_sites_from(sites, btech.lead_time, vars.years_per_inv_period, year_idx)
+    CandidateSites[_sites_from(input, sites, btech.lead_time, vars.years_per_inv_period, year_idx)
                    for (sites, btech) in zip(vars.bat_tech_sites, input.battery_technologies)]
 
-function _sites_from(sites::CandidateSites, lead::Int, ypp::Int, year_idx::Int)
-    isempty(build_starts(lead, ypp, year_idx)) || return sites
+function _sites_from(input::MasterProblemInput, sites::CandidateSites, lead::Int, ypp::Int,
+                     year_idx::Int)
+    isempty(build_starts(input, lead, ypp, year_idx)) || return sites
     return CandidateSites(CandidateSite[], zero(sites.site_of_bus), zero(sites.share_of_bus))
 end
 
@@ -1270,7 +1280,7 @@ function build_master_variables!(
             tech_investment[y_idx] = Dict{Int, Vector{VariableRef}}()
             for t in 1:n_tech
                 tech = input.technologies[t]
-                y_idx in build_starts(tech.lead_time, years_per_inv_period, num_years) || continue
+                y_idx in build_starts(input, tech.lead_time, years_per_inv_period, num_years) || continue
                 tech_investment[y_idx][t] = VariableRef[
                     @variable(model,
                         lower_bound = 0,
@@ -1284,7 +1294,7 @@ function build_master_variables!(
             bat_tech_capacity_investment[y_idx] = Dict{Int, Vector{VariableRef}}()
             for bt in 1:n_bat_tech
                 btech = input.battery_technologies[bt]
-                y_idx in build_starts(btech.lead_time, years_per_inv_period, num_years) || continue
+                y_idx in build_starts(input, btech.lead_time, years_per_inv_period, num_years) || continue
                 bat_tech_power_investment[y_idx][bt] = VariableRef[
                     @variable(model,
                         lower_bound = 0,
@@ -1310,7 +1320,7 @@ function build_master_variables!(
             # (`corridor_build_shares`).
             transfer_investment[y_idx] = Dict{Tuple{Int,Int}, VariableRef}()
             for (i, j, max_inv) in rooms
-                y_idx in build_starts(corridor_lead_time(input.network, i, j),
+                y_idx in build_starts(input, corridor_lead_time(input.network, i, j),
                                       years_per_inv_period, num_years) || continue
                 transfer_investment[y_idx][(i, j)] = @variable(model,
                     lower_bound = 0,
@@ -1400,7 +1410,7 @@ function build_master_variables!(
         reservoir_investment[y_idx] = Dict{Int, Vector{VariableRef}}()
         for g in 1:n_gen
             gen = input.generators[g]
-            y_idx in build_starts(gen.reservoir_lead_time, years_per_inv_period, num_years) ||
+            y_idx in build_starts(input, gen.reservoir_lead_time, years_per_inv_period, num_years) ||
                 continue
             if any(gen.reservoir_invest_max .> 0)
                 reservoir_investment[y_idx][g] = @variable(model,
@@ -1420,7 +1430,7 @@ function build_master_variables!(
         converter_investment[y_idx] = Dict{Tuple{String,Int}, VariableRef}()
         for (key, conv) in master_converters(input.network)
             conv.invest_max_power > 0 || continue
-            y_idx in build_starts(conv.lead_time, years_per_inv_period, num_years) || continue
+            y_idx in build_starts(input, conv.lead_time, years_per_inv_period, num_years) || continue
             converter_investment[y_idx][key] = @variable(model,
                 lower_bound = 0, upper_bound = conv.invest_max_power,
                 base_name = "conv_inv_y$(y_idx)_$(key[1])$(key[2])")
@@ -1480,7 +1490,7 @@ tech_site_capacity(vars::MasterProblemVariables, input::MasterProblemInput,
         life = site_value(site, tech.life_time)
         degradation = site_value(site, tech.degradation_rate)
         cap = AffExpr(0.0)
-        for y in build_starts(tech.lead_time, vars.years_per_inv_period, year_idx)
+        for y in build_starts(input, tech.lead_time, vars.years_per_inv_period, year_idx)
             age = year_idx - y
             age < life || continue
             add_to_expression!(cap, vars.tech_investment[y][t][s], (1.0 - degradation)^age)
@@ -1579,7 +1589,7 @@ function _bat_tech_built(vars, input, bt, s, year_idx, inv; degraded::Bool = tru
     site = vars.bat_tech_sites[bt][s]
     life = site_value(site, btech.life_time)
     cap = AffExpr(0.0)
-    for y in build_starts(btech.lead_time, vars.years_per_inv_period, year_idx)
+    for y in build_starts(input, btech.lead_time, vars.years_per_inv_period, year_idx)
         age = year_idx - y
         age < life || continue
         add_to_expression!(cap, inv[y][bt][s],
@@ -2040,7 +2050,7 @@ function add_investment_constraints!(
     ypp = vars.years_per_inv_period  # shorthand
     for t in 1:n_tech
         tech = input.technologies[t]
-        starts = build_starts(tech.lead_time, ypp, num_years)
+        starts = build_starts(input, tech.lead_time, ypp, num_years)
         for (s, site) in enumerate(vars.tech_sites[t])
             add_in_service_limit!(model, starts, site_value(site, tech.life_time),
                 site_limit(site, tech.invest_max),
@@ -2052,7 +2062,7 @@ function add_investment_constraints!(
     # what is built and in service
     for bt in 1:n_bat_tech
         btech = input.battery_technologies[bt]
-        starts = build_starts(btech.lead_time, ypp, num_years)
+        starts = build_starts(input, btech.lead_time, ypp, num_years)
         for (s, site) in enumerate(vars.bat_tech_sites[bt])
             life = site_value(site, btech.life_time)
             add_in_service_limit!(model, starts, life,
@@ -2073,7 +2083,7 @@ function add_investment_constraints!(
         min_dur = btech.min_duration_hours
         max_dur = btech.max_duration_hours
 
-        for y_idx in build_starts(btech.lead_time, ypp, num_years)
+        for y_idx in build_starts(input, btech.lead_time, ypp, num_years)
             for (s, site) in enumerate(vars.bat_tech_sites[bt])
                 if min_dur > 0
                     @constraint(model,
@@ -2094,7 +2104,7 @@ function add_investment_constraints!(
     # Reservoir cumulative investment limits per bus
     for g in 1:n_gen
         gen = input.generators[g]
-        starts = build_starts(gen.reservoir_lead_time, ypp, num_years)
+        starts = build_starts(input, gen.reservoir_lead_time, ypp, num_years)
         isempty(starts) && continue
         for b in 1:n_buses
             max_res = gen.reservoir_invest_max[b]
@@ -2126,7 +2136,7 @@ function add_investment_constraints!(
     # Converter cumulative investment limit
     for (key, conv) in master_converters(input.network)
         conv.invest_max_power > 0 || continue
-        starts = build_starts(conv.lead_time, ypp, num_years)
+        starts = build_starts(input, conv.lead_time, ypp, num_years)
         isempty(starts) && continue
         @constraint(model,
             sum(vars.converter_investment[y][key] for y in starts) <=
@@ -2188,7 +2198,9 @@ costs) stays within `max_annual_investment` plus the slack `slack_budget`.
 The budget limits the capital spent in the year, not the annuities the
 objective charges: what takes years to build (`lead_time`) is paid in equal
 parts over the years before it enters service (`outlay_years`), without interest, and
-each of those years has its row. With `operating` (year index =>
+each of those years has its row. In a myopic year they are years planned
+before it: their row, `budget_y1_before{k}` for the year `k` years before,
+holds what they left of the budget (`budget_left`). With `operating` (year index =>
 expression, `budget_operating_cost`; `budget_scope: total`) the year's
 operating cost counts against the same budget. The slack is priced at
 `BUDGET_SLACK_PENALTY` per unit over the budget (`master_slack_cost`), so
@@ -2205,6 +2217,9 @@ is its own variable `budget_op_y` (M\$), defined by the row of that name
 of a build (up to ~10⁷ \$/MW) beside the day terms (~1 \$/MWh) and a budget
 of ~10⁹ \$: HiGHS's interior point (HiPO) stalled on a 26-year master with
 it. The feasible set and the optimum are the same.
+
+The money of each year's row is kept in `model.ext[:budget_cost]` for the
+result (`budget_spent`).
 """
 function add_budget_constraints!(
     model::Model,
@@ -2237,11 +2252,40 @@ function add_budget_constraints!(
         end
     end
     for (y_idx, cost) in sort(collect(annual_cost); by = first)
+        # The years planned before the first modelled one have their row, and
+        # its slack, only where a build is paid in them
+        label = budget_row_name(y_idx)
+        y_idx >= 1 || (vars.slack_budget[y_idx] = @variable(model,
+            lower_bound = 0, base_name = "slack_" * label))
         @constraint(model,
-            cost <= input.max_annual_investment / unit + vars.slack_budget[y_idx],
-            base_name = "budget_y$(y_idx)"
+            cost <= budget_left(input, y_idx) / unit + vars.slack_budget[y_idx],
+            base_name = label
         )
     end
+    model.ext[:budget_cost] = annual_cost
+    return nothing
+end
+
+"""
+    budget_row_name(y_idx) -> String
+
+The name of a year's budget row; a year planned before the first modelled
+one is named by how many years before it is.
+"""
+budget_row_name(y_idx::Int) =
+    y_idx >= 1 ? "budget_y$(y_idx)" : "budget_y1_before$(1 - y_idx)"
+
+"""
+    budget_left(input, y_idx) -> Float64
+
+The annual budget of year `y_idx` (\$): `max_annual_investment`; of a year
+planned before the first modelled one (0 the last, -1 the one before it),
+what it left (`budget_left_before`).
+"""
+function budget_left(input::MasterProblemInput, y_idx::Int)
+    y_idx >= 1 && return input.max_annual_investment
+    k = length(input.budget_left_before) + y_idx
+    return k >= 1 ? input.budget_left_before[k] : input.max_annual_investment
 end
 
 """
@@ -3704,6 +3748,11 @@ function master_slack_cost(vars::MasterProblemVariables, input::MasterProblemInp
             v === nothing && continue
             add_to_expression!(cost, v, adequacy_slack_penalty(input, y_idx, ni) * df)
         end
+    end
+    # The budgets of the years planned before (add_budget_constraints!)
+    for y_idx in sort!(filter(<(1), collect(keys(vars.slack_budget))))
+        add_to_expression!(cost, vars.slack_budget[y_idx],
+            BUDGET_SLACK_PENALTY * BUDGET_ROW_UNIT / (1.0 + discount_rate)^(y_idx - 1))
     end
     return cost
 end
@@ -6342,7 +6391,7 @@ function extract_master_solution(
             for (s, site) in enumerate(sites)
                 life = site_value(site, tech.life_time)
                 degradation = site_value(site, tech.degradation_rate)
-                for y in build_starts(tech.lead_time, vars.years_per_inv_period, y_idx)
+                for y in build_starts(input, tech.lead_time, vars.years_per_inv_period, y_idx)
                     inv_age = y_idx - y
                     inv_age < life || continue
                     cumul[s] += capacity_value(vars.tech_investment[y][t][s]) *
@@ -6369,7 +6418,7 @@ function extract_master_solution(
             cumul_cap = zeros(length(sites))
             for (s, site) in enumerate(sites)
                 life = site_value(site, btech.life_time)
-                for y in build_starts(btech.lead_time, vars.years_per_inv_period, y_idx)
+                for y in build_starts(input, btech.lead_time, vars.years_per_inv_period, y_idx)
                     inv_age = y_idx - y
                     inv_age < life || continue
                     deg = bat_tech_degradation_factor(btech, site, inv_age)
@@ -6422,13 +6471,18 @@ function extract_master_solution(
     # year pays, interest during construction included (base costs and
     # discount rate)
     annuity_by_year = zeros(num_years)
+    total_inv_before = zeros(input.years_before)
     streams = Dict{Tuple{Int, Float64}, Float64}()
     for t in master_investment_terms(vars, input)
         t.cost == 0 && continue
         built = value(t.var) * t.cost
         years = outlay_years(t.year, t.lead)
         for y in years
-            total_inv_by_year[y] += built / length(years)
+            if y >= 1
+                total_inv_by_year[y] += built / length(years)
+            else
+                total_inv_before[end + y] += built / length(years)
+            end
         end
         crf = capital_recovery_factor(input.discount_rate, t.life) *
               construction_interest_factor(input.discount_rate, t.lead)
@@ -6474,7 +6528,10 @@ function extract_master_solution(
         unit_operation ? extract_unit_operation(model, vars, input) : UnitOperation[],
         annuity_by_year,
         sort!([(y, life, a) for ((y, life), a) in streams]),
-        master_re_demand_shares(vars, input)
+        master_re_demand_shares(vars, input),
+        total_inv_before,
+        Dict{Int, Float64}(y => value(cost) * BUDGET_ROW_UNIT
+            for (y, cost) in get(model.ext, :budget_cost, Dict{Int, AffExpr}()))
     )
 end
 
@@ -7600,15 +7657,16 @@ function diagnose_infeasibility(
             end
         end
 
-        for y_idx in 1:num_years
-            haskey(vars.slack_budget, y_idx) || continue   # no budget
+        for (y_idx, v) in vars.slack_budget   # none without a budget
             # \$ (the slack is in M\$, BUDGET_ROW_UNIT)
-            budget_slack_val = value(vars.slack_budget[y_idx]) * BUDGET_ROW_UNIT
+            budget_slack_val = value(v) * BUDGET_ROW_UNIT
             if budget_slack_val > 1.0   # \$: below a dollar is the solver's tolerance
                 total_budget_slack += budget_slack_val
-                violations["budget_y$(y_idx)"] = budget_slack_val
+                violations[budget_row_name(y_idx)] = budget_slack_val
             end
+        end
 
+        for y_idx in 1:num_years
             for ni in 1:input.network.num_nodes
                 cap_slack_val = value(vars.slack_capacity[(y_idx, ni)])
                 if cap_slack_val > 1e-6
@@ -7907,6 +7965,10 @@ function log_solution_summary(
         # What is being built this year for a later one
         building = under_construction(result, input, y_idx)
         isempty(building) || push!(lines, "    Under construction: " * join(building, ", "))
+        # What enters this year and was paid for in the years planned before
+        before = y_idx == 1 ? sum(result.total_investment_before; init = 0.0) : 0.0
+        before > 0 && push!(lines, "    Paid during construction, in the years before: " *
+                                   "\$$(musd(before)) M (overnight)")
 
         # Collect all technologies with investments this year
         tech_names = String[]

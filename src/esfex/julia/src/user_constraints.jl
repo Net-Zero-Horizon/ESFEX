@@ -114,12 +114,13 @@ function _check_lead_times(vars::MasterProblemVariables, input, name::String, te
         end
         for (what, lead) in named
             lead > 0 || continue
-            starts = build_starts(lead, ypp, num_years)
+            starts = build_starts(input, lead, ypp, num_years)
             (yr == -1 ? isempty(starts) :
              yr <= num_years && is_inv_period_start(yr, ypp) && !(yr in starts)) || continue
             push!(late, "$what (lead_time $lead) " *
-                (isempty(starts) ? "not within the horizon" :
-                 "from $(input.years[first(starts)]) on"))
+                (!isempty(starts) ? "from $(input.years[first(starts)]) on" :
+                 num_years == 1 ? "from $(input.years[1] + lead - input.years_before) on" :
+                 "not within the horizon"))
         end
     end
     isempty(late) && return nothing

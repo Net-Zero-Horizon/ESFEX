@@ -253,6 +253,8 @@ class MasterProblemAdapter:
         stochastic_scenarios: Optional[List[dict]] = None,
         system_node_ranges: Optional[List[tuple]] = None,
         re_share_anchor: Optional[List[float]] = None,  # actual RE share per system before year 1
+        years_before: int = 0,
+        budget_left_before: Optional[List[float]] = None,
         config_path: Optional[str] = None,
         availability_cache: Optional[Dict[str, np.ndarray]] = None,
         inflow_cache: Optional[Dict[str, np.ndarray]] = None,
@@ -300,6 +302,7 @@ class MasterProblemAdapter:
 | `inflow_cache` | `dict` | Pre-loaded hourly reservoir inflows (MW-eq) by generator key; a unit not in it is read from its `reservoir_inflow_file` (not clipped). |
 | `date_start` | `str` | Timestamp of the first data row (`"DD/MM/YYYY HH:MM"`) for profiles read from disk, so Feb 29 is dropped by the data's calendar as in the dispatch. |
 | `profile_start_hour` | `int` | Horizon hour (year index × 8760 + hour) of the first planned hour: every profile is rotated to start there, wrapping around a shorter one. The myopic runner passes `y_idx × 8760` for each one-year model. |
+| `years_before`, `budget_left_before` | `int`, `list[float]` | Years of the run planned before `years[0]` and what each left of `max_annual_investment` ($, in order; None = all of it). What takes `lead_time` years to build can enter service in `years[0]` when that is not longer than `years_before`, and is paid for in those years. The myopic runner passes them. |
 | `solver_method` | `str` | `"monolithic"` (one JuMP model) or `"benders"` (`run_benders_decomposition`). |
 | `benders_max_iterations`, `benders_tolerance` | `int`, `float` | Benders settings: iteration cap and relative gap for convergence. |
 | `retired_units` | `list[tuple]` | NPV-based retirement: `(kind, unit key, bus)` units an earlier myopic year retired; they stay out of this model and do not pay their decommissioning again. |
@@ -342,7 +345,7 @@ Extract investment and retirement decisions keyed by year. Returns a dictionary 
 - Retirement decisions
 - Total NPV cost
 
-The top-level keys include `status`, `objective`, `solve_time`, `solution` (per-year dicts of `tech_investment_power_{t}_{n}`, `bat_tech_investment_power_{bt}_{n}`, `bat_tech_investment_capacity_{bt}_{n}` and `transfer_investment_{i}_{j}` values), `tech_investment`, `bat_tech_power_investment`, `bat_tech_capacity_investment`, `cumulative_*` capacities, `total_investment_by_year` (overnight cost of each year's builds, what the budget limits), `annuity_cost_by_year` (investment annuities paid each year, what the objective charges), `annuity_streams` (the streams behind them: `(build year index, life, annuity $ per year)`, 1-based build years; the myopic runner adds earlier years' streams to each year's reported cost), `total_operational_by_year`, `re_penetration_by_year` (achieved RE share) and `re_demand_share_by_system` (renewable generation over demand per system and year, the RE growth cap's base; the myopic runner measures the next year's cap from it).
+The top-level keys include `status`, `objective`, `solve_time`, `solution` (per-year dicts of `tech_investment_power_{t}_{n}`, `bat_tech_investment_power_{bt}_{n}`, `bat_tech_investment_capacity_{bt}_{n}` and `transfer_investment_{i}_{j}` values), `tech_investment`, `bat_tech_power_investment`, `bat_tech_capacity_investment`, `cumulative_*` capacities, `total_investment_by_year` (overnight cost of each year's builds, what the budget limits), `budget_spent` (what counts against the annual budget per year, 1-based; 0 and below are the years before the first one, `years_before`), `annuity_cost_by_year` (investment annuities paid each year, what the objective charges), `annuity_streams` (the streams behind them: `(build year index, life, annuity $ per year)`, 1-based build years; the myopic runner adds earlier years' streams to each year's reported cost), `total_operational_by_year`, `re_penetration_by_year` (achieved RE share) and `re_demand_share_by_system` (renewable generation over demand per system and year, the RE growth cap's base; the myopic runner measures the next year's cap from it).
 
 The `{n}`, `{i}`, `{j}` indices and the per-bus arrays refer to the system's own buses (one per node in the merged multi-node master). When network reduction is enabled the master solves on the reduced network, and its results are laid out on the original buses before they are returned: eliminated buses hold no capacity.
 

@@ -271,7 +271,18 @@ c_u \rightarrow c_u \, \varphi_k, \qquad \varphi_k = \frac{1}{\Lambda_k} \sum_{j
 
 This is the interest during construction, at the system's discount rate (a stochastic scenario: at its own). At 5 % it adds 5 % to the cost for one year of construction, 10.3 % for three and 19.0 % for six. The annuities are still paid from the year of entry, and with a zero rate \(\varphi_k = 1\).
 
-TIMES models the same with a negative `NCAP_ILED`, whose cost is spread over the construction years and carries interest to the start of operation. Units already under construction are not decisions: they are existing units with an `in_service_year` ([Units under construction](../user-guide/configuration.md#units-under-construction)). The Benders master and the myopic planning do not model \(\Lambda_k > 0\), and the run stops with an error.
+TIMES models the same with a negative `NCAP_ILED`, whose cost is spread over the construction years and carries interest to the start of operation. Units already under construction are not decisions: they are existing units with an `in_service_year` ([Units under construction](../user-guide/configuration.md#units-under-construction)). The Benders master does not model \(\Lambda_k > 0\), and the run stops with an error.
+
+**In a myopic run** each year \(y\) has its own one-year master, which chooses what enters service in \(y\). With a construction time that means a build ordered in year \(y - \Lambda_k\) (`years_before`, the years of the run planned before \(y\)):
+
+- it exists only for \(y > \Lambda_k\), counted from the first year of the run (LT-1), and pays the interest of LT-3;
+- its outlay (LT-2) falls in years whose own plan is already made, so it is limited by what each of them left of its budget, \(\bar{B}^{left}_{y'}\) (`budget_left_before`), which counts what the plans of \(y'\) and of the years up to \(y - 1\) spent in \(y'\):
+
+\[
+\sum_{k \,:\, y' \in \mathcal{O}_k(y)} \frac{c_k I_{y,k}}{\Lambda_k} \leq \bar{B}^{left}_{y'} + s^{bud}_{y'} \qquad \forall\, y' \in \{y - \max_k \Lambda_k, \dots, y - 1\} \tag{LT-4}
+\]
+
+These are the rows `budget_y1_before{k}`, \(k\) years before \(y\). The sum of the yearly plans then spends in no year more than BUD-1 allows, as in perfect foresight, but the plans of the earlier years come first. Each master still sees one year: it chooses for year \(y\) as if the demand and costs of that year had been known \(\Lambda_k\) years before. TIMES works this way too: with its negative lead time "the construction of the technology starts before the year the investment decision is made", which its documentation calls "especially needed" in the time-stepped version (limited foresight).
 
 ### 5.1b Existing-Asset Costs
 
@@ -463,7 +474,7 @@ The budget \(\bar{B}\) is the system's `max_annual_investment` (\$/yr; files may
 \sum_{k,n} c^{inv}_{k,n} I^{tech}_{y,k,n} + \sum_{k,n} \left( c^{inv,P}_{k,n} I^{bat,P}_{y,k,n} + c^{inv,E}_{k,n} I^{bat,E}_{y,k,n} \right) + \sum_{\{i,j\}} \max(c^{tr}_i, c^{tr}_j) I^{tr}_{y,\{i,j\}} + \sum_{g,n} c^{res}_{g,n} I^{res}_{y,g,n} \leq \bar{B} + s^{bud}_y \tag{BUD-1}
 \]
 
-The budget limits the capital spent in the year, not the annuities of OBJ-2, and without the interest of LT-3. A build with a construction time counts in each year it is paid in (LT-2): \(c^{inv}_{k,n} I^{tech}_{y,k,n} / \Lambda_k\) in the rows of the years \(\mathcal{O}_k(y)\) instead of all of it in row \(y\), and the same for corridors and reservoirs. With investment periods of several years, a construction year that is not a period start has its own row, with that spending. Converters and primary-energy investment are not part of it.
+The budget limits the capital spent in the year, not the annuities of OBJ-2, and without the interest of LT-3. A build with a construction time counts in each year it is paid in (LT-2): \(c^{inv}_{k,n} I^{tech}_{y,k,n} / \Lambda_k\) in the rows of the years \(\mathcal{O}_k(y)\) instead of all of it in row \(y\), and the same for corridors and reservoirs. With investment periods of several years, a construction year that is not a period start has its own row, with that spending. In a myopic run the construction years are already planned: LT-4. Converters and primary-energy investment are not part of it.
 
 With `budget_scope: total` the same row also holds the money the year spends on operation (`budget_operating_cost`): \(S^{op}_y\), what the representative days or TSAM periods pay, scaled to the year like their cost (`day_operating_spend`, `year_day_spend`), plus the year's asset costs \(C^{asset}_y\) (`build_annual_asset_cost`: fixed O&M, life extension and decommissioning, which are payments of the year too):
 
