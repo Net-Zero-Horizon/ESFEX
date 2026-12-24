@@ -198,7 +198,8 @@ end
 
 Investment decision variables:
   * "tech_investment"            [year, tech, bus]
-  * "bat_tech_power_investment"  [year, tech, bus]
+  * "bat_tech_power_investment"  [year, battery tech, bus]
+  * "bat_tech_capacity_investment"  [year, battery tech, bus]
   * "transfer_investment"        [year, from_bus, to_bus]
 The year is that of entry into service; a technology or corridor has no
 variable in a year its `lead_time` rules out (`build_starts`), and counts as
@@ -256,7 +257,8 @@ function resolve_term(vars::MasterProblemVariables, input, variable::String,
     else
         error("Unsupported investment variable '$variable' in custom " *
               "constraint '$cname'. Supported: tech_investment, " *
-              "bat_tech_power_investment, transfer_investment.")
+              "bat_tech_power_investment, bat_tech_capacity_investment, " *
+              "transfer_investment.")
     end
     return e
 end

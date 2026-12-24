@@ -530,13 +530,14 @@ def _operational_axes(system_config):
     }
 
 
-def _investment_axes(tech_idx, year_idx):
+def _investment_axes(tech_idx, bat_tech_idx, year_idx):
     # Investment vars index [year, technology, node]; year by value, tech by name.
     yr = ("year", year_idx)
-    tech = ("technology", tech_idx)
+    bat_tech = ("battery technology", bat_tech_idx)
     return {
-        "tech_investment": {0: yr, 1: tech},
-        "bat_tech_power_investment": {0: yr, 1: tech},
+        "tech_investment": {0: yr, 1: ("technology", tech_idx)},
+        "bat_tech_power_investment": {0: yr, 1: bat_tech},
+        "bat_tech_capacity_investment": {0: yr, 1: bat_tech},
         "transfer_investment": {0: yr},
     }
 
@@ -603,11 +604,14 @@ def resolve_custom_constraints(system_config) -> list[dict]:
             if getattr(cc, "target", "operational") == "operational"]
 
 
-def resolve_investment_constraints(custom_constraints, tech_idx, year_idx) -> list[dict]:
-    """Resolve the *investment*-target custom constraints (technology names →
-    1-based tech indices, year values → 1-based year indices)."""
+def resolve_investment_constraints(
+    custom_constraints, tech_idx, bat_tech_idx, year_idx,
+) -> list[dict]:
+    """Resolve the *investment*-target custom constraints (generation and
+    battery technology names → 1-based indices in their own list, year values
+    → 1-based year indices)."""
     ccs = custom_constraints or []
-    axes = _investment_axes(tech_idx, year_idx)
+    axes = _investment_axes(tech_idx, bat_tech_idx, year_idx)
     return [_resolve_one(cc, axes) for cc in ccs
             if getattr(cc, "target", "operational") == "investment"]
 
@@ -3796,12 +3800,14 @@ class MasterProblemAdapter:
         """The user constraints (``custom_constraints``) that target the
         investment model, resolved: technology names to 1-based technology
         indices, year values to year indices."""
-        tech_idx = {k: i for i, k in
-                    enumerate(self.system_config.technologies.keys(), 1)}
-        year_idx = {y: i for i, y in enumerate(self.years, 1)}
+        def positions(items):
+            return {k: i for i, k in enumerate(items or (), 1)}
+
         return resolve_investment_constraints(
             getattr(self.system_config, "custom_constraints", None),
-            tech_idx, year_idx,
+            positions(self.system_config.technologies),
+            positions(self.system_config.battery_technologies),
+            positions(self.years),
         )
 
     def investment_custom_constraints(self) -> Any:
