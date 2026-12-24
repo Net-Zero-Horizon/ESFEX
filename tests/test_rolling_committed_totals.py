@@ -100,7 +100,7 @@ def test_primary_energy_costs_of_the_committed_steps():
     jl._pe_in = a._create_julia_input()
     jl.seval("using JuMP, HiGHS")
     m, pe_vars, temporal, prices = jl.seval("""
-        let m = Model(ESFEX.create_optimizer(solver_name = "highs"))
+        let m = ESFEX.solver_model(ESFEX.create_optimizer(solver_name = "highs"))
             set_silent(m)
             vars, temporal, prices = ESFEX.create_primary_energy_model(m, _pe_in)
             @objective(m, Min, sum(values(ESFEX.get_primary_energy_objective_terms(
