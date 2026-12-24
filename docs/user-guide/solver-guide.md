@@ -530,6 +530,7 @@ An availability below 0.001 (a solar plant at dawn, 1.4·10⁻⁴) reaches the m
 | Symptom | Cause | Fix |
 |---------|-------|-----|
 | Solver runs for hours with no improvement | Penalty too high (e.g., `penalties.fre_penetration_loss: 600000000`) | Reduce penalty coefficients to < 1,000 |
+| HiGHS writes `Restarting with IPX` in a master of several years with a high `penalties.investment_budget_violation` | HiPO, HiGHS's interior point, gives up after a few iterations without progress. On a 3-year master of Cuba (136 buses, `budget_scope: total`), HiGHS 1.16.0 ended optimal in 40 minutes at 10 $ per $; at 100 HiPO gave up and IPX had not finished after 40 minutes | Use Gurobi, which solved the same master at 100, or lower the price |
 | Simplex cycling | Degenerate problem | Switch to barrier method: `solver_method: ipm` |
 | MIP not finding feasible solutions | Tight constraints | Increase `time_limit`, relax `gap`, or use a faster solver |
 
