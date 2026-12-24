@@ -201,8 +201,9 @@ Per-release notes are also published on the
   systems took the highest of each penalty for all of them, and for a fuel
   that two systems name alike the price, energy content and emission factor
   of the last one. With Japan at 20 and South Korea at 7 $/t of CO2 both
-  paid 20, and Japan's LNG, given per MMBtu, got the price of a tonne. Each
-  system now keeps its `penalties` and `fuels` over its nodes, in the master
+  paid 20. The price and the energy content count where the fuel is bought
+  (`enable_primary_energy`); without it each unit was already charged its own
+  `fuel_cost`. Each system now keeps its `penalties` and `fuels` over its nodes, in the master
   and in the dispatch; `loss_of_inertia` and the price of a line's overload,
   which several systems share, stay at the highest. Two systems without a
   link between them now cost what they cost in separate runs, in the
