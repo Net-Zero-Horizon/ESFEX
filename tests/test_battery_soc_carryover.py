@@ -142,3 +142,27 @@ def test_boundary_state_lands_on_reduced_buses():
     # Ramp 10 %/h of 100 MW from 80 MW: the first hour is within [70, 90].
     assert 70.0 - 1e-6 <= np.asarray(sol["gen_output"])[0, 1, 0] <= 90.0 + 1e-6
     assert np.asarray(sol["bat_soc"])[0, 1, 0] == pytest.approx(12.0, abs=1e-6)
+
+
+@pytest.mark.julia
+def test_commitment_before_the_window_lands_on_reduced_buses():
+    """The units online in the steps before are per original bus too."""
+    from esfex.bridge.adapters import PowerSystemAdapter
+
+    cfg, sysc = _reduced_system()
+    sysc.generators["gas"] = sysc.generators["gas"].model_copy(update=dict(
+        min_down=[4, 4], ramp_up=[1.0, 1.0], ramp_down=[1.0, 1.0]))
+    status = np.zeros((1, 3, 5))
+    status[0, 1] = [1, 1, 1, 1, 0]   # bus_0: off for 1 h of its 4
+    status[0, 2] = 1                 # bus_1: on
+    ps = PowerSystemAdapter(
+        config=cfg, system_config=sysc, demand=np.full((6, 2), 75.0), hours=6,
+        num_nodes=2, year=2025, base_year=2025, mode="unit_commitment",
+        boundary_conditions={"gen_status_before": status},
+    )
+    ps.build_model()
+    assert ps.solve() == 1
+    on = np.rint(np.asarray(ps.get_solution_values()["gen_status"]))
+    # 150 MW of load for two units of 100 MW
+    assert on[0, 1].tolist() == [0, 0, 0, 1, 1, 1]
+    assert on[0, 2].tolist() == [1] * 6

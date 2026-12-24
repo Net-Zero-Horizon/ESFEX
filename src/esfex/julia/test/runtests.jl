@@ -4112,8 +4112,8 @@ import Clarabel
                     reserve_static_requirement = rs > 0 ? Dict(1 => rs) : Dict{Int,Float64}(),
                     reserve_static_default_ratio = 0.0, loss_of_reserve_static = 1.0,
                     loss_of_load_penalty = 100.0,
-                    generator_initial_status = init === nothing ?
-                        Dict{Int, Dict{Int, Float64}}() : init,
+                    generator_status_before = init === nothing ?
+                        zeros(0, 0, 0) : reshape(Float64.(init), length(gens), 1, :),
                     mode = "unit_commitment", solver_name = "highs", verbose = false)
                 model, vars = create_power_system(input)
                 optimize!(model)
@@ -4187,9 +4187,8 @@ import Clarabel
             # Minimum down time, per unit: the unit shut down for the 30 MW hour
             # cannot restart the next hour
             load = [100.0, 30.0, 80.0, 80.0]
-            init = Dict(1 => Dict(1 => 2.0))
             res, _, _, _ = run_uc([cgen("A", 100.0, 2, 1.0e-5, ones(4, 1); minp = 0.5, down = 2.0),
-                                   peaker(4)], load; init = init)
+                                   peaker(4)], load; init = [2.0, 0.0])
             @test units(res, 1) == [2, 1, 1, 2]
             @test out(res, 2) ≈ [0.0, 0.0, 30.0, 0.0] atol = 1e-6
 
@@ -4360,7 +4359,7 @@ import Clarabel
                 gas = mkgen("Gas", "Non-renewable", "Gas", [200.0], [50.0], ones(H, 1); nb = 1, H = H)
                 seam = isnan(prev) ? (;) : (;
                     generator_output_prev = Dict(1 => Dict(1 => prev)),
-                    generator_initial_status = Dict(1 => Dict(1 => Float64(on))))
+                    generator_status_before = reshape([Float64(on), 0.0], 2, 1, 1))
                 input = PowerSystemInput(;
                     name = "ramps", year = 2025, network = net, generators = [base, gas],
                     batteries = BatteryConfig[], demand = fill(demand, H, 1),
@@ -4403,6 +4402,74 @@ import Clarabel
             # is that of its total: 40 MW started and 7.5 MW of climb
             @test run_ramp(uc, [1, 1, 0.5, 0.5, 0.5, 0.5, 1, 1]; units = 2, prev = 100.0) ≈
                 [100, 100, 50, 50, 50, 50, 97.5, 100] atol = 1e-5
+        end
+
+        @testset "minimum times count from the windows before" begin
+            H = 8
+            bus = BusData(1, 1, 220.0, 50.0, "AC", "slack", "mixed", 1.0)
+            net = NetworkConfig(1, 1, [bus], [1], zeros(1, 1), zeros(1, 1),
+                                100.0, 0.4, 220.0, 0.5, 1, [0.0], [0.0],
+                                TransmissionLineData[], TransformerData[],
+                                ACDCConverterData[], FrequencyConverterData[], 0.1)
+            # Units online of plant A, beside a plant that can serve it all.
+            # `cheap`: A is wanted on in every step; else in none
+            function on_steps(before; units = 1, up = 0.0, down = 0.0, cheap = false,
+                              avail = ones(H), tres = 1, load = 100.0)
+                a = ESFEX.with_fields(
+                    mkgen("A", "Non-renewable", "U", [100.0], [cheap ? 1.0 : 50.0],
+                          reshape(Float64.(avail), H, 1); nb = 1, H = H);
+                    min_power = [0.5], min_up_time = [up], min_down_time = [down],
+                    num_units = [units])
+                other = mkgen("B", "Non-renewable", "Gas", [200.0], [10.0], ones(H, 1); nb = 1, H = H)
+                input = PowerSystemInput(
+                    name = "seam", year = 2025, network = net, generators = [a, other],
+                    batteries = BatteryConfig[], demand = fill(load, H, 1),
+                    temporal = TemporalConfig(H, tres, H, 0, H, H, 1, 1, 1),
+                    generator_status_before = reshape(repeat(Float64.(before); inner = 2), 2, 1, :),
+                    mode = "unit_commitment", solver_name = "highs", verbose = false)
+                model, vars = create_power_system(input)
+                optimize!(model)
+                @test termination_status(model) == ESFEX.MOI.OPTIMAL
+                return ESFEX.JuMP.has_values(model) ?
+                    [round(Int, value(vars.gen_status[1, 1, t])) for t in 1:H] : Int[]
+            end
+            on(n, u = 1) = [fill(u, n); zeros(Int, H - n)]
+            off(n, u = 1) = [zeros(Int, n); fill(u, H - n)]
+            # On for 2 h of 5: 3 h left. On for 5 h or more: free
+            @test on_steps([0, 1, 1]; up = 5.0) == on(3)
+            @test on_steps([0, 1, 1, 1, 1, 1]; up = 5.0) == on(0)
+            @test on_steps([0, 0, 0, 0, 0, 1]; up = 5.0) == on(4)
+            # Since before the steps given: they are as many as the minimum
+            @test on_steps([1, 1, 1, 1, 1]; up = 5.0) == on(0)
+            # Off for 2 h of 5: it cannot start for 3 h
+            @test on_steps([1, 0, 0]; down = 5.0, cheap = true) == off(3)
+            @test on_steps([1, 0, 0, 0, 0, 0]; down = 5.0, cheap = true) == off(0)
+            # Hours, not steps: 5 h are two steps of 3 h
+            @test on_steps([0, 1]; up = 5.0, tres = 3) == on(1)
+            @test on_steps([1, 0]; down = 5.0, tres = 3, cheap = true) == off(1)
+            # Longer than the window
+            @test on_steps([0, 1]; up = 72.0) == on(H)
+            @test on_steps([1, 0]; down = 72.0, cheap = true) == off(H)
+            # No window before: nothing left
+            @test on_steps(Int[]; up = 5.0, down = 5.0) == on(0)
+
+            # An outage takes the unit off, and what was left ends there: it
+            # does not come back when the outage is over
+            @test on_steps([0, 1]; up = 6.0, avail = [1, 1, 0, 0, 1, 1, 1, 1]) == on(2)
+            @test on_steps([0, 1]; up = 6.0, down = 4.0, avail = [0, 1, 1, 1, 1, 1, 1, 1]) == on(0)
+            # Below its minimum output it cannot run either
+            @test on_steps([0, 1]; up = 6.0, avail = [1, 1, 1, 0.4, 1, 1, 1, 1]) == on(3)
+            # Taken off by an outage in a window before: nothing left of it
+            @test on_steps([0, 1, 1, 0, 0]; up = 8.0) == on(0)
+
+            # Two units of 50 MW, each with its own time: one started 1 h
+            # ago and one 4 h ago
+            @test on_steps([0, 1, 1, 1, 2]; units = 2, up = 6.0) == [2, 2, 1, 1, 1, 0, 0, 0]
+            @test on_steps([2, 1, 1, 1, 0]; units = 2, down = 6.0, cheap = true) ==
+                [0, 0, 1, 1, 1, 2, 2, 2]
+            # One of the two is out: the other one stays
+            @test on_steps([0, 2]; units = 2, up = 4.0, avail = [1, 0.5, 1, 1, 1, 1, 1, 1]) ==
+                [2, 1, 1, 0, 0, 0, 0, 0]
         end
 
         @testset "a battery or electrolyzer outage is not a ramp" begin

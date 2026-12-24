@@ -51,6 +51,7 @@ from esfex.bridge.converters import (
     converter_ends,
     expand_node_to_bus_array,
     expand_node_to_bus_matrix,
+    py_to_julia_array3,
     py_to_julia_matrix,
     py_to_julia_vector,
     py_to_julia_int_vector,
@@ -2228,7 +2229,7 @@ class PowerSystemAdapter:
         # Rolling-horizon boundary conditions for the seam with the previous
         # window. Each boundary entry has shape (gen × bus) at the last
         # timestep of the previous window. Missing → Julia uses safe defaults
-        # (status=0, no t=1 ramp constraint, configured reservoir initial).
+        # (units off, no t=1 ramp constraint, configured reservoir initial).
         def _np2d_to_jl_gen_bus_dict(arr) -> Any:
             """numpy (gen × bus) → Julia Dict{Int, Dict{Int, Float64}}."""
             outer = jl.seval("Dict{Int, Dict{Int, Float64}}()")
@@ -2246,17 +2247,19 @@ class PowerSystemAdapter:
             return outer
 
         def _to_model_buses(arr):
-            # Boundary state (unit × bus) comes from results expanded to the
-            # original buses; with network reduction this model is built on
-            # the reduced ones, so keep the retained buses in reduced order.
+            # Boundary state (unit × bus, × step for the commitment) comes
+            # from results expanded to the original buses; with network
+            # reduction this model is built on the reduced ones, so keep the
+            # retained buses in reduced order.
             rm = self._reduction_map
-            if (arr is not None and rm is not None and np.ndim(arr) == 2
+            if (arr is not None and rm is not None and np.ndim(arr) >= 2
                     and np.shape(arr)[1] == rm.n_original_buses):
                 return np.asarray(arr)[:, rm.retained_original_indices]
             return arr
 
-        jl_gen_status_init = _np2d_to_jl_gen_bus_dict(
-            _to_model_buses(self.boundary_conditions.get('gen_status_init')))
+        status_before = _to_model_buses(self.boundary_conditions.get('gen_status_before'))
+        jl_gen_status_before = py_to_julia_array3(
+            np.zeros((0, 0, 0)) if status_before is None else status_before)
         jl_gen_output_prev = _np2d_to_jl_gen_bus_dict(
             _to_model_buses(self.boundary_conditions.get('gen_output_prev')))
         jl_reservoir_level = _np2d_to_jl_gen_bus_dict(
@@ -2380,9 +2383,8 @@ class PowerSystemAdapter:
             n1_scopf_enabled=n1.scopf_enabled,
             n1_corrective_enabled=n1.corrective_enabled,
             # Rolling-horizon seam: per-window-N initial state from window N-1.
-            # All three default to empty Dict (no boundary) → Julia preserves
-            # legacy behaviour for the first window of every year.
-            generator_initial_status=jl_gen_status_init,
+            # Empty (no boundary) in the first window of every year.
+            generator_status_before=jl_gen_status_before,
             generator_output_prev=jl_gen_output_prev,
             reservoir_level_prev=jl_reservoir_level,
             reservoir_level_end_min=jl_reservoir_end_min,
