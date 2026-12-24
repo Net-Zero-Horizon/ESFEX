@@ -316,6 +316,7 @@ def config_to_inter_system_links(
                 capacity_mw=sl.existing_capacity_mw[i] if i < len(sl.existing_capacity_mw) else 0.0,
                 max_investment_mw=sl.max_investment_mw[i] if i < len(sl.max_investment_mw) else 0.0,
                 investment_cost=sl.investment_cost_per_mw[i] if i < len(sl.investment_cost_per_mw) else 0.0,
+                lead_time=sl.lead_time[i] if i < len(sl.lead_time) else 0,
                 loss_factor=sl.loss_factor[i] if i < len(sl.loss_factor) else 0.0,
                 distance_km=sl.distance_km[i] if i < len(sl.distance_km) else 0.0,
                 cost_per_mw_km=sl.cost_per_mw_km[i] if i < len(sl.cost_per_mw_km) else 0.0,
@@ -339,6 +340,23 @@ def config_to_inter_system_links(
             links.append(link)
             counter += 1
     return links
+
+
+# What the Studio writes of each fuel storage and route, and of each fuel in
+# them. The file's other keys (the investment parameters of
+# FuelInfrastructureConfig) are kept as they came.
+_FUEL_STORAGE_KEYS = frozenset({
+    "name", "fuel", "fuels", "node", "capacity", "initial_level", "min_level",
+    "fuel_params", "invest_cost", "invest_max_capacity"})
+_FUEL_ROUTE_KEYS = frozenset({
+    "route_id", "fuel", "fuels", "from_node", "to_node", "capacity", "transport_cost",
+    "losses_fraction", "fuel_params", "length_km", "waypoints", "from_endpoint_type",
+    "from_endpoint_id", "to_endpoint_type", "to_endpoint_id"})
+
+
+def _file_params(data: Any, written: frozenset) -> dict:
+    """Entries of a file's *data* that the Studio does not write itself."""
+    return {k: v for k, v in data.items() if k not in written} if isinstance(data, dict) else {}
 
 
 def inter_system_links_to_config_dict(
@@ -404,6 +422,7 @@ def inter_system_links_to_config_dict(
             "existing_capacity_MW": [lk.capacity_mw for lk in group],
             "max_investment_MW": [lk.max_investment_mw for lk in group],
             "investment_cost_per_MW": [lk.investment_cost for lk in group],
+            "lead_time": [int(lk.lead_time) for lk in group],
             "loss_factor": [lk.loss_factor for lk in group],
             "distance_km": [lk.distance_km for lk in group],
             "cost_per_mw_km": [lk.cost_per_mw_km for lk in group],
@@ -561,6 +580,10 @@ def _system_to_gui_state(sys: SystemConfig,
                 transference_invest_max=(
                     sys.nodes.transference_invest_max[i]
                     if i < len(sys.nodes.transference_invest_max) else 0
+                ),
+                transference_lead_time=(
+                    sys.nodes.transference_lead_time[i]
+                    if i < len(sys.nodes.transference_lead_time) else 0
                 ),
             )
         )
@@ -735,6 +758,7 @@ def _system_to_gui_state(sys: SystemConfig,
                 reservoir_spillage_allowed=getattr(gen, 'reservoir_spillage_allowed', True),
                 cascade_downstream=getattr(gen, 'cascade_downstream', '') or '',
                 cascade_delay_hours=int(getattr(gen, 'cascade_delay_hours', 0) or 0),
+                reservoir_lead_time=gen.reservoir_lead_time,
             )
             # Copy scalar values from per-node arrays (the file's costs, not
             # the ones the loader derived for the run)
@@ -928,6 +952,7 @@ def _system_to_gui_state(sys: SystemConfig,
                 fixed_cost=getattr(conv, 'fixed_cost', 0.0),
                 variable_cost=getattr(conv, 'variable_cost', 0.0),
                 life_time=getattr(conv, 'life_time', 30),
+                lead_time=conv.lead_time,
                 initial_age=getattr(conv, 'initial_age', 0),
                 degradation_rate=getattr(conv, 'degradation_rate', 0.005),
             ))
@@ -958,6 +983,7 @@ def _system_to_gui_state(sys: SystemConfig,
                 fixed_cost=getattr(conv, 'fixed_cost', 0.0),
                 variable_cost=getattr(conv, 'variable_cost', 0.0),
                 life_time=getattr(conv, 'life_time', 30),
+                lead_time=conv.lead_time,
                 initial_age=getattr(conv, 'initial_age', 0),
                 degradation_rate=getattr(conv, 'degradation_rate', 0.005),
             ))
@@ -1048,6 +1074,7 @@ def _system_to_gui_state(sys: SystemConfig,
                         capacity=fdata.get("capacity", 0.0) if isinstance(fdata, dict) else 0.0,
                         transport_cost=fdata.get("transport_cost", 0.0) if isinstance(fdata, dict) else 0.0,
                         losses_fraction=fdata.get("losses_fraction", 0.0) if isinstance(fdata, dict) else 0.0,
+                        file_params=_file_params(fdata, _FUEL_ROUTE_KEYS),
                     )
                     for fname, fdata in raw_fp.items()
                 }
@@ -1067,6 +1094,7 @@ def _system_to_gui_state(sys: SystemConfig,
                 transport_cost=pipe_data.get("transport_cost", 0.0),
                 losses_fraction=pipe_data.get("losses_fraction", 0.0),
                 fuel_params=fuel_params,
+                file_params=_file_params(pipe_data, _FUEL_ROUTE_KEYS),
                 length_km=pipe_data.get("length_km"),
                 waypoints=wps,
                 from_endpoint=EndpointRef(pipe_data["from_endpoint_type"], pipe_data["from_endpoint_id"])
@@ -1093,6 +1121,7 @@ def _system_to_gui_state(sys: SystemConfig,
                             capacity=fdata.get("capacity", 0.0),
                             initial_level=fdata.get("initial_level", 0.5),
                             min_level=fdata.get("min_level", 0.1),
+                            file_params=_file_params(fdata, _FUEL_STORAGE_KEYS),
                         )
                         for fname, fdata in raw_fp.items()
                     }
@@ -1113,6 +1142,7 @@ def _system_to_gui_state(sys: SystemConfig,
                     name=sdata.get("name", sid),
                     fuels=fuels_list,
                     fuel_params=fp,
+                    file_params=_file_params(sdata, _FUEL_STORAGE_KEYS),
                     node=sdata.get("node", 0),
                 )
 
@@ -1233,7 +1263,7 @@ def _system_to_gui_state(sys: SystemConfig,
             for fld in (
                 'life_time', 'rated_power', 'ramp_up', 'ramp_down',
                 'eff_at_rated', 'eff_at_min', 'energy_per_kg_h2',
-                'fixed_cost', 'variable_cost', 'water_cost',
+                'fixed_cost', 'variable_cost', 'water_cost', 'lead_time',
             ):
                 arr = getattr(el_cfg, fld, [])
                 if isinstance(arr, list) and node_idx < len(arr):
@@ -3074,6 +3104,8 @@ def _apply_gui_state_to_dict(state: GuiSystemState, sys_dict: dict):
         nd.transference_invest_cost for nd in state.nodes]
     sys_dict["nodes"]["transference_invest_max"] = [
         nd.transference_invest_max for nd in state.nodes]
+    sys_dict["nodes"]["transference_lead_time"] = [
+        nd.transference_lead_time for nd in state.nodes]
 
     # --- Generators: aggregate instances back to per-node arrays ---
     # Remove old unit_* top-level keys (legacy format)
@@ -3132,6 +3164,7 @@ def _apply_gui_state_to_dict(state: GuiSystemState, sys_dict: dict):
         if _casc:
             gen_dict["cascade_downstream"] = _casc
             gen_dict["cascade_delay_hours"] = int(getattr(rep, 'cascade_delay_hours', 0) or 0)
+        gen_dict["reservoir_lead_time"] = rep.reservoir_lead_time
         # Rebuild per-node arrays
         for field_name in _GEN_SCALAR_FIELDS:
             if field_name == "num_units":
@@ -3435,6 +3468,7 @@ def _apply_gui_state_to_dict(state: GuiSystemState, sys_dict: dict):
                 "fixed_cost": c.fixed_cost,
                 "variable_cost": c.variable_cost,
                 "life_time": c.life_time,
+                "lead_time": c.lead_time,
                 "initial_age": c.initial_age,
                 "degradation_rate": c.degradation_rate,
             }
@@ -3479,6 +3513,7 @@ def _apply_gui_state_to_dict(state: GuiSystemState, sys_dict: dict):
                 "fixed_cost": c.fixed_cost,
                 "variable_cost": c.variable_cost,
                 "life_time": c.life_time,
+                "lead_time": c.lead_time,
                 "initial_age": c.initial_age,
                 "degradation_rate": c.degradation_rate,
             }
@@ -3610,6 +3645,7 @@ def _apply_gui_state_to_dict(state: GuiSystemState, sys_dict: dict):
         sys_dict.setdefault("fuel_infrastructure", {})
         sys_dict["fuel_infrastructure"]["transport_pipelines"] = {
             rt.route_id: {
+                **rt.file_params,
                 "route_id": rt.route_id,
                 "fuel": rt.fuels[0] if rt.fuels else "",
                 "fuels": rt.fuels,
@@ -3623,6 +3659,7 @@ def _apply_gui_state_to_dict(state: GuiSystemState, sys_dict: dict):
                                     if rt.fuels and rt.fuels[0] in rt.fuel_params else rt.losses_fraction),
                 "fuel_params": {
                     fname: {
+                        **fp.file_params,
                         "capacity": fp.capacity,
                         "transport_cost": fp.transport_cost,
                         "losses_fraction": fp.losses_fraction,
@@ -3649,6 +3686,7 @@ def _apply_gui_state_to_dict(state: GuiSystemState, sys_dict: dict):
         sys_dict.setdefault("fuel_infrastructure", {})
         sys_dict["fuel_infrastructure"]["storage_facilities"] = {
             fs.storage_id: {
+                **fs.file_params,
                 "name": fs.name,
                 "fuel": fs.fuels[0] if fs.fuels else "",
                 "fuels": list(fs.fuels),
@@ -3661,6 +3699,7 @@ def _apply_gui_state_to_dict(state: GuiSystemState, sys_dict: dict):
                               if fs.fuels and fs.fuels[0] in fs.fuel_params else 0.1),
                 "fuel_params": {
                     fname: {
+                        **fp.file_params,
                         "capacity": fp.capacity,
                         "initial_level": fp.initial_level,
                         "min_level": fp.min_level,
@@ -3860,6 +3899,7 @@ def _apply_gui_state_to_dict(state: GuiSystemState, sys_dict: dict):
             # Scalar fields
             entry["energy_per_kg_h2"] = rep.energy_per_kg_h2
             entry["water_cost"] = rep.water_cost
+            entry["lead_time"] = rep.lead_time
             el_dict[unit_key] = entry
         sys_dict["electrolyzers"] = el_dict
 

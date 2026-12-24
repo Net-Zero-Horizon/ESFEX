@@ -198,6 +198,8 @@ from_node = AC side, to_node = DC side.
 - `life_time::Int`: Economic lifetime (years)
 - `initial_age::Int`: Initial age (years)
 - `degradation_rate::Float64`: Annual degradation rate
+- `lead_time::Int`: years of construction before a build enters service, as
+  in `TechnologyConfig`
 """
 struct ACDCConverterData
     name::String
@@ -223,7 +225,11 @@ struct ACDCConverterData
     life_time::Int
     initial_age::Int
     degradation_rate::Float64
+    lead_time::Int  # years of construction before a build enters service
 end
+
+# Without a construction time
+ACDCConverterData(args::Vararg{Any, 23}) = ACDCConverterData(args..., 0)
 
 """
     FrequencyConverterData
@@ -255,6 +261,8 @@ from_node = frequency A side, to_node = frequency B side.
 - `life_time::Int`: Economic lifetime (years)
 - `initial_age::Int`: Initial age (years)
 - `degradation_rate::Float64`: Annual degradation rate
+- `lead_time::Int`: years of construction before a build enters service, as
+  in `TechnologyConfig`
 """
 struct FrequencyConverterData
     name::String
@@ -278,7 +286,11 @@ struct FrequencyConverterData
     life_time::Int
     initial_age::Int
     degradation_rate::Float64
+    lead_time::Int  # years of construction before a build enters service
 end
+
+# Without a construction time
+FrequencyConverterData(args::Vararg{Any, 21}) = FrequencyConverterData(args..., 0)
 
 """
     NetworkConfig
@@ -308,6 +320,11 @@ Network configuration for DC power flow modeling.
   cost (\$/MW) and MW it may gain over the horizon of each corridor (buses
   low→high) with values of its own, an inter-system link. Every other
   corridor takes those of its two ends (`transference_invest_*`). Optional.
+- `transference_lead_time::Vector{Int}`: years of construction of the
+  transmission investment per bus, the longer of a corridor's two ends
+  (`corridor_lead_time`); empty = 0 everywhere. Optional.
+- `corridor_lead_time::Dict{Tuple{Int,Int},Int}`: the construction time of the
+  corridors of `corridor_invest` that have one. Optional.
 """
 struct NetworkConfig
     num_nodes::Int
@@ -329,7 +346,13 @@ struct NetworkConfig
     freq_converters::Vector{FrequencyConverterData}
     default_r_to_x_ratio::Float64       # Default R/X ratio when resistance not specified (0.1)
     corridor_invest::Dict{Tuple{Int,Int},Tuple{Float64,Float64}}
+    transference_lead_time::Vector{Int}
+    corridor_lead_time::Dict{Tuple{Int,Int},Int}
 end
+
+# Without construction times
+NetworkConfig(args::Vararg{Any, 19}) =
+    NetworkConfig(args..., Int[], Dict{Tuple{Int,Int},Int}())
 
 NetworkConfig(num_nodes, num_buses, buses, bus_to_node, connections, distances, s_base,
               reactance_per_km, voltage_level_kv, max_angle_diff_rad, slack_bus,
@@ -451,6 +474,8 @@ Generator/technology configuration.
 - `reservoir_spillage_allowed::Bool`: Whether reservoir spillage is permitted
 - `reservoir_invest_cost::Vector{Float64}`: Reservoir expansion cost per node (\$/MWh)
 - `reservoir_invest_max::Vector{Float64}`: Max reservoir expansion per node (MWh)
+- `reservoir_lead_time::Int`: years of construction of a reservoir expansion
+  before it enters service, as `lead_time` in `TechnologyConfig`
 - `num_units::Vector{Int}`: Identical units the capacity at each bus is made of
   (clustered unit commitment: `min_power`, start-ups and min up/down apply per
   unit of `rated_power / num_units`; `start_up_cost` is per start of all of
@@ -515,14 +540,19 @@ struct GeneratorConfig
     reservoir_head_min_factor::Vector{Float64}
     # Clustered unit commitment: identical units per bus (1 = one unit)
     num_units::Vector{Int}
+    # Years of construction of a reservoir expansion
+    reservoir_lead_time::Int
 end
 
 # Backward-compatible constructors. The struct grew over time, so older call
 # sites pass fewer positional arguments and the newer fields take neutral
 # defaults: reservoir_min_release = zeros, cascade_downstream = "" (terminal),
 # cascade_delay_hours = 0, reservoir_head_min_factor = ones (no head effect),
-# num_units = ones (one unit per bus).
-# Dispatch is by argument count (38 / 39 / 41 / 42 / full 43).
+# num_units = ones (one unit per bus), reservoir_lead_time = 0.
+# Dispatch is by argument count (38 / 39 / 41 / 42 / 43 / full 44).
+
+# 43-arg: through num_units (no construction time).
+GeneratorConfig(args::Vararg{Any, 43}) = GeneratorConfig(args..., 0)
 
 # 38-arg: through risk_coefficient.
 function GeneratorConfig(
@@ -1164,6 +1194,8 @@ Configuration for electrolyzer/hydrogen production system.
 - `variable_cost::Vector{Float64}`: Variable cost (\$/MWh)
 - `water_cost::Float64`: Water cost (\$/kg H2)
 - `life_time::Vector{Float64}`: Economic lifetime per node (years)
+- `lead_time::Int`: years of construction before a build enters service, as
+  in `TechnologyConfig`
 """
 struct ElectrolyzerConfig
     rated_power::Vector{Float64}
@@ -1178,7 +1210,11 @@ struct ElectrolyzerConfig
     variable_cost::Vector{Float64}
     water_cost::Float64
     life_time::Vector{Float64}
+    lead_time::Int  # years of construction before a build enters service
 end
+
+# Without a construction time
+ElectrolyzerConfig(args::Vararg{Any, 12}) = ElectrolyzerConfig(args..., 0)
 
 """
     electrolyzer_h2_per_mwh(ec::ElectrolyzerConfig, i::Int) -> Float64
@@ -2161,6 +2197,8 @@ Configuration for fuel transport and storage infrastructure.
 - `lifetime_transport::Float64`: Transport infrastructure lifetime (years)
 - `lifetime_storage::Float64`: Storage infrastructure lifetime (years)
 - `max_hourly_dispatch_rate::Float64`: Max hourly dispatch as fraction of capacity (-1.0 = no limit)
+- `lead_time_transport::Int`, `lead_time_storage::Int`: years of construction
+  before a build enters service, as `lead_time` in `TechnologyConfig`
 """
 struct FuelInfrastructureConfig
     transport_capacity::Float64
@@ -2172,7 +2210,12 @@ struct FuelInfrastructureConfig
     lifetime_transport::Float64
     lifetime_storage::Float64
     max_hourly_dispatch_rate::Float64  # -1.0 means no limit
+    lead_time_transport::Int
+    lead_time_storage::Int
 end
+
+# Without construction times
+FuelInfrastructureConfig(args::Vararg{Any, 9}) = FuelInfrastructureConfig(args..., 0, 0)
 
 """
     FuelRouteParams

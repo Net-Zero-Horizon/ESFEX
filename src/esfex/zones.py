@@ -357,6 +357,9 @@ def expand_config_with_zones(
         cfg.nodes.transference_invest_cost.append(0.0)
     while len(cfg.nodes.transference_invest_max) < new_num_nodes:
         cfg.nodes.transference_invest_max.append(0.0)
+    # A zone's connection takes the time of the node it joins
+    while len(cfg.nodes.transference_lead_time) < new_num_nodes:
+        cfg.nodes.transference_lead_time.append(0)
 
     for m in mappings:
         cfg.nodes.transference_invest_cost[m.virtual_node_idx] = (

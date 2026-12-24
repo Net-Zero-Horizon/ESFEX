@@ -86,8 +86,9 @@ _check_lead_times(vars, input, name, terms, expr, sense, rhs) = nothing
     _check_lead_times(vars::MasterProblemVariables, input, name, terms, expr, sense, rhs)
 
 Stop with the reason when the constraint asks for a build in years its
-technologies cannot enter service yet (`lead_time`): no variable is left in
-it and 0 does not meet it, so the master would only come out infeasible.
+technologies or corridors cannot enter service yet (`lead_time`): no variable
+is left in it and 0 does not meet it, so the master would only come out
+infeasible.
 """
 function _check_lead_times(vars::MasterProblemVariables, input, name::String, terms,
                            expr::AffExpr, sense::String, rhs::Float64)
@@ -98,24 +99,32 @@ function _check_lead_times(vars::MasterProblemVariables, input, name::String, te
     ypp = vars.years_per_inv_period
     late = String[]
     for term in terms
-        variable = String(term["variable"])
-        techs = variable == "tech_investment" ? input.technologies :
-                startswith(variable, "bat_tech_") ? input.battery_technologies : nothing
-        techs === nothing && continue
-        yr, t = Int(term["index"][1]), Int(term["index"][2])
-        for i in (t == -1 ? eachindex(techs) : t:t)
-            checkbounds(Bool, techs, i) && techs[i].lead_time > 0 || continue
-            starts = build_starts(techs[i].lead_time, ypp, num_years)
+        variable, idx = String(term["variable"]), Int.(term["index"])
+        yr = idx[1]
+        # What the term names, with its construction time
+        named = if variable == "transfer_investment"
+            [("line between buses $i and $j", corridor_lead_time(input.network, i, j))
+             for (i, j, _) in corridor_rooms(input)
+             if all(b -> b == -1 || b in (i, j), idx[2:3])]
+        else
+            techs = variable == "tech_investment" ? input.technologies :
+                    input.battery_technologies
+            [(techs[t].name, techs[t].lead_time) for t in eachindex(techs)
+             if idx[2] in (-1, t)]
+        end
+        for (what, lead) in named
+            lead > 0 || continue
+            starts = build_starts(lead, ypp, num_years)
             (yr == -1 ? isempty(starts) :
              yr <= num_years && is_inv_period_start(yr, ypp) && !(yr in starts)) || continue
-            push!(late, "$(techs[i].name) (lead_time $(techs[i].lead_time)) " *
+            push!(late, "$what (lead_time $lead) " *
                 (isempty(starts) ? "not within the horizon" :
                  "from $(input.years[first(starts)]) on"))
         end
     end
     isempty(late) && return nothing
     error("Custom constraint '$name' cannot be met: it asks for a build that cannot be in " *
-          "service in the years it names. These technologies can enter service: " *
+          "service in the years it names. What it names can enter service: " *
           join(unique(late), "; ") * ".")
 end
 
@@ -190,8 +199,9 @@ Investment decision variables:
   * "tech_investment"            [year, tech, bus]
   * "bat_tech_power_investment"  [year, tech, bus]
   * "transfer_investment"        [year, from_bus, to_bus]
-The year is that of entry into service; a technology has no variable in a
-year its `lead_time` rules out (`build_starts`), and counts as 0 there.
+The year is that of entry into service; a technology or corridor has no
+variable in a year its `lead_time` rules out (`build_starts`), and counts as
+0 there.
 Buses of the master network (one per node when the systems are merged). Use
 `-1` for year/tech/bus to sum over that axis. A corridor has one investment
 variable, whichever order its two buses are given in; with one bus left at

@@ -207,6 +207,13 @@ class ACDCConverterForm(QWidget):
         self._lifetime.editingFinished.connect(self._on_changed)
         life_layout.addRow(tr("acdc_form.lifetime"), self._lifetime)
 
+        self._lead_time = QSpinBox()
+        self._lead_time.setRange(0, 50)
+        self._lead_time.setSuffix(" years")
+        self._lead_time.setToolTip(tr("technology_form.lead_time_tooltip"))
+        self._lead_time.editingFinished.connect(self._on_changed)
+        life_layout.addRow(tr("technology_form.lead_time"), self._lead_time)
+
         self._initial_age = QSpinBox()
         self._initial_age.setRange(0, 100)
         self._initial_age.editingFinished.connect(self._on_changed)
@@ -295,6 +302,7 @@ class ACDCConverterForm(QWidget):
         self._fixed_cost.setValue(conv.fixed_cost)
         self._variable_cost.setValue(conv.variable_cost)
         self._lifetime.setValue(conv.life_time)
+        self._lead_time.setValue(conv.lead_time)
         self._initial_age.setValue(conv.initial_age)
         self._degradation.setValue(conv.degradation_rate)
         from esfex.visualization.data.default_colors import ACDC_CONVERTER
@@ -357,6 +365,7 @@ class ACDCConverterForm(QWidget):
             ("fixed_cost", self._fixed_cost),
             ("variable_cost", self._variable_cost),
             ("life_time", self._lifetime),
+            ("lead_time", self._lead_time),
             ("initial_age", self._initial_age),
             ("degradation_rate", self._degradation),
         ]

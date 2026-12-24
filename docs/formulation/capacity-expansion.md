@@ -48,7 +48,7 @@ The master works on a node-level network: when the systems are merged for planni
 ### 3.1 Investment Variables
 
 
-Investment variables exist only for period-start years \(y \in \mathcal{Y}^{inv}\); the other years of a period share them. \(I_y\) is what enters service in year \(y\): a technology or battery technology with a construction time has none in the years it cannot be finished by ([§5.1a](#51a-construction-time)).
+Investment variables exist only for period-start years \(y \in \mathcal{Y}^{inv}\); the other years of a period share them. \(I_y\) is what enters service in year \(y\): an investment with a construction time has none in the years it cannot be finished by ([§5.1a](#51a-construction-time)).
 
 | Variable | Domain | Units | Description | Julia name |
 |----------|--------|-------|-------------|------------|
@@ -139,7 +139,7 @@ Reservoir level, spillage and pumping variables are added for reservoir units.
 | \(c^{inv}_{k,n}\) | \$/MW | Technology investment cost | `tech.invest_cost[n]` |
 | \(\bar{I}_{k,n}\) | MW | Maximum cumulative technology investment | `tech.invest_max[n]` |
 | \(\tau_{g,n}\), \(\tau_{k,n}\) | years | Lifetime | `life_time[n]` |
-| \(\Lambda_k\) | years | Construction time of a technology or battery technology (whole years, 0 by default) | `lead_time` |
+| \(\Lambda_k\) | years | Construction time of an investment (whole years, 0 by default) | `lead_time` of the technology, battery technology, converter or electrolyzer, `corridor_lead_time`, `gen.reservoir_lead_time`, `master_fuel_lead_time` |
 | \(a^0_{g,n}\) | years | Age of an existing unit in the first year; negative when it enters service later (`in_service_year`) | `gen.initial_age[n]` |
 | \(\delta_{g,n}\), \(\delta_{k,n}\) | [0,1] | Annual degradation rate | `degradation_rate[n]` |
 | \(\alpha_{g,t,n}\) | [0,1] | Availability factor | `availability[t,n]` |
@@ -234,9 +234,20 @@ Existing generators and batteries have no investment variable; their capacity is
 ### 5.1a Construction Time
 
 
-**Julia functions**: `build_starts`, `outlay_years`, `construction_interest_factor`
+**Julia functions**: `build_starts`, `outlay_years`, `construction_interest_factor`, `corridor_lead_time`, `master_fuel_lead_time`, `construction_times`
 
-A technology or battery technology \(k\) may take \(\Lambda_k\) whole years to build (`lead_time`). Its variables stay the MW that enter service in year \(y\), so the decision falls in year \(y - \Lambda_k\), and three things follow.
+Whatever the master builds may take \(\Lambda_k\) whole years to build:
+
+| Investment \(k\) | \(\Lambda_k\) |
+|---|---|
+| Technology, battery technology | its `lead_time` |
+| Corridor between two buses (lines, transformers) | the longer of its two ends' `transference_lead_time`, as it costs the higher of their two costs |
+| Inter-system link | its own `lead_time`; of several links between the same two nodes, the longest of those that can grow |
+| AC/DC or frequency converter, electrolyzer | its `lead_time` |
+| Reservoir expansion | the generator's `reservoir_lead_time` |
+| Fuel storage, fuel route | the `lead_time` of the fuel in `fuel_infrastructure`, beside its `lifetime` |
+
+The variables stay the MW (MWh, fuel units) that enter service in year \(y\), so the decision falls in year \(y - \Lambda_k\), and three things follow.
 
 **It enters later.** The run decides nothing before its first year, so nothing enters before \(\Lambda_k\) years have passed:
 
@@ -244,7 +255,7 @@ A technology or battery technology \(k\) may take \(\Lambda_k\) whole years to b
 I_{y,k,n} \text{ exists only for } y \in \mathcal{Y}^{inv}_k = \{\, y \in \mathcal{Y}^{inv} : y > \Lambda_k \,\} \tag{LT-1}
 \]
 
-In the years before, the technology has no variable of any kind in the master: no build, no dispatch, no firm capacity. With investment periods of several years a build enters at a period start, so the first one is the first period start after \(\Lambda_k\) years. A technology with \(\Lambda_k \geq Y\) is never built, and the run says so in a warning. Everything written over \(\mathcal{Y}^{inv}\) for the builds of \(k\) (CUM-1b, CUM-3, CUM-5, TECH-1 to TECH-3) is over \(\mathcal{Y}^{inv}_k\).
+In the years before, the master has no variable of any kind for it: a technology has no build, no dispatch and no firm capacity; a line, a reservoir, a converter or a tank that exists stays at the size it has; a candidate line of 0 MW carries nothing and gives no import to the adequacy rows. With investment periods of several years a build enters at a period start, so the first one is the first period start after \(\Lambda_k\) years. An investment with \(\Lambda_k \geq Y\) is never built, and the run says so in a warning. Everything written over \(\mathcal{Y}^{inv}\) for the builds of \(k\) (CUM-1b to CUM-5, TECH-1 to TECH-6, PE-5d) is over \(\mathcal{Y}^{inv}_k\).
 
 **Its cost is spent while it is built**, in equal parts over the years of construction:
 
@@ -260,7 +271,7 @@ c_u \rightarrow c_u \, \varphi_k, \qquad \varphi_k = \frac{1}{\Lambda_k} \sum_{j
 
 This is the interest during construction, at the system's discount rate (a stochastic scenario: at its own). At 5 % it adds 5 % to the cost for one year of construction, 10.3 % for three and 19.0 % for six. The annuities are still paid from the year of entry, and with a zero rate \(\varphi_k = 1\).
 
-TIMES models the same with a negative `NCAP_ILED`, whose cost is spread over the construction years and carries interest to the start of operation. Units already under construction are not decisions: they are existing units with an `in_service_year` ([Units under construction](../user-guide/configuration.md#units-under-construction)). The Benders master and the myopic planning do not model \(\Lambda_k > 0\), and the run stops with an error. Lines, converters, reservoirs, electrolyzers and fuel infrastructure have no construction time.
+TIMES models the same with a negative `NCAP_ILED`, whose cost is spread over the construction years and carries interest to the start of operation. Units already under construction are not decisions: they are existing units with an `in_service_year` ([Units under construction](../user-guide/configuration.md#units-under-construction)). The Benders master and the myopic planning do not model \(\Lambda_k > 0\), and the run stops with an error.
 
 ### 5.1b Existing-Asset Costs
 
@@ -452,7 +463,7 @@ The budget \(\bar{B}\) is the system's `max_annual_investment` (\$/yr; files may
 \sum_{k,n} c^{inv}_{k,n} I^{tech}_{y,k,n} + \sum_{k,n} \left( c^{inv,P}_{k,n} I^{bat,P}_{y,k,n} + c^{inv,E}_{k,n} I^{bat,E}_{y,k,n} \right) + \sum_{\{i,j\}} \max(c^{tr}_i, c^{tr}_j) I^{tr}_{y,\{i,j\}} + \sum_{g,n} c^{res}_{g,n} I^{res}_{y,g,n} \leq \bar{B} + s^{bud}_y \tag{BUD-1}
 \]
 
-The budget limits the capital spent in the year, not the annuities of OBJ-2, and without the interest of LT-3. The builds of a technology with a construction time count in each year they are paid in (LT-2): \(c^{inv}_{k,n} I^{tech}_{y,k,n} / \Lambda_k\) in the rows of the years \(\mathcal{O}_k(y)\) instead of all of it in row \(y\). With investment periods of several years, a construction year that is not a period start has its own row, with that spending. Converters and primary-energy investment are not part of it.
+The budget limits the capital spent in the year, not the annuities of OBJ-2, and without the interest of LT-3. A build with a construction time counts in each year it is paid in (LT-2): \(c^{inv}_{k,n} I^{tech}_{y,k,n} / \Lambda_k\) in the rows of the years \(\mathcal{O}_k(y)\) instead of all of it in row \(y\), and the same for corridors and reservoirs. With investment periods of several years, a construction year that is not a period start has its own row, with that spending. Converters and primary-energy investment are not part of it.
 
 With `budget_scope: total` the same row also holds the money the year spends on operation (`budget_operating_cost`): \(S^{op}_y\), what the representative days or TSAM periods pay, scaled to the year like their cost (`day_operating_spend`, `year_day_spend`), plus the year's asset costs \(C^{asset}_y\) (`build_annual_asset_cost`: fixed O&M, life extension and decommissioning, which are payments of the year too):
 

@@ -184,6 +184,13 @@ class InterSystemLinkForm(QWidget):
         self._max_investment.editingFinished.connect(self._on_changed)
         econ_layout.addRow(tr("line_form.max_investment"), self._max_investment)
 
+        self._lead_time = QSpinBox()
+        self._lead_time.setRange(0, 50)
+        self._lead_time.setSuffix(" years")
+        self._lead_time.setToolTip(tr("technology_form.lead_time_tooltip"))
+        self._lead_time.editingFinished.connect(self._on_changed)
+        econ_layout.addRow(tr("line_form.lead_time"), self._lead_time)
+
         self._cost_per_mw_km = QDoubleSpinBox()
         self._cost_per_mw_km.setRange(0, 1e6)
         self._cost_per_mw_km.setDecimals(4)
@@ -291,6 +298,7 @@ class InterSystemLinkForm(QWidget):
             # Economic
             self._investment_cost.setValue(float(link.investment_cost or 0.0))
             self._max_investment.setValue(float(link.max_investment_mw or 0.0))
+            self._lead_time.setValue(int(link.lead_time or 0))
             self._cost_per_mw_km.setValue(float(link.cost_per_mw_km or 0.0))
             self._loss_factor.setValue(float(link.loss_factor or 0.0))
 
@@ -439,6 +447,7 @@ class InterSystemLinkForm(QWidget):
         # Economic
         link.investment_cost = float(self._investment_cost.value())
         link.max_investment_mw = float(self._max_investment.value())
+        link.lead_time = int(self._lead_time.value())
         link.cost_per_mw_km = float(self._cost_per_mw_km.value())
         link.loss_factor = float(self._loss_factor.value())
         self._emit_updated()

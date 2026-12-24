@@ -880,6 +880,49 @@ the parts paid in their own years (TIMES, a negative `NCAP_ILED`).
 construction_interest_factor(rate::Real, lead::Int) =
     lead > 0 ? sum((1.0 + rate)^j for j in 1:lead) / lead : 1.0
 
+"""
+    last_builds(by_year, years_per_inv_period) -> Dict
+
+The build variables of the last investment-period start. Whatever the master
+can build in some year has one there, also what its construction time keeps
+out of the first years (`build_starts`).
+"""
+function last_builds(by_year::Dict{Int, D}, years_per_inv_period::Int) where {D <: AbstractDict}
+    isempty(by_year) && return D()
+    return get(by_year, inv_period_year(maximum(keys(by_year)), years_per_inv_period), D())
+end
+
+"""
+    construction_times(input) -> Vector{Tuple{String, Int}}
+
+What the master can build that takes years to build, with its `lead_time`:
+technologies, battery technologies, corridors, converters, reservoirs and
+the fuel infrastructure.
+"""
+function construction_times(input::MasterProblemInput)
+    out = Tuple{String, Int}[]
+    slow!(name, lead) = lead > 0 && push!(out, (name, lead))
+    for t in input.technologies
+        slow!(t.name, t.lead_time)
+    end
+    for t in input.battery_technologies
+        slow!(t.name, t.lead_time)
+    end
+    for (i, j, _) in corridor_rooms(input)
+        slow!("corridor $i-$j", corridor_lead_time(input.network, i, j))
+    end
+    for (_, conv) in master_converters(input.network)
+        conv.invest_max_power > 0 && slow!(conv.name, conv.lead_time)
+    end
+    for gen in input.generators
+        any(gen.reservoir_invest_max .> 0) && slow!("reservoir of $(gen.name)", gen.reservoir_lead_time)
+    end
+    for key in master_fuel_keys(input)
+        slow!("$(key[1]) of $(key[2])", master_fuel_lead_time(input, key))
+    end
+    return unique!(out)
+end
+
 # =============================================================================
 # Candidate sites
 # =============================================================================
@@ -1191,10 +1234,7 @@ function build_master_variables!(
     bat_tech_power_investment = Dict{Int, Dict{Int, Vector{VariableRef}}}()
     bat_tech_capacity_investment = Dict{Int, Dict{Int, Vector{VariableRef}}}()
     transfer_investment = Dict{Int, Dict{Tuple{Int,Int}, VariableRef}}()
-    corridors = Set{Tuple{Int,Int}}()
-    for (i, j) in TransmissionDC(input.network).lines
-        push!(corridors, (i, j), (j, i))
-    end
+    rooms = corridor_rooms(input)
 
     # Life extension variables
     gen_life_extension = Dict{Int, Dict{Int, Vector{Union{VariableRef, Nothing}}}}()
@@ -1262,23 +1302,21 @@ function build_master_variables!(
             # Transmission investment: one variable per corridor, keyed by
             # its buses low→high, only on corridors that exist as a line or
             # transformer (a candidate corridor may start at 0 MW) and can
-            # gain something (`corridor_invest_room`). Capacity bought
-            # between buses with no branch never reaches the dispatch; on a
-            # pair joined by transformers only it raises their rating
+            # gain something (`corridor_rooms`: its bound here is what it may
+            # still gain, also the bound on its sum over the horizon), none in
+            # a year it cannot enter service (`corridor_lead_time`). Capacity
+            # bought between buses with no branch never reaches the dispatch;
+            # on a pair joined by transformers only it raises their rating
             # (`corridor_build_shares`).
             transfer_investment[y_idx] = Dict{Tuple{Int,Int}, VariableRef}()
-            for i in 1:n_buses
-                for j in (i + 1):n_buses
-                    # What the corridor may still gain, also the bound on
-                    # its sum over the horizon
-                    max_inv = corridor_invest_room(input, corridors, i, j)
-                    max_inv > 0 || continue
-                    transfer_investment[y_idx][(i, j)] = @variable(model,
-                        lower_bound = 0,
-                        upper_bound = max_inv,
-                        base_name = "trans_inv_y$(y_idx)_$(i)_$(j)"
-                    )
-                end
+            for (i, j, max_inv) in rooms
+                y_idx in build_starts(corridor_lead_time(input.network, i, j),
+                                      years_per_inv_period, num_years) || continue
+                transfer_investment[y_idx][(i, j)] = @variable(model,
+                    lower_bound = 0,
+                    upper_bound = max_inv,
+                    base_name = "trans_inv_y$(y_idx)_$(i)_$(j)"
+                )
             end
         end  # is_inv_period_start
 
@@ -1360,9 +1398,10 @@ function build_master_variables!(
     reservoir_investment = Dict{Int, Dict{Int, Vector{VariableRef}}}()
     for y_idx in 1:num_years
         reservoir_investment[y_idx] = Dict{Int, Vector{VariableRef}}()
-        is_inv_period_start(y_idx, years_per_inv_period) || continue
         for g in 1:n_gen
             gen = input.generators[g]
+            y_idx in build_starts(gen.reservoir_lead_time, years_per_inv_period, num_years) ||
+                continue
             if any(gen.reservoir_invest_max .> 0)
                 reservoir_investment[y_idx][g] = @variable(model,
                     [b=1:n_buses],
@@ -1381,6 +1420,7 @@ function build_master_variables!(
         converter_investment[y_idx] = Dict{Tuple{String,Int}, VariableRef}()
         for (key, conv) in master_converters(input.network)
             conv.invest_max_power > 0 || continue
+            y_idx in build_starts(conv.lead_time, years_per_inv_period, num_years) || continue
             converter_investment[y_idx][key] = @variable(model,
                 lower_bound = 0, upper_bound = conv.invest_max_power,
                 base_name = "conv_inv_y$(y_idx)_$(key[1])$(key[2])")
@@ -1552,15 +1592,15 @@ end
     transfer_capacity_built(vars, from, to, year_idx) -> Union{Nothing, AffExpr}
 
 MW built on the corridor between buses `from` and `to`, in either order, up
-to year `year_idx` (transmission builds do not retire); `nothing` when the
+to year `year_idx` (transmission builds do not retire), 0 before the first
+year one can enter service (`corridor_lead_time`); `nothing` when the
 corridor cannot be expanded.
 """
 function transfer_capacity_built(vars::MasterProblemVariables, from::Int, to::Int,
                                  year_idx::Int)
-    inv = get(vars.transfer_investment, 1, nothing)
-    inv === nothing && return nothing
     i, j = minmax(from, to)
-    haskey(inv, (i, j)) || return nothing
+    haskey(last_builds(vars.transfer_investment, vars.years_per_inv_period), (i, j)) ||
+        return nothing
     return capacity_in_service(vars, (:transfer, year_idx, i, j)) do
         cap = AffExpr(0.0)
         for y in 1:vars.years_per_inv_period:year_idx
@@ -1637,6 +1677,42 @@ function corridor_invest_room(input::MasterProblemInput, corridors, i::Int, j::I
         (input.network.connections[a, b] > 0 || input.network.transference_invest_max[a] > 0)
     rooms = [transfer_invest_room(input, a, b) for (a, b) in ((i, j), (j, i)) if takes_part(a, b)]
     return isempty(rooms) ? 0.0 : minimum(rooms)
+end
+
+"""
+    corridor_rooms(input) -> Vector{Tuple{Int, Int, Float64}}
+
+The corridors `(i, j)`, `i < j`, the master may expand, with the MW each may
+gain over the horizon (`corridor_invest_room`): the pairs of buses joined by a
+line or transformer of the network, a candidate of 0 MW included.
+"""
+function corridor_rooms(input::MasterProblemInput)
+    corridors = Set{Tuple{Int,Int}}()
+    for (i, j) in TransmissionDC(input.network).lines
+        push!(corridors, (i, j), (j, i))
+    end
+    out = Tuple{Int, Int, Float64}[]
+    for i in 1:input.network.num_buses, j in (i + 1):input.network.num_buses
+        room = corridor_invest_room(input, corridors, i, j)
+        room > 0 && push!(out, (i, j, room))
+    end
+    return out
+end
+
+"""
+    corridor_lead_time(network, i, j) -> Int
+
+Years it takes to build on the corridor between buses `i` and `j`: the longer
+`transference_lead_time` of its two ends, as it costs the higher
+`transference_invest_cost` of the two. A corridor with a cost of its own
+(`corridor_invest`, an inter-system link) has a construction time of its own.
+"""
+function corridor_lead_time(network::NetworkConfig, i::Int, j::Int)::Int
+    pair = minmax(i, j)
+    haskey(network.corridor_invest, pair) && return get(network.corridor_lead_time, pair, 0)
+    lead = network.transference_lead_time
+    at(b) = b <= length(lead) ? lead[b] : 0
+    return max(at(i), at(j))
 end
 
 """
@@ -1841,8 +1917,8 @@ instead of the sum, so each investment variable appears only in these
 definitions and in a few yearly rows (build limits, budget, adequacy,
 objective) rather than in every hour of every later year: the same LP, with
 far fewer nonzeros and no dense investment columns for interior-point
-solvers. A capacity with no investment variable (e.g. no build before its
-first investment period) is the constant 0.
+solvers. A capacity with no investment variable (before the first year
+its builds can enter service) is the constant 0.
 """
 function add_capacity_states!(model::Model, vars::MasterProblemVariables,
                               input::MasterProblemInput)
@@ -1856,9 +1932,10 @@ function add_capacity_states!(model::Model, vars::MasterProblemVariables,
         vars.capacity_state[key] = AffExpr(0.0, cap => 1.0)
     end
     n_buses = input.network.num_buses
-    corridors = collect(keys(get(vars.transfer_investment, 1, Dict{Tuple{Int,Int}, VariableRef}())))
-    reservoirs = collect(keys(get(vars.reservoir_investment, 1, Dict{Int, Vector{VariableRef}}())))
-    converters = collect(keys(get(vars.converter_investment, 1, Dict{Tuple{String,Int}, VariableRef}())))
+    ypp = vars.years_per_inv_period
+    corridors = collect(keys(last_builds(vars.transfer_investment, ypp)))
+    reservoirs = collect(keys(last_builds(vars.reservoir_investment, ypp)))
+    converters = collect(keys(last_builds(vars.converter_investment, ypp)))
     fuel_keys = vars.fuel === nothing ? MasterFuelKey[] : master_fuel_keys(input)
     for y in eachindex(input.years)
         for t in eachindex(input.technologies), (s, site) in enumerate(vars.tech_sites[t])
@@ -2017,10 +2094,12 @@ function add_investment_constraints!(
     # Reservoir cumulative investment limits per bus
     for g in 1:n_gen
         gen = input.generators[g]
+        starts = build_starts(gen.reservoir_lead_time, ypp, num_years)
+        isempty(starts) && continue
         for b in 1:n_buses
             max_res = gen.reservoir_invest_max[b]
-            if max_res > 0 && all(haskey(vars.reservoir_investment[y], g) for y in 1:ypp:num_years)
-                cumulative_res = sum(vars.reservoir_investment[y][g][b] for y in 1:ypp:num_years)
+            if max_res > 0
+                cumulative_res = sum(vars.reservoir_investment[y][g][b] for y in starts)
                 @constraint(model,
                     cumulative_res <= max_res,
                     base_name = "cumul_res_g$(g)_b$(b)"
@@ -2047,8 +2126,10 @@ function add_investment_constraints!(
     # Converter cumulative investment limit
     for (key, conv) in master_converters(input.network)
         conv.invest_max_power > 0 || continue
+        starts = build_starts(conv.lead_time, ypp, num_years)
+        isempty(starts) && continue
         @constraint(model,
-            sum(vars.converter_investment[y][key] for y in 1:ypp:num_years) <=
+            sum(vars.converter_investment[y][key] for y in starts) <=
                 conv.invest_max_power,
             base_name = "cumul_conv_$(key[1])$(key[2])")
     end
@@ -2105,8 +2186,8 @@ technologies, battery technologies (power and energy), transmission
 corridors and reservoirs built that year (`master_investment_terms`, base
 costs) stays within `max_annual_investment` plus the slack `slack_budget`.
 The budget limits the capital spent in the year, not the annuities the
-objective charges: a candidate with a `lead_time` is paid in equal parts over
-the years before it enters service (`outlay_years`), without interest, and
+objective charges: what takes years to build (`lead_time`) is paid in equal
+parts over the years before it enters service (`outlay_years`), without interest, and
 each of those years has its row. With `operating` (year index =>
 expression, `budget_operating_cost`; `budget_scope: total`) the year's
 operating cost counts against the same budget. The slack is priced at
@@ -3274,6 +3355,8 @@ function add_capacity_adequacy_constraints!(
                     built === nothing || add_to_expression!(cap, built)
                 end
             end
+            # Nothing joins them yet: a candidate corridor being built
+            isempty(cap.terms) && cap.constant <= 0 && continue
             imports[(m, n)] = @variable(model, lower_bound = 0,
                 base_name = "cap_import_y$(y_idx)_$(m)_$(n)")
             @constraint(model, imports[(m, n)] <= cap,
@@ -3472,16 +3555,16 @@ annuity_npv_factor(rate::Real, life::Real, build_year::Int, num_years::Int) =
 Every investment variable of the master as `(kind, year, var, cost, life,
 lead)`: the year it enters service (an investment-period start), its
 overnight cost per unit built, its economic lifetime and its construction
-time (years; 0 except for the technologies and battery technologies, their
-`lead_time`):
+time (years, its `lead_time`):
 - `:tech`: technology MW per site, `invest_cost`, `life_time`;
 - `:bat_power` / `:bat_energy`: battery-technology MW / MWh per site,
   `invest_cost_power` / `invest_cost_capacity`, `life_time`;
 - `:transfer`: corridor MW, the higher `transference_invest_cost` of its two
-  ends (`corridor_cost_terms`, once per corridor), `DEFAULT_ASSET_LIFETIME`;
+  ends (`corridor_cost_terms`, once per corridor), `DEFAULT_ASSET_LIFETIME`,
+  `corridor_lead_time`;
 - `:converter`: converter MW, `invest_cost`, `life_time`;
 - `:reservoir`: reservoir MWh, `reservoir_invest_cost`, the generator's
-  `life_time`;
+  `life_time` and `reservoir_lead_time`;
 - `:fuel`: fuel storage, route transport and electrolyzer builds
   (`master_fuel_investment_terms`).
 A stochastic scenario's `mult` scales the costs: technologies by
@@ -3525,27 +3608,31 @@ function master_investment_terms(vars::MasterProblemVariables, input::MasterProb
             term!(:bat_energy, y, vars.bat_tech_capacity_investment[y][bt][s],
                   site_value(site, btech.invest_cost_capacity) * m_bat_e, life, btech.lead_time)
         end
-        for (v, cost) in corridor_cost_terms(vars.transfer_investment[y],
-                                             input.network.transference_invest_cost,
-                                             input.network.corridor_invest)
-            term!(:transfer, y, v, cost * m_tx, DEFAULT_ASSET_LIFETIME)
+        corridors = vars.transfer_investment[y]
+        for ((i, j), (v, cost)) in zip(keys(corridors),
+                corridor_cost_terms(corridors, input.network.transference_invest_cost,
+                                    input.network.corridor_invest))
+            term!(:transfer, y, v, cost * m_tx, DEFAULT_ASSET_LIFETIME,
+                  corridor_lead_time(input.network, i, j))
         end
         for (key, conv) in master_converters(input.network)
             v = get(vars.converter_investment[y], key, nothing)
-            v === nothing || term!(:converter, y, v, conv.invest_cost * m_cvt, conv.life_time)
+            v === nothing || term!(:converter, y, v, conv.invest_cost * m_cvt, conv.life_time,
+                                   conv.lead_time)
         end
         for (g, gen) in enumerate(input.generators)
             haskey(vars.reservoir_investment[y], g) || continue
             for n in 1:n_buses
                 gen.reservoir_invest_max[n] > 0 || continue
                 term!(:reservoir, y, vars.reservoir_investment[y][g][n],
-                      gen.reservoir_invest_cost[n], gen.life_time[n])
+                      gen.reservoir_invest_cost[n], gen.life_time[n],
+                      gen.reservoir_lead_time)
             end
         end
     end
     # M2 (#89): fuel storage, route transport and electrolyzer builds
-    for (y, v, cost, life) in master_fuel_investment_terms(vars, input; mult = mult)
-        term!(:fuel, y, v, cost, life)
+    for (y, v, cost, life, lead) in master_fuel_investment_terms(vars, input; mult = mult)
+        term!(:fuel, y, v, cost, life, lead)
     end
     return terms
 end
@@ -3559,8 +3646,8 @@ cost in every year of the horizon it is in service (`annuity_years`),
 discounted to the base year like the other annual costs
 (`annuity_npv_factor`). Nothing is charged after the horizon, so a build
 near its end pays only for the years it serves, as in GenX and PyPSA,
-instead of its whole overnight cost with no residual value. A candidate
-with a `lead_time` costs its overnight cost with the interest during its
+instead of its whole overnight cost with no residual value. What takes years
+to build (`lead_time`) costs its overnight cost with the interest during its
 construction (`construction_interest_factor`). The terms and
 the stochastic multipliers are `master_investment_terms`'; `discount_rate`
 is the scenario's in a stochastic master.
@@ -4080,7 +4167,7 @@ function generators_for_day(generators::AbstractVector, start_hour::Int, hours::
             gen.risk_coefficient,
             gen.reservoir_min_release,
             gen.cascade_downstream, gen.cascade_delay_hours,
-            gen.reservoir_head_min_factor, gen.num_units
+            gen.reservoir_head_min_factor, gen.num_units, gen.reservoir_lead_time
         )
     end
 end
@@ -7544,6 +7631,58 @@ function diagnose_infeasibility(
 end
 
 """
+    under_construction(result, input, y_idx) -> Vector{String}
+
+What the plan has under construction in year `y_idx`, for its report: the
+amount of each technology, of the lines, of each converter, reservoir and
+fuel build that enters service in a later year and is paid for in this one
+(`outlay_years`).
+"""
+function under_construction(result::MasterProblemResult, input::MasterProblemInput, y_idx::Int)
+    out = String[]
+    later(lead) = (y_idx + 1):min(y_idx + lead, length(input.years))
+    function report!(name, amount, unit, entry)
+        amount > 0.1 && push!(out, "$name $(round(amount, digits=1)) $unit " *
+                                   "(in service in $(input.years[entry]))")
+    end
+    for (configs, built, unit) in (
+            (input.technologies, result.tech_investment, "MW"),
+            (input.battery_technologies, result.bat_tech_power_investment, "MW"),
+            (input.battery_technologies, result.bat_tech_capacity_investment, "MWh"))
+        for (i, cfg) in enumerate(configs), entry in later(cfg.lead_time)
+            report!(cfg.name, sum(get(built[entry], i, 0.0)), unit, entry)
+        end
+    end
+    for entry in (y_idx + 1):length(input.years)
+        lines = get(result.transfer_investment, entry, Dict{Tuple{Int,Int}, Float64}())
+        report!("Lines", sum(mw for ((i, j), mw) in lines
+                             if entry in later(corridor_lead_time(input.network, i, j)); init = 0.0),
+                "MW", entry)
+    end
+    for (key, conv) in master_converters(input.network), entry in later(conv.lead_time)
+        report!(conv.name, get(get(result.converter_investment, entry,
+                                   Dict{Tuple{String,Int}, Float64}()), key, 0.0), "MW", entry)
+    end
+    for (g, gen) in enumerate(input.generators), entry in later(gen.reservoir_lead_time)
+        report!("Reservoir of $(gen.name)",
+                sum(get(get(result.reservoir_investment, entry, Dict{Int, Vector{Float64}}()),
+                        g, 0.0)), "MWh", entry)
+    end
+    for (kind, name) in unique!([key[1:2] for key in master_fuel_keys(input)])
+        by_year = get(result.fuel_investment, string(kind), nothing)
+        by_year === nothing && continue
+        label, unit = kind === :storage ? ("Storage of $name", "units") :
+                      kind === :transport ? ("Routes of $name", "units/day") :
+                                            ("Electrolyzer $name", "MW")
+        builds = kind === :electrolyzer ? parse(Int, name) : name
+        for entry in later(master_fuel_lead_time(input, (kind, name, 0)))
+            haskey(by_year, entry) && report!(label, sum(by_year[entry][builds]), unit, entry)
+        end
+    end
+    return out
+end
+
+"""
     log_solution_summary(result::MasterProblemResult, input::MasterProblemInput; ev_demand::Union{Dict{Int, Float64}, Nothing}=nothing)
 
 Generate a formatted solution summary string with detailed debug information.
@@ -7766,17 +7905,7 @@ function log_solution_summary(
                      "(overnight; annuities paid this year: \$$(musd(annuities[y_idx])) M)")
 
         # What is being built this year for a later one
-        building = String[]
-        for (configs, built, unit) in (
-                (input.technologies, result.tech_investment, "MW"),
-                (input.battery_technologies, result.bat_tech_power_investment, "MW"),
-                (input.battery_technologies, result.bat_tech_capacity_investment, "MWh"))
-            for (i, cfg) in enumerate(configs), entry in (y_idx + 1):min(y_idx + cfg.lead_time, num_years)
-                amount = sum(get(built[entry], i, 0.0))
-                amount > 0.1 && push!(building, "$(cfg.name) $(round(amount, digits=1)) $unit " *
-                                                "(in service in $(input.years[entry]))")
-            end
-        end
+        building = under_construction(result, input, y_idx)
         isempty(building) || push!(lines, "    Under construction: " * join(building, ", "))
 
         # Collect all technologies with investments this year

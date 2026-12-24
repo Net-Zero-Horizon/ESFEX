@@ -13,7 +13,15 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Literal, Optional, Union
 
-from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    NonNegativeInt,
+    PrivateAttr,
+    field_validator,
+    model_validator,
+)
 
 from esfex.config.legacy_keys import rename_legacy_system_keys
 from esfex.utils.temporal import HOURS_STD_YEAR
@@ -269,6 +277,10 @@ class ACDCConverterConfig(BaseModel):
     fixed_cost: float = Field(default=0.0, ge=0, description="$/MW/year")
     variable_cost: float = Field(default=0.0, ge=0, description="$/MWh")
     invest_max_power: float = Field(default=0.0, ge=0, description="Max investment over the horizon (MW)")
+    lead_time: int = Field(
+        default=0, ge=0,
+        description="Years of construction before what the master builds enters service, "
+        "as lead_time of technologies")
     life_time: int = Field(default=30, ge=1)
     initial_age: int = Field(default=0, ge=0)
     degradation_rate: float = Field(default=0.005, ge=0)
@@ -297,6 +309,10 @@ class FrequencyConverterConfig(BaseModel):
     fixed_cost: float = Field(default=0.0, ge=0, description="$/MW/year")
     variable_cost: float = Field(default=0.0, ge=0, description="$/MWh")
     invest_max_power: float = Field(default=0.0, ge=0, description="Max investment over the horizon (MW)")
+    lead_time: int = Field(
+        default=0, ge=0,
+        description="Years of construction before what the master builds enters service, "
+        "as lead_time of technologies")
     life_time: int = Field(default=30, ge=1)
     initial_age: int = Field(default=0, ge=0)
     degradation_rate: float = Field(default=0.005, ge=0)
@@ -387,10 +403,15 @@ class NodeConfig(BaseModel):
     losses: list[float] = Field(default_factory=list, description="Transmission losses per node (fraction)")
     transference_invest_cost: list[float] = Field(default_factory=list, description="Transmission investment cost per node ($/MW); a corridor costs the higher of its two ends")
     transference_invest_max: list[float] = Field(default_factory=list, description="Max transmission investment over the horizon (MW)")
-    # Investment cost ($/MW) and limit (MW) of the node pairs (i < j) that
-    # inter-system links join: theirs, not those of the two nodes. Written by
-    # the merge of the systems, never read from a file.
-    _corridor_invest: dict[tuple[int, int], tuple[float, float]] = PrivateAttr(default_factory=dict)
+    transference_lead_time: list[NonNegativeInt] = Field(
+        default_factory=list,
+        description="Years of construction per node before the transmission investment enters "
+        "service, as lead_time of technologies; a corridor takes the longer of its two ends")
+    # Investment cost ($/MW), limit (MW) and construction time (years) of the
+    # node pairs (i < j) that inter-system links join: theirs, not those of
+    # the two nodes. Written by the merge of the systems, never read from a
+    # file.
+    _corridor_invest: dict[tuple[int, int], tuple[float, float, int]] = PrivateAttr(default_factory=dict)
 
     # GIS metadata (optional, backward-compatible)
     node_coordinates: Optional[list[GeoCoordinate]] = Field(
@@ -418,6 +439,8 @@ class NodeConfig(BaseModel):
             self.transference_invest_cost = [0.0] * n
         if not self.transference_invest_max:
             self.transference_invest_max = [0.0] * n
+        if not self.transference_lead_time:
+            self.transference_lead_time = [0] * n
 
         if self.num_nodes is None:
             self.num_nodes = n
@@ -830,6 +853,10 @@ class GeneratorConfig(BaseModel):
     reservoir_spillage_allowed: bool = Field(True, description="Allow reservoir spillage")
     reservoir_invest_cost: list[float] = Field(default_factory=list, description="Reservoir invest cost ($/MWh)")
     reservoir_invest_max: list[float] = Field(default_factory=list, description="Max reservoir expansion (MWh)")
+    reservoir_lead_time: int = Field(
+        default=0, ge=0,
+        description="Years of construction before a reservoir expansion enters service, "
+        "as lead_time of technologies")
     reservoir_min_release: list[float] = Field(
         default_factory=list,
         description="Mandatory minimum reservoir release per node (MW-eq) — "
@@ -1136,6 +1163,10 @@ class ElectrolyzerConfig(BaseModel):
     water_cost: float = Field(default=0.001, description="$/kg H2")
     invest_cost: list[float]
     invest_max_power: list[float]
+    lead_time: int = Field(
+        default=0, ge=0,
+        description="Years of construction before what the master builds enters service, "
+        "as lead_time of technologies")
 
 
 # =============================================================================
@@ -1181,10 +1212,26 @@ class ConversionTechnologyConfig(BaseModel):
 
 
 class FuelInfrastructureConfig(BaseModel):
-    """Fuel infrastructure investment parameters."""
+    """Fuel infrastructure investment parameters.
+
+    Each facility or route gives, for itself or per fuel in ``fuel_params``,
+    ``investment_cost``, ``expansion_limit``, ``lifetime`` and ``lead_time``
+    (years of construction before an expansion enters service, 0 by default).
+    """
 
     transport_pipelines: dict[str, dict[str, Any]] = {}
     storage_facilities: dict[str, dict[str, Any]] = {}
+
+    @field_validator("transport_pipelines", "storage_facilities")
+    @classmethod
+    def _lead_time_in_whole_years(cls, v):
+        for key, item in v.items():
+            for params in (item, *(item.get("fuel_params") or {}).values()):
+                lead = params.get("lead_time", 0) if isinstance(params, dict) else 0
+                if type(lead) not in (int, float) or lead < 0 or lead != int(lead):
+                    raise ValueError(f"{key}: lead_time must be a whole number of years >= 0, "
+                                     f"got {lead!r}")
+        return v
 
 
 # =============================================================================
@@ -2678,7 +2725,8 @@ class SystemLinkConfig(BaseModel):
     ``cost_per_mw_km`` = transport cost ($/unit/km), ``loss_factor`` =
     losses per 100 km and ``distance_km`` = route length. Route capacity
     investment follows ``fuel_infrastructure`` of the fuel, so
-    ``max_investment_MW`` and ``investment_cost_per_MW`` are not used.
+    ``max_investment_MW``, ``investment_cost_per_MW`` and ``lead_time`` are
+    not used.
     """
 
     systems: list[str] = Field(description="Pair of connected systems")
@@ -2694,6 +2742,11 @@ class SystemLinkConfig(BaseModel):
     existing_capacity_mw: list[float] = Field(alias="existing_capacity_MW")
     max_investment_mw: list[float] = Field(alias="max_investment_MW")
     investment_cost_per_mw: list[float] = Field(alias="investment_cost_per_MW")
+    lead_time: list[NonNegativeInt] = Field(
+        default_factory=list,
+        description="Years of construction per connection before the investment enters "
+                    "service, as lead_time of technologies (missing = 0)",
+    )
     loss_factor: list[float] = Field(
         default_factory=list,
         description="fuel_route links: losses per 100 km per connection (missing = 0). "

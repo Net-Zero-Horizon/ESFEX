@@ -354,8 +354,9 @@ function spores_elements(vars::MasterProblemVariables, input::MasterProblemInput
              for y in build_starts(btech.lead_time, ypp, num_years)],
             site_limit(site, btech.invest_max_power)))
     end
-    for key in sort!(collect(keys(vars.transfer_investment[starts[1]])))
-        v = [vars.transfer_investment[y][key] for y in starts]
+    for key in sort!(collect(keys(last_builds(vars.transfer_investment, ypp))))
+        v = [vars.transfer_investment[y][key] for y in starts
+             if haskey(vars.transfer_investment[y], key)]
         push!(out, SporesElement(v, has_upper_bound(v[1]) ? upper_bound(v[1]) : Inf))
     end
     return out

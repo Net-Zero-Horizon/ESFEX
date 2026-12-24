@@ -848,6 +848,7 @@ def convert_acdc_converter_data(conv) -> Any:
         int(getattr(conv, 'life_time', 30)),
         int(getattr(conv, 'initial_age', 0)),
         float(getattr(conv, 'degradation_rate', 0.005)),
+        int(getattr(conv, 'lead_time', 0)),
     )
 
 
@@ -881,6 +882,7 @@ def convert_freq_converter_data(conv) -> Any:
         int(getattr(conv, 'life_time', 30)),
         int(getattr(conv, 'initial_age', 0)),
         float(getattr(conv, 'degradation_rate', 0.005)),
+        int(getattr(conv, 'lead_time', 0)),
     )
 
 
@@ -1002,9 +1004,11 @@ def convert_network_config(
     # Get transmission investment parameters (per-bus)
     node_invest_cost = config.transference_invest_cost or [1e6] * num_nodes
     node_invest_max = config.transference_invest_max or [0.0] * num_nodes
+    node_lead_time = config.transference_lead_time or [0] * num_nodes
     if num_buses == num_nodes:
         trans_invest_cost = node_invest_cost
         trans_invest_max = node_invest_max
+        trans_lead_time = node_lead_time
     else:
         trans_invest_cost = [
             node_invest_cost[min(bus.parent_node, len(node_invest_cost) - 1)]
@@ -1012,6 +1016,10 @@ def convert_network_config(
         ]
         trans_invest_max = [
             node_invest_max[min(bus.parent_node, len(node_invest_max) - 1)]
+            for bus in buses
+        ]
+        trans_lead_time = [
+            node_lead_time[min(bus.parent_node, len(node_lead_time) - 1)]
             for bus in buses
         ]
 
@@ -1093,15 +1101,20 @@ def convert_network_config(
             jl_conv = convert_freq_converter_data(conv)
             jl.seval("push!")(jl_freq, jl_conv)
 
-    # Corridors with an investment cost and limit of their own (inter-system
-    # links), by node pair: the network that invests in them, the master's,
-    # has one bus per node
+    # Corridors with an investment cost, limit and construction time of their
+    # own (inter-system links), by node pair: the network that invests in
+    # them, the master's, has one bus per node
     jl_corridors = jl.seval("Dict{Tuple{Int,Int},Tuple{Float64,Float64}}()")
+    jl_corridor_lead = jl.seval("Dict{Tuple{Int,Int},Int}()")
     corridors = getattr(config, "_corridor_invest", None) or {}
     if corridors and num_buses == num_nodes:
-        put = jl.seval("(d, i, j, c, m) -> (d[(Int(i), Int(j))] = (Float64(c), Float64(m)); nothing)")
-        for (i, j), (cost, room) in corridors.items():
-            put(jl_corridors, i + 1, j + 1, float(cost), float(room))
+        put = jl.seval("""(d, l, i, j, c, m, t) -> begin
+            d[(Int(i), Int(j))] = (Float64(c), Float64(m))
+            l[(Int(i), Int(j))] = Int(t)
+            nothing
+        end""")
+        for (i, j), (cost, room, lead) in corridors.items():
+            put(jl_corridors, jl_corridor_lead, i + 1, j + 1, float(cost), float(room), int(lead))
 
     # Use full constructor with bus data
     return ESFEX.NetworkConfig(
@@ -1124,6 +1137,8 @@ def convert_network_config(
         jl_freq,
         getattr(dc_config, 'default_r_to_x_ratio', 0.1),
         jl_corridors,
+        py_to_julia_int_vector(trans_lead_time),
+        jl_corridor_lead,
     )
 
 
@@ -1525,6 +1540,7 @@ def convert_generator_config(
             else (getattr(gen, 'reservoir_head_min_factor', None) or [1.0])
         ),
         py_to_julia_int_vector(num_units),
+        int(getattr(gen, 'reservoir_lead_time', 0)),
     )
 
 

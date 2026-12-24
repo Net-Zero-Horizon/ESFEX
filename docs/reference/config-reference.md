@@ -186,6 +186,7 @@ One entry of `meta_network.systems_links`. Each list holds one value per link; a
 | `existing_capacity_mw` / `existing_capacity_MW` | list[float] | required | Existing capacity per link (MW). Fuel route: route capacity (fuel units/day) |
 | `max_investment_mw` / `max_investment_MW` | list[float] | required | Maximum new capacity per link (MW), whatever its nodes' `transference_invest_max`. 0 = no expansion. Fuel route: not used (route investment follows `fuel_infrastructure`) |
 | `investment_cost_per_mw` / `investment_cost_per_MW` | list[float] | required | Investment cost per link ($/MW), whatever its nodes' `transference_invest_cost`. Links between the same two nodes: the highest of those that can grow. Fuel route: not used (route investment follows `fuel_infrastructure`) |
+| `lead_time` | list[int] (≥ 0) | `[]` | Construction time (whole years) of the investment per link, as [`lead_time` of a technology](#technologyconfig), whatever its nodes' `transference_lead_time`. Links between the same two nodes: the longest of those that can grow. Fuel route: not used. Missing = 0 |
 | `loss_factor` | list[float] | `[]` | Fuel route: route `losses_fraction` (fraction per 100 km) per connection; a missing entry is 0. Transmission: not used, may be left out (losses come from `resistance_pu`) |
 | `distance_km` | list[float] | required | Length per link (km) |
 | `cost_per_mw_km` | list[float] | required | Transmission: operating cost of the flow, `distance_km` × `cost_per_mw_km` per MWh carried in either direction, charged by the master and the dispatch (expansion is costed with `investment_cost_per_MW`). Fuel route: route `transport_cost` ($/unit/km) |
@@ -356,6 +357,7 @@ Units may also be written as top-level system keys named `unit_<n>` or `bat_<n>`
 | `losses` | list[float] | `[]` | Loss fraction per node. Empty → zeros |
 | `transference_invest_cost` | list[float] | `[]` | Transmission investment cost per node ($/MW). A corridor between two buses costs the higher of its two ends' values, charged once per MW. Empty → zeros |
 | `transference_invest_max` | list[float] | `[]` | Maximum transmission investment per node (MW), over the whole horizon: a corridor gains at most the smaller value of its two end nodes. Every bus of the node takes it, so it also lets the master raise the rating of a transformer between two of its buses that no line joins, at `transference_invest_cost` per MW. Empty → zeros |
+| `transference_lead_time` | list[int] (≥ 0) | `[]` | Construction time (whole years) of the transmission investment per node, as [`lead_time` of a technology](#technologyconfig). A corridor takes the longer of its two ends' values. Empty → zeros |
 | `node_coordinates` | list[[GeoCoordinate](#geocoordinate)] \| null | `null` | One `{latitude, longitude}` per node |
 | `node_names` | list[str] \| null | `null` | Node labels |
 
@@ -469,6 +471,7 @@ A line enters the operational model only if both bus indices are known: `from_bu
 | `fixed_cost` | float (≥ 0) | `0` | $/MW/year |
 | `variable_cost` | float (≥ 0) | `0` | $/MWh |
 | `invest_max_power` | float (≥ 0) | `0` | Max investment over the horizon (MW) |
+| `lead_time` | int (≥ 0) | `0` | Construction time (whole years) of what the master builds, as [`lead_time` of a technology](#technologyconfig) |
 | `life_time` | int (≥ 1) | `30` | Lifetime (years) |
 | `initial_age` | int (≥ 0) | `0` | Age at start (years) |
 | `degradation_rate` | float (≥ 0) | `0.005` | Degradation (fraction/year) |
@@ -499,6 +502,7 @@ A line enters the operational model only if both bus indices are known: `from_bu
 | `fixed_cost` | float (≥ 0) | `0` | $/MW/year |
 | `variable_cost` | float (≥ 0) | `0` | $/MWh |
 | `invest_max_power` | float (≥ 0) | `0` | Max investment over the horizon (MW) |
+| `lead_time` | int (≥ 0) | `0` | Construction time (whole years) of what the master builds, as [`lead_time` of a technology](#technologyconfig) |
 | `life_time` | int (≥ 1) | `30` | Lifetime (years) |
 | `initial_age` | int (≥ 0) | `0` | Age at start (years) |
 | `degradation_rate` | float (≥ 0) | `0.005` | Degradation (fraction/year) |
@@ -612,6 +616,7 @@ Empty lists mean no reservoir. With `reservoir_capacity` set, the unit is dispat
 | `reservoir_spillage_allowed` | bool | `true` | Allow reservoir spillage |
 | `reservoir_invest_cost` | list[float] | `[]` | Reservoir invest cost ($/MWh) |
 | `reservoir_invest_max` | list[float] | `[]` | Max reservoir expansion (MWh) |
+| `reservoir_lead_time` | int (≥ 0) | `0` | Construction time (whole years) of a reservoir expansion, as [`lead_time` of a technology](#technologyconfig) |
 | `reservoir_min_release` | list[float] | `[]` | Mandatory minimum reservoir release per node (MW-eq) — ecological / minimum environmental flow. 0 = none. |
 | `cascade_downstream` | str | `""` | Name of the downstream reservoir generator this unit discharges into (hydraulic cascade). Empty = terminal reservoir. |
 | `cascade_delay_hours` | int (≥ 0) | `0` | Water travel time (hours) before this unit's release reaches its cascade_downstream reservoir, rounded to whole time steps. |
@@ -830,6 +835,7 @@ Candidate storage technology, under `battery_technologies: {<key>: {...}}`. Ever
 | `water_cost` | float | `0.001` | Water cost ($/kg H₂) |
 | `invest_cost` | list[float] | required | Investment cost per node ($/MW) |
 | `invest_max_power` | list[float] | required | Maximum power built and in service per node (MW); a build that retires frees its room |
+| `lead_time` | int (≥ 0) | `0` | Construction time (whole years) of what the master builds, as [`lead_time` of a technology](#technologyconfig) |
 
 ---
 
@@ -885,6 +891,15 @@ Candidate storage technology, under `battery_technologies: {<key>: {...}}`. Ever
 |---|---|---|---|
 | `transport_pipelines` | dict[str, dict[str, any]] | `{}` | Routes by id (written by the Studio) |
 | `storage_facilities` | dict[str, dict[str, any]] | `{}` | Storage facilities by id (written by the Studio) |
+
+Investment parameters of the master, per fuel in the entry's `fuel_params` or for the whole entry. The master has one set per fuel for storage and one for transport: those of the first entry whose `fuel_params` name the fuel. The Studio has no field for them and keeps the ones of a loaded file.
+
+| Key | Default | Description |
+|---|---|---|
+| `investment_cost` | `0` | Storage: $ per unit of capacity. Transport: $ per (unit/day) and km |
+| `expansion_limit` | `1.0` (storage), `0.5` (transport) | Most the master may add, times the configured capacity |
+| `lifetime` | `30` (storage), `20` (transport) | Years over which the annuity is paid |
+| `lead_time` | `0` | Construction time (whole years) of what the master builds, as [`lead_time` of a technology](#technologyconfig) |
 
 ---
 

@@ -163,15 +163,17 @@ def _node_pair(line, buses) -> tuple[int, int]:
     return min(a, b), max(a, b)
 
 
-def _link_investment(links, offsets: dict[str, int]) -> dict[tuple[int, int], tuple[float, float]]:
-    """Investment cost ($/MW) and limit (MW) of the merged node pairs
-    ``(i, j)``, ``i < j``, that electrical inter-system links join.
+def _link_investment(links, offsets: dict[str, int]) -> dict[tuple[int, int], tuple[float, float, int]]:
+    """Investment cost ($/MW), limit (MW) and construction time (years) of
+    the merged node pairs ``(i, j)``, ``i < j``, that electrical inter-system
+    links join.
 
     They are the link's own, whatever its two nodes allow their other lines.
     The master decides one amount per node pair: links that join the same
-    pair add their limits, and cost the highest of those that can grow.
+    pair add their limits, and take the highest cost and the longest
+    construction of those that can grow.
     """
-    acc: dict[tuple[int, int], list[tuple[float, float]]] = {}
+    acc: dict[tuple[int, int], list[tuple[float, float, int]]] = {}
     for link in links:
         if len(link.systems) < 2 or any(s not in offsets for s in link.systems[:2]):
             continue
@@ -180,20 +182,22 @@ def _link_investment(links, offsets: dict[str, int]) -> dict[tuple[int, int], tu
             ga, gb = offsets[sa] + na, offsets[sb] + nb
             cost = float(link.investment_cost_per_mw[idx]) if idx < len(link.investment_cost_per_mw) else 0.0
             room = float(link.max_investment_mw[idx]) if idx < len(link.max_investment_mw) else 0.0
-            acc.setdefault((min(ga, gb), max(ga, gb)), []).append((cost, max(room, 0.0)))
+            lead = int(link.lead_time[idx]) if idx < len(link.lead_time) else 0
+            acc.setdefault((min(ga, gb), max(ga, gb)), []).append((cost, max(room, 0.0), lead))
             if room > 0 and cost <= 0:
                 logger.warning(
                     f"Inter-system link {sa}-{sb} (nodes {na}-{nb}) can grow {room:g} MW at no "
                     f"cost: set its investment_cost_per_MW.")
-    out: dict[tuple[int, int], tuple[float, float]] = {}
+    out: dict[tuple[int, int], tuple[float, float, int]] = {}
     for pair, entries in acc.items():
-        costs = {c for c, room in entries if room > 0}
+        costs = {c for c, room, _ in entries if room > 0}
         if len(costs) > 1:
             logger.warning(
                 f"{len(entries)} inter-system links join merged nodes {pair[0]} and {pair[1]} at "
                 f"different investment costs ({min(costs):g} to {max(costs):g} $/MW): the master "
                 f"decides one amount for the pair, at the highest.")
-        out[pair] = (max(costs, default=0.0), sum(room for _, room in entries))
+        out[pair] = (max(costs, default=0.0), sum(room for _, room, _ in entries),
+                     max((lead for _, room, lead in entries if room > 0), default=0))
     return out
 
 
@@ -1631,9 +1635,10 @@ class Orchestrator:
         reserve_dynamic = _concat_node_list("reserve_dynamic")
         reserve_duration = _concat_node_list("reserve_duration", default=1)
         losses = _concat_node_list("losses")
-        # transference_invest_cost/max are per-node vectors (Julia indexes by [i])
+        # transference_* are per-node vectors (Julia indexes by [i])
         trans_inv_cost = _concat_node_list("transference_invest_cost")
         trans_inv_max = _concat_node_list("transference_invest_max")
+        trans_lead_time = _concat_node_list("transference_lead_time", default=0)
 
         # Concat node names / coordinates
         node_names: list[str] = []
@@ -1654,6 +1659,7 @@ class Orchestrator:
             losses=losses,
             transference_invest_cost=trans_inv_cost,
             transference_invest_max=trans_inv_max,
+            transference_lead_time=trans_lead_time,
             node_names=node_names,
             node_coordinates=node_coords_clean,
         )
@@ -3457,6 +3463,39 @@ class Orchestrator:
         logger.info(f"Units under construction: {n_units} existing unit(s) enter service "
                     f"later than {start_year}: {text}")
 
+    def _construction_times(self) -> list[tuple[str, int]]:
+        """What the master can build that takes years to build (Julia's
+        ``construction_times``), with its ``lead_time``; the lines are
+        counted by nodes, one entry per construction time."""
+        sysc = self.master_system
+        out = [(t.name, t.lead_time)
+               for t in [*sysc.technologies.values(), *sysc.battery_technologies.values()]]
+        nodes = sysc.nodes
+        lines: dict[int, int] = {}
+        for room, lead in zip(nodes.transference_invest_max, nodes.transference_lead_time):
+            # A development zone's connection may start at any node
+            if room > 0 or sysc.development_zones:
+                lines[lead] = lines.get(lead, 0) + 1
+        out += [(f"lines of {n} node(s)", lead) for lead, n in sorted(lines.items())]
+        names = nodes.node_names or []
+        out += [("link " + "-".join(names[k] if k < len(names) else str(k) for k in pair), lead)
+                for pair, (_, room, lead) in nodes._corridor_invest.items() if room > 0]
+        out += [(c.name, c.lead_time)
+                for c in [*(sysc.acdc_converters or []), *(sysc.freq_converters or [])]
+                if c.invest_max_power > 0]
+        out += [(f"reservoir of {g.name}", g.reservoir_lead_time)
+                for g in sysc.generators.values() if any(m > 0 for m in g.reservoir_invest_max)]
+        if self._pe_enabled(sysc):
+            from esfex.bridge.adapters import fuel_infrastructure_by_fuel
+            out += [(f"electrolyzer {e.name}", e.lead_time)
+                    for e in (sysc.electrolyzers or {}).values()
+                    if any(m > 0 for m in e.invest_max_power)]
+            storage, routes = fuel_infrastructure_by_fuel(sysc.fuel_infrastructure.model_dump())
+            for what, by_fuel in (("storage", storage), ("routes", routes)):
+                out += [(f"{what} of {fuel}", p["lead_time"])
+                        for fuel, p in by_fuel.items() if p["expansion_limit"] > 0]
+        return [(name, lead) for name, lead in out if lead > 0]
+
     def _check_lead_times(self, years_range: list[int]) -> None:
         """Log from which year each candidate with a ``lead_time`` can enter
         service (Julia's ``build_starts``), with a warning for one that cannot
@@ -3464,10 +3503,8 @@ class Orchestrator:
         model construction times: an error."""
         if self.config.simulation_mode != "development":
             return
-        sysc = self.master_system
-        techs = [t for t in [*sysc.technologies.values(), *sysc.battery_technologies.values()]
-                 if t.lead_time > 0]
-        if not techs:
+        slow = self._construction_times()
+        if not slow:
             return
         master_cfg = self.config.master_problem
         for key, value, what in (
@@ -3476,15 +3513,15 @@ class Orchestrator:
             if getattr(master_cfg, key, None) == value:
                 raise ValueError(
                     f"lead_time: the {what} does not model construction times "
-                    f"({', '.join(t.name for t in techs)}); set lead_time to 0 or change "
+                    f"({', '.join(name for name, _ in slow)}); set lead_time to 0 or change "
                     f"master_problem.{key}")
         # Builds enter service at the investment-period starts
         period = max(1, int(self.config.temporal.investment_resolution) // HOURS_STD_YEAR)
-        first = [years_range[0] + -(-t.lead_time // period) * period for t in techs]
+        first = [years_range[0] + -(-lead // period) * period for _, lead in slow]
         logger.info("Construction times: " + ", ".join(
-            f"{t.name} {t.lead_time} year(s), in service from {year}"
-            for t, year in zip(techs, first)))
-        never = [t.name for t, year in zip(techs, first) if year > years_range[-1]]
+            f"{name} {lead} year(s), in service from {year}"
+            for (name, lead), year in zip(slow, first)))
+        never = [name for (name, _), year in zip(slow, first) if year > years_range[-1]]
         if never:
             logger.warning(
                 f"lead_time: {', '.join(never)} cannot enter service by {years_range[-1]}, "

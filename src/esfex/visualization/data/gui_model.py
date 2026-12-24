@@ -84,6 +84,7 @@ class GuiNode:
     losses: float = 0.0
     transference_invest_cost: float = 0.0
     transference_invest_max: float = 0.0
+    transference_lead_time: int = 0  # years; a line takes the longer of its ends
     # The node's investment zone among its system's own: 0 = it decides its
     # candidates alone, k = zone k (``investment_zone_edit``). Written to the
     # configuration only while the system's mode is "manual".
@@ -228,6 +229,7 @@ class GuiGeneratorInstance:
     reservoir_spillage_allowed: bool = True
     reservoir_invest_cost: float = 0.0        # $/MWh
     reservoir_invest_max: float = 0.0         # MWh
+    reservoir_lead_time: int = 0              # years of construction of an expansion
     reservoir_min_release: float = 0.0        # MW-eq, mandatory minimum / ecological flow
     cascade_downstream: str = ""              # downstream reservoir name (hydraulic cascade)
     cascade_delay_hours: int = 0              # water travel time to downstream (hours)
@@ -363,6 +365,7 @@ class GuiACDCConverter:
     fixed_cost: float = 0.0          # $/MW/year
     variable_cost: float = 0.0       # $/MWh
     life_time: int = 30
+    lead_time: int = 0               # years of construction of a new build
     initial_age: int = 0
     degradation_rate: float = 0.005
     style: VisualStyle = field(default_factory=VisualStyle)
@@ -393,6 +396,7 @@ class GuiFrequencyConverter:
     fixed_cost: float = 0.0
     variable_cost: float = 0.0
     life_time: int = 30
+    lead_time: int = 0               # years of construction of a new build
     initial_age: int = 0
     degradation_rate: float = 0.005
     style: VisualStyle = field(default_factory=VisualStyle)
@@ -491,6 +495,9 @@ class FuelRouteParams:
     capacity: float = 0.0           # transport capacity (units/hour)
     transport_cost: float = 0.0     # $/unit/km
     losses_fraction: float = 0.0    # loss fraction per 100km
+    # What the file gives this fuel that no form edits (its investment
+    # parameters), written back on save
+    file_params: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -505,6 +512,7 @@ class GuiFuelTransportRoute:
     transport_cost: float = 0.0     # $/unit/km — legacy/default
     losses_fraction: float = 0.0    # loss fraction per 100km — legacy/default
     fuel_params: dict[str, FuelRouteParams] = field(default_factory=dict)
+    file_params: dict = field(default_factory=dict)  # as FuelRouteParams.file_params
     length_km: Optional[float] = None
     waypoints: list[GeoPoint] = field(default_factory=list)
     style: VisualStyle = field(default_factory=lambda: VisualStyle(
@@ -521,6 +529,7 @@ class FuelStorageParams:
     capacity: float = 0.0       # storage capacity in fuel units (kTon, MMBTU, etc.)
     initial_level: float = 0.5  # fraction 0-1
     min_level: float = 0.1      # fraction 0-1
+    file_params: dict = field(default_factory=dict)  # as FuelRouteParams.file_params
 
 
 @dataclass
@@ -531,6 +540,7 @@ class GuiFuelStorage:
     name: str
     fuels: list[str] = field(default_factory=list)
     fuel_params: dict[str, FuelStorageParams] = field(default_factory=dict)
+    file_params: dict = field(default_factory=dict)  # as FuelRouteParams.file_params
     node: int = 0
     style: VisualStyle = field(default_factory=VisualStyle)
     latitude: float = 0.0
@@ -662,6 +672,7 @@ class GuiElectrolyzerInstance:
     bus: str = "bus_0"     # bus_id this electrolyzer is connected to
     node: int = 0          # DEPRECATED
     life_time: int = 20
+    lead_time: int = 0     # years of construction of a new build
     rated_power: float = 0.0
     ramp_up: float = 0.5
     ramp_down: float = 0.5
@@ -997,6 +1008,7 @@ class GuiInterSystemLink:
     capacity_mw: float = 0.0
     investment_cost: float = 0.0
     max_investment_mw: float = 0.0
+    lead_time: int = 0        # years of construction of the investment
     loss_factor: float = 0.0
     distance_km: float = 0.0
     cost_per_mw_km: float = 0.0

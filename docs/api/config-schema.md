@@ -159,6 +159,7 @@ class NodeConfig(BaseModel):
     losses: list[float] = []                      # fraction per node
     transference_invest_cost: list[float] = []    # $/MW per node
     transference_invest_max: list[float] = []     # MW per node
+    transference_lead_time: list[int] = []        # years of construction per node
     node_coordinates: Optional[list[GeoCoordinate]] = None
     node_names: Optional[list[str]] = None
 ```
@@ -606,6 +607,7 @@ class ElectrolyzerConfig(BaseModel):
     fuel: str = "Hydrogen"
     energy_per_kg_h2: float = 50.0      # kWh/kg H2
     water_cost: float = 0.001           # $/kg H2
+    lead_time: int = 0                  # years of construction before it enters service
     ...                                 # per-node lists, all required
 ```
 
