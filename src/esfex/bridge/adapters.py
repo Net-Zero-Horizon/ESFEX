@@ -2192,6 +2192,7 @@ class PowerSystemAdapter:
                 py_to_julia_vector(_elz(e.variable_cost)),
                 float(e.water_cost),
                 py_to_julia_vector(_elz(e.life_time)),
+                int(e.lead_time),
             )
             jl.seval("push!")(jl_electrolyzers, jl_elz)
 
@@ -3923,6 +3924,7 @@ class MasterProblemAdapter:
                 py_to_julia_vector(_elz(e.variable_cost)),
                 float(e.water_cost),
                 py_to_julia_vector(_elz(e.life_time)),
+                int(e.lead_time),
             ))
             self._fuel_elz_keys.append(key)
         self._fuel_bus_to_node = bus_to_node_0idx if b2n_arg is not None else None
@@ -5242,6 +5244,32 @@ class ElectrolyzerAdapter:
         }
 
 
+def fuel_infrastructure_by_fuel(infrastructure: Dict[str, Dict]) -> tuple[dict, dict]:
+    """Investment parameters of each fuel's storage and of its transport.
+
+    ``fuel_infrastructure`` keys its facilities and routes by their id, and
+    the model has one set of parameters per fuel: those of the first facility
+    and the first route that carry it, each from the fuel's ``fuel_params``
+    or, without them there, from the facility or route itself.
+    """
+    def by_fuel(items: dict, defaults: dict) -> dict[str, dict]:
+        out: dict[str, dict] = {}
+        for item in items.values():
+            for fuel, params in (item.get('fuel_params') or {}).items():
+                if fuel not in out:
+                    out[fuel] = {key: type(default)(params.get(key, item.get(key, default)))
+                                 for key, default in defaults.items()}
+        return out
+
+    storage = by_fuel(infrastructure.get('storage_facilities') or {}, {
+        'efficiency': 1.0, 'investment_cost': 0.0, 'expansion_limit': 1.0, 'lifetime': 30.0,
+        'max_hourly_dispatch_rate_fraction_of_capacity': -1.0, 'lead_time': 0})
+    transport = by_fuel(infrastructure.get('transport_pipelines') or {}, {
+        'capacity': 0.0, 'investment_cost': 0.0, 'expansion_limit': 0.5, 'lifetime': 20.0,
+        'lead_time': 0})
+    return storage, transport
+
+
 class PrimaryEnergyAdapter:
     """
     Python adapter for the Julia PrimaryEnergy optimization model.
@@ -5463,40 +5491,9 @@ class PrimaryEnergyAdapter:
             jl.seval("push!")(jl_fuels, jl_fuel)
 
         # Convert infrastructure configurations
-        # Storage facilities and transport pipelines are keyed by facility/route ID,
-        # but Julia expects Dict keyed by fuel name. Aggregate per-fuel configs.
         jl_infra = jl.seval("Dict{String, FuelInfrastructureConfig}()")
-        storage_facilities = self.infrastructure_config.get('storage_facilities', {})
-        transport_pipelines = self.infrastructure_config.get('transport_pipelines', {})
-
-        # Collect per-fuel storage config from facilities
-        fuel_storage_cfg: dict[str, dict] = {}
-        for fac_id, fac_data in storage_facilities.items():
-            fuel_params = fac_data.get('fuel_params', {})
-            for fuel_name, fp in fuel_params.items():
-                if fuel_name not in fuel_storage_cfg:
-                    fuel_storage_cfg[fuel_name] = {
-                        'efficiency': float(fp.get('efficiency', fac_data.get('efficiency', 1.0))),
-                        'investment_cost': float(fp.get('investment_cost', fac_data.get('investment_cost', 0.0))),
-                        'expansion_limit': float(fp.get('expansion_limit', fac_data.get('expansion_limit', 1.0))),
-                        'lifetime': float(fp.get('lifetime', fac_data.get('lifetime', 30.0))),
-                        'max_hourly_dispatch_rate_fraction_of_capacity': float(
-                            fp.get('max_hourly_dispatch_rate_fraction_of_capacity',
-                                   fac_data.get('max_hourly_dispatch_rate_fraction_of_capacity', -1.0))),
-                    }
-
-        # Collect per-fuel transport config from pipelines
-        fuel_transport_cfg: dict[str, dict] = {}
-        for route_id, route_data in transport_pipelines.items():
-            fuel_params = route_data.get('fuel_params', {})
-            for fuel_name, fp in fuel_params.items():
-                if fuel_name not in fuel_transport_cfg:
-                    fuel_transport_cfg[fuel_name] = {
-                        'capacity': float(fp.get('capacity', route_data.get('capacity', 0.0))),
-                        'investment_cost': float(fp.get('investment_cost', route_data.get('investment_cost', 0.0))),
-                        'expansion_limit': float(fp.get('expansion_limit', route_data.get('expansion_limit', 0.5))),
-                        'lifetime': float(fp.get('lifetime', route_data.get('lifetime', 20.0))),
-                    }
+        fuel_storage_cfg, fuel_transport_cfg = fuel_infrastructure_by_fuel(
+            self.infrastructure_config)
 
         all_infra_fuels = set(fuel_storage_cfg.keys()) | set(fuel_transport_cfg.keys())
         for fuel_name in all_infra_fuels:
@@ -5513,6 +5510,8 @@ class PrimaryEnergyAdapter:
                 float(t_cfg.get('lifetime', 20.0)),
                 float(s_cfg.get('lifetime', 30.0)),
                 float(s_cfg.get('max_hourly_dispatch_rate_fraction_of_capacity', -1.0)),
+                int(t_cfg.get('lead_time', 0)),
+                int(s_cfg.get('lead_time', 0)),
             )
             jl_infra[fuel_name] = jl_infra_config
 

@@ -81,13 +81,29 @@ function master_fuel_keys(input::MasterProblemInput)
 end
 
 """
+    master_fuel_lead_time(input, key) -> Int
+
+Years it takes to build the capacity of a `MasterFuelKey`: the fuel's
+`lead_time_storage` or `lead_time_transport`, the electrolyzer's `lead_time`.
+"""
+function master_fuel_lead_time(input::MasterProblemInput, key::MasterFuelKey)::Int
+    kind, name, _ = key
+    mf = input.primary_energy
+    kind === :electrolyzer && return mf.electrolyzers[parse(Int, name)].lead_time
+    infra = get(mf.pe.infrastructure, name, nothing)
+    infra === nothing && return 0
+    return kind === :storage ? infra.lead_time_storage : infra.lead_time_transport
+end
+
+"""
     build_master_fuel_variables!(model, input, ypp) -> Union{Nothing, MasterFuelVariables}
 
 Investment variables for fuel storage, route transport and electrolyzers at
 each investment-period start year, where there is room to build
 (`master_fuel_keys`), bounded so the builds over the horizon stay within the
 expansion limits (`invest_max_power` for electrolyzers). A node, route or bus
-without room has no variable.
+without room has no variable, nor has a build in a year it cannot enter
+service (`master_fuel_lead_time`, `build_starts`).
 """
 function build_master_fuel_variables!(model::Model, input::MasterProblemInput, ypp::Int)
     has_master_fuel(input) || return nothing
@@ -98,9 +114,14 @@ function build_master_fuel_variables!(model::Model, input::MasterProblemInput, y
     storage = Dict{Int, Dict{String, Dict{Int, VariableRef}}}()
     transport = Dict{Int, Dict{String, Dict{Int, VariableRef}}}()
     electrolyzer = Dict{Int, Dict{Int, Dict{Int, VariableRef}}}()
-    # One variable per index with room, in the order of the indices
-    function builds(limit::Function, indices, base::String)
+    # The years a build of this kind can enter service
+    starts(kind::Symbol, name::String) =
+        build_starts(master_fuel_lead_time(input, (kind, name, 0)), ypp, length(input.years))
+    # One variable per index with room, in the order of the indices; none in
+    # a year the build cannot enter service
+    function builds(limit::Function, indices, base::String, can_enter::Bool)
         made = Dict{Int, VariableRef}()
+        can_enter || return made
         for i in indices
             lim = limit(i)
             lim > 0 || continue
@@ -115,30 +136,36 @@ function build_master_fuel_variables!(model::Model, input::MasterProblemInput, y
         electrolyzer[y] = Dict{Int, Dict{Int, VariableRef}}()
         for f in pe.fuels
             storage[y][f.name] = builds(n -> master_fuel_storage_limit(pe, f.name, n),
-                1:pe.num_nodes, "fuel_storage_inv_y$(y)_$(f.name)")
+                1:pe.num_nodes, "fuel_storage_inv_y$(y)_$(f.name)", y in starts(:storage, f.name))
             transport[y][f.name] = builds(r -> master_fuel_transport_limit(pe, f.name, r),
-                1:n_routes, "fuel_transport_inv_y$(y)_$(f.name)")
+                1:n_routes, "fuel_transport_inv_y$(y)_$(f.name)", y in starts(:transport, f.name))
         end
         for (e, ec) in enumerate(mf.electrolyzers)
             electrolyzer[y][e] = builds(b -> ec.invest_max_power[b],
-                eachindex(ec.invest_max_power), "elz_inv_y$(y)_e$(e)")
+                eachindex(ec.invest_max_power), "elz_inv_y$(y)_e$(e)",
+                y in starts(:electrolyzer, string(e)))
         end
     end
     # The limits hold for the builds of the whole horizon
     if length(inv_years) > 1
         for (kind, by_year, limit) in (("storage", storage, master_fuel_storage_limit),
                                        ("transport", transport, master_fuel_transport_limit))
-            for f in pe.fuels, i in sort!(collect(keys(by_year[inv_years[1]][f.name])))
-                @constraint(model,
-                    sum(by_year[y][f.name][i] for y in inv_years) <= limit(pe, f.name, i),
-                    base_name = "fuel_$(kind)_inv_total_$(f.name)_$(i)")
+            for f in pe.fuels
+                ys = starts(Symbol(kind), f.name)
+                length(ys) > 1 || continue
+                for i in sort!(collect(keys(by_year[first(ys)][f.name])))
+                    @constraint(model,
+                        sum(by_year[y][f.name][i] for y in ys) <= limit(pe, f.name, i),
+                        base_name = "fuel_$(kind)_inv_total_$(f.name)_$(i)")
+                end
             end
         end
         # An electrolyzer build retires after its life_time and frees its
         # room (add_in_service_limit!); storage and routes never retire
         for (e, ec) in enumerate(mf.electrolyzers), b in eachindex(ec.invest_max_power)
-            ec.invest_max_power[b] > 0 || continue
-            add_in_service_limit!(model, inv_years, _elz_value(ec.life_time, b),
+            ys = starts(:electrolyzer, string(e))
+            ec.invest_max_power[b] > 0 && length(ys) > 1 || continue
+            add_in_service_limit!(model, ys, _elz_value(ec.life_time, b),
                 ec.invest_max_power[b], y -> electrolyzer[y][e][b],
                 "elz_inv_total_e$(e)_b$(b)")
         end
@@ -454,19 +481,21 @@ function master_fuel_day_scale(input::MasterProblemInput,
 end
 
 """
-    master_fuel_investment_terms(vars, input; mult=nothing) -> Vector{(year_idx, var, cost, life)}
+    master_fuel_investment_terms(vars, input; mult=nothing)
+        -> Vector{(year_idx, var, cost, life, lead)}
 
-Each fuel storage, route transport and electrolyzer build variable with its
-build year, overnight cost per unit built (not discounted) and economic
-lifetime (years): the fuel's `lifetime_storage` / `lifetime_transport`, the
-electrolyzer's `life_time` (0 takes `DEFAULT_ASSET_LIFETIME` in the
-annuity). `fuel_storage_invest_cost`, `fuel_transport_cost` (D-5: it also
+Each fuel storage, route transport and electrolyzer build variable with the
+year it enters service, its overnight cost per unit built (not discounted),
+its economic lifetime (years): the fuel's `lifetime_storage` /
+`lifetime_transport`, the electrolyzer's `life_time` (0 takes
+`DEFAULT_ASSET_LIFETIME` in the annuity), and its construction time
+(`master_fuel_lead_time`). `fuel_storage_invest_cost`, `fuel_transport_cost` (D-5: it also
 scales the route investment) and `electrolyzer_invest_cost` scale them per
 scenario. `master_investment_terms` adds them to the master's investments.
 """
 function master_fuel_investment_terms(vars::MasterProblemVariables, input::MasterProblemInput;
                                       mult::Union{Nothing, ScenarioMultipliers} = nothing)
-    terms = Tuple{Int, VariableRef, Float64, Float64}[]
+    terms = Tuple{Int, VariableRef, Float64, Float64, Int}[]
     fv = vars.fuel
     (fv === nothing || !has_master_fuel(input)) && return terms
     pe = input.primary_energy.pe
@@ -478,7 +507,7 @@ function master_fuel_investment_terms(vars::MasterProblemVariables, input::Maste
         infra === nothing && continue
         for n in sort!(collect(keys(v)))
             push!(terms, (y, v[n], m_sto * infra.storage_investment_cost,
-                          infra.lifetime_storage))
+                          infra.lifetime_storage, infra.lead_time_storage))
         end
     end
     for (y, by_fuel) in fv.transport, (fname, v) in by_fuel
@@ -487,14 +516,14 @@ function master_fuel_investment_terms(vars::MasterProblemVariables, input::Maste
         for r in sort!(collect(keys(v)))
             km = pe.transport_routes[r].distance_km
             push!(terms, (y, v[r], m_tr * infra.transport_investment_cost * km,
-                          infra.lifetime_transport))
+                          infra.lifetime_transport, infra.lead_time_transport))
         end
     end
     for (y, by_elz) in fv.electrolyzer, (e, v) in by_elz
         ec = input.primary_energy.electrolyzers[e]
         for b in sort!(collect(keys(v)))
             push!(terms, (y, v[b], m_elz * _elz_value(ec.invest_cost, b),
-                          _elz_value(ec.life_time, b)))
+                          _elz_value(ec.life_time, b), ec.lead_time))
         end
     end
     return terms

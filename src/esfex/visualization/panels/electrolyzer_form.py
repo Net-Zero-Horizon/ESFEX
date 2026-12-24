@@ -154,6 +154,13 @@ class ElectrolyzerForm(QWidget):
         self._life_time.editingFinished.connect(self._on_changed)
         fl_life.addRow(tr("electrolyzer_form.lifetime"), self._life_time)
 
+        self._lead_time = QSpinBox()
+        self._lead_time.setRange(0, 50)
+        self._lead_time.setSuffix(" years")
+        self._lead_time.setToolTip(tr("technology_form.lead_time_tooltip"))
+        self._lead_time.editingFinished.connect(self._on_changed)
+        fl_life.addRow(tr("technology_form.lead_time"), self._lead_time)
+
         outer.addWidget(grp_life)
 
         # -- Appearance --
@@ -216,6 +223,7 @@ class ElectrolyzerForm(QWidget):
         self._variable_cost.setValue(inst.variable_cost)
         self._water_cost.setValue(inst.water_cost)
         self._life_time.setValue(inst.life_time)
+        self._lead_time.setValue(inst.lead_time)
         from esfex.visualization.data.default_colors import ELECTROLYZER
         self._style_widget.set_default_color(ELECTROLYZER)
         self._style_widget.load_style(inst.style)
@@ -236,6 +244,7 @@ class ElectrolyzerForm(QWidget):
             ("variable_cost", self._variable_cost),
             ("water_cost", self._water_cost),
             ("life_time", self._life_time),
+            ("lead_time", self._lead_time),
         ]
 
     def load_elements(self, element_ids: list[str]):

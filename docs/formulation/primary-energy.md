@@ -266,7 +266,7 @@ With \(\underline{v}_f = 0\) the tank may be emptied. A positive floor reserves 
 \tag{PE-5d}
 \]
 
-where \(\xi^{stor}_f\) and \(\xi^{trans}_f\) are the `expansion_limit` of the fuel's storage facility and pipeline entries in `fuel_infrastructure` (defaults 1.0 and 0.5), and \(C^{cumul}\) the capacity built before the master's first year (earlier years of a myopic run). The limit is on the total expansion over the horizon. In a run without a master (`economic_dispatch` or `unit_commitment` mode) no fuel infrastructure is built. Bounds of `fuel_storage_inv_y{y}_{fuel}` and `fuel_transport_inv_y{y}_{fuel}`, constraints `fuel_storage_inv_total_{fuel}_{n}` and `fuel_transport_inv_total_{fuel}_{r}`.
+where \(\xi^{stor}_f\) and \(\xi^{trans}_f\) are the `expansion_limit` of the fuel's storage facility and pipeline entries in `fuel_infrastructure` (defaults 1.0 and 0.5), and \(C^{cumul}\) the capacity built before the master's first year (earlier years of a myopic run). The limit is on the total expansion over the horizon. An entry's `lead_time` keeps its expansion out of the years it cannot be finished by, spreads its cost over the construction and adds the interest of those years ([Construction time](capacity-expansion.md#51a-construction-time)); electrolyzers have one too. In a run without a master (`economic_dispatch` or `unit_commitment` mode) no fuel infrastructure is built. Bounds of `fuel_storage_inv_y{y}_{fuel}` and `fuel_transport_inv_y{y}_{fuel}`, constraints `fuel_storage_inv_total_{fuel}_{n}` and `fuel_transport_inv_total_{fuel}_{r}`.
 
 ### Hourly Fuel Use
 
@@ -533,6 +533,7 @@ systems:
               investment_cost: 100.0          # $/tonne of capacity
               expansion_limit: 2.0            # x base capacity
               lifetime: 30
+              lead_time: 2                    # years of construction (default 0)
       transport_pipelines:
         trucks:
           fuel_params:

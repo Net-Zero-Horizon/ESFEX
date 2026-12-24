@@ -57,7 +57,7 @@ The Master Problem is a **linear program (LP)**. All investment variables are co
 | `perfect_foresight` (default) | One model covering every year of the horizon | Investment timing sees all future demand, costs and targets |
 | `myopic` | One single-year model per year, solved in sequence; capacity built in earlier years is added to the system as existing capacity. Each year's model reads that year's block of multi-year availability and inflow profiles | Each decision only sees the current year |
 
-`myopic` planning does not model the construction time of a technology (`lead_time`): the run stops with an error if one has it.
+`myopic` planning does not model construction times (`lead_time`): the run stops with an error if anything it can build has one.
 
 In `myopic` mode, each year's model starts from the base-year fleet aged by the number of years elapsed. The capacity built in earlier years is added as existing units: one unit per technology and build year, at the nodes where it was built, with the technology's operating parameters. When the master works on buses (a one-node system with several buses, or development zones), each bus with new capacity gets its own unit on that bus, so the next year's model sees the capacity where it was built. Each unit ages from its build year with the technology's degradation rate (a battery technology's too) and retires at the end of the technology's `lifetime`, as perfect foresight counts its investments. The `invest_max_power` / `invest_max_capacity` of each technology limits the capacity built and in service, as in perfect foresight, so every year's model can only build what the earlier years' builds still in service leave; a build that retires frees its room. Transmission built in earlier years is existing capacity on its corridor's lines, and the year's model may add only what is left of the corridor's `transference_invest_max` (earlier versions gave the builds to the network only for the dispatch, so every later year's model started from the original lines and could build, and pay for, the same corridor again). The operational dispatch of each year receives the capacity of that year's model: the existing units plus, per technology, what was built that year and what is left of earlier builds. Every build is carried as the master made it, however small, and a battery's power and energy always together, so the dispatch and the later years see the capacity the master paid for. Only solver noise is dropped: every master reports a capacity of at most 10⁻³ MW or MWh (1 kW) as 0, and room of at most that much left under an investment limit counts as none. An interior-point solve without crossover leaves such values (10⁻⁶ MW at a bus, a limit left at 3·10⁻⁷ MW); carried as existing units they gave the next year's model rows like `gen ≤ 2·10⁻⁹` that made it numerically fragile.
 
@@ -221,7 +221,7 @@ systems:
         lifetime: 15
 ```
 
-A build enters service `lead_time` years after it is decided, and its cost is spent over those years ([Construction time](configuration.md#technologies-investment-candidates)). See the [Configuration Reference](../reference/config-reference.md) for every technology field.
+A build enters service `lead_time` years after it is decided, and its cost is spent over those years; every investment of the table above can have a construction time ([Construction time](configuration.md#technologies-investment-candidates)). See the [Configuration Reference](../reference/config-reference.md) for every technology field.
 
 
 ### Cumulative Capacity

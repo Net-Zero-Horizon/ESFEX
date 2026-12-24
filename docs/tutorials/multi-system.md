@@ -358,7 +358,7 @@ They are not separate optimizations: costs are minimized jointly, and the settin
 | `distance_km` | 80 km | Line length; the reactance is derived from it when `reactance_pu` is not given |
 | `resistance_pu` | 0.03 | Series resistance, used for the line losses in the DC power flow |
 
-Each link becomes an ordinary transmission line between the two nodes, in the master problem and in the dispatch. Its expansion has the cost and the limit given here, whatever the `transference_invest_cost` and `transference_invest_max` of its two nodes. Add `current_type: [DC]` for an HVDC cable: its flow is then controlled, not set by the impedances of the network.
+Each link becomes an ordinary transmission line between the two nodes, in the master problem and in the dispatch. Its expansion has the cost and the limit given here, whatever the `transference_invest_cost` and `transference_invest_max` of its two nodes; a `lead_time` gives the years it takes to build. Add `current_type: [DC]` for an HVDC cable: its flow is then controlled, not set by the impedances of the network.
 
 A link can carry fuel instead of power. With `link_type: fuel_route` and a `fuel`, each connection becomes two one-way fuel transport routes between the two nodes (used when primary energy is modelled for that fuel), and no electrical line:
 

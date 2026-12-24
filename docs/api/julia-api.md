@@ -137,6 +137,7 @@ struct GeneratorConfig
     risk_coefficient::Vector{Float64}         # Geographic derating (0-1)
     # ... reservoir_min_release, cascade, head dependence
     num_units::Vector{Int}                    # Identical units per bus (clustered UC); units_of(gen, b)
+    reservoir_lead_time::Int                  # Years of construction of a reservoir expansion
 end
 ```
 
@@ -212,6 +213,9 @@ struct NetworkConfig
     acdc_converters::Vector{ACDCConverterData}
     freq_converters::Vector{FrequencyConverterData}
     default_r_to_x_ratio::Float64
+    corridor_invest::Dict{Tuple{Int,Int},Tuple{Float64,Float64}}  # Cost and limit of the inter-system links
+    transference_lead_time::Vector{Int}         # Construction time per bus (years), empty = 0
+    corridor_lead_time::Dict{Tuple{Int,Int},Int}  # Construction time of the inter-system links
 end
 ```
 
@@ -323,7 +327,7 @@ struct BatteryTechnologyConfig
 end
 ```
 
-`lead_time` is the last field of both, and the constructors without it give 0. `result.tech_investment[y][t]` and the battery technologies' are what enters service in year `y`; `result.total_investment_by_year[y]` is the overnight money spent in year `y`, which for a technology with a construction time falls in the years before.
+`lead_time` is the last field of both, and the constructors without it give 0; `ACDCConverterData`, `FrequencyConverterData` and `ElectrolyzerConfig` have it too, and `FuelInfrastructureConfig` has `lead_time_transport` and `lead_time_storage`. The investments of the result (`result.tech_investment[y][t]`, `result.transfer_investment[y]`, …) are what enters service in year `y`; `result.total_investment_by_year[y]` is the overnight money spent in year `y`, which for a build with a construction time falls in the years before.
 
 ### MGAResult
 
@@ -443,6 +447,8 @@ Internal helpers shared by the monolithic master and Benders (not exported):
 | `co2_per_mwh(fuel_co2, unit, b)` | t CO2 per MWh of electricity: the fuel's factor (per MWh of fuel) over the unit's rated efficiency at `b` (the factor itself if the efficiency is ≤ 0). |
 | `corridor_investment(inv, from, to)` | Investment variable of the corridor between two buses, in either key order; `nothing` if the corridor cannot be expanded. |
 | `corridor_invest_room(input, corridors, i, j)` | MW the corridor between buses `i` and `j` may gain over the horizon: the smallest room (`transfer_invest_room`) of its ends that take part, 0 when none does. The corridor has an investment variable, keyed low→high, only when this is positive |
+| `corridor_lead_time(network, i, j)` | Years it takes to build on the corridor between buses `i` and `j`: the longer of its two ends' `transference_lead_time`, or its own for an inter-system link |
+| `construction_times(input)` | Name and construction time of everything the master can build that has one |
 | `corridor_cost_terms(inv, costs)` | `(variable, cost per MW)` of each corridor; the cost is the higher of the two ends' `costs`. |
 
 ### Stochastic Extensions

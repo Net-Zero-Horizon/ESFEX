@@ -72,6 +72,7 @@ The link form mirrors the transmission line form. A read-only header shows the t
 | | Current Type | -- | DC: an HVDC link with its converters, whose flow is controlled. AC: a line whose flow follows the network. A DC bus at either end makes the link DC |
 | **Economic** | Investment cost | $/MW | Cost per MW of new transfer capacity |
 | | Max investment | MW | Maximum new capacity the optimizer may build. 0 means no expansion. |
+| | Construction time | years | Years before what the optimizer builds enters service. Its cost is spread over those years. |
 | | Operational cost | $/MW·km | Transmission links: flow cost; each MWh the link carries, in either direction, costs length × this value in the master problem and in the dispatch. Fuel routes: transport cost in $ per fuel unit per km. |
 | | Loss factor | fraction | Must be between 0 and 1. Transmission links: stored in the configuration, not used by the current solver. Fuel routes: fuel lost per 100 km. |
 | **Appearance** | Color, width, opacity | -- | Map style |
@@ -91,7 +92,7 @@ Each fuel route link becomes two one-way fuel transport routes (`link<k>_<A>_<B>
 | Length (`distance_km`) | `distance_km` |
 | Operational cost (`cost_per_mw_km`) | `transport_cost` ($/unit/km) |
 | Loss factor | `losses_fraction` (per 100 km) |
-| Investment cost, Max investment | not used: new route capacity follows the fuel's `fuel_infrastructure` (a warning is logged if they are set) |
+| Investment cost, Max investment, Construction time | not used: new route capacity follows the fuel's `fuel_infrastructure` (a warning is logged if they are set) |
 
 The routes only carry fuel when primary energy is modelled for that fuel (see [Primary Energy](../formulation/primary-energy.md#transport)).
 

@@ -394,16 +394,34 @@ Required: `type`, `fuel`, `invest_cost`, `invest_max_power`, `eff_at_rated`, `de
 
 The master decides a technology once per node with room for it (`invest_max_power` above 0; 0 means no build there, and a negative value is rejected). At a node with several buses the build and its output are shared among the buses in proportion to the demand each carries (`demand_fraction`; equal parts when none carries demand), so the place of a build inside its node is not a decision of the model. The same holds for `battery_technologies`.
 
-**Construction time.** `lead_time` is the whole number of years a technology takes to build (0 by default: in service in the year it is decided). `battery_technologies` have it too:
+**Construction time.** `lead_time` is the whole number of years a technology takes to build (0 by default: in service in the year it is decided). Everything else the master builds has one too:
 
 ```yaml
     technologies:
-      nuclear_new:                       # other technology fields omitted
+      nuclear_new:                       # other fields omitted everywhere here
         lead_time: 7                     # years of construction
+    battery_technologies:
+      li_ion_new:
+        lead_time: 1
+    nodes:
+      transference_lead_time: [5, 3]     # lines, per node: the longer of a line's two ends
+    acdc_converters:                     # freq_converters and electrolyzers alike
+      - lead_time: 4
+    generators:
+      hydro:
+        reservoir_lead_time: 6           # the reservoir's expansion
+    fuel_infrastructure:
+      storage_facilities:                # transport_pipelines alike
+        tanks:
+          fuel_params:
+            Diesel:
+              lead_time: 2
 ```
 
-- **It enters service later.** In a run that starts in 2025, what this technology builds is in service from 2032 at the earliest. The log lists the first possible year of each technology that has a construction time, and warns of one that cannot be finished within the run.
-- **Its cost is spent in equal parts over the construction years**: 2025 to 2031 for a plant that enters in 2032. `max_annual_investment` counts each part in its year.
+An inter-system link has its own, `lead_time` in `systems_links`, one value per connection. The connection of a [development zone](development-zones.md) takes the time of the node it joins.
+
+- **It enters service later.** In a run that starts in 2025, a nuclear plant built this way is in service from 2032 at the earliest. The log lists the first possible year of each investment that has a construction time, and warns of one that cannot be finished within the run.
+- **Its cost is spent in equal parts over the construction years**: 2025 to 2031 for a plant that enters in 2032. `max_annual_investment` counts each part in its year (converters, electrolyzers and fuel infrastructure are not in that budget).
 - **It pays interest during construction** at the system's `discount_rate`, on top of `invest_cost`. If your cost source already includes interest during construction, take it out: `invest_cost` is the overnight cost.
 
 The builds in the results are listed in the year they enter service, and the investment cost in the years it is spent. `solver_method: benders` and `planning_mode: myopic` do not model construction times: the run stops with an error. A plant already under construction is an existing unit with an [`in_service_year`](#units-under-construction). The formulation is in [Construction Time](../formulation/capacity-expansion.md#51a-construction-time).

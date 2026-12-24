@@ -6714,6 +6714,54 @@ import Clarabel
             end
         end
 
+        @testset "fuel storage, transport and electrolyzers take their lead time" begin
+            # The case above with a year of construction for all three
+            base = fuel_invest_input()
+            function slow(; storage = 1, transport = 1, electrolyzer = 1)
+                mf = base.primary_energy
+                infra = Dict(f => ESFEX.with_fields(c; lead_time_storage = storage,
+                                                    lead_time_transport = transport)
+                             for (f, c) in mf.pe.infrastructure)
+                return ESFEX.with_fields(base; primary_energy = MasterFuelInput(
+                    ESFEX.with_fields(mf.pe; infrastructure = infra),
+                    [ESFEX.with_fields(e; lead_time = electrolyzer) for e in mf.electrolyzers]))
+            end
+            function solved(inp)
+                m, v, _ = create_master_problem(inp; use_representative_days = true)
+                ESFEX.set_silent(m)
+                optimize!(m)
+                @test string(termination_status(m)) == "OPTIMAL"
+                return m, v, extract_master_solution(m, v, inp)
+            end
+            builds(res, kind, key, y) = res.fuel_investment[kind][y][key][1]
+            _, _, r0 = solved(base)
+            inp = slow()
+            m1, v1, r1 = solved(inp)
+            n_of(prefix) = count(startswith(prefix), name.(all_variables(m1)))
+            for (kind, key, prefix) in (("storage", "Gas", "fuel_storage_inv_"),
+                                        ("transport", "Gas", "fuel_transport_inv_"),
+                                        ("electrolyzer", 1, "elz_inv_"))
+                @test n_of(prefix * "y1_") == 0 && n_of(prefix * "y2_") == 1
+                @test builds(r1, kind, key, 1) == 0.0
+                @test builds(r1, kind, key, 2) ≈ builds(r0, kind, key, 1) rtol = 1e-6
+                @test builds(r1, kind * "_capacity", key, 1) == 0.0
+                @test builds(r1, kind * "_capacity", key, 2) ≈ builds(r1, kind, key, 2)
+            end
+            # Paid in the first year, with a year's interest in the annuity
+            @test r1.total_investment_by_year[1] ≈ r0.total_investment_by_year[1] rtol = 1e-6
+            @test r1.total_investment_by_year[2] ≈ 0.0 atol = 1e-6
+            @test r1.annuity_cost_by_year ≈
+                  [0.0, 1.05 * r0.annuity_cost_by_year[2]] rtol = 1e-6
+            @test last.(ESFEX.construction_times(inp)) == [1, 1, 1]
+            report = ESFEX.log_solution_summary(r1, inp)
+            @test occursin("Storage of Gas", report) && occursin("Routes of Gas", report)
+            @test_throws ErrorException run_benders_decomposition(inp)
+            # Never within the horizon: no variable and no row of them
+            m2, _, r2 = solved(slow(storage = 2, transport = 2, electrolyzer = 2))
+            @test !any(n -> occursin("_inv_", n), name.(all_variables(m2)))
+            @test all(iszero, r2.total_investment_by_year)
+        end
+
         @testset "master's fuel block only where each fuel can be" begin
             # Two one-bus nodes, no line: a gas unit at node 1, a gas
             # candidate that may be built only at node 2, and diesel that
@@ -11086,6 +11134,173 @@ import Clarabel
 
             # --- Not in the Benders master ---
             @test_throws ErrorException run_benders_decomposition(mk([pv(2)]))
+        end
+
+        @testset "lead time of lines, converters and reservoirs" begin
+            r = 0.05
+            kappa(L) = ESFEX.construction_interest_factor(r, L)
+            names_of(m) = [name(x) for x in all_variables(m)]
+            buses = [BusData(1, 1, 220.0, 50.0, "AC", "slack", "mixed", 1.0),
+                     BusData(2, 2, 220.0, 50.0, "AC", "PQ", "mixed", 1.0)]
+            # A line of `mw` MW that may gain 30 at 1e-4 and 2e-4 $/MW: it
+            # costs the higher end and takes the longer one
+            function net2(mw, lead; own = Dict{Tuple{Int,Int},Tuple{Float64,Float64}}(),
+                          own_lead = Dict{Tuple{Int,Int},Int}(), conv = ACDCConverterData[])
+                line = TransmissionLineData("l1", 1, 2, mw, 0.1, 0.0, 0.0, 100.0, 220.0,
+                                            1, 50.0, "AC")
+                return NetworkConfig(2, 2, buses, [1, 2], [0 mw; mw 0], zeros(2, 2),
+                    100.0, 0.4, 220.0, 0.6, 1, [1.0e-4, 2.0e-4],
+                    isempty(conv) ? [30.0, 30.0] : [0.0, 0.0],
+                    [line], TransformerData[], conv, FrequencyConverterData[], 0.1,
+                    own, lead, own_lead)
+            end
+            gas = mkgen("Gas", "Non-renewable", "Gas", [100.0, 100.0], [1.0e-5, 1.0e-3],
+                        ones(H24, 2); nb = 2, H = H24)
+            mk(net; ny = 4, kw...) = MasterProblemInput(;
+                years = collect(2025:2024 + ny), network = net, generators = [gas],
+                batteries = BatteryConfig[],
+                base_demand = repeat(hcat(zeros(H24), fill(50.0, H24)), ny, 1),
+                hours_per_year = fill(24, ny), target_re_penetration = 0.0,
+                initial_re_penetration = 0.0, representative_days_per_year = 1,
+                min_day_separation = 1, transmission_loss_segments = 0, verbose = false, kw...)
+            built(res, ny) = [get(res.transfer_investment[y], (1, 2), 0.0) for y in 1:ny]
+            solved(inp; kw...) = begin
+                m, v = master1(inp; kw...)
+                @test string(termination_status(m)) == "OPTIMAL"
+                m, v, extract_master_solution(m, v, inp)
+            end
+
+            @test ESFEX.corridor_lead_time(net2(10.0, Int[]), 1, 2) == 0
+            @test ESFEX.corridor_lead_time(net2(10.0, [1, 2]), 1, 2) == 2
+            @test ESFEX.corridor_lead_time(net2(10.0, [2, 1]), 2, 1) == 2
+
+            # --- A line of 10 MW, and a candidate of 0 MW, that take 2 years ---
+            for mw in (10.0, 0.0)
+                m, v, res = solved(mk(net2(mw, [0, 2])))
+                @test built(res, 4) ≈ [0.0, 0.0, 30.0, 0.0] atol = 1e-6
+                @test filter(startswith("trans_inv_"), names_of(m)) ==
+                      ["trans_inv_y3_1_2", "trans_inv_y4_1_2"]
+                @test filter(startswith("cap_trans_"), names_of(m)) ==
+                      ["cap_trans_y3_1_2", "cap_trans_y4_1_2"]
+                # The line carries its MW until then, and counts as much for
+                # the adequacy: no import on a corridor with nothing on it
+                @test maximum(abs, mvals(m, "pf_1_1_2_y2_d1")) ≈ mw atol = 1e-6
+                @test maximum(abs, mvals(m, "pf_1_1_2_y3_d1")) ≈ mw + 30 atol = 1e-6
+                @test (variable_by_name(m, "cap_import_y1_1_2") === nothing) == (mw == 0.0)
+                @test variable_by_name(m, "cap_import_y3_1_2") !== nothing
+                @test isempty(unconstrained_variables(m))
+                # Paid in halves in the two years before, with their interest
+                cost = 30 * 2.0e-4
+                @test res.total_investment_by_year ≈ [cost / 2, cost / 2, 0, 0] atol = 1e-9
+                pay = cost * kappa(2) *
+                      ESFEX.capital_recovery_factor(r, ESFEX.DEFAULT_ASSET_LIFETIME)
+                @test res.annuity_cost_by_year ≈ [0, 0, pay, pay] atol = 1e-9
+                @test ESFEX.build_investment_cost_expression(v, mk(net2(mw, [0, 2]))) isa AffExpr
+                report = ESFEX.log_solution_summary(res, mk(net2(mw, [0, 2])))
+                @test count("Under construction: Lines 30.0 MW (in service in 2027)", report) == 2
+            end
+            # Two-year investment periods: the next period start
+            _, _, r2 = solved(mk(net2(10.0, [1, 0]); investment_resolution_hours = 2 * 8760))
+            @test built(r2, 4) ≈ [0.0, 0.0, 30.0, 0.0] atol = 1e-6
+            @test r2.total_investment_by_year ≈ [0.0, 6.0e-3, 0.0, 0.0] atol = 1e-9
+            # Longer than the horizon: no variable, the line stays as it is
+            mn, vn, rn = solved(mk(net2(10.0, [4, 0])))
+            @test isempty(filter(n -> occursin("trans", n), names_of(mn)))
+            @test ESFEX.transfer_capacity_built(vn, 1, 2, 4) === nothing
+            @test all(iszero, rn.total_investment_by_year)
+
+            # --- An inter-system link has a time of its own ---
+            link = net2(10.0, [3, 3]; own = Dict((1, 2) => (2.0e-4, 30.0)),
+                        own_lead = Dict((1, 2) => 1))
+            @test ESFEX.corridor_lead_time(link, 2, 1) == 1
+            @test ESFEX.corridor_lead_time(
+                net2(10.0, [3, 3]; own = Dict((1, 2) => (2.0e-4, 30.0))), 1, 2) == 0
+            _, _, rlink = solved(mk(link))
+            @test built(rlink, 4) ≈ [0.0, 30.0, 0.0, 0.0] atol = 1e-6
+
+            # --- The budget is the money spent each year: 4.5e-3 $ in each
+            # of the two years of works pay for 30 MW at 3e-4 $/MW, 3e-3 do
+            # for 20 ---
+            half = mk(net2(10.0, [2, 2]; own = Dict((1, 2) => (3.0e-4, 30.0)),
+                           own_lead = Dict((1, 2) => 2)); max_annual_investment = 3.0e-3)
+            mb, _, _ = solved(half)
+            @test [constraint_by_name(mb, "budget_y$(y)") !== nothing for y in 1:4] == trues(4)
+            @test normalized_coefficient(constraint_by_name(mb, "budget_y1"),
+                                         variable_by_name(mb, "trans_inv_y3_1_2")) ≈
+                  1.5e-4 / ESFEX.BUDGET_ROW_UNIT
+
+            # --- Near-optimal plans, custom constraints, Benders ---
+            slow = mk(net2(10.0, [0, 2]))
+            sp = ESFEX.run_spores(slow; objectives = [:min_total_build, :capacity_scores],
+                                  spores_number = 1, slack_fraction = 0.10)
+            @test isempty(sp.failures)
+            force(y, rhs) = [Dict("name" => "tie_min", "type" => "linear", "sense" => ">=",
+                "rhs" => rhs, "terms" => [Dict("variable" => "transfer_investment",
+                                               "index" => [y, 1, -1], "coefficient" => 1.0)])]
+            msg = try
+                create_master_problem(slow; custom_constraints = force(2, 10.0)); ""
+            catch err
+                sprint(showerror, err)
+            end
+            @test occursin("tie_min", msg) &&
+                  occursin("line between buses 1 and 2 (lead_time 2) from 2027 on", msg)
+            @test ESFEX.construction_times(slow) == [("corridor 1-2", 2)]
+            @test_throws ErrorException run_benders_decomposition(slow)
+
+            # --- A converter that takes a year ---
+            conv(lead) = ACDCConverterData("c1", "VSC", 1, 2, 220.0, 320.0, 30.0, 0.0,
+                1.0, 1.0, 0.0, -50.0, 50.0, 1.0, 0.05, 0.01, 1.0e-4, 0.0, 0.0, 50.0,
+                30, 0, 0.0, lead)
+            for lead in (0, 1, 3)
+                cinp = mk(net2(10.0, Int[]; conv = [conv(lead)]); ny = 3)
+                mc, _, rc = solved(cinp)
+                want = [y == lead + 1 ? 10.0 : 0.0 for y in 1:3]
+                @test [get(rc.converter_investment[y], ("acdc", 1), 0.0) for y in 1:3] ≈
+                      want atol = 1e-6
+                @test count(startswith("conv_inv_"), names_of(mc)) == 3 - lead
+                @test rc.total_investment_by_year ≈
+                      [y == max(lead, 1) && lead < 3 ? 1.0e-3 : 0.0 for y in 1:3] atol = 1e-9
+                @test (lead == 0 ? isempty : !isempty)(ESFEX.construction_times(cinp))
+                lead == 1 && @test occursin("Under construction: c1 10.0 MW (in service in 2026)",
+                                            ESFEX.log_solution_summary(rc, cinp))
+            end
+
+            # --- A reservoir expansion that takes a year (the case of
+            # "master reservoir builds raise the reservoir's level bounds") ---
+            hydro(lead) = ESFEX.with_fields(
+                mkgen("Hydro", "Renewable", "Water", [50.0], [0.0], ones(H24, 1);
+                      nb = 1, H = H24);
+                reservoir_capacity = [100.0], reservoir_initial_level = [0.5],
+                reservoir_min_level = [0.0], reservoir_max_level = [1.0],
+                reservoir_inflow = fill(25.0, H24, 1), reservoir_turbine_efficiency = [1.0],
+                reservoir_evaporation_rate = [0.0], reservoir_pump_capacity = [0.0],
+                reservoir_pump_efficiency = [1.0], reservoir_spillage_allowed = true,
+                reservoir_invest_cost = [1.0e-6], reservoir_invest_max = [1000.0],
+                reservoir_lead_time = lead)
+            @test hydro(0).reservoir_lead_time == 0
+            @test ESFEX.generators_for_day([hydro(2)], 1, H24)[1].reservoir_lead_time == 2
+            diesel = mkgen("Diesel", "Non-renewable", "Diesel", [100.0], [1.0e-3],
+                           ones(H24, 1); nb = 1, H = H24)
+            dem = reshape(vcat(zeros(12), fill(50.0, 12)), H24, 1)
+            for lead in (1, 3)
+                rinp = MasterProblemInput(
+                    years = [2025, 2026, 2027], network = net1, generators = [hydro(lead), diesel],
+                    batteries = BatteryConfig[], base_demand = repeat(dem, 3),
+                    target_re_penetration = 0.0, initial_re_penetration = 0.0,
+                    representative_days_per_year = 1, min_day_separation = 1,
+                    hours_per_year = [24, 24, 24], verbose = false)
+                mr, _, rr = solved(rinp)
+                want = lead == 1 ? [0.0, 200.0, 0.0] : zeros(3)
+                @test [get(rr.reservoir_investment[y], 1, [0.0])[1] for y in 1:3] ≈ want atol = 1e-6
+                # Water for 400 of the 600 MWh with 100 MWh of reservoir
+                @test sum(mvals(mr, "op_y1_d1_gen[1,")) ≈ 400.0 rtol = 1e-6
+                @test sum(mvals(mr, "op_y2_d1_gen[1,")) ≈ (lead == 1 ? 600.0 : 400.0) rtol = 1e-6
+                @test rr.total_investment_by_year ≈ [lead == 1 ? 2.0e-4 : 0.0, 0.0, 0.0] atol = 1e-12
+                @test isempty(unconstrained_variables(mr))
+                lead == 1 && @test occursin(
+                    "Under construction: Reservoir of Hydro 200.0 MWh (in service in 2026)",
+                    ESFEX.log_solution_summary(rr, rinp))
+            end
         end
 
         @testset "master economics: annuities, RE shortfall per MWh, budget" begin

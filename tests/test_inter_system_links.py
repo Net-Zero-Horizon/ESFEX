@@ -62,9 +62,9 @@ def test_a_link_has_its_own_cost_and_limit():
     # A0 = 0, B0 = 2: the nodes' own lines keep the nodes' values
     assert master.nodes.transference_invest_cost == [1e5] * 4
     assert master.nodes.transference_invest_max == [5000.0] * 4
-    assert master.nodes._corridor_invest == {(0, 2): (1.5e6, 80.0)}
+    assert master.nodes._corridor_invest == {(0, 2): (1.5e6, 80.0, 0)}
     # They survive the copies a run makes of its master
-    assert master.model_copy(deep=True).nodes._corridor_invest == {(0, 2): (1.5e6, 80.0)}
+    assert master.model_copy(deep=True).nodes._corridor_invest == {(0, 2): (1.5e6, 80.0, 0)}
 
 
 def test_a_link_of_0_mw_is_a_candidate_of_the_master():
@@ -81,7 +81,7 @@ def test_links_between_the_same_nodes_add_up(caplog):
                    max_investment_MW=[20.0], current_type=["DC"], resistance_pu=[0.01])]
     with caplog.at_level("WARNING"):
         master, op, _ = Orchestrator._merge_systems(_config(links))
-    assert master.nodes._corridor_invest == {(0, 2): (2e6, 100.0)}
+    assert master.nodes._corridor_invest == {(0, 2): (2e6, 100.0, 0)}
     assert "different investment costs" in caplog.text
     # The master holds the 400 MW of the dispatch, the DC ones apart
     lines = _lines(master)
@@ -94,7 +94,7 @@ def test_links_between_the_same_nodes_add_up(caplog):
                if (ln.from_node, ln.to_node) == (0, 2)) == 400.0
     # The cost of a link that cannot grow does not count
     assert _link_investment([_link(), _link(max_investment_MW=[0.0], investment_cost_per_MW=[9e6])],
-                            {"A": 0, "B": 2}) == {(0, 2): (1.5e6, 80.0)}
+                            {"A": 0, "B": 2}) == {(0, 2): (1.5e6, 80.0, 0)}
 
 
 def test_a_link_that_grows_at_no_cost_is_named(caplog):
@@ -165,8 +165,8 @@ def test_the_reduction_leaves_a_dc_line_alone():
 
 
 @pytest.mark.julia
-@pytest.mark.parametrize("foresight", ["perfect", "myopic"])
-def test_the_master_builds_a_link_of_0_mw_up_to_its_limit(tmp_path, foresight):
+@pytest.mark.parametrize("mode", ["perfect_foresight", "myopic"])
+def test_the_master_builds_a_link_of_0_mw_up_to_its_limit(tmp_path, mode):
     """A has the cheap plant, B 100 MW of load and a dear one. The link pays
     for itself in weeks: it is built to its own 80 MW, not to the 5000 MW of
     its nodes, and the dispatch carries them."""
@@ -183,7 +183,7 @@ def test_the_master_builds_a_link_of_0_mw_up_to_its_limit(tmp_path, foresight):
     cfg = _config(
         [_link(current_type=["DC"], investment_cost_per_MW=[1e5], resistance_pu=[0.0])], a, b,
         simulation_mode="development",
-        master_problem=MasterProblemConfig(foresight=foresight, num_representative_days=1),
+        master_problem=MasterProblemConfig(planning_mode=mode, representative_days=1),
         temporal=TemporalConfig(resolution_hours=24, rolling_horizon_hours=720, overlap_hours=0))
     orch = Orchestrator(cfg, output_dir=tmp_path / "out")
     results = orch.run(years=2, keep_arrays=True)

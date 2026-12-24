@@ -40,19 +40,23 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
   for a plant whose commissioning year is still to come. The Benders master
   does not model it and stops with an error. A project without the field
   runs as before.
-- **New technologies and batteries can take years to build
-  (`lead_time`).** What the master built was in service in the year it was
-  decided, and its whole cost fell in that year's budget. `lead_time`, on a
-  technology or a battery technology, is its construction time in whole
-  years: it enters service that many years after the decision, never before
-  the run's first year + `lead_time`; its cost is spent in equal parts over
-  the construction years, in the annual budget and in the yearly investment
-  of the reports; and the annuities include the interest of those years at
-  the discount rate. The log gives the first year each one can enter and
-  warns of one that cannot be finished within the run, and the plan report
-  lists what is under construction. It is a field of the technology form of
-  the Studio. The Benders master and the myopic planning do not model it and
-  stop with an error. With the default, 0, the master is the same as before.
+- **What the master builds can take years to build (`lead_time`).** It was in
+  service in the year it was decided, and its whole cost fell in that year's
+  budget. `lead_time` is the construction time in whole years of a
+  technology, a battery technology, an AC/DC or frequency converter, an
+  electrolyzer, an inter-system link and a fuel's storage and routes
+  (`fuel_infrastructure`); lines take the longer
+  `nodes.transference_lead_time` of their two ends, and a reservoir expansion
+  its generator's `reservoir_lead_time`. A build enters service that many
+  years after the decision, never before the run's first year + `lead_time`;
+  its cost is spent in equal parts over the construction years, in the annual
+  budget and in the yearly investment of the reports; and the annuities
+  include the interest of those years at the discount rate. The log gives the
+  first year each one can enter and warns of one that cannot be finished
+  within the run, and the plan report lists what is under construction. It is
+  a field of the Studio's forms, except for the fuel infrastructure. The
+  Benders master and the myopic planning do not model it and stop with an
+  error. With the default, 0, the master is the same as before.
 
 ### Changed
 
@@ -225,6 +229,11 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
 
 ### Fixed
 
+- **The Studio keeps the investment parameters of the fuel infrastructure.**
+  Saving a project wrote each fuel storage facility and route with the
+  fields of its form only: `investment_cost`, `expansion_limit`, `lifetime`,
+  `efficiency` and `max_hourly_dispatch_rate_fraction_of_capacity` of a
+  loaded file were lost, and the next run took their defaults.
 - **The PyPSA and OSeMOSYS importers bring units built later in with their
   year.** A PyPSA generator or storage unit whose `build_year` is after the
   first year was imported as new and in service from the start; an OSeMOSYS
