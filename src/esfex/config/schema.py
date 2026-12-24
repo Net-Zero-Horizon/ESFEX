@@ -252,6 +252,31 @@ class TransformerConfig(BaseModel):
     resistance_pu: Optional[float] = Field(default=None, description="Series resistance (p.u.), derived from losses if None")
     losses_fraction: float = Field(default=0.005, ge=0, le=1)
 
+
+class TransmissionInterfaceConfig(BaseModel):
+    """A group of lines and transformers whose flows together stay within a
+    limit in each direction, as an operator limits the exchange between two
+    areas. With one member it limits a line by direction.
+
+    Each member goes with its direction: 1 counts its flow from ``from_bus``
+    to ``to_bus`` towards the group's, -1 the opposite one. What the master
+    builds on a member raises both limits by as much.
+    """
+
+    name: str
+    lines: dict[str, Literal[1, -1]] = Field(
+        default_factory=dict, description="line_id -> direction")
+    transformers: dict[str, Literal[1, -1]] = Field(
+        default_factory=dict, description="Transformer name -> direction")
+    limit_mw: float = Field(ge=0, description="Limit in the group's direction (MW)")
+    reverse_limit_mw: Optional[float] = Field(
+        default=None, ge=0, description="Limit against it (MW); None = limit_mw")
+
+    @property
+    def reverse_mw(self) -> float:
+        return self.limit_mw if self.reverse_limit_mw is None else self.reverse_limit_mw
+
+
 class ACDCConverterConfig(BaseModel):
     """AC/DC converter (rectifier/inverter) connecting AC and DC buses."""
 
@@ -2486,6 +2511,10 @@ class SystemConfig(BaseModel):
     transformers: list[TransformerConfig] = Field(
         default_factory=list, description="Transformer definitions"
     )
+    transmission_interfaces: list[TransmissionInterfaceConfig] = Field(
+        default_factory=list,
+        description="Limits on the flow of groups of lines and transformers"
+    )
     acdc_converters: list[ACDCConverterConfig] = Field(
         default_factory=list, description="AC/DC converter definitions"
     )
@@ -2608,6 +2637,30 @@ class SystemConfig(BaseModel):
             self.name, sorted(rescaled),
             ", ".join(f"{rescaled[n]:g}" for n in sorted(rescaled)),
         )
+        return self
+
+    @model_validator(mode='after')
+    def _check_interfaces(self) -> 'SystemConfig':
+        """Each interface has its own name and names branches of the system,
+        each of them one."""
+        if not self.transmission_interfaces:
+            return self
+        ids = [("line", ln.line_id) for ln in self.transmission_lines_geo or []]
+        ids += [("transformer", t.name) for t in self.transformers]
+        names = [i.name for i in self.transmission_interfaces]
+        for interface in self.transmission_interfaces:
+            where = f"transmission interface {interface.name!r}"
+            if names.count(interface.name) > 1:
+                raise ValueError(f"{where}: two interfaces have this name")
+            members = [("line", k) for k in interface.lines]
+            members += [("transformer", k) for k in interface.transformers]
+            if not members:
+                raise ValueError(f"{where}: no lines and no transformers")
+            for member in members:
+                n = ids.count(member)
+                if n != 1:
+                    raise ValueError(f"{where}: {n or 'no'} {member[0]}{'s' * (n > 1)} "
+                                     f"named {member[1]!r} in system {self.name!r}")
         return self
 
     @model_validator(mode='after')

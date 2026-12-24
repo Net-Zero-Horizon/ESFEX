@@ -2372,6 +2372,26 @@ def _is_wire_line(ln) -> bool:
     return has_eq_endpoint and zero_capacity
 
 
+def interface_branches(state: GuiSystemState) -> dict[tuple[str, str], tuple[int, int, float]]:
+    """The lines and transformers a transmission interface can name:
+    ``("line", line_id)`` or ``("transformer", name)`` → its two nodes and its
+    capacity (MW). Not the lines that only draw a connection, nor an id that
+    two of them share."""
+    def node(bus_id, own):
+        bus = state.buses.get(bus_id)
+        return own if bus is None else bus.parent_node
+
+    found: dict[tuple[str, str], list] = {}
+    for ln in state.transmission_lines:
+        if not _is_wire_line(ln):
+            found.setdefault(("line", ln.line_id), []).append(
+                (node(ln.from_bus, ln.from_node), node(ln.to_bus, ln.to_node), ln.capacity_mw))
+    for t in state.transformers:
+        found.setdefault(("transformer", t.name), []).append(
+            (node(t.from_bus, t.from_node), node(t.to_bus, t.to_node), t.rated_power_mva))
+    return {key: one[0] for key, one in found.items() if len(one) == 1}
+
+
 def _logical_bus_adjacency(
     state: GuiSystemState,
 ) -> dict[str, set[str]]:

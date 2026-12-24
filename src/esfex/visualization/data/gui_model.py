@@ -425,6 +425,16 @@ class GuiCustomConstraint:
 
 
 @dataclass
+class GuiTransmissionInterface:
+    """A limit on the flow of a group of branches (see TransmissionInterfaceConfig)."""
+    name: str = ""
+    lines: dict[str, int] = field(default_factory=dict)         # line_id → 1 or -1
+    transformers: dict[str, int] = field(default_factory=dict)  # name → 1 or -1
+    limit_mw: float = 0.0
+    reverse_limit_mw: Optional[float] = None                    # None = limit_mw
+
+
+@dataclass
 class GuiOutageWindow:
     """A deterministic scheduled interruption of one element (see OutageWindow).
 
@@ -1107,6 +1117,7 @@ class GuiSystemState:
     freq_converters: list[GuiFrequencyConverter] = field(default_factory=list)
     development_zones: list[GuiDevelopmentZone] = field(default_factory=list)
     custom_constraints: list[GuiCustomConstraint] = field(default_factory=list)
+    transmission_interfaces: list[GuiTransmissionInterface] = field(default_factory=list)
     outage_schedule: list[GuiOutageWindow] = field(default_factory=list)
     # Where the system's investment zones come from: "auto" (the zones
     # master_problem.investment_zones forms), "none" (every node alone) or

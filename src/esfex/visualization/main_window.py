@@ -2043,6 +2043,12 @@ class MainWindow(QMainWindow):
             self._on_custom_constraints)
         edit_menu.addAction(self._act_custom_constraints)
 
+        self._act_transmission_interfaces = QAction(
+            tr("menu.transmission_interfaces"), self)
+        self._act_transmission_interfaces.triggered.connect(
+            self._on_transmission_interfaces)
+        edit_menu.addAction(self._act_transmission_interfaces)
+
         self._act_interruptions = QAction(tr("menu.interruptions"), self)
         self._act_interruptions.triggered.connect(self._on_interruptions)
         edit_menu.addAction(self._act_interruptions)
@@ -2757,6 +2763,18 @@ class MainWindow(QMainWindow):
         dlg = CustomConstraintsDialog(state.custom_constraints, self)
         if dlg.exec() == QDialog.DialogCode.Accepted:
             state.custom_constraints = dlg.result_constraints()
+            self.model.dataMutated.emit()
+
+    def _on_transmission_interfaces(self):
+        """Edit the limits on groups of lines of the current system."""
+        from PySide6.QtWidgets import QDialog
+        from esfex.visualization.panels.transmission_interfaces_dialog import (
+            TransmissionInterfacesDialog,
+        )
+        state = self.model.state
+        dlg = TransmissionInterfacesDialog(state, self)
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            state.transmission_interfaces = dlg.result_interfaces()
             self.model.dataMutated.emit()
 
     def _on_interruptions(self):

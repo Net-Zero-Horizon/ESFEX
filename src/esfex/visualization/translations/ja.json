@@ -46,6 +46,7 @@
     "undo": "元に戻す",
     "redo": "やり直し",
     "custom_constraints": "カスタム制約…",
+    "transmission_interfaces": "グループ制限…",
     "interruptions": "停止スケジュール…",
     "open_recent": "最近使ったファイルを開く",
     "recent_none": "(最近使ったファイルはありません)",
@@ -2039,6 +2040,25 @@
     "remove": "削除",
     "target_operational": "運用",
     "target_investment": "投資"
+  },
+  "transmission_interfaces": {
+    "title": "グループ制限",
+    "intro": "複数の送電線・変圧器の合計潮流に対する制限です。各要素は指定した向きで数えます。",
+    "edit_title": "グループを編集",
+    "name": "名前",
+    "branches": "送電線",
+    "limit": "制限",
+    "reverse": "逆方向",
+    "same": "同じ制限",
+    "branch": "送電線または変圧器",
+    "direction": "正とする向き",
+    "search": "送電線または変圧器を検索",
+    "add": "追加",
+    "edit": "編集",
+    "remove": "削除",
+    "bad_name": "他のグループと重複しない名前が必要です。",
+    "empty": "グループに送電線がありません。",
+    "opposite": "{a} と {b} の間の送電線が互いに逆向きに数えられています。"
   },
   "geo_domain": {
     "group": "インポートした領域をドメインとして使用",

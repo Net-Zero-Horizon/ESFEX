@@ -230,6 +230,8 @@ There is no DC angle-difference limit; `max_angle_diff_deg` applies to AC-OPF on
 |---------------|--------|-------------|
 | `line_cap_pos_l{ℓ}_t{t}` | DC-5a | `flow <= (capacity + investment) * outage_factor`: line/transformer capacity (positive direction) |
 | `line_cap_neg_l{ℓ}_t{t}` | DC-5b | `flow >= -(capacity + investment) * outage_factor`: line/transformer capacity (negative direction) |
+| `interface_max_i{k}_t{t}` | DC-3b | `sum(direction * flow) <= limit_mw + investment on its lines`: the k-th entry of `transmission_interfaces`, a limit on a group of lines and transformers; on a master day `…_y{y}_d{d}` |
+| `interface_min_i{k}_t{t}` | DC-3b | `sum(direction * flow) >= -(reverse_limit_mw + investment on its lines)` |
 | `line_flow_abs_l{l}_t{t}_pos`, `_neg` | OBJ-17 | Lines with a `cost_per_mw_km` (inter-system links): `line_flow_abs_l{l}_t{t} >= ±flow`, charged length × `cost_per_mw_km` per MWh; on a master day `line_flow_abs_l{l}_t{t}_y{y}_d{d}` and its rows `…_pos`, `…_neg` |
 
 ### Devices
@@ -369,6 +371,7 @@ After each master solve the rows are grouped into these families for the binding
 | `battery_energy` | Battery energy (hourly) | `bat_soc_max*`, `bat_soc_min*` | BAT-4b, BAT-4a | operation | $/MWh |
 | `storage_ramp` | Storage ramp limit | `bat_charge_bi*`, `bat_discharge_bi*`, `bt_charge_bt*`, `bt_discharge_bt*` | BAT-9 | operation | $/MW |
 | `line_capacity` | Line capacity (hourly) | `line_cap_pos*`, `line_cap_neg*` | DC-5a, DC-5b | operation | $/MW |
+| `transmission_interface` | Limit of a group of lines (hourly) | `interface_max*`, `interface_min*` | DC-3b | operation | $/MW |
 | `converter_capacity` | Converter capacity (hourly) | `acdc_cap*`, `freq_cap*` | DC-6a, DC-6b | operation | $/MW |
 | `electrolyzer_power` | Electrolyzer power (hourly) | `electrolyzer_max*`, `electrolyzer_ramp*` | ELZ-1, ELZ-2 | operation | $/MW |
 | `capacity_state` | Capacity state definitions | `def_*` | CUM-5 | structural | $/MW |

@@ -1571,6 +1571,12 @@ function setup_acopf!(model::Model, vars::PowerSystemVariables,
     # Add apparent power line limits
     add_acopf_line_limits!(model, net, av, vars, input, formulation)
 
+    # Limits on the active power of a group of branches
+    if !isempty(input.network.interfaces)
+        flow = acopf_branch_flows(net, av, formulation)
+        add_interface_constraints!(model, input.network, (ℓ, t) -> flow[ℓ][t], hours)
+    end
+
     if formulation isa Union{PolarNLPFormulation, RectNLPFormulation}
         model.ext[:acopf_start] = ACOPFStart(net, av, input.threads, input.time_limit)
         set_optimize_hook(model, optimize_from_dc!)
@@ -1639,6 +1645,30 @@ function extract_acopf_voltages(av::ACOPFVariables, n_bus::Int, hours::Int)
     end
 
     return vm_result, va_result
+end
+
+"""
+    acopf_branch_flows(net, av, formulation) -> Vector{Vector}
+
+Active flow (MW) of every branch of the model, one expression per step, in
+the order and the direction of `extract_acopf_flows`; 0 out of service.
+"""
+function acopf_branch_flows(net::ACOPFNetwork, av::ACOPFVariables, formulation)
+    hours = size(net.limit_pu, 2)
+    flow = [Vector{Any}(fill(0.0, hours)) for _ in net.ends]
+    for (l, br) in enumerate(net.branches)
+        ℓ = net.listed[l]
+        ℓ == 0 && continue                       # both ends at the same bus
+        for t in 1:hours
+            in_service(net, l, t) || continue
+            p_from, _, p_to, _ = _branch_flow_expressions(net, av, l, t, formulation)
+            flow[ℓ][t] = (br.from_bus < br.to_bus ? 0.5 : -0.5) * net.base_mva * (p_from - p_to)
+        end
+    end
+    for (k, d) in enumerate(net.dc_lines)
+        flow[d.listed] = (d.from_bus < d.to_bus ? 1.0 : -1.0) .* av.dc_flow[k, :]
+    end
+    return flow
 end
 
 """

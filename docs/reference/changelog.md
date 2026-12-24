@@ -28,6 +28,16 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
 
 ### Added
 
+- **Limits on the flow of a group of lines (`transmission_interfaces`).**
+  Every line had its own rating only, so the exchange between two areas was
+  the sum of the ratings of the lines that join them, which can be several
+  times what the operator allows. A group names its lines and transformers
+  with the direction in which each one counts, and has a limit in its
+  direction and one in the opposite direction; a group of one line limits
+  that line by direction. The limits hold in the master, in the dispatch and
+  in the AC-OPF modes, and what the master builds on the group's lines raises
+  them by as much. In the Studio they are in Edit → Group Limits…. The
+  Benders master stops with an error when a system has them.
 - **Existing units can enter service after the first year
   (`in_service_year`).** An existing generator or battery had only its age at
   the start, so a plant under construction was in service from the first year
@@ -261,6 +271,12 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
   Where both ends of a DC link fall in the same node, as on the two shores of
   a strait, the reduction to one bus per node and voltage level merged the
   buses of the two networks, which then were one synchronous network.
+- **A scheduled outage of a line or transformer affects the line of its own
+  system only.** In a project with several systems, a line of another system
+  with the same id was put out of service too.
+- **Deleting the last custom constraint or the last scheduled interruption in
+  the Studio is saved.** The project kept the old ones, which came back when
+  it was opened again.
 - **The Studio's Solar PV and wind resource analyses start again.** Both
   stopped with an error (`unexpected keyword argument 'polygon'`) when the
   analysis was run. They now score the points inside the drawn domain.

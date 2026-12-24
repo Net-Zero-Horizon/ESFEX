@@ -96,6 +96,7 @@ from esfex.config.schema import (
     TechnologyConfig,
     TemporalConfig,
     TransformerConfig,
+    TransmissionInterfaceConfig,
     TransmissionLineGeo,
     normalize_cost_curve,
 )
@@ -896,6 +897,7 @@ def convert_network_config(
     freq_converters: Optional[list] = None,
     buses: Optional[List[BusConfig]] = None,
     s_base_mva: float = 100.0,
+    interfaces: Optional[List[TransmissionInterfaceConfig]] = None,
 ) -> Any:
     """
     Convert Python NodeConfig to Julia NetworkConfig struct.
@@ -910,6 +912,8 @@ def convert_network_config(
         freq_converters: Frequency converter definitions (optional)
         buses: Bus definitions (optional, auto-creates one bus per node if omitted)
         s_base_mva: System power base (MVA): ``ac_power_flow.base_mva``
+        interfaces: Limits on the flow of groups of those lines and
+            transformers (optional)
 
     Returns:
         Julia NetworkConfig struct with bus support
@@ -1043,6 +1047,8 @@ def convert_network_config(
     # distribution side; the other side defaults to the first bus (backbone)
     trafo_to_bus = _transformer_wire_buses(transmission_lines_geo, bus_id_to_idx)
 
+    position: dict[str, int] = {}    # of each line in jl_lines (1-based)
+    n_lines = 0
     if transmission_lines_geo:
         for line in transmission_lines_geo:
             # Resolve from_bus from endpoint reference if not set
@@ -1074,6 +1080,8 @@ def convert_network_config(
             if jl_line is None:
                 continue  # unresolved endpoints
             jl.seval("push!")(jl_lines, jl_line)
+            n_lines += 1
+            position[line.line_id] = n_lines
 
     # Convert transformer data. Its two buses (_transformer_ends): a
     # self-loop transformer (from_bus == to_bus, typically from the
@@ -1116,6 +1124,18 @@ def convert_network_config(
         for (i, j), (cost, room, lead) in corridors.items():
             put(jl_corridors, jl_corridor_lead, i + 1, j + 1, float(cost), float(room), int(lead))
 
+    # Interfaces, their branches by position (an unresolved line is not there)
+    trafo_position = {t.name: i + 1 for i, t in enumerate(transformers or [])}
+    jl_interfaces = jl.seval("TransmissionInterface[]")
+    for interface in interfaces or []:
+        members = (
+            jl.convert(jl.seval("Vector{Tuple{Int, Int}}"),
+                       [(where[key], int(sign)) for key, sign in named.items() if key in where])
+            for named, where in ((interface.lines, position),
+                                 (interface.transformers, trafo_position)))
+        jl.seval("push!")(jl_interfaces, ESFEX.TransmissionInterface(
+            interface.name, *members, float(interface.limit_mw), interface.reverse_mw))
+
     # Use full constructor with bus data
     return ESFEX.NetworkConfig(
         num_nodes,
@@ -1139,6 +1159,7 @@ def convert_network_config(
         jl_corridors,
         py_to_julia_int_vector(trans_lead_time),
         jl_corridor_lead,
+        jl_interfaces,
     )
 
 

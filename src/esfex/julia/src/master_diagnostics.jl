@@ -151,6 +151,7 @@ const CONSTRAINT_FAMILIES = sort!([
     CF("bat_discharge_bi", "storage_ramp", "BAT-9", "Storage ramp limit", "\$/MW", "operation"),
     CF("bt_charge_bt", "storage_ramp", "BAT-9", "Storage ramp limit", "\$/MW", "operation"),
     CF("bt_discharge_bt", "storage_ramp", "BAT-9", "Storage ramp limit", "\$/MW", "operation"),
+    CF("interface_m", "transmission_interface", "DC-3b", "Limit of a group of lines (hourly)", "\$/MW", "operation"),
     CF("line_cap_pos", "line_capacity", "DC-5a", "Line capacity (hourly)", "\$/MW", "operation"),
     CF("line_cap_neg", "line_capacity", "DC-5b", "Line capacity (hourly)", "\$/MW", "operation"),
     CF("acdc_cap", "converter_capacity", "DC-6a", "Converter capacity (hourly)", "\$/MW",

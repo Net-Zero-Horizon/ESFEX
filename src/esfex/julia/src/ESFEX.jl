@@ -203,7 +203,7 @@ include("log_forwarding.jl")   # Julia logs → the Python logger
 # =============================================================================
 
 # Configuration types
-export NetworkConfig, GeneratorConfig, BatteryConfig, BusData
+export NetworkConfig, TransmissionInterface, GeneratorConfig, BatteryConfig, BusData
 export UnitProfile
 export write_debug_model
 export TechnologyConfig, BatteryTechnologyConfig
@@ -217,7 +217,7 @@ export PowerSystemInput, PowerSystemVariables, PowerSystemResult
 
 # TransmissionDC functions
 export TransmissionDC, build_incidence_matrix
-export add_dc_constraints!, add_line_capacity_constraints!
+export add_dc_constraints!, add_line_capacity_constraints!, add_interface_constraints!
 export add_converter_constraints!, add_converter_objective_terms
 
 # TransmissionAC functions (Newton-Raphson verification)

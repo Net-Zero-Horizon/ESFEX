@@ -9,6 +9,8 @@ Manages the complete simulation workflow including:
 - Results collection and HDF5 export
 """
 
+from collections import Counter
+from contextlib import contextmanager
 import gc
 import hashlib
 import logging
@@ -155,11 +157,17 @@ def _dc_link_resistances(lines, buses) -> dict[tuple[int, int], float]:
             for pair, rs in by_pair.items()}
 
 
-def _node_pair(line, buses) -> tuple[int, int]:
-    """The two nodes a line joins, in ascending order: those of its buses, or
-    its own when it names none."""
+def _branch_nodes(line, buses) -> tuple[int, int]:
+    """The nodes a line goes from and to: those of its buses, or its own when
+    it names none."""
     a = buses[line.from_bus].parent_node if line.from_bus is not None and line.from_bus < len(buses) else line.from_node
     b = buses[line.to_bus].parent_node if line.to_bus is not None and line.to_bus < len(buses) else line.to_node
+    return a, b
+
+
+def _node_pair(line, buses) -> tuple[int, int]:
+    """The two nodes a line joins, in ascending order."""
+    a, b = _branch_nodes(line, buses)
     return min(a, b), max(a, b)
 
 
@@ -1103,6 +1111,73 @@ def corridor_builds(investments: dict[str, float]) -> dict[tuple[int, int], floa
     return corridors
 
 
+@contextmanager
+def _growing_interfaces(system):
+    """Raise both limits of each transmission interface of *system* by the MW
+    its lines and transformers gain inside the block: what the master builds
+    on them (Julia ``add_interface_constraints!``)."""
+    interfaces = system.transmission_interfaces
+
+    def capacity():
+        lines = {ln.line_id: ln.capacity_mw or 0.0 for ln in system.transmission_lines_geo}
+        rated = {tr.name: tr.rated_power_mva for tr in system.transformers}
+        return [sum(lines[k] for k in i.lines) + sum(rated[k] for k in i.transformers)
+                for i in interfaces]
+
+    before = capacity() if interfaces else []
+    yield
+    for interface, old, new in zip(interfaces, before, capacity() if interfaces else []):
+        interface.limit_mw += new - old
+        if interface.reverse_limit_mw is not None:
+            interface.reverse_limit_mw += new - old
+
+
+def node_link_interfaces(interfaces, lines, transformers, buses, links) -> list:
+    """The interfaces of a bus-level network on *links*, the master's network
+    of one line per pair of nodes and current type.
+
+    A link carries the flow of every branch of its pair. The capacity of
+    those the interface does not name, and of those it names inside a node,
+    is room beyond its limits, so the master allows whatever the dispatch
+    can do.
+    """
+    def pair(br):
+        return (*_node_pair(br, buses), getattr(br, "current_type", "AC"))
+
+    def capacity(br):
+        return float(getattr(br, "rated_power_mva", None) or getattr(br, "capacity_mw", None) or 0)
+
+    link_of = {(ln.from_node, ln.to_node, ln.current_type): ln.line_id for ln in links}
+    of_pair: dict[tuple, float] = {}
+    for br in [*lines, *transformers]:
+        of_pair[pair(br)] = of_pair.get(pair(br), 0.0) + capacity(br)
+    by_id = ({ln.line_id: ln for ln in lines}, {tr.name: tr for tr in transformers})
+    out = []
+    for interface in interfaces:
+        inside = 0.0                             # named, but on no link
+        named_mw: dict[tuple, float] = {}
+        signs: dict[tuple, int] = {}
+        for named, branches in zip((interface.lines, interface.transformers), by_id):
+            for name, sign in named.items():
+                br = branches[name]
+                a, b = _branch_nodes(br, buses)
+                if pair(br) not in link_of:
+                    inside += capacity(br)
+                    continue
+                named_mw[pair(br)] = named_mw.get(pair(br), 0.0) + capacity(br)
+                sign = sign if a < b else -sign
+                if signs.setdefault(pair(br), sign) != sign:
+                    raise ValueError(
+                        f"transmission interface {interface.name!r}: its branches between "
+                        f"nodes {a} and {b} count in opposite directions")
+        if signs:
+            room = inside + sum(of_pair[key] - mw for key, mw in named_mw.items())
+            out.append(interface.model_copy(update=dict(
+                lines={link_of[key]: sign for key, sign in signs.items()}, transformers={},
+                limit_mw=interface.limit_mw + room, reverse_limit_mw=interface.reverse_mw + room)))
+    return out
+
+
 def _add_build(branches: list, attr: str, mw: float) -> None:
     """Add *mw* to *attr* (``capacity_mw`` of lines, ``rated_power_mva`` of
     transformers) of *branches*, in proportion to its value, equally when
@@ -1163,16 +1238,17 @@ def add_corridor_builds(system, corridors: dict[tuple[int, int], float]) -> None
         if fb is not None and tb is not None and fb != tb:
             lines[(min(fb, tb), max(fb, tb))].append(ln)
     transformers = transformers_by_pair(system)
-    for (i, j), mw in corridors.items():
-        ni, nj = node(i), node(j)
-        if conn is not None and 0 <= ni < n and 0 <= nj < n and ni != nj:
-            conn[ni, nj] += mw
-            conn[nj, ni] += mw
-        pair = (min(i, j), max(i, j))
-        if pair in lines:
-            _add_build(lines[pair], "capacity_mw", mw)
-        elif pair in transformers:
-            _add_build(transformers[pair], "rated_power_mva", mw)
+    with _growing_interfaces(system):
+        for (i, j), mw in corridors.items():
+            ni, nj = node(i), node(j)
+            if conn is not None and 0 <= ni < n and 0 <= nj < n and ni != nj:
+                conn[ni, nj] += mw
+                conn[nj, ni] += mw
+            pair = (min(i, j), max(i, j))
+            if pair in lines:
+                _add_build(lines[pair], "capacity_mw", mw)
+            elif pair in transformers:
+                _add_build(transformers[pair], "rated_power_mva", mw)
     if conn is not None:
         system.nodes.nodes_connections = conn.flatten().tolist()
 
@@ -1983,12 +2059,24 @@ class Orchestrator:
                 }))
             bus_cum += len(sys_buses)
 
+        # A line id or transformer name that several systems use gets its
+        # system's name in front: an outage or an interface of one system
+        # would name the others' too
+        owners = {kind: Counter(name for sys in systems for name in {
+                      getattr(br, key) for br in getattr(sys, items) or []})
+                  for kind, key, items in (("line", "line_id", "transmission_lines_geo"),
+                                           ("transformer", "name", "transformers"))}
+
+        def _uniq_branch(sname: str, kind: str, name):
+            return f"{sname}__{name}" if name is not None and owners[kind][name] > 1 else name
+
         merged_lines_geo: list[TransmissionLineGeo] = []
         for sname, sys, nc in zip(sys_names, systems, node_counts):
             node_off = offsets[sname]
             bus_off = bus_offsets[sname]
             for line in (sys.transmission_lines_geo or []):
                 merged_lines_geo.append(line.model_copy(update={
+                    'line_id': _uniq_branch(sname, "line", line.line_id),
                     'from_node': line.from_node + node_off,
                     'to_node': line.to_node + node_off,
                     'from_bus': (line.from_bus + bus_off) if line.from_bus is not None else None,
@@ -2112,11 +2200,20 @@ class Orchestrator:
             bus_off = bus_offsets[sname]
             for trafo in (sys.transformers or []):
                 merged_transformers.append(trafo.model_copy(update={
+                    'name': _uniq_branch(sname, "transformer", trafo.name),
                     'from_node': trafo.from_node + node_off,
                     'to_node': trafo.to_node + node_off,
                     'from_bus': (trafo.from_bus + bus_off) if trafo.from_bus is not None else None,
                     'to_bus': (trafo.to_bus + bus_off) if trafo.to_bus is not None else None,
                 }))
+
+        merged_interfaces = [
+            interface.model_copy(update=dict(
+                name=f"{sname}__{interface.name}" if multi_sys else interface.name,
+                lines={_uniq_branch(sname, "line", k): d for k, d in interface.lines.items()},
+                transformers={_uniq_branch(sname, "transformer", k): d
+                              for k, d in interface.transformers.items()}))
+            for sname, sys in zip(sys_names, systems) for interface in sys.transmission_interfaces]
 
         # --- 9c. Merge gui_layout for physical bus assignment ------------
         # The operational DC-OPF anchors each generator/battery to its real
@@ -2344,8 +2441,9 @@ class Orchestrator:
                 }))
 
         # Interruptions address generators, batteries and electrolyzers by
-        # key (renamed above), lines / transformers / converters / fuel routes
-        # by their own id (kept) and fuel tanks by fuel and node: a tank
+        # key (renamed above), lines and transformers by their own id (renamed
+        # above where two systems share it), converters and fuel routes by
+        # theirs (kept) and fuel tanks by fuel and node: a tank
         # window without a node covers only its own system's nodes.
         _outage_keyed = {"generator", "battery", "electrolyzer"}
         merged_outages: list = []
@@ -2356,6 +2454,9 @@ class Orchestrator:
                     ow = ow.model_copy(update={
                         "element_id": f"{sname}__{ow.element_id}",
                         "node": None if ow.node is None else ow.node + off})
+                elif ow.element_type in ("line", "transformer"):
+                    ow = ow.model_copy(update={
+                        "element_id": _uniq_branch(sname, ow.element_type, ow.element_id)})
                 elif ow.element_type == "fuel_storage":
                     nodes = range(nc) if ow.node is None else [ow.node]
                     merged_outages.extend(ow.model_copy(update={"node": n + off})
@@ -2529,6 +2630,9 @@ class Orchestrator:
             "acdc_converters": _node_ends(merged_acdc),
             "freq_converters": _node_ends(merged_freq)},
             transmission_lines_geo=master_lines,
+            transmission_interfaces=node_link_interfaces(
+                merged_interfaces, merged_lines_geo, merged_transformers, merged_buses,
+                master_lines),
         )
 
         # Operational config: full bus-level network for DC-OPF
@@ -2537,6 +2641,7 @@ class Orchestrator:
             buses=merged_buses,
             transmission_lines_geo=merged_lines_geo,
             transformers=merged_transformers,
+            transmission_interfaces=merged_interfaces,
         )
         # Physical bus assignment data (geographic snap source).  Set
         # post-construction to bypass the ``_gui_layout`` pydantic alias.
@@ -2749,6 +2854,11 @@ class Orchestrator:
 
         self._set_unit_ages(start_year, years_range)
         self._check_lead_times(years_range)
+        if (self.master_system.transmission_interfaces
+                and self.config.simulation_mode == "development"
+                and self.config.master_problem.solver_method == "benders"):
+            raise ValueError("transmission_interfaces: the Benders master does not model them; "
+                             "change master_problem.solver_method")
         logger.info(f"Starting simulation: {run_years[0]} to {run_years[-1] + 1}")
         self._log_model_clock()
         self._log_re_shortfall_price()
@@ -9396,11 +9506,17 @@ class Orchestrator:
                 convs[idx].rated_power_mva += float(value)
                 logger.debug(f"Converter {convs[idx].name}: +{value:.1f} MW built")
 
-    def _apply_transfer_investments(
+    def _apply_transfer_investments(self, investments: dict[str, float]) -> None:
+        """Apply transmission investment decisions to the network, and raise
+        the limits of the transmission interfaces they are on."""
+        with _growing_interfaces(self.primary_system):
+            self._build_transfer_investments(investments)
+
+    def _build_transfer_investments(
         self,
         investments: dict[str, float],
     ) -> None:
-        """Apply transmission investment decisions to the network.
+        """Add transmission investment decisions to the network.
 
         Updates BOTH:
         1. ``primary_system.nodes.nodes_connections`` (legacy adjacency

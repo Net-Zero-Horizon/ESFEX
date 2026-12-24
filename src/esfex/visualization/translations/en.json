@@ -46,6 +46,7 @@
     "undo": "Undo",
     "redo": "Redo",
     "custom_constraints": "Custom Constraints…",
+    "transmission_interfaces": "Group Limits…",
     "interruptions": "Interruptions…",
     "open_recent": "Open Recent",
     "recent_none": "(no recent files)",
@@ -2039,6 +2040,25 @@
     "remove": "Remove",
     "target_operational": "operational",
     "target_investment": "investment"
+  },
+  "transmission_interfaces": {
+    "title": "Group Limits",
+    "intro": "Limits on the total flow of several lines and transformers, each one counted in the direction given.",
+    "edit_title": "Edit Group",
+    "name": "Name",
+    "branches": "Lines",
+    "limit": "Limit",
+    "reverse": "Opposite direction",
+    "same": "Same limit",
+    "branch": "Line or transformer",
+    "direction": "Counts as positive",
+    "search": "Search a line or transformer",
+    "add": "Add",
+    "edit": "Edit",
+    "remove": "Remove",
+    "bad_name": "The group needs a name that no other group has.",
+    "empty": "The group has no lines.",
+    "opposite": "The lines between {a} and {b} count in opposite directions."
   },
   "geo_domain": {
     "group": "Use imported area as domain",

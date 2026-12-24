@@ -266,6 +266,7 @@ There is no `demand_growth` or `initial_re_penetration` key; both are ignored if
 | `buses` | list[[BusConfig](#busconfig)] | `[]` | Electrical buses. Empty → one bus per node is created (`bus_<i>`, role `load`, `demand_fraction` 1.0) |
 | `transmission_lines_geo` | list[[TransmissionLineGeo](#transmissionlinegeo)] | `[]` | Per-line data. When present, the operational bus network is built from these lines only |
 | `transformers` | list[[TransformerConfig](#transformerconfig)] | `[]` | Transformers |
+| `transmission_interfaces` | list[[TransmissionInterfaceConfig](#transmissioninterfaceconfig)] | `[]` | Limits on the flow of groups of lines and transformers |
 | `acdc_converters` | list[[ACDCConverterConfig](#acdcconverterconfig)] | `[]` | AC/DC converters |
 | `freq_converters` | list[[FrequencyConverterConfig](#frequencyconverterconfig)] | `[]` | Frequency converters |
 
@@ -424,6 +425,22 @@ See [Nodes and buses](../user-guide/configuration.md#nodes-and-buses) in the gui
 | `to_endpoint_id` | str \| null | `null` | Studio endpoint id. A `bus` endpoint fills a missing `to_bus` |
 
 A line enters the operational model only if both bus indices are known: `from_bus`/`to_bus`, or a `bus` endpoint reference (`from_endpoint_type: bus` with `from_endpoint_id: <bus_id>`). Lines without them are skipped with a warning. A line from a bus to itself (`from_bus == to_bus`, unless its two endpoint references name different elements, such as a generator-to-bus link) is ignored by the model, and so is a transformer whose two ends are the same bus; the loader logs one warning per system naming them. Prefer explicit `from_bus`/`to_bus`: the bus-to-bus capacity matrix reads only those two fields, not the endpoint references. When `transmission_lines_geo` is not empty, the bus-to-bus capacity matrix is the sum of line capacities between bus pairs, and `nodes.nodes_connections` is not used for the operational network. The exception is a system without lines merged with others (inter-system links or several systems): its `nodes_connections` become lines between the first buses of the connected nodes.
+
+---
+
+## TransmissionInterfaceConfig
+
+A limit on the flow of a group of lines and transformers, in each direction ([DC-3b](../formulation/dc-power-flow.md#limits-on-a-group-of-lines)). A group of one line limits that line by direction.
+
+| Field | Type | Default | Description |
+|---|---|---|---|
+| `name` | str | required | Name, unique in the system |
+| `lines` | dict[str, `1` \| `-1`] | `{}` | `line_id` → direction: `1` counts the flow from the line's `from_bus` to its `to_bus`, `-1` the opposite one |
+| `transformers` | dict[str, `1` \| `-1`] | `{}` | Transformer `name` → direction, as for the lines |
+| `limit_mw` | float (≥ 0) | required | Limit in the group's direction (MW) |
+| `reverse_limit_mw` | float (≥ 0) \| null | `null` | Limit in the opposite direction (MW). Missing → `limit_mw` |
+
+Each member must be one line or transformer of the system: a missing one, or an id that two of them share, is an error. The members that join the same two nodes must count in the same direction.
 
 ---
 

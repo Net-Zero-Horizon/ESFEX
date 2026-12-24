@@ -470,6 +470,14 @@ Each entry defines where and how much new capacity of one technology the optimiz
 This is where per-node investment costs and limits are set, except transmission, which is set on the [node form](#node); the generator, battery and line forms have no investment fields.
 
 
+## Group Limits
+
+**Edit > Group Limits...** lists the limits on the total flow of a group of lines and transformers of the current system (`transmission_interfaces`, see [DC-3b](../formulation/dc-power-flow.md#limits-on-a-group-of-lines)). A group has a name, a limit in its direction, and one in the opposite direction or **Same limit**. Its lines and transformers are searched by id or by the names of their nodes; the direction in which each one counts is chosen from its two ends. A line deleted from the system leaves its groups when the project is saved, with a warning in the log, and a group without lines is not saved.
+
+
+---
+
+
 ## Custom Constraints and Interruptions
 
 - **Edit > Custom Constraints...** opens the custom constraints dialog. See [Custom Constraints](../user-guide/custom-constraints.md).

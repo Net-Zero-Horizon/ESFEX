@@ -137,12 +137,12 @@ Press `Escape` to cancel the current drawing operation and return to selection m
 | Menu | Items |
 |------|-------|
 | **File** | New Scenario, Import Configuration…, Add System from Config…, Import Geo Asset…, Import Project…, Save, Export As…, Export Project…, Open Recent, Load Results…, Preferences… |
-| **Edit** | Undo, Redo, Custom Constraints…, Interruptions… |
+| **Edit** | Undo, Redo, Custom Constraints…, Group Limits…, Interruptions… |
 | **Workflows** | Grid Builder…, Solar Rooftop Analysis…, OTEC Studio, Wind Resource Assessment…, Solar PV Assessment…, EV & V2G Assessment…, Financial Analysis… |
 | **Plugins** | Manage Plugins…, plus entries added by plugins |
 | **Help** | Documentation…, Keyboard Shortcuts…, About ESFEX… |
 
-**Custom Constraints…** and **Interruptions…** open the dialogs described in [Custom Constraints](../user-guide/custom-constraints.md) and [Scheduled Interruptions](../user-guide/scheduled-interruptions.md). The workflows are described in [Analysis Workflows](../workflows/index.md).
+**Custom Constraints…** and **Interruptions…** open the dialogs described in [Custom Constraints](../user-guide/custom-constraints.md) and [Scheduled Interruptions](../user-guide/scheduled-interruptions.md). **Group Limits…** opens the [limits on groups of lines](element-forms.md#group-limits). The workflows are described in [Analysis Workflows](../workflows/index.md).
 
 
 ---

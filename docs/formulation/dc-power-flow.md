@@ -113,6 +113,26 @@ In the master problem \(I^{tr}_l\) is the line's share of the cumulative investm
 
 Implemented in `add_line_capacity_constraints!()`.
 
+#### Limits on a group of lines
+
+An operator limits the exchange between two areas below the sum of the ratings of the lines that join them, for stability or for the loss of one of them. Each entry \(k\) of [`transmission_interfaces`](../reference/config-reference.md#transmissioninterfaceconfig) names a set \(\mathcal{L}_k\) of lines and transformers with the direction \(\sigma_{k,l} = \pm 1\) in which each one counts:
+
+\[
+-\left(R_k + \sum_{l \in \mathcal{L}_k} I^{tr}_l\right) \leq \sum_{l \in \mathcal{L}_k} \sigma_{k,l}\, f_{l,t} \leq L_k + \sum_{l \in \mathcal{L}_k} I^{tr}_l \quad \forall k, t
+\tag{DC-3b}
+\]
+
+with \(L_k\) = `limit_mw` and \(R_k\) = `reverse_limit_mw`. What the master builds on the group's lines raises both limits by as much, and the dispatch of the following years has the raised ones. The constraints are `interface_max_i{k}_t{t}` and `interface_min_i{k}_t{t}`.
+
+The master of a system with several buses per node has one link per pair of nodes. A group there holds the links its lines are part of. A line between the same two nodes that the group does not name adds its capacity to both limits, and so does a member inside one node, because the master cannot tell their flow apart.
+
+- Every `power_flow_mode` has these limits. The AC-OPF modes put them on the active power in the middle of each branch.
+- They bound the flow before any contingency: N-1 and SCOPF check the flow after an outage against the ratings of the lines, not against the group's limit.
+- The master's capacity adequacy counts what a node can import over its lines by their ratings, without the group limits.
+- `solver_method: benders` does not have them: the run stops with an error.
+
+Implemented in `add_interface_constraints!()`.
+
 ### DC-4: Voltage Angles
 
 The bus voltage angles are a result: they are computed from the flows of the solved model. Along every branch in service, from 0 at the reference bus of each island \(c\):

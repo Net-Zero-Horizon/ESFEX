@@ -1853,6 +1853,66 @@ function add_line_capacity_constraints!(model, transmission::TransmissionDC,
                         base_name = "line_cap_neg_l$(ℓ)_t$(t)$(sfx)")
         end
     end
+
+    # What the master builds on a branch raises the limits of its interfaces
+    built = AffExpr[]
+    if capacity_override !== nothing && !isempty(input.network.interfaces)
+        built = [get(capacity_override, ℓ, transmission.line_capacities[ℓ]) -
+                 transmission.line_capacities[ℓ] for ℓ in eachindex(transmission.lines)]
+    end
+    add_interface_constraints!(model, input.network, (ℓ, t) -> pf_by_line[ℓ][t], hours;
+                               built, suffix = sfx)
+end
+
+"""
+    interface_branches(network, interface) -> Vector{Tuple{Int, Float64}}
+
+`(ℓ, sign)` of the interface's branches: `ℓ` their position in the network
+the models build (`TransmissionDC`: lines, then transformers, without those
+that join a bus to itself) and `sign` what turns their flow, counted from the
+lower bus to the higher, into the interface's direction.
+"""
+function interface_branches(network::NetworkConfig, interface::TransmissionInterface)
+    out = Tuple{Int, Float64}[]
+    ℓ = 0
+    for (branches, members) in ((network_lines(network), interface.lines),
+                                (network.transformers, interface.transformers))
+        direction = Dict(members)
+        for (k, branch) in enumerate(branches)
+            branch.from_node == branch.to_node && continue
+            ℓ += 1
+            haskey(direction, k) || continue
+            push!(out, (ℓ, direction[k] * (branch.from_node < branch.to_node ? 1.0 : -1.0)))
+        end
+    end
+    return out
+end
+
+"""
+    add_interface_constraints!(model, network, flow, steps; built, suffix)
+
+Keep the flow of each interface of the network (`TransmissionInterface`), the
+sum of its branches' flows in its direction, between `-reverse_limit` and
+`limit` in every step. `flow(ℓ, t)` is the flow (MW) of branch `ℓ` from its
+lower bus to its higher one, and `built[ℓ]` the MW the master builds on it:
+both limits grow with those of the interface's branches.
+"""
+function add_interface_constraints!(model, network::NetworkConfig, flow, steps::Int;
+                                    built::Vector{AffExpr} = AffExpr[], suffix::String = "")
+    for (k, interface) in enumerate(network.interfaces)
+        branches = interface_branches(network, interface)
+        isempty(branches) && continue
+        room = AffExpr(0.0)
+        isempty(built) || foreach(((ℓ, _),) -> add_to_expression!(room, built[ℓ]), branches)
+        for t in 1:steps
+            total = sum(sign * flow(ℓ, t) for (ℓ, sign) in branches)
+            total isa Number && continue        # all out of service
+            @constraint(model, total <= interface.limit + room,
+                        base_name = "interface_max_i$(k)_t$(t)$(suffix)")
+            @constraint(model, total >= -interface.reverse_limit - room,
+                        base_name = "interface_min_i$(k)_t$(t)$(suffix)")
+        end
+    end
 end
 
 """
