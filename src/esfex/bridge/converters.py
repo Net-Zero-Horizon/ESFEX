@@ -1811,6 +1811,7 @@ def convert_technology_config(
             prop(getattr(tech, 'risk_coefficient', [1.0]))
             if bus_to_node else getattr(tech, 'risk_coefficient', [1.0])
         ),
+        int(tech.lead_time),
     )
 
 
@@ -1913,6 +1914,7 @@ def convert_battery_technology_config(
         bool(bat_tech.reservable),
         py_to_julia_profile(_storage_availability_matrix(availability, num_nodes, bus_to_node)),
         bool(bat_tech.inter_period_linking),
+        int(bat_tech.lead_time),
     )
 
 

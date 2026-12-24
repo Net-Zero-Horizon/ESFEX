@@ -705,6 +705,8 @@
     "none_fuel": "(Ninguno)",
     "category": "Categoría:",
     "lifetime": "Vida Útil:",
+    "lead_time": "Plazo de Construcción:",
+    "lead_time_tooltip": "Años de obra antes de que entre en servicio lo que construye el maestro. Su coste se reparte entre esos años y paga intereses a la tasa de descuento. 0: en servicio el año en que se decide.",
     "degradation_rate": "Tasa de Degradación:",
     "eff_at_rated": "Eficiencia a Nominal:",
     "eff_at_min": "Eficiencia a Mínimo:",

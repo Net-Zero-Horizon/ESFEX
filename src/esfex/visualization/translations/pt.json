@@ -705,6 +705,8 @@
     "none_fuel": "(Nenhum)",
     "category": "Categoria:",
     "lifetime": "Vida útil:",
+    "lead_time": "Prazo de construção:",
+    "lead_time_tooltip": "Anos de construção antes de entrar em serviço o que o mestre constrói. O custo é repartido por esses anos e paga juros à taxa de desconto. 0: em serviço no ano em que é decidido.",
     "degradation_rate": "Taxa de degradação:",
     "eff_at_rated": "Eficiência à potência nominal:",
     "eff_at_min": "Eficiência no mínimo:",

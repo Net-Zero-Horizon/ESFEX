@@ -705,6 +705,8 @@
     "none_fuel": "(None)",
     "category": "Category:",
     "lifetime": "Lifetime:",
+    "lead_time": "Construction Time:",
+    "lead_time_tooltip": "Years of construction before what the master builds enters service. Its cost is spread over those years and pays interest at the discount rate. 0: in service in the year it is decided.",
     "degradation_rate": "Degradation Rate:",
     "eff_at_rated": "Efficiency at Rated:",
     "eff_at_min": "Efficiency at Min:",

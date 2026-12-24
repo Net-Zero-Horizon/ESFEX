@@ -291,6 +291,7 @@ class TechnologyConfig(BaseModel):
     eff_at_rated: list[float]
     degradation_rate: list[float]
     lifetime: int                          # years (scalar)
+    lead_time: int = 0                     # years of construction before it enters service
     availability_file: Optional[str] = None   # alias "Availability"
     fuel_cost: list[float] = [0.0]
     fuel_cost_curve: Optional[list[CostCurveConfig]] = None
@@ -318,6 +319,7 @@ class BatteryTechnologyConfig(BaseModel):
     efficiency_discharge: list[float]
     degradation_rate: list[float]
     lifetime: int
+    lead_time: int = 0                     # years of construction before it enters service
     soc_initial: list[float] = [0.5]
     max_DoD: list[float] = [0.9]
     throughput_degradation_cost: list[float] = [1.0]   # $/MWh discharged

@@ -589,28 +589,85 @@ def _year_builds(h5_path: Path | str, scenario_key: str) -> dict[str, dict[int, 
     master investments, see the runner's export); empty without builds."""
     import h5py
 
-    out: dict[str, dict[int, dict[int, float]]] = {k: {} for k, _, _ in _BUILD_ATTRS}
     with h5py.File(h5_path, "r") as f:
-        attrs = f[f"detailed_results/{scenario_key}"].attrs
-        for attr_key, val in attrs.items():
-            for kind, prefix, _ in _BUILD_ATTRS:
-                if not attr_key.startswith(prefix):
-                    continue
-                parts = attr_key[len(prefix):].split("_")
-                try:
-                    t_idx, n_idx = int(parts[0]), int(parts[1])
-                    mw = float(val)
-                except (IndexError, ValueError, TypeError):
-                    break
-                if mw > 0:
-                    per_node = out[kind].setdefault(t_idx, {})
-                    per_node[n_idx] = per_node.get(n_idx, 0.0) + mw
+        return _attr_builds(f[f"detailed_results/{scenario_key}"].attrs)
+
+
+def _attr_builds(attrs) -> dict[str, dict[int, dict[int, float]]]:
+    """:func:`_year_builds` from the attrs of the year's results group."""
+    out: dict[str, dict[int, dict[int, float]]] = {k: {} for k, _, _ in _BUILD_ATTRS}
+    for attr_key, val in attrs.items():
+        for kind, prefix, _ in _BUILD_ATTRS:
+            if not attr_key.startswith(prefix):
+                continue
+            parts = attr_key[len(prefix):].split("_")
+            try:
+                t_idx, n_idx = int(parts[0]), int(parts[1])
+                mw = float(val)
+            except (IndexError, ValueError, TypeError):
                 break
+            if mw > 0:
+                per_node = out[kind].setdefault(t_idx, {})
+                per_node[n_idx] = per_node.get(n_idx, 0.0) + mw
+            break
     return out
 
 
+def outlay_years(entry: int, lead: int) -> range:
+    """The years a build that enters service in *entry* is paid in, in equal
+    parts: the *lead* years of its construction before it, or *entry* itself
+    without one (Julia's ``outlay_years``, what the annual budget counts)."""
+    return range(entry - lead, entry) if lead > 0 else range(entry, entry + 1)
+
+
+def _outlay(builds_of, year: int, tech_configs: list, bat_tech_configs: list
+            ) -> list[tuple[str, int, float]]:
+    """``(technology name, node, $)`` spent in *year* on what the master
+    builds: MW (MWh) × the technology's cost per MW (MWh) at the node, in the
+    technology's :func:`outlay_years`. ``builds_of(year)`` gives the builds
+    that enter service in a year (:func:`_year_builds`), or None."""
+    def lead_of(cfg) -> int:
+        return int(cfg.get("lead_time", 0))
+
+    out: list[tuple[str, int, float]] = []
+    longest = max(map(lead_of, [*tech_configs, *bat_tech_configs]), default=0)
+    for entry in range(year, year + longest + 1):
+        builds = builds_of(entry) or {}
+        for kind, configs, cost_key in (("tech", tech_configs, "invest_cost"),
+                                        ("bat_power", bat_tech_configs, "invest_cost_power"),
+                                        ("bat_energy", bat_tech_configs, "invest_cost_energy")):
+            for t_idx, per_node in builds.get(kind, {}).items():
+                if not 0 <= t_idx < len(configs):
+                    continue
+                cfg = configs[t_idx]
+                years = outlay_years(entry, lead_of(cfg))
+                if year not in years:
+                    continue
+                cost = _as_array(cfg.get(cost_key, 0.0), max(per_node) + 1)
+                name = cfg.get("name", "")
+                name = name.decode() if isinstance(name, bytes) else str(name)
+                out.extend((name, n, mw * float(cost[n]) / len(years))
+                           for n, mw in per_node.items() if n >= 0)
+    return out
+
+
+def year_outlay(h5f, scenario_key: str, tech_configs: list, bat_tech_configs: list
+                ) -> list[tuple[str, int, float]]:
+    """:func:`_outlay` of an open results file for the year of *scenario_key*
+    (``year_<year>_...``), from the build records of the root scenarios."""
+    _, year, rest = scenario_key.split("_", 2)
+    root = h5f["detailed_results"]
+
+    def builds_of(entry: int):
+        key = f"year_{entry}_{rest}"
+        return _attr_builds(root[key].attrs) if key in root else None
+
+    return _outlay(builds_of, int(year), tech_configs, bat_tech_configs)
+
+
 def _build_capex(builds: dict, info: dict) -> dict[str, float]:
-    """Capex of one year's builds (:func:`_year_builds`) per built unit
+    """Capex of the builds that enter service in one year
+    (:func:`_year_builds`), whatever the years it is paid in, per built unit
     (``"Investment <technology>"``): MW (MWh) built at each node × the
     technology's ``invest_cost`` (``invest_cost_power`` /
     ``invest_cost_energy``) at that node."""
@@ -1216,9 +1273,10 @@ def compute_system_financials(
                 annual_capex[y_idx] += inv_cost
                 total_capex += inv_cost
 
-        # The master's builds of the year × their technologies' invest_cost
+        # What the master's builds cost in the year (_outlay)
         if year_builds is not None:
-            build_cost = sum(_build_capex(year_builds.get(year, {}), info).values())
+            build_cost = sum(usd for _, _, usd in _outlay(
+                year_builds.get, year, info["tech_configs"], info["bat_tech_configs"]))
             annual_capex[y_idx] += build_cost
             total_capex += build_cost
             inv_capex_stream[y_idx] += build_cost

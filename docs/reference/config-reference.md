@@ -749,6 +749,7 @@ Candidate generation technology for the master problem, under `technologies: {<k
 | `eff_at_rated` | list[float] | required | Efficiency at rated output per node |
 | `degradation_rate` | list[float] | required | Degradation per node (fraction/year) |
 | `lifetime` | int | required | Economic lifetime (years, scalar) |
+| `lead_time` | int (≥ 0) | `0` | Construction time (whole years). A build enters service this many years after it is decided, never before the run's first year + `lead_time`; its cost is spent in equal parts over those years (`max_annual_investment`) and pays interest at `discount_rate` until it enters ([formulation](../formulation/capacity-expansion.md#51a-construction-time)). Not modelled by `solver_method: benders` nor `planning_mode: myopic` (error) |
 | `min_output` | list[float] | `[0.0]` | Minimum output per node (fraction) |
 | `ramp_up` | list[float] | `[1.0]` | Ramp-up limit per node (fraction of capacity per hour, scaled to `resolution_hours`; `0` = no limit) |
 | `ramp_down` | list[float] | `[1.0]` | Ramp-down limit per node (fraction of capacity per hour, scaled to `resolution_hours`; `0` = no limit) |
@@ -790,6 +791,7 @@ Candidate storage technology, under `battery_technologies: {<key>: {...}}`. Ever
 | `efficiency_discharge` | list[float] | required | Discharge efficiency per node (0-1) |
 | `degradation_rate` | list[float] | required | Degradation per node (fraction/year): the power and energy of each build shrink by `(1 - degradation_rate)^age`, age counted from the build year, in the master and in the dispatch (fixed O&M stays on the power built) |
 | `lifetime` | int | required | Economic lifetime (years, scalar) |
+| `lead_time` | int (≥ 0) | `0` | Construction time (whole years). A build enters service this many years after it is decided, never before the run's first year + `lead_time`; its cost is spent in equal parts over those years (`max_annual_investment`) and pays interest at `discount_rate` until it enters ([formulation](../formulation/capacity-expansion.md#51a-construction-time)). Not modelled by `solver_method: benders` nor `planning_mode: myopic` (error) |
 | `soc_initial` | list[float] | `[0.5]` | State of charge per node at the start of each dispatched year (fraction), of the batteries the master builds |
 | `max_DoD` | list[float] | `[0.9]` | Max depth of discharge per node |
 | `maintenance_cost` | list[float] | `[0.0]` | Maintenance cost per node ($/MWh) |

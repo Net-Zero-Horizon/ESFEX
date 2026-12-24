@@ -145,7 +145,7 @@ A scrollable table with one row per planning year and the following columns:
 | Fuel Cost | Fuel consumption cost (\$) |
 | O&M Cost | Fixed and variable operation & maintenance (\$) |
 | Insurance | Annual insurance (\$) |
-| CAPEX | Capital expenditures in this year (\$) |
+| CAPEX | Capital expenditures in this year (\$). The builds of a technology with a construction time (`lead_time`) are paid in equal parts over the years before they enter service |
 | Depreciation | Tax depreciation deduction (\$) |
 | Tax | Corporate income tax (\$) |
 | PTC Benefit | Production Tax Credit revenue (\$) |

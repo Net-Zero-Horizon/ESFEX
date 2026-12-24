@@ -705,6 +705,8 @@
     "none_fuel": "（なし）",
     "category": "カテゴリ:",
     "lifetime": "寿命:",
+    "lead_time": "建設期間:",
+    "lead_time_tooltip": "マスター問題が建設する設備が運転を開始するまでの建設年数。費用はその年数に均等に配分され、割引率で利息がつきます。0の場合、決定した年に運転を開始します。",
     "degradation_rate": "劣化率:",
     "eff_at_rated": "定格効率:",
     "eff_at_min": "最小出力効率:",

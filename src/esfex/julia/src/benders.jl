@@ -2397,6 +2397,10 @@ function run_benders_decomposition(
     record_unit_operation::Bool = false,
     debug_lp_dir::String = ""
 )::BendersResult
+    all(t -> t.lead_time == 0, input.technologies) &&
+        all(t -> t.lead_time == 0, input.battery_technologies) || error(
+        "lead_time: the Benders master does not model construction times; " *
+        "solve the monolithic master")
     start_time = time()
     num_years = length(input.years)
     timesteps_per_day = 24 ÷ input.temporal_resolution_hours
