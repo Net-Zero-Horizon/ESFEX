@@ -402,7 +402,7 @@ A unit starts at up to its minimum stable output, or at what its ramp allows in 
 v_{g,n,t} \geq u_{g,n,t} - u_{g,n,t-1} \quad \forall g, n, t \tag{GEN-4}
 \]
 
-For \(t=1\), the previous status \(u_{g,n,0}\) is taken from `generator_initial_status`. The startup variable \(v_{g,n,t}\) captures the transition from off to on.
+For \(t=1\), the previous status \(u_{g,n,0}\) is that of the previous window's last kept step (`generator_status_before`; off in the first window of a year). The startup variable \(v_{g,n,t}\) captures the transition from off to on.
 
 #### GEN-5: Minimum Up/Down Time (UC mode only)
 
@@ -425,6 +425,15 @@ u_{g,n,t} \geq u_{g,n,\tau} - u_{g,n,\tau-1} \quad \forall g, n, t, \; \tau \in 
 
 The windows above count time steps: \(T^{\text{up}}_g\) and \(T^{\text{down}}_g\) are the minimum times in hours divided by the time step (`resolution_hours`) and rounded up, so 8 h at 6-hour steps spans 2 steps.
 
+**Across rolling windows.** A window is given the status of the unit in the steps before it (`generator_status_before`), as many as the longest minimum time, from as many windows as they span. A unit that started, or stopped, \(k\) steps before the end of the previous window's kept part, with \(k\) shorter than its minimum time, keeps its status for the steps that are left, as PyPSA's `up_time_before` and `down_time_before`:
+
+\[
+u_{g,n,t} \geq 1 \quad t \leq T^{\text{up}}_g - k, \qquad
+u_{g,n,t} \leq 0 \quad t \leq T^{\text{down}}_g - k \tag{GEN-5s}
+\]
+
+A unit that a scheduled outage leaves without the power to run at its minimum output is off, and what was left of its minimum up time ends there. An `overlap_hours` as long as the longest `min_up` lets the window that starts a unit see all the time it has to stay on.
+
 #### GEN-6: Plants of Several Units (clustered unit commitment)
 
 A generator's capacity at a node is made of \(N_{g,n}\) identical units (`num_units[n]`, default 1). With \(N_{g,n} = 1\) the plant is one on/off unit and GEN-1b to GEN-5 above apply unchanged. With \(N_{g,n} > 1\), unit commitment decides how many units are online: \(u_{g,n,t} \in \{0, \dots, N_{g,n}\}\) is an integer, \(v_{g,n,t} \in [0, N_{g,n}]\) counts the units started, and every unit has the rating \(\bar{P}_{g,n} / N_{g,n}\), with \(\bar{P}_{g,n}\) the plant's degraded rated power as in GEN-2. GEN-1b, GEN-2 and GEN-5 are replaced by
@@ -438,11 +447,11 @@ u_{g,n,t} \leq \left\lceil N_{g,n} \, a_{g,n,t} \right\rceil \tag{GEN-6b}
 \]
 
 \[
-\sum_{\tau = \max(1,\, t - T^{\text{up}}_g + 1)}^{t} v_{g,n,\tau} \;\leq\; u_{g,n,t} \tag{GEN-6c}
+U_{g,n,t} + \sum_{\tau = \max(1,\, t - T^{\text{up}}_g + 1)}^{t} v_{g,n,\tau} \;\leq\; u_{g,n,t} \tag{GEN-6c}
 \]
 
 \[
-\sum_{\tau = \max(1,\, t - T^{\text{down}}_g + 1)}^{t} \left( v_{g,n,\tau} - u_{g,n,\tau} + u_{g,n,\tau-1} \right) \;\leq\; N_{g,n} - u_{g,n,t} \tag{GEN-6d}
+D_{g,n,t} + \sum_{\tau = \max(1,\, t - T^{\text{down}}_g + 1)}^{t} \left( v_{g,n,\tau} - u_{g,n,\tau} + u_{g,n,\tau-1} \right) \;\leq\; N_{g,n} - u_{g,n,t} \tag{GEN-6d}
 \]
 
 while GEN-1a (\(p \leq \bar{P}^{\text{eff}} a\)), GEN-3 (its form with commitment) and GEN-4 hold as written.
@@ -452,7 +461,8 @@ while GEN-1a (\(p \leq \bar{P}^{\text{eff}} a\)), GEN-3 (its form with commitmen
 - **GEN-6c** (minimum up time, added when \(T^{\text{up}}_g \geq 2\) steps): the units started in the last \(T^{\text{up}}_g\) steps are still online.
 - **GEN-6d** (minimum down time, added when \(T^{\text{down}}_g \geq 2\) steps): \(v_{g,n,\tau} - (u_{g,n,\tau} - u_{g,n,\tau-1})\) is the number of units shut down in step \(\tau\); those shut down in the last \(T^{\text{down}}_g\) steps cannot be online again.
 - \(v\) has only a lower bound (GEN-4): a larger value costs more and only tightens GEN-6c and GEN-6d, so at the optimum it equals the units started and GEN-6d counts the units shut down. Units are identical, so which unit stops is not modelled: the plant may stop a unit that has met its minimum up time while a younger one keeps running.
-- \(u_{g,n,0}\), the units online at the end of the previous window (`generator_initial_status`), is capped at \(N_{g,n}\).
+- \(U_{g,n,t}\) and \(D_{g,n,t}\) are the units the previous windows started, or stopped, less than \(T^{\text{up}}_g\) (\(T^{\text{down}}_g\)) steps before \(t\) (GEN-5s), \(U_{g,n,t}\) up to the units an outage leaves able to run.
+- \(u_{g,n,0}\), the units online at the end of the previous window (the last step of `generator_status_before`), is capped at \(N_{g,n}\).
 
 The start-up cost of a unit is \(c^{\text{su}}_{g,n} / N_{g,n}\) (OBJ-2). Ramp limits (GEN-3) apply to the plant's total output, counting the units that stay on, start and stop. Spinning reserve (RES-3) and the N-1 headroom count the capacity of the units online, \(\min(\bar{P}_{g,n} u_{g,n,t} / N_{g,n},\; \bar{P}_{g,n} a_{g,n,t})\), and the dynamic reserve (RES-2a) \(\alpha^{\text{dyn}} \bar{P}_{g,n} u_{g,n,t} / N_{g,n}\). Economic dispatch and the master problem (LP) do not use \(N_{g,n}\): the master's linear start-ups (with `use_uc_in_dispatch`) already price a MW started at \(c^{\text{su}}_{g,n} / \bar{P}_{g,n}\), which is \(c^{\text{su}}_{g,n} / N_{g,n}\) per unit.
 
@@ -1139,7 +1149,7 @@ Each window (except the first) receives initial conditions from the previous win
 | State Variable | Initial Condition |
 |----------------|-------------------|
 | Battery SOC | Energy (MWh) at the end of the previous window's last kept hour, per battery and bus, clamped to this window's SOC bounds, `soc_min` to `soc_max` of the capacity (carried as energy, so it stays exact when the capacity is degraded) |
-| Generator status (UC) | On/off status at last kept hour |
+| Generator status (UC) | Units online in the last kept steps, as many as the longest `min_up` or `min_down`: GEN-4 applies from the last one, and what is left of the minimum times goes on in the window (GEN-5s: `min_up_seam_*`, `min_down_seam_*`; GEN-6c and GEN-6d for a plant of several units). Not carried from one year to the next |
 | Generator output | Output at the last kept hour; GEN-3 applies between it and the window's first step (`ramp_up_seam_*`, `ramp_down_seam_*`) |
 | Reservoir level | Water level at the end of the last kept hour |
 

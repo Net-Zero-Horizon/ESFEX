@@ -19,10 +19,11 @@ Generator and battery variables exist only for (unit, bus) pairs with capacity o
 | `startup_detect_g{g}_b{b}_t{t}` | GEN-4 | Startup detection: `startup >= status[t] - status[t-1]` |
 | `min_up_g{g}_b{b}_t{t}_tau{τ}` | GEN-5a | Minimum up time (in steps: `ceil(hours / Δt)`) |
 | `min_down_g{g}_b{b}_t{t}_tau{τ}` | GEN-5b | Minimum down time |
+| `min_up_seam_g{g}_b{b}_t{t}`, `min_down_seam_g{g}_b{b}_t{t}` | GEN-5s | `status[t] >= 1`, `status[t] <= 0`: steps left of the minimum time of a unit that started, or stopped, in the windows before |
 | `gen_online_max_g{g}_b{b}_t{t}`, `gen_min_stable_g{g}_b{b}_t{t}` | GEN-6a | `gen_output <= rated / N * status`, `gen_output >= min_power * rated / N * status`: plant of `num_units` N > 1 (unit commitment): `status` = units online (integer 0..N), replaces GEN-1b and GEN-2 |
 | `units_available_g{g}_b{b}_t{t}` | GEN-6b | `status <= ceil(N * availability)`, steps where fewer than N units are available |
-| `min_up_g{g}_b{b}_t{t}` | GEN-6c | Units started in the last min-up steps `<= status[t]` (N > 1, replaces GEN-5a) |
-| `min_down_g{g}_b{b}_t{t}` | GEN-6d | Units shut down in the last min-down steps `<= N - status[t]` (N > 1, replaces GEN-5b) |
+| `min_up_g{g}_b{b}_t{t}` | GEN-6c | Units started in the last min-up steps, those of the windows before included, `<= status[t]` (N > 1, replaces GEN-5a) |
+| `min_down_g{g}_b{b}_t{t}` | GEN-6d | Units shut down in the last min-down steps, those of the windows before included, `<= N - status[t]` (N > 1, replaces GEN-5b) |
 | `gen_online_cap_g{g}_b{b}_t{t}` (variable) | RES-3 | Capacity of the units online, `<= rated / N * status` (`gen_online_cap_max_g{g}_b{b}_t{t}`) and `<= rated * availability`; spinning reserve and N-1 headroom of a plant of N > 1 units |
 
 ### PWL Cost Curve Constraints (Generators)

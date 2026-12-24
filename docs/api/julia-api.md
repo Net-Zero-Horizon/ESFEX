@@ -75,8 +75,8 @@ struct PowerSystemInput
     n1_security_enabled::Bool
     n1_transmission_enabled::Bool
     n1_generation_enabled::Bool
-    # Rolling-window boundary state (empty Dict = none)
-    generator_initial_status::Dict{Int, Dict{Int, Float64}}
+    # Rolling-window boundary state (empty = none)
+    generator_status_before::Array{Float64, 3}   # units online in the steps before the window [gen × bus × step]
     generator_output_prev::Dict{Int, Dict{Int, Float64}}
     reservoir_level_prev::Dict{Int, Dict{Int, Float64}}
     reservoir_level_end_min::Union{Nothing, Dict{Int, Dict{Int, Float64}}}   # MWh-eq, the mid-term schedule's level at the window's end (soft minimum); nothing = cyclic

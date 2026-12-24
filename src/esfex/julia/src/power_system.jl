@@ -1403,25 +1403,27 @@ function add_generator_constraints!(model, vars::PowerSystemVariables, input;
                 # enforces at least one step (8 h at 6-h steps → 2 steps).
                 min_up = ceil(Int, gen.min_up_time[b] / tres)
                 min_down = ceil(Int, gen.min_down_time[b] / tres)
+                before = units_before(input, g, b, 1)
+                up_left, down_left = commitment_left(gen, b, 1, before, min_up, min_down, hours)
 
                 for t in 1:hours
-                    if t > 1
-                        prev_status = vars.gen_status[g, b, t-1]
-                    else
-                        prev_status = get(get(input.generator_initial_status, g, Dict{Int,Float64}()), b, 0.0)
-                    end
+                    prev_status = t > 1 ? vars.gen_status[g, b, t-1] : last(before)
 
                     @constraint(model,
                         vars.gen_startup[g, b, t] >= vars.gen_status[g, b, t] - prev_status,
                         base_name = "startup_detect_g$(g)_b$(b)_t$(t)$(sfx)"
                     )
 
+                    # What is left of the minimum times of the windows before
+                    up_left[t] > 0 && @constraint(model,
+                        vars.gen_status[g, b, t] >= up_left[t],
+                        base_name = "min_up_seam_g$(g)_b$(b)_t$(t)$(sfx)")
+                    down_left[t] > 0 && @constraint(model,
+                        vars.gen_status[g, b, t] <= 1 - down_left[t],
+                        base_name = "min_down_seam_g$(g)_b$(b)_t$(t)$(sfx)")
+
                     for τ in max(1, t - min_up + 1):t
-                        if τ > 1
-                            τ_prev = vars.gen_status[g, b, τ-1]
-                        else
-                            τ_prev = get(get(input.generator_initial_status, g, Dict{Int,Float64}()), b, 0.0)
-                        end
+                        τ_prev = τ > 1 ? vars.gen_status[g, b, τ-1] : last(before)
                         @constraint(model,
                             vars.gen_status[g, b, t] >= vars.gen_status[g, b, τ] - τ_prev,
                             base_name = "min_up_g$(g)_b$(b)_t$(t)_tau$(τ)$(sfx)"
@@ -1429,11 +1431,7 @@ function add_generator_constraints!(model, vars::PowerSystemVariables, input;
                     end
 
                     for τ in max(1, t - min_down + 1):t
-                        if τ > 1
-                            τ_prev = vars.gen_status[g, b, τ-1]
-                        else
-                            τ_prev = get(get(input.generator_initial_status, g, Dict{Int,Float64}()), b, 0.0)
-                        end
+                        τ_prev = τ > 1 ? vars.gen_status[g, b, τ-1] : last(before)
                         @constraint(model,
                             1 - vars.gen_status[g, b, t] >= τ_prev - vars.gen_status[g, b, τ],
                             base_name = "min_down_g$(g)_b$(b)_t$(t)_tau$(τ)$(sfx)"
@@ -1444,6 +1442,66 @@ function add_generator_constraints!(model, vars::PowerSystemVariables, input;
         end
     end
 
+end
+
+"""
+    units_before(input, g, b, N) -> Vector{Float64}
+
+Units of generator `g` at bus `b` online in the steps before the window, the
+last one just before it, as whole numbers up to `N`. Without a previous
+window (the first of a year, or after one that did not solve) the units are
+off: `[0.0]`.
+"""
+function units_before(input, g::Int, b::Int, N::Int)
+    status = input.generator_status_before
+    isempty(status) && return [0.0]
+    return [clamp(round(u), 0.0, Float64(N)) for u in @view status[g, b, :]]
+end
+
+"""
+    commitment_left(gen, b, N, before, min_up, min_down, hours) -> (up, down)
+
+Units that must stay online (`up[t]`) and offline (`down[t]`) in each step of
+the window because they started, or stopped, less than `min_up` (`min_down`)
+steps ago in the windows before, as PyPSA's `must_stay_up` and
+`must_stay_down`. `before` is [`units_before`](@ref).
+
+A unit that an outage leaves without the power to run is off, and what was
+left of its minimum up time ends there.
+"""
+function commitment_left(gen, b::Int, N::Int, before::Vector{Float64},
+                         min_up::Int, min_down::Int, hours::Int)
+    n = length(before)          # before[n] is step 0, before[i] step i − n
+    # Of the units that joined a state since step t − minimum + 1, those that
+    # are still in it (`units[i]` units are, in step i − n)
+    function held(units, minimum, t)
+        h = 0.0
+        for i in max(2, n + t - minimum + 1):n
+            h = min(h + max(0.0, units[i] - units[i-1]), units[i])
+        end
+        return h
+    end
+    off = N .- before
+    up, down = zeros(hours), zeros(hours)
+    able = Float64(N)
+    for t in 1:hours
+        able = min(able, units_able(gen, b, N, t))
+        up[t] = min(held(before, min_up, t), able)
+        down[t] = held(off, min_down, t)
+    end
+    return up, down
+end
+
+"""
+    units_able(gen, b, N, t) -> Int
+
+Units of `N` that can be online in step `t`: those available
+([`units_available`](@ref)), each at its minimum output.
+"""
+function units_able(gen, b::Int, N::Int, t::Int)
+    avail, pmin = gen.availability[t, b], gen.min_power[b]
+    n = units_available(N, avail)
+    return pmin > 0 ? min(n, floor(Int, N * avail / pmin + 1e-6)) : n
 end
 
 """
@@ -1489,9 +1547,7 @@ function add_generator_ramp_constraints!(model, vars, input, g::Int, b::Int, cap
     avail(t) = gen.availability[t, b]
     p(t) = vars.gen_output[g, b, t]
     prev = get(get(input.generator_output_prev, g, Dict{Int,Float64}()), b, NaN)
-    u0 = units == 0 ? 0.0 :
-        clamp(get(get(input.generator_initial_status, g, Dict{Int,Float64}()), b, 0.0),
-              0.0, Float64(units))
+    u0 = units == 0 ? 0.0 : last(units_before(input, g, b, units))
     u(t) = t == 0 ? u0 : vars.gen_status[g, b, t]
     for t in (isnan(prev) ? 2 : 1):input.temporal.hours,
         (rate, up) in ((gen.ramp_up[b], true), (gen.ramp_down[b], false))
@@ -1537,11 +1593,13 @@ Start-up and minimum up/down time constraints of generator `g` at bus `b`
 made of `N > 1` identical units (`gen_status` = units online, integer):
 
     startup[t] ≥ status[t] − status[t−1]
-    Σ_{τ=t−MU+1..t} startup[τ] ≤ status[t]                        (MU ≥ 2)
-    Σ_{τ=t−MD+1..t} (startup[τ] − status[τ] + status[τ−1]) ≤ N − status[t]  (MD ≥ 2)
+    up[t] + Σ_{τ=t−MU+1..t} startup[τ] ≤ status[t]                (MU ≥ 2)
+    down[t] + Σ_{τ=t−MD+1..t} (startup[τ] − status[τ] + status[τ−1]) ≤ N − status[t]  (MD ≥ 2)
 
-with MU / MD the minimum up / down times in steps and status[0] the units
-online at the end of the previous window (at most `N`). A unit started in
+with MU / MD the minimum up / down times in steps, status[0] the units
+online at the end of the previous window (at most `N`), τ ≥ 1 and `up` /
+`down` those the windows before started or stopped less than MU / MD steps
+ago ([`commitment_left`](@ref)). A unit started in
 the last MU steps is still online; a unit shut down in the last MD steps
 cannot be online again. `startup` only has a lower bound: a larger value
 costs more and tightens both sums, so it equals the units started.
@@ -1554,9 +1612,9 @@ function add_clustered_commitment!(model, vars, input, g::Int, b::Int, N::Int, t
     min_down = ceil(Int, gen.min_down_time[b] / tres)
     u = t -> vars.gen_status[g, b, t]
     su = t -> vars.gen_startup[g, b, t]
-    u0 = clamp(get(get(input.generator_initial_status, g, Dict{Int,Float64}()), b, 0.0),
-               0.0, Float64(N))
-    prev(t) = t > 1 ? u(t - 1) : u0
+    before = units_before(input, g, b, N)
+    up_left, down_left = commitment_left(gen, b, N, before, min_up, min_down, hours)
+    prev(t) = t > 1 ? u(t - 1) : last(before)
 
     for t in 1:hours
         @constraint(model, su(t) >= u(t) - prev(t),
@@ -1564,7 +1622,7 @@ function add_clustered_commitment!(model, vars, input, g::Int, b::Int, N::Int, t
     end
     if min_up > 1
         for t in 1:hours
-            started = AffExpr(0.0)
+            started = AffExpr(up_left[t])
             for τ in max(1, t - min_up + 1):t
                 add_to_expression!(started, su(τ))
             end
@@ -1573,7 +1631,7 @@ function add_clustered_commitment!(model, vars, input, g::Int, b::Int, N::Int, t
     end
     if min_down > 1
         for t in 1:hours
-            stopped = AffExpr(0.0)
+            stopped = AffExpr(down_left[t])
             for τ in max(1, t - min_down + 1):t
                 add_to_expression!(stopped, su(τ))
                 add_to_expression!(stopped, -1.0, u(τ))

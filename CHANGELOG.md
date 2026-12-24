@@ -237,6 +237,17 @@ Per-release notes are also published on the
 - **The development zones of the wind wizard use the turbine chosen.** Each
   site of a zone counted as 3 MW whatever the turbine.
 
+- **Minimum up and down times last across dispatch windows.** With unit
+  commitment, a window knew which units were on in the step before it, but
+  not for how long, so what was left of `min_up` or `min_down` was forgotten
+  at every window's start. In a test with windows that keep 24 h, a unit with
+  72 h of minimum down time was off for 6 h and one with 60 h of minimum up
+  time ran for 3 h. Each window now gets the status of the steps before it,
+  as many as the longest minimum time, and applies what is left, as PyPSA
+  does; a scheduled outage that takes the unit off ends its minimum up time.
+  In the Julia API, `generator_status_before` replaces
+  `generator_initial_status`.
+
 - **A custom constraint can name a battery technology.** The technology of
   `bat_tech_power_investment` was looked up among the generation
   `technologies`: the key of a battery technology was an error, and the key

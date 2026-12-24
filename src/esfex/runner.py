@@ -489,7 +489,7 @@ def _state_after_failed_window(state: dict, start: int, steps: int,
     (*period_steps* long) goes when that period is over.
     """
     out = {k: v for k, v in state.items() if k not in (
-        "gen_status_init", "gen_output_prev",
+        "gen_status_before", "gen_output_prev",
         "battery_charge_prev", "battery_discharge_prev")}
     if start // period_steps != (start + steps) // period_steps:
         out.pop("pe_period_quota", None)
@@ -504,6 +504,30 @@ def _state_after_failed_window(state: dict, start: int, steps: int,
             moved[fuel] = later
         out["pe_in_transit"] = moved
     return out
+
+
+def _commitment_steps(units: dict, resolution_hours: int) -> int:
+    """Steps before a window its commitment depends on: the longest minimum
+    up or down time of *units* (configs or their dicts) in steps, at least
+    the last one."""
+    def longest(unit, name):
+        values = unit.get(name) if isinstance(unit, dict) else getattr(unit, name, None)
+        return max(np.atleast_1d(values), default=0) if values is not None else 0
+
+    hours = max((longest(u, name) for u in units.values() for name in ("min_up", "min_down")),
+                default=0)
+    return max(1, math.ceil(hours / resolution_hours))
+
+
+def _status_before_next_window(before: Optional[np.ndarray], status: np.ndarray,
+                               steps: int) -> np.ndarray:
+    """Units online (unit × bus × step) in the last *steps* steps before the
+    next window: *status*, the steps this window keeps, after *before*, those
+    this window was given (none: the units were off). A minimum time longer
+    than a window needs the steps of several."""
+    if before is None:
+        before = np.zeros((*status.shape[:2], 1))
+    return np.rint(np.concatenate([before, status], axis=2)[..., -steps:]).astype(np.int16)
 
 
 def _average_price(energy: np.ndarray, prices: np.ndarray) -> float:
@@ -7872,7 +7896,7 @@ class Orchestrator:
         # year boundary; chaining still works within the year across rolling
         # windows. PE fuel storage stays linked (named by fuel, not index).
         boundary_conditions.pop('battery_soc', None)
-        boundary_conditions.pop('gen_status_init', None)
+        boundary_conditions.pop('gen_status_before', None)
         boundary_conditions.pop('gen_output_prev', None)
         boundary_conditions.pop('battery_discharge_prev', None)
         boundary_conditions.pop('battery_charge_prev', None)
@@ -9228,12 +9252,14 @@ class Orchestrator:
             if bat_soc is not None:
                 new_boundary['battery_soc'] = bat_soc
 
-            # UC commitment carry-over (gen_status per gen × bus). Adapter
-            # populates Julia generator_initial_status used by min_up /
-            # min_down constraints at t=1 of the next window.
+            # Unit commitment: the units online in the last steps, for the
+            # start-ups and what is left of min_up / min_down
             gen_status = solution.get('gen_status')
             if gen_status is not None and hasattr(gen_status, 'ndim') and gen_status.ndim == 3:
-                new_boundary['gen_status_init'] = _state_at(gen_status)
+                new_boundary['gen_status_before'] = _status_before_next_window(
+                    boundary_conditions.get('gen_status_before'), gen_status[..., :k],
+                    _commitment_steps(units_config or system_config.generators,
+                                      self.config.temporal.resolution_hours))
 
             # Ramp continuity: gen_output of the last committed step.
             gen_output = solution.get('gen_output')

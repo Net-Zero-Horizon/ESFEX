@@ -1510,10 +1510,9 @@ struct PowerSystemInput
     # Rooftop solar generation (hours × nodes) - optional
     rooftop_generation::Union{Matrix{Float64}, Nothing}
 
-    # Generator initial status for carry-over between rolling horizons
-    # Dict{gen_idx => Dict{node => status (0.0 or 1.0)}}
-    # Matches Python legacy generator_initial_status (lines 163-209)
-    generator_initial_status::Dict{Int, Dict{Int, Float64}}
+    # Units online in the steps before a rolling window, [gen × bus × step],
+    # the last one just before the window. No steps = every unit off.
+    generator_status_before::Array{Float64, 3}
 
     # Last-timestep generator output from previous rolling window (MW).
     # Empty Dict = no boundary; ramp constraint at t=1 is then relaxed
@@ -1667,8 +1666,8 @@ function PowerSystemInput(;
     n1_corrective_enabled::Bool = false,
     # Rooftop solar generation
     rooftop_generation::Union{Matrix{Float64}, Nothing} = nothing,
-    # Generator initial status for rolling horizon carry-over
-    generator_initial_status::Dict{Int, Dict{Int, Float64}} = Dict{Int, Dict{Int, Float64}}(),
+    # Units online in the steps before the window [gen × bus × step]
+    generator_status_before::Array{Float64, 3} = zeros(0, 0, 0),
     # Last-timestep gen_output from previous window (for t=1 ramp continuity).
     # Empty = no boundary; preserves legacy behaviour (no t=1 ramp).
     generator_output_prev::Dict{Int, Dict{Int, Float64}} = Dict{Int, Dict{Int, Float64}}(),
@@ -1760,7 +1759,7 @@ function PowerSystemInput(;
         n1_scopf_enabled,
         n1_corrective_enabled,
         rooftop_generation,
-        generator_initial_status,
+        generator_status_before,
         generator_output_prev,
         reservoir_level_prev,
         reservoir_level_end_min,

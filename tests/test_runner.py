@@ -760,7 +760,7 @@ class TestStateAfterAFailedWindow:
     def test_keeps_stocks_and_drops_the_last_step(self):
         from esfex.runner import _state_after_failed_window
         state = {k: np.ones((1, 2)) for k in (
-            "battery_soc", "reservoir_level", "gen_status_init", "gen_output_prev",
+            "battery_soc", "reservoir_level", "gen_status_before", "gen_output_prev",
             "battery_charge_prev", "battery_discharge_prev")}
         state["pe_storage_levels"] = {"Diesel": [5.0, 3.0]}
         out = _state_after_failed_window(state, 42, 42, 24)

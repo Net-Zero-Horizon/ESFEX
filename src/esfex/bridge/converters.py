@@ -181,6 +181,15 @@ def py_to_julia_matrix(arr: np.ndarray) -> Any:
     return jl.seval("reshape")(jl_vec, rows, cols)
 
 
+def py_to_julia_array3(arr: np.ndarray) -> Any:
+    """Convert a 3D numpy array to a Julia ``Array{Float64, 3}`` (bulk
+    transfer, as :func:`py_to_julia_matrix`)."""
+    from esfex.bridge.julia_setup import get_julia
+
+    jl = get_julia()
+    arr = np.asarray(arr, dtype=np.float64)
+    return jl.seval("reshape")(jl.seval("Vector{Float64}")(arr.ravel(order="F")), *arr.shape)
+
 
 def py_to_julia_profile(arr: np.ndarray) -> Any:
     """A unit's profile ``[steps × buses]`` (availability, inflow) as a Julia
