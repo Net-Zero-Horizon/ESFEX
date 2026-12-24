@@ -105,8 +105,9 @@ import Clarabel
     end
 
     # A helper to spell out the 12 positional fields of TransmissionLineData
-    # once; keeps the flow/Ybus tests readable.
-    line(; from = 1, to = 2, x = 0.1, r = 0.01, b = 0.0, circuits = 1) =
+    # once; keeps the flow/Ybus tests readable. Its name is its own: a testset
+    # that sets the name of an outer helper changes it for all those after it.
+    ybus_line(; from = 1, to = 2, x = 0.1, r = 0.01, b = 0.0, circuits = 1) =
         TransmissionLineData("L", from, to, 100.0, x, r, b, 10.0, 220.0,
                              circuits, 50.0, "AC")
 
@@ -114,7 +115,7 @@ import Clarabel
         # Single lossy line, no shunt: Y is the textbook 2x2 series-admittance
         # stamp. Diagonals carry +y_series, off-diagonals -y_series.
         ys = 1.0 / complex(0.01, 0.1)
-        Y = build_ybus([line()], TransformerData[], 2)
+        Y = build_ybus([ybus_line()], TransformerData[], 2)
         @test size(Y) == (2, 2)
         @test Y[1, 1] ≈ ys
         @test Y[2, 2] ≈ ys
@@ -124,20 +125,20 @@ import Clarabel
         @test imag(Y[1, 1]) < 0               # inductive series branch
 
         # Line shunt susceptance adds +j*b/2 to each diagonal only.
-        Yb = build_ybus([line(b = 0.06)], TransformerData[], 2)
+        Yb = build_ybus([ybus_line(b = 0.06)], TransformerData[], 2)
         @test Yb[1, 1] ≈ ys + im * 0.03
         @test Yb[2, 2] ≈ ys + im * 0.03
         @test Yb[1, 2] ≈ -ys                  # off-diagonals unaffected by shunt
 
         # A line's r, x, b are those of all its circuits together: the
         # circuit count does not rescale them (it used to halve them again).
-        Yp = build_ybus([line(x = 0.2, r = 0.02, b = 0.06, circuits = 2)],
+        Yp = build_ybus([ybus_line(x = 0.2, r = 0.02, b = 0.06, circuits = 2)],
                         TransformerData[], 2)
         @test Yp[1, 2] ≈ -1.0 / complex(0.02, 0.2)
         @test Yp[1, 1] ≈ 1.0 / complex(0.02, 0.2) + im * 0.03
 
         # Same for the DC network: capacity and reactance as given
-        dc_lines = [line(x = 0.05, circuits = 2), line(from = 2, to = 3, x = 0.1)]
+        dc_lines = [ybus_line(x = 0.05, circuits = 2), ybus_line(from = 2, to = 3, x = 0.1)]
         dc_net = NetworkConfig(3, 3, BusData[], [1, 2, 3], zeros(3, 3), zeros(3, 3),
                                100.0, 0.4, 220.0, 0.6, 1, zeros(3), zeros(3), dc_lines,
                                TransformerData[], ACDCConverterData[],
@@ -147,7 +148,7 @@ import Clarabel
         @test dc_x == [0.05, 0.1]
 
         # Zero-impedance lines are skipped (matrix stays all-zero).
-        Yz = build_ybus([line(x = 0.0, r = 0.0)], TransformerData[], 2)
+        Yz = build_ybus([ybus_line(x = 0.0, r = 0.0)], TransformerData[], 2)
         @test all(==(0.0 + 0.0im), Yz)
 
         # No branches at all -> an explicit zero matrix of the right size.
@@ -169,7 +170,7 @@ import Clarabel
     @testset "calculate_line_flows" begin
         # Flat voltage, zero angle difference: no active flow and no losses.
         pf, pt, qf, qt, pl, ql =
-            calculate_line_flows([1.0, 1.0], [0.0, 0.0], [line()],
+            calculate_line_flows([1.0, 1.0], [0.0, 0.0], [ybus_line()],
                                  TransformerData[], 100.0)
         @test length(pf) == length(pt) == length(pl) == 1
         @test pf[1] ≈ 0.0 atol = 1e-9
@@ -178,21 +179,21 @@ import Clarabel
 
         # Lossless line (r = 0) at a positive angle difference: power leaves
         # the leading-angle bus and the two ends cancel (zero real loss).
-        llf = calculate_line_flows([1.0, 1.0], [0.1, 0.0], [line(r = 0.0)],
+        llf = calculate_line_flows([1.0, 1.0], [0.1, 0.0], [ybus_line(r = 0.0)],
                                    TransformerData[], 100.0)
         p_from, p_to, p_loss = llf[1][1], llf[2][1], llf[5][1]
         @test p_from > 0.0                    # flows from bus 1 (higher θ)
         @test p_loss ≈ 0.0 atol = 1e-6        # no resistance -> no loss
 
         # Resistive line dissipates positive real power.
-        lossy = calculate_line_flows([1.0, 1.0], [0.1, 0.0], [line(r = 0.01)],
+        lossy = calculate_line_flows([1.0, 1.0], [0.1, 0.0], [ybus_line(r = 0.01)],
                                      TransformerData[], 100.0)
         @test lossy[5][1] > 0.0
 
         # Results scale linearly with the MVA base.
-        a = calculate_line_flows([1.0, 1.0], [0.1, 0.0], [line(r = 0.01)],
+        a = calculate_line_flows([1.0, 1.0], [0.1, 0.0], [ybus_line(r = 0.01)],
                                  TransformerData[], 100.0)
-        b = calculate_line_flows([1.0, 1.0], [0.1, 0.0], [line(r = 0.01)],
+        b = calculate_line_flows([1.0, 1.0], [0.1, 0.0], [ybus_line(r = 0.01)],
                                  TransformerData[], 200.0)
         @test b[1][1] ≈ 2 * a[1][1]
         @test b[5][1] ≈ 2 * a[5][1]
