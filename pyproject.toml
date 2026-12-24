@@ -49,8 +49,8 @@ dependencies = [
     "scipy>=1.10.0",
     # Node time zones from coordinates (the model clock, utils/model_clock.py)
     "timezonefinder>=6.2.0",
-    "windrex[era5]>=0.2.0",
-    "solarex[era5]>=0.2.0",
+    "windrex[era5]>=0.3.0",
+    "solarex[era5]>=0.3.0",
     "rooftex>=0.1.0",
     "evrex>=0.1.0",
     "PySide6>=6.5.0",

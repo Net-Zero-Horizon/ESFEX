@@ -66,7 +66,7 @@ A module must be selected before proceeding.
 |-----------|---------|-------------|
 | Analysis Year | 2022 | Calendar year of the weather data (1979-2023). |
 | Grid Resolution | 0.25 degrees | Spatial resolution of the analysis grid. Finer resolution increases accuracy but also computation time and data volume. |
-| Installation Type | Ground-mount | Ground-mount or Floating. Affects the capacity density assumption. |
+| Installation Type | Ground-mount | Ground-mount or Floating. A floating plant is only suitable on water, and has its own default capacity density. |
 | Data Source | Open-Meteo, best match | Weather source: Open-Meteo's best match, ERA5 from Open-Meteo, NASA POWER (MERRA-2) or ERA5 from Copernicus, which needs an account and may take hours (see [Weather sources](../user-guide/availability-profiles.md#weather-sources)). |
 | Parallel Workers | Auto | Number of parallel threads for computation. 0 means automatic (uses all available cores). |
 
@@ -76,6 +76,7 @@ A module must be selected before proceeding.
 |-----------|---------|-------------|
 | Min Capacity Factor | 0.15 | Minimum CF threshold for a grid cell to be classified as feasible. |
 | Zone Buffer | 5 km | Buffer distance for clustering feasible cells into development zones. |
+| Capacity Density | 5.1 MW/km² ground, 30 floating | MW that fit in a km² of suitable land (floating: of water). It gives the capacity of each zone. The ground value is that of [PyPSA-Eur](https://github.com/PyPSA/pypsa-eur/blob/master/config/config.default.yaml). |
 
 **Tips:**
 
@@ -183,7 +184,7 @@ Inspect the analysis results and generate development zones for integration into
 | CF Min / Avg / Max | Capacity factor statistics across all cells |
 | Average GHI | Mean annual global horizontal irradiance (kWh/m^2/yr) |
 | MCDA Score Range | Minimum and maximum composite suitability scores |
-| Total Installable Capacity | Estimated installable capacity across all feasible cells (MW) |
+| Total Installable Capacity | Suitable area of the feasible cells × capacity density (MW) |
 
 When entropy or PCA weighting was used, the computed weights are displayed with a visual bar chart.
 
@@ -194,7 +195,9 @@ When entropy or PCA weighting was used, the computed weights are displayed with 
 
 **Development zone generation:**
 
-Click "Generate Development Zones" to cluster feasible cells into development zone polygons. The algorithm uses the minimum capacity factor threshold from the configuration panel, a minimum MCDA score at the 50th percentile of feasible cells, and the configured buffer distance and grid resolution. Each zone reports: zone ID, area (km^2), number of sites, average CF, average MCDA score, and total capacity (MW).
+Click "Generate Development Zones" to cluster feasible cells into development zone polygons. The algorithm uses the minimum capacity factor threshold from the configuration panel, a minimum MCDA score at the 50th percentile of feasible cells, and the configured buffer distance and grid resolution. Each zone reports: zone ID, area and suitable area (km^2), number of sites, average CF, average MCDA score, and total capacity (MW).
+
+The capacity of a zone is its suitable area × the capacity density, and the master cannot build more than that in it (`max_capacity_mw`). Suitable is the land whose [ESA WorldCover](https://esa-worldcover.org) class has a suitability score above zero: by default everything but built-up areas, water, mangroves, snow and ice. Forest has a low score, but counts; set its score to 0 in the suitability step to leave it out. For a floating plant only water counts. Protected areas are not considered: lower the density, or the zone's `max_capacity_mw`, to account for them.
 
 Generated zones are automatically added to the system model as `GuiDevelopmentZone` elements (technology = "Solar") and displayed on the map.
 

@@ -8,6 +8,7 @@ in an error and the solar one brought no map, and no test ran a wizard.
 from __future__ import annotations
 
 import os
+from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
@@ -59,8 +60,8 @@ def weather(monkeypatch):
     for package in (windrex, solarex):
         monkeypatch.setattr(package.data.terrain, "fetch_terrain",
                             lambda pts, *a, **k: ([10.0] * len(pts), [1.0] * len(pts)))
-        monkeypatch.setattr(package.data.lulc, "fetch_lulc",
-                            lambda pts, *a, **k: [0.7] * len(pts))
+        monkeypatch.setattr(package.data.lulc, "fetch_land_cover",
+                            lambda pts, *a, **k: ([0.7] * len(pts), [0.5] * len(pts)))
     return asked
 
 
@@ -100,6 +101,13 @@ def test_a_wizard_runs_from_the_domain_to_the_profiles(
     combo.setCurrentIndex(combo.findData(source))
     config._spin_grid_res.setValue(0.2)
     config._spin_min_cf.setValue(0.05)
+    # Each installation brings its capacity density, which can be changed
+    usual = []
+    for installation in (1, 0):
+        config._combo_install.setCurrentIndex(installation)
+        usual.append(config._spin_density.value())
+    assert usual == ([2.0, 3.0] if kind == "wind" else [30.0, 5.1])
+    config._spin_density.setValue(4.0)
     if kind == "wind":
         config._spin_hub_height.setValue(110)
 
@@ -118,19 +126,22 @@ def test_a_wizard_runs_from_the_domain_to_the_profiles(
     wizard._current_step = 1
     wizard._go_next()                                             # to the results
     results._show_results_on_map()
+    added = []
+    monkeypatch.setattr(results, "_model", SimpleNamespace(
+        state=SimpleNamespace(nodes=[]), add_zone=lambda **k: added.append(k)))
     results._generate_zones()
     zones = results._zones_gdf
     assert len(zones) and any(c.startswith("show_") for c in wizard._map_widget.calls)
-    assert (zones["total_capacity_mw"] > 0).all()
+    # Half of the land is suitable, at 4 MW/km²; the system gets that limit
+    assert (zones["area_km2"] > 0).all()
+    np.testing.assert_allclose(zones["total_capacity_mw"], 4.0 * 0.5 * zones["area_km2"])
+    assert [z["max_capacity_mw"] for z in added] == list(zones["total_capacity_mw"])
     wizard._go_next()                                             # to the refinement
 
     if kind == "wind":
         from esfex.visualization.workflows.wind_advanced_steps import (
             _WindProfileWorker as Worker,
         )
-        turbine = config.get_turbine_spec()
-        assert zones["total_capacity_mw"].sum() == pytest.approx(
-            zones["num_sites"].sum() * turbine.rated_power_mw)
     else:
         from esfex.visualization.workflows.solar_pv_advanced_steps import (
             _SolarProfileWorker as Worker,
