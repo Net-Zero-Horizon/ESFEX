@@ -9,8 +9,8 @@ Custom constraints add your own restrictions to the optimization model without c
 
 Both are added *after* the native formulation, so a model without custom constraints is unchanged. Each constraint targets either the **operational** model (dispatch, unit commitment, AC-OPF) or the **investment** model (the capacity-expansion master problem).
 
-!!! note "Current limitations (0.4.5)"
-    - **Investment constraints** (`target: investment`) are applied by the monolithic master, deterministic or stochastic. With `solver_method: benders`, the run solves the monolithic master instead (with a warning in the log) so that they apply. MGA/SPORES ignore them.
+!!! note "Solution methods"
+    **Investment constraints** (`target: investment`) are applied by the monolithic master, deterministic or stochastic, and by MGA/SPORES. With `solver_method: benders`, the run solves the monolithic master instead (with a warning in the log) so that they apply.
 
 ---
 
@@ -55,7 +55,7 @@ This caps the output of generator `Coal` at 500 MWh **per operational window** (
 Each term's `index` lists one entry per axis of the variable:
 
 - **Unit axis** (generator or battery): the unit's **config key** (not its display name). An integer that is not a key is the unit's 1-based position in the config.
-- **Technology axis**: the technology's config key, or its 1-based position.
+- **Technology axis**: the config key of the entry in `technologies` (in `battery_technologies` for the two battery variables), or its 1-based position there.
 - **Year axis**: a **year value** of the horizon (for example `2030`). Years are labelled from the year of `date_start` (or `esfex run --start-year`).
 - **Bus, node and hour axes**: a 1-based integer.
 - `all`: sum over that axis. For **operational** variables, `all` is accepted only on the **hour** axis; on any other axis the model build fails. For investment variables, `all` works on every axis.
@@ -101,16 +101,14 @@ Notes on the network variables:
 | Variable | Index | Meaning |
 | --- | --- | --- |
 | `tech_investment` | `[year, technology, bus]` | New capacity of a `technologies` entry at the bus (MW) |
-| `bat_tech_power_investment` | `[year, technology, bus]` | New storage power at the bus (MW). Use `all` for the technology axis (see note) |
+| `bat_tech_power_investment` | `[year, battery technology, bus]` | New storage power of a `battery_technologies` entry at the bus (MW) |
+| `bat_tech_capacity_investment` | `[year, battery technology, bus]` | New storage energy of a `battery_technologies` entry at the bus (MWh) |
 | `transfer_investment` | `[year, from_bus, to_bus]` | New transmission capacity of the corridor between the two buses (MW) |
 
 - A corridor has one investment variable, so its two buses may be given in either order. With `all` on one of them the term adds every corridor at the other bus, and with `all` on both every corridor, each once.
 - Investment variables exist only in the first year of each investment period (`temporal.investment_resolution`). A term that names another year adds nothing. A technology or a line with a construction time (`lead_time`, `transference_lead_time`) has none in the years it cannot be finished by: a constraint that asks for such a build stops the run with an error that gives the first possible year.
 - The master builds a technology once per node and shares the build among the node's buses in fixed parts (by the demand each carries). When the master works on a network with several buses per node, a term at one bus is that bus's part of the node's build, so a limit on it limits the node's build in proportion; a bus where the technology cannot be built adds nothing. A bus number outside the master's network is an error.
 - In `planning_mode: myopic`, each year is a separate one-year model. A term that names a specific year raises "unknown year" as soon as another year's model is built, and the master (and the run) stops. A term with `all` years applies the constraint to every year's model separately, so one that asks for a build with a construction time stops the run in the first years.
-
-!!! note "`bat_tech_power_investment` and technology names"
-    The technology axis of `bat_tech_power_investment` is looked up among the generation `technologies`, not `battery_technologies`. A battery-technology key is rejected as unknown, and a generation-technology key selects the battery technology at the same position. Use `all` on this axis.
 
 ### Examples
 

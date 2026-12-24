@@ -197,6 +197,15 @@ Per-release notes are also published on the
 
 ### Fixed
 
+- **A custom constraint can name a battery technology.** The technology of
+  `bat_tech_power_investment` was looked up among the generation
+  `technologies`: the key of a battery technology was an error, and the key
+  of a generation technology selected the battery technology at the same
+  position. It is now the key, or the position, in `battery_technologies`; a
+  constraint that used a generation technology's key is an error that names
+  it. `bat_tech_capacity_investment` (MWh) takes names too, and the Studio
+  offers it. A position in place of a key, for any unit or technology, was
+  an error in a run (`unknown technology 'Cuba__1'`).
 - **Each system of a joint run pays its own prices.** A run of several
   systems took the highest of each penalty for all of them, and for a fuel
   that two systems name alike the price, energy content and emission factor

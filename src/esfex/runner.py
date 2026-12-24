@@ -2451,11 +2451,13 @@ class Orchestrator:
         # Custom constraints name equipment by key and address buses, nodes
         # and lines by integer index; both must follow the merge. Index
         # positions per variable mirror ``resolve_term`` in user_constraints.jl.
+        # variable -> (position, the system's equipment that it names)
         _cc_name_axes = {
-            "gen_output": {0}, "bat_charge": {0}, "bat_discharge": {0},
-            "bat_soc": {0}, "tech_investment": {1},
-            "bat_tech_power_investment": {1},
-            "bat_tech_capacity_investment": {1},
+            "gen_output": (0, "generators"), "bat_charge": (0, "batteries"),
+            "bat_discharge": (0, "batteries"), "bat_soc": (0, "batteries"),
+            "tech_investment": (1, "technologies"),
+            "bat_tech_power_investment": (1, "battery_technologies"),
+            "bat_tech_capacity_investment": (1, "battery_technologies"),
         }
         _cc_node_axes = {
             "curtailment": {0}, "tech_investment": {2},
@@ -2465,12 +2467,18 @@ class Orchestrator:
         }
         _cc_bus_axes = {"load_shed": {0}, "power_flow": {0, 1}}
 
-        def _remap_term(term, sname: str):
+        def _remap_term(term, sname: str, sys: SystemConfig):
+            name_pos, equipment = _cc_name_axes.get(term.variable, (None, None))
             index = []
             for pos, entry in enumerate(term.index):
                 if entry == "all" or entry == -1:
                     index.append(entry)
-                elif pos in _cc_name_axes.get(term.variable, ()):
+                elif pos == name_pos:
+                    # A number that is no key is a position in the system's own list
+                    keys = list(getattr(sys, equipment) or ())
+                    if (isinstance(entry, int) and str(entry) not in keys
+                            and 1 <= entry <= len(keys)):
+                        entry = keys[entry - 1]
                     index.append(f"{sname}__{entry}")
                 elif pos in _cc_node_axes.get(term.variable, ()):
                     index.append(int(entry) + offsets[sname])
@@ -2485,7 +2493,7 @@ class Orchestrator:
             for cc in (sys.custom_constraints or []):
                 merged_custom.append(cc.model_copy(update={
                     "name": f"{sname}__{cc.name}" if multi_sys else cc.name,
-                    "terms": [_remap_term(t, sname) for t in cc.terms],
+                    "terms": [_remap_term(t, sname, sys) for t in cc.terms],
                 }))
 
         # Interruptions address generators, batteries and electrolyzers by

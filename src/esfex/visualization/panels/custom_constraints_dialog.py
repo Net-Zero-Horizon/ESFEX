@@ -41,7 +41,8 @@ _OPERATIONAL_VARS = [
     "bat_charge", "bat_discharge", "bat_soc", "power_flow",
 ]
 _INVESTMENT_VARS = [
-    "tech_investment", "bat_tech_power_investment", "transfer_investment",
+    "tech_investment", "bat_tech_power_investment",
+    "bat_tech_capacity_investment", "transfer_investment",
 ]
 _TARGETS = ("operational", "investment")
 
