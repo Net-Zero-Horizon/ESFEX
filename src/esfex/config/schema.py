@@ -63,10 +63,11 @@ def fuel_price_factor(fuels: Optional[dict[str, FuelConfig]], fuel: Optional[str
 
 
 # Fuel data a system of a merged run keeps for itself, and the penalties it
-# does not: the inertia shortfall is one for the run, and the CO2 budget has
-# its own list (``co2_budget_by_system``)
+# does not: the inertia shortfall is one for the run, the CO2 budget has its own
+# list (``co2_budget_by_system``), and the merged master has one investment
+# budget
 _NODE_FUEL_FIELDS = ("price_base", "price_growth_rate", "emission_factor", "energy_content")
-_SHARED_PENALTIES = ("loss_of_inertia", "co2_budget_violation")
+_SHARED_PENALTIES = ("loss_of_inertia", "co2_budget_violation", "investment_budget_violation")
 
 
 class PenaltiesConfig(BaseModel):
@@ -81,6 +82,7 @@ class PenaltiesConfig(BaseModel):
     rooftop_curtailment: float = Field(default=5, description="$/MWh rooftop curtailed")
     co2_cost: float = Field(default=10, description="$/tCO2")
     co2_budget_violation: float = Field(default=500, description="$/tCO2 over budget")
+    investment_budget_violation: float = Field(default=10, ge=0, description="$ per $ over max_annual_investment in a year (with budget_scope 'total', investment + operation); master only")
     fre_penetration_loss: float = Field(default=100, description="$/MWh RE shortfall")
     ev_loss: Optional[float] = Field(
         default=None,
@@ -2374,7 +2376,8 @@ class SystemConfig(BaseModel):
         description="Annual investment budget ($/yr): in every master mode "
                     "it limits the overnight cost of the technologies, battery "
                     "technologies, transmission and reservoirs built in each "
-                    "investment period (soft, 10 $ per $ over it). With "
+                    "investment period (soft: each $ over it costs "
+                    "penalties.investment_budget_violation). With "
                     "budget_scope 'total' the year's operating cost counts "
                     "against it too. null: no budget (the master builds no "
                     "budget row). The old key max_annual_system_cost "

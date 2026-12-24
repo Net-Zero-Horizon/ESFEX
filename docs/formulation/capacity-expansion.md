@@ -178,7 +178,7 @@ Reservoir level, spillage and pumping variables are added for reservoir units.
 | \(c^{CU}\) | \$/MWh | Curtailment cost | `input.curtailment_cost` |
 | \(c^{fre}\) | \$/MWh | Price of a MWh missing from an RE target (`penalties.fre_penetration_loss`, the dispatch's; 100 \$/MWh when not positive) | `input.fre_penetration_loss_penalty` (`re_shortfall_penalty`) |
 | \(L_u\) | years | Economic lifetime of build \(u\) (table in §5.1; 40 years where the input has none) | `life_time`, `DEFAULT_ASSET_LIFETIME` |
-| \(\pi^{bud}\) | \$/\$ | Price of a \$ over the annual budget (10) | `BUDGET_SLACK_PENALTY` |
+| \(\pi^{bud}\) | \$/\$ | Price of a \$ over the annual budget (`penalties.investment_budget_violation`, 10 by default) | `input.budget_slack_penalty` |
 | \(c^{cap}_{y,n}\) | \$/MW | Price of a MW of adequacy shortfall: \(c^{VOLL}\) × the node's peak hours (§5.3) | `adequacy_slack_penalty` |
 | \(\bar{\kappa}\) | [0,1] | Maximum curtailment ratio | `input.max_curtailment_ratio` (default 0.05) |
 | \(c^{CU,exc}\) | \$/MWh | Price of a MWh/yr of curtailment above the annual limit: max(10⁴, 100 × the dearer of the RE shortfall price and \(c^{CU}\)) (CURT-1) | `curtailment_excess_penalty` |
@@ -348,7 +348,7 @@ where \(\kappa_s\) is the criticality weight for sector \(s\). The sectoral shed
 C^{slack} = \sum_{y=1}^{Y} \frac{\pi^{bud} \, s^{bud}_y + \sum_{n \in \mathcal{N}} c^{cap}_{y,n} \, s^{cap}_{y,n}}{(1+r)^{y-1}}, \qquad c^{cap}_{y,n} = c^{VOLL} \, |\mathcal{T}^{peak}_{y,n}| \, \Delta t \tag{OBJ-7}
 \]
 
-- **Budget** (`BUDGET_SLACK_PENALTY`, \(\pi^{bud} = 10\)): every \$ over the annual budget costs 10 \$, so the budget binds unless keeping it would cost more than ten times the overspend (for example load shed at VOLL).
+- **Budget** (`penalties.investment_budget_violation`, \(\pi^{bud}\), 10 by default): every \$ over the annual budget costs \(\pi^{bud}\) \$, so the budget binds unless keeping it would cost more than \(\pi^{bud}\) times the overspend (for example load shed at VOLL).
 - **Capacity adequacy** (`adequacy_slack_penalty`): a MW missing at the peak is priced as load not served in each hour of the node's peak period \(\mathcal{T}^{peak}_{y,n}\), the steps CAP-1 takes as the peak (the top 10 % of the year's demand, about 876 hours). This is above the yearly cost of any firm capacity, so the slack is used only when no build can close the gap.
 - **RE target**: the shortfall \(s^{re}_{\sigma,y}\) is an operating cost of the year, at \(c^{fre}\) per MWh (RE-2).
 - **RE growth cap**: existing renewables above the cap are curtailed at `curtailment_cost` (RE-3c); what cannot be curtailed, \(s^{grow}_{\sigma,y}\), is an operating cost of the year at VOLL per MWh (RE-3b, `re_cap_penalty`).

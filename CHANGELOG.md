@@ -110,6 +110,14 @@ Per-release notes are also published on the
 
 ### Added
 
+- **The price of going over the annual budget is a penalty of the case.**
+  `penalties.investment_budget_violation` ($ per $ over
+  `max_annual_investment`, 10 by default, as before) was a constant in the
+  code. A plan goes over the budget where a $ spent earlier saves more than
+  this price, for example in unserved energy: raise it to hold the budget.
+  The Studio has it with the other penalties, and a merged master takes the
+  highest of its systems'.
+
 - **ERA5 without an account, as a weather source of its own.** The wind and
   solar profiles take `era5` (ERA5 served by Open-Meteo) beside
   `open_meteo`, `nasa_power` and `era5_atlite`, in the command, the

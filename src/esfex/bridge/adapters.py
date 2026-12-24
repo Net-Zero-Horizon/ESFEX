@@ -3062,7 +3062,8 @@ class MasterProblemAdapter:
                 demand (default 0: the demand array already holds every year)
             discount_rate: Discount rate for NPV
             max_annual_investment: Maximum annual investment budget;
-                ``None``: no budget (the master builds no budget row)
+                ``None``: no budget (the master builds no budget row). Each $
+                over it costs ``penalties.investment_budget_violation``
             budget_scope: "investment" (the budget caps each build year's
                 overnight investment) or "total" (that investment plus the
                 money the year spends on operation, no penalties and no
@@ -3623,6 +3624,7 @@ class MasterProblemAdapter:
         penalties = sys.penalties
         loss_of_load_penalty = float(penalties.loss_of_load)  # $/MWh
         fre_penetration_loss_penalty = float(penalties.fre_penetration_loss)  # $/MWh
+        budget_slack_penalty = float(penalties.investment_budget_violation)  # $/$
         max_curtailment_ratio = float(getattr(penalties, 'max_curtailment_ratio', 0.05))  # fraction (no scaling)
         curtailment_cost = float(getattr(penalties, 'curtailment_cost', 20.0))  # $/MWh
 
@@ -3666,6 +3668,7 @@ class MasterProblemAdapter:
             max_annual_investment=(float("inf") if self.max_annual_investment is None
                                    else float(self.max_annual_investment)),
             budget_total=self.budget_scope == "total",
+            budget_slack_penalty=budget_slack_penalty,
             target_re_penetration=self.target_re_penetration,
             initial_re_penetration=self.initial_re_penetration,
             min_re_increment=self.min_re_increment,

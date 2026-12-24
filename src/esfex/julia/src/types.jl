@@ -2759,6 +2759,8 @@ Input configuration for the Master Problem (capacity expansion planning).
 - `budget_total::Bool`: The budget also covers each budget year's operating
   cost (`budget_scope: total`, `budget_operating_cost`), not only its
   overnight investment
+- `budget_slack_penalty::Float64`: Price of each \$ over that budget
+  (`penalties.investment_budget_violation`)
 
 ## Targets
 - `target_re_penetration::Float64`: Target RE penetration (final year)
@@ -2922,6 +2924,7 @@ struct MasterProblemInput
     discount_rate::Float64
     max_annual_investment::Float64
     budget_total::Bool
+    budget_slack_penalty::Float64
 
     # Targets
     target_re_penetration::Float64
@@ -3098,6 +3101,7 @@ function MasterProblemInput(;
     discount_rate::Float64 = 0.05,
     max_annual_investment::Float64 = 1.0e10,
     budget_total::Bool = false,
+    budget_slack_penalty::Float64 = 10.0,
     target_re_penetration::Float64 = 1.0,
     initial_re_penetration::Float64 = 0.0,
     min_re_increment::Float64 = 0.0,
@@ -3180,7 +3184,7 @@ function MasterProblemInput(;
         system_name, network, generators, batteries,
         technologies, battery_technologies,
         base_demand, demand_growth,
-        discount_rate, max_annual_investment, budget_total,
+        discount_rate, max_annual_investment, budget_total, budget_slack_penalty,
         target_re_penetration, initial_re_penetration,
         min_re_increment, max_re_increment,
         system_node_ranges,

@@ -626,6 +626,7 @@ class GuiPenalties:
     rooftop_curtailment: float = 5.0
     co2_cost: float = 10.0
     co2_budget_violation: float = 500.0
+    investment_budget_violation: float = 10.0
     fre_penetration_loss: float = 100.0
     ev_loss: float = 50_000.0  # $/MWh — same as loss_of_load
     loss_of_fuel_supply: float = 100.0

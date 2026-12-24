@@ -238,6 +238,7 @@ Penalty costs on constraint violations. Higher penalties push the optimizer towa
 | Rooftop Curtailment | 5 | $/MWh | Curtailed rooftop PV |
 | CO2 Cost | 10 | $/t | Carbon price on all emissions |
 | CO2 Budget Violation | 500 | $/t | Emissions above the CO2 budget |
+| Annual Budget Overrun ($/$) | 10 | $/$ | Money spent in a year over Max Annual Investment, in the master problem |
 | FRE Penetration Loss | 100 | $/MWh | Shortfall from the RE target |
 | EV Loss | 50,000 | $/MWh | EV driving energy not supplied. Same as Loss of Load by default; a lower value makes leaving EVs uncharged cheaper than generating. |
 | Loss of Fuel Supply | 100 | $/unit | Fuel supply deficit |

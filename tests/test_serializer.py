@@ -1643,11 +1643,13 @@ class TestRoundTrip:
 
     def test_round_trip_preserves_penalties(self):
         config = _make_esfex_config()
+        config.systems["TestSystem"].penalties.investment_budget_violation = 100.0
         data = self._round_trip(config)
         pen = data["systems"]["TestSystem"]["penalties"]
         assert pen["LOSS_OF_LOAD"] == 10_000_000
         assert pen["curtailment_cost"] == 20.0
         assert pen["CO2_cost"] == 10.0
+        assert pen["investment_budget_violation"] == 100.0
 
     def test_round_trip_preserves_settings(self):
         config = _make_esfex_config()

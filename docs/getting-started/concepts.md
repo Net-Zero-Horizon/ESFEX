@@ -136,6 +136,7 @@ The penalties are set per system under `penalties:` (key names are case-insensit
 | Reserve shortfall | `loss_of_reserve_static`, `loss_of_reserve_dynamic` | 100 $/MW | Cost of not holding the required reserve |
 | Curtailment | `curtailment_cost` | 20 $/MWh | Cost of curtailed renewable energy (the master problem also caps curtailment at `max_curtailment_ratio` of RE output) |
 | CO₂ budget violation | `co2_budget_violation` | 500 $/t | Penalty for exceeding the annual emissions budget (`co2_budget`) |
+| Investment budget overrun | `investment_budget_violation` | 10 $/$ | Penalty for spending over the master's annual budget (`max_annual_investment`) |
 
 All penalty values are user-configurable. Higher penalties push the optimizer harder to satisfy the constraint; lower values allow more violation when it is cost-effective. Setting penalties too high can cause numerical issues. See the [Configuration Reference](../reference/config-reference.md) for all penalty keys.
 
