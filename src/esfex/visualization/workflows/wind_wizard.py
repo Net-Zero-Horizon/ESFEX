@@ -195,7 +195,7 @@ class WindWizard(QDialog):
             self._step_characterization.get_wind_rose(),
             rotor_d,
             summary.cf_avg if summary else 0.30,
-            config.turbine_capacity_mw if config else 3.0,
+            config.turbine.rated_power_mw if config else 3.0,
             workers,
         )
 
@@ -210,7 +210,7 @@ class WindWizard(QDialog):
             summary = self._step_analysis.get_summary()
             config = self._step_config.get_config()
             self._step_results.set_results(summary, config)
-            capacity_mw = config.turbine_capacity_mw if config else 3.0
+            capacity_mw = config.turbine.rated_power_mw if config else 3.0
             cf_avg = summary.cf_avg if summary else 0.30
             workers = config.effective_workers if config else 0
             self._step_financial.set_inputs(capacity_mw, cf_avg, workers)

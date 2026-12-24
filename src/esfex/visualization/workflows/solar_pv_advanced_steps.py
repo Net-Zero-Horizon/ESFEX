@@ -962,13 +962,9 @@ class _SolarProfileWorker(QThread):
         from pathlib import Path
 
         try:
-            import solarex  # noqa: F401
+            from solarex import panel_cf
 
-            from esfex.plugins.availability_generator.solar_panel import (
-                panel_cf,
-                solar_hourly_cf,
-            )
-            from esfex.visualization.workflows.solar_pv_analyzer import panel_params
+            from esfex.plugins.availability_generator.generator import solar_site_cf
         except ImportError:
             self.error.emit(tr("wizard_solar_pv.avail_import_error"))
             return
@@ -978,7 +974,7 @@ class _SolarProfileWorker(QThread):
             output_dir.mkdir(parents=True, exist_ok=True)
 
             cfg = self._solar_config
-            params = panel_params(cfg) if cfg else {}
+            params = cfg.panel if cfg else {}
             data_source = cfg.data_source if cfg else "open_meteo"
 
             results = {}
@@ -1026,7 +1022,7 @@ class _SolarProfileWorker(QThread):
                             )
 
                     if cf is None:
-                        cf = solar_hourly_cf(
+                        cf = solar_site_cf(
                             lat, lon, self._year, data_source, **params)
 
                     if self._clock is not None:

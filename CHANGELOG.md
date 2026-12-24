@@ -110,6 +110,18 @@ Per-release notes are also published on the
 
 ### Added
 
+- **ERA5 without an account, as a weather source of its own.** The wind and
+  solar profiles take `era5` (ERA5 served by Open-Meteo) beside
+  `open_meteo`, `nasa_power` and `era5_atlite`, in the command, the
+  availability dialog and the Wind and Solar PV wizards. `open_meteo` is
+  Open-Meteo's best match: ERA5 up to 2016 and ECMWF IFS from 2017. It was
+  labelled ERA5 in the Studio; the labels now say what each source is. The
+  mean wind capacity factor of 2022 is 0.22 at Havana and 0.17 at Madrid
+  with `open_meteo`, and 0.19 and 0.09 with `era5`.
+
+- **An observed capacity factor corrects the wind of every source.**
+  `--annual-cf` and the *Observed CF* column refused ERA5 from Copernicus.
+
 - **The Grid Builder's region step offers a country.** Besides drawing a
   polygon or applying a GeoAsset, a searchable list of Natural Earth's
   countries, in the language of the Studio, sets the study area with the
@@ -132,6 +144,17 @@ Per-release notes are also published on the
   in the technology form of an entry of `battery_technologies`.
 
 ### Changed
+
+- **The solar and wind resource models are solarex's and windrex's.** ESFEX
+  held its own panel model and its own copies of both regional analyses,
+  which had drifted from the packages. The panel model moved to solarex,
+  the wizards run the packages' analyses, and the copies are gone. The
+  panel gives the same factors, and the wind map the same cells, capacity
+  factors, scores and zones, on simulated weather. ESFEX needs solarex and
+  windrex 0.2.0 or later; atlite comes with them.
+  `esfex.plugins.availability_generator.solar_panel`,
+  `esfex.visualization.workflows.wind_analysis` and `solar_pv_analysis` no
+  longer exist: use `solarex.core.panel`, `windrex` and `solarex`.
 
 - **ESFEX says which Julia versions it runs on: 1.11, 1.12 and 1.13.**
   `esfex/juliapkg.json` gives juliacall that range, those the tests pass
@@ -196,6 +219,23 @@ Per-release notes are also published on the
   converge.
 
 ### Fixed
+
+- **ERA5 from Copernicus (`era5_atlite`) works at every place.** The solar
+  profile and the wind one asked for a box around each place that is
+  smaller than a cell of ERA5's 0.25° grid: 164 of 200 random places had no
+  cell in it, and the profile failed. The nearest cells are now asked for,
+  in one request a year for all the places of the profile, and the file is
+  kept. The Copernicus route was checked with atlite 0.4.1 and 0.8.0 on
+  ERA5 values taken from Open-Meteo, not with a download from Copernicus.
+
+- **The Wind and Solar PV wizards end their regional analysis.** The wind
+  one stopped with an error (`'WindAnalysisSummary' object has no attribute
+  'total_cells'`) and the solar one ended without the table of its cells,
+  so there was no map, no development zones and no way on to the next step.
+  A test now runs both wizards from the domain to the profiles.
+
+- **The development zones of the wind wizard use the turbine chosen.** Each
+  site of a zone counted as 3 MW whatever the turbine.
 
 - **A custom constraint can name a battery technology.** The technology of
   `bat_tech_power_investment` was looked up among the generation

@@ -41,11 +41,9 @@ def _run_worker(worker_cls, kind, monkeypatch, tmp_path):
     pytest.importorskip("solarex" if kind == "solar" else "windrex")
     marker = np.arange(8784.0) / 1e4
     if kind == "solar":
-        import solarex.core.capacity_factor as cfmod
-
-        from esfex.plugins.availability_generator import solar_panel
-        monkeypatch.setattr(solar_panel, "plane_irradiance", lambda ghi, *a: ghi)
-        monkeypatch.setattr(cfmod, "_irradiance_to_hourly_cf",
+        import solarex.core.panel as panel
+        monkeypatch.setattr(panel, "plane_irradiance", lambda ghi, *a: ghi)
+        monkeypatch.setattr(panel, "_irradiance_to_hourly_cf",
                             lambda ghi, *a, **k: np.asarray(ghi))
         cell = SimpleNamespace(ghi=marker, temperature=np.zeros(8784))
     else:

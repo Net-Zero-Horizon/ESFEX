@@ -31,10 +31,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from esfex.plugins.availability_generator.solar_panel import uses_azimuth, uses_tilt
+from esfex.plugins.availability_generator.sources import SOURCES, source_label
 from esfex.visualization.i18n import tr
-# From solarex's submodules: the released solarex (0.1.1) does not export
-# these names from its package root.
 from solarex.config import (
     CriterionConfig,
     DEFAULT_LULC_SCORES,
@@ -42,6 +40,7 @@ from solarex.config import (
     ModuleSpec,
 )
 from solarex.config import SolarConfig as SolarPVConfig
+from solarex.core.panel import uses_azimuth, uses_tilt
 from solarex.data.module_db import load_module_database
 
 #: Order of the tracking control's items
@@ -277,12 +276,9 @@ class SolarPVConfigStep(QWidget):
         )
 
         self._combo_data_source = QComboBox()
-        self._combo_data_source.addItems([
-            tr("wizard_common.ds_open_meteo"),
-            tr("wizard_common.ds_nasa_power"),
-            tr("wizard_common.ds_era5_atlite"),
-        ])
-        self._combo_data_source.setToolTip(tr("wizard_solar_pv.data_source_tip"))
+        for name in SOURCES:
+            self._combo_data_source.addItem(source_label(name), name)
+        self._combo_data_source.setToolTip(tr("weather_sources.tip"))
         analysis_form.addRow(tr("wizard_common.data_source"), self._combo_data_source)
 
         self._spin_workers = QSpinBox()
@@ -489,7 +485,6 @@ class SolarPVConfigStep(QWidget):
         m = self._selected_module
 
         install_map = {0: "ground", 1: "floating"}
-        ds_map = {0: "open_meteo", 1: "nasa_power", 2: "era5_atlite"}
 
         return SolarPVConfig(
             module_key=m.key if m else "",
@@ -509,9 +504,7 @@ class SolarPVConfigStep(QWidget):
             min_capacity_factor=self._spin_min_cf.value(),
             zone_buffer_km=self._spin_buffer.value(),
             module_capacity_kw=m.stc_power_w / 1000.0 if m else 0.4,
-            data_source=ds_map.get(
-                self._combo_data_source.currentIndex(), "open_meteo",
-            ),
+            data_source=self._combo_data_source.currentData(),
             parallel_workers=self._spin_workers.value(),
         )
 
@@ -822,11 +815,6 @@ class SolarPVAnalysisStep(QWidget):
         else:
             orient_desc = solar_config.orientation
 
-        ds_labels = {
-            "open_meteo": "Open-Meteo (ERA5)",
-            "nasa_power": "NASA POWER (MERRA-2)",
-            "era5_atlite": tr("wizard_solar_pv.ds_era5_atlite_short"),
-        }
         tracking_labels = {
             "none": tr("wizard_solar_pv.tracking_none"),
             "horizontal": tr("wizard_solar_pv.tracking_h1"),
@@ -855,7 +843,7 @@ class SolarPVAnalysisStep(QWidget):
             tracking=tracking_labels.get(solar_config.tracking, solar_config.tracking),
             year=solar_config.year, grid=solar_config.grid_resolution,
             type=install_labels.get(solar_config.installation, solar_config.installation),
-            source=ds_labels.get(solar_config.data_source, solar_config.data_source),
+            source=source_label(solar_config.data_source),
             method=method_labels.get(mcda_config.method, mcda_config.method),
             criteria=", ".join(enabled_criteria),
         ))
@@ -883,7 +871,7 @@ class SolarPVAnalysisStep(QWidget):
                 )
                 return
             self.set_inputs(*args)
-        # Check CDS API credentials only for ERA5/atlite data source
+        # Only the Copernicus source needs CDS API credentials
         if self._solar_config.data_source == "era5_atlite":
             from pathlib import Path as _Path
             cdsapirc = _Path.home() / ".cdsapirc"
@@ -895,14 +883,14 @@ class SolarPVAnalysisStep(QWidget):
                 )
                 return
 
-        from esfex.visualization.workflows.solar_pv_analyzer import QtPanelAnalyzer
+        from esfex.visualization.workflows._qt_adapters import QtSolarPVAnalyzer
 
         self._btn_run.setEnabled(False)
         self._btn_cancel.setEnabled(True)
         self._progress.setValue(0)
         self._log.clear()
 
-        self._analyzer = QtPanelAnalyzer(
+        self._analyzer = QtSolarPVAnalyzer(
             self._bounds,
             self._solar_config,
             self._mcda_config,
