@@ -53,7 +53,7 @@ def _solve_block(adapter):
 
     jl = get_julia()
     jl.seval("using JuMP")
-    model = jl.seval("""let m = JuMP.Model(ESFEX.create_optimizer(solver_name = "highs"))
+    model = jl.seval("""let m = ESFEX.solver_model(ESFEX.create_optimizer(solver_name = "highs"))
         JuMP.set_silent(m); m end""")
     adapter.create_variables(model)
     jl._pe_m = model
