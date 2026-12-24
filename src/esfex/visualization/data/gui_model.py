@@ -1047,9 +1047,11 @@ class GuiTechnology:
     degradation_rate: float = 0.0
     eff_at_rated: float = 0.35
     eff_at_min: float = 0.25
-    # The system's battery_technologies entry it stands for ("" = none), and
-    # that entry's inter_period_linking
+    # The system's technologies or battery_technologies entry it stands for
+    # ("" = none), and that entry's lead_time and inter_period_linking
+    tech_key: str = ""
     battery_tech_key: str = ""
+    lead_time: int = 0
     inter_period_linking: bool = True
     # Investment cost/limit fields were removed: per-node × per-technology
     # investment is defined in the Investment Portfolio (the only path that

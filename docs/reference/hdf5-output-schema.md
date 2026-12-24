@@ -126,11 +126,11 @@ Same encoding, from `BatteryConfig.model_dump()`. Group attribute `num_batteries
 
 ### system_configuration/technologies/technology_{i}/
 
-Attributes `key`, `name`, `type`, `fuel`, `invest_cost`, the operating costs `fuel_cost`, `fixed_cost`, `maintenance_cost` and `start_up_cost` (string-encoded per-node lists) and `color` (if set). Group attribute `num_technologies`. The operating costs are those of the units the master builds from the technology, which have no group under `generators/`; files written before they were recorded lack them.
+Attributes `key`, `name`, `type`, `fuel`, `invest_cost`, `lead_time` (years of construction), the operating costs `fuel_cost`, `fixed_cost`, `maintenance_cost` and `start_up_cost` (string-encoded per-node lists) and `color` (if set). Group attribute `num_technologies`. The operating costs are those of the units the master builds from the technology, which have no group under `generators/`; files written before they were recorded lack them.
 
 ### system_configuration/battery_technologies/battery_technology_{i}/
 
-Attributes `key`, `name`, `invest_cost_power`, `invest_cost_energy`, `maintenance_cost`, `fixed_cost` (string-encoded per-node lists) and `color` (if set). Group attribute `num_battery_technologies`.
+Attributes `key`, `name`, `invest_cost_power`, `invest_cost_energy`, `lead_time`, `maintenance_cost`, `fixed_cost` (string-encoded per-node lists) and `color` (if set). Group attribute `num_battery_technologies`.
 
 ### system_configuration/fuel_price_growth/
 

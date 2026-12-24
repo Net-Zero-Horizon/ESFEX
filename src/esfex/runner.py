@@ -2729,6 +2729,7 @@ class Orchestrator:
         run_years = [y for y in years_range if ops_only is None or y in ops_only]
 
         self._set_unit_ages(start_year, years_range)
+        self._check_lead_times(years_range)
         logger.info(f"Starting simulation: {run_years[0]} to {run_years[-1] + 1}")
         self._log_model_clock()
         self._log_re_shortfall_price()
@@ -3455,6 +3456,39 @@ class Orchestrator:
             text += (", " if text else "") + f"{later:,.0f} MW after the horizon"
         logger.info(f"Units under construction: {n_units} existing unit(s) enter service "
                     f"later than {start_year}: {text}")
+
+    def _check_lead_times(self, years_range: list[int]) -> None:
+        """Log from which year each candidate with a ``lead_time`` can enter
+        service (Julia's ``build_starts``), with a warning for one that cannot
+        within the horizon. The Benders master and the myopic planning do not
+        model construction times: an error."""
+        if self.config.simulation_mode != "development":
+            return
+        sysc = self.master_system
+        techs = [t for t in [*sysc.technologies.values(), *sysc.battery_technologies.values()]
+                 if t.lead_time > 0]
+        if not techs:
+            return
+        master_cfg = self.config.master_problem
+        for key, value, what in (
+                ("solver_method", "benders", "Benders master"),
+                ("planning_mode", "myopic", "myopic planning")):
+            if getattr(master_cfg, key, None) == value:
+                raise ValueError(
+                    f"lead_time: the {what} does not model construction times "
+                    f"({', '.join(t.name for t in techs)}); set lead_time to 0 or change "
+                    f"master_problem.{key}")
+        # Builds enter service at the investment-period starts
+        period = max(1, int(self.config.temporal.investment_resolution) // HOURS_STD_YEAR)
+        first = [years_range[0] + -(-t.lead_time // period) * period for t in techs]
+        logger.info("Construction times: " + ", ".join(
+            f"{t.name} {t.lead_time} year(s), in service from {year}"
+            for t, year in zip(techs, first)))
+        never = [t.name for t, year in zip(techs, first) if year > years_range[-1]]
+        if never:
+            logger.warning(
+                f"lead_time: {', '.join(never)} cannot enter service by {years_range[-1]}, "
+                "the last year of the run: the master builds none")
 
     def _resolve_start_date(self, start_year: Optional[int] = None) -> datetime:
         """Timestamp of hour 0: ``date_start``, moved to ``start_year`` if given."""
@@ -10142,6 +10176,7 @@ class Orchestrator:
                     tg.attrs["type"] = tech.type
                     tg.attrs["fuel"] = tech.fuel
                     tg.attrs["invest_cost"] = str(list(tech.invest_cost))
+                    tg.attrs["lead_time"] = tech.lead_time
                     # Operating costs of the units the master builds from it
                     # (no generator config of their own): read by the results
                     # dashboard and the financial analysis
@@ -10164,6 +10199,7 @@ class Orchestrator:
                     btg.attrs["name"] = bt.name
                     btg.attrs["invest_cost_power"] = str(list(bt.invest_cost_power))
                     btg.attrs["invest_cost_energy"] = str(list(bt.invest_cost_energy))
+                    btg.attrs["lead_time"] = bt.lead_time
                     for k in _BAT_TECH_COST_ATTRS:
                         btg.attrs[k] = str(list(getattr(bt, k)))
                     if bt.color:

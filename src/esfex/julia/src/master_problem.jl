@@ -846,6 +846,40 @@ Return true if y_idx is the first year of an investment period.
     return (y_idx - 1) % years_per_inv_period == 0
 end
 
+"""
+    build_starts(lead, years_per_inv_period, last) -> StepRange{Int, Int}
+
+The years up to `last` in which a candidate that takes `lead` years to build
+can enter service: the investment-period starts after year `lead`. No work
+starts before the first year, so what it builds enters in year `lead + 1` at
+the earliest (the first period start from there on); with `lead` 0, every
+period start. Works already under way are existing units with an in-service
+year (a negative `initial_age`).
+"""
+build_starts(lead::Int, years_per_inv_period::Int, last::Int) =
+    (cld(max(lead, 0), years_per_inv_period) * years_per_inv_period + 1):years_per_inv_period:last
+
+"""
+    outlay_years(entry, lead) -> UnitRange{Int}
+
+The years in which a build that enters service in year `entry` is paid, in
+equal parts: the `lead` years of its construction, `entry − lead` to
+`entry − 1`; the year of entry itself with `lead` 0.
+"""
+outlay_years(entry::Int, lead::Int) = lead > 0 ? (entry - lead:entry - 1) : (entry:entry)
+
+"""
+    construction_interest_factor(rate, lead) -> Float64
+
+What a build has cost when it enters service per unit of overnight cost:
+each year's equal part (`outlay_years`) with the interest at `rate` until
+the year of entry, `(1/L) Σ_{j=1..L} (1 + rate)^j`; 1 with `lead` 0. The
+annuities then start in the year of entry, so the discounted cost is that of
+the parts paid in their own years (TIMES, a negative `NCAP_ILED`).
+"""
+construction_interest_factor(rate::Real, lead::Int) =
+    lead > 0 ? sum((1.0 + rate)^j for j in 1:lead) / lead : 1.0
+
 # =============================================================================
 # Candidate sites
 # =============================================================================
@@ -969,6 +1003,27 @@ master_bat_tech_sites(input::MasterProblemInput) =
     CandidateSites[candidate_sites(input.network, btech.invest_max_power;
                                    zones = input.investment_zones)
                    for btech in input.battery_technologies]
+
+"""
+    tech_sites_in_year(vars, input, year_idx) -> Vector{CandidateSites}
+    bat_tech_sites_in_year(vars, input, year_idx) -> Vector{CandidateSites}
+
+The sites where each candidate technology (battery technology) can have
+capacity in year `year_idx`: its sites, none before the first year it can
+enter service (`build_starts`), so the year's days hold no variable of it.
+"""
+tech_sites_in_year(vars::MasterProblemVariables, input::MasterProblemInput, year_idx::Int) =
+    CandidateSites[_sites_from(sites, tech.lead_time, vars.years_per_inv_period, year_idx)
+                   for (sites, tech) in zip(vars.tech_sites, input.technologies)]
+
+bat_tech_sites_in_year(vars::MasterProblemVariables, input::MasterProblemInput, year_idx::Int) =
+    CandidateSites[_sites_from(sites, btech.lead_time, vars.years_per_inv_period, year_idx)
+                   for (sites, btech) in zip(vars.bat_tech_sites, input.battery_technologies)]
+
+function _sites_from(sites::CandidateSites, lead::Int, ypp::Int, year_idx::Int)
+    isempty(build_starts(lead, ypp, year_idx)) || return sites
+    return CandidateSites(CandidateSite[], zero(sites.site_of_bus), zero(sites.share_of_bus))
+end
 
 """
     site_value(site, v) -> Float64
@@ -1170,10 +1225,12 @@ function build_master_variables!(
             # only over period-start years via step `years_per_inv_period`.
         else
             # Technology investment per site (per-technology, not
-            # per-generator), named by the site's node
+            # per-generator), named by the site's node and the year it
+            # enters service; none in a year it cannot (build_starts)
             tech_investment[y_idx] = Dict{Int, Vector{VariableRef}}()
             for t in 1:n_tech
                 tech = input.technologies[t]
+                y_idx in build_starts(tech.lead_time, years_per_inv_period, num_years) || continue
                 tech_investment[y_idx][t] = VariableRef[
                     @variable(model,
                         lower_bound = 0,
@@ -1187,6 +1244,7 @@ function build_master_variables!(
             bat_tech_capacity_investment[y_idx] = Dict{Int, Vector{VariableRef}}()
             for bt in 1:n_bat_tech
                 btech = input.battery_technologies[bt]
+                y_idx in build_starts(btech.lead_time, years_per_inv_period, num_years) || continue
                 bat_tech_power_investment[y_idx][bt] = VariableRef[
                     @variable(model,
                         lower_bound = 0,
@@ -1382,7 +1440,7 @@ tech_site_capacity(vars::MasterProblemVariables, input::MasterProblemInput,
         life = site_value(site, tech.life_time)
         degradation = site_value(site, tech.degradation_rate)
         cap = AffExpr(0.0)
-        for y in 1:vars.years_per_inv_period:year_idx
+        for y in build_starts(tech.lead_time, vars.years_per_inv_period, year_idx)
             age = year_idx - y
             age < life || continue
             add_to_expression!(cap, vars.tech_investment[y][t][s], (1.0 - degradation)^age)
@@ -1481,7 +1539,7 @@ function _bat_tech_built(vars, input, bt, s, year_idx, inv; degraded::Bool = tru
     site = vars.bat_tech_sites[bt][s]
     life = site_value(site, btech.life_time)
     cap = AffExpr(0.0)
-    for y in 1:vars.years_per_inv_period:year_idx
+    for y in build_starts(btech.lead_time, vars.years_per_inv_period, year_idx)
         age = year_idx - y
         age < life || continue
         add_to_expression!(cap, inv[y][bt][s],
@@ -1903,9 +1961,9 @@ function add_investment_constraints!(
     n_tech = length(input.technologies)
     n_bat_tech = length(input.battery_technologies)
     ypp = vars.years_per_inv_period  # shorthand
-    starts = collect(1:ypp:num_years)
     for t in 1:n_tech
         tech = input.technologies[t]
+        starts = build_starts(tech.lead_time, ypp, num_years)
         for (s, site) in enumerate(vars.tech_sites[t])
             add_in_service_limit!(model, starts, site_value(site, tech.life_time),
                 site_limit(site, tech.invest_max),
@@ -1917,6 +1975,7 @@ function add_investment_constraints!(
     # what is built and in service
     for bt in 1:n_bat_tech
         btech = input.battery_technologies[bt]
+        starts = build_starts(btech.lead_time, ypp, num_years)
         for (s, site) in enumerate(vars.bat_tech_sites[bt])
             life = site_value(site, btech.life_time)
             add_in_service_limit!(model, starts, life,
@@ -1937,7 +1996,7 @@ function add_investment_constraints!(
         min_dur = btech.min_duration_hours
         max_dur = btech.max_duration_hours
 
-        for y_idx in 1:ypp:num_years
+        for y_idx in build_starts(btech.lead_time, ypp, num_years)
             for (s, site) in enumerate(vars.bat_tech_sites[bt])
                 if min_dur > 0
                     @constraint(model,
@@ -2045,8 +2104,10 @@ Annual budget, at each investment-period start: the overnight cost of the
 technologies, battery technologies (power and energy), transmission
 corridors and reservoirs built that year (`master_investment_terms`, base
 costs) stays within `max_annual_investment` plus the slack `slack_budget`.
-The budget limits the capital committed in the build year, not the
-annuities the objective charges. With `operating` (year index =>
+The budget limits the capital spent in the year, not the annuities the
+objective charges: a candidate with a `lead_time` is paid in equal parts over
+the years before it enters service (`outlay_years`), without interest, and
+each of those years has its row. With `operating` (year index =>
 expression, `budget_operating_cost`; `budget_scope: total`) the year's
 operating cost counts against the same budget. The slack is priced at
 `BUDGET_SLACK_PENALTY` per unit over the budget (`master_slack_cost`), so
@@ -2076,7 +2137,11 @@ function add_budget_constraints!(
         for y in 1:vars.years_per_inv_period:length(input.years))
     for t in master_investment_terms(vars, input)
         t.kind in BUDGET_KINDS || continue
-        add_to_expression!(annual_cost[t.year], t.var, t.cost / unit)
+        years = outlay_years(t.year, t.lead)
+        for y in years
+            add_to_expression!(get!(() -> AffExpr(0.0), annual_cost, y),
+                               t.var, t.cost / unit / length(years))
+        end
     end
     if operating !== nothing
         for (y_idx, cost) in sort(collect(annual_cost); by = first)
@@ -3076,8 +3141,10 @@ function add_capacity_adequacy_constraints!(
         # each site, firm up to its usable energy over the firm hours:
         # firm ≤ power, firm ≤ usable energy / H
         bat_tech_firm = Dict{Tuple{Int,Int}, VariableRef}()
+        year_tech_sites = tech_sites_in_year(vars, input, y_idx)
+        year_bat_tech_sites = bat_tech_sites_in_year(vars, input, y_idx)
         for (bt, btech) in enumerate(input.battery_technologies),
-                (s, site) in enumerate(vars.bat_tech_sites[bt])
+                (s, site) in enumerate(year_bat_tech_sites[bt])
             firm = @variable(model, lower_bound = 0,
                 base_name = "bat_tech_firm_y$(y_idx)_bt$(bt)_n$(site.node)")
             @constraint(model, firm <= bat_tech_site_power(vars, input, bt, s, y_idx),
@@ -3163,7 +3230,7 @@ function add_capacity_adequacy_constraints!(
             # Technology investments: the capacity in service of each site
             # (degraded), the share at this node's buses at their firm share
             for (t, tech) in enumerate(input.technologies),
-                    (s, site) in enumerate(vars.tech_sites[t])
+                    (s, site) in enumerate(year_tech_sites[t])
                 credit = 0.0
                 for (n, w) in zip(site.buses, site.shares)
                     b2n[n] == ni || continue
@@ -3179,7 +3246,7 @@ function add_capacity_adequacy_constraints!(
             # Battery technology investments: the site's firm power
             # (`bat_tech_firm`), the share at this node's buses
             for (bt, btech) in enumerate(input.battery_technologies),
-                    (s, site) in enumerate(vars.bat_tech_sites[bt])
+                    (s, site) in enumerate(year_bat_tech_sites[bt])
                 credit = 0.0
                 for (n, w) in zip(site.buses, site.shares)
                     b2n[n] == ni || continue
@@ -3402,9 +3469,11 @@ annuity_npv_factor(rate::Real, life::Real, build_year::Int, num_years::Int) =
 """
     master_investment_terms(vars, input; mult=nothing) -> Vector{NamedTuple}
 
-Every investment variable of the master as `(kind, year, var, cost, life)`:
-its build year (an investment-period start), its overnight cost per unit
-built and its economic lifetime (years):
+Every investment variable of the master as `(kind, year, var, cost, life,
+lead)`: the year it enters service (an investment-period start), its
+overnight cost per unit built, its economic lifetime and its construction
+time (years; 0 except for the technologies and battery technologies, their
+`lead_time`):
 - `:tech`: technology MW per site, `invest_cost`, `life_time`;
 - `:bat_power` / `:bat_energy`: battery-technology MW / MWh per site,
   `invest_cost_power` / `invest_cost_capacity`, `life_time`;
@@ -3432,26 +3501,29 @@ function master_investment_terms(vars::MasterProblemVariables, input::MasterProb
     m_tx = mult === nothing ? 1.0 : mult.invest_cost_transmission
     m_cvt = mult === nothing ? 1.0 : mult.converter_invest_cost
 
-    terms = NamedTuple{(:kind, :year, :var, :cost, :life),
-                       Tuple{Symbol, Int, VariableRef, Float64, Float64}}[]
-    term!(kind, y, v, cost, life) = push!(terms,
-        (kind = kind, year = y, var = v, cost = Float64(cost), life = Float64(life)))
+    terms = NamedTuple{(:kind, :year, :var, :cost, :life, :lead),
+                       Tuple{Symbol, Int, VariableRef, Float64, Float64, Int}}[]
+    term!(kind, y, v, cost, life, lead = 0) = push!(terms,
+        (kind = kind, year = y, var = v, cost = Float64(cost), life = Float64(life),
+         lead = lead))
     for y in 1:vars.years_per_inv_period:length(input.years)
+        year_tech_sites = tech_sites_in_year(vars, input, y)
         for (t, tech) in enumerate(input.technologies)
             m_t = tech.type == "Renewable" ? m_re : m_conv
-            for (s, site) in enumerate(vars.tech_sites[t])
+            for (s, site) in enumerate(year_tech_sites[t])
                 term!(:tech, y, vars.tech_investment[y][t][s],
                       site_value(site, tech.invest_cost) * m_t,
-                      site_value(site, tech.life_time))
+                      site_value(site, tech.life_time), tech.lead_time)
             end
         end
+        year_bat_tech_sites = bat_tech_sites_in_year(vars, input, y)
         for (bt, btech) in enumerate(input.battery_technologies),
-                (s, site) in enumerate(vars.bat_tech_sites[bt])
+                (s, site) in enumerate(year_bat_tech_sites[bt])
             life = site_value(site, btech.life_time)
             term!(:bat_power, y, vars.bat_tech_power_investment[y][bt][s],
-                  site_value(site, btech.invest_cost_power) * m_bat_p, life)
+                  site_value(site, btech.invest_cost_power) * m_bat_p, life, btech.lead_time)
             term!(:bat_energy, y, vars.bat_tech_capacity_investment[y][bt][s],
-                  site_value(site, btech.invest_cost_capacity) * m_bat_e, life)
+                  site_value(site, btech.invest_cost_capacity) * m_bat_e, life, btech.lead_time)
         end
         for (v, cost) in corridor_cost_terms(vars.transfer_investment[y],
                                              input.network.transference_invest_cost,
@@ -3487,7 +3559,9 @@ cost in every year of the horizon it is in service (`annuity_years`),
 discounted to the base year like the other annual costs
 (`annuity_npv_factor`). Nothing is charged after the horizon, so a build
 near its end pays only for the years it serves, as in GenX and PyPSA,
-instead of its whole overnight cost with no residual value. The terms and
+instead of its whole overnight cost with no residual value. A candidate
+with a `lead_time` costs its overnight cost with the interest during its
+construction (`construction_interest_factor`). The terms and
 the stochastic multipliers are `master_investment_terms`'; `discount_rate`
 is the scenario's in a stochastic master.
 """
@@ -3502,7 +3576,8 @@ function build_investment_cost_expression(
     for t in master_investment_terms(vars, input; mult = mult)
         t.cost == 0 && continue
         add_to_expression!(inv_cost, t.var,
-            t.cost * annuity_npv_factor(discount_rate, t.life, t.year, num_years))
+            t.cost * construction_interest_factor(discount_rate, t.lead) *
+            annuity_npv_factor(discount_rate, t.life, t.year, num_years))
     end
     return inv_cost
 end
@@ -4443,6 +4518,9 @@ function add_day_operational_constraints!(
     # =========================================================================
     n_tech = length(input.technologies)
     n_bat_tech = length(input.battery_technologies)
+    # Where each can have capacity this year (none before it can enter service)
+    year_tech_sites = tech_sites_in_year(vars, input, year_idx)
+    year_bat_tech_sites = bat_tech_sites_in_year(vars, input, year_idx)
 
     tech_output = nothing
     # Capacity of each technology in service this year, per site
@@ -4452,11 +4530,11 @@ function add_day_operational_constraints!(
     tech_curve_cost = AffExpr(0.0)
     if n_tech > 0
         tech_output, tech_caps, tech_curve_cost = add_tech_day!(model, input,
-            vars.tech_sites, (t, s) -> tech_site_capacity(vars, input, t, s, year_idx),
+            year_tech_sites, (t, s) -> tech_site_capacity(vars, input, t, s, year_idx),
             start_hour, hours; suffix = "_y$(year_idx)_d$(day_idx)")
     end
     # A bus's share of its site's capacity (for the reserves)
-    tech_cap(t, b) = bus_share(s -> tech_caps[(t, s)], vars.tech_sites[t], b)
+    tech_cap(t, b) = bus_share(s -> tech_caps[(t, s)], year_tech_sites[t], b)
 
     bat_tech_discharge = nothing
     bat_tech_charge = nothing
@@ -4465,7 +4543,7 @@ function add_day_operational_constraints!(
     bt_pow(bt, b) = bat_tech_power_built(vars, input, bt, b, year_idx)
     if n_bat_tech > 0
         bat_tech_discharge, bat_tech_charge, bat_tech_soc = add_battery_tech_day!(
-            model, input, vars.bat_tech_sites,
+            model, input, year_bat_tech_sites,
             (bt, s) -> bat_tech_site_power(vars, input, bt, s, year_idx),
             (bt, s) -> bat_tech_site_energy(vars, input, bt, s, year_idx),
             start_hour, hours; suffix = "_y$(year_idx)_d$(day_idx)",
@@ -4665,7 +4743,7 @@ function add_day_operational_constraints!(
     if tech_output !== nothing && input.curtailment_cost > 0
         for (tc, tech) in enumerate(input.technologies)
             is_variable_renewable(tech, 1) || continue
-            for (s, site) in enumerate(vars.tech_sites[tc]), ts in 1:hours
+            for (s, site) in enumerate(year_tech_sites[tc]), ts in 1:hours
                 avail = site_value(
                     b -> tech_availability_at(tech, start_hour + ts - 1, b), site)
                 add_to_expression!(tech_day_cost,
@@ -6166,7 +6244,7 @@ function extract_master_solution(
             tech = input.technologies[t]
             sites = vars.tech_sites[t]
             # Investment value: only non-zero at period start, zero otherwise
-            if y_idx == yp
+            if y_idx == yp && haskey(vars.tech_investment[yp], t)
                 tech_inv[y_idx][t] = spread_on_buses(sites,
                     capacity_value.(vars.tech_investment[yp][t]), n_buses)
             else
@@ -6177,7 +6255,7 @@ function extract_master_solution(
             for (s, site) in enumerate(sites)
                 life = site_value(site, tech.life_time)
                 degradation = site_value(site, tech.degradation_rate)
-                for y in 1:vars.years_per_inv_period:y_idx
+                for y in build_starts(tech.lead_time, vars.years_per_inv_period, y_idx)
                     inv_age = y_idx - y
                     inv_age < life || continue
                     cumul[s] += capacity_value(vars.tech_investment[y][t][s]) *
@@ -6191,7 +6269,7 @@ function extract_master_solution(
         for bt in 1:n_bat_tech
             btech = input.battery_technologies[bt]
             sites = vars.bat_tech_sites[bt]
-            if y_idx == yp
+            if y_idx == yp && haskey(vars.bat_tech_power_investment[yp], bt)
                 bat_tech_pow_inv[y_idx][bt] = spread_on_buses(sites,
                     capacity_value.(vars.bat_tech_power_investment[yp][bt]), n_buses)
                 bat_tech_cap_inv[y_idx][bt] = spread_on_buses(sites,
@@ -6204,7 +6282,7 @@ function extract_master_solution(
             cumul_cap = zeros(length(sites))
             for (s, site) in enumerate(sites)
                 life = site_value(site, btech.life_time)
-                for y in 1:vars.years_per_inv_period:y_idx
+                for y in build_starts(btech.lead_time, vars.years_per_inv_period, y_idx)
                     inv_age = y_idx - y
                     inv_age < life || continue
                     deg = bat_tech_degradation_factor(btech, site, inv_age)
@@ -6253,15 +6331,20 @@ function extract_master_solution(
         end
     end
 
-    # Overnight cost of each year's builds, and the annuities each year pays
-    # (base costs and discount rate)
+    # Overnight cost spent in each year (outlay_years), and the annuities each
+    # year pays, interest during construction included (base costs and
+    # discount rate)
     annuity_by_year = zeros(num_years)
     streams = Dict{Tuple{Int, Float64}, Float64}()
     for t in master_investment_terms(vars, input)
         t.cost == 0 && continue
         built = value(t.var) * t.cost
-        total_inv_by_year[t.year] += built
-        crf = capital_recovery_factor(input.discount_rate, t.life)
+        years = outlay_years(t.year, t.lead)
+        for y in years
+            total_inv_by_year[y] += built / length(years)
+        end
+        crf = capital_recovery_factor(input.discount_rate, t.life) *
+              construction_interest_factor(input.discount_rate, t.lead)
         for y in annuity_years(t.year, t.life, num_years)
             annuity_by_year[y] += built * crf
         end
@@ -7682,6 +7765,20 @@ function log_solution_summary(
         push!(lines, "\n  Year $(year): Total Investment = \$$(musd(total_inv)) M " *
                      "(overnight; annuities paid this year: \$$(musd(annuities[y_idx])) M)")
 
+        # What is being built this year for a later one
+        building = String[]
+        for (configs, built, unit) in (
+                (input.technologies, result.tech_investment, "MW"),
+                (input.battery_technologies, result.bat_tech_power_investment, "MW"),
+                (input.battery_technologies, result.bat_tech_capacity_investment, "MWh"))
+            for (i, cfg) in enumerate(configs), entry in (y_idx + 1):min(y_idx + cfg.lead_time, num_years)
+                amount = sum(get(built[entry], i, 0.0))
+                amount > 0.1 && push!(building, "$(cfg.name) $(round(amount, digits=1)) $unit " *
+                                                "(in service in $(input.years[entry]))")
+            end
+        end
+        isempty(building) || push!(lines, "    Under construction: " * join(building, ", "))
+
         # Collect all technologies with investments this year
         tech_names = String[]
         tech_indices = Int[]
@@ -7705,7 +7802,8 @@ function log_solution_summary(
         end
 
         if isempty(tech_names) && isempty(bat_tech_names)
-            push!(lines, "    No investments this year")
+            push!(lines, isempty(building) ? "    No investments this year" :
+                                             "    Nothing enters service this year")
             continue
         end
 

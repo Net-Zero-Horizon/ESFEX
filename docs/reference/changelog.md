@@ -40,6 +40,19 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
   for a plant whose commissioning year is still to come. The Benders master
   does not model it and stops with an error. A project without the field
   runs as before.
+- **New technologies and batteries can take years to build
+  (`lead_time`).** What the master built was in service in the year it was
+  decided, and its whole cost fell in that year's budget. `lead_time`, on a
+  technology or a battery technology, is its construction time in whole
+  years: it enters service that many years after the decision, never before
+  the run's first year + `lead_time`; its cost is spent in equal parts over
+  the construction years, in the annual budget and in the yearly investment
+  of the reports; and the annuities include the interest of those years at
+  the discount rate. The log gives the first year each one can enter and
+  warns of one that cannot be finished within the run, and the plan report
+  lists what is under construction. It is a field of the technology form of
+  the Studio. The Benders master and the myopic planning do not model it and
+  stop with an error. With the default, 0, the master is the same as before.
 
 ### Changed
 
@@ -218,6 +231,14 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
   step of `ResidualCapacity` that starts later was kept out by an outage
   window, paying its fixed O&M meanwhile and with its age counted from the
   first year. Both now set `in_service_year`.
+- **The yearly investment cost of the result charts is the plan's.** The
+  generation mix, the cash flow and the system metrics priced each
+  technology at the mean of its `invest_cost` over all the nodes, whatever
+  the node of the build, and a battery technology at its power cost alone,
+  without the energy cost. In a run of several systems, the metrics of one
+  system counted the builds of all of them. They now use each build's cost
+  at its node, power and energy, as the dashboard and the financial analysis
+  did.
 - **A dispatch window that is not optimal is written to a file with any
   AC formulation.** The runner wrote it as `.lp`, which cannot hold the
   cones of the SOC and QC relaxations, the PSD matrix of SDP or the

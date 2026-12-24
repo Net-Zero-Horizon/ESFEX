@@ -1211,7 +1211,7 @@ class DashboardLoader:
         tres = int(f.attrs.get("temporal_resolution_hours", 1))
 
         from esfex.models.financial_analysis import (
-            _index_configs_by_name, _lookup_config, power_in_service,
+            _index_configs_by_name, _lookup_config, power_in_service, year_outlay,
         )
         from esfex.visualization.panels.results_charts import (
             _load_gen_configs, _load_bat_configs, _load_tech_configs,
@@ -1335,34 +1335,14 @@ class DashboardLoader:
                         cfg, "maintenance_cost", n
                     )
 
-        # Investment cost: MW (MWh) the master added this year × the
-        # technology's invest cost per MW (per MWh). The attrs are on the
-        # ROOT scenario, keyed by global technology and node index:
-        # ``investment_tech_investment_power_<t>_<n>``,
-        # ``investment_bat_tech_investment_{power|capacity}_<bt>_<n>``.
-        tech_cfgs = _load_tech_configs(f, "")
-        bat_tech_cfgs = _load_bat_tech_configs(f, "")
+        # Investment cost: what the master's builds cost this year, at the
+        # nodes of the system
         inv_cost = 0.0
-        root_path = f"detailed_results/year_{year}_threshold_0"
-        if root_path in f:
-            for attr_key, attr_val in f[root_path].attrs.items():
-                if attr_key.startswith("investment_bat_tech_investment_power_"):
-                    pool, cost_key = bat_tech_cfgs, "invest_cost_power"
-                elif attr_key.startswith("investment_bat_tech_investment_capacity_"):
-                    pool, cost_key = bat_tech_cfgs, "invest_cost_energy"
-                elif attr_key.startswith("investment_tech_investment_power_"):
-                    pool, cost_key = tech_cfgs, "invest_cost"
-                else:
-                    continue
-                try:
-                    t_idx, node = (int(v) for v in attr_key.rsplit("_", 2)[-2:])
-                    mw = float(attr_val)
-                except (TypeError, ValueError):
-                    continue
-                if rng is not None and not (rng[0] <= node < rng[1]):
-                    continue
-                tech_cfg = pool[t_idx] if 0 <= t_idx < len(pool) else {}
-                inv_cost += mw * self._attr_at_node(tech_cfg, cost_key, node)
+        if "detailed_results" in f:
+            inv_cost = sum(
+                usd for _, node, usd in year_outlay(
+                    f, sc_key, _load_tech_configs(f, ""), _load_bat_tech_configs(f, ""))
+                if rng is None or rng[0] <= node < rng[1])
 
         components = {
             "fuel_cost": fuel_c,

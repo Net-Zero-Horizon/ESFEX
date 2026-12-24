@@ -1946,6 +1946,20 @@ def _add_legacy_unit_investments(inv_data: dict, gen_configs: list[dict],
     return cost
 
 
+def _master_investment_cost(h5f: h5py.File, scenario_key: str, tech_configs: list[dict],
+                            bat_tech_configs: list[dict], system: Optional[str] = None) -> float:
+    """$ spent in the scenario's year on what the master builds
+    (:func:`~esfex.models.financial_analysis.year_outlay`): all of it, or that
+    of the technologies of one *system* of a merged run."""
+    from esfex.models.financial_analysis import year_outlay
+
+    if "detailed_results" not in h5f:
+        return 0.0
+    return sum(usd for name, _, usd in year_outlay(
+                   h5f, scenario_key, tech_configs or [], bat_tech_configs or [])
+               if system is None or name.startswith(system + "/"))
+
+
 def _legacy_investment_cost(inv_data: dict, gen_configs: list[dict],
                             bat_configs: list[dict]) -> float:
     """$ of the per-unit investments of :func:`_legacy_unit_investments`:
@@ -2023,8 +2037,6 @@ def _load_investment_data(sc: h5py.Group, tech_configs=None, bat_tech_configs=No
       tech_investments: {tech_name: total_MW}
       bat_tech_power_investments: {tech_name: total_MW}
       bat_tech_capacity_investments: {tech_name: total_MWh}
-      tech_costs: {tech_name: invest_cost_per_MW}
-      bat_tech_costs: {tech_name: invest_cost_per_MW}
       gen_investment_power: np.array (legacy, per-generator)
       bat_investment_power: np.array (legacy, per-battery)
     """
@@ -2062,12 +2074,11 @@ def _load_investment_data(sc: h5py.Group, tech_configs=None, bat_tech_configs=No
             bt_idx = int(parts[-2])
             bat_tech_cap_inv[bt_idx] = bat_tech_cap_inv.get(bt_idx, 0.0) + float(attr_val)
 
-    # Map tech indices to names and costs
+    # Map tech indices to names
     tech_configs = tech_configs or []
     bat_tech_configs = bat_tech_configs or []
 
     tech_investments = {}
-    tech_costs = {}
     for t_idx, total_mw in tech_inv.items():
         if t_idx < len(tech_configs):
             tc = tech_configs[t_idx]
@@ -2075,15 +2086,11 @@ def _load_investment_data(sc: h5py.Group, tech_configs=None, bat_tech_configs=No
             if isinstance(name, bytes):
                 name = name.decode()
             tech_investments[name] = total_mw
-            if "invest_cost" in tc:
-                tech_costs[name] = _parse_invest_cost(tc["invest_cost"])
         else:
             tech_investments[f"Technology_{t_idx}"] = total_mw
     out["tech_investments"] = tech_investments
-    out["tech_costs"] = tech_costs
 
     bat_tech_power_investments = {}
-    bat_tech_costs = {}
     for bt_idx, total_mw in bat_tech_pow_inv.items():
         if bt_idx < len(bat_tech_configs):
             btc = bat_tech_configs[bt_idx]
@@ -2091,12 +2098,9 @@ def _load_investment_data(sc: h5py.Group, tech_configs=None, bat_tech_configs=No
             if isinstance(name, bytes):
                 name = name.decode()
             bat_tech_power_investments[name] = total_mw
-            if "invest_cost_power" in btc:
-                bat_tech_costs[name] = _parse_invest_cost(btc["invest_cost_power"])
         else:
             bat_tech_power_investments[f"BatTech_{bt_idx}"] = total_mw
     out["bat_tech_power_investments"] = bat_tech_power_investments
-    out["bat_tech_costs"] = bat_tech_costs
 
     bat_tech_capacity_investments = {}
     for bt_idx, total_mwh in bat_tech_cap_inv.items():
@@ -2610,8 +2614,10 @@ class GenerationMixChart(QWidget):
                     bat_tech_configs=global_bat_tech_configs,
                     fallback_sc=fallback,
                 )
-                year_cost = 0.0
                 _sys_filter = bp.split("/")[-1] if _is_per_system else None
+                year_cost = _master_investment_cost(
+                    h5f, sc_key, global_tech_configs, global_bat_tech_configs,
+                    _sys_filter) / 1e6
 
                 for tech_name, inv_mw in inv_data.get("tech_investments", {}).items():
                     if inv_mw > 0 and (_sys_filter is None or tech_name.startswith(_sys_filter + "/")):
@@ -2622,8 +2628,6 @@ class GenerationMixChart(QWidget):
                         if canon not in gen_inv_by_tech:
                             gen_inv_by_tech[canon] = np.zeros(len(scenarios))
                         gen_inv_by_tech[canon][year_idx] += float(inv_mw) / 1000
-                        cost_per_mw = inv_data.get("tech_costs", {}).get(tech_name, 0)
-                        year_cost += float(inv_mw) * cost_per_mw / 1e6
 
                 for bt_name, inv_mw in inv_data.get(
                     "bat_tech_power_investments", {}
@@ -2636,8 +2640,6 @@ class GenerationMixChart(QWidget):
                         if canon not in bat_inv_by_tech:
                             bat_inv_by_tech[canon] = np.zeros(len(scenarios))
                         bat_inv_by_tech[canon][year_idx] += float(inv_mw) / 1000
-                        cost_per_mw = inv_data.get("bat_tech_costs", {}).get(bt_name, 0)
-                        year_cost += float(inv_mw) * cost_per_mw / 1e6
 
                 def _unit_label(name):
                     info = _resolve_gen_tech(name, gen_tech_map)
@@ -7697,17 +7699,8 @@ class CashFlowChart(QWidget):
                     sc, tech_configs=global_t, bat_tech_configs=global_bt,
                     fallback_sc=fallback,
                 )
-                year_capex = 0.0
-                for tech_name, inv_mw in inv_data.get("tech_investments", {}).items():
-                    if inv_mw > 0 and (sys_filter is None or tech_name.startswith(sys_filter + "/")):
-                        rate = inv_data.get("tech_costs", {}).get(tech_name, 0)
-                        year_capex += float(inv_mw) * rate
-                for bt_name, inv_mw in inv_data.get(
-                    "bat_tech_power_investments", {},
-                ).items():
-                    if inv_mw > 0 and (sys_filter is None or bt_name.startswith(sys_filter + "/")):
-                        rate = inv_data.get("bat_tech_costs", {}).get(bt_name, 0)
-                        year_capex += float(inv_mw) * rate
+                year_capex = _master_investment_cost(
+                    h5f, sc_key, global_t, global_bt, sys_filter)
                 year_capex += _legacy_investment_cost(inv_data, gen_configs, bat_configs)
                 capex.append(year_capex)
 
@@ -8089,13 +8082,9 @@ class SystemMetricsEvolutionChart(QWidget):
                 bat_tech_configs=bat_tech_configs,
                 fallback_sc=fallback,
             )
-            inv_cost = 0.0
-            for nm, mw in inv_data.get("tech_investments", {}).items():
-                if mw > 0:
-                    inv_cost += float(mw) * inv_data.get("tech_costs", {}).get(nm, 0)
-            for nm, mw in inv_data.get("bat_tech_power_investments", {}).items():
-                if mw > 0:
-                    inv_cost += float(mw) * inv_data.get("bat_tech_costs", {}).get(nm, 0)
+            inv_cost = _master_investment_cost(
+                h5f, sc_key, tech_configs, bat_tech_configs,
+                base_prefix.split("/")[-1] if base_prefix.startswith("systems/") else None)
             # Legacy per-unit investments (operational paths).
             inv_cost += _legacy_investment_cost(inv_data, gen_configs, bat_configs)
             out["inv_cost"] = inv_cost / 1e6

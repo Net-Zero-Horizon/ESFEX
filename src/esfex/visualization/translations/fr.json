@@ -705,6 +705,8 @@
     "none_fuel": "(Aucun)",
     "category": "Catégorie :",
     "lifetime": "Durée de vie :",
+    "lead_time": "Durée de construction :",
+    "lead_time_tooltip": "Années de construction avant la mise en service de ce que le maître construit. Son coût est réparti sur ces années et porte intérêt au taux d'actualisation. 0 : en service l'année de la décision.",
     "degradation_rate": "Taux de dégradation :",
     "eff_at_rated": "Rendement à la puissance nominale :",
     "eff_at_min": "Rendement au minimum :",

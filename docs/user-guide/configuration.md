@@ -394,6 +394,20 @@ Required: `type`, `fuel`, `invest_cost`, `invest_max_power`, `eff_at_rated`, `de
 
 The master decides a technology once per node with room for it (`invest_max_power` above 0; 0 means no build there, and a negative value is rejected). At a node with several buses the build and its output are shared among the buses in proportion to the demand each carries (`demand_fraction`; equal parts when none carries demand), so the place of a build inside its node is not a decision of the model. The same holds for `battery_technologies`.
 
+**Construction time.** `lead_time` is the whole number of years a technology takes to build (0 by default: in service in the year it is decided). `battery_technologies` have it too:
+
+```yaml
+    technologies:
+      nuclear_new:                       # other technology fields omitted
+        lead_time: 7                     # years of construction
+```
+
+- **It enters service later.** In a run that starts in 2025, what this technology builds is in service from 2032 at the earliest. The log lists the first possible year of each technology that has a construction time, and warns of one that cannot be finished within the run.
+- **Its cost is spent in equal parts over the construction years**: 2025 to 2031 for a plant that enters in 2032. `max_annual_investment` counts each part in its year.
+- **It pays interest during construction** at the system's `discount_rate`, on top of `invest_cost`. If your cost source already includes interest during construction, take it out: `invest_cost` is the overnight cost.
+
+The builds in the results are listed in the year they enter service, and the investment cost in the years it is spent. `solver_method: benders` and `planning_mode: myopic` do not model construction times: the run stops with an error. A plant already under construction is an existing unit with an [`in_service_year`](#units-under-construction). The formulation is in [Construction Time](../formulation/capacity-expansion.md#51a-construction-time).
+
 **Fuel cost.** A technology prices its fuel like a generator: if `fuel_cost` is missing or all zero and `fuel` names an entry of `fuels`, the loader sets it per node to `price_base / energy_content / eff_at_rated` (a single `eff_at_rated` value counts for every node). The master problem and the units it builds then pay that cost per MWh. The non-fuel O&M adder is not applied to technologies: it stands in for capital cost, which a technology pays through `invest_cost`. A `Non-renewable` technology that ends with no fuel cost and no `fuel_cost_curve` (no fuel, a fuel missing from `fuels`, or a fuel without `price_base` and `energy_content`) is named in a warning, because the master would build it as free generation.
 
 ### Cost curves

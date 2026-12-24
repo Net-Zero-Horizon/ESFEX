@@ -1001,6 +1001,12 @@ class TechnologyConfig(BaseModel):
     eff_at_rated: list[float] = Field(description="Efficiency at rated power per node")
     degradation_rate: list[float] = Field(description="Degradation rate per node (fraction per year, 0.005 = 0.5 %/yr)")
     lifetime: int = Field(description="Economic lifetime (years)")
+    lead_time: int = Field(
+        default=0, ge=0,
+        description="Years of construction before what the master builds enters service: "
+        "it cannot enter before the run's first year + lead_time, its cost is spent in "
+        "equal parts over the years before (max_annual_investment) and pays interest at "
+        "the discount rate until it enters. 0 = in service in the year it is decided")
     min_output: list[float] = Field(default_factory=lambda: [0.0], description="Min output fraction per node")
     ramp_up: list[float] = Field(default_factory=lambda: [1.0], description="Ramp up limit per node (fraction of capacity per hour, scaled to the time step; 0 = no limit)")
     ramp_down: list[float] = Field(default_factory=lambda: [1.0], description="Ramp down limit per node (fraction of capacity per hour, scaled to the time step; 0 = no limit)")
@@ -1060,6 +1066,12 @@ class BatteryTechnologyConfig(BaseModel):
     efficiency_discharge: list[float] = Field(description="Discharge efficiency per node (0-1)")
     degradation_rate: list[float] = Field(description="Degradation rate per node (fraction per year, 0.005 = 0.5 %/yr)")
     lifetime: int = Field(description="Economic lifetime (years)")
+    lead_time: int = Field(
+        default=0, ge=0,
+        description="Years of construction before what the master builds enters service: "
+        "it cannot enter before the run's first year + lead_time, its cost is spent in "
+        "equal parts over the years before (max_annual_investment) and pays interest at "
+        "the discount rate until it enters. 0 = in service in the year it is decided")
     soc_initial: list[float] = Field(default_factory=lambda: [0.5], description="SOC fraction per node at the start of each dispatched year")
     max_DoD: list[float] = Field(default_factory=lambda: [0.9], description="Max depth of discharge per node")
     maintenance_cost: list[float] = Field(default_factory=lambda: [0.0], description="Maintenance cost per node ($/MWh)")

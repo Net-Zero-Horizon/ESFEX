@@ -10931,6 +10931,163 @@ import Clarabel
             @test_throws ErrorException ESFEX.run_spores(inp; scoring_algorithm = :random)
         end
 
+        @testset "lead time of new technologies and batteries" begin
+            r = 0.05
+            crf(life) = ESFEX.capital_recovery_factor(r, life)
+            o = [0.0]
+            # The years a build can enter service, is paid in, and its interest
+            @test collect(ESFEX.build_starts(0, 1, 4)) == [1, 2, 3, 4]
+            @test collect(ESFEX.build_starts(2, 1, 4)) == [3, 4]
+            @test isempty(ESFEX.build_starts(4, 1, 4))
+            @test collect(ESFEX.build_starts(0, 5, 12)) == [1, 6, 11]
+            @test collect(ESFEX.build_starts(2, 5, 12)) == [6, 11]
+            @test collect(ESFEX.build_starts(5, 5, 12)) == [6, 11]
+            @test collect(ESFEX.build_starts(6, 5, 12)) == [11]
+            @test collect(ESFEX.outlay_years(6, 0)) == [6]
+            @test collect(ESFEX.outlay_years(6, 3)) == [3, 4, 5]
+            @test ESFEX.construction_interest_factor(r, 0) == 1.0
+            @test ESFEX.construction_interest_factor(r, 1) ≈ 1.05
+            kappa(L) = ESFEX.construction_interest_factor(r, L)
+            @test kappa(3) ≈ (1.05 + 1.05^2 + 1.05^3) / 3
+            # The parts paid in their own years are worth the same
+            @test kappa(3) / (1 + r)^5 ≈ sum(1 / (1 + r)^(y - 1) for y in 3:5) / 3
+
+            gas = mkgen("Gas", "Non-renewable", "Gas", [100.0], [30.0],
+                        ones(H24, 1); nb = 1, H = H24)
+            pv(L; cost = [4000.0], imax = [50.0], life = [25.0], avail = ones(H24, 1)) =
+                TechnologyConfig("PV", "Renewable", "Sun", cost, imax, avail,
+                                 [1.0], [1.0], [1.0], [1.0], o, o, o, o, o, o, o, o,
+                                 life, o, o, 50.0, "AC", false, [1.0], L)
+            li(L; imax = 10.0) = BatteryTechnologyConfig(
+                "LiNew", [1.0], [1.0], [imax], [4imax], 1.0, 8.0,
+                [0.95], [0.95], o, [15.0], [0.5], [0.0], [1.0],
+                [0.0], o, [1.0e-3], false, "AC", o, [1.0],
+                o, o, o, true, zeros(0, 1), true, L)
+            # Without the field: no construction time
+            @test pv(0).lead_time == 0
+            @test TechnologyConfig((getfield(pv(3), f) for f in fieldnames(TechnologyConfig)
+                                    if f !== :lead_time)...).lead_time == 0
+            mk(techs, bats = BatteryTechnologyConfig[]; ny = 3, kw...) =
+                MasterProblemInput(; years = collect(2025:2024 + ny), network = net1,
+                    generators = [gas], batteries = BatteryConfig[], technologies = techs,
+                    battery_technologies = bats, base_demand = fill(50.0, ny * H24, 1),
+                    target_re_penetration = 0.0, initial_re_penetration = 0.0,
+                    representative_days_per_year = 1, min_day_separation = 1,
+                    hours_per_year = fill(24, ny), max_curtailment_ratio = 1.0,
+                    curtailment_cost = 0.0, reserve_static_default_ratio = 0.0,
+                    verbose = false, kw...)
+            solve_master(inp; kw...) = begin
+                m, v, _ = create_master_problem(inp; use_representative_days = true, kw...)
+                ESFEX.set_silent(m)
+                optimize!(m)
+                @test string(termination_status(m)) == "OPTIMAL"
+                m, v, extract_master_solution(m, v, inp)
+            end
+            names_of(m) = [name(x) for x in all_variables(m)]
+
+            # --- PV saves 24 MWh × 30 $ a year per MW for an annuity of
+            # 284 $: it enters as soon as it can ---
+            m0, _, r0 = solve_master(mk([pv(0)]))
+            m2, v2, r2 = solve_master(mk([pv(2)]))
+            @test [r0.tech_investment[y][1][1] for y in 1:3] ≈ [50.0, 0.0, 0.0] atol = 1e-6
+            @test [r2.tech_investment[y][1][1] for y in 1:3] ≈ [0.0, 0.0, 50.0] atol = 1e-6
+            @test [r2.cumulative_tech_capacity[y][1][1] for y in 1:3] ≈ [0.0, 0.0, 50.0] atol = 1e-6
+            # Nothing of it in the first two years: no build, no output
+            @test !haskey(v2.tech_investment[1], 1) && !haskey(v2.tech_investment[2], 1)
+            @test isempty(filter(n -> occursin("tech_out_y1_", n) || occursin("tech_out_y2_", n),
+                                 names_of(m2)))
+            @test count(n -> occursin("tech_out_y3_", n), names_of(m2)) == H24
+            @test isempty(unconstrained_variables(m2))
+            # Paid in halves in the years before, with interest in the annuity
+            @test r2.total_investment_by_year ≈ [1.0e5, 1.0e5, 0.0] rtol = 1e-6
+            @test r2.annuity_cost_by_year ≈ [0.0, 0.0, 2.0e5 * kappa(2) * crf(25)] rtol = 1e-6
+            @test r2.annuity_streams[1][1:2] == (3, 25.0)
+            # The plan report lists it in the years it is being built
+            report = ESFEX.log_solution_summary(r2, mk([pv(2)]))
+            @test count("Under construction: PV 50.0 MW (in service in 2027)", report) == 2
+            @test !occursin("Under construction", ESFEX.log_solution_summary(r0, mk([pv(0)])))
+            fuel = 24 * 50.0 * 30.0
+            @test objective_value(m2) ≈ fuel * (1 + 1 / 1.05) +
+                2.0e5 * kappa(2) * crf(25) / 1.05^2 rtol = 1e-6
+
+            # --- A battery: no operation and no firm power before it enters ---
+            mb, vb, rb = solve_master(mk([pv(0)], [li(1)]; ny = 2))
+            nb1 = filter(n -> occursin("bat_tech", n) && occursin("_y1", n), names_of(mb))
+            @test isempty(nb1)
+            @test any(n -> occursin("bat_tech_soc_y2_", n), names_of(mb))
+            @test any(n -> occursin("bat_tech_firm_y2", n), names_of(mb))
+            @test isempty(unconstrained_variables(mb))
+            @test length(rb.bat_tech_power_investment[1][1]) == 1
+
+            # --- The budget is the money spent each year ---
+            # 50 MW cost 200,000 $: two years at 100,000 $ pay for them, one
+            # does not
+            _, _, b2 = solve_master(mk([pv(2)]; max_annual_investment = 1.0e5))
+            @test b2.tech_investment[3][1][1] ≈ 50.0 rtol = 1e-6
+            _, _, b1 = solve_master(mk([pv(1)]; ny = 2, max_annual_investment = 1.0e5))
+            @test b1.tech_investment[2][1][1] ≈ 25.0 rtol = 1e-6
+            @test b1.total_investment_by_year ≈ [1.0e5, 0.0] rtol = 1e-6
+            # Two-year investment periods: a one-year construction enters
+            # in the next period and is paid in the year before it
+            mp, vp, rp = solve_master(mk([pv(1), pv(0; cost = [1.0e6])]; ny = 4,
+                investment_resolution_hours = 2 * 8760, max_annual_investment = 1.0e5))
+            @test !haskey(vp.tech_investment[1], 1) && haskey(vp.tech_investment[1], 2)
+            @test rp.tech_investment[3][1][1] ≈ 25.0 rtol = 1e-6
+            @test rp.total_investment_by_year ≈ [0.0, 1.0e5, 0.0, 0.0] atol = 1e-2
+            for y in 1:3
+                @test ESFEX.JuMP.constraint_by_name(mp, "budget_y$(y)") !== nothing
+            end
+            @test ESFEX.JuMP.constraint_by_name(mp, "budget_y4") === nothing
+
+            # --- The site's limit counts the MW in service: the replacement
+            # of a 2-year unit is built while it still runs ---
+            _, _, rl = solve_master(mk([pv(1; life = [2.0], cost = [100.0])]; ny = 4))
+            @test [rl.tech_investment[y][1][1] for y in 1:4] ≈ [0.0, 50.0, 0.0, 50.0] atol = 1e-6
+            @test rl.total_investment_by_year ≈ [5000.0, 0.0, 5000.0, 0.0] rtol = 1e-6 atol = 1e-6
+
+            # --- A candidate that never enters leaves nothing behind ---
+            mn, vn, rn = solve_master(mk([pv(3)], [li(3)]))
+            @test isempty(filter(n -> occursin("tech_", n), names_of(mn)))
+            @test all(iszero, rn.total_investment_by_year)
+
+            # --- TSAM periods, stochastic master and near-optimal plans ---
+            mt, _, _ = create_master_problem(mk([pv(1)], [li(1)]; ny = 2, use_tsam = true,
+                tsam_period_start_hours = [[1], [25]], tsam_period_weights = [[1.0], [1.0]],
+                tsam_inter_period_linking = true); use_representative_days = true)
+            ESFEX.set_silent(mt); optimize!(mt)
+            @test string(termination_status(mt)) == "OPTIMAL"
+            @test isempty(filter(n -> occursin("bat_tech", n) && occursin("_y1", n), names_of(mt)))
+            sc = [Scenario("lo", 0.5, ScenarioMultipliers(fuel_cost = 1.0)),
+                  Scenario("hi", 0.5, ScenarioMultipliers(fuel_cost = 2.0))]
+            sm, sv, _, _ = create_stochastic_master_problem(
+                StochasticMasterInput(mk([pv(2)]), sc, true))
+            ESFEX.set_silent(sm); optimize!(sm)
+            @test objective_value(sm) ≈ 1.5 * fuel * (1 + 1 / 1.05) +
+                2.0e5 * kappa(2) * crf(25) / 1.05^2 rtol = 1e-6
+            sp = ESFEX.run_spores(mk([pv(2)], [li(3)]); objectives = [:min_total_build, :capacity_scores],
+                                  spores_number = 1, slack_fraction = 0.10)
+            @test isempty(sp.failures)
+            @test all(p -> p.tech_investment[1][1][1] == 0 && p.tech_investment[2][1][1] == 0,
+                      sp.alternatives)
+
+            # --- A custom constraint for a year it cannot enter in ---
+            force(y, rhs) = [Dict("name" => "pv_min", "type" => "linear", "sense" => ">=",
+                "rhs" => rhs, "terms" => [Dict("variable" => "tech_investment",
+                                               "index" => [y, 1, -1], "coefficient" => 1.0)])]
+            msg = try
+                create_master_problem(mk([pv(2)]); custom_constraints = force(2, 10.0)); ""
+            catch err
+                sprint(showerror, err)
+            end
+            @test occursin("pv_min", msg) && occursin("PV (lead_time 2) from 2027 on", msg)
+            _, _, rc = solve_master(mk([pv(2; cost = [1.0e6])]); custom_constraints = force(3, 10.0))
+            @test rc.tech_investment[3][1][1] ≈ 10.0 rtol = 1e-6
+            solve_master(mk([pv(2)]); custom_constraints = force(1, 0.0))
+
+            # --- Not in the Benders master ---
+            @test_throws ErrorException run_benders_decomposition(mk([pv(2)]))
+        end
+
         @testset "master economics: annuities, RE shortfall per MWh, budget" begin
             # One node, 50 MW flat, gas at 30 $/MWh. PV (25-year life)
             # is the candidate; hours_per_year = 24 × days makes each

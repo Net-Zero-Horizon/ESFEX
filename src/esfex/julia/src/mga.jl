@@ -291,16 +291,15 @@ function set_min_build_objective!(
     # Every build at its limit
     span = 0.0
     for y_idx in 1:ypp:num_years
-        for t in 1:n_tech, v in vars.tech_investment[y_idx][t]
-            add_to_expression!(obj, v, 1.0)
-        end
-        for t in 1:n_tech, site in vars.tech_sites[t]
+        # The sites that can enter service this year (their lead_time)
+        tech_sites = tech_sites_in_year(vars, input, y_idx)
+        bat_tech_sites = bat_tech_sites_in_year(vars, input, y_idx)
+        for t in 1:n_tech, (s, site) in enumerate(tech_sites[t])
+            add_to_expression!(obj, vars.tech_investment[y_idx][t][s], 1.0)
             span += max(site_limit(site, input.technologies[t].invest_max), 0.0)
         end
-        for bt in 1:n_bat_tech, v in vars.bat_tech_power_investment[y_idx][bt]
-            add_to_expression!(obj, v, 1.0)
-        end
-        for bt in 1:n_bat_tech, site in vars.bat_tech_sites[bt]
+        for bt in 1:n_bat_tech, (s, site) in enumerate(bat_tech_sites[bt])
+            add_to_expression!(obj, vars.bat_tech_power_investment[y_idx][bt][s], 1.0)
             span += max(site_limit(site, input.battery_technologies[bt].invest_max_power), 0.0)
         end
         for (_, var) in vars.transfer_investment[y_idx]
@@ -334,19 +333,26 @@ Every place the master can build: the sites of the candidate technologies,
 the power of the sites of the battery technologies and the corridors, as
 Calliope's SPORES scores the capacity of each technology at each node
 (`flow_cap`). Existing units are no decision of the master and are not
-scored.
+scored, nor are candidates whose `lead_time` leaves them no year to enter
+service in.
 """
 function spores_elements(vars::MasterProblemVariables, input::MasterProblemInput)
-    starts = collect(1:vars.years_per_inv_period:length(input.years))
+    num_years = length(input.years)
+    ypp = vars.years_per_inv_period
+    starts = collect(1:ypp:num_years)
     out = SporesElement[]
-    for (t, tech) in enumerate(input.technologies), (s, site) in enumerate(vars.tech_sites[t])
-        push!(out, SporesElement([vars.tech_investment[y][t][s] for y in starts],
-                                 site_limit(site, tech.invest_max)))
+    for (t, tech) in enumerate(input.technologies),
+            (s, site) in enumerate(tech_sites_in_year(vars, input, num_years)[t])
+        push!(out, SporesElement(
+            [vars.tech_investment[y][t][s] for y in build_starts(tech.lead_time, ypp, num_years)],
+            site_limit(site, tech.invest_max)))
     end
     for (bt, btech) in enumerate(input.battery_technologies),
-            (s, site) in enumerate(vars.bat_tech_sites[bt])
-        push!(out, SporesElement([vars.bat_tech_power_investment[y][bt][s] for y in starts],
-                                 site_limit(site, btech.invest_max_power)))
+            (s, site) in enumerate(bat_tech_sites_in_year(vars, input, num_years)[bt])
+        push!(out, SporesElement(
+            [vars.bat_tech_power_investment[y][bt][s]
+             for y in build_starts(btech.lead_time, ypp, num_years)],
+            site_limit(site, btech.invest_max_power)))
     end
     for key in sort!(collect(keys(vars.transfer_investment[starts[1]])))
         v = [vars.transfer_investment[y][key] for y in starts]

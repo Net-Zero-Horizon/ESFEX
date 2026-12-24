@@ -304,6 +304,7 @@ struct TechnologyConfig
     maintenance_cost::Vector{Float64}
     life_time::Vector{Float64}
     # ... operational fields mirroring GeneratorConfig
+    lead_time::Int                      # Years of construction before it enters service
 end
 
 struct BatteryTechnologyConfig
@@ -318,8 +319,11 @@ struct BatteryTechnologyConfig
     discharge_efficiency::Vector{Float64}
     life_time::Vector{Float64}
     # ... SOC limits, maintenance, degradation, inertia, spillage
+    lead_time::Int                      # Years of construction before it enters service
 end
 ```
+
+`lead_time` is the last field of both, and the constructors without it give 0. `result.tech_investment[y][t]` and the battery technologies' are what enters service in year `y`; `result.total_investment_by_year[y]` is the overnight money spent in year `y`, which for a technology with a construction time falls in the years before.
 
 ### MGAResult
 

@@ -876,6 +876,10 @@ not per-generator.
 - `invest_cost::Vector{Float64}`: Investment cost per bus (\$/MW)
 - `invest_max::Vector{Float64}`: Maximum investment per bus (MW)
 - `availability::UnitProfile`: Availability [hours × buses] (a matrix converts)
+- `lead_time::Int`: whole years of construction before a build enters service
+  (0 = in the year it is decided): the earliest year it can enter
+  (`build_starts`), the years its cost is spent in (`outlay_years`) and the
+  interest on that money (`construction_interest_factor`)
 - Other fields mirror GeneratorConfig for operational dispatch
 """
 struct TechnologyConfig
@@ -904,7 +908,11 @@ struct TechnologyConfig
     current_type::String
     reservable::Bool
     risk_coefficient::Vector{Float64}  # Geographic risk derating per node (0-1)
+    lead_time::Int  # years of construction before a build enters service
 end
+
+# Without a construction time
+TechnologyConfig(args::Vararg{Any, 25}) = TechnologyConfig(args..., 0)
 
 """
     BatteryTechnologyConfig
@@ -916,6 +924,8 @@ Candidate battery/storage technology for new investment.
 - Investment: cost and max per bus for power (MW) and capacity (MWh)
 - Duration: min/max energy-to-power ratio
 - Performance: charge/discharge efficiency, degradation
+- `lead_time::Int`: whole years of construction before a build enters
+  service, as in `TechnologyConfig`
 """
 struct BatteryTechnologyConfig
     name::String
@@ -946,7 +956,11 @@ struct BatteryTechnologyConfig
     reservable::Bool
     availability::UnitProfile  # [step × bus]; 0 rows = always 1.0
     inter_period_linking::Bool  # its level links the TSAM periods
+    lead_time::Int  # years of construction before a build enters service
 end
+
+# Without a construction time
+BatteryTechnologyConfig(args::Vararg{Any, 27}) = BatteryTechnologyConfig(args..., 0)
 
 # Without inter_period_linking: linked
 BatteryTechnologyConfig(args::Vararg{Any, 26}) = BatteryTechnologyConfig(args..., true)
@@ -3068,7 +3082,9 @@ Container for Master Problem decision variables.
 
 # Investment Variables
 - `tech_investment`: Technology capacity investment (MW), indexed
-  [year][technology][site] with the sites of `tech_sites[technology]`
+  [year of entry into service][technology][site] with the sites of
+  `tech_sites[technology]`; no entry for a technology in a year its
+  `lead_time` rules out (`build_starts`)
 - `bat_tech_power_investment`: Battery technology power investment (MW),
   indexed [year][battery technology][site] with the sites of
   `bat_tech_sites[battery technology]`
@@ -3240,8 +3256,10 @@ Solution output from the Master Problem.
     (life-extended MW over the degraded discharge power)
 
 ## Summary Metrics
-- `total_investment_by_year`: overnight cost of the builds of each year (\$,
-    undiscounted): what the annual budget limits
+- `total_investment_by_year`: overnight cost spent in each year (\$,
+    undiscounted): what the annual budget limits. A build is paid in the year
+    it enters service, one with a `lead_time` in equal parts over the years
+    before it (`outlay_years`)
 - `total_operational_cost_by_year`: Operating cost per year (\$, undiscounted):
     the representative days' (or TSAM periods') cost scaled to the year,
     CO2-budget violations included; the expected value over the scenarios in
