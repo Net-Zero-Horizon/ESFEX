@@ -4248,6 +4248,113 @@ import Clarabel
             @test res.cost_breakdown.startup_cost ≈ 0.0 atol = 1e-9
         end
 
+        @testset "ramps limit the units that stay on" begin
+            # A base unit of 100 MW, 80 % minimum, 5 %/h: 15 MW per 3-h step
+            # beside a dear gas unit, 150 MW of demand
+            H = 8
+            bus = BusData(1, 1, 220.0, 50.0, "AC", "slack", "mixed", 1.0)
+            net = NetworkConfig(1, 1, [bus], [1], zeros(1, 1), zeros(1, 1),
+                                100.0, 0.4, 220.0, 0.5, 1, [0.0], [0.0],
+                                TransmissionLineData[], TransformerData[],
+                                ACDCConverterData[], FrequencyConverterData[], 0.1)
+            function run_ramp(mode, avail; prev = NaN, units = 1, on = units, pmin = 0.8, ramp = 0.05,
+                              demand = 150.0)
+                base = ESFEX.with_fields(
+                    mkgen("Base", "Non-renewable", "U", [100.0], [1.0],
+                          reshape(Float64.(avail), H, 1); nb = 1, H = H);
+                    min_power = [pmin], ramp_up = [ramp], ramp_down = [ramp],
+                    num_units = [units])
+                gas = mkgen("Gas", "Non-renewable", "Gas", [200.0], [50.0], ones(H, 1); nb = 1, H = H)
+                seam = isnan(prev) ? (;) : (;
+                    generator_output_prev = Dict(1 => Dict(1 => prev)),
+                    generator_initial_status = Dict(1 => Dict(1 => Float64(on))))
+                input = PowerSystemInput(;
+                    name = "ramps", year = 2025, network = net, generators = [base, gas],
+                    batteries = BatteryConfig[], demand = fill(demand, H, 1),
+                    temporal = TemporalConfig(H, 3, H, 0, H, H, 1, 1, 1),
+                    mode = mode, solver_name = "highs", verbose = false, seam...)
+                model, vars = create_power_system(input)
+                optimize!(model)
+                @test termination_status(model) == ESFEX.MOI.OPTIMAL
+                return ESFEX.JuMP.has_values(model) ?
+                    [value(vars.gen_output[1, 1, t]) for t in 1:H] : fill(NaN, H)
+            end
+            uc, ed = "unit_commitment", "economic_dispatch"
+            # Back from an outage: it starts at its minimum and climbs
+            @test run_ramp(uc, [0, 0, 1, 1, 1, 1, 1, 1]) ≈
+                [0, 0, 80, 95, 100, 100, 100, 100] atol = 1e-5
+            @test run_ramp(ed, [0, 0, 1, 1, 1, 1, 1, 1]) ≈
+                [0, 0, 15, 30, 45, 60, 75, 90] atol = 1e-5
+            # An outage takes it down from any level, inside a window, at its
+            # start and one step after it; the units still there follow the ramp
+            for mode in (uc, ed)
+                @test run_ramp(mode, [1, 1, 1, 0, 0, 0, 0, 0]) ≈
+                    [100, 100, 100, 0, 0, 0, 0, 0] atol = 1e-5
+                @test run_ramp(mode, zeros(H); prev = 100.0) ≈ zeros(H) atol = 1e-5
+                @test run_ramp(mode, [1, 0, 0, 0, 0, 0, 0, 0]; prev = 100.0) ≈
+                    [100, 0, 0, 0, 0, 0, 0, 0] atol = 1e-5
+                # Part of it: 100 -> 90 MW available
+                @test run_ramp(mode, fill(0.9, H); prev = 100.0) ≈ fill(90.0, H) atol = 1e-5
+            end
+            # The seam limits the climb of a unit that was on
+            @test run_ramp(uc, ones(H); prev = 80.0) ≈ [95; fill(100, H - 1)] atol = 1e-5
+            # Without an outage it follows its ramp down with the load
+            @test run_ramp(uc, ones(H); prev = 100.0, demand = 85.0) ≈ fill(85.0, H) atol = 1e-5
+            # A ramp above the minimum starts the unit at the ramp's level
+            @test run_ramp(uc, [0, 0, 1, 1, 1, 1, 1, 1]; pmin = 0.1, ramp = 0.1) ≈
+                [0, 0, 30, 60, 90, 100, 100, 100] atol = 1e-5
+            # Two units of 50 MW: both start at 40 and climb 7.5 a step
+            @test run_ramp(uc, [0, 0, 1, 1, 1, 1, 1, 1]; units = 2) ≈
+                [0, 0, 80, 95, 100, 100, 100, 100] atol = 1e-5
+            # One of them out: the other keeps its 50 MW. The ramp of a plant
+            # is that of its total: 40 MW started and 7.5 MW of climb
+            @test run_ramp(uc, [1, 1, 0.5, 0.5, 0.5, 0.5, 1, 1]; units = 2, prev = 100.0) ≈
+                [100, 100, 50, 50, 50, 50, 97.5, 100] atol = 1e-5
+        end
+
+        @testset "a battery or electrolyzer outage is not a ramp" begin
+            H = 6
+            bus = BusData(1, 1, 220.0, 50.0, "AC", "slack", "mixed", 1.0)
+            net = NetworkConfig(1, 1, [bus], [1], zeros(1, 1), zeros(1, 1),
+                                100.0, 0.4, 220.0, 0.5, 1, [0.0], [0.0],
+                                TransmissionLineData[], TransformerData[],
+                                ACDCConverterData[], FrequencyConverterData[], 0.1)
+            z = [0.0]
+            bat = BatteryConfig("Li1", [400.0], [20.0], [20.0], [1.0], [1.0], z, [1.0], [0.9], z,
+                                z, z, [10.0], z, z, 0.0, 100.0, [1.0e-6], z, false, "AC",
+                                z, z, [1.0], [0.1], [0.1], z, true, zeros(0, 1))
+            gas = mkgen("Gas", "Non-renewable", "Gas", [100.0], [50.0], ones(H, 1); nb = 1, H = H)
+            # Discharging 20 MW when the window before ended: it stops at 2 MW/h,
+            # and at once with the outage
+            for (mask, want) in (([0.0 0 0 0 0 0], zeros(H)), ([1.0 1 0 0 0 0], [18, 16, 0, 0, 0, 0]))
+                input = PowerSystemInput(;
+                    name = "bat_out", year = 2025, network = net, generators = [gas],
+                    batteries = [bat], demand = fill(60.0, H, 1),
+                    temporal = TemporalConfig(H, 1, H, 0, H, H, 1, 1, 1),
+                    battery_discharge_prev = Dict(1 => Dict(1 => 20.0)),
+                    outage_masks = Dict{String, Any}("battery" => mask),
+                    cyclic_end_soc = false,
+                    mode = "economic_dispatch", solver_name = "highs", verbose = false)
+                model, vars = create_power_system(input)
+                optimize!(model)
+                @test termination_status(model) == ESFEX.MOI.OPTIMAL
+                ESFEX.JuMP.has_values(model) || continue
+                @test [value(vars.bat_discharge[1, 1, t]) for t in 1:H] ≈ want atol = 1e-5
+            end
+            elz = ElectrolyzerConfig([5.0], [0.7], [0.6], 50.0, [0.2], [0.2],
+                                     [0.0], [0.0], [0.0], [-5.0e-4], 0.0, [20.0])
+            input = PowerSystemInput(;
+                name = "elz_out", year = 2025, network = net,
+                generators = [mkgen("Gas", "Non-renewable", "Gas", [100.0], [3.0e-5], ones(H, 1); nb = 1, H = H)],
+                batteries = BatteryConfig[], demand = fill(60.0, H, 1),
+                temporal = TemporalConfig(H, 1, H, 0, H, H, 1, 1, 1),
+                electrolyzers = [elz], outage_masks = Dict{String, Any}("electrolyzer" => [1.0 1 1 1 0 0]),
+                mode = "economic_dispatch", solver_name = "highs", verbose = false)
+            model, vars = create_power_system(input)
+            optimize!(model)
+            @test [value(vars.electrolyzer_power[1, 1, t]) for t in 1:H] ≈ [5, 5, 5, 5, 0, 0] atol = 1e-5
+        end
+
         @testset "min up/down times are hours, not steps" begin
             # 4 h minimum at 2-h steps spans 2 steps: at t=4 only τ = 3, 4.
             H = 4

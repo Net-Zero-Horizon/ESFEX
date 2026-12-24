@@ -197,6 +197,16 @@ Per-release notes are also published on the
 
 ### Fixed
 
+- **Ramps limit the units that stay on.** With unit commitment, a unit whose
+  `min_power` was above its ramp in one step could not start, or stop: a
+  unit with a minimum of 80 % and a ramp of 5 % per hour never started in
+  3-hour steps, and the demand was shed. A unit now starts at up to its
+  minimum output, or its ramp when that is more, and stops from up to that
+  level, as in GenX. In all modes, the power lost with the availability is no
+  longer held by the ramp-down: an outage of a unit, battery or electrolyzer
+  that was running left the window without a solution when the unit could
+  not ramp down in one step.
+
 - **The demand of a reduced node goes to every voltage level that
   delivered it.** Simplification level 2 leaves one bus per node and
   voltage level, all at one position, and the demand step read them as one

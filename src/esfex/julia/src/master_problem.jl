@@ -4483,8 +4483,9 @@ function add_battery_tech_day!(model::Model, input::MasterProblemInput,
         d(ts) = site_var(dis, bt, s, ts)
         c_(ts) = site_var(ch, bt, s, ts)
         e(ts) = site_var(soc, bt, s, ts)
+        power_avail(ts) = site_value(b -> storage_availability(btech.availability, ts, b), site)
         for ts in 1:hours
-            avail = site_value(b -> storage_availability(btech.availability, ts, b), site)
+            avail = power_avail(ts)
             # Charge and discharge within the power built, through one
             # converter (add_shared_power_limit!)
             c = add_shared_power_limit!(model, c_(ts), d(ts), 1.0, P * avail;
@@ -4509,7 +4510,7 @@ function add_battery_tech_day!(model::Model, input::MasterProblemInput,
         for (flow, fname) in ((c_, "bt_charge"), (d, "bt_discharge"))
             for (c, coef) in add_storage_ramp_constraints!(model, flow,
                     P, NaN, site_value(site, btech.ramp_up),
-                    site_value(site, btech.ramp_down), tres, hours;
+                    site_value(site, btech.ramp_down), tres, hours, power_avail;
                     name = "$(fname)_$(tag)", suffix = suffix)
                 rec("bt_pow", c, coef, bt, s)
             end

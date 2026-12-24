@@ -372,10 +372,24 @@ p_{g,n,t} - p_{g,n,t-1} \leq \bar{P}^{\text{eff}}_{g,n} \cdot \min\left(1, R^{\t
 \]
 
 \[
-p_{g,n,t-1} - p_{g,n,t} \leq \bar{P}^{\text{eff}}_{g,n} \cdot \min\left(1, R^{\text{down}}_{g,n} \Delta t\right) \quad \forall g, n, t \geq 2 \tag{GEN-3b}
+p_{g,n,t-1} - p_{g,n,t} \leq \bar{P}^{\text{eff}}_{g,n} \cdot \min\left(1, R^{\text{down}}_{g,n} \Delta t\right) + \bar{P}^{\text{eff}}_{g,n} \, [a_{g,n,t-1} - a_{g,n,t}]^+ \quad \forall g, n, t \geq 2 \tag{GEN-3b}
 \]
 
 where \(R^{\text{up}}_{g,n}\) and \(R^{\text{down}}_{g,n}\) are ramp rates in fractions of capacity per hour (`ramp_up[n]`, `ramp_down[n]`) and \(\Delta t\) is the time step (`resolution_hours`): with 6-hour steps a unit with `ramp_up: 0.1` may rise 60 % of its capacity from one step to the next. A rate of 0 means no ramp limit: the constraint is omitted (a literal zero would freeze the unit at its initial output). In rolling-horizon dispatch the same limits also apply between the last committed hour of one window and the first hour of the next.
+
+The last term of GEN-3b is the capacity that the unit loses with its availability \(a\) (\([x]^+ = \max(0, x)\)): a unit in outage stops at once, whatever its ramp rate. At a window's first step it is what the previous output exceeds the available capacity.
+
+**With unit commitment** the ramp limits only the units that stay on. Let \(\rho^{x} = \min(1, R^{x}_{g,n} \Delta t)\), \(v\) the units started and \(w_{g,n,t} = v_{g,n,t} - u_{g,n,t} + u_{g,n,t-1}\) the units stopped, each of the \(N_{g,n}\) units (GEN-6; one by default) with the capacity \(c = \bar{P}^{\text{eff}}_{g,n} / N_{g,n}\). For a committed unit with \(\rho^{x} < 1\), GEN-3 is
+
+\[
+p_{g,n,t} - p_{g,n,t-1} \leq c \left[ \rho^{\text{up}} (u_{g,n,t} - v_{g,n,t}) + \max(\underline{P}_{g,n}, \rho^{\text{up}}) \, v_{g,n,t} - \underline{P}_{g,n} \, w_{g,n,t} \right] \tag{GEN-3c}
+\]
+
+\[
+p_{g,n,t-1} - p_{g,n,t} \leq c \left[ \rho^{\text{down}} (u_{g,n,t} - v_{g,n,t}) + \max(\underline{P}_{g,n}, \rho^{\text{down}}) \, w_{g,n,t} - \underline{P}_{g,n} \, v_{g,n,t} \right] + \bar{P}^{\text{eff}}_{g,n} \, [a_{g,n,t-1} - a_{g,n,t}]^+ \tag{GEN-3d}
+\]
+
+A unit starts at up to its minimum stable output, or at what its ramp allows in the step when that is more, and stops from up to that level. This is the clustered form of GenX. With GEN-3a and GEN-3b a unit whose `min_power` is above its ramp in one step could never start, nor stop.
 
 **Configuration parameters:**
 
@@ -431,7 +445,7 @@ u_{g,n,t} \leq \left\lceil N_{g,n} \, a_{g,n,t} \right\rceil \tag{GEN-6b}
 \sum_{\tau = \max(1,\, t - T^{\text{down}}_g + 1)}^{t} \left( v_{g,n,\tau} - u_{g,n,\tau} + u_{g,n,\tau-1} \right) \;\leq\; N_{g,n} - u_{g,n,t} \tag{GEN-6d}
 \]
 
-while GEN-1a (\(p \leq \bar{P}^{\text{eff}} a\)), GEN-3 and GEN-4 hold as written.
+while GEN-1a (\(p \leq \bar{P}^{\text{eff}} a\)), GEN-3 (its form with commitment) and GEN-4 hold as written.
 
 - **GEN-6a**: each online unit runs between its minimum stable output (`min_power` is a fraction of one unit's rating) and its rating. A plant can follow a load below its whole-plant minimum by running fewer units.
 - **GEN-6b**: the availability \(a_{g,n,t}\) (profile × scheduled-outage factor) is read as the share of the plant's units available. With GEN-1a it caps the output at \(\bar{P}^{\text{eff}} a\), and GEN-6b keeps the committed units to those that are available, rounded up: at 30 % availability a 2-unit plant can commit one unit (\(\lceil 0.6 \rceil\)), and a 4-unit plant two units (\(\lceil 1.2 \rceil\)) that share 1.2 units' worth of power. A derated plant whose availability is below `min_power` can still run units, while a single-unit plant with \(a < \underline{P}\) cannot be committed (GEN-1a and GEN-2 exclude each other). The constraint is added only for steps with \(\lceil N a \rceil < N\); \(10^{-6}\) is subtracted before rounding up, so 0.30000001 × 10 counts as 3 units.
@@ -440,7 +454,7 @@ while GEN-1a (\(p \leq \bar{P}^{\text{eff}} a\)), GEN-3 and GEN-4 hold as writte
 - \(v\) has only a lower bound (GEN-4): a larger value costs more and only tightens GEN-6c and GEN-6d, so at the optimum it equals the units started and GEN-6d counts the units shut down. Units are identical, so which unit stops is not modelled: the plant may stop a unit that has met its minimum up time while a younger one keeps running.
 - \(u_{g,n,0}\), the units online at the end of the previous window (`generator_initial_status`), is capped at \(N_{g,n}\).
 
-The start-up cost of a unit is \(c^{\text{su}}_{g,n} / N_{g,n}\) (OBJ-2). Ramp limits (GEN-3) apply to the plant's total output. Spinning reserve (RES-3) and the N-1 headroom count the capacity of the units online, \(\min(\bar{P}_{g,n} u_{g,n,t} / N_{g,n},\; \bar{P}_{g,n} a_{g,n,t})\), and the dynamic reserve (RES-2a) \(\alpha^{\text{dyn}} \bar{P}_{g,n} u_{g,n,t} / N_{g,n}\). Economic dispatch and the master problem (LP) do not use \(N_{g,n}\): the master's linear start-ups (with `use_uc_in_dispatch`) already price a MW started at \(c^{\text{su}}_{g,n} / \bar{P}_{g,n}\), which is \(c^{\text{su}}_{g,n} / N_{g,n}\) per unit.
+The start-up cost of a unit is \(c^{\text{su}}_{g,n} / N_{g,n}\) (OBJ-2). Ramp limits (GEN-3) apply to the plant's total output, counting the units that stay on, start and stop. Spinning reserve (RES-3) and the N-1 headroom count the capacity of the units online, \(\min(\bar{P}_{g,n} u_{g,n,t} / N_{g,n},\; \bar{P}_{g,n} a_{g,n,t})\), and the dynamic reserve (RES-2a) \(\alpha^{\text{dyn}} \bar{P}_{g,n} u_{g,n,t} / N_{g,n}\). Economic dispatch and the master problem (LP) do not use \(N_{g,n}\): the master's linear start-ups (with `use_uc_in_dispatch`) already price a MW started at \(c^{\text{su}}_{g,n} / \bar{P}_{g,n}\), which is \(c^{\text{su}}_{g,n} / N_{g,n}\) per unit.
 
 **Units of master-built and life-extended capacity.** Capacity the master builds from a candidate technology reaches the dispatch as a generator of \(\lceil P / \text{unit\_size} \rceil\) units at each bus it is placed on (\(P\) the MW at that bus, `unit_size` of the technology; one unit when `unit_size` is 0, the default). An existing plant keeps its `num_units` while the master keeps at least its degraded rating \(\bar{P}_{g,n}\); when it keeps less (a partial life extension), it keeps \(\lceil N_{g,n} \, P / \bar{P}_{g,n} \rceil\) units (at least 1), whole units of the original size with the last one possibly smaller.
 
@@ -567,7 +581,7 @@ Only applies to batteries with `spillage = true`.
 -R^{\text{down}}_{b,n} \Delta t \, \bar{P}^{x}_{b,n} \leq p^{x}_{b,n,t} - p^{x}_{b,n,t-1} \leq R^{\text{up}}_{b,n} \Delta t \, \bar{P}^{x}_{b,n} \quad \forall b, n, t, \; x \in \{\text{ch}, \text{dis}\} \tag{BAT-9}
 \]
 
-Charge and discharge each rise by at most `ramp_up` and fall by at most `ramp_down` (fraction of their rated power per hour) per step. A ramp of 0, or \(R \Delta t \geq 1\), sets no limit. At \(t = 1\) the previous rolling window's last committed step is \(p^{x}_{b,n,0}\) (`battery_charge_prev`, `battery_discharge_prev`); the first window and a new year start free. The master problem applies the same limits within each representative day.
+Charge and discharge each rise by at most `ramp_up` and fall by at most `ramp_down` (fraction of their rated power per hour) per step. A ramp of 0, or \(R \Delta t \geq 1\), sets no limit. The power that a battery loses with its availability (a scheduled interruption, or a technology's profile) is not limited by `ramp_down`, as in GEN-3b. At \(t = 1\) the previous rolling window's last committed step is \(p^{x}_{b,n,0}\) (`battery_charge_prev`, `battery_discharge_prev`); the first window and a new year start free. The master problem applies the same limits within each representative day.
 
 ---
 

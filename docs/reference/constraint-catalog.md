@@ -13,8 +13,8 @@ Generator and battery variables exist only for (unit, bus) pairs with capacity o
 | `gen_max_g{g}_b{b}_t{t}` | GEN-1a | `gen_output <= (rated_eff + invest + delay_cap) * availability`: capacity × availability (renewable profile, 1 otherwise, × scheduled-outage factor), for every generator |
 | `gen_online_max_g{g}_b{b}_t{t}` | GEN-1b | `gen_output <= M_gb * status`; unit commitment only, committed units (every unit but a variable renewable and hydro); `M_gb = max(1.1·max D, 1e4, 1.1·(rated + invest_max))` |
 | `gen_min_stable_g{g}_b{b}_t{t}` | GEN-2 | `gen_output >= min_power * rated * status`: minimum stable generation (unit commitment) |
-| `ramp_up_g{g}_b{b}_t{t}` | GEN-3a | `gen_output[t] - gen_output[t-1] <= cap * min(1, ramp_up * Δt)`: ramp-up limit (omitted when `ramp_up <= 0`) |
-| `ramp_down_g{g}_b{b}_t{t}` | GEN-3b | `gen_output[t-1] - gen_output[t] <= cap * min(1, ramp_down * Δt)`: ramp-down limit |
+| `ramp_up_g{g}_b{b}_t{t}` | GEN-3a | `gen_output[t] - gen_output[t-1] <= cap * min(1, ramp_up * Δt)`: ramp-up limit (omitted when `ramp_up <= 0`). With commitment it covers the units that stay on; a unit starts at up to `max(min_power, ramp_up * Δt)` (GEN-3c) |
+| `ramp_down_g{g}_b{b}_t{t}` | GEN-3b | `gen_output[t-1] - gen_output[t] <= cap * min(1, ramp_down * Δt)` + the capacity lost with the availability: ramp-down limit. With commitment, a unit stops from up to `max(min_power, ramp_down * Δt)` (GEN-3d) |
 | `ramp_up_seam_g{g}_b{b}`, `ramp_down_seam_g{g}_b{b}` | GEN-3s | Ramp limits between the previous window's last kept output and step 1 |
 | `startup_detect_g{g}_b{b}_t{t}` | GEN-4 | Startup detection: `startup >= status[t] - status[t-1]` |
 | `min_up_g{g}_b{b}_t{t}_tau{τ}` | GEN-5a | Minimum up time (in steps: `ceil(hours / Δt)`) |

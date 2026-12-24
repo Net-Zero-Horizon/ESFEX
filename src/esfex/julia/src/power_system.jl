@@ -1256,6 +1256,8 @@ Add generator operational constraints: capacity, ramps, min up/down times.
 - Unit commitment, every committed unit ([`is_committed`](@ref): not a
   variable renewable, not hydro): gen_output <= M * gen_status,
   gen_output >= min_power * rated * gen_status, start-ups, min up/down
+- Ramps, of the committed units while they stay on
+  ([`add_generator_ramp_constraints!`](@ref))
 - Curtailment is NOT part of generator capacity constraints (it's per-node, defined separately)
 
 Unit commitment with `num_units = N > 1` at a bus (clustered units):
@@ -1375,37 +1377,8 @@ function add_generator_constraints!(model, vars::PowerSystemVariables, input;
                 end
             end
 
-            # Ramp constraints. Ramp rates are a fraction of capacity per
-            # hour, so a step of `tres` hours may move `ramp × tres` (capped
-            # at full capacity). A ramp rate <= 0 means "no ramp limit": a
-            # literal zero would freeze the unit at its first-window output
-            # for the whole year (Studio units used to default to 0).
-            has_ramp_up = gen.ramp_up[b] > 0
-            has_ramp_down = gen.ramp_down[b] > 0
-            ramp_up_limit = total_capacity * min(1.0, gen.ramp_up[b] * tres)
-            ramp_down_limit = total_capacity * min(1.0, gen.ramp_down[b] * tres)
-            # t=1 ramp from prev-window output (rolling-horizon seam).
-            # Empty Dict = no boundary; skip the t=1 constraint to preserve
-            # the legacy free-start behaviour of the first window.
-            prev_out = get(get(input.generator_output_prev, g, Dict{Int,Float64}()), b, NaN)
-            if !isnan(prev_out)
-                has_ramp_up && @constraint(model,
-                    vars.gen_output[g, b, 1] - prev_out <= ramp_up_limit,
-                    base_name = "ramp_up_seam_g$(g)_b$(b)$(sfx)")
-                has_ramp_down && @constraint(model,
-                    prev_out - vars.gen_output[g, b, 1] <= ramp_down_limit,
-                    base_name = "ramp_down_seam_g$(g)_b$(b)$(sfx)")
-            end
-            for t in 2:hours
-                has_ramp_up && @constraint(model,
-                    vars.gen_output[g, b, t] - vars.gen_output[g, b, t-1] <= ramp_up_limit,
-                    base_name = "ramp_up_g$(g)_b$(b)_t$(t)$(sfx)"
-                )
-                has_ramp_down && @constraint(model,
-                    vars.gen_output[g, b, t-1] - vars.gen_output[g, b, t] <= ramp_down_limit,
-                    base_name = "ramp_down_g$(g)_b$(b)_t$(t)$(sfx)"
-                )
-            end
+            add_generator_ramp_constraints!(model, vars, input, g, b, total_capacity,
+                                            committed && rated > 0 ? N : 0, tres)
 
             # Unit commitment logic (only in operational dispatch, not master)
             if clustered && rated > 0
@@ -1457,6 +1430,81 @@ function add_generator_constraints!(model, vars::PowerSystemVariables, input;
         end
     end
 
+end
+
+"""
+    availability_drop(avail, t) -> Float64
+
+Share of a unit's capacity lost from step `t − 1` to step `t` (`avail(t)`:
+its availability), 0 when it does not fall. What a unit gives up because it
+is no longer available is not a ramp: the ramp-down rows leave it free, so a
+scheduled outage never asks for a ramp the unit cannot make.
+"""
+availability_drop(avail, t::Int) = max(0.0, avail(t - 1) - avail(t))
+
+"""
+    add_generator_ramp_constraints!(model, vars, input, g, b, capacity, units, tres)
+
+Ramp limits (GEN-3) of generator `g` at bus `b`, from the previous window's
+last step (`generator_output_prev`, none in the first window of a year) on.
+Rates are fractions of `capacity` per hour, so a step of `tres` hours moves up
+to `R = min(1, ramp × tres)` of it. A rate <= 0 means no limit: a literal zero
+would hold the unit at its first output for the whole year.
+
+`units = 0` (economic dispatch, the master, units that are not committed):
+
+    p[t] − p[t−1] ≤ R_up C
+    p[t−1] − p[t] ≤ R_down C + C × availability_drop
+
+With commitment the `units` of `c = C / units` each follow the ramp only while
+they stay on (`u` online, `v` started, `w = v − (u[t] − u[t−1])` stopped), as
+in GenX. A unit starts at up to `S = max(min_power, R)` of its rating and
+stops from up to that level:
+
+    p[t] − p[t−1] ≤ c (R_up (u[t] − v[t]) + S_up v[t] − min_power w[t])
+    p[t−1] − p[t] ≤ c (R_down (u[t] − v[t]) + S_down w[t] − min_power v[t])
+                    + C × availability_drop
+
+Where a step's ramp covers the whole rating nothing is left to limit: the row
+is the first form, without what the unit loses.
+"""
+function add_generator_ramp_constraints!(model, vars, input, g::Int, b::Int, capacity,
+                                         units::Int, tres)
+    sfx = name_suffix(input)
+    gen = input.generators[g]
+    avail(t) = gen.availability[t, b]
+    p(t) = vars.gen_output[g, b, t]
+    prev = get(get(input.generator_output_prev, g, Dict{Int,Float64}()), b, NaN)
+    u0 = units == 0 ? 0.0 :
+        clamp(get(get(input.generator_initial_status, g, Dict{Int,Float64}()), b, 0.0),
+              0.0, Float64(units))
+    u(t) = t == 0 ? u0 : vars.gen_status[g, b, t]
+    for t in (isnan(prev) ? 2 : 1):input.temporal.hours,
+        (rate, up) in ((gen.ramp_up[b], true), (gen.ramp_down[b], false))
+
+        rate > 0 || continue
+        R = min(1.0, rate * tres)
+        name = up ? "ramp_up" : "ramp_down"
+        before = t == 1 ? prev : p(t - 1)
+        change = up ? p(t) - before : before - p(t)
+        limit = R * capacity
+        if units > 0 && R < 1
+            pmin = gen.min_power[b]
+            S = max(pmin, R)
+            v = vars.gen_startup[g, b, t]
+            w = v - (u(t) - u(t - 1))
+            limit = (capacity / units) *
+                (R * (u(t) - v) + (up ? S * v - pmin * w : S * w - pmin * v))
+        end
+        if !up && R < 1
+            lost = t == 1 ? max(0.0, prev - capacity * avail(1)) :
+                capacity * availability_drop(avail, t)
+            limit += lost
+        end
+        @constraint(model, change <= limit,
+            base_name = t == 1 ? "$(name)_seam_g$(g)_b$(b)$(sfx)" :
+                                 "$(name)_g$(g)_b$(b)_t$(t)$(sfx)")
+    end
 end
 
 """
@@ -1710,8 +1758,9 @@ end
 Ramp limits of one power flow of a battery (its charge or its discharge) at
 one bus: from one step to the next it may rise by at most
 `storage_ramp_limit(ramp_up, tres, rated)` and fall by at most
-`storage_ramp_limit(ramp_down, tres, rated)`. `power(t)` is the flow at step
-`t`; `prev` its value at the previous window's last step (NaN: no limit at
+`storage_ramp_limit(ramp_down, tres, rated)`, plus what its availability
+`avail(t)` takes away ([`availability_drop`](@ref)). `power(t)` is the flow at
+step `t`; `prev` its value at the previous window's last step (NaN: no limit at
 t = 1); `rated` its rated power (a number, or an expression of the master's
 capacities). The rows are `{name}_ramp_{up|down}_t{t}{suffix}`, and
 `{name}_ramp_{up|down}_seam{suffix}` at t = 1. Returns
@@ -1719,20 +1768,23 @@ capacities). The rows are `{name}_ramp_{up|down}_t{t}{suffix}`, and
 """
 function add_storage_ramp_constraints!(model, power::Function, rated, prev::Float64,
                                        ramp_up::Real, ramp_down::Real, tres::Real,
-                                       hours::Int; name::String, suffix::String = "")
+                                       hours::Int, avail::Function;
+                                       name::String, suffix::String = "")
     out = Tuple{Any, Float64}[]
     for (ramp, sgn, dir) in ((ramp_up, 1.0, "up"), (ramp_down, -1.0, "down"))
         coef = storage_ramp_limit(ramp, tres, 1.0)
         coef === nothing && continue
         if !isnan(prev)
-            c = @constraint(model, sgn * (power(1) - prev) <= coef * rated,
+            lost = dir == "down" ? max(0.0, prev - rated * avail(1)) : 0.0
+            c = @constraint(model, sgn * (power(1) - prev) <= coef * rated + lost,
                             base_name = "$(name)_ramp_$(dir)_seam$(suffix)")
             push!(out, (c, coef))
         end
         for t in 2:hours
-            c = @constraint(model, sgn * (power(t) - power(t-1)) <= coef * rated,
+            share = dir == "down" ? coef + availability_drop(avail, t) : coef
+            c = @constraint(model, sgn * (power(t) - power(t-1)) <= share * rated,
                             base_name = "$(name)_ramp_$(dir)_t$(t)$(suffix)")
-            push!(out, (c, coef))
+            push!(out, (c, share))
         end
     end
     return out
@@ -1836,10 +1888,12 @@ function add_battery_constraints!(model, vars::PowerSystemVariables, input;
                 end
                 # Ramp limits, as in the dispatch (each day starts fresh)
                 add_storage_ramp_constraints!(model, t -> vars.bat_charge[bi, b, t],
-                    effective_max_charge, NaN, bat.ramp_up[b], bat.ramp_down[b], tres, hours;
+                    effective_max_charge, NaN, bat.ramp_up[b], bat.ramp_down[b], tres, hours,
+                    t -> storage_availability(bat.availability, t, b);
                     name = "bat_charge_bi$(bi)_b$(b)", suffix = sfx)
                 add_storage_ramp_constraints!(model, t -> vars.bat_discharge[bi, b, t],
-                    effective_max_discharge, NaN, bat.ramp_up[b], bat.ramp_down[b], tres, hours;
+                    effective_max_discharge, NaN, bat.ramp_up[b], bat.ramp_down[b], tres, hours,
+                    t -> storage_availability(bat.availability, t, b);
                     name = "bat_discharge_bi$(bi)_b$(b)", suffix = sfx)
 
                 # Segment upper bounds for PWL discharge cost decomposition
@@ -1969,11 +2023,11 @@ function add_battery_constraints!(model, vars::PowerSystemVariables, input;
                     get(get(getproperty(input, d), bi, Dict{Int,Float64}()), b, NaN) : NaN
                 add_storage_ramp_constraints!(model, t -> vars.bat_charge[bi, b, t],
                     max_charge, prev_of(:battery_charge_prev),
-                    bat.ramp_up[b], bat.ramp_down[b], tres, hours;
+                    bat.ramp_up[b], bat.ramp_down[b], tres, hours, t -> omask[t];
                     name = "bat_charge_bi$(bi)_b$(b)", suffix = sfx)
                 add_storage_ramp_constraints!(model, t -> vars.bat_discharge[bi, b, t],
                     max_discharge, prev_of(:battery_discharge_prev),
-                    bat.ramp_up[b], bat.ramp_down[b], tres, hours;
+                    bat.ramp_up[b], bat.ramp_down[b], tres, hours, t -> omask[t];
                     name = "bat_discharge_bi$(bi)_b$(b)", suffix = sfx)
 
                 # Segment upper bounds for PWL discharge cost decomposition
@@ -3725,7 +3779,8 @@ end
 Bound each electrolyzer's consumption by its rated power per bus, times its
 scheduled-outage availability (`outage_masks["electrolyzer"]`, electrolyzer ×
 step, whole unit), and apply its ramp rates (fraction of rated power per
-hour, scaled to the time step; <= 0 = no limit). The dispatch has no
+hour, scaled to the time step; <= 0 = no limit; an outage is not a ramp,
+[`availability_drop`](@ref)). The dispatch has no
 electrolyzer investment variable, so a bus without rated power gets no
 electrolyzer load.
 """
@@ -3754,7 +3809,8 @@ function add_electrolyzer_dispatch_constraints!(model, vars::PowerSystemVariable
                     vars.electrolyzer_power[e, b, t] - vars.electrolyzer_power[e, b, t-1] <= up_limit,
                     base_name = "electrolyzer_ramp_up$(sfx)_b$(b)_t$(t)")
                 ramp_down > 0 && @constraint(model,
-                    vars.electrolyzer_power[e, b, t-1] - vars.electrolyzer_power[e, b, t] <= down_limit,
+                    vars.electrolyzer_power[e, b, t-1] - vars.electrolyzer_power[e, b, t] <=
+                        down_limit + rated * availability_drop(τ -> avail(e, τ), t),
                     base_name = "electrolyzer_ramp_down$(sfx)_b$(b)_t$(t)")
             end
         end
