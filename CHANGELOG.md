@@ -151,7 +151,7 @@ Per-release notes are also published on the
   the wizards run the packages' analyses, and the copies are gone. The
   panel gives the same factors, and the wind map the same cells, capacity
   factors, scores and zones, on simulated weather. ESFEX needs solarex and
-  windrex 0.2.0 or later; atlite comes with them.
+  windrex 0.3.0 or later; atlite comes with them.
   `esfex.plugins.availability_generator.solar_panel`,
   `esfex.visualization.workflows.wind_analysis` and `solar_pv_analysis` no
   longer exist: use `solarex.core.panel`, `windrex` and `solarex`.
@@ -234,8 +234,19 @@ Per-release notes are also published on the
   so there was no map, no development zones and no way on to the next step.
   A test now runs both wizards from the domain to the profiles.
 
-- **The development zones of the wind wizard use the turbine chosen.** Each
-  site of a zone counted as 3 MW whatever the turbine.
+- **The capacity of a wind or solar development zone comes from its suitable
+  land.** The wind wizard counted one turbine per grid cell, some 3 MW in
+  700 km², and the solar one 30 MW/km² over the whole zone, towns and sea
+  included; that is the most the master can build in the zone. Both now
+  multiply the area with a suitable land cover, read over the whole of each
+  cell and not only at its centre, by a density: 3 MW/km² for onshore wind,
+  2 for offshore wind and 5.1 for ground-mounted PV, the values of
+  PyPSA-Eur, and 30 for floating PV as before. It can be changed in the
+  wizard's zone criteria (**Capacity Density**), and each zone shows its
+  suitable area. With the land cover of Jamaica, a wind zone of
+  13 cells with 5,502 km² of suitable land goes from 39 MW to 16,507 MW. Offshore and floating plants
+  count water only: grassland and other land used to be suitable for them.
+  A zone in the open sea no longer comes out for an onshore plant.
 
 - **The line-loss repair no longer closes a node's lines the wrong way.**
   Where a solve loses surplus energy on the lines, the repair holds every

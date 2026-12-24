@@ -34,6 +34,7 @@ from PySide6.QtWidgets import (
 from esfex.plugins.availability_generator.sources import SOURCES, source_label
 from esfex.visualization.i18n import tr
 from solarex.config import (
+    CAPACITY_DENSITY,
     CriterionConfig,
     DEFAULT_LULC_SCORES,
     MCDAConfig,
@@ -308,6 +309,15 @@ class SolarPVConfigStep(QWidget):
         self._spin_buffer.setSuffix(" km")
         zone_form.addRow(tr("wizard_solar_pv.zone_buffer"), self._spin_buffer)
 
+        self._spin_density = QDoubleSpinBox()
+        self._spin_density.setRange(0.1, 200.0)
+        self._spin_density.setDecimals(1)
+        self._spin_density.setSuffix(" MW/km\u00b2")
+        self._spin_density.setToolTip(tr("wizard_solar_pv.capacity_density_tip"))
+        zone_form.addRow(tr("wizard_solar_pv.capacity_density"), self._spin_density)
+        self._combo_install.currentIndexChanged.connect(self._default_density)
+        self._default_density()
+
         layout.addWidget(zone_group)
 
         # Load module database (background thread)
@@ -481,10 +491,15 @@ class SolarPVConfigStep(QWidget):
     # Public API
     # ------------------------------------------------------------------
 
+    def _installation(self) -> str:
+        return ("ground", "floating")[self._combo_install.currentIndex()]
+
+    def _default_density(self):
+        """The capacity density usual for the installation chosen."""
+        self._spin_density.setValue(CAPACITY_DENSITY[self._installation()])
+
     def get_config(self) -> SolarPVConfig:
         m = self._selected_module
-
-        install_map = {0: "ground", 1: "floating"}
 
         return SolarPVConfig(
             module_key=m.key if m else "",
@@ -496,9 +511,7 @@ class SolarPVConfigStep(QWidget):
             tilt=self._spin_tilt.value(),
             azimuth=self._spin_azimuth.value(),
             tracking=_TRACKING_BY_INDEX[self._combo_tracking.currentIndex()],
-            installation=install_map.get(
-                self._combo_install.currentIndex(), "ground",
-            ),
+            installation=self._installation(),
             year=self._spin_year.value(),
             grid_resolution=self._spin_grid_res.value(),
             min_capacity_factor=self._spin_min_cf.value(),
@@ -506,6 +519,7 @@ class SolarPVConfigStep(QWidget):
             module_capacity_kw=m.stc_power_w / 1000.0 if m else 0.4,
             data_source=self._combo_data_source.currentData(),
             parallel_workers=self._spin_workers.value(),
+            capacity_density=self._spin_density.value(),
         )
 
     def get_module_spec(self) -> ModuleSpec | None:
@@ -1156,6 +1170,7 @@ class SolarPVResultsStep(QWidget):
             buffer_km=self._solar_config.zone_buffer_km,
             grid_resolution_deg=self._solar_config.grid_resolution,
             installation_type=self._solar_config.installation,
+            capacity_density=self._solar_config.capacity_density,
         )
 
         if self._zones_gdf.empty:
@@ -1169,6 +1184,7 @@ class SolarPVResultsStep(QWidget):
             lines.append(tr(
                 "wizard_solar_pv.zone_detail",
                 id=zone["zone_id"], area=f"{zone['area_km2']:.1f}",
+                suitable=f"{zone['suitable_km2']:.1f}",
                 sites=zone["num_sites"], cf=f"{zone['avg_cf']:.3f}",
                 mcda=f"{zone['avg_mcda']:.3f}",
                 capacity=f"{zone['total_capacity_mw']:.1f}",

@@ -78,6 +78,7 @@ The hub height defaults to the selected turbine's specification but can be overr
 |-----------|---------|-------|-------------|
 | Min Capacity Factor | 0.25 | 0.05-0.80 | Minimum CF for a site to be considered feasible |
 | Zone Buffer | 5.0 km | 1-100 km | Buffer distance around feasible clusters for development zone delineation |
+| Capacity Density | 3 onshore, 2 offshore | 0.1-200 MW/km² | MW that fit in a km² of suitable land (offshore: of water). It gives the capacity of each zone. The defaults are those of [PyPSA-Eur](https://github.com/PyPSA/pypsa-eur/blob/master/config/config.default.yaml) |
 
 **Tips:**
 
@@ -184,7 +185,7 @@ Review the analysis results and generate wind development zones.
 | Feasible Cells | Cells with CF above the minimum threshold |
 | CF Min / Avg / Max | Capacity factor statistics across feasible cells |
 | MCDA Score Range | Suitability score range |
-| Installable Capacity | Estimated total capacity based on feasible area and turbine spacing |
+| Installable Capacity | Suitable area of the feasible cells × capacity density |
 
 **Map layers:**
 
@@ -206,6 +207,7 @@ The results are displayed as overlays on the map:
 
 **Tips:**
 
+- The capacity of a zone is its suitable area × the capacity density, and the master cannot build more than that in it (`max_capacity_mw`). Suitable is the land whose [ESA WorldCover](https://esa-worldcover.org) class has a suitability score above zero: by default everything but built-up areas, water, mangroves, snow and ice. Forest has a low score, but counts; set its score to 0 in the suitability step to leave it out. Offshore, only water counts, whatever its depth. Protected areas and distances to towns are not considered: lower the density, or the zone's `max_capacity_mw`, to account for them.
 - Development zones group adjacent feasible cells into coherent areas. The zone buffer parameter in the configuration panel controls how far apart cells can be and still belong to the same zone.
 - After adding zones to the model, go on to Step 4 to generate availability profiles for the new wind generators.
 

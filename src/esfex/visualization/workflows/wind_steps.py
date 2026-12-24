@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
 )
 
 from windrex.config import (
+    CAPACITY_DENSITY,
     DEFAULT_LULC_SCORES,
     CriterionConfig,
     MCDAConfig,
@@ -263,6 +264,15 @@ class WindConfigStep(QWidget):
         self._spin_buffer.setSuffix(" km")
         zone_form.addRow(tr("wizard_wind.zone_buffer"), self._spin_buffer)
 
+        self._spin_density = QDoubleSpinBox()
+        self._spin_density.setRange(0.1, 200.0)
+        self._spin_density.setDecimals(1)
+        self._spin_density.setSuffix(" MW/km\u00b2")
+        self._spin_density.setToolTip(tr("wizard_wind.capacity_density_tip"))
+        zone_form.addRow(tr("wizard_wind.capacity_density"), self._spin_density)
+        self._combo_install.currentIndexChanged.connect(self._default_density)
+        self._default_density()
+
         layout.addWidget(zone_group)
 
         # Load built-in turbine database (background thread)
@@ -476,6 +486,10 @@ class WindConfigStep(QWidget):
     # Public API
     # ------------------------------------------------------------------
 
+    def _default_density(self):
+        """The capacity density usual for the installation chosen."""
+        self._spin_density.setValue(CAPACITY_DENSITY[self._combo_install.currentData()])
+
     def get_config(self) -> WindConfig:
         install_map = {0: "onshore", 1: "offshore"}
         return WindConfig(
@@ -490,6 +504,7 @@ class WindConfigStep(QWidget):
             zone_buffer_km=self._spin_buffer.value(),
             data_source=self._combo_data_source.currentData(),
             parallel_workers=self._spin_workers.value(),
+            capacity_density=self._spin_density.value(),
         )
 
     def get_turbine_spec(self) -> "TurbineSpec | None":
@@ -1069,7 +1084,7 @@ class WindResultsStep(QWidget):
             buffer_km=self._wind_config.zone_buffer_km,
             grid_resolution_deg=self._wind_config.grid_resolution,
             installation_type=self._wind_config.installation,
-            turbine_capacity_mw=self._wind_config.turbine.rated_power_mw,
+            capacity_density=self._wind_config.capacity_density,
         )
 
         if self._zones_gdf.empty:
@@ -1082,7 +1097,8 @@ class WindResultsStep(QWidget):
         for _, zone in self._zones_gdf.iterrows():
             lines.append(tr(
                 "wizard_wind.zone_detail",
-                id=zone["zone_id"], area=zone["area_km2"], sites=zone["num_sites"],
+                id=zone["zone_id"], area=zone["area_km2"],
+                suitable=zone["suitable_km2"], sites=zone["num_sites"],
                 cf=zone["avg_cf"], mcda=zone["avg_mcda"],
                 capacity=zone["total_capacity_mw"],
             ))
