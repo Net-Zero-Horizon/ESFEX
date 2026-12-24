@@ -76,6 +76,18 @@ def test_master_input_carries_the_fuel_growth():
 
 
 @pytest.mark.julia
+def test_master_input_carries_the_price_of_the_budget_overrun():
+    from esfex.bridge.adapters import MasterProblemAdapter
+
+    system = _system()
+    for price in (10.0, 100.0):
+        system.penalties.investment_budget_violation = price
+        master = MasterProblemAdapter(config=system, years=[2025], base_year=2025,
+                                      demand=np.full((24, 1), 30.0))
+        assert master._create_input().budget_slack_penalty == price
+
+
+@pytest.mark.julia
 def test_masters_grow_fuel_prices_from_the_runs_first_year(tmp_path):
     """Each myopic year's master (base_year = its own year) and the
     foresight master get the run's first year as the fuel price base."""

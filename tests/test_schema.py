@@ -223,6 +223,11 @@ class TestPenaltiesConfig:
         assert PenaltiesConfig().ev_loss == PenaltiesConfig().loss_of_load
         assert PenaltiesConfig(loss_of_load=5e4).ev_loss == 5e4
 
+    def test_investment_budget_violation(self):
+        assert PenaltiesConfig().investment_budget_violation == 10
+        with pytest.raises(ValidationError):
+            PenaltiesConfig(investment_budget_violation=-1)
+
 
 # ========================================================================
 # CO2BudgetConfig

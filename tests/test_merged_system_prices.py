@@ -29,7 +29,7 @@ from esfex.runner import Orchestrator  # noqa: E402
 PENALTIES = {
     "A": dict(loss_of_load=1000.0, co2_cost=20.0, curtailment_cost=2.0,
               fre_penetration_loss=300.0, loss_of_fuel_supply=4000.0,
-              max_curtailment_ratio=1.0),
+              max_curtailment_ratio=1.0, investment_budget_violation=30.0),
     "B": dict(loss_of_load=5000.0, co2_cost=7.0, curtailment_cost=9.0,
               fre_penetration_loss=150.0, loss_of_fuel_supply=2000.0),
 }
@@ -97,6 +97,8 @@ def test_the_merge_keeps_what_differs_per_node():
             "emission_factor": {"Gas": [0.18, 0.202]}, "energy_content": {"Gas": [0.25, 13.6]}}
         assert merged.fuels_at(0)["Gas"].unit == "MMBtu"
         assert merged.fuels_at(1)["Gas"].unit == "ton"
+        # One budget for the merged master, at the highest of the prices
+        assert merged.penalties.investment_budget_violation == 30.0
         # Not written with the configuration
         assert "merged_systems" not in merged.model_dump()
 

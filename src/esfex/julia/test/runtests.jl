@@ -1799,9 +1799,22 @@ import Clarabel
             over = only(r for r in tbd.slacks if r.family == "budget")
             @test over.value ≈ 1.0e7 rtol = 1e-6
             @test over.value_units == "\$"
-            @test over.unit_cost ≈ ESFEX.BUDGET_SLACK_PENALTY rtol = 1e-6
+            @test over.unit_cost ≈ 10.0 rtol = 1e-6
             @test only(r for r in tbd.binding if r.family == "budget" && r.year == 1).max_abs_dual ≈
-                  ESFEX.BUDGET_SLACK_PENALTY rtol = 1e-6
+                  10.0 rtol = 1e-6
+            # The price is the case's (penalties.investment_budget_violation).
+            # At 100 the plan holds the budget: 40 MW in 2025, and the load
+            # its money does not serve goes unserved, which a $ more would
+            # save for 88 $ (between the two prices)
+            dinp = tb(true; budget_slack_penalty = 100.0)
+            dbm, dbv, dbres = solve_g20(dinp)
+            @test coefficient(objective_function(dbm), dbv.slack_budget[1]) ≈
+                  100.0 * ESFEX.BUDGET_ROW_UNIT
+            @test dbres.total_investment_by_year ≈ [4.0e7, 1.0e7, 0.0] atol = 1.0
+            dbd = master_diagnostics(dbm, dbv, dinp)
+            @test !any(r -> r.family == "budget", dbd.slacks)
+            @test 10.0 < only(r for r in dbd.binding
+                              if r.family == "budget" && r.year == 1).max_abs_dual < 100.0
             @test ESFEX.diagnose_infeasibility(tbm, tbv, tb(true))["budget_y1"] ≈ 1.0e7 rtol = 1e-6
             op = ESFEX.budget_operating_cost(tbm, tbv, tb(true))
             @test value(op[1]) ≈ 0.0 atol = 1.0
@@ -11531,7 +11544,7 @@ import Clarabel
                 budget_left_before = [1.0e5, 4.0e4]); custom_constraints = force(1, 30.0))
             @test value(vo.slack_budget[0]) * ESFEX.BUDGET_ROW_UNIT ≈ 2.0e4 rtol = 1e-6
             @test coefficient(objective_function(mo), vo.slack_budget[0]) ≈
-                  ESFEX.BUDGET_SLACK_PENALTY * ESFEX.BUDGET_ROW_UNIT * 1.05
+                  10.0 * ESFEX.BUDGET_ROW_UNIT * 1.05
             viol = ESFEX.diagnose_infeasibility(mo, vo, year(3, [pv(2)]))
             @test viol["budget_y1_before1"] ≈ 2.0e4 rtol = 1e-6
             @test viol["total_budget_slack"] ≈ 2.0e4 rtol = 1e-6
@@ -11939,10 +11952,23 @@ import Clarabel
             @test bres.total_investment_by_year[1] ≈ 1.0e5 rtol = 1e-6
             # The slack is in M$
             @test coefficient(objective_function(bm), bv.slack_budget[1]) ≈
-                  ESFEX.BUDGET_SLACK_PENALTY * ESFEX.BUDGET_ROW_UNIT
+                  10.0 * ESFEX.BUDGET_ROW_UNIT
             bbr = run_benders_decomposition(binp; max_iterations = 40, tolerance = 1e-7,
                                             verbose_benders = false)
             @test bbr.objective ≈ objective_value(bm) rtol = 1e-6
+
+            # The price of the case decides: at 3 $ per $ over the budget
+            # (penalties.investment_budget_violation) those MW are worth it
+            linp = re_inp(technologies = [pvtech(sun2; cost = [1.0e4])], budget_slack_penalty = 3.0,
+                          fre_penetration_loss_penalty = 5000.0, max_annual_investment = 1.0e5)
+            lm, lv = solve_master(linp)
+            lres = extract_master_solution(lm, lv, linp)
+            @test lres.tech_investment[1][1][1] > 11.0
+            @test value(lv.slack_budget[1]) * ESFEX.BUDGET_ROW_UNIT ≈
+                  1.0e4 * lres.tech_investment[1][1][1] - 1.0e5 rtol = 1e-6
+            lbr = run_benders_decomposition(linp; max_iterations = 40, tolerance = 1e-7,
+                                            verbose_benders = false)
+            @test lbr.objective ≈ objective_value(lm) rtol = 1e-6
 
             # --- Adequacy shortfall at VOLL × the node's peak hours ---
             # 100 MW of gas for a 100 MW peak × 1.15: 15 MW short. The peak

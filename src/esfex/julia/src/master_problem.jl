@@ -2203,7 +2203,7 @@ before it: their row, `budget_y1_before{k}` for the year `k` years before,
 holds what they left of the budget (`budget_left`). With `operating` (year index =>
 expression, `budget_operating_cost`; `budget_scope: total`) the year's
 operating cost counts against the same budget. The slack is priced at
-`BUDGET_SLACK_PENALTY` per unit over the budget (`master_slack_cost`), so
+`budget_slack_penalty` per unit over the budget (`master_slack_cost`), so
 the budget binds unless keeping it would cost more than that, and never
 makes the master infeasible. Nothing without a budget (`has_budget`).
 
@@ -3546,13 +3546,6 @@ and the years it pays it.
 const DEFAULT_ASSET_LIFETIME = 40.0
 
 """
-Price of the annual investment budget slack (`add_budget_constraints!`) per
-unit of overnight cost over the budget: 10 \$ per \$ exceeded, so a build
-over the budget must save ten times its cost.
-"""
-const BUDGET_SLACK_PENALTY = 10.0
-
-"""
 Dollars per unit of the annual budget's row (`add_budget_constraints!`):
 the row, its slack `slack_budget` and the year's operating money
 `budget_op_y` are in M\$.
@@ -3752,18 +3745,19 @@ adequacy_slack_penalty(input::MasterProblemInput, y_idx::Int, ni::Int) =
     master_slack_cost(vars, input; discount_rate=input.discount_rate) -> AffExpr
 
 Cost of the first-stage slacks, each year discounted like its other costs:
-the investment over the annual budget at `BUDGET_SLACK_PENALTY` per unit and
+the investment over the annual budget at `budget_slack_penalty` per unit and
 the capacity adequacy shortfall at `adequacy_slack_penalty` per MW. (The RE
 target's shortfall is an operating cost of the year, `add_re_target_constraints!`.)
 """
 function master_slack_cost(vars::MasterProblemVariables, input::MasterProblemInput;
                            discount_rate::Float64 = input.discount_rate)
     cost = AffExpr(0.0)
+    # The budget slack is in M$ (BUDGET_ROW_UNIT)
+    over_budget = input.budget_slack_penalty * BUDGET_ROW_UNIT
     for y_idx in eachindex(input.years)
         df = 1.0 / (1.0 + discount_rate)^(y_idx - 1)
         v = get(vars.slack_budget, y_idx, nothing)
-        # The slack is in M$ (BUDGET_ROW_UNIT)
-        v === nothing || add_to_expression!(cost, v, BUDGET_SLACK_PENALTY * BUDGET_ROW_UNIT * df)
+        v === nothing || add_to_expression!(cost, v, over_budget * df)
         for ni in 1:input.network.num_nodes
             v = get(vars.slack_capacity, (y_idx, ni), nothing)
             v === nothing && continue
@@ -3773,7 +3767,7 @@ function master_slack_cost(vars::MasterProblemVariables, input::MasterProblemInp
     # The budgets of the years planned before (add_budget_constraints!)
     for y_idx in sort!(filter(<(1), collect(keys(vars.slack_budget))))
         add_to_expression!(cost, vars.slack_budget[y_idx],
-            BUDGET_SLACK_PENALTY * BUDGET_ROW_UNIT / (1.0 + discount_rate)^(y_idx - 1))
+            over_budget / (1.0 + discount_rate)^(y_idx - 1))
     end
     return cost
 end
