@@ -1059,6 +1059,18 @@ def remaining_limit(limit: float, used: float) -> float:
     left = float(limit) - float(used)
     return left if left > MIN_BUILD else 0.0
 
+
+def budget_left(budget: Optional[float], spent: float) -> float:
+    """What a planned year left of the annual *budget* ($) for what later
+    myopic years pay in it (construction with a ``lead_time``): 0 when at
+    most a millionth is left, the solver's tolerance on a budget spent in
+    full. ``inf`` without a budget."""
+    if budget is None:
+        return float("inf")
+    left = float(budget) - spent
+    return left if left > 1e-6 * float(budget) else 0.0
+
+
 _MASTER_BUILD_CATEGORIES = (
     'tech_investment', 'bat_tech_power_investment', 'bat_tech_capacity_investment',
     'transfer_investment', 'converter_investment', 'reservoir_investment')
@@ -3499,24 +3511,23 @@ class Orchestrator:
     def _check_lead_times(self, years_range: list[int]) -> None:
         """Log from which year each candidate with a ``lead_time`` can enter
         service (Julia's ``build_starts``), with a warning for one that cannot
-        within the horizon. The Benders master and the myopic planning do not
-        model construction times: an error."""
+        within the horizon. The Benders master does not model construction
+        times: an error."""
         if self.config.simulation_mode != "development":
             return
         slow = self._construction_times()
         if not slow:
             return
         master_cfg = self.config.master_problem
-        for key, value, what in (
-                ("solver_method", "benders", "Benders master"),
-                ("planning_mode", "myopic", "myopic planning")):
-            if getattr(master_cfg, key, None) == value:
-                raise ValueError(
-                    f"lead_time: the {what} does not model construction times "
-                    f"({', '.join(name for name, _ in slow)}); set lead_time to 0 or change "
-                    f"master_problem.{key}")
-        # Builds enter service at the investment-period starts
-        period = max(1, int(self.config.temporal.investment_resolution) // HOURS_STD_YEAR)
+        if getattr(master_cfg, "solver_method", None) == "benders":
+            raise ValueError(
+                "lead_time: the Benders master does not model construction times "
+                f"({', '.join(name for name, _ in slow)}); set lead_time to 0 or change "
+                "master_problem.solver_method")
+        # Builds enter service at the investment-period starts; every year of
+        # a myopic run is one
+        period = (1 if getattr(master_cfg, "planning_mode", None) == "myopic" else
+                  max(1, int(self.config.temporal.investment_resolution) // HOURS_STD_YEAR))
         first = [years_range[0] + -(-lead // period) * period for _, lead in slow]
         logger.info("Construction times: " + ", ".join(
             f"{name} {lead} year(s), in service from {year}"
@@ -4937,6 +4948,12 @@ class Orchestrator:
             # Annuity streams of the years solved so far, (0-based build
             # year, life, $/year), for the reported yearly cost
             annuity_streams: list[tuple[int, float, float]] = []
+            # Money each year (0-based) has spent of its annual budget. A
+            # build with a lead_time is chosen in the year it enters service
+            # and paid in the years before, planned already: with what they
+            # left
+            budget = getattr(primary, 'max_annual_investment', 1e9)
+            budget_spent: dict[int, float] = {}
             self.myopic_year_costs = {}
 
             # A resumed run: the loop state where the interrupted run's
@@ -4964,6 +4981,7 @@ class Orchestrator:
                     else {"global": current_re})
                 npv_retired = list(carried["npv_retired"])
                 annuity_streams = list(carried["annuity_streams"])
+                budget_spent = dict(carried.get("budget_spent") or {})
                 self.myopic_year_costs = carried["myopic_year_costs"]
                 self._master_fuel_by_year = carried["master_fuel_by_year"]
                 self._npv_retirements = list(carried["npv_retirements"])
@@ -5073,8 +5091,11 @@ class Orchestrator:
                     demand_growth=0.0,  # No growth within single year
                     investment_zones=self._investment_zones(year_demand_agg),
                     discount_rate=getattr(primary, 'discount_rate', 0.05),
-                    max_annual_investment=getattr(primary, 'max_annual_investment', 1e9),
+                    max_annual_investment=budget,
                     budget_scope=getattr(primary, 'budget_scope', 'investment'),
+                    years_before=y_idx,
+                    budget_left_before=(None if budget is None else [
+                        budget_left(budget, budget_spent.get(y, 0.0)) for y in range(y_idx)]),
                     target_re_penetration=year_target_re,
                     initial_re_penetration=year_anchor,
                     min_re_increment=min_inc,
@@ -5142,6 +5163,9 @@ class Orchestrator:
                 if isinstance(getattr(master, "loss_repair", None), dict):
                     self._master_loss_repair[year] = master.loss_repair
                 self._report_myopic_year_cost(year, y_idx, result, annuity_streams)
+                # The model's year 1 is this one, its year 0 the one before
+                for y, money in result.get("budget_spent", {}).items():
+                    budget_spent[y_idx + y - 1] = budget_spent.get(y_idx + y - 1, 0.0) + money
                 self._store_master_fuel(master, result, [year], carried=fuel_carried)
                 for r in self._record_npv_retirements(master, year):
                     npv_retired.append((r["kind"], r["key"], r["bus"]))
@@ -5222,6 +5246,7 @@ class Orchestrator:
                         "current_re_per_system": current_re_per_system,
                         "re_cap_anchor": cap_anchor,
                         "npv_retired": npv_retired, "annuity_streams": annuity_streams,
+                        "budget_spent": budget_spent,
                         "myopic_year_costs": self.myopic_year_costs,
                         "master_fuel_by_year": getattr(self, "_master_fuel_by_year", None) or {},
                         "npv_retirements": self._npv_retirements,

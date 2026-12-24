@@ -8,6 +8,7 @@ decision, and its cost is spent over the years of its construction.
 import logging
 import os
 import sys
+from unittest.mock import patch
 
 import h5py
 import numpy as np
@@ -39,7 +40,7 @@ from esfex.config.schema import (  # noqa: E402
     TransmissionLineGeo,
 )
 from esfex.models import financial_analysis as fa  # noqa: E402
-from esfex.runner import Orchestrator, _link_investment  # noqa: E402
+from esfex.runner import Orchestrator, _link_investment, budget_left  # noqa: E402
 
 
 def _tech(name="Gas CC", lead=0, **update):
@@ -78,14 +79,18 @@ def test_whole_years_from_zero():
                 cls(**{**values, "lead_time": bad})
 
 
-@pytest.mark.parametrize("resolution,first", [(8760, 2028), (5 * 8760, 2030)])
-def test_the_run_says_when_each_candidate_can_enter(tmp_path, caplog, resolution, first):
+@pytest.mark.parametrize("resolution,mode,first", [
+    (8760, "perfect_foresight", 2028), (5 * 8760, "perfect_foresight", 2030),
+    (5 * 8760, "myopic", 2028)])
+def test_the_run_says_when_each_candidate_can_enter(tmp_path, caplog, resolution, mode, first):
     """Three years of construction: the fourth year of the run or, with
-    builds only at the starts of five-year periods, the next start."""
+    builds only at the starts of five-year periods, the next start. A myopic
+    run builds in every year."""
     li = _make_battery_technology("Li", 1).model_copy(update=dict(lead_time=20))
     orch = _orchestrator(tmp_path, _system({"gas": _tech(lead=3), "now": _tech("Now")},
                                            {"li": li}),
-                         temporal=TemporalConfig(investment_resolution=resolution))
+                         temporal=TemporalConfig(investment_resolution=resolution),
+                         master_problem=MasterProblemConfig(planning_mode=mode))
     with caplog.at_level(logging.INFO):
         orch._check_lead_times(list(range(2025, 2035)))
     assert f"Gas CC 3 year(s), in service from {first}" in caplog.text
@@ -94,12 +99,10 @@ def test_the_run_says_when_each_candidate_can_enter(tmp_path, caplog, resolution
     assert "Li cannot enter service by 2034" in warning and "Gas CC" not in warning
 
 
-@pytest.mark.parametrize("option,value,match", [
-    ("solver_method", "benders", "Benders"), ("planning_mode", "myopic", "myopic")])
-def test_not_modelled_in_benders_nor_myopic(tmp_path, option, value, match):
-    kw = {"master_problem": MasterProblemConfig(**{option: value})}
+def test_not_modelled_in_benders(tmp_path):
+    kw = {"master_problem": MasterProblemConfig(solver_method="benders")}
     years = [2025, 2026]
-    with pytest.raises(ValueError, match=match):
+    with pytest.raises(ValueError, match="Benders"):
         _orchestrator(tmp_path / "a", _system({"gas": _tech(lead=1)}), **kw)._check_lead_times(years)
     _orchestrator(tmp_path / "b", _system({"gas": _tech()}), **kw)._check_lead_times(years)
     # No master in a dispatch of what exists
@@ -199,11 +202,10 @@ def test_the_run_names_all_it_takes_years_to_build(tmp_path):
     assert off == got[:6]
 
 
-@pytest.mark.parametrize("option,value", [("solver_method", "benders"), ("planning_mode", "myopic")])
-def test_a_line_that_takes_years_is_refused_there(tmp_path, option, value):
+def test_a_line_that_takes_years_is_refused_there(tmp_path):
     sysc = _two_nodes("A").model_copy(update=dict(nodes=_nodes([0, 2])))
     kw = dict(simulation_mode="development",
-              master_problem=MasterProblemConfig(**{option: value}))
+              master_problem=MasterProblemConfig(solver_method="benders"))
     with pytest.raises(ValueError, match="lines of 1 node"):
         Orchestrator(_make_esfex_config(sysc, **kw),
                      output_dir=tmp_path / "a")._check_lead_times([2025, 2026])
@@ -236,6 +238,54 @@ def test_a_zone_connection_takes_the_time_of_its_node():
     sysc = sysc.model_copy(update=dict(nodes=sysc.nodes.model_copy(
         update=dict(transference_lead_time=[2, 1]))))
     assert expand_config_with_zones(sysc)[0].nodes.transference_lead_time == [2, 1, 0]
+
+
+# ── A myopic run ──────────────────────────────────────────────────────
+
+
+def test_what_a_year_leaves_of_its_budget():
+    assert budget_left(None, 5.0) == float("inf")
+    assert budget_left(1e9, 4e8) == pytest.approx(6e8)
+    # Spent in full, as far as a solver tells, or over it
+    assert budget_left(1e9, 1e9 - 100.0) == budget_left(1e9, 2e9) == budget_left(0.0, 0.0) == 0.0
+
+
+@pytest.mark.parametrize("budget,left", [
+    (100.0, [[], [90.0], [90.0, 95.0], [60.0, 95.0, 0.0]]), (None, [None] * 4)])
+def test_each_year_gets_what_the_years_before_left(tmp_path, budget, left):
+    """A stand-in master: the third year spends all of its own budget and 30
+    of the year two before."""
+    spent = {2025: {1: 10.0}, 2026: {1: 5.0}, 2027: {1: 100.0, 0: 0.0, -1: 30.0},
+             2028: {1: 0.0}}
+    seen = []
+
+    class FakeMaster:
+        def __init__(self, **kwargs):
+            seen.append(kwargs)
+
+        def build_model(self, **_):
+            pass
+
+        def solve(self):
+            return 1
+
+        def get_solution_values(self):
+            year = seen[-1]["years"][0]
+            n_gen = len(seen[-1]["system_config"].generators)
+            return {"solution": {year: {}}, "re_penetration_by_year": [0.0],
+                    "cumulative_gen_capacity": {1: {g + 1: np.zeros(1) for g in range(n_gen)}},
+                    "budget_spent": {} if budget is None else spent[year]}
+
+    orch = _orchestrator(tmp_path, _system({"gas": _tech(lead=2)}, max_annual_investment=budget),
+                         master_problem=MasterProblemConfig(planning_mode="myopic"))
+    orch._availability_cache = {}
+    demand = np.full((4 * 8760, 1), 10.0)
+    with patch("esfex.bridge.adapters.MasterProblemAdapter", FakeMaster):
+        orch._solve_master_problem_myopic(years_range=[2025, 2026, 2027, 2028], demand=demand,
+                                          hours=8760, num_nodes=1, total_demand=demand)
+    assert [k["years_before"] for k in seen] == [0, 1, 2, 3]
+    assert [k["max_annual_investment"] for k in seen] == [budget] * 4
+    assert [k["budget_left_before"] for k in seen] == left
 
 
 # ── What a build costs each year ──────────────────────────────────────
@@ -320,7 +370,8 @@ def test_every_report_spends_it_while_it_is_built(tmp_path, leads, spent):
 
 
 @pytest.mark.julia
-def test_a_technology_serves_from_the_year_it_is_finished(tmp_path, caplog):
+@pytest.mark.parametrize("mode", ["perfect_foresight", "myopic"])
+def test_a_technology_serves_from_the_year_it_is_finished(tmp_path, caplog, mode):
     """50 MW for three years from 2025: dear oil until the cheap gas the
     master orders at once is built, a year later."""
     demand = tmp_path / "demand.csv"
@@ -328,7 +379,8 @@ def test_a_technology_serves_from_the_year_it_is_finished(tmp_path, caplog):
     sysc = _system({"gas": _tech(lead=1), "late": _tech("Late", lead=5)},
                    demand_path=str(demand), penalties=PenaltiesConfig(loss_of_load=10000.0),
                    max_annual_investment=50000.0)
-    orch = _orchestrator(tmp_path / "out", sysc, master_problem=MasterProblemConfig(),
+    orch = _orchestrator(tmp_path / "out", sysc,
+                         master_problem=MasterProblemConfig(planning_mode=mode),
                          temporal=TemporalConfig(resolution_hours=24, rolling_horizon_hours=720,
                                                  overlap_hours=0))
     with caplog.at_level(logging.INFO):
@@ -350,6 +402,47 @@ def test_a_technology_serves_from_the_year_it_is_finished(tmp_path, caplog):
     # Paid in 2025, all of the year's budget
     sf = fa.compute_system_financials(path)
     np.testing.assert_allclose(sf.cash_flows["capex"], [50000.0, 0.0, 0.0], atol=0.5)
+
+
+@pytest.mark.julia
+def test_a_myopic_plan_pays_with_what_the_years_of_the_works_left(tmp_path):
+    """30 M$ a year. 2026 takes the 20 MW there can be of a plant of one year
+    of works: 20 M$ of 2025. A plant of two years serves the rest in 2027:
+    0.5 M$/MW of 2025, where 10 are left, pay for 20 MW. Stopped before 2027
+    and resumed, the plan is the same."""
+    demand = tmp_path / "demand.csv"
+    np.savetxt(demand, np.full(8760, 50.0))
+    small = _tech("Small", lead=1, invest_cost=[1e6], invest_max_power=[20.0])
+    big = _tech("Big", lead=2, invest_cost=[1e6])
+    sysc = _system({"small": small, "big": big}, demand_path=str(demand),
+                   penalties=PenaltiesConfig(loss_of_load=10000.0), max_annual_investment=30e6)
+
+    def orch():
+        return _orchestrator(
+            tmp_path / "out", sysc,
+            master_problem=MasterProblemConfig(planning_mode="myopic", representative_days=1),
+            temporal=TemporalConfig(resolution_hours=24, rolling_horizon_hours=720,
+                                    overlap_hours=0))
+
+    first, report = orch(), Orchestrator._report_myopic_year_cost
+
+    def stop_in_2027(self, year, *args):
+        if year == 2027:
+            raise KeyboardInterrupt
+        return report(self, year, *args)
+
+    with patch.object(Orchestrator, "_report_myopic_year_cost", stop_in_2027):
+        with pytest.raises(KeyboardInterrupt):
+            first.run(years=3, start_year=2025)
+    second = orch()
+    second.run(resume_from=first._hdf5_path)
+    plan = second._master_plan[0]
+    assert [plan[y].get("tech_investment_power_0_0", 0.0) for y in (2025, 2026, 2027)] == \
+        pytest.approx([0.0, 20.0, 0.0], abs=1e-3)
+    assert [plan[y].get("tech_investment_power_1_0", 0.0) for y in (2025, 2026, 2027)] == \
+        pytest.approx([0.0, 0.0, 20.0], abs=1e-3)
+    sf = fa.compute_system_financials(second._hdf5_path)
+    np.testing.assert_allclose(sf.cash_flows["capex"], [30e6, 10e6, 0.0], atol=1e3)
 
 
 @pytest.mark.julia
@@ -379,8 +472,9 @@ def test_julia_gets_every_construction_time():
 
 
 @pytest.mark.julia
-@pytest.mark.parametrize("what", ["link", "line"])
-def test_a_line_carries_from_the_year_it_is_finished(tmp_path, caplog, what):
+@pytest.mark.parametrize("what,mode", [
+    ("link", "perfect_foresight"), ("line", "perfect_foresight"), ("line", "myopic")])
+def test_a_line_carries_from_the_year_it_is_finished(tmp_path, caplog, what, mode):
     """Cheap power at one end and 100 MW of load at the other, with a dear
     plant: the 80 MW that join them, ordered at once, take a year."""
     def gen(name, power, cost):
@@ -391,7 +485,7 @@ def test_a_line_carries_from_the_year_it_is_finished(tmp_path, caplog, what):
     np.savetxt(tmp_path / "zero.csv", np.zeros((8760, 2)), delimiter=",")
     np.savetxt(tmp_path / "load.csv", np.tile([0.0, 100.0], (8760, 1)), delimiter=",")
     kw = dict(simulation_mode="development",
-              master_problem=MasterProblemConfig(representative_days=1),
+              master_problem=MasterProblemConfig(representative_days=1, planning_mode=mode),
               temporal=TemporalConfig(resolution_hours=24, rolling_horizon_hours=720,
                                       overlap_hours=0))
     if what == "link":
@@ -424,9 +518,10 @@ def test_a_line_carries_from_the_year_it_is_finished(tmp_path, caplog, what):
 
 
 @pytest.mark.julia
-def test_an_electrolyzer_runs_from_the_year_it_is_finished(tmp_path):
+@pytest.mark.parametrize("myopic", [False, True])
+def test_an_electrolyzer_runs_from_the_year_it_is_finished(tmp_path, myopic):
     elz = _electrolyzer(0.0, 50.0).model_copy(update=dict(lead_time=1))
-    orch, results = _hydrogen_plan(tmp_path, "lead", years=2, elz=elz)
+    orch, results = _hydrogen_plan(tmp_path, "lead", myopic=myopic, years=2, elz=elz)
     first, second = (r.year for r in results)
     caps = orch._master_fuel_by_year
     assert not np.any(caps.get(first, {}).get("electrolyzer", {}).get("elz", [0.0]))

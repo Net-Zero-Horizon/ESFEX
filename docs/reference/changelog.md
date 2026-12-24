@@ -54,9 +54,11 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
   include the interest of those years at the discount rate. The log gives the
   first year each one can enter and warns of one that cannot be finished
   within the run, and the plan report lists what is under construction. It is
-  a field of the Studio's forms, except for the fuel infrastructure. The
-  Benders master and the myopic planning do not model it and stop with an
-  error. With the default, 0, the master is the same as before.
+  a field of the Studio's forms, except for the fuel infrastructure. In a
+  myopic run the year it enters service chooses it, and pays for it with what
+  the years of its construction left of their budgets. The Benders master
+  does not model it and stops with an error. With the default, 0, the master
+  is the same as before.
 
 ### Changed
 

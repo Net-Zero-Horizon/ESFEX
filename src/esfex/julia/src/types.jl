@@ -2660,6 +2660,14 @@ Input configuration for the Master Problem (capacity expansion planning).
 - `fuel_price_base_year::Int`: the year the fuel prices are given for, the
   run's first planning year (a myopic year's master keeps the run's)
 
+## Years planned before
+- `years_before::Int`: years of the run before the first modelled one (a
+  myopic year; 0 in perfect foresight). What takes `lead_time` years to build
+  can enter service in the first modelled year when that is not longer than
+  these years, in which it is paid (`build_starts`, `outlay_years`)
+- `budget_left_before::Vector{Float64}`: what each of those years left of
+  `max_annual_investment` (\$, in order; `budget_left`); empty = all of it
+
 ## Transmission built earlier
 - `transfer_built::Dict{Tuple{Int,Int},Float64}`: MW each corridor `(i, j)`
   (master buses, either order) gained in earlier years of a myopic run; the
@@ -2936,6 +2944,12 @@ struct MasterProblemInput
     # not decide it (`optimize_falling_back!`); empty = the status stands.
     # Set when the LP method of `solver_options` is ESFEX's, not the user's
     method_fallback::Dict{String, Any}
+    # Years of the run planned before `years[1]` (a myopic year: those of the
+    # masters before it), in which what takes years to build (`lead_time`)
+    # may have been under construction (build_starts), and what each of them,
+    # in order, left of max_annual_investment ($, budget_left)
+    years_before::Int
+    budget_left_before::Vector{Float64}
 end
 
 # Constructor with defaults
@@ -3025,7 +3039,9 @@ function MasterProblemInput(;
     fuel_price_base_year::Int = years[1],
     transfer_built::Dict{Tuple{Int,Int}, Float64} = Dict{Tuple{Int,Int}, Float64}(),
     investment_zones::Vector{Vector{Int}} = Vector{Int}[],
-    method_fallback::Dict{String, Any} = Dict{String, Any}()
+    method_fallback::Dict{String, Any} = Dict{String, Any}(),
+    years_before::Int = 0,
+    budget_left_before::Vector{Float64} = Float64[]
 )
     return MasterProblemInput(
         years, base_year,
@@ -3065,7 +3081,7 @@ function MasterProblemInput(;
         critical_days, critical_day_offsets, rep_day_weights, storage_firm_hours,
         gen_outage_factors, bat_outage_factors,
         fuel_price_growth, fuel_price_base_year, transfer_built, investment_zones,
-        method_fallback
+        method_fallback, years_before, budget_left_before
     )
 end
 
@@ -3303,6 +3319,13 @@ Solution output from the Master Problem.
     undiscounted): what the annual budget limits. A build is paid in the year
     it enters service, one with a `lead_time` in equal parts over the years
     before it (`outlay_years`)
+- `total_investment_before`: the same for each of the `years_before` the
+    first modelled year, in order (a myopic year's builds with a `lead_time`)
+- `budget_spent`: what counts against the annual budget per year index
+    (\$, with `budget_scope: total` the year's operating cost too), 0 the year
+    before the first modelled one, -1 the one before it; empty without a
+    budget. The myopic runner hands what is left to the next years
+    (`budget_left_before`)
 - `total_operational_cost_by_year`: Operating cost per year (\$, undiscounted):
     the representative days' (or TSAM periods') cost scaled to the year,
     CO2-budget violations included; the expected value over the scenarios in
@@ -3385,6 +3408,12 @@ struct MasterProblemResult
     annuity_streams::Vector{Tuple{Int, Float64, Float64}}
     # Renewable generation over demand per system and year (re_energy_ratio)
     re_demand_share_by_system::Dict{String, Vector{Float64}}
+    # Overnight cost spent in the years of the run before the first modelled
+    # one, in order (input.years_before)
+    total_investment_before::Vector{Float64}
+    # Money counted against the annual budget per year, 0 and below = the
+    # years before the first modelled one (add_budget_constraints!)
+    budget_spent::Dict{Int, Float64}
 end
 
 # Without the fuel builds (no primary energy)
@@ -3402,6 +3431,9 @@ MasterProblemResult(args::Vararg{Any, 24}) =
 # Without the renewable share of demand
 MasterProblemResult(args::Vararg{Any, 25}) =
     MasterProblemResult(args..., Dict{String, Vector{Float64}}())
+# Without the money of the years before
+MasterProblemResult(args::Vararg{Any, 26}) =
+    MasterProblemResult(args..., Float64[], Dict{Int, Float64}())
 
 """
     BendersResult

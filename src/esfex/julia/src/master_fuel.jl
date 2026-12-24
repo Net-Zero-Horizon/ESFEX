@@ -116,7 +116,7 @@ function build_master_fuel_variables!(model::Model, input::MasterProblemInput, y
     electrolyzer = Dict{Int, Dict{Int, Dict{Int, VariableRef}}}()
     # The years a build of this kind can enter service
     starts(kind::Symbol, name::String) =
-        build_starts(master_fuel_lead_time(input, (kind, name, 0)), ypp, length(input.years))
+        build_starts(input, master_fuel_lead_time(input, (kind, name, 0)), ypp, length(input.years))
     # One variable per index with room, in the order of the indices; none in
     # a year the build cannot enter service
     function builds(limit::Function, indices, base::String, can_enter::Bool)
