@@ -132,8 +132,10 @@ def test_each_system_of_a_run_keeps_its_own(tmp_path):
 STORE = {"node": 0, "fuels": ["Hydrogen"], "lead_time": 1, "fuel_params": {
     "Hydrogen": {"capacity": 50.0, "investment_cost": 9.0, "expansion_limit": 2.0,
                  "lead_time": 3}}}
-PIPE = {"from_node": 0, "to_node": 1, "lead_time": 2,
+PIPE = {"from_node": 0, "to_node": 1, "lead_time": 2, "investment_cost": 3.0,
         "fuel_params": {"Hydrogen": {"capacity": 5.0}, "Gas": {"expansion_limit": 0.0}}}
+ROUTES = [{"route_id": f"pipe_{i}", "from_node": i, "to_node": 1 - i, "distance_km": 10.0,
+           "fuel_params": {"Hydrogen": {"capacity": 5.0}}} for i in (0, 1)]
 
 
 def _converter(lead=0, room=50.0, cls=ACDCConverterConfig, name="HVDC"):
@@ -180,7 +182,8 @@ def _every_kind(**update):
         acdc_converters=[_converter(2), _converter(5, room=0.0, name="Fixed")],
         freq_converters=[_converter(6, cls=FrequencyConverterConfig, name="FC")],
         fuel_infrastructure=FuelInfrastructureConfig(
-            storage_facilities={"tank": STORE}, transport_pipelines={"pipe": PIPE})), **update})
+            storage_facilities={"tank": STORE}, transport_pipelines={"pipe": PIPE}),
+        fuel_transport_routes=ROUTES), **update})
 
 
 def test_the_run_names_all_it_takes_years_to_build(tmp_path):
@@ -448,7 +451,7 @@ def test_a_myopic_plan_pays_with_what_the_years_of_the_works_left(tmp_path):
 @pytest.mark.julia
 def test_julia_gets_every_construction_time():
     from esfex.bridge import converters as cv
-    from esfex.bridge.adapters import fuel_infrastructure_by_fuel
+    from esfex.utils.fuel_infrastructure import fuel_infrastructure_by_fuel
 
     sysc = _every_kind()
     nodes = sysc.nodes.model_copy(deep=True)
@@ -463,12 +466,11 @@ def test_julia_gets_every_construction_time():
     gen = cv.convert_generator_config(sysc.generators["hydro"], np.ones((24, 2)))
     assert int(gen.reservoir_lead_time) == 4
     # Of the fuel, or else of the facility or route
-    storage, routes = fuel_infrastructure_by_fuel(sysc.fuel_infrastructure.model_dump())
-    assert storage == {"Hydrogen": dict(
-        efficiency=1.0, investment_cost=9.0, expansion_limit=2.0, lifetime=30.0, lead_time=3,
-        max_hourly_dispatch_rate_fraction_of_capacity=-1.0)}
-    assert {f: (p["lead_time"], p["expansion_limit"]) for f, p in routes.items()} == \
-        {"Hydrogen": (2, 0.5), "Gas": (2, 0.0)}
+    fuels = fuel_infrastructure_by_fuel(sysc.fuel_infrastructure.model_dump(), 2,
+                                        sysc.fuel_transport_routes)
+    assert fuels["Hydrogen"]["storage"][0] == dict(cost=9.0, room=100.0, lifetime=30.0,
+                                                   lead_time=3)
+    assert [(p["lead_time"], p["room"]) for p in fuels["Hydrogen"]["transport"]] == [(2, 2.5)] * 2
 
 
 @pytest.mark.julia
@@ -637,10 +639,9 @@ class TestStudio:
         cfg = self._saved(_config([_link(lead_time=[2])], _every_kind()), tmp_path)
         want = dict(nodes=[1, 3], hydro=4, acdc=[2, 5], freq=[6], elz=1, links=[2], fuels=[3, 2])
         assert self._leads(cfg) == want
-        # The fuel's other investment parameters stay too, and the edited ones win
+        # The tank's cost and limit too, as the portfolio's one pair
         tank = cfg.systems["A"].fuel_infrastructure.storage_facilities["tank"]
-        assert tank["fuel_params"]["Hydrogen"]["investment_cost"] == 9.0
-        assert tank["fuel_params"]["Hydrogen"]["expansion_limit"] == 2.0
+        assert (tank["investment_cost"], tank["invest_max_capacity"]) == (9.0, 100.0)
 
         def edit(states, links):
             state = states["A"]

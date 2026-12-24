@@ -62,6 +62,12 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
 
 ### Changed
 
+- **A fuel tank or a route is expanded only where the configuration says
+  so.** Without an investment cost and without a limit, the master could
+  double every tank and add half its capacity to every route at no cost. Such
+  a tank or route now stays as it is, as the other technologies do. Cases
+  that relied on the free expansion get other results. With a cost and no
+  limit the limits are the ones they were, 1.0 and 0.5 times the capacity.
 - **Solar profiles are those of a tilted panel.** With Open-Meteo and NASA
   POWER the tilt, the azimuth and the tracking of the panel had no effect:
   the capacity factor was the one of a horizontal panel. The radiation is now
@@ -241,6 +247,11 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
 
 ### Fixed
 
+- **Each fuel tank and each route has its own investment cost, limit,
+  lifetime and construction time.** The master took one set per fuel, that of
+  the first storage facility and the first pipeline that name the fuel, for
+  every node and route. The cost and the limit that the Studio's Investment
+  Portfolio has for a storage facility were not read either.
 - **Solar profiles from Open-Meteo no longer come one hour late.** It gives a
   radiation mean at the end of its hour (13:00 to 14:00 is labelled 14:00),
   and the profile took the label as the start. At 137.7° E the centre of the

@@ -262,11 +262,11 @@ With \(\underline{v}_f = 0\) the tank may be emptied. A positive floor reserves 
 **Storage and transport expansion limits** (master problem; the dispatch builds nothing):
 
 \[
-\sum_y I^{stor}_{f,n,y} \leq \bar{V}_{f,n} \cdot \xi^{stor}_f - C^{cumul}_{f,n}, \qquad \sum_y I^{trans}_{f,r,y} \leq \bar{T}^{base}_{f,r} \cdot \xi^{trans}_f - C^{cumul}_{f,r} \quad \forall f, n, r
+\sum_y I^{stor}_{f,n,y} \leq \Delta^{stor}_{f,n} - C^{cumul}_{f,n}, \qquad \sum_y I^{trans}_{f,r,y} \leq \Delta^{trans}_{f,r} - C^{cumul}_{f,r} \quad \forall f, n, r
 \tag{PE-5d}
 \]
 
-where \(\xi^{stor}_f\) and \(\xi^{trans}_f\) are the `expansion_limit` of the fuel's storage facility and pipeline entries in `fuel_infrastructure` (defaults 1.0 and 0.5), and \(C^{cumul}\) the capacity built before the master's first year (earlier years of a myopic run). The limit is on the total expansion over the horizon. An entry's `lead_time` keeps its expansion out of the years it cannot be finished by, spreads its cost over the construction and adds the interest of those years ([Construction time](capacity-expansion.md#51a-construction-time)); electrolyzers have one too. In a run without a master (`economic_dispatch` or `unit_commitment` mode) no fuel infrastructure is built. Bounds of `fuel_storage_inv_y{y}_{fuel}` and `fuel_transport_inv_y{y}_{fuel}`, constraints `fuel_storage_inv_total_{fuel}_{n}` and `fuel_transport_inv_total_{fuel}_{r}`.
+where \(\Delta^{stor}_{f,n}\) and \(\Delta^{trans}_{f,r}\) are what the `fuel_infrastructure` entry of the tank or of the route allows: its `invest_max_capacity`, or its `expansion_limit` times its capacity. An entry with an `investment_cost` and no limit may add 1.0 times its capacity (storage) or 0.5 (transport); one with neither is not expanded, as no other technology of the model is without data. \(C^{cumul}\) is the capacity built before the master's first year (earlier years of a myopic run). The limit is on the total expansion over the horizon. An entry's `lead_time` keeps its expansion out of the years it cannot be finished by, spreads its cost over the construction and adds the interest of those years ([Construction time](capacity-expansion.md#51a-construction-time)); electrolyzers have one too. In a run without a master (`economic_dispatch` or `unit_commitment` mode) no fuel infrastructure is built. Bounds of `fuel_storage_inv_y{y}_{fuel}` and `fuel_transport_inv_y{y}_{fuel}`, constraints `fuel_storage_inv_total_{fuel}_{n}` and `fuel_transport_inv_total_{fuel}_{r}`.
 
 ### Hourly Fuel Use
 
@@ -379,10 +379,10 @@ where \(c^{trans}_{f,r}\) is the transport cost per unit per km (`transport_cost
 The dispatch has no investment cost: the master builds the fuel infrastructure and charges it, like its other assets, as annuities paid in each year the capacity is in service inside the horizon ([Capacity Expansion](capacity-expansion.md#51-investment-cost-annuities), OBJ-2):
 
 \[
-C^{invest} = \sum_{y} \left( \sum_{f,n} c^{stor,inv}_f \, I^{stor}_{f,n,y} \, A(L^{stor}_f, y) + \sum_{f,r} c^{trans,inv}_f \, d_r \, I^{trans}_{f,r,y} \, A(L^{trans}_f, y) \right), \qquad A(L, y) = \mathrm{CRF}(r, L) \sum_{y'=y}^{\min(Y,\, y + \lceil L \rceil - 1)} \delta_{y'}
+C^{invest} = \sum_{y} \left( \sum_{f,n} c^{stor,inv}_{f,n} \, I^{stor}_{f,n,y} \, A(L^{stor}_{f,n}, y) + \sum_{f,r} c^{trans,inv}_{f,r} \, d_r \, I^{trans}_{f,r,y} \, A(L^{trans}_{f,r}, y) \right), \qquad A(L, y) = \mathrm{CRF}(r, L) \sum_{y'=y}^{\min(Y,\, y + \lceil L \rceil - 1)} \delta_{y'}
 \]
 
-with \(c^{stor,inv}_f\) and \(c^{trans,inv}_f\) the `investment_cost` of the fuel's `fuel_infrastructure` entries, \(L^{stor}_f\) and \(L^{trans}_f\) their `lifetime` (defaults 30 and 20 years) and \(\delta_{y'}\) the master's discount factor. Built fuel capacity does not retire within the horizon; it pays its annuity for its lifetime.
+with \(c^{stor,inv}_{f,n}\) and \(c^{trans,inv}_{f,r}\) the `investment_cost` of the tank's and the route's `fuel_infrastructure` entry, \(L^{stor}_{f,n}\) and \(L^{trans}_{f,r}\) its `lifetime` (defaults 30 and 20 years) and \(\delta_{y'}\) the master's discount factor. Built fuel capacity does not retire within the horizon; it pays its annuity for its lifetime.
 
 ### Penalty Costs
 

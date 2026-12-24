@@ -9,6 +9,7 @@ from typing import Any
 
 import numpy as np
 
+from esfex.utils.fuel_infrastructure import fuel_investment
 from esfex.utils.temporal import HOURS_STD_YEAR
 from esfex.utils.yaml_io import write_yaml
 from esfex.config.legacy_keys import LEGACY_SYSTEM_KEYS
@@ -347,7 +348,10 @@ def config_to_inter_system_links(
 # FuelInfrastructureConfig) are kept as they came.
 _FUEL_STORAGE_KEYS = frozenset({
     "name", "fuel", "fuels", "node", "capacity", "initial_level", "min_level",
-    "fuel_params", "invest_cost", "invest_max_capacity"})
+    "fuel_params"})
+# What the investment portfolio holds of a storage facility
+_FUEL_INVEST_KEYS = frozenset({
+    "investment_cost", "invest_cost", "invest_max_capacity", "expansion_limit"})
 _FUEL_ROUTE_KEYS = frozenset({
     "route_id", "fuel", "fuels", "from_node", "to_node", "capacity", "transport_cost",
     "losses_fraction", "fuel_params", "length_km", "waypoints", "from_endpoint_type",
@@ -357,6 +361,30 @@ _FUEL_ROUTE_KEYS = frozenset({
 def _file_params(data: Any, written: frozenset) -> dict:
     """Entries of a file's *data* that the Studio does not write itself."""
     return {k: v for k, v in data.items() if k not in written} if isinstance(data, dict) else {}
+
+
+def _take_storage_investment(storage: GuiFuelStorage) -> tuple[float, float]:
+    """Cost ($/unit) and limit (units) of what the master may build of the
+    facility, moved out of its ``file_params``: the investment portfolio
+    holds them from then on.
+
+    The portfolio has one pair per facility. Of a facility with several
+    fuels it is the facility's own, and what a fuel's ``fuel_params`` say
+    stays there and wins for that fuel.
+    """
+    sources = [storage.file_params]
+    if len(storage.fuel_params) == 1:
+        sources = [next(iter(storage.fuel_params.values())).file_params, *sources]
+        capacity = next(iter(storage.fuel_params.values())).capacity
+    elif "expansion_limit" in storage.file_params:
+        return 0.0, 0.0             # times each fuel's own capacity
+    else:
+        capacity = 0.0
+    inv = fuel_investment(sources[0], sources[-1], capacity, expansion=1.0, lifetime=0.0)
+    for source in sources:
+        for key in _FUEL_INVEST_KEYS:
+            source.pop(key, None)
+    return inv["cost"], inv["room"]
 
 
 def inter_system_links_to_config_dict(
@@ -1630,25 +1658,17 @@ def _system_to_gui_state(sys: SystemConfig,
                 node_data=[GuiInvestmentNodeData(node_index=0, invest_cost=ic, invest_max=im)],
             )
 
-    # Fuel storages — extract invest data from raw config dicts
-    if hasattr(sys, 'fuel_infrastructure') and sys.fuel_infrastructure:
-        raw_stores = getattr(sys.fuel_infrastructure, 'storage_facilities', None) or {}
-        for sid, fst in fuel_storages.items():
-            sdata = raw_stores.get(sid, {})
-            if isinstance(sdata, dict):
-                ic_val = sdata.get("invest_cost", 0.0)
-                im_val = sdata.get("invest_max_capacity", 0.0)
-            else:
-                ic_val = getattr(sdata, 'invest_cost', 0.0)
-                im_val = getattr(sdata, 'invest_max_capacity', 0.0)
-            if ic_val > 0 or im_val > 0:
-                entry_id = f"inv_{inv_counter}"
-                inv_counter += 1
-                investment_portfolio[entry_id] = GuiInvestmentEntry(
-                    entry_id=entry_id, name=f"Fuel Storage {fst.name}",
-                    technology_type="fuel_storage", target_key=sid,
-                    node_data=[GuiInvestmentNodeData(node_index=fst.node, invest_cost=ic_val, invest_max=im_val)],
-                )
+    # Fuel storages
+    for sid, fst in fuel_storages.items():
+        ic_val, im_val = _take_storage_investment(fst)
+        if ic_val > 0 or im_val > 0:
+            entry_id = f"inv_{inv_counter}"
+            inv_counter += 1
+            investment_portfolio[entry_id] = GuiInvestmentEntry(
+                entry_id=entry_id, name=f"Fuel Storage {fst.name}",
+                technology_type="fuel_storage", target_key=sid,
+                node_data=[GuiInvestmentNodeData(node_index=fst.node, invest_cost=ic_val, invest_max=im_val)],
+            )
 
     # Transmission investment is the nodes' (node form), not a portfolio entry
 
@@ -3711,12 +3731,12 @@ def _apply_gui_state_to_dict(state: GuiSystemState, sys_dict: dict):
         }
         # Inject invest fields from portfolio
         for entry in state.investment_portfolio.values():
-            if entry.technology_type == "fuel_storage" and entry.target_key:
-                sid = entry.target_key
-                if sid in sys_dict["fuel_infrastructure"]["storage_facilities"]:
-                    nd = entry.node_data[0] if entry.node_data else None
-                    sys_dict["fuel_infrastructure"]["storage_facilities"][sid]["invest_cost"] = nd.invest_cost if nd else 0.0
-                    sys_dict["fuel_infrastructure"]["storage_facilities"][sid]["invest_max_capacity"] = nd.invest_max if nd else 0.0
+            fs = state.fuel_storages.get(entry.target_key)
+            if entry.technology_type == "fuel_storage" and fs and entry.node_data:
+                nd = next((d for d in entry.node_data if d.node_index == fs.node),
+                          entry.node_data[0])
+                sys_dict["fuel_infrastructure"]["storage_facilities"][fs.storage_id].update(
+                    investment_cost=nd.invest_cost, invest_max_capacity=nd.invest_max)
 
     # Route-based fuel transport model
     sys_dict["fuel_transport_routes"] = _build_fuel_transport_routes(state)

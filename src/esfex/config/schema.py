@@ -1215,8 +1215,10 @@ class FuelInfrastructureConfig(BaseModel):
     """Fuel infrastructure investment parameters.
 
     Each facility or route gives, for itself or per fuel in ``fuel_params``,
-    ``investment_cost``, ``expansion_limit``, ``lifetime`` and ``lead_time``
+    ``investment_cost``, the most the master may add (``invest_max_capacity``,
+    or ``expansion_limit`` times its capacity), ``lifetime`` and ``lead_time``
     (years of construction before an expansion enters service, 0 by default).
+    With neither a cost nor a limit it is not expanded.
     """
 
     transport_pipelines: dict[str, dict[str, Any]] = {}

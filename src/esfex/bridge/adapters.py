@@ -57,6 +57,7 @@ from esfex.bridge.converters import (
 )
 from esfex.bridge.julia_setup import get_julia, get_esfex_module
 from esfex.io.demand import load_availability_profile, load_inflow_profile
+from esfex.utils.fuel_infrastructure import fuel_infrastructure_by_fuel
 from esfex.utils.profiles import columnwise
 
 
@@ -5264,32 +5265,6 @@ class ElectrolyzerAdapter:
         }
 
 
-def fuel_infrastructure_by_fuel(infrastructure: Dict[str, Dict]) -> tuple[dict, dict]:
-    """Investment parameters of each fuel's storage and of its transport.
-
-    ``fuel_infrastructure`` keys its facilities and routes by their id, and
-    the model has one set of parameters per fuel: those of the first facility
-    and the first route that carry it, each from the fuel's ``fuel_params``
-    or, without them there, from the facility or route itself.
-    """
-    def by_fuel(items: dict, defaults: dict) -> dict[str, dict]:
-        out: dict[str, dict] = {}
-        for item in items.values():
-            for fuel, params in (item.get('fuel_params') or {}).items():
-                if fuel not in out:
-                    out[fuel] = {key: type(default)(params.get(key, item.get(key, default)))
-                                 for key, default in defaults.items()}
-        return out
-
-    storage = by_fuel(infrastructure.get('storage_facilities') or {}, {
-        'efficiency': 1.0, 'investment_cost': 0.0, 'expansion_limit': 1.0, 'lifetime': 30.0,
-        'max_hourly_dispatch_rate_fraction_of_capacity': -1.0, 'lead_time': 0})
-    transport = by_fuel(infrastructure.get('transport_pipelines') or {}, {
-        'capacity': 0.0, 'investment_cost': 0.0, 'expansion_limit': 0.5, 'lifetime': 20.0,
-        'lead_time': 0})
-    return storage, transport
-
-
 class PrimaryEnergyAdapter:
     """
     Python adapter for the Julia PrimaryEnergy optimization model.
@@ -5512,28 +5487,16 @@ class PrimaryEnergyAdapter:
 
         # Convert infrastructure configurations
         jl_infra = jl.seval("Dict{String, FuelInfrastructureConfig}()")
-        fuel_storage_cfg, fuel_transport_cfg = fuel_infrastructure_by_fuel(
-            self.infrastructure_config)
-
-        all_infra_fuels = set(fuel_storage_cfg.keys()) | set(fuel_transport_cfg.keys())
-        for fuel_name in all_infra_fuels:
-            s_cfg = fuel_storage_cfg.get(fuel_name, {})
-            t_cfg = fuel_transport_cfg.get(fuel_name, {})
-
-            jl_infra_config = ESFEX.FuelInfrastructureConfig(
-                float(t_cfg.get('capacity', 0.0)),
-                float(t_cfg.get('investment_cost', 0.0)),
-                float(t_cfg.get('expansion_limit', 0.5)),
-                float(s_cfg.get('investment_cost', 0.0)),
-                float(s_cfg.get('expansion_limit', 1.0)),
-                float(s_cfg.get('efficiency', 1.0)),
-                float(t_cfg.get('lifetime', 20.0)),
-                float(s_cfg.get('lifetime', 30.0)),
-                float(s_cfg.get('max_hourly_dispatch_rate_fraction_of_capacity', -1.0)),
-                int(t_cfg.get('lead_time', 0)),
-                int(s_cfg.get('lead_time', 0)),
-            )
-            jl_infra[fuel_name] = jl_infra_config
+        for fuel_name, cfg in fuel_infrastructure_by_fuel(
+                self.infrastructure_config, n, self.transport_routes).items():
+            storage, transport = (
+                py_to_julia_matrix(np.array(
+                    [[site['cost'], site['room'], site['lifetime'], site['lead_time']]
+                     for site in cfg[kind]], dtype=float).reshape(-1, 4))
+                for kind in ('storage', 'transport'))
+            jl_infra[fuel_name] = ESFEX.FuelInfrastructureConfig(
+                cfg['transport_capacity'], cfg['efficiency'],
+                cfg['max_hourly_dispatch_rate_fraction_of_capacity'], storage, transport)
 
         # Convert non-electric demand configurations
         jl_ne_demand = jl.seval("NonElectricDemandConfig[]")

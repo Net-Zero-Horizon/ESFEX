@@ -2174,14 +2174,15 @@ class Orchestrator:
             if fi is not None:
                 for fac_key, fac_data in (fi.storage_facilities or {}).items():
                     new_fac = dict(fac_data) if isinstance(fac_data, dict) else dict(fac_data.__dict__)
-                    if 'node' in new_fac:
-                        new_fac['node'] = int(new_fac['node']) + sys_off
+                    new_fac['node'] = int(new_fac.get('node') or 0) + sys_off
                     merged_storage[f"{sname}__{fac_key}"] = new_fac
                 for route_key, route_data in (fi.transport_pipelines or {}).items():
                     new_route = dict(route_data) if isinstance(route_data, dict) else dict(route_data.__dict__)
                     for k in ('from_node', 'to_node', 'node'):
                         if k in new_route and new_route[k] is not None:
                             new_route[k] = int(new_route[k]) + sys_off
+                    # One without nodes stands for every route of its system
+                    new_route['_system_nodes'] = list(range(sys_off, sys_off + sys.num_nodes))
                     merged_pipelines[f"{sname}__{route_key}"] = new_route
             for fuel_name, ne_cfg in (sys.non_electric_demand or {}).items():
                 if fuel_name not in merged_ne_demand:
@@ -3498,14 +3499,16 @@ class Orchestrator:
         out += [(f"reservoir of {g.name}", g.reservoir_lead_time)
                 for g in sysc.generators.values() if any(m > 0 for m in g.reservoir_invest_max)]
         if self._pe_enabled(sysc):
-            from esfex.bridge.adapters import fuel_infrastructure_by_fuel
+            from esfex.utils.fuel_infrastructure import fuel_infrastructure_by_fuel
             out += [(f"electrolyzer {e.name}", e.lead_time)
                     for e in (sysc.electrolyzers or {}).values()
                     if any(m > 0 for m in e.invest_max_power)]
-            storage, routes = fuel_infrastructure_by_fuel(sysc.fuel_infrastructure.model_dump())
-            for what, by_fuel in (("storage", storage), ("routes", routes)):
-                out += [(f"{what} of {fuel}", p["lead_time"])
-                        for fuel, p in by_fuel.items() if p["expansion_limit"] > 0]
+            by_fuel = fuel_infrastructure_by_fuel(
+                sysc.fuel_infrastructure.model_dump(), sysc.num_nodes,
+                sysc.fuel_transport_routes or [])
+            for what, kind in (("storage", "storage"), ("routes", "transport")):
+                out += [(f"{what} of {fuel}", lead) for fuel, e in by_fuel.items()
+                        for lead in sorted({p["lead_time"] for p in e[kind] if p["room"] > 0})]
         return [(name, lead) for name, lead in out if lead > 0]
 
     def _check_lead_times(self, years_range: list[int]) -> None:
