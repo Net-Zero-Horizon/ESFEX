@@ -46,6 +46,7 @@
     "undo": "Annuler",
     "redo": "Rétablir",
     "custom_constraints": "Contraintes personnalisées…",
+    "transmission_interfaces": "Limites de groupe…",
     "interruptions": "Interruptions…",
     "open_recent": "Ouvrir un fichier récent",
     "recent_none": "(aucun fichier récent)",
@@ -2039,6 +2040,25 @@
     "remove": "Supprimer",
     "target_operational": "opérationnel",
     "target_investment": "investissement"
+  },
+  "transmission_interfaces": {
+    "title": "Limites de groupe",
+    "intro": "Limites du flux total de plusieurs lignes et transformateurs, chacun compté dans le sens indiqué.",
+    "edit_title": "Modifier le groupe",
+    "name": "Nom",
+    "branches": "Lignes",
+    "limit": "Limite",
+    "reverse": "Sens inverse",
+    "same": "Même limite",
+    "branch": "Ligne ou transformateur",
+    "direction": "Compté positivement",
+    "search": "Rechercher une ligne ou un transformateur",
+    "add": "Ajouter",
+    "edit": "Modifier",
+    "remove": "Supprimer",
+    "bad_name": "Le groupe a besoin d'un nom qu'aucun autre groupe ne porte.",
+    "empty": "Le groupe n'a pas de lignes.",
+    "opposite": "Les lignes entre {a} et {b} sont comptées dans des sens opposés."
   },
   "geo_domain": {
     "group": "Utiliser la zone importée comme domaine",

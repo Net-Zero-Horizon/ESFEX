@@ -36,6 +36,7 @@ from esfex.visualization.data.gui_model import (
     GuiDCPowerFlow,
     GuiDemandSector,
     GuiCustomConstraint,
+    GuiTransmissionInterface,
     GuiCustomConstraintTerm,
     GuiOutageWindow,
     GuiDevelopmentZone,
@@ -2058,6 +2059,10 @@ def _system_to_gui_state(sys: SystemConfig,
         nodes=nodes,
         buses=buses,
         custom_constraints=custom_constraints,
+        transmission_interfaces=[
+            GuiTransmissionInterface(**{**it.model_dump(), "lines": dict(it.lines),
+                                        "transformers": dict(it.transformers)})
+            for it in sys.transmission_interfaces],
         outage_schedule=outage_schedule,
         # Each node's zone from the system's own lists (the nodes exist by now)
         investment_zones_mode=load_zone_lists(
@@ -3336,6 +3341,7 @@ def _apply_gui_state_to_dict(state: GuiSystemState, sys_dict: dict):
         "electric_demand",
         "sector_distribution",
         "non_electric_demand",
+        "custom_constraints", "outage_schedule", "transmission_interfaces",
     ):
         sys_dict.pop(_clear_key, None)
 
@@ -3573,6 +3579,30 @@ def _apply_gui_state_to_dict(state: GuiSystemState, sys_dict: dict):
             if cc.params:
                 cd["params"] = dict(cc.params)
             sys_dict["custom_constraints"].append(cd)
+
+    # Limits on groups of lines and transformers, without the members that are
+    # no longer in the system
+    import logging
+
+    from esfex.visualization.data.validation import interface_branches
+
+    known = interface_branches(state) if state.transmission_interfaces else {}
+    groups = []
+    for it in state.transmission_interfaces:
+        kept = {}
+        for kind, members in (("line", it.lines), ("transformer", it.transformers)):
+            kept[kind] = {k: v for k, v in members.items() if (kind, k) in known}
+            for k in members.keys() - kept[kind].keys():
+                logging.getLogger(__name__).warning(
+                    "Transmission interface %r of system %r: %s %r is not in the "
+                    "system and leaves the group", it.name, state.name, kind, k)
+        if kept["line"] or kept["transformer"]:
+            groups.append({k: v for k, v in {
+                "name": it.name, "lines": kept["line"], "transformers": kept["transformer"],
+                "limit_mw": it.limit_mw, "reverse_limit_mw": it.reverse_limit_mw,
+            }.items() if v not in (None, {})})
+    if groups:
+        sys_dict["transmission_interfaces"] = groups
 
     # The system's own investment zones: the lists the nodes' zones give in
     # "manual", an empty list in "none", nothing in "auto"

@@ -4764,6 +4764,37 @@ import Clarabel
                 @test ac.p_flow_from[1] ≈ 90.0 atol = 1.0
             end
 
+            # What leaves bus 1 (L12, and L13 drawn to it) held to 60 MW: the
+            # dear unit of bus 3 serves the other 30 of bus 2. The limit is on
+            # the flow in the middle of the lines. Against its direction the
+            # same group is open, and one line's limit is a group of one.
+            grouped(full, groups) = PowerSystemInput((f === :network ?
+                ESFEX.with_fields(full.network; interfaces = groups) :
+                getfield(full, f) for f in fieldnames(PowerSystemInput))...)
+            for (mode, solver) in (("dcopf", "highs"), ("acopf_soc", "clarabel"),
+                                   ("acopf_qc", "clarabel"), ("acopf_polar", "ipopt"),
+                                   ("acopf_rect", "ipopt"))
+                full = triangle(; mode, solver)
+                ids = [l.line_id for l in full.network.transmission_lines]
+                l13 = full.network.transmission_lines[3]
+                sense = l13.from_node == 1 ? 1 : -1
+                function cheap(lines, limit, reverse)
+                    m, v = create_power_system(grouped(full, [TransmissionInterface(
+                        "out", lines, Tuple{Int, Int}[], limit, reverse)]))
+                    optimize!(m)
+                    @test solved(m)
+                    r = extract_solution(m, v, full)
+                    @test sum(r.load_shed) ≈ 0.0 atol = 1e-3
+                    return sum(r.gen_output[1, :, 1]), r.power_flow_by_line
+                end
+                mw, flow = cheap([(1, 1), (3, sense)], 60.0, 0.0)
+                @test flow[1][1] + flow[3][1] ≈ 60.0 atol = 0.05
+                @test mw ≈ 60.0 atol = 0.5
+                @test cheap([(1, -1), (3, -sense)], 0.0, 60.0)[1] ≈ mw atol = 0.05
+                @test cheap([(1, -1), (3, -sense)], 0.0, 200.0)[1] ≈ 90.0 atol = 3.0
+                @test cheap([(1, 1)], 40.0, 200.0)[2][1][1] ≈ 40.0 atol = 0.05
+            end
+
             # A DC line beside AC lines: its converters set its flow. The 90 MW
             # of bus 2 come from bus 1, 30 over L12 at its rating and the rest
             # over bus 3; as an AC line it would take two thirds of them, more

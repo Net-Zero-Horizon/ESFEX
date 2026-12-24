@@ -278,6 +278,19 @@ How demand and equipment are placed:
 
 **Lines.** A `transmission_lines_geo` entry enters the operational model only if both bus indices are known, through `from_bus`/`to_bus` or a bus endpoint reference (`from_endpoint_type: bus`, `from_endpoint_id: <bus_id>`). A line with only `from_node`/`to_node` is skipped with a warning. A line or transformer whose two ends are the same bus carries no flow and is ignored by the model; loading the configuration logs one warning per system that names them (the Studio validation reports them as errors). When any lines are listed, the bus network is built from them alone and `nodes_connections` does not add operational capacity; without lines and with one bus per node, `nodes_connections` is the network. Missing line reactance is derived from `length_km × dc_power_flow.reactance_per_km / Z_base`, with `Z_base = V² / ac_power_flow.base_mva` and `V` the line's `voltage_kv` (else `dc_power_flow.voltage_level_kv`); 0.01 p.u. if there is no length. Per-unit values are on the `ac_power_flow.base_mva` power base, which the DC flow and losses use too.
 
+**Limits on a group of lines.** The exchange between two areas is usually limited below the sum of the ratings of the lines that join them. `transmission_interfaces` gives that limit in each direction:
+
+```yaml
+    transmission_interfaces:                  # Edit → Group Limits… in the Studio
+      - name: North-South
+        lines: {tie_1: 1, tie_2: -1}          # line_id: 1 counts from_bus → to_bus, -1 the opposite
+        transformers: {T4: 1}                 # by name
+        limit_mw: 1200                        # in the group's direction
+        reverse_limit_mw: 800                 # in the opposite one (default: limit_mw)
+```
+
+The limits hold in the master and in the dispatch, and what the master builds on the group's lines raises them by as much. To limit one line by direction, make a group of that line. See [DC-3b](../formulation/dc-power-flow.md#limits-on-a-group-of-lines).
+
 Bus `bus_id` values must be unique within a system. Transformers, AC/DC converters and frequency converters also take `from_bus`/`to_bus`; see the [reference](../reference/config-reference.md#transformerconfig).
 
 ### Generators

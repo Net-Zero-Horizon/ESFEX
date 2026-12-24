@@ -67,12 +67,12 @@ def test_transformer_bus_pairs_are_the_ends_the_models_receive():
 
 def test_transformers_are_grouped_by_bus_pair_or_by_node_pair():
     t01, t10, t22 = _trafo("A", 0, 1, 10.0), _trafo("B", 1, 0, 30.0), _trafo("C", 2, 2, 5.0)
-    system = SimpleNamespace(buses=_buses([0, 1, 1]), num_nodes=2, transmission_lines_geo=[],
+    system = SimpleNamespace(buses=_buses([0, 1, 1]), num_nodes=2, transmission_lines_geo=[], transmission_interfaces=[],
                              transformers=[t01, t10, t22])
     # Either way round is the same pair; one from a bus to itself joins nothing
     assert transformers_by_pair(system) == {(0, 1): [t01, t10]}
     assert transformers_by_pair(system, by_node=True) == {(0, 1): [t01, t10]}
-    inside = SimpleNamespace(buses=_buses([0, 0]), num_nodes=1, transmission_lines_geo=[],
+    inside = SimpleNamespace(buses=_buses([0, 0]), num_nodes=1, transmission_lines_geo=[], transmission_interfaces=[],
                              transformers=[t01])
     assert transformers_by_pair(inside) == {(0, 1): [t01]}
     assert transformers_by_pair(inside, by_node=True) == {}       # both ends in node 0
@@ -83,7 +83,7 @@ def test_corridor_build_raises_the_transformers_of_a_pair_without_a_line():
     beside = _trafo("beside the line", 0, 1, 50.0)
     small, large = _trafo("T1", 1, 2, 10.0), _trafo("T2", 2, 1, 30.0)
     system = SimpleNamespace(buses=_buses([0, 0, 0]), num_nodes=1,
-                             transmission_lines_geo=[line],
+                             transmission_lines_geo=[line], transmission_interfaces=[],
                              transformers=[beside, small, large],
                              nodes=SimpleNamespace(nodes_connections=[0.0]))
     add_corridor_builds(system, {(0, 1): 10.0, (1, 2): 40.0})

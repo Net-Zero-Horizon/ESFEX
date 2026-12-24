@@ -293,6 +293,31 @@ end
 FrequencyConverterData(args::Vararg{Any, 21}) = FrequencyConverterData(args..., 0)
 
 """
+    TransmissionInterface
+
+A group of branches whose flows together stay within a limit in each
+direction, as an operator limits the exchange between two areas
+(`add_interface_constraints!`).
+
+# Fields
+- `name::String`
+- `lines::Vector{Tuple{Int,Int}}`: `(k, direction)` of its lines, `k` in
+  `NetworkConfig.transmission_lines`. `direction` 1 counts the flow of the
+  line from `from_node` to `to_node`, -1 the opposite one
+- `transformers::Vector{Tuple{Int,Int}}`: the same for its transformers, `k`
+  in `NetworkConfig.transformers`
+- `limit::Float64`, `reverse_limit::Float64`: MW in the group's direction
+  and against it
+"""
+struct TransmissionInterface
+    name::String
+    lines::Vector{Tuple{Int, Int}}
+    transformers::Vector{Tuple{Int, Int}}
+    limit::Float64
+    reverse_limit::Float64
+end
+
+"""
     NetworkConfig
 
 Network configuration for DC power flow modeling.
@@ -325,6 +350,8 @@ Network configuration for DC power flow modeling.
   (`corridor_lead_time`); empty = 0 everywhere. Optional.
 - `corridor_lead_time::Dict{Tuple{Int,Int},Int}`: the construction time of the
   corridors of `corridor_invest` that have one. Optional.
+- `interfaces::Vector{TransmissionInterface}`: limits on the flow of groups
+  of its lines and transformers. Optional.
 """
 struct NetworkConfig
     num_nodes::Int
@@ -348,9 +375,11 @@ struct NetworkConfig
     corridor_invest::Dict{Tuple{Int,Int},Tuple{Float64,Float64}}
     transference_lead_time::Vector{Int}
     corridor_lead_time::Dict{Tuple{Int,Int},Int}
+    interfaces::Vector{TransmissionInterface}
 end
 
-# Without construction times
+# Without interfaces, and without construction times
+NetworkConfig(args::Vararg{Any, 21}) = NetworkConfig(args..., TransmissionInterface[])
 NetworkConfig(args::Vararg{Any, 19}) =
     NetworkConfig(args..., Int[], Dict{Tuple{Int,Int},Int}())
 

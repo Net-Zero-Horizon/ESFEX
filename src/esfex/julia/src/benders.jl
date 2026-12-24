@@ -2401,6 +2401,9 @@ function run_benders_decomposition(
     isempty(slow) || error(
         "lead_time: the Benders master does not model construction times " *
         "($(join(first.(slow), ", "))); solve the monolithic master")
+    isempty(input.network.interfaces) || error(
+        "transmission interfaces: the Benders master does not model them; " *
+        "solve the monolithic master")
     start_time = time()
     num_years = length(input.years)
     timesteps_per_day = 24 ÷ input.temporal_resolution_hours

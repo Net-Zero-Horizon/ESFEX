@@ -2084,6 +2084,7 @@ class PowerSystemAdapter:
             freq_converters=getattr(sys, 'freq_converters', None) or None,
             buses=sys.buses or None,
             s_base_mva=system_s_base(sys),
+            interfaces=sys.transmission_interfaces,
         )
 
         # Convert temporal config (already retrieved above)
@@ -3587,6 +3588,7 @@ class MasterProblemAdapter:
             freq_converters=[convs["freq"][k] for k in self._master_converters["freq"]] or None,
             buses=sys.buses or None,
             s_base_mva=system_s_base(sys),
+            interfaces=sys.transmission_interfaces,
         )
 
         # Convert years to Julia vector
