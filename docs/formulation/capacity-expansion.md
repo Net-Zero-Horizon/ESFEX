@@ -883,8 +883,8 @@ As in the dispatch, a fuel has variables and rows only at the nodes that need th
 
 | Cost | Charged as | Where |
 |---|---|---|
-| Fuel storage | `investment_cost` of the `fuel_infrastructure` storage facility × units, as annuities over its `lifetime` | investment cost (§5.1) |
-| Route capacity | `investment_cost` of the fuel's `fuel_infrastructure` pipeline × km × units/day, as annuities over its `lifetime` | investment cost (§5.1) |
+| Fuel storage | `investment_cost` of the tank's `fuel_infrastructure` storage facility × units, as annuities over its `lifetime` | investment cost (§5.1) |
+| Route capacity | `investment_cost` of the route's `fuel_infrastructure` pipeline × km × units/day, as annuities over its `lifetime` | investment cost (§5.1) |
 | Electrolyzer power | `invest_cost` × MW, as annuities over its `life_time` | investment cost (§5.1) |
 | Electrolyzer fixed cost | `fixed_cost` (\$/MW·yr) × (rated + built and not yet retired) MW, once per year | existing-asset cost (§5.1b) |
 | Fuel bought, route transport, fuel shortfall and excess, unmet non-electric demand | as in the dispatch | day cost |

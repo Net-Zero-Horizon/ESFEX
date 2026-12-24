@@ -892,12 +892,15 @@ Candidate storage technology, under `battery_technologies: {<key>: {...}}`. Ever
 | `transport_pipelines` | dict[str, dict[str, any]] | `{}` | Routes by id (written by the Studio) |
 | `storage_facilities` | dict[str, dict[str, any]] | `{}` | Storage facilities by id (written by the Studio) |
 
-Investment parameters of the master, per fuel in the entry's `fuel_params` or for the whole entry. The master has one set per fuel for storage and one for transport: those of the first entry whose `fuel_params` name the fuel. The Studio has no field for them and keeps the ones of a loaded file.
+Investment parameters of the master, per fuel in the entry's `fuel_params` or for the whole entry. Each storage facility and each route has its own. A route takes those of the pipeline between the same two nodes, or of a pipeline without `from_node` and `to_node`, which stands for every route of its fuel. In the Studio the cost and the limit of a storage facility are its row in the Investment Portfolio; the other keys, and those of the routes, are kept from the loaded file.
+
+An entry with neither a cost nor a limit is not expanded.
 
 | Key | Default | Description |
 |---|---|---|
 | `investment_cost` | `0` | Storage: $ per unit of capacity. Transport: $ per (unit/day) and km |
-| `expansion_limit` | `1.0` (storage), `0.5` (transport) | Most the master may add, times the configured capacity |
+| `invest_max_capacity` | `null` | Most the master may add over the run (units, units/day). It goes before `expansion_limit` |
+| `expansion_limit` | `null` | The same, times the configured capacity. With a cost and no limit: `1.0` (storage), `0.5` (transport) |
 | `lifetime` | `30` (storage), `20` (transport) | Years over which the annuity is paid |
 | `lead_time` | `0` | Construction time (whole years) of what the master builds, as [`lead_time` of a technology](#technologyconfig) |
 

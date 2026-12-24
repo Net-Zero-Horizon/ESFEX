@@ -255,7 +255,7 @@ export build_electrolyzer_variables!, add_electrolyzer_constraints!
 export get_electrolyzer_objective_terms, extract_electrolyzer_solution
 
 # Primary Energy types and functions
-export FuelConfig, FuelInfrastructureConfig, NonElectricDemandConfig
+export FuelConfig, FuelInvestment, FuelInfrastructureConfig, NonElectricDemandConfig
 export FuelRouteParams, TransportRoute
 export PrimaryEnergyInput, PrimaryEnergyVariables, PrimaryEnergyResult
 export create_primary_energy_model, create_temporal_mapping

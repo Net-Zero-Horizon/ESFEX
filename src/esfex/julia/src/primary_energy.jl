@@ -430,16 +430,15 @@ end
 # =============================================================================
 
 """
-    pe_node_roles(input, ne_demand, generator_nodes) -> PENodeRoles
+    pe_node_roles(input, ne_demand, generator_nodes; candidates = false) -> PENodeRoles
 
 What each node does with each fuel in a dispatch window or a day of the
 master. A node `reach`es a fuel when it has a tank of it (configured or built
 earlier) or a level carried over from the previous window, an end of one of
 the fuel's routes, fuel of it in transit to it, a coupled unit that burns it
 (`generator_nodes`: unit index => the nodes where it can burn it) or
-non-electric demand for it. The master builds a tank only where one is
-configured and route capacity only on the routes, so a build never needs
-another node. Elsewhere the fuel can be neither stored, shipped nor used, so
+non-electric demand for it. The master (`candidates`) counts a tank it may
+build as one; route capacity it builds only on the routes. Elsewhere the fuel can be neither stored, shipped nor used, so
 every variable of it there is 0 at the optimum. Of the nodes it reaches, it
 `holds` some only with a tank or a carried-over level (`initial_storage_level`
 is a share of the configured tank: without one it is no level), and it is
@@ -449,7 +448,8 @@ Cuba (136 nodes, 5 fuels) most pairs of fuel and node are such. Hydrogen
 keeps every role at every node: the electrolyzers' output fills its tank at
 their node.
 """
-function pe_node_roles(input::PrimaryEnergyInput, ne_demand, generator_nodes::AbstractDict)
+function pe_node_roles(input::PrimaryEnergyInput, ne_demand, generator_nodes::AbstractDict;
+                       candidates::Bool = false)
     n_nodes = input.num_nodes
     reach, holds, uses = (Dict{String, Vector{Bool}}() for _ in 1:3)
     for fuel in input.fuels
@@ -467,6 +467,7 @@ function pe_node_roles(input::PrimaryEnergyInput, ne_demand, generator_nodes::Ab
         for n in 1:n_nodes
             if fuel.storage_capacity[n] > 0 ||
                _cumulative_capacity(input, "storage", name, n) > 0 ||
+               (candidates && master_fuel_storage_limit(input, name, n) > 0) ||
                (initial !== nothing && n <= length(initial) && initial[n] > 0)
                 mark!(h, n)
             end
@@ -2019,9 +2020,7 @@ Create the primary energy optimization model components.
 - `generator_nodes`: the nodes at which each fuel-coupled unit burns its fuel
   (a dispatch window: `pe_generator_nodes`; the master's day:
   `master_fuel_unit_nodes`). Given, each node gets only what it does with each
-  fuel (`pe_node_roles`). The master builds tanks only where one is
-  configured and route capacity only on the routes, so its builds are at
-  nodes the fuel already reaches.
+  fuel (`pe_node_roles`)
 
 # Returns
 - `vars::PrimaryEnergyVariables`: Variable container
@@ -2051,7 +2050,8 @@ function create_primary_energy_model(
 
     # What each node does with each fuel
     nodes = generator_nodes === nothing ? nothing :
-            pe_node_roles(input, ne_demand, generator_nodes)
+            pe_node_roles(input, ne_demand, generator_nodes;
+                          candidates = storage_extra !== nothing)
 
     # Create variables
     vars = build_primary_energy_variables!(model, input, temporal, ne_demand;

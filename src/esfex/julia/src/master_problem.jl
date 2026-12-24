@@ -7726,15 +7726,20 @@ function under_construction(result::MasterProblemResult, input::MasterProblemInp
                 sum(get(get(result.reservoir_investment, entry, Dict{Int, Vector{Float64}}()),
                         g, 0.0)), "MWh", entry)
     end
-    for (kind, name) in unique!([key[1:2] for key in master_fuel_keys(input)])
+    # Those of a fuel with the same construction time together
+    fuel_builds = [(key[1], key[2], master_fuel_lead_time(input, key)) => key[3]
+                   for key in master_fuel_keys(input)]
+    for (kind, name, lead) in unique(first.(fuel_builds))
+        sites = [i for (group, i) in fuel_builds if group == (kind, name, lead)]
         by_year = get(result.fuel_investment, string(kind), nothing)
         by_year === nothing && continue
         label, unit = kind === :storage ? ("Storage of $name", "units") :
                       kind === :transport ? ("Routes of $name", "units/day") :
                                             ("Electrolyzer $name", "MW")
         builds = kind === :electrolyzer ? parse(Int, name) : name
-        for entry in later(master_fuel_lead_time(input, (kind, name, 0)))
-            haskey(by_year, entry) && report!(label, sum(by_year[entry][builds]), unit, entry)
+        for entry in later(lead)
+            haskey(by_year, entry) &&
+                report!(label, sum(by_year[entry][builds][sites]), unit, entry)
         end
     end
     return out

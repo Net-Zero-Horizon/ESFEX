@@ -2183,39 +2183,60 @@ function FuelConfig(
 end
 
 """
+    FuelInvestment
+
+What the master may build of a fuel at one node's tank or on one route.
+
+# Fields
+- `cost::Float64`: storage: \$ per unit; route: \$ per unit/day and km
+- `room::Float64`: the most it may add over the whole run (units, units/day);
+  0 = the tank or the route stays as it is
+- `lifetime::Float64`: years of annuities
+- `lead_time::Int`: years of construction before a build enters service, as
+  `lead_time` in `TechnologyConfig`
+"""
+struct FuelInvestment
+    cost::Float64
+    room::Float64
+    lifetime::Float64
+    lead_time::Int
+end
+
+"""
     FuelInfrastructureConfig
 
-Configuration for fuel transport and storage infrastructure.
+Fuel transport and storage infrastructure of one fuel.
 
 # Fields
 - `transport_capacity::Float64`: Daily transport capacity (units/day)
-- `transport_investment_cost::Float64`: Investment cost (\$/unit-day/km)
-- `transport_expansion_limit::Float64`: Maximum expansion factor
-- `storage_investment_cost::Float64`: Storage investment cost (\$/unit)
-- `storage_expansion_limit::Float64`: Maximum storage expansion factor
 - `storage_efficiency::Float64`: Storage round-trip efficiency
-- `lifetime_transport::Float64`: Transport infrastructure lifetime (years)
-- `lifetime_storage::Float64`: Storage infrastructure lifetime (years)
 - `max_hourly_dispatch_rate::Float64`: Max hourly dispatch as fraction of capacity (-1.0 = no limit)
-- `lead_time_transport::Int`, `lead_time_storage::Int`: years of construction
-  before a build enters service, as `lead_time` in `TechnologyConfig`
+- `storage::Vector{FuelInvestment}`: what the master may build per node
+- `transport::Vector{FuelInvestment}`: what the master may build per route of
+  `PrimaryEnergyInput.transport_routes`
+
+A node or a route past the end of its vector cannot be expanded.
 """
 struct FuelInfrastructureConfig
     transport_capacity::Float64
-    transport_investment_cost::Float64
-    transport_expansion_limit::Float64
-    storage_investment_cost::Float64
-    storage_expansion_limit::Float64
     storage_efficiency::Float64
-    lifetime_transport::Float64
-    lifetime_storage::Float64
     max_hourly_dispatch_rate::Float64  # -1.0 means no limit
-    lead_time_transport::Int
-    lead_time_storage::Int
+    storage::Vector{FuelInvestment}
+    transport::Vector{FuelInvestment}
 end
 
-# Without construction times
-FuelInfrastructureConfig(args::Vararg{Any, 9}) = FuelInfrastructureConfig(args..., 0, 0)
+# One row per node or route: cost, room, lifetime, lead time (the Python bridge)
+function FuelInfrastructureConfig(transport_capacity, storage_efficiency, max_hourly_dispatch_rate,
+                                  storage::AbstractMatrix{<:Real}, transport::AbstractMatrix{<:Real})
+    sites(table) = [FuelInvestment(row[1], row[2], row[3], Int(row[4])) for row in eachrow(table)]
+    return FuelInfrastructureConfig(transport_capacity, storage_efficiency,
+                                    max_hourly_dispatch_rate, sites(storage), sites(transport))
+end
+
+# Nothing to build
+FuelInfrastructureConfig(transport_capacity, storage_efficiency, max_hourly_dispatch_rate) =
+    FuelInfrastructureConfig(transport_capacity, storage_efficiency, max_hourly_dispatch_rate,
+                             FuelInvestment[], FuelInvestment[])
 
 """
     FuelRouteParams

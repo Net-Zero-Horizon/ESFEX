@@ -5865,8 +5865,7 @@ import Clarabel
             function end_level(mode; built = false)
                 fuel = FuelConfig("Gas", 1.0, 0.0, 10.0, 0.0, [0.0], [built ? 0.0 : 100.0],
                                   [0.5], 0.0, [0.0], 0.0, 0.0, 0.0)
-                infra = Dict("Gas" => FuelInfrastructureConfig(0.0, 0.0, 0.0, 0.0, 0.0,
-                                                               1.0, 30.0, 30.0, -1.0))
+                infra = Dict("Gas" => FuelInfrastructureConfig(0.0, 1.0, -1.0))
                 ned = NonElectricDemandConfig("Industrial", "Gas", [10950.0], 0.0, ones(12))
                 cumul = built ? Dict{String, Any}("storage" => Dict("Gas" => Dict(1 => 100.0))) :
                                 Dict{String, Any}()
@@ -6446,8 +6445,7 @@ import Clarabel
                                   [1.0, 0.0], 0.0, [0.0, 0.0], 0.0, 0.0, 0.0)
                 route = TransportRoute("r", 1, 2, 100.0,
                     Dict("Gas" => FuelRouteParams(1000.0, 0.0, 0.0)))
-                infra = Dict("Gas" => FuelInfrastructureConfig(
-                    1000.0, 0.0, 0.0, 0.0, 0.0, 1.0, 20.0, 30.0, rate))
+                infra = Dict("Gas" => FuelInfrastructureConfig(1000.0, 1.0, rate))
                 # 15 and 5 per 2-h step: annual × 4 h / 8760 h per 2-step period
                 ne = NonElectricDemandConfig("Industrial", "Gas",
                                              [15.0, 5.0] .* (2 * 8760 / 4), 0.0, ones(12))
@@ -6604,8 +6602,8 @@ import Clarabel
                               [1.0, 0.0], 0.0, [500.0, 10.0], 0.0, 0.0, transit)
             h2 = FuelConfig("Hydrogen", 0.0, 0.0, 33.3, 0.0, [0.0, 0.0], [0.0, 0.0],
                             [0.0, 0.0], 0.0, [0.0, 0.0], 0.0, 0.0, 0.0)
-            infra = Dict("Gas" => FuelInfrastructureConfig(100.0, 1.0, 3.0, 100.0, 2.0,
-                                                          1.0, 20.0, 30.0, 0.5))
+            infra = Dict("Gas" => FuelInfrastructureConfig(100.0, 1.0, 0.5,
+                [FuelInvestment(100.0, 20.0, 30.0, 0)], [FuelInvestment(1.0, 300.0, 20.0, 0)]))
             route = TransportRoute("r21", 2, 1, 100.0,
                 Dict("Gas" => FuelRouteParams(100.0, 0.1, 0.0)))
             ne_h2 = NonElectricDemandConfig("Industrial", "Hydrogen", [87.6, 0.0], 0.0, ones(12))
@@ -6720,8 +6718,9 @@ import Clarabel
             base = fuel_invest_input()
             function slow(; storage = 1, transport = 1, electrolyzer = 1)
                 mf = base.primary_energy
-                infra = Dict(f => ESFEX.with_fields(c; lead_time_storage = storage,
-                                                    lead_time_transport = transport)
+                late(sites, years) = [ESFEX.with_fields(s; lead_time = years) for s in sites]
+                infra = Dict(f => ESFEX.with_fields(c; storage = late(c.storage, storage),
+                                                    transport = late(c.transport, transport))
                              for (f, c) in mf.pe.infrastructure)
                 return ESFEX.with_fields(base; primary_energy = MasterFuelInput(
                     ESFEX.with_fields(mf.pe; infrastructure = infra),
@@ -6772,6 +6771,40 @@ import Clarabel
                 @test builds(r4, kind, key, 1) ≈ builds(r1, kind, key, 2) rtol = 1e-6
             end
             @test r4.total_investment_before ≈ r1.total_investment_by_year[1:1] rtol = 1e-6
+        end
+
+        @testset "each tank and route has its own cost, limit and lead time" begin
+            # The case above, with a tank that may be built at node 2, where
+            # there is none, and takes a year. One set of numbers per fuel
+            # served every node and route.
+            base = fuel_invest_input()
+            pe = base.primary_energy.pe
+            gas = ESFEX.with_fields(pe.infrastructure["Gas"]; storage = [
+                FuelInvestment(100.0, 20.0, 30.0, 0), FuelInvestment(7.0, 5.0, 10.0, 1)])
+            case(infra) = ESFEX.with_fields(base; primary_energy = MasterFuelInput(
+                ESFEX.with_fields(pe; infrastructure = Dict("Gas" => infra)),
+                base.primary_energy.electrolyzers))
+            inp = case(gas)
+            m, v, _ = create_master_problem(inp; use_representative_days = true)
+            ESFEX.set_silent(m)
+            @test sort!(collect(keys(v.fuel.storage[1]["Gas"]))) == [1]
+            @test sort!(collect(keys(v.fuel.storage[2]["Gas"]))) == [1, 2]
+            near, far = v.fuel.storage[2]["Gas"][1], v.fuel.storage[2]["Gas"][2]
+            @test ESFEX.JuMP.upper_bound.((near, far)) == (20.0, 5.0)
+            terms = Dict(name(x) => (c, life, lead) for (_, x, c, life, lead) in
+                         ESFEX.master_fuel_investment_terms(v, inp))
+            @test terms[name(near)] == (100.0, 30.0, 0) && terms[name(far)] == (7.0, 10.0, 1)
+            @test ESFEX.construction_times(inp) == [("storage of Gas", 1)]
+            # What is built at node 2 stores there
+            pv, _ = m.ext[:master_fuel_last_day]
+            fix(far, 5.0; force = true)
+            ESFEX.@objective(m, Max, 1.0 * pv.fuel_storage_level_hourly["Gas"][2, 5])
+            optimize!(m)
+            @test objective_value(m) ≈ 5.0 rtol = 1e-6
+            # Without data nothing is built
+            m0, v0, _ = create_master_problem(case(FuelInfrastructureConfig(100.0, 1.0, 0.5));
+                                              use_representative_days = true)
+            @test isempty(v0.fuel.storage[1]["Gas"]) && isempty(v0.fuel.transport[1]["Gas"])
         end
 
         @testset "master's fuel block only where each fuel can be" begin
@@ -7008,8 +7041,9 @@ import Clarabel
             # Fuel storage and routes used to be built in every window that
             # invested; now only the master builds them.
             _, _, _, pe = fuel_case(1)
-            infra = Dict("Gas" => FuelInfrastructureConfig(100.0, 1.0e-9, 3.0, 1.0e-9, 2.0,
-                                                          1.0, 20.0, 30.0, 0.5))
+            infra = Dict("Gas" => FuelInfrastructureConfig(100.0, 1.0, 0.5,
+                [FuelInvestment(1.0e-9, 20.0, 30.0, 0)],
+                [FuelInvestment(1.0e-9, 300.0, 20.0, 0)]))
             pe2 = ESFEX.with_fields(pe; infrastructure = infra)
             m = ESFEX.solver_model(create_optimizer(solver_name = "highs"))
             vars, _, _ = ESFEX.create_primary_energy_model(m, pe2)
