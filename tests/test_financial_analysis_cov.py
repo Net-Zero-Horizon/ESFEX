@@ -289,7 +289,7 @@ def test_clamp_assumption():
 def test_investment_cashflow_metrics_empty():
     z = np.zeros(3)
     m = fa._investment_cashflow_metrics(
-        z, z, z, z, z, fa.FinancialAssumptions(), 0.08, 3,
+        z, z, z, z, z, fa.FinancialAssumptions(), 0.08, 3, z, z,
     )
     # No generation -> LCOE inf; no capex -> all-zero cash flows -> IRR 0
     assert m["lcoe"] == float("inf")
@@ -308,10 +308,11 @@ def test_investment_cashflow_metrics_with_flows():
         inv_revenue, inv_fuel, inv_om, inv_capex, inv_gen,
         fa.FinancialAssumptions(itc_rate=0.0, tax_rate=0.0,
                                 insurance_rate=0.0, salvage_fraction=0.0),
-        0.08, n,
+        0.08, n, inv_annuity=np.array([0.0, 20.0, 20.0]),
+        inv_bought=np.array([0.0, 5.0, 5.0]),
     )
     assert m["capex"] == pytest.approx(200.0)
-    assert math.isfinite(m["lcoe"])
+    assert m["lcoe"] == pytest.approx((10 + 5 + 20 + 5) / 50)
     assert m["npv"] == pytest.approx(
         sum(cf / 1.08 ** t for t, cf in enumerate(
             [-200.0, 85.0, 85.0]))
@@ -382,6 +383,7 @@ def _build_h5(path, *, with_cost_breakdown=False, years=(2030, 2031),
         t0 = techs.create_group("technology_0")
         t0.attrs["name"] = "ExpTech"
         t0.attrs["fuel"] = "gas"
+        t0.attrs["lifetime"] = 25
         t0.attrs["invest_cost"] = 500.0
 
         # battery technologies
@@ -391,6 +393,7 @@ def _build_h5(path, *, with_cost_breakdown=False, years=(2030, 2031),
         bt0.attrs["name"] = "ExpBatTech"
         bt0.attrs["invest_cost_power"] = 300.0
         bt0.attrs["invest_cost_energy"] = 100.0
+        bt0.attrs["lifetime"] = 15
 
         # detailed_results per year
         dr = f.create_group("detailed_results")

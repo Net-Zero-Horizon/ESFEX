@@ -27,7 +27,7 @@ Resource computations are powered by standalone Python libraries that can also b
 | [Wind Assessment](wind.md) (**Wind Resource Assessment...**) | 4 | Wind resource assessment with Weibull fitting, MCDA site ranking, financial analysis, Jensen/Park wake modeling, and hourly availability profile generation | windrex |
 | [Solar PV Assessment](solar-pv.md) (**Solar PV Assessment...**) | 4 | Ground-mounted PV potential via Multi-Criteria Decision Analysis (MCDA), financial analysis, GHI characterization, array layout analysis, and hourly availability profile generation | solarex |
 | [EV & V2G Assessment](ev-v2g.md) (**EV & V2G Assessment...**) | 4 | Electric vehicle fleet adoption modeling, charging demand scenario generation, vehicle-to-grid potential assessment, battery degradation analysis, and grid impact evaluation | evrex |
-| [Financial Analysis](financial-analysis.md) (**Financial Analysis...**) | 8 (4+4) | Post-optimization financial assessment: NPV decomposition, IRR/MIRR, LCOE/VALCOE, pro-forma cash flows, sensitivity analysis, and Monte Carlo risk simulation | — |
+| [Financial Analysis](financial-analysis.md) (**Financial Analysis...**) | 8 (4+4) | Post-optimization financial assessment: NPV decomposition, IRR/MIRR, LCOE, pro-forma cash flows, sensitivity analysis, and Monte Carlo risk simulation | — |
 
 [Demand Forecast & Bus Distribution](demand-distribution.md) has no menu entry of its own: it is Step 3 of the Grid Builder and is also opened for a single node by the **Forecast** button of the node attributes panel.
 

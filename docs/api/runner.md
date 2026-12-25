@@ -125,7 +125,7 @@ In `unit_commitment` mode only the first year is run, whatever `years` is.
         - Rebuild generator/battery name lists for HDF5 alignment
         - **`pre_year`** plugin hook
         - Run rolling horizon dispatch (`_run_operational_dispatch()`)
-        - Compute derived metrics (LCOE, VALLCOE, capacity factor)
+        - Compute derived metrics (capacity factor, operating cost, LCOE)
         - Export year to HDF5
         - **`post_year`** plugin hook (receives the HDF5 file open in append mode)
         - Drop the year's hourly results from memory (unless `keep_arrays`)
@@ -183,7 +183,7 @@ These methods are called internally during `run()` but are documented for subcla
 | `_solve_window(year, window, demand, hours, num_nodes, boundary_conditions, ...)` | Solve a single dispatch window |
 | `_build_config_from_cumulative(units, caps)` | Build unit config with investments applied |
 | `_rebuild_unit_names(units_config)` | Rebuild name lists to match Julia ordering |
-| `_compute_derived_metrics(result)` | Compute LCOE, VALLCOE, capacity factor, selling prices (in place) |
+| `_compute_derived_metrics(result)` | Compute capacity factor, operating cost, LCOE and selling prices (in place) |
 | `_calculate_initial_re_penetration(first_year_demand)` | Estimate initial RE penetration from existing capacity |
 | `_apply_transfer_investments(investments)` | Apply the master's transmission investments to the dispatch network: each corridor's MW go to its lines in proportion to their capacity, or, with no line, to the rating of its transformers |
 | `_extract_year_demand(total_demand, y_idx, hours)` | Slice year-specific demand from multi-year array |
@@ -324,11 +324,10 @@ class YearResults:
 | Field | Type | Shape | Description |
 |-------|------|-------|-------------|
 | `capacity_factor` | `Optional[np.ndarray]` | `(gen, node, hour)` | Generator capacity factors |
-| `lcoe` | `Optional[np.ndarray]` | `(gen, node, hour)` | Levelized cost of energy ($/MWh) |
-| `vallcoe` | `Optional[np.ndarray]` | `(gen, node, hour)` | Value-adjusted LCOE ($/MWh) |
+| `operating_cost` | `Optional[np.ndarray]` | `(gen, node, hour)` | Hourly operating cost ($/MWh), without investment |
+| `lcoe` | `Optional[np.ndarray]` | `(gen, node)` | Levelized cost of the year ($/MWh), with the annuities of what the master built; NaN without energy |
 | `bat_capacity_factor` | `Optional[np.ndarray]` | `(bat, node, hour)` | Battery capacity factors |
-| `bat_lcoe` | `Optional[np.ndarray]` | `(bat, node, hour)` | Battery LCOE ($/MWh) |
-| `bat_vallcoe` | `Optional[np.ndarray]` | `(bat, node, hour)` | Battery value-adjusted LCOE ($/MWh) |
+| `bat_lcoe` | `Optional[np.ndarray]` | `(bat, node)` | Battery LCOE of the year ($/MWh discharged) |
 | `fuel_for_power` | `Optional[dict]` | `{unit: (node, hour)}` | Fuel burnt by each fuel-coupled unit (fuel units per step), keyed by unit name; `None` without primary energy. Written to `primary_energy/fuel_for_power/` |
 | `technology_selling_prices` | `Optional[dict]` | `{dataset_name: dict}` | Selling-price data per generator, keyed by its HDF5 dataset name (`/` replaced, homonyms suffixed ` (1)`, ` (2)`, ...): `prices_weights`, `total_generation`, `total_revenue`, `average_selling_price`, `technology_type` |
 

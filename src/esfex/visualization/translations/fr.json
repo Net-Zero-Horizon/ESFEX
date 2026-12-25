@@ -1695,7 +1695,7 @@
     "gen_by_source": "Production par source",
     "scenarios_comparison": "Comparaison des scénarios",
     "net_load_heatmap": "Carte de chaleur de la charge nette",
-    "cf_lcoe_vallcoe": "Performance des technologies",
+    "cf_lcoe": "Performance des technologies",
     "electricity_cost": "Coût de l'électricité",
     "inter_node_flows": "Flux inter-nœuds",
     "fuel_supply": "Approvisionnement en combustible",
@@ -4903,14 +4903,12 @@
         "trace_cf": "Facteur de charge",
         "unit_cf": "FC (%)",
         "trace_lcoe_dist": "Distribution du LCOE",
-        "trace_vallcoe_dist": "Distribution du VALCOE",
         "unit_lcoe": "LCOE ($/MWh)",
-        "unit_vallcoe": "VALCOE ($/MWh)",
         "title_a": "a) Facteur de charge par technologie",
-        "title_b": "b) LCOE et VALCOE par technologie",
+        "title_b": "b) LCOE par technologie",
         "axis_cf": "Facteur de charge (%)",
         "axis_technology": "Technologie",
-        "axis_cost": "LCOE / VALCOE ($/MWh)"
+        "axis_cost": "LCOE ($/MWh)"
       },
       "uc_loadshed_curtailment": {
         "no_data": "Aucune donnée chronologique",

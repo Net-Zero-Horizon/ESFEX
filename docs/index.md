@@ -64,7 +64,7 @@ The currently implemented sector coupling modules are:
 - **GIS-based Studio** — PySide6 + Leaflet.js map for visually building power systems: place nodes, generators, batteries, transmission lines with polyline routing. Includes resource assessment wizards for solar rooftop, solar PV utility-scale, wind and OTEC availability profiles.
 - **Plugin system** — Directory-based plugins with simulation lifecycle hooks, GUI integration, and Julia overlay modules for custom constraints.
 - **CLI** — `esfex run`, `validate`, `export`, `studio`, `precompile`, `info`, `add-solver` / `remove-solver` / `list-solvers` and `plugin` commands with Rich formatting and progress tracking.
-- **HDF5 output** — Structured results with derived metrics (LCOE, VALLCOE, capacity factor) exportable to CSV, Excel, and JSON.
+- **HDF5 output** — Structured results with derived metrics (capacity factor, operating cost, LCOE) exportable to CSV, Excel, and JSON.
 
 
 ---

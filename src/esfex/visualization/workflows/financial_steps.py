@@ -159,6 +159,14 @@ def _pct_or_na(value, decimals: int = 1) -> str:
     return f"{value:.{decimals}%}"
 
 
+def _lcoe_or_na(value: float, decimals: int = 1) -> str:
+    """Format an LCOE, or 'N/A' when there is none: no energy (infinite), or
+    a file without the lifetimes of what was built (NaN)."""
+    if not np.isfinite(value):
+        return tr("wizard_financial.na")
+    return f"${value:.{decimals}f}/MWh"
+
+
 def _years_or_na(value: float, long: bool = False) -> str:
     """Format a payback period in years, or 'N/A' when it never pays back."""
     if value >= 100:
@@ -577,7 +585,7 @@ class TechnologyEconomicsStep(QWidget):
             self._table.setItem(i, 2, QTableWidgetItem(f"{tf.installed_mw:.1f}"))
             self._table.setItem(i, 3, QTableWidgetItem(f"{tf.generation_mwh/1e3:.1f}"))
             self._table.setItem(i, 4, QTableWidgetItem(f"{tf.capacity_factor*100:.1f}"))
-            lcoe_str = f"{tf.lcoe:.1f}" if tf.lcoe < 1000 else tr("wizard_financial.na")
+            lcoe_str = f"{tf.lcoe:.1f}" if np.isfinite(tf.lcoe) else tr("wizard_financial.na")
             self._table.setItem(i, 5, QTableWidgetItem(lcoe_str))
             self._table.setItem(i, 6, QTableWidgetItem(f"{tf.revenue_total/1e6:.2f}"))
             self._table.setItem(i, 7, QTableWidgetItem(f"{tf.roi*100:.1f}"))
@@ -761,7 +769,7 @@ class InvestmentMetricsStep(QWidget):
         self._cards_layout_2.addWidget(_metric_card(tr("wizard_financial.card_min_dscr"), dscr_str, dscr_color))
 
         self._cards_layout_2.addWidget(
-            _metric_card(tr("wizard_financial.card_system_lcoe"), f"${sf.lcoe_system:.1f}/MWh", "#2980b9")
+            _metric_card(tr("wizard_financial.card_system_lcoe"), _lcoe_or_na(sf.lcoe_system), "#2980b9")
         )
 
         # Row 3 — new-investment economics
@@ -780,10 +788,9 @@ class InvestmentMetricsStep(QWidget):
             _metric_card(tr("wizard_financial.card_inv_capex"), f"${sf.investment_capex/1e6:,.1f}M",
                          "#2c3e50")
         )
-        inv_lcoe = (f"${sf.investment_lcoe:.1f}/MWh"
-                    if sf.investment_lcoe < 1e4 else tr("wizard_financial.na"))
         self._cards_layout_3.addWidget(
-            _metric_card(tr("wizard_financial.card_inv_lcoe"), inv_lcoe, "#16a085")
+            _metric_card(tr("wizard_financial.card_inv_lcoe"), _lcoe_or_na(sf.investment_lcoe),
+                         "#16a085")
         )
 
     def is_valid(self) -> bool:
@@ -1026,7 +1033,7 @@ class ReportStep(QWidget):
         lines.append(L("rpt_simple_payback", f"{pb:>15}"))
         dpb = _years_or_na(sf.payback_discounted, long=True)
         lines.append(L("rpt_discounted_payback", f"{dpb:>15}"))
-        lines.append(L("rpt_system_lcoe", f"${sf.lcoe_system:>14.2f}/MWh"))
+        lines.append(L("rpt_system_lcoe", f"{_lcoe_or_na(sf.lcoe_system, 2):>15}"))
         dscr = f"{sf.dscr_min:.2f}×" if sf.dscr_min < 100 else "∞"
         lines.append(L("rpt_min_dscr", f"{dscr:>15}"))
         lines.append(L("rpt_llcr", f"{sf.llcr:>15.2f}"))
@@ -1039,9 +1046,7 @@ class ReportStep(QWidget):
         inv_pb = _years_or_na(sf.investment_payback, long=True)
         lines.append(L("rpt_inv_payback", f"{inv_pb:>15}"))
         lines.append(L("rpt_inv_capex", f"${sf.investment_capex:>15,.0f}"))
-        inv_lcoe = (f"${sf.investment_lcoe:.2f}/MWh"
-                    if sf.investment_lcoe < 1e4 else tr("wizard_financial.na"))
-        lines.append(L("rpt_inv_lcoe", f"{inv_lcoe:>15}"))
+        lines.append(L("rpt_inv_lcoe", f"{_lcoe_or_na(sf.investment_lcoe, 2):>15}"))
         lines.append("")
 
         lines.append(f"--- {tr('wizard_financial.rpt_npv_decomposition')} ---")
@@ -1061,7 +1066,7 @@ class ReportStep(QWidget):
             lines.append(f"  {tech_hdr}{'MW':>8} {'GWh':>8} {'CF%':>6} {'LCOE':>8} {'ROI%':>6}")
             lines.append("  " + "-" * 58)
             for name, tf in self._tf.items():
-                lcoe_s = f"{tf.lcoe:.1f}" if tf.lcoe < 1000 else tr("wizard_financial.na")
+                lcoe_s = f"{tf.lcoe:.1f}" if np.isfinite(tf.lcoe) else tr("wizard_financial.na")
                 lines.append(
                     f"  {name:<20} {tf.installed_mw:>8.1f} "
                     f"{tf.generation_mwh/1e3:>8.1f} {tf.capacity_factor*100:>5.1f} "

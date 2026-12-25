@@ -55,7 +55,7 @@ ESFEX solves the planning problem in two stages [**[25]**](../reference/bibliogr
 
                     Results & Metrics
                     =================
-     LCOE, VALLCOE, capacity factors, CO2, load shedding
+     LCOE, operating cost, capacity factors, CO2, load shedding
      HDF5 export with full time series
 ```
 
@@ -317,7 +317,7 @@ Operational Dispatch (Stage 2) -- for each year
     v
 Results & Metrics
     |
-    +--> LCOE, VALLCOE, capacity factors
+    +--> LCOE, operating cost, capacity factors
     +--> Annual cost, RE penetration, CO2 emissions
     +--> HDF5 export for analysis and visualization
     |

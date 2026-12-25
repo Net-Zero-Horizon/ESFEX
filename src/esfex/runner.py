@@ -51,6 +51,7 @@ from esfex.bridge.converters import (
     battery_technology_availability_key,
     transformer_bus_pairs,
 )
+from esfex.models.financial_analysis import annuity_factor, attr_builds, within_life
 from esfex.models.ev import (
     aggregate_ev_profiles,
     fleet_growth_factor,
@@ -529,14 +530,6 @@ def _status_before_next_window(before: Optional[np.ndarray], status: np.ndarray,
     return np.rint(np.concatenate([before, status], axis=2)[..., -steps:]).astype(np.int16)
 
 
-def _average_price(energy: np.ndarray, prices: np.ndarray) -> float:
-    """Mean of *prices* weighted by *energy*, over the steps that have a
-    price; NaN when no step with energy has one."""
-    priced = np.isfinite(prices)
-    total = energy[priced].sum()
-    return float((energy[priced] * prices[priced]).sum() / total) if total > 0 else np.nan
-
-
 def _stamp_power_in_service(ds, in_service: list, i: int) -> None:
     """Record on results dataset ``ds`` the MW in service per node of unit
     ``i`` (``in_service[i]``, see ``Orchestrator._rebuild_unit_names``): the
@@ -864,11 +857,10 @@ class YearResults:
     electrolyzer_h2: Optional[np.ndarray] = None          # kg/h of hydrogen
     # Derived metrics (computed post-optimization)
     capacity_factor: Optional[np.ndarray] = None          # [gen x node x hour]
-    lcoe: Optional[np.ndarray] = None                     # [gen x node x hour]
-    vallcoe: Optional[np.ndarray] = None                  # [gen x node x hour]
+    operating_cost: Optional[np.ndarray] = None           # [gen x node x hour] $/MWh
+    lcoe: Optional[np.ndarray] = None                     # [gen x node], the year's
     bat_capacity_factor: Optional[np.ndarray] = None      # [bat x node x hour]
-    bat_lcoe: Optional[np.ndarray] = None                 # [bat x node x hour]
-    bat_vallcoe: Optional[np.ndarray] = None              # [bat x node x hour]
+    bat_lcoe: Optional[np.ndarray] = None                 # [bat x node], the year's
     fuel_for_power: Optional[dict] = None                 # {unit: [node x hour]} fuel units/step
     technology_selling_prices: Optional[dict] = None      # {tech_name: {prices_weights, ...}}
     price_energy_component: Optional[np.ndarray] = None   # [hour]
@@ -1058,7 +1050,6 @@ def myopic_re_anchor(initial: float, min_inc: float, y_idx: int) -> float:
 
 # Economic lifetime of a build without a positive one (the Julia
 # DEFAULT_ASSET_LIFETIME)
-_DEFAULT_ASSET_LIFETIME = 40.0
 
 
 def earlier_build_annuities(streams: Iterable[tuple], y_idx: int) -> float:
@@ -1066,14 +1057,13 @@ def earlier_build_annuities(streams: Iterable[tuple], y_idx: int) -> float:
     capacity earlier myopic years built. *streams* holds ``(build year
     index, life, annuity per year)`` with 0-based build years; a build pays
     from its build year while its age is below its life, as the Julia
-    ``annuity_years`` (``_DEFAULT_ASSET_LIFETIME`` when not positive). A
+    ``annuity_years`` (``DEFAULT_ASSET_LIFETIME`` when not positive). A
     one-year master charges only the annuities of what that year builds, so
     these are what its objective leaves out next to a perfect-foresight
     year."""
     total = 0.0
     for build, life, annuity in streams:
-        span = math.ceil(life if life > 0 else _DEFAULT_ASSET_LIFETIME)
-        if build < y_idx <= build + span - 1:
+        if build < y_idx and within_life(build, life, y_idx):
             total += annuity
     return total
 
@@ -3422,6 +3412,9 @@ class Orchestrator:
 
                     # Store current units config for derived metrics computation
                     self._current_units_config = cumulative_units_config
+                    # and what its investments cost a year, for the LCOE
+                    self._unit_annuities = self._investment_annuities(
+                        {y: b for y, b in master_investments.items() if y <= year}, year)
 
                     # Log virtual unit capacities (investment technologies) at INFO level
                     vgen_info = []
@@ -6918,6 +6911,12 @@ class Orchestrator:
                 out[node] += v
         return out
 
+    def _node_investments(self, investments: dict) -> dict:
+        """A year's builds of the master, one number per key and node (as
+        the results file records them)."""
+        return self._master_investments_by_node({
+            key: float(np.sum(value)) for key, value in investments.items()})
+
     def _master_investments_by_node(self, investments: dict) -> dict:
         """*investments* (``{key: value}`` of the master) with each key's
         location index turned into its node, values of a node's buses summed
@@ -8455,25 +8454,26 @@ class Orchestrator:
             dispatched_mask=step_ok if failed_windows else None,
         )
 
-        # Compute derived metrics (LCOE, VALLCOE, capacity factors, etc.)
+        # Compute derived metrics (LCOE, capacity factors, etc.)
         self._compute_derived_metrics(year_result)
 
         return year_result
 
-    # Hourly inputs and outputs of the derived metrics (last axis = steps;
-    # demand is [step x node])
-    _DERIVED_INPUTS = ("gen_output", "gen_startup", "prices", "bat_charge", "bat_discharge")
-    _DERIVED_OUTPUTS = ("capacity_factor", "lcoe", "vallcoe", "bat_capacity_factor",
-                        "bat_lcoe", "bat_vallcoe", "price_energy_component",
-                        "price_congestion_component")
+    # Hourly inputs and outputs of the derived metrics (last axis = steps),
+    # and their outputs of the whole year
+    _DERIVED_INPUTS = ("gen_output", "gen_startup", "prices", "bat_charge", "bat_discharge",
+                       "reservoir_pump")
+    _DERIVED_OUTPUTS = ("capacity_factor", "operating_cost", "bat_capacity_factor",
+                        "price_energy_component", "price_congestion_component")
+    _DERIVED_YEAR_OUTPUTS = ("lcoe", "bat_lcoe", "technology_selling_prices")
 
     def _compute_derived_metrics(self, result: YearResults):
         """Compute derived metrics from raw optimization results (in-place).
 
-        Computes: capacity_factor, LCOE, VALLCOE, battery metrics,
-        technology selling prices, and price decomposition. With dispatch
-        windows that failed, over the steps that were dispatched: the
-        others are NaN in the hourly metrics.
+        Computes: capacity factors, the hourly operating cost, the year's
+        LCOE, technology selling prices, and price decomposition. With
+        dispatch windows that failed, over the steps that were dispatched:
+        the others are NaN in the hourly metrics.
         """
         mask = result.dispatched_mask
         steps = 0 if mask is None else mask.size
@@ -8485,8 +8485,6 @@ class Orchestrator:
         part = replace(result, **{
             name: getattr(result, name)[..., cols] for name in self._DERIVED_INPUTS
             if getattr(result, name) is not None})
-        if result.demand is not None and np.asarray(result.demand).shape[0] == steps:
-            part.demand = np.asarray(result.demand)[cols]
         self._derived_metrics_of(part)
         for name in self._DERIVED_OUTPUTS:
             arr = getattr(part, name)
@@ -8495,25 +8493,109 @@ class Orchestrator:
             full = np.full(arr.shape[:-1] + (steps,), np.nan)
             full[..., cols] = arr
             setattr(result, name, full)
+        for name in self._DERIVED_YEAR_OUTPUTS:
+            setattr(result, name, getattr(part, name))
         # Selling prices keep the step of each row in the year
-        result.technology_selling_prices = part.technology_selling_prices
         for tech in (part.technology_selling_prices or {}).values():
             rows = tech.get("prices_weights")
             if rows is not None and len(rows):
                 rows[:, 2] = cols[rows[:, 2].astype(int)]
 
+    def _existing_cost_views(self, units: dict, in_service: Optional[list],
+                             power_key: str) -> list[SimpleNamespace]:
+        """What :meth:`_derived_metrics_of` reads of the units of the config,
+        per node: ``power`` (MW in service, see :meth:`_rebuild_unit_names`),
+        ``fixed_om`` ($ per year of it) and the unit's own costs. What is
+        already there carries no investment (``annuity`` 0)."""
+        views = []
+        for i, (key, unit) in enumerate(units.items()):
+            power = list((in_service[i] if in_service and i < len(in_service) else None)
+                         or getattr(unit, power_key))
+            fixed = _per_node_list(getattr(unit, "fixed_cost", None) or [], len(power))
+            views.append(SimpleNamespace(
+                unit=unit, name=getattr(unit, "name", key), type=getattr(unit, "type", ""),
+                power=power, fixed_om=[c * mw for c, mw in zip(fixed, power)],
+                annuity=[0.0] * len(power), fuel_cost=getattr(unit, "fuel_cost", None) or [],
+                maintenance_cost=unit.maintenance_cost,
+                start_up_cost=getattr(unit, "start_up_cost", None) or []))
+        return views
+
+    def _built_cost_view(self, key: str, vdata: dict, power: list, charged_power: list,
+                         annuity) -> SimpleNamespace:
+        """:meth:`_existing_cost_views` of a unit the master built, whose
+        lists are per bus: MW and $ summed per node, costs per MWh taken at
+        the node's first bus (every bus of a node has the node's cost).
+        *charged_power* is the MW its ``fixed_cost`` applies to, *annuity*
+        the investment it pays per year at each node
+        (:meth:`_investment_annuities`)."""
+        num_nodes = self._num_nodes
+
+        def costs(field):
+            values = vdata.get(field) or []
+            buses = self._buses_of_unit(vdata, len(values))
+            if buses is None:
+                return _pad_zeros(values, num_nodes)[:num_nodes]
+            out = {}
+            for bus, value in zip(buses, values):
+                out.setdefault(bus.parent_node, value)
+            return [out.get(n, 0.0) for n in range(num_nodes)]
+
+        fixed = _per_node_list(vdata.get("fixed_cost") or [], len(charged_power))
+        return SimpleNamespace(
+            unit=SimpleNamespace(fuel=vdata.get("fuel", "None")),
+            name=vdata.get("name", key), type=vdata.get("type", "Renewable"),
+            power=self._unit_power_by_node(vdata, power),
+            fixed_om=self._unit_power_by_node(
+                vdata, [c * mw for c, mw in zip(fixed, charged_power)]),
+            annuity=[0.0] * num_nodes if annuity is None else list(annuity),
+            fuel_cost=costs("fuel_cost"), maintenance_cost=costs("maintenance_cost"),
+            start_up_cost=costs("start_up_cost"))
+
+    def _investment_annuities(self, investments: dict[int, dict], year: int
+                              ) -> dict[str, np.ndarray]:
+        """What the capacity the master built pays in *year* for its
+        investment, ``{unit key of the dispatch: $ per year per node}``: each
+        build of *investments* (``{year of entry: {key: MW or MWh}}``) still
+        within its technology's lifetime × its cost at the node × the annuity
+        the master charges it (:func:`annuity_factor`)."""
+        sys = self.primary_system
+        techs, bats = list(sys.technologies.items()), list(sys.battery_technologies.items())
+        rate = float(getattr(sys, "discount_rate", 0.05))
+        out: dict[str, np.ndarray] = {}
+        for entry, values in investments.items():
+            builds = attr_builds({f"investment_{key}": mw for key, mw in
+                                  self._node_investments(values).items()})
+            for kind, candidates, cost_key in (
+                    ("tech", techs, "invest_cost"), ("bat_power", bats, "invest_cost_power"),
+                    ("bat_energy", bats, "invest_cost_energy")):
+                for t, per_node in builds[kind].items():
+                    if t >= len(candidates):
+                        continue
+                    key, tech = candidates[t]
+                    if not within_life(int(entry), tech.lifetime, year):
+                        continue
+                    factor = annuity_factor(rate, tech.lifetime, tech.lead_time)
+                    cost = _per_node_list(getattr(tech, cost_key), self._num_nodes)
+                    annuity = out.setdefault(f"inv_{key}", np.zeros(self._num_nodes))
+                    for n, mw in per_node.items():
+                        if 0 <= n < self._num_nodes:
+                            annuity[n] += mw * float(cost[n]) * factor
+        return out
+
     def _derived_metrics_of(self, result: YearResults):
         """The derived metrics of ``_compute_derived_metrics`` over every
         step of *result*'s arrays."""
         sys = self.primary_system
-        num_nodes = self._num_nodes
 
         # Build full generator/battery lists including virtual units from
         # investment technologies (matching Julia solver ordering).
         # Uses _current_units_config which is set per-year before dispatch.
         units_cfg = getattr(self, '_current_units_config', {})
-        generators = list(sys.generators.values())
-        batteries = list(sys.batteries.values())
+        annuities = getattr(self, '_unit_annuities', None) or {}
+        generators = self._existing_cost_views(
+            sys.generators, getattr(self, "_gen_in_service_mw", None), "rated_power")
+        batteries = self._existing_cost_views(
+            sys.batteries, getattr(self, "_bat_in_service_mw", None), "MaxDischargePower")
 
         # Append virtual generators (same filter as adapter and _rebuild_unit_names)
         for key, vdata in units_cfg.items():
@@ -8526,18 +8608,8 @@ class Orchestrator:
             rp = vdata["rated_power"]
             if not rp or max(rp) < 0.01:
                 continue
-            # Create a lightweight config-like object with needed fields
-            generators.append(SimpleNamespace(
-                name=vdata.get("name", key),
-                type=vdata.get("type", "Renewable"),
-                fuel=vdata.get("fuel", "None"),
-                rated_power=rp,
-                fuel_cost=vdata.get("fuel_cost", [0.0] * len(rp)),
-                fixed_cost=vdata.get("fixed_cost", [0.0] * len(rp)),
-                maintenance_cost=vdata.get("maintenance_cost", [0.0] * len(rp)),
-                start_up_cost=vdata.get("start_up_cost", [0.0] * len(rp)),
-                ramp_up=vdata.get("ramp_up", [1.0] * len(rp)),
-            ))
+            generators.append(self._built_cost_view(
+                key, vdata, rp, rp, annuities.get(key)))
 
         # Append virtual batteries (same filter as adapter and _rebuild_unit_names)
         for key, vdata in units_cfg.items():
@@ -8549,33 +8621,33 @@ class Orchestrator:
             charge_pow = vdata.get("MaxChargePower", [])
             if not cap or (max(cap) < 0.01 and max(charge_pow) < 0.01):
                 continue
-            batteries.append(SimpleNamespace(
-                name=vdata.get("name", key),
-                MaxDischargePower=vdata.get("MaxDischargePower", charge_pow),
-                efficiency_charge=vdata.get("efficiency_charge", [0.95] * len(cap)),
-                efficiency_discharge=vdata.get("efficiency_discharge", [0.95] * len(cap)),
-                maintenance_cost=vdata.get("maintenance_cost", [0.0] * len(cap)),
-            ))
+            # The dispatch charges the fixed O&M of its degraded power with
+            # a cost scaled to the rated one (_build_config_from_cumulative)
+            power = vdata.get("MaxDischargePower", charge_pow)
+            batteries.append(self._built_cost_view(
+                key, vdata, vdata.get("_rated_discharge_power") or power, power,
+                annuities.get(key)))
 
-        # --- Capacity Factor (generators) ---
+        # --- Capacity factors: output over the MW in service at the node ---
+        def _capacity_factor(output, units):
+            cf = np.zeros_like(output)
+            for u, unit in enumerate(units[:output.shape[0]]):
+                for n, mw in enumerate(unit.power[:output.shape[1]]):
+                    if mw > 0:
+                        cf[u, n, :] = output[u, n, :] / mw
+            return cf
+
         if result.gen_output is not None:
-            n_gen, n_nodes, hours = result.gen_output.shape
-            cf = np.zeros_like(result.gen_output)
-            for g, gen in enumerate(generators):
-                if g >= n_gen:
-                    break
-                for n in range(min(n_nodes, len(gen.rated_power))):
-                    rated = gen.rated_power[n]
-                    if rated > 0:
-                        cf[g, n, :] = result.gen_output[g, n, :] / rated
-            result.capacity_factor = cf
+            result.capacity_factor = _capacity_factor(result.gen_output, generators)
+        if result.bat_discharge is not None:
+            result.bat_capacity_factor = _capacity_factor(result.bat_discharge, batteries)
 
-        # --- LCOE (generators) ---
+        # --- Operating cost and LCOE (generators) ---
         # Fallback fuel cost: when gen.fuel_cost[n] is 0 (Grid Builder produced
         # configs where per-generator cost arrays are zero and operational cost
         # flows via `fuels:` + technology efficiency instead), compute the
         # per-MWh-electricity cost as price/energy_content/efficiency. Without
-        # this fallback LCOE/VALLCOE come out 0 for every generator that uses
+        # this fallback the cost comes out 0 for every generator that uses
         # the fuel-registry cost model, even when the generator dispatches.
         gui_techs = getattr(sys, 'gui_technologies', None) or {}
         fuels_at = getattr(sys, 'fuels_at', lambda n: getattr(sys, 'fuels', None) or {})
@@ -8607,12 +8679,20 @@ class Orchestrator:
                 return 0.0
             return float(price) / float(energy) / eff
 
+        def _bought(energy, u, n) -> float:
+            """$ paid for *energy* [unit x node x step] at the node's prices;
+            NaN when it took some and the run has no prices."""
+            if energy is None or u >= energy.shape[0] or not energy[u, n].any():
+                return 0.0
+            if result.prices is None or n >= result.prices.shape[0]:
+                return np.nan
+            return float((energy[u, n] * result.prices[n]).sum())
+
         if result.gen_output is not None:
             n_gen, n_nodes, hours = result.gen_output.shape
-            lcoe = np.zeros_like(result.gen_output)
-            for g, gen in enumerate(generators):
-                if g >= n_gen:
-                    break
+            operating = np.zeros_like(result.gen_output)
+            lcoe = np.full((n_gen, n_nodes), np.nan)
+            for g, gen in enumerate(generators[:n_gen]):
                 for n in range(min(n_nodes, len(gen.fuel_cost))):
                     output = result.gen_output[g, n, :]
                     mask = output > 1e-6
@@ -8620,17 +8700,15 @@ class Orchestrator:
                         continue
                     fc = gen.fuel_cost[n]
                     if fc <= 0:
-                        fc = _fuel_based_cost(gen, n)
+                        fc = _fuel_based_cost(gen.unit, n)
                     # The fuel price of this year, as the dispatch charged it
-                    fc *= fuel_price_factor(fuels_at(n), getattr(gen, 'fuel', None), result.year,
+                    fc *= fuel_price_factor(fuels_at(n), getattr(gen.unit, 'fuel', None),
+                                            result.year,
                                             self._fuel_price_base_year(result.year))
-                    mc = gen.maintenance_cost[n]
-                    # Fixed O&M ($/MW·yr) of the rated power over these
-                    # hours, spread over the energy produced in them
-                    rated = gen.rated_power[n] if n < len(gen.rated_power) else 0.0
-                    fxc = (gen.fixed_cost[n] * rated * hours
-                           / HOURS_STD_YEAR / float(output.sum()))
-                    total_cost = (fc + fxc + mc) * output
+                    # Fixed O&M ($/yr) of the MW in service over these hours,
+                    # spread over the energy produced in them
+                    fxc = gen.fixed_om[n] * hours / HOURS_STD_YEAR / float(output.sum())
+                    total_cost = (fc + fxc + gen.maintenance_cost[n]) * output
                     # Add startup cost if available
                     # (one of num_units units costs start_up_cost / num_units)
                     if result.gen_startup is not None and g < result.gen_startup.shape[0]:
@@ -8639,8 +8717,30 @@ class Orchestrator:
                                  else [])
                         su /= max(1, units[n] if n < len(units) else 1)
                         total_cost += su * result.gen_startup[g, n, :]
-                    lcoe[g, n, mask] = total_cost[mask] / output[mask]
+                    operating[g, n, mask] = total_cost[mask] / output[mask]
+                    lcoe[g, n] = (float(total_cost.sum()) + _bought(result.reservoir_pump, g, n)
+                                  + gen.annuity[n] * hours / HOURS_STD_YEAR) / output.sum()
+            result.operating_cost = operating
             result.lcoe = lcoe
+
+        # --- LCOE (batteries): what it buys, O&M and investment, over the
+        # energy it delivers ---
+        if result.bat_charge is not None and result.bat_discharge is not None:
+            n_bat, n_nodes, hours = result.bat_discharge.shape
+            bat_lcoe = np.full((n_bat, n_nodes), np.nan)
+            for b, bat in enumerate(batteries[:n_bat]):
+                for n in range(min(n_nodes, len(bat.power))):
+                    charge = result.bat_charge[b, n, :]
+                    discharge = result.bat_discharge[b, n, :]
+                    if not np.any(discharge > 1e-6):
+                        continue
+                    mc = bat.maintenance_cost[n] if n < len(bat.maintenance_cost) else 0.0
+                    bat_lcoe[b, n] = (
+                        _bought(result.bat_charge, b, n)
+                        + mc * float((charge + discharge).sum())
+                        + (bat.fixed_om[n] + bat.annuity[n]) * hours / HOURS_STD_YEAR
+                    ) / discharge.sum()
+            result.bat_lcoe = bat_lcoe
 
         # --- Price decomposition (energy lambda + congestion mu) ---
         if result.prices is not None and result.prices.ndim == 2:
@@ -8651,188 +8751,6 @@ class Orchestrator:
             result.price_energy_component = energy_lambda
             result.price_congestion_component = congestion_mu
 
-        # --- Common VALLCOE inputs (shared between gen and bat) ---
-        # NOTE: result arrays may have more hours than original demand due to
-        # rolling horizon overlap concatenation. Use result array hours.
-        sys_avg_price = None
-        overall_sys_price = 1.0
-        peak_mask = None
-        if result.prices is not None:
-            hours_p = result.prices.shape[1] if result.prices.ndim == 2 else result.prices.shape[0]
-            if result.demand is not None:
-                demand_arr = np.array(result.demand)
-                if demand_arr.ndim == 2 and demand_arr.shape[0] > demand_arr.shape[1]:
-                    demand_arr = demand_arr.T  # -> [node x hour]
-                # Pad or truncate demand to match result hours
-                d_hours = demand_arr.shape[1] if demand_arr.ndim == 2 else demand_arr.shape[0]
-                if d_hours < hours_p:
-                    # Repeat last values to fill overlap hours
-                    pad_width = hours_p - d_hours
-                    demand_arr = np.pad(demand_arr, ((0, 0), (0, pad_width)), mode="edge")
-                elif d_hours > hours_p:
-                    demand_arr = demand_arr[:, :hours_p]
-                # Align demand to the price array's spatial dimension. result.prices
-                # is per-node; with development zones (or any config where buses >
-                # nodes) result.demand can be per-bus, so aggregate it to per-node
-                # before the demand-weighted average (otherwise the elementwise
-                # product broadcasts node-rows against bus-rows and crashes).
-                n_price = result.prices.shape[0]
-                if demand_arr.shape[0] != n_price:
-                    b2n = getattr(self, '_bus_to_node', None)
-                    if b2n is not None and demand_arr.shape[0] == len(b2n):
-                        agg = np.zeros((n_price, demand_arr.shape[1]))
-                        for _b in range(demand_arr.shape[0]):
-                            _ni = b2n[_b]
-                            if 0 <= _ni < n_price:
-                                agg[_ni] += demand_arr[_b]
-                        demand_arr = agg
-                    elif demand_arr.shape[0] > n_price:
-                        demand_arr = demand_arr[:n_price, :]
-                    else:
-                        demand_arr = np.pad(
-                            demand_arr, ((0, n_price - demand_arr.shape[0]), (0, 0)),
-                        )
-                total_demand_per_h = demand_arr.sum(axis=0)
-                sys_avg_price = np.where(
-                    total_demand_per_h > 0,
-                    (result.prices * demand_arr).sum(axis=0) / total_demand_per_h,
-                    result.prices.mean(axis=0),
-                )
-            else:
-                sys_avg_price = result.prices.mean(axis=0)
-                total_demand_per_h = np.ones(hours_p)
-
-            overall_sys_price = np.mean(sys_avg_price[sys_avg_price > 0]) if np.any(sys_avg_price > 0) else 1.0
-            peak_threshold = np.percentile(total_demand_per_h, 90)
-            peak_mask = total_demand_per_h >= peak_threshold
-
-        # --- VALLCOE (generators) ---
-        if result.lcoe is not None and result.prices is not None:
-            n_gen, n_nodes, hours = result.lcoe.shape
-            vallcoe = np.zeros_like(result.lcoe)
-
-            for g, gen in enumerate(generators):
-                if g >= n_gen:
-                    break
-                for n in range(min(n_nodes, len(gen.rated_power))):
-                    output = result.gen_output[g, n, :]
-                    unit_lcoe = result.lcoe[g, n, :]
-                    total_gen = output.sum()
-                    if total_gen < 1e-6:
-                        continue
-
-                    # Energy adjustment (capture rate)
-                    prices_n = result.prices[n, :] if n < result.prices.shape[0] else sys_avg_price
-                    unit_avg_price = _average_price(output, prices_n)
-                    capture_rate = unit_avg_price / overall_sys_price if overall_sys_price > 0 else 1.0
-                    energy_adj = 1.0 - capture_rate
-
-                    # Capacity adjustment
-                    rated = gen.rated_power[n]
-                    if rated > 0 and np.any(peak_mask):
-                        peak_gen = output[peak_mask].sum()
-                        peak_potential = rated * peak_mask.sum()
-                        capacity_credit = peak_gen / peak_potential if peak_potential > 0 else 0.0
-                    else:
-                        capacity_credit = 0.0
-                    ref_cc = 0.85
-                    capacity_adj = (ref_cc - capacity_credit) * 0.15
-
-                    # Flexibility adjustment
-                    flex_score = 0.0
-                    if gen.type != "Renewable" and rated > 0:
-                        ramp = gen.ramp_up[n] if n < len(gen.ramp_up) else 0.0
-                        flex_score = ramp / rated if rated > 0 else 0.0
-                    flexibility_adj = -flex_score * 0.1
-
-                    total_adj = energy_adj + capacity_adj + flexibility_adj
-                    vallcoe[g, n, :] = unit_lcoe * (1.0 + total_adj)
-
-            result.vallcoe = vallcoe
-
-        # --- Battery capacity factor ---
-        if result.bat_discharge is not None:
-            n_bat, n_nodes_b, hours = result.bat_discharge.shape
-            bat_cf = np.zeros_like(result.bat_discharge)
-            for b, bat in enumerate(batteries):
-                if b >= n_bat:
-                    break
-                for n in range(min(n_nodes_b, len(bat.MaxDischargePower))):
-                    rated = bat.MaxDischargePower[n]
-                    if rated > 0:
-                        bat_cf[b, n, :] = result.bat_discharge[b, n, :] / rated
-            result.bat_capacity_factor = bat_cf
-
-        # --- Battery LCOE ---
-        if result.bat_charge is not None and result.bat_discharge is not None:
-            n_bat, n_nodes_b, hours = result.bat_discharge.shape
-            bat_lcoe = np.zeros_like(result.bat_discharge)
-            for b, bat in enumerate(batteries):
-                if b >= n_bat:
-                    break
-                for n in range(min(n_nodes_b, len(bat.efficiency_charge))):
-                    charge = result.bat_charge[b, n, :]
-                    discharge = result.bat_discharge[b, n, :]
-                    eff_c = bat.efficiency_charge[n]
-                    eff_d = bat.efficiency_discharge[n]
-                    mc = bat.maintenance_cost[n] if n < len(bat.maintenance_cost) else 0.0
-
-                    mask = discharge > 0.01
-                    if not np.any(mask):
-                        continue
-
-                    # Energy cost = charging cost (buy at market price / round-trip efficiency)
-                    if result.prices is not None and n < result.prices.shape[0]:
-                        price_t = result.prices[n, :]
-                    elif result.price_energy_component is not None:
-                        price_t = result.price_energy_component
-                    else:
-                        price_t = np.zeros(hours)
-
-                    rt_eff = max(eff_c * eff_d, 0.01)
-                    energy_cost = charge * price_t / rt_eff
-                    cycling_cost = (charge + discharge) * mc
-                    total_cost = energy_cost + cycling_cost
-
-                    bat_lcoe[b, n, mask] = np.clip(
-                        total_cost[mask] / discharge[mask], 0.0, 10000.0
-                    )
-            result.bat_lcoe = bat_lcoe
-
-        # --- Battery VALLCOE ---
-        if result.bat_lcoe is not None and result.prices is not None:
-            n_bat, n_nodes_b, hours = result.bat_lcoe.shape
-            bat_vallcoe = np.zeros_like(result.bat_lcoe)
-
-            for b, bat in enumerate(batteries):
-                if b >= n_bat:
-                    break
-                for n in range(min(n_nodes_b, len(bat.MaxDischargePower))):
-                    discharge = result.bat_discharge[b, n, :]
-                    total_dis = discharge.sum()
-                    if total_dis < 1e-6:
-                        continue
-
-                    prices_n = result.prices[n, :] if n < result.prices.shape[0] else sys_avg_price
-                    avg_sell = _average_price(discharge, prices_n)
-                    capture_rate = avg_sell / overall_sys_price if overall_sys_price > 0 else 1.0
-                    energy_adj = 1.0 - capture_rate
-
-                    rated = bat.MaxDischargePower[n]
-                    if rated > 0 and np.any(peak_mask):
-                        peak_dis = discharge[peak_mask].sum()
-                        peak_pot = rated * peak_mask.sum()
-                        cc = peak_dis / peak_pot if peak_pot > 0 else 0.0
-                    else:
-                        cc = 0.0
-                    capacity_adj = (0.85 - cc) * 0.15
-                    flexibility_adj = -0.05  # Storage is inherently flexible
-
-                    total_adj = energy_adj + capacity_adj + flexibility_adj
-                    bat_vallcoe[b, n, :] = result.bat_lcoe[b, n, :] * (1.0 + total_adj)
-
-            result.bat_vallcoe = bat_vallcoe
-
         # --- Technology selling prices ---
         if result.gen_output is not None and result.prices is not None:
             tech_prices = {}
@@ -8841,7 +8759,7 @@ class Orchestrator:
             # Keyed by the unit's HDF5 dataset name: unique (homonymous
             # generators no longer overwrite each other) and '/'-free.
             known = list(getattr(self, "_gen_names", None) or [])
-            names = known if len(known) == len(generators) else [gen.name for gen in generators]
+            names = known if len(known) == len(generators) else [g.name for g in generators]
             ds_names = self._h5_unit_names(names)
 
             for g, gen in enumerate(generators):
@@ -8851,7 +8769,7 @@ class Orchestrator:
                 rows = []
                 total_gen = 0.0
                 total_rev = 0.0
-                for n in range(min(result.gen_output.shape[1], len(gen.rated_power))):
+                for n in range(min(result.gen_output.shape[1], len(gen.power))):
                     prices_n = result.prices[n, :] if n < result.prices.shape[0] else np.zeros(hours)
                     for t in range(hours):
                         output = result.gen_output[g, n, t]
@@ -8871,7 +8789,8 @@ class Orchestrator:
 
             result.technology_selling_prices = tech_prices
 
-        logger.debug("Computed derived metrics (LCOE, VALLCOE, CF, selling prices, price decomposition)")
+        logger.debug("Computed derived metrics (CF, operating cost, LCOE, selling prices, "
+                     "price decomposition)")
 
     def _build_pe_sources_from_entries(
         self, system_config, num_nodes: int,
@@ -9825,16 +9744,23 @@ class Orchestrator:
         nodes) and per node otherwise."""
         num_nodes = self._num_nodes
         values = [float(v) for v in (power or [])]
-        buses = self.primary_system.buses or []
-        if vdata.get("_is_per_bus") and len(values) == len(buses):
-            from esfex.bridge.converters import node_bus_mapping_required
-            if node_bus_mapping_required(buses, num_nodes):
-                out = [0.0] * num_nodes
-                for b, v in zip(buses, values):
-                    if 0 <= b.parent_node < num_nodes:
-                        out[b.parent_node] += v
-                return out
-        return (values + [0.0] * num_nodes)[:num_nodes]
+        buses = self._buses_of_unit(vdata, len(values))
+        if buses is None:
+            return _pad_zeros(values, num_nodes)[:num_nodes]
+        out = [0.0] * num_nodes
+        for b, v in zip(buses, values):
+            if 0 <= b.parent_node < num_nodes:
+                out[b.parent_node] += v
+        return out
+
+    def _buses_of_unit(self, vdata: dict, size: int) -> Optional[list]:
+        """The buses a virtual unit's lists of *size* values follow, or None
+        when they are per node."""
+        buses = getattr(self.primary_system, "buses", None) or []
+        if not vdata.get("_is_per_bus") or size != len(buses):
+            return None
+        from esfex.bridge.converters import node_bus_mapping_required
+        return buses if node_bus_mapping_required(buses, self._num_nodes) else None
 
     # ------------------------------------------------------------------
     # System-unit mapping (for per-system HDF5 export)
@@ -10364,6 +10290,9 @@ class Orchestrator:
             # ==============================================================
             config_group = f.create_group("system_configuration")
             config_group.attrs["description"] = "System configuration data"
+            # Rate of the investment annuities (the master's and the LCOE's)
+            config_group.attrs["discount_rate"] = float(
+                getattr(self.primary_system, "discount_rate", 0.05))
 
             # Store generators configuration
             gen_group = config_group.create_group("generators")
@@ -10439,6 +10368,7 @@ class Orchestrator:
                     tg.attrs["fuel"] = tech.fuel
                     tg.attrs["invest_cost"] = str(list(tech.invest_cost))
                     tg.attrs["lead_time"] = tech.lead_time
+                    tg.attrs["lifetime"] = tech.lifetime
                     # Operating costs of the units the master builds from it
                     # (no generator config of their own): read by the results
                     # dashboard and the financial analysis
@@ -10462,6 +10392,7 @@ class Orchestrator:
                     btg.attrs["invest_cost_power"] = str(list(bt.invest_cost_power))
                     btg.attrs["invest_cost_energy"] = str(list(bt.invest_cost_energy))
                     btg.attrs["lead_time"] = bt.lead_time
+                    btg.attrs["lifetime"] = bt.lifetime
                     for k in _BAT_TECH_COST_ATTRS:
                         btg.attrs[k] = str(list(getattr(bt, k)))
                     if bt.color:
@@ -10956,31 +10887,38 @@ class Orchestrator:
                         )
                         ds.attrs["shape"] = f"[{num_nodes} nodes x {hours} hours]"
 
-            # --- LCOE (per generator) ---
-            if result.lcoe is not None:
-                lcoe_group = scenario.create_group("lcoe")
-                lcoe_group.attrs["description"] = "LCOE [nodes x hours] for each generator"
-                lcoe_group.attrs["units"] = "USD/MWh"
+            # --- Operating cost (per generator) ---
+            if result.operating_cost is not None:
+                oc_group = scenario.create_group("operating_cost")
+                oc_group.attrs["description"] = (
+                    "Fuel, O&M and start-ups per MWh produced [nodes x hours] for each "
+                    "generator (no investment)")
+                oc_group.attrs["units"] = "USD/MWh"
                 for g, name in enumerate(self._gen_names):
-                    if g < result.lcoe.shape[0]:
-                        ds = lcoe_group.create_dataset(
-                            gen_ds[g], data=result.lcoe[g],
+                    if g < result.operating_cost.shape[0]:
+                        ds = oc_group.create_dataset(
+                            gen_ds[g], data=result.operating_cost[g],
                             chunks=True, compression="gzip",
                         )
                         ds.attrs["shape"] = f"[{num_nodes} nodes x {hours} hours]"
 
-            # --- VALLCOE (per generator) ---
-            if result.vallcoe is not None:
-                vallcoe_group = scenario.create_group("vallcoe")
-                vallcoe_group.attrs["description"] = "Value-adjusted LCOE [nodes x hours] for each generator"
-                vallcoe_group.attrs["units"] = "USD/MWh"
-                for g, name in enumerate(self._gen_names):
-                    if g < result.vallcoe.shape[0]:
-                        ds = vallcoe_group.create_dataset(
-                            gen_ds[g], data=result.vallcoe[g],
-                            chunks=True, compression="gzip",
-                        )
-                        ds.attrs["shape"] = f"[{num_nodes} nodes x {hours} hours]"
+            # --- LCOE of the year (per generator, per battery) ---
+            for group_name, values, unit_ds, what in (
+                    ("lcoe", result.lcoe, gen_ds,
+                     "energy produced: investment annuity of what the master built, "
+                     "O&M, fuel and start-ups"),
+                    ("battery_lcoe", result.bat_lcoe, bat_ds,
+                     "energy discharged: investment annuity of what the master built, "
+                     "O&M and the energy bought to charge")):
+                if values is None:
+                    continue
+                lcoe_group = scenario.create_group(group_name)
+                lcoe_group.attrs["description"] = (
+                    f"Levelized cost of the year's {what} [nodes]; NaN without energy")
+                lcoe_group.attrs["units"] = "USD/MWh"
+                for ds_name, per_node in zip(unit_ds, values):
+                    ds = lcoe_group.create_dataset(ds_name, data=per_node)
+                    ds.attrs["shape"] = f"[{num_nodes} nodes]"
 
             # --- Battery spillage (per battery) ---
             if result.bat_spillage is not None:
@@ -11004,32 +10942,6 @@ class Orchestrator:
                     if b < result.bat_capacity_factor.shape[0]:
                         ds = bcf_group.create_dataset(
                             bat_ds[b], data=result.bat_capacity_factor[b],
-                            chunks=True, compression="gzip",
-                        )
-                        ds.attrs["shape"] = f"[{num_nodes} nodes x {hours} hours]"
-
-            # --- Battery LCOE (per battery) ---
-            if result.bat_lcoe is not None:
-                blcoe_group = scenario.create_group("battery_lcoe")
-                blcoe_group.attrs["description"] = "Battery LCOE [nodes x hours]"
-                blcoe_group.attrs["units"] = "USD/MWh"
-                for b, name in enumerate(self._bat_names):
-                    if b < result.bat_lcoe.shape[0]:
-                        ds = blcoe_group.create_dataset(
-                            bat_ds[b], data=result.bat_lcoe[b],
-                            chunks=True, compression="gzip",
-                        )
-                        ds.attrs["shape"] = f"[{num_nodes} nodes x {hours} hours]"
-
-            # --- Battery VALLCOE (per battery) ---
-            if result.bat_vallcoe is not None:
-                bvallcoe_group = scenario.create_group("battery_vallcoe")
-                bvallcoe_group.attrs["description"] = "Battery value-adjusted LCOE [nodes x hours]"
-                bvallcoe_group.attrs["units"] = "USD/MWh"
-                for b, name in enumerate(self._bat_names):
-                    if b < result.bat_vallcoe.shape[0]:
-                        ds = bvallcoe_group.create_dataset(
-                            bat_ds[b], data=result.bat_vallcoe[b],
                             chunks=True, compression="gzip",
                         )
                         ds.attrs["shape"] = f"[{num_nodes} nodes x {hours} hours]"
@@ -11186,11 +11098,7 @@ class Orchestrator:
             # --- Investments (scalar attrs) ---
             # Keyed by node: a bus-level master's buses are summed per node
             if result.investments:
-                node_investments = self._master_investments_by_node({
-                    key: float(value) if not isinstance(value, (list, np.ndarray))
-                    else float(np.sum(value))
-                    for key, value in result.investments.items()})
-                for key, val in node_investments.items():
+                for key, val in self._node_investments(result.investments).items():
                     scenario.attrs[f"investment_{key}"] = float(val)
 
             # --- Retirements (scalar attrs) ---

@@ -812,13 +812,6 @@ class TestStateAfterAFailedWindow:
         assert given[2]["battery_soc"][0, 0] == 7.0
 
 
-def test_average_price_skips_steps_without_one():
-    from esfex.runner import _average_price
-    energy, prices = np.array([1.0, 3.0, 5.0]), np.array([10.0, 20.0, np.nan])
-    assert _average_price(energy, prices) == pytest.approx(17.5)
-    assert np.isnan(_average_price(energy, np.full(3, np.nan)))
-
-
 class TestFailedWindowKeepsTheTimeAxis:
     """A window that fails to solve leaves its steps in the year's hourly
     results as NaN (the later steps stay at their own time), the year's

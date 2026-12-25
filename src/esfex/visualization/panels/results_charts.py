@@ -278,6 +278,36 @@ def _scenario_cache_put(key, out: dict):
     cache.put_scenario_data(key, out, nbytes)
 
 
+def _unit_energy_and_cost(sc, storage: bool):
+    """``(unit, [energy, potential, costed energy, cost])`` of each generator
+    (*storage*: battery) of a year, over its nodes and steps: the energy it
+    delivered, what its MW in service could have, and Σ LCOE × energy with
+    the energy that has an LCOE (none in files written when ``lcoe`` was an
+    hourly operating cost). Sums, so units add up to their technology."""
+    group, prefix = ("battery_discharge", "battery_") if storage else ("generation", "")
+    series = _load_bat_data(sc, group) if storage else _load_gen_data(sc)
+
+    def read(key, name):
+        return np.asarray(sc[key][name][:]) if key in sc and name in sc[key] else None
+
+    for name, output in series.items():
+        energy = np.nansum(output, axis=1)
+        steps = np.count_nonzero(~np.isnan(output), axis=1)
+        mw = power_in_service(sc[group], name)
+        if mw is not None and len(mw) == len(energy):
+            potential = float((mw * steps).sum())
+        else:   # older file: from its hourly capacity factor
+            cf = read(f"{prefix}capacity_factor", name)
+            mean = np.zeros_like(energy) if cf is None else np.nansum(cf, axis=1) / np.maximum(steps, 1)
+            potential = float(np.divide(energy, mean, out=np.zeros_like(energy), where=mean > 0).sum())
+        lcoe = read(f"{prefix}lcoe", name)
+        if lcoe is None or lcoe.ndim != 1:
+            lcoe = np.full(len(energy), np.nan)
+        costed = np.isfinite(lcoe)
+        yield name, np.array([energy.sum(), potential, energy[costed].sum(),
+                              (energy[costed] * lcoe[costed]).sum()])
+
+
 def _load_gen_data(scenario_grp: h5py.Group) -> dict[str, np.ndarray]:
     """Load generation data {name: [nodes x hours]} from scenario group.
 
@@ -399,9 +429,9 @@ _SLICE_BOTH_AXES_DATASETS = frozenset({"power_flow"})
 # techs (prefix match on system name).
 _TECH_GROUPS = frozenset({
     "generation", "gen_status", "gen_startup",
-    "capacity_factor", "lcoe", "vallcoe",
+    "capacity_factor", "operating_cost", "lcoe",
     "battery_capacity_factor", "battery_charge", "battery_discharge",
-    "battery_lcoe", "battery_soc", "battery_vallcoe",
+    "battery_lcoe", "battery_soc",
 })
 # Special: root layout is ``[T, N]`` (legacy transpose bug — per-system
 # block was written as ``[N, T]``). The proxy emulates the per-system
@@ -1082,7 +1112,7 @@ _CHART_REQUIREMENTS: dict[str, set[str]] = {
     # them on ``mode_development``. Side benefit: the sidebar in UC runs
     # only shows charts that produce meaningful output.
     "SystemMetricsEvolutionChart": {"mode_development"},
-    "CFLcoeVallcoeChart":          {"mode_development"},
+    "CFLcoeChart":                 {"mode_development"},
     "ElectricityCostChart":        {"mode_development"},
     "RevenueProfitabilityChart":   {"mode_development"},
     "CarbonPenaltyChart":          {"mode_development"},
@@ -3758,7 +3788,7 @@ class NetLoadHeatmapChart(QWidget):
 
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-# Chart 10 — CF / LCOE / VALLCOE (scatter + KDE)
+# Chart 10 — CF / LCOE (scatter + KDE)
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
 class _TechPerformanceBridge(QObject):
@@ -3782,22 +3812,21 @@ class _TechPerformanceBridge(QObject):
 
 
 
-class CFLcoeVallcoeChart(QWidget):
+class CFLcoeChart(QWidget):
     """Interactive Plotly version of Technology Performance.
 
     Two stacked subplots sharing the technology axis:
       a) Capacity Factor per tech — violin distribution + scatter points
          coloured by year (RdBu reversed colormap).
-      b) LCOE & VALCOE per tech — two violins (blue / red) overlaid
-         with triangle (LCOE) and square (VALCOE) markers.
+      b) LCOE per tech — violin (blue) with triangle markers.
 
-    Data pipeline is the same as the matplotlib chart: one (cf, lcoe,
-    vallcoe) average per (technology, year), so each technology slot
-    carries one point per scenario year.
+    One (cf, lcoe) per (technology, year): the energy of the technology's
+    units over what their MW in service could have delivered, and their
+    LCOE weighted by that energy (:func:`_technology_energy_and_cost`).
     """
 
-    TITLE = "CF / LCOE / VALCOE"
-    TR_KEY = "results_charts.cf_lcoe_vallcoe"
+    TITLE = "CF / LCOE"
+    TR_KEY = "results_charts.cf_lcoe"
 
     def __init__(self):
         super().__init__()
@@ -3941,18 +3970,13 @@ class CFLcoeVallcoeChart(QWidget):
                 return tech
         return name
 
-    @staticmethod
-    def _avg_positive(arr: np.ndarray) -> float:
-        valid = arr[arr > 0]
-        return float(np.mean(valid)) if len(valid) > 0 else 0.0
-
     # ── Payload builder ──────────────────────────────────────────
 
     def _build_payload(self, h5_path: Path, years: list[int], **kw) -> dict:
         bp = kw.get("base_prefix", "")
-        cf_by_tech: dict[str, dict[int, list[float]]] = {}
-        lcoe_by_tech: dict[str, dict[int, list[float]]] = {}
-        vallcoe_by_tech: dict[str, dict[int, list[float]]] = {}
+        # {technology: {year: %}} and {technology: {year: $/MWh}}
+        cf_by_tech: dict[str, dict[int, float]] = {}
+        lcoe_by_tech: dict[str, dict[int, float]] = {}
 
         with _open_h5(h5_path) as h5f:
             gen_configs = _load_gen_configs(h5f, bp)
@@ -3964,33 +3988,20 @@ class CFLcoeVallcoeChart(QWidget):
             )
             for sc_key, year in _sorted_scenarios(h5f, bp):
                 sc = _open_scenario(h5f, bp, sc_key)
-                for prefix, is_bat in [("capacity_factor", False),
-                                       ("battery_capacity_factor", True)]:
-                    if prefix not in sc:
-                        continue
-                    grp = sc[prefix]
-                    lcoe_key = "battery_lcoe" if is_bat else "lcoe"
-                    vallcoe_key = "battery_vallcoe" if is_bat else "vallcoe"
-                    for name in grp:
-                        fuel = self._resolve_tech(name, gen_to_tech)
-                        if is_bat and fuel == name:
-                            fuel = tr("results_charts.tech_storage_unit",
+                totals: dict[str, np.ndarray] = {}
+                for is_bat in (False, True):
+                    for name, sums in _unit_energy_and_cost(sc, is_bat):
+                        tech = self._resolve_tech(name, gen_to_tech)
+                        if is_bat and tech == name:
+                            tech = tr("results_charts.tech_storage_unit",
                                       name=name.replace("_", " "))
-                        cf_arr = grp[name][:]
-                        avg_cf = self._avg_positive(cf_arr) * 100
-                        if avg_cf <= 0:
-                            continue
-                        avg_lcoe = 0.0
-                        if lcoe_key in sc and name in sc[lcoe_key]:
-                            avg_lcoe = self._avg_positive(sc[lcoe_key][name][:])
-                        avg_vallcoe = 0.0
-                        if vallcoe_key in sc and name in sc[vallcoe_key]:
-                            avg_vallcoe = self._avg_positive(sc[vallcoe_key][name][:])
-                        cf_by_tech.setdefault(fuel, {}).setdefault(year, []).append(avg_cf)
-                        if avg_lcoe > 0:
-                            lcoe_by_tech.setdefault(fuel, {}).setdefault(year, []).append(avg_lcoe)
-                        if avg_vallcoe > 0:
-                            vallcoe_by_tech.setdefault(fuel, {}).setdefault(year, []).append(avg_vallcoe)
+                        totals[tech] = totals.get(tech, 0.0) + sums
+                for tech, (energy, potential, costed, cost) in totals.items():
+                    if energy <= 0 or potential <= 0:
+                        continue
+                    cf_by_tech.setdefault(tech, {})[int(year)] = float(energy / potential) * 100
+                    if costed > 0:
+                        lcoe_by_tech.setdefault(tech, {})[int(year)] = float(cost / costed)
 
         if not cf_by_tech:
             return {"error": tr("results_charts.err_no_cf_lcoe")}
@@ -4003,22 +4014,6 @@ class CFLcoeVallcoeChart(QWidget):
         col_w = 0.7
         area_w = 0.34
         rng = np.random.default_rng(42)
-
-        # Flatten per (tech, year) — exactly as matplotlib did.
-        def _flatten(by_tech: dict) -> dict[str, dict[int, float]]:
-            out: dict[str, dict[int, float]] = {}
-            for tech in techs:
-                yr_data = by_tech.get(tech, {})
-                for yr in sorted(yr_data.keys()):
-                    vals = yr_data[yr]
-                    if not vals:
-                        continue
-                    out.setdefault(tech, {})[int(yr)] = float(np.mean(vals))
-            return out
-
-        cf_flat = _flatten(cf_by_tech)
-        lcoe_flat = _flatten(lcoe_by_tech)
-        vallcoe_flat = _flatten(vallcoe_by_tech)
 
         # Build scatter points carrying tech_idx + jittered x.
         # Same horizontal jitter range as the matplotlib version:
@@ -4034,7 +4029,7 @@ class CFLcoeVallcoeChart(QWidget):
                 jx = i + rng.uniform(-col_w / 2, 0, n)
                 for yr, xj in zip(yrs_sorted, jx):
                     val = yr_data[yr]
-                    if key in ("lcoe", "vallcoe") and val <= 0:
+                    if key == "lcoe" and val <= 0:
                         continue
                     pts.append({
                         "tech_idx": int(i),
@@ -4045,9 +4040,8 @@ class CFLcoeVallcoeChart(QWidget):
                     })
             return pts
 
-        cf_pts = _scatter_points(cf_flat, "cf")
-        lcoe_pts = _scatter_points(lcoe_flat, "lcoe")
-        vallcoe_pts = _scatter_points(vallcoe_flat, "vallcoe")
+        cf_pts = _scatter_points(cf_by_tech, "cf")
+        lcoe_pts = _scatter_points(lcoe_by_tech, "lcoe")
 
         # ── KDE curves (Gaussian-sum, same as matplotlib) ────────────
         # Each curve is a closed polygon: left edge (vertical) + KDE
@@ -4074,32 +4068,20 @@ class CFLcoeVallcoeChart(QWidget):
         # CF KDE — y range fixed at [0, 100] (CF is a percentage)
         cf_kdes = []
         for i, tech in enumerate(techs):
-            vals = list(cf_flat.get(tech, {}).values())
+            vals = list(cf_by_tech[tech].values())
             curve = _kde_curve(vals, 0.0, 100.0, sigma=1.5, tech_idx=i)
             if curve:
                 cf_kdes.append(curve)
 
-        # LCOE/VALCOE KDE — y range based on max observed cost, padded.
-        # Matplotlib used a hard-coded [0, 500]; here we compute it so
-        # the KDE always fits the data.
-        all_lcoe_means = [v for d in lcoe_flat.values() for v in d.values() if v > 0]
-        all_vallcoe_means = [v for d in vallcoe_flat.values() for v in d.values() if v > 0]
-        max_cost = max(
-            (max(all_lcoe_means) if all_lcoe_means else 0.0),
-            (max(all_vallcoe_means) if all_vallcoe_means else 0.0),
-            100.0,
-        ) * 1.10
+        # LCOE KDE — y range based on max observed cost, padded, so the KDE
+        # always fits the data.
+        max_cost = max([100.0, *(v for d in lcoe_by_tech.values() for v in d.values())]) * 1.10
         lcoe_kdes = []
-        vallcoe_kdes = []
         for i, tech in enumerate(techs):
-            l_vals = [v for v in lcoe_flat.get(tech, {}).values() if v > 0]
-            v_vals = [v for v in vallcoe_flat.get(tech, {}).values() if v > 0]
-            lc = _kde_curve(l_vals, 0.0, max_cost, sigma=8.0, tech_idx=i)
-            vc = _kde_curve(v_vals, 0.0, max_cost, sigma=8.0, tech_idx=i)
-            if lc:
-                lcoe_kdes.append(lc)
-            if vc:
-                vallcoe_kdes.append(vc)
+            vals = [v for v in lcoe_by_tech.get(tech, {}).values() if v > 0]
+            curve = _kde_curve(vals, 0.0, max_cost, sigma=8.0, tech_idx=i)
+            if curve:
+                lcoe_kdes.append(curve)
 
         return {
             "techs": techs,
@@ -4107,10 +4089,8 @@ class CFLcoeVallcoeChart(QWidget):
             "years_max": int(yr_max),
             "cf_points": cf_pts,
             "lcoe_points": lcoe_pts,
-            "vallcoe_points": vallcoe_pts,
             "cf_kdes": cf_kdes,
             "lcoe_kdes": lcoe_kdes,
-            "vallcoe_kdes": vallcoe_kdes,
             "max_cost": float(max_cost),
         }
 
@@ -6516,7 +6496,7 @@ class SankeyEnergyFlowChart(QWidget):
             tech_configs = _load_tech_configs(h5f, bp)
             bat_tech_configs = _load_bat_tech_configs(h5f, bp)
             bat_configs = _load_bat_configs(h5f, bp)
-            gen_to_tech = CFLcoeVallcoeChart._build_gen_to_tech(
+            gen_to_tech = CFLcoeChart._build_gen_to_tech(
                 gen_configs, tech_configs, bat_tech_configs, bat_configs,
             )
 
@@ -6529,14 +6509,14 @@ class SankeyEnergyFlowChart(QWidget):
                     _tech_fuel[display] = fuel
             for cfg in gen_configs:
                 fuel = str(cfg.get("fuel", ""))
-                tech = CFLcoeVallcoeChart._resolve_tech(
+                tech = CFLcoeChart._resolve_tech(
                     str(cfg.get("name", "")).replace("/", " - "), gen_to_tech)
                 if fuel and tech:
                     _tech_fuel.setdefault(tech, fuel)
 
             # tech_display → efficiency
             for cfg in gen_configs:
-                tech = CFLcoeVallcoeChart._resolve_tech(
+                tech = CFLcoeChart._resolve_tech(
                     str(cfg.get("name", "")).replace("/", " - "), gen_to_tech)
                 eff_raw = cfg.get("eff_at_rated", "")
                 vals: list[float] = []
@@ -6593,7 +6573,7 @@ class SankeyEnergyFlowChart(QWidget):
 
             # Generation by technology
             for name, arr in gen_data.items():
-                tech = CFLcoeVallcoeChart._resolve_tech(name, gen_to_tech)
+                tech = CFLcoeChart._resolve_tech(name, gen_to_tech)
                 # steps of a failed dispatch window are NaN
                 gwh = float(np.nansum(arr)) * tres / 1000.0
                 if gwh > 0:
@@ -6855,8 +6835,7 @@ class RevenueProfitabilityChart(QWidget):
     Reads ``technology_selling_prices/*`` attrs (``average_selling_price``,
     ``total_revenue``, ``total_generation``, ``technology_type``) — the
     solver already aggregates revenues, so we just bucket by canonical
-    technology name and compare against the corresponding ``lcoe`` /
-    ``battery_lcoe`` entries.
+    technology name and compare against the generators' ``lcoe``.
     """
 
     TITLE = "Revenue & Profitability"
@@ -6987,22 +6966,12 @@ class RevenueProfitabilityChart(QWidget):
                         if bucket not in bucket_color:
                             bucket_color[bucket] = color
 
-                for grp_key in ("lcoe", "battery_lcoe"):
-                    if grp_key not in sc:
+                for name, (_, _, costed, cost) in _unit_energy_and_cost(sc, False):
+                    bucket, _color = _resolve_bucket(name)
+                    if year_buckets.get(bucket, {}).get("gen_mwh", 0.0) <= 0:
                         continue
-                    grp = sc[grp_key]
-                    for name in grp:
-                        arr = grp[name][:]
-                        valid = arr[arr > 0]
-                        if len(valid) == 0:
-                            continue
-                        avg = float(np.mean(valid))
-                        bucket, _color = _resolve_bucket(name)
-                        gen_mwh = year_buckets.get(bucket, {}).get("gen_mwh", 0.0)
-                        if gen_mwh <= 0:
-                            continue
-                        lcoe_sum_w[bucket] = lcoe_sum_w.get(bucket, 0.0) + avg * gen_mwh
-                        gen_for_lcoe[bucket] = gen_for_lcoe.get(bucket, 0.0) + gen_mwh
+                    lcoe_sum_w[bucket] = lcoe_sum_w.get(bucket, 0.0) + cost
+                    gen_for_lcoe[bucket] = gen_for_lcoe.get(bucket, 0.0) + costed
 
                 per_year[int(year)] = year_buckets
 
@@ -7041,16 +7010,16 @@ class RevenueProfitabilityChart(QWidget):
                 continue
             avg_price = total_rev / total_gen
             gen_w = gen_for_lcoe.get(bk, 0.0)
-            avg_lcoe = (lcoe_sum_w[bk] / gen_w) if gen_w > 0 else 0.0
+            avg_lcoe = (lcoe_sum_w[bk] / gen_w) if gen_w > 0 else None
             margin_pct = (
                 ((avg_price - avg_lcoe) / avg_price * 100.0)
-                if avg_price > 1e-6 else None
+                if avg_price > 1e-6 and avg_lcoe is not None else None
             )
             summary.append({
                 "label": bucket_display.get(bk, bk),
                 "color": bucket_color.get(bk, "#7F8C8D"),
                 "avg_price": float(avg_price),
-                "lcoe": float(avg_lcoe),
+                "lcoe": float(avg_lcoe) if avg_lcoe is not None else None,
                 "margin_pct": float(margin_pct) if margin_pct is not None else None,
             })
         summary.sort(key=lambda s: s["avg_price"], reverse=True)
@@ -10728,7 +10697,7 @@ _CHART_CLASSES = [
     BatteryHeatmapChart,
     BatteryOperationChart,
     # Economics
-    CFLcoeVallcoeChart,
+    CFLcoeChart,
     ElectricityCostChart,
     RevenueProfitabilityChart,
     PriceDurationChart,
