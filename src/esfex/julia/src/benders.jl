@@ -2132,8 +2132,11 @@ function solve_benders_subproblem!(sp::Union{SubproblemData, BendersYearSubprobl
         @objective(sp.model, Min, cost)
     end
 
-    # Retry with fresh optimizer: serial dual simplex, no scaling
+    # Retry with fresh optimizer: serial dual simplex on an objective scaled
+    # down, as HiGHS 1.16 asks when it ends "Dual simplex ratio test failed due
+    # to excessive dual values" (a day of a lossless network: costs of 2e9)
     set_optimizer(sp.model, HiGHS.Optimizer)
+    set_attribute(sp.model, "user_objective_scale", -11)
     set_attribute(sp.model, "output_flag", false)
     set_attribute(sp.model, "threads", 1)
     set_attribute(sp.model, "simplex_strategy", 1)  # serial dual simplex

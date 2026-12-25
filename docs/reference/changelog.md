@@ -280,6 +280,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
 
 ### Fixed
 
+- **Benders solves a network without losses with HiGHS 1.16.** The solve of
+  a day could end "Dual simplex ratio test failed due to excessive dual
+  values" in every iteration, and the run found no plan. The second attempt
+  now scales the objective down, as HiGHS asks.
 - **Each fuel tank and each route has its own investment cost, limit,
   lifetime and construction time.** The master took one set per fuel, that of
   the first storage facility and the first pipeline that name the fuel, for
