@@ -5,7 +5,8 @@ reduced case had no transformer at all: 220 and 110 kV lines met on the same
 bus and the single-line diagram showed a network with no voltage levels.
 Each node now keeps the levels its lines run at, joined by its own
 transformers. A level the data does not connect to the rest (OSM often lacks
-the transformer) joins the node's highest one: no transformer is invented.
+the transformer) joins one of the others; one it connects only through other
+nodes takes a transformer inside its node.
 """
 
 import math
@@ -18,6 +19,7 @@ from esfex.visualization.data import validation  # noqa: E402
 from esfex.visualization.data.gui_model import (  # noqa: E402
     GuiACDCConverter,
     GuiBus,
+    GuiFrequencyConverter,
     GuiGeneratorInstance,
     GuiNode,
     GuiSystemState,
@@ -141,7 +143,7 @@ def test_a_transformer_between_two_nodes_joins_their_levels():
                 [_tr("X", "a220", "b110", 400.0)])
     validation.reduce_to_node_mesh(st)
     assert len(st.buses) == 4
-    [t] = st.transformers
+    [t] = [t for t in st.transformers if t.from_node != t.to_node]
     assert (t.from_bus, t.to_bus, t.from_node, t.to_node) == ("node_0", "node_1_b1", 0, 1)
     assert t.rated_power_mva == 400.0
 
@@ -164,18 +166,60 @@ def test_a_level_the_data_leaves_unconnected_joins_the_highest():
                                frozenset(("node_0", "node_2"))}
 
 
-def test_a_level_connected_through_another_node_is_kept():
+def test_a_level_joined_only_through_another_node_takes_a_transformer():
     """Node A has no 220/110 kV transformer of its own, but its 110 kV level
     reaches B's, which B's transformer joins to the 220 kV network: A keeps
-    both levels (the data connects them) and still gets no transformer."""
-    buses = [_bus("a220", 0, 220.0, df=1.0), _bus("a110", 0, 110.0),
-             _bus("b220", 1, 220.0, df=1.0, lat=21.5), _bus("b110", 1, 110.0, lat=21.5)]
+    both levels, and its 110 kV demand was served only through B's lines
+    (Sinuijeongbu, South Korea: a 345/154 kV station whose four transformers
+    the data lacks). It takes a transformer, rated as PyPSA-Eur rates those
+    of a station: the larger sum of line capacity of its two buses."""
+    buses = [_bus("a220", 0, 220.0, df=1.0), _bus("a110", 0, 110.0, lat=21.1),
+             _bus("b220", 1, 220.0, df=1.0, lat=21.5), _bus("b110", 1, 110.0, lat=21.5),
+             _bus("c220", 2, 220.0, lat=22.0)]
     st = _state(buses,
-                [_line("hv", "a220", "b220", 220.0), _line("lv", "a110", "b110", 110.0)],
-                [_tr("TB", "b220", "b110", 300.0)])
+                [_line("hv", "a220", "b220", 220.0), _line("lv", "a110", "b110", 110.0, cap=150.0),
+                 _line("hv2", "a220", "c220", 220.0, cap=300.0)],
+                [_tr("TB", "b220", "b110", 100.0)])
+    added = []
+    validation.reduce_to_node_mesh(st, added)
+    assert len(st.buses) == 5
+    tie, tb = sorted(st.transformers, key=lambda t: t.from_node)
+    assert (tie.from_bus, tie.to_bus) == ("node_0", "node_0_b1")
+    assert (tie.from_voltage_kv, tie.to_voltage_kv) == (220.0, 110.0)
+    assert tie.rated_power_mva == 800.0                 # 500 + 300 at 220 kV
+    assert tie.impedance_pu == pytest.approx(0.1 * 100 / 800)
+    # B's own transformer is the data's
+    assert (tb.from_bus, tb.to_bus, tb.rated_power_mva) == ("node_1", "node_1_b1", 100.0)
+    assert added == ["A 220/110 kV (800 MVA, 11.1 km)"]
+    # Reduced again, it has its transformer already
+    validation.reduce_to_node_mesh(st, added)
+    assert len(st.transformers) == 2 and len(added) == 1
+
+
+def test_a_level_takes_one_transformer_from_the_next_level_above():
+    """500, 275 and 154 kV in one node, with a 500/154 kV transformer: only
+    the 275 kV level lacks one, and the 154 kV level keeps its own."""
+    buses = [_bus("a500", 0, 500.0), _bus("a275", 0, 275.0), _bus("a154", 0, 154.0),
+             _bus("b500", 1, 500.0, lat=21.5), _bus("b275", 1, 275.0, lat=21.5),
+             _bus("b154", 1, 154.0, df=1.0, lat=21.5)]
+    st = _state(buses, [_line(f"L{v}", f"a{v}", f"b{v}", float(v)) for v in (500, 275, 154)],
+                [_tr("TA", "a500", "a154", 300.0), _tr("T1", "b500", "b275", 300.0),
+                 _tr("T2", "b275", "b154", 300.0)])
     validation.reduce_to_node_mesh(st)
-    assert len(st.buses) == 4
-    assert [(t.from_bus, t.to_bus) for t in st.transformers] == [("node_1", "node_1_b1")]
+    here = [(t.from_voltage_kv, t.to_voltage_kv) for t in st.transformers if t.from_node == 0]
+    assert sorted(here) == [(500.0, 154.0), (500.0, 275.0)]
+
+
+def test_two_networks_that_meet_in_a_node_take_no_transformer():
+    """A converter is what joins the 220 kV network of node A to the 110 kV
+    one: a transformer between them would make them one network."""
+    buses = [_bus("a220", 0, 220.0), _bus("a110", 0, 110.0),
+             _bus("b220", 1, 220.0, df=1.0, lat=21.5), _bus("c110", 2, 110.0, df=1.0, lat=22.0)]
+    st = _state(buses, [_line("hv", "a220", "b220", 220.0), _line("lv", "a110", "c110", 110.0)], [])
+    st.freq_converters = [GuiFrequencyConverter(name="FC", from_bus="a220", to_bus="a110",
+                                                from_node=0, to_node=0)]
+    validation.reduce_to_node_mesh(st)
+    assert st.transformers == [] and len(st.freq_converters) == 1
 
 
 def test_a_node_is_drawn_as_one_substation():
@@ -269,6 +313,29 @@ def test_a_node_holding_two_frequencies_keeps_a_bus_for_each():
     hz = {bid: b.frequency_hz for bid, b in st.buses.items()}
     for ln in _lines(st).values():
         assert hz[ln.from_bus] == hz[ln.to_bus] == ln.frequency_hz
+
+
+def test_a_node_of_two_frequencies_keeps_one_set_of_levels_for_each():
+    """Node 97 of Japan at 150 nodes: buses of both frequencies, and its
+    60 Hz network in pieces that only meet in other nodes. Each piece was a
+    set of buses of its own (eleven, six of them at 154 kV), so transformers
+    the data has inside the node reached one piece only."""
+    a = [_bus("p275", 0, 275.0), _bus("p154", 0, 154.0, df=0.5), _bus("q154", 0, 154.0, df=0.3),
+         _bus("r154", 0, 154.0, df=0.2), _bus("a50", 0, 275.0)]
+    b = [_bus("b275", 1, 275.0, lat=21.5), _bus("b154", 1, 154.0, lat=21.5),
+         _bus("b50", 1, 275.0, lat=21.5)]
+    for x in (a[-1], b[-1]):
+        x.frequency_hz = 50.0
+    st = _state(a + b, [_line("hv", "p275", "b275", 275.0), _line("q", "q154", "b154", 154.0),
+                        _line("r", "r154", "b154", 154.0), _line("L50", "a50", "b50", 275.0)],
+                [_tr("TA", "p275", "p154", 400.0), _tr("TB", "b275", "b154", 400.0)])
+    validation.reduce_to_node_mesh(st)
+    here = [x for x in st.buses.values() if x.parent_node == 0]
+    assert sorted((x.voltage_kv, x.frequency_hz) for x in here) == [
+        (154.0, 60.0), (275.0, 50.0), (275.0, 60.0)]
+    [lv] = [x for x in here if x.voltage_kv == 154.0]
+    assert lv.demand_fraction == pytest.approx(1.0)
+    assert [t.rated_power_mva for t in st.transformers] == [400.0, 400.0]   # none added
 
 
 def _strait(link=True, far_node=2):

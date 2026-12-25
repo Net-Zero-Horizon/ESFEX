@@ -1476,6 +1476,7 @@
     "log_converged": "{n} 回の反復で収束しました",
     "log_max_iterations": "最大反復回数 ({n}) に達しました",
     "log_reduction": "等価ネットワーク縮約 (PyPSA 方式): 母線 {buses} 個 → 母線 {reduced} 個 (ノード・電圧階級ごとに 1 個、{nodes} ノード)、等価ブランチ {branches} 本、変圧器 {transformers} 台。",
+    "log_level_transformers": "データでは他のノード経由でしかつながらない、同一ノードの 2 つの電圧階級の間に変圧器を {n} 台追加しました (定格: 両母線の送電線容量、距離: データ上の階級間距離): {names}。",
     "log_reduction_failed": "等価ネットワーク縮約に失敗しました: {error}",
     "log_rebuilt_wires": "表示用の結線 {n} 本を再構築しました",
     "log_final_ok": "最終検証: OK",
