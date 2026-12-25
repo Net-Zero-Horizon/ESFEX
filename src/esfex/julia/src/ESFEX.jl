@@ -295,7 +295,7 @@ export build_cumulative_capacity_expressions
 
 # Representative Days Validation (CRITICAL for correct RE investment)
 export create_day_ps_vars!, add_day_operational_constraints!
-export calculate_day_operational_cost, add_representative_days_validation!
+export calculate_day_operational_cost_tsam, add_representative_days_validation!
 
 # Stochastic Programming types and functions
 export ScenarioMultipliers, Scenario, StochasticMasterInput

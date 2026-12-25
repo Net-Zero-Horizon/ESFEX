@@ -286,6 +286,59 @@ Per-release notes are also published on the
 
 ### Fixed
 
+- **Benders models the critical days of the monolithic master.** With
+  critical days (`critical_days`, 3 by default) a run with
+  `solver_method: benders` modelled the representative days only, each for an
+  equal share of the year, and said so in the log: it planned another system
+  than the monolithic master. Its year subproblems and the operating bound
+  of its master now hold the same days with the same weights. A three-year
+  case with five representative and two critical days gives the monolithic
+  master's cost to 1e-6, and a two-year Cuba master (136 nodes, four
+  representative and two critical days) converges 0.004 % above it.
+
+- **Benders pays each year's fuel prices.** With `fuel_price_growth`, the
+  Benders subproblems and its operating bound charged every year the price
+  of the first: with gas growing 150 % a year, a two-year test case cost
+  0.234 under Benders against 0.349 in the monolithic master. They take the
+  year's prices, as the monolithic master, also in a myopic year's master.
+
+- **A myopic run with Benders measures the growth cap from the year
+  before.** A Benders master reported a renewable share of demand of 0 for
+  its last year, which is the only year of a myopic master, so each year's
+  cap (`max_annual_increment`) started from nothing: with a cap of 10 points
+  a year and a 60 MW load it built 6 MW of solar the first year and 0.03 MW
+  in each of the next two, where the monolithic master builds 6 MW a year.
+  It reports what its subproblems reached.
+
+- **A Benders run stopped at its iteration limit says so.** It ended as
+  `OPTIMAL` with a gap above the tolerance (0.71 % after 8 iterations of a
+  three-year Cuba master) and the run went on as if solved. The result now
+  says whether it converged (`converged`, with the status `ITERATION_LIMIT`
+  when it did not), and the run takes the plan with a warning that gives its
+  cost, the bound and the gap, as a monolithic master stopped at a limit.
+
+- **A Benders run that solves the monolithic master says so, and solves it
+  as one.** With alternative plans (`mga.enabled`) the run solved the
+  monolithic master without a line in the log; it now warns, as with TSAM
+  periods, user investment constraints and `budget_scope: total`. In all
+  four cases the monolithic master kept the options of a Benders run, so a
+  HiGHS master was not solved by the interior point ESFEX chooses for it.
+
+- **The solver options reach Benders.** `solver.options` and
+  `master_problem.solver_options` did not reach the Benders master, nor its
+  subproblems under HiGHS. Both take them; HiGHS still solves the
+  subproblems on one thread and with its presolve unless the options set
+  `threads` or `presolve`.
+
+- **The result of a Benders run keeps the money spent against the budget.**
+  `budget_spent` and the investment made before the horizon were empty in a
+  Benders result; they are the Benders master's, as in a monolithic one.
+
+- **Every row of a Benders model has a name.** The rows of its operating
+  bound and of the copies of the master's capacities had none, and the rows
+  of the different days of a year subproblem shared their names; each day's
+  rows end in `_y{y}_d{d}`, as in the monolithic master.
+
 - **The capacity factor of what the master built is that of its node.** On a
   network with more buses than nodes, `capacity_factor/` and the fixed O&M
   in the operating cost divided the output of a node by the MW of the bus

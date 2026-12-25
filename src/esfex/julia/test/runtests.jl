@@ -1644,6 +1644,15 @@ import Clarabel
                                            verbose_benders = false)
             @test br.objective ≈ objective_value(m) rtol = 1e-6
             @test br.solution.re_penetration_by_year ≈ cap atol = 1e-4
+            # ... and the same renewable share of demand, the last year's
+            # too: a myopic run measures its next year's cap from it, and
+            # Benders reported 0 there
+            @test br.solution.re_demand_share_by_system["global"] ≈
+                  res.re_demand_share_by_system["global"] atol = 1e-4
+            one = g20(years = [2025])
+            @test run_benders_decomposition(one; max_iterations = 60, tolerance = 1e-7,
+                      verbose_benders = false).solution.re_demand_share_by_system["global"] ≈
+                  solve_g20(one)[3].re_demand_share_by_system["global"] atol = 1e-4
             # Stochastic: per scenario, each on its own renewable energy
             sc = [Scenario("lo", 0.5, ScenarioMultipliers(fuel_cost = 1.0)),
                   Scenario("hi", 0.5, ScenarioMultipliers(fuel_cost = 2.0))]
@@ -1738,6 +1747,12 @@ import Clarabel
                                             verbose_benders = false)
             @test all(bbr.solution.total_investment_by_year .<= 4.0e6 + 100.0)
             @test bbr.objective ≈ objective_value(bm) rtol = 1e-6
+            # The money counted against the budget is in the result, as in
+            # the monolithic master's (Benders returned none)
+            @test !isempty(bres.budget_spent) &&
+                  keys(bbr.solution.budget_spent) == keys(bres.budget_spent)
+            @test all(isapprox(bbr.solution.budget_spent[y], bres.budget_spent[y]; atol = 100.0)
+                      for y in keys(bres.budget_spent))
             bsm, bsv, _, _ = create_stochastic_master_problem(StochasticMasterInput(binp, sc, true))
             ESFEX.set_silent(bsm)
             optimize!(bsm)
@@ -8034,6 +8049,27 @@ import Clarabel
             @test sgrown(gas_y(2)) ≈ 1.1 * 1.05 * sflat(gas_y(2)) rtol = 1e-12
             @test sgrown(diesel_y(2)) ≈ 1.05 * sflat(diesel_y(2)) rtol = 1e-12
             @test ESFEX.fuel_price_factor(0.1, 2027, 2025) ≈ 1.21
+            # Benders pays the grown price too: its subproblems and its
+            # operating bound charged every year the base price. Gas at 2.5
+            # times its price in 2026 is dearer than diesel, which then
+            # runs at twice the price of the gas of 2025 (no reserve asked:
+            # its shortfall would hide the fuel in the cost)
+            steep = Dict("Gas" => 1.5)
+            fuel_only(; kw...) = mk(; reserve_static_default_ratio = 0.0, kw...)
+            objective_of(inp) = objective_value(master1(inp)[1])
+            for inp in (fuel_only(fuel_price_growth = steep),
+                        fuel_only(years = [2027], fuel_price_growth = steep,
+                                  fuel_price_base_year = 2025))
+                br = run_benders_decomposition(inp; max_iterations = 40, tolerance = 1e-7,
+                                               verbose_benders = false)
+                @test br.converged
+                @test br.objective ≈ objective_of(inp) rtol = 1e-6
+            end
+            @test objective_of(fuel_only(fuel_price_growth = steep)) >
+                  1.4 * objective_of(fuel_only())
+            @test objective_of(fuel_only(years = [2027], fuel_price_growth = steep,
+                                         fuel_price_base_year = 2025)) ≈
+                  2 * objective_of(fuel_only(years = [2027])) rtol = 1e-9
         end
 
         @testset "total_investment_by_year counts transmission builds" begin
@@ -10203,6 +10239,65 @@ import Clarabel
             # LB ≤ UB, up to the value of the battery floor's sliver
             @test all(br.lb_history .<= br.ub_history .* (1 + 1e-6))
 
+            # With critical days Benders models them too, each day by the
+            # days of the year it stands for, as the monolithic master: it
+            # modelled the representative days only, each for a fifth of
+            # the year, and planned another system
+            crit = ESFEX.with_fields(inp; critical_days = 2)
+            cdays, cweights, crep = ESFEX.benders_day_plan(crit)
+            @test crep == nd && all(length(d) == nd + 2 for d in values(cdays))
+            @test cweights == ESFEX.master_day_plan(crit)[2]
+            @test sum(cweights) ≈ 365 && cweights[(nd + 1):end] == [1.0, 1.0]
+            cmono, _ = master1(crit)
+            @test abs(objective_value(cmono) - objective_value(mono)) >
+                  3e-5 * objective_value(mono)
+            cbr = run_benders_decomposition(crit; max_iterations = 60, tolerance = 1e-7,
+                                            verbose_benders = false)
+            @test cbr.converged
+            @test cbr.objective ≈ objective_value(cmono) rtol = 1e-6
+            @test all(cbr.lb_history .<= cbr.ub_history .* (1 + 1e-6))
+
+            # The master's solver options reach the Benders master and the
+            # year subproblems (they were built without them). HiGHS: the
+            # subproblems on one thread and both with the presolve, unless
+            # the options say otherwise
+            raw(m, k) = ESFEX.JuMP.get_attribute(m, k)
+            ysub(i, v, t) = ESFEX.create_benders_year_subproblem(i, 1,
+                ESFEX.benders_rep_days(i)[1], ESFEX.FixedCapacities(Dict((1, 1) => 45.0),
+                    Dict{Tuple{Int,Int}, Float64}(), Dict{Tuple{Int,Int}, Float64}(),
+                    Dict{Tuple{Int,Int}, Float64}(), Dict{Tuple{Int,Int}, Float64}(),
+                    Dict{Tuple{Int,Int}, Float64}(), Dict{Int, Float64}(), [0.1]), v, t).model
+            dm, dvars, dtargets, _, _ = ESFEX.create_benders_master(inp)
+            @test raw(dm, "presolve") == "on"
+            dsub = ysub(inp, dvars, dtargets)
+            @test raw(dsub, "presolve") == "on" && raw(dsub, "threads") == 1
+            opts = ESFEX.with_fields(inp; threads = 2, solver_options = Dict{String, Any}(
+                "presolve" => "off", "threads" => 3, "primal_feasibility_tolerance" => 1e-8))
+            om, ovars, otargets, _, _ = ESFEX.create_benders_master(opts)
+            @test raw(om, "presolve") == "off" && raw(om, "threads") == 3
+            @test raw(om, "primal_feasibility_tolerance") == 1e-8
+            osub = ysub(opts, ovars, otargets)
+            @test raw(osub, "presolve") == "off" && raw(osub, "threads") == 3
+            @test raw(osub, "primal_feasibility_tolerance") == 1e-8
+
+            # A lossy line with the quadratic losses (the default: each
+            # solve a successive linearisation, in the monolithic master
+            # and in every year subproblem): the same plan cost
+            lossy = TransmissionLineData("l1", 1, 2, 40.0, 0.1, 0.05, 0.0, 30.0, 220.0, 1,
+                                         50.0, "AC", 0.0)
+            netl = NetworkConfig(2, 2, buses2, [1, 2], [0 40.0; 40.0 0], zeros(2, 2), 100.0,
+                0.4, 220.0, 0.6, 1, [0.0, 0.0], [0.0, 0.0], [lossy], TransformerData[],
+                ACDCConverterData[], FrequencyConverterData[], 0.1)
+            linp = ESFEX.with_fields(inp; network = netl)
+            @test linp.loss_model == "quadratic"
+            lmono, _ = master1(linp)
+            # The losses cost: not the plan of the lossless line
+            @test objective_value(lmono) > objective_value(mono) * (1 + 5e-5)
+            lbr = run_benders_decomposition(linp; max_iterations = 80, tolerance = 1e-7,
+                                            verbose_benders = false)
+            @test lbr.converged
+            @test lbr.objective ≈ objective_value(lmono) rtol = 1e-6
+
             # The battery floor: every bus where a battery can be built sees
             # a sliver of one, and nothing else changes
             fc = ESFEX.FixedCapacities(Dict((1, 1) => 45.0), Dict{Tuple{Int,Int}, Float64}(),
@@ -10264,7 +10359,7 @@ import Clarabel
             @test occursin("breaks the annual curtailment limit: curtails",
                            ESFEX.benders_curtailment_report(priced, 0.05))
             @test ESFEX.benders_cost_terms(priced.model)["curtailment above the limit"] ≈
-                  pen * least * ESFEX.rep_day_scaling(inp, 1) rtol = 1e-6
+                  pen * least * ESFEX.benders_day_scale(inp, 365.0) rtol = 1e-6
             @test ESFEX.benders_least_violation!(priced)
             @test objective_value(priced.model) ≈ least rtol = 1e-6
             # Within the limit, priced and hard subproblems are the same
@@ -10471,7 +10566,7 @@ import Clarabel
             y1 = ysp()
             @test ESFEX.solve_benders_subproblem!(y1; penalty = pen) === :optimal
             x = only(ESFEX.benders_curt_slacks(y1))
-            @test 0 < value(x) * ESFEX.rep_day_scaling(tight, 2) < 0.1
+            @test 0 < value(x) * ESFEX.benders_day_scale(tight, 365.0 / 2) < 0.1
             @test !ESFEX.benders_curt_violated(y1)
             # Hard: its least violation is within, and the year solves
             @test ESFEX.solve_benders_subproblem!(ysp()) === :optimal
@@ -10684,7 +10779,8 @@ import Clarabel
                 loss_of_load_penalty = 10.0, verbose = false)
             nd = length(master_rep_day_offsets(inp))
             @test nd == 2
-            @test ESFEX.rep_day_scaling(inp, nd) ≈ 365.0 / 2
+            @test ESFEX.master_day_plan(inp)[2] ≈ [365.0 / 2, 365.0 / 2]
+            @test ESFEX.benders_day_weights(inp, nd) ≈ [365.0 / 2, 365.0 / 2]
             @test ESFEX.master_fuel_day_scale(inp, nd) ≈ 365.0 / 2
             ref, _ = master1(ESFEX.with_fields(inp; representative_days_per_year = 2))
             full = objective_value(ref)
@@ -10706,6 +10802,7 @@ import Clarabel
                 br = run_benders_decomposition(inp; max_iterations = 40, tolerance = 1e-7,
                                                verbose_benders = false)
                 @test br.gap < 1e-6
+                @test br.converged && br.solution.status == ESFEX.MOI.OPTIMAL
                 @test br.objective ≈ objective_value(model) rtol = 1e-6
                 return extract_master_solution(model, mvars, inp), br.solution
             end
@@ -10982,6 +11079,9 @@ import Clarabel
                 br = run_benders_decomposition(inp; max_iterations = iters, tolerance = 1e-9,
                                                verbose_benders = false)
                 @test br.iterations == iters && br.gap > 1e-9
+                # ... and says that it stopped there: it said OPTIMAL, the
+                # status of the master's last solve
+                @test !br.converged && br.solution.status == ESFEX.MOI.ITERATION_LIMIT
                 model, mvars, _ = create_master_problem(inp; use_representative_days = true)
                 fix(mvars.tech_investment[1][1][1], br.solution.tech_investment[1][1][1];
                     force = true)

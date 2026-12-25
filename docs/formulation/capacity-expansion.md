@@ -702,7 +702,7 @@ with \(\bar{D}_t\) the horizon-mean system demand, \(\bar{a}_{p,t}\) the horizon
 
 where \(X_r, X_c\) hold each feature's day mean over its annual mean (system demand, each renewable profile) on the representative and critical days. The year the modelled days stand for then keeps the demand and renewable energy of the representative days alone: adding the critical days adds the shortage case without making the year darker. A weight stays at least a fifth of its prior, and the correction is dropped if it does not lower the mismatch. The runner logs the critical days' dates and the weighted mean of each profile on all modelled days over its annual mean.
 
-On a critical day the master runs the same operation as on any other modelled day (storage cyclic over the day, reserves, curtailment, RE accounting, all scaled by \(\Delta t \, \omega_d\)). Benders models the representative days only.
+On a critical day the master runs the same operation as on any other modelled day (storage cyclic over the day, reserves, curtailment, RE accounting, all scaled by \(\Delta t \, \omega_d\)). Benders models the same days with the same weights, in each year's subproblem.
 
 ### 8.2 Operational Variables
 
@@ -1162,9 +1162,9 @@ where \(r_\omega = r \cdot m^{discount}_\omega\) is the scenario-adjusted discou
 
 **Julia file**: `benders.jl` (entry point `run_benders_decomposition`). Selected with `master_problem.solver_method: benders`; the default is `monolithic`.
 
-Instead of one LP with all representative days embedded, Benders solves an investment-only master and one dispatch subproblem per year, holding all of that year's representative days, linked by optimality and feasibility cuts. It reaches the monolithic optimum: the master has exactly the investment constraints and costs of the monolithic master, and the subproblems exactly its representative-day operation and annual constraints.
+Instead of one LP with all the modelled days embedded, Benders solves an investment-only master and one dispatch subproblem per year, holding all of that year's days (representative and critical), linked by optimality and feasibility cuts. It reaches the monolithic optimum: the master has exactly the investment constraints and costs of the monolithic master, and the subproblems exactly its operation on those days and its annual constraints.
 
-**Master** (`create_benders_master`): the variables and constraints of §3 and §7 (TECH, BUD, RET, CAP) without representative days, plus one recourse variable \(\theta_{y} \geq 0\) per year (`theta_y{y}`, in the cost units of the input, M\$ from the bridge) that estimates that year's operating cost:
+**Master** (`create_benders_master`): the variables and constraints of §3 and §7 (TECH, BUD, RET, CAP) without representative days, plus one recourse variable \(\theta_{y} \geq 0\) per year (`theta_y{y}`, in \$) that estimates that year's operating cost:
 
 \[
 \min \; C^{inv} + \sum_{y} \frac{C^{asset}_y + \theta_{y}}{(1+r)^{y-1}} + C^{slack} \tag{BEN-1}
@@ -1172,7 +1172,7 @@ Instead of one LP with all representative days embedded, Benders solves an inves
 
 with \(\theta_y\) bounded below by a relaxation of the year's operation (operating bound, below). \(C^{inv}\) (the annuities of OBJ-2), \(C^{asset}_y\) (`build_annual_asset_cost`: life extension, decommissioning, the fixed cost of the converter capacity built and of the batteries in service, and the electrolyzers' fixed cost) and \(C^{slack}\) (OBJ-7) are the monolithic master's. Apart from that bound, the master has no constraint of its own linking investment to the renewable energy, the CO2 budget or storage: those are in the subproblems, and the cuts carry the value of every capacity. With a growth cap it also holds each year's renewable generation over demand \(\rho_{\sigma,y}\) (below).
 
-**Subproblems** (`create_benders_year_subproblem`): one LP per year with each of its representative days (`create_benders_subproblem`): the representative-day dispatch of §8.3 with the capacities fixed at the master's values, including the converters, the link flow cost, the LP start-ups, the candidates' curtailment cost, the full loss-of-load penalty (VOLL and the sectoral premiums) and the fuel block. Each system's curtailment over the year is at most \(\bar{\kappa}\) times its renewable output over the year (CURT-1, `max_curt_s{σ}_y{y}`, a hard limit over the year's days) plus the curtailment the growth cap forces on existing renewables (RE-3c, the same \(\theta_{\sigma,y}\) as the monolithic master), as in the monolithic model. The year's annual constraints, which couple its days, are in the same LP, on the days' emissions, renewable generation \(E^{RE}_{\sigma,y}\), total generation \(G_{\sigma,y}\) and demand \(D_{\sigma,y}\), each scaled to the year as in the monolithic master:
+**Subproblems** (`create_benders_year_subproblem`): one LP per year with each of its days, representative and critical (`create_benders_subproblem`): the day's dispatch of §8.3, at the year's fuel prices and scaled by the days of the year the day stands for, with the capacities fixed at the master's values, including the converters, the link flow cost, the LP start-ups, the candidates' curtailment cost, the full loss-of-load penalty (VOLL and the sectoral premiums) and the fuel block. Each system's curtailment over the year is at most \(\bar{\kappa}\) times its renewable output over the year (CURT-1, `max_curt_s{σ}_y{y}`, a hard limit over the year's days) plus the curtailment the growth cap forces on existing renewables (RE-3c, the same \(\theta_{\sigma,y}\) as the monolithic master), as in the monolithic model. The year's annual constraints, which couple its days, are in the same LP, on the days' emissions, renewable generation \(E^{RE}_{\sigma,y}\), total generation \(G_{\sigma,y}\) and demand \(D_{\sigma,y}\), each scaled to the year as in the monolithic master:
 
 - the CO2 budget of each system, CO2-1 (`co2_budget_y{y}_{group}`, violation `co2_budget_violation_y{y}_{group}` at the system's penalty);
 - the RE target and floor, RE-2 (`re_target_s{σ}_y{y}`, shortfall `slack_re_s{σ}_y{y}` at \(c^{fre}\));
@@ -1202,11 +1202,11 @@ The subproblems are solved with their curtailment limits priced: the slacks `cur
 
 Before the first master solve, warm-start cuts are added from two high-investment points (large candidate capacity, and moderate renewable and battery capacity), with the RE shares at their targets. Generators and batteries in service enter them at the capacity the subproblems give them (degraded rated power).
 
-The subproblems use the configured solver (`solver.name`, its threads and options); HiGHS solves them single-threaded, which avoids its intermittent failures of multi-threaded runs on these LPs.
+The master and the subproblems use the configured solver (`solver.name`) with the options of the master solves (`solver.options` and, over them, `master_problem.solver_options`); HiGHS solves the subproblems single-threaded, which avoids its intermittent failures of multi-threaded runs on these LPs, and with its presolve, unless those options set `threads` or `presolve`. The interior point without crossover that ESFEX chooses for a HiGHS monolithic master is not applied to them: they keep HiGHS's own choice of method.
 
 The lower bound is the master objective; an iteration whose subproblems all solve within the curtailment limit gives an upper bound, the first-stage cost plus the discounted subproblem costs, in the same units. Each iteration logs how many years met their curtailment limits, each year that did not and by how much (its curtailment against the limit, in GWh/year), and the operating cost by term (generators, load shed, RE target shortfall, RE share below the master's, curtailment above the limit, …); `total_ops` counts a year that broke its limit at its priced cost. At DEBUG it also logs each year's \(\theta\), cost and terms, and what the master builds each year (MW per technology, the capital spent against the budget and its slack, the RE shares). The loop stops when the relative gap is below `benders_tolerance` (default 10⁻⁴) or after `benders_max_iterations` (default 50). Either way, the plan returned is that of the iteration with the best upper bound, with that iteration's operating costs, so the reported objective is what the plan costs. With a growth cap, a run stopped before converging may report a cost that includes \(u\) (a share the master asked for above the actual one). With `ESFEX_BENDERS_DEBUG_LP=1`, a master or subproblem that fails to solve is written as an LP file to the run's `logs` folder.
 
-Benders does not support stochastic scenarios (they are ignored with a warning). It always uses the representative days of §8.1, the same days of the year for every year, as the monolithic master, but not the critical days of §8.1b (the log says so); its master holds the storage firm credit of CAP-5. With `use_tsam` or user investment constraints (`custom_constraints` with `target: investment`), which the Benders master does not model, the runner solves the monolithic master instead and logs a warning saying why.
+Benders does not support stochastic scenarios (they are ignored with a warning). It always uses the days of the monolithic master, the same days of the year for every year: the representative days of §8.1 and the critical days of §8.1b, each with the days of the year it stands for; its master holds the storage firm credit of CAP-5. Every year's subproblem pays that year's fuel prices (`fuel_price_growth`). With `use_tsam`, user investment constraints (`custom_constraints` with `target: investment`), `budget_scope: total` or alternative plans (`mga.enabled`), which the Benders master does not model, the runner solves the monolithic master instead, with the monolithic master's solver method, and logs a warning saying why.
 
 ---
 
@@ -1272,7 +1272,7 @@ create_master_problem(input)
   |     |-- re_cap_exemption()                    # RE-3c
   |     |-- create_day_ps_vars!()                 # Sec. 8.2
   |     |-- add_day_operational_constraints!()    # Sec. 8.3
-  |     |-- calculate_day_operational_cost()      # OBJ-5, SCALE-1
+  |     |-- calculate_day_operational_cost_tsam() # OBJ-5, SCALE-1
   |     +-- add_re_target_constraints!()          # RE-2, RE-3 (once per year)
   |           +-- add_re_growth_cap!()            # RE-3b
   |-- define_re_share!()                          # RE-2b

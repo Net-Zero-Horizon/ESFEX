@@ -654,24 +654,26 @@ end
 
 """
     benders_fuel_day!(sp, ps_vars, input, year_idx, start_hour, hours,
-                      tech_output, fixed) -> (cost, fix_constraints)
+                      tech_output, fixed; suffix="") -> (cost, fix_constraints)
 
 The fuel block of a Benders subproblem day. Each buildable capacity is a
 copy variable fixed to the master's value (`fixed`, from
-`master_fuel_extra_values`); the dual of its fixing constraint is the
+`master_fuel_extra_values`); the dual of its fixing constraint
+(`fuel_cap_fix_…`, ending in the day's `suffix` like the copy) is the
 day's marginal cost of that capacity, which the optimality cut uses
 (`extract_copy_duals`, benders.jl).
 """
 function benders_fuel_day!(sp::Model, ps_vars::PowerSystemVariables,
                            input::MasterProblemInput, year_idx::Int,
                            start_hour::Int, hours::Int, tech_output,
-                           fixed::AbstractDict)
+                           fixed::AbstractDict; suffix::String = "")
     fix = Dict{MasterFuelKey, Any}()
     has_master_fuel(input) || return AffExpr(0.0), fix
     copies = Dict{MasterFuelKey, VariableRef}()
     for k in master_fuel_keys(input)
-        c = @variable(sp, base_name = "fuel_cap_$(k[1])_$(k[2])_$(k[3])")
-        fix[k] = @constraint(sp, c == get(fixed, k, 0.0))
+        tag = "$(k[1])_$(k[2])_$(k[3])$(suffix)"
+        c = @variable(sp, base_name = "fuel_cap_$(tag)")
+        fix[k] = @constraint(sp, c == get(fixed, k, 0.0), base_name = "fuel_cap_fix_$(tag)")
         copies[k] = c
     end
     cost = add_master_fuel_day!(sp, ps_vars, input, year_idx, start_hour, hours,

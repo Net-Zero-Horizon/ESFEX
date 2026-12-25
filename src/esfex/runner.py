@@ -6341,6 +6341,9 @@ class Orchestrator:
             if use_mga:
                 from esfex.bridge.adapters import MGAAdapter
 
+                # Before the NPV retirement too: one method for the whole run
+                master.solve_monolithic_instead(
+                    ["alternative plans (mga.enabled: MGA and SPORES)"])
                 if master.npv_retirement:
                     # The NPV retirement first; the alternatives keep the
                     # units it retires
