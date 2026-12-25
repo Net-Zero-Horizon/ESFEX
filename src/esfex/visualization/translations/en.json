@@ -1476,6 +1476,7 @@
     "log_converged": "Converged after {n} iteration(s)",
     "log_max_iterations": "Reached max iterations ({n})",
     "log_reduction": "Equivalent-network reduction (PyPSA-style): {buses} buses → {reduced} buses (one per node and voltage level, {nodes} nodes) with {branches} equivalent branch(es) and {transformers} transformer(s).",
+    "log_level_transformers": "{n} transformer(s) added between two voltage levels of a node that the data joins only through other nodes (rating: that of the lines at its buses; distance between the levels in the data): {names}.",
     "log_reduction_failed": "Equivalent-network reduction failed: {error}",
     "log_rebuilt_wires": "Rebuilt {n} visual wire-line(s)",
     "log_final_ok": "Final validation: OK",

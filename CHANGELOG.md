@@ -254,6 +254,27 @@ Per-release notes are also published on the
 
 ### Fixed
 
+- **A reduced node with two frequencies keeps one set of voltage levels for
+  each.** Simplification level 2 made one set of buses for every piece of
+  network inside such a node, so buses of one voltage and one network were
+  left apart when their lines met in another node, and the node's
+  transformers reached one piece only. In Japan (150 nodes) one node had
+  eleven buses, six of them at 154 kV and 60 Hz; the country goes from 451
+  reduced buses to 425. In 18 days of dispatch of the Japan case the
+  unserved energy falls from 483 to 406 GWh.
+
+- **Two voltage levels of a reduced node are always joined inside it.**
+  Where the data has no transformer in the node and its levels meet only
+  through other nodes, the demand of the lower level depended on the lines
+  of those nodes. The level now takes a transformer from the next one above,
+  rated as PyPSA-Eur rates those of a station (the larger sum of line
+  capacity of its two buses), and the build report names it with the
+  distance between the two levels. Levels of two AC networks (two
+  frequencies, the sides of a converter) take none. Japan gets 36 and South
+  Korea 12; in the same 18 days the unserved energy goes from 406 to 376 GWh
+  in Japan, with no gain in February, and from 45 to 23 GWh in South Korea.
+  A network reduced earlier keeps its buses until it is built again.
+
 - **Benders solves a network without losses with HiGHS 1.16.** The solve of
   a day could end "Dual simplex ratio test failed due to excessive dual
   values" in every iteration, and the run found no plan. The second attempt

@@ -5332,7 +5332,8 @@ def _ac_networks_a_dc_link_joins(state: GuiSystemState, dc_ids: set
                         for i, a in enumerate(group) for b in group[i + 1:]}
 
 
-def reduce_to_node_mesh(state: GuiSystemState) -> int:
+def reduce_to_node_mesh(state: GuiSystemState,
+                        added: Optional[list[str]] = None) -> int:
     """Collapse the bus-level network to a node-level equivalent mesh.
 
     This is the canonical PyPSA / Ward-style spatial reduction used for the
@@ -5348,17 +5349,27 @@ def reduce_to_node_mesh(state: GuiSystemState) -> int:
     transformers (combined in parallel per level pair, HV to LV). A bus at a
     level without lines (a generator terminal, an unknown voltage) joins the
     nearest kept level, and a level the data does not connect to the rest
-    joins the node's highest one: no transformer is invented. The reduced
-    buses are wired by ONE equivalent branch per bus pair, combining every
-    original line (and same-level transformer) between them in parallel:
-    thermal capacity summed, ``1/x_eq = Σ 1/x_i``, the loss-equivalent
-    ``r_eq = x_eq² Σ r_i/x_i²`` and ``b_eq = Σ b_i``, over the same branches
-    (a line without R or X gets them from its length and voltage, see
-    :func:`_line_impedance_pu`). The branch carries the voltage and the
-    total circuits of its lines. Because
-    the inter-node adjacency is inherited from the real lines' node-pairs, the
-    result is a genuine mesh (not a hub-and-spoke star) and preserves the
-    network's transfer capability by construction.
+    joins the node's main level of the nearest voltage.
+
+    Two levels of a node that the data joins only through other nodes get a
+    transformer. The reduction stands for a node by one place, as PyPSA's
+    clustering does (there a node is one bus, at one voltage): without it,
+    the demand of the lower level depended on the lines of other nodes while
+    the node's own higher level had power to spare. Its rating is the one
+    PyPSA-Eur gives the transformers of a station, the larger of what the
+    lines at its two buses carry. *added*, a list, receives the name, rating
+    and distance of each.
+
+    The reduced buses are wired by ONE equivalent branch per bus pair,
+    combining every original line (and same-level transformer) between them
+    in parallel: thermal capacity summed, ``1/x_eq = Σ 1/x_i``, the
+    loss-equivalent ``r_eq = x_eq² Σ r_i/x_i²`` and ``b_eq = Σ b_i``, over
+    the same branches (a line without R or X gets them from its length and
+    voltage, see :func:`_line_impedance_pu`). The branch carries the voltage
+    and the total circuits of its lines. Because the inter-node adjacency is
+    inherited from the real lines' node-pairs, the result is a genuine mesh
+    (not a hub-and-spoke star) and preserves the network's transfer
+    capability by construction.
 
     Direct current stays apart from the AC side: a DC bus stays a bus, which
     no transformer and no AC line reaches, and the converters keep joining
@@ -5429,8 +5440,8 @@ def reduce_to_node_mesh(state: GuiSystemState) -> int:
     #
     # A node is a geographic aggregation and may hold several buses (buses >=
     # nodes); only the *electrical* connection is bus-to-bus. So a node that
-    # contains a converter is split into the AC-connected groups the converter
-    # separates, and the converter survives to link the resulting buses.
+    # contains a converter is split into the networks the converter separates,
+    # and the converter survives to link the resulting buses.
     def _all_converters():
         yield from (getattr(state, "acdc_converters", None) or [])
         yield from (getattr(state, "freq_converters", None) or [])
@@ -5512,6 +5523,30 @@ def reduce_to_node_mesh(state: GuiSystemState) -> int:
                 groups[network_of[near.bus_id]].append(b)
         return sorted(groups.values(), key=len, reverse=True)
 
+    def _sides(nb):
+        """The buses of a node that a converter or two frequencies split: one
+        group per frequency and AC network, whatever their connection inside
+        the node (the pieces of a network that only meet outside it are one
+        group, as in any other node). A bus of unknown frequency goes with
+        the nearest of a known one. Where both ends of a converter would
+        still share a group, its AC-connected pieces stay apart."""
+        known = [b for b in nb if _hz(b) > 0]
+        by_hz: dict[float, list] = defaultdict(list)
+        for b in nb:
+            near = b if _hz(b) > 0 or not known else min(
+                known, key=lambda a: (a.latitude - b.latitude) ** 2
+                + (a.longitude - b.longitude) ** 2)
+            by_hz[_hz(near)].append(b)
+        out = []
+        for same_hz in by_hz.values():
+            for group in _by_network(same_hz):
+                ids = {b.bus_id for b in group}
+                inside = any(getattr(c, "from_bus", None) in ids
+                             and getattr(c, "to_bus", None) in ids
+                             for c in _all_converters())
+                out += _islands(group) if inside else [group]
+        return sorted(out, key=len, reverse=True)
+
     # Voltage levels a reduced bus keeps: those that carry lines, i.e. lines
     # whose two buses are at that voltage.
     line_kv: set = set()
@@ -5568,7 +5603,7 @@ def reduce_to_node_mesh(state: GuiSystemState) -> int:
         nb = buses_of_node.get(i, [])
         if not nb:
             continue
-        islands = _islands(nb) if i in split_nodes else _by_network(nb)
+        islands = _sides(nb) if i in split_nodes else _by_network(nb)
         for island in islands:
             freqs = [getattr(b, "frequency_hz", 50.0) or 50.0 for b in island]
             island_levels.append((i, max(set(freqs), key=freqs.count),
@@ -5577,7 +5612,7 @@ def reduce_to_node_mesh(state: GuiSystemState) -> int:
     # A level the data does not connect to the node's main levels, inside the
     # node or through the rest of the network (OSM often lacks the
     # transformer), joins one of them: kept apart it would be an island of
-    # its own. The data's branches decide; no transformer is invented.
+    # its own. The data's branches decide.
     lvl_of: dict[str, tuple[int, int]] = {}
     for a, (_, _, levels) in enumerate(island_levels):
         for k, (_, members) in enumerate(levels):
@@ -5605,6 +5640,7 @@ def reduce_to_node_mesh(state: GuiSystemState) -> int:
     grp_v: list[float] = []
     # Frequency of the island (the levels of one island share it).
     grp_freq: list[float] = []
+    grp_island: list[int] = []         # reduced-bus index -> its island
     # Buses reached by each connected set of levels, network-wide.
     reach: dict = defaultdict(int)
     for key in lvl_of.values():
@@ -5628,6 +5664,7 @@ def reduce_to_node_mesh(state: GuiSystemState) -> int:
             group_node.append(i)
             grp_v.append(v)
             grp_freq.append(freq)
+            grp_island.append(a)
             for b in members:
                 group_of[b.bus_id] = g
     # Direct current: each DC bus stays a bus of its own (the chains they
@@ -5640,6 +5677,7 @@ def reduce_to_node_mesh(state: GuiSystemState) -> int:
             group_node.append(i)
             grp_v.append(float(b.voltage_kv or 0.0))
             grp_freq.append(getattr(b, "frequency_hz", 50.0) or 50.0)
+            grp_island.append(-1)
             grp_dc.append(True)
     NG = len(group_members)
 
@@ -5952,6 +5990,62 @@ def reduce_to_node_mesh(state: GuiSystemState) -> int:
             impedance_pu=zeq, losses_fraction=(req / zeq) if zeq > 0 else 0.0,
             latitude=bh.latitude, longitude=bh.longitude))
 
+    # Levels of a node that no transformer joins inside it, though both are on
+    # one AC network: each takes one from the next level above. Its rating is
+    # PyPSA-Eur's for a station (build_osm_network.py: s_nom is the larger of
+    # the summed line capacities of the two buses).
+    from esfex.visualization.workflows.grid_mapping_quality import (
+        estimate_transformer_impedance_pu,
+        estimate_transformer_losses_fraction,
+    )
+    net = {g: g for g in range(NG)}
+    inside = {g: g for g in range(NG)}
+
+    def _top(up, x):
+        while up[x] != x:
+            up[x] = up[up[x]]
+            x = up[x]
+        return x
+    for gi, gj in [*crossing, *tr_crossing]:
+        net[_top(net, gi)] = _top(net, gj)
+    for gi, gj in tr_crossing:
+        if grp_island[gi] == grp_island[gj]:
+            inside[_top(inside, gi)] = _top(inside, gj)
+    line_mw: dict[str, float] = defaultdict(float)
+    for ln in new_lines:
+        for bid in (ln.from_bus, ln.to_bus):
+            line_mw[bid] += ln.capacity_mw
+    levels_of: dict[int, list[int]] = defaultdict(list)
+    for g in range(NG):
+        if not grp_dc[g]:
+            levels_of[grp_island[g]].append(g)
+    for gs in levels_of.values():
+        gs.sort(key=lambda g: -grp_v[g])
+        for k in range(1, len(gs)):
+            hi, lo = gs[k - 1], gs[k]
+            mva = max(line_mw[grp_bus_id[hi]], line_mw[grp_bus_id[lo]])
+            if (mva <= 0 or _top(net, hi) != _top(net, lo) or _top(inside, lo) in {
+                    _top(inside, g) for g in gs[:k]}):
+                continue
+            inside[_top(inside, lo)] = _top(inside, hi)
+            node = nodes[group_node[hi]]
+            bh = new_buses[grp_bus_id[hi]]
+            ratio = f"{grp_v[hi]:g}/{grp_v[lo]:g} kV"
+            new_trs.append(GuiTransformer(
+                name=f"Auto TR {ratio}",
+                from_bus=grp_bus_id[hi], to_bus=grp_bus_id[lo],
+                from_node=group_node[hi], to_node=group_node[lo],
+                from_voltage_kv=grp_v[hi], to_voltage_kv=grp_v[lo],
+                rated_power_mva=mva,
+                impedance_pu=estimate_transformer_impedance_pu(
+                    mva, grp_v[hi] / grp_v[lo], base_mva),
+                losses_fraction=estimate_transformer_losses_fraction(mva),
+                latitude=bh.latitude, longitude=bh.longitude))
+            if added is not None:
+                km = min(_haversine_km(a.latitude, a.longitude, b.latitude, b.longitude)
+                         for a in group_members[hi] for b in group_members[lo])
+                added.append(f"{node.name or bh.bus_id} {ratio} ({mva:.0f} MVA, {km:.1f} km)")
+
     # Swap in the reduced network.
     state.buses = new_buses
     state.transmission_lines = new_lines
@@ -6117,12 +6211,16 @@ def apply_simplification_level(
     if _reduce:
         try:
             nb_before = len(state.buses)
-            n_reduced = reduce_to_node_mesh(state)
+            level_trs: list[str] = []
+            n_reduced = reduce_to_node_mesh(state, level_trs)
             repair_network(state)
             all_log.append(tr("validation.log_reduction", buses=nb_before,
                               reduced=n_reduced, nodes=len(state.nodes),
                               branches=len(state.transmission_lines),
                               transformers=len(state.transformers)))
+            if level_trs:
+                all_log.append(tr("validation.log_level_transformers",
+                                  n=len(level_trs), names="; ".join(level_trs)))
         except Exception as exc:
             all_log.append(tr("validation.log_reduction_failed", error=exc))
 

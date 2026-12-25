@@ -1476,6 +1476,7 @@
     "log_converged": "Convergence après {n} itération(s)",
     "log_max_iterations": "Nombre maximal d'itérations atteint ({n})",
     "log_reduction": "Réduction en réseau équivalent (style PyPSA) : {buses} jeux de barres → {reduced} jeux de barres (un par nœud et niveau de tension, {nodes} nœuds) avec {branches} branche(s) équivalente(s) et {transformers} transformateur(s).",
+    "log_level_transformers": "{n} transformateur(s) ajouté(s) entre deux niveaux de tension d'un nœud que les données ne relient que par d'autres nœuds (puissance : celle des lignes de ses jeux de barres ; distance entre les niveaux dans les données) : {names}.",
     "log_reduction_failed": "La réduction en réseau équivalent a échoué : {error}",
     "log_rebuilt_wires": "{n} ligne(s) de liaison visuelle(s) reconstruite(s)",
     "log_final_ok": "Validation finale : OK",
