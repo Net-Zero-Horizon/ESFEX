@@ -105,12 +105,14 @@ def mock_h5(tmp_path):
         t0 = tech_grp.create_group("technology_0")
         t0.attrs["name"] = "Investment Solar"
         t0.attrs["invest_cost"] = 1200.0  # $/MW
+        t0.attrs["lifetime"] = 25
 
         bt_grp = f.create_group("system_configuration/battery_technologies")
         bt_grp.attrs["num_battery_technologies"] = 1
         bt0 = bt_grp.create_group("battery_technology_0")
         bt0.attrs["name"] = "Investment Battery"
         bt0.attrs["invest_cost_power"] = 800.0
+        bt0.attrs["lifetime"] = 15
 
         # -- summary_results --
         summary = f.create_group("summary_results")

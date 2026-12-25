@@ -31,16 +31,15 @@ The runner writes one HDF5 file per run, named `<config_stem>_<ddmmyyyy>_<HHMM>.
 │       ├── battery_soc/           # State of charge
 │       ├── battery_spillage/      # Energy spillage
 │       ├── battery_capacity_factor/
-│       ├── battery_lcoe/
-│       ├── battery_vallcoe/
+│       ├── battery_lcoe/          # LCOE of the year per node
 │       ├── reservoir_level/       # Reservoir water level
 │       ├── reservoir_spillage/    # Reservoir overflow
 │       ├── reservoir_pump/        # Pump-back power
 │       ├── electrolyzer_power/    # Electrolyzer power (if any electrolyzer)
 │       ├── electrolyzer_h2/       # Hydrogen produced (if any electrolyzer)
 │       ├── capacity_factor/       # Generator CF
-│       ├── lcoe/                  # Generator LCOE
-│       ├── vallcoe/               # Generator VALLCOE
+│       ├── operating_cost/        # Generator hourly operating cost
+│       ├── lcoe/                  # Generator LCOE of the year per node
 │       ├── technology_selling_prices/ # Revenue analysis per generator
 │       ├── primary_energy/        # Fuel supply chain results (if enabled)
 │       ├── master_fuel_capacity/  # Fuel storage, routes and electrolyzers the master built (if any)
@@ -102,7 +101,7 @@ The `subsystem_*` attributes are written for single-system runs too. Readers use
 
 ## system_configuration/
 
-Static system configuration stored once at file creation, from the merged operational system. It describes the units that exist in the configuration; investment candidates are listed under `technologies/` and `battery_technologies/`, not under `generators/`.
+Static system configuration stored once at file creation, from the merged operational system. It describes the units that exist in the configuration; investment candidates are listed under `technologies/` and `battery_technologies/`, not under `generators/`. Attribute `discount_rate`: the run's, which the annuities of the [LCOE](#lcoe) use.
 
 ### system_configuration/generators/generator_{g}/
 
@@ -126,11 +125,11 @@ Same encoding, from `BatteryConfig.model_dump()`. Group attribute `num_batteries
 
 ### system_configuration/technologies/technology_{i}/
 
-Attributes `key`, `name`, `type`, `fuel`, `invest_cost`, `lead_time` (years of construction), the operating costs `fuel_cost`, `fixed_cost`, `maintenance_cost` and `start_up_cost` (string-encoded per-node lists) and `color` (if set). Group attribute `num_technologies`. The operating costs are those of the units the master builds from the technology, which have no group under `generators/`; files written before they were recorded lack them.
+Attributes `key`, `name`, `type`, `fuel`, `invest_cost`, `lead_time` (years of construction), `lifetime` (years; the period its investment is annuitised over), the operating costs `fuel_cost`, `fixed_cost`, `maintenance_cost` and `start_up_cost` (string-encoded per-node lists) and `color` (if set). Group attribute `num_technologies`. The operating costs are those of the units the master builds from the technology, which have no group under `generators/`; files written before they were recorded lack them.
 
 ### system_configuration/battery_technologies/battery_technology_{i}/
 
-Attributes `key`, `name`, `invest_cost_power`, `invest_cost_energy`, `lead_time`, `maintenance_cost`, `fixed_cost` (string-encoded per-node lists) and `color` (if set). Group attribute `num_battery_technologies`.
+Attributes `key`, `name`, `invest_cost_power`, `invest_cost_energy`, `lead_time`, `lifetime`, `maintenance_cost`, `fixed_cost` (string-encoded per-node lists) and `color` (if set). Group attribute `num_battery_technologies`.
 
 ### system_configuration/fuel_price_growth/
 
@@ -385,19 +384,10 @@ Each `generation/{name}` dataset carries the attributes `fuel` (declared fuel, `
 
 | Property | Value |
 |----------|-------|
-| Shape | (num_nodes, hours) |
+| Shape | (num_nodes,) |
 | Type | float64 |
-| Units | $/MWh |
-| Description | Levelized cost of storage (hourly) |
-
-#### battery_vallcoe/{battery_name}
-
-| Property | Value |
-|----------|-------|
-| Shape | (num_nodes, hours) |
-| Type | float64 |
-| Units | $/MWh |
-| Description | Value-adjusted LCOS (hourly) |
+| Units | $/MWh discharged |
+| Description | Levelised cost of the year, with the energy it buys to charge and the annuities of what the master built (see [LCOE](#lcoe)); NaN where it delivers nothing |
 
 ### Reservoir Data
 
@@ -477,23 +467,23 @@ The dispatch builds nothing: in a `development` run the master's builds reach ea
 | Units | Fraction (0-1) |
 | Description | Hourly output / rated power |
 
+#### operating_cost/{generator_name}
+
+| Property | Value |
+|----------|-------|
+| Shape | (num_nodes, hours) |
+| Type | float64 |
+| Units | $/MWh |
+| Description | Hourly operating cost per MWh, without investment (see [Operating cost](#operating-cost)). Files written before 0.5 hold it as `lcoe/` |
+
 #### lcoe/{generator_name}
 
 | Property | Value |
 |----------|-------|
-| Shape | (num_nodes, hours) |
+| Shape | (num_nodes,) |
 | Type | float64 |
 | Units | $/MWh |
-| Description | Hourly operating cost per MWh (see [Derived Metrics Formulas](#derived-metrics-formulas)) |
-
-#### vallcoe/{generator_name}
-
-| Property | Value |
-|----------|-------|
-| Shape | (num_nodes, hours) |
-| Type | float64 |
-| Units | $/MWh |
-| Description | Value-adjusted LCOE (hourly) |
+| Description | Levelised cost of the year, investment included (see [LCOE](#lcoe)); NaN where it delivers nothing |
 
 ### System-Level Time Series
 
@@ -687,8 +677,8 @@ Virtual unit names start with `"Investment "`, followed by the technology's data
 | Electrolyzer power | `electrolyzer_power/{name}` | (N, H) | float64 | MW |
 | Electrolyzer H2 | `electrolyzer_h2/{name}` | (N, H) | float64 | kg/h |
 | Capacity factor | `capacity_factor/{name}` | (N, H) | float64 | 0-1 |
-| LCOE | `lcoe/{name}` | (N, H) | float64 | $/MWh |
-| VALLCOE | `vallcoe/{name}` | (N, H) | float64 | $/MWh |
+| Operating cost | `operating_cost/{name}` | (N, H) | float64 | $/MWh |
+| LCOE | `lcoe/{name}`, `battery_lcoe/{name}` | (N,) | float64 | $/MWh |
 | Demand (detailed) | `demand` | (N, H); (H, N) in older files when N ≥ H | float32 | MW |
 | Demand (per year) | `/demand/year_YYYY_base_demand` | (H, N) | float32 | MW |
 | Rooftop solar | `rooftop_generation` | (H, N) | float64 | MW |
@@ -704,33 +694,36 @@ Where **N** = `num_nodes` and **H** = time steps in the year (8760 at hourly res
 
 ## Derived Metrics Formulas
 
-Computed by `Orchestrator._compute_derived_metrics()` after each year's dispatch. All are hourly arrays per unit, node and time step; they are not annual scalars. Index g = generator, b = battery, n = node, t = time step.
+Computed by `Orchestrator._compute_derived_metrics()` after each year's dispatch. The capacity factor and the operating cost are hourly, the LCOE is one figure per unit and node for the year. Index g = generator, b = battery, n = node, t = time step.
 
 ### Capacity Factor
 
 \[CF_{g,n,t} = \frac{P_{g,n,t}}{P^{rated}_{g,n}}\]
 
-For batteries, the rated discharge power replaces \(P^{rated}\) and discharge replaces output.
+\(P^{rated}\) is the MW of the unit in service at the node that year, also for what the master built (the `rated_power` attribute of the unit's `generation/` dataset). For batteries, the rated discharge power replaces \(P^{rated}\) and discharge replaces output.
+
+### Operating cost
+
+\[OC_{g,n,t} = \frac{(c^{fuel}_{g,n} + \tilde{c}^{fixed}_{g,n} + c^{maint}_{g,n}) \, P_{g,n,t} + c^{start}_{g,n} \, SU_{g,n,t}}{P_{g,n,t}}, \qquad \tilde{c}^{fixed}_{g,n} = \frac{c^{fixed}_{g,n} \, \bar{P}_{g,n} \, T / 8760}{\sum_t P_{g,n,t}}\]
+
+for hours with output, and 0 otherwise. \(c^{fuel}\), \(c^{fixed}\) ($/MW·yr), \(c^{maint}\) and \(c^{start}\) are the generator's `fuel_cost`, `fixed_cost`, `maintenance_cost` and `start_up_cost`, \(\bar{P}\) the MW its fixed O&M is charged on and \(T\) the hours dispatched; the fixed O&M of those hours is spread over the energy produced in them; \(SU\) is the startup variable (UC mode). When `fuel_cost` is 0, the fuel cost is taken from the fuel registry as price / energy content / efficiency.
 
 ### LCOE
 
-\[LCOE_{g,n,t} = \frac{(c^{fuel}_{g,n} + \tilde{c}^{fixed}_{g,n} + c^{maint}_{g,n}) \, P_{g,n,t} + c^{start}_{g,n} \, SU_{g,n,t}}{P_{g,n,t}}, \qquad \tilde{c}^{fixed}_{g,n} = \frac{c^{fixed}_{g,n} \, \bar{P}_{g,n} \, T / 8760}{\sum_t P_{g,n,t}}\]
+One figure per unit and node: what the unit costs in the year over the energy it delivers.
 
-for hours with output, and 0 otherwise. \(c^{fuel}\), \(c^{fixed}\) ($/MW·yr), \(c^{maint}\) and \(c^{start}\) are the generator's `fuel_cost`, `fixed_cost`, `maintenance_cost` and `start_up_cost`, \(\bar{P}\) its `rated_power` and \(T\) the hours of the result; the fixed O&M of those hours is spread over the energy produced in them; \(SU\) is the startup variable (UC mode). When `fuel_cost` is 0, the fuel cost is taken from the fuel registry as price / energy content / efficiency. No capital cost is included.
+\[LCOE_{g,n} = \frac{\sum_t OC_{g,n,t} \, P_{g,n,t} + \sum_t \lambda_{n,t} \, P^{pump}_{g,n,t} + A_{g,n} \, T / 8760}{\sum_t P_{g,n,t}}\]
 
-Battery LCOE: (charging energy × nodal price / round-trip efficiency + (charge + discharge) × maintenance cost) / discharge, for hours with discharge, clipped to [0, 10000] $/MWh.
+\[LCOE_{b,n} = \frac{\sum_t \lambda_{n,t} \, P^{ch}_{b,n,t} + c^{maint}_{b,n} \sum_t (P^{ch}_{b,n,t} + P^{dis}_{b,n,t}) + (c^{fixed}_{b,n} \, \bar{P}_{b,n} + A_{b,n}) \, T / 8760}{\sum_t P^{dis}_{b,n,t}}\]
 
-### VALLCOE (Value-Adjusted LCOE)
+- \(A\) ($/yr) is the investment annuity of what the master built and is in service that year: MW (and MWh) × investment cost × the annuity factor the master itself charges, over the technology's `lifetime` at the run's `discount_rate`, with the interest of its construction time (`lead_time`).
+- **The units of the configuration carry no investment**: their cost was spent before the run, and the results do not have it. Their LCOE is operation, maintenance and fuel. The life extension of existing units and the expansion of existing reservoirs are not in the LCOE either.
+- The energy a battery buys to charge, and that a reservoir plant buys to pump, is paid at the nodal price \(\lambda\) of each hour. Its losses are in the energy bought, which is more than the energy delivered. Without prices the LCOE of a unit that bought energy is NaN.
+- With hours of failed dispatch windows, \(T\) and the sums cover the hours dispatched.
 
-\[VALLCOE_{g,n,t} = LCOE_{g,n,t} \times (1 + a^{energy} + a^{capacity} + a^{flex})\]
+It is the levelised cost of Calliope: annualised investment, scaled by the share of the year simulated, plus operation, over generation. The financial analysis (`compute_technology_financials`) computes the same figure per unit and year, summed over nodes, with the discount rate of its own assumptions (8 % by default).
 
-with one set of adjustments per generator and node for the year:
-
-- \(a^{energy} = 1 - \text{capture rate}\), where capture rate = (output-weighted average nodal price) / (average demand-weighted system price).
-- \(a^{capacity} = 0.15 \times (0.85 - CC)\), where the capacity credit \(CC\) = output in the top-10 % demand hours / (rated power × number of those hours).
-- \(a^{flex} = -0.1 \times\) `ramp_up` / rated power for non-renewable generators, 0 for renewables.
-
-Battery VALLCOE uses the same energy and capacity adjustments (on discharge) and a fixed \(a^{flex} = -0.05\).
+There is no value-adjusted LCOE. Files written before 0.5 hold a `vallcoe/` and a `battery_vallcoe/` that applied fixed weights to the hourly operating cost.
 
 ---
 

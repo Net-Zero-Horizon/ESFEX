@@ -1,10 +1,10 @@
 /* Technology Performance — interactive Plotly replica of the matplotlib
- * CFLcoeVallcoeChart, made faithful to the original layout:
+ * CFLcoeChart, made faithful to the original layout:
  *   - Numeric x axis (tickvals: tech indices, ticktext: tech names).
  *   - Each tech "column" carries jittered scatter markers on the LEFT
  *     half and a Gaussian-sum KDE silhouette on the RIGHT half — pre-
  *     computed Python-side as a closed polygon ready to fill.
- *   - Subplot (b) LCOE/VALCOE y-axis is REVERSED (max cost at the
+ *   - Subplot (b) LCOE y-axis is REVERSED (max cost at the
  *     bottom, 0 at the top) to mirror the matplotlib chart.
  *   - Light grey vertical separators between tech columns.
  *   - Marker fill encodes the year via "RdBu" reversed colormap with a
@@ -136,19 +136,11 @@ function renderTechPerf(data) {
     }, yearScale);
     if (cfScatter) traces.push(cfScatter);
 
-    // ── Subplot (b) — LCOE KDEs (blue) + VALCOE KDEs (red) + markers ──
+    // ── Subplot (b) — LCOE KDEs (blue) + markers ──
     (data.lcoe_kdes || []).forEach((curve, i) => {
         traces.push(_kdeTrace(curve, {
             name: _t("web.charts.tech_performance.trace_lcoe_dist"),
             fillcolor: "rgba(74,144,226,0.4)",
-            xaxis: "x2", yaxis: "y2",
-            showlegend: i === 0,
-        }));
-    });
-    (data.vallcoe_kdes || []).forEach((curve, i) => {
-        traces.push(_kdeTrace(curve, {
-            name: _t("web.charts.tech_performance.trace_vallcoe_dist"),
-            fillcolor: "rgba(231,76,60,0.4)",
             xaxis: "x2", yaxis: "y2",
             showlegend: i === 0,
         }));
@@ -160,13 +152,6 @@ function renderTechPerf(data) {
         xaxis: "x2", yaxis: "y2",
     }, yearScale);
     if (lcoeScatter) traces.push(lcoeScatter);
-    const vallcoeScatter = _scatterTrace(data.vallcoe_points, "vallcoe", {
-        name: "VALCOE", symbol: "square",
-        unit: _t("web.charts.tech_performance.unit_vallcoe"),
-        flatColor: "#E74C3C",
-        xaxis: "x2", yaxis: "y2",
-    }, yearScale);
-    if (vallcoeScatter) traces.push(vallcoeScatter);
 
     if (traces.length === 0) {
         showStatus(_t("web.charts.tech_performance.no_data"), false);

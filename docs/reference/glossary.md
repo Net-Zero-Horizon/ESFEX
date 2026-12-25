@@ -108,7 +108,7 @@
 ## L
 
 **LCOE (Levelized Cost of Energy)**
-:   The average cost per unit of energy produced over a generator's lifetime, including capital, fuel, and O&M costs: \(LCOE = \frac{\text{Total Lifetime Cost}}{\text{Total Lifetime Generation}}\)
+:   The average cost per unit of energy produced, investment, fuel and O&M included. ESFEX reports it per unit and year: the annuities of what the master built plus the operating costs of the year, over the energy delivered. Units that existed before the run carry no investment.
 
 **Loss of Load (LOL)**
 :   Unserved energy demand, bounded at each bus by the demand on that bus. Penalized at `penalties.loss_of_load` ($/MWh, default 10,000,000) so it only occurs when supply or transmission is insufficient.
@@ -219,9 +219,6 @@
 
 **V2G (Vehicle-to-Grid)**
 :   The capability of electric vehicles to discharge power back to the grid, providing ancillary services and flexibility. Modeled in ESFEX with a participation rate (fraction of connected EVs willing to discharge), round-trip efficiency, and SOC constraints that respect driver mobility needs.
-
-**VALLCOE (Value-Adjusted Levelized Cost of Energy)**
-:   LCOE adjusted for the time-varying value of electricity produced. A generator with high CF during peak hours has lower VALLCOE than one generating mostly off-peak.
 
 **Virtual Generator**
 :   A synthetic generator configuration created dynamically from technology investment decisions for use in operational dispatch. When the master problem decides to invest in a technology (e.g., 87 MW of Solar PV), a virtual generator with that rated power is created and added to the dispatch model alongside existing physical generators. Virtual generators appear after original units in the HDF5 output and are named with an "Investment" prefix (e.g., "Investment Solar PV").

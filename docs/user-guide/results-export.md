@@ -89,8 +89,7 @@ Most arrays carry the global node axis as their first dimension; the viewer appl
 | `battery_soc/{bat_name}` | (N, T) | MWh | Per-battery SOC (group) |
 | `battery_spillage/{bat_name}` | (N, T) | MW | Per-battery spillage (group) |
 | `battery_capacity_factor/{bat_name}` | (N, T) | unitless | Per-battery CF (group) |
-| `battery_lcoe/{bat_name}` | (N, T) | $/MWh | Per-battery LCOE (group) |
-| `battery_vallcoe/{bat_name}` | (N, T) | $/MWh | Per-battery value-adjusted LCOE (group) |
+| `battery_lcoe/{bat_name}` | (N,) | $/MWh | Per-battery LCOE of the year (group) |
 | `reserve_static`, `reserve_dynamic` | (N, T) | MW | The node's reserve requirement held as free capacity anywhere in its system (at most the requirement; not generated energy) |
 | `loss_of_reserve_static`, `loss_of_reserve_dynamic` | (N, T) | MW | Unmet reserves: the system's shortfall, split over its nodes in proportion to their requirement |
 | `loss_load` | (N, T) | MW | Unserved demand |
@@ -110,7 +109,8 @@ Most arrays carry the global node axis as their first dimension; the viewer appl
 | `EV_charging`, `EV_V2G`, `EV_soc`, `EV_loss` | (N, T) | MW / MWh | EV fleet variables |
 | `reservoir_level/`, `reservoir_spillage/`, `reservoir_pump/` | (N, T) | MWh-eq / MW | Per-generator reservoir hydro (groups; level has T+1 steps) |
 | `gen_investment_power/`, `bat_investment_power/`, `bat_investment_capacity/` | (N,) | MW / MWh | Per-unit investments (groups) |
-| `capacity_factor/{gen}`, `lcoe/{gen}`, `vallcoe/{gen}` | (N, T) | various | Per-generator derived metrics |
+| `capacity_factor/{gen}`, `operating_cost/{gen}` | (N, T) | unitless, $/MWh | Per-generator hourly derived metrics |
+| `lcoe/{gen}` | (N,) | $/MWh | Per-generator LCOE of the year |
 | `technology_selling_prices/{gen_name}/prices_weights` | (K, 3) | mixed | Revenue analysis per generator (price, MW, timestep), named like its `generation/` dataset |
 | `primary_energy/` | groups | various | Fuel supply chain results (if enabled) |
 | `n1_security/` | group | various | N-1 duals and binding contingencies (if enabled) |
@@ -151,16 +151,15 @@ Virtual units are named `Investment {Technology Name}` (e.g., `Investment Solar 
 
 ## Derived Metrics
 
-Computed after each year's dispatch by `Orchestrator._compute_derived_metrics()`. All are hourly `(N, T)` arrays per unit (g = generator, n = node, t = time step), not annual scalars:
+Computed after each year's dispatch by `Orchestrator._compute_derived_metrics()`. The capacity factor and the operating cost are hourly `(N, T)` arrays per unit; the LCOE is one figure per unit and node for the year, `(N,)` (g = generator, b = battery, n = node, t = time step):
 
 | Metric | Formula | Units | Notes |
 |--------|---------|-------|-------|
-| **Capacity Factor** | output[g,n,t] / rated_power[g,n] | [0, 1] | Per hour |
-| **LCOE** | ((fuel_cost + fixed + maintenance_cost) × output + start_up_cost / num_units × units started) / output, with fixed = fixed_cost ($/MW·yr) × rated_power × the simulated share of the year / energy produced | $/MWh | Hours with output only (0 otherwise). No capital cost. When `fuel_cost` is 0, uses fuel price / energy content / efficiency from the fuel registry |
-| **VALLCOE** | LCOE × (1 + energy_adj + capacity_adj + flexibility_adj) | $/MWh | energy_adj = 1 − capture rate (unit's output-weighted price / system average price); capacity_adj = 0.15 × (0.85 − output share in the top-10 % demand hours); flexibility_adj = −0.1 × ramp_up / rated power (non-renewables only) |
+| **Capacity Factor** | output[g,n,t] / MW in service[g,n] | [0, 1] | Per hour |
+| **Operating cost** | ((fuel_cost + fixed + maintenance_cost) × output + start_up_cost / num_units × units started) / output, with fixed = fixed_cost ($/MW·yr) × rated_power × the simulated share of the year / energy produced | $/MWh | Hours with output only (0 otherwise). No investment. When `fuel_cost` is 0, uses fuel price / energy content / efficiency from the fuel registry |
+| **LCOE** | (operating costs of the year + energy bought to pump + investment annuity × simulated share of the year) / energy produced | $/MWh | One per node and year; NaN without energy. The annuity is that of what the master built, over its technology's `lifetime` at the run's `discount_rate`; units of the configuration carry none |
 | **Battery CF** | discharge[b,n,t] / rated discharge power | [0, 1] | Per hour |
-| **Battery LCOE** | (charge × price / round-trip efficiency + (charge + discharge) × maintenance_cost) / discharge | $/MWh | Hours with discharge only, clipped to [0, 10000] |
-| **Battery VALLCOE** | Battery LCOE × (1 + energy_adj + capacity_adj − 0.05) | $/MWh | Adjustments computed on discharge |
+| **Battery LCOE** | (charge × nodal price + (charge + discharge) × maintenance_cost + (fixed_cost × rated power + investment annuity) × simulated share of the year) / energy discharged | $/MWh | One per node and year; NaN without discharge or without prices |
 | **Technology Selling Prices** | Σ price × output / Σ output, per generator | $/MWh | Stored with the (price, output, timestep) rows in `technology_selling_prices/` |
 
 The RE penetration (`renewable_penetration`) is computed in the dispatch, not here. Full formulas: [HDF5 Output Schema § Derived Metrics Formulas](../reference/hdf5-output-schema.md#derived-metrics-formulas).
@@ -217,6 +216,7 @@ results/csv/
 │   ├── battery_discharge/
 │   ├── CO2_emissions.csv
 │   ├── capacity_factor/
+│   ├── operating_cost/
 │   └── lcoe/
 └── demand/                     # /demand/*
     └── year_2025_base_demand.csv

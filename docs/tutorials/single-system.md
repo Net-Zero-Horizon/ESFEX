@@ -343,17 +343,21 @@ The RE penetration should rise from the initial value (~6% from the existing 50 
 
 ### LCOE Analysis
 
-`lcoe/<unit>` holds an hourly LCOE (`[nodes x hours]`, $/MWh). A generation-weighted average per unit:
+`lcoe/<unit>` holds the LCOE of the year per node (`[nodes]`, $/MWh): the investment annuity of what the master built, operation, maintenance and fuel, over the energy delivered. Units of the configuration carry no investment. A generation-weighted average per unit:
 
 ```python
+import numpy as np
+
 with h5py.File(h5_path, "r") as f:
     grp = f["detailed_results/year_2034_threshold_0"]
     for name in grp["lcoe"]:
         lcoe = grp[f"lcoe/{name}"][:]
-        gen = grp[f"generation/{name}"][:]
+        gen = grp[f"generation/{name}"][:].sum(axis=1)
         if gen.sum() > 0:
-            print(f"{name}: ${(lcoe * gen).sum() / gen.sum():.1f}/MWh")
+            print(f"{name}: ${np.nansum(lcoe * gen) / gen.sum():.1f}/MWh")
 ```
+
+The batteries' are in `battery_lcoe/`, weighted by `battery_discharge/`.
 
 Expected LCOE ranges for this scenario (illustrative):
 

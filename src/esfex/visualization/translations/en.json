@@ -1695,7 +1695,7 @@
     "gen_by_source": "Generation by Source",
     "scenarios_comparison": "Scenarios Comparison",
     "net_load_heatmap": "Net Load Heatmap",
-    "cf_lcoe_vallcoe": "Technology Performance",
+    "cf_lcoe": "Technology Performance",
     "electricity_cost": "Electricity Cost",
     "inter_node_flows": "Inter-Node Flows",
     "fuel_supply": "Fuel Supply",
@@ -4903,14 +4903,12 @@
         "trace_cf": "Capacity Factor",
         "unit_cf": "CF (%)",
         "trace_lcoe_dist": "LCOE Distribution",
-        "trace_vallcoe_dist": "VALCOE Distribution",
         "unit_lcoe": "LCOE ($/MWh)",
-        "unit_vallcoe": "VALCOE ($/MWh)",
         "title_a": "a) Capacity Factor by Technology",
-        "title_b": "b) LCOE and VALCOE by Technology",
+        "title_b": "b) LCOE by Technology",
         "axis_cf": "Capacity Factor (%)",
         "axis_technology": "Technology",
-        "axis_cost": "LCOE / VALCOE ($/MWh)"
+        "axis_cost": "LCOE ($/MWh)"
       },
       "uc_loadshed_curtailment": {
         "no_data": "No timeline data",

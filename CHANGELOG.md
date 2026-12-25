@@ -153,6 +153,38 @@ Per-release notes are also published on the
 
 ### Changed
 
+- **The LCOE of the results is a levelised cost, and the VALLCOE is gone.**
+  `lcoe/` in the results file was an hourly operating cost without
+  investment, and `battery_lcoe/` charged the energy bought twice for its
+  losses. Now `lcoe/{generator}` and `battery_lcoe/{battery}` hold one
+  figure per node and year: the investment annuities that the master
+  charges (the technology's lifetime, the run's discount rate, the interest
+  of the construction time), operation, maintenance, fuel, starts and the
+  energy bought to charge or to pump, over the energy delivered. NaN where
+  nothing is delivered. The units of the configuration carry no
+  investment, as what they cost was spent before the run. The hourly
+  figures of the generators stay in the file under their name,
+  `operating_cost/{generator}`. `vallcoe/` and `battery_vallcoe/`, which
+  applied fixed weights to the hourly operating cost, are no longer
+  written, and the VALCOE is gone from the financial analysis and the
+  Studio. In a Cuba case, the solar PV built costs 51.4 $/MWh in 2040
+  (`lcoe/` read 8.0) and the wind 64.8 (7.4). **Scripts that read `lcoe/`
+  by hour have to read `operating_cost/`.** The file records the
+  technologies' `lifetime` and the run's `discount_rate`.
+
+- **The financial analysis' LCOE takes annuities instead of the whole
+  investment.** Each technology, the system and the new investment paid
+  the full cost of plants that outlive the horizon. They pay the annuity of
+  the years in service now, also the interest of the construction time and,
+  for batteries and pumping, the energy bought at the node's prices, which
+  the LCOE did not count. In that Cuba case at 5 %, the solar PV goes from
+  130 to 53 $/MWh, the wind from 256 to 65 and the system from 109 to 93;
+  the batteries from 168 to 571, because they buy at prices above
+  1,000 $/MWh in the years with scarcity. `TechnologyFinancials.annual_lcoe` gives
+  the LCOE of each year. For files that do not record lifetimes, pass
+  `lifetimes={technology name: years}`; without them the LCOE of what the
+  master built is NaN, with a warning.
+
 - **Line losses are quadratic by default, `loss_model: quadratic`.** Each
   line loses `r·F²` of its flow: the model is solved without losses, then
   with the losses linearised at the flows just found, until they agree
@@ -253,6 +285,25 @@ Per-release notes are also published on the
   converge.
 
 ### Fixed
+
+- **The capacity factor of what the master built is that of its node.** On a
+  network with more buses than nodes, `capacity_factor/` and the fixed O&M
+  in the operating cost divided the output of a node by the MW of the bus
+  with the same number: in 2040 the solar PV built in a Cuba case had a mean
+  capacity factor of 18.2 at one node. They take the MW of all the buses of
+  the node.
+
+- **The financial analysis counts the MW of every node.** The installed
+  capacity and the capacity factor of a technology took its largest node,
+  and batteries had 0 MW: 17,937 MW of solar PV in 136 nodes appeared as
+  265 MW with a capacity factor of 5.9 instead of 0.18.
+
+- **The Technology Performance chart weighs by energy.** It averaged the
+  hours with output only, so a solar plant showed its capacity factor by
+  day. The capacity factor is now energy over MW and hours, and the LCOE
+  of a technology that of its units weighed by their energy, as in the
+  Revenue & Profitability chart. The LCOE of the results of older versions,
+  an hourly operating cost, is not drawn.
 
 - **A reduced node with two frequencies keeps one set of voltage levels for
   each.** Simplification level 2 made one set of buses for every piece of

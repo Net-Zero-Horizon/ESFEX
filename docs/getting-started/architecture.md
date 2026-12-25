@@ -66,7 +66,7 @@ The runner is the central orchestrator:
 6. Generates rooftop solar profiles (if enabled)
 7. Solves the multi-year master problem (capacity expansion; `development` mode only)
 8. Iterates year-by-year through operational dispatch (rolling horizon)
-9. Computes derived metrics (LCOE, VALLCOE, capacity factors)
+9. Computes derived metrics (capacity factors, operating cost, LCOE)
 10. Appends each year's results to the HDF5 file
 
 The runner maintains a `SimulationState` dataclass that tracks cumulative investments, retirements, boundary conditions, and primary energy capacities across years.
@@ -240,7 +240,7 @@ HiGHS [**[21]**](../reference/bibliography.md#ref21) is the default solver. GLPK
     |         - Stitch results (discard overlap)
     |
     |   8e. Compute Derived Metrics
-    |       (LCOE, VALLCOE, capacity factors, CO2)
+    |       (LCOE, operating cost, capacity factors, CO2)
     |
     |   8f. Write year results to HDF5
     |

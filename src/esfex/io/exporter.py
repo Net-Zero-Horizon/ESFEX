@@ -469,17 +469,16 @@ def _export_hourly_data(
             ds.attrs["units"] = "MW"
             ds.attrs["shape"] = f"[{num_nodes} from x {num_nodes} to x {hours} hours]"
 
-    # Per-generator grouped data (capacity_factor, lcoe, vallcoe, etc.)
+    # Per-generator grouped data (capacity_factor, operating_cost, lcoe, etc.)
     for grp_key in [
-        "capacity_factor", "lcoe", "vallcoe",
-        "battery_spillage", "battery_capacity_factor", "battery_lcoe", "battery_vallcoe",
+        "capacity_factor", "operating_cost", "lcoe",
+        "battery_spillage", "battery_capacity_factor", "battery_lcoe",
     ]:
         if grp_key in hourly_data and isinstance(hourly_data[grp_key], dict):
             grp = hourly_grp.create_group(grp_key)
             units_map = {
                 "capacity_factor": "dimensionless", "battery_capacity_factor": "dimensionless",
-                "lcoe": "USD/MWh", "vallcoe": "USD/MWh",
-                "battery_lcoe": "USD/MWh", "battery_vallcoe": "USD/MWh",
+                "operating_cost": "USD/MWh", "lcoe": "USD/MWh", "battery_lcoe": "USD/MWh",
                 "battery_spillage": "MW",
             }
             for name, arr in hourly_data[grp_key].items():

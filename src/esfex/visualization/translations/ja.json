@@ -1695,7 +1695,7 @@
     "gen_by_source": "電源別発電量",
     "scenarios_comparison": "シナリオ比較",
     "net_load_heatmap": "正味負荷ヒートマップ",
-    "cf_lcoe_vallcoe": "技術性能",
+    "cf_lcoe": "技術性能",
     "electricity_cost": "電力コスト",
     "inter_node_flows": "ノード間潮流",
     "fuel_supply": "燃料供給",
@@ -4903,14 +4903,12 @@
         "trace_cf": "設備利用率",
         "unit_cf": "設備利用率 (%)",
         "trace_lcoe_dist": "LCOEの分布",
-        "trace_vallcoe_dist": "VALCOEの分布",
         "unit_lcoe": "LCOE ($/MWh)",
-        "unit_vallcoe": "VALCOE ($/MWh)",
         "title_a": "a) 技術別の設備利用率",
-        "title_b": "b) 技術別の LCOE と VALCOE",
+        "title_b": "b) 技術別の LCOE",
         "axis_cf": "設備利用率 (%)",
         "axis_technology": "技術",
-        "axis_cost": "LCOE / VALCOE ($/MWh)"
+        "axis_cost": "LCOE ($/MWh)"
       },
       "uc_loadshed_curtailment": {
         "no_data": "時系列データがありません",
