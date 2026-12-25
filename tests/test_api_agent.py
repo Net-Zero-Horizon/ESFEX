@@ -547,7 +547,7 @@ class TestSummary:
         assert y1["builds"]["retired"] == {"Diesel": {"share": 0.5, "mw": 20.0}}
         assert y0["capacity"]["generation_mw_by_fuel"] == {"Diesel": 40.0, "Sun": 10.0}
         assert y0["storage"]["in_service_total_mw"] == 2.0
-        assert y0["losses"]["energy_mwh"] == 5.0 and y0["losses"]["loss_repair"] is None
+        assert y0["losses"]["energy_mwh"] == 5.0 and y0["losses"]["dispatch_excess"] is None
         assert s.totals["total_cost"] == 2000.0 and s.totals["load_shed_mwh"] == 24.0
         assert s.checks == []
         assert s.warnings["total"] == 3
@@ -581,16 +581,17 @@ class TestSummary:
         assert s.years[0]["costs"]["total"] == 1000.0
         assert any("diagnostics/warnings" in n for n in s.notes)
 
-    def test_sections_and_loss_repair(self, tmp_path):
+    def test_sections_and_loss_excess(self, tmp_path):
         from esfex.api import summary
 
         p = _write_results(tmp_path / "r.h5")
         with h5py.File(p, "a") as f:
-            f["detailed_results/year_2030_threshold_0"].attrs["loss_repair_gap"] = 0.02
+            f["detailed_results/year_2030_threshold_0"].attrs["dispatch_line_loss_excess"] = 0.02
         s = summary(p, sections=["losses", "re"])
         assert set(s.years[0]) >= {"losses", "re"}
         assert "costs" not in s.years[0] and "builds" not in s.years[0]
-        assert s.years[0]["losses"]["loss_repair"] == {"loss_repair_gap": 0.02}
+        assert s.years[0]["losses"]["dispatch_excess"] == 0.02
+        assert s.years[0]["losses"]["master_excess"] is None
         assert "warnings" not in s.to_dict()
         with pytest.raises(ValueError):
             summary(p, sections=["nope"])

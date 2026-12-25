@@ -1988,7 +1988,7 @@ class _Importer:
             reserve_margin=float(self.margin),
             reserve_static_default_ratio=float(self.opt.reserve_static_ratio),
             dc_power_flow=DCPowerFlowConfig(
-                loss_model="pwl" if self.opt.line_losses == "efficiency" else "none"),
+                loss_model="quadratic" if self.opt.line_losses == "efficiency" else "none"),
             co2_budget=CO2BudgetConfig(enabled=self.state.settings.co2_budget_enabled,
                                        annual_budget=self.state.settings.co2_annual_budget))
 

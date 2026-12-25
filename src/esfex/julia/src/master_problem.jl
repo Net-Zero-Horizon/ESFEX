@@ -47,12 +47,11 @@ with "no progress" and returned its last iterate, feasible or not),
 and the solver has `retry` parameters (`NUMERICAL_RETRY_PARAMS`: Gurobi's
 homogeneous barrier, HiGHS's IPX without crossover), it is solved once
 more with them, with a warning, and they are set back afterwards
-(`solve_retrying!`). With line losses, that holds for each solve of the loss
-repair (`optimize_exact_losses!`), which also keeps the last optimal round
-when a re-solve still ends short of optimal. A barrier run can lose its way
+(`solve_retrying!`). With quadratic line losses, that holds for each of their
+solves (`optimize_line_losses!`), which keep the last optimal one when a
+later one still ends short of optimal. A barrier run can lose its way
 on a large master (Cuba myopic TSAM 2027: `NUMERICAL_ERROR` after 228
-iterations, solved by the homogeneous barrier in 112; Cuba myopic 2037: the
-third repair round ended `SUBOPTIMAL`), and a myopic run stops at the first
+iterations, solved by the homogeneous barrier in 112), and a myopic run stops at the first
 year without an optimal plan. Solvers without retry parameters keep the
 status of the solve. The dispatch solves the same way, with its own retry
 parameters (`optimize_dispatch!`).
@@ -2649,8 +2648,7 @@ an excess `Z_σ` (MWh/year) priced at `curtailment_excess_penalty`:
 over the year's representative days or TSAM periods `p` with weights `w_p`
 (`year`, `curtailment_year_sums`: divided by the largest weight). Single
 days may curtail more. The excess keeps a master feasible when existing
-renewables must curtail more than the limit allows (a repaired loss model
-whose lines can no longer discard energy, say); `optimize_master!` warns
+renewables must curtail more than the limit allows; `optimize_master!` warns
 about any (`warn_curtailment_excess`). Only a system with renewable
 generation to measure it on has one, and none when
 `max_curtailment_ratio` ≥ 1. Returns the excess's cost, an operating cost
@@ -4745,8 +4743,8 @@ function add_day_operational_constraints!(
         soc_end_tolerance = 0.0,
         min_cycling_ratio = 0.0,
         min_cycling_period_days = 1.0,
-        pwl_loss_segments = input.transmission_loss_segments,
-        pwl_loss_tolerance_mw = input.transmission_loss_tolerance_mw,
+        loss_model = input.loss_model,
+        pwl_loss_tolerance_mw = input.pwl_loss_tolerance_mw,
         gen_cost_curves = input.gen_cost_curves,
         bat_cost_curves = input.bat_cost_curves,
         # Rolling-horizon seam slots are not applicable inside the master's
@@ -4829,9 +4827,8 @@ function add_day_operational_constraints!(
     # its lines (or adjacency links) and its transformers
     line_flow_cost = AffExpr(0.0)
     if has_dc_network(input.network)
-        transmission = with_loss_model(TransmissionDC(input.network),
-            input.transmission_loss_segments, input.network.s_base;
-            tolerance_mw = input.transmission_loss_tolerance_mw)
+        transmission = TransmissionDC(input.network; loss_model = input.loss_model,
+                                      loss_tolerance_mw = input.pwl_loss_tolerance_mw)
         # Line capacity: base plus the line's share of the MW built on its
         # corridor so far (`corridor_build_shares`: the corridor's lines
         # split what is built on it; transmission.lines includes transformers)

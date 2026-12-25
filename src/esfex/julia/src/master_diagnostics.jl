@@ -165,9 +165,7 @@ const CONSTRAINT_FAMILIES = sort!([
     # Structural: definitions and dynamics (always tight)
     CF("balance", "power_balance", "PB-1", "Power balance", "\$/MWh", "structural"),
     CF("kcl", "power_balance", "DC-1", "Power balance", "\$/MWh", "structural"),
-    CF("loss_split", "line_losses", "LOSS-1", "Line losses", "\$/MW", "structural"),
-    CF("loss_sum", "line_losses", "LOSS-2", "Line losses", "\$/MW", "structural"),
-    CF("loss_pwl", "line_losses", "LOSS-4", "Line losses", "\$/MW", "structural"),
+    CF("loss_secant", "line_losses", "LOSS-1", "Line losses", "\$/MW", "structural"),
     CF("line_flow_abs", "line_flow_abs", "OBJ-17", "Line flow for its cost (absolute value)",
        "\$/MW", "structural"),
     CF("curtailment_def", "curtailment_definition", "CUR-1", "Curtailment definition",

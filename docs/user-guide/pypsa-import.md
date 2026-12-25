@@ -79,7 +79,7 @@ The starting values follow the network where it gives one (its discount rate, it
 | 22 | `unit_commitment` | `auto`, `on`, `off` | ESFEX applies minimum outputs and committable units only with unit commitment in the dispatch; `auto` turns it on when a unit has either |
 | 23 | `pumped_hydro` | `battery`, `reservoir` | A storage unit without inflow |
 | 24 | `max_dod` | `1.0` | PyPSA storage uses its whole range; ESFEX's batteries default to 0.9 |
-| 25 | `losses` | `pwl`, `none` | PyPSA's dispatch is lossless unless asked for losses |
+| 25 | `losses` | `quadratic`, `pwl` (as PyPSA), `none` | PyPSA's dispatch is lossless unless asked for losses |
 | 26 | `line_rating` | `s_max_pu`, `s_nom` | PyPSA-Eur's `s_max_pu` of 0.7 stands in for N-1 security |
 | 27 | `investment_zones` | `0` | The master of a large network is faster with zones |
 

@@ -13,6 +13,14 @@ This section provides the full bibliography for the ESFEX documentation. Referen
 
 <a id="ref87"></a>**[87]** Hörsch J, Ronellenfitsch H, Witthaut D, Brown T. Linear optimal power flow using cycle flows. *Electric Power Systems Research* 2018;158:126–135. [doi:10.1016/j.epsr.2017.12.034](https://doi.org/10.1016/j.epsr.2017.12.034)
 
+<a id="ref118"></a>**[118]** Eldridge B, O'Neill RP, Castillo A. Marginal Loss Calculations for the DCOPF. SAND2017-0563R. Federal Energy Regulatory Commission and Sandia National Laboratories; 2016. Available: [ferc.gov](https://www.ferc.gov/sites/default/files/2020-05/marginallosscalculations.pdf)
+
+<a id="ref119"></a>**[119]** FICO. Xpress NonLinear Reference Manual: controls XSLP_SHRINK, XSLP_EXPAND and XSLP_SAMECOUNT. Fair Isaac Corporation; 2025. Available: [fico.com](https://www.fico.com/fico-xpress-optimization/docs/dms2025-02/solver/nonlinear/HTML/XSLP_SHRINK.html)
+
+<a id="ref120"></a>**[120]** Campaigne C, Lipka PA, Pirnia M, O'Neill RP, Oren S. Testing Step-size Limits for Solving the Linearized Current Voltage AC Optimal Power Flow. Optimal Power Flow Paper 9. Federal Energy Regulatory Commission; 2013. Available: [ferc.gov](https://www.ferc.gov/sites/default/files/2020-05/acopf-9-stepsizelimits-iliv-acopf.pdf)
+
+<a id="ref121"></a>**[121]** Neumann F, Hagenmeyer V, Brown T. Assessments of linear power flow and transmission loss approximations in coordinated capacity expansion problems. *Applied Energy* 2022;314:118859. [doi:10.1016/j.apenergy.2022.118859](https://doi.org/10.1016/j.apenergy.2022.118859)
+
 ## Optimal Power Flow
 
 <a id="ref2"></a>**[2]** Jabr RA. Radial Distribution Load Flow Using Conic Programming. *IEEE Transactions on Power Systems* 2006;21(3):1458–1459. [doi:10.1109/TPWRS.2006.879234](https://doi.org/10.1109/TPWRS.2006.879234)

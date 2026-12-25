@@ -202,17 +202,18 @@ Self-loop transformers (both ends at the same bus) are skipped.
 
 ## Transmission Losses
 
-ESFEX supports three transmission loss models, selected via `dc_power_flow.loss_model`:
+A branch that carries \(f\) MW loses \(r f^2\) MW. `dc_power_flow.loss_model` says how the model holds that:
 
-| Mode | Key | Description |
-|------|-----|-------------|
-| Lossless | `"none"` | No transmission losses |
-| Linear | `"linear"` | A constant fraction \(\lambda_l\) of the flow is lost |
-| Piecewise linear | `"pwl"` | PWL approximation of quadratic \(I^2R\) losses (default) |
+| `loss_model` | Losses of a line | Solves per model |
+|-----|-------------|---|
+| `"quadratic"` (default) | \(r_l f^2\), linearised at the flows of the previous solve until it holds | Several |
+| `"pwl"` | At least the secants of \(r_l f^2\), as PyPSA | One |
+| `"linear"` | At least a constant fraction \(\lambda_l\) of the flow | One |
+| `"none"` | None | One |
 
 The loss coefficient of a branch is its per-unit series resistance \(R_l\): `resistance_pu` for lines (0 when not given, i.e. lossless) and the transformer resistance above for transformers.
 
-The master problem's representative days and the Benders subproblems use the same `loss_model` and, for `pwl`, the same breakpoints (LOSS-BP, `pwl_loss_tolerance_mw`). Their network has one link per connected node pair (from `nodes_connections`). The link's reactance and resistance are those of the bus-level lines joining the two nodes in parallel, the resistance weighted by how the flow splits between them:
+The master problem's representative days and the Benders subproblems use the same `loss_model` (and, for `pwl`, the same `pwl_loss_tolerance_mw`). Their network has one link per connected node pair (from `nodes_connections`). The link's reactance and resistance are those of the bus-level lines joining the two nodes in parallel, the resistance weighted by how the flow splits between them:
 
 \[
 X^{link}_{ij} = \Big(\sum_k 1/X_k\Big)^{-1}, \qquad R^{link}_{ij} = \sum_{k} R_k \, s_k^2, \qquad s_k = \frac{1/X_k}{\sum_{m} 1/X_m}
@@ -220,123 +221,87 @@ X^{link}_{ij} = \Big(\sum_k 1/X_k\Big)^{-1}, \qquad R^{link}_{ij} = \sum_{k} R_k
 
 with \(R_k\), \(X_k\) those of each whole line. A node pair with no bus-level lines between them gets a lossless link whose reactance is derived from its `fuel_transport_distances` entry and `voltage_level_kv` (0.01 p.u. without a distance).
 
-### Linear Model
-
-The linear model is the PWL model below with one segment of slope \(\lambda_l = R_l\) (clamped to \([0, 1]\)):
-
-\[
-P^{loss}_{l,t} = \lambda_l \left( f^{+}_{l,t} + f^{-}_{l,t} \right)
-\]
-
-so a fraction \(\lambda_l\) of the flow is lost whichever way it runs, half at each end (LOSS-5). Unlike the quadratic model, the loss fraction does not grow with the flow.
-
 ### Physical Model
 
-Real power losses on a branch follow the quadratic relationship:
-
 \[
-P^{loss}_l(f) = R_l \cdot \frac{f_l^2}{S_{base}} \tag{LOSS-PHYS}
+P^{loss}_l(f) = r_l \, f_l^2, \qquad r_l = \frac{R_l}{S_{base}} \tag{LOSS-PHYS}
 \]
 
-with \(f_l\) in MW and \(R_l\) in p.u. The coefficient is clamped at \(R_l \leq 50\) as a guard against bad data. Direct inclusion of the quadratic term would make the problem a QP. Instead, a piecewise linear (PWL) approximation keeps it an LP.
+with \(f_l\) in MW and \(R_l\) in p.u., clamped at \(R_l \leq 50\) as a guard against bad data. Branches with \(R_l = 0\), or with a capacity below 0.1 MW that investment cannot expand, are lossless.
 
-### PWL Approximation
-
-The quadratic loss curve is approximated by \(N_l\) linear segments over the flow range \([0, F^{base}_l]\), with breakpoints \(0 = f_0 < f_1 < \cdots < f_{N_l} = F^{base}_l\). The slope of the \(k\)-th segment (\(k = 1, \ldots, N_l\)) is the secant of the quadratic between breakpoints \(f_{k-1}\) and \(f_k\):
+Half of the loss leaves each of the two end buses, whichever way the flow runs. The flow side of DC-1 becomes:
 
 \[
-m_k = \frac{R_l \cdot (f_{k-1} + f_k)}{S_{base}} \tag{LOSS-SLOPE}
+\text{net\_inj}_{n,t} = \sum_{l} \left( K_{n,l} \cdot f_{l,t} + \frac{1}{2} \cdot |K_{n,l}| \cdot P^{loss}_{l,t} \right) \tag{LOSS-KCL}
 \]
 
-so the PWL loss is exact at every breakpoint and above the curve between them, by at most \(r_l (f_k - f_{k-1})^2 / 4\) in the middle of a segment (\(r_l = R_l / S_{base}\), in 1/MW).
+The set of points with \(P^{loss} = r f^2\) is not convex, so no linear program holds it. The two models below take the two usual ways out: solve again with updated losses, or bound the losses from below.
 
-**Breakpoints by error tolerance** (`pwl_loss_tolerance_mw`, default 0.01 MW), in the dispatch, the master problem and Benders. The breakpoints are placed as PyPSA places its loss secants (`define_secant_loss_constraints`): each segment stays within the tolerance \(\varepsilon\) of the curve, or within 10 % of it once that is wider:
+### Quadratic Losses
+
+The loss of each line and step is its tangent at a flow \(f^0\):
+
+\[
+P^{loss}_{l,t} = r_l \, f^0_{l,t} \left( 2 f_{l,t} - f^0_{l,t} \right) \tag{LOSS-TAN}
+\]
+
+which misses \(r_l f^2\) by \(r_l (f - f^0)^2\). ESFEX solves the model several times (successive linear programming):
+
+1. Solve without losses (\(f^0 = 0\)).
+2. Take the flows just found as \(f^0\) and solve again.
+3. Repeat until the misses add up to at most 0.5 % of the losses, \(\sum_{l,t} r_l (f - f^0)^2 \leq 0.005 \sum_{l,t} r_l f^2\), or to \(10^{-4}\) MW per line and step (lines that carry next to nothing), or 20 solves (with a warning).
+
+This is how Eldridge et al. [**[118]**](../reference/bibliography.md#ref118) update the losses of a DC optimal power flow (their section 5). The dispatch models of the US system operators, which they review, also hold the losses linearised around a base point. LOSS-TAN goes into the bus balances themselves: it changes the coefficients of the flow and the right-hand sides, and adds no variable and no constraint.
+
+A tangent is linear in the flow, so a line cannot lose more than its flow does, whatever energy is worth at its ends: surplus renewable energy is curtailed, stored or not generated. Its slope \(2 r_l f\) is the marginal loss of the flow, so the nodal prices include it.
+
+**Step limits.** A tangent does not say how parallel paths should share a flow, which a quadratic loss does, and the solution can jump from one path to the other between solves; the authors above saw their update cycle on some networks. Each flow therefore stays within a limit \(\Delta_{l,t}\) of the previous one. It follows the rule of FICO Xpress SLP for its step bounds, with its default values [**[119]**](../reference/bibliography.md#ref119): halved when the flow turns back, doubled when the flow has reached it three times running in the same direction. The first limit is half of the line's largest flow over the steps of the model, the fraction of a variable's largest value that Campaigne et al. [**[120]**](../reference/bibliography.md#ref120) found best for the linearised AC optimal power flow, and at least 2.5 % of the line's capacity. If the limits leave the model without a solution, that solve is repeated without them.
+
+The solution is a local optimum of the model with losses \(r_l f^2\). In dispatch windows of Cuba, Japan and South Korea it takes 2 to 5 solves, and the mean nodal price is within 0.07 % of that of 40 solves.
+
+A unit commitment window (a MIP) is solved in the same way. A solve after the first that ends in an error or short of optimal gives way to the solve before it, with a warning. Each `optimize!` starts again from the lossless model, so a model solved again after a change (Benders iterations, MGA, NPV retirement) gives the losses of its new flows. The solves after the first keep the LP method: Gurobi and CPLEX would restart a changed LP with simplex from the previous basis whatever `Method` (`CPXPARAM_LPMethod`) says, so with any method but simplex they ignore that basis (`LPWarmStart = 0`, `CPXPARAM_Advance = 0`, set back afterwards).
+
+### PWL Losses
+
+The model of PyPSA's `transmission_losses` (Neumann et al. [**[121]**](../reference/bibliography.md#ref121)): one loss variable per line and step, above every secant of the loss curve in both directions and below the loss at full flow:
+
+\[
+P^{loss}_{l,t} \geq r_l (f_{k-1} + f_k) \, |f_{l,t}| - r_l f_{k-1} f_k \quad k = 1, \ldots, N_l, \qquad 0 \leq P^{loss}_{l,t} \leq r_l \overline{F}_l^2 \tag{LOSS-1}
+\]
+
+(two rows per secant, one per sign of \(f_{l,t}\)). \(\overline{F}_l\) is the capacity of the line plus the most that investment can add to it by that year; without a limit there is no upper bound.
+
+**Breakpoints by error tolerance** (`pwl_loss_tolerance_mw`, default 0.01 MW). The breakpoints \(0 = f_0 < f_1 < \cdots < f_{N_l} = \overline{F}_l\) are placed as PyPSA places them (`define_secant_loss_constraints`): each secant lies at most \(r_l (f_k - f_{k-1})^2 / 4\) above the curve, which stays within the tolerance \(\varepsilon\), or within 10 % of the loss once that is wider:
 
 \[
 f_1 = 2 \sqrt{\varepsilon / r_l}, \qquad f_k = f_{k-1} \cdot \max\!\left(\frac{k}{k-1},\; 1 + 2\left(0.1 + \sqrt{0.1 + 0.1^2}\right)\right) \tag{LOSS-BP}
 \]
 
-that is, segments of equal width \(f_1\) at low flow and widths growing by a factor of 1.86 at high flow, until \(F^{base}_l\), which ends the last segment. A line has at most 20 segments (the last one then reaches \(F^{base}_l\), wider than the tolerance); a line whose capacity is below \(f_1\) has one. The number of segments therefore differs between lines: about 7 per direction on a 200 MW line with \(R = 0.1\) p.u., 1 on a short, lightly loaded one. With \(N\) equal segments instead, the first one runs from 0 to \(F^{base}_l / N\) and loses \(r_l F^{base}_l / N\) per MW: most island lines carry less than a third of their rating, where that is proportional to the flow, not to its square. On the 48-hour unit-commitment windows of the Caribbean systems, three equal segments (the previous default `pwl_loss_segments: 3`) overstated the line losses by 38 % (Jamaica) to 126 % (Dominican Republic) against \(r_l f^2\) of their own flows, and Cuba, short of generation, shed 1,029 MWh (1 % of its demand) more than with breakpoints at 0.01 MW (within 6 % of \(r_l f^2\), for 17 % more columns and the same solve time). PyPSA's default tolerance of 1 MW is too coarse for these networks: \(f_1\) then exceeds the capacity of half of their lines or more, and on such a line PyPSA's single secant overstates the loss beyond the cap it puts on it (\(r_l (F^{base}_l)^2\), the loss at full flow), so the flow is cut back: a 50 MW line (\(r = 10^{-4}\)/MW) carried 12.6 MW of a 40 MW load in PyPSA 1.1.2 itself.
+that is, secants of equal width \(f_1\) at low flow and widths growing by a factor of 1.86 at high flow. A line has at most 20 of them (the last one then reaches \(\overline{F}_l\), wider than the tolerance); a line whose capacity is below \(f_1\) has one.
 
-The master problem and Benders used two equal segments (`pwl_loss_segments_master: 2`), with the same defect, larger: in one-year masters of Jamaica, the Dominican Republic and Cuba with candidate PV, wind, engines and batteries, they overstated the line losses by 80 %, 271 % and 930 % against \(r_l f^2\) of their own flows, and by 1,002 % in Cuba's five-year master. With breakpoints at 0.01 MW the excess is 8 % to 36 %, the larger figures in Cuba, whose master's lines carry little: 0.01 to 0.015 MW of loss per line and step on average, of which 0.004 to 0.005 MW too much. The Dominican Republic's master built 30 MW (3 %) less PV; Cuba's five-year master 78 MW less PV, 39 MW more wind and 21 MW less battery power. Its barrier took about as long per solve (2,946 s against 3,194 s for the first one), but the loss repair took one more round, 7,941 s against 5,713 s in all.
+!!! warning "Lines can lose more than their flow does"
+    LOSS-1 bounds the losses from below only. Where energy is worth less than nothing (surplus renewables whose curtailment has a cost, a curtailment limit or an RE target that binds, a congested cycle), losing it on a line saves cost, and the model does. PyPSA has the same property, and Neumann et al. discuss it in their section 4.4. ESFEX does not correct it: it reports by how much the losses exceed those of the flows, in the log when that is above 1 % and in the [results file](../reference/hdf5-output-schema.md#network-data). Use `quadratic` where that figure matters.
 
-Since \(m_1 < m_2 < \cdots < m_{N_l}\), the PWL approximation is **convex**: while energy has a positive value, a cost-minimizing LP fills lower-slope segments first and runs one direction only, so no binary variables are needed. When energy is worth less than nothing at some bus (surplus renewables whose curtailment has a cost, a binding curtailment limit or RE target), it does not: see [Exact losses](#exact-losses). Branches with \(R_l = 0\), or with a capacity below 0.1 MW that investment cannot expand, are lossless (`ploss_{l}_{t}` fixed to 0). A PWL branch with zero base capacity is lossless too, since its segments have zero width; with the linear model it loses \(\lambda_l\) of its flow like any other branch.
+### Linear Losses
 
-### Flow Decomposition
-
-Because losses depend on the magnitude of flow (not its direction), each line flow is decomposed into positive and negative components (`fpos_{l}_{t}`, `fneg_{l}_{t}`):
-
-\[
-f_{l,t} = f^{+}_{l,t} - f^{-}_{l,t}, \qquad f^{+}_{l,t}, f^{-}_{l,t} \geq 0 \tag{LOSS-1}
-\]
-
-Each direction is further decomposed into \(N_l\) segment variables (`dp_{l}_{k}_{t}`, `dn_{l}_{k}_{t}`):
+LOSS-1 with one secant of slope \(\lambda_l = R_l\) (clamped to \([0, 1]\)) that does not depend on the flow:
 
 \[
-f^{+}_{l,t} = \sum_{k=1}^{N_l} \delta^{+}_{l,k,t}, \qquad f^{-}_{l,t} = \sum_{k=1}^{N_l} \delta^{-}_{l,k,t} \tag{LOSS-2}
+P^{loss}_{l,t} \geq \lambda_l \, |f_{l,t}| \tag{LOSS-LIN}
 \]
 
-with segment width bounds:
+Its losses can exceed those of the flows as in the PWL model.
 
-\[
-0 \leq \delta^{+}_{l,k,t} \leq f_k - f_{k-1}, \qquad 0 \leq \delta^{-}_{l,k,t} \leq f_k - f_{k-1} \tag{LOSS-3}
-\]
+### Losses in the Results
 
-The segments span the base capacity \(F^{base}_l\). On a line that investment can expand (master problem and Benders), the last segment also spans the most capacity the corridor can gain by that year (the upper bounds of its investment variables; in the master only when that is above 0), so flow can use the built capacity at the last slope \(m_{N_l}\); it has no upper bound only when the investment has none (and, in Benders, on every corridor with an investment variable). The master used to leave the last segment open on every line with a corridor variable, even one whose `transference_invest_max` is 0: \(f^+\) and \(f^-\) could then grow together, and on Cuba's masters (no line may be built) the barrier iterates ran to \(10^6\) MW and the solve ended `NUMERICAL_ERROR`.
-
-### PWL Loss Computation
-
-The total loss on each line is the sum of segment contributions from both directions:
-
-\[
-P^{loss}_{l,t} = \sum_{k=1}^{N_l} m_k \cdot \left( \delta^{+}_{l,k,t} + \delta^{-}_{l,k,t} \right) \tag{LOSS-4}
-\]
-
-### Half-Loss Split KCL
-
-Losses are allocated equally between the two endpoint buses of each line. The flow side of DC-1 becomes:
-
-\[
-\text{net\_inj}_{n,t} = \sum_{l} \left( K_{n,l} \cdot f_{l,t} + \frac{1}{2} \cdot |K_{n,l}| \cdot P^{loss}_{l,t} \right) \tag{LOSS-5}
-\]
-
-The \(+\) sign makes the loss a withdrawal: each end supplies its share of the flow plus half of the line's loss. \(|K_{n,l}|\) charges both endpoint buses regardless of flow direction.
-
-### Exact Losses
-
-LOSS-1 to LOSS-4 allow \(\delta^{+}\) and \(\delta^{-}\) to be positive together, and a steep segment to fill before a flat one. Both raise \(P^{loss}\) above the PWL loss of the net flow \(|f_{l,t}|\), so the LP can discard energy on any lossy line, up to twice its full-flow loss, at no cost. It does so whenever discarding energy pays: curtailment has a cost (`curtailment_cost`), a curtailment limit binds, or an RE target counts renewable output that is then lost. Surplus renewable energy then disappears as "losses" instead of being curtailed. No LP formulation can forbid this, because the set \(\{P^{loss} = \text{PWL}(|f|)\}\) is not convex.
-
-Every solve of a model with PWL or linear losses (the dispatch, the master problem, the Benders subproblems, MGA) is therefore repaired:
-
-1. Solve with LOSS-1 to LOSS-4.
-2. At each step where some branch loses more than \(\text{PWL}(|f_{l,t}|)\) (beyond 0.001 MW), every lossy branch of that step is linearised: its flow is held in the direction it had (\(\delta^{-} = 0\) or \(\delta^{+} = 0\)), and its loss becomes \(P^{loss}_{l,t} = \alpha_{l,t} \, |f_{l,t}|\), with \(\alpha_{l,t} = \text{PWL}(|f^{*}|)/|f^{*}|\) the PWL secant at the flow \(f^{*}\) just found (\(m_1\) at zero flow). The flow runs on the first segment of its direction (the others are fixed at 0: at the same \(\alpha\) they would only be copies of it). A loss that is linear in the flow cannot be inflated.
-3. Solve again. \(\alpha\) follows the new flow until each linearised loss is within 2 % (or 0.1 MW) of the PWL loss of its flow, at most twice per branch-step (a flow that keeps moving with \(\alpha\) keeps its second value). Steps that now over-lose are linearised too. A round that would only update \(\alpha\) (no step over-loses) is not run when the linearised losses together miss the PWL losses of their flows by at most 0.1 % of all line losses: the losses are then settled.
-4. In each of those rounds, every branch-step held in a direction it does not use (its flow sits at zero, within 0.001 MW) is turned round: held the other way, with \(\alpha = m_1\). Step 2 takes the direction from a solve that was discarding energy, so it can be the wrong one, and a node whose branches are all held outwards cannot import. Turning round a branch without flow leaves the solution just found feasible, so it can only lower the objective, and never below the first solve (a lower bound). It is therefore not done once the objective is within 0.1 % of the first solve, nor after a round that gained 0.1 % or less. No step needs duals, so a unit commitment window (a MIP) is repaired in the same way.
-
-The repair runs at most 8 rounds and ends on the round without over-loss of lowest objective: when a later round ends higher, or still over-losing at the round limit, that round's model is solved again. The end point is a local optimum: which direction each branch ends in can still depend on the first solve.
-
-In a 48-hour window of Japan (137 nodes) with the output of the reactors fixed, the directions of the first solve left 771 MWh unserved at a node whose lines had spare capacity, and the repair ended 2.6 % above the first solve. Turning the unused directions round, the unserved energy is that of the first solve and the gap 0.14 %, in four rounds instead of three.
-
-Each re-solve uses the LP method of the first solve. Gurobi and CPLEX restart a changed LP from the previous basis with simplex whatever `Method` (`CPXPARAM_LPMethod`) says; on a large master that barrier solves in a few minutes, that simplex can run for an hour. Unless the method is simplex, the re-solves ignore the previous basis (Gurobi `LPWarmStart = 0`, CPLEX `CPXPARAM_Advance = 0`, set back afterwards). Other solvers re-solve as they do.
-
-Steps without over-loss keep the PWL model and its marginal losses. The surplus is curtailed (at `curtailment_cost`, within `max_curtailment_ratio` in the master), stored or not generated, and curtailment is reported. Each solve starts again from the PWL model, so a model solved again after a change (Benders iterations, MGA, NPV retirement) is repaired for its new solution. The model stays an LP (or the MIP it was): a step costs one more solve per round, and only when some branch over-loses. If a repaired solve has no solution (losing energy on the lines was the only way to balance the model), the PWL solution is kept and a warning is logged. The master's annual curtailment limit no longer causes this: curtailment above it is priced ([Capacity Expansion](capacity-expansion.md#836-annual-curtailment-limit)).
-
-A re-solve can also end with a point that is feasible but not optimal: Gurobi's barrier stalls short of its tolerances and returns its best iterate (`SUBOPTIMAL`, which JuMP reports as `LOCALLY_SOLVED`). Such a point does not steer another round: without crossover it is an interior point, so lines the optimum leaves alone can carry flow both ways and look over-losing (Cuba's 2037 master: 85 steps "over-losing" by 376 MW·step at the stalled point of a round that had only updated \(\alpha\), none at the optimum of the same model). In a master and in a dispatch window, every solve of the repair that ends `NUMERICAL_ERROR` or `LOCALLY_SOLVED` is first repeated once with Gurobi's homogeneous barrier (`BarHomogeneous = 1`, see [Solver Guide](../user-guide/solver-guide.md#numerical-trouble-in-a-master-problem)). If a re-solve is still not optimal (at once with a solver without retry parameters), the round is undone and the model of the round before, whose solve was optimal, is solved again and kept; a warning gives the status and how far that round's losses are from the PWL losses of their flows. A master takes only an optimal plan; a dispatch window whose first solve is still `LOCALLY_SOLVED` after the retry keeps that feasible point, with a WARNING naming the window. Earlier versions repaired the dispatch from such a point, without a retry.
-
-#### Bounds of the repair
-
-Every lossy line-step can carry the PWL loss of its net flow, so each point of the model with exact PWL losses (\(P^{loss}_{l,t} = \text{PWL}(|f_{l,t}|)\), segments filled in order in one direction) is a point of LOSS-1 to LOSS-4. The first solve is therefore a relaxation of the exact-loss model and its objective a lower bound of that model's optimum (for a MIP, up to the MIP gap of the solve). It bounds the exact-PWL-loss model only, not the quadratic losses the PWL segments approximate. The repaired solve is a point of the exact-loss model, up to the 2 % (or 0.1 MW) tolerance of the linearised losses, so its objective is an upper bound. The repair records both, their gap \((z^{rep} - z^{PWL}) / |z^{rep}|\), the rounds, the branch-steps held in one direction at the end and those turned round in step 4 (`loss_repair_bounds`). The runner logs them at INFO when the gap exceeds 0.1 %, at DEBUG otherwise: once per master solve, and once per dispatch year with the windows summed and the largest window gap. They are written to the year's scenario attributes in the HDF5 (`master_loss_repair_*`, `dispatch_loss_repair_*`; see the [HDF5 Output Schema](../reference/hdf5-output-schema.md#attributes-per-year-metadata)). A large gap says how much energy the lines discarded in the first solve, not how far the repaired plan is from the optimum: Cuba's one-year master with 8 GW of PV has a PWL objective of 1.53 G\$ and a repaired one of 5.77 G\$ (a 73 % gap), because the lines discarded most of the surplus PV in the first solve.
-
-The dispatch's losses are in the results: per node and step (`line_losses`, half of each line's loss at each end) and per year (`transmission_losses`, MWh); see the [HDF5 Output Schema](../reference/hdf5-output-schema.md#network-data).
+The dispatch's losses are in the results per node and step (`line_losses`, half of each line's loss at each end) and per year (`transmission_losses`, MWh). The attributes `dispatch_line_loss_excess` and `master_line_loss_excess` of each year give the share by which the lines lose more than \(r_l f^2\) (or \(\lambda_l |f|\)) of their flows: within 0.5 % with `quadratic`. See the [HDF5 Output Schema](../reference/hdf5-output-schema.md#network-data).
 
 ### Configuration
 
 | Parameter | Default | Description |
 |-----------|---------|-------------|
-| `loss_model` | `"pwl"` | Loss model selection: `"none"`, `"linear"`, or `"pwl"` |
-| `pwl_loss_tolerance_mw` | 0.01 | Error tolerance (MW) of the PWL segments (LOSS-BP) of the dispatch, the master problem and the Benders subproblems; at most 20 segments per line |
-
-A smaller tolerance improves accuracy but adds variables and constraints. On the Caribbean 48-hour windows, 0.1 MW kept the losses within 17–30 % of \(r_l f^2\) and 0.01 MW within 6–9 %; in Cuba's one-year master, 0.1 MW still overstated them by 194 %. That master solved in 22 s with 0.1 MW or two equal segments and in 53 s with 0.01 MW, whose barrier factor was five times larger there; in the five-year master and those of Jamaica and the Dominican Republic it was not. `pwl_loss_segments` and `pwl_loss_segments_master` (equal segments in the dispatch and in the master) were removed: a configuration that still sets them is read with a warning and the keys are ignored.
+| `loss_model` | `"quadratic"` | `"none"`, `"linear"`, `"pwl"` or `"quadratic"` |
+| `pwl_loss_tolerance_mw` | 0.01 | Error tolerance (MW) of the secants of the `pwl` model (LOSS-BP); at most 20 per line. A smaller one adds rows |
 
 ## Power Balance: Single Bus vs. Multi-Bus
 
@@ -726,6 +691,6 @@ Settings are read from the system's `ac_power_flow` section:
 
 ### References
 
-The DC power flow approximation is formally analyzed by Stott et al. [**[1]**](../reference/bibliography.md#ref1). The general power systems analysis framework follows Glover et al. [**[41]**](../reference/bibliography.md#ref41). PTDF and LODF factors for fast contingency screening follow Van Hertem et al. [**[42]**](../reference/bibliography.md#ref42) and Guler et al. [**[43]**](../reference/bibliography.md#ref43). Security-constrained OPF with post-contingency corrective actions follows Capitanescu et al. [**[34]**](../reference/bibliography.md#ref34) and Monticelli et al. [**[44]**](../reference/bibliography.md#ref44). Performance index-based contingency screening follows Ejebe and Wollenberg [**[45]**](../reference/bibliography.md#ref45). AC power flow verification uses Newton-Raphson as implemented in MATPOWER [**[46]**](../reference/bibliography.md#ref46) and pandapower [**[47]**](../reference/bibliography.md#ref47).
+The DC power flow approximation is formally analyzed by Stott et al. [**[1]**](../reference/bibliography.md#ref1). The successive linearisation of the losses follows Eldridge et al. [**[118]**](../reference/bibliography.md#ref118), and the piecewise-linear losses Neumann et al. [**[121]**](../reference/bibliography.md#ref121). The general power systems analysis framework follows Glover et al. [**[41]**](../reference/bibliography.md#ref41). PTDF and LODF factors for fast contingency screening follow Van Hertem et al. [**[42]**](../reference/bibliography.md#ref42) and Guler et al. [**[43]**](../reference/bibliography.md#ref43). Security-constrained OPF with post-contingency corrective actions follows Capitanescu et al. [**[34]**](../reference/bibliography.md#ref34) and Monticelli et al. [**[44]**](../reference/bibliography.md#ref44). Performance index-based contingency screening follows Ejebe and Wollenberg [**[45]**](../reference/bibliography.md#ref45). AC power flow verification uses Newton-Raphson as implemented in MATPOWER [**[46]**](../reference/bibliography.md#ref46) and pandapower [**[47]**](../reference/bibliography.md#ref47).
 
 See the [full bibliography](../reference/bibliography.md) for complete citation details.

@@ -137,7 +137,7 @@ Without `--json` the same data is printed as tables. `--year` (repeatable) keeps
 | `builds` | `generation_mw` and `storage_mw` / `storage_mwh` built that year by technology, `retired` (existing units retired by that year: `share`, `mw`) |
 | `capacity` | `generation_mw_by_fuel`: MW in service by fuel |
 | `storage` | `in_service_mw` per battery, `built_mw`, `built_mwh` |
-| `losses` | `energy_mwh`, `share_of_demand`, `loss_repair` (the loss-repair bounds, when the file records them) |
+| `losses` | `energy_mwh`, `share_of_demand`, `dispatch_excess` and `master_excess` (share by which the lines lose more than their flows do, when the file records it) |
 | `ac_power_flow` | The [AC power flow verification](../formulation/dc-power-flow.md#ac-power-flow-verification) of the dispatch, `null` when the run made none: `steps_checked`, `steps_converged`, `steps_with_voltage_violations`, `steps_with_overloads`, `voltage_limits_pu`, `voltage_range_pu` (lowest and highest), `highest_loading` (MVA over rating) |
 | `warnings` | (run-wide) the run's warnings, from `/diagnostics/warnings` |
 | `binding` | (run-wide) `master`: per master year, the binding constraint families (`family`, `count_binding`, `count_total`, `max_abs_dual`, `sum_abs_dual`, `units`) and the paid slacks (`name`, `value`, `unit_cost`, `cost`), from `/diagnostics/master` |

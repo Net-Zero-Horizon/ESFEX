@@ -153,6 +153,32 @@ Per-release notes are also published on the
 
 ### Changed
 
+- **Line losses are quadratic by default, `loss_model: quadratic`.** Each
+  line loses `r·F²` of its flow: the model is solved without losses, then
+  with the losses linearised at the flows just found, until they agree
+  within 0.5 % (Eldridge, O'Neill and Castillo, 2016). This replaces the
+  piecewise-linear losses with their repair, which solved again, up to 8
+  rounds, the hours whose lines lost more than their flows. Dispatch windows
+  of 48 h take 2 to 5 solves, from 16-19 s to 3 s each in a case of Japan
+  (137 nodes), from 12-13 s to 4 s in one of Cuba and from 4-5 s to 1 s in
+  one of South Korea. The losses are in the bus balances, with no variable
+  or row of their own, and the nodal prices include the marginal losses.
+
+- **`loss_model: pwl` is PyPSA's piecewise-linear model, one solve and no
+  correction.** One loss variable per line above the secants of `r·F²`,
+  where there were up to 40 segment variables. A line can lose more than
+  its flow does where that saves cost; the log says by how much above 1 %.
+  A case that sets `pwl` no longer has those losses repaired: remove the
+  line, or set `quadratic`, for losses that follow the flows. The results
+  file has `dispatch_line_loss_excess`, `master_line_loss_excess` and the
+  solves (`*_line_loss_solves`, `*_line_loss_windows`) in place of the
+  attributes `*_loss_repair_*`, and `esfex.api.summary` gives
+  `dispatch_excess` and `master_excess` in place of `loss_repair`.
+
+- **The master's debug LP holds the losses of the plan.** With quadratic
+  losses `ESFEX_MASTER_DEBUG_LP=1` writes the last LP of the solve, whose
+  optimum is the plan, and the LP-level sensitivity analysis starts from it.
+
 - **The solar and wind resource models are solarex's and windrex's.** ESFEX
   held its own panel model and its own copies of both regional analyses,
   which had drifted from the packages. The panel model moved to solarex,
@@ -255,20 +281,6 @@ Per-release notes are also published on the
   13 cells with 5,502 km² of suitable land goes from 39 MW to 16,507 MW. Offshore and floating plants
   count water only: grassland and other land used to be suitable for them.
   A zone in the open sea no longer comes out for an onshore plant.
-
-- **The line-loss repair no longer closes a node's lines the wrong way.**
-  Where a solve loses surplus energy on the lines, the repair holds every
-  lossy line of that hour in the direction the solve gave it. That direction
-  can be the wrong one, and nothing changed it afterwards: in a 48 h window
-  of a Japan case a node with spare capacity on its lines was left with
-  771 MWh unserved, and the window ended 2.6 % above its lower bound. Each
-  repair round now also holds the other way the lines left without flow,
-  unless the objective is within 0.1 % of the lower bound or the last such
-  round gained no more than that. The four windows of that case end 0.06 to
-  0.15 % above the bound, without that unserved energy. It works with unit
-  commitment too. The master uses the same repair. The direction check of
-  0.4, switched off, is removed, and the results record
-  `*_loss_repair_turned` in place of `*_loss_repair_released`.
 
 - **Minimum up and down times last across dispatch windows.** With unit
   commitment, a window knew which units were on in the step before it, but

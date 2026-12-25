@@ -40,7 +40,6 @@ from esfex.config.schema import (
 )
 from esfex.config.solver import linear_solver
 from esfex.bridge.adapters import (
-    LOSS_REPAIR_GAP_INFO,
     MasterProblemAdapter,
     PowerSystemAdapter,
     PrimaryEnergyAdapter,
@@ -894,10 +893,10 @@ class YearResults:
     master_re_target: float = 0.0
     # A merged run's target of each system, {system: share}; None with one
     master_re_target_by_system: Optional[dict] = None
-    # Line-loss repair bounds ($): of the master solve that planned this
-    # year, and of the year's dispatch windows summed (adapters.loss_repair_bounds)
-    master_loss_repair: Optional[dict] = None
-    dispatch_loss_repair: Optional[dict] = None
+    # Line losses against those of the flows (sum_line_losses): of the master
+    # solve that planned this year, and of the year's dispatch windows
+    master_line_losses: Optional[dict] = None
+    dispatch_line_losses: Optional[dict] = None
     # Granular cost decomposition (accumulated from operational windows)
     cost_breakdown: Optional[dict] = None
     # Dispatch windows that failed to solve (1-based): their steps are NaN
@@ -929,10 +928,10 @@ class YearResults:
 
 # Fields of ``YearResults`` that are not scalars and stay when a year's
 # hourly results are released: the master's decisions for the year, its
-# cost terms, its line-loss repair bounds, each system's RE target and the
+# cost terms, how its line losses fit the flows, each system's RE target and the
 # dispatch windows that failed
 YEAR_TOTALS = frozenset({"investments", "retirements", "cost_breakdown",
-                         "master_loss_repair", "dispatch_loss_repair",
+                         "master_line_losses", "dispatch_line_losses",
                          "master_re_target_by_system", "failed_windows"})
 
 
@@ -1017,28 +1016,31 @@ def re_share(renewable_generation: float, total_generation: float) -> float:
     return float(renewable_generation) / total if total > 0 else 0.0
 
 
-def sum_loss_repairs(windows: list[dict]) -> Optional[dict]:
-    """A year's dispatch line-loss repair from its windows' bounds
-    (``adapters.loss_repair_bounds``): ``lower_bound`` and ``objective``
-    summed ($, whole windows, look-ahead included), ``gap`` of the sums,
-    ``gap_max`` (the largest window gap), ``rounds``, ``linearised`` and
-    ``turned`` summed, ``windows`` and ``windows_repaired`` (with at
-    least one repair round). ``None`` without any window bounds."""
-    if not windows:
+# Line losses this share above those of the flows are logged at INFO
+_LINE_LOSS_EXCESS_INFO = 0.01
+
+
+def sum_line_losses(models: list[dict]) -> Optional[dict]:
+    """How the line losses of solved models (``adapters.line_loss_totals``:
+    a year's dispatch windows, or one master) fit their flows: ``excess``,
+    the share by which the lines lose more than the loss model's curve gives
+    for their flows (whole windows, look-ahead included), ``solves`` and
+    ``windows``, the models summed. ``None`` without any."""
+    if not models:
         return None
-    lower = sum(w["lower_bound"] for w in windows)
-    final = sum(w["objective"] for w in windows)
-    return {
-        "lower_bound": lower,
-        "objective": final,
-        "gap": 0.0 if final == lower else (final - lower) / max(abs(final), 1e-12),
-        "gap_max": max(w["gap"] for w in windows),
-        "rounds": sum(w["rounds"] for w in windows),
-        "linearised": sum(w["linearised"] for w in windows),
-        "turned": sum(w["turned"] for w in windows),
-        "windows": len(windows),
-        "windows_repaired": sum(1 for w in windows if w["rounds"] > 0),
-    }
+    lost, of_flows = (sum(m[key] for m in models) for key in ("lost", "of_flows"))
+    return {"excess": lost / of_flows - 1.0 if of_flows > 0 else 0.0,
+            "solves": sum(m["solves"] for m in models), "windows": len(models)}
+
+
+def log_line_losses(what: str, fit: Optional[dict]) -> None:
+    """Log :func:`sum_line_losses` of *what*, at INFO when its lines lose more
+    than their flows do (``loss_model`` ``pwl`` or ``linear``)."""
+    if not fit:
+        return
+    level = logging.INFO if fit["excess"] > _LINE_LOSS_EXCESS_INFO else logging.DEBUG
+    logger.log(level, f"{what} line losses: {fit['excess']:+.2%} against those of the "
+                      f"flows ({fit['solves']} solves of {fit['windows']} models)")
 
 
 def myopic_re_anchor(initial: float, min_inc: float, y_idx: int) -> float:
@@ -1590,7 +1592,7 @@ class Orchestrator:
         self.state: Optional[SimulationState] = None
         self.results: list[YearResults] = []
         # Line-loss repair bounds of the master solve, per planned year
-        self._master_loss_repair: dict[int, dict] = {}
+        self._master_line_losses: dict[int, dict] = {}
         # The master's operation on the days it models
         # (esfex.io.master_operation), its step (h) and first year
         self._master_operation: dict = {}
@@ -3503,7 +3505,7 @@ class Orchestrator:
                     if per_system:
                         year_result.master_re_target_by_system = {
                             sname: target for (sname, _), target in zip(systems, system_targets)}
-                    year_result.master_loss_repair = self._master_loss_repair.get(year)
+                    year_result.master_line_losses = self._master_line_losses.get(year)
                     year_result.results_file = str(hdf5_path)
 
                     self.results.append(year_result)
@@ -4987,7 +4989,7 @@ class Orchestrator:
                         "master keep it)")
 
         self._npv_retirements = []
-        self._master_loss_repair = {}
+        self._master_line_losses = {}
         self._master_operation = {}
         self._master_operation_written = set()
         self._master_first_year = int(years_range[0])
@@ -5350,8 +5352,9 @@ class Orchestrator:
                 self._record_master_diagnostics(master, f"Master {year}")
                 self._record_master_operation(master, [year])
                 result = master.get_solution_values()
-                if isinstance(getattr(master, "loss_repair", None), dict):
-                    self._master_loss_repair[year] = master.loss_repair
+                if isinstance(getattr(master, "loss_totals", None), dict):
+                    self._master_line_losses[year] = sum_line_losses([master.loss_totals])
+                    log_line_losses("Master problem", self._master_line_losses[year])
                 self._report_myopic_year_cost(year, y_idx, result, annuity_streams)
                 # The model's year 1 is this one, its year 0 the one before
                 for y, money in result.get("budget_spent", {}).items():
@@ -5772,7 +5775,8 @@ class Orchestrator:
     def _master_debug_lp_path(self) -> Optional[Path]:
         """``<output>/logs/master_problem_debug.lp`` when
         ``ESFEX_MASTER_DEBUG_LP=1``: the perfect-foresight monolithic master
-        is written there before it is solved. None (no LP written)
+        is written there before it is solved, and again once solved where
+        its quadratic line losses took several solves. None (no LP written)
         otherwise."""
         if os.environ.get("ESFEX_MASTER_DEBUG_LP") != "1":
             return None
@@ -6399,8 +6403,14 @@ class Orchestrator:
                 # Extract investment decisions for each year
                 result = master.get_solution_values()
                 # One solve plans every year (MGA's alternatives record none)
-                if isinstance(getattr(master, "loss_repair", None), dict):
-                    self._master_loss_repair = dict.fromkeys(years_range, master.loss_repair)
+                if isinstance(getattr(master, "loss_totals", None), dict):
+                    fit = sum_line_losses([master.loss_totals])
+                    self._master_line_losses = dict.fromkeys(years_range, fit)
+                    log_line_losses("Master problem", fit)
+                    # The quadratic losses start from a lossless LP: the file
+                    # keeps the last one solved, with the losses of the plan
+                    if lp_file is not None and fit["solves"] > 1:
+                        master.write_lp(str(lp_file))
 
             # Use the legacy-compatible solution structure keyed by actual year
             solution = result.get('solution', {})
@@ -7871,7 +7881,7 @@ class Orchestrator:
         total_generation = 0.0
         total_demand_val = 0.0
         total_losses = 0.0
-        window_loss_repairs: list[dict] = []
+        window_loss_totals: list[dict] = []
         accumulated_cost_breakdown: dict[str, float] = {}
         feasible = True
         num_solved = 0
@@ -8127,8 +8137,8 @@ class Orchestrator:
             total_generation += window_result.get("total_generation", 0.0)
             total_demand_val += window_result.get("total_demand", 0.0)
             total_losses += window_result.get("total_losses", 0.0) or 0.0
-            if isinstance(window_result.get("loss_repair"), dict):
-                window_loss_repairs.append(window_result["loss_repair"])
+            if isinstance(window_result.get("loss_totals"), dict):
+                window_loss_totals.append(window_result["loss_totals"])
 
             wbd = window_result.get("cost_breakdown")
             if wbd:
@@ -8380,15 +8390,8 @@ class Orchestrator:
 
         logger.debug(f"Year {year} dispatch: obj=${total_objective:,.0f}, "
                       f"RE={avg_re:.1%}, CO2={total_emissions:.0f}t, time={total_solve_time:.1f}s")
-        dispatch_loss_repair = sum_loss_repairs(window_loss_repairs)
-        if dispatch_loss_repair and dispatch_loss_repair["windows_repaired"]:
-            r = dispatch_loss_repair
-            logger.log(
-                logging.INFO if r["gap"] > LOSS_REPAIR_GAP_INFO else logging.DEBUG,
-                f"Year {year} dispatch line losses: PWL solves ${r['lower_bound']:,.0f} "
-                f"(lower bound), repaired ${r['objective']:,.0f} (gap {r['gap']:.2%}, "
-                f"largest window {r['gap_max']:.2%}; {r['windows_repaired']} of "
-                f"{r['windows']} windows repaired, {r['turned']} line-step(s) turned round)")
+        dispatch_line_losses = sum_line_losses(window_loss_totals)
+        log_line_losses(f"Year {year} dispatch", dispatch_line_losses)
 
         year_result = YearResults(
             year=year,
@@ -8440,7 +8443,7 @@ class Orchestrator:
             total_generation=total_generation,
             total_demand=total_demand_val,
             transmission_losses=total_losses,
-            dispatch_loss_repair=dispatch_loss_repair,
+            dispatch_line_losses=dispatch_line_losses,
             n1_gen_reserve_duals=n1_gen_duals_arr,
             n1_trans_reserve_duals=combined_n1_trans_duals if combined_n1_trans_duals else None,
             n1_binding_contingencies=all_n1_binding if all_n1_binding else None,
@@ -9297,9 +9300,9 @@ class Orchestrator:
                 "window": window,
                 "objective": solution.get('objective', 0.0),
                 "solve_time": time.time() - solve_start,
-                # Bounds of the window's line-loss repair (whole window,
+                # Line losses against those of the flows (whole window,
                 # look-ahead included), or None
-                "loss_repair": getattr(ps, "loss_repair", None),
+                "loss_totals": getattr(ps, "loss_totals", None),
                 "status": solution.get('status', 'Unknown'),
                 "boundary_conditions": new_boundary,
                 # Generation arrays [gen x node x hour]
@@ -10637,12 +10640,11 @@ class Orchestrator:
                     list(result.master_re_target_by_system), dtype=h5py.string_dtype())
                 scenario.attrs["master_re_target_by_system"] = np.array(
                     list(result.master_re_target_by_system.values()), dtype=float)
-            # Line-loss repair bounds: the first (PWL) solve, a lower bound,
-            # and the repaired one ($), when the solves had PWL losses
-            for prefix, bounds in (("master", result.master_loss_repair),
-                                   ("dispatch", result.dispatch_loss_repair)):
-                for key, val in (bounds or {}).items():
-                    scenario.attrs[f"{prefix}_loss_repair_{key}"] = val
+            # Line losses against those of the flows, and the solves they took
+            for prefix, fit in (("master", result.master_line_losses),
+                                ("dispatch", result.dispatch_line_losses)):
+                for key, val in (fit or {}).items():
+                    scenario.attrs[f"{prefix}_line_loss_{key}"] = val
 
             # --- Generation data (per generator) ---
             if result.gen_output is not None:

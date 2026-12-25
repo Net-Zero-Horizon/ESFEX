@@ -344,7 +344,8 @@ class PypsaImportDialog(QDialog):
 
     def _network_tab(self, o: PypsaImportOptions) -> QWidget:
         f = QFormLayout()
-        self.losses = self._tip(_combo([("pwl", tr(_T + "losses_pwl")),
+        self.losses = self._tip(_combo([("quadratic", tr(_T + "losses_quadratic")),
+                                        ("pwl", tr(_T + "losses_pwl")),
                                         ("none", tr(_T + "losses_none"))], o.losses), "losses")
         f.addRow(tr(_T + "losses"), self.losses)
         self.rating = self._tip(_combo([("s_max_pu", tr(_T + "rating_smax")),

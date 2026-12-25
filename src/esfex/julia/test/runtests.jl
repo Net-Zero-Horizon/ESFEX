@@ -714,14 +714,14 @@ import Clarabel
                 100.0, 0.4, 220.0, 0.5, 1, zeros(4), zeros(4),
                 [vline(1, 2), vline(2, 3), vline(3, 4)], TransformerData[],
                 ACDCConverterData[], FrequencyConverterData[], 0.1)
-            function dispatch(rated; segments = 0)
+            function dispatch(rated; losses = "none")
                 gen = mkgen("Gas", "Non-renewable", "Gas", [rated, 0.0, 0.0, 0.0],
                             fill(30.0, 4), ones(H, 4); nb = 4, H = H)
                 input = PowerSystemInput(
                     name = "acv", year = 2025, network = net, generators = [gen],
                     batteries = BatteryConfig[], demand = [50.0 30.0; 50.0 30.0],
                     temporal = TemporalConfig(H, 1, H, 0, H, H, 1, 1, 1),
-                    reserve_static_default_ratio = 0.0, pwl_loss_segments = segments,
+                    reserve_static_default_ratio = 0.0, loss_model = losses,
                     mode = "economic_dispatch", solver_name = "highs", verbose = false)
                 model, vars = create_power_system(input)
                 optimize!(model)
@@ -761,7 +761,7 @@ import Clarabel
 
             # DC loss model: each bus's half of the line losses is part of
             # what it injects, so the injections add up to the losses
-            input, res = dispatch(200.0; segments = 3)
+            input, res = dispatch(200.0; losses = "quadratic")
             @test res.line_losses !== nothing
             inj = ESFEX.dispatch_bus_injections(input, res, 1)
             @test sum(inj) ≈ sum(res.line_losses[:, 1]) atol = 1e-6
@@ -797,7 +797,7 @@ import Clarabel
                 name = "acv7", year = 2025, network = net7, generators = gens,
                 batteries = BatteryConfig[], demand = repeat([50.0 30.0 20.0], H),
                 temporal = TemporalConfig(H, 1, H, 0, H, H, 1, 1, 1),
-                reserve_static_default_ratio = 0.0, pwl_loss_segments = 0,
+                reserve_static_default_ratio = 0.0, loss_model = "none",
                 mode = "economic_dispatch", solver_name = "highs", verbose = false)
             model, vars = create_power_system(input)
             optimize!(model)
@@ -840,7 +840,7 @@ import Clarabel
                     name = "open", year = 2025, network = net, generators = [gen],
                     batteries = BatteryConfig[], demand = repeat([0.0 60.0 0.0], H),
                     temporal = TemporalConfig(H, 1, H, 0, H, H, 1, 1, 1),
-                    reserve_static_default_ratio = 0.0, outage_masks = masks, pwl_loss_segments = 0,
+                    reserve_static_default_ratio = 0.0, outage_masks = masks, loss_model = "none",
                     mode = "economic_dispatch", solver_name = "highs", verbose = false)
                 model, vars = create_power_system(input)
                 optimize!(model)
@@ -867,7 +867,7 @@ import Clarabel
             # A ratio no tap reaches, 3.33, is taken as 1
             trafo = TransformerData("T", 1, 2, 220.0, 66.0, 32.0, 0.02, 0.001, 0.02,
                                     220.0 / 66.0, 0.0)
-            function verify(lines, trafos, demand; segments = 0, tap = (0.5, 2.0))
+            function verify(lines, trafos, demand; losses = "none", tap = (0.5, 2.0))
                 n = length(demand)
                 net = NetworkConfig(n, n, [vbus(i, "mixed", 1.0) for i in 1:n], collect(1:n),
                                     zeros(n, n), zeros(n, n), 100.0, 0.4, 220.0, 0.5, 1,
@@ -879,7 +879,7 @@ import Clarabel
                     name = "mva", year = 2025, network = net, generators = [gen],
                     batteries = BatteryConfig[], demand = reshape(demand, 1, n),
                     temporal = TemporalConfig(1, 1, 1, 0, 1, 1, 1, 1, 1),
-                    reserve_static_default_ratio = 0.0, pwl_loss_segments = segments,
+                    reserve_static_default_ratio = 0.0, loss_model = losses,
                     acopf_tap_ratio_min = tap[1], acopf_tap_ratio_max = tap[2],
                     mode = "economic_dispatch", solver_name = "highs", verbose = false)
                 model, vars = create_power_system(input)
@@ -912,7 +912,7 @@ import Clarabel
             # A DC line carries what the dispatch sets, within its rating; its
             # losses, half at each end, are not an overload
             res, ac = verify([vline("DC", 1, 2, 30.0, "DC")], TransformerData[], [0.0, 29.95];
-                             segments = 3)
+                             losses = "quadratic")
             @test res.power_flow_by_line[1][1] ≈ 30.0 atol = 0.05
             @test res.line_losses[1, 1] > 0.0
             # Neither is a branch without a rating (0)
@@ -3142,7 +3142,7 @@ import Clarabel
                 batteries = BatteryConfig[], demand = reshape([0.0, 10.0, 10.0, 10.0], H, 1),
                 temporal = TemporalConfig(H, 1, H, 0, H, H, 1, 1, 1),
                 mode = "economic_dispatch", solver_name = "highs", verbose = false,
-                pwl_loss_segments = 0)
+                loss_model = "none")
             model, vars = create_power_system(input)
             optimize!(model)
             @test string(termination_status(model)) == "OPTIMAL"
@@ -3213,7 +3213,7 @@ import Clarabel
                 batteries = BatteryConfig[], demand = [0.0 100.0],
                 temporal = TemporalConfig(H, 1, H, 0, H, H, 1, 1, 1),
                 mode = "economic_dispatch", solver_name = "highs", verbose = false,
-                pwl_loss_segments = 0)
+                loss_model = "none")
             inp = mkinput()
             model, vars = create_power_system(inp)
             optimize!(model)
@@ -3246,7 +3246,7 @@ import Clarabel
             # The linear model scaled the flow at the lower-index end by (1 - λ),
             # so a flow leaving bus 1 delivered more than was sent (95 MW
             # generated for 100 MW of load).
-            function line_gen(gen_bus, segments)
+            function line_gen(gen_bus, losses)
                 H = 1; N = 2
                 rated = gen_bus == 1 ? [200.0, 0.0] : [0.0, 200.0]
                 gas = mkgen("Gas", "Non-renewable", "Gas", rated, [3.0e-5, 3.0e-5],
@@ -3266,35 +3266,37 @@ import Clarabel
                     batteries = BatteryConfig[], demand = demand,
                     temporal = TemporalConfig(H, 1, H, 0, H, H, 1, 1, 1),
                     mode = "economic_dispatch", solver_name = "highs", verbose = false,
-                    pwl_loss_segments = segments)
+                    loss_model = losses)
                 model, vars = create_power_system(input)
                 optimize!(model)
                 @test string(termination_status(model)) == "OPTIMAL"
                 res = extract_solution(model, vars, input)
                 @test res.load_shed_total ≈ 0.0 atol = 1e-6
                 # Line losses in the results: none without a loss model
-                @test (res.line_losses === nothing) == (segments == 0)
+                @test (res.line_losses === nothing) == (losses == "none")
                 return res.total_generation
             end
             # λ = R = 0.05, half lost at each end: sent f(1 + λ/2), delivered f(1 - λ/2) = 100
             expected = 100.0 * (1 + 0.025) / (1 - 0.025)
-            @test line_gen(1, -1) ≈ expected atol = 1e-6
-            @test line_gen(2, -1) ≈ expected atol = 1e-6
-            @test line_gen(1, 0) ≈ 100.0 atol = 1e-6
+            @test line_gen(1, "linear") ≈ expected atol = 1e-6
+            @test line_gen(2, "linear") ≈ expected atol = 1e-6
+            @test line_gen(1, "none") ≈ 100.0 atol = 1e-6
 
-            # The master and Benders now pick the model the same way as dispatch
-            t = TransmissionDC(NetworkConfig(2, 2,
+            # The coefficient of each model, and a name no model has
+            net = NetworkConfig(2, 2,
                 [BusData(1, 1, 220.0, 50.0, "AC", "slack", "mixed", 1.0),
                  BusData(2, 2, 220.0, 50.0, "AC", "PQ", "load", 1.0)], [1, 2],
                 zeros(2, 2), zeros(2, 2), 100.0, 0.4, 220.0, 0.6, 1, [0.0, 0.0], [0.0, 0.0],
                 [TransmissionLineData("L12", 1, 2, 150.0, 0.1, 0.05, 0.0, 100.0, 220.0, 1, 50.0, "AC")],
-                TransformerData[], ACDCConverterData[], FrequencyConverterData[], 0.1))
-            @test ESFEX.with_loss_model(t, 2, 100.0).pwl_losses.num_segments == 2
-            @test ESFEX.with_loss_model(t, -1, 100.0).pwl_losses.slopes == [[0.05]]
-            @test ESFEX.with_loss_model(t, 0, 100.0).pwl_losses === nothing
+                TransformerData[], ACDCConverterData[], FrequencyConverterData[], 0.1)
+            coef(model) = ESFEX.loss_coefficient(TransmissionDC(net; loss_model = model), 1, 100.0)
+            @test coef.(["none", "linear", "pwl", "quadratic"]) ≈ [0.0, 0.05, 5e-4, 5e-4]
+            @test ESFEX.line_loss("linear", 0.05, -100.0) ≈ 5.0
+            @test ESFEX.line_loss("quadratic", 5e-4, -100.0) ≈ 5.0
+            @test_throws ArgumentError TransmissionDC(net; loss_model = "cubic")
         end
 
-        @testset "loss segments placed by error tolerance" begin
+        @testset "loss secants placed by error tolerance" begin
             # r p² with r = 1e-3 /MW (R = 0.1 p.u. on 100 MVA), 200 MW line:
             # at 0.01 MW the first secant ends at 2√(0.01/1e-3) = 6.32 MW and
             # each secant lies within the tolerance of the curve (equal widths)
@@ -3316,142 +3318,217 @@ import Clarabel
             @test ESFEX.loss_breakpoints(r, 5.0, tol, 20) == [0.0, 5.0]
             capped = ESFEX.loss_breakpoints(r, fmax, tol, 3)
             @test length(capped) == 4 && capped[end] == fmax
-
-            t = TransmissionDC(NetworkConfig(2, 2,
-                [BusData(1, 1, 220.0, 50.0, "AC", "slack", "mixed", 1.0),
-                 BusData(2, 2, 220.0, 50.0, "AC", "PQ", "load", 1.0)], [1, 2],
-                zeros(2, 2), zeros(2, 2), 100.0, 0.4, 220.0, 0.6, 1, [0.0, 0.0], [0.0, 0.0],
-                [TransmissionLineData("L12", 1, 2, 200.0, 0.2, 0.1, 0.0, 100.0, 220.0, 1, 50.0, "AC")],
-                TransformerData[], ACDCConverterData[], FrequencyConverterData[], 0.1))
-            pwl = ESFEX.with_loss_model(t, 20, 100.0; tolerance_mw = tol).pwl_losses
-            @test pwl.segment_widths[1] ≈ diff(bp)
-            @test issorted(pwl.slopes[1])
-            # Secants: exact at every breakpoint, the capacity included
-            @test sum(pwl.slopes[1] .* pwl.segment_widths[1]) ≈ curve(fmax)
-            @test pwl.num_segments == 7
-            # Without a tolerance: equal segments, as before (the master)
-            eq = ESFEX.with_loss_model(t, 3, 100.0).pwl_losses
-            @test eq.segment_widths[1] ≈ fill(fmax / 3, 3)
-
-            # 40 MW of load behind the line, the gas at the other end: the
-            # line loses r F² of its flow within 10 %
-            H = 2
-            gas = mkgen("Gas", "Non-renewable", "Gas", [300.0, 0.0], [3.0e-5, 0.0],
-                        ones(H, 2); nb = 2, H = H)
-            net = NetworkConfig(2, 2,
-                [BusData(1, 1, 220.0, 50.0, "AC", "slack", "mixed", 1.0),
-                 BusData(2, 2, 220.0, 50.0, "AC", "PQ", "load", 1.0)], [1, 2],
-                [0.0 200.0; 200.0 0.0], [0.0 100.0; 100.0 0.0],
-                100.0, 0.4, 220.0, 0.6, 1, [0.0, 0.0], [0.0, 0.0],
-                [TransmissionLineData("L12", 1, 2, 200.0, 0.2, 0.1, 0.0, 100.0, 220.0, 1, 50.0, "AC")],
-                TransformerData[], ACDCConverterData[], FrequencyConverterData[], 0.1)
-            function lost(tolerance, segments)
-                input = PowerSystemInput(
-                    name = "tol", year = 2025, network = net, generators = [gas],
-                    batteries = BatteryConfig[], demand = repeat([0.0 40.0], H, 1),
-                    temporal = TemporalConfig(H, 1, H, 0, H, H, 1, 1, 1),
-                    mode = "economic_dispatch", solver_name = "highs", verbose = false,
-                    pwl_loss_segments = segments, pwl_loss_tolerance_mw = tolerance)
-                model, vars = create_power_system(input)
-                optimize!(model)
-                @test string(termination_status(model)) == "OPTIMAL"
-                F = abs(value(vars.power_flow_by_line[1][1]))
-                return value(vars.line_losses[1][1]), F
-            end
-            loss, F = lost(tol, 20)
-            @test curve(F) - 1e-6 <= loss <= 1.1 * curve(F)
-            # Three equal segments of 66.7 MW: the first one's slope r·66.7
-            # loses r·66.7·F, 1.6 times r F² at about 41 MW
-            loss3, F3 = lost(0.0, 3)
-            @test loss3 ≈ r * (fmax / 3) * F3 rtol = 1e-6
-            @test loss3 > 1.5 * curve(F3)
+            # Without a limit on the flow the last secant goes on
+            open_end = ESFEX.loss_breakpoints(r, Inf, tol, 3)
+            @test length(open_end) == 3 && all(isfinite, open_end)
         end
 
-        @testset "lines lose no more than the PWL loss of their flow" begin
-            # 130 MW of PV at bus 1, 100 MW of load at bus 2, curtailment at
-            # $20/MWh. The LP ran both flow directions (and the steep segments)
-            # at once to "lose" the surplus on the line for free: 30 MW of
-            # losses on a ~103 MW flow, no curtailment. Losses must be the PWL
-            # loss of the net flow and the surplus curtailed.
-            function sink_run(segments; pv = 130.0, H = 2)
-                N = 2
-                pvg = mkgen("PV", "Renewable", "Solar", [pv, 0.0], [0.0, 0.0],
-                            ones(H, N); nb = N, H = H)
-                gas = mkgen("Gas", "Non-renewable", "Gas", [0.0, 200.0],
-                            [3.0e-5, 3.0e-5], ones(H, N); nb = N, H = H)
-                buses = [BusData(1, 1, 220.0, 50.0, "AC", "slack", "mixed", 1.0),
-                         BusData(2, 2, 220.0, 50.0, "AC", "PQ", "load", 1.0)]
-                line = TransmissionLineData("L12", 1, 2, 200.0, 0.1, 0.05, 0.0,
-                                            100.0, 220.0, 1, 50.0, "AC")
-                net = NetworkConfig(N, N, buses, [1, 2],
-                                    [0.0 200.0; 200.0 0.0], [0.0 100.0; 100.0 0.0],
-                                    100.0, 0.4, 220.0, 0.6, 1, [0.0, 0.0], [0.0, 0.0],
-                                    [line], TransformerData[], ACDCConverterData[],
-                                    FrequencyConverterData[], 0.1)
-                input = PowerSystemInput(
-                    name = "sink", year = 2025, network = net, generators = [pvg, gas],
-                    batteries = BatteryConfig[], demand = repeat([0.0 100.0], H),
-                    temporal = TemporalConfig(H, 1, H, 0, H, H, 1, 1, 1),
-                    mode = "economic_dispatch", solver_name = "highs", verbose = false,
-                    pwl_loss_segments = segments, curtailment_cost = 2e-5)
-                model, vars = create_power_system(input)
-                optimize!(model)
-                @test string(termination_status(model)) == "OPTIMAL"
-                res = extract_solution(model, vars, input)
-                pwl = ESFEX.with_loss_model(ESFEX.TransmissionDC(net), segments,
-                                            100.0).pwl_losses
-                for t in 1:H
-                    f = abs(value(vars.power_flow_by_line[1][t]))
-                    # PWL loss of |f|, segments filled in order
-                    rem, exact = f, 0.0
-                    for (w, m) in zip(pwl.segment_widths[1], pwl.slopes[1])
-                        exact += m * min(rem, w); rem = max(rem - w, 0.0)
-                    end
-                    @test value(vars.line_losses[1][t]) ≈ exact rtol = 0.02 atol = 1e-3
-                    # Results: half of the line's loss at each end bus
-                    @test res.line_losses[1, t] ≈ value(vars.line_losses[1][t]) / 2
-                    @test res.line_losses[2, t] ≈ res.line_losses[1, t]
-                end
-                @test res.total_losses ≈ sum(res.line_losses)
-                # A linearised line-step carries its flow on one segment
-                for b in model.ext[:pwl_loss_repair].blocks
-                    b.dir == 0 && continue
-                    seg = b.dir > 0 ? b.dp : b.dn
-                    @test sum(value.(seg[2:end]); init = 0.0) ≈ 0.0 atol = 1e-9
-                    @test value(b.ploss) ≈ b.alpha * abs(value(b.pf)) atol = 1e-6
-                end
-                return res, model, vars
+        # A window with `ends` = [(from, to, MW, R)] lines, free PV and gas at
+        # 30 $/MWh by bus, and a demand by bus at every step
+        function lossy_window(ends, pv, gas, demand; losses = "quadratic", type = "AC", H = 2,
+                              mode = "economic_dispatch", invest = 0.0, kw...)
+            N = length(pv)
+            buses = [BusData(i, i, 220.0, 50.0, "AC", i == 1 ? "slack" : "PQ", "mixed", 1.0)
+                     for i in 1:N]
+            C = zeros(N, N)
+            for (i, j, cap, _) in ends
+                C[i, j] = C[j, i] = C[i, j] + cap
             end
-            for segments in (3, 2, -1)
-                res, _, _ = sink_run(segments)
-                @test res.load_shed_total ≈ 0.0 atol = 1e-6
-                # ~103 MW sent for 100 MW served: losses ~3-6 MW per step,
-                # the rest of the 130 MW curtailed
-                @test res.total_generation < 2 * 107.0
-                @test res.total_curtailment > 2 * 23.0
-                @test res.total_generation + res.total_curtailment ≈ 2 * 130.0 atol = 1e-4
+            lines = [TransmissionLineData("L$k", i, j, cap, 2R, R, 0.0, 100.0, 220.0, 1, 50.0, type)
+                     for (k, (i, j, cap, R)) in enumerate(ends)]
+            net = NetworkConfig(N, N, buses, collect(1:N), C, C, 100.0, 0.4, 220.0, 0.6, 1,
+                                fill(10.0, N), fill(invest, N), lines, TransformerData[],
+                                ACDCConverterData[], FrequencyConverterData[], 0.1)
+            units = [mkgen("PV", "Renewable", "Solar", pv, zeros(N), ones(H, N); nb = N, H = H),
+                     mkgen("Gas", "Non-renewable", "Gas", gas, fill(30.0, N), ones(H, N);
+                           nb = N, H = H)]
+            return PowerSystemInput(
+                name = "lossy", year = 2025, network = net, generators = units,
+                batteries = BatteryConfig[], demand = repeat(permutedims(demand), H),
+                temporal = TemporalConfig(H, 1, H, 0, H, H, 1, 1, 1),
+                reserve_static_default_ratio = 0.0, loss_model = losses,
+                mode = mode, solver_name = "highs", verbose = false; kw...)
+        end
+        line_steps(model) = model.ext[:line_losses].steps
+        # Each line-step loses r F² of its flow, within the 0.5 % the losses
+        # may miss in total
+        function losses_of_the_flows(model)
+            reg = model.ext[:line_losses]
+            @test reg.converged
+            total = sum(s.coef * value(s.pf)^2 for s in reg.steps)
+            for s in reg.steps
+                @test ESFEX.loss_value(s) ≈ s.coef * value(s.pf)^2 atol = 0.0051 * total + 1e-6
             end
-            # Re-solving starts again from the PWL model, and repairs it again
-            res, model, vars = sink_run(3)
-            obj = objective_value(model)
-            optimize!(model)
-            @test objective_value(model) ≈ obj rtol = 1e-6
-            @test value(vars.line_losses[1][1]) < 6.0
-            # With no surplus energy has a value: the PWL model is exact as
-            # built and nothing is repaired (marginal losses kept)
-            res, model, vars = sink_run(3; pv = 90.0)
-            @test res.total_curtailment ≈ 0.0 atol = 1e-6
-            reg = model.ext[:pwl_loss_repair]
-            @test all(b -> b.dir == 0, reg.blocks)
-            # ... and its bounds meet: no round, no gap
-            bounds = loss_repair_bounds(model)
-            @test bounds["rounds"] == 0 && bounds["gap"] == 0.0
-            @test bounds["lower_bound"] == bounds["objective"] == objective_value(model)
+            return total
+        end
 
-            # A repaired model is re-solved with the LP method of its first
-            # solve: Gurobi and CPLEX ignore the previous basis (which they
-            # would restart from with simplex, even under barrier) unless the
-            # user chose simplex
+        @testset "a line loses r F² of its flow ($mode)" for mode in ("economic_dispatch",
+                                                                      "unit_commitment")
+            # 130 MW of PV at bus 1, 100 MW of load at bus 2, curtailment at
+            # 20 $/MWh: losing the surplus on the line costs nothing. The line
+            # loses what its ~103 MW flow does, 5 MW, and 25 MW are curtailed.
+            sink(; pv = 130.0, losses = "quadratic") =
+                lossy_window([(1, 2, 200.0, 0.05)], [pv, 0.0], [0.0, 200.0], [0.0, 100.0];
+                             losses, mode, curtailment_cost = 20.0)
+            input = sink()
+            model, vars = create_power_system(input)
+            optimize!(model)
+            @test string(termination_status(model)) == "OPTIMAL"
+            total = losses_of_the_flows(model)
+            res = extract_solution(model, vars, input)
+            @test res.load_shed_total ≈ 0.0 atol = 1e-6
+            f, lost = value(vars.power_flow_by_line[1][1]), ESFEX.loss_value(vars.line_losses[1][1])
+            @test f ≈ 100.0 + lost / 2 atol = 1e-6
+            @test value(vars.gen_output[1, 1, 1]) ≈ f + lost / 2 atol = 1e-6
+            @test res.total_curtailment ≈ 2 * (130.0 - f) - total / 2 atol = 0.1
+            # Results: half of the line's loss at each end bus
+            @test res.line_losses[:, 1] ≈ fill(lost / 2, 2)
+            @test res.total_losses ≈ sum(res.line_losses)
+            # Solving again starts from the lossless model
+            obj, n = objective_value(model), model.ext[:line_losses].solves
+            optimize!(model)
+            @test objective_value(model) ≈ obj rtol = 1e-9
+            @test model.ext[:line_losses].solves == n
+            totals = line_loss_totals(model)
+            @test totals["of_flows"] ≈ total && isapprox(totals["lost"], total; rtol = 0.005)
+            @test totals["solves"] == n >= 2
+
+            # The secants of "pwl" bound the loss from below only, as in
+            # PyPSA: here the line loses the surplus, up to its 20 MW at full
+            # flow, and `line_loss_totals` says so
+            model, vars = create_power_system(sink(losses = "pwl"))
+            optimize!(model)
+            totals = line_loss_totals(model)
+            @test totals["lost"] ≈ 2 * 20.0 atol = 1e-4
+            @test totals["of_flows"] ≈ 2 * 5e-4 * 110.0^2 atol = 1e-3   # 110 - 20/2 = 100
+            @test totals["solves"] == 1
+            # Without a surplus energy is worth something at both ends: the
+            # loss is on a secant, within 10 % of the curve
+            model, vars = create_power_system(sink(pv = 90.0, losses = "pwl"))
+            optimize!(model)
+            totals = line_loss_totals(model)
+            @test 1.0 <= totals["lost"] / totals["of_flows"] <= 1.1
+            # No loss model, or a line without resistance: nothing to lose
+            model, vars = create_power_system(sink(losses = "none"))
+            optimize!(model)
+            @test line_loss_totals(model) === nothing && vars.line_losses === nothing
+            model, vars = create_power_system(lossy_window(
+                [(1, 2, 200.0, 0.0)], [130.0, 0.0], [0.0, 200.0], [0.0, 100.0]; mode))
+            optimize!(model)
+            @test vars.line_losses == [nothing] && line_loss_totals(model) === nothing
+        end
+
+        @testset "parallel lines share the flow with the least losses" begin
+            # Two DC lines, which no Kirchhoff's law shares out: without losses
+            # any share will do, one with the flow going round included. The
+            # tangent at a flow that all goes over one line sends it over the
+            # other, and further. The step limits settle it at the even share.
+            input = lossy_window([(1, 2, 150.0, 0.1), (1, 2, 150.0, 0.1)], [0.0, 0.0],
+                                 [200.0, 0.0], [0.0, 100.0]; type = "DC", H = 1)
+            model, vars = create_power_system(input)
+            reg = ESFEX.line_losses!(model, "quadratic")
+            flows() = [value(v[1]) for v in vars.power_flow_by_line]
+            ESFEX.linearise_losses!(reg, [105.0, 0.0])
+            optimize!(model; ignore_optimize_hook = true)
+            @test flows()[1] < 0.0 && flows()[2] > 105.0
+            optimize!(model)
+            total = losses_of_the_flows(model)
+            even = 1e-3 * sum(flows())^2 / 2
+            @test even <= total <= 1.02 * even
+            @test all(f -> abs(f - sum(flows()) / 2) < 10.0, flows())
+        end
+
+        @testset "a line that no flow needs" begin
+            # The same generators at both ends: without losses any flow will
+            # do, with them none. The tangent at another flow gives the line a
+            # negative loss at 0, which must not pass for converged because the
+            # flows themselves lose nothing.
+            input = lossy_window([(1, 2, 150.0, 0.1)], [0.0, 0.0], [200.0, 200.0],
+                                 [60.0, 60.0]; type = "DC", H = 2)
+            model, vars = create_power_system(input)
+            optimize!(model)
+            reg = model.ext[:line_losses]
+            @test reg.converged
+            @test abs(line_loss_totals(model)["lost"]) <= 2 * 1e-4 + 1e-6
+            @test maximum(abs, value.(vars.power_flow_by_line[1])) <= 1.0
+        end
+
+        @testset "step limits of the flows" begin
+            # Half of the line's largest flow, or of 5 % of its capacity
+            step(line, capacity) = ESFEX.LossStep(line, VariableRef(m, ESFEX.MOI.VariableIndex(1)),
+                                                  1e-3, capacity, nothing, (c, c), 0.0)
+            m = ESFEX.JuMP.Model()
+            c = ESFEX.JuMP.@constraint(m, ESFEX.JuMP.@variable(m) == 0)
+            reg = ESFEX.LineLosses("quadratic", [step(1, 100.0), step(1, 100.0), step(2, 400.0)],
+                                   Tuple{Float64, Float64}[], 0, true)
+            limits = ESFEX.StepLimits(reg, [40.0, -60.0, 8.0])
+            @test limits.limit == [30.0, 30.0, 10.0]
+            # The first turns back, the second reaches its limit, the third
+            # moves within it
+            ESFEX.update_steps!(limits, [-10.0, -30.0, 5.0])
+            @test limits.limit == [15.0, 30.0, 10.0] && limits.hits == [0, 1, 0]
+            ESFEX.update_steps!(limits, [-15.0, -30.0, 10.0])
+            ESFEX.update_steps!(limits, [15.0, -30.0, 10.0])
+            @test limits.limit == [7.5, 60.0, 10.0] && limits.hits == [1, 0, 2]
+            # A line without a largest capacity is limited once it turns back
+            reg = ESFEX.LineLosses("quadratic", [step(1, Inf)], Tuple{Float64, Float64}[], 0, true)
+            limits = ESFEX.StepLimits(reg, [40.0])
+            ESFEX.update_steps!(limits, [30.0])
+            @test limits.limit == [Inf]
+            ESFEX.update_steps!(limits, [-70.0])
+            @test limits.limit == [35.0]
+        end
+
+        @testset "the step limits give way where they leave no solution" begin
+            # Line 1 (r = 0.01) delivers 49.5 MW, of the 50 MW that can get
+            # through it: Newton's steps go 49.5, 73.8, 85.0, 89.2 MW. Its bus
+            # has 49.5 MW of its own: line 2 brings the losses, nothing in the
+            # lossless solve and more than its step limit in every later one.
+            function two_lines(; hi = 100.0, demand = 49.5)
+                m = ESFEX.JuMP.Model(ESFEX.HiGHS.Optimizer)
+                ESFEX.JuMP.set_silent(m)
+                gen = ESFEX.JuMP.@variable(m, lower_bound = 0)
+                f = ESFEX.JuMP.@variable(m, [1:2], upper_bound = hi)
+                far = ESFEX.JuMP.@constraint(m, gen - f[2] == 0)
+                near = ESFEX.JuMP.@constraint(m, f[2] - f[1] == -49.5)
+                served = ESFEX.JuMP.@constraint(m, f[1] == demand)
+                ESFEX.JuMP.@objective(m, Min, gen)
+                reg = ESFEX.line_losses!(m, "quadratic")
+                push!(reg.steps, ESFEX.LossStep(1, f[1], 0.01, 100.0, nothing, (near, served), 0.0),
+                      ESFEX.LossStep(2, f[2], 1e-4, 100.0, nothing, (far, near), 0.0))
+                m, gen, f, reg, served
+            end
+            m, gen, f, reg, served = two_lines()
+            optimize!(m)
+            @test reg.converged && reg.solves == 7      # 4, three of them twice
+            @test value(f[1]) ≈ 89.16 atol = 0.01
+            lost = ESFEX.loss_value.(reg.steps)
+            @test lost ≈ [s.coef * value(s.pf)^2 for s in reg.steps] rtol = 0.005
+            @test value(f[1]) - lost[1] / 2 ≈ 49.5
+            @test value(gen) ≈ sum(lost) atol = 1e-6
+            # A model changed and solved again starts lossless, without limits
+            rhs = ESFEX.JuMP.normalized_rhs(served)
+            for change in (0.3, 0.0)
+                ESFEX.JuMP.set_normalized_rhs(served, rhs + change)
+                optimize!(m)
+                @test reg.converged
+                @test value(f[1]) - ESFEX.loss_value(reg.steps[1]) / 2 ≈ 49.5 + change
+                rhs = ESFEX.JuMP.normalized_rhs(served) - change
+            end
+            @test value(f[1]) ≈ 89.16 atol = 0.01
+            # The flows keep their own limits through every solve
+            m, _, _, reg, _ = two_lines(hi = 80.0)
+            optimize!(m)
+            @test string(termination_status(m)) == "INFEASIBLE" && reg.solves == 5
+            m, _, _, reg, _ = two_lines(hi = 5.0)
+            optimize!(m)
+            @test string(termination_status(m)) == "INFEASIBLE" && reg.solves == 1
+        end
+
+        @testset "solves after the first keep the LP method" begin
+            # Gurobi and CPLEX ignore the previous basis (which they would
+            # restart from with simplex, even under barrier) unless the user
+            # chose simplex
             params(m) = name -> Dict("Method" => m, "CPXPARAM_LPMethod" => m)[name]
             @test ESFEX.lp_warm_start_off("Gurobi", params(-1)) == ("LPWarmStart" => 0)
             @test ESFEX.lp_warm_start_off("Gurobi", params(2)) == ("LPWarmStart" => 0)
@@ -3459,238 +3536,98 @@ import Clarabel
             @test ESFEX.lp_warm_start_off("CPLEX", params(4)) == ("CPXPARAM_Advance" => 0)
             @test ESFEX.lp_warm_start_off("CPLEX", params(2)) === nothing
             @test ESFEX.lp_warm_start_off("HiGHS", params(2)) === nothing
-            # The parameter holds for the re-solves only, and the repaired
-            # solution stays readable (HiGHS stands in for Gurobi)
+            # The parameter holds for each solve only, and the solution stays
+            # readable (HiGHS stands in for Gurobi)
+            input = lossy_window([(1, 2, 200.0, 0.05)], [130.0, 0.0], [0.0, 200.0], [0.0, 100.0])
+            model, _ = create_power_system(input)
             ESFEX.LP_WARM_START_PARAMS["HiGHS"] = ("presolve", "off", "solver", ("simplex",))
             try
-                res, model, _ = sink_run(3)       # repaired: tests OPTIMAL
-                @test any(b -> b.dir != 0, model.ext[:pwl_loss_repair].blocks)
+                optimize!(model)
+                losses_of_the_flows(model)
                 @test ESFEX.JuMP.get_attribute(model, "presolve") == "choose"
             finally
                 delete!(ESFEX.LP_WARM_START_PARAMS, "HiGHS")
             end
-            # A solve that is not optimal is returned as it is, unrepaired:
-            # Cuba's master on HiGHS ended "no progress" after 12.8 h and its
-            # repair started a re-solve as long from that point
-            res, model, vars = sink_run(3)
+            # A first solve without a solution is returned as it ended
+            model, _ = create_power_system(input)
             for (k, v) in (("presolve", "off"), ("solver", "simplex"),
-                           ("simplex_iteration_limit", 1))
+                           ("simplex_iteration_limit", 0))
                 ESFEX.JuMP.set_attribute(model, k, v)
             end
-            @test_logs (:warn, r"not repaired, the solve ended ITERATION_LIMIT") match_mode = :any optimize!(model)
+            optimize!(model)
             @test string(termination_status(model)) == "ITERATION_LIMIT"
-            @test all(b -> b.dir == 0, model.ext[:pwl_loss_repair].blocks)
+            @test model.ext[:line_losses].solves == 1
+        end
 
-            # The master builds the same loss model on each representative
-            # day: there too a line loses only the PWL loss of its flow
+        @testset "line losses of the master" begin
+            # The same model on each representative day
             H = 48
-            pvg = mkgen("PV", "Renewable", "Solar", [130.0, 0.0], [0.0, 0.0],
-                        ones(H, 2); nb = 2, H = H)
-            gas = mkgen("Gas", "Non-renewable", "Gas", [0.0, 200.0], [3.0e-5, 3.0e-5],
-                        ones(H, 2); nb = 2, H = H)
-            buses = [BusData(1, 1, 220.0, 50.0, "AC", "slack", "mixed", 1.0),
-                     BusData(2, 2, 220.0, 50.0, "AC", "PQ", "load", 1.0)]
-            line = TransmissionLineData("L12", 1, 2, 200.0, 0.1, 0.05, 0.0,
-                                        100.0, 220.0, 1, 50.0, "AC")
-            net = NetworkConfig(2, 2, buses, [1, 2],
-                                [0.0 200.0; 200.0 0.0], [0.0 100.0; 100.0 0.0],
-                                100.0, 0.4, 220.0, 0.6, 1, [0.0, 0.0], [0.0, 0.0],
-                                [line], TransformerData[], ACDCConverterData[],
-                                FrequencyConverterData[], 0.1)
+            window = lossy_window([(1, 2, 200.0, 0.05)], [130.0, 0.0], [0.0, 200.0], [0.0, 100.0]; H)
+            net = window.network
             inp = MasterProblemInput(
-                years = [2025], network = net, generators = [pvg, gas],
-                batteries = BatteryConfig[], base_demand = repeat([0.0 100.0], H),
+                years = [2025], network = net, generators = window.generators,
+                batteries = BatteryConfig[], base_demand = window.demand,
                 target_re_penetration = 0.0, initial_re_penetration = 0.0,
                 representative_days_per_year = 1, min_day_separation = 1,
-                max_curtailment_ratio = 1.0, curtailment_cost = 2e-5,
-                transmission_loss_segments = 2, verbose = false)
+                max_curtailment_ratio = 1.0, curtailment_cost = 20.0, verbose = false)
+            @test inp.loss_model == "quadratic"
             model, mv, _ = create_master_problem(inp; use_representative_days = true)
-            optimize!(model)
+            ESFEX.optimize_master!(model)
             @test string(termination_status(model)) == "OPTIMAL"
-            reg = model.ext[:pwl_loss_repair]
-            @test length(reg.blocks) == 24
-            for b in reg.blocks
-                exact = ESFEX.pwl_loss_value(b, abs(value(b.pf)))
-                @test value(b.ploss) ≈ exact rtol = 0.02 atol = 1e-3
-                @test value(b.ploss) < 10.0     # it lost 40 MW (both directions full)
-            end
-            # The line cannot be expanded (transference_invest_max 0), so its
-            # loss segments are bounded both ways. Every line of a master
-            # with a corridor variable got an open last segment: in Cuba's
-            # (no line may be built) f_pos and f_neg ran to 10⁶ MW in the
-            # barrier iterates and the solve ended NUMERICAL_ERROR (round 36)
-            @test all(b -> !b.open_last &&
-                           all(ESFEX.JuMP.has_upper_bound, vcat(b.dp, b.dn)), reg.blocks)
-            # With `pwl_loss_tolerance_mw` (what ESFEX passes), the master
-            # places its breakpoints by error tolerance, as the dispatch does
-            tinp = ESFEX.with_fields(inp; transmission_loss_segments = 20,
-                                     transmission_loss_tolerance_mw = 0.01)
-            tpwl = ESFEX.with_loss_model(ESFEX.TransmissionDC(net), 20, 100.0;
-                                         tolerance_mw = 0.01).pwl_losses
-            tm, _, _ = create_master_problem(tinp; use_representative_days = true)
-            tb = tm.ext[:pwl_loss_repair].blocks
-            @test length(tb) == 24
-            @test all(b -> b.widths ≈ tpwl.segment_widths[1], tb)
-            @test length(tpwl.segment_widths[1]) > 2
-            optimize!(tm)
-            @test string(termination_status(tm)) == "OPTIMAL"
-            r = tpwl.conductances[1] / 100.0
-            for b in tb
-                f = abs(value(b.pf))
-                exact = ESFEX.pwl_loss_value(b, f)
-                @test value(b.ploss) ≈ exact rtol = 0.02 atol = 1e-3
-                @test r * f^2 - 1e-9 <= exact <= 1.1 * r * f^2 + 0.01 + 1e-9
-            end
-            w = ESFEX.with_loss_model(ESFEX.TransmissionDC(net), 2, 100.0).pwl_losses.segment_widths[1]
+            @test length(line_steps(model)) == 24
+            losses_of_the_flows(model)
+            # With "pwl", secants up to the line's capacity
+            pm, _, _ = create_master_problem(ESFEX.with_fields(inp; loss_model = "pwl");
+                                             use_representative_days = true)
+            ESFEX.optimize_master!(pm)
+            @test string(termination_status(pm)) == "OPTIMAL"
+            r = 0.05 / 100.0
+            @test all(s -> ESFEX.JuMP.upper_bound(s.ploss) ≈ r * 200.0^2, line_steps(pm))
+            @test line_loss_totals(pm)["lost"] >= line_loss_totals(pm)["of_flows"]
+
+            # A line the master can expand by 50 MW: its curve reaches 250 MW.
+            # A candidate corridor has losses too.
             xinp = ESFEX.with_fields(inp; network = ESFEX.with_fields(net;
                 transference_invest_max = [50.0, 50.0]))
             xm, xv, _ = create_master_problem(xinp; use_representative_days = true)
             @test ESFEX.transfer_expansion_max(xv, 1, 2, 1) == 50.0
-            xb = xm.ext[:pwl_loss_repair].blocks
-            @test length(xb) == 24
-            # An expandable line's last segment spans the MW it can gain
-            @test all(b -> !b.open_last && b.widths[end] ≈ w[end] + 50.0 &&
-                           ESFEX.JuMP.upper_bound(b.dn[end]) ≈ w[end] + 50.0, xb)
-            optimize!(xm)
+            @test length(line_steps(xm)) == 24 && all(s -> s.capacity == 250.0, line_steps(xm))
+            ESFEX.optimize_master!(xm)
             @test string(termination_status(xm)) == "OPTIMAL"
-            # So Benders' operating bound lets the system draw beyond its
-            # load at most the line's loss at full flow in one direction
-            # (C28; it allowed both), on a line the master cannot expand.
-            # A line without room to invest is one: it counted as
-            # expandable while it had an investment variable fixed at 0.
-            full = ESFEX.with_loss_model(ESFEX.TransmissionDC(net), 2, 100.0).pwl_losses
-            @test ESFEX.benders_power_sink(mv, inp) ≈
-                  [sum(full.slopes[1] .* full.segment_widths[1])]
+            losses_of_the_flows(xm)
+            idle = ESFEX.with_fields(xinp.network; transmission_lines =
+                [ESFEX.with_fields(net.transmission_lines[1]; capacity_mw = 0.0)])
+            cm, cv, _ = create_master_problem(ESFEX.with_fields(xinp; network = idle);
+                                              use_representative_days = true)
+            @test length(line_steps(cm)) == 24 && all(s -> s.capacity == 50.0, line_steps(cm))
+
+            # Benders' operating bound lets the system draw beyond its load at
+            # most the line's loss at full flow (C28), on a line the master
+            # cannot expand. A line without room to invest is one: it counted
+            # as expandable while it had an investment variable fixed at 0.
+            @test ESFEX.benders_power_sink(mv, inp) ≈ [r * 200.0^2]
             @test ESFEX.benders_power_sink(xv, xinp) == [Inf]
             fixed = ESFEX.with_fields(inp; network = ESFEX.with_fields(net; connections = zeros(2, 2)))
             _, fv, _ = create_master_problem(fixed; use_representative_days = false)
-            @test ESFEX.benders_power_sink(fv, fixed) ≈
-                  [sum(full.slopes[1] .* full.segment_widths[1])]
+            @test ESFEX.benders_power_sink(fv, fixed) ≈ [r * 200.0^2]
         end
 
-        @testset "loss repair: a line held without flow is turned round" begin
-            # Three buses in a triangle of 50 MW lines, linear losses (5 %),
-            # 500 MW of PV for 50 MW of load, curtailment priced. The PWL
-            # solve loses the surplus on the lines; the repair held each line
-            # in the direction that solve gave it (+ at zero flow), where the
-            # repaired model leaves all three at zero flow, while the best
-            # model with exact losses runs all three the other way: the
-            # repair ended at 84,000 $ against 83,930 $ (P28: the same path
-            # dependence put 4.4 % between two Gurobi methods on Cuba's
-            # master; a dispatch window of Japan left 771 MWh unserved at a
-            # node whose slack lines were all held outwards).
-            function triangle(; segments = -1, mode = "economic_dispatch")
-                N, H = 3, 1
-                pvg = mkgen("PV", "Renewable", "Solar", [300.0, 100.0, 100.0], zeros(N),
-                            ones(H, N); nb = N, H = H)
-                gas = mkgen("Gas", "Non-renewable", "Gas", [300.0, 300.0, 0.0],
-                            fill(30.0, N), ones(H, N); nb = N, H = H)
-                buses = [BusData(i, i, 220.0, 50.0, "AC", i == 1 ? "slack" : "PQ",
-                                 "mixed", 1.0) for i in 1:N]
-                caps = [50.0, 50.0, 50.0]
-                ends = [(1, 2), (2, 3), (1, 3)]
-                conn = zeros(N, N)
-                lines = TransmissionLineData[]
-                for (k, ((i, j), c)) in enumerate(zip(ends, caps))
-                    push!(lines, TransmissionLineData("L$k", i, j, c, 0.1, 0.05, 0.0,
-                                                      100.0, 220.0, 1, 50.0, "AC"))
-                    conn[i, j] = conn[j, i] = c
-                end
-                net = NetworkConfig(N, N, buses, collect(1:N), conn, conn ./ 2,
-                                    100.0, 0.4, 220.0, 0.6, 1, zeros(N), zeros(N),
-                                    lines, TransformerData[], ACDCConverterData[],
-                                    FrequencyConverterData[], 0.1)
-                input = PowerSystemInput(
-                    name = "triangle", year = 2025, network = net, generators = [pvg, gas],
-                    batteries = BatteryConfig[], demand = [50.0 0.0 0.0],
-                    temporal = TemporalConfig(H, 1, H, 0, H, H, 1, 1, 1),
-                    mode = mode, solver_name = "highs", verbose = false,
-                    pwl_loss_segments = segments, curtailment_cost = 20.0)
-                return create_power_system(input)
-            end
-            # A MIP (unit commitment) has no duals: it is repaired the same way
-            for mode in ("economic_dispatch", "unit_commitment")
-                model, vars = triangle(; mode)
-                optimize!(model)
-                @test termination_status(model) == ESFEX.MOI.OPTIMAL
-                obj = objective_value(model)
-                reg = model.ext[:pwl_loss_repair]
-                @test length(reg.blocks) == 3
-                # Lines lose exactly the loss of their net flow
-                for b in reg.blocks
-                    @test value(b.ploss) ≈ 0.05 * abs(value(b.pf)) atol = 1e-6
-                end
-                # The exact-loss optimum: with one loss segment, each pattern of
-                # held directions is an LP with exact losses; the best of the 8
-                em, _ = triangle(; mode)
-                ereg = em.ext[:pwl_loss_repair]
-                exact = Inf
-                for mask in 0:7
-                    ESFEX.restore_pwl_losses!(ereg)
-                    for (k, b) in enumerate(ereg.blocks)
-                        ESFEX.linearise_block!(b, isodd(mask >> (k - 1)) ? 1 : -1, b.slopes[1])
-                    end
-                    optimize!(em; ignore_optimize_hook = true)
-                    termination_status(em) == ESFEX.MOI.OPTIMAL &&
-                        (exact = min(exact, objective_value(em)))
-                end
-                @test obj ≈ exact rtol = 1e-7
-                mode == "economic_dispatch" &&
-                    @test exact < 83950.0      # the held directions cost 84,000 $
-
-                # The bounds of the solve: the PWL solve (over-loss allowed, a
-                # relaxation) below, the repaired one above
-                bounds = loss_repair_bounds(model)
-                @test bounds["objective"] ≈ obj
-                @test bounds["lower_bound"] < bounds["objective"]
-                @test bounds["gap"] ≈ (obj - bounds["lower_bound"]) / obj
-                @test bounds["turned"] >= 1
-                @test 2 <= bounds["rounds"] < ESFEX.LOSS_REPAIR_MAX_ROUNDS
-                @test bounds["linearised"] == count(b -> b.dir != 0, reg.blocks)
-                # Re-solving starts again from the PWL model: the same bounds
-                optimize!(model)
-                @test objective_value(model) ≈ obj rtol = 1e-7
-                @test loss_repair_bounds(model)["lower_bound"] ≈ bounds["lower_bound"]
-            end
-            # No loss model: nothing to repair, no bounds
-            model, _ = triangle(segments = 0)
-            optimize!(model)
-            @test loss_repair_bounds(model) === nothing
-        end
-
-        @testset "loss repair: a stalled re-solve is retried or undone (round 37)" begin
-            # Cuba myopic 2037: the third repair round's barrier stalled
-            # (Gurobi SUBOPTIMAL = LOCALLY_SOLVED) on a model that differed
-            # from the optimal round 2 by 50 loss coefficients. The repair
-            # read 85 "over-losing" steps off that point, the last round
-            # stalled too, and the master (which takes OPTIMAL only) stopped
-            # the run. A mock that solves with HiGHS stands in for Gurobi and
-            # reports the status `status_of(model)` gives.
+        @testset "line losses: a stalled solve is retried, or the one before kept" begin
+            # Cuba myopic 2037: a barrier stalled (Gurobi's SUBOPTIMAL =
+            # LOCALLY_SOLVED) on a model that differed from the optimal one
+            # before it by 50 loss coefficients (round 37); the dispatch took
+            # such a point as it was (round 39). A mock that solves with HiGHS
+            # stands in for Gurobi and reports the status `status_of(k, mock)`
+            # of its k-th solve. The two DC lines need several solves.
             MOI = ESFEX.MOI
             MOIU = MOI.Utilities
             BH = MOI.RawOptimizerAttribute("BarHomogeneous")
-            function sink_model(status_of)
-                H, N = 2, 2
-                pvg = mkgen("PV", "Renewable", "Solar", [130.0, 0.0], [0.0, 0.0],
-                            ones(H, N); nb = N, H = H)
-                gas = mkgen("Gas", "Non-renewable", "Gas", [0.0, 200.0],
-                            [3.0e-5, 3.0e-5], ones(H, N); nb = N, H = H)
-                buses = [BusData(1, 1, 220.0, 50.0, "AC", "slack", "mixed", 1.0),
-                         BusData(2, 2, 220.0, 50.0, "AC", "PQ", "load", 1.0)]
-                line = TransmissionLineData("L12", 1, 2, 200.0, 0.1, 0.05, 0.0,
-                                            100.0, 220.0, 1, 50.0, "AC")
-                net = NetworkConfig(N, N, buses, [1, 2],
-                                    [0.0 200.0; 200.0 0.0], [0.0 100.0; 100.0 0.0],
-                                    100.0, 0.4, 220.0, 0.6, 1, [0.0, 0.0], [0.0, 0.0],
-                                    [line], TransformerData[], ACDCConverterData[],
-                                    FrequencyConverterData[], 0.1)
-                input = PowerSystemInput(
-                    name = "sink", year = 2025, network = net, generators = [pvg, gas],
-                    batteries = BatteryConfig[], demand = repeat([0.0 100.0], H),
-                    temporal = TemporalConfig(H, 1, H, 0, H, H, 1, 1, 1),
-                    mode = "economic_dispatch", solver_name = "highs", verbose = false,
-                    pwl_loss_segments = 3, curtailment_cost = 2e-5)
-                model, vars = create_power_system(input)
+            gurobi = ["BarHomogeneous" => 1]
+            O, L = MOI.OPTIMAL, MOI.LOCALLY_SOLVED
+            function stalling(status_of)
+                model, _ = create_power_system(lossy_window(
+                    [(1, 2, 150.0, 0.1), (1, 2, 150.0, 0.1)], [0.0, 0.0], [200.0, 0.0],
+                    [0.0, 100.0]; type = "DC", H = 1))
                 mock = MOIU.MockOptimizer(MOIU.UniversalFallback(MOIU.Model{Float64}()))
                 solves = MOI.TerminationStatusCode[]
                 mock.optimize! = function (mk)
@@ -3699,160 +3636,48 @@ import Clarabel
                     map = MOI.copy_to(h, mk)
                     MOI.optimize!(h)
                     xs = MOI.get(mk, MOI.ListOfVariableIndices())
-                    st = status_of(model, mk)
-                    push!(solves, st)
-                    MOIU.mock_optimize!(mk, st, (MOI.FEASIBLE_POINT,
-                        [MOI.get(h, MOI.VariablePrimal(), map[x]) for x in xs]))
-                end
-                ESFEX.JuMP.set_optimizer(model, () -> mock)
-                ESFEX.JuMP.set_attribute(model, "BarHomogeneous", 0)
-                return model, vars, solves
-            end
-            linearised(model) = any(b -> b.dir != 0, model.ext[:pwl_loss_repair].blocks)
-            function exact_losses(model)
-                for b in model.ext[:pwl_loss_repair].blocks
-                    @test value(b.ploss) ≈ ESFEX.pwl_loss_value(b, abs(value(b.pf))) rtol = 0.02 atol = 1e-3
-                end
-            end
-
-            # A repaired model stalls unless solved with BarHomogeneous = 1:
-            # the re-solve is retried with it, the repair finishes optimal and
-            # the parameter is set back
-            model, _, solves = sink_model((m, mk) ->
-                linearised(m) && MOI.get(mk, BH) != 1 ? MOI.LOCALLY_SOLVED : MOI.OPTIMAL)
-            @test_logs (:warn, r"ended LOCALLY_SOLVED.*solving again with BarHomogeneous = 1") match_mode = :any ESFEX.optimize_master!(model; retry = ["BarHomogeneous" => 1])
-            @test string(termination_status(model)) == "OPTIMAL"
-            @test linearised(model)
-            @test MOI.LOCALLY_SOLVED in solves
-            @test ESFEX.JuMP.get_attribute(model, "BarHomogeneous") == 0
-            exact_losses(model)
-
-            # It stalls whatever the parameters: the round is undone and the
-            # model of the round before (here the PWL model) solved again
-            model, vars, solves = sink_model((m, mk) ->
-                linearised(m) ? MOI.LOCALLY_SOLVED : MOI.OPTIMAL)
-            @test_logs (:warn, r"repair round 2 ended LOCALLY_SOLVED, not proven optimal; keeping the model of round 1") match_mode = :any ESFEX.optimize_master!(model; retry = ["BarHomogeneous" => 1])
-            @test string(termination_status(model)) == "OPTIMAL"
-            @test !linearised(model)
-            @test solves == [MOI.OPTIMAL, MOI.LOCALLY_SOLVED, MOI.LOCALLY_SOLVED, MOI.OPTIMAL]
-            # Back to the model as built: segments and loss slopes
-            for b in model.ext[:pwl_loss_repair].blocks
-                @test all(k -> ESFEX.JuMP.upper_bound(b.dp[k]) == b.widths[k] &&
-                               ESFEX.JuMP.upper_bound(b.dn[k]) == b.widths[k], 1:length(b.widths))
-                @test ESFEX.JuMP.normalized_coefficient(b.con, b.dp[1]) == -b.slopes[1]
-            end
-
-            # A master without retry parameters (HiGHS) undoes a stalled
-            # round at once
-            model, _, solves = sink_model((m, mk) ->
-                linearised(m) ? MOI.LOCALLY_SOLVED : MOI.OPTIMAL)
-            ESFEX.optimize_master!(model; retry = nothing)
-            @test string(termination_status(model)) == "OPTIMAL"
-            @test solves == [MOI.OPTIMAL, MOI.LOCALLY_SOLVED, MOI.OPTIMAL]
-            # A plain optimize! (what the dispatch ran until round 39) keeps
-            # the stalled round: no retry, no undo
-            model, _, solves = sink_model((m, mk) ->
-                linearised(m) ? MOI.LOCALLY_SOLVED : MOI.OPTIMAL)
-            optimize!(model)
-            @test termination_status(model) == MOI.LOCALLY_SOLVED
-            @test linearised(model)
-            @test ESFEX.JuMP.get_attribute(model, "BarHomogeneous") == 0
-
-            # The first solve stalls: retried before any repair
-            model, _, solves = sink_model((m, mk) ->
-                MOI.get(mk, BH) != 1 ? MOI.LOCALLY_SOLVED : MOI.OPTIMAL)
-            ESFEX.optimize_master!(model; retry = ["BarHomogeneous" => 1])
-            @test string(termination_status(model)) == "OPTIMAL"
-            @test solves[1:2] == [MOI.LOCALLY_SOLVED, MOI.OPTIMAL]
-            exact_losses(model)
-            @test :solve_retry ∉ keys(model.ext)
-        end
-
-        @testset "dispatch: a stalled solve is retried, a stalled repair round undone (round 39)" begin
-            # The dispatch accepted Gurobi's SUBOPTIMAL (LOCALLY_SOLVED) and
-            # repaired its line losses from it; it now solves as the master
-            # (round 37): one more solve with BarHomogeneous = 1, and a
-            # repair round still short of optimal is undone. A HiGHS-backed
-            # mock stands in for Gurobi, as in the master's testset.
-            MOI = ESFEX.MOI
-            MOIU = MOI.Utilities
-            BH = MOI.RawOptimizerAttribute("BarHomogeneous")
-            function lossy_window(status_of)
-                H, N = 2, 2
-                pvg = mkgen("PV", "Renewable", "Solar", [130.0, 0.0], [0.0, 0.0],
-                            ones(H, N); nb = N, H = H)
-                gas = mkgen("Gas", "Non-renewable", "Gas", [0.0, 200.0],
-                            [3.0e-5, 3.0e-5], ones(H, N); nb = N, H = H)
-                buses = [BusData(1, 1, 220.0, 50.0, "AC", "slack", "mixed", 1.0),
-                         BusData(2, 2, 220.0, 50.0, "AC", "PQ", "load", 1.0)]
-                line = TransmissionLineData("L12", 1, 2, 200.0, 0.1, 0.05, 0.0,
-                                            100.0, 220.0, 1, 50.0, "AC")
-                net = NetworkConfig(N, N, buses, [1, 2],
-                                    [0.0 200.0; 200.0 0.0], [0.0 100.0; 100.0 0.0],
-                                    100.0, 0.4, 220.0, 0.6, 1, [0.0, 0.0], [0.0, 0.0],
-                                    [line], TransformerData[], ACDCConverterData[],
-                                    FrequencyConverterData[], 0.1)
-                input = PowerSystemInput(
-                    name = "window", year = 2025, network = net, generators = [pvg, gas],
-                    batteries = BatteryConfig[], demand = repeat([0.0 100.0], H),
-                    temporal = TemporalConfig(H, 1, H, 0, H, H, 1, 1, 1),
-                    mode = "economic_dispatch", solver_name = "highs", verbose = false,
-                    pwl_loss_segments = 3, curtailment_cost = 2e-5)
-                model, _ = create_power_system(input)
-                mock = MOIU.MockOptimizer(MOIU.UniversalFallback(MOIU.Model{Float64}()))
-                solves = MOI.TerminationStatusCode[]
-                mock.optimize! = function (mk)
-                    h = ESFEX.HiGHS.Optimizer()
-                    MOI.set(h, MOI.Silent(), true)
-                    map = MOI.copy_to(h, mk)
-                    MOI.optimize!(h)
-                    xs = MOI.get(mk, MOI.ListOfVariableIndices())
-                    st = status_of(model, mk)
-                    push!(solves, st)
-                    MOIU.mock_optimize!(mk, st, (MOI.FEASIBLE_POINT,
+                    push!(solves, status_of(length(solves) + 1, mk))
+                    MOIU.mock_optimize!(mk, solves[end], (MOI.FEASIBLE_POINT,
                         [MOI.get(h, MOI.VariablePrimal(), map[x]) for x in xs]))
                 end
                 ESFEX.JuMP.set_optimizer(model, () -> mock)
                 ESFEX.JuMP.set_attribute(model, "BarHomogeneous", 0)
                 return model, solves
             end
-            linearised(model) = any(b -> b.dir != 0, model.ext[:pwl_loss_repair].blocks)
-            gurobi = ["BarHomogeneous" => 1]
+            for (solve, label) in ((ESFEX.optimize_master!, "Master problem"),
+                                   ((m; retry) -> ESFEX.optimize_dispatch!(m; retry,
+                                        label = "Dispatch window 3"), "Dispatch window 3"))
+                # Every solve stalls unless BarHomogeneous = 1: retried with
+                # it, and the parameter is set back
+                model, solves = stalling((k, mk) -> MOI.get(mk, BH) == 1 ? O : L)
+                @test_logs (:warn, Regex("^$(label): the solve ended LOCALLY_SOLVED.*solving " *
+                    "again with BarHomogeneous = 1")) match_mode = :any solve(model; retry = gurobi)
+                @test termination_status(model) == O && solves[1:4] == [L, O, L, O]
+                @test ESFEX.JuMP.get_attribute(model, "BarHomogeneous") == 0
+                @test :solve_retry ∉ keys(model.ext) && :solve_label ∉ keys(model.ext)
+                losses_of_the_flows(model)
 
-            # A repair round stalls unless solved with BarHomogeneous = 1: retried
-            model, solves = lossy_window((m, mk) ->
-                linearised(m) && MOI.get(mk, BH) != 1 ? MOI.LOCALLY_SOLVED : MOI.OPTIMAL)
-            @test_logs (:warn, r"^Dispatch window 3: the solve ended LOCALLY_SOLVED.*solving again with BarHomogeneous = 1") match_mode = :any ESFEX.optimize_dispatch!(model; retry = gurobi, label = "Dispatch window 3")
-            @test string(termination_status(model)) == "OPTIMAL"
-            @test linearised(model)
-            @test ESFEX.JuMP.get_attribute(model, "BarHomogeneous") == 0
-            for b in model.ext[:pwl_loss_repair].blocks
-                @test value(b.ploss) ≈ ESFEX.pwl_loss_value(b, abs(value(b.pf))) rtol = 0.02 atol = 1e-3
+                # The third stalls whatever the parameters: the second, whose
+                # losses are not yet those of its flows, is solved again
+                for (retry, expected) in ((gurobi, [O, O, L, L, O]), (nothing, [O, O, L, O]))
+                    model, solves = stalling((k, mk) -> k in 3:2 + (retry === nothing ? 1 : 2) ? L : O)
+                    @test_logs (:warn, r"^Line losses: solve 3 ended LOCALLY_SOLVED; keeping the solve before it \(OPTIMAL\)") match_mode = :any solve(model; retry)
+                    @test termination_status(model) == O && solves == expected
+                    @test !model.ext[:line_losses].converged
+                end
             end
-            @test :solve_retry ∉ keys(model.ext) && :solve_label ∉ keys(model.ext)
+            # A plain optimize! goes on from the point of a stalled solve
+            model, solves = stalling((k, mk) -> k == 3 ? L : O)
+            optimize!(model)
+            @test termination_status(model) == O && solves[1:4] == [O, O, L, O]
+            losses_of_the_flows(model)
 
-            # It stalls whatever the parameters: the round is undone (plain
-            # optimize! kept it, LOCALLY_SOLVED and linearised, above)
-            model, solves = lossy_window((m, mk) ->
-                linearised(m) ? MOI.LOCALLY_SOLVED : MOI.OPTIMAL)
-            @test_logs (:warn, r"repair round 2 ended LOCALLY_SOLVED, not proven optimal; keeping the model of round 1") match_mode = :any ESFEX.optimize_dispatch!(model; retry = gurobi)
-            @test string(termination_status(model)) == "OPTIMAL"
-            @test !linearised(model)
-            @test solves == [MOI.OPTIMAL, MOI.LOCALLY_SOLVED, MOI.LOCALLY_SOLVED, MOI.OPTIMAL]
-            # Without retry parameters (HiGHS) the stalled round is undone at once
-            model, solves = lossy_window((m, mk) ->
-                linearised(m) ? MOI.LOCALLY_SOLVED : MOI.OPTIMAL)
-            ESFEX.optimize_dispatch!(model; retry = nothing)
-            @test solves == [MOI.OPTIMAL, MOI.LOCALLY_SOLVED, MOI.OPTIMAL]
-            @test string(termination_status(model)) == "OPTIMAL"
-
-            # The first solve stalls whatever the parameters: retried once,
-            # then its feasible point is what the window has (the adapter
-            # keeps it with a warning naming the window)
-            model, solves = lossy_window((m, mk) -> MOI.LOCALLY_SOLVED)
+            # Every solve stalls: its feasible point is what the window has
+            # (the adapter keeps it with a warning naming the window)
+            model, solves = stalling((k, mk) -> L)
             ESFEX.optimize_dispatch!(model; retry = gurobi)
-            @test solves[1:2] == [MOI.LOCALLY_SOLVED, MOI.LOCALLY_SOLVED]
-            @test termination_status(model) == MOI.LOCALLY_SOLVED
+            @test solves[1:2] == [L, L]
+            @test termination_status(model) == L
             @test ESFEX.JuMP.primal_status(model) == MOI.FEASIBLE_POINT
 
             # A window without line losses: one more solve, as the master
@@ -3861,11 +3686,11 @@ import Clarabel
             x = ESFEX.JuMP.@variable(m, lower_bound = 0)
             ESFEX.JuMP.@objective(m, Min, x)
             ESFEX.JuMP.set_attribute(m, "BarHomogeneous", 0)
-            stalled(mk) = MOIU.mock_optimize!(mk, MOI.LOCALLY_SOLVED, (MOI.FEASIBLE_POINT, [1.0]))
-            ok(mk) = MOIU.mock_optimize!(mk, MOI.OPTIMAL, (MOI.FEASIBLE_POINT, [0.0]))
+            stalled(mk) = MOIU.mock_optimize!(mk, L, (MOI.FEASIBLE_POINT, [1.0]))
+            ok(mk) = MOIU.mock_optimize!(mk, O, (MOI.FEASIBLE_POINT, [0.0]))
             MOIU.set_mock_optimize!(mock, stalled, ok)
             @test_logs (:warn, r"^Dispatch: the solve ended LOCALLY_SOLVED") match_mode = :any ESFEX.optimize_dispatch!(m; retry = gurobi)
-            @test termination_status(m) == MOI.OPTIMAL
+            @test termination_status(m) == O
             @test value(x) == 0.0
         end
 
@@ -3893,7 +3718,7 @@ import Clarabel
                     batteries = BatteryConfig[], demand = demand,
                     temporal = TemporalConfig(H, 1, H, 0, H, H, 1, 1, 1),
                     mode = "economic_dispatch", solver_name = "highs", verbose = false,
-                    pwl_loss_segments = 0)
+                    loss_model = "none")
                 model, vars = create_power_system(input)
                 optimize!(model)
                 @test string(termination_status(model)) == "OPTIMAL"
@@ -5458,7 +5283,7 @@ import Clarabel
                 temporal = TemporalConfig(H, 1, H, 0, H, H, 1, 1, 1),
                 outage_masks = Dict{String, Any}("line" => Dict("L13" => [1.0, 0.0, 1.0],
                                                                 "L34" => [1.0, 1.0, 0.0])),
-                pwl_loss_segments = 0, mode = "economic_dispatch", verbose = false)
+                loss_model = "none", mode = "economic_dispatch", verbose = false)
             model, vars = create_power_system(input)
             @test !any(v -> occursin("angle", name(v)), all_variables(model))
             kvl = [c for c in all_constraints(model, AffExpr, ESFEX.MOI.EqualTo{Float64})
@@ -5509,7 +5334,7 @@ import Clarabel
                 batteries = BatteryConfig[], demand = [0.0 50.0; 0.0 50.0],
                 temporal = TemporalConfig(2, 1, 2, 0, 2, 2, 1, 1, 1),
                 outage_masks = Dict{String, Any}("line" => Dict("La" => [0.0, 1.0])),
-                pwl_loss_segments = 0, mode = "economic_dispatch", verbose = false)
+                loss_model = "none", mode = "economic_dispatch", verbose = false)
             model, vars = create_power_system(input)
             ESFEX.set_silent(model)
             optimize!(model)
@@ -5540,7 +5365,7 @@ import Clarabel
                     batteries = BatteryConfig[], demand = fill(0.0, H, 2) .+ [0.0 100.0],
                     temporal = TemporalConfig(H, 1, H, 0, H, H, 1, 1, 1),
                     reserve_static_default_ratio = 0.0, loss_of_reserve_static = 1.0,
-                    loss_of_load_penalty = 100.0, pwl_loss_segments = 0,
+                    loss_of_load_penalty = 100.0, loss_model = "none",
                     n1_security_enabled = true, n1_transmission_enabled = true,
                     n1_generation_enabled = false, n1_scopf_enabled = scopf,
                     n1_transmission_reserve_factor = 0.7,
@@ -5596,13 +5421,13 @@ import Clarabel
                                 100.0, 0.4, 220.0, 0.6, 1, zeros(nb), zeros(nb), lines,
                                 TransformerData[], ACDCConverterData[], FrequencyConverterData[], 0.1)
             demand = [0.0 0.0 60.0 40.0; 10.0 20.0 90.0 80.0; 0.0 30.0 130.0 95.0]
-            function scopf(; mode, segments, every, corrective = false)
+            function scopf(; mode, losses, every, corrective = false)
                 input = PowerSystemInput(
                     name = "scopf", year = 2025, network = net, generators = gens,
                     batteries = BatteryConfig[], demand = demand,
                     temporal = TemporalConfig(H, 1, H, 0, H, H, 1, 1, 1),
                     reserve_static_default_ratio = 0.0, loss_of_reserve_static = 500.0,
-                    loss_of_load_penalty = 5000.0, pwl_loss_segments = segments,
+                    loss_of_load_penalty = 5000.0, loss_model = losses,
                     n1_security_enabled = true, n1_transmission_enabled = true,
                     n1_generation_enabled = true, n1_scopf_enabled = true,
                     n1_corrective_enabled = corrective, gap = 1e-9,
@@ -5624,9 +5449,9 @@ import Clarabel
                 prices = recover_uc_duals_via_copy(model, vars, input)
                 return (; model, res, n, prices = prices === nothing ? res.energy_prices : prices)
             end
-            for mode in ("economic_dispatch", "unit_commitment"), segments in (0, 3)
-                all_rows = scopf(; mode, segments, every = true)
-                some = scopf(; mode, segments, every = false)
+            for mode in ("economic_dispatch", "unit_commitment"), losses in ("none", "quadratic")
+                all_rows = scopf(; mode, losses, every = true)
+                some = scopf(; mode, losses, every = false)
                 @test 0 < some.n < all_rows.n / 3
                 @test some.res.objective ≈ all_rows.res.objective rtol = 1e-7
                 cost(r) = r.res.cost_breakdown.n1_security_shortfall_cost
@@ -5663,7 +5488,7 @@ import Clarabel
 
             # No limit passed: one solve, no row and no overload variable
             demand .*= 0.3
-            idle = scopf(mode = "economic_dispatch", segments = 0, every = false, corrective = true)
+            idle = scopf(mode = "economic_dispatch", losses = "none", every = false, corrective = true)
             @test idle.n == 0
             @test !any(startswith("scopf_over"), name.(all_variables(idle.model)))
         end
@@ -5743,7 +5568,7 @@ import Clarabel
                 batteries = BatteryConfig[], demand = fill(90.0, H) .* [0.0 1.0 0.0 0.0],
                 temporal = TemporalConfig(H, 1, H, 0, H, H, 1, 1, 1),
                 reserve_static_default_ratio = 0.0, loss_of_reserve_static = 1.0e5,
-                loss_of_load_penalty = 1.0e6, pwl_loss_segments = 0,
+                loss_of_load_penalty = 1.0e6, loss_model = "none",
                 n1_security_enabled = true, n1_transmission_enabled = true,
                 n1_generation_enabled = false, n1_scopf_enabled = true,
                 outage_masks = Dict{String, Any}(
@@ -5956,7 +5781,7 @@ import Clarabel
                 sectoral_criticality = Dict("flex" => 1.0, "rest" => 1.0),
                 sectoral_flexibility_ratio = Dict("flex" => 0.5),
                 sectoral_delay_tolerance = Dict("flex" => 2),
-                temporal = TemporalConfig(H, 1, H, 0, H, H, 1, 1, 1), pwl_loss_segments = 0,
+                temporal = TemporalConfig(H, 1, H, 0, H, H, 1, 1, 1), loss_model = "none",
                 mode = "economic_dispatch", solver_name = "highs", verbose = false)
             model, vars = create_power_system(input)
             optimize!(model)
@@ -8001,7 +7826,7 @@ import Clarabel
                 batteries = BatteryConfig[], base_demand = dem,
                 target_re_penetration = 0.0, initial_re_penetration = 0.0,
                 representative_days_per_year = 1, min_day_separation = 1,
-                transmission_loss_segments = 0, verbose = false)
+                loss_model = "none", verbose = false)
             model, mvars = master1(inp)
             res = extract_master_solution(model, mvars, inp)
             @test res.converter_investment[1][("acdc", 1)] ≈ 10.0 atol = 1e-6
@@ -8013,7 +7838,7 @@ import Clarabel
                 name = "conv", year = 2025, network = net([conv(40.0)]), generators = [gas],
                 batteries = BatteryConfig[], demand = dem,
                 temporal = TemporalConfig(H24, 1, H24, 0, H24, H24, 1, 1, 1),
-                pwl_loss_segments = 0,
+                loss_model = "none",
                 mode = "economic_dispatch", solver_name = "highs", verbose = false)
             dmodel, dvars = create_power_system(input)
             optimize!(dmodel)
@@ -8228,7 +8053,7 @@ import Clarabel
                 batteries = BatteryConfig[], base_demand = hcat(zeros(H24), fill(50.0, H24)),
                 target_re_penetration = 0.0, initial_re_penetration = 0.0,
                 representative_days_per_year = 1, min_day_separation = 1,
-                transmission_loss_segments = 0, verbose = false)
+                loss_model = "none", verbose = false)
             model, mvars = master1(inp)
             res = extract_master_solution(model, mvars, inp)
             built = maximum(values(res.transfer_investment[1]))
@@ -8256,7 +8081,7 @@ import Clarabel
                 hours_per_year = fill(24, length(years)),
                 target_re_penetration = 0.0, initial_re_penetration = 0.0,
                 representative_days_per_year = 1, min_day_separation = 1,
-                transmission_loss_segments = 0, verbose = false, kw...)
+                loss_model = "none", verbose = false, kw...)
             m, v = master1(mk())
             @test sum(value(v.transfer_investment[y][(1, 2)]) for y in 1:3) ≈ 30.0 rtol = 1e-6
             @test constraint_by_name(m, "cumul_trans_1_2") !== nothing
@@ -8372,7 +8197,7 @@ import Clarabel
                     base_demand = hcat(zeros(H24), zeros(H24), fill(load, H24)),
                     target_re_penetration = 0.0, initial_re_penetration = 0.0,
                     representative_days_per_year = 1, min_day_separation = 1,
-                    transmission_loss_segments = 0, verbose = false)
+                    loss_model = "none", verbose = false)
                 model, mvars = master1(inp)
                 res = extract_master_solution(model, mvars, inp)
                 built = isempty(res.transfer_investment[1]) ? 0.0 :
@@ -8437,7 +8262,7 @@ import Clarabel
                     base_demand = hcat(zeros(H24), fill(50.0, H24)),
                     target_re_penetration = 0.0, initial_re_penetration = 0.0,
                     representative_days_per_year = 1, min_day_separation = 1,
-                    transmission_loss_segments = 0, verbose = false)
+                    loss_model = "none", verbose = false)
                 model, mvars = master1(inp)
                 res = extract_master_solution(model, mvars, inp)
                 return (built = maximum(values(res.transfer_investment[1])),
@@ -8488,7 +8313,7 @@ import Clarabel
                     base_demand = hcat(zeros(H24), zeros(H24), fill(50.0, H24)),
                     target_re_penetration = 0.0, initial_re_penetration = 0.0,
                     representative_days_per_year = 1, min_day_separation = 1,
-                    transmission_loss_segments = 0, verbose = false)
+                    loss_model = "none", verbose = false)
                 model, mvars = master1(inp)
                 res = extract_master_solution(model, mvars, inp)
                 return (built = res.transfer_investment[1],
@@ -8535,7 +8360,7 @@ import Clarabel
                     base_demand = hcat(zeros(H24), fill(50.0, H24)),
                     target_re_penetration = 0.0, initial_re_penetration = 0.0,
                     representative_days_per_year = 1, min_day_separation = 1,
-                    transmission_loss_segments = 0, verbose = false)
+                    loss_model = "none", verbose = false)
                 model, mvars = master1(inp)
                 res = extract_master_solution(model, mvars, inp)
                 # Benders' subproblems follow the same rule: same cost
@@ -8593,7 +8418,7 @@ import Clarabel
                     base_demand = hcat(zeros(H24), fill(50.0, H24)),
                     target_re_penetration = 0.0, initial_re_penetration = 0.0,
                     representative_days_per_year = 1, min_day_separation = 1,
-                    transmission_loss_segments = 0, verbose = false)
+                    loss_model = "none", verbose = false)
                 model, mvars = master1(inp)
                 res = extract_master_solution(model, mvars, inp)
                 return (short = sum(value, values(mvars.slack_capacity)),
@@ -8949,7 +8774,7 @@ import Clarabel
                 batteries = BatteryConfig[], base_demand = fill(50.0, H24, 2),
                 target_re_penetration = 0.0, initial_re_penetration = 0.0,
                 representative_days_per_year = 1, min_day_separation = 1,
-                transmission_loss_segments = 0, reserve_static_default_ratio = 0.0,
+                loss_model = "none", reserve_static_default_ratio = 0.0,
                 verbose = false)
             m0, _ = master1(mk(0.0))
             m1, _ = master1(mk(3.0e-6))
@@ -8962,7 +8787,7 @@ import Clarabel
                 name = "flow", year = 2025, network = net2(3.0e-6), generators = [gas],
                 batteries = BatteryConfig[], demand = fill(50.0, H24, 2),
                 temporal = TemporalConfig(H24, 1, H24, 0, H24, H24, 1, 1, 1),
-                pwl_loss_segments = 0,
+                loss_model = "none",
                 mode = "economic_dispatch", solver_name = "highs", verbose = false)
             dmodel, _ = create_power_system(input)
             optimize!(dmodel)
@@ -10503,7 +10328,7 @@ import Clarabel
                 max_curtailment_ratio = 0.05, curtailment_cost = 1.0e-5,
                 representative_days_per_year = 1, min_day_separation = 1,
                 hours_per_year = fill(24, NY), rep_day_offsets = [0],
-                transmission_loss_segments = 0, verbose = false)
+                loss_model = "none", verbose = false)
             mono, _ = master1(inp)
             br = run_benders_decomposition(inp; max_iterations = 40, tolerance = 1e-6,
                                            verbose_benders = false)
@@ -10814,7 +10639,7 @@ import Clarabel
                 system_node_ranges = [SystemNodeRange("A", 1, 1, 0.0),
                                       SystemNodeRange("B", 2, 1, 0.0)],
                 representative_days_per_year = 1, min_day_separation = 1,
-                transmission_loss_segments = 0, reserve_static_default_ratio = 0.0,
+                loss_model = "none", reserve_static_default_ratio = 0.0,
                 loss_of_load_penalty = 10.0, verbose = false)
             @test ESFEX.benders_linked_systems(inp) == [1, 1]
             # Without line data the 10 MW of the adjacency matrix are the
@@ -10905,7 +10730,7 @@ import Clarabel
                 batteries = BatteryConfig[], base_demand = hcat(zeros(H24), fill(50.0, H24)),
                 target_re_penetration = 0.0, initial_re_penetration = 0.0,
                 representative_days_per_year = 1, min_day_separation = 1,
-                transmission_loss_segments = 0, verbose = false))
+                loss_model = "none", verbose = false))
             @test mono.converter_investment[1][("acdc", 1)] ≈ 10.0 atol = 1e-6
             @test bend.converter_investment[1][("acdc", 1)] ≈ 10.0 atol = 1e-6
 
@@ -10920,7 +10745,7 @@ import Clarabel
                 base_demand = hcat(zeros(H24), fill(50.0, H24)),
                 target_re_penetration = 0.0, initial_re_penetration = 0.0,
                 representative_days_per_year = 1, min_day_separation = 1,
-                transmission_loss_segments = 0, verbose = false))
+                loss_model = "none", verbose = false))
             @test mono.transfer_investment[1][(1, 2)] ≈ 40.0 atol = 1e-6
             @test bend.transfer_investment[1][(1, 2)] ≈ 40.0 atol = 1e-4
 
@@ -10938,7 +10763,7 @@ import Clarabel
                 base_demand = hcat(zeros(H24), fill(50.0, H24)),
                 target_re_penetration = 0.0, initial_re_penetration = 0.0,
                 representative_days_per_year = 1, min_day_separation = 1,
-                transmission_loss_segments = 0, verbose = false))
+                loss_model = "none", verbose = false))
             @test mono.transfer_investment[1][(1, 2)] ≈ 40.0 atol = 1e-6
             @test bend.transfer_investment[1][(1, 2)] ≈ 40.0 atol = 1e-4
 
@@ -10952,7 +10777,7 @@ import Clarabel
                 batteries = BatteryConfig[], base_demand = hcat(zeros(H24), fill(50.0, H24)),
                 target_re_penetration = 0.0, initial_re_penetration = 0.0,
                 representative_days_per_year = 1, min_day_separation = 1,
-                transmission_loss_segments = 0, verbose = false))
+                loss_model = "none", verbose = false))
             @test mono.converter_investment[1][("acdc", 1)] ≈ 0.0 atol = 1e-6
             @test bend.converter_investment[1][("acdc", 1)] ≈ 0.0 atol = 1e-6
 
@@ -11601,7 +11426,7 @@ import Clarabel
                 base_demand = repeat(hcat(zeros(H24), fill(50.0, H24)), ny, 1),
                 hours_per_year = fill(24, ny), target_re_penetration = 0.0,
                 initial_re_penetration = 0.0, representative_days_per_year = 1,
-                min_day_separation = 1, transmission_loss_segments = 0, verbose = false, kw...)
+                min_day_separation = 1, loss_model = "none", verbose = false, kw...)
             built(res, ny) = [get(res.transfer_investment[y], (1, 2), 0.0) for y in 1:ny]
             solved(inp; kw...) = begin
                 m, v = master1(inp; kw...)
@@ -12016,7 +11841,7 @@ import Clarabel
                 base_demand = repeat(dem, ny, 1), hours_per_year = fill(Hy, ny),
                 target_re_penetration = 0.0, initial_re_penetration = 0.0,
                 representative_days_per_year = days, min_day_separation = 1,
-                demand_growth = 0.05, transmission_loss_segments = 0, verbose = false)
+                demand_growth = 0.05, loss_model = "none", verbose = false)
             inv_pfx = ("tech_inv", "bat_tech_pow_inv", "bat_tech_cap_inv", "trans_inv")
             function inv_nonzeros(model)
                 cnt = Dict{String, Int}(name(v) => 0 for v in all_variables(model)
@@ -12085,7 +11910,7 @@ import Clarabel
                     reserve_static_default_ratio = 0.2, reserve_dynamic_requirement = rd,
                     dynamic_reserve_contribution = 0.1,
                     loss_of_reserve_static = 1.0, loss_of_reserve_dynamic = 1.0,
-                    loss_of_load_penalty = 100.0, pwl_loss_segments = 0,
+                    loss_of_load_penalty = 100.0, loss_model = "none",
                     co2_budget_groups = groups,
                     mode = "economic_dispatch", solver_name = "highs", verbose = false)
                 model, vars = create_power_system(input)
@@ -12122,7 +11947,7 @@ import Clarabel
                     reserve_margin = 0.0, reserve_static_default_ratio = ratio,
                     loss_of_reserve_static = 1.0e-3, co2_budget_groups = groups,
                     representative_days_per_year = 1, min_day_separation = 1,
-                    transmission_loss_segments = 0, verbose = false)
+                    loss_model = "none", verbose = false)
             end
             for (groups, short) in ((CO2BudgetGroup[], 0.0), (two_systems, 10.0 * H24))
                 inp = res_master(groups)
@@ -12174,7 +11999,7 @@ import Clarabel
                 reserve_margin = 0.0, reserve_static_default_ratio = 0.2,
                 loss_of_reserve_static = 1.0e-3,
                 representative_days_per_year = 1, min_day_separation = 1,
-                transmission_loss_segments = 0, verbose = false)
+                loss_model = "none", verbose = false)
             # (technologies, battery technologies, MW built, reserve shortfall)
             cases = (
                 ([gt(1.0, true)], BatteryTechnologyConfig[], 10.0, 0.0),
@@ -12238,7 +12063,7 @@ import Clarabel
                 reserve_margin = 0.0, reserve_static_default_ratio = 0.2,
                 loss_of_reserve_static = 1.0e-3,
                 representative_days_per_year = 1, min_day_separation = 1,
-                transmission_loss_segments = 0, verbose = false, kw...)
+                loss_model = "none", verbose = false, kw...)
             ref, _, _ = create_master_problem(inp())
             optimize_master!(ref)
             @test termination_status(ref) == ESFEX.MOI.OPTIMAL
@@ -12276,7 +12101,7 @@ import Clarabel
                 name = "conv", year = 2025, network = net2, generators = [gas],
                 batteries = BatteryConfig[], demand = hcat(zeros(H24), fill(50.0, H24)),
                 temporal = TemporalConfig(H24, 1, H24, 0, H24, H24, 1, 1, 1),
-                pwl_loss_segments = 0,
+                loss_model = "none",
                 mode = "economic_dispatch", solver_name = "highs", verbose = false)
             model, vars = create_power_system(input)
             optimize!(model)
@@ -12340,7 +12165,7 @@ import Clarabel
                     name = "convmin", year = 2025, network = net, generators = [gas, diesel],
                     batteries = BatteryConfig[], demand = hcat(zeros(H), dem2),
                     temporal = TemporalConfig(H, 1, H, 0, H, H, 1, 1, 1),
-                    pwl_loss_segments = 0, reserve_static_default_ratio = 0.0,
+                    loss_model = "none", reserve_static_default_ratio = 0.0,
                     mode = mode, solver_name = "highs", verbose = false)
                 model, vars = create_power_system(input)
                 optimize!(model)

@@ -93,7 +93,7 @@ ESFEX is implemented as a hybrid system: **Python** handles configuration, data 
 
 ### Power System Modeling
 
-- **DC power flow** — Bus-level KCL with angle-based line flows (`P = (S_base/x)·Δθ`, one angle reference per connected component), piecewise-linear losses, and transmission investment.
+- **DC power flow** — Bus-level KCL with angle-based line flows (`P = (S_base/x)·Δθ`, one angle reference per connected component), quadratic line losses, and transmission investment.
 - **AC optimal power flow** — Five selectable ACOPF formulations: SOC relaxation (convex W-space), QC relaxation (McCormick envelopes), SDP relaxation, Polar NLP (exact V-θ) and Rectangular NLP (exact e-f). The relaxations use conic solvers (Clarabel, SCS, or a commercial solver for SOC/QC); the exact NLP formulations use Ipopt. Models voltage magnitudes, reactive balance, apparent-power limits (`P² + Q² ≤ S²`).
 - **AC power flow verification** — Post-DC Newton-Raphson AC power flow (native Julia solver + pandapower bridge for IEC 60909 short-circuit analysis) to validate voltage profiles and detect violations the DC approximation misses.
 - **N-1 security** — Automatic critical-contingency identification with post-contingency flow redistribution for generation and transmission, in both DC and AC.
