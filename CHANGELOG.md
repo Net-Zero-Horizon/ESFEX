@@ -254,6 +254,11 @@ Per-release notes are also published on the
 
 ### Fixed
 
+- **Benders solves a network without losses with HiGHS 1.16.** The solve of
+  a day could end "Dual simplex ratio test failed due to excessive dual
+  values" in every iteration, and the run found no plan. The second attempt
+  now scales the objective down, as HiGHS asks.
+
 - **ERA5 from Copernicus (`era5_atlite`) works at every place.** The solar
   profile and the wind one asked for a box around each place that is
   smaller than a cell of ERA5's 0.25° grid: 164 of 200 random places had no
