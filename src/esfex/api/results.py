@@ -372,22 +372,15 @@ def _storage(sc, builds: Optional[dict]) -> dict:
             "built_mwh": (builds or {}).get("storage_mwh")}
 
 
-def _loss_repair(f, sc, year: int) -> Optional[dict]:
-    """Loss-repair bounds (first PWL solve: lower bound; final repaired
-    solve: upper bound) wherever the file records them: ``loss_repair*``
-    attributes of the year's group, or ``/diagnostics/loss_repair/year_Y``."""
-    out = {k: _txt(v) for k, v in sc.attrs.items() if "loss_repair" in k}
-    gp = f"diagnostics/loss_repair/year_{year}"
-    if gp in f:
-        out.update({k: _txt(v) for k, v in f[gp].attrs.items()})
-    return out or None
-
-
-def _losses(f, sc, attrs, year: int) -> dict:
+def _losses(sc, attrs) -> dict:
+    """The year's line losses; ``*_excess``: the share by which the lines of
+    the dispatch or the master lost more than their flows' losses, None in a
+    file that does not record it."""
     mwh = _f(attrs.get("transmission_losses"))
     demand = _f(attrs.get("total_demand"))
     return {"energy_mwh": mwh, "share_of_demand": mwh / demand if mwh is not None and demand else None,
-            "loss_repair": _loss_repair(f, sc, year)}
+            "dispatch_excess": _f(sc.attrs.get("dispatch_line_loss_excess")),
+            "master_excess": _f(sc.attrs.get("master_line_loss_excess"))}
 
 
 def _ac_power_flow(sc) -> Optional[dict]:
@@ -521,9 +514,9 @@ def summary(path: Union[str, Path], years: Optional[Iterable[int]] = None,
             if "storage" in secs and sc is not None:
                 y["storage"] = _storage(sc, builds)
             if "losses" in secs:
-                y["losses"] = _losses(f, sc, attrs, year) if sc is not None else {
+                y["losses"] = _losses(sc, attrs) if sc is not None else {
                     "energy_mwh": _f(attrs.get("transmission_losses")),
-                    "share_of_demand": None, "loss_repair": None}
+                    "share_of_demand": None, "dispatch_excess": None, "master_excess": None}
             if "ac_power_flow" in secs:
                 y["ac_power_flow"] = _ac_power_flow(sc)
             if not y["feasible"]:

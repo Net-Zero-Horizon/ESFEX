@@ -85,3 +85,4 @@ def test_line_losses_drive_the_plan(tmp_path):
     assert _local_gas_built(tmp_path, "none") == pytest.approx(0.0, abs=1e-3)
     assert _local_gas_built(tmp_path, "linear") > 1.0
     assert _local_gas_built(tmp_path, "pwl") > 1.0
+    assert _local_gas_built(tmp_path, "quadratic") > 1.0

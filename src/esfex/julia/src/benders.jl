@@ -428,12 +428,10 @@ end
 
 Most power (MW per step) the subproblems can draw at each system's buses
 beyond its load and its batteries' charge: what its lossy lines can lose
-(each its PWL loss at full flow in one direction: the loss repair
-`optimize_exact_losses!` leaves no line losing more than the PWL loss of its
-net flow), and the battery floor's sliver charging. `Inf` with anything else
-that draws power (converters, reservoir pumps, electrolyzers of the fuel
-block, a line to another system) or a lossy line the master can expand (its
-last segment is open).
+(each at most its loss at full flow, `line_losses.jl`), and the battery
+floor's sliver charging. `Inf` with anything else that draws power
+(converters, reservoir pumps, electrolyzers of the fuel block, a line to
+another system) or a lossy line the master can expand.
 """
 function benders_power_sink(vars::MasterProblemVariables, input::MasterProblemInput)
     systems = master_systems(input)
@@ -452,9 +450,7 @@ function benders_power_sink(vars::MasterProblemVariables, input::MasterProblemIn
         s === nothing || (sink[s] += BENDERS_BATTERY_FLOOR)
     end
     if has_dc_network(net)
-        t = with_loss_model(TransmissionDC(net), input.transmission_loss_segments, net.s_base;
-                            tolerance_mw = input.transmission_loss_tolerance_mw)
-        pwl = t.pwl_losses
+        t = TransmissionDC(net; loss_model = input.loss_model)
         inv_years = [y for y in 1:vars.years_per_inv_period:length(input.years)
                      if haskey(vars.transfer_investment, y)]
         for (l, (from, to)) in enumerate(t.lines)
@@ -465,13 +461,13 @@ function benders_power_sink(vars::MasterProblemVariables, input::MasterProblemIn
                 foreach(s -> s === nothing || (sink[s] = Inf), (sf, st))
                 continue
             end
-            pwl === nothing && continue
-            pwl.conductances[l] > 0 || continue
+            coef = loss_coefficient(t, l, net.s_base)
+            coef > 0 || continue
             expandable = any(corridor_investment(vars.transfer_investment[y], from, to) !== nothing
                              for y in inv_years)
-            t.line_capacities[l] >= 0.1 || expandable || continue
+            t.line_capacities[l] >= BRANCH_MIN_MW || expandable || continue
             sf === nothing ||
-                (sink[sf] += expandable ? Inf : sum(pwl.slopes[l] .* pwl.segment_widths[l]))
+                (sink[sf] += expandable ? Inf : line_loss(t.loss_model, coef, t.line_capacities[l]))
         end
     end
     return sink
@@ -1213,8 +1209,8 @@ function create_benders_subproblem(
         soc_end_tolerance = 0.0,
         min_cycling_ratio = 0.0,
         min_cycling_period_days = 1.0,
-        pwl_loss_segments = input.transmission_loss_segments,
-        pwl_loss_tolerance_mw = input.transmission_loss_tolerance_mw,
+        loss_model = input.loss_model,
+        pwl_loss_tolerance_mw = input.pwl_loss_tolerance_mw,
         gen_cost_curves = input.gen_cost_curves,
         bat_cost_curves = input.bat_cost_curves,
         # Rolling-horizon seam slots: not applicable inside a representative-day
@@ -1303,9 +1299,8 @@ function create_benders_subproblem(
     # =========================================================================
     line_flow_cost = AffExpr(0.0)
     if has_dc_network(input.network)
-        transmission = with_loss_model(TransmissionDC(input.network),
-            input.transmission_loss_segments, input.network.s_base;
-            tolerance_mw = input.transmission_loss_tolerance_mw)
+        transmission = TransmissionDC(input.network; loss_model = input.loss_model,
+                                      loss_tolerance_mw = input.pwl_loss_tolerance_mw)
 
         # Line capacity: base plus the line's share (`corridor_build_shares`)
         # of a copy of the MW the master built on its corridor. As in the

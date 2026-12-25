@@ -103,7 +103,7 @@ Most arrays carry the global node axis as their first dimension; the viewer appl
 | `voltage_magnitude` | (buses, T) | p.u. | ACOPF modes only |
 | `reactive_generation` | (G, buses, T) | MVAr | ACOPF modes only |
 | `power_flow` | (N, N, T) | MW | Inter-node flows aggregated from bus-pair flows |
-| `line_losses` | (N, T) | MW | Transmission losses of the DC loss model: half of each line's loss at each end node (only with `loss_model` `pwl` or `linear`) |
+| `line_losses` | (N, T) | MW | Transmission losses of the DC loss model: half of each line's loss at each end node (with any `loss_model` but `none`) |
 | `transfer_investment` | (N, N) | MW | Transmission investment |
 | `loss_of_inertia` | (T,) | GW*s | System inertia deficit |
 | `rooftop_generation` | (T, N) | MW | Behind-the-meter rooftop solar (note: `(T, N)` not `(N, T)`) |

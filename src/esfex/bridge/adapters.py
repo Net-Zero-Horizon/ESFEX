@@ -233,45 +233,22 @@ def _accept_limit_incumbent(jl, model, status_str: str,
     return True
 
 
-# A loss-repair gap above this share is logged at INFO (below, at DEBUG)
-LOSS_REPAIR_GAP_INFO = 1e-3
-
-
-def loss_repair_bounds(jl_model) -> Optional[dict]:
-    """The bounds of the last line-loss repair of a solved Julia model
-    (``ESFEX.loss_repair_bounds``), costs in $: ``lower_bound`` (the first
-    solve, with the PWL loss model: lines may lose more than the PWL loss of
-    their flow, a relaxation of the model with exact PWL losses),
-    ``objective`` (the repaired solve: an upper bound of it), ``gap`` =
-    (objective − lower_bound) / |objective|, ``rounds``, ``linearised`` and
-    ``turned`` (line-steps). ``None`` for a model without PWL losses, an
-    unoptimal first solve, or any bridge error."""
+def line_loss_totals(jl_model) -> Optional[dict]:
+    """What the lines of a solved Julia model lose (``ESFEX.line_loss_totals``),
+    summed over lines and steps: ``lost`` (MW·step), ``of_flows`` (what the
+    loss model's curve gives for their flows: r·F², or the linear model's
+    fraction) and ``solves`` (the model's solves). ``None`` for a model
+    without losses or a solution, or on any bridge error."""
     try:
-        bounds = get_esfex_module().loss_repair_bounds(jl_model)
-        if bounds is None:
+        totals = get_esfex_module().line_loss_totals(jl_model)
+        if totals is None:
             return None
-        out = {str(k): float(v) for k, v in bounds.items()}
+        out = {str(k): float(v) for k, v in totals.items()}
     except Exception as exc:  # diagnostics only: never fail a solve on them
-        logger.debug(f"No line-loss repair bounds: {exc}")
+        logger.debug(f"No line-loss totals: {exc}")
         return None
-    for key in ("rounds", "linearised", "turned"):
-        out[key] = int(out[key])
+    out["solves"] = int(out["solves"])
     return out
-
-
-def log_loss_repair_bounds(what: str, bounds: Optional[dict]) -> None:
-    """Log a solve's loss-repair bounds (:func:`loss_repair_bounds`): at
-    INFO when the gap exceeds ``LOSS_REPAIR_GAP_INFO``, else at DEBUG."""
-    if not bounds or bounds["rounds"] == 0:
-        return
-    level = logging.INFO if bounds["gap"] > LOSS_REPAIR_GAP_INFO else logging.DEBUG
-    logger.log(
-        level,
-        f"{what} line losses: PWL solve ${bounds['lower_bound']:,.0f} (lower bound, "
-        f"lines may lose beyond their flows' losses), repaired "
-        f"${bounds['objective']:,.0f} (gap {bounds['gap']:.2%}; "
-        f"{bounds['rounds']} repair round(s), {bounds['linearised']} line-step(s) "
-        f"held in one direction, {bounds['turned']} turned round)")
 
 
 def _nodes_without_load_bus(buses, num_nodes: int) -> list[int]:
@@ -696,35 +673,6 @@ def _py_nested_list_to_julia_vec_vec(jl: Any, nested: List[List], elem_type: str
         jl_inner = jl.seval(f"{elem_type}{list(inner)}")
         jl.seval("push!")(outer, jl_inner)
     return outer
-
-
-# Most PWL loss segments of a line (dispatch, master and Benders), whose
-# segments are placed by error tolerance (PyPSA's ``max_segments``)
-PWL_LOSS_MAX_SEGMENTS = 20
-
-
-def _pwl_segments_from_config(dc_config) -> int:
-    """Map loss_model config to Julia pwl_loss_segments integer.
-
-    Returns:
-        N > 0: PWL, at most N segments per line, placed by
-            ``pwl_loss_tolerance_mw`` (``_pwl_tolerance_from_config``)
-        -1: legacy linear loss model
-        0: lossless (no losses)
-    """
-    model = getattr(dc_config, 'loss_model', 'pwl')
-    if model == 'pwl':
-        return PWL_LOSS_MAX_SEGMENTS
-    elif model == 'linear':
-        return -1
-    else:  # "none"
-        return 0
-
-
-def _pwl_tolerance_from_config(dc_config) -> float:
-    """Error tolerance (MW) of the PWL loss segments of the dispatch, the
-    master and Benders (``pwl_loss_tolerance_mw``, 0.01 by default)."""
-    return float(getattr(dc_config, 'pwl_loss_tolerance_mw', 0.01))
 
 
 def _build_gen_q_limits(sys) -> "Any":
@@ -2420,9 +2368,9 @@ class PowerSystemAdapter:
             ),
             demand_shift_cost_rate=float(getattr(sys, 'demand_shift_cost_rate', 0.1)),
             dynamic_reserve_contribution=float(getattr(sys, 'dynamic_reserve_contribution', 0.5)),
-            # PWL transmission loss model
-            pwl_loss_segments=_pwl_segments_from_config(sys.dc_power_flow),
-            pwl_loss_tolerance_mw=_pwl_tolerance_from_config(sys.dc_power_flow),
+            # Transmission loss model
+            loss_model=sys.dc_power_flow.loss_model,
+            pwl_loss_tolerance_mw=float(sys.dc_power_flow.pwl_loss_tolerance_mw),
             # Rooftop solar generation (hours × nodes matrix, or nothing)
             rooftop_generation=py_to_julia_matrix(self.rooftop_generation) if self.rooftop_generation is not None else jl.seval("nothing"),
             # Bidding/offer curves (PWL cost decomposition)
@@ -2510,19 +2458,18 @@ class PowerSystemAdapter:
         # Solve as the master is solved: a solve that ends NUMERICAL_ERROR,
         # SUBOPTIMAL or OTHER_ERROR is solved once more with the solver's
         # dispatch retry parameters (Gurobi's homogeneous barrier, HiGHS's
-        # dual simplex), and a loss-repair round still short of optimal is
-        # undone (ESFEX.optimize_dispatch!). No fallback to another solver.
+        # dual simplex; ESFEX.optimize_dispatch!). No fallback to another
+        # solver.
         jl.seval("using JuMP")
         t0 = _time.perf_counter()
         jl.seval("(m, label) -> ESFEX.optimize_dispatch!(m; label = label)")(
             self._jl_model, self._window_label())
         t_solve = _time.perf_counter() - t0
         logger.info(f"⏱ PowerSystem solve: {t_solve:.2f}s")
-        # Bounds of the window's line-loss repair: the runner sums them per
-        # year and logs the year (each window only at DEBUG)
-        self.loss_repair = loss_repair_bounds(self._jl_model)
-        if self.loss_repair and self.loss_repair["rounds"]:
-            logger.debug(f"{self._window_label()}: line-loss repair {self.loss_repair}")
+        # The runner sums the windows' line losses per year
+        self.loss_totals = line_loss_totals(self._jl_model)
+        if self.loss_totals:
+            logger.debug(f"{self._window_label()}: line losses {self.loss_totals}")
 
         status_code = self._map_termination_status(jl)
 
@@ -3730,10 +3677,10 @@ class MasterProblemAdapter:
             transmission_lines=self._build_jl_transmission_lines(jl),
             transmission_reactances=py_to_julia_vector(self.transmission_reactances) if self.transmission_reactances else jl.seval("Float64[]"),
             transmission_capacities=py_to_julia_vector(self.transmission_capacities) if self.transmission_capacities else jl.seval("Float64[]"),
-            # PWL transmission loss model
+            # Transmission loss model
             transmission_resistances=py_to_julia_vector(self.transmission_resistances) if self.transmission_resistances else jl.seval("Float64[]"),
-            transmission_loss_segments=_pwl_segments_from_config(self.system_config.dc_power_flow),
-            transmission_loss_tolerance_mw=_pwl_tolerance_from_config(self.system_config.dc_power_flow),
+            loss_model=self.system_config.dc_power_flow.loss_model,
+            pwl_loss_tolerance_mw=float(self.system_config.dc_power_flow.pwl_loss_tolerance_mw),
             # Bidding/offer curves (PWL cost decomposition)
             gen_cost_curves=jl_gen_cost_curves,
             bat_cost_curves=jl_bat_cost_curves,
@@ -4244,8 +4191,8 @@ class MasterProblemAdapter:
     def _solve_once(self) -> int:
         """Solve the built master problem once."""
         jl = get_julia()
-        # Bounds of this solve's line-loss repair (none under Benders)
-        self.loss_repair = None
+        # Line losses of this solve (none under Benders)
+        self.loss_totals = None
 
         if self.solver_method == "benders":
             return self._solve_benders()
@@ -4267,8 +4214,7 @@ class MasterProblemAdapter:
         logger.debug(f"Solver verbose={self._solver.verbose}, calling optimize!...")
         # NUMERICAL_ERROR: one more solve with the solver's retry parameters
         jl.seval("ESFEX.optimize_master!")(model)
-        self.loss_repair = loss_repair_bounds(self._jl_model)
-        log_loss_repair_bounds("Master problem", self.loss_repair)
+        self.loss_totals = line_loss_totals(self._jl_model)
 
         status = jl.seval("termination_status")(model)
         status_str = str(status)

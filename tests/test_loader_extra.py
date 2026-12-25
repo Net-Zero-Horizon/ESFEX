@@ -215,7 +215,7 @@ class TestConvertDCPowerFlowExtra:
 
     def test_loss_model_defaults(self):
         result = _convert_dc_power_flow({})
-        assert result.loss_model == "pwl"
+        assert result.loss_model == "quadratic"
         assert result.pwl_loss_tolerance_mw == 0.01
 
 

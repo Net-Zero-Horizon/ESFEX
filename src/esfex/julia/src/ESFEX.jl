@@ -121,9 +121,9 @@ function sync_highs_threads!(model::JuMP.Model)
     return
 end
 
-# The optimize hook of a model ESFEX builds (`solver_model`). The loss
-# repair's hook (`optimize_exact_losses!`) replaces it, syncs too and adds the
-# SCOPF's limits in each of its solves
+# The optimize hook of a model ESFEX builds (`solver_model`). The hook of
+# quadratic line losses (`optimize_line_losses!`) replaces it, syncs too and
+# adds the SCOPF's limits in each of its solves
 function optimize_synced!(model; kwargs...)
     sync_highs_threads!(model)
     return optimize_contingencies!(model; kwargs...) do
@@ -181,6 +181,7 @@ include("conic_scaling.jl")
 include("user_constraints.jl")
 
 # Include model components
+include("line_losses.jl")
 include("transmission_dc.jl")
 include("transmission_ac.jl")
 include("transmission_acopf.jl")
@@ -273,7 +274,7 @@ export add_retirement_cascade_constraints!, add_re_target_constraints!
 export add_re_growth_cap!, define_re_share!
 export add_capacity_adequacy_constraints!
 export build_master_objective!, extract_master_solution, optimize_master!, optimize_dispatch!,
-       loss_repair_bounds
+       line_loss_totals
 
 # Fuel block of the master (#89)
 export MasterFuelInput, MasterFuelVariables, add_master_fuel_day!

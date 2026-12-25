@@ -43,7 +43,6 @@ def test_line_losses_reach_the_results_and_hdf5(tmp_path):
         "transmission_lines_geo": [TransmissionLineGeo(
             line_id="L", from_node=0, to_node=1, from_bus=0, to_bus=1, capacity_mw=200.0,
             reactance_pu=0.2, resistance_pu=0.1)],
-        "dc_power_flow": DCPowerFlowConfig(loss_model="pwl"),
         "penalties": PenaltiesConfig(loss_of_load=10000.0)})
     cfg = _make_esfex_config(
         sysc, simulation_mode="economic_dispatch",
@@ -85,10 +84,10 @@ def test_line_losses_reach_the_results_and_hdf5(tmp_path):
     assert lost_gwh == pytest.approx(res.transmission_losses / 1000.0, rel=1e-3)
 
 
-def _surplus_pv_config(tmp_path, mode):
+def _surplus_pv_config(tmp_path, mode, loss_model):
     """300 MW of PV at node 0 behind a lossy 200 MW line, 80 MW of load and
-    gas at node 1, curtailment priced: the PWL solve loses the PV surplus
-    on the line, and the repair holds it to the PWL loss of its flow."""
+    gas at node 1, curtailment priced: losing PV on the line beyond its loss
+    r · F² is cheaper than curtailing it."""
     demand = tmp_path / "d.csv"
     load = np.zeros((8760, 2))
     load[:, 1] = 80.0
@@ -105,83 +104,72 @@ def _surplus_pv_config(tmp_path, mode):
         "transmission_lines_geo": [TransmissionLineGeo(
             line_id="L", from_node=0, to_node=1, from_bus=0, to_bus=1, capacity_mw=200.0,
             reactance_pu=0.2, resistance_pu=0.1)],
-        "dc_power_flow": DCPowerFlowConfig(loss_model="pwl"),
+        "dc_power_flow": DCPowerFlowConfig(loss_model=loss_model),
         "penalties": PenaltiesConfig(loss_of_load=10000.0, curtailment_cost=20.0)})
     return _make_esfex_config(
         sysc, simulation_mode=mode,
         temporal=TemporalConfig(resolution_hours=24, rolling_horizon_hours=720, overlap_hours=0))
 
 
-def _check_bounds(rep):
-    assert rep["lower_bound"] < rep["objective"]
-    assert rep["gap"] == pytest.approx(
-        (rep["objective"] - rep["lower_bound"]) / rep["objective"])
-    assert rep["rounds"] >= 1
+def _run(tmp_path, mode, loss_model):
+    """The year's results and its scenario attributes in the HDF5."""
+    import h5py
+
+    out = tmp_path / "out"
+    res = Orchestrator(_surplus_pv_config(tmp_path, mode, loss_model),
+                       output_dir=out).run(years=1)[0]
+    (h5_path,) = Path(out).glob("*.h5")
+    with h5py.File(h5_path, "r") as f:
+        attrs = dict(f[f"detailed_results/year_{res.year}_threshold_0"].attrs)
+    return res, attrs
 
 
 @pytest.mark.julia
-def test_loss_repair_bounds_reach_the_log_and_hdf5(tmp_path, caplog):
-    """The bounds of the dispatch's line-loss repair (the PWL solve below,
-    the repaired one above, L44), summed over the year's windows, reach the
-    year's log line and the scenario attributes of the HDF5."""
+def test_pwl_losses_beyond_the_flows_are_reported(tmp_path, caplog):
+    """The piecewise-linear losses are bounded from below only: the year's
+    log line, results and HDF5 say how much more the lines lose than their
+    flows do."""
     import logging
 
-    import h5py
-
-    out = tmp_path / "out"
     with caplog.at_level(logging.INFO, logger="esfex.runner"):
-        res = Orchestrator(_surplus_pv_config(tmp_path, "economic_dispatch"),
-                           output_dir=out).run(years=1)[0]
-
-    rep = res.dispatch_loss_repair
-    assert rep is not None and rep["windows_repaired"] >= 1
-    _check_bounds(rep)
-    assert 0 < rep["gap"] <= rep["gap_max"] + 1e-12
-    assert rep["windows"] >= rep["windows_repaired"]
+        res, attrs = _run(tmp_path, "economic_dispatch", "pwl")
+    fit = res.dispatch_line_losses
+    assert fit["excess"] > 0.05
+    assert fit["solves"] == fit["windows"] >= 1
     # No master in this mode
-    assert res.master_loss_repair is None
-    assert any("dispatch line losses: PWL solves" in r.getMessage() for r in caplog.records)
-
-    (h5_path,) = Path(out).glob("*.h5")
-    with h5py.File(h5_path, "r") as f:
-        sc = f[f"detailed_results/year_{res.year}_threshold_0"]
-        for key, val in rep.items():
-            assert sc.attrs[f"dispatch_loss_repair_{key}"] == pytest.approx(val)
-        assert not any(k.startswith("master_loss_repair_") for k in sc.attrs)
+    assert res.master_line_losses is None
+    assert any("dispatch line losses: +" in r.getMessage() for r in caplog.records)
+    for key, val in fit.items():
+        assert attrs[f"dispatch_line_loss_{key}"] == pytest.approx(val)
+    assert not any(k.startswith("master_line_loss_") for k in attrs)
 
 
 @pytest.mark.julia
-def test_master_loss_repair_bounds_reach_the_hdf5(tmp_path):
-    """The master's repair bounds, of the solve that planned the year, are
-    written beside the dispatch's (here its PWL solve loses nothing beyond
-    the flows' losses: no round, the bounds meet)."""
-    import h5py
+def test_quadratic_losses_are_those_of_the_flows(tmp_path, caplog):
+    """The default model loses r · F² of each flow, in the master and in the
+    dispatch, whatever a loss is worth."""
+    import logging
 
-    out = tmp_path / "out"
-    res = Orchestrator(_surplus_pv_config(tmp_path, "development"),
-                       output_dir=out).run(years=1)[0]
-    rep = res.master_loss_repair
-    assert rep is not None
-    assert rep["lower_bound"] <= rep["objective"]
-    assert rep["gap"] == pytest.approx(
-        (rep["objective"] - rep["lower_bound"]) / rep["objective"], abs=1e-12)
-    assert res.dispatch_loss_repair is not None
-    (h5_path,) = Path(out).glob("*.h5")
-    with h5py.File(h5_path, "r") as f:
-        sc = f[f"detailed_results/year_{res.year}_threshold_0"]
-        for key, val in rep.items():
-            assert sc.attrs[f"master_loss_repair_{key}"] == pytest.approx(val)
+    assert DCPowerFlowConfig().loss_model == "quadratic"
+    with caplog.at_level(logging.INFO, logger="esfex.runner"):
+        res, attrs = _run(tmp_path, "development", "quadratic")
+    for what in ("master", "dispatch"):
+        fit = getattr(res, f"{what}_line_losses")
+        assert abs(fit["excess"]) < 0.01
+        assert fit["solves"] > fit["windows"] >= 1
+        for key, val in fit.items():
+            assert attrs[f"{what}_line_loss_{key}"] == pytest.approx(val)
+    assert res.master_line_losses["windows"] == 1
+    assert not any("line losses:" in r.getMessage() for r in caplog.records
+                   if r.name == "esfex.runner")
 
 
-def test_sum_loss_repairs():
-    from esfex.runner import sum_loss_repairs
+def test_sum_line_losses():
+    from esfex.runner import sum_line_losses
 
-    assert sum_loss_repairs([]) is None
-    w = [dict(lower_bound=90.0, objective=100.0, gap=0.1, rounds=2, linearised=4, turned=1),
-         dict(lower_bound=50.0, objective=50.0, gap=0.0, rounds=0, linearised=0, turned=0)]
-    s = sum_loss_repairs(w)
-    assert s["lower_bound"] == 140.0 and s["objective"] == 150.0
-    assert s["gap"] == pytest.approx(10.0 / 150.0)
-    assert s["gap_max"] == 0.1
-    assert (s["rounds"], s["linearised"], s["turned"]) == (2, 4, 1)
-    assert (s["windows"], s["windows_repaired"]) == (2, 1)
+    assert sum_line_losses([]) is None
+    fit = sum_line_losses([dict(lost=12.0, of_flows=10.0, solves=1),
+                           dict(lost=30.0, of_flows=30.0, solves=3)])
+    assert fit == {"excess": pytest.approx(0.05), "solves": 4, "windows": 2}
+    # Lines without a flow lose nothing
+    assert sum_line_losses([dict(lost=0.0, of_flows=0.0, solves=1)])["excess"] == 0.0

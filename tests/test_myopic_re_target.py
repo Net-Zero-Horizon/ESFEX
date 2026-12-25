@@ -275,7 +275,7 @@ def _foresight_targets(tmp_path, achieved, **system):
     master = MagicMock()
     master.npv_retirement = False
     master.solver_method = "highs"
-    master.loss_repair = None
+    master.loss_totals = None
     master.solve.return_value = 1
     master.get_solution_values.return_value = {
         "solution": {}, "re_penetration_by_year": list(achieved)}

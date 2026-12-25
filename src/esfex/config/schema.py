@@ -521,15 +521,20 @@ class DCPowerFlowConfig(BaseModel):
     slack_bus: int = Field(default=0, ge=0, description="Slack bus index (0-indexed)")
 
     # Transmission loss model
-    loss_model: Literal["none", "linear", "pwl"] = Field(
-        default="pwl",
-        description="Loss model: none=lossless, linear=constant factor, pwl=piecewise linear quadratic",
+    loss_model: Literal["none", "linear", "pwl", "quadratic"] = Field(
+        default="quadratic",
+        description=(
+            "Line losses: quadratic = r·F², linearised around the flows and solved "
+            "again until it holds; pwl = r·F² by segments in one solve, as PyPSA "
+            "(lines may lose more than that where it saves cost); linear = a "
+            "constant fraction of the flow; none = lossless"
+        ),
     )
     pwl_loss_tolerance_mw: float = Field(
         default=0.01, gt=0,
         description=(
-            "Error tolerance (MW) of the PWL loss segments in the dispatch, the "
-            "master problem and Benders: each line's segments are placed so that "
+            "Error tolerance (MW) of the segments of loss_model pwl, in the dispatch, "
+            "the master problem and Benders: each line's segments are placed so that "
             "its losses stay within this many MW of r·F² (or within 10 % once "
             "that is wider), as PyPSA places them; a smaller value adds segments"
         ),

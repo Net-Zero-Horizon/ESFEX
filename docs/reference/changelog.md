@@ -72,6 +72,29 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
 
 ### Changed
 
+- **Line losses are quadratic by default, `loss_model: quadratic`.** Each
+  line loses `r·F²` of its flow: the model is solved without losses, then
+  with the losses linearised at the flows just found, until they agree
+  within 0.5 % (Eldridge, O'Neill and Castillo, 2016). This replaces the
+  piecewise-linear losses with their repair, which solved again, up to 8
+  rounds, the hours whose lines lost more than their flows. Dispatch windows
+  of 48 h take 2 to 5 solves, from 16-19 s to 3 s each in a case of Japan
+  (137 nodes), from 12-13 s to 4 s in one of Cuba and from 4-5 s to 1 s in
+  one of South Korea. The losses are in the bus balances, with no variable
+  or row of their own, and the nodal prices include the marginal losses.
+- **`loss_model: pwl` is PyPSA's piecewise-linear model, one solve and no
+  correction.** One loss variable per line above the secants of `r·F²`,
+  where there were up to 40 segment variables. A line can lose more than
+  its flow does where that saves cost; the log says by how much above 1 %.
+  A case that sets `pwl` no longer has those losses repaired: remove the
+  line, or set `quadratic`, for losses that follow the flows. The results
+  file has `dispatch_line_loss_excess`, `master_line_loss_excess` and the
+  solves (`*_line_loss_solves`, `*_line_loss_windows`) in place of the
+  attributes `*_loss_repair_*`, and `esfex.api.summary` gives
+  `dispatch_excess` and `master_excess` in place of `loss_repair`.
+- **The master's debug LP holds the losses of the plan.** With quadratic
+  losses `ESFEX_MASTER_DEBUG_LP=1` writes the last LP of the solve, whose
+  optimum is the plan, and the LP-level sensitivity analysis starts from it.
 - **A fuel tank or a route is expanded only where the configuration says
   so.** Without an investment cost and without a limit, the master could
   double every tank and add half its capacity to every route at no cost. Such

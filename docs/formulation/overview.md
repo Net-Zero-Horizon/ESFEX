@@ -151,7 +151,7 @@ In `development` mode, generator commitment is relaxed to continuous, keeping th
 
 ## Modeling Assumptions
 
-1. **DC power flow approximation with AC verification** [**[1]**](../reference/bibliography.md#ref1). Linearization of the AC power flow equations under the assumption of small voltage angle deviations and reactance-dominant lines. Losses are represented via a piecewise-linear approximation of the quadratic \(I^2R\) relationship. An optional post-optimization AC power flow step (Newton-Raphson) validates the DC solution by computing actual voltage magnitudes, reactive power flows, and true losses, flagging any voltage or thermal violations that the DC approximation may miss.
+1. **DC power flow approximation with AC verification** [**[1]**](../reference/bibliography.md#ref1). Linearization of the AC power flow equations under the assumption of small voltage angle deviations and reactance-dominant lines. The losses of the lines follow the quadratic \(I^2R\) relationship, by successive linearisation. An optional post-optimization AC power flow step (Newton-Raphson) validates the DC solution by computing actual voltage magnitudes, reactive power flows, and true losses, flagging any voltage or thermal violations that the DC approximation may miss.
 
 2. **Perfect foresight within each window.** Demand and renewable availability are known within each rolling horizon window. Cross-year uncertainty is handled through the stochastic extension (see [Stochastic Programming](stochastic-programming.md)).
 

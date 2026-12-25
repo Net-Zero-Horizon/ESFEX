@@ -204,17 +204,14 @@ Constraints from `custom_constraints` and plugins (`user_constraints.jl`) carry 
 | `max_load_shed_dc_b{b}_t{t}` | DC-1b | `load_shed <= max(bus demand, 0)` |
 | `rooftop_curt_limit_dc_n{ni}_t{t}` | DC-1c | Rooftop curtailment limit |
 
-### PWL Transmission Losses
+### Transmission Losses
 
 | Label Pattern | Family | Description |
 |---------------|--------|-------------|
-| `loss_split_l{ℓ}_t{t}` | LOSS-1 | `pf == fpos - fneg`: flow direction decomposition (`fpos_{ℓ}_{t}`, `fneg_{ℓ}_{t}`) |
-| `loss_sum_pos_l{ℓ}_t{t}`, `loss_sum_neg_l{ℓ}_t{t}` | LOSS-2 | `fpos == sum_k(dp_k)`, `fneg == sum_k(dn_k)`: segment sums |
-| `0 <= dp_k, dn_k <= f_k - f_{k-1}` | LOSS-3 | Segment widths: breakpoints by error tolerance (`pwl_loss_tolerance_mw`, LOSS-BP); on a line the master can expand the last segment also spans the most MW the corridor can gain by that year (unbounded only when its investment has no limit, and on Benders' expandable lines) |
-| `loss_pwl_l{ℓ}_t{t}` | LOSS-4 | `ploss == sum_k(m_k * (dp_k + dn_k))`: PWL loss, `m_k = min(R_pu, 50)·(f_{k-1} + f_k) / S_base` (the secant) |
-| `kcl_b{b}_t{t}` | LOSS-5 | `net_inj == sum_l(K * pf + 0.5 * abs(K) * ploss)`: KCL with half-loss split: each end supplies half the loss |
+| `loss_secant_pos_l{ℓ}_t{t}_k{k}`, `loss_secant_neg_l{ℓ}_t{t}_k{k}` | LOSS-1 | `ploss >= r (f_{k-1} + f_k) (±pf) - r f_{k-1} f_k`, `r = min(R_pu, 50) / S_base`: the loss of a line is above every secant of `r pf²`, one row per direction. `ploss_l{ℓ}_t{t}` is at most the loss at full flow |
+| `kcl_b{b}_t{t}` | DC-1, LOSS-KCL | Each end supplies half the loss. With `quadratic` losses, their tangent is in the coefficients of the flows and the right-hand side of these rows |
 
-Dispatch, master and Benders all use these rows, with segments placed by `pwl_loss_tolerance_mw` (a different number per line, at most 20). `loss_model: linear` is the same with one segment of slope `m_1 = clamp(R_pu, 0, 1)`; `none` drops them.
+The rows LOSS-1 exist with `loss_model: pwl` (secants placed by `pwl_loss_tolerance_mw`, LOSS-BP, a different number per line, at most 20) and `linear` (one of slope `clamp(R_pu, 0, 1)`), in the dispatch, the master and Benders. With `quadratic`, the default, and `none` there are no loss variables or rows. See [Transmission Losses](../formulation/dc-power-flow.md#transmission-losses).
 
 ### Kirchhoff's Voltage Law
 
@@ -388,7 +385,7 @@ After each master solve the rows are grouped into these families for the binding
 | `reservoir_dynamics` | Reservoir water balance | `res_dynamics*` | HYD-1 | structural | $/MWh |
 | `fuel_tank_balance` | Fuel tank balance | `hr_storage_balance*` | PE-4 | structural | $/unit |
 | `power_balance` | Power balance | `balance*`, `kcl*` | PB-1, DC-1 | structural | $/MWh |
-| `line_losses` | Line losses | `loss_split*`, `loss_sum*`, `loss_pwl*` | LOSS-1, LOSS-2, LOSS-4 | structural | $/MW |
+| `line_losses` | Line losses | `loss_secant*` | LOSS-1 | structural | $/MW |
 | `line_flow_abs` | Line flow for its cost (absolute value) | `line_flow_abs*` | OBJ-17 | structural | $/MW |
 | `curtailment_definition` | Curtailment definition | `curtailment_def*` | CUR-1 | structural | $/MWh |
 | `cost_curve_segments` | Cost-curve segments | `gseg_sum*`, `bseg_sum*`, `tech_seg_sum*` | PWL-G1, PWL-B1, OP-1b | structural | $/MW |

@@ -267,20 +267,11 @@ Node axes are at node level: when the operational network has buses that differ 
 | `master_re_target` | float | RE penetration target the dispatch used this year: the master's trajectory value, capped at what the year's fixed plan can deliver (the master's own target can be higher). In a multi-system run the dispatch has a target per system, and this is their mean weighted by each system's demand |
 | `master_re_target_systems` | str[] | Multi-system runs only: the systems, in the order of `master_re_target_by_system` |
 | `master_re_target_by_system` | float[] | Multi-system runs only: each system's own RE target the dispatch used this year (its own path to its own `target_re_penetration`, capped at what the plan can deliver); `master_re_target` is their demand-weighted mean |
-| `master_loss_repair_lower_bound` | float | Objective ($) of the first solve of the master that planned this year, with the PWL loss model: lines may lose more than the PWL loss of their flow, a relaxation, so a lower bound of the master with exact PWL losses. The same value for every year a solve planned (all years of a perfect-foresight master). Written when the master has PWL or linear losses and its first solve was optimal; not under MGA or Benders |
-| `master_loss_repair_objective` | float | Objective ($) of that master after the loss repair: an upper bound of it, within the 2 % tolerance of the linearised losses |
-| `master_loss_repair_gap` | float | (objective − lower bound) / \|objective\|, 0 when no line over-lost |
-| `master_loss_repair_rounds` | int | Repair rounds (re-solves) of that solve |
-| `master_loss_repair_linearised` | int | Line-steps held in one direction at the end |
-| `master_loss_repair_turned` | int | Times a line-step held in one direction without flow was held in the other instead (files of ESFEX 0.4 have `master_loss_repair_released`, always 0) |
-| `dispatch_loss_repair_lower_bound` | float | Sum over the year's dispatch windows of the objective ($) of their first, PWL, solve (whole windows, look-ahead steps included, so not comparable to `total_cost`). Written when the dispatch has PWL or linear losses |
-| `dispatch_loss_repair_objective` | float | Sum over the windows of their repaired objective ($), on the same steps |
-| `dispatch_loss_repair_gap` | float | Gap of the two sums |
-| `dispatch_loss_repair_gap_max` | float | Largest gap of a window |
-| `dispatch_loss_repair_rounds`, `dispatch_loss_repair_linearised`, `dispatch_loss_repair_turned` | int | Summed over the windows, as for the master |
-| `dispatch_loss_repair_windows`, `dispatch_loss_repair_windows_repaired` | int | Windows with bounds, and those with at least one repair round |
+| `dispatch_line_loss_excess` | float | Share by which the lines lose more than the loss of their flows (`r F²`, or `λ·F` with `loss_model: linear`) over the year's dispatch windows, look-ahead steps included: `(lost − of the flows) / of the flows`. Written when the dispatch has line losses |
+| `dispatch_line_loss_solves`, `dispatch_line_loss_windows` | int | Solves the windows took for their losses, and windows |
+| `master_line_loss_excess`, `master_line_loss_solves`, `master_line_loss_windows` | float, int, int | The same for the master that planned this year (`windows` is 1), equal in every year of a perfect-foresight master. Not under MGA or Benders |
 
-See [Bounds of the repair](../formulation/dc-power-flow.md#bounds-of-the-repair). Files written before this version have none of the `*_loss_repair_*` attributes.
+With `loss_model` `pwl` or `linear` a line can lose more than its flow does, see [Transmission Losses](../formulation/dc-power-flow.md#transmission-losses).
 
 Investment and retirement decisions of the master problem for this year are stored as scalar attributes. Keys use 0-based technology, node and generator *indices*, not names:
 
@@ -536,7 +527,7 @@ The detailed `demand` is always `(num_nodes, hours)` and carries `dimensions = "
 | Dataset | Shape | Units | Description |
 |---------|-------|-------|-------------|
 | `power_flow` | (num_nodes, num_nodes, hours) | MW | Flow from node i to node j, aggregated from bus-pair flows (all parallel lines summed); lines inside one node are dropped |
-| `line_losses` | (num_nodes, hours) | MW | Transmission losses, per node: half of each line's loss at each of its two end buses (as the bus balances take it), summed over the node's buses, lines inside a node included. Its sum over nodes is the system's loss in each step. Written when the dispatch has a loss model (`loss_model` `pwl` or `linear`) and in the ACOPF modes; attribute `dimensions = "nodes x hours"` |
+| `line_losses` | (num_nodes, hours) | MW | Transmission losses, per node: half of each line's loss at each of its two end buses (as the bus balances take it), summed over the node's buses, lines inside a node included. Its sum over nodes is the system's loss in each step. Written when the dispatch has a loss model (any `loss_model` but `none`) and in the ACOPF modes; attribute `dimensions = "nodes x hours"` |
 
 Losses are kept per node rather than per line: the file has no stable identity for the operational lines (buses, parallel lines, transformers), and a node-pair array like `power_flow` would add another `(num_nodes, num_nodes, hours)` array to every year. Files written before this version have no `line_losses` and no `transmission_losses`; the energy-flow Sankey then estimates the losses from the nodes' `losses` factors or the flows, as before.
 

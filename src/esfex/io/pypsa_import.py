@@ -141,7 +141,7 @@ class PypsaImportOptions:
     pumped_hydro: str = "battery"            # 23 battery | reservoir
     max_dod: float = 1.0                     # 24
     # F. Network
-    losses: str = "pwl"                      # 25 pwl | none
+    losses: str = "quadratic"                # 25 quadratic | pwl | none
     line_rating: str = "s_max_pu"            # 26 s_max_pu | s_nom
     investment_zones: int = 0                # 27
 
@@ -154,7 +154,7 @@ class PypsaImportOptions:
         "initial_age": ("build_year", "zero"),
         "unit_commitment": ("auto", "on", "off"),
         "pumped_hydro": ("battery", "reservoir"),
-        "losses": ("pwl", "none"),
+        "losses": ("quadratic", "pwl", "none"),
         "line_rating": ("s_max_pu", "s_nom"),
     }
 

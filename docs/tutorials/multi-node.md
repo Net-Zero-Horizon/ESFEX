@@ -268,7 +268,7 @@ The DC power flow model [**[1]**](../reference/bibliography.md#ref1) enforces Ki
 | Parameter | line_0 | line_1 | Notes |
 |-----------|--------|--------|-------|
 | `reactance_pu` | 0.05 | 0.08 | Lower reactance = more power flow |
-| `resistance_pu` | 0.01 | 0.015 | Drives the piecewise-linear line losses |
+| `resistance_pu` | 0.01 | 0.015 | Drives the line losses |
 | `length_km` | 150 | 200 | Used to derive the reactance when `reactance_pu` is missing |
 | `voltage_kv` | 220 | 110 | Nominal voltage |
 

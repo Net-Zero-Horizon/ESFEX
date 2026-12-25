@@ -535,8 +535,8 @@ class DCPowerFlowConfig(BaseModel):
     voltage_level_kv: float = 220.0     # kV
     max_angle_diff_deg: float = 30.0    # degrees (0-90), AC-OPF only
     slack_bus: int = 0                  # 0-indexed
-    loss_model: Literal["none", "linear", "pwl"] = "pwl"
-    pwl_loss_tolerance_mw: float = 0.01 # MW, dispatch, master and Benders (> 0)
+    loss_model: Literal["none", "linear", "pwl", "quadratic"] = "quadratic"
+    pwl_loss_tolerance_mw: float = 0.01 # MW, segments of "pwl" (> 0)
 ```
 
 There is no `enabled` or `enable_angle_limits` field; the network formulation is selected by `SystemConfig.power_flow_mode`.

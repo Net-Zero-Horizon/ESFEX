@@ -23,28 +23,6 @@ in 8760-h blocks (Feb 29 is dropped on input), so a leap year is not longer."""
 hours_in_year(year::Int) = HOURS_STD_YEAR
 
 # =============================================================================
-# PWL (Piecewise Linear) Transmission Loss Model
-# =============================================================================
-
-"""
-    PWLLossSegments
-
-Pre-computed piecewise linear loss segments for transmission lines.
-
-Approximates quadratic losses P_loss(f) = g_l × f² using linear segments (secants).
-For each line l and segment k, the marginal loss slope is m_k = g_l × (f_k + f_{k-1}).
-Convexity guarantees correct LP behavior without binary variables. The lines
-may have different numbers of segments (breakpoints by error tolerance, see
-`compute_pwl_loss_segments`).
-"""
-struct PWLLossSegments
-    num_segments::Int                       # most segments of a line
-    segment_widths::Vector{Vector{Float64}} # [line][k] = Δf_k = f_k - f_{k-1}
-    slopes::Vector{Vector{Float64}}         # [line][k] = m_k = g_l × (f_k + f_{k-1})
-    conductances::Vector{Float64}           # [line] = g_l = R/(R²+X²)
-end
-
-# =============================================================================
 # Configuration Structs (Input)
 # =============================================================================
 
@@ -1566,10 +1544,10 @@ struct PowerSystemInput
     # Hours in this year (always 8760: leap years are modelled as 8760 h)
     hours_per_year::Int
 
-    # PWL loss model: 0=no losses, -1=linear legacy, N>0=PWL with N segments
-    # (equal, or at most N placed by pwl_loss_tolerance_mw when it is > 0)
-    pwl_loss_segments::Int
-    # Error tolerance (MW) of the PWL loss segments; 0 = equal segments
+    # Losses of the lines in the DC power flow: "none", "linear", "pwl" or
+    # "quadratic" (line_losses.jl)
+    loss_model::String
+    # Error tolerance (MW) of the segments of the "pwl" model
     pwl_loss_tolerance_mw::Float64
 
     # Bidding/offer cost curves: gen_index => Dict{bus_index => Vector{CostSegment}}
@@ -1703,11 +1681,9 @@ function PowerSystemInput(;
     demand_shift_cost_rate::Float64 = 0.1,
     dynamic_reserve_contribution::Float64 = 0.5,
     hours_per_year::Int = hours_in_year(year),
-    # PWL loss model: 0=no losses, -1=linear legacy, N>0=PWL with N segments
-    pwl_loss_segments::Int = 3,
-    # Error tolerance (MW) of the PWL loss segments (`pwl_loss_tolerance_mw`);
-    # 0 = `pwl_loss_segments` equal segments
-    pwl_loss_tolerance_mw::Float64 = 0.0,
+    # Losses of the lines (line_losses.jl)
+    loss_model::String = "quadratic",
+    pwl_loss_tolerance_mw::Float64 = 0.01,
     # Bidding/offer cost curves (empty = all generators use flat fuel_cost)
     gen_cost_curves::Dict{Int, Dict{Int, Vector{CostSegment}}} = Dict{Int, Dict{Int, Vector{CostSegment}}}(),
     bat_cost_curves::Dict{Int, Dict{Int, Vector{CostSegment}}} = Dict{Int, Dict{Int, Vector{CostSegment}}}(),
@@ -1783,7 +1759,7 @@ function PowerSystemInput(;
         demand_shift_cost_rate,
         dynamic_reserve_contribution,
         hours_per_year,
-        pwl_loss_segments,
+        loss_model,
         pwl_loss_tolerance_mw,
         gen_cost_curves,
         bat_cost_curves,
@@ -1810,6 +1786,26 @@ end
 # =============================================================================
 # PowerSystem Variables (Decision Variables Container)
 # =============================================================================
+
+"""
+    LossStep
+
+One lossy branch at one step of the DC power flow (`line_losses.jl`): the
+branch `line`, its flow `pf`, the coefficient of its loss (`r` in 1/MW; the
+fraction of the flow in the linear model) and its `capacity`, with what
+investment can add (MW). Its loss is the variable `ploss` in the `"pwl"` and
+`"linear"` models; in `"quadratic"` it is in the bus `balances` of its ends,
+the one the flow leaves and the one it reaches, linearised at the flow `at`.
+"""
+mutable struct LossStep
+    const line::Int
+    const pf::VariableRef
+    const coef::Float64
+    const capacity::Float64
+    const ploss::Union{VariableRef, Nothing}
+    const balances::Tuple{ConstraintRef, ConstraintRef}
+    at::Float64
+end
 
 """
     DCAngleNetwork
@@ -1947,9 +1943,9 @@ mutable struct PowerSystemVariables
     # ACOPF variables (nothing when using DCOPF)
     acopf_vars::Any  # Union{ACOPFVariables, Nothing}
 
-    # Transmission loss per line (line × hour, MW) of the DC power flow's
-    # loss model; nothing when the flow is lossless or not DC
-    line_losses::Union{Vector{Vector{VariableRef}}, Nothing}
+    # Losses per line and hour of the DC power flow (`loss_value`), nothing for
+    # a line without; nothing when the flow is lossless or not DC
+    line_losses::Union{Vector{Union{Nothing, Vector{LossStep}}}, Nothing}
 end
 
 # Constructor with optional fields defaulting to nothing
@@ -3002,9 +2998,9 @@ struct MasterProblemInput
     transmission_lines::Vector{Tuple{Int,Int}}      # (from_bus, to_bus) per physical line
     transmission_reactances::Vector{Float64}        # Per-line reactance (pu)
     transmission_capacities::Vector{Float64}        # Per-line MW capacity
-    transmission_resistances::Vector{Float64}       # Per-line resistance (pu) for PWL losses
-    transmission_loss_segments::Int                  # PWL segments (0=no losses, -1=linear, N>0=PWL, at most N per line)
-    transmission_loss_tolerance_mw::Float64          # PWL breakpoints by this error tolerance (MW); 0 = N equal segments
+    transmission_resistances::Vector{Float64}       # Per-line resistance (pu) for the losses
+    loss_model::String                               # "none", "linear", "pwl" or "quadratic" (line_losses.jl)
+    pwl_loss_tolerance_mw::Float64                   # Error tolerance (MW) of the "pwl" segments
 
     # Solver
     solver_name::String
@@ -3144,10 +3140,8 @@ function MasterProblemInput(;
     transmission_reactances::Vector{Float64} = Float64[],
     transmission_capacities::Vector{Float64} = Float64[],
     transmission_resistances::Vector{Float64} = Float64[],
-    transmission_loss_segments::Int = 2,
-    # > 0: segments placed by error tolerance (`pwl_loss_tolerance_mw`),
-    # at most `transmission_loss_segments` per line; 0 = equal segments
-    transmission_loss_tolerance_mw::Float64 = 0.0,
+    loss_model::String = "quadratic",
+    pwl_loss_tolerance_mw::Float64 = 0.01,
     solver_name::String = "highs",
     threads::Int = 4,
     time_limit::Float64 = 3600.0,
@@ -3207,8 +3201,7 @@ function MasterProblemInput(;
         inertia_limit, loss_of_inertia_penalty,
         fuel_co2, co2_cost,
         transmission_lines, transmission_reactances, transmission_capacities,
-        transmission_resistances, transmission_loss_segments,
-        transmission_loss_tolerance_mw,
+        transmission_resistances, loss_model, pwl_loss_tolerance_mw,
         solver_name, threads, time_limit, gap, verbose, solver_options,
         gen_cost_curves, tech_cost_curves, bat_cost_curves,
         re_target_override,

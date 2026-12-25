@@ -23,10 +23,10 @@ Solve a dispatch window as `optimize_master!` solves a master
 (`optimize_retrying!`): a solve that ends `NUMERICAL_ERROR`,
 `LOCALLY_SOLVED` (Gurobi's `SUBOPTIMAL`) or `OTHER_ERROR` (HiGHS's "no
 progress") is solved once more with the solver's dispatch retry parameters
-(Gurobi's homogeneous barrier, HiGHS's dual simplex), each solve of the
-loss repair too, and a repair round whose re-solve is still not `OPTIMAL` is
-undone. A window still `LOCALLY_SOLVED` keeps its feasible point (the Python
-adapter warns, naming the window: `label`).
+(Gurobi's homogeneous barrier, HiGHS's dual simplex), each solve of
+quadratic line losses too (`optimize_line_losses!`). A window still
+`LOCALLY_SOLVED` keeps its feasible point (the Python adapter warns, naming
+the window: `label`).
 """
 optimize_dispatch!(model::Model; retry = dispatch_retry_params(model),
                    label::AbstractString = "Dispatch") =
@@ -202,11 +202,8 @@ function create_power_system(input::PowerSystemInput; custom_constraints=nothing
         else
             # DCOPF path (default): "dcopf" or "dcopf_ac_verify"
             t_tb = time()
-            # Loss model: pwl_loss_segments > 0 → PWL (by pwl_loss_tolerance_mw
-            # when > 0), -1 → linear, 0 → lossless
-            transmission = with_loss_model(TransmissionDC(input.network),
-                input.pwl_loss_segments, input.network.s_base;
-                tolerance_mw = input.pwl_loss_tolerance_mw)
+            transmission = TransmissionDC(input.network; loss_model = input.loss_model,
+                                          loss_tolerance_mw = input.pwl_loss_tolerance_mw)
             t_transmission_build = time() - t_tb
             # Add converter variables/constraints BEFORE DC constraints
             # so KCL can reference converter flow variables
@@ -4077,6 +4074,8 @@ function compute_n1_security_cost!(model, input::PowerSystemInput)
     copied === nothing && return 0.0
     new_model, reference_map = copied
     delete!(new_model.ext, :contingency_limits)     # without N-1 no limit is added
+    # Without N-1 the flows are others, and so are their losses
+    copy_line_losses!(new_model, model, reference_map)
     tres = input.temporal.resolution_hours > 0 ? input.temporal.resolution_hours : 1
     free = AffExpr(0.0)        # the N-1 penalty terms, in the original's variables
     for (v, c) in n1_cost.terms
@@ -4512,7 +4511,8 @@ function extract_solution(model, vars::PowerSystemVariables, input::PowerSystemI
     if vars.line_losses !== nothing && has_values(model)
         bus_losses = zeros(n_bus, hours)
         for ((i, j), lines) in vars.pair_lines, ℓ in lines
-            lv = value.(vars.line_losses[ℓ])
+            vars.line_losses[ℓ] === nothing && continue
+            lv = loss_value.(vars.line_losses[ℓ])
             @views bus_losses[i, :] .+= 0.5 .* lv
             @views bus_losses[j, :] .+= 0.5 .* lv
         end

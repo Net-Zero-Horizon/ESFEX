@@ -141,8 +141,8 @@ solve again until it passes none. The result is the optimum of the model with
 every limit: one left out holds at the solution, and its dual is 0. A model
 without them is solved once. Limits added stay for the next solve.
 
-It is one solve of the model for whoever repeats solves, the loss repair
-(`optimize_exact_losses!`) and the retry of a solve that stalls
+It is one solve of the model for whoever repeats solves, the line losses
+(`optimize_line_losses!`) and the retry of a solve that stalls
 (`solve_retrying!`). A solve whose point is no answer (`has_dispatch`) says
 nothing about the flows and is returned as it is. With integers each round
 solves the MIP to its gap.
