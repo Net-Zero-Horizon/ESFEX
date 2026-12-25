@@ -318,18 +318,23 @@ def _master_solver(esfex_config: Any) -> Any:
     return linear_solver(solver) if isinstance(solver, SolverConfig) else solver
 
 
-def master_default_method(esfex_config: Any) -> dict:
+def master_default_method(esfex_config: Any, method: Optional[str] = None) -> dict:
     """:data:`HIGHS_MASTER_METHOD` when it applies, else ``{}``: the solver is
     HiGHS, the master is monolithic (Benders keeps the solver's own choice
     for its master and subproblems) and neither ``solver.options`` nor
     ``master_problem.solver_options`` sets an LP method (``solver``, or the
     Studio's ``solver_method``; HiGHS's ``choose`` sets none). A configuration
-    with no solver section is HiGHS."""
+    with no solver section is HiGHS.
+
+    ``method`` is the method the master is solved with when it is not the
+    configuration's ``master_problem.solver_method``: a run that asked for
+    Benders and solves the monolithic master (TSAM, MGA…) takes the
+    monolithic master's method."""
     solver = _master_solver(esfex_config)
     if str(getattr(solver, "name", "highs")).lower() != "highs":
         return {}
     mp = getattr(esfex_config, "master_problem", None)
-    if getattr(mp, "solver_method", "monolithic") == "benders":
+    if (method or getattr(mp, "solver_method", "monolithic")) == "benders":
         return {}
     attr_of = _option_attrs("highs")
     for options in (getattr(solver, "options", None), getattr(mp, "solver_options", None)):
@@ -340,14 +345,15 @@ def master_default_method(esfex_config: Any) -> dict:
     return dict(HIGHS_MASTER_METHOD)
 
 
-def master_method_fallback(esfex_config: Any) -> dict:
+def master_method_fallback(esfex_config: Any, method: Optional[str] = None) -> dict:
     """:data:`HIGHS_MASTER_FALLBACK` when the master's LP method is ESFEX's
     own (:func:`master_default_method`), else ``{}``: a method written in the
     configuration is the user's choice, and the status of its solve stands."""
-    return dict(HIGHS_MASTER_FALLBACK) if master_default_method(esfex_config) else {}
+    return (dict(HIGHS_MASTER_FALLBACK)
+            if master_default_method(esfex_config, method) else {})
 
 
-def master_solver_options(esfex_config: Any) -> dict:
+def master_solver_options(esfex_config: Any, method: Optional[str] = None) -> dict:
     """The solver options of every master solve: ``solver.options``, over
     them the master's own LP method when the configuration sets none
     (:func:`master_default_method`), and ``master_problem.solver_options``
@@ -372,7 +378,7 @@ def master_solver_options(esfex_config: Any) -> dict:
         return merged
 
     layers = [dict(getattr(solver, "options", None) or {}),
-              master_default_method(esfex_config),
+              master_default_method(esfex_config, method),
               dict(getattr(mp, "solver_options", None) or {})]
     if layers[1]:
         # No layer sets a method: a ``choose`` above must not undo the master's
@@ -3245,7 +3251,6 @@ class MasterProblemAdapter:
 
         # Get solver config
         self._solver = _master_solver(self.esfex_config) or SolverConfig()
-        self._solver_options = master_solver_options(self.esfex_config)
 
         logger.debug(f"MasterProblemAdapter initialized: {len(years)} years, base_year={base_year}")
 
@@ -3657,7 +3662,8 @@ class MasterProblemAdapter:
             verbose=self._solver.verbose,
             solver_options=_solver_options_to_julia(self._solver_options, self._solver.name),
             method_fallback=_solver_options_to_julia(
-                master_method_fallback(self.esfex_config), self._solver.name),
+                master_method_fallback(self.esfex_config, self.solver_method),
+                self._solver.name),
             # Reserve, inertia, CO2 parameters for operational constraints
             reserve_static_default_ratio=self.reserve_static_default_ratio,
             reserve_static_requirement=_build_reserve_requirement_dict(
@@ -3769,6 +3775,25 @@ class MasterProblemAdapter:
         jl = get_julia()
         return _custom_constraints_to_julia(specs, jl) if specs else jl.seval("nothing")
 
+    @property
+    def _solver_options(self) -> dict:
+        """The solver options of the method the master is solved with."""
+        return master_solver_options(self.esfex_config, self.solver_method)
+
+    def solve_monolithic_instead(self, unsupported: list[str]) -> None:
+        """Solve the monolithic master when the run asked for Benders and
+        uses something Benders does not model (``unsupported``, how each is
+        said in the warning). The solver options are then the monolithic
+        master's (:func:`master_solver_options`)."""
+        if self.solver_method != "benders" or not unsupported:
+            return
+        logger.warning(
+            "Benders decomposition does not support "
+            f"{' or '.join(unsupported)}; solving the monolithic master "
+            "problem instead."
+        )
+        self.solver_method = "monolithic"
+
     def build_model(self, use_representative_days: bool = True):
         """
         Build the master problem model.
@@ -3781,15 +3806,13 @@ class MasterProblemAdapter:
         logger.debug("Building Julia MasterProblem model...")
 
         self._use_rep_days = use_representative_days
-        self._jl_input = self._with_npv_retirements(self._create_input())
-
-        jl = get_julia()
         inv_specs = self.investment_constraint_specs()
 
         if self.solver_method == "benders":
             # The Benders master has neither TSAM periods, user constraints
             # nor the year's operating cost (for budget_scope: total): solve
-            # the monolithic master instead of dropping them
+            # the monolithic master instead of dropping them. Before the
+            # input is made: it carries the solver options of the method
             unsupported = []
             if self.use_tsam:
                 unsupported.append("TSAM periods (use_tsam)")
@@ -3797,22 +3820,15 @@ class MasterProblemAdapter:
                 unsupported.append("user investment constraints (custom_constraints)")
             if self.budget_scope == "total" and self.max_annual_investment is not None:
                 unsupported.append("an investment-and-operation budget (budget_scope: total)")
-            if unsupported:
-                logger.warning(
-                    "Benders decomposition does not support "
-                    f"{' or '.join(unsupported)}; solving the monolithic master "
-                    "problem instead."
-                )
-                self.solver_method = "monolithic"
+            self.solve_monolithic_instead(unsupported)
+
+        self._jl_input = self._with_npv_retirements(self._create_input())
+        jl = get_julia()
 
         if self.solver_method == "benders":
             # Benders builds its own investment master and per-day subproblems
             # internally during solve(); here we only need the input ready.
             self._benders_use_rep_days = use_representative_days
-            if self.critical_day_offsets:
-                logger.info(
-                    "Benders decomposition models the representative days only, "
-                    "not the critical days; solver_method: monolithic models both.")
             if self.use_stochastic and self.stochastic_scenarios:
                 logger.warning(
                     "Stochastic scenarios are not supported with Benders "
@@ -4260,7 +4276,8 @@ class MasterProblemAdapter:
             note = (" Neither HiGHS's interior point, the master's method when the "
                     "configuration sets none, nor the simplex that follows it "
                     "decided the problem."
-                    if master_method_fallback(self.esfex_config) else "")
+                    if master_method_fallback(self.esfex_config, self.solver_method)
+                    else "")
             logger.error(
                 f"MasterProblem solver failed: status={status_str}, "
                 f"primal={primal_status}.{note}"
@@ -4368,6 +4385,18 @@ class MasterProblemAdapter:
             f"Benders finished: {status_str} in {iters} iteration(s), "
             f"gap={gap * 100:.4f}%, objective={obj:,.2f}"
         )
+        if not bool(self._benders_result.converged) and np.isfinite(obj):
+            # The best plan of a loop that stopped before the gap closed is
+            # feasible: use it, as the monolithic master's plan at a limit
+            bound = float(self._benders_result.lb_history[-1])
+            logger.warning(
+                "Benders stopped at %s after %d iteration(s) with a FEASIBLE plan "
+                "— accepting it (objective=%.6g, bound=%.6g, gap=%.2f%%). It is "
+                "valid but not proven optimal; raise "
+                "master_problem.benders_max_iterations (or loosen "
+                "benders_tolerance) to close the gap.",
+                status_str.split(".")[-1], iters, obj, bound, gap * 100.0)
+            return 1
         if "OPTIMAL" in status_str:
             return 1
         elif "INFEASIBLE" in status_str:
@@ -4893,6 +4922,11 @@ class MGAAdapter:
         self.master = master_adapter
         self.config = mga_config
         self._jl_result = None
+        # The alternatives are solves of the monolithic master with one more
+        # row and another objective
+        if master_adapter is not None:
+            master_adapter.solve_monolithic_instead(
+                ["alternative plans (mga.enabled: MGA and SPORES)"])
         # Cached method name; defaults to "mga" so configs that predate
         # the Phase-1 schema keep working unchanged.
         self._method: str = getattr(mga_config, "method", "mga")

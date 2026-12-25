@@ -2551,8 +2551,8 @@ A year's representative days or TSAM periods for its curtailment limit
 curtailment (`system_day_curtailment`), renewable generation
 (`system_day_renewable`) and the curtailment the RE growth cap forces
 (`re_cap_exempt_energy`) of each system (MW × steps), and the period's
-`scale` (the year its steps stand for: `rep_day_scaling`, or step length ×
-TSAM weight).
+`scale` (the year its steps stand for: the step length × the days of the
+year the day or TSAM period stands for).
 """
 struct CurtailmentYear
     periods::Vector{Tuple{Vector{AffExpr}, Vector{AffExpr}, Vector{Float64}, Float64}}
@@ -4887,7 +4887,7 @@ function add_day_operational_constraints!(
 
     # The candidates' curtailment (variable renewables only, as the
     # dispatch's), cap × avail − output, pays curtailment_cost like the
-    # existing units' (calculate_day_operational_cost), with or without a
+    # existing units' (day_operational_cost), with or without a
     # curtailment limit: the dispatch charges it on what the master builds
     if tech_output !== nothing && input.curtailment_cost > 0   # the highest of a merged run's systems
         for (tc, tech) in enumerate(input.technologies)
@@ -4934,7 +4934,7 @@ function add_day_operational_constraints!(
         add_to_expression!(tech_spend, c)
     end
 
-    # The caller scales tech_day_cost with the day cost (calculate_day_operational_cost)
+    # The caller scales tech_day_cost with the day cost (calculate_day_operational_cost_tsam)
     return tech_output, tech_day_cost, tech_spend
 end
 
@@ -5471,52 +5471,11 @@ function master_fuel_day_spend(model::Model, input::MasterProblemInput, fuel_day
 end
 
 """
-    calculate_day_operational_cost(ps_vars, input, year_idx, hours;
-                                   tech_output=nothing, tech_day_cost=nothing, ndays)
-
-Calculate operational cost for a representative day, scaled to the year
-(`rep_day_scaling` with `ndays` days selected in the year).
-`tech_day_cost` (from `add_day_operational_constraints!`) is scaled with it.
-"""
-function calculate_day_operational_cost(
-    ps_vars::PowerSystemVariables,
-    input::MasterProblemInput,
-    year_idx::Int,
-    hours::Int;
-    tech_output::Union{Nothing, Any} = nothing,
-    tech_day_cost::Union{Nothing, AffExpr} = nothing,
-    ndays::Integer = input.representative_days_per_year
-)::AffExpr
-    scaling_factor = rep_day_scaling(input, ndays)
-
-    cost = day_operational_cost(ps_vars, input, hours; tech_output)
-    tech_day_cost === nothing || add_to_expression!(cost, tech_day_cost)
-    return cost * scaling_factor
-end
-
-"""
-    rep_day_scaling(input, ndays=input.representative_days_per_year)
-
-Factor from one representative day's per-step quantities to the year: the
-step length times the days each representative day stands for, the year's
-days over `ndays`, the days actually selected for it. Fewer than
-`representative_days_per_year` are selected when the separation or the data
-leave no more; dividing by the setting then underweighted every cost and
-energy of the year.
-"""
-function rep_day_scaling(input::MasterProblemInput,
-                         ndays::Integer = input.representative_days_per_year)
-    tres = max(1.0, input.temporal_resolution_hours)
-    days_in_year = length(input.hours_per_year) > 0 ? input.hours_per_year[1] / 24.0 : 365.0
-    return tres * days_in_year / max(ndays, 1)
-end
-
-"""
     warn_fewer_rep_days(input, ndays)
 
 Warn when only `ndays` representative days could be selected, fewer than
 `representative_days_per_year` (the minimum separation or the data leave
-no more); each then stands for more days of the year (`rep_day_scaling`).
+no more); each then stands for more days of the year (`master_day_plan`).
 """
 function warn_fewer_rep_days(input::MasterProblemInput, ndays::Integer)
     ndays < input.representative_days_per_year || return nothing

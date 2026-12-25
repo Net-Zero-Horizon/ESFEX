@@ -117,7 +117,7 @@ end
 struct BendersCut
     intercept::Float64
     # Gradients w.r.t. cumulative capacity parameters (aggregated across timesteps)
-    # (tech, bus) => marginal value of capacity
+    # (tech, site) => marginal value of capacity
     tech_gradients::Dict{Tuple{Int,Int}, Float64}
     bat_tech_pow_gradients::Dict{Tuple{Int,Int}, Float64}
     bat_tech_cap_gradients::Dict{Tuple{Int,Int}, Float64}
@@ -153,7 +153,7 @@ struct SubproblemData
     day_idx::Int
     hours::Int
     start_hour::Int
-    scaling_factor::Float64             # for cost annualization (tres * days_in_year / num_rep_days)
+    scaling_factor::Float64             # per-step quantities to the year (step length × days the day stands for)
 end
 
 """
@@ -223,19 +223,21 @@ benders_re_capped(input::MasterProblemInput, s::Int) =
     master_systems(input)[s].max_re_increment < 1.0
 
 """
-    benders_year_demand(input, y_idx, days) -> Vector{Float64}
+    benders_year_demand(input, y_idx, days; weights) -> Vector{Float64}
 
-Demand of each system (`master_systems`) over year `y_idx`'s representative
-days (first steps `days`), scaled to the year (MWh/year), as the monolithic
-master sums it for the RE target (`add_day_re!`).
+Demand of each system (`master_systems`) over year `y_idx`'s days (first
+steps `days`, each standing for `weights` days of the year), scaled to the
+year (MWh/year), as the monolithic master sums it for the RE target
+(`add_day_re!`).
 """
-function benders_year_demand(input::MasterProblemInput, y_idx::Int, days::Vector{Int})
+function benders_year_demand(input::MasterProblemInput, y_idx::Int, days::Vector{Int};
+        weights::Vector{Float64} = benders_day_weights(input, length(days)))
     timesteps_per_day = 24 ÷ input.temporal_resolution_hours
     out = zeros(length(master_systems(input)))
-    for start_hour in days
+    for (k, start_hour) in enumerate(days)
         end_hour = min(start_hour + timesteps_per_day - 1, size(input.base_demand, 1))
         end_hour >= start_hour || continue
-        out .+= rep_day_scaling(input, length(days)) .*
+        out .+= benders_day_scale(input, weights[k]) .*
                 system_day_demand(input, y_idx, start_hour, end_hour - start_hour + 1)
     end
     return out
@@ -256,7 +258,9 @@ function benders_re_share_years(input::MasterProblemInput,
     any(capped) || return out
     num_years = length(input.years)
     for y_idx in 1:(num_years - 1)
-        demand = benders_year_demand(input, y_idx, get(rep_days_by_year, y_idx, Int[]))
+        days = get(rep_days_by_year, y_idx, Int[])
+        # Only whether the system has demand: any weights do
+        demand = benders_year_demand(input, y_idx, days; weights = ones(length(days)))
         for s in eachindex(demand)
             demand[s] > 0 && capped[s] && push!(out, (s, y_idx))
         end
@@ -344,15 +348,17 @@ function copy_value(fc::FixedCapacities, input::MasterProblemInput, key::Benders
 end
 
 """
-    add_copy!(sp, fix, fc, input, key) -> VariableRef
+    add_copy!(sp, fix, fc, input, key; suffix="") -> VariableRef
 
-A copy variable for `key` fixed to `copy_value`; the fixing constraint goes
-into `fix` for the cut.
+A copy variable for `key` fixed to `copy_value` (`copy_{kind}_{name}_{i}` and
+its row `copy_fix_…`, both ending in `suffix`: the day's or the year's); the
+fixing constraint goes into `fix` for the cut.
 """
 function add_copy!(sp::Model, fix::AbstractDict, fc::FixedCapacities,
-                   input::MasterProblemInput, key::BendersCopyKey)
-    c = @variable(sp, base_name = "copy_$(key[1])_$(key[2])_$(key[3])")
-    fix[key] = @constraint(sp, c == copy_value(fc, input, key))
+                   input::MasterProblemInput, key::BendersCopyKey; suffix::String = "")
+    tag = "$(key[1])_$(key[2])_$(key[3])$(suffix)"
+    c = @variable(sp, base_name = "copy_$(tag)")
+    fix[key] = @constraint(sp, c == copy_value(fc, input, key), base_name = "copy_fix_$(tag)")
     return c
 end
 
@@ -375,27 +381,63 @@ end
 # =============================================================================
 
 """
-    benders_rep_days(input) -> Dict{Int, Vector{Int}}
+    benders_day_plan(input) -> (days_by_year, weights, num_rep)
 
-First step of each representative day of each year, the same days of the
-year for every year, as the monolithic master has them (`master_rep_days`).
+The days the year subproblems model, as the monolithic master has them
+(`master_day_plan`): the first step of each day of each year (the same days
+of the year for every year: the representative days, then the critical
+days), the days of the year each stands for, and the number of
+representative days among them.
 """
-function benders_rep_days(input::MasterProblemInput)
-    offsets = master_rep_day_offsets(input)
-    return Dict{Int, Vector{Int}}(y_idx => master_rep_days(input, y_idx; offsets)
+function benders_day_plan(input::MasterProblemInput)
+    offsets, weights, num_rep = master_day_plan(input)
+    days = Dict{Int, Vector{Int}}(y_idx => master_rep_days(input, y_idx; offsets)
                                   for y_idx in eachindex(input.years))
+    return days, weights, num_rep
 end
 
 """
-    benders_cap_exemption(input, targets, rep_days_by_year) -> Dict{Int, Vector{Float64}}
+    benders_rep_days(input) -> Dict{Int, Vector{Int}}
 
-Each year's `re_cap_exemption` over its representative days, as the
-monolithic master computes it: the share of the existing renewables'
-energy a subproblem may curtail beyond the curtailment limit.
+First step of each day of each year the subproblems model
+(`benders_day_plan`).
+"""
+benders_rep_days(input::MasterProblemInput) = first(benders_day_plan(input))
+
+"""
+    benders_day_weights(input, ndays) -> Vector{Float64}
+
+Days of the year each of the `ndays` days of a year subproblem stands for
+(`master_day_plan`); the year's days shared equally when `ndays` is not the
+number of days of the plan (a subproblem built for other days).
+"""
+function benders_day_weights(input::MasterProblemInput, ndays::Integer)
+    weights = master_day_plan(input)[2]
+    length(weights) == ndays && return weights
+    return fill(master_fuel_day_scale(input, ndays), ndays)
+end
+
+"""
+    benders_day_scale(input, weight) -> Float64
+
+Factor from a day's per-step quantities to the year: the step length times
+the days of the year the day stands for (`weight`).
+"""
+benders_day_scale(input::MasterProblemInput, weight::Real) =
+    max(1.0, input.temporal_resolution_hours) * weight
+
+"""
+    benders_cap_exemption(input, targets, rep_days_by_year, weights) -> Dict{Int, Vector{Float64}}
+
+Each year's `re_cap_exemption` over its days (each standing for `weights`
+days of the year), as the monolithic master computes it: the share of the
+existing renewables' energy a subproblem may curtail beyond the curtailment
+limit.
 """
 function benders_cap_exemption(input::MasterProblemInput,
                                targets::Dict{Tuple{Int,Int}, Float64},
-                               rep_days_by_year::Dict{Int, Vector{Int}})
+                               rep_days_by_year::Dict{Int, Vector{Int}},
+                               weights::Vector{Float64})
     timesteps_per_day = 24 ÷ input.temporal_resolution_hours
     out = Dict{Int, Vector{Float64}}()
     prev_floor = nothing
@@ -403,7 +445,7 @@ function benders_cap_exemption(input::MasterProblemInput,
         days = rep_days_by_year[y_idx]
         isempty(days) && continue
         periods = [(h, min(h + timesteps_per_day - 1, size(input.base_demand, 1)) - h + 1,
-                    rep_day_scaling(input, length(days))) for h in days]
+                    benders_day_scale(input, weights[k])) for (k, h) in enumerate(days)]
         out[y_idx], prev_floor = re_cap_exemption(input, targets, y_idx, periods, prev_floor)
     end
     return out
@@ -503,11 +545,12 @@ function benders_linked_systems(input::MasterProblemInput)
 end
 
 """
-    add_benders_operating_bound!(model, vars, input, targets, theta, rep_days_by_year)
+    add_benders_operating_bound!(model, vars, input, targets, theta, rep_days_by_year, weights)
 
 Lower bound on each year's operating cost `θ[y]` from a relaxation of its
 subproblem built into the master (partial Benders decomposition). Each
-representative day of each system is one copper plate per step: no network,
+day of each system (first steps `rep_days_by_year`, each standing for
+`weights` days of the year) is one copper plate per step: no network,
 converters, reserves, inertia, minimum output or ramps; each generator and
 technology pooled over the system's buses, up to its capacity ×
 availability, at its least cost per MWh (`benders_unit_cost`); the system's
@@ -548,7 +591,8 @@ function add_benders_operating_bound!(model::Model, vars::MasterProblemVariables
                                       input::MasterProblemInput,
                                       targets::Dict{Tuple{Int,Int}, Float64},
                                       theta::Dict{Int, VariableRef},
-                                      rep_days_by_year::Dict{Int, Vector{Int}})
+                                      rep_days_by_year::Dict{Int, Vector{Int}},
+                                      weights::Vector{Float64})
     timesteps_per_day = 24 ÷ input.temporal_resolution_hours
     tres = input.temporal_resolution_hours
     systems = master_systems(input)
@@ -576,20 +620,23 @@ function add_benders_operating_bound!(model::Model, vars::MasterProblemVariables
     empty_expr(e) = isempty(e.terms) && e.constant <= 0
     # The curtailment limit, as the subproblems have it
     curt_limited = input.max_curtailment_ratio < 1.0
-    cap_exempt = curt_limited ? benders_cap_exemption(input, targets, rep_days_by_year) :
-                                Dict{Int, Vector{Float64}}()
+    cap_exempt = curt_limited ?
+        benders_cap_exemption(input, targets, rep_days_by_year, weights) :
+        Dict{Int, Vector{Float64}}()
     sink = benders_power_sink(vars, input)
     group = benders_linked_systems(input)
 
     for y_idx in sort(collect(keys(theta)))
         days = get(rep_days_by_year, y_idx, Int[])
         isempty(days) && continue
-        # Per system, over the year's days (each stands for as many days):
-        # the variable renewables' available energy left unused, and the
-        # renewable output
+        # Per system, over the year's days: the variable renewables'
+        # available energy left unused, and the renewable output, each day
+        # by the days it stands for over the most a day stands for (`w`,
+        # the unit of the per-step cost too)
         curt_left = [AffExpr(0.0) for _ in systems]
         re_out = [AffExpr(0.0) for _ in systems]
-        w = rep_day_scaling(input, length(days))
+        scales = [benders_day_scale(input, weights[d]) for d in eachindex(days)]
+        w = maximum(scales)
         growth = (1.0 + input.demand_growth)^(y_idx - 1)
         caps = build_cumulative_capacity_expressions(vars, input, y_idx)
         # The technologies' capacity per bus as one variable each (the
@@ -603,7 +650,7 @@ function add_benders_operating_bound!(model::Model, vars::MasterProblemVariables
             else
                 v = @variable(model, lower_bound = 0,
                               base_name = "op_bound_cap_y$(y_idx)_t$(t)_b$(b)")
-                @constraint(model, v == e)
+                @constraint(model, v == e, base_name = "op_bound_cap_y$(y_idx)_t$(t)_b$(b)")
                 tech_cap[(t, b)] = v
             end
         end
@@ -614,10 +661,12 @@ function add_benders_operating_bound!(model::Model, vars::MasterProblemVariables
         # Each linked group's supply + shed and load per (day, step)
         pool_supply = Dict{Tuple{Int,Int,Int}, AffExpr}()
         pool_load = Dict{Tuple{Int,Int,Int}, Float64}()
+        # The year's fuel prices, as its subproblem has them
+        priced = year_master_input(input, y_idx)
         for s in eachindex(systems)
-            gcost = pooled_cost(input.generators, gen_curve, s,
+            gcost = pooled_cost(priced.generators, gen_curve, s,
                                 (g, b) -> input.generators[g].rated_power[b] > 0)
-            tcost = pooled_cost(input.technologies, (t, b) -> tech_curve_segments(input, t, b), s,
+            tcost = pooled_cost(priced.technologies, (t, b) -> tech_curve_segments(input, t, b), s,
                                 (t, b) -> haskey(tech_cap, (t, b)))
             P = AffExpr(0.0)
             E = AffExpr(0.0)
@@ -640,11 +689,14 @@ function add_benders_operating_bound!(model::Model, vars::MasterProblemVariables
                 hours = end_hour - start_hour + 1
                 hours >= 1 || continue
                 day_gens = generators_for_day(input, start_hour, hours)
+                wd = scales[d]
+                rel = wd / w
                 soc_prev = nothing
                 if has_store
                     soc_prev = @variable(model, lower_bound = 0,
                                          base_name = "op_bound_soc_y$(y_idx)_s$(s)_d$(d)_t0")
-                    @constraint(model, soc_prev <= E)
+                    @constraint(model, soc_prev <= E,
+                                base_name = "op_bound_soc_max_y$(y_idx)_s$(s)_d$(d)_t0")
                 end
                 for ts in 1:hours
                     h = start_hour + ts - 1
@@ -653,7 +705,7 @@ function add_benders_operating_bound!(model::Model, vars::MasterProblemVariables
                     for b in sys_buses(s)
                         load += D[h, b2n[b]] * input.network.buses[b].demand_fraction * growth
                     end
-                    demand[s] += w * load
+                    demand[s] += wd * load
                     supply = AffExpr(0.0)
                     for (g, gen) in enumerate(input.generators)
                         lim = AffExpr(0.0)
@@ -664,19 +716,19 @@ function add_benders_operating_bound!(model::Model, vars::MasterProblemVariables
                         end
                         empty_expr(lim) && continue
                         p = @variable(model, lower_bound = 0, base_name = "op_bound_gen$(g)_$(tag)")
-                        @constraint(model, p <= lim)
+                        @constraint(model, p <= lim, base_name = "op_bound_gen_max$(g)_$(tag)")
                         add_to_expression!(supply, p)
-                        add_to_expression!(cost, gcost[g], p)
-                        add_to_expression!(generation[s], w, p)
+                        add_to_expression!(cost, rel * gcost[g], p)
+                        add_to_expression!(generation[s], wd, p)
                         is_renewable_unit(gen) || continue
-                        add_to_expression!(energy[s], w, p)
-                        add_to_expression!(re_out[s], p)
+                        add_to_expression!(energy[s], wd, p)
+                        add_to_expression!(re_out[s], rel, p)
                         # What the subproblem counts as curtailed (a unit
                         # variable at only some buses counts nowhere: less)
                         if all(is_variable_renewable(gen, b) for b in sys_buses(s)
                                if gen.rated_power[b] > 0)
-                            add_to_expression!(curt_left[s], lim)
-                            add_to_expression!(curt_left[s], -1.0, p)
+                            add_to_expression!(curt_left[s], rel, lim)
+                            add_to_expression!(curt_left[s], -rel, p)
                         end
                     end
                     for (t, tech) in enumerate(input.technologies)
@@ -687,32 +739,33 @@ function add_benders_operating_bound!(model::Model, vars::MasterProblemVariables
                         end
                         empty_expr(lim) && continue
                         p = @variable(model, lower_bound = 0, base_name = "op_bound_tech$(t)_$(tag)")
-                        @constraint(model, p <= lim)
+                        @constraint(model, p <= lim, base_name = "op_bound_tech_max$(t)_$(tag)")
                         add_to_expression!(supply, p)
-                        add_to_expression!(cost, tcost[t], p)
-                        add_to_expression!(generation[s], w, p)
+                        add_to_expression!(cost, rel * tcost[t], p)
+                        add_to_expression!(generation[s], wd, p)
                         is_renewable_unit(tech) || continue
-                        add_to_expression!(energy[s], w, p)
-                        add_to_expression!(re_out[s], p)
+                        add_to_expression!(energy[s], wd, p)
+                        add_to_expression!(re_out[s], rel, p)
                         if is_variable_renewable(tech, 1)
-                            add_to_expression!(curt_left[s], lim)
-                            add_to_expression!(curt_left[s], -1.0, p)
+                            add_to_expression!(curt_left[s], rel, lim)
+                            add_to_expression!(curt_left[s], -rel, p)
                         end
                     end
                     if has_store
                         ch = @variable(model, lower_bound = 0, base_name = "op_bound_ch_$(tag)")
                         dis = @variable(model, lower_bound = 0, base_name = "op_bound_dis_$(tag)")
                         soc = @variable(model, lower_bound = 0, base_name = "op_bound_soc_$(tag)")
-                        @constraint(model, ch <= P)
-                        @constraint(model, dis <= P)
-                        @constraint(model, soc <= E)
-                        @constraint(model, soc == soc_prev + tres * (eff_c * ch - dis / eff_d))
+                        @constraint(model, ch <= P, base_name = "op_bound_ch_max_$(tag)")
+                        @constraint(model, dis <= P, base_name = "op_bound_dis_max_$(tag)")
+                        @constraint(model, soc <= E, base_name = "op_bound_soc_max_$(tag)")
+                        @constraint(model, soc == soc_prev + tres * (eff_c * ch - dis / eff_d),
+                                    base_name = "op_bound_soc_balance_$(tag)")
                         soc_prev = soc
                         add_to_expression!(supply, dis)
                         add_to_expression!(supply, -1.0, ch)
                     end
                     shed = @variable(model, lower_bound = 0, base_name = "op_bound_shed_$(tag)")
-                    add_to_expression!(cost, shed_cost, shed)
+                    add_to_expression!(cost, rel * shed_cost, shed)
                     # The balance of the system's linked group (below)
                     key = (group[s], d, ts)
                     add_to_expression!(get!(() -> AffExpr(0.0), pool_supply, key), supply)
@@ -738,10 +791,11 @@ function add_benders_operating_bound!(model::Model, vars::MasterProblemVariables
         if curt_limited
             exempt = zeros(length(systems))
             exempt_share = get(cap_exempt, y_idx, Float64[])
-            for start_hour in days
+            for (d, start_hour) in enumerate(days)
                 hours = min(start_hour + timesteps_per_day - 1, size(D, 1)) - start_hour + 1
                 hours >= 1 || continue
-                exempt .+= re_cap_exempt_energy(input, exempt_share, y_idx, start_hour, hours)
+                exempt .+= (scales[d] / w) .*
+                    re_cap_exempt_energy(input, exempt_share, y_idx, start_hour, hours)
             end
             for s in eachindex(systems)
                 isempty(re_out[s].terms) && continue
@@ -759,7 +813,8 @@ function add_benders_operating_bound!(model::Model, vars::MasterProblemVariables
             required = re_required_share(input, targets, s, y_idx)
             if required > 0
                 slack = @variable(model, lower_bound = 0, base_name = "op_bound_re_slack_y$(y_idx)_s$(s)")
-                @constraint(model, energy[s] + slack >= required * generation[s])
+                @constraint(model, energy[s] + slack >= required * generation[s],
+                            base_name = "op_bound_re_target_y$(y_idx)_s$(s)")
                 add_to_expression!(cost, re_shortfall_penalty(input) / w, slack)
             end
             benders_re_capped(input, s) || continue
@@ -768,13 +823,15 @@ function add_benders_operating_bound!(model::Model, vars::MasterProblemVariables
                 re_cap_prev_allowance(re_share_anchor(input, s), demand[s])
             over = @variable(model, lower_bound = 0, base_name = "op_bound_re_over_y$(y_idx)_s$(s)")
             @constraint(model, energy[s] - allowance <=
-                master_systems(input)[s].max_re_increment * demand[s] + over)
+                master_systems(input)[s].max_re_increment * demand[s] + over,
+                base_name = "op_bound_re_cap_y$(y_idx)_s$(s)")
             add_to_expression!(cost, re_cap_penalty(input) / w, over)
             if (s, y_idx) in share_years
                 under = @variable(model, lower_bound = 0,
                                   base_name = "op_bound_re_under_y$(y_idx)_s$(s)")
                 @constraint(model,
-                    energy[s] + under >= demand[s] * vars.re_energy_ratio[(s, y_idx)])
+                    energy[s] + under >= demand[s] * vars.re_energy_ratio[(s, y_idx)],
+                    base_name = "op_bound_re_share_y$(y_idx)_s$(s)")
                 add_to_expression!(cost, re_cap_penalty(input) / w, under)
             end
         end
@@ -784,12 +841,13 @@ function add_benders_operating_bound!(model::Model, vars::MasterProblemVariables
 end
 
 """
-    create_benders_master(input; rep_days_by_year=benders_rep_days(input))
+    create_benders_master(input; day_plan=benders_day_plan(input))
 
 Investment-only master: the investment constraints and objective of the
 monolithic master (`create_master_problem` without its representative days),
-plus one recourse variable θ[y] per year with representative days for that
-year's operating cost. Returns `(model, vars, targets, theta, inv_cost_expr)`.
+plus one recourse variable θ[y] per year with days to model (`day_plan`)
+for that year's operating cost. Returns
+`(model, vars, targets, theta, inv_cost_expr)`.
 
 It has no constraint of its own linking investment to the renewable energy
 or to storage: the year subproblems hold the RE target, the growth cap and
@@ -801,18 +859,20 @@ the others are fixed to 0.
 """
 function create_benders_master(
     input::MasterProblemInput;
-    rep_days_by_year::Dict{Int, Vector{Int}} = benders_rep_days(input)
+    day_plan = benders_day_plan(input)
 )
+    rep_days_by_year, day_weights = day_plan
     model = solver_model(create_optimizer(
         solver_name=input.solver_name,
         threads=input.threads,
         time_limit=capped_time_limit(input.time_limit, BENDERS_MASTER_TIME_LIMIT),
         gap=input.gap,
-        verbose=input.verbose
+        verbose=input.verbose,
+        solver_options=input.solver_options
     ))
 
     # Presolve helps with initial model reduction
-    if lowercase(input.solver_name) == "highs"
+    if lowercase(input.solver_name) == "highs" && !haskey(input.solver_options, "presolve")
         set_attribute(model, "presolve", "on")
     end
 
@@ -845,7 +905,8 @@ function create_benders_master(
         theta[y_idx] = @variable(model, lower_bound = 0, base_name = "theta_y$(y_idx)")
     end
     # θ is at least the cost of a copper-plate relaxation of the year
-    add_benders_operating_bound!(model, vars, input, targets, theta, rep_days_by_year)
+    add_benders_operating_bound!(model, vars, input, targets, theta, rep_days_by_year,
+                                 day_weights)
 
     # Objective as build_master_objective!, with θ for the operating cost
     inv_cost_expr = build_investment_cost_expression(vars, input)
@@ -1029,40 +1090,37 @@ end
 """
     benders_subproblem_optimizer(input; time_limit=300.0)
 
-Optimizer of the Benders subproblems: the configured solver (its threads
-and `solver_options`), so a commercial solver also solves the large
-operational LPs; HiGHS single-threaded, which avoids its intermittent
-OTHER_ERROR of multi-threaded runs on these LPs. At most `time_limit`
+Optimizer of the Benders subproblems: the configured solver with the
+master's `solver_options`, so a commercial solver also solves the large
+operational LPs. HiGHS runs single-threaded, which avoids its intermittent
+OTHER_ERROR of multi-threaded runs on these LPs, and with its presolve,
+unless the options set `threads` or `presolve`. At most `time_limit`
 seconds (and the input's, when it sets one: `capped_time_limit`).
 """
 function benders_subproblem_optimizer(input::MasterProblemInput; time_limit::Float64 = 300.0)
     limit = capped_time_limit(input.time_limit, time_limit)
-    if lowercase(input.solver_name) == "highs"
-        return () -> begin
-            opt = HiGHS.Optimizer()
-            MOI.set(opt, MOI.RawOptimizerAttribute("threads"), 1)
-            MOI.set(opt, MOI.RawOptimizerAttribute("time_limit"), limit)
-            MOI.set(opt, MOI.RawOptimizerAttribute("output_flag"), false)
-            MOI.set(opt, MOI.RawOptimizerAttribute("presolve"), "on")
-            return opt
-        end
-    end
-    return create_optimizer(solver_name = input.solver_name, threads = input.threads,
+    highs = lowercase(input.solver_name) == "highs"
+    # HiGHS: one thread and its presolve, unless the options say otherwise
+    options = highs ? merge(Dict{String, Any}("presolve" => "on"), input.solver_options) :
+                      input.solver_options
+    return create_optimizer(solver_name = input.solver_name,
+                            threads = highs ? 1 : input.threads,
                             time_limit = limit, gap = input.gap, verbose = false,
-                            solver_options = input.solver_options)
+                            solver_options = options)
 end
 
 """
     create_benders_subproblem(input, year_idx, day_idx, demand, start_hour, fixed_caps, vars;
-                              re_cap_exempt=Float64[], model=nothing, ndays)
+                              re_cap_exempt=Float64[], model=nothing, weight)
 
 Operational dispatch of a single representative day with FIXED capacities
 from the master solution, added to `model` (a year's subproblem,
 `create_benders_year_subproblem`), or, without one, in a model of its own
 whose objective is the day's cost.
 
-The day's cost scaled to the year (`rep_day_scaling` with the `ndays` days
-selected in the year) is `constraint_store["day_cost"]`; its renewable and
+The day's cost scaled to the year (the day stands for `weight` days of it;
+by default the year's days over `representative_days_per_year`) is
+`constraint_store["day_cost"]`; its renewable and
 total generation and demand per system (`"re_day"`) and CO2 per budget group
 (`"co2_day"`), per step, are left for the year's annual constraints.
 Returns SubproblemData with constraint references for dual extraction.
@@ -1077,7 +1135,7 @@ function create_benders_subproblem(
     master_vars::MasterProblemVariables;
     re_cap_exempt::Vector{Float64} = Float64[],
     model::Union{Nothing, Model} = nothing,
-    ndays::Integer = input.representative_days_per_year
+    weight::Float64 = master_fuel_day_scale(input)
 )::SubproblemData
     hours = size(demand, 1)
     n_gen = length(input.generators)
@@ -1100,7 +1158,8 @@ function create_benders_subproblem(
 
     # Copy variables of master quantities, with their fixing constraints
     copy_fix = Dict{BendersCopyKey, Any}()
-    copy_of(key) = add_copy!(sp_model, copy_fix, fixed_caps, input, key)
+    copy_of(key) = add_copy!(sp_model, copy_fix, fixed_caps, input, key;
+                             suffix = "_y$(year_idx)_d$(day_idx)")
 
     # =========================================================================
     # Capacity overrides using FIXED values; a life-extended unit's capacity
@@ -1195,6 +1254,9 @@ function create_benders_subproblem(
         year = input.base_year + year_idx - 1,
         base_year = input.base_year,
         mode = "economic_dispatch",
+        # The day's rows and variables carry its year and day, as in the
+        # monolithic master (a year subproblem holds every day of the year)
+        name_suffix = "_y$(year_idx)_d$(day_idx)",
         reserve_static_requirement = input.reserve_static_requirement,
         reserve_static_default_ratio = input.reserve_static_default_ratio,
         reserve_dynamic_requirement = input.reserve_dynamic_requirement,
@@ -1204,7 +1266,6 @@ function create_benders_subproblem(
         inertia_limit = input.inertia_limit,
         inertia_limit_hourly = Float64[],
         rooftop_generation = nothing,
-        enable_angle_limits = false,
         re_penetration_target = 0.0,
         soc_end_tolerance = 0.0,
         min_cycling_ratio = 0.0,
@@ -1309,6 +1370,9 @@ function create_benders_subproblem(
         inv_years = [y for y in 1:ypp:year_idx if haskey(master_vars.transfer_investment, y)]
         line_cap_override = Dict{Int, Any}()
         expandable = Set{Int}()
+        # The most each expandable line can gain, as in the master: its loss
+        # is bounded by its loss at that capacity
+        expansion = Dict{Int, Float64}()
         shares = corridor_build_shares(transmission, input.network)
         for (l, (from, to)) in enumerate(transmission.lines)
             base_cap = transmission.line_capacities[l]
@@ -1316,16 +1380,19 @@ function create_benders_subproblem(
                any(corridor_investment(master_vars.transfer_investment[y], from, to) !== nothing
                    for y in inv_years)
                 push!(expandable, l)
+                expansion[l] = transfer_expansion_max(master_vars, from, to, year_idx) * shares[l]
                 line_cap_override[l] = base_cap + shares[l] * copy_of((:line, "", l))
             else
                 line_cap_override[l] = base_cap
             end
         end
         add_dc_constraints!(sp_model, transmission, ps_vars, day_input;
-            extra_injections_fn=extra_fn, expandable_lines=expandable)
+            extra_injections_fn=extra_fn, expandable_lines=expandable,
+            expansion_max=expansion)
         add_line_capacity_constraints!(sp_model, transmission, ps_vars, day_input;
             capacity_override=line_cap_override)
-        line_flow_cost = add_line_flow_cost!(sp_model, transmission, ps_vars, input, hours)
+        line_flow_cost = add_line_flow_cost!(sp_model, transmission, ps_vars, input, hours;
+            suffix = "_y$(year_idx)_d$(day_idx)")
     else
         add_demand_constraints!(sp_model, ps_vars, day_input;
             extra_injections_fn=extra_fn)
@@ -1403,7 +1470,7 @@ function create_benders_subproblem(
     # =========================================================================
     # Objective: operational cost (includes annualization scaling factor)
     # =========================================================================
-    scaling_factor = rep_day_scaling(input, ndays)
+    scaling_factor = benders_day_scale(input, weight)
 
     # Technologies' offer-curve fuel cost, battery technologies' maintenance
     # and throughput, converter variable cost, the flow cost of lines with a
@@ -1416,16 +1483,17 @@ function create_benders_subproblem(
         add_day_commitment!(sp_model, ps_vars, input, total_cap_gen, year_idx, hours))
     isempty(tech_curt_grad) || (constraint_store["tech_curt_cost"] =
         Dict(k => g * scaling_factor for (k, g) in tech_curt_grad))
-    day_cost = calculate_day_operational_cost(ps_vars, input, year_idx, hours;
-        tech_output=tech_output, tech_day_cost=tech_curve_cost + remainder_premium, ndays)
+    day_cost = calculate_day_operational_cost_tsam(ps_vars, input, year_idx, hours, weight;
+        tech_output=tech_output, tech_day_cost=tech_curve_cost + remainder_premium)
     # The day's CO2 per budget group, for the year's budgets
     constraint_store["co2_day"] = day_co2_by_group(ps_vars, tech_output, input, hours)
 
     # M2 (#89): fuel block with the master's fuel capacities fixed by copy
     # constraints, whose duals feed the cut like the other copies
     fuel_cost, fuel_fix = benders_fuel_day!(sp_model, ps_vars, input, year_idx,
-        start_hour, hours, tech_output, fixed_caps.fuel_extra)
-    add_to_expression!(day_cost, fuel_cost, master_fuel_day_scale(input, ndays))
+        start_hour, hours, tech_output, fixed_caps.fuel_extra;
+        suffix = "_y$(year_idx)_d$(day_idx)")
+    add_to_expression!(day_cost, fuel_cost, weight)
     merge!(copy_fix, fuel_fix)
     isempty(copy_fix) || (constraint_store["copy_fix"] = copy_fix)
     constraint_store["day_cost"] = day_cost
@@ -1447,11 +1515,12 @@ end
 
 """
     create_benders_year_subproblem(input, year_idx, days, fixed_caps, vars, targets;
-                                   re_cap_exempt=Float64[], share_years=Set())
+                                   re_cap_exempt=Float64[], share_years=Set(), weights)
 
-The subproblem of year `year_idx`: one LP with each of its representative
-days (first steps `days`, `create_benders_subproblem`) at the master's
-capacities, and the annual constraints that couple them, as the monolithic
+The subproblem of year `year_idx`: one LP with each of its days (first
+steps `days`, each standing for `weights` days of the year: the
+representative days, then the critical days, `benders_day_plan`;
+`create_benders_subproblem`) at the master's capacities, and the annual constraints that couple them, as the monolithic
 master has them (`add_representative_days_validation!`), on the days'
 renewable generation `E_σ`, total generation `G_σ`, demand `D_σ` and
 emissions, each scaled to the year:
@@ -1485,7 +1554,8 @@ function create_benders_year_subproblem(
     master_vars::MasterProblemVariables,
     targets::Dict{Tuple{Int,Int}, Float64};
     re_cap_exempt::Vector{Float64} = Float64[],
-    share_years::Set{Tuple{Int,Int}} = Set{Tuple{Int,Int}}()
+    share_years::Set{Tuple{Int,Int}} = Set{Tuple{Int,Int}}(),
+    weights::Vector{Float64} = benders_day_weights(input, length(days))
 )::BendersYearSubproblem
     timesteps_per_day = 24 ÷ input.temporal_resolution_hours
     # Each day had at most 300 s
@@ -1498,12 +1568,11 @@ function create_benders_year_subproblem(
         end_hour >= start_hour || continue
         sp = create_benders_subproblem(input, year_idx, day_idx,
             input.base_demand[start_hour:end_hour, :], start_hour, fixed_caps, master_vars;
-            re_cap_exempt, model, ndays = length(days))
+            re_cap_exempt, model, weight = weights[day_idx])
         push!(day_sps, sp)
         add_to_expression!(cost, sp.constraint_store["day_cost"])
     end
 
-    w = rep_day_scaling(input, length(days))
     store = Dict{String, Any}()
     copy_fix = Dict{BendersCopyKey, Any}()
 
@@ -1516,7 +1585,7 @@ function create_benders_year_subproblem(
         has_co2_budget(grp) || continue
         emissions = AffExpr(0.0)
         for sp in day_sps
-            add_to_expression!(emissions, sp.constraint_store["co2_day"][k], w)
+            add_to_expression!(emissions, sp.constraint_store["co2_day"][k], sp.scaling_factor)
         end
         viol = @variable(model, lower_bound = 0,
             base_name = "co2_budget_violation_y$(year_idx)_$(grp.name)")
@@ -1532,13 +1601,15 @@ function create_benders_year_subproblem(
     demand = zeros(n_sys)
     for sp in day_sps
         ren, gen, dem = sp.constraint_store["re_day"]
+        w = sp.scaling_factor
         for s in 1:n_sys
             add_to_expression!(energy[s], ren[s], w)
             add_to_expression!(generation[s], gen[s], w)
             demand[s] += w * dem[s]
         end
     end
-    share_copy(s, y) = add_copy!(model, copy_fix, fixed_caps, input, (:re_energy, string(s), y))
+    share_copy(s, y) = add_copy!(model, copy_fix, fixed_caps, input,
+                                 (:re_energy, string(s), y); suffix = "_in_y$(year_idx)")
     for s in 1:n_sys
         demand[s] > 0 || continue
         # No row where nothing is asked of the share, as the monolithic
@@ -2140,7 +2211,7 @@ function solve_benders_subproblem!(sp::Union{SubproblemData, BendersYearSubprobl
     set_attribute(sp.model, "output_flag", false)
     set_attribute(sp.model, "threads", 1)
     set_attribute(sp.model, "simplex_strategy", 1)  # serial dual simplex
-    set_attribute(sp.model, "simplex_scale_strategy", 0)  # auto scaling
+    set_attribute(sp.model, "simplex_scale_strategy", 0)  # no scaling by the simplex
     set_attribute(sp.model, "presolve", "on")
     optimize!(sp.model)
     solved(sp.model) || return :failed
@@ -2415,17 +2486,23 @@ function run_benders_decomposition(
     # Step 0: Representative days and the Benders master
     # =========================================================================
     @info "Benders: Creating investment master problem..."
-    rep_days_by_year = benders_rep_days(input)
-    warn_fewer_rep_days(input, maximum(length, values(rep_days_by_year); init = 0))
+    # The days of the monolithic master: the representative days, then the
+    # critical days, with the days of the year each stands for
+    rep_days_by_year, day_weights, num_rep = benders_day_plan(input)
+    warn_fewer_rep_days(input, num_rep)
     master_model, vars, targets, theta, inv_cost_expr =
-        create_benders_master(input; rep_days_by_year)
+        create_benders_master(input; day_plan = (rep_days_by_year, day_weights))
     ypp = vars.years_per_inv_period
-    cap_exempt = benders_cap_exemption(input, targets, rep_days_by_year)
+    cap_exempt = benders_cap_exemption(input, targets, rep_days_by_year, day_weights)
 
     # Master side of the copy variables: the line ends
     ctx = BendersCopyContext(benders_line_ends(input))
     # (system, year) whose renewable generation the next year's growth cap reads
     share_years = benders_re_share_years(input, rep_days_by_year)
+    # Each system's demand per year, for the share of it the renewables reach
+    year_demand = Dict{Int, Vector{Float64}}(
+        y => benders_year_demand(input, y, days; weights = day_weights)
+        for (y, days) in rep_days_by_year)
 
     # Solve year `y_idx`'s subproblem (all its representative days) at
     # capacities `caps` and queue its cut in `cuts` as (kind, year, cut).
@@ -2445,8 +2522,12 @@ function run_benders_decomposition(
     function evaluate_year!(cuts, y_idx, caps, iter; op = nothing, re = nothing,
                             diag = nothing)
         caps = benders_battery_floor(caps, input)
-        ysp = create_benders_year_subproblem(input, y_idx, rep_days_by_year[y_idx], caps,
-            vars, targets; re_cap_exempt = get(cap_exempt, y_idx, Float64[]), share_years)
+        # The year's fuel prices (`fuel_price_growth`), as the monolithic
+        # master's days of that year have them
+        priced = year_master_input(input, y_idx)
+        ysp = create_benders_year_subproblem(priced, y_idx, rep_days_by_year[y_idx], caps,
+            vars, targets; re_cap_exempt = get(cap_exempt, y_idx, Float64[]), share_years,
+            weights = day_weights)
         cost = objective_function(ysp.model)
         function failed()
             diag === nothing || (diag[y_idx] = (:failed, Dict{String, Float64}(),
@@ -2481,7 +2562,7 @@ function run_benders_decomposition(
         push!(cuts, (:optimality, y_idx, build_year_cut(ysp, input, caps, ypp)))
         diag === nothing || (diag[y_idx] = (:optimal, benders_cost_terms(ysp.model), ""))
         for sp in ysp.days
-            op === nothing || add_unit_day_operation!(op, sp.ps_vars, input, y_idx,
+            op === nothing || add_unit_day_operation!(op, sp.ps_vars, priced, y_idx,
                 sp.hours, sp.scaling_factor,
                 get(get(ysp.model.ext, :master_startup, IdDict()), sp.ps_vars, nothing))
             re === nothing && continue
@@ -2661,7 +2742,8 @@ function run_benders_decomposition(
         threads=input.threads,
         time_limit=limit,
         gap=input.gap,
-        verbose=input.verbose
+        verbose=input.verbose,
+        solver_options=input.solver_options
     )
     master_optimizer = new_master_optimizer(
         capped_time_limit(input.time_limit, BENDERS_MASTER_TIME_LIMIT))
@@ -2672,7 +2754,7 @@ function run_benders_decomposition(
     # With record_unit_operation, the plan's unit operation and asset costs
     unit_ops(op) = op === nothing ? UnitOperation[] :
         [add_unit_asset_costs!(op, vars, input, nothing)]
-    function best_solution(last_solved_iter)
+    function best_solution(last_solved_iter; status = MOI.OPTIMAL)
         if best_iter == 0
             @warn "Benders: no iteration solved every subproblem within the " *
                   "curtailment limit; returning the last master solution."
@@ -2683,7 +2765,8 @@ function run_benders_decomposition(
             return extract_master_solution_from_benders(master_model, vars, input,
                                                         year_operational_costs;
                                                         unit_operation = unit_ops(iter_op),
-                                                        re_energy = iter_re)
+                                                        re_energy = iter_re,
+                                                        re_demand = year_demand)
         end
         if best_iter != last_solved_iter || !best_at_master
             recover_benders_plan!(master_model, best_values, master_optimizer) ||
@@ -2692,12 +2775,14 @@ function run_benders_decomposition(
                       "$(termination_status(master_model)).")
         end
         return extract_master_solution_from_benders(master_model, vars, input, best_year_ops;
-                                                    objective = best_ub,
+                                                    objective = best_ub, status,
                                                     unit_operation = unit_ops(best_op),
-                                                    re_energy = best_re)
+                                                    re_energy = best_re,
+                                                    re_demand = year_demand)
     end
 
     iterations = 0
+    master_status = MOI.OPTIMIZE_NOT_CALLED
     for iter in 1:max_iterations
         # ----- Solve master -----
         # Reset optimizer state before each solve to avoid HiGHS internal state
@@ -2837,7 +2922,7 @@ function run_benders_decomposition(
             return BendersResult(
                 best_solution(iter), best_ub, iter, gap,
                 lb_history, ub_history,
-                time() - start_time
+                time() - start_time, true
             )
         end
 
@@ -2872,11 +2957,13 @@ function run_benders_decomposition(
           "Final gap = $(round(final_gap * 100, digits=4))%"
 
     # Cuts were added after the last solve, so the best iteration's plan is
-    # always re-solved with its values fixed
+    # always re-solved with its values fixed. The plan is the best found, not
+    # one proven optimal: its status says why the loop stopped
+    stop_status = iterations == max_iterations ? MOI.ITERATION_LIMIT : master_status
     return BendersResult(
-        best_solution(-1), best_ub, iterations, final_gap,
+        best_solution(-1; status = stop_status), best_ub, iterations, final_gap,
         lb_history, ub_history,
-        time() - start_time
+        time() - start_time, false
     )
 end
 
@@ -2886,16 +2973,20 @@ end
 
 """
     extract_master_solution_from_benders(model, vars, input, year_operational_costs;
-                                         objective=nothing, unit_operation=UnitOperation[],
-                                         re_energy=nothing)
+                                         objective=nothing, status=nothing,
+                                         unit_operation=UnitOperation[], re_energy=nothing,
+                                         re_demand=nothing)
 
 Extract a MasterProblemResult from the Benders master solution.
 Reuses the logic from extract_master_solution but provides operational costs
 from subproblem solves instead of embedded variables, and `objective` (the
 plan's upper bound) instead of the master's objective when given.
+`status` is the status of the Benders run when it is not that of the
+master's last solve (a plan the loop did not prove optimal).
 `unit_operation` is the existing units' operation in the plan's subproblems,
 `re_energy` each system's renewable and total generation per year in them
-(the achieved RE share, `master_re_shares`).
+(the achieved RE share, `master_re_shares`), and `re_demand` each system's
+demand per year (the renewable share of demand, `benders_re_demand_shares`).
 """
 function extract_master_solution_from_benders(
     model::Model,
@@ -2903,42 +2994,53 @@ function extract_master_solution_from_benders(
     input::MasterProblemInput,
     year_operational_costs::Vector{Float64};
     objective::Union{Nothing, Float64} = nothing,
+    status::Union{Nothing, MOI.TerminationStatusCode} = nothing,
     unit_operation::Vector{UnitOperation} = UnitOperation[],
-    re_energy::Union{Nothing, AbstractDict} = nothing
+    re_energy::Union{Nothing, AbstractDict} = nothing,
+    re_demand::Union{Nothing, AbstractDict} = nothing
 )::MasterProblemResult
     # Use existing extraction (it handles investment vars, cumulative caps, etc.)
     result = extract_master_solution(model, vars, input)
-    re_by_year, re_by_system = re_energy === nothing || isempty(re_energy) ?
-        (result.re_penetration_by_year, result.re_penetration_by_system) :
-        master_re_shares(input, re_energy)
-
-    # Override operational costs with values from subproblem solves
-    return MasterProblemResult(
-        result.status,
-        objective === nothing ? result.objective : objective,
-        result.solve_time,
-        result.tech_investment,
-        result.bat_tech_power_investment,
-        result.bat_tech_capacity_investment,
-        result.transfer_investment,
-        result.gen_life_extension,
-        result.bat_life_extension,
-        result.total_investment_by_year,
-        year_operational_costs,  # Override with actual subproblem costs
-        re_by_year,
-        re_by_system,
-        result.cumulative_gen_capacity,
-        result.cumulative_bat_capacity,
-        result.cumulative_bat_power,
-        result.cumulative_tech_capacity,
-        result.cumulative_bat_tech_power,
-        result.cumulative_bat_tech_capacity,
-        result.reservoir_investment,
-        result.converter_investment,
-        result.fuel_investment,  # M2 (#89)
-        unit_operation,
-        result.annuity_cost_by_year,
-        result.annuity_streams,
+    measured = re_energy !== nothing && !isempty(re_energy)
+    re_by_year, re_by_system = measured ? master_re_shares(input, re_energy) :
+        (result.re_penetration_by_year, result.re_penetration_by_system)
+    re_demand_share = measured && re_demand !== nothing ?
+        benders_re_demand_shares(vars, input, re_energy, re_demand) :
         result.re_demand_share_by_system
-    )
+
+    # The master's own result with what the subproblems give instead: every
+    # other field stays (listing them one by one dropped the fields added
+    # since, the money counted against the budget among them)
+    return with_fields(result;
+        status = status === nothing ? result.status : status,
+        objective = objective === nothing ? result.objective : objective,
+        total_operational_cost_by_year = year_operational_costs,
+        re_penetration_by_year = re_by_year,
+        re_penetration_by_system = re_by_system,
+        unit_operation = unit_operation,
+        re_demand_share_by_system = re_demand_share)
+end
+
+"""
+    benders_re_demand_shares(vars, input, re_energy, re_demand) -> Dict{String, Vector{Float64}}
+
+Each system's renewable generation over its demand per year in the plan's
+subproblems, by system name: what the monolithic master reports from its
+`re_energy_ratio` (`master_re_demand_shares`), for the same systems and
+years. The Benders master holds that ratio only for the years a later year
+of its horizon is measured from, so its own value is 0 in the last year,
+the one a myopic run measures its next year from.
+"""
+function benders_re_demand_shares(vars::MasterProblemVariables, input::MasterProblemInput,
+                                  re_energy::AbstractDict, re_demand::AbstractDict)
+    systems = master_systems(input)
+    num_years = length(input.years)
+    out = Dict{String, Vector{Float64}}(sr.name => zeros(num_years) for sr in systems)
+    for (s, y) in keys(vars.re_energy_ratio)
+        1 <= s <= length(systems) && 1 <= y <= num_years || continue
+        demand = get(re_demand, y, Float64[])
+        s <= length(demand) && demand[s] > 0 || continue
+        out[systems[s].name][y] = first(get(re_energy, (s, y), (0.0, 0.0))) / demand[s]
+    end
+    return out
 end

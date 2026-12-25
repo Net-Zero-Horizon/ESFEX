@@ -75,6 +75,45 @@ def test_limit_with_feasible_plan_is_accepted(status, caplog):
     assert "gap=10.00%" in msg
 
 
+def _solve_benders(status, converged, objective=100.0, bound=90.0):
+    from types import SimpleNamespace
+
+    class Benders:
+        def run_benders_decomposition(self, *args, **kwargs):
+            return SimpleNamespace(
+                solution=SimpleNamespace(status=status), gap=abs(objective - bound) / objective,
+                iterations=8, objective=objective, lb_history=[80.0, bound],
+                converged=converged)
+
+    sysc = _make_system_config(num_nodes=1, coords=[(21.0, -80.0)])
+    master = MasterProblemAdapter(config=sysc, years=[2025], base_year=2025,
+                                  demand=np.ones((24, 1)), solver_method="benders")
+    master._jl_input = object()
+    with patch("esfex.bridge.adapters.get_esfex_module", return_value=Benders()):
+        return master._solve_benders(), master
+
+
+def test_benders_stopped_before_converging_is_a_plan_at_a_limit(caplog):
+    """A Benders run that ran out of iterations was reported as OPTIMAL, the
+    status of its master's last solve. It holds a feasible plan, as a
+    monolithic master stopped at a limit: accepted, with the gap said."""
+    with caplog.at_level(logging.WARNING, logger="esfex.bridge.adapters"):
+        code, master = _solve_benders("ITERATION_LIMIT", converged=False)
+    assert code == 1
+    assert master._last_status == "ITERATION_LIMIT"
+    msg = " ".join(r.getMessage() for r in caplog.records)
+    assert "Benders stopped at ITERATION_LIMIT after 8 iteration(s)" in msg
+    assert "objective=100, bound=90, gap=10.00%" in msg
+    assert "benders_max_iterations" in msg
+
+
+def test_benders_converged_says_nothing_more(caplog):
+    with caplog.at_level(logging.WARNING, logger="esfex.bridge.adapters"):
+        code, master = _solve_benders("OPTIMAL", converged=True)
+    assert code == 1 and master._last_status == "OPTIMAL"
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+
 def test_limit_without_plan_fails_with_advice(caplog):
     with caplog.at_level(logging.ERROR, logger="esfex.bridge.adapters"):
         code, _ = _solve_master("TIME_LIMIT", "NO_SOLUTION")

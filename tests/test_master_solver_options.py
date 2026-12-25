@@ -173,6 +173,51 @@ def test_benders_and_other_solvers_have_no_fallback():
         assert master_method_fallback(_config({}, {}, solver)) == {}
 
 
+def _benders_adapter(cfg) -> MasterProblemAdapter:
+    return MasterProblemAdapter(config=cfg, years=[2025], base_year=2025,
+                                demand=np.full((24, 1), 30.0), solver_method="benders")
+
+
+def test_a_benders_run_that_solves_the_monolithic_master_takes_its_method(caplog):
+    """A run that asks for Benders and uses something Benders does not model
+    solves the monolithic master. It did so without the monolithic master's
+    method and without the simplex after it, because both were decided from
+    the configuration's ``solver_method``."""
+    cfg = _config({"presolve": "on"}, {}, "highs", solver_method="benders")
+    master = _benders_adapter(cfg)
+    assert master._solver_options == {"presolve": "on"}
+    with caplog.at_level(logging.WARNING):
+        master.solve_monolithic_instead(["TSAM periods (use_tsam)"])
+    assert master.solver_method == "monolithic"
+    assert master._solver_options == {"presolve": "on", **IPM}
+    assert master_method_fallback(cfg, master.solver_method) == {"solver": "simplex"}
+    assert any("does not support TSAM periods (use_tsam)" in r.getMessage()
+               for r in caplog.records)
+
+
+def test_nothing_unsupported_leaves_benders(caplog):
+    master = _benders_adapter(_config({}, {}, "highs", solver_method="benders"))
+    with caplog.at_level(logging.WARNING):
+        master.solve_monolithic_instead([])
+    assert master.solver_method == "benders"
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+
+def test_alternative_plans_solve_the_monolithic_master_and_say_so(caplog):
+    """MGA and SPORES build the monolithic master. With
+    ``solver_method: benders`` the run did so without a line in the log."""
+    from esfex.bridge.adapters import MGAAdapter
+    from esfex.config.schema import MGAConfig
+
+    master = _benders_adapter(_config({}, {}, "highs", solver_method="benders"))
+    with caplog.at_level(logging.WARNING):
+        MGAAdapter(master, MGAConfig(enabled=True))
+    assert master.solver_method == "monolithic"
+    assert master._solver_options == IPM
+    assert any("does not support alternative plans (mga.enabled" in r.getMessage()
+               for r in caplog.records)
+
+
 @pytest.mark.parametrize("solver_options, both", [({}, True), ({"solver": "simplex"}, False)])
 def test_a_master_left_undecided_says_which_methods_solved_it(solver_options, both, caplog):
     # The message used to advise solver_method: simplex, which now follows

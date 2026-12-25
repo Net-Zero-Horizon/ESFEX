@@ -3577,6 +3577,11 @@ Output of the Benders decomposition solver for the master problem.
 - `lb_history`: lower bound per iteration (master objective)
 - `ub_history`: upper bound per iteration (investment + subproblem cost)
 - `solve_time`: total wall-clock time (seconds)
+- `converged`: the gap closed within the tolerance. Otherwise the loop
+  stopped before (`benders_max_iterations`, or a master it could not solve)
+  and `solution` is the best plan found, `gap` away from the lower bound at
+  most; `solution.status` says why it stopped (`ITERATION_LIMIT`, or the
+  master's status)
 """
 struct BendersResult
     solution::MasterProblemResult
@@ -3586,6 +3591,7 @@ struct BendersResult
     lb_history::Vector{Float64}
     ub_history::Vector{Float64}
     solve_time::Float64
+    converged::Bool
 end
 
 # =============================================================================
