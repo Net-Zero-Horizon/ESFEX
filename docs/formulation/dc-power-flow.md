@@ -249,7 +249,7 @@ which misses \(r_l f^2\) by \(r_l (f - f^0)^2\). ESFEX solves the model several 
 
 1. Solve without losses (\(f^0 = 0\)).
 2. Take the flows just found as \(f^0\) and solve again.
-3. Repeat until the misses add up to at most 0.5 % of the losses, \(\sum_{l,t} r_l (f - f^0)^2 \leq 0.005 \sum_{l,t} r_l f^2\), or to \(10^{-4}\) MW per line and step (lines that carry next to nothing), or 20 solves (with a warning).
+3. Repeat until the misses add up to at most 0.5 % of the losses, \(\sum_{l,t} r_l (f - f^0)^2 \leq 0.005 \sum_{l,t} r_l f^2\), or to \(10^{-4}\) MW per line and step (lines that carry next to nothing), and no flow is at its step limit or the cost has stopped moving (both below). At most 20 solves (with a warning).
 
 This is how Eldridge et al. [**[118]**](../reference/bibliography.md#ref118) update the losses of a DC optimal power flow (their section 5). The dispatch models of the US system operators, which they review, also hold the losses linearised around a base point. LOSS-TAN goes into the bus balances themselves: it changes the coefficients of the flow and the right-hand sides, and adds no variable and no constraint.
 
@@ -257,7 +257,9 @@ A tangent is linear in the flow, so a line cannot lose more than its flow does, 
 
 **Step limits.** A tangent does not say how parallel paths should share a flow, which a quadratic loss does, and the solution can jump from one path to the other between solves; the authors above saw their update cycle on some networks. Each flow therefore stays within a limit \(\Delta_{l,t}\) of the previous one. It follows the rule of FICO Xpress SLP for its step bounds, with its default values [**[119]**](../reference/bibliography.md#ref119): halved when the flow turns back, doubled when the flow has reached it three times running in the same direction. The first limit is half of the line's largest flow over the steps of the model, the fraction of a variable's largest value that Campaigne et al. [**[120]**](../reference/bibliography.md#ref120) found best for the linearised AC optimal power flow, and at least 2.5 % of the line's capacity. If the limits leave the model without a solution, that solve is repeated without them.
 
-The solution is a local optimum of the model with losses \(r_l f^2\). In dispatch windows of Cuba, Japan and South Korea it takes 2 to 5 solves, and the mean nodal price is within 0.07 % of that of 40 solves.
+**Flows at their step limit.** A flow that ends a solve at its step limit would have gone further. That solve is the optimum within the limits, which may not be that of the model, however well its losses hold: a short step leaves a small miss \(r_l (f - f^0)^2\). Xpress SLP does not take a solution with active step bounds for converged until the objective has stopped changing [**[122]**](../reference/bibliography.md#ref122), and ESFEX follows it, with its default count of iterations: the solves go on until the costs of the last five lie within 0.01 % of their mean. For a unit commitment window the tolerance is the gap its solves ended at, where that is wider.
+
+The solution is a local optimum of the model with losses \(r_l f^2\). In dispatch windows of Cuba, Japan and South Korea it takes 6 to 9 solves; in 18 windows of the last two, the cost is within 0.003 % of that of 14 solves.
 
 A unit commitment window (a MIP) is solved in the same way. A solve after the first that ends in an error or short of optimal gives way to the solve before it, with a warning. Each `optimize!` starts again from the lossless model, so a model solved again after a change (Benders iterations, MGA, NPV retirement) gives the losses of its new flows. The solves after the first keep the LP method: Gurobi and CPLEX would restart a changed LP with simplex from the previous basis whatever `Method` (`CPXPARAM_LPMethod`) says, so with any method but simplex they ignore that basis (`LPWarmStart = 0`, `CPXPARAM_Advance = 0`, set back afterwards).
 

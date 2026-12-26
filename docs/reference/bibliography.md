@@ -21,6 +21,8 @@ This section provides the full bibliography for the ESFEX documentation. Referen
 
 <a id="ref121"></a>**[121]** Neumann F, Hagenmeyer V, Brown T. Assessments of linear power flow and transmission loss approximations in coordinated capacity expansion problems. *Applied Energy* 2022;314:118859. [doi:10.1016/j.apenergy.2022.118859](https://doi.org/10.1016/j.apenergy.2022.118859)
 
+<a id="ref122"></a>**[122]** FICO. Xpress Optimization Help: Convergence criteria of Xpress NonLinear (SLP), with the control SLPXCOUNT. Fair Isaac Corporation; 2026. Available: [fico.com](https://www.fico.com/fico-xpress-optimization/docs/latest/solver/nonlinear/HTML/chapConvergence.html)
+
 ## Optimal Power Flow
 
 <a id="ref2"></a>**[2]** Jabr RA. Radial Distribution Load Flow Using Conic Programming. *IEEE Transactions on Power Systems* 2006;21(3):1458–1459. [doi:10.1109/TPWRS.2006.879234](https://doi.org/10.1109/TPWRS.2006.879234)

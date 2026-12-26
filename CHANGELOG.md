@@ -254,13 +254,15 @@ Per-release notes are also published on the
 - **Line losses are quadratic by default, `loss_model: quadratic`.** Each
   line loses `r·F²` of its flow: the model is solved without losses, then
   with the losses linearised at the flows just found, until they agree
-  within 0.5 % (Eldridge, O'Neill and Castillo, 2016). This replaces the
+  within 0.5 % and the cost stops moving (Eldridge, O'Neill and Castillo,
+  2016, with the stopping rule of Xpress SLP). This replaces the
   piecewise-linear losses with their repair, which solved again, up to 8
   rounds, the hours whose lines lost more than their flows. Dispatch windows
-  of 48 h take 2 to 5 solves, from 16-19 s to 3 s each in a case of Japan
-  (137 nodes), from 12-13 s to 4 s in one of Cuba and from 4-5 s to 1 s in
-  one of South Korea. The losses are in the bus balances, with no variable
-  or row of their own, and the nodal prices include the marginal losses.
+  of 48 h take 6 to 9 solves: 4-5 s each in a case of Japan (137 nodes)
+  that took 16-19 s, 6-11 s in one of Cuba that took 12-13 s and 2-4 s in
+  one of South Korea that took 4-5 s. The losses are in the bus balances,
+  with no variable or row of their own, and the nodal prices include the
+  marginal losses.
 
 - **`loss_model: pwl` is PyPSA's piecewise-linear model, one solve and no
   correction.** One loss variable per line above the secants of `r·F²`,
@@ -912,6 +914,26 @@ Per-release notes are also published on the
   started at 50 % and the master built 48 MW of wind in the first year; it
   starts at 0 % and builds 8 MW. A Cuba case with no renewable unit past
   its lifetime starts at 4.21 % instead of 4.25 %.
+
+- **Quadratic line losses are not taken for converged with flows held by
+  their step limits.** The solves stopped once the losses were within
+  0.5 % of those of the flows. A flow at its step limit moves little, so
+  its losses hold while it is still on its way: a 48 h window of South
+  Korea stopped at the third solve with 38 of 4,512 flows at their limits,
+  0.17 % above its optimum (241.03 against 240.62 M$). As Xpress SLP does
+  with active step bounds, the solves now go on until no flow is at its
+  step limit or the costs of the last five solves lie within 0.01 % of
+  their mean (for a unit commitment window, within the gap of its solves
+  where that is wider). That window takes 9 solves and ends at 240.62 M$.
+  In 18 windows of Japan and South Korea the solves go from 2-5 to 6-9 and
+  the cost ends within 0.003 % of that of 14 solves; it was up to 0.17 %
+  away. The lines lose within 0.07 % of what their flows do, where it was
+  0.13 to 0.50 %. Windows take longer: 1.2-2.7 s become 2.4-4.1 s in a case
+  of South Korea, and 3.8-6.4 s become 6.4-11.4 s in one of Cuba, whose
+  mid-term schedule goes from 149 to 220 s. In one of Japan they take
+  3.8-5.3 s before and 4.3-4.7 s after with Gurobi, 37-39 s become 58-60 s
+  with HiGHS, and a unit commitment window goes from 5 solves and 43 s to
+  6 solves and 52 s.
 
 ## [0.4.5] — 2026-12-18
 
