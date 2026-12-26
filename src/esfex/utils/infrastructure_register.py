@@ -2,7 +2,9 @@
 
 A register of HVDC links, their converter stations and back-to-back
 stations whose values come from primary sources. The Grid Builder reads the
-rating of the HVDC links it builds from it: OpenStreetMap seldom states one.
+rating of the HVDC links it builds from it (OpenStreetMap seldom states
+one), and the back-to-back stations, which have no DC line for it to build
+them from.
 """
 
 from __future__ import annotations
@@ -30,6 +32,33 @@ class RegisteredLink:
     name: str
     rated_mw: float
     stations: tuple[tuple[float, float], tuple[float, float]]
+
+
+@dataclass(frozen=True)
+class RegisteredStation:
+    """A back-to-back station or a variable-frequency transformer: its
+    ``(lat, lon)``, the ratings its sources state for the whole station
+    today (one when they agree), and the mains frequency (Hz) and the
+    voltage (kV) of each of its two sides, 0 where the register states none
+    or more than one."""
+
+    asset_id: str
+    name: str
+    place: tuple[float, float]
+    ratings_mw: tuple[float, ...]
+    frequency_hz: tuple[float, float]
+    voltage_kv: tuple[float, float]
+
+    @property
+    def rated_mw(self) -> float:
+        """The rating of the whole station, 0 unless its sources agree on
+        one."""
+        return self.ratings_mw[0] if len(self.ratings_mw) == 1 else 0.0
+
+    @property
+    def joins_two_frequencies(self) -> bool:
+        a, b = self.frequency_hz
+        return a > 0 and b > 0 and abs(a - b) > 0.5
 
 
 def _rows(name: str) -> list[dict]:
@@ -63,12 +92,52 @@ def registered_links() -> tuple[RegisteredLink, ...]:
             continue
         ratings = {float(f["value"]) for f in facts[aid, "rated_power"]
                    if not any(f[k] for k in _PARTIAL)}
-        status = max((f for f in facts[aid, "status"]
-                      if not any(f[k] for k in _PARTIAL if k != "valid_to")),
-                     key=lambda f: f["valid_from"], default=None)
-        if len(ratings) != 1 or (status and status["value"] == "decommissioned"):
+        status = _status(facts[aid, "status"])
+        if len(ratings) != 1 or status == "decommissioned":
             continue
         out.append(RegisteredLink(
             aid, r["name"], ratings.pop(),
             tuple((float(e["lat"]), float(e["lon"])) for e in ends)))
+    return tuple(out)
+
+
+def _status(facts: list[dict]) -> str:
+    """The latest status of the asset as a whole, "" when none is stated."""
+    latest = max((f for f in facts
+                  if not any(f[k] for k in _PARTIAL if k != "valid_to")),
+                 key=lambda f: f["valid_from"], default=None)
+    return latest["value"] if latest else ""
+
+
+@lru_cache(maxsize=1)
+def registered_stations() -> tuple[RegisteredStation, ...]:
+    """The back-to-back stations and variable-frequency transformers of the
+    register that have coordinates and are in service: left out are those
+    whose latest status is planned, under construction or decommissioned.
+    One without a status fact is taken as in service."""
+    facts: dict[tuple[str, str], list[dict]] = defaultdict(list)
+    for r in _rows("facts.csv"):
+        facts[r["asset_id"], r["parameter"]].append(r)
+
+    def side(aid: str, parameter: str, which: str) -> float:
+        stated = {float(f["value"]) for f in facts[aid, parameter]
+                  if f["side"] == which
+                  and not any(f[k] for k in _PARTIAL if k != "side")}
+        return stated.pop() if len(stated) == 1 else 0.0
+
+    out = []
+    for r in _rows("assets.csv"):
+        aid = r["asset_id"]
+        if (r["asset_type"] not in ("back_to_back_station",
+                                    "variable_frequency_transformer")
+                or not (r["lat"] and r["lon"])
+                or _status(facts[aid, "status"]) not in ("", "in_service")):
+            continue
+        ratings = {float(f["value"]) for f in facts[aid, "rated_power"]
+                   if not any(f[k] for k in _PARTIAL)}
+        out.append(RegisteredStation(
+            aid, r["name"], (float(r["lat"]), float(r["lon"])),
+            tuple(sorted(ratings)),
+            (side(aid, "frequency", "a"), side(aid, "frequency", "b")),
+            (side(aid, "ac_voltage", "a"), side(aid, "ac_voltage", "b"))))
     return tuple(out)

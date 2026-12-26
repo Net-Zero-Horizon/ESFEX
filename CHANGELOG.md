@@ -151,6 +151,30 @@ Per-release notes are also published on the
   0.02 %). In the Studio, **Link across periods** in the battery form and
   in the technology form of an entry of `battery_technologies`.
 
+- **The Grid Builder places the frequency converter stations of the bundled
+  infrastructure database.** A back-to-back station has no DC line in
+  OpenStreetMap, so a build gave it no converter, as PyPSA-Eur and
+  PyPSA-Earth give it none: Japan came out without Shin-Shinano, Sakuma and
+  Higashi-Shimizu. A station in service of the database that lies at buses
+  of the network, joins two frequencies and has one rated power in its
+  sources now gets a frequency converter of that power between its two
+  sides. On each side that is the bus of the side's frequency whose voltage
+  is closest to the one the database states, among the buses with a line, a
+  transformer or a unit on them within the station merge radius or, when
+  the station has none of that frequency, within 5 km. A build of Japan
+  gets Shin-Shinano with 600 MW, Sakuma with 300 MW (its 60 Hz side at the
+  switching station 1.1 km away, where its 60 Hz lines end) and
+  Higashi-Shimizu with 300 MW (275 kV at 60 Hz, 154 kV at 50 Hz). A station
+  between two networks of one frequency is not placed, because the data do
+  not say which lines and transformers belong to each side (at Châteauguay
+  the line to New York is drawn into the 735 kV yard of Québec's network):
+  the build report names it with its rating and the buses at it, to be
+  added by hand, as it names a station whose sources state more than one
+  rating. Builds around Miles City and Châteauguay name their stations and
+  have the same buses, lines and transformers as before.
+  `registered_stations()` of `esfex.utils.infrastructure_register` reads
+  the stations.
+
 ### Changed
 
 - **Benders decomposes the master by day, and solves the days in several
