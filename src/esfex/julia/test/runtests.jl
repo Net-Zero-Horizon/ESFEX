@@ -3468,6 +3468,48 @@ import Clarabel
             @test maximum(abs, value.(vars.power_flow_by_line[1])) <= 1.0
         end
 
+        @testset "the cost has stopped moving" begin
+            # The costs of the last five solves within 0.01 % of their mean
+            @test !ESFEX.static_cost(fill(100.0, 4), zeros(4))
+            @test ESFEX.static_cost([100.0, 100.005, 100.0, 100.01, 100.0], zeros(5))
+            @test !ESFEX.static_cost([100.0, 100.0, 100.0, 100.02, 100.0], zeros(5))
+            @test ESFEX.static_cost([250.0; fill(100.0, 5)], zeros(6))
+            @test !ESFEX.static_cost([fill(100.0, 4); 250.0; fill(100.0, 4)], zeros(9))
+            # A solve that stopped at a gap of 1 % tells costs no closer apart
+            gaps = [0.0, 0.0, 0.01, 0.0, 0.0]
+            @test ESFEX.static_cost([100.0, 100.0, 100.5, 100.0, 100.0], gaps)
+            @test !ESFEX.static_cost([100.0, 100.0, 101.5, 100.0, 100.0], gaps)
+            # What the warning of the last solve says the losses lack
+            @test ESFEX.unconverged_losses(false, 3, [100.0], 0.0123) ==
+                  "they still miss those of the flows by 1.23 %"
+            @test ESFEX.unconverged_losses(true, 3, [90.0, 100.0, 100.0, 100.0, 100.04, 100.0], 0.001) ==
+                  "3 flows are still at their step limit and the cost has moved by 0.04 % over the last 5"
+        end
+
+        @testset "losses that hold with flows at their step limits" begin
+            # 400 MW over a long line, whose losses settle in three solves,
+            # and 100 MW over two parallel DC lines, which the step limits
+            # take from one line to the even share a few MW at a time. Moves
+            # that short do not show in the losses of the three lines: at the
+            # third solve they miss those of the flows by 0.3 %, with one line
+            # of the pair carrying 120 MW and the other bringing 12 MW back.
+            # That is the optimum within the step limits, 1.5 % dearer than
+            # the even share. The solves go on until the cost stops moving.
+            input = lossy_window([(1, 2, 600.0, 0.05), (1, 3, 150.0, 0.1), (1, 3, 150.0, 0.1)],
+                                 zeros(3), [1000.0, 0.0, 0.0], [0.0, 400.0, 100.0];
+                                 type = "DC", H = 1)
+            model, vars = create_power_system(input)
+            optimize!(model)
+            losses_of_the_flows(model)
+            pair = [value(v[1]) for v in vars.power_flow_by_line[2:3]]
+            @test all(f -> abs(f - sum(pair) / 2) < 10.0, pair)
+            # A flow f that delivers d loses r f², half at each end
+            flow(r, d) = (1 - sqrt(1 - 2 * r * d)) / r
+            lost = 5e-4 * flow(5e-4, 400.0)^2 + 2 * 1e-3 * flow(1e-3, 50.0)^2
+            @test objective_value(model) ≈ 30.0 * (500.0 + lost) rtol = 2e-4
+            @test ESFEX.solve_gap(model) == 0.0
+        end
+
         @testset "step limits of the flows" begin
             # Half of the line's largest flow, or of 5 % of its capacity
             step(line, capacity) = ESFEX.LossStep(line, VariableRef(m, ESFEX.MOI.VariableIndex(1)),

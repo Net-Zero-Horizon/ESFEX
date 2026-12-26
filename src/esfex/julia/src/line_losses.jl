@@ -31,6 +31,11 @@ const PWL_LOSS_MAX_SEGMENTS = 20
 const LOSS_MISMATCH_RTOL = 5e-3
 const LOSS_MISMATCH_ATOL = 1e-4
 const LOSS_MAX_SOLVES = 20
+# Losses that hold with flows at their step limits are the optimum within
+# those limits. They are taken once the cost of the last `LOSS_COST_SOLVES`
+# solves stays within `LOSS_COST_RTOL` of their mean (`static_cost`)
+const LOSS_COST_RTOL = 1e-4
+const LOSS_COST_SOLVES = 5
 # Step limits of the flows (`StepLimits`): the first one is `LOSS_STEP` of the
 # line's largest flow, at least `LOSS_STEP_FLOOR` of its capacity
 const LOSS_STEP = 0.5
@@ -226,6 +231,40 @@ function update_steps!(steps::StepLimits, move::Vector{Float64})
 end
 
 """
+    static_cost(costs, gaps) -> Bool
+
+Whether the cost has stopped moving: the costs of the last $(LOSS_COST_SOLVES) solves lie
+within $(100 * LOSS_COST_RTOL) % of their mean, the static objective test of FICO's Xpress SLP for a
+solution with active step bounds and its default count of iterations. Solves
+that stop at a gap (`gaps`, a MIP's) do not tell costs closer than it apart,
+so the largest of theirs is the tolerance where it is wider.
+"""
+function static_cost(costs::Vector{Float64}, gaps::Vector{Float64})
+    length(costs) >= LOSS_COST_SOLVES || return false
+    last = costs[end - LOSS_COST_SOLVES + 1:end]
+    tolerance = max(LOSS_COST_RTOL, maximum(gaps[end - LOSS_COST_SOLVES + 1:end]))
+    return maximum(last) - minimum(last) <= tolerance * abs(sum(last) / length(last))
+end
+
+# What the losses lack after the last of `LOSS_MAX_SOLVES` solves
+function unconverged_losses(settled::Bool, held::Int, costs::Vector{Float64}, mismatch::Float64)
+    settled || return "they still miss those of the flows by $(round(100 * mismatch; digits = 2)) %"
+    last = costs[end - LOSS_COST_SOLVES + 1:end]
+    mean = abs(sum(last) / length(last))
+    moved = mean > 0 ? (maximum(last) - minimum(last)) / mean : 0.0
+    return "$(held) flows are still at their step limit and the cost has moved by " *
+           "$(round(100 * moved; digits = 3)) % over the last $(LOSS_COST_SOLVES)"
+end
+
+# The gap a MIP's solve ended at (0 for a model without integers)
+function solve_gap(model)
+    num_constraints(model, VariableRef, MOI.ZeroOne) +
+        num_constraints(model, VariableRef, MOI.Integer) > 0 || return 0.0
+    gap = try relative_gap(model) catch; 0.0 end
+    return isfinite(gap) ? max(gap, 0.0) : 0.0
+end
+
+"""
     optimize_line_losses!(model; kwargs...)
 
 Optimize hook of a model with quadratic line losses (`line_losses!`): solves
@@ -236,8 +275,9 @@ flow.
 2. Put in the balances of its two ends the loss of each line-step linearised
    at the flow `f₀` just found, `r f₀ (2 f - f₀)`, and solve again.
 3. Repeat until the losses miss `r f²` of the new flows by at most
-   $(100 * LOSS_MISMATCH_RTOL) % of them in total, or $(LOSS_MISMATCH_ATOL) MW per line and step.
-   The miss of a line-step is `r (f - f₀)²`.
+   $(100 * LOSS_MISMATCH_RTOL) % of them in total, or $(LOSS_MISMATCH_ATOL) MW per line and step
+   (the miss of a line-step is `r (f - f₀)²`), and no flow is at its step
+   limit or the cost has stopped moving (`static_cost`).
 
 This is the update of the losses of a DC-OPF in Eldridge, O'Neill & Castillo
 ("Marginal Loss Calculations for the DCOPF", FERC and Sandia, 2016, sec. 5).
@@ -256,6 +296,13 @@ Solving the Linearized Current Voltage AC Optimal Power Flow", FERC, 2013,
 found half of a variable's largest value best), at least $(100 * LOSS_STEP_FLOOR) % of the line's
 capacity: Cuba's lines run at a tenth of theirs, and half of a capacity they
 never use limits nothing.
+
+A flow at its step limit would have gone further: the solve is the optimum
+within the limits, which may not be that of the model, however well its
+losses hold. Xpress SLP calls it a practical solution and takes it once the
+objective is static; so does this loop. Stopping on the losses alone left a
+48 h window of South Korea 0.17 % above its optimum at the third solve, with
+38 of 4,512 flows at their limits; the sixth solve is at the optimum.
 
 Every `optimize!` starts again from the lossless model, so a model solved
 again after a change (Benders, MGA, retirement by net present value) gives
@@ -288,6 +335,9 @@ function optimize_line_losses!(model; kwargs...)
     limits = nothing        # `StepLimits`, from the first flows on
     before = nothing        # the linearisation before the last one, and its mismatch
     mismatch = NaN
+    costs, gaps = Float64[], Float64[]      # of each solve
+    held = 0                # flows at their step limit in the last solve
+    settled = false         # whether its losses are those of its flows
     losses.solves, losses.converged = 0, false
     linearise_losses!(losses, flows)
     limit_flows!(losses, flows, free)
@@ -321,9 +371,16 @@ function optimize_line_losses!(model; kwargs...)
         total = sum(r .* new .^ 2)
         missed = sum(r .* (new .- flows) .^ 2)
         mismatch = missed / max(total, LOSS_MISMATCH_ATOL * length(r))
+        push!(costs, objective_value(model))
+        push!(gaps, solve_gap(model))
+        # A flow without a step to take is held by its own limits
+        held = count(k -> steps[k] > 0 && abs(new[k] - flows[k]) >= 0.999 * steps[k],
+                     eachindex(new))
         @debug "Line losses: solve $(h + 1), $(round(total; digits = 2)) MW·step lost, " *
-               "mismatch $(round(100 * mismatch; digits = 3)) %"
-        if missed <= max(LOSS_MISMATCH_RTOL * total, LOSS_MISMATCH_ATOL * length(r))
+               "mismatch $(round(100 * mismatch; digits = 3)) %, $(held) flows at their " *
+               "step limit, cost $(costs[end])"
+        settled = missed <= max(LOSS_MISMATCH_RTOL * total, LOSS_MISMATCH_ATOL * length(r))
+        if settled && (held == 0 || static_cost(costs, gaps))
             losses.converged = true
             return
         end
@@ -335,8 +392,8 @@ function optimize_line_losses!(model; kwargs...)
         end
         flows = new
     end
-    @warn "Line losses: after $(LOSS_MAX_SOLVES) solves they still miss those of the flows " *
-          "by $(round(100 * mismatch; digits = 2)) %"
+    @warn "Line losses: after $(LOSS_MAX_SOLVES) solves " *
+          unconverged_losses(settled, held, costs, mismatch)
     return
 end
 
