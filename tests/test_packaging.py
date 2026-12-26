@@ -30,6 +30,25 @@ def test_environment_yml_python_matches_requires_python():
     assert re.sub(r"\s", "", python.removeprefix("python")) == re.sub(r"\s", "", requires)
 
 
+def test_one_changelog():
+    """The changelog is the page the documentation site and the Studio's
+    viewer show; the file at the root points to it. As two copies they had
+    come to differ in 98 entries."""
+    root = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    assert "](docs/reference/changelog.md)" in root
+    assert not re.search(r"^##", root, re.M)
+    page = (ROOT / "docs/reference/changelog.md").read_text(encoding="utf-8")
+    releases = re.findall(r"^## \[([^\]]+)\]", page, re.M)
+    assert releases[0] == "Unreleased" and len(set(releases)) == len(releases)
+    # The released version has its section
+    version = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"]
+    assert version in releases
+    # One entry, one title
+    unreleased = page.split("## [Unreleased]", 1)[1].split("\n## [", 1)[0]
+    titles = re.findall(r"^- \*\*(.+?)\*\*", unreleased, re.M | re.S)
+    assert len(titles) > 100 and len(set(titles)) == len(titles)
+
+
 def test_juliacall_takes_a_julia_esfex_is_tested_with():
     """juliapkg reads the range from the package's folder. Without one it
     installed the newest Julia, whatever ESFEX ran on."""
