@@ -104,14 +104,22 @@ SCHEDULE = np.zeros((3, 2, 5))
 SCHEDULE[2, 0] = [0.0, 900.0, 1800.0, 1000.0, 0.0]
 
 
-def _run_mocked(orch, hours=96, mid_term=SCHEDULE):
+def _run_mocked(orch, hours=96, mid_term=SCHEDULE, re_energy=None, used=(), **dispatch):
+    """The year's dispatch with ``_solve_window`` replaced: the mid-term run
+    gives the levels *mid_term* (None: it does not solve) and, per system
+    with a growth cap, the renewable energy *re_energy* of each of its
+    steps; the windows' committed steps use *used* MWh of renewable energy,
+    one value per window."""
     calls = []
+    use = list(used)
 
     def fake_solve(**kw):
         calls.append(kw)
         if kw.get("mid_term_step_hours") is not None:
-            return None if mid_term is None else {"reservoir_level": mid_term, "objective": 0.0}
-        return {"objective": 0.0, "boundary_conditions": {}}
+            return None if mid_term is None else {
+                "reservoir_level": mid_term, "objective": 0.0, "re_cap_profile": re_energy}
+        return {"objective": 0.0, "boundary_conditions": {},
+                "re_cap_values": [(use.pop(0), 0.0)] if use else None}
 
     ramp = np.linspace(10.0, 105.0, hours)
     demand = np.column_stack([ramp, 0.0 * ramp])
@@ -119,7 +127,7 @@ def _run_mocked(orch, hours=96, mid_term=SCHEDULE):
             patch.object(orch, "_compute_derived_metrics"):
         orch._run_operational_dispatch(
             year=2025, year_idx=0, num_years=1,
-            demand=demand, hours=hours, num_nodes=2,
+            demand=demand, hours=hours, num_nodes=2, **dispatch,
         )
     # A window's target is its own: the state carried on does not hold it
     assert "reservoir_level_end_min" not in orch.state.boundary_conditions
@@ -209,6 +217,70 @@ def test_no_schedule_without_a_reservoir(tmp_path):
     assert all("reservoir_level_end_min" not in c["boundary_conditions"] for c in calls)
 
 
+def test_the_windows_of_the_mid_term_run():
+    from esfex.runner import mid_term_ranges
+
+    # 48 h windows that keep 24 h, on daily steps: two days each
+    windows = [(0, 48), (24, 72), (48, 96)]
+    assert mid_term_ranges(windows, 24, 4) == [(0, 1), (1, 2), (2, 3)]
+    # On the dispatch's own step: the windows' steps
+    assert mid_term_ranges(windows, 1, 96) == [(0, 47), (24, 71), (48, 95)]
+    # An end inside a step of the schedule takes the step
+    assert mid_term_ranges([(0, 36), (24, 60)], 24, 3) == [(0, 1), (1, 2)]
+    # Windows inside one step of the schedule: the step, once
+    assert mid_term_ranges([(0, 12), (6, 18), (12, 24)], 24, 1) == [(0, 0)]
+    assert mid_term_ranges([], 24, 4) == []
+
+
+def test_a_growth_cap_is_scheduled_without_a_reservoir(tmp_path):
+    """A year with a growth cap of the renewable share has its mid-term run
+    too: it holds the cap as the year's energy and the RE target over the
+    steps of each window, and each window may use what is left of the
+    year's energy less what the run uses after it."""
+    from esfex.runner import RECap
+
+    cap = RECap("s", [0, 1], 0.5, 0.4, "plan")
+    energy = [np.array([100.0, 400.0, 900.0, 500.0])]       # of each day
+    # No reservoir: the run has no levels
+    calls, demand = _run_mocked(_orch(tmp_path, reservoir=False), mid_term=np.zeros(0),
+                                re_energy=energy, used=[150.0, 300.0, 1000.0], re_caps=[cap])
+    allowance = 0.5 * demand.sum()
+    mid, *windows = calls
+    assert mid["mid_term_step_hours"] == 24
+    assert mid["re_cap"] == [([0, 1], pytest.approx(allowance))]
+    assert mid["re_target_ranges"] == [(0, 1), (1, 2), (2, 3)]
+    assert all(c.get("mid_term_step_hours") is None for c in windows)
+    assert all(c.get("re_target_ranges") is None for c in windows)
+    assert all("reservoir_level_end_min" not in c["boundary_conditions"] for c in windows)
+    # The first day and its look-ahead: the days after them have 1,800 and
+    # 1,400 MWh in the schedule. The first day used 150 MWh
+    assert windows[0]["re_cap"] == [
+        ([0, 1], pytest.approx(allowance - 1800.0), pytest.approx(allowance - 1400.0))]
+    assert windows[1]["re_cap"] == [
+        ([0, 1], pytest.approx(allowance - 150.0 - 1400.0),
+         pytest.approx(allowance - 150.0 - 500.0))]
+    # The last window keeps all its steps: what is left, and no second limit
+    assert windows[2]["re_cap"] == [([0, 1], pytest.approx(allowance - 450.0), None)]
+
+
+def test_a_schedule_without_the_caps_energy_leaves_the_windows_their_order(tmp_path, caplog):
+    from esfex.runner import RECap
+
+    cap = RECap("s", [0, 1], 0.5, 0.4, "plan")
+    with caplog.at_level(logging.WARNING, logger="esfex.runner"):
+        calls, demand = _run_mocked(_orch(tmp_path), used=[150.0, 300.0, 1000.0],
+                                    re_caps=[cap])
+    allowance = 0.5 * demand.sum()
+    windows = [c for c in calls if c.get("mid_term_step_hours") is None]
+    # The reservoir levels are followed; of the cap, all that is left
+    assert [c["boundary_conditions"]["reservoir_level_end_min"][2, 0] for c in windows] == \
+        [1800.0, 1000.0, 0.0]
+    assert [c["re_cap"][0][1] for c in windows] == pytest.approx(
+        [allowance, allowance - 150.0, allowance - 450.0])
+    assert any("mid-term schedule is incomplete" in r.message
+               and "in their order" in r.message for r in caplog.records)
+
+
 def test_no_schedule_for_a_year_solved_as_one_window(tmp_path):
     calls, _ = _run_mocked(_orch(tmp_path, rolling=False))
     assert len(calls) == 1 and calls[0].get("mid_term_step_hours") is None
@@ -221,7 +293,7 @@ def test_a_schedule_that_does_not_solve_leaves_the_windows_cyclic(tmp_path, capl
     windows = [c for c in calls if c.get("mid_term_step_hours") is None]
     assert len(windows) == 3
     assert all("reservoir_level_end_min" not in c["boundary_conditions"] for c in windows)
-    assert any("mid-term reservoir schedule did not solve" in r.message for r in caplog.records)
+    assert any("mid-term schedule did not solve" in r.message for r in caplog.records)
 
 
 def test_units_built_by_the_master_count_as_reservoirs(tmp_path):
@@ -258,7 +330,7 @@ def _run_year(tmp_path, scheduled, mode="dcopf", solver="highs", **dispatch):
                   num_nodes=2, units_config=orch._gather_units(), **dispatch)
     if scheduled:
         return orch._run_operational_dispatch(**kwargs)
-    with patch.object(orch, "_mid_term_reservoir_schedule", return_value=None):
+    with patch.object(orch, "_mid_term_schedule", return_value=None):
         return orch._run_operational_dispatch(**kwargs)
 
 
@@ -282,9 +354,12 @@ def test_the_schedule_and_the_windows_hold_the_growth_cap(tmp_path, caplog):
     """A growth cap of 10 % of the demand on the renewable share: the hydro
     unit may turbine 1,104 of the 1,920 MWh of inflow. The year's schedule
     and the windows, which look 12 h ahead, keep within it, and the peaker
-    covers what the dry days lack. The windows share the cap's energy by
-    what each can use, not by what it saves: the last window of the wet
-    days turbines its share against the gas unit."""
+    covers what the dry days lack. The windows leave for the steps after
+    them the energy the schedule uses there: none of the cap's energy goes
+    to the wet days, where it would save the gas unit's fuel, and all of it
+    to the dry ones, where it saves the peaker's. (Shared among the windows
+    by what each can use, the last window of the wet days turbined a fifth
+    of it against the gas unit.)"""
     from esfex.runner import RECap
 
     demand = 90.0 * 48 + 140.0 * 48
@@ -294,12 +369,9 @@ def test_the_schedule_and_the_windows_hold_the_growth_cap(tmp_path, caplog):
     assert not [r for r in caplog.records if "schedule" in r.getMessage().lower()]
     gen = np.asarray(yr.gen_output)
     assert gen[2].sum() == pytest.approx(0.10 * demand, rel=1e-6)
-    # The schedule keeps the water of the first 36 h; the window after
-    # them sees the dry days and has a fifth of the cap (12 of 60 h left)
-    assert gen[2, :, :36].sum() == pytest.approx(0.0, abs=1e-4)
-    assert gen[2, :, 36:48].sum() == pytest.approx(0.10 * demand / 5, rel=1e-6)
+    assert gen[2, :, :48].sum() == pytest.approx(0.0, abs=1e-4)
     assert gen[1, :, :48].sum() == pytest.approx(0.0, abs=1e-4)
-    assert gen[1].sum() == pytest.approx(40.0 * 48 - 0.8 * 0.10 * demand, rel=1e-6)
+    assert gen[1].sum() == pytest.approx(40.0 * 48 - 0.10 * demand, rel=1e-6)
     assert yr.load_shed == pytest.approx(0.0, abs=1e-4)
     assert yr.re_growth_cap == {"s": pytest.approx(
         {"cap": 0.10, "anchor": 0.0, "share": 0.10, "over": 0.0}, abs=1e-6)}

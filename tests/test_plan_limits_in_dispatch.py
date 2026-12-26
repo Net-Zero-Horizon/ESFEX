@@ -39,7 +39,7 @@ YEAR_MWH = LOAD * 8760
 
 
 # ---------------------------------------------------------------------------
-# Sharing a year's allowance among its windows
+# A year's allowance among its windows
 # ---------------------------------------------------------------------------
 
 def test_window_share():
@@ -49,88 +49,98 @@ def test_window_share():
     assert window_share(-5.0, 4.0, 8.0) == 0.0
 
 
-def _year_cap(share, demand, available, nodes=(0,), step_hours=1.0):
+def _year_cap(share, demand, nodes=(0,), step_hours=1.0):
     cap = RECap("s", list(nodes), share, share - 0.1, "dispatch")
-    return YearRECap.of(cap, np.asarray(demand, float), np.asarray(available, float),
-                        step_hours)
+    return YearRECap.of(cap, np.asarray(demand, float), step_hours)
 
 
 def test_year_cap_is_a_share_of_the_demand():
     # 4 steps of 2 h, 10 MW of load: 80 MWh, of which 40 % may be renewable
-    yc = _year_cap(0.4, [[10.0]] * 4, [[20.0], [0.0], [20.0], [5.0]], step_hours=2.0)
+    yc = _year_cap(0.4, [[10.0]] * 4, step_hours=2.0)
     assert yc.demand == pytest.approx(80.0)
     assert yc.allowance == pytest.approx(32.0) and yc.left == pytest.approx(32.0)
-    # Usable per step: the lower of what is available and the load
-    assert yc.usable_from == pytest.approx([50.0, 30.0, 30.0, 10.0, 0.0])
+    # No schedule yet: nothing is kept for later steps
+    assert yc.reserved_from == pytest.approx([0.0] * 5)
 
 
-def test_windows_share_the_cap_by_the_renewable_energy_they_can_use():
-    """A sunny half and a dull half: the cap's energy goes where the
-    renewable energy is, not in equal parts with the demand."""
-    yc = _year_cap(0.4, [[10.0]] * 4, [[10.0], [10.0], [2.0], [2.0]])
-    assert yc.allowance == pytest.approx(16.0)
-    first = yc.window(0, 2)
-    assert first == pytest.approx(16.0 * 20.0 / 24.0)
-    yc.take(first, 0.0)
-    # The last window gets all that is left
-    assert yc.window(2, 4) == pytest.approx(16.0 - first)
-    yc.take(4.0, 0.0)
-    assert yc.reached == pytest.approx((first + 4.0) / 40.0)
+def test_a_cap_of_some_nodes_counts_their_demand():
+    yc = _year_cap(0.5, [[10.0, 30.0]] * 2, nodes=(0,))
+    assert yc.demand == pytest.approx(20.0)
+    assert yc.allowance == pytest.approx(10.0)
 
 
-def test_a_cap_that_does_not_bind_in_the_year_binds_in_no_window():
-    """The year's renewables can give 35 % and the cap allows 40 %: every
-    window may use all it can, the sunny ones too."""
-    available = [[6.0], [6.0], [2.25], [2.25], [2.25], [2.25]]
-    yc = _year_cap(0.4, [[10.0]] * 6, available)
-    for start in range(0, 6, 2):
-        usable = sum(a[0] for a in available[start:start + 2])
-        share = yc.window(start, start + 2)
-        assert share >= usable - 1e-9
-        yc.take(usable, 0.0)
-    assert yc.reached == pytest.approx(0.35)
-    # In equal parts with the demand the first window would get 8 MWh
-    # of the 12 MWh it can use
-    assert window_share(yc.allowance, 20.0, 60.0) == pytest.approx(8.0)
+def test_a_window_ends_with_what_the_schedule_keeps_for_the_rest_of_the_year():
+    """Six steps of 10 MW and a cap of 24 MWh. The year's schedule, on
+    steps as long as two of the dispatch, uses 12, 2 and 8 MWh: 2 MWh of
+    the cap are not in it."""
+    yc = _year_cap(0.4, [[10.0]] * 6)
+    yc.follow([12.0, 2.0, 8.0], 2)
+    assert yc.reserved_from == pytest.approx([22.0, 16.0, 10.0, 9.0, 8.0, 4.0, 0.0])
+    # A window of the first two steps: the 12 MWh the schedule has there
+    # and the 2 MWh it leaves unused
+    assert yc.window(2) == pytest.approx(14.0)
+    # Looking two steps ahead, those steps' 2 MWh too; an end inside a step
+    # of the schedule takes its energy in proportion
+    assert yc.window(4) == pytest.approx(16.0)
+    assert yc.window(3) == pytest.approx(15.0)
+    # The first two steps used 13 MWh: the next window, which looks to the
+    # end of the fourth step, has what is left less the last step's 8 MWh
+    yc.take(13.0, 0.0)
+    assert yc.window(4) == pytest.approx(3.0)
+    # The last window, and an end past the year's: all that is left
+    assert yc.window(6) == pytest.approx(11.0)
+    assert yc.window(9) == pytest.approx(11.0)
 
 
-def test_look_ahead_steps_get_the_share_of_the_next_windows():
-    """A window that commits two steps and looks two ahead: the look-ahead
-    may use what the next window would get if this one uses its share."""
-    yc = _year_cap(0.4, [[10.0]] * 6, [[10.0], [10.0], [2.0], [2.0], [6.0], [6.0]])
-    assert yc.allowance == pytest.approx(24.0)
-    first = yc.window(0, 2)
-    assert first == pytest.approx(24.0 * 20.0 / 36.0)
-    assert yc.ahead(0, 2, 4) == pytest.approx((24.0 - first) * 4.0 / 16.0)
-    # The window used less: the next one and its look-ahead get more
-    yc.take(first - 3.0, 0.0)
-    second = yc.window(2, 4)
-    assert second == pytest.approx((24.0 - first + 3.0) * 4.0 / 16.0)
-    assert yc.ahead(2, 4, 6) == pytest.approx(24.0 - first + 3.0 - second)
-    # No look-ahead steps, or steps past the end of the year: no limit
-    assert yc.ahead(4, 6, 6) is None
-    assert yc.ahead(4, 6, 8) is None
-    assert yc.ahead(2, 4, 9) == pytest.approx(yc.ahead(2, 4, 6))
+def test_a_cap_out_of_the_years_reach_limits_no_window():
+    """Days of sun with storage use far more renewable energy than the load
+    takes at the hours of sun. Steps of 12 h, 60 MW of load: a sunny day
+    uses 1,440 MWh (720 at once, 720 through storage), a dull one 360 MWh,
+    62.5 % of the demand over the four days; the cap allows 70 %. The
+    year's schedule has those days, and every window, a day that looks a
+    day ahead, may use all it can."""
+    yc = _year_cap(0.7, [[60.0]] * 8, step_hours=12.0)
+    use = [1440.0, 360.0, 1440.0, 360.0]
+    yc.follow(use, 2)
+    for day, energy in enumerate(use):
+        ahead = use[day + 1] if day + 1 < len(use) else 0.0
+        assert yc.window(min(2 * day + 4, 8)) >= energy + ahead - 1e-9
+        yc.take(energy, 0.0)
+    assert yc.reached == pytest.approx(0.625)
+    # In proportion to the lower of the available power and the load, step
+    # by step (720 MWh on a sunny day, 360 on a dull one), the first day
+    # got 4,032 x 720 / 2,160 = 1,344 MWh of the 1,440 MWh it uses
 
 
 def test_what_a_window_leaves_goes_to_the_next_ones_and_the_excess_is_not_taken_twice():
-    yc = _year_cap(0.5, [[10.0]] * 4, [[10.0]] * 4)
-    assert yc.window(0, 2) == pytest.approx(10.0)
-    yc.take(4.0, 0.0)                      # used less than its 10 MWh
-    assert yc.window(2, 4) == pytest.approx(16.0)
-    # 3 MWh above the share that could not be curtailed: paid there, and
-    # the year's count has them
-    yc.take(19.0, 3.0)
+    yc = _year_cap(0.5, [[10.0]] * 4)              # 20 MWh
+    yc.follow([4.0, 16.0], 2)
+    assert yc.window(2) == pytest.approx(4.0)
+    yc.take(1.0, 0.0)                              # used less than its 4 MWh
+    assert yc.window(4) == pytest.approx(19.0)
+    # 3 MWh above it that could not be curtailed: paid there, and the
+    # year's count has them
+    yc.take(22.0, 3.0)
     assert yc.left == pytest.approx(0.0)
     assert yc.used == pytest.approx(23.0) and yc.over == pytest.approx(3.0)
+    assert yc.window(4) == 0.0
 
 
-def test_a_cap_of_some_nodes_counts_their_demand_and_renewables():
-    demand = [[10.0, 30.0]] * 2
-    available = [[8.0, 0.0], [20.0, 0.0]]
-    yc = _year_cap(0.5, demand, available, nodes=(0,))
-    assert yc.demand == pytest.approx(20.0)
-    assert yc.usable_from == pytest.approx([18.0, 10.0, 0.0])
+def test_without_a_schedule_the_windows_take_the_allowance_in_their_order():
+    yc = _year_cap(0.5, [[10.0]] * 4)              # 20 MWh
+    assert yc.window(2) == pytest.approx(20.0)
+    yc.take(15.0, 0.0)
+    assert yc.window(4) == pytest.approx(5.0)
+    yc.take(7.0, 0.0)
+    assert yc.window(4) == 0.0                     # never negative
+
+
+def test_a_schedule_of_another_length_is_filled_or_cut():
+    yc = _year_cap(0.5, [[10.0]] * 5)
+    yc.follow([6.0, 6.0], 2)                       # four of the five steps
+    assert yc.reserved_from == pytest.approx([12.0, 9.0, 6.0, 3.0, 0.0, 0.0])
+    yc.follow([6.0, 6.0, 6.0], 2)                  # a step more than the year
+    assert yc.reserved_from == pytest.approx([15.0, 12.0, 9.0, 6.0, 3.0, 0.0])
 
 
 # ---------------------------------------------------------------------------
@@ -445,6 +455,105 @@ def test_each_system_holds_its_own_growth_cap(tmp_path):
     assert second.master_re_target_by_system == pytest.approx({"A": 0.30, "B": 0.80}, abs=1e-4)
     assert second.re_penetration == pytest.approx(0.55, abs=1e-4)
     assert second.cost_breakdown.get("fre_penetration_cost", 0.0) == pytest.approx(0.0, abs=1e-2)
+
+
+def _sun_and_storage_year(tmp_path, tag, **dispatch):
+    """Eight days of 60 MW of load, hour by hour: 120 MW of solar with sun
+    from 6 h to 18 h, in full on the even days and a quarter on the odd
+    ones, a battery of 60 MW that holds a night's load, and diesel. Windows
+    of a day that look a day ahead. A sunny day uses its 1,440 MWh of solar,
+    half of them through the battery, a dull one its 360 MWh: 62.5 % of the
+    demand."""
+    import test_runner
+    from test_zones import _make_battery
+
+    from esfex.runner import SimulationState
+
+    hours = 8 * 24
+    new = dict(initial_age=[0, 0], degradation_rate=[0.0, 0.0])
+    gens = {
+        "solar": _make_generator("Solar", "Renewable", "Sun", [120.0, 0.0], **new,
+                                 fuel_cost=[0.0, 0.0], start_up_cost=[0.0, 0.0]),
+        "diesel": _make_generator("Diesel", "Non-renewable", "Diesel", [200.0, 0.0], **new,
+                                  fuel_cost=[300.0, 300.0], start_up_cost=[0.0, 0.0]),
+    }
+    battery = _make_battery("Store", 2).model_copy(update=dict(
+        rated_power=[60.0, 0.0], MaxChargePower=[60.0, 0.0], MaxDischargePower=[60.0, 0.0],
+        capacity=[1440.0, 0.0], soc_initial=[0.0, 0.0], max_DoD=[1.0, 1.0],
+        efficiency_charge=[1.0, 1.0], efficiency_discharge=[1.0, 1.0],
+        maintenance_cost=[0.0, 0.0], **new))
+    sysc = test_runner._make_system_config(generators=gens, batteries={"store": battery})
+    orch = test_runner._create_orchestrator(config=_make_esfex_config(sysc),
+                                            tmp_path=tmp_path / tag)
+    t = orch.config.temporal
+    t.use_rolling_horizon = True
+    t.rolling_horizon_hours, t.overlap_hours = 48, 24
+    orch.state = SimulationState(year=2025, base_year=2025, units_config={})
+    orch._sector_shares = {}
+    orch._total_hours = hours
+    orch._rooftop_generation = None
+    orch._ev_charging_profiles = None
+    orch._v2g_availability_profiles = None
+    orch._progress = None
+    orch._bus_to_node = None
+    sun = np.zeros((hours, 2))
+    for day in range(8):
+        sun[24 * day + 6:24 * day + 18, 0] = 1.0 if day % 2 == 0 else 0.25
+    solar = next(k for k in orch.primary_system.generators if k.endswith("solar"))
+    orch._availability_cache, orch._inflow_cache = {solar: sun}, {}
+    orch._gen_names, orch._bat_names = [], []
+    orch._num_nodes = 2
+    demand = np.zeros((hours, 2))
+    demand[:, 0] = LOAD
+    return orch._run_operational_dispatch(
+        year=2025, year_idx=0, num_years=1, demand=demand, hours=hours, num_nodes=2,
+        units_config=orch._gather_units(), **dispatch)
+
+
+@pytest.mark.julia
+def test_a_cap_out_of_the_years_reach_leaves_the_dispatch_alone(tmp_path, caplog):
+    """A cap of 70 % of the demand on a year whose renewables reach 62.5 %:
+    the year is dispatched as without the cap. Shared among the windows by
+    the lower of the available power and the load at each step, which
+    leaves the storage out, the cap held each sunny day at 1,344 MWh of its
+    1,440 MWh, and the year ended under a cap it could not reach."""
+    demand = LOAD * 8 * 24
+    free = _sun_and_storage_year(tmp_path, "free")
+    with caplog.at_level(logging.WARNING):
+        capped = _sun_and_storage_year(
+            tmp_path, "capped", re_caps=[RECap("s", [0, 1], 0.70, 0.60, "plan")])
+    assert not [r for r in caplog.records if "schedule" in r.getMessage().lower()]
+    by_day = [np.asarray(r.gen_output).sum(axis=1).reshape(2, 8, 24).sum(axis=2)
+              for r in (free, capped)]                 # unit × day
+    # The case: the sunny days use more than the old share of the cap
+    assert by_day[0][0, ::2] == pytest.approx([1440.0] * 4, rel=1e-6)
+    assert by_day[0][0, 1::2] == pytest.approx([360.0] * 4, rel=1e-6)
+    assert 0.70 * demand * 720.0 / (4 * 720.0 + 4 * 360.0) < 1440.0
+    # The same days with the cap
+    np.testing.assert_allclose(by_day[1], by_day[0], rtol=1e-6, atol=1e-4)
+    assert capped.objective == pytest.approx(free.objective, rel=1e-9)
+    assert capped.load_shed == pytest.approx(0.0, abs=1e-4)
+    assert free.re_growth_cap is None
+    assert capped.re_growth_cap == {"s": pytest.approx(
+        {"cap": 0.70, "anchor": 0.60, "share": 0.625, "over": 0.0}, abs=1e-6)}
+    assert capped.cost_breakdown.get("re_growth_cap_cost", 0.0) == pytest.approx(0.0, abs=1e-6)
+
+
+@pytest.mark.julia
+def test_a_cap_within_the_years_reach_is_used_in_full(tmp_path):
+    """The same year under a cap of 50 % of the demand: its renewable
+    generation is the cap's energy, no load is shed, and no day uses more
+    than it has."""
+    demand = LOAD * 8 * 24
+    capped = _sun_and_storage_year(
+        tmp_path, "half", re_caps=[RECap("s", [0, 1], 0.50, 0.40, "plan")])
+    solar = np.asarray(capped.gen_output)[0].sum(axis=0).reshape(8, 24).sum(axis=1)
+    assert solar.sum() == pytest.approx(0.50 * demand, rel=1e-6)
+    assert (solar[::2] <= 1440.0 + 1e-4).all() and (solar[1::2] <= 360.0 + 1e-4).all()
+    assert capped.load_shed == pytest.approx(0.0, abs=1e-4)
+    assert capped.re_growth_cap == {"s": pytest.approx(
+        {"cap": 0.50, "anchor": 0.40, "share": 0.50, "over": 0.0}, abs=1e-6)}
+    assert capped.cost_breakdown.get("re_growth_cap_cost", 0.0) == pytest.approx(0.0, abs=1e-6)
 
 
 @pytest.mark.julia

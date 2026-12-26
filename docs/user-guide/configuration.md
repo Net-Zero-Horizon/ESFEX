@@ -67,7 +67,7 @@ temporal:
   use_rolling_horizon: true       # split each year into windows
   rolling_horizon_hours: 48       # window length
   overlap_hours: 24               # look-ahead appended to each window (< window)
-  mid_term_resolution_hours: 24   # step of the year's mid-term run (reservoir levels)
+  mid_term_resolution_hours: 24   # step of the year's mid-term run (reservoir levels, RE growth cap)
   investment_resolution: 8760     # hours per investment period (8760 = yearly)
   primary_energy_resolution: 24   # fuel-model time step (hours)
   model_clock: America/Havana     # time base of every hourly series (default auto)

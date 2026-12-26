@@ -1826,7 +1826,9 @@ class TemporalConfig(BaseModel):
     mid_term_resolution_hours: int = Field(
         default=24, ge=1,
         description="Time step (hours) of the year's mid-term run, which sets the "
-                    "reservoir levels the rolling windows follow. 24 = daily means; "
+                    "reservoir levels the rolling windows follow and the renewable "
+                    "energy each may use of a growth cap of the renewable share. "
+                    "24 = daily means; "
                     "1 = hourly, so the run sees the peaks within a day, at a longer "
                     "solve. Taken in whole steps of resolution_hours, never below it.",
     )

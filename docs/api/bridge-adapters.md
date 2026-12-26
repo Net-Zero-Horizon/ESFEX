@@ -96,6 +96,7 @@ class PowerSystemAdapter:
 | `sectoral_demand` | `dict` | Sectoral demand arrays `{sector_name: np.ndarray(hours, nodes)}`. |
 | `rooftop_generation` | `np.ndarray` | Rooftop solar generation profile `(hours, nodes)` in MW. The runner passes `None`: rooftop output is already subtracted from the demand it sends. |
 | `re_penetration_target` | `float` or `list[float]` | The year's RE penetration target (0-1) from the development master's path. A list holds one target per system of a merged multi-system run, in the systems' order: the dispatch then has one target row per system. `None` or 0: no RE-penetration constraint (`target_re_penetration` is a planning target and is not applied by the dispatch on its own). |
+| `re_target_ranges` | `list[tuple[int, int]]` | First and last step (0-based, inclusive) of each stretch of steps the RE target is held over, each with its own row and shortfall. `None` or empty: one row over the whole model, as a dispatch window. The runner passes it to the year's mid-term run only: the steps of each rolling window, look-ahead included. |
 | `ev_config_data` | `dict` | EV fleet configuration for V2G constraints. |
 | `electricity_price` | `list[float]` | Time-varying electricity prices for V2G compensation. |
 
@@ -140,9 +141,10 @@ Cap the operating spending (fuel, maintenance, fixed O&M; with `primary_energy`,
 ```python
 def add_re_growth_cap(self, caps: Sequence[tuple], keep_steps: int | None = None) -> None
 def re_growth_cap_values(self) -> list[tuple[float, float]]
+def re_growth_cap_profile(self) -> list[np.ndarray]
 ```
 
-Hold the renewable generation of the window's first `keep_steps` steps within the window's share of the year's growth cap ([RE-2](../formulation/operational-dispatch.md#re-2-growth-cap-of-the-renewable-share), `ESFEX.add_window_re_cap!`): `caps` has, per system, `(nodes, energy)` or `(nodes, energy, ahead)`: its nodes (0-based), the renewable energy those steps may use and, with it, what the look-ahead steps after them may (MWh; `None`: no limit on them). Call it after `build_model` and the primary-energy integration, before `solve`. After the solve, `re_growth_cap_values()` gives per system the renewable energy of those steps and the part of it above the allowance (MWh). The runner calls both for each window of a `development` run with `max_annual_increment` below 1.
+Hold the renewable generation of the window within what it may use of the year's growth cap ([RE-2](../formulation/operational-dispatch.md#re-2-growth-cap-of-the-renewable-share), `ESFEX.add_window_re_cap!`): `caps` has, per system, `(nodes, energy)` or `(nodes, energy, window)`: its nodes (0-based), the renewable energy the first `keep_steps` steps may use and, with it, what all the window's steps, look-ahead included, may (MWh; `None`: no limit on them). Call it after `build_model` and the primary-energy integration, before `solve`. After the solve, `re_growth_cap_values()` gives per system the renewable energy of the first `keep_steps` steps and the part of it above what they may use (MWh), and `re_growth_cap_profile()` the renewable energy of each step (MWh). The runner calls the first two for each window of a `development` run with `max_annual_increment` below 1, and the third on the year's mid-term run, from which the windows get their part of the year's energy.
 
 ### solve
 
