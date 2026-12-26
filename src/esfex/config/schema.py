@@ -1005,10 +1005,7 @@ class BatteryConfig(BaseModel):
     maintenance_cost: list[float]
     throughput_degradation_cost: Optional[list[float]] = Field(
         default=None,
-        description="Degradation cost per MWh discharged ($/MWh). Represents battery wear from cycling. "
-        "Note: a strictly positive value (e.g. 1.0) is required to prevent the LP from choosing "
-        "degenerate dispatch where charge=discharge simultaneously every timestep (which produces "
-        "a flat SOC and meaningless cycling activity)."
+        description="Cycling wear cost per MWh discharged, per node ($/MWh). None = 0"
     )
     discharge_cost_curve: Optional[list[CostCurveConfig]] = Field(
         default=None,
@@ -1166,9 +1163,7 @@ class BatteryTechnologyConfig(BaseModel):
     inertia: list[float] = Field(default_factory=lambda: [0.0], description="Inertia constant per node (s)")
     throughput_degradation_cost: list[float] = Field(
         default_factory=lambda: [1.0],
-        description="Cycling wear cost ($/MWh discharged). A strictly positive value is required: "
-        "with 0, the LP is free to dispatch charge=discharge simultaneously every hour with no "
-        "energy net change, producing a degenerate flat-SOC solution. $1/MWh is typical for Li-ion."
+        description="Cycling wear cost ($/MWh discharged)"
     )
     spillage: bool = True
     current_type: Literal["AC", "DC"] = Field(default="DC", description="Current type")

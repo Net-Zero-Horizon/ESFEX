@@ -834,6 +834,20 @@ Per-release notes are also published on the
   install does since 0.4.5. With 4 threads, CBC
   installs, is removed and installs again, and ESFEX then loads it.
 
+- **Documentation that said what the code no longer does.** Corrected
+  against the code: with quadratic losses each solve of the successive
+  linearisation is one SCOPF pass, whose limits stay for the next
+  (`dc-power-flow.md` named the loss repair); a Benders run prices the
+  curtailment over its limit, as the monolithic master
+  (`capacity-expansion.md`); a YAML file does set a reservoir's minimum
+  release, cascade and head factor (the configuration reference said it
+  could not); `throughput_degradation_cost` needs no positive value, and a
+  battery may charge and discharge in the same step only where the nodal
+  price is negative (BAT-6); the sensitivity analysis reads `inv_gen_total`
+  and `inv_bat_total` from the results in MW, and a KPI with a failed
+  evaluation gets NaN indices (the tutorial said zero indices and a large
+  replacement value).
+
 ## [0.4.5] — 2026-12-18
 
 ### Highlights
