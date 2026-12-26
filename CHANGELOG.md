@@ -199,7 +199,12 @@ Per-release notes are also published on the
   master (136 nodes, four representative and two critical days a year)
   converges in 15 iterations, 0.0003 % above the monolithic master's cost;
   with four processes the run took 529 s and 6.7 GB, against 251 s and
-  3.0 GB with the monolithic master.
+  3.0 GB with the monolithic master. Over 25 years (150 days) it converges
+  in 16 iterations, 0.0005 % above the monolithic master's cost; with 16
+  processes (HiGHS, four threads each) the run took 798 s and 28.3 GB,
+  against 894 s and 10.5 GB with the monolithic master. From the call to
+  the first iteration the runs of 2, 5 and 25 years took 258, 294 and
+  321 s, the start of their 2, 4 and 16 processes included.
   The cuts are `benders_cut_y{y}_d{d}_iter{k}` on `theta_y{y}_d{d}`; the
   master's operating bound and the rows `benders_feas_*` and `max_curt_*`
   no longer exist. In Julia, `run_benders_decomposition` takes `processes`
