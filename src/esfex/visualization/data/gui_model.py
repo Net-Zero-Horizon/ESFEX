@@ -938,17 +938,10 @@ class GuiGlobalSettings:
     risk_cvar_alpha: float = 0.95
     risk_cvar_lambda: float = 0.5
     risk_combination_method: str = "independent"
-    risk_voll_residential: float = 5000.0
-    risk_voll_commercial: float = 25000.0
-    risk_voll_industrial: float = 15000.0
-    risk_voll_critical: float = 100000.0
     # Same defaults as RiskConfig (schema).
     risk_base_temperature: float = 24.0
     risk_heating_coefficient: float = 0.5
     risk_cooling_coefficient: float = 2.5
-    risk_insurance_premium_rate: float = 0.0
-    risk_monte_carlo_samples: int = 1000
-    risk_monte_carlo_seed: int = 42
     # ``risk.restoration_days``: component type → damage state → days.
     # Empty keeps the schema's built-in table.
     risk_restoration_days: dict[str, dict[str, float]] = field(default_factory=dict)

@@ -1177,22 +1177,9 @@ The block holds the settings of the Studio's Risk & Resilience Workbench (analys
 | `hazard_scenarios` | list[[HazardScenarioConfig](#hazardscenarioconfig)] | `[]` | Hazard events |
 | `combination_method` | `independent` \| `copula` \| `mcda` | `"independent"` | Method for combining multi-hazard failure probabilities |
 | `restoration_days` | dict[str, dict[str, float]] (≥ 0) | Hazus 6.1 Table 8-27 / tower repair, see [RISK-17b](../formulation/risk-resilience.md#61-hazard-aware-capacity-constraints) | Component type → damage state (`slight`, `moderate`, `extensive`, `complete`) → mean days out of service. Listed values replace the built-in ones; a type not listed takes the row of generation facilities |
-| `voll` | [VOLLConfig](#vollconfig) | see [VOLLConfig](#vollconfig) | Value of lost load by sector |
 | `demand_base_temperature` | float | `24` | Base temperature for HDD/CDD calculation (°C). Default 24°C is appropriate for tropical SIDS; use 18°C for temperate regions. |
 | `demand_heating_coefficient` | float (≥ 0) | `0.5` | Heating demand sensitivity (%/°C below base temperature). Refs: Sailor & Munoz (1997). Typical 0.5 for tropical SIDS. |
 | `demand_cooling_coefficient` | float (≥ 0) | `2.5` | Cooling demand sensitivity (%/°C above base temperature). Refs: Lam et al. (2018), IRENA (2019). Typical 2-4 for Caribbean. |
-| `insurance_premium_rate` | float (≥ 0) | `0` | Annual insurance premium as fraction of asset replacement value |
-| `monte_carlo_samples` | int (100–100000) | `1000` | Monte Carlo samples |
-| `monte_carlo_seed` | int (≥ 0) | `42` | Random seed |
-
-### VOLLConfig
-
-| Field | Type | Default | Description |
-|---|---|---|---|
-| `residential` | float (≥ 0) | `5000` | $/MWh |
-| `commercial` | float (≥ 0) | `25000` | $/MWh |
-| `industrial` | float (≥ 0) | `15000` | $/MWh |
-| `critical` | float (≥ 0) | `100000` | $/MWh |
 
 ### ClimateScenarioConfig
 
@@ -1215,7 +1202,6 @@ The block holds the settings of the Studio's Risk & Resilience Workbench (analys
 | `name` | str | required | Event name |
 | `probability` | float (0–1) | required | Annual occurrence probability |
 | `hazard_type` | str | `""` | earthquake, cyclone, flood, … |
-| `year_of_occurrence` | int | `0` | Planning year when event strikes (0 = any year / steady-state) |
 | `affected_nodes` | list[int] | `[]` | Affected node indices |
 | `damage_fraction` | dict[str, float] | `{}` | gen_key or bat_key → fraction of capacity lost (0-1) |
 | `recovery_hours` | float (≥ 0) | `1560` | Hours the damaged capacity stays out of service: 65 days, the complete-damage restoration of a generation facility (Hazus 6.1 Table 8-27). The Workbench's own scenarios carry the expected downtime of their damage (RISK-17c) |

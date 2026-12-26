@@ -668,37 +668,6 @@ class GlobalSettingsForm(QWidget):
         self._risk_combination.currentIndexChanged.connect(self._on_changed)
         rl.addRow(tr("global_form.risk_combination"), self._risk_combination)
 
-        # VOLL sub-section
-        rl.addRow(QLabel(tr("global_form.risk_voll_header")))
-
-        self._risk_voll_res = QDoubleSpinBox()
-        self._risk_voll_res.setRange(0, 1_000_000)
-        self._risk_voll_res.setDecimals(0)
-        self._risk_voll_res.setSuffix(" $/MWh")
-        self._risk_voll_res.editingFinished.connect(self._on_changed)
-        rl.addRow(tr("global_form.risk_voll_residential"), self._risk_voll_res)
-
-        self._risk_voll_com = QDoubleSpinBox()
-        self._risk_voll_com.setRange(0, 1_000_000)
-        self._risk_voll_com.setDecimals(0)
-        self._risk_voll_com.setSuffix(" $/MWh")
-        self._risk_voll_com.editingFinished.connect(self._on_changed)
-        rl.addRow(tr("global_form.risk_voll_commercial"), self._risk_voll_com)
-
-        self._risk_voll_ind = QDoubleSpinBox()
-        self._risk_voll_ind.setRange(0, 1_000_000)
-        self._risk_voll_ind.setDecimals(0)
-        self._risk_voll_ind.setSuffix(" $/MWh")
-        self._risk_voll_ind.editingFinished.connect(self._on_changed)
-        rl.addRow(tr("global_form.risk_voll_industrial"), self._risk_voll_ind)
-
-        self._risk_voll_crit = QDoubleSpinBox()
-        self._risk_voll_crit.setRange(0, 1_000_000)
-        self._risk_voll_crit.setDecimals(0)
-        self._risk_voll_crit.setSuffix(" $/MWh")
-        self._risk_voll_crit.editingFinished.connect(self._on_changed)
-        rl.addRow(tr("global_form.risk_voll_critical"), self._risk_voll_crit)
-
         # Temperature-dependent demand
         self._risk_base_temp = QDoubleSpinBox()
         self._risk_base_temp.setRange(-20, 40)
@@ -718,25 +687,6 @@ class GlobalSettingsForm(QWidget):
         self._risk_cool_coeff.setDecimals(4)
         self._risk_cool_coeff.editingFinished.connect(self._on_changed)
         rl.addRow(tr("global_form.risk_cool_coeff"), self._risk_cool_coeff)
-
-        # Insurance & Monte Carlo
-        self._risk_insurance = QDoubleSpinBox()
-        self._risk_insurance.setRange(0, 1)
-        self._risk_insurance.setDecimals(4)
-        self._risk_insurance.setSingleStep(0.001)
-        self._risk_insurance.editingFinished.connect(self._on_changed)
-        rl.addRow(tr("global_form.risk_insurance"), self._risk_insurance)
-
-        self._risk_mc_samples = QSpinBox()
-        self._risk_mc_samples.setRange(100, 100000)
-        self._risk_mc_samples.setSingleStep(100)
-        self._risk_mc_samples.editingFinished.connect(self._on_changed)
-        rl.addRow(tr("global_form.risk_mc_samples"), self._risk_mc_samples)
-
-        self._risk_mc_seed = QSpinBox()
-        self._risk_mc_seed.setRange(0, 999999)
-        self._risk_mc_seed.editingFinished.connect(self._on_changed)
-        rl.addRow(tr("global_form.risk_mc_seed"), self._risk_mc_seed)
 
         # Initial enabled state
         self._update_risk_enabled(False)
@@ -961,16 +911,9 @@ class GlobalSettingsForm(QWidget):
         idx = self._risk_combination.findData(g.risk_combination_method)
         if idx >= 0:
             self._risk_combination.setCurrentIndex(idx)
-        self._risk_voll_res.setValue(g.risk_voll_residential)
-        self._risk_voll_com.setValue(g.risk_voll_commercial)
-        self._risk_voll_ind.setValue(g.risk_voll_industrial)
-        self._risk_voll_crit.setValue(g.risk_voll_critical)
         self._risk_base_temp.setValue(g.risk_base_temperature)
         self._risk_heat_coeff.setValue(g.risk_heating_coefficient)
         self._risk_cool_coeff.setValue(g.risk_cooling_coefficient)
-        self._risk_insurance.setValue(g.risk_insurance_premium_rate)
-        self._risk_mc_samples.setValue(g.risk_monte_carlo_samples)
-        self._risk_mc_seed.setValue(g.risk_monte_carlo_seed)
         self._update_risk_enabled(g.risk_enabled)
 
         # Visual Scaling
@@ -1085,16 +1028,9 @@ class GlobalSettingsForm(QWidget):
         self._risk_cvar_alpha.setEnabled(enabled)
         self._risk_cvar_lambda.setEnabled(enabled)
         self._risk_combination.setEnabled(enabled)
-        self._risk_voll_res.setEnabled(enabled)
-        self._risk_voll_com.setEnabled(enabled)
-        self._risk_voll_ind.setEnabled(enabled)
-        self._risk_voll_crit.setEnabled(enabled)
         self._risk_base_temp.setEnabled(enabled)
         self._risk_heat_coeff.setEnabled(enabled)
         self._risk_cool_coeff.setEnabled(enabled)
-        self._risk_insurance.setEnabled(enabled)
-        self._risk_mc_samples.setEnabled(enabled)
-        self._risk_mc_seed.setEnabled(enabled)
 
     def _refresh_sim_mode_widgets(self):
         """Show UC Hours only in unit_commitment mode; Enable-UC only in dev.
@@ -1230,16 +1166,9 @@ class GlobalSettingsForm(QWidget):
         g.risk_cvar_alpha = self._risk_cvar_alpha.value()
         g.risk_cvar_lambda = self._risk_cvar_lambda.value()
         g.risk_combination_method = self._risk_combination.currentData() or "independent"
-        g.risk_voll_residential = self._risk_voll_res.value()
-        g.risk_voll_commercial = self._risk_voll_com.value()
-        g.risk_voll_industrial = self._risk_voll_ind.value()
-        g.risk_voll_critical = self._risk_voll_crit.value()
         g.risk_base_temperature = self._risk_base_temp.value()
         g.risk_heating_coefficient = self._risk_heat_coeff.value()
         g.risk_cooling_coefficient = self._risk_cool_coeff.value()
-        g.risk_insurance_premium_rate = self._risk_insurance.value()
-        g.risk_monte_carlo_samples = self._risk_mc_samples.value()
-        g.risk_monte_carlo_seed = self._risk_mc_seed.value()
 
         # Visual Scaling
         vs = g.visual_scaling

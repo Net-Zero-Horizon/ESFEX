@@ -721,7 +721,7 @@ Typical VOLL values:
 
 The sectoral VOLL creates a shedding priority: residential load is shed before industrial, and industrial before critical.
 
-The `risk.voll` values are used by the Workbench only. In the operational dispatch, sector-differentiated shedding uses the system's `electric_demand` sectors with their `criticality` and the `criticality_penalties` weights applied to `penalties.loss_of_load` (see [Operational Dispatch](operational-dispatch.md)).
+No setting holds these values and nothing in ESFEX prices unserved demand with them: RISK-21 is a design reference. In the operational dispatch, sector-differentiated shedding uses the system's `electric_demand` sectors with their `criticality` and the `criticality_penalties` weights applied to `penalties.loss_of_load` (see [Operational Dispatch](operational-dispatch.md)).
 
 ---
 
@@ -1084,16 +1084,9 @@ risk:
     - name: nankai_earthquake
       probability: 0.03
       hazard_type: earthquake
-      year_of_occurrence: 5
       affected_nodes: [0, 1]
       damage_fraction: {solar_pv: 0.8, wind: 0.3}
       recovery_hours: 26280
-
-  voll:                       # $/MWh, Workbench only
-    residential: 5000
-    commercial: 25000
-    industrial: 15000
-    critical: 100000
 ```
 
 **Entry points:**

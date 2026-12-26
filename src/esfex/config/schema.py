@@ -1612,10 +1612,6 @@ class HazardScenarioConfig(BaseModel):
     name: str
     probability: float = Field(ge=0, le=1, description="Annual occurrence probability")
     hazard_type: str = Field(default="", description="earthquake, cyclone, flood, …")
-    year_of_occurrence: int = Field(
-        default=0,
-        description="Planning year when event strikes (0 = any year / steady-state)",
-    )
     affected_nodes: list[int] = Field(default_factory=list)
     damage_fraction: dict[str, float] = Field(
         default_factory=dict,
@@ -1633,15 +1629,6 @@ class HazardScenarioConfig(BaseModel):
         description="Event intensity (PGA in g, wind in m/s, flood depth in m, …)",
     )
     description: str = ""
-
-
-class VOLLConfig(BaseModel):
-    """Value of Lost Load by demand sector (USD/MWh)."""
-
-    residential: float = Field(default=5_000.0, ge=0, description="$/MWh")
-    commercial: float = Field(default=25_000.0, ge=0, description="$/MWh")
-    industrial: float = Field(default=15_000.0, ge=0, description="$/MWh")
-    critical: float = Field(default=100_000.0, ge=0, description="$/MWh")
 
 
 DAMAGE_STATES: tuple[str, ...] = ("slight", "moderate", "extensive", "complete")
@@ -1747,9 +1734,6 @@ class RiskConfig(BaseModel):
                     )
         return value
 
-    # ── Value of Lost Load ─────────────────────────────────────────────
-    voll: VOLLConfig = Field(default_factory=VOLLConfig)
-
     # ── Temperature-dependent demand ───────────────────────────────────
     demand_base_temperature: float = Field(
         default=24.0,
@@ -1766,16 +1750,6 @@ class RiskConfig(BaseModel):
         description="Cooling demand sensitivity (%/°C above base temperature). "
         "Refs: Lam et al. (2018), IRENA (2019). Typical 2-4 for Caribbean.",
     )
-
-    # ── Insurance ──────────────────────────────────────────────────────
-    insurance_premium_rate: float = Field(
-        default=0.0, ge=0,
-        description="Annual insurance premium as fraction of asset replacement value",
-    )
-
-    # ── Post-optimisation Monte Carlo ──────────────────────────────────
-    monte_carlo_samples: int = Field(default=1000, ge=100, le=100_000)
-    monte_carlo_seed: int = Field(default=42, ge=0)
 
     @model_validator(mode="after")
     def _validate_climate_probabilities(self) -> "RiskConfig":

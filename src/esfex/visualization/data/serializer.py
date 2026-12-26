@@ -2314,16 +2314,9 @@ def config_to_global_settings(
         g.risk_cvar_alpha = rk.cvar_alpha
         g.risk_cvar_lambda = rk.cvar_lambda
         g.risk_combination_method = rk.combination_method
-        g.risk_voll_residential = rk.voll.residential
-        g.risk_voll_commercial = rk.voll.commercial
-        g.risk_voll_industrial = rk.voll.industrial
-        g.risk_voll_critical = rk.voll.critical
         g.risk_base_temperature = rk.demand_base_temperature
         g.risk_heating_coefficient = rk.demand_heating_coefficient
         g.risk_cooling_coefficient = rk.demand_cooling_coefficient
-        g.risk_insurance_premium_rate = rk.insurance_premium_rate
-        g.risk_monte_carlo_samples = rk.monte_carlo_samples
-        g.risk_monte_carlo_seed = rk.monte_carlo_seed
         g.risk_restoration_days = {
             comp: dict(days) for comp, days in rk.restoration_days.items()}
         g.risk_climate_scenarios = [
@@ -2483,18 +2476,9 @@ def global_settings_to_config_dict(
     config_dict["risk"]["cvar_alpha"] = g.risk_cvar_alpha
     config_dict["risk"]["cvar_lambda"] = g.risk_cvar_lambda
     config_dict["risk"]["combination_method"] = g.risk_combination_method
-    config_dict["risk"]["voll"] = {
-        "residential": g.risk_voll_residential,
-        "commercial": g.risk_voll_commercial,
-        "industrial": g.risk_voll_industrial,
-        "critical": g.risk_voll_critical,
-    }
     config_dict["risk"]["demand_base_temperature"] = g.risk_base_temperature
     config_dict["risk"]["demand_heating_coefficient"] = g.risk_heating_coefficient
     config_dict["risk"]["demand_cooling_coefficient"] = g.risk_cooling_coefficient
-    config_dict["risk"]["insurance_premium_rate"] = g.risk_insurance_premium_rate
-    config_dict["risk"]["monte_carlo_samples"] = g.risk_monte_carlo_samples
-    config_dict["risk"]["monte_carlo_seed"] = g.risk_monte_carlo_seed
     if g.risk_restoration_days:
         config_dict["risk"]["restoration_days"] = {
             comp: dict(days) for comp, days in g.risk_restoration_days.items()}
