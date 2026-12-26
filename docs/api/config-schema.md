@@ -450,6 +450,7 @@ class MasterProblemConfig(BaseModel):
     solver_method: Literal["monolithic", "benders"] = "monolithic"
     benders_max_iterations: int = 50
     benders_tolerance: float = 1e-4
+    benders_processes: int = 0                   # 0 = as many as CPU threads, 1 = no extra process
     solver_options: dict[str, Any] = {}          # merged over solver.options, masters only
     use_tsam: bool = False
     tsam_num_periods: int = 10

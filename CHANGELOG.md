@@ -153,6 +153,34 @@ Per-release notes are also published on the
 
 ### Changed
 
+- **Benders decomposes the master by day, and solves the days in several
+  processes.** `solver_method: benders` had one subproblem per year, with
+  all its days, solved one after another. Each modelled day of each year is
+  now a subproblem of its own, the monolithic master's block of that day,
+  and the master shares the year's rows (RE target, growth cap, curtailment
+  limit, CO2 budget) out among its days, as the Benders decomposition of
+  GenX does (Pecci and Jenkins 2025). The days are built once and solved at
+  a point inside a level set of the master. They are feasible at every
+  plan, because what a plan cannot meet is priced as in the monolithic
+  master: there are no feasibility cuts, and curtailment above the annual
+  limit is priced under Benders too, where it was a hard constraint.
+  `master_problem.benders_processes` (Studio: **Processes**) says how many
+  processes solve the days at the same time: 0, the default, as many as the
+  machine has CPU threads and at most one per day; 1, none besides the
+  run's own. ESFEX starts them and ends them with the run, and the plan
+  does not depend on their number: the test cases give the same cost with
+  one, two and three processes. Each process loads ESFEX and holds its
+  days, about 1 GB on a small case, and starting two or three of them took
+  about 80 s, so a small case is solved sooner with one. A five-year Cuba
+  master (136 nodes, four representative and two critical days a year)
+  converges in 15 iterations, 0.0003 % above the monolithic master's cost;
+  with four processes the run took 529 s and 6.7 GB, against 251 s and
+  3.0 GB with the monolithic master.
+  The cuts are `benders_cut_y{y}_d{d}_iter{k}` on `theta_y{y}_d{d}`; the
+  master's operating bound and the rows `benders_feas_*` and `max_curt_*`
+  no longer exist. In Julia, `run_benders_decomposition` takes `processes`
+  and no longer `use_representative_days`, which it did not read.
+
 - **The LCOE of the results is a levelised cost, and the VALLCOE is gone.**
   `lcoe/` in the results file was an hourly operating cost without
   investment, and `battery_lcoe/` charged the energy bought twice for its
@@ -290,15 +318,13 @@ Per-release notes are also published on the
   critical days (`critical_days`, 3 by default) a run with
   `solver_method: benders` modelled the representative days only, each for an
   equal share of the year, and said so in the log: it planned another system
-  than the monolithic master. Its year subproblems and the operating bound
-  of its master now hold the same days with the same weights. A three-year
-  case with five representative and two critical days gives the monolithic
-  master's cost to 1e-6, and a two-year Cuba master (136 nodes, four
-  representative and two critical days) converges 0.004 % above it.
+  than the monolithic master. Its subproblems now hold the same days with
+  the same weights. A three-year case with five representative and two
+  critical days gives the monolithic master's cost to 1e-6.
 
 - **Benders pays each year's fuel prices.** With `fuel_price_growth`, the
-  Benders subproblems and its operating bound charged every year the price
-  of the first: with gas growing 150 % a year, a two-year test case cost
+  Benders subproblems charged every year the price of the first: with gas
+  growing 150 % a year, a two-year test case cost
   0.234 under Benders against 0.349 in the monolithic master. They take the
   year's prices, as the monolithic master, also in a myopic year's master.
 
@@ -334,10 +360,10 @@ Per-release notes are also published on the
   `budget_spent` and the investment made before the horizon were empty in a
   Benders result; they are the Benders master's, as in a monolithic one.
 
-- **Every row of a Benders model has a name.** The rows of its operating
-  bound and of the copies of the master's capacities had none, and the rows
-  of the different days of a year subproblem shared their names; each day's
-  rows end in `_y{y}_d{d}`, as in the monolithic master.
+- **Every row of a Benders model has a name.** The rows of the copies of
+  the master's capacities had none, and the rows of the different days of a
+  year shared their names; each day's rows end in `_y{y}_d{d}`, as in the
+  monolithic master.
 
 - **The capacity factor of what the master built is that of its node.** On a
   network with more buses than nodes, `capacity_factor/` and the fixed O&M

@@ -634,7 +634,6 @@ class TestMasterProblemSolve:
             make_input(),
             max_iterations=40,
             tolerance=1e-3,
-            use_representative_days=True,
             verbose_benders=False,
         )
 

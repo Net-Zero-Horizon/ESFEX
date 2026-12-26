@@ -3582,6 +3582,9 @@ Output of the Benders decomposition solver for the master problem.
   and `solution` is the best plan found, `gap` away from the lower bound at
   most; `solution.status` says why it stopped (`ITERATION_LIMIT`, or the
   master's status)
+- `curtailment_excess_mwh`: MWh/year the plan's years curtail above their
+  annual curtailment limits, summed over systems and years (the monolithic
+  master's `curtailment_excess_mwh`); 0 within them
 """
 struct BendersResult
     solution::MasterProblemResult
@@ -3592,6 +3595,7 @@ struct BendersResult
     ub_history::Vector{Float64}
     solve_time::Float64
     converged::Bool
+    curtailment_excess_mwh::Float64
 end
 
 # =============================================================================

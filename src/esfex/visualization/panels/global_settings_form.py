@@ -504,7 +504,7 @@ class GlobalSettingsForm(QWidget):
         mpl.addRow(tr("global_form.mp_investment_zones"), self._mp_investment_zones)
 
         # Master-problem solver method: monolithic (default) or Benders
-        # decomposition. The two Benders settings below only apply to "benders".
+        # decomposition. The Benders settings below only apply to "benders".
         self._mp_solver_method = QComboBox()
         self._mp_solver_method.addItem(
             tr("global_form.mp_solver_monolithic"), "monolithic")
@@ -525,6 +525,15 @@ class GlobalSettingsForm(QWidget):
         self._mp_benders_tol.setSingleStep(1e-4)
         self._mp_benders_tol.editingFinished.connect(self._on_changed)
         mpl.addRow(tr("global_form.mp_benders_tol"), self._mp_benders_tol)
+
+        # Processes for the day subproblems: 0 = automatic
+        self._mp_benders_processes = QSpinBox()
+        self._mp_benders_processes.setRange(0, 1024)
+        self._mp_benders_processes.setSpecialValueText(
+            tr("global_form.mp_benders_processes_auto"))
+        self._mp_benders_processes.setToolTip(tr("global_form.mp_benders_processes_tip"))
+        self._mp_benders_processes.editingFinished.connect(self._on_changed)
+        mpl.addRow(tr("global_form.mp_benders_processes"), self._mp_benders_processes)
 
         # TSAM sub-section
         self._mp_use_tsam = QCheckBox(tr("global_form.mp_use_tsam"))
@@ -912,6 +921,7 @@ class GlobalSettingsForm(QWidget):
         self._mp_solver_method.setCurrentIndex(_sm_idx if _sm_idx >= 0 else 0)
         self._mp_benders_max_iter.setValue(g.mp_benders_max_iterations)
         self._mp_benders_tol.setValue(g.mp_benders_tolerance)
+        self._mp_benders_processes.setValue(g.mp_benders_processes)
         self._update_benders_enabled()
         self._mp_use_tsam.setChecked(g.mp_use_tsam)
         self._mp_tsam_num_periods.setValue(g.mp_tsam_num_periods)
@@ -1007,6 +1017,7 @@ class GlobalSettingsForm(QWidget):
         is_benders = self._mp_solver_method.currentData() == "benders"
         self._mp_benders_max_iter.setEnabled(is_benders)
         self._mp_benders_tol.setEnabled(is_benders)
+        self._mp_benders_processes.setEnabled(is_benders)
 
     def _update_tsam_enabled(self, enabled: bool):
         """Toggle TSAM sub-fields enabled state."""
@@ -1190,6 +1201,7 @@ class GlobalSettingsForm(QWidget):
         g.mp_solver_method = self._mp_solver_method.currentData()
         g.mp_benders_max_iterations = self._mp_benders_max_iter.value()
         g.mp_benders_tolerance = self._mp_benders_tol.value()
+        g.mp_benders_processes = self._mp_benders_processes.value()
         g.mp_use_tsam = self._mp_use_tsam.isChecked()
         g.mp_tsam_num_periods = self._mp_tsam_num_periods.value()
         g.mp_tsam_method = self._mp_tsam_method.currentData()
