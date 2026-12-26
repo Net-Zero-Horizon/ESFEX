@@ -2156,6 +2156,7 @@ def convert_power_system_result(jl_result: Any) -> dict:
             # Operating budget: the money above it and its penalty
             "operating_budget_excess": float(cb.operating_budget_excess),
             "operating_budget_penalty": float(cb.operating_budget_penalty),
+            "re_growth_cap_cost": float(cb.re_growth_cap_cost),
             "total": float(cb.total),
         }
 

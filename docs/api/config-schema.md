@@ -425,7 +425,7 @@ class PenaltiesConfig(BaseModel):
     rooftop_curtailment: float = 5
     co2_cost: float = 10                       # $/tCO2
     co2_budget_violation: float = 500
-    investment_budget_violation: float = 10    # $ per $ over max_annual_investment (master only)
+    investment_budget_violation: float = 10    # $ per $ over max_annual_investment (master; dispatch with budget_scope: total)
     fre_penetration_loss: float = 100
     ev_loss: Optional[float] = None          # None -> loss_of_load
     loss_of_fuel_supply: float = 100

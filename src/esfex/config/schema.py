@@ -82,7 +82,7 @@ class PenaltiesConfig(BaseModel):
     rooftop_curtailment: float = Field(default=5, description="$/MWh rooftop curtailed")
     co2_cost: float = Field(default=10, description="$/tCO2")
     co2_budget_violation: float = Field(default=500, description="$/tCO2 over budget")
-    investment_budget_violation: float = Field(default=10, ge=0, description="$ per $ over max_annual_investment in a year (with budget_scope 'total', investment + operation); master only")
+    investment_budget_violation: float = Field(default=10, ge=0, description="$ per $ over max_annual_investment in a year, in the master; with budget_scope 'total' (investment + operation) also per $ the year's dispatch spends above what the plan's investment left of it")
     fre_penetration_loss: float = Field(default=100, description="$/MWh RE shortfall")
     ev_loss: Optional[float] = Field(
         default=None,
@@ -2374,7 +2374,16 @@ class SystemConfig(BaseModel):
     sim_rooftop: bool = Field(default=False, alias="SIM_ROOFTOP")
     target_re_penetration: float = Field(default=1.0, ge=0, le=1, alias="TARGET_RE_PENETRATION")
     min_annual_increment: float = Field(default=0.01, ge=0, alias="MIN_ANNUAL_INCREMENT")
-    max_annual_increment: float = Field(default=0.10, ge=0, alias="MAX_ANNUAL_INCREMENT")
+    max_annual_increment: float = Field(
+        default=0.10, ge=0, alias="MAX_ANNUAL_INCREMENT",
+        description="Most the renewable share may grow in a year: the upper "
+                    "bound on the yearly step of the RE target path, and a cap "
+                    "on the renewable generation as a share of demand, in the "
+                    "master (each year at most this much above the year "
+                    "before) and in the dispatch of the years it plans (above "
+                    "the share the dispatch of the year before reached); "
+                    "renewable energy above the cap is curtailed. 1 or more: "
+                    "no cap")
     max_annual_investment: Optional[float] = Field(
         default=20e9,
         description="Annual investment budget ($/yr): in every master mode "
@@ -2383,9 +2392,11 @@ class SystemConfig(BaseModel):
                     "investment period (soft: each $ over it costs "
                     "penalties.investment_budget_violation). With "
                     "budget_scope 'total' the year's operating cost counts "
-                    "against it too. null: no budget (the master builds no "
-                    "budget row). The old key max_annual_system_cost "
-                    "(MAX_ANNUAL_SYSTEM_COST) is read as this one",
+                    "against it too, and the dispatch of the year operates "
+                    "on what the plan's investment leaves of it. null: no "
+                    "budget (the master builds no budget row). The old key "
+                    "max_annual_system_cost (MAX_ANNUAL_SYSTEM_COST) is read "
+                    "as this one",
     )
     max_annual_operating_cost: Optional[float] = Field(
         default=None, gt=0,
@@ -2394,7 +2405,9 @@ class SystemConfig(BaseModel):
                     "windows share it in proportion to their demand, what a "
                     "window leaves unspent stays available to the next ones, "
                     "and spending above it costs 1000 $ per $, so unaffordable "
-                    "fuel becomes unserved energy. Off (no cap) when unset",
+                    "fuel becomes unserved energy. Unset: no budget of its "
+                    "own; with budget_scope 'total' the dispatch then "
+                    "operates on what the plan leaves of max_annual_investment",
     )
     budget_scope: Literal["investment", "total"] = Field(
         default="investment",
@@ -2403,7 +2416,12 @@ class SystemConfig(BaseModel):
                     "year) or 'total' (that investment plus the money the "
                     "year spends on operation: fuel, maintenance, start-ups, "
                     "fixed O&M, life extension, decommissioning; no modelling "
-                    "penalty and no CO2 price). Benders "
+                    "penalty and no CO2 price). With 'total' the dispatch "
+                    "of each year gets as operating budget what the capital "
+                    "the plan pays that year leaves of max_annual_investment, "
+                    "at penalties.investment_budget_violation per $ above it "
+                    "(max_annual_operating_cost, when set, rules instead). "
+                    "Benders "
                     "decomposition supports 'investment' only (with 'total' "
                     "the monolithic master is solved)",
     )

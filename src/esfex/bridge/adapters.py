@@ -7,7 +7,7 @@ delegating to Julia implementations.
 
 import logging
 import re
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Union
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
 
@@ -2673,18 +2673,52 @@ class PowerSystemAdapter:
 
     def add_operating_budget(self, budget: float, keep_steps: Optional[int] = None,
                              primary_energy: Optional["PrimaryEnergyAdapter"] = None,
-                             ) -> None:
+                             penalty: Optional[float] = None) -> None:
         """Cap the operating spending of the window's committed steps at
         *budget* ($): fuel, maintenance, fixed O&M and, with
         *primary_energy* (already integrated), the fuel bought and
         transported. Spending above it is penalised (COST-1,
-        ``ESFEX.add_operating_budget!``). Call after ``build_model`` and the
+        ``ESFEX.add_operating_budget!``) at *penalty* $ per $ (default: the
+        1000 of a budget the user sets). Call after ``build_model`` and the
         primary-energy integration, before ``solve``."""
         if self._jl_model is None:
             raise RuntimeError("Model not built. Call build_model() first.")
-        get_julia().seval("(m, b, c) -> ESFEX.add_operating_budget!(m, b; committed = c)")(
+        esfex = get_esfex_module()
+        get_julia().seval(
+            "(m, b, c, p) -> ESFEX.add_operating_budget!(m, b; committed = c, penalty = p)")(
             self._jl_model, float(budget),
-            self._committed_steps(keep_steps, primary_energy))
+            self._committed_steps(keep_steps, primary_energy),
+            float(esfex.OPERATING_BUDGET_PENALTY if penalty is None else penalty))
+
+    def add_re_growth_cap(self, caps: Sequence[Tuple], keep_steps: Optional[int] = None) -> None:
+        """Hold the renewable generation of the window's committed steps
+        within the window's share of the year's RE growth cap (the
+        dispatch's RE-2, ``ESFEX.add_window_re_cap!``): *caps* has, per
+        system, ``(nodes, energy)`` or ``(nodes, energy, ahead)``, its nodes
+        (0-based), the renewable energy the committed steps may use and,
+        with it, what the look-ahead steps after them may (MWh; None: no
+        limit on them). Call after ``build_model`` and the primary-energy
+        integration, before ``solve``."""
+        if self._jl_model is None:
+            raise RuntimeError("Model not built. Call build_model() first.")
+        jl = get_julia()
+        jl_caps = jl.seval("Tuple{Vector{Int}, Float64, Float64}[]")
+        push = jl.seval(
+            "(v, nodes, e, a) -> push!(v, (collect(Int, nodes), Float64(e), Float64(a)))")
+        for nodes, energy, *ahead in caps:
+            push(jl_caps, [int(n) + 1 for n in nodes], float(energy),
+                 float("inf") if not ahead or ahead[0] is None else float(ahead[0]))
+        n_steps = int(self._jl_input.temporal.hours)
+        keep = n_steps if keep_steps is None else max(1, min(int(keep_steps), n_steps))
+        jl.seval("(m, v, i, c, k) -> ESFEX.add_window_re_cap!(m, v, i, c; keep = k)")(
+            self._jl_model, self._jl_vars, self._jl_input, jl_caps, keep)
+
+    def re_growth_cap_values(self) -> List[Tuple[float, float]]:
+        """Per system of :meth:`add_re_growth_cap`, in its order: the
+        renewable energy of the committed steps and the part of it above
+        the window's allowance (MWh). Empty without the cap."""
+        return [(float(e), float(o))
+                for e, o in get_esfex_module().window_re_cap_values(self._jl_model)]
 
     def get_solution_values(self, keep_steps: Optional[int] = None,
                             primary_energy: Optional["PrimaryEnergyAdapter"] = None,
@@ -4651,6 +4685,9 @@ class MasterProblemAdapter:
             # below = years planned before the first modelled one)
             'budget_spent': {int(y): float(v) for y, v in
                              dict(getattr(jl_result, 'budget_spent', {})).items()},
+            # The investment in it: the capital paid in each of those years
+            'budget_investment': {int(y): float(v) for y, v in
+                                  dict(getattr(jl_result, 'budget_investment', {})).items()},
             # Investment annuities paid each year (what the objective charges)
             'annuity_cost_by_year': np.array(getattr(jl_result, 'annuity_cost_by_year', []),
                                              dtype=float),

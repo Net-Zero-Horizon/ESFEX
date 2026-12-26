@@ -219,8 +219,9 @@ This group is present when the optimizer exports per-component cost data. The [F
 | `pe_electrolyzer_cost` | float | $ | The electrolyzers' cost (`electrolyzer_cost`) when their hydrogen fills the primary-energy `Hydrogen` tank, 0 otherwise. The same money as `electrolyzer_cost`, not an extra cost: do not add both |
 | `n1_security_shortfall_cost` | float | $ | N-1 security shortfall penalty |
 | `line_flow_cost` | float | $ | Flow cost of lines with a `cost_per_mw_km` (inter-system links: length × `cost_per_mw_km` × MWh carried) |
-| `operating_budget_excess` | float | $ | Operating spending above the dispatch's operating budget (`max_annual_operating_cost`, COST-1). Money already in `fuel_cost`, `maintenance_cost`, `fixed_om_cost` and the primary-energy fuel costs, not an extra cost: not part of `total`. 0 without an operating budget |
-| `operating_budget_penalty` | float | $ | Penalty on that excess (1000 $ per $), part of `total` |
+| `operating_budget_excess` | float | $ | Operating spending above the dispatch's operating budget (`max_annual_operating_cost` or, with `budget_scope: total`, what the plan's investment left of `max_annual_investment`; COST-1). Money already in `fuel_cost`, `maintenance_cost`, `fixed_om_cost` and the primary-energy fuel costs, not an extra cost: not part of `total`. 0 without an operating budget |
+| `operating_budget_penalty` | float | $ | Penalty on that excess (1000 $ per $; `penalties.investment_budget_violation` per $ for the budget the plan leaves), part of `total` |
+| `re_growth_cap_cost` | float | $ | Renewable energy above the growth cap of the dispatch that could not be curtailed (RE-2), at the higher of `loss_of_load` and the RE shortfall price; part of `total`. 0 without a cap |
 | `total` | float | $ | Objective value of the dispatch, the sum of the other entries (without the price of the fuel tanks' end levels, PE-5f, which is no cost). Reporting-only entries, `pe_electrolyzer_cost` (a view of `electrolyzer_cost`), `v2g_compensation` (a transfer) and `operating_budget_excess` (money already in the costs), are not part of it |
 
 ### Reading Cost Breakdown
@@ -266,6 +267,12 @@ Node axes are at node level: when the operational network has buses that differ 
 | `master_re_target` | float | RE penetration target the dispatch used this year: the master's trajectory value, capped at what the year's fixed plan can deliver (the master's own target can be higher). In a multi-system run the dispatch has a target per system, and this is their mean weighted by each system's demand |
 | `master_re_target_systems` | str[] | Multi-system runs only: the systems, in the order of `master_re_target_by_system` |
 | `master_re_target_by_system` | float[] | Multi-system runs only: each system's own RE target the dispatch used this year (its own path to its own `target_re_penetration`, capped at what the plan can deliver); `master_re_target` is their demand-weighted mean |
+| `operating_budget` | float | The year's operating budget of the dispatch ($): `max_annual_operating_cost` or, with `budget_scope: total`, what the capital the plan pays that year leaves of `max_annual_investment` (COST-1). Written only with a budget |
+| `re_growth_cap_systems` | str[] | Only with a growth cap in the dispatch (`development` runs, `max_annual_increment` below 1; RE-2): the systems, in the order of the four attributes below |
+| `re_growth_cap` | float[] | Renewable generation over demand each system may reach in the year: `re_growth_cap_anchor` + its `max_annual_increment` |
+| `re_growth_cap_anchor` | float[] | The share the cap is measured from: what the dispatch of the year before reached (the first year: the initial share; a year whose previous one was not dispatched: the plan's share of that year) |
+| `re_demand_share` | float[] | Renewable generation over demand the year's dispatch reached (committed steps) |
+| `re_growth_cap_over` | float[] | Renewable energy above the cap that could not be curtailed (MWh) |
 | `dispatch_line_loss_excess` | float | Share by which the lines lose more than the loss of their flows (`r F²`, or `λ·F` with `loss_model: linear`) over the year's dispatch windows, look-ahead steps included: `(lost − of the flows) / of the flows`. Written when the dispatch has line losses |
 | `dispatch_line_loss_solves`, `dispatch_line_loss_windows` | int | Solves the windows took for their losses, and windows |
 | `master_line_loss_excess`, `master_line_loss_solves`, `master_line_loss_windows` | float, int, int | The same for the master that planned this year (`windows` is 1), equal in every year of a perfect-foresight master. Not under MGA or Benders |

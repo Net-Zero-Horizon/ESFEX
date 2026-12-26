@@ -2218,7 +2218,8 @@ of ~10⁹ \$: HiGHS's interior point (HiPO) stalled on a 26-year master with
 it. The feasible set and the optimum are the same.
 
 The money of each year's row is kept in `model.ext[:budget_cost]` for the
-result (`budget_spent`).
+result (`budget_spent`), and the capital in it, without the operating money,
+in `model.ext[:budget_investment]` (`budget_investment`).
 """
 function add_budget_constraints!(
     model::Model,
@@ -2238,6 +2239,8 @@ function add_budget_constraints!(
                                t.var, t.cost / unit / length(years))
         end
     end
+    # The capital alone, before the year's operation joins it
+    model.ext[:budget_investment] = Dict{Int, AffExpr}(y => copy(cost) for (y, cost) in annual_cost)
     if operating !== nothing
         for (y_idx, cost) in sort(collect(annual_cost); by = first)
             op = get(operating, y_idx, nothing)
@@ -6581,7 +6584,9 @@ function extract_master_solution(
         master_re_demand_shares(vars, input),
         total_inv_before,
         Dict{Int, Float64}(y => value(cost) * BUDGET_ROW_UNIT
-            for (y, cost) in get(model.ext, :budget_cost, Dict{Int, AffExpr}()))
+            for (y, cost) in get(model.ext, :budget_cost, Dict{Int, AffExpr}())),
+        Dict{Int, Float64}(y => value(cost) * BUDGET_ROW_UNIT
+            for (y, cost) in get(model.ext, :budget_investment, Dict{Int, AffExpr}()))
     )
 end
 

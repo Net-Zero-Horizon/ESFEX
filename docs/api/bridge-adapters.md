@@ -129,10 +129,20 @@ Converts Python configuration into a Julia `PowerSystemInput` struct. Steps:
 
 ```python
 def add_operating_budget(self, budget: float, keep_steps: int | None = None,
-                         primary_energy: PrimaryEnergyAdapter | None = None) -> None
+                         primary_energy: PrimaryEnergyAdapter | None = None,
+                         penalty: float | None = None) -> None
 ```
 
-Cap the operating spending (fuel, maintenance, fixed O&M; with `primary_energy`, the fuel bought and transported) of the window's first `keep_steps` steps at `budget` ($), soft at 1000 $ per $ over it ([COST-1](../formulation/operational-dispatch.md#annual-operating-budget), `ESFEX.add_operating_budget!`). Call it after `build_model` and the primary-energy integration, before `solve`. The runner calls it for each window when the system sets `max_annual_operating_cost`, with the window's share of what is left of the year's budget.
+Cap the operating spending (fuel, maintenance, fixed O&M; with `primary_energy`, the fuel bought and transported) of the window's first `keep_steps` steps at `budget` ($), soft at `penalty` $ per $ over it (None: 1000; [COST-1](../formulation/operational-dispatch.md#annual-operating-budget), `ESFEX.add_operating_budget!`). Call it after `build_model` and the primary-energy integration, before `solve`. The runner calls it for each window of a year with an operating budget, with the window's share of what is left of it: `max_annual_operating_cost`, or with `budget_scope: total` what the plan's investment leaves of `max_annual_investment`, then at `penalties.investment_budget_violation` per $.
+
+### add_re_growth_cap
+
+```python
+def add_re_growth_cap(self, caps: Sequence[tuple], keep_steps: int | None = None) -> None
+def re_growth_cap_values(self) -> list[tuple[float, float]]
+```
+
+Hold the renewable generation of the window's first `keep_steps` steps within the window's share of the year's growth cap ([RE-2](../formulation/operational-dispatch.md#re-2-growth-cap-of-the-renewable-share), `ESFEX.add_window_re_cap!`): `caps` has, per system, `(nodes, energy)` or `(nodes, energy, ahead)`: its nodes (0-based), the renewable energy those steps may use and, with it, what the look-ahead steps after them may (MWh; `None`: no limit on them). Call it after `build_model` and the primary-energy integration, before `solve`. After the solve, `re_growth_cap_values()` gives per system the renewable energy of those steps and the part of it above the allowance (MWh). The runner calls both for each window of a `development` run with `max_annual_increment` below 1.
 
 ### solve
 
@@ -347,7 +357,7 @@ Extract investment and retirement decisions keyed by year. Returns a dictionary 
 - Retirement decisions
 - Total NPV cost
 
-The top-level keys include `status`, `objective`, `solve_time`, `solution` (per-year dicts of `tech_investment_power_{t}_{n}`, `bat_tech_investment_power_{bt}_{n}`, `bat_tech_investment_capacity_{bt}_{n}` and `transfer_investment_{i}_{j}` values), `tech_investment`, `bat_tech_power_investment`, `bat_tech_capacity_investment`, `cumulative_*` capacities, `total_investment_by_year` (overnight cost of each year's builds, what the budget limits), `budget_spent` (what counts against the annual budget per year, 1-based; 0 and below are the years before the first one, `years_before`), `annuity_cost_by_year` (investment annuities paid each year, what the objective charges), `annuity_streams` (the streams behind them: `(build year index, life, annuity $ per year)`, 1-based build years; the myopic runner adds earlier years' streams to each year's reported cost), `total_operational_by_year`, `re_penetration_by_year` (achieved RE share) and `re_demand_share_by_system` (renewable generation over demand per system and year, the RE growth cap's base; the myopic runner measures the next year's cap from it).
+The top-level keys include `status`, `objective`, `solve_time`, `solution` (per-year dicts of `tech_investment_power_{t}_{n}`, `bat_tech_investment_power_{bt}_{n}`, `bat_tech_investment_capacity_{bt}_{n}` and `transfer_investment_{i}_{j}` values), `tech_investment`, `bat_tech_power_investment`, `bat_tech_capacity_investment`, `cumulative_*` capacities, `total_investment_by_year` (overnight cost of each year's builds, what the budget limits), `budget_spent` (what counts against the annual budget per year, 1-based; 0 and below are the years before the first one, `years_before`), `budget_investment` (the capital in it, the same keys; with `budget_scope: total` the rest of `budget_spent` is the year's operation), `annuity_cost_by_year` (investment annuities paid each year, what the objective charges), `annuity_streams` (the streams behind them: `(build year index, life, annuity $ per year)`, 1-based build years; the myopic runner adds earlier years' streams to each year's reported cost), `total_operational_by_year`, `re_penetration_by_year` (achieved RE share) and `re_demand_share_by_system` (renewable generation over demand per system and year, the RE growth cap's base; the myopic runner measures the next year's cap from it).
 
 The `{n}`, `{i}`, `{j}` indices and the per-bus arrays refer to the system's own buses (one per node in the merged multi-node master). When network reduction is enabled the master solves on the reduced network, and its results are laid out on the original buses before they are returned: eliminated buses hold no capacity.
 

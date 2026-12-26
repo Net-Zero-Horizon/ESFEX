@@ -135,6 +135,8 @@ The `max_curtailment_ratio` cap is not in the dispatch; see `max_curtailment_s*_
 |---------------|--------|-------------|
 | `re_penetration_target` | RE-1 | `Δt·sum(renewable_gen) + re_target_shortfall >= target * Δt·sum(gen)` over the window, every generator; battery discharge not counted. `re_target_shortfall` is one variable (MWh over the window), priced at `penalties.fre_penetration_loss`. Built only with a positive target (in a `development` run, the year's value on the master's RE path) |
 | `re_penetration_target[{system}]` | RE-1 | Multi-system run: the same, one per system over the generators at that system's nodes, with its own target and its own shortfall `re_target_shortfall[{system}]` |
+| `re_growth_cap_s{k}` | RE-2 | Only in a `development` run and with `max_annual_increment` below 1: `Δt·sum(renewable_gen of the committed steps, system k) - re_growth_cap_over_s{k}_t1 <= window share`. The year's renewable energy is (the renewable share of demand the dispatch of the year before reached + `max_annual_increment`) × the year's demand; a window's share is what is left of it × the renewable energy its committed steps can use over what the rest of the year can. The slack (renewable output that cannot be curtailed) is priced at the higher of `penalties.loss_of_load` and the RE shortfall price |
+| `re_growth_cap_ahead_s{k}` | RE-2 | The same over the window's look-ahead steps, with the share the next windows will have of what this window's share leaves; slack `re_growth_cap_over_s{k}_t{K+1}` |
 
 ### CO2 Emissions
 
@@ -186,7 +188,7 @@ The dispatch builds nothing, so it has no investment limits (the master's are un
 
 | Label Pattern | Family | Description |
 |---------------|--------|-------------|
-| `operating_budget` | COST-1 | Only with `max_annual_operating_cost`: `operating spending of the committed steps - operating_budget_excess_t1 <= window budget` (spending: fuel and maintenance per MWh, the committed steps' share of the fixed O&M, primary-energy fuel bought and transported; window budget: what is left of the year's, × the window's share of the remaining demand); the excess priced at `OPERATING_BUDGET_PENALTY` (1000 $/$) |
+| `operating_budget` | COST-1 | Only with a budget for the year's operation, `max_annual_operating_cost` or, with `budget_scope: total`, what the plan's investment leaves of `max_annual_investment`: `operating spending of the committed steps - operating_budget_excess_t1 <= window budget` (spending: fuel and maintenance per MWh, the committed steps' share of the fixed O&M, primary-energy fuel bought and transported; window budget: what is left of the year's, × the window's share of the remaining demand); the excess priced at `OPERATING_BUDGET_PENALTY` (1000 $/$), or at `penalties.investment_budget_violation` for the budget the plan leaves |
 
 ### User-Defined Constraints
 

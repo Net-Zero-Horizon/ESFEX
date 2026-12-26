@@ -177,6 +177,47 @@ Per-release notes are also published on the
 
 ### Changed
 
+- **The dispatch holds the plan's annual budget and the growth cap of the
+  renewable share.** Both limited the master only, and the master sees a
+  year through its representative and critical days: the dispatch of the
+  whole year could spend more than the budget the plan had counted, and use
+  more renewable energy than the cap allows.
+  With `budget_scope: total`, the operating budget of each year's dispatch
+  is now what the capital the plan pays that year leaves of
+  `max_annual_investment`, and each $ above it costs
+  `penalties.investment_budget_violation`, the master's price, so the
+  dispatch goes over the budget or sheds load by the rule the plan used. A
+  `max_annual_operating_cost` rules instead where it is set, at its 1000 $
+  per $. A case of one node (60 MW of load, diesel at 200 $/MWh, a budget of
+  10 M$, of which the plan invests 1 M$ in 50 MW of solar) burned 17.52 M$ of
+  diesel and reported nothing. It now reports 8.52 M$ above the 9 M$ and
+  serves the load at 10 $ per $; at 100 $ per $ it burns 9 M$ and leaves
+  42,600 MWh unserved.
+  In a `development` run with `max_annual_increment` below 1, the dispatch
+  of each year uses at most the renewable share of demand that the dispatch
+  of the year before reached plus the increment, and curtails the rest
+  (RE-2 of the dispatch; the first year is measured from the initial share,
+  and the year's RE target is never above the cap). The windows share the
+  year's energy by the renewable energy each can use, and a window's
+  look-ahead steps hold the share the next windows will have. A case with
+  30 MW of
+  solar for 60 MW of load, 80 % of it out during the first year, and 3 MW
+  built, went from 15 % to 55 % in its second year with a cap of 10 points;
+  it now reaches 15 %, 25 % and 35 %, in perfect foresight and in myopic
+  mode. The log gives each year's operating budget, cap and share reached,
+  and the results file keeps them (`operating_budget`, `re_growth_cap`,
+  `re_growth_cap_anchor`, `re_demand_share`, and `re_growth_cap_cost` in the
+  cost breakdown).
+  A two-year run of a 136-bus case (2 h steps, windows of 48 h with 24 h of
+  look-ahead, Gurobi) took 24.4 minutes instead of 23.0. Its first year,
+  with 1,797.8 M$ left of the budget and 100 $ per $ above it, had spent
+  18.9 M$ more; it now spends 1,746.9 M$ and leaves 6.47 TWh unserved
+  instead of 6.12 TWh (the master's representative days: 6.43 TWh). The
+  windows cannot take from the ones after them, so the year sheds load in
+  some and leaves money in others. Its second year stays under the cap
+  (14.69 % of demand, cap 14.75 %) with 0.13 % of its renewable energy
+  curtailed in windows held at their share.
+
 - **Benders decomposes the master by day, and solves the days in several
   processes.** `solver_method: benders` had one subproblem per year, with
   all its days, solved one after another. Each modelled day of each year is

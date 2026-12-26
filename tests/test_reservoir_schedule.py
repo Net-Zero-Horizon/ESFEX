@@ -236,7 +236,7 @@ def test_units_built_by_the_master_count_as_reservoirs(tmp_path):
 # End to end: the water of the wet days reaches the dry ones
 # ---------------------------------------------------------------------------
 
-def _run_year(tmp_path, scheduled, mode="dcopf", solver="highs"):
+def _run_year(tmp_path, scheduled, mode="dcopf", solver="highs", **dispatch):
     """Four days: two wet ones with a load the gas unit covers, then two dry
     ones with a load 40 MW above it. Rolling windows of 24 h that keep 12."""
     hours = 96
@@ -255,7 +255,7 @@ def _run_year(tmp_path, scheduled, mode="dcopf", solver="highs"):
     demand = np.zeros((hours, 2))
     demand[:48, 0], demand[48:, 0] = 90.0, 140.0
     kwargs = dict(year=2025, year_idx=0, num_years=1, demand=demand, hours=hours,
-                  num_nodes=2, units_config=orch._gather_units())
+                  num_nodes=2, units_config=orch._gather_units(), **dispatch)
     if scheduled:
         return orch._run_operational_dispatch(**kwargs)
     with patch.object(orch, "_mid_term_reservoir_schedule", return_value=None):
@@ -275,6 +275,35 @@ def test_windows_keep_the_water_the_dry_days_need(tmp_path):
     level = np.asarray(yr.reservoir_level)[2, 0]
     assert level.max() == pytest.approx(40.0 * 48, rel=1e-6)
     assert yr.cost_breakdown.get("soc_violation_cost", 0.0) == pytest.approx(0.0, abs=1e-6)
+
+
+@pytest.mark.julia
+def test_the_schedule_and_the_windows_hold_the_growth_cap(tmp_path, caplog):
+    """A growth cap of 10 % of the demand on the renewable share: the hydro
+    unit may turbine 1,104 of the 1,920 MWh of inflow. The year's schedule
+    and the windows, which look 12 h ahead, keep within it, and the peaker
+    covers what the dry days lack. The windows share the cap's energy by
+    what each can use, not by what it saves: the last window of the wet
+    days turbines its share against the gas unit."""
+    from esfex.runner import RECap
+
+    demand = 90.0 * 48 + 140.0 * 48
+    with caplog.at_level(logging.WARNING):
+        yr = _run_year(tmp_path, scheduled=True,
+                       re_caps=[RECap("s", [0, 1], 0.10, 0.0, "plan")])
+    assert not [r for r in caplog.records if "schedule" in r.getMessage().lower()]
+    gen = np.asarray(yr.gen_output)
+    assert gen[2].sum() == pytest.approx(0.10 * demand, rel=1e-6)
+    # The schedule keeps the water of the first 36 h; the window after
+    # them sees the dry days and has a fifth of the cap (12 of 60 h left)
+    assert gen[2, :, :36].sum() == pytest.approx(0.0, abs=1e-4)
+    assert gen[2, :, 36:48].sum() == pytest.approx(0.10 * demand / 5, rel=1e-6)
+    assert gen[1, :, :48].sum() == pytest.approx(0.0, abs=1e-4)
+    assert gen[1].sum() == pytest.approx(40.0 * 48 - 0.8 * 0.10 * demand, rel=1e-6)
+    assert yr.load_shed == pytest.approx(0.0, abs=1e-4)
+    assert yr.re_growth_cap == {"s": pytest.approx(
+        {"cap": 0.10, "anchor": 0.0, "share": 0.10, "over": 0.0}, abs=1e-6)}
+    assert yr.cost_breakdown.get("re_growth_cap_cost", 0.0) == pytest.approx(0.0, abs=1e-6)
 
 
 @pytest.mark.julia

@@ -423,16 +423,103 @@ def schedule_level_at(levels: np.ndarray, step_hours: float, hour: float) -> np.
     return (1.0 - share) * levels[..., k] + share * levels[..., k + 1]
 
 
+def window_share(left: float, part: float, rest: float) -> float:
+    """A rolling window's share of what is left of a year's allowance:
+    *left* × the *part* of a quantity the window's committed steps hold over
+    what the *rest* of the year holds of it (from the window's start), so a
+    window that uses less leaves more to the next ones. All that is left
+    when the rest of the year holds none. Never negative."""
+    left = max(left, 0.0)
+    if rest <= 0:
+        return left
+    return left * min(1.0, max(part, 0.0) / rest)
+
+
 def window_operating_budget(budget_left: float, window_demand: float,
                             remaining_demand: float) -> float:
     """A rolling window's share of the year's operating budget: what is left
     of it × the demand of the window's committed steps over the demand of the
     rest of the year (from the window's start), so a window that spends less
     leaves more to the next ones. Never negative."""
-    left = max(budget_left, 0.0)
-    if remaining_demand <= 0:
-        return left
-    return left * min(1.0, max(window_demand, 0.0) / remaining_demand)
+    return window_share(budget_left, window_demand, remaining_demand)
+
+
+@dataclass
+class RECap:
+    """A system's RE growth cap in a year's dispatch
+    (``max_annual_increment``): its nodes (0-based), the renewable
+    generation over demand the year may reach (*share*) and the share of
+    the year before it is measured from (*anchor*): the dispatch's
+    (*anchor_from* ``"dispatch"``) or, for a year whose previous one was
+    not dispatched, the master plan's (``"plan"``)."""
+    system: str
+    nodes: list
+    share: float
+    anchor: float
+    anchor_from: str
+
+
+@dataclass
+class YearRECap:
+    """A system's growth cap over a dispatch year: its demand and the
+    renewable energy the cap allows it (MWh), what the windows left of
+    it, the renewable energy the steps from each one on can use
+    (*usable_from*, MWh: the windows share the allowance by it), and what
+    the windows' committed steps used, and used above their share."""
+    cap: RECap
+    demand: float
+    allowance: float
+    left: float
+    usable_from: np.ndarray
+    used: float = 0.0
+    over: float = 0.0
+
+    @classmethod
+    def of(cls, cap: RECap, demand: np.ndarray, available: np.ndarray,
+           step_hours: float) -> "YearRECap":
+        """The year's cap of *cap*'s system from the year's *demand* and
+        the renewable power *available* (steps × nodes, MW): per step the
+        system can use the lower of the two (the estimate behind the
+        initial RE share, taken over the system)."""
+        need = np.asarray(demand, dtype=float)[:, cap.nodes].sum(axis=1)
+        have = np.asarray(available, dtype=float)[:len(need), cap.nodes].sum(axis=1)
+        usable = np.minimum(have, need) * step_hours
+        total = float(need.sum()) * step_hours
+        return cls(cap, total, cap.share * total, cap.share * total,
+                   np.concatenate([np.cumsum(usable[::-1])[::-1], [0.0]]))
+
+    def window(self, start: int, end: int) -> float:
+        """The renewable energy (MWh) the committed steps *start* to *end*
+        of a window may use: what is left of the year's × the energy they
+        can use over what the rest of the year can."""
+        return window_share(self.left, self.usable_from[start] - self.usable_from[end],
+                            self.usable_from[start])
+
+    def ahead(self, start: int, end: int, ahead_end: int) -> Optional[float]:
+        """The renewable energy (MWh) the look-ahead steps *end* to
+        *ahead_end* may use in the window that commits *start* to *end*:
+        the share the next windows will have of what this one's share
+        leaves, so the window does not count on energy they will not have.
+        None without look-ahead steps."""
+        ahead_end = min(ahead_end, len(self.usable_from) - 1)
+        if ahead_end <= end:
+            return None
+        return window_share(self.left - self.window(start, end),
+                            self.usable_from[end] - self.usable_from[ahead_end],
+                            self.usable_from[end])
+
+    def take(self, energy: float, over: float) -> None:
+        """Count what a window's committed steps used (*energy*, MWh, with
+        *over* of it above the window's share: already penalised, it leaves
+        the later windows' shares alone)."""
+        self.left -= energy - over
+        self.used += energy
+        self.over += over
+
+    @property
+    def reached(self) -> float:
+        """Renewable generation over demand of the year's dispatch."""
+        return self.used / self.demand if self.demand > 0 else 0.0
 
 
 def _concat_window_series(windows) -> dict:
@@ -885,6 +972,15 @@ class YearResults:
     master_re_target: float = 0.0
     # A merged run's target of each system, {system: share}; None with one
     master_re_target_by_system: Optional[dict] = None
+    # The year's operating budget of the dispatch ($):
+    # max_annual_operating_cost, or what the plan's investment left of the
+    # annual budget (budget_scope: total); None without one
+    operating_budget: Optional[float] = None
+    # RE growth cap of the dispatch (max_annual_increment), {system: {"cap":
+    # renewable generation over demand the year may reach, "anchor": that
+    # of the year before, "share": what the dispatch reached, "over": MWh
+    # above the cap}}; None without a cap
+    re_growth_cap: Optional[dict] = None
     # Line losses against those of the flows (sum_line_losses): of the master
     # solve that planned this year, and of the year's dispatch windows
     master_line_losses: Optional[dict] = None
@@ -924,7 +1020,8 @@ class YearResults:
 # dispatch windows that failed
 YEAR_TOTALS = frozenset({"investments", "retirements", "cost_breakdown",
                          "master_line_losses", "dispatch_line_losses",
-                         "master_re_target_by_system", "failed_windows"})
+                         "master_re_target_by_system", "failed_windows",
+                         "re_growth_cap"})
 
 
 
@@ -1595,6 +1692,15 @@ class Orchestrator:
         # one system
         self._master_re_ranges: list[tuple] = []
         self.master_solution: Optional[dict] = None  # set by run(master_only=True)
+        # What the dispatch takes from the plan besides the builds
+        # (_record_plan_limits): the capital the plan pays in each year of
+        # its budget ($), and each system's renewable generation over
+        # demand by year (the year before the first: the initial share)
+        self._plan_budget_investment: dict[int, float] = {}
+        self._plan_re_share: dict[str, dict[int, float]] = {}
+        # Renewable generation over demand the dispatch reached, {year:
+        # {system: share}}: the next year's growth cap is measured from it
+        self._dispatch_re_share: dict[int, dict[str, float]] = {}
         # Myopic runs: {year: {"objective", "earlier_annuities", "total"}} ($)
         self.myopic_year_costs: dict = {}
         # Binding constraints, duals and paid slacks of each master solve
@@ -2871,6 +2977,9 @@ class Orchestrator:
                 f"(got {self.config.simulation_mode!r})")
         self.master_solution = None
         self.master_diagnostics = {}
+        self._plan_budget_investment = {}
+        self._plan_re_share = {}
+        self._dispatch_re_share = {}
         reset_run_warnings()
         plan = getattr(self, "resume_plan", None)
         if plan is not None:
@@ -3443,6 +3552,11 @@ class Orchestrator:
                     # its master (dispatch_re_targets).
                     plan_targets = master_re_targets.get(year, 0.0)
                     systems = self._dispatch_system_nodes(year, num_nodes)
+                    # The growth cap of each system's renewable share
+                    # (max_annual_increment), as the master's, measured
+                    # from the dispatch of the year before
+                    re_caps = self._dispatch_re_caps(year, systems)
+                    cap_of = {cap.system: cap for cap in re_caps}
                     per_system = isinstance(plan_targets, (list, tuple))
                     if per_system and len(plan_targets) != len(systems):
                         raise ValueError(
@@ -3471,6 +3585,16 @@ class Orchestrator:
                                     f"→ achievable={achievable_re:.1%} (plan capacity-limited)"
                                 )
                             target = capped
+                            # Nor above the growth cap: a target the cap
+                            # keeps out of reach would only be paid as a
+                            # shortfall
+                            cap = cap_of.get(sname) if per_system else (
+                                re_caps[0] if len(re_caps) == 1 else None)
+                            if cap is not None and cap.share < target - 1e-4:
+                                logger.info(
+                                    f"{label} capped: {target:.1%} → {cap.share:.1%} "
+                                    "(growth cap of the renewable share, max_annual_increment)")
+                                target = cap.share
                         if self.config.simulation_mode == "development":
                             logger.info(f"{label} (operational): {target:.1%}")
                         system_targets.append(float(target))
@@ -3492,7 +3616,12 @@ class Orchestrator:
                         num_nodes=num_nodes,
                         units_config=cumulative_units_config,
                         re_penetration_target=year_re_target,
+                        re_caps=re_caps,
                     )
+                    if year_result.re_growth_cap:
+                        self._dispatch_re_share[year] = {
+                            sname: cap["share"]
+                            for sname, cap in year_result.re_growth_cap.items()}
                     year_result.investments = year_investments
                     year_result.retirements = master_retirements.get(year, {})
                     year_result.master_re_target = reported_re_target
@@ -4507,6 +4636,22 @@ class Orchestrator:
         Profiles are read like the dispatch reads them (``_renewable_available``).
         """
         hours, num_nodes = year_demand.shape
+        re_available = self._fleet_renewable_available(
+            units_config, hours, num_nodes, year_idx)
+        demand = year_demand[:hours]
+        if nodes is not None:
+            re_available = re_available[:, nodes]
+            demand = demand[:, nodes]
+        usable_re = float(np.minimum(re_available, demand).sum())
+        total_demand = float(demand.sum())
+        return usable_re / total_demand if total_demand > 0 else 0.0
+
+    def _fleet_renewable_available(self, units_config: dict[str, Any], hours: int,
+                                   num_nodes: int, year_idx: int = 0) -> np.ndarray:
+        """Renewable power the year's fleet has available per hour and node,
+        ``(hours, nodes)`` in MW: the renewable units of *units_config* (the
+        existing ones and the plan's builds up to the year), each at its
+        rated power × its availability (``_renewable_available``)."""
         b2n = getattr(self, '_bus_to_node', None)
         units = []
         for ukey, udata in units_config.items():
@@ -4537,14 +4682,88 @@ class Orchestrator:
                 m = min(len(arr), num_nodes)
                 rated_per_node[:m] = arr[:m]
             units.append((avail_key, rated_per_node))
-        re_available = self._renewable_available(units, hours, num_nodes, year_idx)
-        demand = year_demand[:hours]
-        if nodes is not None:
-            re_available = re_available[:, nodes]
-            demand = demand[:, nodes]
-        usable_re = float(np.minimum(re_available, demand).sum())
-        total_demand = float(demand.sum())
-        return usable_re / total_demand if total_demand > 0 else 0.0
+        return self._renewable_available(units, hours, num_nodes, year_idx)
+
+    def _record_plan_limits(self, result: dict, years: list[int], first: int = 0,
+                            anchors: Optional[dict[str, float]] = None) -> None:
+        """Keep what the dispatch takes from a solved master besides its
+        builds. The capital the plan pays in each year of its budget
+        (``budget_investment``, $; a myopic master may pay in the years
+        before its own, so the years add up), from which the dispatch's
+        operating budget follows with ``budget_scope: total``
+        (``_dispatch_operating_budget``). And each system's renewable
+        generation over demand per year (``re_demand_share_by_system``; one
+        system: ``"global"``), from which the growth cap of a dispatch year
+        is measured when the year before it was not dispatched
+        (``_dispatch_re_caps``). *years* are the run's, *first* the index in
+        them of the master's first year; *anchors* the share of each system
+        before the first year (the initial share, the master's own anchor)."""
+        for y, money in (result.get("budget_investment") or {}).items():
+            k = first + int(y) - 1
+            if 0 <= k < len(years):
+                self._plan_budget_investment[years[k]] = (
+                    self._plan_budget_investment.get(years[k], 0.0) + float(money))
+        for sname, shares in (result.get("re_demand_share_by_system") or {}).items():
+            by_year = self._plan_re_share.setdefault(str(sname), {})
+            for k, share in enumerate(np.atleast_1d(shares)):
+                if first + k < len(years):
+                    by_year[years[first + k]] = float(share)
+        for sname, share in (anchors or {}).items():
+            self._plan_re_share.setdefault(str(sname), {})[years[0] - 1] = min(
+                max(float(share), 0.0), 1.0)
+
+    def _dispatch_operating_budget(self, year: int) -> Optional[tuple[float, Optional[float], str]]:
+        """The operating budget of the dispatch of *year*: ``(budget in $,
+        price of a $ above it, the setting it comes from)``, or None without
+        one. ``max_annual_operating_cost`` when the system sets it (price
+        None: the dispatch's own, 1000 $ per $). Otherwise, when the
+        master's budget covers the operation too (``budget_scope: total``),
+        what the capital the plan pays that year leaves of
+        ``max_annual_investment``, at the master's price of a $ over the
+        budget (``penalties.investment_budget_violation``): the year the
+        plan budgeted is the year the dispatch operates."""
+        primary = self.primary_system
+        own = getattr(primary, 'max_annual_operating_cost', None)
+        if own is not None:
+            return float(own), None, "max_annual_operating_cost"
+        budget = getattr(primary, 'max_annual_investment', None)
+        invested = self._plan_budget_investment.get(year)
+        if (budget is None or invested is None
+                or getattr(primary, 'budget_scope', 'investment') != "total"):
+            return None
+        return (max(float(budget) - invested, 0.0),
+                float(primary.penalties.investment_budget_violation), "max_annual_investment")
+
+    def _dispatch_re_caps(self, year: int,
+                          systems: list[tuple[str, list[int]]]) -> list[RECap]:
+        """The RE growth cap of each of the dispatch's *systems* in *year*
+        (``max_annual_increment``, as the master's RE-3b): its renewable
+        generation over demand may pass that of the year before by the
+        increment. The year before is the dispatch's own; where it was not
+        dispatched (the first year, a year left out of the run), the
+        plan's, which before the first year is the initial share. No cap
+        outside a development run, for a system whose increment is 1 or
+        more, or without a share to measure it from."""
+        if self.config.simulation_mode != "development" or not self._plan_re_share:
+            return []
+        caps = []
+        for sname, nodes in systems:
+            if len(systems) > 1 and sname in self.config.systems:
+                max_inc = self._system_re_policy(sname)[2]
+            else:
+                max_inc = float(getattr(self.primary_system, 'max_annual_increment', 0.10))
+            if max_inc >= 1.0:
+                continue
+            anchor, source = self._dispatch_re_share.get(year - 1, {}).get(sname), "dispatch"
+            if anchor is None:
+                plan = self._plan_re_share.get(sname)
+                if plan is None and len(self._plan_re_share) == 1 and len(systems) == 1:
+                    plan = next(iter(self._plan_re_share.values()))
+                anchor, source = (plan or {}).get(year - 1), "plan"
+            if anchor is None:
+                continue
+            caps.append(RECap(sname, list(nodes), anchor + max(max_inc, 0.0), anchor, source))
+        return caps
 
     def _dispatch_system_nodes(self, year: int, num_nodes: int) -> list[tuple[str, list[int]]]:
         """The systems of the dispatch with their nodes (0-indexed): one per
@@ -4999,6 +5218,8 @@ class Orchestrator:
         self._master_operation = {}
         self._master_operation_written = set()
         self._master_first_year = int(years_range[0])
+        self._plan_budget_investment = {}
+        self._plan_re_share = {}
         solve = (self._solve_master_problem_myopic if planning_mode == "myopic"
                  else self._solve_master_problem_foresight)
         result = solve(years_range, demand, hours, num_nodes,
@@ -5104,6 +5325,7 @@ class Orchestrator:
             cap_anchor: dict[str, float] = (
                 {rng[0]: rng[3] for rng in system_node_ranges}
                 if system_node_ranges else {"global": overall_initial_re})
+            self._record_plan_limits({}, list(years_range), anchors=cap_anchor)
 
             # Each year's RE target follows the perfect-foresight trajectory
             # (RE-1: initial -> TARGET_RE_PENETRATION over the horizon, steps
@@ -5180,6 +5402,10 @@ class Orchestrator:
                 npv_retired = list(carried["npv_retired"])
                 annuity_streams = list(carried["annuity_streams"])
                 budget_spent = dict(carried.get("budget_spent") or {})
+                self._plan_budget_investment = dict(
+                    carried.get("plan_budget_investment") or {})
+                self._plan_re_share = dict(
+                    carried.get("plan_re_share") or self._plan_re_share)
                 self.myopic_year_costs = carried["myopic_year_costs"]
                 self._master_fuel_by_year = carried["master_fuel_by_year"]
                 self._npv_retirements = list(carried["npv_retirements"])
@@ -5366,6 +5592,7 @@ class Orchestrator:
                 # The model's year 1 is this one, its year 0 the one before
                 for y, money in result.get("budget_spent", {}).items():
                     budget_spent[y_idx + y - 1] = budget_spent.get(y_idx + y - 1, 0.0) + money
+                self._record_plan_limits(result, list(years_range), first=y_idx)
                 self._store_master_fuel(master, result, [year], carried=fuel_carried)
                 for r in self._record_npv_retirements(master, year):
                     npv_retired.append((r["kind"], r["key"], r["bus"]))
@@ -5447,6 +5674,8 @@ class Orchestrator:
                         "re_cap_anchor": cap_anchor,
                         "npv_retired": npv_retired, "annuity_streams": annuity_streams,
                         "budget_spent": budget_spent,
+                        "plan_budget_investment": self._plan_budget_investment,
+                        "plan_re_share": self._plan_re_share,
                         "myopic_year_costs": self.myopic_year_costs,
                         "master_fuel_by_year": getattr(self, "_master_fuel_by_year", None) or {},
                         "npv_retirements": self._npv_retirements,
@@ -6425,6 +6654,12 @@ class Orchestrator:
 
             # Use the legacy-compatible solution structure keyed by actual year
             solution = result.get('solution', {})
+            # The capital of each year's budget and the renewable shares of
+            # demand, for the dispatch's operating budget and growth cap
+            self._record_plan_limits(
+                result, list(years_range),
+                anchors=({rng[0]: rng[3] for rng in foresight_sys_ranges}
+                         or {"global": initial_re}))
             # Fuel storage, routes and electrolyzers, for the dispatch (#89)
             self._store_master_fuel(master, result, list(years_range))
             # Units the NPV-based retirement retired: out of service from
@@ -7174,7 +7409,9 @@ class Orchestrator:
         NPV retirements, yearly costs, diagnostics), and the carry-over of
         the last dispatched year (``state.boundary_conditions``: fuel tank
         levels and fuel in transit; the unit-indexed entries are reset at
-        each year's start)."""
+        each year's start), with the capital of each year's budget and the
+        renewable shares of demand, the plan's and the dispatched years',
+        that the operating budget and the growth cap of the dispatch read."""
         investments, retirements, caps, re_targets = self._master_plan
         return {
             "master_plan": {"investments": investments, "retirements": retirements,
@@ -7183,6 +7420,9 @@ class Orchestrator:
             "npv_retirements": self._npv_retirements,
             "myopic_year_costs": self.myopic_year_costs,
             "master_diagnostics": self.master_diagnostics,
+            "plan_budget_investment": self._plan_budget_investment,
+            "plan_re_share": self._plan_re_share,
+            "dispatch_re_share": self._dispatch_re_share,
             "boundary_conditions": self.state.boundary_conditions if self.state else {},
             "primary_energy_capacities": (self.state.primary_energy_capacities
                                           if self.state else {}),
@@ -7197,6 +7437,8 @@ class Orchestrator:
         self._npv_retirements = list(state.get("npv_retirements") or [])
         self.myopic_year_costs = state.get("myopic_year_costs") or {}
         self.master_diagnostics = state.get("master_diagnostics") or {}
+        self._plan_budget_investment = dict(state.get("plan_budget_investment") or {})
+        self._plan_re_share = dict(state.get("plan_re_share") or {})
         self._master_plan = (mp["investments"], mp["retirements"],
                              mp["cumulative_caps"], mp["re_targets"])
         return self._master_plan
@@ -7204,6 +7446,7 @@ class Orchestrator:
     def _restore_dispatch_state(self, state: dict) -> None:
         """The carry-over of the last year a dispatch-phase checkpoint lists."""
         self.state.boundary_conditions = state.get("boundary_conditions") or {}
+        self._dispatch_re_share = dict(state.get("dispatch_re_share") or {})
         pe = state.get("primary_energy_capacities")
         if pe:
             self.state.primary_energy_capacities = pe
@@ -7681,6 +7924,7 @@ class Orchestrator:
         units_config: Optional[dict],
         re_penetration_target: Optional[float],
         resolution_hours: int,
+        re_cap: Optional[list[tuple]] = None,
     ) -> Optional[tuple]:
         """The year's reservoir levels from a mid-term scheduling run.
 
@@ -7694,7 +7938,9 @@ class Orchestrator:
 
         ``demand`` and ``year_rooftop`` are the year's series at the
         dispatch's time step; each sector's demand is the net demand times
-        its share, as in the windows.
+        its share, as in the windows. With ``re_cap`` (per system, its nodes
+        and the renewable energy the year's growth cap allows it, MWh) the
+        schedule keeps within the cap, as the windows will.
 
         Returns ``(levels, step_hours)``, the levels as unit × bus ×
         (steps + 1) in MWh-eq (start of each step, then the end of the
@@ -7744,6 +7990,7 @@ class Orchestrator:
             re_penetration_target=re_penetration_target,
             keep_hours=steps,
             mid_term_step_hours=step_hours,
+            re_cap=re_cap,
         )
         levels = None if result is None else result.get("reservoir_level")
         if levels is None or getattr(levels, "ndim", 0) != 3 or levels.shape[-1] < steps + 1:
@@ -7774,16 +8021,20 @@ class Orchestrator:
 
     @staticmethod
     def _warn_operating_budget_excess(year: int, budget: float, breakdown: dict,
-                                      load_shed_mwh: float) -> None:
+                                      load_shed_mwh: float,
+                                      source: str = "max_annual_operating_cost") -> None:
         """One warning when the year's dispatch spent more than its operating
-        budget (``max_annual_operating_cost``): the excess, its penalty and
-        the year's unserved energy."""
+        budget (*source*: ``max_annual_operating_cost``, or what the plan's
+        investment left of ``max_annual_investment``): the excess, its
+        penalty and the year's unserved energy."""
         excess = breakdown.get("operating_budget_excess", 0.0)
         if excess <= 1e-6 * max(budget, 1.0):
             return
+        what = ("max_annual_operating_cost" if source == "max_annual_operating_cost"
+                else "what the plan's investment left of max_annual_investment")
         logger.warning(
             f"Year {year}: the dispatch spent {excess / 1e6:,.3f} M$ above "
-            f"max_annual_operating_cost ({budget / 1e6:,.3f} M$), penalised "
+            f"{what} ({budget / 1e6:,.3f} M$), penalised "
             f"{breakdown.get('operating_budget_penalty', 0.0) / 1e6:,.3f} M$; "
             f"unserved energy {load_shed_mwh:,.1f} MWh. The budget does not cover "
             "the fuel, maintenance and fixed O&M the year needs.")
@@ -7798,6 +8049,7 @@ class Orchestrator:
         num_nodes: int,
         units_config: Optional[dict] = None,
         re_penetration_target: Optional[float] = None,
+        re_caps: Optional[list[RECap]] = None,
     ) -> YearResults:
         """
         Run operational dispatch using rolling horizon.
@@ -7806,6 +8058,8 @@ class Orchestrator:
             re_penetration_target: Year-specific RE target (0-1), from the
                 development master's trajectory. None or 0: no RE-penetration
                 constraint (operations modes).
+            re_caps: The growth cap of each system's renewable share in the
+                year (``_dispatch_re_caps``); None or empty: no cap.
 
         Returns:
             YearResults for this year
@@ -7824,8 +8078,16 @@ class Orchestrator:
         if temporal.use_rolling_horizon and overlap < 24:
             self._warn_short_overlap(overlap)
 
+        # Renewable power the year's fleet has available (MW, hours × nodes),
+        # by which the growth cap is shared among the windows
+        cap_available = (self._fleet_renewable_available(
+            units_config or {}, len(demand), num_nodes, year_idx) if re_caps else None)
+
         if resolution_hours > 1:
             demand = aggregate_to_resolution(demand, target_hours=resolution_hours)
+            if cap_available is not None:
+                cap_available = aggregate_to_resolution(
+                    cap_available, target_hours=resolution_hours)
             hours = len(demand)
             # Convert rolling horizon parameters to aggregated timesteps
             rolling_hours = max(1, rolling_hours // resolution_hours)
@@ -7907,14 +8169,30 @@ class Orchestrator:
         window_slots: list[tuple[int, bool]] = []
         failed_windows: list[int] = []
 
-        # Annual operating budget (max_annual_operating_cost, $/yr): each
-        # window gets what is left of it in proportion to its committed
-        # steps' demand, and what those steps spent is carried
-        op_budget = getattr(self.primary_system, 'max_annual_operating_cost', None)
+        # Annual operating budget ($/yr: max_annual_operating_cost, or what
+        # the plan's investment leaves of a budget that covers the operation
+        # too): each window gets what is left of it in proportion to its
+        # committed steps' demand, and what those steps spent is carried
+        year_budget = self._dispatch_operating_budget(year)
+        op_budget, op_budget_price, op_budget_source = year_budget or (None, None, "")
         op_budget_left = op_budget
+        if op_budget_source == "max_annual_investment":
+            logger.info(
+                f"Year {year}: operating budget of the dispatch {op_budget / 1e6:,.1f} M$, "
+                f"what the plan's investment "
+                f"({self._plan_budget_investment.get(year, 0.0) / 1e6:,.1f} M$) leaves of "
+                f"max_annual_investment (budget_scope: total); each $ above it costs "
+                f"{op_budget_price:g} $ (penalties.investment_budget_violation)")
         # Demand of the year from each step on (MW, summed over nodes)
         step_demand = np.asarray(demand, dtype=float).reshape(len(demand), -1).sum(axis=1)
         demand_from = np.concatenate([np.cumsum(step_demand[::-1])[::-1], [0.0]])
+
+        # RE growth cap (max_annual_increment): the renewable energy each
+        # system may use in the year, shared among the windows by the
+        # renewable energy their committed steps can use; what those steps
+        # used is carried
+        year_caps = [YearRECap.of(cap, demand, cap_available, resolution_hours)
+                     for cap in re_caps or []]
 
         boundary_conditions = self.state.boundary_conditions.copy()
         # Battery / generator / reservoir rosters can change between years
@@ -7958,7 +8236,8 @@ class Orchestrator:
                 year=year, year_idx=year_idx, demand=demand, year_rooftop=year_rooftop,
                 num_nodes=num_nodes, boundary_conditions=boundary_conditions,
                 units_config=units_config, re_penetration_target=re_penetration_target,
-                resolution_hours=resolution_hours)
+                resolution_hours=resolution_hours,
+                re_cap=[(yc.cap.nodes, yc.allowance) for yc in year_caps] or None)
             total_solve_time += time.time() - mid_term_start
             if reservoir_schedule is None:
                 logger.warning(
@@ -8060,11 +8339,15 @@ class Orchestrator:
                     reservoir_schedule[0], reservoir_schedule[1], end_hour * resolution_hours)
 
             window_budget = None
+            kept_end = min(start_hour + keep_hours, hours)
             if op_budget is not None:
-                kept_end = min(start_hour + keep_hours, hours)
                 window_budget = window_operating_budget(
                     op_budget_left, demand_from[start_hour] - demand_from[kept_end],
                     demand_from[start_hour])
+            # The look-ahead steps hold the cap as the next window will
+            window_re_cap = [(yc.cap.nodes, yc.window(start_hour, kept_end),
+                              yc.ahead(start_hour, kept_end, end_hour))
+                             for yc in year_caps] or None
 
             # Solve window
             # Pass start_hour in hourly units for adapter's availability cache slicing
@@ -8084,6 +8367,8 @@ class Orchestrator:
                 re_penetration_target=re_penetration_target,
                 keep_hours=keep_hours,
                 operating_budget=window_budget,
+                operating_budget_price=op_budget_price,
+                re_cap=window_re_cap,
             )
 
             if window_result is None:
@@ -8166,6 +8451,8 @@ class Orchestrator:
                 # already penalised and leaves the later windows' share alone
                 op_budget_left -= (operating_spend(wbd)
                                    - (wbd or {}).get("operating_budget_excess", 0.0))
+            for yc, (energy, over) in zip(year_caps, window_result.get("re_cap_values") or []):
+                yc.take(energy, over)
 
             # Collect array results (trimmed to remove overlap hours)
             if window_result.get("gen_output") is not None:
@@ -8270,7 +8557,18 @@ class Orchestrator:
 
         if op_budget is not None:
             self._warn_operating_budget_excess(year, op_budget, accumulated_cost_breakdown,
-                                               total_load_shed)
+                                               total_load_shed, op_budget_source)
+        for yc in year_caps:
+            of = f" of {yc.cap.system}" if len(year_caps) > 1 else ""
+            logger.info(
+                f"Year {year} RE growth cap{of}: renewable generation at most "
+                f"{yc.cap.share:.1%} of demand ({yc.cap.anchor:.1%} the year before, in the "
+                f"{'dispatch' if yc.cap.anchor_from == 'dispatch' else 'plan'}, "
+                f"+ {yc.cap.share - yc.cap.anchor:.1%}); the dispatch reached {yc.reached:.1%}")
+            if yc.over > 1e-6 * max(yc.allowance, 1.0):
+                logger.warning(
+                    f"Year {year}{of}: {yc.over:,.0f} MWh of renewable energy above the "
+                    "growth cap could not be curtailed (priced as unserved energy)")
 
         # Concatenate arrays along time axis (last axis = hours); a failed
         # window's steps are NaN
@@ -8466,6 +8764,10 @@ class Orchestrator:
             n1_binding_contingencies=all_n1_binding if all_n1_binding else None,
             n1_security_cost=total_n1_security_cost,
             cost_breakdown=accumulated_cost_breakdown if accumulated_cost_breakdown else None,
+            operating_budget=op_budget,
+            re_growth_cap={yc.cap.system: {"cap": yc.cap.share, "anchor": yc.cap.anchor,
+                                           "share": yc.reached, "over": yc.over}
+                           for yc in year_caps} or None,
             failed_windows=failed_windows,
             dispatched_steps=dispatched_steps,
             year_steps=hours,
@@ -8957,6 +9259,8 @@ class Orchestrator:
         keep_hours: Optional[int] = None,
         operating_budget: Optional[float] = None,
         mid_term_step_hours: Optional[int] = None,
+        operating_budget_price: Optional[float] = None,
+        re_cap: Optional[list[tuple]] = None,
     ) -> Optional[dict]:
         """
         Solve a single rolling horizon window.
@@ -8974,6 +9278,12 @@ class Orchestrator:
                 next window is taken there. Defaults to the whole window.
             operating_budget: The window's operating budget ($) for its
                 committed steps (``window_operating_budget``); None: no budget.
+            operating_budget_price: Price of a $ above it; None: the
+                dispatch's own (``max_annual_operating_cost``).
+            re_cap: Per system, its nodes (0-based), the renewable energy
+                (MWh) the committed steps may use of the year's growth cap
+                (``YearRECap.window``) and what the look-ahead steps may
+                (``YearRECap.ahead``; None: no limit on them); None: no cap.
             units_config: Current units configuration (with investments applied)
             sectoral_demand: Sectoral demand arrays for this window
             ev_config_data: EV configuration data for this window
@@ -9132,7 +9442,12 @@ class Orchestrator:
             if operating_budget is not None:
                 ps.add_operating_budget(
                     operating_budget, keep_steps=min(keep_hours, hours) if keep_hours else hours,
-                    primary_energy=pe)
+                    primary_energy=pe, penalty=operating_budget_price)
+            # The window's share of the year's RE growth cap over its
+            # committed steps, and the next windows' over its look-ahead
+            if re_cap:
+                ps.add_re_growth_cap(
+                    re_cap, keep_steps=min(keep_hours, hours) if keep_hours else hours)
 
             # Solve the (possibly coupled) model
             status = ps.solve()
@@ -9304,6 +9619,9 @@ class Orchestrator:
                 # converters.py; accumulated across windows and written to the
                 # H5 cost_breakdown / global/cost_breakdown groups.
                 "cost_breakdown": solution.get('cost_breakdown'),
+                # Per system of re_cap: the renewable energy of the committed
+                # steps and the part of it above the window's share (MWh)
+                "re_cap_values": ps.re_growth_cap_values() if re_cap else None,
                 # Primary energy results (if enabled)
                 "primary_energy": pe_results,
             }
@@ -10589,6 +10907,18 @@ class Orchestrator:
                     list(result.master_re_target_by_system), dtype=h5py.string_dtype())
                 scenario.attrs["master_re_target_by_system"] = np.array(
                     list(result.master_re_target_by_system.values()), dtype=float)
+            if result.operating_budget is not None:
+                scenario.attrs["operating_budget"] = float(result.operating_budget)
+            if result.re_growth_cap:
+                # Per system, in the order of the names: the renewable
+                # generation over demand the cap allowed, that of the year
+                # before, what the dispatch reached, and the MWh above it
+                caps = result.re_growth_cap
+                scenario.attrs["re_growth_cap_systems"] = np.array(
+                    list(caps), dtype=h5py.string_dtype())
+                for attr, key in (("re_growth_cap", "cap"), ("re_growth_cap_anchor", "anchor"),
+                                  ("re_demand_share", "share"), ("re_growth_cap_over", "over")):
+                    scenario.attrs[attr] = np.array([c[key] for c in caps.values()], dtype=float)
             # Line losses against those of the flows, and the solves they took
             for prefix, fit in (("master", result.master_line_losses),
                                 ("dispatch", result.dispatch_line_losses)):
