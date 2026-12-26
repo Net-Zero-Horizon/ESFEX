@@ -524,14 +524,23 @@ The smaller of `time_limit` and `cap`; `cap` when `time_limit` sets no limit
 capped_time_limit(time_limit::Real, cap::Real) =
     Float64(has_time_limit(time_limit) ? min(time_limit, cap) : cap)
 
+# The `version` line of this package's Project.toml. Read from the file: the
+# Python side loads this module with `include`, where `pkgversion` has no
+# package to ask.
+const ESFEX_VERSION = let project = joinpath(dirname(@__DIR__), "Project.toml")
+    include_dependency(project)
+    found = match(r"^version\s*=\s*\"([^\"]+)\""m, read(project, String))
+    found === nothing && error("No version in $project")
+    String(found.captures[1])
+end
+
 """
     version()
 
-Return the ESFEX.jl version string.
+The version of ESFEX.jl as a string: the `version` of its `Project.toml`,
+which is the version of the Python package it ships with.
 """
-function version()
-    return "0.1.0"
-end
+version() = ESFEX_VERSION
 
 export version
 

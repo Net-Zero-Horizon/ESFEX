@@ -634,6 +634,11 @@ Per-release notes are also published on the
 
 ### Fixed
 
+- **`ESFEX.version()` gives the version of the package.** The Julia module
+  answered 0.1.0 in every release. It now reads the `version` of its
+  `Project.toml`, which a test keeps equal to the Python package's and to
+  the one of the citation data.
+
 - **Benders models the critical days of the monolithic master.** With
   critical days (`critical_days`, 3 by default) a run with
   `solver_method: benders` modelled the representative days only, each for an
