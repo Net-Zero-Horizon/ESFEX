@@ -311,14 +311,20 @@ function build_variables!(model, input::PowerSystemInput)
     # RE target shortfall (MWh over the window): the slack of each RE target
     # row (`add_renewable_constraint!`), one variable per system with a
     # target, and none without one. A single system keeps the plain name.
+    # The year's mid-term run has a row, and a slack, per rolling window
+    # (`re_target_periods`): the first keeps the name
     re_target_shortfall = nothing
     re_groups = re_target_groups(input)
+    re_periods = re_target_periods(input)
     for (k, grp) in enumerate(re_groups)
         grp.target > 0 || continue
-        re_target_shortfall === nothing && (re_target_shortfall = Dict{Int, VariableRef}())
-        re_target_shortfall[k] = @variable(model, lower_bound = 0,
-            base_name = length(re_groups) == 1 ? "re_target_shortfall" :
-                        "re_target_shortfall[$(grp.name)]")
+        re_target_shortfall === nothing &&
+            (re_target_shortfall = Dict{Int, Vector{VariableRef}}())
+        name = length(re_groups) == 1 ? "re_target_shortfall" :
+               "re_target_shortfall[$(grp.name)]"
+        re_target_shortfall[k] = [
+            @variable(model, lower_bound = 0, base_name = p == 1 ? name : "$(name)_p$(p)")
+            for p in eachindex(re_periods)]
     end
 
 
@@ -825,10 +831,12 @@ function build_objective!(model, vars::PowerSystemVariables, input::PowerSystemI
         # run says once when the default applies, not every window.
         # Each system pays its own.
         groups = re_target_groups(input)
-        for (k, short) in vars.re_target_shortfall
+        for (k, shorts) in vars.re_target_shortfall
             price = re_shortfall_penalty(area_penalty(input, :fre_penetration_loss,
                                                       input.fre_penetration_penalty, groups[k].nodes))
-            add_to_expression!(fre_penetration_cost, price / temporal_resolution_hours, short)
+            for short in shorts
+                add_to_expression!(fre_penetration_cost, price / temporal_resolution_hours, short)
+            end
         end
     end
 
@@ -2983,7 +2991,14 @@ merged multi-system run with its own target, as in the master):
 
   system_RE + shortfall >= target * system_generation
 
-over the generators at the system's nodes. The RE share is renewable
+over the generators at the system's nodes. With `input.re_target_ranges`
+there is a row, with its own shortfall, over each of those stretches of
+steps instead (`re_target_periods`; they may overlap): the year's mid-term
+run, whose model is the whole year, holds the target over the steps of each
+rolling window, look-ahead included, as the windows will. So what the
+windows take from its schedule (the reservoir levels, the energy of the RE
+growth cap) leaves no window less renewable energy than its own target row
+asks for. The RE share is renewable
 generation over total generation (`is_renewable_unit`, as every RE share of
 the model): at a 100 % target no fossil unit runs. Battery discharge is
 neither: batteries may charge from fossil sources, so crediting discharge
@@ -3009,32 +3024,50 @@ function add_renewable_constraint!(model, vars::PowerSystemVariables, input)
     b2n = input.network.bus_to_node
     tres = input.temporal.resolution_hours > 0 ? input.temporal.resolution_hours : 1
 
+    periods = re_target_periods(input)
     for (k, grp) in enumerate(groups)
         haskey(vars.re_target_shortfall, k) || continue
         in_group = Set(grp.nodes)
+        name = per_system ? "re_penetration_target[$(grp.name)]" : "re_penetration_target"
 
-        # The system's RE and total generation over the window
-        total_re = AffExpr(0.0)
-        total_gen = AffExpr(0.0)
-        for g in 1:n_gen
-            renewable = is_renewable_unit(input.generators[g])
-            for b in vars.buses_of_gen[g]
-                per_system && !(b2n[b] in in_group) && continue
-                for t in 1:hours
-                    add_to_expression!(total_gen, tres, vars.gen_output[g, b, t])
-                    renewable && add_to_expression!(total_re, tres, vars.gen_output[g, b, t])
+        for (p, steps) in enumerate(periods)
+            # The system's RE and total generation over the period
+            total_re = AffExpr(0.0)
+            total_gen = AffExpr(0.0)
+            for g in 1:n_gen
+                renewable = is_renewable_unit(input.generators[g])
+                for b in vars.buses_of_gen[g]
+                    per_system && !(b2n[b] in in_group) && continue
+                    for t in steps
+                        add_to_expression!(total_gen, tres, vars.gen_output[g, b, t])
+                        renewable && add_to_expression!(total_re, tres, vars.gen_output[g, b, t])
+                    end
                 end
             end
+
+            # NOTE: Battery discharge does NOT count toward RE — batteries may charge
+            # from fossil sources, so counting discharge as RE would game the constraint.
+
+            @constraint(model,
+                total_re + vars.re_target_shortfall[k][p] >= grp.target * total_gen,
+                base_name = p == 1 ? name : "$(name)_p$(p)")
         end
-
-        # NOTE: Battery discharge does NOT count toward RE — batteries may charge
-        # from fossil sources, so counting discharge as RE would game the constraint.
-
-        @constraint(model,
-            total_re + vars.re_target_shortfall[k] >= grp.target * total_gen,
-            base_name = per_system ? "re_penetration_target[$(grp.name)]" :
-                        "re_penetration_target")
     end
+end
+
+"""
+    re_target_periods(input) -> Vector{UnitRange{Int}}
+
+The steps of each stretch the RE target is held over: the whole model, or
+those of `input.re_target_ranges` (first and last step, kept within the
+model's steps; empty ones are left out).
+"""
+function re_target_periods(input)
+    hours = input.temporal.hours
+    ranges = hasproperty(input, :re_target_ranges) ? input.re_target_ranges : ()
+    periods = [max(Int(a), 1):min(Int(b), hours) for (a, b) in ranges]
+    filter!(!isempty, periods)
+    return isempty(periods) ? [1:hours] : periods
 end
 
 """
@@ -3853,8 +3886,8 @@ end
 """
     window_re_cap_penalty(input, nodes) -> Float64
 
-Price of a MWh of renewable energy a system (`nodes`) uses above the
-window's share of its growth cap (`add_window_re_cap!`): the value of lost
+Price of a MWh of renewable energy a system (`nodes`) uses above what a
+window may use of its growth cap (`add_window_re_cap!`): the value of lost
 load there and at least the RE shortfall price, the master's
 `re_cap_penalty`.
 """
@@ -3868,28 +3901,35 @@ window_re_cap_penalty(input::PowerSystemInput, nodes) =
 
 The dispatch's RE-2: the growth cap of the renewable share
 (`max_annual_increment`) in a dispatch window. For each system of `caps`,
-`(nodes, allowance)` with its nodes and the renewable energy the window may
-use there (MWh), the renewable generation (`is_renewable_unit`) of the
-window's first `keep` steps (all of them by default: the committed ones)
-stays within it:
+`(nodes, allowance)` with its nodes and the renewable energy the window's
+first `keep` steps may use there (MWh; all the steps by default: the
+committed ones), the renewable generation (`is_renewable_unit`) of those
+steps stays within it:
 
     Σ renewable output × step hours ≤ allowance + over        (re_growth_cap)
 
-With a third value, `(nodes, allowance, ahead)`, the steps after `keep` (the
-look-ahead the next window solves again) stay within `ahead` MWh by a row of
-their own (`re_growth_cap_ahead`), so the window does not count on renewable
-energy the next one will not have (`Inf`: no such row).
+With a third value, `(nodes, allowance, window)`, all the window's steps,
+the look-ahead after `keep` included, stay within `window` MWh by a second
+row (`re_growth_cap_ahead`, with a slack of its own), so the window does
+not count on renewable energy the next one will not have, and may use in
+its look-ahead what its committed steps leave (`Inf`: no such row).
 
 The master holds each system's renewable generation of a year within the
-share of demand of the year before plus the increment (`add_re_growth_cap!`);
-the runner hands each window its share of that energy and carries what the
-committed steps used. What the row leaves out is curtailed, at
+share of demand of the year before plus the increment (`add_re_growth_cap!`).
+In the dispatch the year's allowance is a stock the windows draw from, as
+the water of a reservoir: the year's mid-term run, which holds the cap over
+the whole year, gives the energy it keeps for the steps after each one, and
+the runner hands the window what is left of the year's less what the run
+keeps for after its committed steps (`allowance`) and for after its last
+step (`window`). So the window ends with at least the allowance the
+schedule keeps for the rest of the year, as a reservoir ends at or above
+its scheduled level. What the rows leave out is curtailed, at
 `curtailment_cost` as any curtailment. `over` (MWh, `re_growth_cap_over…`)
 is priced at `window_re_cap_penalty`, as the master's: a last resort where
 renewable output cannot be curtailed. Call it once the objective is
 complete. The rows' energy and slack are kept in `model.ext[:re_growth_cap]`
-(`window_re_cap_values`), and the slack's cost goes to the cost breakdown
-(`re_growth_cap_cost`).
+(`window_re_cap_values`, `window_re_cap_profile`), and the slack's cost
+goes to the cost breakdown (`re_growth_cap_cost`).
 """
 function add_window_re_cap!(model, vars::PowerSystemVariables, input::PowerSystemInput,
                             caps; keep::Union{Nothing, Integer} = nothing)
@@ -3897,38 +3937,44 @@ function add_window_re_cap!(model, vars::PowerSystemVariables, input::PowerSyste
     steps = keep === nothing ? hours : clamp(Int(keep), 1, hours)
     tres = input.temporal.resolution_hours > 0 ? input.temporal.resolution_hours : 1
     b2n = input.network.bus_to_node
-    rows = NamedTuple{(:energy, :over), Tuple{AffExpr, VariableRef}}[]
+    rows = NamedTuple{(:energy, :over, :steps), Tuple{AffExpr, VariableRef, Vector{AffExpr}}}[]
     cost = AffExpr(0.0)
     for (k, cap) in enumerate(caps)
         inside = Set{Int}(Int(n) for n in cap[1])
         price = window_re_cap_penalty(input, inside)
-        function energy_of(range)
-            energy = AffExpr(0.0)
-            for (g, gen) in enumerate(input.generators)
-                is_renewable_unit(gen) || continue
-                for b in vars.buses_of_gen[g]
-                    b2n[b] in inside || continue
-                    for t in range
-                        add_to_expression!(energy, tres, vars.gen_output[g, b, t])
-                    end
+        # Renewable energy of the system at each step (MWh)
+        per_step = [AffExpr(0.0) for _ in 1:hours]
+        for (g, gen) in enumerate(input.generators)
+            is_renewable_unit(gen) || continue
+            for b in vars.buses_of_gen[g]
+                b2n[b] in inside || continue
+                for t in 1:hours
+                    add_to_expression!(per_step[t], tres, vars.gen_output[g, b, t])
                 end
             end
-            return energy
+        end
+        energy = AffExpr(0.0)
+        for t in 1:steps
+            add_to_expression!(energy, per_step[t])
         end
         # A slack is named as a variable of the first step of its row, so a
         # committed valuation (CommittedSteps) counts that of the committed
         # steps in full and leaves out that of the look-ahead
-        energy = energy_of(1:steps)
         over = @variable(model, lower_bound = 0.0, base_name = "re_growth_cap_over_s$(k)_t1")
         @constraint(model, energy - over <= max(Float64(cap[2]), 0.0),
             base_name = "re_growth_cap_s$(k)")
         add_to_expression!(cost, price, over)
-        push!(rows, (energy = energy, over = over))
-        ahead = length(cap) >= 3 ? Float64(cap[3]) : Inf
-        if steps < hours && isfinite(ahead)
+        push!(rows, (energy = energy, over = over, steps = per_step))
+        window = length(cap) >= 3 ? Float64(cap[3]) : Inf
+        if steps < hours && isfinite(window)
             over_ahead = @variable(model, lower_bound = 0.0,
                 base_name = "re_growth_cap_over_s$(k)_t$(steps + 1)")
-            @constraint(model, energy_of(steps + 1:hours) - over_ahead <= max(ahead, 0.0),
+            total = AffExpr(0.0)
+            for t in 1:hours
+                add_to_expression!(total, per_step[t])
+            end
+            # What the committed steps are over is not counted twice
+            @constraint(model, total - over - over_ahead <= max(window, 0.0),
                 base_name = "re_growth_cap_ahead_s$(k)")
             add_to_expression!(cost, price, over_ahead)
         end
@@ -3943,11 +3989,21 @@ end
     window_re_cap_values(model) -> Vector{Tuple{Float64, Float64}}
 
 Per system of `add_window_re_cap!`, in its order: the renewable energy of
-the steps the row holds and the part of it above the window's allowance
-(MWh), in the solved model. Empty without the rows.
+the steps the first row holds (the committed ones) and the part of it above
+their allowance (MWh), in the solved model. Empty without the rows.
 """
 window_re_cap_values(model) =
     [(value(row.energy), value(row.over)) for row in get(model.ext, :re_growth_cap, ())]
+
+"""
+    window_re_cap_profile(model) -> Vector{Vector{Float64}}
+
+Per system of `add_window_re_cap!`, in its order: the renewable energy of
+each step (MWh), in the solved model. The year's mid-term run gives the
+windows their part of the cap with it. Empty without the rows.
+"""
+window_re_cap_profile(model) =
+    [Float64[value(e) for e in row.steps] for row in get(model.ext, :re_growth_cap, ())]
 
 """
     add_electrolyzer_dispatch_constraints!(model, vars::PowerSystemVariables, input::PowerSystemInput)

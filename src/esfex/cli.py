@@ -235,7 +235,8 @@ def run(
         min=1,
         help="Override temporal.mid_term_resolution_hours: time step (hours) of the "
              "year's mid-term run that sets the reservoir levels of the rolling "
-             "windows (24 = daily, 1 = hourly). If omitted, the value from the "
+             "windows and their part of a growth cap of the renewable share "
+             "(24 = daily, 1 = hourly). If omitted, the value from the "
              "config file is used.",
     ),
     verbose: bool = typer.Option(

@@ -1465,6 +1465,10 @@ class PowerSystemAdapter:
         # is a planning target: without a year's value the dispatch applies none.
         # A list holds one target per system of a merged multi-system run.
         self.re_penetration_target_override = kwargs.get('re_penetration_target', None)
+        # First and last step (0-based, inclusive) of each stretch the RE
+        # target is held over; none: the whole model
+        self.re_target_ranges = [(int(a), int(b))
+                                 for a, b in (kwargs.get('re_target_ranges') or [])]
         self.boundary_conditions = kwargs.get('boundary_conditions', {}) or {}
         self.kwargs = kwargs
 
@@ -2292,6 +2296,12 @@ class PowerSystemAdapter:
         system_re_targets = ([float(x) for x in _re_target]
                              if isinstance(_re_target, (list, tuple, np.ndarray)) else [])
 
+        # The stretches of steps the RE target is held over (1-based in Julia)
+        jl_re_target_ranges = jl.seval("Tuple{Int, Int}[]")
+        for first, last in self.re_target_ranges:
+            jl.seval("(v, a, b) -> push!(v, (Int(a), Int(b)))")(
+                jl_re_target_ranges, first + 1, last + 1)
+
         # Create input struct using keyword constructor
         jl_input = ESFEX.PowerSystemInput(
             name=sys.name,
@@ -2311,6 +2321,7 @@ class PowerSystemAdapter:
             re_penetration_target=(0.0 if system_re_targets
                                    else float(self.re_penetration_target_override or 0.0)),
             re_penetration_targets=py_to_julia_vector(system_re_targets),
+            re_target_ranges=jl_re_target_ranges,
             co2_budget=float(sys.co2_budget.annual_budget) if sys.co2_budget.enabled else float("inf"),
             inertia_limit=float(sys.inertia_limit_threshold),
             mode=self.mode,
@@ -2691,23 +2702,23 @@ class PowerSystemAdapter:
             float(esfex.OPERATING_BUDGET_PENALTY if penalty is None else penalty))
 
     def add_re_growth_cap(self, caps: Sequence[Tuple], keep_steps: Optional[int] = None) -> None:
-        """Hold the renewable generation of the window's committed steps
-        within the window's share of the year's RE growth cap (the
-        dispatch's RE-2, ``ESFEX.add_window_re_cap!``): *caps* has, per
-        system, ``(nodes, energy)`` or ``(nodes, energy, ahead)``, its nodes
-        (0-based), the renewable energy the committed steps may use and,
-        with it, what the look-ahead steps after them may (MWh; None: no
-        limit on them). Call after ``build_model`` and the primary-energy
+        """Hold the renewable generation of the window within what it may
+        use of the year's RE growth cap (the dispatch's RE-2,
+        ``ESFEX.add_window_re_cap!``): *caps* has, per system, ``(nodes,
+        energy)`` or ``(nodes, energy, window)``, its nodes (0-based), the
+        renewable energy the committed steps may use and, with it, what all
+        the window's steps, look-ahead included, may (MWh; None: no limit on
+        them). Call after ``build_model`` and the primary-energy
         integration, before ``solve``."""
         if self._jl_model is None:
             raise RuntimeError("Model not built. Call build_model() first.")
         jl = get_julia()
         jl_caps = jl.seval("Tuple{Vector{Int}, Float64, Float64}[]")
         push = jl.seval(
-            "(v, nodes, e, a) -> push!(v, (collect(Int, nodes), Float64(e), Float64(a)))")
-        for nodes, energy, *ahead in caps:
+            "(v, nodes, e, w) -> push!(v, (collect(Int, nodes), Float64(e), Float64(w)))")
+        for nodes, energy, *window in caps:
             push(jl_caps, [int(n) + 1 for n in nodes], float(energy),
-                 float("inf") if not ahead or ahead[0] is None else float(ahead[0]))
+                 float("inf") if not window or window[0] is None else float(window[0]))
         n_steps = int(self._jl_input.temporal.hours)
         keep = n_steps if keep_steps is None else max(1, min(int(keep_steps), n_steps))
         jl.seval("(m, v, i, c, k) -> ESFEX.add_window_re_cap!(m, v, i, c; keep = k)")(
@@ -2716,9 +2727,16 @@ class PowerSystemAdapter:
     def re_growth_cap_values(self) -> List[Tuple[float, float]]:
         """Per system of :meth:`add_re_growth_cap`, in its order: the
         renewable energy of the committed steps and the part of it above
-        the window's allowance (MWh). Empty without the cap."""
+        what they may use (MWh). Empty without the cap."""
         return [(float(e), float(o))
                 for e, o in get_esfex_module().window_re_cap_values(self._jl_model)]
+
+    def re_growth_cap_profile(self) -> List[np.ndarray]:
+        """Per system of :meth:`add_re_growth_cap`, in its order: the
+        renewable energy of each step of the solved model (MWh). Empty
+        without the cap."""
+        return [np.asarray([float(v) for v in steps], dtype=float)
+                for steps in get_esfex_module().window_re_cap_profile(self._jl_model)]
 
     def get_solution_values(self, keep_steps: Optional[int] = None,
                             primary_energy: Optional["PrimaryEnergyAdapter"] = None,

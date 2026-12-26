@@ -251,26 +251,42 @@ Per-release notes are also published on the
   of each year uses at most the renewable share of demand that the dispatch
   of the year before reached plus the increment, and curtails the rest
   (RE-2 of the dispatch; the first year is measured from the initial share,
-  and the year's RE target is never above the cap). The windows share the
-  year's energy by the renewable energy each can use, and a window's
-  look-ahead steps hold the share the next windows will have. A case with
-  30 MW of
+  and the year's RE target is never above the cap). The year's energy is a
+  stock the windows draw from, as the water of a reservoir: the year's
+  mid-term run, which gave the windows their reservoir levels and now runs
+  for a year with a growth cap too, holds the cap over the whole year, and
+  each window may use what is left of the year's energy less what that run
+  uses in the steps after it. The run holds the year's RE target over the
+  steps of each window, as the windows do. A case with 30 MW of
   solar for 60 MW of load, 80 % of it out during the first year, and 3 MW
   built, went from 15 % to 55 % in its second year with a cap of 10 points;
   it now reaches 15 %, 25 % and 35 %, in perfect foresight and in myopic
-  mode. The log gives each year's operating budget, cap and share reached,
+  mode. A year whose renewables cannot reach its cap is dispatched as
+  without it, storage included: eight days of sun and storage that reach
+  62.5 % of the demand have the same days under a cap of 70 %, and under
+  one of 50 % they use that energy in full and shed no load.
+  The log gives each year's operating budget, cap and share reached,
   and the results file keeps them (`operating_budget`, `re_growth_cap`,
   `re_growth_cap_anchor`, `re_demand_share`, and `re_growth_cap_cost` in the
   cost breakdown).
   A two-year run of a 136-bus case (2 h steps, windows of 48 h with 24 h of
-  look-ahead, Gurobi) took 24.4 minutes instead of 23.0. Its first year,
+  look-ahead, Gurobi) took 23.4 minutes instead of 23.0. Its first year,
   with 1,797.8 M$ left of the budget and 100 $ per $ above it, had spent
   18.9 M$ more; it now spends 1,746.9 M$ and leaves 6.47 TWh unserved
   instead of 6.12 TWh (the master's representative days: 6.43 TWh). The
   windows cannot take from the ones after them, so the year sheds load in
-  some and leaves money in others. Its second year stays under the cap
-  (14.69 % of demand, cap 14.75 %) with 0.13 % of its renewable energy
-  curtailed in windows held at their share.
+  some and leaves money in others. The renewables of its second year do
+  not reach the cap (14.72 % of demand, cap 14.75 %), and none of their
+  energy is curtailed.
+
+- **The year's mid-term run holds the RE target as the windows do.** The
+  run that schedules the reservoirs of a year had one RE target row over
+  the whole year, while each rolling window holds the target over its own
+  steps. It now has a row over the steps of each window, look-ahead
+  included, each with its own shortfall, so the reservoir levels the
+  windows follow are those of a year operated under the windows' rows. In
+  the two-year run of the 136-bus case above, which has reservoirs, the
+  first year's cost differs by less than one part in a million.
 
 - **Benders decomposes the master by day, and solves the days in several
   processes.** `solver_method: benders` had one subproblem per year, with

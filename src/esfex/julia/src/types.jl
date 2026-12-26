@@ -1593,6 +1593,12 @@ struct PowerSystemInput
     # nodes.
     re_penetration_targets::Vector{Float64}
 
+    # First and last step of each stretch the RE target is held over
+    # (`add_renewable_constraint!`). Empty = the whole model, as a dispatch
+    # window. The year's mid-term run holds it over the steps of each
+    # rolling window, look-ahead included, as the windows will
+    re_target_ranges::Vector{Tuple{Int, Int}}
+
     # What each system of a merged run sets for itself, per node
     node_data::NodeData
 end
@@ -1704,6 +1710,7 @@ function PowerSystemInput(;
     outage_masks::Dict{String, Any} = Dict{String, Any}(),
     co2_budget_groups::Vector{CO2BudgetGroup} = CO2BudgetGroup[],
     re_penetration_targets::Vector{Float64} = Float64[],
+    re_target_ranges::Vector{Tuple{Int, Int}} = Tuple{Int, Int}[],
     node_data::NodeData = NodeData()
 )
     return PowerSystemInput(
@@ -1779,6 +1786,7 @@ function PowerSystemInput(;
         outage_masks,
         co2_budget_groups,
         re_penetration_targets,
+        re_target_ranges,
         node_data
     )
 end
@@ -1849,10 +1857,12 @@ mutable struct PowerSystemVariables
     # (`curtailment_variables`)
     curtailment::Any
 
-    # RE target shortfall (MWh over the window): the slack of each of the
-    # dispatch's RE target rows (`add_renewable_constraint!`), group index =>
-    # variable (see `re_target_groups`); nothing without a target
-    re_target_shortfall::Union{Dict{Int, VariableRef}, Nothing}
+    # RE target shortfall (MWh): the slack of each of the dispatch's RE
+    # target rows (`add_renewable_constraint!`), group index => one variable
+    # per stretch of steps the target is held over (see `re_target_groups`,
+    # `re_target_periods`: one, the whole window, unless the input names
+    # others); nothing without a target
+    re_target_shortfall::Union{Dict{Int, Vector{VariableRef}}, Nothing}
 
     # CO2 emissions (node × hour): expressions of the output
     # (`add_co2_emissions_definition!`), not variables
@@ -2068,7 +2078,7 @@ struct CostBreakdown
     # fuel, maintenance and fixed O&M) and its penalty (a cost).
     operating_budget_excess::Float64
     operating_budget_penalty::Float64
-    # Renewable energy above the window's share of the RE growth cap
+    # Renewable energy above what the window may use of the RE growth cap
     # (add_window_re_cap!), at its price.
     re_growth_cap_cost::Float64
     total::Float64

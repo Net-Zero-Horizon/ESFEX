@@ -733,6 +733,7 @@ import Clarabel
             optimize!(free)
             @test [value(fvars.gen_output[1, 1, t]) for t in 1:H] ≈ [50.0, 60.0, 40.0, 30.0] atol = 1e-6
             @test isempty(ESFEX.window_re_cap_values(free))
+            @test isempty(ESFEX.window_re_cap_profile(free))
 
             # The two committed steps may use 140 MWh of the 220 MWh their
             # load takes: the gas makes up the other 80 MWh, and the overlap
@@ -749,6 +750,9 @@ import Clarabel
             energy, over = only(ESFEX.window_re_cap_values(model))
             @test energy ≈ 140.0 atol = 1e-6
             @test over ≈ 0.0 atol = 1e-9
+            # The renewable energy of each step: what the year's mid-term
+            # run gives the windows their part of the cap with
+            @test only(ESFEX.window_re_cap_profile(model)) ≈ 2.0 .* res.gen_output[1, 1, :] atol = 1e-6
             @test res.cost_breakdown.re_growth_cap_cost ≈ 0.0 atol = 1e-9
             @test res.cost_breakdown.fuel_cost ≈ 80.0 * 30.0 rtol = 1e-9
             @test constraint_by_name(model, "re_growth_cap_s1") !== nothing
@@ -775,56 +779,57 @@ import Clarabel
                                  :operating_budget_excess))
             @test parts ≈ cb.total rtol = 1e-9
 
-            # The look-ahead steps hold the cap the next window will have:
-            # 60 MWh of the 140 MWh their load takes
+            # The window with its look-ahead may use 200 MWh, and its two
+            # committed steps 140 MWh of them: the 360 MWh of load take all
+            # the 200, and the committed steps no more than theirs
             look, lvars = create_power_system(input)
-            ESFEX.add_window_re_cap!(look, lvars, input, [([1], 140.0, 60.0)]; keep = 2)
+            ESFEX.add_window_re_cap!(look, lvars, input, [([1], 140.0, 200.0)]; keep = 2)
             optimize!(look)
-            @test 2.0 * sum(value(lvars.gen_output[1, 1, t]) for t in 1:2) ≈ 140.0 atol = 1e-6
-            @test 2.0 * sum(value(lvars.gen_output[1, 1, t]) for t in 3:4) ≈ 60.0 atol = 1e-6
+            @test 2.0 * sum(value(lvars.gen_output[1, 1, t]) for t in 1:H) ≈ 200.0 atol = 1e-6
+            @test 2.0 * sum(value(lvars.gen_output[1, 1, t]) for t in 1:2) <= 140.0 + 1e-6
             @test constraint_by_name(look, "re_growth_cap_ahead_s1") !== nothing
-            @test only(ESFEX.window_re_cap_values(look))[1] ≈ 140.0 atol = 1e-6
+            @test only(ESFEX.window_re_cap_values(look))[1] ≈
+                  2.0 * sum(value(lvars.gen_output[1, 1, t]) for t in 1:2) atol = 1e-6
+            @test sum(only(ESFEX.window_re_cap_profile(look))) ≈ 200.0 atol = 1e-6
             # No such row without look-ahead steps or without a limit for them
-            for (cap, keep) in ((([1], 140.0, 60.0), H), (([1], 140.0, Inf), 2))
+            for (cap, keep) in ((([1], 140.0, 200.0), H), (([1], 140.0, Inf), 2))
                 none, nvars = create_power_system(input)
                 ESFEX.add_window_re_cap!(none, nvars, input, [cap]; keep = keep)
                 @test constraint_by_name(none, "re_growth_cap_ahead_s1") === nothing
             end
 
-            # Why they hold it: 90 MW of gas for a load of 100 MW in the
-            # look-ahead, and a battery. The committed steps may use the
-            # 100 MWh of PV their load takes, so what they store is gas.
-            # With the look-ahead uncapped its PV serves the load and the
-            # battery stays empty, though the next window will not have that
-            # PV; with the look-ahead at its share (none here) the committed
-            # steps store the 20 MWh the gas will be short of
-            bat = BatteryConfig("Li1", [40.0], [20.0], [20.0],
-                [1.0], [1.0], [0.0], [1.0], [0.0], [0.0], [0.0], [0.0],
-                [30.0], [0.0], [0.0], 0.0, 100.0, [0.0],
-                [0.0], false, "AC", [0.0], [0.0], [0.0])
+            # What the committed steps are over is paid once: with the first
+            # step's 100 MWh that cannot be curtailed and 40 MWh for the
+            # window, the other steps use none and nothing more is paid
+            once, ovars = create_power_system(input)
+            ESFEX.add_window_re_cap!(once, ovars, input, [([1], 40.0, 40.0)]; keep = 1)
+            fix(ovars.gen_output[1, 1, 1], 50.0; force = true)
+            optimize!(once)
+            @test only(ESFEX.window_re_cap_values(once))[2] ≈ 60.0 atol = 1e-6
+            @test only(ESFEX.window_re_cap_profile(once)) ≈ [100.0, 0.0, 0.0, 0.0] atol = 1e-6
+            @test value(once.ext[:cost_expressions][:re_growth_cap_cost]) ≈ 60.0 * price rtol = 1e-9
+
+            # The look-ahead may use what the committed steps leave: 90 MW of
+            # gas for a load of 100 MW in the look-ahead, and 20 MWh for the
+            # window. The committed steps, which the gas can serve, use none
+            # of it, and the look-ahead sheds no load
             gas90 = mkgen("GasCC", "Non-renewable", "Gas", [90.0], [30.0], ones(H, 1);
                           nb = 1, H = H)
             binput = PowerSystemInput(
                 name = "cap", year = 2025, network = net, generators = [units[1], gas90],
-                batteries = [bat], demand = reshape([50.0, 50.0, 100.0, 100.0], H, 1),
+                batteries = BatteryConfig[], demand = reshape([50.0, 50.0, 100.0, 100.0], H, 1),
                 temporal = TemporalConfig(H, 1, H, 0, H, H, 1, 1, 1),
-                reserve_static_default_ratio = 0.0, cyclic_end_soc = false,
+                reserve_static_default_ratio = 0.0,
                 mode = "economic_dispatch", solver_name = "highs", verbose = false)
-            stored = Float64[]
-            for ahead in (Inf, 0.0)
-                bm, bvars = create_power_system(binput)
-                bcs = ESFEX.committed_steps(bvars, H, 2)
-                ESFEX.add_window_re_cap!(bm, bvars, binput, [([1], 100.0, ahead)]; keep = 2)
-                optimize!(bm)
-                bres = extract_solution(bm, bvars, binput; committed = bcs)
-                push!(stored, bres.bat_soc[1, 1, 3])
-                @test bres.cost_breakdown.re_growth_cap_cost ≈ 0.0 atol = 1e-9
-                @test bres.load_shed_total ≈ 0.0 atol = 1e-6
-                ahead == 0.0 && @test sum(value(bvars.load_shed[1, t]) for t in 3:4) ≈ 0.0 atol = 1e-6
-                ahead == Inf && @test sum(value(bvars.gen_output[1, 1, t]) for t in 3:4) ≈ 200.0 atol = 1e-6
-            end
-            @test stored[1] ≈ 0.0 atol = 1e-6
-            @test stored[2] ≈ 20.0 atol = 1e-6
+            bm, bvars = create_power_system(binput)
+            ESFEX.add_window_re_cap!(bm, bvars, binput, [([1], 20.0, 20.0)]; keep = 2)
+            optimize!(bm)
+            @test only(ESFEX.window_re_cap_profile(bm)) ≈ [0.0, 0.0, 10.0, 10.0] atol = 1e-6
+            energy, over = only(ESFEX.window_re_cap_values(bm))
+            @test energy ≈ 0.0 atol = 1e-6
+            @test over ≈ 0.0 atol = 1e-9
+            @test sum(value(bvars.load_shed[1, t]) for t in 1:H) ≈ 0.0 atol = 1e-6
+            @test value(bm.ext[:cost_expressions][:re_growth_cap_cost]) ≈ 0.0 atol = 1e-9
 
             # Two systems, a node each, joined by a line: each one's cap
             # holds its own renewables
@@ -1269,10 +1274,10 @@ import Clarabel
             # A target: one slack, the window's shortfall in MWh
             inp = mk(0.8)
             m, v = create_power_system(inp)
-            @test length(slacks(m)) == 1 && length(v.re_target_shortfall) == 1
+            @test length(slacks(m)) == 1 && length(only(values(v.re_target_shortfall))) == 1
             @test isempty(unconstrained_variables(m))
             optimize!(m)
-            @test value(v.re_target_shortfall[1]) ≈ 40.0 * H rtol = 1e-6
+            @test value(only(v.re_target_shortfall[1])) ≈ 40.0 * H rtol = 1e-6
             full = extract_solution(m, v, inp)
             @test full.re_penetration ≈ 0.4 atol = 1e-6
             @test full.cost_breakdown.fre_penetration_cost ≈ 100.0 * 40.0 * H rtol = 1e-6
@@ -1287,9 +1292,46 @@ import Clarabel
             inp2 = mk(0.8; res = 2)
             m2, v2 = create_power_system(inp2)
             optimize!(m2)
-            @test value(v2.re_target_shortfall[1]) ≈ 40.0 * 2H rtol = 1e-6
+            @test value(only(v2.re_target_shortfall[1])) ≈ 40.0 * 2H rtol = 1e-6
             @test extract_solution(m2, v2, inp2).cost_breakdown.fre_penetration_cost ≈
                   100.0 * 40.0 * 2H rtol = 1e-6
+
+            # The year's mid-term run holds the target over the steps of each
+            # rolling window (re_target_ranges), a row and a slack each. PV
+            # of 100 MW in the first 12 h and none after: half the day's
+            # generation is renewable, so a 50 % target is met over the day,
+            # and windows without enough hours of PV are short of it, as
+            # they will be when the dispatch solves them. Windows that
+            # overlap (12 h with 4 h of look-ahead) each have their row
+            sun = mkgen("PV", "Renewable", "Sun", [100.0], [0.0],
+                        reshape([t <= 12 ? 1.0 : 0.0 for t in 1:H], H, 1); nb = 1, H = H)
+            day(ranges) = PowerSystemInput(name = "re", year = 2025, network = net,
+                generators = [sun, gas], batteries = BatteryConfig[],
+                demand = fill(100.0, H, 1),
+                temporal = TemporalConfig(H, 1, H, 0, H, H, 1, 1, 1),
+                re_penetration_target = 0.5, re_target_ranges = ranges,
+                loss_of_load_penalty = 1000.0, fre_penetration_penalty = 100.0,
+                reserve_static_default_ratio = 0.0,
+                mode = "economic_dispatch", solver_name = "highs", verbose = false)
+            for (ranges, short) in ((Tuple{Int, Int}[], [0.0]), ([(1, H)], [0.0]),
+                                    ([(1, 12), (13, H)], [0.0, 600.0]),
+                                    ([(1, 8), (9, 16), (17, H)], [0.0, 0.0, 400.0]),
+                                    ([(1, 16), (9, H), (17, H)], [0.0, 400.0, 400.0]),
+                                    ([(-3, 12), (13, 2H), (30, 40)], [0.0, 600.0]))
+                dinp = day(ranges)
+                rows = length(short)
+                @test length(ESFEX.re_target_periods(dinp)) == rows
+                dm, dv = create_power_system(dinp)
+                @test length(slacks(dm)) == rows
+                @test isempty(unconstrained_variables(dm))
+                @test constraint_by_name(dm, "re_penetration_target") !== nothing
+                @test (constraint_by_name(dm, "re_penetration_target_p2") !== nothing) == (rows > 1)
+                optimize!(dm)
+                @test value.(dv.re_target_shortfall[1]) ≈ short atol = 1e-6
+                @test extract_solution(dm, dv, dinp).cost_breakdown.fre_penetration_cost ≈
+                      100.0 * sum(short) atol = 1e-4
+            end
+            @test ESFEX.re_target_periods(day([(1, 16), (9, H)])) == [1:16, 9:H]
         end
 
         @testset "RE target: one row per system of a merged run" begin
@@ -1326,7 +1368,7 @@ import Clarabel
                 @test string(termination_status(m)) == "OPTIMAL"
                 rows = sort!([name(c) for c in all_constraints(m; include_variable_in_set_constraints = false)
                               if startswith(name(c), "re_penetration_target")])
-                short = Dict(k => value(x) for (k, x) in v.re_target_shortfall)
+                short = Dict(k => value(only(x)) for (k, x) in v.re_target_shortfall)
                 return (rows = rows, short = short,
                         cost = extract_solution(m, v, inp).cost_breakdown.fre_penetration_cost)
             end
@@ -1396,7 +1438,7 @@ import Clarabel
             m, v = create_power_system(inp)
             c(x) = ESFEX.JuMP.coefficient(objective_function(m), x)
             @test [c(v.load_shed[b, 1]) for b in 1:2] == [1000.0, 4000.0]
-            @test [c(v.re_target_shortfall[k]) for k in 1:2] == [250.0, 100.0]  # 0: the default
+            @test [c(only(v.re_target_shortfall[k])) for k in 1:2] == [250.0, 100.0]  # 0: the default
             for (name, want) in (("curtailment", [5.0, 9.0]), ("reserve_static_loss", [50.0, 70.0]),
                                  ("reserve_dynamic_loss", [30.0, 40.0]))
                 of(n) = [c(x) for x in all_variables(m) if startswith(name_of(x), "$name[$n,")]
@@ -11145,7 +11187,7 @@ import Clarabel
                 optimize!(dm)
                 @test string(termination_status(dm)) == "OPTIMAL"
                 @test extract_solution(dm, dv, dinp).re_penetration ≈ share atol = 1e-6
-                @test value(dv.re_target_shortfall[1]) ≈ short * H24 atol = 1e-6
+                @test value(only(dv.re_target_shortfall[1])) ≈ short * H24 atol = 1e-6
             end
             # The growth cap's allowance: a share times this year's demand,
             # or last year's renewable generation scaled by the demand growth
