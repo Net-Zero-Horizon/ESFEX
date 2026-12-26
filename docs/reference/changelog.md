@@ -645,6 +645,18 @@ Format: [Keep a Changelog](https://keepachangelog.com/). Versioning: [Semantic V
   evaluation gets NaN indices (the tutorial said zero indices and a large
   replacement value).
 
+- **Two notices that were missing.** A file with
+  `enable_primary_energy: false` whose systems declare
+  `primary_energy_sources` or `fuel_entry_points` loaded without a word,
+  and the run burned fuel without the limits the file states. The load now
+  warns of it and names each system with its number of fuel sources and
+  entry points: no fuel availability, import, storage, transport or
+  non-electric demand is modelled, and generators pay their own
+  `fuel_cost`. In the log's digest of the master's diagnostics, the lines
+  of paid slacks and of binding operation families showed four items and
+  stopped: they now end with `(+N more)`, as the line of policy constraints
+  did.
+
 ## [0.4.5] — 2026-12-18
 
 ### Highlights

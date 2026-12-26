@@ -1550,6 +1550,26 @@ def ineffective_scenario_multipliers(config: "ESFEXConfig") -> list[tuple[str, s
     return out
 
 
+def unused_fuel_data(config: "ESFEXConfig") -> list[tuple[str, int, int]]:
+    """Fuel data that ``enable_primary_energy: false`` leaves out of the run.
+
+    The fuel model of the dispatch and the fuel block of the master need the
+    switch and a system with ``primary_energy_sources`` or
+    ``fuel_entry_points``. With the switch off, a system that declares them
+    runs without fuel availability, import, storage, transport or
+    non-electric demand, and its generators pay their own ``fuel_cost``.
+    Returns ``(system, fuel sources, entry points)`` for each such system.
+    """
+    if config.enable_primary_energy:
+        return []
+    return [(name, len(config.systems[name].primary_energy_sources),
+             len(config.systems[name].fuel_entry_points))
+            for name in config.meta_network.systems
+            if name in config.systems and (
+                config.systems[name].primary_energy_sources
+                or config.systems[name].fuel_entry_points)]
+
+
 class StochasticScenarioConfig(BaseModel):
     """Stochastic programming scenario definition."""
 

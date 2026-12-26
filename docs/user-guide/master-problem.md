@@ -529,7 +529,7 @@ Master 2030 paid slacks: Budget overrun $11,000,000 at 10 $/$ ($110,000,000)
 Master 2030 not binding: CO2 budget, Capacity adequacy (reserve margin), Curtailment cap
 ```
 
-The full record is in the results file under [`/diagnostics/master`](../reference/hdf5-output-schema.md#diagnosticsmaster), per year: per constraint family how many rows bind and the largest and summed dual, the rows with the largest duals by name, and the paid slacks with their amount, price and cost. Read it with `esfex.io.master_diagnostics.read_master_diagnostics(path)`.
+Each line shows its first four items and ends with `(+N more)` when there are more: the paid slacks by cost, the operation families by the rows that bind. The full record is in the results file under [`/diagnostics/master`](../reference/hdf5-output-schema.md#diagnosticsmaster), per year: per constraint family how many rows bind and the largest and summed dual, the rows with the largest duals by name, and the paid slacks with their amount, price and cost. Read it with `esfex.io.master_diagnostics.read_master_diagnostics(path)`.
 
 How to read it:
 
