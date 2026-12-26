@@ -1683,8 +1683,11 @@ def test_reduce_to_node_mesh_derives_reactance_of_lines_without_one():
     assert ab.reactance_pu != pytest.approx(0.01)
     assert ab.resistance_pu == pytest.approx(r)
     bc = eq[frozenset(("node_1", "node_2"))]
-    _, x60, _ = estimate_line_pu_params(110.0, 60.0)
-    assert bc.reactance_pu == pytest.approx(1.0 / (1.0 / x60 + 1.0 / 0.2))
+    # The 60 km line stands for the distance between the two reduced buses;
+    # the other one, measured between its end buses, already spans it.
+    _, x_bc1, _ = estimate_line_pu_params(110.0, bc.length_km)
+    assert bc.length_km == pytest.approx(V._haversine_km(21.5, -80.0, 22.0, -80.0))
+    assert bc.reactance_pu == pytest.approx(1.0 / (1.0 / x_bc1 + 1.0 / 0.2))
 
 
 def test_line_impedance_pu_uses_own_values_and_system_base():
@@ -1795,16 +1798,19 @@ def test_reduce_to_node_mesh_parallel_lines_physically_consistent():
     ])
     V.reduce_to_node_mesh(st)
     eq = _equivalent(st)
+    # Both lines are 60 km long and stand for the distance between the nodes
+    scale = eq.length_km / 60.0
+    assert scale == pytest.approx(V._haversine_km(21.0, -80.0, 21.5, -80.0) / 60.0)
     x_eq = 1.0 / (2.0 / x2 + 1.0 / x1)
-    assert eq.reactance_pu == pytest.approx(x_eq)
+    assert eq.reactance_pu == pytest.approx(x_eq * scale)
     assert eq.capacity_mw == pytest.approx(cap2 + cap1)
-    assert eq.susceptance_pu == pytest.approx(2 * b2 + b1)
+    assert eq.susceptance_pu == pytest.approx((2 * b2 + b1) * scale)
     assert eq.num_circuits == 3
     assert eq.voltage_kv == 220.0
     # Losses at full flow f, split by admittance, equal the equivalent's.
     f = (cap2 + cap1) / 100.0
     f_hv, f_lv = f * x_eq * 2.0 / x2, f * x_eq / x1
-    loss_lines = (r2 / 2) * f_hv ** 2 + r1 * f_lv ** 2
+    loss_lines = ((r2 / 2) * f_hv ** 2 + r1 * f_lv ** 2) * scale
     assert eq.resistance_pu * f ** 2 == pytest.approx(loss_lines)
 
 
@@ -1822,7 +1828,7 @@ def test_reduce_to_node_mesh_branch_takes_voltage_of_its_lines():
     V.reduce_to_node_mesh(st)
     eq = _equivalent(st)
     assert eq.voltage_kv == 110.0
-    assert eq.reactance_pu * 110.0 ** 2 / 100.0 / 60.0 == pytest.approx(0.375)
+    assert eq.reactance_pu * 110.0 ** 2 / 100.0 / eq.length_km == pytest.approx(0.375)
 
 
 def test_reduce_to_node_mesh_transformer_branch_has_its_resistance():
@@ -1862,3 +1868,122 @@ def test_reduce_to_node_mesh_line_without_length_spans_node_distance():
     _, x_bare, _ = estimate_line_pu_params(220.0, dist)
     assert eq.capacity_mw == pytest.approx(1372.0)
     assert eq.reactance_pu == pytest.approx(1.0 / (1.0 / x_own + 1.0 / x_bare))
+
+
+def _stretch_state():
+    # Node 0 holds two 220 kV substations 44 km apart, node 1 two more. The
+    # reduced buses are at their means: (21.2, -80.0) and (21.7, -79.9).
+    buses = {
+        "a1": _bus("a1", node=0, lat=21.0, lng=-80.0),
+        "a2": _bus("a2", node=0, lat=21.4, lng=-80.0),
+        "b1": _bus("b1", node=1, lat=21.5, lng=-80.0),
+        "b2": _bus("b2", node=1, lat=21.9, lng=-79.8),
+    }
+    z = 220.0 ** 2 / 100.0                               # ohm per p.u.
+    lines = [
+        _line("inside", "a1", "a2", cap=300.0, voltage_kv=220.0, length_km=45.0,
+              reactance_pu=18.0 / z, resistance_pu=3.6 / z, susceptance_pu=1e-4 * z),
+        _line("short", "a2", "b1", cap=300.0, voltage_kv=220.0, length_km=11.0,
+              reactance_pu=4.4 / z, resistance_pu=0.88 / z, susceptance_pu=3e-5 * z),
+        _line("long", "a1", "b2", cap=500.0, voltage_kv=220.0, length_km=110.0,
+              reactance_pu=40.0 / z, resistance_pu=8.0 / z, susceptance_pu=2.7e-4 * z),
+    ]
+    return _state(nodes=[_node(0), _node(1)], buses=buses,
+                  transmission_lines=lines, transformers=[],
+                  generators={}, batteries={}), z
+
+
+def test_reduce_to_node_mesh_line_stands_for_distance_between_reduced_buses():
+    """A line between two nodes takes the distance between the two reduced
+    buses: its R, X and B are scaled by that distance over its own length,
+    so an 11 km piece between two nodes whose buses are 57 km apart is not
+    an 11 km line (the equivalent was 57 km long with the reactance of 11)."""
+    st, z = _stretch_state()
+    st.transmission_lines = [ln for ln in st.transmission_lines
+                             if ln.line_id != "long"]
+    V.reduce_to_node_mesh(st)
+    eq = _equivalent(st)
+    dist = V._haversine_km(21.2, -80.0, 21.7, -79.9)
+    assert eq.length_km == pytest.approx(dist)
+    assert dist / 11.0 > 5.0
+    # The ohm, the losses and the charging per km of the line it stands for
+    assert eq.reactance_pu * z / eq.length_km == pytest.approx(4.4 / 11.0)
+    assert eq.resistance_pu * z / eq.length_km == pytest.approx(0.88 / 11.0)
+    assert eq.susceptance_pu / z / eq.length_km == pytest.approx(3e-5 / 11.0)
+    assert eq.capacity_mw == pytest.approx(300.0)
+
+
+def test_reduce_to_node_mesh_stretches_each_parallel_line_by_its_own_length():
+    """Lines of different lengths between the same two reduced buses are
+    each scaled by its own length, a longer one down, before the parallel."""
+    st, z = _stretch_state()
+    V.reduce_to_node_mesh(st)
+    eq = _equivalent(st)
+    d = eq.length_km
+    x_short, x_long = 4.4 / z * d / 11.0, 40.0 / z * d / 110.0
+    assert d < 110.0
+    assert eq.reactance_pu == pytest.approx(1.0 / (1.0 / x_short + 1.0 / x_long))
+    assert eq.susceptance_pu == pytest.approx(
+        (3e-5 * d / 11.0 + 2.7e-4 * d / 110.0) * z)
+    assert eq.capacity_mw == pytest.approx(800.0)
+
+
+def test_reduce_to_node_mesh_equivalent_line_is_pypsas():
+    """The equivalent line of a reduced network is the line PyPSA's own
+    clustering gives for the same buses, lines and clusters."""
+    pypsa = pytest.importorskip("pypsa")
+    import pandas as pd
+    from pypsa.clustering.spatial import get_clustering_from_busmap
+    st, z = _stretch_state()
+    n = pypsa.Network()
+    for bid, b in st.buses.items():
+        n.add("Bus", bid, x=b.longitude, y=b.latitude, v_nom=220.0)
+    for ln in st.transmission_lines:
+        n.add("Line", ln.line_id, bus0=ln.from_bus, bus1=ln.to_bus,
+              x=ln.reactance_pu * z, r=ln.resistance_pu * z,
+              b=ln.susceptance_pu / z, s_nom=ln.capacity_mw, length=ln.length_km)
+    clustering = get_clustering_from_busmap(
+        n, pd.Series({bid: f"node_{b.parent_node}" for bid, b in st.buses.items()}))
+    clustered = getattr(clustering, "n", None)
+    if clustered is None:                                # PyPSA before 1.0
+        clustered = clustering.network
+    assert len(clustered.lines) == 1
+    ref = clustered.lines.iloc[0]
+    V.reduce_to_node_mesh(st)
+    eq = _equivalent(st)
+    assert eq.length_km == pytest.approx(ref.length)
+    assert eq.reactance_pu * z == pytest.approx(ref.x)
+    # The three lines have one R/X, where the loss-equivalent R is PyPSA's
+    assert eq.resistance_pu * z == pytest.approx(ref.r)
+    assert eq.susceptance_pu / z == pytest.approx(ref.b)
+    assert eq.capacity_mw == pytest.approx(ref.s_nom)
+    assert eq.num_circuits == ref.num_parallel == 2
+
+
+def test_reduce_to_node_mesh_line_between_two_levels_of_a_node_keeps_its_values():
+    """Two levels of one node are one place: a line between them has no
+    distance to stand for and keeps its own R, X and B."""
+    buses = {
+        "a220": _bus("a220", node=0, voltage=220, lat=21.0, lng=-80.0),
+        "a110": _bus("a110", node=0, voltage=110, lat=21.2, lng=-80.0),
+        "b220": _bus("b220", node=1, voltage=220, lat=21.5, lng=-80.0),
+        "b110": _bus("b110", node=1, voltage=110, lat=21.5, lng=-80.0),
+    }
+    lines = [
+        _line("hv", "a220", "b220", cap=600.0, voltage_kv=220.0, reactance_pu=0.04),
+        _line("lv", "a110", "b110", cap=150.0, voltage_kv=110.0, reactance_pu=0.2),
+        _line("tie", "a220", "a110", cap=150.0, voltage_kv=110.0, length_km=5.0,
+              reactance_pu=0.03, resistance_pu=0.006, susceptance_pu=0.001),
+    ]
+    st = _state(nodes=[_node(0), _node(1)], buses=buses,
+                transmission_lines=lines,
+                transformers=[_tr("t", "b220", "b110", mva=200.0)],
+                generators={}, batteries={})
+    V.reduce_to_node_mesh(st)
+    by_pair = {frozenset((ln.from_bus, ln.to_bus)): ln
+               for ln in st.transmission_lines
+               if not getattr(ln, "decorative", False)}
+    tie = by_pair[frozenset(("node_0", "node_0_b1"))]
+    assert tie.length_km > 20.0                          # its two buses on the map
+    assert (tie.reactance_pu, tie.resistance_pu, tie.susceptance_pu) == (
+        pytest.approx(0.03), pytest.approx(0.006), pytest.approx(0.001))
