@@ -4416,14 +4416,26 @@ class Orchestrator:
         return re_available
 
     def _existing_renewables(self, num_nodes: int):
-        """``(key, rated_per_node)`` of the configured renewable generators,
-        without the ones that enter service after the first year."""
-        def rated(gen, n):
-            age = gen.initial_age[n] if n < len(gen.initial_age) else 0
-            return gen.rated_power[n] if n < len(gen.rated_power) and age >= 0 else 0.0
+        """``(key, MW per node)`` of the configured renewable generators as
+        the first year has them in service (:func:`existing_power_in_service`):
+        nothing where a unit enters service later or is past its
+        ``life_time``, and otherwise its power shrunk by its age, as the
+        dispatch and the master's days count an existing unit. A unit past
+        its lifetime that the master may keep (life extension) is a decision
+        of the master and does not count, as in the master's own count of the
+        existing renewables (``existing_vre_available``)."""
+        def in_service(gen):
+            # No power past the end of the unit's own list (the nodes of a
+            # development zone): the helper would repeat its last value
+            power = [float(p) for p in gen.rated_power[:num_nodes]]
+            power += [0.0] * (num_nodes - len(power))
+            return existing_power_in_service(
+                {"rated_power": power, "initial_age": gen.initial_age,
+                 "life_time": gen.life_time, "degradation_rate": gen.degradation_rate},
+                "rated_power", num_nodes, 0)
 
         return [
-            (key, [rated(gen, n) for n in range(num_nodes)])
+            (key, in_service(gen))
             for key, gen in self.primary_system.generators.items()
             if gen.type == "Renewable"
         ]

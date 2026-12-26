@@ -379,6 +379,10 @@ class TestExtractYearDemand:
 
 class TestCalculateInitialREPenetration:
     def _make_orch_with_cache(self, tmp_path, generators, availability_cache=None):
+        # Units as new: the share counts the power their age leaves them
+        # (test_initial_re_share_in_service.py), not the subject here
+        generators = {k: g.model_copy(update={"degradation_rate": [0.0] * len(g.rated_power)})
+                      for k, g in generators.items()}
         sys_cfg = _make_system_config(num_nodes=2, generators=generators)
         cfg = _make_esfex_config(system_config=sys_cfg)
         orch = Orchestrator(cfg, output_dir=tmp_path)

@@ -572,7 +572,7 @@ The **RE share** is one quantity everywhere in ESFEX (these targets and bounds, 
 
 with renewable meaning a generator or technology of type `Renewable` (`is_renewable_unit`) and \(G_{\sigma,y}\) the output of all of them. Battery discharge is neither (a battery may charge from fossil units). 100 % means no fossil generation; total generation includes the energy later lost in lines and storage, so a 100 % target asks for no fossil generation at all. Earlier versions measured the master's share on demand (renewable energy used over demand), which passed 100 % while fossil units still ran (Cuba: 102–105 %), and the dispatch's annual share was the unweighted mean of its windows' shares.
 
-**RE-1: Target trajectory.** The system's initial penetration is year 0, the share before the first year's builds, as the floor and the growth cap of RE-3 count it; the years interpolate linearly from it to the final target in year \(Y\):
+**RE-1: Target trajectory.** The system's initial penetration is year 0, the share before the first year's builds, as the floor and the growth cap of RE-3 count it: the usable energy of the existing renewables the first year has in service (their power at their age, none of a unit past its `life_time` or not yet in service, life-extended units left out as in the allowance of RE-3) over the first year's demand. The years interpolate linearly from it to the final target in year \(Y\):
 
 \[
 \rho^{target}_{\sigma,0} = \rho^{init}_\sigma, \qquad \rho^{target}_{\sigma,y} = \rho^{init}_\sigma + \frac{y}{Y} \left( \rho^{target} - \rho^{init}_\sigma \right) \quad (1 \leq y \leq Y) \tag{RE-1}
