@@ -128,8 +128,9 @@ def digest_lines(groups: Mapping[str, dict], *, prefix: str = "Master",
                  max_items: int = 4) -> list[str]:
     """3-5 log lines saying why the plan looks as it does: the policy and
     build-limit families that bind with their largest dual, the operation
-    families that bind most, the paid slacks, and the policy families that
-    do not bind."""
+    families that bind most, the paid slacks (the dearest first), and the
+    policy families that do not bind. A line shows ``max_items`` items and
+    says how many more there are."""
     if not groups:
         return []
     duals = all(g["attrs"].get("duals_available", True) for g in groups.values())
@@ -164,15 +165,18 @@ def digest_lines(groups: Mapping[str, dict], *, prefix: str = "Master",
                 else "")
         return f"{r['label']}{where} ({_num(f['max'])} {r['units']}{peak}{at})"
 
+    def more(items):
+        """What the line leaves out: it shows the first ``max_items``."""
+        return f" (+{len(items) - max_items} more)" if len(items) > max_items else ""
+
     lines = []
     head = "" if duals else " (no duals: tight rows only)"
     policy = sorted((f for f in fam.values()
                      if f["row"]["kind"] in _DIGEST_KINDS and binds(f)),
                     key=lambda f: (_DIGEST_KINDS.index(f["row"]["kind"]), -f["max"]))
     shown = policy[:max_items]
-    more = f" (+{len(policy) - max_items} more)" if len(policy) > max_items else ""
     lines.append(f"{prefix} binding{head}: "
-                 + ("; ".join(item(f) for f in shown) + more if shown else "no policy "
+                 + ("; ".join(item(f) for f in shown) + more(policy) if shown else "no policy "
                     "or build-limit constraint"))
     oper = sorted((f for f in fam.values() if f["row"]["kind"] == "operation" and binds(f)),
                   key=lambda f: -(f["priced"] if duals else f["binding"]))
@@ -180,7 +184,7 @@ def digest_lines(groups: Mapping[str, dict], *, prefix: str = "Master",
         lines.append(f"{prefix} operation binding: " + "; ".join(
             f"{f['row']['label']} {f['priced'] if duals else f['binding']}/{f['total']} rows"
             + (f" (max {_num(f['max'])} {f['row']['units']})" if duals else "")
-            for f in oper[:max_items]))
+            for f in oper[:max_items]) + more(oper))
     # One item per kind of slack and year, at its mean price: the nodes that
     # can carry a shortfall share it in an interior-point solution, and one of
     # them takes it all in a basic one
@@ -202,7 +206,7 @@ def digest_lines(groups: Mapping[str, dict], *, prefix: str = "Master",
             f"{s['label']}{' ' + str(s['year']) if s['year'] and len(groups) > 1 else ''} "
             f"{amount(s)} at {_num(s['cost'] / s['value'])} $/{s['value_units'].split('/')[0]} "
             f"(${_num(s['cost'])})"
-            for s in slacks[:max_items]))
+            for s in slacks[:max_items]) + more(slacks))
     else:
         lines.append(f"{prefix} paid slacks: none")
     idle = [f["row"]["label"] for f in fam.values()

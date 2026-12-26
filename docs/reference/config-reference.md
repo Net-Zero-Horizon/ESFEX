@@ -25,7 +25,7 @@ Every configuration key ESFEX 0.4.5 accepts, generated from the Pydantic models 
 | `network_reduction` | [NetworkReductionConfig](#networkreductionconfig) | see [NetworkReductionConfig](#networkreductionconfig) | Optional internal reduction of the bus network before solving |
 | `n1_security` | [N1SecurityConfig](#n1securityconfig) | see [N1SecurityConfig](#n1securityconfig) | N-1 contingency settings |
 | `master_problem` | [MasterProblemConfig](#masterproblemconfig) | see [MasterProblemConfig](#masterproblemconfig) | Capacity-expansion settings (used in `development` mode) |
-| `enable_primary_energy` | bool | `true` | Include the fuel supply-chain model |
+| `enable_primary_energy` | bool | `true` | Include the fuel supply-chain model. With `false`, the fuel sources and entry points a system declares are not used, and the load warns of it |
 | `meta_network` | [MetaNetworkConfig](#metanetworkconfig) | required | List of systems to simulate and inter-system links |
 | `systems` | dict[str, [SystemConfig](#systemconfig)] | required | Systems by name. A value can be an inline mapping or a path (string) to a system YAML file, resolved relative to the main file |
 | `plugins` | dict[str, any] | `{}` | Per-plugin settings, keyed by plugin name |
