@@ -2994,6 +2994,9 @@ class MasterProblemAdapter:
         solver_method: str = "monolithic",
         benders_max_iterations: int = 50,
         benders_tolerance: float = 1e-4,
+        # Processes for the day subproblems of Benders: 0 = automatic (CPU
+        # threads, at most one per day), 1 = this process alone
+        benders_processes: int = 0,
         # NPV-based retirement (system setting npv_retirement): units an
         # earlier myopic year retired [(kind, unit key, bus)], kept retired
         # here without paying their decommissioning again, and the unit
@@ -3221,6 +3224,7 @@ class MasterProblemAdapter:
         self.solver_method = str(solver_method or "monolithic").lower()
         self.benders_max_iterations = int(benders_max_iterations)
         self.benders_tolerance = float(benders_tolerance)
+        self.benders_processes = int(benders_processes)
 
         self._jl_model = None
         self._jl_vars = None
@@ -3229,7 +3233,6 @@ class MasterProblemAdapter:
         # Benders state (populated only when solver_method == "benders")
         self._benders_result = None
         self._benders_solution = None
-        self._benders_use_rep_days = True
         self._use_rep_days = True
 
         # NPV-based retirement: settings of the system, the units earlier
@@ -3826,9 +3829,8 @@ class MasterProblemAdapter:
         jl = get_julia()
 
         if self.solver_method == "benders":
-            # Benders builds its own investment master and per-day subproblems
+            # Benders builds its own investment master and day subproblems
             # internally during solve(); here we only need the input ready.
-            self._benders_use_rep_days = use_representative_days
             if self.use_stochastic and self.stochastic_scenarios:
                 logger.warning(
                     "Stochastic scenarios are not supported with Benders "
@@ -4084,8 +4086,7 @@ class MasterProblemAdapter:
 
     # The solved model the NPV iteration falls back on when a re-solve fails
     _SOLVED_STATE = ("_jl_model", "_jl_vars", "_jl_input", "_jl_scenarios",
-                     "_benders_result", "_benders_solution", "solver_method",
-                     "_benders_use_rep_days")
+                     "_benders_result", "_benders_solution", "solver_method")
 
     def _solve_npv_retirement(self, status: int) -> int:
         """NPV-based retirement around the solve: while the plan is optimal,
@@ -4181,8 +4182,11 @@ class MasterProblemAdapter:
 
     def _curtailment_excess_mwh(self) -> float:
         """MWh/yr the solved master curtails above its annual curtailment
-        limits (Julia ``curtailment_excess_mwh``); 0 without a model or
-        under Benders (its limit is hard)."""
+        limits (Julia ``curtailment_excess_mwh``; under Benders, what the
+        plan's day subproblems curtail above them); 0 without a model."""
+        if self.solver_method == "benders":
+            result = self._benders_result
+            return 0.0 if result is None else float(result.curtailment_excess_mwh)
         if self._jl_model is None:
             return 0.0
         try:
@@ -4360,19 +4364,20 @@ class MasterProblemAdapter:
         if self._jl_input is None:
             raise RuntimeError("Model not built. Call build_model() first.")
 
+        processes = self.benders_processes or "automatic"
         logger.info(
             "Solving MasterProblem by Benders decomposition "
             f"(max_iter={self.benders_max_iterations}, "
-            f"tol={self.benders_tolerance})..."
+            f"tol={self.benders_tolerance}, processes={processes})..."
         )
         self._benders_result = ESFEX.run_benders_decomposition(
             self._jl_input,
             max_iterations=self.benders_max_iterations,
             tolerance=self.benders_tolerance,
-            use_representative_days=self._benders_use_rep_days,
             verbose_benders=self._solver.verbose,
             record_unit_operation=self.npv_retirement,
             debug_lp_dir=str(self.debug_lp_dir or ""),
+            processes=self.benders_processes,
         )
         self._benders_solution = self._benders_result.solution
 

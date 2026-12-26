@@ -170,6 +170,7 @@ The Julia code (`julia/src/`) implements the optimization models using JuMP [**[
 | `master_fuel.jl` | Fuel balance, fuel infrastructure and electrolyzers in the master |
 | `master_diagnostics.jl` | Binding constraints, duals and paid slacks of the master |
 | `benders.jl` | Benders decomposition of the master problem (`master_problem.solver_method: benders`) |
+| `benders_processes.jl` | The day subproblems of Benders in worker processes (`master_problem.benders_processes`) |
 | `mga.jl` | MGA/SPORES near-optimal alternative generation |
 | `transmission_dc.jl` | DC power flow (bus KCL, Kirchhoff's voltage law on cycles) |
 | `transmission_ac.jl` | AC power flow verification (Newton-Raphson post-DC) |
@@ -311,6 +312,7 @@ src/esfex/
 |       +-- master_fuel.jl        # Fuel block of the master
 |       +-- master_diagnostics.jl # Binding constraints and duals of the master
 |       +-- benders.jl            # Benders decomposition
+|       +-- benders_processes.jl  # Benders day subproblems in worker processes
 |       +-- mga.jl                # MGA/SPORES alternatives
 |       +-- transmission_dc.jl    # DC power flow
 |       +-- transmission_ac.jl    # AC power flow verification

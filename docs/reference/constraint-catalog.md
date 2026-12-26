@@ -400,18 +400,17 @@ The slack families of the same report (`slacks` dataset): `budget` (`slack_budge
 
 | Label Pattern | Family | Description |
 |---------------|--------|-------------|
-| `benders_cut_y{y}_iter{k}` | BEN-CUT | Optimality cut on `theta_y{y}`, one per year and iteration (`iter0`: warm start), its gradient summed over the year's representative days |
-| `benders_cut_priced_y{y}_iter{k}` | BEN-CUT | Optimality cut from year `y`'s subproblem with its curtailment limits priced at VOLL, added when that subproblem breaks a limit |
-| `benders_feas_y{y}_iter{k}` | BEN-FEAS | Feasibility cut: the capacities must let year `y` meet its curtailment limits |
-| `co2_budget_y{y}_{group}` | CO2-1 | Year subproblem: the year's emissions over its representative days, scaled to the year, within the budget plus `co2_budget_violation_y{y}_{group}` |
-| `re_target_s{s}_y{y}`, `re_max_increment_s{s}_y{y}` | RE-2, RE-3b | Year subproblem: the RE target or floor (shortfall `slack_re_s{s}_y{y}`) and, with `max_re_increment` < 1, the growth cap on demand, measured from a copy of the master's renewable share of demand of the year before |
-| `re_share_s{s}_y{y}` | BEN-RE | Year subproblem (growth cap only): the year's renewable generation + `re_share_short_s{s}_y{y}` (at VOLL) >= the master's `re_energy_ratio_s{s}_y{y}` (a copy) × the year's demand |
-| `op_bound_y{y}` (with `op_bound_balance_*`, `op_bound_curt_s{σ}_y{y}`, `op_bound_sink_*`, `op_bound_*`) | BEN-BOUND | Master: `theta_y{y}` >= the cost of a copper-plate relaxation of year `y` (pooled units, one store per system, one balance per group of linked systems `op_bound_balance_y{y}_g{g}_d{d}_t{t}`, load shed at VOLL, the year's RE target and growth cap, each system's annual curtailment limit, supply above the load at most the lines' losses) |
-| `max_curt_s{σ}_y{y}` | BEN-CURT | Year subproblem: each system's annual curtailment cap, as in the monolithic master; its slack `curt_excess_s{σ}_y{y}` costs VOLL per MWh (scaled to the year) in the subproblem whose cut bounds `theta_y{y}`, and a year that uses it beyond `curtailment_tolerance` (1e-3 MWh/yr + 1e-6 × the system's RE generation) is re-solved with the slacks' sum minimised: a violation left gives a feasibility cut and no upper bound, none a re-solve with the slacks held at that least violation |
-| `tech_cap_t{t}_n{n}_ts{ts}`, `tech_seg_cap_t{t}_n{n}_k{k}_ts{ts}` | BEN-CAP | Subproblem: technology output and offer-curve segments at the fixed capacity; their duals form the cut's technology gradient |
-| `copy_{kind}_{name}_{index} == value`, `fuel_cap_* == value` | BEN-COPY | Subproblem: a master quantity (converter, line, reservoir or fuel capacity built, life extension, an RE share) fixed to the master's value; the dual is its cut gradient |
+| `benders_cut_y{y}_d{d}_iter{k}` | BEN-CUT | Master: optimality cut on `theta_y{y}_d{d}`, one per day subproblem and iteration, from the reduced costs of the subproblem's copies; a cut of more than 10⁶ $ is written in a larger unit |
+| `day_share_re_target_s{s}_y{y}`, `day_share_re_cap_s{s}_y{y}`, `day_share_re_share_s{s}_y{y}`, `day_share_curtailment_s{s}_y{y}` | BEN-SHARE | Master, years of more than one day: the days' shares of an annual row of system `s` (variables `day_share_{row}_s{s}_y{y}_d{d}`, GWh/year, free) add up to zero |
+| `day_share_co2_{group}_y{y}` | BEN-SHARE | Master, years of more than one day: the fractions of a CO2 budget the days may emit (variables `day_share_co2_{group}_y{y}_d{d}` ≥ 0) add up to one |
+| `benders_level` | BEN-LEVEL | Master, only while a point inside the level set is solved: the master's objective ≤ lower bound + 0.5 × (upper − lower bound) |
+| `co2_budget_y{y}_{group}` | CO2-1 | Day subproblem: the day's emissions, scaled to the year, within the day's fraction of the budget plus `co2_budget_violation_y{y}_{group}` |
+| `re_target_s{s}_y{y}`, `re_max_increment_s{s}_y{y}` | RE-2, RE-3b | Day subproblem: the day's part of the RE target or floor (shortfall `slack_re_s{s}_y{y}`) and, with `max_re_increment` < 1, of the growth cap on demand, measured from a copy of the master's renewable share of demand of the year before; each with the day's share of the annual row |
+| `re_share_s{s}_y{y}` | BEN-RE | Day subproblem (growth cap only): the day's renewable generation + `re_share_short_s{s}_y{y}` (at `re_cap_penalty`) + the day's share >= the master's `re_energy_ratio_s{s}_y{y}` (a copy) × the day's demand |
+| `max_curtailment_s{s}_y{y}` | CURT-1 | Day subproblem: the day's part of each system's annual curtailment limit, with its excess `curtailment_excess_s{s}_y{y}` priced as in the monolithic master and the day's share of the annual row |
+| `copy_{master variable} == value` | BEN-COPY | Day subproblem: a master variable the day reads (a capacity state of the year, a life extension, an RE share of demand, a day share), fixed to the plan's value; its reduced cost is the variable's coefficient in the cut |
 
-The Benders master contains TECH, BUD, RET-2, CAP and the operating bound (BEN-BOUND), and nothing else: no constraint of its own links investment to the renewable energy, the CO2 budget or storage. Each year's subproblem is one LP with all its representative days and the year's annual constraints.
+The Benders master contains TECH, CUM-5, BUD, RET-2, CAP, the day shares and the cuts, and nothing else: no constraint of its own links investment to operation. Each day's subproblem is the monolithic master's block of that day (the rows of `master_problem.jl` above, named `_y{y}_d{d}` as there) with the day's part of the year's annual rows.
 
 ---
 
@@ -523,7 +522,7 @@ Each SPORES objective replaces the cost objective under the same cost-slack enve
 |--------|----------------------|-----------|
 | `power_system.jl` | ~45 families + PWL segments | gen_output, gen_status, bat_charge, bat_discharge, bat_soc, reservoir_level, reservoir_pump, reservoir_spillage, load_shed, curtailment, reserves, ev_charging, ev_v2g, ev_soc, electrolyzer_power, gen_seg_output, bat_seg_discharge |
 | `master_problem.jl` | ~25 families | tech_investment, bat_tech_power_investment, bat_tech_capacity_investment, transfer_investment, gen_life_extension, bat_life_extension, reservoir_investment, re_energy_ratio, slacks |
-| `benders.jl` | ~4 families + reused master and dispatch families | theta, master and subproblem copies |
+| `benders.jl` | 5 families + reused master and dispatch families | theta and day shares in the master, copies in the day subproblems |
 | `transmission_dc.jl` | ~10 families | power_flow_by_line, voltage_angle, ploss, converter flows |
 | `primary_energy.jl` | ~30 families | fuel supply, transport, storage, hourly storage flows, fuel for power |
 | `mga.jl` | ~6 families (MGA-1, MGA-2, SPORES-1..4) | reuses master-problem variables; SPORES-2/3 add 1 scalar each, SPORES-4 adds 2 per investment var |

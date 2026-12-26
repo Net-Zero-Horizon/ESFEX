@@ -79,13 +79,24 @@ MGA/SPORES runs only in `perfect_foresight` mode.
 | Method | Description |
 |--------|-------------|
 | `monolithic` (default) | One LP that holds the investment variables and all representative-day dispatch |
-| `benders` | Benders decomposition: an investment-only master with one recourse variable per year, and one dispatch subproblem per year with all its modelled days (representative and critical) and the year's CO2 budget, RE target and growth cap. Its master and subproblems use the configured solver, with the master's options (`solver_options` over `solver.options`). Iterates until the relative gap is below `benders_tolerance` or `benders_max_iterations` is reached |
+| `benders` | Benders decomposition: an investment master with one recourse variable per modelled day of each year, and one operation subproblem per day (representative and critical), solved at the same time in `benders_processes` processes. The master shares the year's curtailment limit, CO2 budget, RE target and growth cap out among its days. Master and subproblems use the configured solver, with the master's options (`solver_options` over `solver.options`). Iterates until the relative gap is below `benders_tolerance` or `benders_max_iterations` is reached |
 
-Benders solves the same problem as the monolithic master and reaches the same optimum: the same investment constraints and costs, the same dispatch of the representative and critical days with the full loss-of-load penalty and each year's fuel prices, the same annual curtailment limit (`max_curtailment_ratio`), and the same annual RE target, growth cap and CO2 budget. Benders holds the curtailment limit as a hard constraint, where the other masters price curtailment above it (see [Configuration](configuration.md)); the two reach the same optimum whenever the limit can be met. If it stops at `benders_max_iterations`, it returns the plan of its best iteration together with that plan's operating cost: a feasible plan that is not proven optimal, as a monolithic master stopped at a time limit. The run goes on with it and logs a warning with the plan's cost, the lower bound and the gap between them. Each iteration logs its bounds, how many years met the curtailment limit (and by how much each other year broke it) and the operating cost by term (generators, load shed, RE target shortfall, …); `logging.console_level: debug` adds each year's cost and the capacity the master builds each year.
+Benders solves the same problem as the monolithic master and reaches the same optimum: the same investment constraints and costs, the same operation of the representative and critical days with the full loss-of-load penalty, each year's fuel prices and the fuel block, the same annual curtailment limit (`max_curtailment_ratio`, with curtailment above it priced as in the other masters), and the same annual RE target, growth cap and CO2 budget. If it stops at `benders_max_iterations`, it returns the plan of its best iteration together with that plan's operating cost: a feasible plan that is not proven optimal, as a monolithic master stopped at a time limit. The run goes on with it and logs a warning with the plan's cost, the lower bound and the gap between them. Each iteration logs its bounds and the operating cost by term (generators, load shed, RE target shortfall, …); `logging.console_level: debug` adds each year's cost, the capacity the master builds each year and the seconds the master and the days took.
+
+**Processes.** The day subproblems do not depend on one another, so several processes solve them at the same time. `benders_processes` says how many:
+
+| `benders_processes` | Processes |
+|---------------------|-----------|
+| `0` (default) | Automatic: as many as the machine has CPU threads, at most one per day subproblem (modelled days per year × years) |
+| `1` | None besides the run's own, which solves the days one after another |
+| `n` > 1 | `n` worker processes on this machine, at most one per day subproblem |
+
+ESFEX starts the worker processes, deals the days out among them and ends them with the run; the plan does not depend on their number. Each process loads ESFEX and holds its share of the days in memory, so more processes take more memory, and starting them takes over a minute before the first iteration: on a shared or small machine give a number, and solve a small case with `benders_processes: 1`. HiGHS solves each subproblem with one thread; another solver uses `solver.threads` threads in each process.
 
 !!! note "Benders: limitations"
     - Benders always uses the days of the monolithic master (the default representative days and the [critical days](#critical-days)). With `use_tsam: true`, with investment-target custom constraints, with `budget_scope: total` or with alternative plans (`mga.enabled`, MGA and SPORES), the run solves the monolithic master instead, with the monolithic master's solver method, and logs a warning saying why.
     - Benders ignores `stochastic: true` (with a warning) and solves the master deterministically.
+    - With construction times (`lead_time`, or a unit whose `in_service_year` is after the first year), `transmission_interfaces` or penalties that differ between systems, the run stops with an error that says so.
 
 
 ### Representative Days
@@ -125,7 +136,7 @@ Days chosen to match the year's average energy miss the days on which renewables
 
 The log lists their dates ("Critical days (lowest renewable supply against demand), the same for every planning year, one day of the year each: …") and the weighted mean of every profile over its annual mean on all modelled days. In the Cuba case (25 years, PV and wind, 1-h resolution) the three most critical days are 20 Mar, 31 May and 20 Oct: daily net loads 0.70, 0.67 and 0.62 against a 99th percentile of 0.53, with PV at 31 to 48 % and wind at 2 to 9 % of their means. The October day sits in the spell on which the dispatch shed most (days 289 to 292).
 
-Benders (`solver_method: benders`) models the critical days too, with the same weights, in each year's subproblem.
+Benders (`solver_method: benders`) models the critical days too, with the same weights, each in a subproblem of its own.
 
 ### TSAM Clustering
 
@@ -428,6 +439,7 @@ master_problem:
   stochastic: false
   benders_max_iterations: 50
   benders_tolerance: 0.0001
+  benders_processes: 0               # 0 = as many as CPU threads, 1 = no extra process
   solver_options: {}                 # merged over solver.options, masters only
   mga:
     enabled: false
@@ -460,6 +472,7 @@ temporal:
 | `stochastic` | false | Scenario-weighted objective (see [Stochastic Mode](#stochastic-mode)) |
 | `benders_max_iterations` | 50 | Benders only |
 | `benders_tolerance` | 1e-4 | Benders only: relative gap for convergence |
+| `benders_processes` | 0 | Benders only: processes that solve the day subproblems at the same time. 0 = as many as CPU threads (at most one per day subproblem), 1 = none besides the run's own |
 | `solver_options` | `{}` | Solver options for the master solves only (Benders subproblems included), merged over `solver.options`; the dispatch keeps `solver.options`. With HiGHS and no LP method set, the monolithic master runs interior point on the augmented system, without crossover. See [Large LP Master Problems](solver-guide.md#large-lp-master-problems) |
 | `mga.enabled` | false | Generate near-optimal alternatives |
 | `mga.method` | `mga` | `mga` runs the HSJ loop \(K\) times; `spores` solves the declared objectives in turn |

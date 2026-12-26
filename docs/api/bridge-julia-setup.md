@@ -128,6 +128,7 @@ Contents:
 - `src/contingency_limits.jl` -- SCOPF line-outage limits, added on demand.
 - `src/master_problem.jl` -- Capacity expansion model (deterministic, multi-system and stochastic).
 - `src/benders.jl` -- Benders decomposition of the master problem.
+- `src/benders_processes.jl` -- The day subproblems of Benders in worker processes.
 - `src/transmission_dc.jl` -- DC power flow constraints.
 - `src/transmission_ac.jl` -- AC power flow verification (Newton-Raphson).
 - `src/transmission_acopf.jl` -- ACOPF formulations (SOC, QC, SDP, polar and rectangular NLP).

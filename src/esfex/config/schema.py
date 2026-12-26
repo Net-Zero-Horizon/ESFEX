@@ -2137,10 +2137,9 @@ class MasterProblemConfig(BaseModel):
     # Master-problem solver method.
     #   "monolithic" — single model coupling investment + representative-day
     #                  operations (default).
-    #   "benders"    — Benders decomposition: investment-only master with theta[y]
-    #                  recourse and one dispatch subproblem per year (all its
-    #                  representative days).
-    #                  Beneficial for very large problems.
+    #   "benders"    — Benders decomposition: investment-only master with one
+    #                  recourse variable and one operation subproblem per day
+    #                  of each year, solved in benders_processes processes.
     solver_method: Literal["monolithic", "benders"] = Field(
         default="monolithic",
         description="Master-problem solver: 'monolithic' or 'benders'.",
@@ -2152,6 +2151,17 @@ class MasterProblemConfig(BaseModel):
     benders_tolerance: float = Field(
         default=1e-4, gt=0.0,
         description="Relative optimality-gap tolerance for Benders convergence.",
+    )
+    benders_processes: int = Field(
+        default=0, ge=0,
+        description="Processes that hold and solve the day subproblems of Benders "
+        "(benders solver only). 0 = automatic: as many as the machine's CPU threads, "
+        "at most one per day subproblem (days per year × years). 1 = no extra "
+        "process: the days are solved one after another in the run's own process. "
+        "A larger number starts that many worker processes on this machine; each "
+        "loads ESFEX and holds its share of the day subproblems in memory. A "
+        "subproblem is solved with one thread by HiGHS and with solver.threads "
+        "threads by another solver.",
     )
     solver_options: dict[str, Any] = Field(
         default_factory=dict,

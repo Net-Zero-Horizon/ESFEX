@@ -42,7 +42,7 @@ ESFEXConfig / SystemConfig + years + demand
     --> Python dict with investment/retirement decisions per year
 ```
 
-With `solver_method="benders"`, `build_model()` only creates the input and `solve()` calls `ESFEX.run_benders_decomposition(input; ...)`, which builds its own investment master and one dispatch subproblem per year (all its representative and critical days).
+With `solver_method="benders"`, `build_model()` only creates the input and `solve()` calls `ESFEX.run_benders_decomposition(input; ...)`, which builds its own investment master and one operation subproblem per modelled day of each year (representative and critical), in `benders_processes` processes.
 
 ---
 
@@ -263,6 +263,7 @@ class MasterProblemAdapter:
         solver_method: str = "monolithic",
         benders_max_iterations: int = 50,
         benders_tolerance: float = 1e-4,
+        benders_processes: int = 0,
         **kwargs
     ) -> None
 ```
@@ -305,6 +306,7 @@ class MasterProblemAdapter:
 | `years_before`, `budget_left_before` | `int`, `list[float]` | Years of the run planned before `years[0]` and what each left of `max_annual_investment` ($, in order; None = all of it). What takes `lead_time` years to build can enter service in `years[0]` when that is not longer than `years_before`, and is paid for in those years. The myopic runner passes them. |
 | `solver_method` | `str` | `"monolithic"` (one JuMP model) or `"benders"` (`run_benders_decomposition`). |
 | `benders_max_iterations`, `benders_tolerance` | `int`, `float` | Benders settings: iteration cap and relative gap for convergence. |
+| `benders_processes` | `int` | Processes for the day subproblems of Benders: 0 (default) = as many as CPU threads, at most one per day subproblem; 1 = the run's own process alone; more = that many worker processes (`processes` of `run_benders_decomposition`). |
 | `retired_units` | `list[tuple]` | NPV-based retirement: `(kind, unit key, bus)` units an earlier myopic year retired; they stay out of this model and do not pay their decommissioning again. |
 | `npv_unit_keys` | `set[str]` | NPV-based retirement: the generator and battery keys whose NPV is checked (default: all; the myopic runner passes the original units). |
 | `npv_horizon_end` | `int` | NPV-based retirement: last planning year when it goes past `years` (the myopic runner passes it): the NPV also covers the unit's in-service years up to it (`extra_years` of Julia `unit_npvs`). |

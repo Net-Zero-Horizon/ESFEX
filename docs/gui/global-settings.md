@@ -97,6 +97,7 @@ Strategic multi-year capacity expansion planning. See [Master Problem](../user-g
 | Solver Method | Monolithic (full model) | `Monolithic (full model)` or `Benders Decomposition` |
 | Max Iterations | 50 | Benders only |
 | Convergence Tolerance | 0.0001 | Benders only: relative gap for convergence |
+| Processes | Automatic | Benders only: processes that solve the day subproblems at the same time (`benders_processes`). `Automatic` (0): as many as the machine's CPU threads, at most one per day subproblem; 1: no extra process |
 | Enable TSAM Clustering | Off | Replace peak-day selection with time-series clustering |
 | TSAM Periods | 10 | Number of clustered representative days per year (2 to 365) |
 | Clustering Method | `kmedoids` | `kmedoids` or `kmeans` |

@@ -18,6 +18,11 @@ using LinearAlgebra
 using SparseArrays
 using Statistics: mean
 import MathOptInterface as MOI
+# Worker processes for the day subproblems of Benders (benders_processes.jl)
+using Distributed: addprocs, rmprocs, remotecall, remotecall_eval,
+    ProcessExitedException
+import Distributed
+using Serialization: serialize, deserialize
 
 # Optional solver packages -- loaded on demand via `import`
 # (using `import` avoids errors when packages are not installed)
@@ -198,6 +203,7 @@ include("electrolyzer.jl")
 include("dcopf_benchmark.jl")
 include("acopf_benchmark.jl")
 include("log_forwarding.jl")   # Julia logs → the Python logger
+include("benders_processes.jl")   # Benders day subproblems in worker processes
 
 # =============================================================================
 # Exports

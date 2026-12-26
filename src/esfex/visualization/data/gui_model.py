@@ -911,6 +911,7 @@ class GuiGlobalSettings:
     mp_solver_method: str = "monolithic"
     mp_benders_max_iterations: int = 50
     mp_benders_tolerance: float = 1e-4
+    mp_benders_processes: int = 0       # 0 = automatic
     # master_problem.solver_options (merged over solver_specific_options for
     # the master solves); no form editor, kept so a save keeps them
     mp_solver_options: dict[str, Any] = field(default_factory=dict)

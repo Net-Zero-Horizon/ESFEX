@@ -1822,7 +1822,7 @@ end
 
 """
     add_storage_ramp_constraints!(model, power, rated, prev, ramp_up, ramp_down,
-                                  tres, hours, avail; name, suffix="") -> Vector
+                                  tres, hours, avail; name, suffix="")
 
 Ramp limits of one power flow of a battery (its charge or its discharge) at
 one bus: from one step to the next it may rise by at most
@@ -1832,31 +1832,27 @@ one bus: from one step to the next it may rise by at most
 step `t`; `prev` its value at the previous window's last step (NaN: no limit at
 t = 1); `rated` its rated power (a number, or an expression of the master's
 capacities). The rows are `{name}_ramp_{up|down}_t{t}{suffix}`, and
-`{name}_ramp_{up|down}_seam{suffix}` at t = 1. Returns
-`(constraint, coefficient of rated)` per constraint.
+`{name}_ramp_{up|down}_seam{suffix}` at t = 1.
 """
 function add_storage_ramp_constraints!(model, power::Function, rated, prev::Float64,
                                        ramp_up::Real, ramp_down::Real, tres::Real,
                                        hours::Int, avail::Function;
                                        name::String, suffix::String = "")
-    out = Tuple{Any, Float64}[]
     for (ramp, sgn, dir) in ((ramp_up, 1.0, "up"), (ramp_down, -1.0, "down"))
         coef = storage_ramp_limit(ramp, tres, 1.0)
         coef === nothing && continue
         if !isnan(prev)
             lost = dir == "down" ? max(0.0, prev - rated * avail(1)) : 0.0
-            c = @constraint(model, sgn * (power(1) - prev) <= coef * rated + lost,
-                            base_name = "$(name)_ramp_$(dir)_seam$(suffix)")
-            push!(out, (c, coef))
+            @constraint(model, sgn * (power(1) - prev) <= coef * rated + lost,
+                        base_name = "$(name)_ramp_$(dir)_seam$(suffix)")
         end
         for t in 2:hours
             share = dir == "down" ? coef + availability_drop(avail, t) : coef
-            c = @constraint(model, sgn * (power(t) - power(t-1)) <= share * rated,
-                            base_name = "$(name)_ramp_$(dir)_t$(t)$(suffix)")
-            push!(out, (c, share))
+            @constraint(model, sgn * (power(t) - power(t-1)) <= share * rated,
+                        base_name = "$(name)_ramp_$(dir)_t$(t)$(suffix)")
         end
     end
-    return out
+    return nothing
 end
 
 """

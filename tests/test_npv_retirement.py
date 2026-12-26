@@ -59,7 +59,7 @@ def _config(tmp_path, *, npv: bool, method="monolithic", planning="perfect_fores
         sysc, simulation_mode="development",
         temporal=TemporalConfig(resolution_hours=24, rolling_horizon_hours=720, overlap_hours=0),
         master_problem=MasterProblemConfig(solver_method=method, planning_mode=planning,
-                                           stochastic=stochastic))
+                                           stochastic=stochastic, benders_processes=1))
 
 
 def _run(tmp_path, tag, years=1, **kw):
