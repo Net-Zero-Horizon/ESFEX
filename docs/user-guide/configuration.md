@@ -484,10 +484,10 @@ Missing prices fall back to the scalar `fuel_cost`. A generator `fuel_cost_curve
         efficiency_discharge: [0.95, 0.95]
         degradation_rate: [0.01, 0.01]
         lifetime: 15
-        throughput_degradation_cost: [1.0, 1.0]   # $/MWh discharged, keep > 0
+        throughput_degradation_cost: [1.0, 1.0]   # $/MWh discharged
 ```
 
-Every [BatteryTechnologyConfig](../reference/config-reference.md#batterytechnologyconfig) field is read. Keep `throughput_degradation_cost` positive: with 0 the LP may charge and discharge in the same hour.
+Every [BatteryTechnologyConfig](../reference/config-reference.md#batterytechnologyconfig) field is read. A battery may charge and discharge in the same step where the nodal price is negative, unless what a MWh lost in its round trip costs is above the curtailment cost ([BAT-6](../formulation/operational-dispatch.md#bat-6-charge-and-discharge-share-the-converter)).
 
 ### Batteries (Existing)
 

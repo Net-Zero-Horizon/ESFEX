@@ -640,8 +640,6 @@ Empty lists mean no reservoir. With `reservoir_capacity` set, the unit is dispat
 | `cascade_delay_hours` | int (≥ 0) | `0` | Water travel time (hours) before this unit's release reaches its cascade_downstream reservoir, rounded to whole time steps. |
 | `reservoir_head_min_factor` | list[float] | `[]` | Per-node turbine power-availability factor at the minimum reservoir level (0-1]. 1.0 = no head effect; below 1.0 the available power scales linearly with the fill level (head dependence). |
 
-The minimum-release, cascade and head-dependence features exist in the model but cannot currently be set from a YAML file, because the loader does not copy those four fields.
-
 ---
 
 ## BatteryConfig
@@ -819,7 +817,7 @@ Candidate storage technology, under `battery_technologies: {<key>: {...}}`. Ever
 | `max_DoD` | list[float] | `[0.9]` | Max depth of discharge per node |
 | `maintenance_cost` | list[float] | `[0.0]` | Maintenance cost per node ($/MWh) |
 | `inertia` | list[float] | `[0.0]` | Inertia constant per node (s) |
-| `throughput_degradation_cost` | list[float] | `[1.0]` | Cycling cost ($/MWh discharged). Keep it > 0: with 0 the LP can charge and discharge simultaneously |
+| `throughput_degradation_cost` | list[float] | `[1.0]` | Cycling wear cost ($/MWh discharged) |
 | `spillage` | bool | `true` | Allow energy spillage |
 | `current_type` | `AC` \| `DC` | `"DC"` | Current type |
 | `decommissioning_cost` | list[float] | `[0.0]` | Decommissioning cost ($/MW) |

@@ -262,12 +262,12 @@ Parameters are sorted by ST (largest at top). A wide gap between blue and orange
 | KPI | LP-level | Config-level | Units |
 |-----|----------|--------------|-------|
 | `total_cost` | Objective of the perturbed master problem (investment + representative-day operation) | Sum of the yearly dispatch costs (`summary_results/total_cost`); investment cost is not included | $ |
-| `inv_gen_total` | Total technology investment, all years | Not available | MW |
-| `inv_bat_total` | Total battery-technology investment, all years | Not available | MW + MWh |
+| `inv_gen_total` | Total technology investment, all years | New technology capacity of all years, from the results | MW |
+| `inv_bat_total` | Total battery-technology investment in power, all years (the energy, MWh, is not included) | New battery-technology power of all years, from the results | MW |
 | `curtailment` | Not available (the master has no curtailment variable) | Total curtailment over all years | MWh |
 | `load_shedding` | Sum of the master's load-shedding variables (MW in the modelled steps of the representative days, not weighted to the year) | Total unserved energy over all years (`summary_results/loss_of_load`) | MWh |
 
-In config-level mode `inv_gen_total` and `inv_bat_total` are not extracted from the results, so their indices are always zero. A failed run counts as missing for every KPI and is replaced by a large value before the indices are computed, so check the run logs if the indices look odd.
+Sobol indices need every evaluation of the design. A KPI with a missing value (a run that failed or timed out, an infeasible LP perturbation) gets NaN indices, a warning is logged and the chart says how many evaluations failed: check the run logs in that case. A KPI that does not vary gets all-zero indices.
 
 ---
 

@@ -1581,7 +1581,8 @@ class Orchestrator:
         # Initialize state
         self.state: Optional[SimulationState] = None
         self.results: list[YearResults] = []
-        # Line-loss repair bounds of the master solve, per planned year
+        # How the line losses of the master solve fit its flows
+        # (sum_line_losses), per planned year
         self._master_line_losses: dict[int, dict] = {}
         # The master's operation on the days it models
         # (esfex.io.master_operation), its step (h) and first year

@@ -454,7 +454,7 @@ A network of \(L\) branches has up to \(2L(L-1)\) SCOPF-1 constraints per step, 
 
 The result is the optimum of the model with every constraint: the ones left out hold at the solution, with \(o_{l,t} = 0\) where branch \(l\) has none at step \(t\), and their duals are 0. A model without them is also a relaxation, so if it is infeasible the full one is too.
 
-- With line losses, each solve of the loss repair adds the constraints its own solution violates, so the repair takes the steps it would take with all of them.
+- With quadratic line losses, each solve of the successive linearisation ([Quadratic Losses](#quadratic-losses)) is one of these: it adds the constraints its own solution violates, and they stay in the model for the next solve.
 - In unit commitment each round solves the MIP to the solver's `gap`. The prices come from the LP with the commitment fixed, which checks the outages of its own solution.
 - `trans_reserve_duals` and `binding_contingencies` cover the constraints with a dual other than 0.
 - Only the constraints in use appear in the model by name, and a model file written before the solve has none. The solver log shows one solve per round, and `solver.time_limit` applies to each.
