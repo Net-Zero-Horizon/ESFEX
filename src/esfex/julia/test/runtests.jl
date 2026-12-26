@@ -27,8 +27,10 @@ import Clarabel
 @testset "ESFEX" begin
 
     @testset "version" begin
-        @test ESFEX.version() == "0.1.0"
         @test ESFEX.version() isa String
+        # The version Julia itself reads from the package's Project.toml
+        @test VersionNumber(ESFEX.version()) == pkgversion(ESFEX)
+        @test pkgversion(ESFEX) >= v"0.4.5"
     end
 
     @testset "hours_in_year" begin

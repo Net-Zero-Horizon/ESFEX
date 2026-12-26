@@ -30,6 +30,20 @@ def test_environment_yml_python_matches_requires_python():
     assert re.sub(r"\s", "", python.removeprefix("python")) == re.sub(r"\s", "", requires)
 
 
+def test_one_version_number():
+    """The Python package, the Julia package (whose `ESFEX.version()` reads
+    it) and the citation data carry one version. The Julia module said 0.1.0
+    until 0.4.5."""
+    version = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"]
+    julia = tomllib.loads((ROOT / "src/esfex/julia/Project.toml").read_text())
+    assert julia["version"] == version
+    assert str(yaml.safe_load((ROOT / "CITATION.cff").read_text())["version"]) == version
+    for page in ("README.md", "docs/index.md"):
+        text = (ROOT / page).read_text(encoding="utf-8")
+        assert re.findall(r"^\s*version\s*=\s*\{([^}]+)\}", text, re.M) == [version], page
+    assert f"| Current version | {version} " in (ROOT / "docs/index.md").read_text(encoding="utf-8")
+
+
 def test_one_changelog():
     """The changelog is the page the documentation site and the Studio's
     viewer show; the file at the root points to it. As two copies they had
