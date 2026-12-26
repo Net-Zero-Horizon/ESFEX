@@ -38,6 +38,7 @@ from esfex.visualization.data.gui_model import (
     GeoPoint,
     GuiACDCConverter,
     GuiBatteryInstance,
+    GuiFrequencyConverter,
     GuiFuel,
     GuiGeneratorInstance,
     GuiTechnology,
@@ -723,7 +724,9 @@ def build_grid_from_features(
     # each station are one): a converter station where a DC line ends gives
     # that converter its name and its rating. One no DC line reaches (a
     # back-to-back station, for instance) has no DC side in the data and is
-    # left out, as PyPSA-Earth builds converters from the lines alone.
+    # left out, as PyPSA-Earth builds converters from the lines alone; the
+    # back-to-back stations come from the bundled register
+    # (_place_registered_stations).
 
     dc_station_converters: list[GridFeature] = []
     lone_converters: list[str] = []
@@ -974,6 +977,28 @@ def build_grid_from_features(
         result.warnings.append(_tr(
             "grid_builder.report_frequency_error", error=exc))
 
+    # ── Back-to-back stations ─────────────────────────────────────────────
+    # Once every bus has its frequency: the stations of the bundled register
+    # that join two of them take their frequency converter, and its other
+    # back-to-back stations at buses of the network are named.
+    try:
+        placed, named = _place_registered_stations(
+            model.state, result, station_radius_km, snap_threshold_km)
+        if placed:
+            result.warnings.append(_tr(
+                "grid_builder.report_registered_stations_placed",
+                count=len(placed), names="; ".join(placed[:20])
+                + (" …" if len(placed) > 20 else "")))
+        if named:
+            result.warnings.append(_tr(
+                "grid_builder.report_registered_stations_named",
+                count=len(named), km=f"{snap_threshold_km:g}",
+                names="; ".join(named[:20])
+                + (" …" if len(named) > 20 else "")))
+    except Exception as exc:
+        result.warnings.append(_tr(
+            "grid_builder.report_registered_stations_error", error=exc))
+
     return result
 
 
@@ -1057,6 +1082,103 @@ def _rate_registered_dc_links(state, result, station_radius_km: float) -> list[s
                 ln.capacity_mw = float(ln.capacity_mw or 0.0) * k
         rated.append(f"{link.name}: {link.rated_mw:,.0f} MW ({link.asset_id})")
     return rated
+
+
+def _place_registered_stations(state, result, station_radius_km: float,
+                               reach_km: float) -> tuple[list[str], list[str]]:
+    """Place the frequency converter stations of the bundled register, and
+    name its other back-to-back stations at buses of the network.
+
+    A back-to-back station has no DC line in the data, so it gets no
+    converter with the DC links, and PyPSA-Eur and PyPSA-Earth build none.
+    One that joins two frequencies (Sakuma, Japan: 50 and 60 Hz) has its two
+    sides on buses the build keeps apart, and takes a frequency converter of
+    the station's rated power between them. On each side that is the AC bus
+    of the side's frequency whose voltage is closest to the one the register
+    states for the side (the nearest on a tie, or when it states none),
+    among those within ``station_radius_km`` of the station or, when the
+    station has none of that frequency, within ``reach_km``. Only a bus with
+    a line, a transformer or a unit on it counts: Sakuma's own 60 Hz bus has
+    none, its 60 Hz lines ending at a switching station 1.1 km from it.
+
+    A station at buses of the network is named instead, with its ratings,
+    the frequencies of its sides and the AC buses at it, when its two sides
+    are of one frequency, when its sources state more than one rating, or
+    when the network has no bus of one of its frequencies in reach. Of a
+    station of one frequency the data do not say which lines and
+    transformers belong to each side: at Châteauguay, Canada, the line to
+    New York is drawn into the 735 kV yard of Québec's network.
+
+    Returns ``(placed, named)``, one text per station.
+    """
+    from esfex.utils.infrastructure_register import registered_stations
+
+    buses = state.buses
+    unused = _unused_buses(state)
+    ac = [(bid, b) for bid, b in buses.items()
+          if bid not in unused and not is_dc(b) and (b.voltage_kv or 0) > 0]
+    joined = {frozenset((c.from_bus, c.to_bus)) for c in state.freq_converters}
+
+    def label(bid) -> str:
+        b = buses[bid]
+        hz = f", {float(b.frequency_hz):g} Hz" if (b.frequency_hz or 0) > 0 else ""
+        return f"{b.name or bid} ({float(b.voltage_kv):g} kV{hz})"
+
+    placed: list[str] = []
+    named: list[str] = []
+    for station in registered_stations():
+        near = sorted(
+            (d, bid) for bid, b in ac
+            if (d := _haversine_km(*station.place, b.latitude, b.longitude))
+            <= max(station_radius_km, reach_km))
+        at_station = [bid for d, bid in near if d <= station_radius_km]
+        if not at_station:
+            continue
+
+        def side(hz: float, kv: float, near=near):
+            for reach in (station_radius_km, reach_km):
+                hits = [(abs(float(buses[bid].voltage_kv) - kv) if kv > 0 else 0.0,
+                         d, bid)
+                        for d, bid in near
+                        if d <= reach
+                        and abs(float(buses[bid].frequency_hz or 0) - hz) <= 0.5]
+                if hits:
+                    return min(hits)[2]
+            return None
+
+        ends = [None, None]
+        if station.joins_two_frequencies and station.rated_mw > 0:
+            ends = [side(hz, kv) for hz, kv in zip(
+                station.frequency_hz, station.voltage_kv)]
+        if None in ends:
+            mw = " / ".join(f"{r:,.0f}" for r in station.ratings_mw)
+            hz = "/".join(f"{f:g}" for f in dict.fromkeys(station.frequency_hz)
+                          if f > 0)
+            stated = ", ".join(
+                text for text in (f"{mw} MW" if mw else "", f"{hz} Hz" if hz else "")
+                if text)
+            named.append(
+                station.name + (f": {stated}" if stated else "") + "; "
+                + ", ".join(label(bid) for bid in at_station[:6])
+                + (" …" if len(at_station) > 6 else "")
+                + f" ({station.asset_id})")
+            continue
+        if frozenset(ends) in joined:
+            continue
+        a, b = ends
+        state.freq_converters.append(GuiFrequencyConverter(
+            name=station.name, from_bus=a, to_bus=b,
+            from_node=buses[a].parent_node, to_node=buses[b].parent_node,
+            from_frequency_hz=station.frequency_hz[0],
+            to_frequency_hz=station.frequency_hz[1],
+            rated_power_mva=station.rated_mw,
+            latitude=station.place[0], longitude=station.place[1],
+        ))
+        joined.add(frozenset(ends))
+        result.freq_converters_added += 1
+        placed.append(f"{station.name}: {station.rated_mw:,.0f} MW, {label(a)} ↔ "
+                      f"{label(b)} ({station.asset_id})")
+    return placed, named
 
 
 def _connect_dc_terminals(state, result, station_radius_km: float,
