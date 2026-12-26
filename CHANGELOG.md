@@ -898,6 +898,21 @@ Per-release notes are also published on the
   stopped: they now end with `(+N more)`, as the line of policy constraints
   did.
 
+- **The initial RE share counts the renewables the first year has in
+  service.** It took every existing renewable unit at its `rated_power`:
+  one past its `life_time`, which the master and the dispatch retire, still
+  counted, and a unit counted the power it had when new. The share is year 0
+  of the RE target path and the anchor of the first year's growth cap, so
+  both stood too high. It now takes the power the dispatch and the master's
+  days give an existing unit: nothing past its lifetime (a unit the master
+  may keep by life extension included, as in the master's own count of the
+  existing renewables) and `rated_power` shrunk by `degradation_rate` at the
+  unit's age. On a test system with 80 MW of demand, 40 MW of hydro past
+  its lifetime and a share that may grow 10 points a year, the share
+  started at 50 % and the master built 48 MW of wind in the first year; it
+  starts at 0 % and builds 8 MW. A Cuba case with no renewable unit past
+  its lifetime starts at 4.21 % instead of 4.25 %.
+
 ## [0.4.5] — 2026-12-18
 
 ### Highlights
