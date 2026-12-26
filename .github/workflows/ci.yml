@@ -80,7 +80,7 @@ jobs:
           fi
 
   # ------------------------------------------------------------------ #
-  # Test matrix — Python-side suite across 3.10–3.12.                   #
+  # Test matrix — Python-side suite across 3.10–3.13.                   #
   # Julia-backed optimization tests are deselected (`-m "not julia"`):  #
   # the `test-julia` job runs them once, on 3.11. The GUI               #
   # (PySide6 + QtWebEngine) runs under a virtual X server via xvfb.     #
@@ -94,7 +94,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.10", "3.11", "3.12"]
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
     env:
       QTWEBENGINE_DISABLE_SANDBOX: "1"
     steps:
@@ -186,18 +186,23 @@ jobs:
         continue-on-error: true
 
   # ------------------------------------------------------------------ #
-  # Julia core — native ESFEX.jl unit tests with line coverage. The     #
-  # full LP/MIP/NLP model builds and solves are exercised end-to-end by #
-  # the `julia`-marked Python tests; this job covers the .jl sources.   #
+  # Julia core — native ESFEX.jl unit tests on every Julia version of   #
+  # `esfex/juliapkg.json`, with line coverage on the oldest. The full   #
+  # LP/MIP/NLP model builds and solves are exercised end-to-end by the  #
+  # `julia`-marked Python tests; this job covers the .jl sources.       #
   # ------------------------------------------------------------------ #
   julia:
-    name: Julia core
+    name: Julia core (${{ matrix.julia-version }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        julia-version: ["1.11", "1.12", "1.13"]
     steps:
       - uses: actions/checkout@v4
       - uses: julia-actions/setup-julia@v2
         with:
-          version: "1.11"
+          version: ${{ matrix.julia-version }}
       - uses: julia-actions/cache@v2
       - uses: julia-actions/julia-buildpkg@v1
         with:
@@ -205,10 +210,13 @@ jobs:
       - uses: julia-actions/julia-runtest@v1
         with:
           project: src/esfex/julia
+          coverage: ${{ matrix.julia-version == '1.11' }}
       - uses: julia-actions/julia-processcoverage@v1
+        if: matrix.julia-version == '1.11'
         with:
           directories: src/esfex/julia/src
       - name: Upload Julia coverage to Codecov
+        if: matrix.julia-version == '1.11'
         uses: codecov/codecov-action@v4
         with:
           files: lcov.info

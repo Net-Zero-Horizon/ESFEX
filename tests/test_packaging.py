@@ -30,6 +30,16 @@ def test_environment_yml_python_matches_requires_python():
     assert re.sub(r"\s", "", python.removeprefix("python")) == re.sub(r"\s", "", requires)
 
 
+def test_ci_tests_every_python_version_the_package_declares():
+    data = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
+    declared = [c.rsplit(" ", 1)[1] for c in data["classifiers"]
+                if re.search(r"Python :: 3\.\d+$", c)]
+    low, high = re.fullmatch(r">=3\.(\d+),<3\.(\d+)", data["requires-python"]).groups()
+    assert declared == [f"3.{minor}" for minor in range(int(low), int(high))]
+    ci = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
+    assert ci["jobs"]["test"]["strategy"]["matrix"]["python-version"] == declared
+
+
 def test_one_version_number():
     """The Python package, the Julia package (whose `ESFEX.version()` reads
     it) and the citation data carry one version. The Julia module said 0.1.0
@@ -73,8 +83,9 @@ def test_juliacall_takes_a_julia_esfex_is_tested_with():
     assert julia == ", ".join(f"~{m}" for m in minors)
     project = tomllib.loads((ROOT / "src/esfex/julia/Project.toml").read_text())
     assert project["compat"]["julia"] == minors[0]
-    ci = (ROOT / ".github/workflows/ci.yml").read_text()
-    assert re.search(r"setup-julia@.*?version: '?\"?([\d.]+)", ci, re.S).group(1) in minors
+    # ... and the CI runs the Julia suite on each of them
+    ci = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
+    assert ci["jobs"]["julia"]["strategy"]["matrix"]["julia-version"] == minors
     deps = pytest.importorskip("juliapkg.deps")
     with pytest.MonkeyPatch.context() as mp:
         mp.syspath_prepend(str(ROOT / "src"))
