@@ -5336,11 +5336,12 @@ def reduce_to_node_mesh(state: GuiSystemState,
                         added: Optional[list[str]] = None) -> int:
     """Collapse the bus-level network to a node-level equivalent mesh.
 
-    This is the canonical PyPSA / Ward-style spatial reduction used for the
-    reduced (L2+) representation, replacing the ad-hoc radial/series/collapse
-    pruning that stranded generation on weak sub-buses (Japan: 37 GW of gas
-    behind a 504 MW line, so the DC-OPF could only deliver ~48 GW of ~250 GW
-    available). Podar ≠ reducir: pruning removes buses without recomputing the
+    This is PyPSA's spatial reduction by bus aggregation (its
+    ``get_clustering_from_busmap``, with the Grid Builder's nodes as the
+    clusters), used for the reduced (L2+) representation. It replaced the
+    ad-hoc radial/series/collapse pruning that stranded generation on weak
+    sub-buses (Japan: 37 GW of gas behind a 504 MW line, so the DC-OPF could
+    only deliver ~48 GW of ~250 GW available). Podar ≠ reducir: pruning removes buses without recomputing the
     equivalent impedances, so the retained network no longer represents the
     original's power transfer. A proper reduction computes those equivalents.
 
@@ -5366,10 +5367,24 @@ def reduce_to_node_mesh(state: GuiSystemState,
     loss-equivalent ``r_eq = x_eq² Σ r_i/x_i²`` and ``b_eq = Σ b_i``, over
     the same branches (a line without R or X gets them from its length and
     voltage, see :func:`_line_impedance_pu`). The branch carries the voltage
-    and the total circuits of its lines. Because the inter-node adjacency is
-    inherited from the real lines' node-pairs, the result is a genuine mesh
-    (not a hub-and-spoke star) and preserves the network's transfer
-    capability by construction.
+    and the total circuits of its lines.
+
+    A line between two nodes stands for the distance between the two reduced
+    buses, as in PyPSA (``pypsa.clustering.spatial.aggregatelines``): before
+    the lines are combined, the R, X and B of each are multiplied by that
+    distance over the line's own length. The buses a line ended at are now
+    at the two reduced buses, so the part of its route inside its nodes is
+    no longer lost: the 2.5 km piece of a 22 km cable
+    that crossed between two nodes gave their equivalent line, 21 km long,
+    the reactance of 2.5 km. A line without a length of its own, a
+    transformer, and a branch between two levels of one node keep their
+    values.
+
+    Because the inter-node adjacency is inherited from the real lines'
+    node-pairs, the result is a genuine mesh (not a hub-and-spoke star) with
+    the summed capacity of the lines between every two reduced buses. It
+    does not reproduce the flows of the full network: the buses of a node at
+    one level become one bus whether or not lines inside the node join them.
 
     Direct current stays apart from the AC side: a DC bus stays a bus, which
     no transformer and no AC line reaches, and the converters keep joining
@@ -5838,8 +5853,13 @@ def reduce_to_node_mesh(state: GuiSystemState,
     )
     base_mva = system_base_mva(state)
 
-    def _branch_pu(is_line, br, dist_km, v_node):
-        """(R, X, B, voltage, circuits) of one crossing branch, X > 0."""
+    def _branch_pu(is_line, br, dist_km, v_node, between_nodes):
+        """(R, X, B, voltage, circuits) of one crossing branch, X > 0.
+
+        A line *between_nodes* stands for ``dist_km``, the distance between
+        the two reduced buses: its R, X and B are scaled by ``dist_km`` over
+        its own length (PyPSA's ``aggregatelines``, ``length_factor``).
+        """
         if is_line:
             v = _line_voltage_kv(state, br)
             n = max(1, int(br.num_circuits or 1))
@@ -5852,6 +5872,11 @@ def reduce_to_node_mesh(state: GuiSystemState,
                 x = x_e / n if x_e > 0 else DEFAULT_REACTANCE_PU / n
                 r = r if r > 0 else x * _std_r_to_x(v or v_node)
                 b = b if b > 0 else b_e * n
+            elif between_nodes and dist_km > 0:
+                own_km = _line_length_km(state, br)
+                if own_km > 0:
+                    scale = dist_km / own_km
+                    r, x, b = r * scale, x * scale, b * scale
             return r, x, b, v, n
         # Transformer: impedance on the system base; R from its losses, as
         # the bridge derives it (convert_transformer_data).
@@ -5867,7 +5892,10 @@ def reduce_to_node_mesh(state: GuiSystemState,
         # Every branch whose capacity is summed also enters the impedance:
         # X in parallel, R loss-equivalent, B summed (_parallel_equivalent).
         # Each p.u. value is on its own voltage base, as the model reads it.
-        parts = [_branch_pu(is_line, br, length, max(grp_v[gi], grp_v[gj]))
+        # Two levels of one node are one place: nothing to stretch a line to.
+        between_nodes = group_node[gi] != group_node[gj]
+        parts = [_branch_pu(is_line, br, length, max(grp_v[gi], grp_v[gj]),
+                            between_nodes)
                  for is_line, br in branches]
         req, xeq, beq = _parallel_equivalent([(r, x, b) for r, x, b, _, _ in parts])
         cap = sum(max(float((br.capacity_mw if is_line
@@ -5905,7 +5933,8 @@ def reduce_to_node_mesh(state: GuiSystemState,
         for ga, gb in zip(path, path[1:]):
             lines = dc_crossing[(min(ga, gb), max(ga, gb))]
             dist = _haversine_km(*grp_pos[ga], *grp_pos[gb])
-            parts = [_branch_pu(True, br, dist, max(grp_v[ga], grp_v[gb]))
+            # A DC bus stays where it was, so a DC line keeps its own length
+            parts = [_branch_pu(True, br, dist, max(grp_v[ga], grp_v[gb]), False)
                      for br in lines]
             r, x, b = _parallel_equivalent([(r, x, b) for r, x, b, _, _ in parts])
             # Its own length, where the lines state one
@@ -6085,7 +6114,7 @@ def apply_simplification_level(
     state = model.state
     all_log: list[str] = []
 
-    # L2+ uses the canonical PyPSA/Ward equivalent-network reduction (one node
+    # L2+ uses PyPSA's equivalent-network reduction by bus aggregation (one node
     # bus with aggregated gen+demand, meshed by equivalent branches) instead of
     # the ad-hoc radial/series/collapse pruning below, which stranded
     # generation on weak sub-buses. L0/L1 stay faithful (lossless); the

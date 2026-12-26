@@ -634,6 +634,28 @@ Per-release notes are also published on the
 
 ### Fixed
 
+- **A line of a reduced network stands for the distance between its two
+  reduced buses.** At level 2 of the Grid Builder each line between two
+  nodes kept its own R, X and B, while the buses it ended at moved to the
+  two reduced buses: the part of its route that a line ran inside its nodes
+  was lost. On Japan's network a 22 km cable at 500 kV crossed between two
+  nodes as a piece of 2.5 km, and their equivalent line, 21 km long, had the
+  reactance of 2.5 km. The R, X and B of each line are now multiplied by the
+  distance between the two reduced buses over the line's own length before
+  the lines of a pair are combined, as PyPSA's clustering does
+  (`aggregatelines`); a test compares the equivalent line with the one PyPSA
+  gives for the same buses, lines and clusters. A line without a length of
+  its own, a transformer, a DC line and a line between two levels of one
+  node keep their values. On the networks of Japan (138 nodes) and South
+  Korea (95 nodes) the reactance of the lines between nodes changed by a
+  median factor of 1.46 and 1.43 (from 0.61 to 15 and from 0.54 to 13), and
+  the DC flows between nodes came 13 % and 15 % closer to those of the
+  unreduced network (unit transfers from and to every node, on each
+  connected network of 30 buses or more). They still differ from them by
+  0.33 and 0.54 of the summed flows: the buses of a node at one level become
+  one bus whether or not lines inside the node join them. A project keeps
+  the values it has until its network is reduced again.
+
 - **`ESFEX.version()` gives the version of the package.** The Julia module
   answered 0.1.0 in every release. It now reads the `version` of its
   `Project.toml`, which a test keeps equal to the Python package's and to

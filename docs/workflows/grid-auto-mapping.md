@@ -167,12 +167,16 @@ With auto-creation unchecked, a node editor appears: a table (Name, Lat, Lng) wi
 | Value | Rule |
 |-------|------|
 | Capacity | Sum of the lines' ratings and the transformers' MVA. |
-| X | \(1/x_{eq} = \sum 1/x_i\). |
+| X | \(1/x_{eq} = \sum 1/x_i\), with each line's values at the length it stands for ([below](#length-of-a-reduced-line)). |
 | R | \(r_{eq} = x_{eq}^2 \sum r_i / x_i^2\): the DC flow splits as \(f_i = f\,x_{eq}/x_i\), so the branch loses what its lines lose, \(\sum r_i f_i^2\). It equals \(1/r_{eq} = \sum 1/r_i\) only when every line has the same R/X. A transformer's R is its `losses_fraction` × impedance, as the model derives it. |
 | B | Sum. |
 | Voltage | The highest voltage of its lines (the reduced buses' voltage for a transformer-only branch). |
 | Circuits | Sum of its lines' circuits. |
 | Length | Distance between the two reduced buses (map and costs per km). |
+
+<a id="length-of-a-reduced-line"></a>**A line stands for the distance between its two reduced buses.** A reduced bus is at the mean position of the buses it stands for, and a line between two nodes now ends at two of them. Before the lines of a pair are combined, the R, X and B of each line are multiplied by the distance between the two reduced buses over the line's own length, as PyPSA's clustering does (`pypsa.clustering.spatial.aggregatelines`, with its `line_length_factor` of 1). Earlier versions kept each line's own values, so the part of its route that a line ran inside its nodes was lost: a 22 km cable that crossed between two nodes as a piece of 2.5 km gave their equivalent line, 21 km long, the reactance of 2.5 km. A line longer than the distance is shortened by the same rule. A line without a length (no `length_km` and no coordinates at its end buses), a transformer, a DC line and a line between two levels of one node keep their values.
+
+The reduction keeps the summed capacity of the lines between two reduced buses. It does not reproduce the flows of the unreduced network: the buses of a node at one level become one bus whether or not lines inside the node join them. Where the flows inside a node matter, use level 1.
 
 Each line's p.u. values are on its own voltage base, as the model reads them, so lines of different voltages combine directly. Parallel lines between the same two buses (level 1) use the same X and R rules. In earlier versions the R of an equivalent branch was \(1/\sum 1/r_i\) over the lines that had a resistance (one lossy line beside lossless ones set the branch R), transformers had R = 0, a line with neither a length nor coordinates added its capacity but no admittance, and the branch was labelled with the higher node-bus voltage and one circuit (two 220 kV circuits and a 110 kV one, 1543 MW, read as a single circuit).
 
