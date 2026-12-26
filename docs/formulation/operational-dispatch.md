@@ -81,6 +81,7 @@ Generator and battery variables exist only for the (unit, bus) pairs with instal
 | \(\text{LS}_{n,t}\) | \(n,t\) | \(\geq 0\) | MW | Load shedding per bus (`load_shed`) |
 | \(\text{CU}_{i,t}\) | \(i,t\) | \(\geq 0\) | MW | Renewable curtailment per node (`curtailment`) |
 | \(\phi\) | -- | \(\geq 0\) | MWh | RE target shortfall of the window (`re_target_shortfall`): one variable, created only with an RE target (RE-1) |
+| \(s^{\text{cap}}\) | -- | \(\geq 0\) | MWh | Renewable energy of the committed steps above the window's share of the growth cap (`re_growth_cap_over_s{k}_t1`): one variable per system, created only with a growth cap (RE-2) |
 | \(H_t\) | \(t\) | \(\geq 0\) | MW-s | Inertia shortfall (`loss_of_inertia`) |
 
 ### 2.6 Emissions Variables
@@ -771,6 +772,42 @@ Battery discharge counts neither as renewable nor as generation: a battery may h
 !!! note "RE penetration is measured against generation, not demand"
     The target \(\tau^{\text{RE}}\) is the share of the generation that must be renewable. The reported `re_penetration` of a window is the same ratio, and a year's is energy-weighted: the renewable generation of its windows (committed steps) over their total generation, not the mean of the windows' shares.
 
+#### RE-2: Growth Cap of the Renewable Share
+
+Implemented in `add_window_re_cap!()` (the runner adds it to each window once the objective is complete). Only in a `development` run, in the dispatch of the years its master plans, and only for a system whose `max_annual_increment` is below 1.
+
+\[
+\Delta t \sum_{g \in \mathcal{G}^{\text{RE}},\, n \in \mathcal{N}_s,\, t \leq K} p_{g,n,t} - s^{\text{cap}}_s \leq E^{\text{cap}}_{s,w} \tag{RE-2}
+\]
+
+over the window's committed steps \(t \leq K\), for the renewable generators at the nodes of system \(s\) (the systems of RE-1; battery discharge is not renewable generation). The master holds each system's renewable generation of a year within the share of demand of the year before plus `max_annual_increment` ([RE-3b](capacity-expansion.md)). The dispatch of year \(y\) holds the same cap, measured from its own year before:
+
+\[
+E^{\text{cap}}_{s,y} = \left( \rho^{\text{disp}}_{s,y-1} + \Delta\rho^{max}_s \right) D_{s,y}
+\]
+
+with \(D_{s,y}\) the system's demand of the year (MWh, the demand data, as in the master) and \(\rho^{\text{disp}}_{s,y-1}\) the renewable generation over demand that the dispatch of year \(y-1\) reached. Before the first year it is the initial share, from which the master measures its own first cap; for a year whose previous one is not dispatched in the run, the share the plan has for that year. So a year in which the dispatch uses less renewable energy than the plan lowers the next year's cap, and one in which it would use more than its cap is held at it.
+
+The windows share the year's energy by the renewable energy each can use:
+
+\[
+E^{\text{cap}}_{s,w} = \max\!\left(0,\; E^{\text{cap}}_{s,y} - \sum_{w' < w} \left( E_{s,w'} - s^{\text{cap}}_{s,w'} \right) \right) \cdot \frac{U_{s,w}}{U^{rest}_{s,w}}
+\]
+
+with \(E_{s,w'}\) the renewable energy the committed steps of an earlier window used, \(U_{s,w}\) the renewable energy this window's committed steps can use and \(U^{rest}_{s,w}\) that from its start to the end of the year: per step, the lower of the renewable power the system has available (rated power in service × availability, scheduled outages included) and its demand, the estimate behind the initial RE share, taken over the system. By that estimate, a cap the year's renewables do not reach leaves every window all it can use, and one that binds takes the same part off the sunny windows and the dull ones. In proportion to the demand, as COST-1 shares the operating budget, a sunny window would be held at the year's share however little the dull ones use. A window that uses less than its share leaves the rest to the next ones; the last window gets all that is left. The shares follow what each window can use, not what the energy saves there: a window uses its share against cheap generation even where a later one would save more with it (a reservoir's water under a binding cap, say). And they come from an estimate, so in a year that ends just under its cap some windows are still held at their share: in a two-year run of a 136-bus case (2 h steps, windows of 48 h with 24 h of look-ahead) the second year curtailed 0.13 % of its renewable energy and ended at 14.69 % of demand under a cap of 14.75 %.
+
+The look-ahead steps \(t > K\), which the next window solves again, hold a row of their own (`re_growth_cap_ahead_s{k}`) with the share the next windows will have of what this window's share leaves:
+
+\[
+E^{\text{cap}}_{s,w+} = \max\!\left(0,\; E^{\text{cap}}_{s,y} - \sum_{w' < w} \left( E_{s,w'} - s^{\text{cap}}_{s,w'} \right) - E^{\text{cap}}_{s,w} \right) \cdot \frac{U_{s,w+}}{U^{rest}_{s,w+}}
+\]
+
+(\(U_{s,w+}\): what the look-ahead steps can use, \(U^{rest}_{s,w+}\): that from their first step to the end of the year). Without it the window would count on renewable energy the next one will not have, and its storage would end the committed steps with less than the capped days ahead ask for. Its slack is no cost of the committed steps.
+
+The renewable energy the row keeps out is curtailed and pays `curtailment_cost` as any curtailment. The slack \(s^{\text{cap}}\) is for renewable output that cannot be curtailed (a reservoir's minimum release, say): it costs the higher of \(C^{\text{VOLL}}\) and \(C^{\text{FRE}}\) per MWh, as the master's (`window_re_cap_penalty`), its cost is the `re_growth_cap_cost` of the cost breakdown, and the runner warns for a year that has any. Energy above a window's share is already priced, so it does not shrink the later windows' shares again.
+
+The year's RE target (RE-1) is never above the cap's share: a target the cap keeps out of reach would only be paid as a shortfall. The year's mid-term reservoir schedule holds the cap too, as one row with the year's energy \(E^{\text{cap}}_{s,y}\). The results file has, per year and system, the share the cap allowed, the share of the year before and the share the dispatch reached (`re_growth_cap`, `re_growth_cap_anchor`, `re_demand_share`).
+
 ---
 
 
@@ -982,7 +1019,15 @@ All SCOPF slacks are priced like the preventive ones. The N1-3 rows are not in t
 
 ### Annual Operating Budget
 
-Implemented in `add_operating_budget!()` (the runner adds it to each window once the objective is complete, primary energy included). Only when the system sets `max_annual_operating_cost` (\$/yr); off by default. The master's investment budget, `max_annual_investment`, plays no part in the dispatch.
+Implemented in `add_operating_budget!()` (the runner adds it to each window once the objective is complete, primary energy included). The year's budget \(B^{op}\) is `max_annual_operating_cost` (\$/yr) where the system sets it. Otherwise, in a `development` run whose annual budget covers the operation too (`budget_scope: total`), it is what the capital the plan pays that year leaves of `max_annual_investment`:
+
+\[
+B^{op}_y = \max\!\left(0,\; B - I_y\right)
+\]
+
+with \(I_y\) the investment of the year's budget row in the master ([BUD-1](capacity-expansion.md#72-budget-constraint-bud): the builds of the year and, with a `lead_time`, the parts of later builds paid in it; in a myopic run, what each year's master pays in it). The year the master budgeted is so the year the dispatch operates: the master counts the operation of its representative days against the budget, the dispatch that of the whole year. Without either there is no budget row; a budget of the investment alone (`budget_scope: investment`) plays no part in the dispatch.
+
+The windows cannot take from the ones after them, so a year can shed load in some windows and leave money in others. In the first year of that 136-bus run (a budget of 3,220.5 M\$, 1,422.7 M\$ of it invested, 100 \$ per \$ above it) the dispatch had spent 18.9 M\$ more than the 1,797.8 M\$ left; it now spends 1,746.9 M\$ and leaves 6.47 TWh unserved instead of 6.12 TWh (the master's representative days: 6.43 TWh).
 
 #### COST-1: Operating Budget of the Window
 
@@ -998,7 +1043,7 @@ B_w = \max\!\left(0,\; B^{op} - \sum_{w' < w} \left( S_{w'} - s^{\text{bud}}_{w'
 
 with \(S_{w'}\) what an earlier window's committed steps spent, \(D_w\) the demand of this window's committed steps and \(D^{rest}_w\) the demand from its start to the end of the year. A window that spends less than its share leaves the rest to the next ones; the last window gets all that is left. Spending above \(B_w\) is already penalised, so it does not shrink the later windows' shares again.
 
-The excess \(s^{\text{bud}} \geq 0\) (`operating_budget_excess`) costs `OPERATING_BUDGET_PENALTY` = 1000 \$ per \$. Above the budget a MWh from a unit with variable cost \(c\) then costs \(1001\,c\), more than shedding the load at VOLL whenever \(c > \text{VOLL}/1001\) (1 \$/MWh at a VOLL of 1000 \$/MWh, 50 \$/MWh at 50 000 \$/MWh): fuel the budget cannot pay for becomes unserved energy, as a fuel shortage would. The constant is a ratio, so the M\$ scaling of the costs leaves it unchanged; a higher one would only widen the range of the objective's coefficients. An excess remains only where the spending cannot be avoided (fixed O&M above the budget). The excess and its penalty are in the cost breakdown (`operating_budget_excess`, money already counted in fuel and O&M; `operating_budget_penalty`, a cost) and in the HDF5 `cost_breakdown/year_*` attributes, and the runner logs a warning for a year with an excess.
+The excess \(s^{\text{bud}} \geq 0\) (`operating_budget_excess`) costs \(\pi^{\text{bud}}\) per \$. For the budget the plan leaves, \(\pi^{\text{bud}}\) is the master's price of a \$ over the budget, `penalties.investment_budget_violation` (10 by default): a MWh above the budget costs \((1 + \pi^{\text{bud}})\,c\), so the dispatch, like the master, goes over the budget for a unit with \(c < \text{VOLL}/(1 + \pi^{\text{bud}})\) and sheds the load a dearer unit would serve. For `max_annual_operating_cost` it is `OPERATING_BUDGET_PENALTY` = 1000 \$ per \$. Above that budget a MWh from a unit with variable cost \(c\) then costs \(1001\,c\), more than shedding the load at VOLL whenever \(c > \text{VOLL}/1001\) (1 \$/MWh at a VOLL of 1000 \$/MWh, 50 \$/MWh at 50 000 \$/MWh): fuel the budget cannot pay for becomes unserved energy, as a fuel shortage would. The constant is a ratio, so the M\$ scaling of the costs leaves it unchanged; a higher one would only widen the range of the objective's coefficients. An excess remains only where the spending cannot be avoided (fixed O&M above the budget). The excess and its penalty are in the cost breakdown (`operating_budget_excess`, money already counted in fuel and O&M; `operating_budget_penalty`, a cost) and in the HDF5 `cost_breakdown/year_*` attributes, and the runner logs a warning for a year with an excess.
 
 Earlier versions used `max_annual_system_cost`, the master's investment budget, as this cap, prorated to each window by its hours, priced at 10 × the largest variable cost, and left its penalty out of every component of the cost breakdown (whose total then exceeded the sum of its parts).
 
@@ -1079,6 +1124,7 @@ Penalty coefficients and their YAML keys. Keys under `penalties:` belong to each
 | \(C^{\text{ine}}\) | `penalties.loss_of_inertia` | 200 | Inertia shortfall penalty |
 | \(C^{\text{ev}}\) | `penalties.ev_loss` | = `loss_of_load` | Unserved EV driving energy (\$/MWh) |
 | \(C^{\text{FRE}}\) | `penalties.fre_penetration_loss` | 100 | RE target shortfall (\$/MWh); 100 also when the value is 0 or less, as in the master |
+| \(\pi^{\text{bud}}\) | `penalties.investment_budget_violation` | 10 | \$ per \$ the year's dispatch spends above what the plan's investment left of the annual budget (COST-1, `budget_scope: total`); 1000 for `max_annual_operating_cost` |
 | \(C^{\text{CO2}}\) | `penalties.co2_cost` | 10 | Carbon price (\$/t) |
 | \(C^{\text{CO2,bud}}\) | `penalties.co2_budget_violation` | 500 | CO2 budget excess (\$/t) |
 | \(C^{\text{RC}}\) | `penalties.rooftop_curtailment` | 5 | Rooftop solar curtailment (\$/MWh) |
@@ -1110,6 +1156,7 @@ In a merged run of several systems each one keeps its own penalties, and its own
 | `add_converter_constraints!()` | DC-6 | `transmission_dc.jl` |
 | `add_curtailment_constraints!()` | CUR-1, CUR-2 | `power_system.jl` |
 | `add_renewable_constraint!()` | RE-1 | `power_system.jl` |
+| `add_window_re_cap!()` | RE-2 | `power_system.jl` |
 | `add_co2_emissions_definition!()` | CO2-1 | `power_system.jl` |
 | `add_co2_constraint!()` | CO2-2 | `power_system.jl` |
 | `add_inertia_constraints!()` | INE-1 | `power_system.jl` |

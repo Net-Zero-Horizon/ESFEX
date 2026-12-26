@@ -3779,13 +3779,16 @@ function demand_shift_net(vars)
 end
 
 """
-Price of each \$ a dispatch window spends above its operating budget
-(`add_operating_budget!`): 1000 \$ per \$. Above the budget a MWh from a unit
+Price of each \$ a dispatch window spends above an operating budget the
+user sets (`max_annual_operating_cost`, `add_operating_budget!`): 1000 \$ per
+\$. Above the budget a MWh from a unit
 with variable cost c costs c × 1001, so shedding the load (at VOLL) is
 cheaper for every unit with c > VOLL / 1001, i.e. above 1 \$/MWh at a VOLL of
 1000 \$/MWh: fuel the budget cannot pay for becomes unserved energy, as a
 fuel shortage would. A ratio, independent of the money unit; any higher
-would only widen the objective's coefficient range.
+would only widen the objective's coefficient range. A budget the master's
+plan leaves (`budget_scope: total`) has the master's price instead
+(`penalties.investment_budget_violation`).
 """
 const OPERATING_BUDGET_PENALTY = 1000.0
 
@@ -3809,19 +3812,24 @@ const OPERATING_BUDGET_COSTS = ((:fuel_cost, true), (:maintenance_cost, true),
                                 (:pe_supply_cost, false), (:pe_transport_cost, false))
 
 """
-    add_operating_budget!(model, budget; committed=nothing) -> VariableRef
+    add_operating_budget!(model, budget; committed=nothing,
+                          penalty=OPERATING_BUDGET_PENALTY) -> VariableRef
 
 COST-1: the window's operating spending (`OPERATING_BUDGET_COSTS`) stays
 within `budget` (solver cost units), plus the excess
-`operating_budget_excess`, priced at `OPERATING_BUDGET_PENALTY` per unit.
+`operating_budget_excess`, priced at `penalty` per unit.
 With `committed` (a [`CommittedSteps`](@ref)) the spending is that of the
 window's committed steps only: the runner gives each window its share of
-what is left of `max_annual_operating_cost` for the year and carries what
-the committed steps spent. Call it once the objective is complete (after the
+what is left of the year's budget and carries what the committed steps
+spent. The year's budget is `max_annual_operating_cost`, or what the
+master's plan leaves of `max_annual_investment` when that budget covers the
+operation too (`budget_scope: total`), then at the master's price of a \$
+over it. Call it once the objective is complete (after the
 primary-energy coupling). The excess and its penalty go to the cost
 breakdown (`operating_budget_excess`, `operating_budget_penalty`).
 """
-function add_operating_budget!(model, budget::Real; committed = nothing)
+function add_operating_budget!(model, budget::Real; committed = nothing,
+                               penalty::Real = OPERATING_BUDGET_PENALTY)
     ce = model.ext[:cost_expressions]
     tres = get(model.ext, :temporal_resolution_hours, 1.0)
     spend = AffExpr(0.0)
@@ -3835,12 +3843,111 @@ function add_operating_budget!(model, budget::Real; committed = nothing)
     excess = @variable(model, lower_bound = 0.0, base_name = "operating_budget_excess_t1")
     @constraint(model, spend - excess <= max(Float64(budget), 0.0),
         base_name = "operating_budget")
-    set_objective_function(model,
-        objective_function(model) + OPERATING_BUDGET_PENALTY * excess)
+    price = max(Float64(penalty), 0.0)
+    set_objective_function(model, objective_function(model) + price * excess)
     ce[:operating_budget_excess] = 1.0 * excess
-    ce[:operating_budget_penalty] = OPERATING_BUDGET_PENALTY * excess
+    ce[:operating_budget_penalty] = price * excess
     return excess
 end
+
+"""
+    window_re_cap_penalty(input, nodes) -> Float64
+
+Price of a MWh of renewable energy a system (`nodes`) uses above the
+window's share of its growth cap (`add_window_re_cap!`): the value of lost
+load there and at least the RE shortfall price, the master's
+`re_cap_penalty`.
+"""
+window_re_cap_penalty(input::PowerSystemInput, nodes) =
+    max(area_penalty(input, :loss_of_load, input.loss_of_load_penalty, nodes),
+        re_shortfall_penalty(area_penalty(input, :fre_penetration_loss,
+                                          input.fre_penetration_penalty, nodes)))
+
+"""
+    add_window_re_cap!(model, vars, input, caps; keep=nothing) -> Vector
+
+The dispatch's RE-2: the growth cap of the renewable share
+(`max_annual_increment`) in a dispatch window. For each system of `caps`,
+`(nodes, allowance)` with its nodes and the renewable energy the window may
+use there (MWh), the renewable generation (`is_renewable_unit`) of the
+window's first `keep` steps (all of them by default: the committed ones)
+stays within it:
+
+    Σ renewable output × step hours ≤ allowance + over        (re_growth_cap)
+
+With a third value, `(nodes, allowance, ahead)`, the steps after `keep` (the
+look-ahead the next window solves again) stay within `ahead` MWh by a row of
+their own (`re_growth_cap_ahead`), so the window does not count on renewable
+energy the next one will not have (`Inf`: no such row).
+
+The master holds each system's renewable generation of a year within the
+share of demand of the year before plus the increment (`add_re_growth_cap!`);
+the runner hands each window its share of that energy and carries what the
+committed steps used. What the row leaves out is curtailed, at
+`curtailment_cost` as any curtailment. `over` (MWh, `re_growth_cap_over…`)
+is priced at `window_re_cap_penalty`, as the master's: a last resort where
+renewable output cannot be curtailed. Call it once the objective is
+complete. The rows' energy and slack are kept in `model.ext[:re_growth_cap]`
+(`window_re_cap_values`), and the slack's cost goes to the cost breakdown
+(`re_growth_cap_cost`).
+"""
+function add_window_re_cap!(model, vars::PowerSystemVariables, input::PowerSystemInput,
+                            caps; keep::Union{Nothing, Integer} = nothing)
+    hours = input.temporal.hours
+    steps = keep === nothing ? hours : clamp(Int(keep), 1, hours)
+    tres = input.temporal.resolution_hours > 0 ? input.temporal.resolution_hours : 1
+    b2n = input.network.bus_to_node
+    rows = NamedTuple{(:energy, :over), Tuple{AffExpr, VariableRef}}[]
+    cost = AffExpr(0.0)
+    for (k, cap) in enumerate(caps)
+        inside = Set{Int}(Int(n) for n in cap[1])
+        price = window_re_cap_penalty(input, inside)
+        function energy_of(range)
+            energy = AffExpr(0.0)
+            for (g, gen) in enumerate(input.generators)
+                is_renewable_unit(gen) || continue
+                for b in vars.buses_of_gen[g]
+                    b2n[b] in inside || continue
+                    for t in range
+                        add_to_expression!(energy, tres, vars.gen_output[g, b, t])
+                    end
+                end
+            end
+            return energy
+        end
+        # A slack is named as a variable of the first step of its row, so a
+        # committed valuation (CommittedSteps) counts that of the committed
+        # steps in full and leaves out that of the look-ahead
+        energy = energy_of(1:steps)
+        over = @variable(model, lower_bound = 0.0, base_name = "re_growth_cap_over_s$(k)_t1")
+        @constraint(model, energy - over <= max(Float64(cap[2]), 0.0),
+            base_name = "re_growth_cap_s$(k)")
+        add_to_expression!(cost, price, over)
+        push!(rows, (energy = energy, over = over))
+        ahead = length(cap) >= 3 ? Float64(cap[3]) : Inf
+        if steps < hours && isfinite(ahead)
+            over_ahead = @variable(model, lower_bound = 0.0,
+                base_name = "re_growth_cap_over_s$(k)_t$(steps + 1)")
+            @constraint(model, energy_of(steps + 1:hours) - over_ahead <= max(ahead, 0.0),
+                base_name = "re_growth_cap_ahead_s$(k)")
+            add_to_expression!(cost, price, over_ahead)
+        end
+    end
+    set_objective_function(model, objective_function(model) + cost)
+    model.ext[:cost_expressions][:re_growth_cap_cost] = cost
+    model.ext[:re_growth_cap] = rows
+    return rows
+end
+
+"""
+    window_re_cap_values(model) -> Vector{Tuple{Float64, Float64}}
+
+Per system of `add_window_re_cap!`, in its order: the renewable energy of
+the steps the row holds and the part of it above the window's allowance
+(MWh), in the solved model. Empty without the rows.
+"""
+window_re_cap_values(model) =
+    [(value(row.energy), value(row.over)) for row in get(model.ext, :re_growth_cap, ())]
 
 """
     add_electrolyzer_dispatch_constraints!(model, vars::PowerSystemVariables, input::PowerSystemInput)
@@ -4723,6 +4830,7 @@ function extract_solution(model, vars::PowerSystemVariables, input::PowerSystemI
             _v(:line_flow_cost),
             _v(:operating_budget_excess, false),
             _v(:operating_budget_penalty, false),
+            _v(:re_growth_cap_cost, false),
             obj,
         )
     end

@@ -694,6 +694,164 @@ import Clarabel
                         if f ∉ (:total, :pe_electrolyzer_cost, :v2g_compensation,
                                  :operating_budget_excess))
             @test parts ≈ cb.total rtol = 1e-9
+
+            # The budget the master's plan leaves has the master's price of a
+            # \$ over it. At 5 \$ per \$ a MWh over the budget costs 30 × 6 \$,
+            # less than the load shed: the load is served and the excess paid
+            pmodel, pvars = create_power_system(input)
+            pcs = ESFEX.committed_steps(pvars, H, 1)
+            add_operating_budget!(pmodel, 0.5 * 50.0 * 30.0; committed = pcs, penalty = 5.0)
+            optimize!(pmodel)
+            pres = extract_solution(pmodel, pvars, input; committed = pcs)
+            @test pres.gen_output[1, 1, :] ≈ [50.0, 60.0] atol = 1e-6
+            @test pres.cost_breakdown.operating_budget_excess ≈ 0.5 * 50.0 * 30.0 rtol = 1e-9
+            @test pres.cost_breakdown.operating_budget_penalty ≈ 5.0 * 0.5 * 50.0 * 30.0 rtol = 1e-9
+        end
+
+        @testset "growth cap of the renewable share in a window" begin
+            # 100 MW of PV at no cost and gas at 30 \$/MWh for a load of 50,
+            # 60, 40 and 30 MW in steps of 2 h: without a cap the PV serves
+            # all of it
+            H = 4
+            bus = BusData(1, 1, 220.0, 50.0, "AC", "slack", "mixed", 1.0)
+            net = NetworkConfig(1, 1, [bus], [1], zeros(1, 1), zeros(1, 1),
+                                100.0, 0.4, 220.0, 0.5, 1, [0.0], [0.0],
+                                TransmissionLineData[], TransformerData[],
+                                ACDCConverterData[], FrequencyConverterData[], 0.1)
+            units = [mkgen("PV", "Renewable", "Sun", [100.0], [0.0], ones(H, 1); nb = 1, H = H),
+                     mkgen("GasCC", "Non-renewable", "Gas", [100.0], [30.0], ones(H, 1);
+                           nb = 1, H = H)]
+            input = PowerSystemInput(
+                name = "cap", year = 2025, network = net, generators = units,
+                batteries = BatteryConfig[], demand = reshape([50.0, 60.0, 40.0, 30.0], H, 1),
+                temporal = TemporalConfig(H, 2, H, 0, H, H, 1, 1, 1),
+                reserve_static_default_ratio = 0.0,
+                mode = "economic_dispatch", solver_name = "highs", verbose = false)
+            free, fvars = create_power_system(input)
+            optimize!(free)
+            @test [value(fvars.gen_output[1, 1, t]) for t in 1:H] ≈ [50.0, 60.0, 40.0, 30.0] atol = 1e-6
+            @test isempty(ESFEX.window_re_cap_values(free))
+
+            # The two committed steps may use 140 MWh of the 220 MWh their
+            # load takes: the gas makes up the other 80 MWh, and the overlap
+            # tail is not capped
+            model, vars = create_power_system(input)
+            cs = ESFEX.committed_steps(vars, H, 2)
+            ESFEX.add_window_re_cap!(model, vars, input, [([1], 140.0)]; keep = 2)
+            optimize!(model)
+            res = extract_solution(model, vars, input; committed = cs)
+            @test 2.0 * sum(res.gen_output[1, 1, 1:2]) ≈ 140.0 atol = 1e-6
+            @test 2.0 * sum(res.gen_output[2, 1, 1:2]) ≈ 80.0 atol = 1e-6
+            @test res.gen_output[1, 1, 3:4] ≈ [40.0, 30.0] atol = 1e-6
+            @test res.load_shed_total ≈ 0.0 atol = 1e-6
+            energy, over = only(ESFEX.window_re_cap_values(model))
+            @test energy ≈ 140.0 atol = 1e-6
+            @test over ≈ 0.0 atol = 1e-9
+            @test res.cost_breakdown.re_growth_cap_cost ≈ 0.0 atol = 1e-9
+            @test res.cost_breakdown.fuel_cost ≈ 80.0 * 30.0 rtol = 1e-9
+            @test constraint_by_name(model, "re_growth_cap_s1") !== nothing
+
+            # Renewable output that cannot be curtailed: what is above the
+            # allowance is reported and priced as the load shed, and the
+            # objective is the sum of the components
+            hard, hvars = create_power_system(input)
+            hcs = ESFEX.committed_steps(hvars, H, 1)
+            ESFEX.add_window_re_cap!(hard, hvars, input, [([1], 40.0)]; keep = 1)
+            fix(hvars.gen_output[1, 1, 1], 50.0; force = true)
+            optimize!(hard)
+            hres = extract_solution(hard, hvars, input; committed = hcs)
+            energy, over = only(ESFEX.window_re_cap_values(hard))
+            @test energy ≈ 100.0 atol = 1e-6
+            @test over ≈ 60.0 atol = 1e-6
+            price = ESFEX.window_re_cap_penalty(input, [1])
+            @test price == max(input.loss_of_load_penalty,
+                               ESFEX.re_shortfall_penalty(input.fre_penetration_penalty))
+            cb = hres.cost_breakdown
+            @test cb.re_growth_cap_cost ≈ 60.0 * price rtol = 1e-9
+            parts = sum(getfield(cb, f) for f in fieldnames(typeof(cb))
+                        if f ∉ (:total, :pe_electrolyzer_cost, :v2g_compensation,
+                                 :operating_budget_excess))
+            @test parts ≈ cb.total rtol = 1e-9
+
+            # The look-ahead steps hold the cap the next window will have:
+            # 60 MWh of the 140 MWh their load takes
+            look, lvars = create_power_system(input)
+            ESFEX.add_window_re_cap!(look, lvars, input, [([1], 140.0, 60.0)]; keep = 2)
+            optimize!(look)
+            @test 2.0 * sum(value(lvars.gen_output[1, 1, t]) for t in 1:2) ≈ 140.0 atol = 1e-6
+            @test 2.0 * sum(value(lvars.gen_output[1, 1, t]) for t in 3:4) ≈ 60.0 atol = 1e-6
+            @test constraint_by_name(look, "re_growth_cap_ahead_s1") !== nothing
+            @test only(ESFEX.window_re_cap_values(look))[1] ≈ 140.0 atol = 1e-6
+            # No such row without look-ahead steps or without a limit for them
+            for (cap, keep) in ((([1], 140.0, 60.0), H), (([1], 140.0, Inf), 2))
+                none, nvars = create_power_system(input)
+                ESFEX.add_window_re_cap!(none, nvars, input, [cap]; keep = keep)
+                @test constraint_by_name(none, "re_growth_cap_ahead_s1") === nothing
+            end
+
+            # Why they hold it: 90 MW of gas for a load of 100 MW in the
+            # look-ahead, and a battery. The committed steps may use the
+            # 100 MWh of PV their load takes, so what they store is gas.
+            # With the look-ahead uncapped its PV serves the load and the
+            # battery stays empty, though the next window will not have that
+            # PV; with the look-ahead at its share (none here) the committed
+            # steps store the 20 MWh the gas will be short of
+            bat = BatteryConfig("Li1", [40.0], [20.0], [20.0],
+                [1.0], [1.0], [0.0], [1.0], [0.0], [0.0], [0.0], [0.0],
+                [30.0], [0.0], [0.0], 0.0, 100.0, [0.0],
+                [0.0], false, "AC", [0.0], [0.0], [0.0])
+            gas90 = mkgen("GasCC", "Non-renewable", "Gas", [90.0], [30.0], ones(H, 1);
+                          nb = 1, H = H)
+            binput = PowerSystemInput(
+                name = "cap", year = 2025, network = net, generators = [units[1], gas90],
+                batteries = [bat], demand = reshape([50.0, 50.0, 100.0, 100.0], H, 1),
+                temporal = TemporalConfig(H, 1, H, 0, H, H, 1, 1, 1),
+                reserve_static_default_ratio = 0.0, cyclic_end_soc = false,
+                mode = "economic_dispatch", solver_name = "highs", verbose = false)
+            stored = Float64[]
+            for ahead in (Inf, 0.0)
+                bm, bvars = create_power_system(binput)
+                bcs = ESFEX.committed_steps(bvars, H, 2)
+                ESFEX.add_window_re_cap!(bm, bvars, binput, [([1], 100.0, ahead)]; keep = 2)
+                optimize!(bm)
+                bres = extract_solution(bm, bvars, binput; committed = bcs)
+                push!(stored, bres.bat_soc[1, 1, 3])
+                @test bres.cost_breakdown.re_growth_cap_cost ≈ 0.0 atol = 1e-9
+                @test bres.load_shed_total ≈ 0.0 atol = 1e-6
+                ahead == 0.0 && @test sum(value(bvars.load_shed[1, t]) for t in 3:4) ≈ 0.0 atol = 1e-6
+                ahead == Inf && @test sum(value(bvars.gen_output[1, 1, t]) for t in 3:4) ≈ 200.0 atol = 1e-6
+            end
+            @test stored[1] ≈ 0.0 atol = 1e-6
+            @test stored[2] ≈ 20.0 atol = 1e-6
+
+            # Two systems, a node each, joined by a line: each one's cap
+            # holds its own renewables
+            buses = [BusData(1, 1, 220.0, 50.0, "AC", "slack", "mixed", 1.0),
+                     BusData(2, 2, 220.0, 50.0, "AC", "PQ", "mixed", 1.0)]
+            line = TransmissionLineData("l1", 1, 2, 100.0, 0.1, 0.0, 0.0, 100.0, 220.0,
+                                        1, 50.0, "AC")
+            net2 = NetworkConfig(2, 2, buses, [1, 2], [0 100.0; 100.0 0], zeros(2, 2),
+                100.0, 0.4, 220.0, 0.6, 1, [0.0, 0.0], [0.0, 0.0],
+                [line], TransformerData[], ACDCConverterData[], FrequencyConverterData[], 0.1)
+            units2 = [mkgen("PV", "Renewable", "Sun", [100.0, 100.0], [0.0, 0.0], ones(H, 2);
+                            nb = 2, H = H),
+                      mkgen("Gas", "Non-renewable", "Gas", [100.0, 100.0], [30.0, 30.0],
+                            ones(H, 2); nb = 2, H = H)]
+            input2 = PowerSystemInput(
+                name = "cap2", year = 2025, network = net2, generators = units2,
+                batteries = BatteryConfig[], demand = fill(50.0, H, 2),
+                temporal = TemporalConfig(H, 2, H, 0, H, H, 1, 1, 1),
+                reserve_static_default_ratio = 0.0,
+                mode = "economic_dispatch", solver_name = "highs", verbose = false)
+            two, tvars = create_power_system(input2)
+            ESFEX.add_window_re_cap!(two, tvars, input2, [([1], 100.0), ([2], 300.0)])
+            optimize!(two)
+            @test string(termination_status(two)) == "OPTIMAL"
+            (e1, o1), (e2, o2) = ESFEX.window_re_cap_values(two)
+            @test e1 ≈ 100.0 atol = 1e-6
+            @test e2 ≈ 300.0 atol = 1e-6
+            @test o1 + o2 ≈ 0.0 atol = 1e-9
+            @test 2.0 * sum(value.(tvars.gen_output[1, 1, :])) ≈ 100.0 atol = 1e-6
         end
 
         @testset "AC verification of a DC dispatch with several buses per node" begin
@@ -11750,6 +11908,8 @@ import Clarabel
                 spent = rb3.budget_spent
                 @test sort!(collect(keys(spent))) == [-1, 0, 1]
                 @test [spent[-1], spent[0], spent[1]] ≈ [2000mw, 2000mw, 0.0] rtol = 1e-6 atol = 1e-3
+                # All of it capital: this budget does not cover the operation
+                @test rb3.budget_investment == spent
             end
             # Only in the years of its construction; none with what is built
             # at once, whose master is the one of a run that starts there
@@ -11761,16 +11921,23 @@ import Clarabel
             # No budget: no row, and the spending is still reported
             mu, _, ru = solve_master(year(3, [pv(2)]; max_annual_investment = Inf))
             @test isempty(rows_of(mu, "budget_y")) && isempty(ru.budget_spent)
+            @test isempty(ru.budget_investment)
             @test ru.total_investment_before ≈ [1.0e5, 1.0e5] rtol = 1e-6
             # A budget that also covers the operation: the year's own row has
             # its fuel, those of the years before only the works
             _, _, rt = solve_master(year(1, [pv(2)]; budget_total = true))
             @test rt.budget_spent[1] ≈ fuel rtol = 1e-6
+            @test rt.budget_investment == Dict(1 => 0.0)
             _, _, rt3 = solve_master(year(3, [pv(2)]; budget_total = true,
                 max_annual_investment = 1.0e5, budget_left_before = [1.0e5, 4.0e4]))
             @test rt3.tech_investment[1][1][1] ≈ 20.0 rtol = 1e-6
             @test rt3.budget_spent[1] ≈ 24 * 30.0 * 30.0 rtol = 1e-6
             @test rt3.budget_spent[0] ≈ 4.0e4 rtol = 1e-6
+            # The capital in it, which the dispatch of each year takes off
+            # the budget: the works of the two years before, none this year
+            @test rt3.budget_investment[1] ≈ 0.0 atol = 1e-6
+            @test rt3.budget_investment[0] ≈ 4.0e4 rtol = 1e-6
+            @test rt3.budget_investment[-1] ≈ 4.0e4 rtol = 1e-6
             # What must be built whatever it costs goes over those budgets
             _, _, ro = solve_master(year(3, [pv(2)]; max_annual_investment = 1.0e5,
                 budget_left_before = [1.0e5, 4.0e4]); custom_constraints = force(1, 30.0))

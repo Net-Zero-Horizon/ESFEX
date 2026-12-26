@@ -964,6 +964,7 @@ class DashboardLoader:
         ("fre_penetration_cost",     "RE-penetration penalty"),
         ("demand_shift_cost",        "Demand shift"),
         ("operating_budget_penalty", "Operating budget excess"),
+        ("re_growth_cap_cost",       "RE above growth cap"),
     ]
 
     @classmethod

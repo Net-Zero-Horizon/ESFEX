@@ -553,7 +553,7 @@ Penalties price constraint violations and soft limits. Keys are case-insensitive
       fre_penetration_loss: 100.0       # $/MWh RE shortfall
       co2_cost: 10.0                    # $/t CO2
       co2_budget_violation: 500.0       # $/t CO2 over budget
-      investment_budget_violation: 10.0 # $ per $ over max_annual_investment (master)
+      investment_budget_violation: 10.0 # $ per $ over max_annual_investment
       ev_loss: 10000000.0               # $/MWh EV driving not supplied (omit: = loss_of_load)
       rooftop_curtailment: 5.0          # $/MWh
       loss_of_fuel_supply: 100.0
@@ -575,9 +575,9 @@ Any other key under `penalties` is reported as an unknown key when the configura
 
     TARGET_RE_PENETRATION: 0.8           # final-year RE share
     MIN_ANNUAL_INCREMENT: 0.01           # bounds on the yearly step of the RE target path
-    MAX_ANNUAL_INCREMENT: 0.1
+    MAX_ANNUAL_INCREMENT: 0.1            # also the most the renewable share of demand grows a year
     max_annual_investment: 20000000000.0  # $/year investment budget (master)
-    budget_scope: investment             # or total: investment + the year's operating cost
+    budget_scope: investment             # or total: investment + operation, in the plan and the dispatch
     # max_annual_operating_cost: 5.0e8   # $/year operating budget of the dispatch (off when unset)
     discount_rate: 0.05
     life_extension: false                # true: the master may keep units past their life_time
@@ -588,8 +588,8 @@ The uppercase names are legacy aliases written by older Studio versions; the low
 
 Two separate budgets, each per system:
 
-- `max_annual_investment` caps the overnight investment of each build year in the master; each $ over it costs `penalties.investment_budget_violation` (10 $ by default). With `budget_scope: total` the money the year spends on operation (fuel, maintenance, start-ups, fixed O&M, life extension, decommissioning; no modelling penalty and no CO2 price) counts against the same budget, so a build that lowers the fuel bill by more than its cost makes room in it. `max_annual_investment: null` means no budget: the master builds no budget row (writing a huge number instead keeps a row whose bound HiGHS warns about). Older files call it `max_annual_system_cost` (or `MAX_ANNUAL_SYSTEM_COST`); that key is read as `max_annual_investment` and the Studio saves it under the new name.
-- `max_annual_operating_cost` (off unless set) caps the dispatch's fuel, maintenance and fixed O&M over each year. The windows share it by demand and carry what earlier windows left; spending above it costs 1000 $ per $, so fuel the budget cannot pay for becomes unserved energy, and the runner warns for a year that goes over it. See [COST-1](../formulation/operational-dispatch.md#annual-operating-budget).
+- `max_annual_investment` caps the overnight investment of each build year in the master; each $ over it costs `penalties.investment_budget_violation` (10 $ by default). With `budget_scope: total` the money the year spends on operation (fuel, maintenance, start-ups, fixed O&M, life extension, decommissioning; no modelling penalty and no CO2 price) counts against the same budget, so a build that lowers the fuel bill by more than its cost makes room in it, and the dispatch of each year operates on what the capital the plan pays that year leaves of the budget, at the same price per $ above it. `max_annual_investment: null` means no budget: the master builds no budget row (writing a huge number instead keeps a row whose bound HiGHS warns about). Older files call it `max_annual_system_cost` (or `MAX_ANNUAL_SYSTEM_COST`); that key is read as `max_annual_investment` and the Studio saves it under the new name.
+- `max_annual_operating_cost` (off unless set) caps the dispatch's fuel, maintenance and fixed O&M over each year. The windows share it by demand and carry what earlier windows left; spending above it costs 1000 $ per $, so fuel the budget cannot pay for becomes unserved energy, and the runner warns for a year that goes over it. Where it is set it is the dispatch's budget, whatever `budget_scope` says. See [COST-1](../formulation/operational-dispatch.md#annual-operating-budget).
 
 There is no `initial_re_penetration` key: the starting RE share is always computed from existing capacity. The RE target is a planning target, used only in `development` runs; `economic_dispatch` and `unit_commitment` runs apply none. How the target path is built is described in [Master Problem](master-problem.md).
 
@@ -786,7 +786,7 @@ systems:
     discount_rate: 0.05
     TARGET_RE_PENETRATION: 0.8
     MIN_ANNUAL_INCREMENT: 0.01
-    MAX_ANNUAL_INCREMENT: 0.1
+    MAX_ANNUAL_INCREMENT: 0.1            # also the most the renewable share of demand grows a year
     max_annual_investment: 20000000000.0
     power_flow_mode: dcopf
 

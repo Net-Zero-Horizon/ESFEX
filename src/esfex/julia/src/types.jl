@@ -2068,6 +2068,9 @@ struct CostBreakdown
     # fuel, maintenance and fixed O&M) and its penalty (a cost).
     operating_budget_excess::Float64
     operating_budget_penalty::Float64
+    # Renewable energy above the window's share of the RE growth cap
+    # (add_window_re_cap!), at its price.
+    re_growth_cap_cost::Float64
     total::Float64
 end
 
@@ -3455,6 +3458,9 @@ Solution output from the Master Problem.
     before the first modelled one, -1 the one before it; empty without a
     budget. The myopic runner hands what is left to the next years
     (`budget_left_before`)
+- `budget_investment`: the investment in `budget_spent`, the capital paid
+    in each of those years (\$). With `budget_scope: total` the dispatch of a
+    year operates on what it leaves of the budget
 - `total_operational_cost_by_year`: Operating cost per year (\$, undiscounted):
     the representative days' (or TSAM periods') cost scaled to the year,
     CO2-budget violations included; the expected value over the scenarios in
@@ -3543,6 +3549,8 @@ struct MasterProblemResult
     # Money counted against the annual budget per year, 0 and below = the
     # years before the first modelled one (add_budget_constraints!)
     budget_spent::Dict{Int, Float64}
+    # The investment in it: the capital paid in each of those years
+    budget_investment::Dict{Int, Float64}
 end
 
 # Without the fuel builds (no primary energy)
@@ -3563,6 +3571,9 @@ MasterProblemResult(args::Vararg{Any, 25}) =
 # Without the money of the years before
 MasterProblemResult(args::Vararg{Any, 26}) =
     MasterProblemResult(args..., Float64[], Dict{Int, Float64}())
+# Without the investment of each year's budget
+MasterProblemResult(args::Vararg{Any, 28}) =
+    MasterProblemResult(args..., Dict{Int, Float64}())
 
 """
     BendersResult
