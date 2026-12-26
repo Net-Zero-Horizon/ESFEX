@@ -156,12 +156,8 @@ Settings stored in the `risk:` block of the YAML. The fields are greyed out unti
 | CVaR Confidence (α) | 0.95 | CVaR confidence level |
 | Risk Aversion (λ) | 0.5 | Weight of the CVaR term |
 | Hazard Combination | Independent | `Independent`, `Copula` or `MCDA` |
-| Value of Lost Load: Residential / Commercial / Industrial / Critical | 5,000 / 25,000 / 15,000 / 100,000 $/MWh | Sector VOLL used by the risk analysis (not the dispatch VOLL, which is the system Loss of Load penalty) |
 | Base Temperature | 24.0 °C | Reference temperature for degree days (24 °C suits tropical islands; use about 18 °C for temperate regions) |
 | Heating Coeff. (%/°C) / Cooling Coeff. (%/°C) | 0.5 / 2.5 | Demand change per °C below / above the base temperature |
-| Insurance Premium Rate | 0 | Fraction of asset value |
-| Monte Carlo Samples | 1000 | 100 to 100,000 |
-| Monte Carlo Seed | 42 | Random seed |
 
 ### Solver Options
 

@@ -541,16 +541,8 @@ risk:
   climate_scenarios: []
   hazard_scenarios: []
   combination_method: independent
-  voll:
-    residential: 5000.0
-    commercial: 25000.0
-    industrial: 15000.0
-    critical: 100000.0
   demand_base_temperature: 24.0
   demand_heating_coefficient: 0.5
   demand_cooling_coefficient: 2.5
-  insurance_premium_rate: 0.0
-  monte_carlo_samples: 1000
-  monte_carlo_seed: 42
 logging:
   console_level: basic

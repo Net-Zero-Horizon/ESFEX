@@ -23,8 +23,7 @@ ESFEXConfig
  ├── MetaNetworkConfig
  │    └── SystemLinkConfig
  ├── RiskConfig
- │    ├── ClimateScenarioConfig, HazardScenarioConfig
- │    └── VOLLConfig
+ │    └── ClimateScenarioConfig, HazardScenarioConfig
  ├── LoggingConfig
  └── systems: dict[str, SystemConfig]
       ├── NodeConfig ── GeoCoordinate

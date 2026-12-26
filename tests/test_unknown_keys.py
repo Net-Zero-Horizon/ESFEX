@@ -52,7 +52,7 @@ def test_typos_are_reported_with_their_path():
     sysd["dc_reactance"] = 0.3                     # not a legacy dc_* key
     sysd["max_curtailment_ratio"] = 0.1            # belongs in penalties
     raw["master_problem"]["mga"]["num_alternative"] = 3
-    raw["risk"]["voll"]["hospital"] = 1.0
+    raw["risk"]["voll"] = {"residential": 5000.0}    # a setting ESFEX no longer has
     raw["solver"]["thread"] = 2
     raw["simulaton_mode"] = "development"
     raw["meta_network"]["systems_links"] = [{"systems": ["a", "b"], "existing_capacity_MW": [0],
@@ -65,7 +65,7 @@ def test_typos_are_reported_with_their_path():
         "systems.island.dc_reactance",
         "systems.island.max_curtailment_ratio",
         "master_problem.mga.num_alternative",
-        "risk.voll.hospital",
+        "risk.voll",
         "solver.thread",
         "simulaton_mode",
         "meta_network.systems_links[0].colour",

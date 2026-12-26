@@ -200,6 +200,15 @@ Per-release notes are also published on the
   by hour have to read `operating_cost/`.** The file records the
   technologies' `lifetime` and the run's `discount_rate`.
 
+- **Risk settings that nothing read are gone.** `risk.voll` (a value of
+  lost load per sector), `risk.insurance_premium_rate`,
+  `risk.monte_carlo_samples`, `risk.monte_carlo_seed` and a hazard
+  scenario's `year_of_occurrence` were in the schema, in the Studio's
+  Global Settings and in the documentation, and no calculation used them:
+  unserved demand is priced by `penalties.loss_of_load`, by sector with
+  `criticality_penalties`. A file that still has them loads, with a warning
+  that names them as unknown keys, and the Studio no longer writes them.
+
 - **The financial analysis' LCOE takes annuities instead of the whole
   investment.** Each technology, the system and the new investment paid
   the full cost of plants that outlive the horizon. They pay the annuity of
