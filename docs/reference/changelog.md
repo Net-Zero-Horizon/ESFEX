@@ -33,11 +33,11 @@ Per-release notes are also published on the
   marginal losses. `loss_model: pwl` is PyPSA's piecewise-linear model in
   one solve, and the loss repair is gone.
 - **Benders decomposes the master by day, in several processes.** Each
-  modelled day of each year is a subproblem, as in the Benders
-  decomposition of GenX, with the days, weights and prices of the
-  monolithic master. Over 25 years of a Cuba case (136 nodes) it converges
-  0.0005 % above the monolithic master's cost, in 798 s and 28.3 GB with 16
-  processes against 894 s and 10.5 GB.
+  modelled day of each year is a subproblem, as in the Benders decomposition
+  of GenX, with the days, weights and prices of the monolithic master. Over
+  25 years of a 136-node case it converges 0.0005 % above the monolithic
+  master's cost, in 798 s and 28.3 GB with 16 processes against 894 s and
+  10.5 GB.
 - **The AC-OPF modes and the SCOPF on real networks.** The SOC and QC
   relaxations and the SCOPF add only the limits in use, the SDP relaxation
   is written clique by clique and the exact AC-OPF starts from the DC
@@ -59,8 +59,8 @@ Per-release notes are also published on the
   Hazus computes the loss of function; candidate technologies get one per
   node, and the resilience metrics are the LOLE and the EENS of a year.
 - **The Grid Builder on large countries.** pyosmium filters an OSM extract
-  (South Korea: from 285 s to 12 s), a country is fetched with its coast and
-  sea and without a limit of features, and the bundled infrastructure
+  (one of 295 MB: from 285 s to 12 s), a country is fetched with its coast
+  and sea and without a limit of features, and the bundled infrastructure
   database gives the frequency converter stations and the rated power of
   HVDC links. A node delivers its demand at every one of its substations,
   and the voltage levels of a reduced node are joined inside it.
@@ -99,73 +99,72 @@ Per-release notes are also published on the
 - **The SCOPF adds only the line-outage limits in use.** With
   `n1_security.scopf_enabled`, every pair of lines and hour had two rows in
   the model, almost all of them slack: 3.4 million in a 48 h window of a
-  Cuba case. The window is now solved without them, the flows after every
-  outage are computed from the solution, the limits it passes are added,
-  and it is solved again until none is passed, as
-  PowerModelsSecurityConstrained does. The optimum is that of the model
-  with every limit, with the same prices. That Cuba window (unit
-  commitment) ends with 41 outage limits and 127,572 rows instead of
-  3,382,411, with the same objective. In 12 h economic dispatch windows
-  the solve with HiGHS went from 105-110 s to 0.4-0.7 s.
+  136-bus case. The window is now solved without them, the flows after every
+  outage are computed from the solution, the limits it passes are added, and
+  it is solved again until none is passed, as PowerModelsSecurityConstrained
+  does. The optimum is that of the model with every limit, with the same
+  prices. That window (unit commitment) ends with 41 outage limits and
+  127,572 rows instead of 3,382,411, with the same objective. In 12 h
+  economic dispatch windows the solve with HiGHS went from 105-110 s to
+  0.4-0.7 s.
 
 - **The SDP relaxation (`acopf_sdp`) is written clique by clique.** Each
   step had one semidefinite matrix over all the buses, with a variable for
   every pair of them: 30 buses took 46 s for one hour, and a 48 h window of
-  a Cuba case (136 buses) needed more than 20 GB. The matrix is now
-  asked to be semidefinite over the cliques of a chordal extension of the
-  network (Jabr 2012; Molzahn et al. 2013), which has the same optimum, and
-  each clique is written in one voltage and the currents of its branches,
-  because the products of nearby voltages make a nearly singular matrix.
-  That window solves in 320 to 415 s with 2.5 GB, and one hour of a
-  synthetic network of 1,000 buses in 2 s. Branches in parallel share one
-  voltage product. The warning above 30 buses is gone.
+  a 136-bus case needed more than 20 GB. The matrix is now asked to be
+  semidefinite over the cliques of a chordal extension of the network (Jabr
+  2012; Molzahn et al. 2013), which has the same optimum, and each clique is
+  written in one voltage and the currents of its branches, because the
+  products of nearby voltages make a nearly singular matrix. That window
+  solves in 320 to 415 s with 2.5 GB, and one hour of a synthetic network of
+  1,000 buses in 2 s. Branches in parallel share one voltage product. The
+  warning above 30 buses is gone.
 
 - **A Geofabrik extract is read in seconds.** The Grid Builder took every
   node, way and relation of the extract through Python to keep one in
   several hundred. pyosmium now filters them in C++ by the tags that the
   selected element types read, fuel sites and roads included, and keeps the
-  location of the nodes those ways use, not of all. South Korea (295 MB)
+  location of the nodes those ways use, not of all. An extract of 295 MB
   went from 285 s to 12 s, and from 438 s to 40 s with fuel infrastructure
-  and roads, with the same features. Japan (2.6 GB) takes 104 s and 2.6 GB
-  of memory.
+  and roads, with the same features. One of 2.6 GB takes 104 s and 2.6 GB of
+  memory.
 
 - **GEM's workbook is downloaded and read once.** Every fetch with the GEM
   source downloaded the workbook and read its 142,202 rows again, over a
-  minute. The table is now kept under `data/gem` of the ESFEX data
-  directory and used for 30 days, as the Geofabrik extracts are; the
-  plants around South Korea take 2 s from it.
+  minute. The table is now kept under `data/gem` of the ESFEX data directory
+  and used for 30 days, as the Geofabrik extracts are; the plants of a
+  country take 2 s from it.
 
 - **The mid-term reservoir schedule is a linear program in the AC-OPF modes
   too.** The year's run that plans the reservoirs before the rolling windows
   took the formulation of the windows, so with `acopf_*` it was an AC-OPF of
-  365 daily steps: 698 s in a Cuba case with Polar and 206 s with SOC, and
-  with SDP it ran out of memory. It now uses the DC flow, as Dispa-SET's
+  365 daily steps: 698 s in a 136-bus case with Polar and 206 s with SOC,
+  and with SDP it ran out of memory. It now uses the DC flow, as Dispa-SET's
   mid-term scheduling uses trade limits; in the same case it takes about two
   minutes from the Polar and the SDP configuration, with the same schedule
   from both. When the configured solver is one that only the AC formulations
   take (`ipopt`, `clarabel`, `scs`), HiGHS solves this run. The windows keep
   their formulation and follow the schedule as before.
 
-- **The exact AC-OPF starts from the DC dispatch.** Ipopt takes 0 for
-  every variable without a start value, so a tank or reservoir that opens
-  the window with stock left that much error in its first balance, and
-  most of the iterations went into closing it. Before a Polar or
-  Rectangular solve, HiGHS now solves the same window with lossless DC
-  flows, and Ipopt starts from that dispatch, with the DC angles; rows with
-  one variable go to Ipopt as bounds. The constraints and the objective are
-  the same. In a year of a Cuba case the first 48 h window went from
-  1,474 s to 93 s and the mid-term reservoir schedule from 5,758 s to
-  698 s.
+- **The exact AC-OPF starts from the DC dispatch.** Ipopt takes 0 for every
+  variable without a start value, so a tank or reservoir that opens the
+  window with stock left that much error in its first balance, and most of
+  the iterations went into closing it. Before a Polar or Rectangular solve,
+  HiGHS now solves the same window with lossless DC flows, and Ipopt starts
+  from that dispatch, with the DC angles; rows with one variable go to Ipopt
+  as bounds. The constraints and the objective are the same. In a year of a
+  136-bus case the first 48 h window went from 1,474 s to 93 s and the
+  mid-term reservoir schedule from 5,758 s to 698 s.
 
-- **MGA and SPORES alternatives are solved by HiGHS's dual simplex when
-  the configuration sets no LP method.** HiGHS's interior points stalled on
-  the alternatives' objectives ("no progress", a feasible point 15 % above
-  the optimum), and the fallback reached the simplex after about 5 minutes
-  per alternative. On the Cuba master (2 years, 2 % slack) the MGA run with
-  3 alternatives took 10.1 minutes instead of 27.3 and the SPORES run with
-  4 alternatives 23.6 minutes instead of 22.7, with the same objective
-  values. The cost-optimal plan keeps the interior point, and a method set
-  in the configuration is kept for the alternatives.
+- **MGA and SPORES alternatives are solved by HiGHS's dual simplex when the
+  configuration sets no LP method.** HiGHS's interior points stalled on the
+  alternatives' objectives ("no progress", a feasible point 15 % above the
+  optimum), and the fallback reached the simplex after about 5 minutes per
+  alternative. On a 136-bus master (2 years, 2 % slack) the MGA run with 3
+  alternatives took 10.1 minutes instead of 27.3 and the SPORES run with 4
+  alternatives 23.6 minutes instead of 22.7, with the same objective values.
+  The cost-optimal plan keeps the interior point, and a method set in the
+  configuration is kept for the alternatives.
 
 - **The Grid Builder ties a substation's voltage levels without measuring
   every pair of a node's buses.** The step that adds the transformer
@@ -182,18 +181,18 @@ Per-release notes are also published on the
   GWh.** In dollars, one budget row per year held the overnight cost of a
   build (up to ~10⁷ $/MW) beside every day variable that spends, against a
   budget of ~10⁹ $, and the growth cap held two years of day variables
-  against a right side of ~10⁶ MWh. HiGHS's interior point (HiPO) stalled
-  on them. Now the year's operating money (`budget_op_y{y}`, with
+  against a right side of ~10⁶ MWh. HiGHS's interior point (HiPO) stalled on
+  them. Now the year's operating money (`budget_op_y{y}`, with
   `budget_scope: total`) and the year's renewable generation
   (`re_cap_energy_s{s}_y{y}`) are variables of their own, each defined by
-  one row, and the budget and the cap work on them, with their slacks in
-  M$ and GWh at the same price per $ and per MWh. The optimum is the same.
-  On a three-year master of Cuba (136 buses, a 3.2 G$ budget with
-  `budget_scope: total`, a 10 % growth cap) HiPO stalled and HiGHS finished
-  with IPX in 1,094 s; now HiPO converges by itself in 84 iterations
-  (264 s), to the same objective and the same duals of the budget
-  (9.15 $/$) and of the cap (3,559 $/MWh). Reports still give the slacks in
-  $ and MWh and the duals in $/$ and $/MWh.
+  one row, and the budget and the cap work on them, with their slacks in M$
+  and GWh at the same price per $ and per MWh. The optimum is the same. On a
+  three-year master of 136 buses (a 3.2 G$ budget with `budget_scope:
+  total`, a 10 % growth cap) HiPO stalled and HiGHS finished with IPX in
+  1,094 s; now HiPO converges by itself in 84 iterations (264 s), to the
+  same objective and the same duals of the budget (9.15 $/$) and of the cap
+  (3,559 $/MWh). Reports still give the slacks in $ and MWh and the duals in
+  $/$ and $/MWh.
 
 ### Added
 
@@ -210,9 +209,9 @@ Per-release notes are also published on the
   `open_meteo`, `nasa_power` and `era5_atlite`, in the command, the
   availability dialog and the Wind and Solar PV wizards. `open_meteo` is
   Open-Meteo's best match: ERA5 up to 2016 and ECMWF IFS from 2017. It was
-  labelled ERA5 in the Studio; the labels now say what each source is. The
-  mean wind capacity factor of 2022 is 0.22 at Havana and 0.17 at Madrid
-  with `open_meteo`, and 0.19 and 0.09 with `era5`.
+  labelled ERA5 in the Studio; the labels now say what each source is. At
+  two sites, the mean wind capacity factor of 2022 is 0.22 and 0.17 with
+  `open_meteo`, and 0.19 and 0.09 with `era5`.
 
 - **An observed capacity factor corrects the wind of every source.**
   `--annual-cf` and the *Observed CF* column refused ERA5 from Copernicus.
@@ -285,26 +284,25 @@ Per-release notes are also published on the
 - **The Grid Builder places the frequency converter stations of the bundled
   infrastructure database.** A back-to-back station has no DC line in
   OpenStreetMap, so a build gave it no converter, as PyPSA-Eur and
-  PyPSA-Earth give it none: Japan came out without Shin-Shinano, Sakuma and
-  Higashi-Shimizu. A station in service of the database that lies at buses
-  of the network, joins two frequencies and has one rated power in its
-  sources now gets a frequency converter of that power between its two
-  sides. On each side that is the bus of the side's frequency whose voltage
-  is closest to the one the database states, among the buses with a line, a
-  transformer or a unit on them within the station merge radius or, when
-  the station has none of that frequency, within 5 km. A build of Japan
-  gets Shin-Shinano with 600 MW, Sakuma with 300 MW (its 60 Hz side at the
-  switching station 1.1 km away, where its 60 Hz lines end) and
-  Higashi-Shimizu with 300 MW (275 kV at 60 Hz, 154 kV at 50 Hz). A station
-  between two networks of one frequency is not placed, because the data do
-  not say which lines and transformers belong to each side (at Châteauguay
-  the line to New York is drawn into the 735 kV yard of Québec's network):
-  the build report names it with its rating and the buses at it, to be
-  added by hand, as it names a station whose sources state more than one
-  rating. Builds around Miles City and Châteauguay name their stations and
-  have the same buses, lines and transformers as before.
-  `registered_stations()` of `esfex.utils.infrastructure_register` reads
-  the stations.
+  PyPSA-Earth give it none: a network with a 50 Hz and a 60 Hz part came out
+  without the three stations that join them. A station in service of the
+  database that lies at buses of the network, joins two frequencies and has
+  one rated power in its sources now gets a frequency converter of that
+  power between its two sides. On each side that is the bus of the side's
+  frequency whose voltage is closest to the one the database states, among
+  the buses with a line, a transformer or a unit on them within the station
+  merge radius or, when the station has none of that frequency, within 5 km.
+  That network now gets its three stations, of 600, 300 and 300 MW: one has
+  its 60 Hz side at the switching station 1.1 km away, where its 60 Hz lines
+  end, and one joins 275 kV at 60 Hz and 154 kV at 50 Hz. A station between
+  two networks of one frequency is not placed, because the data do not say
+  which lines and transformers belong to each side (at Châteauguay the line
+  to New York is drawn into the 735 kV yard of Québec's network): the build
+  report names it with its rating and the buses at it, to be added by hand,
+  as it names a station whose sources state more than one rating. Builds
+  around Miles City and Châteauguay name their stations and have the same
+  buses, lines and transformers as before. `registered_stations()` of
+  `esfex.utils.infrastructure_register` reads the stations.
 
 ### Changed
 
@@ -395,50 +393,49 @@ Per-release notes are also published on the
   and the master shares the year's rows (RE target, growth cap, curtailment
   limit, CO2 budget) out among its days, as the Benders decomposition of
   GenX does (Pecci and Jenkins 2025). The days are built once and solved at
-  a point inside a level set of the master. They are feasible at every
-  plan, because what a plan cannot meet is priced as in the monolithic
-  master: there are no feasibility cuts, and curtailment above the annual
-  limit is priced under Benders too, where it was a hard constraint.
+  a point inside a level set of the master. They are feasible at every plan,
+  because what a plan cannot meet is priced as in the monolithic master:
+  there are no feasibility cuts, and curtailment above the annual limit is
+  priced under Benders too, where it was a hard constraint.
   `master_problem.benders_processes` (Studio: **Processes**) says how many
   processes solve the days at the same time: 0, the default, as many as the
-  machine has CPU threads and at most one per day; 1, none besides the
-  run's own. ESFEX starts them and ends them with the run, and the plan
-  does not depend on their number: the test cases give the same cost with
-  one, two and three processes. Each process loads ESFEX and holds its
-  days, about 1 GB on a small case, and starting two or three of them took
-  about 80 s, so a small case is solved sooner with one. A five-year Cuba
-  master (136 nodes, four representative and two critical days a year)
-  converges in 15 iterations, 0.0003 % above the monolithic master's cost;
-  with four processes the run took 529 s and 6.7 GB, against 251 s and
-  3.0 GB with the monolithic master. Over 25 years (150 days) it converges
-  in 16 iterations, 0.0005 % above the monolithic master's cost; with 16
-  processes (HiGHS, four threads each) the run took 798 s and 28.3 GB,
-  against 894 s and 10.5 GB with the monolithic master. From the call to
-  the first iteration the runs of 2, 5 and 25 years took 258, 294 and
-  321 s, the start of their 2, 4 and 16 processes included.
-  The cuts are `benders_cut_y{y}_d{d}_iter{k}` on `theta_y{y}_d{d}`; the
-  master's operating bound and the rows `benders_feas_*` and `max_curt_*`
-  no longer exist. In Julia, `run_benders_decomposition` takes `processes`
-  and no longer `use_representative_days`, which it did not read.
+  machine has CPU threads and at most one per day; 1, none besides the run's
+  own. ESFEX starts them and ends them with the run, and the plan does not
+  depend on their number: the test cases give the same cost with one, two
+  and three processes. Each process loads ESFEX and holds its days, about 1
+  GB on a small case, and starting two or three of them took about 80 s, so
+  a small case is solved sooner with one. A five-year master of 136 nodes
+  (four representative and two critical days a year) converges in 15
+  iterations, 0.0003 % above the monolithic master's cost; with four
+  processes the run took 529 s and 6.7 GB, against 251 s and 3.0 GB with the
+  monolithic master. Over 25 years (150 days) it converges in 16 iterations,
+  0.0005 % above the monolithic master's cost; with 16 processes (HiGHS,
+  four threads each) the run took 798 s and 28.3 GB, against 894 s and 10.5
+  GB with the monolithic master. From the call to the first iteration the
+  runs of 2, 5 and 25 years took 258, 294 and 321 s, the start of their 2, 4
+  and 16 processes included. The cuts are `benders_cut_y{y}_d{d}_iter{k}` on
+  `theta_y{y}_d{d}`; the master's operating bound and the rows
+  `benders_feas_*` and `max_curt_*` no longer exist. In Julia,
+  `run_benders_decomposition` takes `processes` and no longer
+  `use_representative_days`, which it did not read.
 
 - **The LCOE of the results is a levelised cost, and the VALLCOE is gone.**
   `lcoe/` in the results file was an hourly operating cost without
   investment, and `battery_lcoe/` charged the energy bought twice for its
   losses. Now `lcoe/{generator}` and `battery_lcoe/{battery}` hold one
-  figure per node and year: the investment annuities that the master
-  charges (the technology's lifetime, the run's discount rate, the interest
-  of the construction time), operation, maintenance, fuel, starts and the
-  energy bought to charge or to pump, over the energy delivered. NaN where
-  nothing is delivered. The units of the configuration carry no
-  investment, as what they cost was spent before the run. The hourly
-  figures of the generators stay in the file under their name,
-  `operating_cost/{generator}`. `vallcoe/` and `battery_vallcoe/`, which
-  applied fixed weights to the hourly operating cost, are no longer
-  written, and the VALCOE is gone from the financial analysis and the
-  Studio. In a Cuba case, the solar PV built costs 51.4 $/MWh in 2040
-  (`lcoe/` read 8.0) and the wind 64.8 (7.4). **Scripts that read `lcoe/`
-  by hour have to read `operating_cost/`.** The file records the
-  technologies' `lifetime` and the run's `discount_rate`.
+  figure per node and year: the investment annuities that the master charges
+  (the technology's lifetime, the run's discount rate, the interest of the
+  construction time), operation, maintenance, fuel, starts and the energy
+  bought to charge or to pump, over the energy delivered. NaN where nothing
+  is delivered. The units of the configuration carry no investment, as what
+  they cost was spent before the run. The hourly figures of the generators
+  stay in the file under their name, `operating_cost/{generator}`.
+  `vallcoe/` and `battery_vallcoe/`, which applied fixed weights to the
+  hourly operating cost, are no longer written, and the VALCOE is gone from
+  the financial analysis and the Studio. In a 136-node case, the solar PV
+  built costs 51.4 $/MWh in 2040 (`lcoe/` read 8.0) and the wind 64.8 (7.4).
+  **Scripts that read `lcoe/` by hour have to read `operating_cost/`.** The
+  file records the technologies' `lifetime` and the run's `discount_rate`.
 
 - **Risk settings that nothing read are gone.** `risk.voll` (a value of
   lost load per sector), `risk.insurance_premium_rate`,
@@ -450,14 +447,14 @@ Per-release notes are also published on the
   that names them as unknown keys, and the Studio no longer writes them.
 
 - **The financial analysis' LCOE takes annuities instead of the whole
-  investment.** Each technology, the system and the new investment paid
-  the full cost of plants that outlive the horizon. They pay the annuity of
-  the years in service now, also the interest of the construction time and,
-  for batteries and pumping, the energy bought at the node's prices, which
-  the LCOE did not count. In that Cuba case at 5 %, the solar PV goes from
-  130 to 53 $/MWh, the wind from 256 to 65 and the system from 109 to 93;
-  the batteries from 168 to 571, because they buy at prices above
-  1,000 $/MWh in the years with scarcity. `TechnologyFinancials.annual_lcoe` gives
+  investment.** Each technology, the system and the new investment paid the
+  full cost of plants that outlive the horizon. They pay the annuity of the
+  years in service now, also the interest of the construction time and, for
+  batteries and pumping, the energy bought at the node's prices, which the
+  LCOE did not count. In the same 136-node case, at 5 %, the solar PV goes
+  from 130 to 53 $/MWh, the wind from 256 to 65 and the system from 109 to
+  93; the batteries from 168 to 571, because they buy at prices above 1,000
+  $/MWh in the years with scarcity. `TechnologyFinancials.annual_lcoe` gives
   the LCOE of each year. For files that do not record lifetimes, pass
   `lifetimes={technology name: years}`; without them the LCOE of what the
   master built is NaN, with a warning.
@@ -472,14 +469,13 @@ Per-release notes are also published on the
   solves where that is wider). This replaces the piecewise-linear losses
   with their repair, which solved again, up to 8 rounds, the hours whose
   lines lost more than their flows. Dispatch windows of 48 h take 6 to 9
-  solves: 4-5 s each in a case of Japan (137 nodes) that took 16-19 s, 6-11
-  s in one of Cuba that took 12-13 s and 2-4 s in one of South Korea that
-  took 4-5 s. With HiGHS, windows of a case of Japan take 58-60 s where
-  Gurobi takes 4.3-4.7 s. In 18 windows of Japan and South Korea the cost
-  ends within 0.003 % of that of 14 solves, and the lines lose within 0.07 %
-  of what their flows do. The losses are in the bus balances, with no
-  variable or row of their own, and the nodal prices include the marginal
-  losses.
+  solves: 4-5 s each in a case of 137 nodes that took 16-19 s, 6-11 s in a
+  second case that took 12-13 s and 2-4 s in a third that took 4-5 s. With
+  HiGHS, windows of one case take 58-60 s where Gurobi takes 4.3-4.7 s. In
+  18 windows of two cases the cost ends within 0.003 % of that of 14 solves,
+  and the lines lose within 0.07 % of what their flows do. The losses are in
+  the bus balances, with no variable or row of their own, and the nodal
+  prices include the marginal losses.
 
 - **`loss_model: pwl` is PyPSA's piecewise-linear model, one solve and no
   correction.** One loss variable per line above the secants of `r·F²`,
@@ -516,14 +512,15 @@ Per-release notes are also published on the
 
 - **Solar profiles are those of a tilted panel.** With Open-Meteo and NASA
   POWER the tilt, the azimuth and the tracking of the panel had no effect:
-  the capacity factor was the one of a horizontal panel. The radiation is now
-  taken to the plane of the panel, which by default faces the equator with
-  the tilt of atlite's `latitude_optimal` rule (0.87 · |latitude| up to 25°,
-  0.76 · |latitude| + 0.31° up to 50°, 40° above). At 34.7° N, 137.7° E, 2023, the
-  annual capacity factor goes from 0.173 to 0.194. The Grid Builder, the
-  `availability_generator` plugin and the Solar PV workflow use the same
-  panel. The angles a tracking mode does not use are disabled in the dialogs
-  and refused by the command. Profiles already in a project do not change.
+  the capacity factor was the one of a horizontal panel. The radiation is
+  now taken to the plane of the panel, which by default faces the equator
+  with the tilt of atlite's `latitude_optimal` rule (0.87 · |latitude| up to
+  25°, 0.76 · |latitude| + 0.31° up to 50°, 40° above). At a site at 34.7°
+  N, in 2023, the annual capacity factor goes from 0.173 to 0.194. The Grid
+  Builder, the `availability_generator` plugin and the Solar PV workflow use
+  the same panel. The angles a tracking mode does not use are disabled in
+  the dialogs and refused by the command. Profiles already in a project do
+  not change.
 
 - **ESFEX says which Julia versions it runs on: 1.11, 1.12 and 1.13.**
   `esfex/juliapkg.json` gives juliacall that range, those the tests pass
@@ -539,41 +536,43 @@ Per-release notes are also published on the
   It now returns an `esfex.job/1` document at once, and `job_status` gives
   the `esfex.grid-export/1` document when it ends.
 
-- **A node delivers its demand at every one of its substations.** The delivery
-  points of a node, which decide the places whose demand the forecast gives
-  it, were only the substations that end a transformer in the network. In a
-  network built from 110 kV up most substations have their transformer to
-  distribution below that voltage, so a node in Seoul with 60 of them kept 1.
-  Each substation now delivers at the lowest voltage the network has there, as
-  in PyPSA-Eur and PyPSA-Earth (`substation_lv`), and the split of a node's
-  demand among its buses follows the same rule. The minimum voltage of the
-  build now hardly moves demand among nodes: with and without it, 0.3 % of the
-  people of South Korea change node (110 kV; 11.5 % before) and 5.6 % in Japan
-  (187 kV; 17.1 % before). In a network reduced to one bus per node and
-  voltage level, the buses that take the demand are the same as before; the
-  delivery points come from a new build.
+- **A node delivers its demand at every one of its substations.** The
+  delivery points of a node, which decide the places whose demand the
+  forecast gives it, were only the substations that end a transformer in the
+  network. In a network built from 110 kV up most substations have their
+  transformer to distribution below that voltage, so a node of a large city
+  with 60 of them kept 1. Each substation now delivers at the lowest voltage
+  the network has there, as in PyPSA-Eur and PyPSA-Earth (`substation_lv`),
+  and the split of a node's demand among its buses follows the same rule.
+  The minimum voltage of the build now hardly moves demand among nodes: with
+  and without it, 0.3 % of the people of one country change node (110 kV;
+  11.5 % before) and 5.6 % of those of another (187 kV; 17.1 % before). In a
+  network reduced to one bus per node and voltage level, the buses that take
+  the demand are the same as before; the delivery points come from a new
+  build.
 
 - **HVDC links take their rated power from the bundled infrastructure
-  database.** The Grid Builder estimated the rating of every DC line from its
-  voltage and circuits. A link whose two ends lie at the converter stations of
-  one link of the database now has that link's rated power as a whole,
-  whatever its circuits, poles and parts, and so do its converters:
-  Hokkaido–Honshu 600 MW (819 before), Kii Channel 1,400 (819), Hida–Shinano
-  900 (655). A rating stated in the data wins. The build report names the
-  links rated this way.
+  database.** The Grid Builder estimated the rating of every DC line from
+  its voltage and circuits. A link whose two ends lie at the converter
+  stations of one link of the database now has that link's rated power as a
+  whole, whatever its circuits, poles and parts, and so do its converters:
+  three links of one network get 600 MW (819 before), 1,400 (819) and 900
+  (655). A rating stated in the data wins. The build report names the links
+  rated this way.
 
 - **Saving a project no longer takes substations out of the demand split.**
-  Each save gave the buses their role by a rule of its own (`load` below
-  100 kV or at a transformer's low side) and the split offered only the
-  `load` and `mixed` buses, so a network built from 110 kV up and saved gave
-  its demand to a few of them. The equal split of a new network, the roles
-  and the spatial split now choose the same buses, the delivery bus of each
+  Each save gave the buses their role by a rule of its own (`load` below 100
+  kV or at a transformer's low side) and the split offered only the `load`
+  and `mixed` buses, so a network built from 110 kV up and saved gave its
+  demand to a few of them. The equal split of a new network, the roles and
+  the spatial split now choose the same buses, the delivery bus of each
   substation, and the role follows from the demand a bus takes: a bus
   without demand is saved as `connection`. A role picked in the bus form is
-  kept. In a 110 kV network of South Korea the demand goes to 1,157 buses
+  kept. In the 110 kV network of one country the demand goes to 1,157 buses
   instead of 521, and what its lines and plants cannot serve falls from 47.6
-  to 30.7 GW of 90; in Japan 2,131 instead of 785, and from 49.6 to 25.3 GW
-  of 150. Run the demand step again to split a saved project's demand anew.
+  to 30.7 GW of 90; in that of another, to 2,131 instead of 785, and from
+  49.6 to 25.3 GW of 150. Run the demand step again to split a saved
+  project's demand anew.
 
 - **The results file holds the AC power flow verification.** The check of a
   DC dispatch (`power_flow_mode: dcopf_ac_verify` or
@@ -785,9 +784,9 @@ Per-release notes are also published on the
 
 - **A Benders run stopped at its iteration limit says so.** It ended as
   `OPTIMAL` with a gap above the tolerance (0.71 % after 8 iterations of a
-  three-year Cuba master) and the run went on as if solved. The result now
-  says whether it converged (`converged`, with the status `ITERATION_LIMIT`
-  when it did not), and the run takes the plan with a warning that gives its
+  three-year master) and the run went on as if solved. The result now says
+  whether it converged (`converged`, with the status `ITERATION_LIMIT` when
+  it did not), and the run takes the plan with a warning that gives its
   cost, the bound and the gap, as a monolithic master stopped at a limit.
 
 - **A Benders run that solves the monolithic master says so, and solves it
@@ -815,9 +814,9 @@ Per-release notes are also published on the
 - **The capacity factor of what the master built is that of its node.** On a
   network with more buses than nodes, `capacity_factor/` and the fixed O&M
   in the operating cost divided the output of a node by the MW of the bus
-  with the same number: in 2040 the solar PV built in a Cuba case had a mean
-  capacity factor of 18.2 at one node. They take the MW of all the buses of
-  the node.
+  with the same number: in 2040 the solar PV built in a 136-node case had a
+  mean capacity factor of 18.2 at one node. They take the MW of all the
+  buses of the node.
 
 - **The financial analysis counts the MW of every node.** The installed
   capacity and the capacity factor of a technology took its largest node,
@@ -835,10 +834,10 @@ Per-release notes are also published on the
   each.** Simplification level 2 made one set of buses for every piece of
   network inside such a node, so buses of one voltage and one network were
   left apart when their lines met in another node, and the node's
-  transformers reached one piece only. In Japan (150 nodes) one node had
-  eleven buses, six of them at 154 kV and 60 Hz; the country goes from 451
-  reduced buses to 425. In 18 days of dispatch of the Japan case the
-  unserved energy falls from 483 to 406 GWh.
+  transformers reached one piece only. In a network of 150 nodes one node
+  had eleven buses, six of them at 154 kV and 60 Hz; the network goes from
+  451 reduced buses to 425. In 18 days of dispatch of one case the unserved
+  energy falls from 483 to 406 GWh.
 
 - **Two voltage levels of a reduced node are always joined inside it.**
   Where the data has no transformer in the node and its levels meet only
@@ -847,10 +846,10 @@ Per-release notes are also published on the
   rated as PyPSA-Eur rates those of a station (the larger sum of line
   capacity of its two buses), and the build report names it with the
   distance between the two levels. Levels of two AC networks (two
-  frequencies, the sides of a converter) take none. Japan gets 36 and South
-  Korea 12; in the same 18 days the unserved energy goes from 406 to 376 GWh
-  in Japan, with no gain in February, and from 45 to 23 GWh in South Korea.
-  A network reduced earlier keeps its buses until it is built again.
+  frequencies, the sides of a converter) take none. One network gets 36 and
+  another 12; in the same 18 days the unserved energy goes from 406 to 376
+  GWh in the first, with no gain in February, and from 45 to 23 GWh in the
+  second. A network reduced earlier keeps its buses until it is built again.
 
 - **Benders solves a network without losses with HiGHS 1.16.** The solve of
   a day could end "Dual simplex ratio test failed due to excessive dual
@@ -880,10 +879,11 @@ Per-release notes are also published on the
   2 for offshore wind and 5.1 for ground-mounted PV, the values of
   PyPSA-Eur, and 30 for floating PV as before. It can be changed in the
   wizard's zone criteria (**Capacity Density**), and each zone shows its
-  suitable area. With the land cover of Jamaica, a wind zone of
-  13 cells with 5,502 km² of suitable land goes from 39 MW to 16,507 MW. Offshore and floating plants
-  count water only: grassland and other land used to be suitable for them.
-  A zone in the open sea no longer comes out for an onshore plant.
+  suitable area. With the land cover of an island, a wind zone of 13 cells
+  with 5,502 km² of suitable land goes from 39 MW to 16,507 MW. Offshore and
+  floating plants count water only: grassland and other land used to be
+  suitable for them. A zone in the open sea no longer comes out for an
+  onshore plant.
 
 - **Minimum up and down times last across dispatch windows.** With unit
   commitment, a window knew which units were on in the step before it, but
@@ -904,27 +904,27 @@ Per-release notes are also published on the
   constraint that used a generation technology's key is an error that names
   it. `bat_tech_capacity_investment` (MWh) takes names too, and the Studio
   offers it. A position in place of a key, for any unit or technology, was
-  an error in a run (`unknown technology 'Cuba__1'`).
+  an error in a run (`unknown technology '<system>__1'`).
 
 - **Each system of a joint run pays its own prices.** A run of several
   systems took the highest of each penalty for all of them, and for a fuel
   that two systems name alike the price, energy content and emission factor
-  of the last one. With Japan at 20 and South Korea at 7 $/t of CO2 both
+  of the last one. With one system at 20 and the other at 7 $/t of CO2 both
   paid 20. The price and the energy content count where the fuel is bought
-  (`enable_primary_energy`); without it each unit was already charged its own
-  `fuel_cost`. Each system now keeps its `penalties` and `fuels` over its nodes, in the master
-  and in the dispatch; `loss_of_inertia` and the price of a line's overload,
-  which several systems share, stay at the highest. Two systems without a
-  link between them now cost what they cost in separate runs, in the
-  master's objective and in each cost of the dispatch. A system with
-  `max_curtailment_ratio: 1` no longer removes the limit of the others. The
-  settings a joint run has once (`discount_rate`, `stochastic_scenarios`,
-  reserve margins...) are still the first system's, and a warning now names
-  those another system sets differently. A `fuel_route` link between systems
-  that measure the fuel in different units is an error. The Benders master
-  refuses a run whose systems have different penalties. Results change for
-  runs of several systems with different penalties or fuel data; the others
-  build the same models.
+  (`enable_primary_energy`); without it each unit was already charged its
+  own `fuel_cost`. Each system now keeps its `penalties` and `fuels` over
+  its nodes, in the master and in the dispatch; `loss_of_inertia` and the
+  price of a line's overload, which several systems share, stay at the
+  highest. Two systems without a link between them now cost what they cost
+  in separate runs, in the master's objective and in each cost of the
+  dispatch. A system with `max_curtailment_ratio: 1` no longer removes the
+  limit of the others. The settings a joint run has once (`discount_rate`,
+  `stochastic_scenarios`, reserve margins...) are still the first system's,
+  and a warning now names those another system sets differently. A
+  `fuel_route` link between systems that measure the fuel in different units
+  is an error. The Benders master refuses a run whose systems have different
+  penalties. Results change for runs of several systems with different
+  penalties or fuel data; the others build the same models.
 
 - **Ramps limit the units that stay on.** With unit commitment, a unit whose
   `min_power` was above its ramp in one step could not start, or stop: a
@@ -942,11 +942,11 @@ Per-release notes are also published on the
   every node and route. The cost and the limit that the Studio's Investment
   Portfolio has for a storage facility were not read either.
 
-- **Solar profiles from Open-Meteo no longer come one hour late.** It gives a
-  radiation mean at the end of its hour (13:00 to 14:00 is labelled 14:00),
-  and the profile took the label as the start. At 137.7° E the centre of the
-  day's production was at 12.8 h with solar noon at 11.8 h. NASA POWER labels
-  the start of the hour and was right.
+- **Solar profiles from Open-Meteo no longer come one hour late.** It gives
+  a radiation mean at the end of its hour (13:00 to 14:00 is labelled
+  14:00), and the profile took the label as the start. At one site the
+  centre of the day's production was at 12.8 h with solar noon at 11.8 h.
+  NASA POWER labels the start of the hour and was right.
 
 - **The network reduction keeps apart two AC networks that a DC link joins.**
   Where both ends of a DC link fall in the same node, as on the two shores of
@@ -987,35 +987,34 @@ Per-release notes are also published on the
   at its node, power and energy, as the dashboard and the financial analysis
   did.
 
-- **The demand of a reduced node goes to every voltage level that
-  delivered it.** Simplification level 2 leaves one bus per node and
-  voltage level, all at one position, and the demand step read them as one
-  substation: the whole demand of the node went to its lowest level, however
-  small the transformers behind it. In Japan (137 nodes, 443 buses) a 22 kV
+- **The demand of a reduced node goes to every voltage level that delivered
+  it.** Simplification level 2 leaves one bus per node and voltage level,
+  all at one position, and the demand step read them as one substation: the
+  whole demand of the node went to its lowest level, however small the
+  transformers behind it. In a network of 137 nodes and 443 buses a 22 kV
   bus behind 500 MVA took 2,124 MW, and 15 buses had a peak above the
-  capacity of their branches, by 9.0 GW in all. Each delivery point a reduced
-  node keeps now names the reduced bus that absorbed it
+  capacity of their branches, by 9.0 GW in all. Each delivery point a
+  reduced node keeps now names the reduced bus that absorbed it
   (`_gui_layout.delivery_points`, `[lat, lng, bus_id]`), and that bus takes
   its demand, as PyPSA adds up the loads of the buses of a cluster. The
   shares by voltage are those of the network before the reduction. In that
-  network one bus stays above its capacity, by 0.3 GW. In Puerto Rico the peak
-  that lines and transformers cannot carry falls from 5.1 % to zero. The
-  split by building footprints follows the same points, and before a
-  forecast the demand of a node is shared in equal parts per substation. A
+  network one bus stays above its capacity, by 0.3 GW. In an island network
+  the peak that lines and transformers cannot carry falls from 5.1 % to
+  zero. The split by building footprints follows the same points, and before
+  a forecast the demand of a node is shared in equal parts per substation. A
   project reduced earlier keeps its split until its network is built and its
   demand forecast again.
 
 - **A substation tagged only with its highest voltage gets its
   transformer.** The Grid Builder joined two voltage levels when their buses
-  lay within 300 m, but in a large yard the lower-voltage lines end up to
-  1 km from the centre OpenStreetMap gives for it. The buses whose nearest
+  lay within 300 m, but in a large yard the lower-voltage lines end up to 1
+  km from the centre OpenStreetMap gives for it. The buses whose nearest
   substation is the same one, within the station merge radius and up to the
   voltage of its tag, are now one station and get the transformer.
   Converter, switching and traction stations do not count, and two
-  substations of their own still get none between them. South Korea goes
-  from 73 to 89 transformers (12 of them 345/154 kV and 4 of 765/345 kV)
-  and Japan from 735 to 777; those of Cuba, the Dominican Republic, Haiti,
-  Jamaica and Puerto Rico do not change.
+  substations of their own still get none between them. One country goes
+  from 73 to 89 transformers (12 of them 345/154 kV and 4 of 765/345 kV) and
+  another from 735 to 777; those of five island systems do not change.
 
 - **The master is solved by HiGHS when the configured solver is one of the
   AC formulations.** With `ipopt`, `clarabel` or `scs`, which the exact
@@ -1030,16 +1029,16 @@ Per-release notes are also published on the
   lines alone and on the whole network at every step. A line that closes a
   loop through a transformer looked radial and its outage was not checked,
   and the flows after other outages were wrong: by more than 5 % of the
-  tripped line's flow for 162 of the 190 lines of a Puerto Rico network and
-  78 of the 187 of a Dominican one. The factors now come from the branches
-  of the DC flow itself, those in service at each step. Transformers have
-  post-outage limits and outages of their own, as in PyPSA's
+  tripped line's flow for 162 of the 190 lines of one network and 78 of the
+  187 of another. The factors now come from the branches of the DC flow
+  itself, those in service at each step. Transformers have post-outage
+  limits and outages of their own, as in PyPSA's
   `optimize_security_constrained`, and a derated branch keeps its derated
   limit. In the results, `trans_reserve_duals` and `binding_contingencies`
-  number the branches as their flows: lines, without those with both ends
-  on one bus, then transformers; the direction is from the lower-numbered
-  bus to the higher. Without transformers or scheduled outages the factors
-  are the same as before.
+  number the branches as their flows: lines, without those with both ends on
+  one bus, then transformers; the direction is from the lower-numbered bus
+  to the higher. Without transformers or scheduled outages the factors are
+  the same as before.
 
 - **Downloads no longer carry a personal email address.** The Grid Builder's
   requests to Overpass and to the servers of the WRI and GEM plant databases
@@ -1063,19 +1062,19 @@ Per-release notes are also published on the
   0.11.1 too, which solves them there. That version needs Julia 1.10; with
   Julia 1.9, Clarabel 0.7.1 stays.
 
-- **A fetch keeps the plants of a dense country.** The OSM fetch kept
-  25,000 features, the network first. Japan at 60 kV has 39,638 network
-  elements, so all its OSM plants were left out, 1,209 of them with a
-  stated capacity (261 GW), and only the log said so. The limit is gone
-  from the Studio, `esfex grid fetch` and the MCP server.
+- **A fetch keeps the plants of a dense country.** The OSM fetch kept 25,000
+  features, the network first. One country at 60 kV has 39,638 network
+  elements, so all its OSM plants were left out, 1,209 of them with a stated
+  capacity (261 GW), and only the log said so. The limit is gone from the
+  Studio, `esfex grid fetch` and the MCP server.
 
 - **`esfex grid fetch --country` takes in the coast and the sea of the
   country.** Plants and substations were clipped to the 1:10m outline of
-  Natural Earth, which leaves out harbours and reclaimed land. A point
-  is now the country's when it lies in the outline or, at sea, when the
-  nearest land is the country's and within 200 nautical miles. The land of
-  a neighbour never counts. At 60 kV and 1 MW, South Korea goes from 118.7
-  to 180.5 GW and Japan from 306.9 to 363.9 GW. A region given as a polygon
+  Natural Earth, which leaves out harbours and reclaimed land. A point is
+  now the country's when it lies in the outline or, at sea, when the nearest
+  land is the country's and within 200 nautical miles. The land of a
+  neighbour never counts. At 60 kV and 1 MW, one country goes from 118.7 to
+  180.5 GW and another from 306.9 to 363.9 GW. A region given as a polygon
   or a file stays exact.
 
 - **`esfex grid build` reports the capacity it builds.** `generation_mw`
@@ -1113,21 +1112,21 @@ Per-release notes are also published on the
   transformers below 0.1 MW, the threshold of the DC flow, are now out of the
   AC network: they carry nothing and tie no voltages.
 
-- **Each dispatch window brings the fuel tanks back to their initial level.**
-  What a tank held at a window's end was worth its price, so where the fuel
-  has no import cost, buying it to store it cost nothing and the solver chose
-  what was bought: on the same 320 h unit commitment of Cuba, Gurobi bought
-  65,589 t of a biomass no unit burnt and HiGHS none, and gross purchases
-  were 91.7 and 20.6 M$ at the same cost. A tank now goes back to
-  `initial_storage_level` by the last step a window commits and by its last
-  step (PE-5f). Fuel it is short of costs its price once more, stock above
-  the level is worth nothing, and when supply does not reach the tank still
-  serves what would cost more than about twice the fuel. No fuel without a
-  use is bought, and on that case both solvers now buy the same within 4 t
-  per fuel. These end-level prices are not in the reported costs. Stocks
-  that used to run down are now shipped back in, which on that case adds
-  1.3 M$ of transport (0.18 % of the total). The `Hydrogen` tank and the
-  master's representative days do not change.
+- **Each dispatch window brings the fuel tanks back to their initial
+  level.** What a tank held at a window's end was worth its price, so where
+  the fuel has no import cost, buying it to store it cost nothing and the
+  solver chose what was bought: on the same 320 h unit commitment of a
+  136-bus system, Gurobi bought 65,589 t of a biomass no unit burnt and
+  HiGHS none, and gross purchases were 91.7 and 20.6 M$ at the same cost. A
+  tank now goes back to `initial_storage_level` by the last step a window
+  commits and by its last step (PE-5f). Fuel it is short of costs its price
+  once more, stock above the level is worth nothing, and when supply does
+  not reach the tank still serves what would cost more than about twice the
+  fuel. No fuel without a use is bought, and on that case both solvers now
+  buy the same within 4 t per fuel. These end-level prices are not in the
+  reported costs. Stocks that used to run down are now shipped back in,
+  which on that case adds 1.3 M$ of transport (0.18 % of the total). The
+  `Hydrogen` tank and the master's representative days do not change.
 
 - **With TSAM, a battery the master builds shifts energy between days, as
   an existing one.** With `tsam_inter_period_linking` (the default), the
@@ -1150,9 +1149,9 @@ Per-release notes are also published on the
   sends its 60 MW the other way and the power flow sent 40 of them over the
   open line.
 
-- **The study region shows its own area.** The status line of the region step
-  gave the area of the box around the region: 394,800 km² for South Korea,
-  which has about 100,000.
+- **The study region shows its own area.** The status line of the region
+  step gave the area of the box around the region: 394,800 km² for a country
+  of about 100,000.
 
 - **The demand forecast leaves out the parts of the network without a
   plant.** OpenStreetMap leaves many of them joined to nothing, and the
@@ -1161,7 +1160,7 @@ Per-release notes are also published on the
   or a battery. A separate grid with plants of its own, such as an island,
   keeps its demand, and the role `load` picked in the bus form gives a bus
   demand all the same. In the same 110 kV networks, what cannot be served
-  falls to 23.3 GW of 90 in South Korea and 11.9 GW of 150 in Japan.
+  falls to 23.3 GW of 90 in one and 11.9 GW of 150 in the other.
 
 - **The master chooses the level at which a reservoir starts and ends each
   representative day.** Every day of every year started and ended at
@@ -1175,23 +1174,22 @@ Per-release notes are also published on the
   no day creates water. `reservoir_initial_level` is now only the level at
   the start of a dispatched year; periods linked by TSAM do not change.
 
-- **A direct-current link reaches the right frequency at a station that
-  has both.** The Grid Builder joined each end of a DC link to the AC bus
-  of the closest voltage in its station, whatever its frequency. At
-  Shin-Shinano (Japan), the link that comes from the 60 Hz side at Hida
-  ended on a loose 60 Hz stub, three buses in all. Where the station's
-  AC buses state two frequencies, the end now takes the one the other end
-  of the link does not run at, and the build report gives it.
+- **A direct-current link reaches the right frequency at a station that has
+  both.** The Grid Builder joined each end of a DC link to the AC bus of the
+  closest voltage in its station, whatever its frequency. At one such
+  station, the link that comes from the 60 Hz side ended on a loose 60 Hz
+  stub, three buses in all. Where the station's AC buses state two
+  frequencies, the end now takes the one the other end of the link does not
+  run at, and the build report gives it.
 
 - **SOC and QC windows no longer end in `NUMERICAL_ERROR` over idle line
-  limits.** The relaxations carried two second-order cones per branch
-  and hour, and Gurobi's barrier stopped after a few iterations in some
-  windows. The model is now solved without the cones, those of the
-  branches and hours that pass their MVA limit are added, and it is
-  solved again until none does, as PowerModels does; the result is the
-  optimum with every limit. In a year of a Cuba case in 48 h windows
-  (209), 81 windows failed with SOC; now all of them solve, with SOC and
-  with QC.
+  limits.** The relaxations carried two second-order cones per branch and
+  hour, and Gurobi's barrier stopped after a few iterations in some windows.
+  The model is now solved without the cones, those of the branches and hours
+  that pass their MVA limit are added, and it is solved again until none
+  does, as PowerModels does; the result is the optimum with every limit. In
+  a year of a 136-bus case in 48 h windows (209), 81 windows failed with
+  SOC; now all of them solve, with SOC and with QC.
 
 - **The AC-OPF modes write their line flows and losses, and no invented
   angles.** Flows were missing from the results and losses were 0 in the
@@ -1206,10 +1204,10 @@ Per-release notes are also published on the
   `soc_initial` × the energy, for the existing batteries and for those it
   builds, a limit the dispatch does not have. Each day still ends at the
   level it starts with. `soc_initial` is now only the level at the start of
-  a dispatched year. On a 26-year master of Cuba (4 representative days and
-  1 critical day), with the level fixed at 20, 50 and 80 % the plan had
-  17.5, 27.9 and 27.3 GWh of new batteries; with it free, 30.7 GWh, at a
-  total cost 0.06 to 0.12 % lower.
+  a dispatched year. On a 26-year master (4 representative days and 1
+  critical day), with the level fixed at 20, 50 and 80 % the plan had 17.5,
+  27.9 and 27.3 GWh of new batteries; with it free, 30.7 GWh, at a total
+  cost 0.06 to 0.12 % lower.
 
 - **An inter-system link has its own investment cost and limit.** They were
   written into its two end nodes, so the nodes' own lines cost what the
@@ -1249,12 +1247,12 @@ Per-release notes are also published on the
 - **SOC and QC have prices with Gurobi.** Gurobi returns no duals for a
   conic problem, and ESFEX wrote the prices as 0. When the solver returns
   none, ESFEX now solves one more LP, with each cone replaced by its tangent
-  plane at the solution, and takes the prices from it. In the Cuba windows
-  tried they match Clarabel's, and the LP adds 10 to 20 s per window. A
-  step without a price is NaN in the results file, no longer 0, and the
-  selling prices average the steps that have one.
+  plane at the solution, and takes the prices from it. In the windows tried
+  they match Clarabel's, and the LP adds 10 to 20 s per window. A step
+  without a price is NaN in the results file, no longer 0, and the selling
+  prices average the steps that have one.
 
-- **Clarabel solves a dispatch with fuel tanks.** On Cuba it ended
+- **Clarabel solves a dispatch with fuel tanks.** On a 136-bus case it ended
   `DUAL_INFEASIBLE` in the first iteration: it has no presolve, and fuel
   stocks of up to 60,000 units beside costs in dollars were out of its
   range. ESFEX now gives it the fuel in thousands, the objective over its
@@ -1299,12 +1297,12 @@ Per-release notes are also published on the
   feasibility tolerance was shown, and saved, as 0, which the solver
   rejects.
 
-- **A dispatch window that fails to solve keeps its hours in the year.**
-  Its hours were left out of the year's time series, so every later hour
-  sat at an earlier time: a year of the Cuba case with the SOC relaxation,
-  where some windows failed, had 5,358 steps of generation against 8,760 of
-  demand. The failed window's steps are now NaN in every hourly result of the
-  year (derived metrics, flows, prices and fuel series included), the
+- **A dispatch window that fails to solve keeps its hours in the year.** Its
+  hours were left out of the year's time series, so every later hour sat at
+  an earlier time: a year of a 136-bus case with the SOC relaxation, where
+  some windows failed, had 5,358 steps of generation against 8,760 of
+  demand. The failed window's steps are now NaN in every hourly result of
+  the year (derived metrics, flows, prices and fuel series included), the
   year's totals add up the windows that solved, and the year records the
   windows that failed and the steps its totals cover (`failed_windows`,
   `dispatched_steps`, `year_steps` on the year's group of the results file
@@ -1458,19 +1456,19 @@ Per-release notes are also published on the
   did.
 
 - **The initial RE share counts the renewables the first year has in
-  service.** It took every existing renewable unit at its `rated_power`:
-  one past its `life_time`, which the master and the dispatch retire, still
+  service.** It took every existing renewable unit at its `rated_power`: one
+  past its `life_time`, which the master and the dispatch retire, still
   counted, and a unit counted the power it had when new. The share is year 0
   of the RE target path and the anchor of the first year's growth cap, so
   both stood too high. It now takes the power the dispatch and the master's
   days give an existing unit: nothing past its lifetime (a unit the master
   may keep by life extension included, as in the master's own count of the
   existing renewables) and `rated_power` shrunk by `degradation_rate` at the
-  unit's age. On a test system with 80 MW of demand, 40 MW of hydro past
-  its lifetime and a share that may grow 10 points a year, the share
-  started at 50 % and the master built 48 MW of wind in the first year; it
-  starts at 0 % and builds 8 MW. A Cuba case with no renewable unit past
-  its lifetime starts at 4.21 % instead of 4.25 %.
+  unit's age. On a test system with 80 MW of demand, 40 MW of hydro past its
+  lifetime and a share that may grow 10 points a year, the share started at
+  50 % and the master built 48 MW of wind in the first year; it starts at 0
+  % and builds 8 MW. A 136-bus case with no renewable unit past its lifetime
+  starts at 4.21 % instead of 4.25 %.
 
 ## [0.4.5] — 2026-12-18
 
