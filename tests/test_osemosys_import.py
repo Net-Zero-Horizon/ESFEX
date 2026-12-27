@@ -374,16 +374,15 @@ def test_one_unit_stands_for_the_trajectory_when_asked(tmp_path):
     assert _notes(rep, "approximated", "residual_one_unit")
 
 
-def test_a_unit_built_later_is_out_until_then(tmp_path):
+def test_a_unit_built_later_enters_service_in_its_year(tmp_path):
     sets, p = _two_nodes()
     for k, y in enumerate((2030, 2031, 2032)):
         p["ResidualCapacity"][(R, "OCGT_B", y)] = 0.0 if k == 0 else 0.1
     rep, cfg, _ = _imported(tmp_path, (sets, p))
     s = cfg["systems"][R]
     assert s["generators"]["OCGT_B"]["rated_power"][_node(cfg, R, "ELB")] == pytest.approx(100)
-    window = s["outage_schedule"][0]
-    assert window["element_id"] == "OCGT_B" and window["availability"] == 0.0
-    assert (window["start_hour"], window["end_hour"]) == (0, HOURS)
+    assert s["generators"]["OCGT_B"]["in_service_year"][_node(cfg, R, "ELB")] == 2031
+    assert not s.get("outage_schedule")
 
 
 def test_candidates_take_their_costs_and_limits(two_nodes, tmp_path):

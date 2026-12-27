@@ -48,7 +48,7 @@ The master works on a node-level network: when the systems are merged for planni
 ### 3.1 Investment Variables
 
 
-Investment variables exist only for period-start years \(y \in \mathcal{Y}^{inv}\); the other years of a period share them.
+Investment variables exist only for period-start years \(y \in \mathcal{Y}^{inv}\); the other years of a period share them. \(I_y\) is what enters service in year \(y\): an investment with a construction time has none in the years it cannot be finished by ([§5.1a](#51a-construction-time)).
 
 | Variable | Domain | Units | Description | Julia name |
 |----------|--------|-------|-------------|------------|
@@ -139,7 +139,8 @@ Reservoir level, spillage and pumping variables are added for reservoir units.
 | \(c^{inv}_{k,n}\) | \$/MW | Technology investment cost | `tech.invest_cost[n]` |
 | \(\bar{I}_{k,n}\) | MW | Maximum cumulative technology investment | `tech.invest_max[n]` |
 | \(\tau_{g,n}\), \(\tau_{k,n}\) | years | Lifetime | `life_time[n]` |
-| \(a^0_{g,n}\) | years | Initial age of an existing unit | `gen.initial_age[n]` |
+| \(\Lambda_k\) | years | Construction time of an investment (whole years, 0 by default) | `lead_time` of the technology, battery technology, converter or electrolyzer, `corridor_lead_time`, `gen.reservoir_lead_time`, `master_fuel_lead_time` |
+| \(a^0_{g,n}\) | years | Age of an existing unit in the first year; negative when it enters service later (`in_service_year`) | `gen.initial_age[n]` |
 | \(\delta_{g,n}\), \(\delta_{k,n}\) | [0,1] | Annual degradation rate | `degradation_rate[n]` |
 | \(\alpha_{g,t,n}\) | [0,1] | Availability factor | `availability[t,n]` |
 | \(c^{fuel}_{g,n}\) | \$/MWh | Fuel cost in year \(y\): `fuel_cost` × \((1 + g^{price}_f)^{y - y_0}\) when the unit's `fuel` \(f\) is in the `fuels` block (its `price_growth_rate`, from the run's first year \(y_0\), also for a myopic year's master; candidate technologies alike), else `fuel_cost`. With primary energy on, fuel-coupled units pay the fuel price through the fuel balance instead (§8.3.12) | `year_master_input(input, y).generators[g].fuel_cost[n]` |
@@ -157,7 +158,6 @@ Reservoir level, spillage and pumping variables are added for reservoir units.
 | \(\bar{P}^{bat}_{b,n}\) | MW | Max discharge power of an existing battery | `bat.max_discharge_power[n]` |
 | \(\bar{E}_{b,n}\) | MWh | Energy capacity of an existing battery | `bat.capacity[n]` |
 | \(\eta^{ch}\), \(\eta^{dis}\) | [0,1] | Charge and discharge efficiency | `charge_efficiency[n]`, `discharge_efficiency[n]` |
-| \(E^0_{b,n}\) | [0,1] | Initial SOC fraction | `soc_initial[n]` |
 | \(c^{inv,P}_{k,n}\), \(c^{inv,E}_{k,n}\) | \$/MW, \$/MWh | Battery-technology power and energy investment cost | `invest_cost_power[n]`, `invest_cost_capacity[n]` |
 | \(h^{min}_{k}\), \(h^{max}_k\) | hours | Minimum and maximum duration of a battery technology | `min_duration_hours`, `max_duration_hours` |
 | \(c^{\text{thr}}_{b,n}\) | \$/MWh | Throughput degradation cost | `bat.throughput_degradation_cost[n]` |
@@ -178,7 +178,7 @@ Reservoir level, spillage and pumping variables are added for reservoir units.
 | \(c^{CU}\) | \$/MWh | Curtailment cost | `input.curtailment_cost` |
 | \(c^{fre}\) | \$/MWh | Price of a MWh missing from an RE target (`penalties.fre_penetration_loss`, the dispatch's; 100 \$/MWh when not positive) | `input.fre_penetration_loss_penalty` (`re_shortfall_penalty`) |
 | \(L_u\) | years | Economic lifetime of build \(u\) (table in §5.1; 40 years where the input has none) | `life_time`, `DEFAULT_ASSET_LIFETIME` |
-| \(\pi^{bud}\) | \$/\$ | Price of a \$ over the annual budget (10) | `BUDGET_SLACK_PENALTY` |
+| \(\pi^{bud}\) | \$/\$ | Price of a \$ over the annual budget (`penalties.investment_budget_violation`, 10 by default) | `input.budget_slack_penalty` |
 | \(c^{cap}_{y,n}\) | \$/MW | Price of a MW of adequacy shortfall: \(c^{VOLL}\) × the node's peak hours (§5.3) | `adequacy_slack_penalty` |
 | \(\bar{\kappa}\) | [0,1] | Maximum curtailment ratio | `input.max_curtailment_ratio` (default 0.05) |
 | \(c^{CU,exc}\) | \$/MWh | Price of a MWh/yr of curtailment above the annual limit: max(10⁴, 100 × the dearer of the RE shortfall price and \(c^{CU}\)) (CURT-1) | `curtailment_excess_penalty` |
@@ -230,6 +230,59 @@ The years summed are those in which the build is in service: from its build year
 \(I^{conv}_{y,c}\) is the MW added to AC/DC or frequency converter \(c\) (`converter_investment`), up to its `invest_max_power` over the horizon, at its `invest_cost` (\$/MW). Like the dispatch, a converter does not age: its capacity is `rated_power_mva` plus everything built so far, and the built MW reach the dispatch as added rated power from the year they are built.
 
 Existing generators and batteries have no investment variable; their capacity is fixed (§6). With primary energy on, the master also builds fuel storage, route transport capacity and electrolyzers (§8.3.12, within the limits of [Primary Energy](primary-energy.md) PE-5d); the operational dispatch builds none and uses the master's builds as existing capacity.
+
+### 5.1a Construction Time
+
+
+**Julia functions**: `build_starts`, `outlay_years`, `construction_interest_factor`, `corridor_lead_time`, `master_fuel_lead_time`, `construction_times`
+
+Whatever the master builds may take \(\Lambda_k\) whole years to build:
+
+| Investment \(k\) | \(\Lambda_k\) |
+|---|---|
+| Technology, battery technology | its `lead_time` |
+| Corridor between two buses (lines, transformers) | the longer of its two ends' `transference_lead_time`, as it costs the higher of their two costs |
+| Inter-system link | its own `lead_time`; of several links between the same two nodes, the longest of those that can grow |
+| AC/DC or frequency converter, electrolyzer | its `lead_time` |
+| Reservoir expansion | the generator's `reservoir_lead_time` |
+| Fuel storage, fuel route | the `lead_time` of the fuel in `fuel_infrastructure`, beside its `lifetime` |
+
+The variables stay the MW (MWh, fuel units) that enter service in year \(y\), so the decision falls in year \(y - \Lambda_k\), and three things follow.
+
+**It enters later.** The run decides nothing before its first year, so nothing enters before \(\Lambda_k\) years have passed:
+
+\[
+I_{y,k,n} \text{ exists only for } y \in \mathcal{Y}^{inv}_k = \{\, y \in \mathcal{Y}^{inv} : y > \Lambda_k \,\} \tag{LT-1}
+\]
+
+In the years before, the master has no variable of any kind for it: a technology has no build, no dispatch and no firm capacity; a line, a reservoir, a converter or a tank that exists stays at the size it has; a candidate line of 0 MW carries nothing and gives no import to the adequacy rows. With investment periods of several years a build enters at a period start, so the first one is the first period start after \(\Lambda_k\) years. An investment with \(\Lambda_k \geq Y\) is never built, and the run says so in a warning. Everything written over \(\mathcal{Y}^{inv}\) for the builds of \(k\) (CUM-1b to CUM-5, TECH-1 to TECH-6, PE-5d) is over \(\mathcal{Y}^{inv}_k\).
+
+**Its cost is spent while it is built**, in equal parts over the years of construction:
+
+\[
+\mathcal{O}_k(y) = \begin{cases} \{y - \Lambda_k, \dots, y - 1\} & \Lambda_k > 0 \\ \{y\} & \Lambda_k = 0 \end{cases}, \qquad \text{outlay of } c_k I_{y,k,n} \text{ in year } y' \in \mathcal{O}_k(y) = \frac{c_k I_{y,k,n}}{\max(\Lambda_k, 1)} \tag{LT-2}
+\]
+
+**It pays interest until it enters.** The money spent in year \(y - j\) has grown by \((1+r)^j\) when the build enters, and the annuities of OBJ-2 repay that sum instead of the overnight cost:
+
+\[
+c_u \rightarrow c_u \, \varphi_k, \qquad \varphi_k = \frac{1}{\Lambda_k} \sum_{j=1}^{\Lambda_k} (1+r)^j \quad (\varphi_k = 1 \text{ if } \Lambda_k = 0) \tag{LT-3}
+\]
+
+This is the interest during construction, at the system's discount rate (a stochastic scenario: at its own). At 5 % it adds 5 % to the cost for one year of construction, 10.3 % for three and 19.0 % for six. The annuities are still paid from the year of entry, and with a zero rate \(\varphi_k = 1\).
+
+TIMES models the same with a negative `NCAP_ILED`, whose cost is spread over the construction years and carries interest to the start of operation. Units already under construction are not decisions: they are existing units with an `in_service_year` ([Units under construction](../user-guide/configuration.md#units-under-construction)). The Benders master does not model \(\Lambda_k > 0\), and the run stops with an error.
+
+**In a myopic run** each year \(y\) has its own one-year master, which chooses what enters service in \(y\). With a construction time that means a build ordered in year \(y - \Lambda_k\) (`years_before`, the years of the run planned before \(y\)):
+
+- it exists only for \(y > \Lambda_k\), counted from the first year of the run (LT-1), and pays the interest of LT-3;
+- its outlay (LT-2) falls in years whose own plan is already made, so it is limited by what each of them left of its budget, \(\bar{B}^{left}_{y'}\) (`budget_left_before`), which counts what the plans of \(y'\) and of the years up to \(y - 1\) spent in \(y'\):
+
+\[
+\sum_{k \,:\, y' \in \mathcal{O}_k(y)} \frac{c_k I_{y,k}}{\Lambda_k} \leq \bar{B}^{left}_{y'} + s^{bud}_{y'} \qquad \forall\, y' \in \{y - \max_k \Lambda_k, \dots, y - 1\} \tag{LT-4}
+\]
+
+These are the rows `budget_y1_before{k}`, \(k\) years before \(y\). The sum of the yearly plans then spends in no year more than BUD-1 allows, as in perfect foresight, but the plans of the earlier years come first. Each master still sees one year: it chooses for year \(y\) as if the demand and costs of that year had been known \(\Lambda_k\) years before. TIMES works this way too: with its negative lead time "the construction of the technology starts before the year the investment decision is made", which its documentation calls "especially needed" in the time-stepped version (limited foresight).
 
 ### 5.1b Existing-Asset Costs
 
@@ -295,7 +348,7 @@ where \(\kappa_s\) is the criticality weight for sector \(s\). The sectoral shed
 C^{slack} = \sum_{y=1}^{Y} \frac{\pi^{bud} \, s^{bud}_y + \sum_{n \in \mathcal{N}} c^{cap}_{y,n} \, s^{cap}_{y,n}}{(1+r)^{y-1}}, \qquad c^{cap}_{y,n} = c^{VOLL} \, |\mathcal{T}^{peak}_{y,n}| \, \Delta t \tag{OBJ-7}
 \]
 
-- **Budget** (`BUDGET_SLACK_PENALTY`, \(\pi^{bud} = 10\)): every \$ over the annual budget costs 10 \$, so the budget binds unless keeping it would cost more than ten times the overspend (for example load shed at VOLL).
+- **Budget** (`penalties.investment_budget_violation`, \(\pi^{bud}\), 10 by default): every \$ over the annual budget costs \(\pi^{bud}\) \$, so the budget binds unless keeping it would cost more than \(\pi^{bud}\) times the overspend (for example load shed at VOLL).
 - **Capacity adequacy** (`adequacy_slack_penalty`): a MW missing at the peak is priced as load not served in each hour of the node's peak period \(\mathcal{T}^{peak}_{y,n}\), the steps CAP-1 takes as the peak (the top 10 % of the year's demand, about 876 hours). This is above the yearly cost of any firm capacity, so the slack is used only when no build can close the gap.
 - **RE target**: the shortfall \(s^{re}_{\sigma,y}\) is an operating cost of the year, at \(c^{fre}\) per MWh (RE-2).
 - **RE growth cap**: existing renewables above the cap are curtailed at `curtailment_cost` (RE-3c); what cannot be curtailed, \(s^{grow}_{\sigma,y}\), is an operating cost of the year at VOLL per MWh (RE-3b, `re_cap_penalty`).
@@ -315,7 +368,7 @@ For each unit and bus, the capacity available in year \(y\) combines existing (d
 
 
 \[
-\bar{P}^{cum}_{y,g,n} = \begin{cases} \bar{P}_{g,n} (1 - \delta_{g,n})^{a_{y,g,n}} & a_{y,g,n} < \tau_{g,n} \\ X_{y,g,n} & \text{otherwise} \end{cases}, \qquad a_{y,g,n} = a^0_{g,n} + y - 1 \tag{CUM-1}
+\bar{P}^{cum}_{y,g,n} = \begin{cases} 0 & a_{y,g,n} < 0 \\ \bar{P}_{g,n} (1 - \delta_{g,n})^{a_{y,g,n}} & 0 \leq a_{y,g,n} < \tau_{g,n} \\ X_{y,g,n} & \text{otherwise} \end{cases}, \qquad a_{y,g,n} = a^0_{g,n} + y - 1 \tag{CUM-1}
 \]
 
 ### 6.2 Candidate Technologies
@@ -421,7 +474,7 @@ The budget \(\bar{B}\) is the system's `max_annual_investment` (\$/yr; files may
 \sum_{k,n} c^{inv}_{k,n} I^{tech}_{y,k,n} + \sum_{k,n} \left( c^{inv,P}_{k,n} I^{bat,P}_{y,k,n} + c^{inv,E}_{k,n} I^{bat,E}_{y,k,n} \right) + \sum_{\{i,j\}} \max(c^{tr}_i, c^{tr}_j) I^{tr}_{y,\{i,j\}} + \sum_{g,n} c^{res}_{g,n} I^{res}_{y,g,n} \leq \bar{B} + s^{bud}_y \tag{BUD-1}
 \]
 
-The budget limits the capital committed in the build year, not the annuities of OBJ-2. Converters and primary-energy investment are not part of it.
+The budget limits the capital spent in the year, not the annuities of OBJ-2, and without the interest of LT-3. A build with a construction time counts in each year it is paid in (LT-2): \(c^{inv}_{k,n} I^{tech}_{y,k,n} / \Lambda_k\) in the rows of the years \(\mathcal{O}_k(y)\) instead of all of it in row \(y\), and the same for corridors and reservoirs. With investment periods of several years, a construction year that is not a period start has its own row, with that spending. In a myopic run the construction years are already planned: LT-4. Converters and primary-energy investment are not part of it.
 
 With `budget_scope: total` the same row also holds the money the year spends on operation (`budget_operating_cost`): \(S^{op}_y\), what the representative days or TSAM periods pay, scaled to the year like their cost (`day_operating_spend`, `year_day_spend`), plus the year's asset costs \(C^{asset}_y\) (`build_annual_asset_cost`: fixed O&M, life extension and decommissioning, which are payments of the year too):
 
@@ -431,7 +484,15 @@ With `budget_scope: total` the same row also holds the money the year spends on 
 
 \(S^{op}_y\) counts the categories of the dispatch's operating budget (COST-1): the fuel (or offer-curve segments) and maintenance of existing generators and candidate technologies, the maintenance of batteries and battery technologies, start-ups, converter and line-flow costs and, with primary energy, the fuel bought and transported and the electrolyzers' cost. It leaves out every modelling penalty (unserved energy at VOLL, reserve, inertia and N-1 shortfalls, curtailment cost, RE-target shortfall and growth cap, SOC and spillage penalties, fuel shortfall and excess, slacks), battery throughput degradation, and the CO2 price and CO2-budget violations: a carbon price is a transfer to the state, not a cost of operating the system.
 
-One row per budget year, with the same slack and price. A build that lowers the year's fuel bill by more than its overnight cost then makes room in the budget, and one that does not uses it up. In a stochastic master the row holds the scenarios' operating costs weighted by their probabilities (each with its own multipliers). The default, `budget_scope: investment`, is BUD-1 alone. The Benders master has no operating cost: with `total`, the run solves the monolithic master instead (with a warning). The dispatch has its own, separate operating budget, `max_annual_operating_cost` ([COST-1](operational-dispatch.md#annual-operating-budget)).
+One row per budget year, with the same slack and price. A build that lowers the year's fuel bill by more than its overnight cost then makes room in the budget, and one that does not uses it up. In a stochastic master the row holds the scenarios' operating costs weighted by their probabilities (each with its own multipliers). The default, `budget_scope: investment`, is BUD-1 alone. The Benders master has no operating cost: with `total`, the run solves the monolithic master instead (with a warning). With `total` the budget also reaches the year's dispatch, whose operating budget is what the capital of the row (BUD-1's left side, kept as `budget_investment`) leaves of \(\bar{B}\), at the same price \(\pi^{bud}\) per \$ above it ([COST-1](operational-dispatch.md#annual-operating-budget)); the dispatch's own operating budget, `max_annual_operating_cost`, rules instead where it is set.
+
+The model writes BUD-1 and BUD-2 in M\$ (`BUDGET_ROW_UNIT`): every cost and \(\bar{B}\) divided by \(10^6\), the slack \(s^{bud}_y\) in M\$ at \(10^6 \pi^{bud}\) per M\$. With `budget_scope: total` the year's operating money is its own variable, `budget_op_y{y}` (M\$), defined by the row of that name, and BUD-2 holds that one variable instead of every day variable that spends:
+
+\[
+\beta^{op}_y = \frac{S^{op}_y + C^{asset}_y}{10^6} \tag{BUD-2a}
+\]
+
+The feasible set and the optimum are those of the rows in \$. Written in \$, one row held the overnight cost of a build (up to about \(10^7\) \$/MW) next to tens of thousands of day terms (about 1 \$ per MWh) against a budget of about \(10^9\) \$, and with RE-3b in MWh (§7.5) HiGHS's interior point (HiPO) stalled. On a three-year master of Cuba (136 buses, 5 representative and 3 critical days, a budget of 3.2 G\$ with `budget_scope: total` and a 10 % growth cap) HiPO stopped and HiGHS finished with IPX in 1,094 s. With the rows in M\$ and GWh HiPO converges by itself in 84 iterations (264 s), to the same optimum (difference below \(10^{-10}\)) and the same duals. Reports give the slack in \$ and the dual in \$/\$.
 
 ### 7.3 Transmission Corridors
 
@@ -440,11 +501,13 @@ One row per budget year, with the same slack and price. A build that lowers the 
 
 Transmission investment exists only on corridors that have a line or transformer between buses \(i\) and \(j\), possibly a candidate line of 0 MW such as a development zone's interconnection. A corridor has one investment variable, \(I^{tr}_{y,i,j}\) with \(i < j\), as a line has one capacity: what is built serves both directions of flow. An end of the corridor takes part in its limit where the corridor already has capacity or where that end's bus allows investment (`transference_invest_max > 0`); a candidate from a development zone takes its limit from the zone's end only. The corridor's room \(\bar{I}^{tr}_{ij}\) is the smallest room of the ends that take part (TECH-6), and the variable is created only where it can be non-zero: a line without room at one of its ends has none. Capacity bought between buses with no line or transformer could not reach the dispatch, so it is not offered. A line of 0 MW base capacity carries flow once capacity is built on it.
 
+A corridor that an inter-system link joins has a limit and a cost of its own (`corridor_invest`): \(\bar{I}^{tr}_{ij}\) is the link's `max_investment_MW`, less what earlier years of a myopic run built, and its cost is the link's `investment_cost_per_MW`. The two nodes' `transference_invest_*` do not enter, and the link's values do not reach the nodes' other corridors. See [Inter-System Links](dc-power-flow.md#inter-system-links).
+
 Every bus takes the `transference_invest_max` and `transference_invest_cost` of its node, so two buses of one node joined by a transformer are a corridor too. What is built on a pair joined by transformers only raises their limit, is charged at the buses' `transference_invest_cost` per MW like a line, and reaches the dispatch as `rated_power_mva` of the transformers (1 MVA per MW, split by rating). Leave `transference_invest_max` at 0 on a node whose transformers must keep their rating.
 
 A line's capacity in year \(y\) is its base capacity plus its share \(\sigma_\ell\) of the cumulative investment on its corridor (CUM-4). The dispatch receives each corridor's investment split among its lines the same way.
 
-Each corridor is charged once, at the higher of its two ends' `transference_invest_cost` per MW, \(\max(c_i, c_j)\). An end left at 0 (the default) does not make the line cheaper. A development zone's interconnection therefore costs the larger of the zone's interconnection cost and the connection node's `transference_invest_cost`.
+Each corridor without a cost of its own is charged once, at the higher of its two ends' `transference_invest_cost` per MW, \(\max(c_i, c_j)\). An end left at 0 (the default) does not make the line cheaper. A development zone's interconnection therefore costs the larger of the zone's interconnection cost and the connection node's `transference_invest_cost`.
 
 ### 7.4 Capacity Adequacy (CAP)
 
@@ -509,7 +572,7 @@ The **RE share** is one quantity everywhere in ESFEX (these targets and bounds, 
 
 with renewable meaning a generator or technology of type `Renewable` (`is_renewable_unit`) and \(G_{\sigma,y}\) the output of all of them. Battery discharge is neither (a battery may charge from fossil units). 100 % means no fossil generation; total generation includes the energy later lost in lines and storage, so a 100 % target asks for no fossil generation at all. Earlier versions measured the master's share on demand (renewable energy used over demand), which passed 100 % while fossil units still ran (Cuba: 102–105 %), and the dispatch's annual share was the unweighted mean of its windows' shares.
 
-**RE-1: Target trajectory.** The system's initial penetration is year 0, the share before the first year's builds, as the floor and the growth cap of RE-3 count it; the years interpolate linearly from it to the final target in year \(Y\):
+**RE-1: Target trajectory.** The system's initial penetration is year 0, the share before the first year's builds, as the floor and the growth cap of RE-3 count it: the usable energy of the existing renewables the first year has in service (their power at their age, none of a unit past its `life_time` or not yet in service, life-extended units left out as in the allowance of RE-3) over the first year's demand. The years interpolate linearly from it to the final target in year \(Y\):
 
 \[
 \rho^{target}_{\sigma,0} = \rho^{init}_\sigma, \qquad \rho^{target}_{\sigma,y} = \rho^{init}_\sigma + \frac{y}{Y} \left( \rho^{target} - \rho^{init}_\sigma \right) \quad (1 \leq y \leq Y) \tag{RE-1}
@@ -531,7 +594,7 @@ E^{RE}_{\sigma,y} = \sum_{d} w_d \sum_{t} \Big( \sum_{g \in \mathcal{G}_{RE}} \s
 
 with \(w_d = \Delta t \, \omega_d\) for a representative or critical day (\(\omega_d = (H_{year}/24)/D_r\) without critical days) and \(\Delta t \, w_p\) for a TSAM period, and \(D_{n,t}\) a bus's share (`demand_fraction`) of its node's demand with the year's growth (`system_day_renewable`, `system_day_generation`, `system_day_demand`). Battery discharge does not count, as in the dispatch. RE-2 is linear: the target is data. The shortfall \(s^{re}_{\sigma,y}\) (MWh/year) is charged at \(c^{fre}\) in the year's operating cost and discounted like it; in a stochastic master each scenario has its own shortfall, priced with its `penalty_fre_penetration` multiplier and weighted by its probability. The target is a planning target: a day rich in sun or wind may make up for a poor one, as over a dispatch window. Each system of a merged run has its own target and its own slack. Earlier versions held the target on every representative day (its shortfall at the same \(c^{fre}\) per MWh), so a day's surplus could not make up for another's, plus a yearly ratio with a fraction-valued slack that never bound.
 
-**RE-2b: Renewable generation over demand** (`re_energy_ratio[(σ,y)]`). \(\rho_{\sigma,y}\) is the share the growth cap is measured on (RE-3b): it carries a year's renewable generation (after curtailment) to the next year's cap and, in Benders, from one year's subproblem to the next (BEN-RE):
+**RE-2b: Renewable generation over demand** (`re_energy_ratio[(σ,y)]`). \(\rho_{\sigma,y}\) is the share the growth cap is measured on (RE-3b): it carries a year's renewable generation (after curtailment) to the next year's cap and, in Benders, from the subproblems of one year to those of the next (BEN-RE):
 
 \[
 \rho_{\sigma,y} = E^{RE}_{\sigma,y} / D_{\sigma,y} \tag{RE-2b}
@@ -556,6 +619,14 @@ E^{RE}_{\sigma,y} \leq \frac{D_{\sigma,y}}{D_{\sigma,y-1}}\, E^{RE}_{\sigma,y-1}
 
 (`re_cap_prev_allowance`), that is \(\rho_{\sigma,y} \leq \rho_{\sigma,y-1} + \Delta\rho^{max}\). The demand is data, so every year is exact and both bounds are linear. The initial share is usable renewable energy over demand as well, and a myopic year's anchor is the \(\rho\) the year before achieved. The cap is measured on demand, as GenX's energy share requirement and the renewable shares of PyPSA-Earth and Switch are: earlier versions measured it on total generation \(G\), which the model decides, and energy lost in the lines raised the cap, so the master lost energy it did not need to wherever the cap bound (on a one-year master of Cuba with line losses, 3,492 of the 4,249 MW·step the lines lost were beyond their flows' losses, repaired by a second solve). The RE target of RE-2 stays on total generation: at 100 % no fossil unit runs, even to cover the losses. A system with a 5 % share and \(\Delta\rho^{max} = 0.10\) reaches at most 15 % in year 1 and 25 % in year 2, however cheap new renewables are; a year that grows less (a dark year, or a held-back build) lowers the next year's cap with it. Renewable energy above the cap is **curtailed**: it does not count toward the share and pays `curtailment_cost` per MWh, like any curtailment. Curtailing the existing variable renewables down to the cap is exempt from the curtailment limit `max_curtailment_ratio` (RE-3c), so a year whose existing units alone would pass the cap curtails the excess instead of paying for it at the value of lost load. Building renewables above the cap still does not pay, since their energy would be lost: the exemption covers only the existing units. The slack \(s^{grow}_{\sigma,y}\) (MWh/year, `slack_re_cap_s{σ}_y{y}`) is a last resort, priced at `re_cap_penalty` (the value of lost load \(c^{VOLL}\), at least \(c^{fre}\)) in the year's operating cost, for renewable output that cannot be curtailed (a reservoir's minimum release, say); `diagnose_infeasibility` reports it as `re_max_increment_s{σ}_y{y}`.
 
+The model writes RE-3b in GWh (`RE_CAP_ROW_UNIT`): the demand terms divided by \(10^3\), the slack in GWh at \(10^3\) `re_cap_penalty` per GWh. The year's renewable generation is its own variable, `re_cap_energy_s{σ}_y{y}` (GWh), defined by the row of that name. RE-3b of year \(y\) holds that variable and the one of year \(y-1\) instead of two years' day variables:
+
+\[
+\varepsilon_{\sigma,y} = \frac{E^{RE}_{\sigma,y}}{10^3} \tag{RE-3d}
+\]
+
+The feasible set and the optimum are those of the rows in MWh, where the right side reached about \(3 \times 10^6\) MWh (see §7.2 for what the rows in MWh and \$ did to HiGHS's interior point). Reports give the slack in MWh and the dual in \$/MWh.
+
 **RE-3c: curtailment the cap forces** (`re_cap_exemption`, `re_cap_exempt_energy`). With \(A_{\sigma,y}\) the energy the existing variable renewables of system \(\sigma\) can produce over the year's representative days, scaled to the year (power in service within their lifetime × availability; life-extended units and candidates do not count), \(D_{\sigma,y}\) its demand scaled the same way and \(\hat{k}_{\sigma,y}\) the cap's share (the previous year's share plus \(\Delta\rho^{max}\), at most 1), the system may curtail beyond the limit the share
 
 \[
@@ -568,12 +639,14 @@ Earlier versions bounded the increments of a *credited* share \(\rho_{\sigma,y} 
 
 In myopic planning, year \(k\) (0-based) anchors the floor at \(\min(\rho^{init}_\sigma + k\,\Delta\rho^{min},\, 1)\), where the perfect-foresight chain stands the year before, so its one-year master gets the floor \(F_{\sigma,k+1}\) perfect foresight places on that year; the share reached in earlier years does not move it. The cap RE-3b of year \(k\) is measured from the renewable share of demand the year before achieved, clamped to \([0, 1]\) (`re_share_anchor`, from `re_demand_share_by_system`; year 0: the initial share). In Benders the same bounds are in each year's subproblem, the cap measured from the master's share of the year before ([§11b](#11b-benders-decomposition)).
 
+The dispatch of the planned years holds the cap too, each year measured from the renewable share of demand its own year before reached ([RE-2](operational-dispatch.md#re-2-growth-cap-of-the-renewable-share)). The master sees the year through its representative and critical days; the dispatch runs every hour, and where it could use more of the fleet's renewable energy than the plan counted, the year's share would grow by more than \(\Delta\rho^{max}\).
+
 ### 7.6 Retirement and Life Extension (RET)
 
 
 **Julia function**: `add_retirement_cascade_constraints!()`
 
-**RET-1: Age-based retirement.** An existing unit contributes its degraded capacity while \(a^0 + y - 1 < \tau\); an investment made in year \(y'\) contributes while \(y - y' < \tau\). These conditions are evaluated at model construction time.
+**RET-1: Age-based retirement.** An existing unit contributes its degraded capacity while \(0 \leq a^0 + y - 1 < \tau\); an investment made in year \(y'\) contributes while \(y - y' < \tau\). These conditions are evaluated at model construction time.
 
 **RET-2: Life-extension cascade.** Past its lifetime a unit contributes only \(X_{y,g,n}\) (CUM-1), which can only decrease over time, so a retired MW cannot come back (`cascade_gen_g*_n*_y*`, `cascade_bat_b*_n*_y*`):
 
@@ -631,7 +704,7 @@ with \(\bar{D}_t\) the horizon-mean system demand, \(\bar{a}_{p,t}\) the horizon
 
 where \(X_r, X_c\) hold each feature's day mean over its annual mean (system demand, each renewable profile) on the representative and critical days. The year the modelled days stand for then keeps the demand and renewable energy of the representative days alone: adding the critical days adds the shortage case without making the year darker. A weight stays at least a fifth of its prior, and the correction is dropped if it does not lower the mismatch. The runner logs the critical days' dates and the weighted mean of each profile on all modelled days over its annual mean.
 
-On a critical day the master runs the same operation as on any other modelled day (storage cyclic over the day, reserves, curtailment, RE accounting, all scaled by \(\Delta t \, \omega_d\)). Benders models the representative days only.
+On a critical day the master runs the same operation as on any other modelled day (storage cyclic over the day, reserves, curtailment, RE accounting, all scaled by \(\Delta t \, \omega_d\)). Benders models the same days with the same weights, each in a subproblem of its own.
 
 ### 8.2 Operational Variables
 
@@ -700,10 +773,10 @@ E^{day}_{b,n,t+1} = E^{day}_{b,n,t} + \left( \eta^{ch}_{b,n} P^{ch,day}_{b,n,t} 
 \]
 
 \[
-E^{day}_{b,n,1} = E^{day}_{b,n,H+1} = \min(\max(E^0_{b,n}, \underline{e}_{b,n}), \bar{e}_{b,n}) \cdot \bar{E}^{cum}_{y,b,n} \tag{BAT-3}
+E^{day}_{b,n,H+1} = E^{day}_{b,n,1} \tag{BAT-M}
 \]
 
-The day starts and ends at the initial SOC (`bat_soc_initial_*`, `bat_soc_cyclic_*`); with TSAM inter-period linking the period starts at a free level and ends at that level plus its intra-period change instead (`bat_soc_link_*`, §8.5.3). There is no self-discharge or spillage in the master. Charge and discharge share the converter as in the dispatch (BAT-6 of the [Operational Dispatch](operational-dispatch.md), `add_shared_power_limit!`):
+The day ends at the level it starts with (`bat_soc_cyclic_*`), and the model chooses that level for each day, within the battery's SOC bounds, as GenX does for its short-duration storage. Closing the day creates no energy, whatever the weight of the day. `soc_initial` is the dispatch's: the level at the start of a year. Earlier versions fixed the level of every day of every year at `soc_initial`, which the dispatch, where the windows hand their level on, does not; with TSAM inter-period linking the period starts at a free level and ends at that level plus its intra-period change instead (`bat_soc_link_*`, §8.5.3). There is no self-discharge or spillage in the master. Charge and discharge share the converter as in the dispatch (BAT-6 of the [Operational Dispatch](operational-dispatch.md), `add_shared_power_limit!`):
 
 \[
 \frac{\bar{P}^{bat}_{b,n}}{\bar{P}^{ch}_{b,n}} \, P^{ch,day}_{b,n,t} + P^{dis,day}_{b,n,t} \leq \bar{P}^{bat,cum}_{y,b,n} \, a^{bat}_{b,n,t'} \tag{BAT-6}
@@ -711,7 +784,7 @@ The day starts and ends at the initial SOC (`bat_soc_initial_*`, `bat_soc_cyclic
 
 Earlier versions limited each flow on its own, so a master day ran both at full power in a step with a surplus curtailed at a cost, which the dispatch's converter does not allow.
 
-Battery technologies have the same structure (`add_battery_tech_day!`: `bt_pow_cap_*`, `bt_soc_cap_*`, `bt_soc_init_*`, `bt_soc_dyn_*`, `bt_soc_cyc_*`), with charge plus discharge bounded by \(\bar{P}^{bt}\) × the technology's availability (one row, `bt_pow_cap_*`: the technology charges and discharges at the same power, and the power is a variable, so the row holds both flows' limits), the technology's ramp limits on charge and discharge (BAT-9 with \(\bar{P}^{bt}\)), SOC between \(\underline{e}\,\bar{E}^{bt}\) and \(\bar{e}\,\bar{E}^{bt}\) (`bt_soc_cap_*`, `bt_soc_min_*`; \(\underline{e} = 1 -\) `max_DoD` of the technology), and cyclic SOC at `soc_initial` × \(\bar{E}^{bt}\), within those bounds; their SOC dynamics are multiplied by \(\Delta t\) as in BAT-2. A `reservable` battery technology holds reserve as the battery it becomes in the dispatch (§8.3.4).
+Battery technologies have the same structure (`add_battery_tech_day!`: `bt_pow_cap_*`, `bt_soc_cap_*`, `bt_soc_dyn_*`, `bt_soc_cyc_*`), with charge plus discharge bounded by \(\bar{P}^{bt}\) × the technology's availability (one row, `bt_pow_cap_*`: the technology charges and discharges at the same power, and the power is a variable, so the row holds both flows' limits), the technology's ramp limits on charge and discharge (BAT-9 with \(\bar{P}^{bt}\)), SOC between \(\underline{e}\,\bar{E}^{bt}\) and \(\bar{e}\,\bar{E}^{bt}\) (`bt_soc_cap_*`, `bt_soc_min_*`; \(\underline{e} = 1 -\) `max_DoD` of the technology), and the same free daily level (BAT-M), or, with TSAM inter-period linking, the change over the period (`bt_soc_link_*`, §8.5.3); their SOC dynamics are multiplied by \(\Delta t\) as in BAT-2. A `reservable` battery technology holds reserve as the battery it becomes in the dispatch (§8.3.4).
 
 #### 8.3.4 Transmission Constraints Linked to Investment
 
@@ -722,7 +795,7 @@ Battery technologies have the same structure (`add_battery_tech_day!`: `bt_pow_c
 The flows follow the DC power flow of the dispatch (Kirchhoff's voltage law DC-2), on the dispatch's network: in every network of more than one bus, the lines of the line data (the links of the adjacency matrix when there is none) and the transformers. Earlier versions built the master's network only with line data, so buses joined by transformers alone were islands in the plan. A candidate corridor of 0 MW that can be built is not fixed to zero flow: it is a link, which carries up to what is built on it and is outside Kirchhoff's voltage law until it exists (see [DC Power Flow](dc-power-flow.md), DC-2).
 
 !!! note "Transmission losses in the Master Problem"
-    The master uses `loss_model` like the dispatch, with the same PWL breakpoints for `pwl` (`pwl_loss_tolerance_mw`). Each node link carries the capacity and the equivalent reactance and resistance of the bus-level lines and transformers between its two nodes (a transformer with the R and X the dispatch gives it), so the master's flow split and losses follow the grid. Earlier versions counted the lines only, so two nodes joined by a transformer and a line got the line's capacity alone. As in the dispatch, a line never loses more than the PWL loss of its net flow, so surplus renewable energy is curtailed (and counts toward `max_curtailment_ratio`) rather than lost on the lines. See [DC Power Flow -- Transmission Losses](dc-power-flow.md#transmission-losses) and [Exact losses](dc-power-flow.md#exact-losses).
+    The master uses `loss_model` like the dispatch. Each node link carries the capacity and the equivalent reactance and resistance of the bus-level lines and transformers between its two nodes (a transformer with the R and X the dispatch gives it), so the master's flow split and losses follow the grid. Earlier versions counted the lines only, so two nodes joined by a transformer and a line got the line's capacity alone. With the default quadratic losses a line never loses more than its flow does, so surplus renewable energy is curtailed (and counts toward `max_curtailment_ratio`) rather than lost on the lines; the master is then solved several times. See [DC Power Flow -- Transmission Losses](dc-power-flow.md#transmission-losses).
 
 #### 8.3.5 Renewable Energy of the Day
 
@@ -736,7 +809,7 @@ When `max_curtailment_ratio < 1.0`, the curtailment of each system's existing va
 \sum_{d} w_d \Big[ \sum_{n \in \sigma,t} CU^{day}_{n,t} + \sum_{k \in \mathcal{K}_{VRE},n \in \sigma,t} \left( \bar{P}^{tech}_{y,k,n} \alpha_{k,t',n} - P^{tech}_{k,n,t} \right) \Big] \leq \bar{\kappa}\, E^{RE}_{\sigma,y} + \theta_{\sigma,y} A_{\sigma,y} + Z_{\sigma,y} \tag{CURT-1}
 \]
 
-with \(w_d\) the weight of each representative day or TSAM period in the year and \(E^{RE}_{\sigma,y}\) the year's renewable generation, as in RE-2 (`system_day_curtailment`, `system_day_renewable`; the constraint is divided by the largest \(w_d\), so for representative days it is the plain sum over the days). Single days may curtail more than \(\bar{\kappa}\) as long as the year stays within it: a sunny day's surplus is set against the days that use all their renewable output. Each system of a merged run has its own limit, each scenario of a stochastic master its own, and a myopic year's master its year's. \(Z_{\sigma,y} \geq 0\) (`curtailment_excess_s{σ}_y{y}`, MWh/year) is the curtailment above the limit, an operating cost of the year at \(c^{CU,exc}\) = max(10⁴ \$/MWh, 100 × the dearer of the RE shortfall price and \(c^{CU}\)) (`curtailment_excess_penalty`, floor `CURTAILMENT_EXCESS_PENALTY`; a stochastic scenario's multipliers included): far above the RE shortfall price and what avoiding a MWh of curtailment usually costs, so a dear shortfall price never buys curtailment above the limit to meet an RE target (a fixed 10⁴ \$/MWh did when the shortfall price was above it), so the master pays it only where nothing else can hold the limit, for instance when existing renewables must curtail more than the limit allows once the loss repair stops the lines from discarding energy (§8.3.4). The master then stays feasible and keeps its loss repair, and a WARNING names each system and year with its excess (GWh/yr) and renewable generation (above the limit's tolerance, 10⁻³ MWh/yr + 10⁻⁶ of its renewable generation). When the limit can be met, \(Z_{\sigma,y} = 0\) and the plan is the one of a hard limit. The Benders decomposition keeps the hard limit (§11b). Earlier versions held CURT-1 as a hard constraint: such a master was infeasible, and its loss repair kept the PWL solution, whose lines lose more than the PWL loss of their flows. The limit pushes investment towards storage rather than relying on curtailment to manage surplus RE. The curtailment of existing renewables that the RE growth cap forces is exempt: \(\theta_{\sigma,y} A_{\sigma,y}\) (RE-3c) is added to the right side. The operational dispatch has no such cap; it prices curtailment at `curtailment_cost`. With the cap on, the candidates' curtailment \(\bar{P}^{tech}_{y,k,n} \alpha_{k,t',n} - P^{tech}_{k,n,t}\) is also charged at \(c^{CU}\) in the day's cost, like \(CU^{day}\) in OBJ-5. Earlier versions held the limit on every representative day, over all systems together: a year far below its limit was infeasible when one of its days curtailed more (Cuba, Benders: a year curtailing 226.7 GWh against a limit of 580.8 GWh, because one of its five days curtailed more than 5 %).
+with \(w_d\) the weight of each representative day or TSAM period in the year and \(E^{RE}_{\sigma,y}\) the year's renewable generation, as in RE-2 (`system_day_curtailment`, `system_day_renewable`; the constraint is divided by the largest \(w_d\), so for representative days it is the plain sum over the days). Single days may curtail more than \(\bar{\kappa}\) as long as the year stays within it: a sunny day's surplus is set against the days that use all their renewable output. Each system of a merged run has its own limit, each scenario of a stochastic master its own, and a myopic year's master its year's. \(Z_{\sigma,y} \geq 0\) (`curtailment_excess_s{σ}_y{y}`, MWh/year) is the curtailment above the limit, an operating cost of the year at \(c^{CU,exc}\) = max(10⁴ \$/MWh, 100 × the dearer of the RE shortfall price and \(c^{CU}\)) (`curtailment_excess_penalty`, floor `CURTAILMENT_EXCESS_PENALTY`; a stochastic scenario's multipliers included): far above the RE shortfall price and what avoiding a MWh of curtailment usually costs, so a dear shortfall price never buys curtailment above the limit to meet an RE target (a fixed 10⁴ \$/MWh did when the shortfall price was above it), so the master pays it only where nothing else can hold the limit, for instance when existing renewables must curtail more than the limit allows, a line with quadratic losses being unable to discard their surplus (§8.3.4). The master then stays feasible, and a WARNING names each system and year with its excess (GWh/yr) and renewable generation (above the limit's tolerance, 10⁻³ MWh/yr + 10⁻⁶ of its renewable generation). When the limit can be met, \(Z_{\sigma,y} = 0\) and the plan is the one of a hard limit. The Benders decomposition shares the limit out among its days and prices the excess in the same way (§11b). Earlier versions held CURT-1 as a hard constraint, and such a master was infeasible. The limit pushes investment towards storage rather than relying on curtailment to manage surplus RE. The curtailment of existing renewables that the RE growth cap forces is exempt: \(\theta_{\sigma,y} A_{\sigma,y}\) (RE-3c) is added to the right side. The operational dispatch has no such cap; it prices curtailment at `curtailment_cost`. With the cap on, the candidates' curtailment \(\bar{P}^{tech}_{y,k,n} \alpha_{k,t',n} - P^{tech}_{k,n,t}\) is also charged at \(c^{CU}\) in the day's cost, like \(CU^{day}\) in OBJ-5. Earlier versions held the limit on every representative day, over all systems together: a year far below its limit was infeasible when one of its days curtailed more (Cuba, Benders: a year curtailing 226.7 GWh against a limit of 580.8 GWh, because one of its five days curtailed more than 5 %).
 
 #### 8.3.7 Sectoral Loss-of-Load Bounds
 
@@ -812,8 +885,8 @@ As in the dispatch, a fuel has variables and rows only at the nodes that need th
 
 | Cost | Charged as | Where |
 |---|---|---|
-| Fuel storage | `investment_cost` of the `fuel_infrastructure` storage facility × units, as annuities over its `lifetime` | investment cost (§5.1) |
-| Route capacity | `investment_cost` of the fuel's `fuel_infrastructure` pipeline × km × units/day, as annuities over its `lifetime` | investment cost (§5.1) |
+| Fuel storage | `investment_cost` of the tank's `fuel_infrastructure` storage facility × units, as annuities over its `lifetime` | investment cost (§5.1) |
+| Route capacity | `investment_cost` of the route's `fuel_infrastructure` pipeline × km × units/day, as annuities over its `lifetime` | investment cost (§5.1) |
 | Electrolyzer power | `invest_cost` × MW, as annuities over its `life_time` | investment cost (§5.1) |
 | Electrolyzer fixed cost | `fixed_cost` (\$/MW·yr) × (rated + built and not yet retired) MW, once per year | existing-asset cost (§5.1b) |
 | Fuel bought, route transport, fuel shortfall and excess, unmet non-electric demand | as in the dispatch | day cost |
@@ -888,23 +961,23 @@ The runner logs the weighted mean of each profile on the periods over its annual
 
 #### 8.5.3 Seasonal Storage (Inter-Period Linking)
 
-Each period's cost, energy balance, CO2, RE target and curtailment count \(w_p\) times in the year; its storage must count as often. The master uses the superposition of inter- and intra-period states of Kotzur et al. [**[85]**](../reference/bibliography.md#ref85) for every existing battery (at a bus where it has energy in service that year) and every reservoir, per year (and per scenario of a stochastic master):
+Each period's cost, energy balance, CO2, RE target and curtailment count \(w_p\) times in the year; its storage must count as often. The master uses the superposition of inter- and intra-period states of Kotzur et al. [**[85]**](../reference/bibliography.md#ref85) for every existing battery (at a bus where it has energy in service that year), every battery technology (at a [site](#candidate-sites) where it can have energy in service that year) and every reservoir, per year (and per scenario of a stochastic master). A battery or battery technology with `inter_period_linking: false` is left out: each of its periods is cyclic on its own (BAT-M).
 
-**Intra-period state.** Period \(p\) keeps its own trajectory \(E^{(p)}_{t}\), \(t = 1 \ldots H+1\) (BAT-2, or the reservoir balance HYD-1), from a free start level \(s_p \ge 0\) (`soc_start_*`, `reslvl_start_*`) to
+**Intra-period state.** Period \(p\) keeps its own trajectory \(E^{(p)}_{t}\), \(t = 1 \ldots H+1\) (BAT-2, or the reservoir balance HYD-1), from a free start level \(s_p \ge 0\) (`soc_start_*`, `reslvl_start_*`; for a battery technology its own first level, `bat_tech_soc_*[…,0]`) to
 
 \[
 E^{(p)}_{H+1} = \rho_p \, s_p + \Delta_p \tag{TSAM-SOC1}
 \]
 
-with \(\Delta_p\) free (`soc_delta_*`, `reslvl_delta_*`), the period's change of a storage started empty, and \(\rho_p = (1-\epsilon)^{H}\) the decay of a level over the period by the reservoir's evaporation \(\epsilon\) per step (1 for a battery: the master has no self-discharge). The period's highest and lowest level relative to its start:
+with \(\Delta_p\) free (`soc_delta_*`, `bt_soc_delta_*`, `reslvl_delta_*`), the period's change of a storage started empty, and \(\rho_p = (1-\epsilon)^{H}\) the decay of a level over the period by the reservoir's evaporation \(\epsilon\) per step (1 for a battery: the master has no self-discharge). The period's highest and lowest level relative to its start:
 
 \[
 l_p \le E^{(p)}_{t} - (1-\epsilon)^{t-1} s_p \le u_p \quad t = 2 \ldots H+1, \qquad l_p \le 0 \le u_p \tag{TSAM-SOC2}
 \]
 
-(`soc_intra_max_*`, `soc_intra_min_*`, `reslvl_intra_max_*`, `reslvl_intra_min_*`).
+(`soc_intra_max_*`, `soc_intra_min_*`, the same with `bt_soc_` for the battery technologies and `reslvl_` for the reservoirs).
 
-**Inter-day state.** \(S_d\) (`soc_inter_*_d{d}`, `reslvl_inter_*_d{d}`), the level at the start of day \(d = 0 \ldots 364\), runs through every day of the year on the period of that day, year-cyclic:
+**Inter-day state.** \(S_d\) (`soc_inter_*_d{d}`, `bt_soc_inter_*_d{d}`, `reslvl_inter_*_d{d}`), the level at the start of day \(d = 0 \ldots 364\), runs through every day of the year on the period of that day, year-cyclic:
 
 \[
 S_{d+1} = \rho_{k(d)} \, S_d + \Delta_{k(d)}, \qquad S_{365} \equiv S_0 \tag{TSAM-CHAIN}
@@ -914,7 +987,7 @@ S_{d+1} = \rho_{k(d)} \, S_d + \Delta_{k(d)}, \qquad S_{365} \equiv S_0 \tag{TSA
 S_d + u_{k(d)} \le \overline{E}, \qquad \rho_{k(d)} \, S_d + l_{k(d)} \ge \underline{E} \tag{TSAM-CAP}
 \]
 
-so the level within each day, \(S_d\) plus the period's swing, stays within the storage's range: \([\underline{e}_{b,n}, \bar{e}_{b,n}] \times \bar{E}^{cum}_{y,b,n}\) for a battery (its SOC bounds of BAT-1 × its energy in service that year, CUM-2, the period's own SOC bound BAT-1: the rated energy within its lifetime, afterwards the life-extended energy, `battery_energy_in_service`), \([\underline{\ell}, \overline{\ell}] \times\) the in-service reservoir capacity (existing + built, `reservoir_in_service`) for a reservoir. With evaporation the two rows are sufficient conditions (the decay of \(S_d\) within the day lies between 1 and \(\rho\)); without, they are exact. Summing TSAM-CHAIN over the year (no losses):
+so the level within each day, \(S_d\) plus the period's swing, stays within the storage's range: \([\underline{e}_{b,n}, \bar{e}_{b,n}] \times \bar{E}^{cum}_{y,b,n}\) for a battery (its SOC bounds of BAT-1 × its energy in service that year, CUM-2, the period's own SOC bound BAT-1: the rated energy within its lifetime, afterwards the life-extended energy, `battery_energy_in_service`), \([\underline{e}, \bar{e}] \times \bar{E}^{bt}\) for a battery technology (the energy built up to that year and still within its lifetime, degraded by its age, CUM-3, `bat_tech_site_energy`), \([\underline{\ell}, \overline{\ell}] \times\) the in-service reservoir capacity (existing + built, `reservoir_in_service`) for a reservoir. With evaporation the two rows are sufficient conditions (the decay of \(S_d\) within the day lies between 1 and \(\rho\)); without, they are exact. Summing TSAM-CHAIN over the year (no losses):
 
 \[
 \sum_{d} \Delta_{k(d)} = \sum_{p} w_p \, \Delta_p = 0
@@ -924,11 +997,11 @@ the weighted net charge of each storage is zero, as for a real year: a battery's
 
 A reservoir whose turbine power depends on its head (`reservoir_head_min_factor` < 1) reads the head from the period's own level. Each period's start level is then bounded by the inter-day state of each of its days, \(s_p \le S_d\) for \(k(d) = p\) (`reslvl_inter_*_head_d{d}`), so the period's level never exceeds the reservoir's on any day it stands for and the head is not overstated.
 
-Size per linked storage and year: \(D\) inter-day variables and \(3D\) rows (\(D\) = 365; \(4D\) with head dependence), plus 4 variables and \(2H\) rows per period. The master's candidate battery technologies stay cyclic within each period (no seasonal shift, no free energy either).
+Size per linked storage and year: \(D\) inter-day variables and \(3D\) rows (\(D\) = 365; \(4D\) with head dependence), plus 4 variables and \(2H\) rows per period (3 variables for a battery technology). A battery the master builds thus shifts energy between days as an identical existing one. Earlier versions closed each period of a battery technology on itself, so what the master built could not carry energy from one day to another, and a battery built in one myopic year was linked from the next.
 
 Earlier versions chained the \(K\) periods once each, in chronological order, between \(K+1\) boundary levels, while their costs and energy balances counted \(w_p\) times. A period that discharged on the chain counted that discharge \(w_p\) times in the energy balance, and the one that recharged it counted it its own \(w\) times: \(\sum_p w_p \Delta_p \ne 0\), energy from nowhere. In the Cuba 2049 master (12 periods + 3 critical days) the weighted change of stored energy was −1.28 TWh/yr, and an existing battery's weighted net discharge +170 GWh/yr, making the master's renewable share several points higher than the dispatch's.
 
-When `tsam_inter_period_linking = false`, each period is cyclic on its own (BAT-3), and only the weighted cost scaling is active.
+When `tsam_inter_period_linking = false`, each period of every storage is cyclic on its own (BAT-M), and only the weighted cost scaling is active.
 
 ---
 
@@ -1020,7 +1093,7 @@ In the run, the retired generators have no capacity in the dispatch from the fir
 ## 10. Multi-System Planning
 
 
-For planning across several interconnected systems (e.g. countries or regions), the runner merges all systems listed in `meta_network.systems` into one system before building the master (`Orchestrator._merge_systems` in `runner.py`). Per-node arrays are padded so that each system's units sit on its own nodes, and the inter-system links (`meta_network.systems_links`) are added to the merged network as ordinary transmission lines. The merged system is then solved by the single master described above: one set of investment variables, one objective and one discount rate, with the RE targets of §7.5 set per system (`system_node_ranges`). The operational dispatch runs on the merged bus-level network in the same way.
+For planning across several interconnected systems (e.g. countries or regions), the runner merges all systems listed in `meta_network.systems` into one system before building the master (`Orchestrator._merge_systems` in `runner.py`). Per-node arrays are padded so that each system's units sit on its own nodes, and the inter-system links (`meta_network.systems_links`) are added to the merged network as transmission lines with an investment cost and limit of their own (§7.3). The merged system is then solved by the single master described above: one set of investment variables, one objective and one discount rate, with the RE targets of §7.5 set per system (`system_node_ranges`). The operational dispatch runs on the merged bus-level network in the same way.
 
 ---
 
@@ -1089,56 +1162,75 @@ where \(r_\omega = r \cdot m^{discount}_\omega\) is the scenario-adjusted discou
 ## 11b. Benders Decomposition
 
 
-**Julia file**: `benders.jl` (entry point `run_benders_decomposition`). Selected with `master_problem.solver_method: benders`; the default is `monolithic`.
+**Julia files**: `benders.jl` (entry point `run_benders_decomposition`) and `benders_processes.jl`. Selected with `master_problem.solver_method: benders`; the default is `monolithic`.
 
-Instead of one LP with all representative days embedded, Benders solves an investment-only master and one dispatch subproblem per year, holding all of that year's representative days, linked by optimality and feasibility cuts. It reaches the monolithic optimum: the master has exactly the investment constraints and costs of the monolithic master, and the subproblems exactly its representative-day operation and annual constraints.
+Instead of one LP with all the modelled days embedded, Benders solves an investment master and one operating subproblem per modelled day of each year (representative and critical), linked by optimality cuts. It reaches the monolithic optimum: the master has the investment constraints and costs of the monolithic master, and each subproblem is the monolithic master's block of that day, built by the same functions. The day subproblems do not depend on one another, so they are solved at the same time in several processes (`master_problem.benders_processes`). The loop is the regularised Benders decomposition published for GenX and MacroEnergySolvers.jl ([Pecci and Jenkins 2025](https://arxiv.org/abs/2403.02559), [Jacobson et al. 2024](https://arxiv.org/abs/2302.10037)): subproblems of one period each, built once and feasible at every plan, one cut per subproblem and iteration, budgeting variables in the master for the constraints that couple the subproblems, and subproblems solved at a point inside a level set of the master.
 
-**Master** (`create_benders_master`): the variables and constraints of §3 and §7 (TECH, BUD, RET, CAP) without representative days, plus one recourse variable \(\theta_{y} \geq 0\) per year (`theta_y{y}`, in the cost units of the input, M\$ from the bridge) that estimates that year's operating cost:
+**Master** (`create_benders_master`): the variables and constraints of §3, §6.5 and §7 (TECH, CUM-5, BUD, RET, CAP) without representative days, plus one recourse variable \(\theta_{y,d} \geq 0\) per day \(d\) of year \(y\) (`theta_y{y}_d{d}`, in \$) that estimates that day's operating cost scaled to the year, and the days' shares of the annual rows (below):
 
 \[
-\min \; C^{inv} + \sum_{y} \frac{C^{asset}_y + \theta_{y}}{(1+r)^{y-1}} + C^{slack} \tag{BEN-1}
+\min \; C^{inv} + \sum_{y} \frac{C^{asset}_y + \sum_{d} \theta_{y,d}}{(1+r)^{y-1}} + C^{slack} \tag{BEN-1}
 \]
 
-with \(\theta_y\) bounded below by a relaxation of the year's operation (operating bound, below). \(C^{inv}\) (the annuities of OBJ-2), \(C^{asset}_y\) (`build_annual_asset_cost`: life extension, decommissioning, the fixed cost of the converter capacity built and of the batteries in service, and the electrolyzers' fixed cost) and \(C^{slack}\) (OBJ-7) are the monolithic master's. Apart from that bound, the master has no constraint of its own linking investment to the renewable energy, the CO2 budget or storage: those are in the subproblems, and the cuts carry the value of every capacity. With a growth cap it also holds each year's renewable generation over demand \(\rho_{\sigma,y}\) (below).
+\(C^{inv}\) (the annuities of OBJ-2), \(C^{asset}_y\) (`build_annual_asset_cost`: life extension, decommissioning, the fixed cost of the converter capacity built and of the batteries in service, and the electrolyzers' fixed cost) and \(C^{slack}\) (OBJ-7) are the monolithic master's. The capacity in service each year is held by the state variables of §6.5 (CUM-5), which are what the subproblems read. The master has no constraint of its own linking investment to operation: the cuts carry the value of every capacity. With a growth cap it also holds each year's renewable generation over demand \(\rho_{\sigma,y}\) (below).
 
-**Subproblems** (`create_benders_year_subproblem`): one LP per year with each of its representative days (`create_benders_subproblem`): the representative-day dispatch of §8.3 with the capacities fixed at the master's values, including the converters, the link flow cost, the LP start-ups, the candidates' curtailment cost, the full loss-of-load penalty (VOLL and the sectoral premiums) and the fuel block. Each system's curtailment over the year is at most \(\bar{\kappa}\) times its renewable output over the year (CURT-1, `max_curt_s{σ}_y{y}`, a hard limit over the year's days) plus the curtailment the growth cap forces on existing renewables (RE-3c, the same \(\theta_{\sigma,y}\) as the monolithic master), as in the monolithic model. The year's annual constraints, which couple its days, are in the same LP, on the days' emissions, renewable generation \(E^{RE}_{\sigma,y}\), total generation \(G_{\sigma,y}\) and demand \(D_{\sigma,y}\), each scaled to the year as in the monolithic master:
+**Subproblems** (`create_benders_day_subproblem`): one LP per day of each year, the day's block of the monolithic master in a model of its own, built by the function that builds it there (`add_year_days!`: the day's operation of §8.3 at the year's fuel prices, with the converters, the link flow cost, the LP start-ups, the candidates' curtailment cost, the full loss-of-load penalty and the fuel block), scaled by the days of the year the day stands for. Storage, reservoirs and the fuel block close their balance within the day, as in the monolithic master, so only the year's annual rows join two days of a year.
 
-- the CO2 budget of each system, CO2-1 (`co2_budget_y{y}_{group}`, violation `co2_budget_violation_y{y}_{group}` at the system's penalty);
-- the RE target and floor, RE-2 (`re_target_s{σ}_y{y}`, shortfall `slack_re_s{σ}_y{y}` at \(c^{fre}\));
-- with a growth cap (\(\Delta\rho^{max} < 1\)), the cap RE-3b (`re_max_increment_s{σ}_y{y}`, slack at VOLL), its allowance \(D_{\sigma,y}\,\rho_{\sigma,y-1}\) from a copy of the master's \(\rho\) of the year before (year 1, or a year after one without demand: \(\rho^0_\sigma D_{\sigma,y}\)), its increment \(\Delta\rho^{max} D_{\sigma,y}\).
+What a subproblem reads of the master is a **copy variable**, named `copy_` and the master variable's name and fixed at each solve to the plan's value: the year's capacity states (CUM-5: candidate technologies and battery technologies per site, corridors, reservoirs, converters, fuel storage, transport and electrolyzers), the life-extended MW of the existing generators and batteries, with a growth cap \(\rho\) of the year and of the year before, and the day's shares of the annual rows. A subproblem is so the monolithic master's day by construction and not a second formulation of it: what the monolithic master models, Benders models. The objective is the day's operating cost, scaled to the year and not discounted (the master discounts \(\theta_{y,d}\)).
 
-So the master has nothing to share out among the days. The objective is the year's operating cost, scaled to the year and not discounted (the master discounts \(\theta_y\)).
+**Annual rows and day shares** (`add_benders_day_shares!`): each annual row of the monolithic master is a sum over the year's days. A day subproblem holds its own day's part of the row plus a share, a master variable, and the master holds the shares of a year's days together, so that the rows of the days add up to the annual row whatever the shares are. They are the budgeting variables of GenX's decomposition. With \(b\) the shares (GWh/year) of a year of more than one day:
 
-**RE share across years** (growth cap only): the cap of year \(y\) is measured from the renewable generation of year \(y-1\), which another subproblem produces. The master holds it over the demand as \(\rho_{\sigma,y-1}\) (`re_energy_ratio_s{σ}_y{y}`, for every year but the last with demand; the others are fixed to 0), and the subproblem of year \(y-1\) must reach it:
+| Annual row | Row of day \(d\) | Shares |
+|-----------|------------------|--------|
+| RE target or floor, RE-2 (`re_target_s{σ}_y{y}`) | \(E^{RE}_{\sigma,y,d} + s^{re}_{\sigma,y,d} + b^{re}_{\sigma,y,d} \geq k_{\sigma,y}\, G_{\sigma,y,d}\) | `day_share_re_target_s{σ}_y{y}_d{d}`, free, \(\sum_d b^{re} = 0\) |
+| Growth cap, RE-3b (`re_max_increment_s{σ}_y{y}`) | \(E^{RE}_{\sigma,y,d} - s^{grow}_{\sigma,y,d} \leq (\rho_{\sigma,y-1} + \Delta\rho^{max})\, D_{\sigma,y,d} + b^{cap}_{\sigma,y,d}\) (year 1: \(\rho^0_\sigma\)) | `day_share_re_cap_…`, free, \(\sum_d b^{cap} = 0\) |
+| RE share across years, BEN-RE (`re_share_s{σ}_y{y}`) | \(E^{RE}_{\sigma,y,d} + u_{\sigma,y,d} + b^{\rho}_{\sigma,y,d} \geq \rho_{\sigma,y}\, D_{\sigma,y,d}\) | `day_share_re_share_…`, free, \(\sum_d b^{\rho} = 0\) |
+| Curtailment limit, CURT-1 (`max_curtailment_s{σ}_y{y}`) | the day's curtailment \(\leq \bar{\kappa}\) × the day's renewable output + the day's part of RE-3c + \(Z_{\sigma,y,d} + b^{cu}_{\sigma,y,d}\) | `day_share_curtailment_…`, free, \(\sum_d b^{cu} = 0\) |
+| CO2 budget, CO2-1 (`co2_budget_y{y}_{group}`) | the day's emissions \(\leq f_{g,y,d} \times\) budget + violation | `day_share_co2_{group}_y{y}_d{d}` \(\geq 0\), \(\sum_d f = 1\) |
+
+The sum rows are `day_share_{row}_s{σ}_y{y}` and `day_share_co2_{group}_y{y}`. An RE row is shared among the days in which the system has demand; the curtailment limit among all the days of a system that has a limit (\(\bar{\kappa} < 1\)) and renewables. The slacks of the day rows (\(s^{re}\), \(s^{grow}\), \(u\), \(Z\), the CO2 violation) have the prices of the annual rows' slacks, so a day gains nothing from a share its own row cannot use, and the energy shares need no bounds. A year with a single day has no shares: its day holds the annual rows as they are.
+
+A subproblem is feasible at every plan and every share. What a plan cannot meet is priced, as in the monolithic master: load shed, reserve and inertia shortfall, RE target shortfall, renewable energy above the growth cap, CO2 above the budget and curtailment above the annual limit. Every plan therefore gives each day a cost and an optimality cut, and there are no feasibility cuts. The models are built once; each solve fixes the copies, sends the model to a new solver instance and frees it once the solution is read, so between two iterations no day keeps a solved LP in the solver's memory.
+
+**RE share across years** (growth cap only): the cap of year \(y\) is measured from the renewable generation of year \(y-1\), which other subproblems produce. The master holds it over the demand as \(\rho_{\sigma,y-1}\) (`re_energy_ratio_s{σ}_y{y}`, for every year but the last with demand; the others are fixed to 0), and the days of year \(y-1\) must reach it together:
 
 \[
 E^{RE}_{\sigma,y-1} + u_{\sigma,y-1} \geq \rho_{\sigma,y-1} \, D_{\sigma,y-1} \tag{BEN-RE}
 \]
 
-(`re_share_s{σ}_y{y}`, \(u\) = `re_share_short_s{σ}_y{y}` at VOLL, `re_cap_penalty`). A \(\rho\) above the actual one pays at least as much per MWh as the room it gives the next year's cap is worth (renewable energy above the cap costs `re_cap_penalty` itself), so at the optimum \(\rho\) is at most the actual share and the cap is never looser than RE-3b: both have the same optimum. The subproblem's cost only rises with \(\rho_{\sigma,y-1}\) in year \(y-1\) and only falls with it in year \(y\), so the cuts never invite the master to move it for free. Earlier versions gave each representative day its own share of the year's RE target and CO2 budget as master variables, which reached the subproblems through equalities priced at VOLL both ways; the master moved those shares between days at no cost of its own, its \(\theta\) stayed at 0 and the gap barely closed (Cuba, 25 years: 99.89 % after four iterations; three years: 98.72 % after eight, now 0.86 % after 25).
+(`re_share_s{σ}_y{y}`, \(u\) = `re_share_short_s{σ}_y{y}` at `re_cap_penalty`). A \(\rho\) above the actual one pays at least as much per MWh as the room it gives the next year's cap is worth (renewable energy above the cap costs `re_cap_penalty` itself), so at the optimum \(\rho\) is at most the actual share and the cap is never looser than RE-3b: both have the same optimum.
 
-**Copy variables**: every master quantity a subproblem reads, other than the technology and battery-technology capacities (their gradient is the duals of the constraints holding them, each times its coefficient: availability on the power limits, ramp rate × \(\Delta t\) on the ramp limits, availability and `dynamic_reserve_contribution` on the reserve constraints of §8.3.0), enters it as a copy variable fixed to the master's value (`copy_*`, `fuel_cap_*`): the converter MW built up to the year, the MW built on each line's corridor, the reservoir MWh built up to the year (the level bounds of §8.3 include it), a life-extended unit's capacity, the fuel storage, route and electrolyzer capacity in service (§8.3.12) and the RE shares above. The dual of the fixing constraint is that quantity's gradient in the cut; a quantity read by several days has the sum of their duals.
+**Cuts** (`benders_subproblem_cut`): with \(Q_{y,d}\) the cost of day \(d\) of year \(y\) at the values \(\hat{x}\) its copies are fixed to and \(\pi_c\) the reduced cost of copy \(c\) (the day's marginal cost of the master variable \(x_c\) it stands for),
 
-**Operating bound** (`add_benders_operating_bound!`, `op_bound_y{y}`): the master also holds, for each year, a relaxation of its subproblem, and \(\theta_y\) is at least its cost. Each representative day of each system is one copper plate per step (no network, converters, reserves, inertia, minimum output or ramps); each generator and technology is pooled over the system's buses, up to its capacity × availability, at its least cost per MWh over those buses (fuel or cheapest offer-curve segment, maintenance, CO2 price; no fuel price with the fuel block, which prices fuel through its balance); the system's batteries and battery technologies are one store with the best efficiencies and a free initial level; load shed costs VOLL (times the least sectoral criticality when below 1). Systems linked by a line or converter (`benders_linked_systems`, directly or through others) share one balance per step, since the subproblem lets one import from another: with a balance per system, a system that imports had to shed in the bound, which then passed the year's cost (two linked systems, one without units: a bound of 4.4·10⁶ M\$ against an optimum of 1.1·10⁴ M\$). The year's RE target, growth cap and \(\rho\) (BEN-RE) are as in the subproblem, and so is each system's annual curtailment limit (`op_bound_curt_s{σ}_y{y}`): the variable renewables' pooled available energy left unused over the year is at most \(\bar{\kappa}\) times the year's renewable output, plus what the growth cap lets the year curtail (RE-3c) and the subproblem's tolerance (below). Supply above a system's load is at most what the subproblem can draw beyond it (`benders_power_sink`): each lossy line's PWL loss at full flow in one direction (a line never loses more than the loss of its net flow, see [Exact losses](dc-power-flow.md#exact-losses)), with no bound for converters, reservoir pumps, electrolyzers or links between systems. Without the limit the relaxation curtailed for free whatever renewable capacity the master built, while the subproblem cannot curtail beyond it, so the master built more than the years could absorb and their subproblems became infeasible (Cuba, 25 years: from the second iteration on). Every operation of the subproblem is feasible in the relaxation at no higher cost, so the bound holds at every plan and leaves the optimum unchanged; the cuts only add what it leaves out (the network above all). Without it \(\theta\) started at 0 and the master moved capacity that cost it nothing, such as a battery it had already paid for, to wherever the latest cut promised the most, iteration after iteration.
+\[
+\theta_{y,d} \geq Q_{y,d} + \sum_{c} \pi_c \, (x_c - \hat{x}_c) \tag{BEN-CUT}
+\]
 
-**Battery floor** (`benders_battery_floor`): the subproblems see at least \(10^{-4}\) MW (`BENDERS_BATTERY_FLOOR`) of each battery technology, with that times its minimum duration (at least 1 h) of energy, at every bus where one can be built. With no battery at a bus, its charge, discharge and level are all fixed at 0 and the price of its stored energy is free, so the solver may value a MW of power alone at VOLL in every step: a valid but useless cut, which the master answered by moving a battery there. A sliver of battery lets the level move and the duals price power and energy as a battery can use them; it never raises a day's cost and lowers it by at most the value of its tiny energy, so the upper bound and the reported operating cost may be below the plan's own by that much (under 10⁻⁷ relative in the tests).
+(`benders_cut_y{y}_d{d}_iter{k}`), one per day and iteration. The day's cost is a convex function of the copies, so the cut holds at every plan. Cuts are never removed. A cut of more than 10⁶ \$ is written in a larger unit (`benders_row_unit`), which keeps the rounding of its row below the solver's feasibility tolerance.
 
-**Cuts and loop**: after each master solve, all subproblems are solved and the duals of their capacity constraints and copy variables give one optimality cut per year and iteration (`benders_cut_y{y}_iter{k}`): \(\theta_{y} \geq\) intercept + gradient × (technology and battery-technology capacities, copied quantities), the gradient summed over the year's days. A renewable technology's gradient also includes \(c^{CU}\) times its availability over the days: the curtailment cost its capacity adds. Every master quantity a subproblem reads has a gradient, so the cut is added for every year and iteration, also when all gradients are zero (\(\theta_{y}\) is then at least the year's operating cost).
+**Battery floor** (`benders_copy_floor`): the subproblems see at least \(10^{-4}\) MW (`BENDERS_BATTERY_FLOOR`) of each battery technology, with that times its minimum duration (at least 1 h) of energy, at every site where one can be built. With no battery at a site, its charge, discharge and level are all fixed at 0 and the price of its stored energy is free, so the solver may value a MW of power alone at VOLL in every step: a valid but useless cut. A sliver of battery lets the level move and the duals price power and energy as a battery can use them; it never raises a day's cost and lowers it by at most the value of its tiny energy, so the upper bound and the reported operating cost may be below the plan's own by that much (under 10⁻⁷ relative in the tests).
 
-The subproblems are solved with their curtailment limits priced: the slacks `curt_excess_s{σ}_y{y}` are free and each MWh above a limit, scaled to the year, costs VOLL (`benders_curtailment_penalty`). That LP never costs more than the one with hard limits and costs the same when no slack is used, so its cut bounds the year's cost at every plan, and a year that meets its limits is solved exactly as before. When the master's capacities cannot meet a year's limit (more renewable output than the year can use, store or curtail within \(\bar{\kappa}\)), the year still adds the optimality cut of the priced LP, so \(\theta_y\) learns what the plan costs, and is then re-solved with the slacks' sum minimised, whose duals give a feasibility cut (`benders_feas_y{y}_iter{k}`): intercept + gradient × (capacities, copied quantities) \(\leq 0\), which every plan meeting the limits satisfies. If that least violation is zero, the limits can be met at a cost above VOLL per MWh: the year is solved once more with hard limits, and that cost and cut count as for any year within its limits (the priced cut, `benders_cut_priced_y{y}_iter{k}`, is kept as well). A year counts as within a system's limit when it curtails at most \(10^{-3}\) MWh/year \(+\, 10^{-6}\) × the system's renewable generation of the year above it (`curtailment_tolerance`, also in the operating bound): solver tolerances leave a few MWh on limits of TWh, and such a year was reported as breaking its limit by "0.0 GWh/yr", with a feasibility cut and no upper bound. A least violation within the tolerance counts as zero; the hard re-solve then holds each slack at its value there. Before, such a year gave only the feasibility cut: on the 25-year Cuba case more years became infeasible every iteration, their \(\theta\) never got another cut, the lower bound stopped and no iteration gave an upper bound.
+**Loop and regularisation**: each iteration solves the master, whose objective is the lower bound, then every day at one point, which gives an upper bound (the first-stage cost of the point plus the discounted costs of the days) and one cut per day. The first iteration solves the days at the master's plan. From then on they are solved at a point inside the level set of the master (`benders_level_point!`): the plans that meet its rows and cuts and that it prices at no more than
 
-**Stabilisation** (in-out): from the second iteration on, the subproblems are not solved at the master's plan \(x^k\) but at the point \(\tfrac12 x^k + \tfrac12 \bar{x}\) between it and the point solved the iteration before, \(\bar{x}\) (`BENDERS_INOUT_WEIGHT`); that point is then \(\bar{x}\) for the next one. A cut is valid at any plan, and an upper bound is the cost of the point solved, so the method stays exact; after an iteration that did not raise the lower bound, once the gap is below 1 % (`BENDERS_INOUT_GAP`), and when the master has integer variables, the master's plan itself is solved. The cuts of a year price capacity and RE shares at the value of lost load, so the master's plan swung from building far too little to far too much where one cut promised the most (Cuba: renewable shares above what the year reaches, then curtailment above the limit); halfway points damp that. The plan returned is the point of the best iteration; when the gap closes at a halfway point, the master's plan is solved once more and returned instead if it is within the tolerance too.
+\[
+LB + \gamma \, (UB - LB), \qquad \gamma = 0.5 \tag{BEN-LEVEL}
+\]
 
-Before the first master solve, warm-start cuts are added from two high-investment points (large candidate capacity, and moderate renewable and battery capacity), with the RE shares at their targets. Generators and batteries in service enter them at the capacity the subproblems give them (degraded rated power).
+(`BENDERS_LEVEL`, row `benders_level`), found by solving the master with that row and no objective by an interior point without crossover (HiGHS: IPX; Gurobi: barrier; another solver's own method otherwise), which ends inside the set and not at a vertex of it. A master plan is a vertex of the cuts found so far, and those of successive iterations swing from building far too little to far too much where one cut promises the most; a point inside the level set is near every plan that may still be optimal. A cut is valid at any point and an upper bound is the cost of the point solved, so the method stays exact. With integer master variables, and when the level solve gives no point, the days are solved at the master's plan.
 
-The subproblems use the configured solver (`solver.name`, its threads and options); HiGHS solves them single-threaded, which avoids its intermittent failures of multi-threaded runs on these LPs.
+The loop stops when the relative gap \((UB - LB)/|UB|\) is below `benders_tolerance` (default 10⁻⁴) or after `benders_max_iterations` (default 50). When the gap closes at a point inside the level set, the master's plan is solved once more and returned instead if it is within the tolerance too. An upper bound slightly below the lower one also ends the loop: a point inside the level set meets the master's rows to the solver's tolerance only. Either way, the plan returned is that of the iteration with the best upper bound, with that iteration's operating costs. When that iteration solved a point inside the level set, the master is solved once more with what the days read of it (the capacity states, life extensions and \(\rho\)) fixed to the point, which gives the rest of the plan, the day shares included, at its least cost; the reported objective is what that plan costs. A run that stops at `benders_max_iterations` ends with status `ITERATION_LIMIT` and a warning with its cost, bound and gap. With a growth cap, a run stopped before converging may report a cost that includes \(u\) (a share the master asked for above the actual one). What the returned plan curtails above an annual limit, its days added up, is warned about as for the monolithic master.
 
-The lower bound is the master objective; an iteration whose subproblems all solve within the curtailment limit gives an upper bound, the first-stage cost plus the discounted subproblem costs, in the same units. Each iteration logs how many years met their curtailment limits, each year that did not and by how much (its curtailment against the limit, in GWh/year), and the operating cost by term (generators, load shed, RE target shortfall, RE share below the master's, curtailment above the limit, …); `total_ops` counts a year that broke its limit at its priced cost. At DEBUG it also logs each year's \(\theta\), cost and terms, and what the master builds each year (MW per technology, the capital spent against the budget and its slack, the RE shares). The loop stops when the relative gap is below `benders_tolerance` (default 10⁻⁴) or after `benders_max_iterations` (default 50). Either way, the plan returned is that of the iteration with the best upper bound, with that iteration's operating costs, so the reported objective is what the plan costs. With a growth cap, a run stopped before converging may report a cost that includes \(u\) (a share the master asked for above the actual one). With `ESFEX_BENDERS_DEBUG_LP=1`, a master or subproblem that fails to solve is written as an LP file to the run's `logs` folder.
+**Processes** (`benders_days_in_processes`): with `benders_processes: 1` the run's own process holds every day subproblem and solves one after another. With a larger number, that many worker processes are started on the same machine (Julia's `Distributed`), at most one per day subproblem; with `0` (the default), as many as the machine has CPU threads. The days are dealt out among them in turn. Each process loads ESFEX and the solver, reads the master's input from a temporary file, builds the master (so that a master variable has the same index in every process) and its own days, and then answers each plan with its days' costs and cuts; the master stays in the run's process. The processes end with the run, also when it fails; if one of them ends on its own, the run stops with an error that names it. What a process logs goes to the run's log. The result does not depend on the number of processes: the same days are solved at the same plans.
 
-Benders does not support stochastic scenarios (they are ignored with a warning). It always uses the representative days of §8.1, the same days of the year for every year, as the monolithic master, but not the critical days of §8.1b (the log says so); its master holds the storage firm credit of CAP-5. With `use_tsam` or user investment constraints (`custom_constraints` with `target: investment`), which the Benders master does not model, the runner solves the monolithic master instead and logs a warning saying why.
+Each process holds the Julia runtime, ESFEX and its share of the day subproblems in memory, so the memory in use grows with the number of processes. Starting the processes and loading ESFEX in each takes over a minute before the first iteration (about 80 s with two or three processes on the test cases), so a small case is solved sooner with `benders_processes: 1`.
+
+**Solves**: the master and the subproblems use the configured solver (`solver.name`) with the options of the master solves (`solver.options` and, over them, `master_problem.solver_options`); HiGHS solves a subproblem single-threaded and with its presolve, unless those options set `threads` or `presolve`; another solver uses `solver.threads` threads for each subproblem, in each process. The interior point without crossover that ESFEX chooses for a HiGHS monolithic master is not applied to them: they keep HiGHS's own choice of method. A solve that ends without an optimum (`retry_worthy`) is tried once more, as a monolithic master and a dispatch window are: the master with the solver's `NUMERICAL_RETRY_PARAMS`, a subproblem with `BENDERS_RETRY_PARAMS` (HiGHS: its serial dual simplex from scratch on a scaled objective), and with quadratic line losses each solve of their successive linearisation. A day that still does not solve gives the iteration no upper bound and no cut for that day, with a warning.
+
+Each iteration logs its bounds and the operating cost by term (generators, load shed, RE target shortfall, renewable generation below the master's, curtailment above the limit, …). At DEBUG it also logs each year's \(\theta\), cost and terms, what the master builds each year (MW per technology, the capital spent against the budget and its slack, the RE shares) and the seconds the master, the level solve and the days took. With `ESFEX_BENDERS_DEBUG_LP=1`, a master or subproblem that fails to solve in the first five iterations is written as an LP file to the run's `logs` folder (`benders_master_failed_iter{k}.lp`, `benders_sp_failed_y{y}_d{d}_iter{k}.lp`).
+
+**What Benders does not model**: stochastic scenarios (they are ignored with a warning). With construction times (`lead_time`, units with an `in_service_year` after the first year), `transmission_interfaces` or penalties that differ between systems, the run stops with an error that says so. With `use_tsam`, user investment constraints (`custom_constraints` with `target: investment`), `budget_scope: total` or alternative plans (`mga.enabled`), the runner solves the monolithic master instead, with the monolithic master's solver method, and logs a warning saying why. Benders always uses the days of the monolithic master, the same days of the year for every year: the representative days of §8.1 and the critical days of §8.1b, each with the days of the year it stands for; its master holds the storage firm credit of CAP-5.
 
 ---
-
 
 ## 12. Solution Extraction
 
@@ -1201,7 +1293,7 @@ create_master_problem(input)
   |     |-- re_cap_exemption()                    # RE-3c
   |     |-- create_day_ps_vars!()                 # Sec. 8.2
   |     |-- add_day_operational_constraints!()    # Sec. 8.3
-  |     |-- calculate_day_operational_cost()      # OBJ-5, SCALE-1
+  |     |-- calculate_day_operational_cost_tsam() # OBJ-5, SCALE-1
   |     +-- add_re_target_constraints!()          # RE-2, RE-3 (once per year)
   |           +-- add_re_growth_cap!()            # RE-3b
   |-- define_re_share!()                          # RE-2b
@@ -1230,8 +1322,8 @@ MGA (Modeling to Generate Alternatives) [**[8]**](../reference/bibliography.md#r
 
 ESFEX implements **both methods** as distinct paths through the same machinery:
 
-- **MGA** (\(\S 15.2\)–\(\S 15.8\)): the classical Hop-Skip-Jump (HSJ) loop. One diversity objective is applied \(K\) times, each iteration penalising investment variables seen in the previous solutions.
-- **SPORES** (\(\S 15.9\)–\(\S 15.15\)): a *menu* of distinct objectives. Each declared objective produces one alternative under the shared cost-slack constraint; the alternative count equals `len(objectives)`.
+- **MGA** (\(\S 15.2\)–\(\S 15.8\)): the Hop-Skip-Jump (HSJ) loop of DeCarolis [**[8]**](../reference/bibliography.md#ref8), after Brill et al. [**[113]**](../reference/bibliography.md#ref113). One objective is applied \(K\) times: each alternative minimises the builds weighted by the number of earlier plans that used them.
+- **SPORES** (\(\S 15.9\)–\(\S 15.14\)): a list of objectives solved in turn under the shared cost-slack constraint. `capacity_scores` is the SPORES loop of Lombardi et al. [**[7]**](../reference/bibliography.md#ref7), [**[111]**](../reference/bibliography.md#ref111): `num_alternatives` alternatives, each minimising the builds weighted by scores computed from the plans before it. `min_total_build` and `hsj_diversity` give one alternative each.
 
 Both share the near-optimal constraint \(Z \leq (1+\varepsilon) C^*\) and the per-alternative cost recovery; only the objective family differs.
 
@@ -1242,12 +1334,13 @@ Both share the near-optimal constraint \(Z \leq (1+\varepsilon) C^*\) and the pe
 1. Solve cost-optimal Master Problem → C*, x*₀
 2. Add near-optimal constraint: total_cost ≤ (1 + ε) × C*
 3. For k = 1, ..., K:
-   a. Compute frequency scores from {x*₀, ..., x*_{k-1}}
-   b. Set diversity-maximizing LP objective
+   a. Weigh each investment variable by the number of plans in
+      {x*₀, ..., x*_{k-1}} that used it
+   b. Set the objective: minimise the weighted builds
    c. Solve → x*_k
 ```
 
-**Key property**: The diversity objective is LP-compatible -- no binary variables are introduced.
+**Key property**: The objective is linear -- no binary variables are introduced.
 
 ### 15.2 Near-Optimal Constraint
 
@@ -1260,43 +1353,39 @@ Z \leq (1 + \varepsilon) \cdot C^* \tag{MGA-1}
 
 where \(\varepsilon\) is the `slack_fraction` (e.g., 0.05 for 5% cost increase).
 
-### 15.3 Frequency Scoring
+### 15.3 HSJ Weights
 
 
-**Julia function**: `compute_frequency_scores(alternatives, input; investment_threshold=0.1)`
+**Julia functions**: `hsj_elements(spores_elements(vars, input))`, `hsj_weights(history, investment_threshold)`
 
-For each investment variable indexed by technology \(k\), node \(n\), and year \(y\), the frequency of investment across all previous alternatives is:
+HSJ weighs the decision variables one by one, each by the number of earlier solutions in which it held a non-zero value (DeCarolis [**[8]**](../reference/bibliography.md#ref8), after Brill et al. [**[113]**](../reference/bibliography.md#ref113)). In ESFEX a variable \(i \in \mathcal{V}\) is the build of one investment period (§3.1) at one site of a candidate technology (MW), at one site of a battery technology (power, MW), or on one transmission corridor (MW). Existing units and battery energy (MWh) are not variables of the objective.
 
-\[
-\text{freq}_{k,n,y} = \frac{|\{a : I^{(a)}_{k,n,y} > \tau\}|}{K_{prev}} \tag{MGA-2}
-\]
-
-where \(\tau\) is the `investment_threshold` (MW) and \(K_{prev}\) is the number of alternatives found so far. The diversity score is:
+With \(x^{(0)}\) the cost-optimal plan and \(x^{(1)}, \ldots, x^{(k-1)}\) the alternatives found before alternative \(k\), a plan \(a\) used variable \(i\) when it built more than the threshold \(\tau\):
 
 \[
-\sigma_{k,n,y} = 1 - 2 \cdot \text{freq}_{k,n,y} \tag{MGA-3}
+u^{(a)}_i = \begin{cases} 1 & x^{(a)}_i > \tau \\ 0 & \text{otherwise} \end{cases} \tag{MGA-2}
 \]
 
-| Score range | Meaning | Effect |
-|-------------|---------|--------|
-| \(\sigma \approx +1\) | Rarely invested | Encourage |
-| \(\sigma \approx 0\) | Invested ~50% of the time | Neutral |
-| \(\sigma \approx -1\) | Always invested | Discourage |
+\[
+w^{(k)}_i = \sum_{a=0}^{k-1} u^{(a)}_i \tag{MGA-3}
+\]
 
-Variables that have never appeared receive a default score of +1 (maximum encouragement).
+where \(\tau\) is the `investment_threshold` (MW, default 0.1). A variable that no earlier plan used has weight 0 and costs the objective nothing; one that every earlier plan used has weight \(k\).
 
 ### 15.4 Diversity Objective
 
 
-**Julia function**: `set_spores_objective!(model, vars, input, frequency_scores)`
+**Julia function**: `set_capacity_scores_objective!(model, elements, weights)`
 
-The diversity-maximizing objective replaces the cost objective:
+The objective of alternative \(k\) replaces the cost objective:
 
 \[
-\max \sum_{y,k,n} \frac{\sigma_{k,n,y}}{\bar{I}_{k,n}} \cdot I^{tech}_{y,k,n} + \sum_{y,k,n} \frac{\sigma^{P}_{k,n,y}}{\bar{I}^{P}_{k,n}} \cdot I^{bat,P}_{y,k,n} + \sum_{y,k,n} \frac{\sigma^{E}_{k,n,y}}{\bar{I}^{E}_{k,n}} \cdot I^{bat,E}_{y,k,n} + \sum_{y,\{i,j\}} \frac{\sigma^{tr}_{i,j,y}}{\bar{I}^{tr}_i} \cdot I^{tr}_{y,\{i,j\}} \tag{MGA-4}
+\min \sum_{i \in \mathcal{V}} w^{(k)}_i \, x_i \tag{MGA-4}
 \]
 
-Each investment variable (period-start years only, each transmission corridor once) is weighted by its diversity score and normalized by its maximum investment \(\bar{I}\). This normalization ensures technologies with different scales (e.g., 10 MW solar vs. 1000 MW wind) are treated comparably.
+The builds are in MW and are not divided by their limits. Variables with weight 0 are left out of the objective. Minimising (MGA-4) looks for a plan within the cost slack that builds as little as it can of what the earlier plans built.
+
+**Scale given to the solver.** The solver gets the objective in the dollars of the cost slack (`set_alternative_objective!`), in a model whose costs and near-optimal bound are in \$: (MGA-4) multiplied by \(\varepsilon C^* / D\), where \(D = \sum_i w^{(k)}_i \bar{I}_i\) over the variables with a finite build limit \(\bar{I}_i\) is the largest value the objective can reach (every weighted build at its limit). The factor changes neither the feasible plans nor which of them is optimal. The diversity reported for an alternative (`diversity_objective`) is (MGA-4) of the alternative's own plan, as written: MW times weight (`alternative_objective_value`). The SPORES objectives of § 15.10–§ 15.11 are set the same way, each with its own \(D\). The near-optimal bound (MGA-1) stays in \$: divided by its right-hand side, its smallest coefficients fall under the 1e-9 below which HiGHS drops a matrix entry.
 
 ### 15.5 Cost Evaluation
 
@@ -1307,7 +1396,7 @@ After solving with the diversity objective, the actual system cost is recovered 
 C_k = \text{value}(Z_{\text{original}}) \tag{MGA-5}
 \]
 
-Note: `objective_value(model)` returns the diversity objective, not the cost. The cost is obtained via `value(total_cost_expr)` where `total_cost_expr` was saved before modifying the objective.
+Note: `objective_value(model)` returns the diversity objective times the factor of § 15.4, not the cost. The cost is obtained via `value(total_cost_expr)` where `total_cost_expr` was saved before modifying the objective.
 
 ### 15.6 Computational Cost
 
@@ -1318,6 +1407,7 @@ For \(K\) alternatives:
 - **Time**: Approximately \((K+1) \times T_{\text{master}}\)
 - **Memory**: The JuMP model is reused; only the objective changes and one constraint is added
 - **LP size**: Unchanged from the base Master Problem
+- **LP method**: with HiGHS and no LP method in the configuration, the cost-optimal plan is solved by interior point and the alternatives by HiGHS's dual simplex (`use_alternative_method!`). An alternative's objective weighs a few builds and leaves the operation without cost, and HiGHS's interior points stall on it. On the Cuba master (2 years, 2 % slack), HiPO and then IPX ended "no progress" in 5 of the 6 alternatives of a SPORES and an MGA run, at a feasible point 15 % above the optimum. The dual simplex solved all six, in about 4 minutes each. Gurobi's barrier solves the same LP in 9 s. A method set in the configuration is kept for the alternatives too.
 
 ### 15.7 Function Call Graph
 
@@ -1329,13 +1419,18 @@ run_mga_spores(input)
   |-- objective_function(model)           # Save cost expression
   |-- extract_master_solution(...)        # Alternative 0
   |-- @constraint(cost ≤ (1+ε)×C*)       # Near-optimal bound
+  |-- hsj_elements(spores_elements(...))  # One element per investment variable
+  |-- history = [spores_capacities(...)] # What the cost-optimal plan built
   +-- loop k = 1..K:
-        |-- compute_frequency_scores()    # MGA-2, MGA-3
-        |-- set_spores_objective!()       # MGA-4 (replaces obj)
+        |-- hsj_weights(history, τ)       # MGA-2, MGA-3
+        |-- set_capacity_scores_objective!()  # MGA-4 (replaces obj)
         |-- optimize!(model)              # Diversity solve
         |-- value(total_cost_expr)        # MGA-5 (actual cost)
-        +-- extract_master_solution(...)  # Alternative k
+        |-- extract_master_solution(...)  # Alternative k
+        +-- push!(history, spores_capacities(...))
 ```
+
+**Alternatives the solver does not solve.** An alternative whose solve does not end optimal is left out with a warning. The MGA loop stops there, since each alternative builds on the ones before it; so does the SPORES scores' loop (§ 15.11), whose next scores need the plan, as in Calliope. The unsolved alternative is listed in the failures with the status of its solve, and each alternative of the loop after it as `capacity_scores: not attempted after SPORE n`. A SPORES sweep then goes on with its next objective. The results record how many alternatives were asked for and which were not solved (`/mga/@requested_alternatives`, `/mga/@failures`). A run that asked for alternatives and got none is aborted after writing the cost-optimal plan: `esfex run` reports which alternative failed, with the status of its solve, and exits with a non-zero code.
 
 ### 15.8 Configuration
 
@@ -1343,11 +1438,12 @@ run_mga_spores(input)
 | Parameter | Default | Description |
 |-----------|---------|-------------|
 | `mga.enabled` | `false` | Enable MGA / SPORES |
-| `mga.method` | `"mga"` | Generation method: `"mga"` (HSJ loop, \(\S 15.2\)–\(\S 15.7\)) or `"spores"` (per-objective sweep, \(\S 15.9\)–\(\S 15.15\)) |
-| `mga.num_alternatives` | 10 | Number of diversity alternatives \(K\). **Used only when `method = "mga"`** — ignored under SPORES (the count equals `len(objectives)`) |
+| `mga.method` | `"mga"` | Generation method: `"mga"` (HSJ loop, \(\S 15.2\)–\(\S 15.7\)) or `"spores"` (per-objective sweep, \(\S 15.9\)–\(\S 15.14\)) |
+| `mga.num_alternatives` | 10 | Number of alternatives \(K\) besides the cost-optimal plan: of the MGA loop, or of the SPORES scores' loop (objective `capacity_scores`, § 15.11) |
 | `mga.slack_fraction` | 0.05 | Near-optimal slack \(\varepsilon\) — shared by both methods |
-| `mga.investment_threshold` | 0.1 MW | Threshold \(\tau\) for frequency counting. Used by HSJ and by the SPORES `hsj_diversity` objective; ignored by the other SPORES objectives |
-| `mga.objectives` | `[]` | SPORES objective menu (list of [`SporesObjective`](../api/config-schema.md#sporesobjective)). **Required when `method = "spores"`** — ignored under MGA |
+| `mga.investment_threshold` | 0.1 MW | Threshold \(\tau\): the MW a plan builds for HSJ to count the build as used (MGA-2). Used by HSJ and by the SPORES `hsj_diversity` objective; ignored by the other SPORES objectives |
+| `mga.objectives` | `[]` | SPORES objectives, solved in the order listed (list of [`SporesObjective`](../api/config-schema.md#sporesobjective)). **Required when `method = "spores"`**; refused under MGA |
+| `mga.scoring_algorithm` | `"evolving_average"` | Scores of the SPORES objective `capacity_scores`: `"evolving_average"` (SPORES-3) or `"relative_deployment"` (SPORES-4) |
 
 ---
 
@@ -1356,19 +1452,17 @@ run_mga_spores(input)
 ### 15.9 Overview
 
 
-**Julia entry point**: `run_spores(input; objectives, slack_fraction, …)`
+**Julia entry point**: `run_spores(input; objectives, spores_number, scoring_algorithm, slack_fraction, …)`
 
-SPORES replaces the HSJ frequency loop with a *menu* of distinct LP objectives. Each entry in `objectives` produces one alternative under the same cost-slack constraint \(Z \leq (1+\varepsilon) C^*\). ESFEX ships five canonical objectives, the four "classical" SPORES objectives from Lombardi et al. (2020) plus the HSJ score retained as a special case:
+SPORES solves the objectives listed in `objectives`, in the order listed, under the same cost-slack constraint \(Z \leq (1+\varepsilon) C^*\). Three objectives are available:
 
-| Symbol | Sense | Section |
-|--------|-------|---------|
-| `:hsj_diversity` | \(\max\) | § 15.4 (same as MGA — reusable inside a SPORES sweep) |
-| `:min_total_build` | \(\min\) | § 15.10 |
-| `:max_tech_equity` | \(\min\) (min-max) | § 15.11 |
-| `:max_regional_equity` | \(\min\) (min-max) | § 15.12 |
-| `:evolutionary_dist` | \(\max\) | § 15.13 |
+| Symbol | Sense | Alternatives | Section |
+|--------|-------|--------------|---------|
+| `:capacity_scores` | \(\min\) | `num_alternatives` | § 15.11 (SPORES of Lombardi et al. [**[7]**](../reference/bibliography.md#ref7), [**[111]**](../reference/bibliography.md#ref111)) |
+| `:min_total_build` | \(\min\) | 1 | § 15.10 |
+| `:hsj_diversity` | \(\min\) | 1 | § 15.3–§ 15.4 (same as MGA, weighted by every plan before it) |
 
-All objectives are linear; auxiliary variables introduced by the min-max equity objectives and by the L1-linearised distance objective are tracked in `model[:_spores_objective_aux]` and deleted between sweep iterations (see § 15.14) so the JuMP model never accumulates dead variables across the sweep.
+All objectives are linear and add no variables or constraints to the master. The number of alternatives asked for (`/mga/@requested_alternatives`) is `num_alternatives` for `capacity_scores` plus one for each other objective. Every alternative, of either method, reports the equity of its builds (§ 15.12).
 
 ### 15.10 Minimum total build objective
 
@@ -1383,115 +1477,128 @@ Selects the *smallest* near-optimal portfolio. Useful when the cost slack admits
 
 where the investment-period gating of §3.1 still applies (the sums only run over the period-start years \(y_{\mathrm{idx}} \in \{1, 1+y_{pp}, 1+2 y_{pp}, \ldots\}\)). Battery *energy* investments are deliberately excluded from the MW sum because the units (MWh vs MW) do not combine cleanly; the energy variable is implicitly constrained through the per-tech duration limit.
 
-### 15.11 Technology equity objective
+### 15.11 SPORES scores objective
 
 
-**Julia function**: `set_tech_equity_objective!(model, vars, input)`
+**Julia functions**: `spores_elements(vars, input)`, `spores_capacities(elements)`, `spores_scores(history, elements, scoring, old_scores; threshold = 0.1)`, `set_capacity_scores_objective!(model, elements, scores)`
 
-Minimises the largest per-technology share of the build (a min-max equity formulation, sometimes called Gini-min in the SPORES literature):
+The objective `capacity_scores` is SPORES as Lombardi, Pickering, Colombo and Pfenninger define it [**[7]**](../reference/bibliography.md#ref7) and Lombardi, Pickering and Pfenninger refine it [**[111]**](../reference/bibliography.md#ref111), computed as Calliope 0.7 does (`Model._spores_update_model`) [**[15]**](../reference/bibliography.md#ref15). It gives `num_alternatives` alternatives in a loop. Each alternative minimises every build weighted by a score, and the scores of the next alternative are computed from the plans before it.
 
-\[
-\min \; M \tag{SPORES-2a}
-\]
-\[
-\text{s.t.}\quad \sum_{y, n} \frac{I^{tech}_{y,t,n}}{\bar{I}_{t,n}} \;\leq\; M \qquad \forall\, t \in \mathcal{T} \tag{SPORES-2b}
-\]
-
-Investments are normalised by the per-tech-per-node investment cap \(\bar{I}_{t,n}\) so technologies with different scales (10 MW vs 1000 MW) compete on the same footing. The auxiliary scalar \(M \geq 0\) and the \(|\mathcal{T}|\) per-tech constraints are anonymous (no `base_name`) and stashed in the aux registry. Technologies whose investment cap is zero everywhere contribute an empty sum that reduces to the trivial constraint \(0 \leq M\).
-
-### 15.12 Regional equity objective
-
-
-**Julia function**: `set_regional_equity_objective!(model, vars, input)`
-
-The spatially-explicit twin of § 15.11 — minimises the largest per-node share of the build. This is the canonical SPORES objective from which the name *spatially-explicit* derives:
+**Elements.** An element \(k \in \mathcal{K}\) is one place where the master can build (`SporesElement`): each site of each candidate technology (MW), each site of each battery technology (power, MW) and each transmission corridor (MW). Existing units are no decision of the master and are not scored. \(I_{k,y}\) is the element's investment variable of the investment period that starts in year \(y \in \mathcal{Y}_s\), the period-start years of §3.1. The element's capacity over the horizon and its limit are:
 
 \[
-\min \; M \tag{SPORES-3a}
-\]
-\[
-\text{s.t.}\quad \sum_{y, t} \frac{I^{tech}_{y,t,n}}{\bar{I}_{t,n}}
-\;+\; \sum_{y, b} \frac{I^{bat,P}_{y,b,n}}{\bar{I}^{P}_{b,n}}
-\;\leq\; M \qquad \forall\, n \in \mathcal{N} \tag{SPORES-3b}
+x_k = \sum_{y \in \mathcal{Y}_s} I_{k,y}, \qquad \bar{I}_k = \text{the site's build limit (a corridor: its investment bound)}
 \]
 
-Battery power investments are included because they materially affect spatial siting; battery energy is omitted for the same unit-mixing reason as in (SPORES-1).
-
-### 15.13 Evolutionary distance objective
-
-
-**Julia function**: `set_evolutionary_distance_objective!(model, vars, input, reference_solution)`
-
-Maximises the L1 distance (normalised) from a reference solution \(x_{\mathrm{ref}}\) — typically the cost-optimal plan \(x_0^*\). Used to surface the *maximally different* feasible plan when several visually similar near-optima exist:
+**Objective.** With the score \(w_k \geq 0\) of each element:
 
 \[
-\max \sum_{y,t,n} \frac{|I^{tech}_{y,t,n} - I^{tech,\mathrm{ref}}_{y,t,n}|}{\bar{I}_{t,n}}
-\;+\; \sum_{y,b,n} \frac{|I^{bat,P}_{y,b,n} - I^{bat,P,\mathrm{ref}}_{y,b,n}|}{\bar{I}^{P}_{b,n}} \tag{SPORES-4}
+\min \sum_{k \in \mathcal{K}} w_k \sum_{y \in \mathcal{Y}_s} I_{k,y} \tag{SPORES-2}
 \]
 
-The L1 norm is linearised via positive / negative deviation auxiliaries:
+Elements with \(w_k = 0\) are left out of the objective. The solver gets (SPORES-2) times the factor of § 15.4, with \(D = \sum_k w_k \bar{I}_k\) over the elements with a finite limit. The value reported for the alternative (`diversity_objective`) is (SPORES-2) as written, in MW × score.
+
+**Scores.** Let \(x^{(0)}\) be the capacities of the cost-optimal plan and \(x^{(1)}, \ldots, x^{(j-1)}\) those of the alternatives the loop has solved. Only the plans of the loop enter this history: alternatives of other objectives of the sweep do not. The scores \(w^{(j)}\) of alternative \(j\) start from \(w^{(0)}_k = 0\) and follow `scoring_algorithm`:
+
+- **`evolving_average`** (default). With \(\bar{x}_k\) the mean capacity of element \(k\) over every plan of the history:
 
 \[
-I^{tech}_{y,t,n} - I^{tech,\mathrm{ref}}_{y,t,n} \;=\; d^{+}_{y,t,n} - d^{-}_{y,t,n}, \quad d^{+}_{y,t,n},\, d^{-}_{y,t,n} \geq 0 \tag{SPORES-4a}
+\bar{x}_k = \frac{1}{j} \sum_{i=0}^{j-1} x^{(i)}_k, \qquad r_k = \frac{\left|\bar{x}_k - x^{(j-1)}_k\right|}{\bar{x}_k}, \qquad w^{(j)}_k = \begin{cases} 1 / \max(r_k,\, 0.001) & \bar{x}_k > 0 \\ 0 & \bar{x}_k = 0 \end{cases} \tag{SPORES-3}
 \]
 
-so the objective becomes \(\max \sum (d^+ + d^-)/\bar{I}\). The Euclidean L2 distance would force the model out of LP into QP and is therefore not used.
+  The score replaces the previous one; it is not added to it. An element whose capacity stays close to its mean gets a large score, which pushes the next alternative to build less of it. When every \(r_k\) is 0, always the case for the first alternative, whose only earlier plan is the cost-optimal one, the scores are Calliope's integer scores instead: \(w^{(j)}_k = w^{(j-1)}_k + 1000\) where \(x^{(j-1)}_k > 0.1 \max_i x^{(j-1)}_i\), and \(w^{(j)}_k = w^{(j-1)}_k\) elsewhere. The relative change \(r_k\) is the quantity printed as Eq. 7 of [**[111]**](../reference/bibliography.md#ref111); ESFEX follows Calliope's code, which weights each element by its reciprocal.
 
-### 15.14 Dispatcher and aux-variable cleanup
+- **`relative_deployment`**. Each alternative adds to an element's score the share of its limit the last plan built, where that share passes 0.1 ([**[7]**](../reference/bibliography.md#ref7), Eq. 2):
 
+\[
+w^{(j)}_k = w^{(j-1)}_k + \begin{cases} x^{(j-1)}_k / \bar{I}_k & x^{(j-1)}_k / \bar{I}_k > 0.1 \\ 0 & \text{otherwise} \end{cases} \tag{SPORES-4}
+\]
 
-**Julia function**: `apply_spores_objective!(model, vars, input, objective::Symbol; frequency_scores = nothing, reference_solution = nothing)`
+  Every element needs a finite limit \(\bar{I}_k\); `spores_scores` raises an error otherwise.
 
-Routes a SPORES objective symbol to the matching `set_*_objective!` function and validates required kwargs:
+**Unsolved alternatives.** The loop stops at the first alternative that does not end optimal, since the next scores need its plan, as in Calliope. The remaining alternatives of the loop are not attempted; each is listed in the failures as `capacity_scores: not attempted after SPORE n` (§ 15.7).
 
-- `:hsj_diversity` requires `frequency_scores` (a `Dict{String, Float64}`).
-- `:evolutionary_dist` requires `reference_solution` (a `MasterProblemResult`).
-- The other three need neither.
-
-Each call begins with `_clear_spores_aux!(model)` which deletes every variable / constraint installed by the previous objective. Aux references live in `model[:_spores_objective_aux]` as a `Vector{Any}`; `JuMP.delete` is wrapped in `try` / `catch` to stay idempotent across repeated cleanups. This is what allows the sweep loop (§ 15.15) to re-use a single model across all objectives without unbounded growth.
-
-### 15.15 SPORES sweep loop
+### 15.12 Equity of the alternatives
 
 
-**Julia function**: `run_spores(input; objectives, slack_fraction, use_representative_days, investment_threshold)`
+**Python function**: `esfex.runner.gini_coefficient(values, weights=None)`
+
+Every alternative group of the results (`/mga/alternative_k`, and `/mga/systems/<name>/alternative_k` of a multi-system run, over that system's nodes and technologies) carries two Gini coefficients of the plan's builds: the MW of the candidate technologies and the power of the battery technologies, summed over the horizon. The equity of near-optimal alternatives is measured after the solve, as in Sasse and Trutnevyte [**[112]**](../reference/bibliography.md#ref112) and Neumann and Brown [**[38]**](../reference/bibliography.md#ref38); it is no objective of the master.
+
+- **`gini_nodes`**: among the nodes, each weighted by its demand over the horizon (base and EV), as Sasse and Trutnevyte weight regions by their demand [**[112]**](../reference/bibliography.md#ref112). Equal weights when the run holds no demand per node.
+- **`gini_technologies`**: among the candidate technologies and battery technologies, with equal weights.
+
+The coefficient is read from the Lorenz curve. The units (nodes or technologies) are sorted by build per unit of weight (for nodes, MW per MWh of demand). With \(X_k\) the cumulative share of the weights and \(Y_k\) the cumulative share of the builds of the first \(k\) units (\(X_0 = Y_0 = 0\)):
+
+\[
+G = 1 - \sum_{k} \left(X_k - X_{k-1}\right)\left(Y_k + Y_{k-1}\right) \tag{SPORES-5}
+\]
+
+\(G = 0\) when every unit builds in proportion to its weight (every node in proportion to its demand); \(G = 1\) when all builds are at one unit without weight (a node without demand). The attribute is NaN when the plan builds nothing.
+
+### 15.13 Objective selection
+
+
+`run_spores` picks each objective itself. Before the cost-optimal solve it refuses any symbol other than `:capacity_scores`, `:min_total_build` and `:hsj_diversity` with an error that lists the three, and any `scoring_algorithm` other than `:evolving_average` and `:relative_deployment`. Then, for each entry of `objectives`:
+
+- `:capacity_scores`: `spores_scores` and `set_capacity_scores_objective!` over the elements of § 15.11, `spores_number` times.
+- `:min_total_build`: `set_min_build_objective!` (SPORES-1).
+- `:hsj_diversity`: `set_capacity_scores_objective!` over the investment variables of § 15.3 (`hsj_elements`), with the weights `hsj_weights` of every plan before it: the cost-optimal plan and every alternative found so far, of any objective.
+
+No objective adds variables or constraints to the master.
+
+### 15.14 SPORES sweep loop
+
+
+**Julia function**: `run_spores(input; objectives = [:capacity_scores], spores_number = 3, scoring_algorithm = :evolving_average, slack_fraction, use_representative_days, investment_threshold, custom_constraints)`
+
+The Python adapter passes `spores_number = num_alternatives`.
 
 ```
-run_spores(input, objectives = [:min_total_build, :max_tech_equity, …])
-  |-- create_master_problem(input)        # Build base model
-  |-- optimize!(model)                    # Step 0: cost-optimal
-  |-- objective_function(model)           # Save cost expression
-  |-- extract_master_solution(...)        # Reference / alt 0
-  |-- @constraint(cost ≤ (1+ε)×C*)       # Near-optimal envelope
-  +-- for k = 1..len(objectives):
-        |-- _clear_spores_aux!(model)     # Drop previous aux
-        |-- apply_spores_objective!(...)  # Install objective k
-        |-- optimize!(model)              # Solve under cost cap
-        |-- value(total_cost_expr)        # MGA-5 (actual cost)
-        +-- extract_master_solution(...)  # Alternative k
+run_spores(input, objectives = [:capacity_scores, :min_total_build])
+  |-- create_master_problem(input)            # Build base model
+  |-- optimize!(model)                        # Step 0: cost-optimal
+  |-- objective_function(model)               # Save cost expression
+  |-- extract_master_solution(...)            # Alt 0
+  |-- spores_elements(vars, input)            # Elements of § 15.11
+  |-- history = [spores_capacities(...)]      # Cost-optimal capacities
+  |-- @constraint(cost ≤ (1+ε)×C*)           # Near-optimal envelope
+  +-- for obj in objectives:
+        |-- if obj == :capacity_scores
+        |     +-- for n = 1..spores_number:
+        |           |-- spores_scores(...)          # SPORES-3 or SPORES-4
+        |           |-- set_capacity_scores_objective!(...)  # SPORES-2
+        |           |-- optimize!(model)            # Stop the loop if not solved
+        |           |-- value(total_cost_expr)      # MGA-5 (actual cost)
+        |           |-- extract_master_solution(...)
+        |           +-- push!(history, spores_capacities(...))
+        +-- else
+              |-- set_min_build_objective!(...)     # or HSJ weights, § 15.13
+              |-- optimize!(model)                  # Solve under cost cap
+              |-- value(total_cost_expr)            # MGA-5 (actual cost)
+              +-- extract_master_solution(...)
 ```
 
-The result is an `MGAResult` whose `alternatives[1]` is the cost-optimal seed, `alternatives[2:end]` are the SPORES solutions, and `objective_labels[k]` carries the symbol that produced `alternatives[k+1]`.
+A `:hsj_diversity` objective takes its weights (§ 15.3) from every plan solved before it, the cost-optimal one and the SPORES ones included. The result is an `MGAResult` whose `alternatives[1]` is the cost-optimal seed, `alternatives[2:end]` are the SPORES solutions, and `objective_labels[k]` carries the symbol that produced `alternatives[k+1]`.
 
-### 15.16 When to use MGA vs SPORES
+### 15.15 When to use MGA vs SPORES
 
 
 | Use case | Use MGA | Use SPORES |
 |----------|---------|------------|
-| "Show me K alternatives, surprise me" | ✅ | — |
+| "Show me K alternatives, surprise me" | ✅ | ✅ (`capacity_scores`) |
 | "Show me the smallest near-optimal plan" | — | ✅ (`min_total_build`) |
-| "How spatially flexible is the optimum?" | — | ✅ (`max_regional_equity`) |
-| "Quantify the technology-substitution envelope" | indirect | ✅ (`max_tech_equity`) |
-| Need *named* alternatives for policy discussion | — | ✅ |
-| Need a large set (K = 20+) for statistical robustness | ✅ | ❌ (limited by objective count) |
+| Move each alternative away from what the plans before it built, by how much they built | indirect (counts the plans that built more than \(\tau\)) | ✅ (`capacity_scores`) |
+| Compare how evenly alternatives spread their builds over nodes and technologies | ✅ (`gini_*` attributes) | ✅ (`gini_*` attributes) |
 | Cost cap is the only constraint | ✅ | ✅ |
 
-In practice, SPORES is preferable when each alternative needs to *answer a specific question*; MGA is preferable when the goal is to *map the breadth* of the near-optimal space with a larger sample.
+Both loops minimise weighted builds; they differ in the weights. HSJ weighs each investment variable of each period by the number of earlier plans that built more than \(\tau\) of it (§ 15.3–§ 15.4). SPORES scores each site or corridor, over the horizon, by the capacity the plans before it built (§ 15.11).
 
 ---
 
 ### Solver Configuration
 
-The Master Problem uses the solver selected in the `solver` section (HiGHS by default), with its thread count, time limit and gap. Since the formulation is a pure LP (all continuous variables, age-based retirement evaluated at construction time), the MIP gap setting has no effect; the solver uses simplex or interior point. With HiGHS and no LP method in the configuration, the monolithic master is solved by interior point on the augmented system, without crossover ([Large LP Master Problems](../user-guide/solver-guide.md#large-lp-master-problems)).
+The Master Problem uses the solver selected in the `solver` section (HiGHS by default), with its thread count, time limit and gap. Since the formulation is a pure LP (all continuous variables, age-based retirement evaluated at construction time), the MIP gap setting has no effect; the solver uses simplex or interior point. With HiGHS and no LP method in the configuration, the monolithic master is solved by interior point on the augmented system, without crossover ([Large LP Master Problems](../user-guide/solver-guide.md#large-lp-master-problems)). MGA and SPORES alternatives are solved by the dual simplex instead (§ 15.6).
 
 ---
 

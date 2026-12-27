@@ -62,7 +62,7 @@ _CHART_CATEGORIES = {
         "BatteryOperationChart",
     ],
     "Economics": [
-        "CFLcoeVallcoeChart",
+        "CFLcoeChart",
         "ElectricityCostChart",
         "RevenueProfitabilityChart",
         "PriceDurationChart",

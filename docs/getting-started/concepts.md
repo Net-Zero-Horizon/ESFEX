@@ -55,7 +55,7 @@ ESFEX solves the planning problem in two stages [**[25]**](../reference/bibliogr
 
                     Results & Metrics
                     =================
-     LCOE, VALLCOE, capacity factors, CO2, load shedding
+     LCOE, operating cost, capacity factors, CO2, load shedding
      HDF5 export with full time series
 ```
 
@@ -65,7 +65,7 @@ ESFEX solves the planning problem in two stages [**[25]**](../reference/bibliogr
 
 The two stages are solved sequentially (not iteratively). The Master Problem's operational cost estimates from representative days may differ from actual Stage 2 costs; for well-configured systems the difference is small.
 
-The master problem itself is solved as one model by default (`master_problem.solver_method: monolithic`). For very large problems, `solver_method: benders` decomposes it into an investment master and one dispatch subproblem per year, holding that year's representative days. See [Master Problem](../user-guide/master-problem.md).
+The master problem itself is solved as one model by default (`master_problem.solver_method: monolithic`). `solver_method: benders` decomposes it into an investment master and one operation subproblem per modelled day of each year, which several processes solve at the same time. See [Master Problem](../user-guide/master-problem.md).
 
 
 ---
@@ -111,7 +111,7 @@ The number of days (`master_problem.representative_days`, default 5) controls th
 
 Retirement is driven by age — no binary retirement decisions are introduced, preserving the LP structure.
 
-- **Existing units**: `age = initial_age + (year - 1)`. The unit runs at full capacity while `age < life_time`.
+- **Existing units**: `age = initial_age + (year - 1)`. The unit runs at full capacity while `age < life_time`. A unit under construction gives the calendar year it enters service in `in_service_year`: it does not exist before, and its age counts from that year.
 - **Life extension**: an existing unit retires when it reaches its `life_time`. With `life_extension: true` on the system or on the unit, the master problem may instead keep any part of its capacity online, as a continuous decision. Each MW kept costs `invest_cost × life_extension_cost_factor` per year (`life_extension_cost_factor` defaults to 0.2). With `invest_cost: 0` the extension is priced at the cost of the unit's candidate technology, and is free only if there is none, so set a realistic `invest_cost` on existing units.
 - **New investments**: `age = year - investment_year`. The capacity is active while `age < lifetime`.
 
@@ -136,6 +136,7 @@ The penalties are set per system under `penalties:` (key names are case-insensit
 | Reserve shortfall | `loss_of_reserve_static`, `loss_of_reserve_dynamic` | 100 $/MW | Cost of not holding the required reserve |
 | Curtailment | `curtailment_cost` | 20 $/MWh | Cost of curtailed renewable energy (the master problem also caps curtailment at `max_curtailment_ratio` of RE output) |
 | CO₂ budget violation | `co2_budget_violation` | 500 $/t | Penalty for exceeding the annual emissions budget (`co2_budget`) |
+| Investment budget overrun | `investment_budget_violation` | 10 $/$ | Penalty for spending over the master's annual budget (`max_annual_investment`) |
 
 All penalty values are user-configurable. Higher penalties push the optimizer harder to satisfy the constraint; lower values allow more violation when it is cost-effective. Setting penalties too high can cause numerical issues. See the [Configuration Reference](../reference/config-reference.md) for all penalty keys.
 
@@ -259,26 +260,25 @@ The classical formulation, due to DeCarolis [**[8]**](../reference/bibliography.
 
 1. Solve the cost-optimal master problem \(\to\) \(C^*\), \(x_0^*\).
 2. Add the slack constraint \(Z \leq (1+\varepsilon) \cdot C^*\).
-3. For \(k = 1, \ldots, K\): maximise a single **Hop-Skip-Jump** diversity objective that penalises investment variables seen in \(\{x_0^*, \ldots, x_{k-1}^*\}\), then solve.
+3. For \(k = 1, \ldots, K\): minimise the **Hop-Skip-Jump** objective \(\sum_i w_i x_i\), where \(w_i\) is the number of plans in \(\{x_0^*, \ldots, x_{k-1}^*\}\) that built more than `investment_threshold` MW of investment variable \(i\), then solve.
 
-Every alternative optimises the same diversity score \(\sigma = 1 - 2 \cdot \mathrm{freq}\); the score history is the only thing that changes between iterations. Configuration: `master_problem.mga.method = "mga"`, `num_alternatives`, `slack_fraction`.
+Every alternative minimises the same kind of objective; only the weights change between iterations, as each new plan is counted. Configuration: `master_problem.mga.method = "mga"`, `num_alternatives`, `slack_fraction`.
 
 ### SPORES — Spatially-explicit Practically Optimal Results
 
-Introduced by Lombardi et al. (2020) [**[7]**](../reference/bibliography.md#ref7) for Calliope. Instead of one diversity objective applied repeatedly, SPORES solves **one alternative per declared objective** under the same cost cap. ESFEX ships four canonical objectives:
+Introduced by Lombardi et al. (2020) [**[7]**](../reference/bibliography.md#ref7) for Calliope and refined by Lombardi, Pickering and Pfenninger (2023) [**[111]**](../reference/bibliography.md#ref111). Each SPORES alternative minimises every build weighted by a score computed from the plans before it, so a site, technology or corridor with a high score is pushed out of the next plan. ESFEX solves the declared objectives in turn under the same cost cap:
 
-| Objective | LP form | Question it answers |
-|-----------|---------|---------------------|
-| `min_total_build` | \(\min \sum I\) | What is the *smallest* near-optimal portfolio? |
-| `max_tech_equity` | min-max over per-tech totals | Can the portfolio be technology-diversified? |
-| `max_regional_equity` | min-max over per-node totals | Can investments be spatially spread? |
-| `evolutionary_dist` | \(\max\) L1 distance from \(x_0^*\) | What is the *maximally different* feasible plan? |
+| Objective | LP form | Alternatives | Question it answers |
+|-----------|---------|--------------|---------------------|
+| `capacity_scores` | \(\min \sum_k w_k\, x_k\), scores \(w_k\) from the plans before | `num_alternatives` | Which different plans reach the same cost, away from what earlier plans built? |
+| `min_total_build` | \(\min \sum I\) | 1 | What is the *smallest* near-optimal portfolio? |
+| `hsj_diversity` | the MGA objective, weighted by every plan before it | 1 | The MGA step inside a SPORES sweep |
 
-Configuration: `master_problem.mga.method = "spores"`, `objectives = [...]`. The alternative count equals `len(objectives)`.
+Configuration: `master_problem.mga.method = "spores"`, `objectives = [...]`, `num_alternatives` (for `capacity_scores`), `scoring_algorithm` (`evolving_average` or `relative_deployment`).
 
 ### Reading the output
 
-Both methods produce a set of alternative investment portfolios, each near-optimal in cost but differing in technology mix and location. Decisions appearing in most alternatives are **robust** (must-build); those varying across alternatives are **swappable** (the cost slack actually moved them). SPORES additionally tags each alternative with the objective that produced it so charts and post-processing can colour by objective rather than by index.
+Both methods produce a set of alternative investment portfolios, each near-optimal in cost but differing in technology mix and location. Decisions appearing in most alternatives are **robust** (must-build); those varying across alternatives are **swappable** (the cost slack actually moved them). SPORES additionally tags each alternative with the objective that produced it so charts and post-processing can colour by objective rather than by index. Every alternative also reports the Gini coefficients of its builds among the nodes (weighted by demand) and among the technologies: 0 means every node builds in proportion to its demand (every technology the same MW), 1 means all builds at a node without demand.
 
 For the LP formulation of each method, see [Capacity Expansion §15](../formulation/capacity-expansion.md#15-mgaspores-near-optimal-alternative-exploration). For the tutorial walkthrough, see [Near-Optimal Alternatives](../tutorials/mga.md).
 
@@ -317,7 +317,7 @@ Operational Dispatch (Stage 2) -- for each year
     v
 Results & Metrics
     |
-    +--> LCOE, VALLCOE, capacity factors
+    +--> LCOE, operating cost, capacity factors
     +--> Annual cost, RE penetration, CO2 emissions
     +--> HDF5 export for analysis and visualization
     |
@@ -326,9 +326,9 @@ Optional: MGA or SPORES
     |
     | MGA   = classical Hop-Skip-Jump loop (one diversity
     |         objective, K iterations under cost slack)
-    | SPORES = one alternative per declared objective
-    |         (min-build / tech-equity / regional-equity /
-    |          evolutionary-dist under the same cost slack)
+    | SPORES = declared objectives in turn under the same
+    |          cost slack (scores loop: K alternatives;
+    |          min-build, HSJ: one each)
     |
     +--> Multiple alternative investment portfolios
 ```

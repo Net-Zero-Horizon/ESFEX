@@ -330,8 +330,11 @@ System-level settings are combined as follows:
 | `max_annual_operating_cost` | Sum over the systems when every system sets it; when only some do, none is applied (with a warning), since the merged dispatch has one operating budget |
 | `budget_scope` | The first system's (a warning when the systems differ) |
 | `co2_budget` and `penalties.co2_budget_violation` | Kept per system: the dispatch adds one CO2 budget constraint per system, over that system's nodes (development-zone nodes included, by the bus they connect to), with its own budget and violation penalty |
-| Other `penalties` | The highest value of each penalty across the systems |
-| `discount_rate`, `stochastic_scenarios`, frequency and reserve settings | Taken from the first (primary) system |
+| Other `penalties` | Kept per system, over its nodes, in the master and in the dispatch: `loss_of_load`, `co2_cost`, `curtailment_cost`, `max_curtailment_ratio`, `fre_penetration_loss`, the reserve, fuel, EV and rooftop penalties. `loss_of_inertia` is one for the run, the highest, and so are `investment_budget_violation` and the price of a line's overload |
+| `fuels` | Kept per system: a fuel with the same name in two systems has in each its own `price_base`, `price_growth_rate`, `energy_content` and `emission_factor`. A `fuel_route` link needs the same `unit` in both systems |
+| `discount_rate`, `stochastic_scenarios`, frequency and reserve settings | Taken from the first (primary) system, with a warning that names the ones another system sets differently |
+
+The Benders master (`solver_method: benders`) prices every system alike and refuses a run whose systems have different penalties or `max_curtailment_ratio`; use the monolithic master.
 
 So in this example the merged network is planned for a 70% RE share with an 8% discount rate. The main island's plants are held to its 900,000 t budget; the small island sets no `co2_budget`, so it gets the default (enabled, 1,000,000 t/year) for its own plants.
 
@@ -353,12 +356,12 @@ They are not separate optimizations: costs are minimized jointly, and the settin
 |-----------|-------|---------|
 | `connections` | `[[2, 0]]` | Node 2 of main_island to node 0 of small_island |
 | `existing_capacity_MW` | 30 MW | Existing submarine cable capacity |
-| `investment_cost_per_MW` | $800,000/MW | Expansion cost; set as the transmission investment cost of both end nodes |
-| `max_investment_MW` | 100 MW | Maximum cable expansion; set as the transmission investment cap of both end nodes |
+| `investment_cost_per_MW` | $800,000/MW | Expansion cost of the cable |
+| `max_investment_MW` | 100 MW | Maximum cable expansion |
 | `distance_km` | 80 km | Line length; the reactance is derived from it when `reactance_pu` is not given |
 | `resistance_pu` | 0.03 | Series resistance, used for the line losses in the DC power flow |
 
-Each link becomes an ordinary transmission line between the two nodes, in the master problem and in the dispatch. An expansion is costed like any corridor: once, at the higher of the two end nodes' `transference_invest_cost`.
+Each link becomes an ordinary transmission line between the two nodes, in the master problem and in the dispatch. Its expansion has the cost and the limit given here, whatever the `transference_invest_cost` and `transference_invest_max` of its two nodes; a `lead_time` gives the years it takes to build. Add `current_type: [DC]` for an HVDC cable: its flow is then controlled, not set by the impedances of the network.
 
 A link can carry fuel instead of power. With `link_type: fuel_route` and a `fuel`, each connection becomes two one-way fuel transport routes between the two nodes (used when primary energy is modelled for that fuel), and no electrical line:
 

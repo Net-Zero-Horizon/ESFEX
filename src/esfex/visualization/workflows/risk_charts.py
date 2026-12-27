@@ -245,7 +245,8 @@ class HazardScreeningChart(_BaseRiskChart):
 
         Parameters
         ----------
-        hazard_levels : {category: [value_per_node]}
+        hazard_levels : {category: [value_per_node]}; NaN where a node has
+            no data, drawn as an empty cell marked with a dash.
         colorbar_label : label for colorbar; auto-detected if empty.
         normalize_columns : if True, each column is scaled to [0, 1]
             independently (useful when columns have different units).
@@ -258,7 +259,8 @@ class HazardScreeningChart(_BaseRiskChart):
 
         ax = self.fig.add_subplot(111)
         categories = list(hazard_levels.keys())
-        raw = np.array([hazard_levels[cat] for cat in categories]).T  # (nodes, cats)
+        raw = np.array([hazard_levels[cat] for cat in categories], dtype=float).T  # (nodes, cats)
+        known = ~np.isnan(raw)
 
         if raw.size == 0:
             self.draw()
@@ -266,21 +268,21 @@ class HazardScreeningChart(_BaseRiskChart):
 
         # Build display matrix (may be normalised)
         if normalize_columns:
-            display = np.zeros_like(raw, dtype=float)
+            display = np.where(known, 0.0, np.nan)
             for j in range(raw.shape[1]):
-                col_max = float(np.nanmax(raw[:, j]))
+                col_max = float(raw[known[:, j], j].max()) if known[:, j].any() else 0.0
                 if col_max > 0:
                     display[:, j] = raw[:, j] / col_max
                 # else stays 0
             vmin, vmax = 0.0, 1.0
             is_screening = False
         else:
-            display = raw.astype(float)
+            display = raw
             vmin = 0.0
-            vmax = float(np.nanmax(display))
+            vmax = float(raw[known].max()) if known.any() else 0.0
             if vmax <= 0:
                 vmax = 1.0
-            is_screening = vmax <= 4.0 and np.allclose(raw, raw.astype(int))
+            is_screening = vmax <= 4.0 and np.allclose(raw[known], raw[known].astype(int))
             if is_screening:
                 vmax = 4.0
 
@@ -317,7 +319,7 @@ class HazardScreeningChart(_BaseRiskChart):
                 disp_val = display[i, j]
                 txt_color = "white" if disp_val > vmax * 0.55 else "black"
                 ax.text(
-                    j, i, fmt.format(raw[i, j]),
+                    j, i, fmt.format(raw[i, j]) if known[i, j] else "–",
                     ha="center", va="center", fontsize=_FONT_TICK, color=txt_color,
                     fontweight="bold",
                 )
@@ -702,104 +704,59 @@ class SensitivityTornadoChart(_BaseRiskChart):
 
 
 # ──────────────────────────────────────────────────────────────
-# 9. Resilience Performance Curve (ISO 22372)
+# 9. Capacity drop and duration per hazard scenario
 # ──────────────────────────────────────────────────────────────
 
 
-class ResiliencePerformanceChart(_BaseRiskChart):
-    """Performance curve showing system degradation and recovery (RISK-24)."""
+class ScenarioDropChart(_BaseRiskChart):
+    """Drop Λ and duration E of each hazard scenario (Panteli et al. 2017).
+
+    One horizontal bar per scenario: Λ, the drop of available capacity as a
+    share of the intact capacity, labelled with E, how long the degraded
+    state lasts. The title gives the system's LOLE and EENS.
+    """
 
     def __init__(self):
         super().__init__()
         self.ax = self.fig.add_subplot(111)
 
-    def update_chart(
-        self,
-        time_steps: np.ndarray,
-        performance_curve: np.ndarray,
-        resilience_index: float,
-    ):
-        """Plot F_actual(t)/F_ideal with shaded area = lost performance."""
+    def update_chart(self, metrics) -> None:
+        """Draw a ``ResilienceMetrics`` (nothing for ``None``)."""
         self.ax.clear()
-        if time_steps is None or len(time_steps) == 0:
+        scenarios = [s for s in getattr(metrics, "scenarios", []) or []
+                     if s.drop_mw > 0]
+        if metrics is None or not scenarios:
             self.draw()
             return
 
-        self.ax.fill_between(
-            time_steps, performance_curve, 1.0,
-            alpha=0.3, color="#e74c3c", label=tr("risk_charts.lost_performance"),
-        )
-        self.ax.fill_between(
-            time_steps, 0, performance_curve,
-            alpha=0.15, color="#27ae60",
-        )
-        self.ax.plot(
-            time_steps, performance_curve, color="#2c3e50",
-            linewidth=2, label=tr("risk_charts.system_performance"),
-        )
-        self.ax.axhline(1.0, color="#7f8c8d", linestyle="--", linewidth=0.8,
-                        label=tr("risk_charts.ideal"))
-        self.ax.set_xlabel(tr("risk_charts.time_hours"))
-        self.ax.set_ylabel("F(t) / F_ideal")
-        self.ax.set_ylim(0, 1.1)
-        self.ax.set_title(tr("risk_charts.resilience_curve_title",
-                             r=f"{resilience_index:.3f}"))
-        self.ax.legend(fontsize=_FONT_LEGEND, loc="lower right")
-        self.ax.grid(True, alpha=0.3)
+        y = np.arange(len(scenarios))
+        shares = [100.0 * s.drop_share for s in scenarios]
+        colors = [_HAZARD_COLORS.get(s.hazard_type, "#7f8c8d") for s in scenarios]
+        self.ax.barh(y, shares, color=colors, height=0.6)
+        for yi, share, s in zip(y, shares, scenarios):
+            self.ax.annotate(
+                tr("risk_charts.drop_duration_label",
+                   mw=f"{s.drop_mw:,.0f}", hours=f"{s.duration_hours:,.0f}"),
+                (share, yi), textcoords="offset points", xytext=(4, -3),
+                fontsize=_FONT_ANNOTATION,
+            )
+        self.ax.set_yticks(y)
+        self.ax.set_yticklabels([s.name for s in scenarios], fontsize=_FONT_TICK)
+        self.ax.invert_yaxis()
+        self.ax.set_xlim(0, max(shares) * 1.6)  # room for the labels
+        self.ax.set_xlabel(tr("risk_charts.drop_axis"), fontsize=_FONT_LABEL)
+        self.ax.set_title(tr(
+            "risk_charts.drop_title",
+            lole=f"{metrics.lole_hours:,.2f}", eens=f"{metrics.eens_mwh:,.0f}"),
+            fontsize=_FONT_TITLE)
+        self.ax.grid(True, axis="x", alpha=0.3)
+        self.ax.spines["top"].set_visible(False)
+        self.ax.spines["right"].set_visible(False)
         self.draw()
 
 
 # ──────────────────────────────────────────────────────────────
-# 10. Resilience Radar Chart (ISO 22372 Four Capacities)
-# ──────────────────────────────────────────────────────────────
-
-
-class ResilienceRadarChart(_BaseRiskChart):
-    """Radar/spider chart for resilience capacities."""
-
-    def __init__(self):
-        super().__init__(figsize=(6, 6), polar=True)
-        self.ax = self.fig.add_subplot(111, polar=True)
-
-    def update_chart(
-        self,
-        capacities: dict[str, float],
-        title: str | None = None,
-    ):
-        """Draw radar chart with capacity dimensions."""
-        self.ax = self._create_axes()
-        if not capacities:
-            self.draw()
-            return
-
-        labels = list(capacities.keys())
-        values = list(capacities.values())
-        n = len(labels)
-
-        angles = np.linspace(0, 2 * np.pi, n, endpoint=False).tolist()
-        values_closed = values + [values[0]]
-        angles_closed = angles + [angles[0]]
-
-        self.ax.plot(
-            angles_closed, values_closed, "o-",
-            linewidth=2, color="#2980b9", markersize=6,
-        )
-        self.ax.fill(angles_closed, values_closed, alpha=0.2, color="#2980b9")
-
-        self.ax.set_xticks(angles)
-        self.ax.set_xticklabels(labels, fontsize=_FONT_LEGEND)
-        self.ax.set_ylim(0, 1.0)
-        self.ax.set_yticks([0.25, 0.5, 0.75, 1.0])
-        self.ax.set_yticklabels(["0.25", "0.50", "0.75", "1.00"], fontsize=_FONT_ANNOTATION)
-        if title is None:
-            title = tr("risk_charts.resilience_capacities")
-        self.ax.set_title(title, fontsize=_FONT_LABEL, pad=20)
-        self.ax.grid(True, alpha=0.3)
-        self.draw()
-
-
-# ──────────────────────────────────────────────────────────────
-# 11. Demand Adjustment Chart
+# 10. Demand Adjustment Chart
 # ──────────────────────────────────────────────────────────────
 
 
@@ -875,7 +832,7 @@ class DemandAdjustmentChart(_BaseRiskChart):
 
 
 # ──────────────────────────────────────────────────────────────
-# 10. Probability Pie Chart
+# 11. Probability Pie Chart
 # ──────────────────────────────────────────────────────────────
 
 
@@ -935,7 +892,7 @@ class ProbabilityPieChart(_BaseRiskChart):
 
 
 # ──────────────────────────────────────────────────────────────
-# 13. Risk Coefficient Bar Chart (per-element)
+# 12. Risk Coefficient Bar Chart (per-element)
 # ──────────────────────────────────────────────────────────────
 
 

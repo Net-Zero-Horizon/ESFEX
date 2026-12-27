@@ -28,7 +28,7 @@ One ESFEX system holds the network. Each electric bus becomes one node.
 | `Link` between two AC buses (HVDC) | A DC bus beside each end, a converter at each end and a DC line, which grows with its corridor |
 | `GlobalConstraint` on CO2 (`primary_energy`, `co2_emissions`, `<=`) | The system's CO2 budget |
 
-Not translated, and named in the report: buses of other carriers (heat, gas, hydrogen) with what is on them, links with more than two buses, other global constraints, `max_growth` of carriers, shunt impedances. Translated with a difference, and named: time-varying marginal costs (their mean), quadratic and shut-down costs (left out), one-way links (ESFEX's converters carry power both ways), the phase shift of transformers, `standing_loss` of storage, and branches that ESFEX may expand although PyPSA may not (both of their nodes allow transmission investment).
+Not translated, and named in the report: buses of other carriers (heat, gas, hydrogen) with what is on them, links with more than two buses, other global constraints, `max_growth` of carriers, shunt impedances. Translated with a difference, and named: time-varying marginal costs (their mean), quadratic and shut-down costs (left out), one-way links (ESFEX's converters carry power both ways), the phase shift of transformers, their tap ratio (taken as 1), `standing_loss` of storage, and branches that ESFEX may expand although PyPSA may not (both of their nodes allow transmission investment).
 
 ### Costs
 
@@ -74,12 +74,12 @@ The starting values follow the network where it gives one (its discount rate, it
 | 16 | `investment_period`, `scenario` | the first | ESFEX imports one of each |
 | 18 | `carriers` | from the carrier's name and CO2 | Type (renewable or not) and fuel of each carrier's units; Sun, Wind and Water follow their availability profile |
 | 19 | `existing_capacity` | `p_nom_min`, `p_nom`, `p_nom_opt` | What of an extendable element is installed; the rest up to `p_nom_max` is a candidate |
-| 20 | `initial_age` | `build_year`, `zero` | Age at the start; a unit past its lifetime retires unless its life is extended |
+| 20 | `initial_age` | `build_year`, `zero` | Age at the start; a unit past its lifetime retires unless its life is extended. A generator or storage unit with a later `build_year` enters service in that year (`in_service_year`) |
 | 21 | `unlimited_factor` | `1.0` | ESFEX needs a finite investment limit where PyPSA sets none: the system's peak demand (for a variable renewable, what covers the year's demand at its mean availability) times this factor |
 | 22 | `unit_commitment` | `auto`, `on`, `off` | ESFEX applies minimum outputs and committable units only with unit commitment in the dispatch; `auto` turns it on when a unit has either |
 | 23 | `pumped_hydro` | `battery`, `reservoir` | A storage unit without inflow |
 | 24 | `max_dod` | `1.0` | PyPSA storage uses its whole range; ESFEX's batteries default to 0.9 |
-| 25 | `losses` | `pwl`, `none` | PyPSA's dispatch is lossless unless asked for losses |
+| 25 | `losses` | `quadratic`, `pwl` (as PyPSA), `none` | PyPSA's dispatch is lossless unless asked for losses |
 | 26 | `line_rating` | `s_max_pu`, `s_nom` | PyPSA-Eur's `s_max_pu` of 0.7 stands in for N-1 security |
 | 27 | `investment_zones` | `0` | The master of a large network is faster with zones |
 

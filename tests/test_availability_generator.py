@@ -397,7 +397,7 @@ class TestGridBuilderHookDedup:
         pytest.importorskip("windrex")
         calls = {"n": 0}
 
-        def fake_fetch(lat, lng, year, limiter, cache_dir, stop):
+        def fake_fetch(lat, lng, year, limiter, cache_dir, stop, source):
             calls["n"] += 1
             return self._weather()
 

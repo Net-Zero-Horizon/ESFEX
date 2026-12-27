@@ -452,6 +452,16 @@ def test_corridor_cost_is_the_cheapest_mean_or_dearest_branch(tmp_path):
             [a * unit, 40 * unit, 80 * unit]), how
 
 
+def test_a_unit_built_later_enters_service_in_its_year(tmp_path):
+    """It was imported as new, in service from the first year."""
+    n = _toy()
+    n.generators.loc["gas a", "build_year"] = 2033
+    rep, _, sys_ = _cfg(tmp_path, n)
+    gas = sys_["generators"]["gas_a"]
+    assert gas["in_service_year"][0] == 2033 and gas["initial_age"][0] == 0
+    assert not {x.code for x in rep.approximated if x.name == "gas a"} & {"future_build"}
+
+
 def test_lifetimes_ages_and_inertia(tmp_path):
     n = _toy()
     n.generators.loc["gas a", "build_year"] = 2010
@@ -463,6 +473,7 @@ def test_lifetimes_ages_and_inertia(tmp_path):
     assert gens["gas_a"]["inertia"][0] == pytest.approx(5.0)   # natural gas
     assert max(gens["wind_b"]["inertia"]) == 0.0
     assert sys_["inertia_limit_threshold"] > 0
+    assert not any(gens["gas_a"].get("in_service_year") or [])
     _, _, sys_ = _cfg(tmp_path / "off", n, initial_age="zero")
     assert max(sys_["generators"]["gas_a"]["initial_age"]) == 0
     assert max(sys_["generators"]["gas_a"]["inertia"]) == 0.0

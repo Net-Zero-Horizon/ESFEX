@@ -27,6 +27,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from solarex.core.panel import panel_orientation
+
 from esfex.visualization.i18n import tr
 
 from esfex.visualization.workflows.solar_pv_steps import (
@@ -205,7 +207,7 @@ class SolarPVWizard(QDialog):
 
             bounds = self._step_domain.get_bounds()
             latitude = (bounds[0] + bounds[2]) / 2.0 if bounds else 0.0
-            tilt = config.tilt if config.orientation == "custom" else abs(latitude)
+            tilt, _ = panel_orientation(latitude, config.panel["tilt"])
             module = self._step_config.get_module_spec()
             is_bifacial = module.bifacial if module else False
             workers = config.effective_workers if config else 0

@@ -29,7 +29,9 @@ def generate(
     ),
     data_source: str = typer.Option(
         "open_meteo", "--source", "-s",
-        help="Data source: open_meteo, nasa_power, era5_atlite.",
+        help="Weather source: open_meteo (best match: ERA5 up to 2016, ECMWF "
+        "IFS from 2017), era5 (ERA5 from Open-Meteo), nasa_power (MERRA-2), "
+        "era5_atlite (ERA5 from Copernicus, needs an account).",
     ),
     years_str: Optional[str] = typer.Option(
         None, "--years", "-y",
@@ -46,14 +48,19 @@ def generate(
     ),
     # Solar parameters
     tilt: Optional[float] = typer.Option(
-        None, "--tilt", help="Panel tilt in degrees (default: latitude-optimal).",
+        None, "--tilt", min=0.0, max=90.0,
+        help="Panel tilt in degrees (default: optimal for the latitude). Used "
+        "with --tracking none and vertical.",
     ),
-    azimuth: float = typer.Option(
-        180.0, "--azimuth", help="Panel azimuth in degrees (180 = south).",
+    azimuth: Optional[float] = typer.Option(
+        None, "--azimuth", min=0.0, max=360.0,
+        help="Panel azimuth in degrees, 180 = south (default: towards the "
+        "equator); with --tracking horizontal, the direction of the axis.",
     ),
     tracking: str = typer.Option(
         "none", "--tracking",
-        help="Tracking mode: none, horizontal, vertical, dual.",
+        help="Tracking mode: none, horizontal (turns about a horizontal axis), "
+        "vertical (turns about a vertical axis), dual.",
     ),
     efficiency: float = typer.Option(
         0.20, "--efficiency", help="Module STC efficiency (0-1).",
@@ -69,12 +76,24 @@ def generate(
         None, "--annual-cf",
         help="Observed annual capacity factor of wind generators, KEY=VALUE "
         "comma-separated (e.g. farm_a=0.30,farm_b=0.28): the hourly wind speed "
-        "is multiplied by the one factor that gives it over the years. Needs "
-        "--source open_meteo or nasa_power.",
+        "is multiplied by the one factor that gives it over the years.",
     ),
 ) -> None:
     """Generate hourly availability CSV profiles for renewable generators."""
+    from solarex.core.panel import TRACKING, uses_azimuth, uses_tilt
+
     from esfex.config.loader import load_config
+
+    from .sources import SOURCES
+
+    if data_source not in SOURCES:
+        raise typer.BadParameter(f"--source is one of: {', '.join(SOURCES)}")
+    if tracking not in TRACKING:
+        raise typer.BadParameter(f"--tracking is one of: {', '.join(TRACKING)}")
+    if tilt is not None and not uses_tilt(tracking):
+        raise typer.BadParameter(f"--tilt has no effect with --tracking {tracking}")
+    if azimuth is not None and not uses_azimuth(tracking):
+        raise typer.BadParameter(f"--azimuth has no effect with --tracking {tracking}")
 
     typer.echo(f"Loading config: {config}")
     cfg = load_config(config)

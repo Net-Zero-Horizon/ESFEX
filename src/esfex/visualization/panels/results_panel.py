@@ -1275,7 +1275,8 @@ class ResultsPanel(QWidget):
             total = None
             for gen_name, ds in datasets.items():
                 data = ds[:]
-                gen_sum = np.atleast_1d(data.sum(axis=-1))
+                # steps of a failed dispatch window are NaN
+                gen_sum = np.atleast_1d(np.nansum(data, axis=-1))
                 if total is None:
                     total = gen_sum.copy()
                 else:
@@ -1292,7 +1293,7 @@ class ResultsPanel(QWidget):
             re_gen = None
             for gen_name, ds in datasets.items():
                 data = ds[:]
-                gen_sum = np.atleast_1d(data.sum(axis=-1))
+                gen_sum = np.atleast_1d(np.nansum(data, axis=-1))
                 total_gen = gen_sum.copy() if total_gen is None else total_gen + gen_sum
                 info = resolve(gen_name)
                 if info is not None:
@@ -1309,12 +1310,13 @@ class ResultsPanel(QWidget):
         elif aggregation == "mean_hours":
             if hdf5_key not in scenario:
                 return None
-            return np.atleast_1d(scenario[hdf5_key][:].mean(axis=-1))
+            # mean over the dispatched steps (a failed window's are NaN)
+            return np.atleast_1d(np.nanmean(scenario[hdf5_key][:], axis=-1))
 
         elif aggregation == "sum_hours":
             if hdf5_key not in scenario:
                 return None
-            return np.atleast_1d(scenario[hdf5_key][:].sum(axis=-1))
+            return np.atleast_1d(np.nansum(scenario[hdf5_key][:], axis=-1))
 
         elif aggregation == "sum_gens":
             # Try reading from dataset first
@@ -1637,7 +1639,8 @@ class ResultsPanel(QWidget):
         tech_totals: dict[str, np.ndarray] = {}
         for gn, ds in gen_datasets.items():
             data = ds[:]
-            gen_total = np.atleast_1d(data.sum(axis=-1))
+            # steps of a failed dispatch window are NaN
+            gen_total = np.atleast_1d(np.nansum(data, axis=-1))
             info = resolve(gn)
             tech_type = info["label"] if info and info.get("label") \
                 else self._extract_fuel_from_name(gn)
@@ -1790,7 +1793,7 @@ class ResultsPanel(QWidget):
 
         for gn, ds in gen_datasets.items():
             data = ds[:]
-            gen_sum = np.atleast_1d(data.sum(axis=-1))
+            gen_sum = np.atleast_1d(np.nansum(data, axis=-1))
             # Renewable flag from the technology table's ``type``
             # (renewable category) rather than a name guess.
             info = resolve(gn)
@@ -1906,7 +1909,8 @@ class ResultsPanel(QWidget):
         if not coords:
             return
 
-        avg_flow = data.mean(axis=2)
+        # mean over the dispatched steps (a failed window's are NaN)
+        avg_flow = np.nanmean(data, axis=2)
         n = min(avg_flow.shape[0], len(coords))
 
         # Real transmission topology — only node pairs joined by an actual
@@ -2010,7 +2014,7 @@ class ResultsPanel(QWidget):
         route_flow = np.zeros(n_routes)
         for fuel_name in tf_grp:
             data = tf_grp[fuel_name][:]
-            per_route = data.sum(axis=-1) if data.ndim > 1 else data
+            per_route = np.nansum(data, axis=-1) if data.ndim > 1 else data
             n = min(n_routes, len(per_route))
             route_flow[:n] += per_route[:n]
 

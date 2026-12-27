@@ -3,7 +3,7 @@ Module: `esfex.models.financial_analysis`
 
 ## Overview
 
-Post-optimization financial assessment of energy system investments. Reads completed simulation results from HDF5 and computes investment metrics used in power project finance [**[68]**](../reference/bibliography.md#ref68): net present value (NPV) decomposition, internal rate of return (IRR), weighted average cost of capital (WACC), debt service coverage ratio (DSCR), levelized cost of energy (LCOE) [**[48]**](../reference/bibliography.md#ref48) [**[64]**](../reference/bibliography.md#ref64), and value-adjusted LCOE (VALCOE).
+Post-optimization financial assessment of energy system investments. Reads completed simulation results from HDF5 and computes investment metrics used in power project finance [**[68]**](../reference/bibliography.md#ref68): net present value (NPV) decomposition, internal rate of return (IRR), weighted average cost of capital (WACC), debt service coverage ratio (DSCR) and levelized cost of energy (LCOE) [**[48]**](../reference/bibliography.md#ref48) [**[64]**](../reference/bibliography.md#ref64).
 
 The module is GUI-independent and can be used from scripts and notebooks. The [Financial Analysis Wizard](../workflows/financial-analysis.md) provides a graphical interface to the same functions.
 
@@ -119,6 +119,7 @@ class FinancialAssumptions:
 def compute_system_financials(
     h5_path: Path | str,
     assumptions: FinancialAssumptions | None = None,
+    lifetimes: dict[str, float] | None = None,
 ) -> SystemFinancials
 ```
 
@@ -130,6 +131,7 @@ Compute system-level financial analysis from simulation results.
 |-----------|------|---------|-------------|
 | `h5_path` | `Path` or `str` | required | Path to the HDF5 results file. |
 | `assumptions` | `FinancialAssumptions` or `None` | `None` | Financial parameters. Uses defaults if `None`. |
+| `lifetimes` | `dict[str, float]` or `None` | `None` | `{technology name: years}` for results files that do not record the technologies' `lifetime` (written before 0.5). Without them the LCOE of what the master built is `NaN`, with a warning. |
 
 **Returns:** `SystemFinancials` containing NPV decomposition, annual cash flow table, return metrics, debt metrics, and system LCOE.
 
@@ -138,7 +140,7 @@ Compute system-level financial analysis from simulation results.
 1. Load system configuration (generators, batteries, technologies) and year list from HDF5.
 2. For each year, load generation output, investment decisions, and electricity prices.
 3. Compute annual costs: if `/cost_breakdown/year_YYYY/` exists, read directly; otherwise recalculate from generation × unit cost parameters. A unit's `fuel_cost` grows with its fuel's `price_growth_rate`, `(1 + rate)^(year − base_year)`, as the dispatch charges it (`system_configuration/fuel_price_growth`; files written without it are valued at the flat `fuel_cost`, with a note in the log).
-4. Capital cost of the units the master built: each year's builds (the `investment_*` attributes of the year's results group) × their technology's `invest_cost` (batteries: `invest_cost_power` and `invest_cost_energy`), so a build that replaces retired or degraded capacity is paid for. Files without build records book it on the growth of the built units' MW in service.
+4. Capital cost of the units the master built: each year's builds (the `investment_*` attributes of the year's results group) × their technology's `invest_cost` (batteries: `invest_cost_power` and `invest_cost_energy`), so a build that replaces retired or degraded capacity is paid for. It is paid in the year it enters service, or, with a construction time (`lead_time`), in equal parts over the years before it (`outlay_years`). Files without build records book it on the growth of the built units' MW in service.
 5. Compute annual revenue from energy sales (PPA or nodal prices), carbon credits, RECs, and capacity payments.
 6. Compute WACC, depreciation schedule, debt service, and tax.
 7. Build the annual cash flow table and discount all flows to NPV.
@@ -232,10 +234,9 @@ NPV_k = \sum_{y=0}^{N-1} \frac{C_{k,y}}{(1 + r)^y}
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `lcoe_system` | `float` | System LCOE (\$/MWh): NPV(costs) / NPV(generation) [**[48]**](../reference/bibliography.md#ref48) [**[64]**](../reference/bibliography.md#ref64). |
+| `lcoe_system` | `float` | System LCOE (\$/MWh): discounted fuel, O&M and investment annuities / discounted generation [**[48]**](../reference/bibliography.md#ref48) [**[64]**](../reference/bibliography.md#ref64). |
 | `lcoe_by_tech` | `dict` | Per-technology LCOE: `{name: float}`. |
 | `lcos_by_battery` | `dict` | Per-battery levelized cost of storage: `{name: float}`. |
-| `valcoe_by_tech` | `dict` | Per-technology VALCOE: `{name: float}`. |
 | `tech_financials` | `dict` | Per-technology detailed financials: `{name: TechnologyFinancials}`. |
 
 ### Investment-Only Metrics
@@ -249,7 +250,7 @@ Metrics for new capacity only (the `Investment …` virtual units): their revenu
 | `investment_equity_irr` | `float` | Equity IRR (after debt service). |
 | `investment_payback` | `float` | Simple payback period (years); `inf` if never reached. |
 | `investment_capex` | `float` | Total undiscounted CAPEX of new capacity (\$). |
-| `investment_lcoe` | `float` | LCOE of new capacity (\$/MWh). |
+| `investment_lcoe` | `float` | LCOE of new capacity (\$/MWh): its annuities, fuel, O&M and the energy its batteries buy, over the energy it delivers, discounted. |
 
 ---
 
@@ -259,6 +260,7 @@ Metrics for new capacity only (the `Investment …` virtual units): their revenu
 def compute_technology_financials(
     h5_path: Path | str,
     assumptions: FinancialAssumptions | None = None,
+    lifetimes: dict[str, float] | None = None,
 ) -> dict[str, TechnologyFinancials]
 ```
 
@@ -270,16 +272,18 @@ Compute per-technology financial breakdown. Returns one `TechnologyFinancials` e
 |-----------|------|---------|-------------|
 | `h5_path` | `Path` or `str` | required | Path to the HDF5 results file. |
 | `assumptions` | `FinancialAssumptions` or `None` | `None` | Financial parameters. |
+| `lifetimes` | `dict[str, float]` or `None` | `None` | `{technology name: years}` for results files that do not record the technologies' `lifetime` (written before 0.5). Without them the LCOE of what the master built is `NaN`, with a warning. |
 
 **Returns:** `dict` mapping technology name to `TechnologyFinancials`.
 
 **Per-technology LCOE computation:**
 
 \[
-LCOE_g = \frac{CRF(r, L_g) \cdot I_g + C_g^{\text{O\&M,annual}} + C_g^{\text{fuel,annual}}}{E_g^{\text{annual}}}
+LCOE_{g,y} = \frac{A_{g,y} \, h_y / 8760 + C_{g,y}^{\text{fuel}} + C_{g,y}^{\text{O\&M}} + C_{g,y}^{\text{start}} + C_{g,y}^{\text{bought}}}{E_{g,y}}, \qquad
+LCOE_g = \frac{\sum_y LCOE_{g,y} \, E_{g,y} / (1+r)^y}{\sum_y E_{g,y} / (1+r)^y}
 \]
 
-where \(I_g\) is total capital cost, \(L_g\) is asset lifetime, \(CRF\) is the capital recovery factor (Eq. FA-6 in [Wizard formulations](../workflows/financial-analysis.md#mathematical-formulations)), and \(E_g^{\text{annual}}\) is average annual generation.
+where \(A_{g,y}\) is the sum of the annuities of what the master built of the technology and is in service in year \(y\): each build's cost × \(CRF(r, L_g)\) (Eq. FA-6 in [Wizard formulations](../workflows/financial-analysis.md#mathematical-formulations)), with the interest of its construction time, as the master charges it. \(h_y\) are the hours simulated, \(E_{g,y}\) the energy delivered and \(C^{\text{bought}}\) what a battery charges, or a reservoir plant pumps, at the node's prices. The units of the configuration carry no investment: what they cost was spent before the run.
 
 **Example:**
 
@@ -291,7 +295,6 @@ for name, tf in techs.items():
     print(f"  Installed:  {tf.installed_mw:.0f} MW")
     print(f"  CF:         {tf.capacity_factor:.1%}")
     print(f"  LCOE:       ${tf.lcoe:.1f}/MWh")
-    print(f"  VALCOE:     ${tf.valcoe:.1f}/MWh")
     print(f"  Revenue:    ${tf.revenue_total:,.0f}")
     print(f"  ROI:        {tf.roi:.1%}")
 ```
@@ -310,7 +313,7 @@ Per-technology financial breakdown.
 | `tech_type` | `str` | `"generator"` or `"battery"`. |
 | `fuel_type` | `str` | Fuel type (e.g., `"Sun"`, `"Diesel"`, `"Li-ion"`). |
 | `capex_total` | `float` | Total capital expenditure (\$). |
-| `installed_mw` | `float` | Installed capacity (MW). |
+| `installed_mw` | `float` | MW in service over all the nodes, in the year with most. |
 
 ### Production
 
@@ -318,7 +321,7 @@ Per-technology financial breakdown.
 |-------|------|-------------|
 | `generation_mwh` | `float` | Total generation over all years (MWh). |
 | `annual_generation` | `np.ndarray` | Annual generation (MWh), one element per year. |
-| `capacity_factor` | `float` | Average capacity factor: \(\overline{CF} = E_{\text{total}} / (P_{\text{rated}} \cdot H \cdot N)\). |
+| `capacity_factor` | `float` | Average capacity factor: energy / Σ over years of (MW in service over all the nodes × simulated hours). |
 
 ### Revenue and Costs
 
@@ -330,22 +333,23 @@ Per-technology financial breakdown.
 | `fuel_cost_total` | `float` | Total fuel cost (\$). |
 | `om_cost_total` | `float` | Total O&M cost (\$). |
 | `startup_cost_total` | `float` | Total startup cost (\$). |
+| `bought_energy_total` | `float` | Energy bought to charge or to pump, at the node's prices (\$). |
 | `co2_cost_total` | `float` | Total CO2 emission cost (\$). |
 
 ### Performance Metrics
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `lcoe` | `float` | Levelized cost of energy (\$/MWh). |
-| `valcoe` | `float` | Value-adjusted LCOE (\$/MWh). Negative = profitable at market prices. |
-| `roi` | `float` | Return on investment: \((R - C) / CAPEX\). |
+| `lcoe` | `float` | Levelized cost of energy over the horizon (\$/MWh). `NaN` when the technology's lifetime is not known, or when it bought energy and the file has no prices. |
+| `annual_lcoe` | `np.ndarray` | The LCOE of each year (\$/MWh), `NaN` in the years without energy. |
+| `roi` | `float` | Return on investment: revenue minus fuel, O&M and start-ups, over CAPEX. |
 | `contribution_to_npv` | `float` | Technology's contribution to system NPV (\$). |
 
 ### Storage-Specific (batteries only; `NaN` for generators)
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `lcos` | `float` | Levelized cost of storage (\$/MWh discharged). |
+| `lcos` | `float` | Levelized cost of storage (\$/MWh discharged); the same figure as `lcoe`. |
 | `arbitrage_revenue` | `float` | Arbitrage revenue from price spreads (\$). |
 | `degradation_cost` | `float` | Battery degradation cost (\$). |
 

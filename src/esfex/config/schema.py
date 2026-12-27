@@ -13,7 +13,15 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Literal, Optional, Union
 
-from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    NonNegativeInt,
+    PrivateAttr,
+    field_validator,
+    model_validator,
+)
 
 from esfex.config.legacy_keys import rename_legacy_system_keys
 from esfex.utils.temporal import HOURS_STD_YEAR
@@ -54,6 +62,14 @@ def fuel_price_factor(fuels: Optional[dict[str, FuelConfig]], fuel: Optional[str
     return (1.0 + rate) ** (year - base_year) if rate else 1.0
 
 
+# Fuel data a system of a merged run keeps for itself, and the penalties it
+# does not: the inertia shortfall is one for the run, the CO2 budget has its own
+# list (``co2_budget_by_system``), and the merged master has one investment
+# budget
+_NODE_FUEL_FIELDS = ("price_base", "price_growth_rate", "emission_factor", "energy_content")
+_SHARED_PENALTIES = ("loss_of_inertia", "co2_budget_violation", "investment_budget_violation")
+
+
 class PenaltiesConfig(BaseModel):
     """Penalty costs for constraint violations."""
 
@@ -66,6 +82,7 @@ class PenaltiesConfig(BaseModel):
     rooftop_curtailment: float = Field(default=5, description="$/MWh rooftop curtailed")
     co2_cost: float = Field(default=10, description="$/tCO2")
     co2_budget_violation: float = Field(default=500, description="$/tCO2 over budget")
+    investment_budget_violation: float = Field(default=10, ge=0, description="$ per $ over max_annual_investment in a year, in the master; with budget_scope 'total' (investment + operation) also per $ the year's dispatch spends above what the plan's investment left of it")
     fre_penetration_loss: float = Field(default=100, description="$/MWh RE shortfall")
     ev_loss: Optional[float] = Field(
         default=None,
@@ -109,6 +126,28 @@ class SystemCO2Budget(BaseModel):
     enabled: bool = True
     annual_budget: float = Field(ge=0, description="tonnes CO2 per year")
     violation_penalty: float = Field(description="$/tCO2 over budget")
+
+
+class MergedSystem(BaseModel):
+    """What one system of a merged multi-system run sets for its own nodes.
+
+    Built by the multi-system merge (not a YAML key): the merged
+    configuration has one ``penalties`` and one ``fuels`` block, and each
+    system keeps its own prices, penalties and fuel data over its nodes
+    (``first_node`` .. ``first_node + num_nodes - 1``, 0-indexed in the
+    merged network, plus ``extra_nodes``, see ``SystemCO2Budget``).
+    """
+
+    system: str
+    first_node: int = Field(ge=0)
+    num_nodes: int = Field(ge=0)
+    extra_nodes: list[int] = Field(default_factory=list)
+    penalties: PenaltiesConfig
+    fuels: dict[str, FuelConfig]
+
+    @property
+    def nodes(self) -> list[int]:
+        return [*range(self.first_node, self.first_node + self.num_nodes), *self.extra_nodes]
 
 
 class CriticalityPenalties(BaseModel):
@@ -244,6 +283,31 @@ class TransformerConfig(BaseModel):
     resistance_pu: Optional[float] = Field(default=None, description="Series resistance (p.u.), derived from losses if None")
     losses_fraction: float = Field(default=0.005, ge=0, le=1)
 
+
+class TransmissionInterfaceConfig(BaseModel):
+    """A group of lines and transformers whose flows together stay within a
+    limit in each direction, as an operator limits the exchange between two
+    areas. With one member it limits a line by direction.
+
+    Each member goes with its direction: 1 counts its flow from ``from_bus``
+    to ``to_bus`` towards the group's, -1 the opposite one. What the master
+    builds on a member raises both limits by as much.
+    """
+
+    name: str
+    lines: dict[str, Literal[1, -1]] = Field(
+        default_factory=dict, description="line_id -> direction")
+    transformers: dict[str, Literal[1, -1]] = Field(
+        default_factory=dict, description="Transformer name -> direction")
+    limit_mw: float = Field(ge=0, description="Limit in the group's direction (MW)")
+    reverse_limit_mw: Optional[float] = Field(
+        default=None, ge=0, description="Limit against it (MW); None = limit_mw")
+
+    @property
+    def reverse_mw(self) -> float:
+        return self.limit_mw if self.reverse_limit_mw is None else self.reverse_limit_mw
+
+
 class ACDCConverterConfig(BaseModel):
     """AC/DC converter (rectifier/inverter) connecting AC and DC buses."""
 
@@ -269,6 +333,10 @@ class ACDCConverterConfig(BaseModel):
     fixed_cost: float = Field(default=0.0, ge=0, description="$/MW/year")
     variable_cost: float = Field(default=0.0, ge=0, description="$/MWh")
     invest_max_power: float = Field(default=0.0, ge=0, description="Max investment over the horizon (MW)")
+    lead_time: int = Field(
+        default=0, ge=0,
+        description="Years of construction before what the master builds enters service, "
+        "as lead_time of technologies")
     life_time: int = Field(default=30, ge=1)
     initial_age: int = Field(default=0, ge=0)
     degradation_rate: float = Field(default=0.005, ge=0)
@@ -297,6 +365,10 @@ class FrequencyConverterConfig(BaseModel):
     fixed_cost: float = Field(default=0.0, ge=0, description="$/MW/year")
     variable_cost: float = Field(default=0.0, ge=0, description="$/MWh")
     invest_max_power: float = Field(default=0.0, ge=0, description="Max investment over the horizon (MW)")
+    lead_time: int = Field(
+        default=0, ge=0,
+        description="Years of construction before what the master builds enters service, "
+        "as lead_time of technologies")
     life_time: int = Field(default=30, ge=1)
     initial_age: int = Field(default=0, ge=0)
     degradation_rate: float = Field(default=0.005, ge=0)
@@ -387,6 +459,15 @@ class NodeConfig(BaseModel):
     losses: list[float] = Field(default_factory=list, description="Transmission losses per node (fraction)")
     transference_invest_cost: list[float] = Field(default_factory=list, description="Transmission investment cost per node ($/MW); a corridor costs the higher of its two ends")
     transference_invest_max: list[float] = Field(default_factory=list, description="Max transmission investment over the horizon (MW)")
+    transference_lead_time: list[NonNegativeInt] = Field(
+        default_factory=list,
+        description="Years of construction per node before the transmission investment enters "
+        "service, as lead_time of technologies; a corridor takes the longer of its two ends")
+    # Investment cost ($/MW), limit (MW) and construction time (years) of the
+    # node pairs (i < j) that inter-system links join: theirs, not those of
+    # the two nodes. Written by the merge of the systems, never read from a
+    # file.
+    _corridor_invest: dict[tuple[int, int], tuple[float, float, int]] = PrivateAttr(default_factory=dict)
 
     # GIS metadata (optional, backward-compatible)
     node_coordinates: Optional[list[GeoCoordinate]] = Field(
@@ -414,6 +495,8 @@ class NodeConfig(BaseModel):
             self.transference_invest_cost = [0.0] * n
         if not self.transference_invest_max:
             self.transference_invest_max = [0.0] * n
+        if not self.transference_lead_time:
+            self.transference_lead_time = [0] * n
 
         if self.num_nodes is None:
             self.num_nodes = n
@@ -438,15 +521,20 @@ class DCPowerFlowConfig(BaseModel):
     slack_bus: int = Field(default=0, ge=0, description="Slack bus index (0-indexed)")
 
     # Transmission loss model
-    loss_model: Literal["none", "linear", "pwl"] = Field(
-        default="pwl",
-        description="Loss model: none=lossless, linear=constant factor, pwl=piecewise linear quadratic",
+    loss_model: Literal["none", "linear", "pwl", "quadratic"] = Field(
+        default="quadratic",
+        description=(
+            "Line losses: quadratic = r·F², linearised around the flows and solved "
+            "again until it holds; pwl = r·F² by segments in one solve, as PyPSA "
+            "(lines may lose more than that where it saves cost); linear = a "
+            "constant fraction of the flow; none = lossless"
+        ),
     )
     pwl_loss_tolerance_mw: float = Field(
         default=0.01, gt=0,
         description=(
-            "Error tolerance (MW) of the PWL loss segments in the dispatch, the "
-            "master problem and Benders: each line's segments are placed so that "
+            "Error tolerance (MW) of the segments of loss_model pwl, in the dispatch, "
+            "the master problem and Benders: each line's segments are placed so that "
             "its losses stay within this many MW of r·F² (or within 10 % once "
             "that is wider), as PyPSA places them; a smaller value adds segments"
         ),
@@ -690,6 +778,31 @@ def is_committed_unit(unit_type, fuel, reservoir_capacity=None) -> bool:
     return any(not is_variable_renewable(unit_type, fuel, r) for r in res)
 
 
+def unit_ages(unit, start_year: int) -> list[int]:
+    """Age (years) of an existing generator or battery at each node in
+    *start_year*, the first year of a run: ``start_year - in_service_year``
+    where the unit gives the year, negative before it enters service; its
+    ``initial_age`` elsewhere."""
+    ages = [int(a) for a in unit.initial_age]
+    years = list(unit.in_service_year or [])
+    if not any(years):
+        return ages
+    n = max(len(ages), len(years), len(unit.rated_power))
+    ages += ages[-1:] * (n - len(ages))
+    years += years[-1:] * (n - len(years))
+    return [int(start_year) - int(y) if y else a for a, y in zip(ages, years)]
+
+
+def _check_in_service_year(unit):
+    """Validator shared by generators and batteries."""
+    if any(y < 0 for y in unit.in_service_year):
+        raise ValueError("in_service_year must be a calendar year, or 0 where it is not given")
+    if any(a < 0 for a in unit.initial_age) and not any(unit.in_service_year):
+        raise ValueError("initial_age cannot be negative; for a unit that enters service "
+                         "after the start, give its year in in_service_year")
+    return unit
+
+
 class GeneratorConfig(BaseModel):
     """Generator unit configuration."""
 
@@ -723,9 +836,16 @@ class GeneratorConfig(BaseModel):
             raise ValueError("num_units must be at least 1 at every node")
         return v
 
+    _in_service = model_validator(mode="after")(_check_in_service_year)
+
     # Per-node arrays (length = num_nodes)
     life_time: list[int] = Field(description="Lifetime per node (years)")
-    initial_age: list[int] = Field(description="Initial age per node (years)")
+    initial_age: list[int] = Field(description="Age in the first year per node (years)")
+    in_service_year: list[int] = Field(
+        default_factory=list,
+        description="Calendar year the unit enters (or entered) service per node, on 1 January; "
+        "0 or not given = initial_age holds. Before that year the unit does not exist; from it, "
+        "its age counts from the year and initial_age is not read. Its investment is not charged")
     degradation_rate: list[float] = Field(description="Degradation rate per node (fraction per year, 0.005 = 0.5 %/yr)")
     decommissioning_cost: list[float] = Field(description="Decommissioning cost per node ($/MW)")
     rated_power: list[float] = Field(description="Installed capacity per node (MW)")
@@ -781,7 +901,9 @@ class GeneratorConfig(BaseModel):
 
     # Reservoir hydroelectric (optional — empty lists = no reservoir)
     reservoir_capacity: list[float] = Field(default_factory=list, description="Reservoir capacity per node (MWh)")
-    reservoir_initial_level: list[float] = Field(default_factory=list, description="Initial level fraction (0-1)")
+    reservoir_initial_level: list[float] = Field(
+        default_factory=list,
+        description="Level fraction (0-1) at the start of each dispatched year")
     reservoir_min_level: list[float] = Field(default_factory=list, description="Min level fraction (0-1)")
     reservoir_max_level: list[float] = Field(default_factory=list, description="Max level fraction (0-1)")
     reservoir_inflow_file: Optional[str] = Field(None, description="Inflow time series file (MW-eq)")
@@ -792,6 +914,10 @@ class GeneratorConfig(BaseModel):
     reservoir_spillage_allowed: bool = Field(True, description="Allow reservoir spillage")
     reservoir_invest_cost: list[float] = Field(default_factory=list, description="Reservoir invest cost ($/MWh)")
     reservoir_invest_max: list[float] = Field(default_factory=list, description="Max reservoir expansion (MWh)")
+    reservoir_lead_time: int = Field(
+        default=0, ge=0,
+        description="Years of construction before a reservoir expansion enters service, "
+        "as lead_time of technologies")
     reservoir_min_release: list[float] = Field(
         default_factory=list,
         description="Mandatory minimum reservoir release per node (MW-eq) — "
@@ -834,6 +960,11 @@ class BatteryConfig(BaseModel):
         description="Battery technology (key or name) whose invest_cost_power prices life "
         "extension where invest_cost is 0 (no match: the system's first battery technology)")
     reservable: bool = Field(default=True, description="Headroom counts towards reserves")
+    inter_period_linking: bool = Field(
+        default=True,
+        description="With master_problem.use_tsam and tsam_inter_period_linking: carry the "
+        "battery's level through every day of the year (true), or close each "
+        "TSAM period on itself (false), which makes a smaller, faster master")
     life_extension: Optional[bool] = Field(
         default=None,
         description="Whether the master may keep the battery in service past its life_time, "
@@ -843,9 +974,17 @@ class BatteryConfig(BaseModel):
     min_duration_hours: Optional[int] = None
     max_duration_hours: Optional[int] = None
 
+    _in_service = model_validator(mode="after")(_check_in_service_year)
+
     # Per-node arrays
     life_time: list[int]
-    initial_age: list[int]
+    initial_age: list[int] = Field(description="Age in the first year per node (years)")
+    in_service_year: list[int] = Field(
+        default_factory=list,
+        description="Calendar year the battery enters (or entered) service per node, on 1 "
+        "January; 0 or not given = initial_age holds. Before that year the battery does not "
+        "exist; from it, its age counts from the year and initial_age is not read. Its "
+        "investment is not charged")
     degradation_rate: list[float]
     decommissioning_cost: list[float]
     rated_power: list[float] = Field(description="Power rating per node (MW)")
@@ -866,10 +1005,7 @@ class BatteryConfig(BaseModel):
     maintenance_cost: list[float]
     throughput_degradation_cost: Optional[list[float]] = Field(
         default=None,
-        description="Degradation cost per MWh discharged ($/MWh). Represents battery wear from cycling. "
-        "Note: a strictly positive value (e.g. 1.0) is required to prevent the LP from choosing "
-        "degenerate dispatch where charge=discharge simultaneously every timestep (which produces "
-        "a flat SOC and meaningless cycling activity)."
+        description="Cycling wear cost per MWh discharged, per node ($/MWh). None = 0"
     )
     discharge_cost_curve: Optional[list[CostCurveConfig]] = Field(
         default=None,
@@ -881,7 +1017,7 @@ class BatteryConfig(BaseModel):
     # Storage-specific parameters
     efficiency_charge: list[float]
     efficiency_discharge: list[float]
-    soc_initial: list[float] = Field(description="Initial SOC fraction per node")
+    soc_initial: list[float] = Field(description="SOC fraction per node at the start of each dispatched year")
     max_DoD: list[float] = Field(description="Max depth of discharge per node")
     capacity: list[float] = Field(description="Energy capacity per node (MWh)")
     MaxChargePower: list[float] = Field(description="Max charge power per node (MW)")
@@ -950,6 +1086,12 @@ class TechnologyConfig(BaseModel):
     eff_at_rated: list[float] = Field(description="Efficiency at rated power per node")
     degradation_rate: list[float] = Field(description="Degradation rate per node (fraction per year, 0.005 = 0.5 %/yr)")
     lifetime: int = Field(description="Economic lifetime (years)")
+    lead_time: int = Field(
+        default=0, ge=0,
+        description="Years of construction before what the master builds enters service: "
+        "it cannot enter before the run's first year + lead_time, its cost is spent in "
+        "equal parts over the years before (max_annual_investment) and pays interest at "
+        "the discount rate until it enters. 0 = in service in the year it is decided")
     min_output: list[float] = Field(default_factory=lambda: [0.0], description="Min output fraction per node")
     ramp_up: list[float] = Field(default_factory=lambda: [1.0], description="Ramp up limit per node (fraction of capacity per hour, scaled to the time step; 0 = no limit)")
     ramp_down: list[float] = Field(default_factory=lambda: [1.0], description="Ramp down limit per node (fraction of capacity per hour, scaled to the time step; 0 = no limit)")
@@ -1009,15 +1151,19 @@ class BatteryTechnologyConfig(BaseModel):
     efficiency_discharge: list[float] = Field(description="Discharge efficiency per node (0-1)")
     degradation_rate: list[float] = Field(description="Degradation rate per node (fraction per year, 0.005 = 0.5 %/yr)")
     lifetime: int = Field(description="Economic lifetime (years)")
-    soc_initial: list[float] = Field(default_factory=lambda: [0.5], description="Initial SOC fraction per node")
+    lead_time: int = Field(
+        default=0, ge=0,
+        description="Years of construction before what the master builds enters service: "
+        "it cannot enter before the run's first year + lead_time, its cost is spent in "
+        "equal parts over the years before (max_annual_investment) and pays interest at "
+        "the discount rate until it enters. 0 = in service in the year it is decided")
+    soc_initial: list[float] = Field(default_factory=lambda: [0.5], description="SOC fraction per node at the start of each dispatched year")
     max_DoD: list[float] = Field(default_factory=lambda: [0.9], description="Max depth of discharge per node")
     maintenance_cost: list[float] = Field(default_factory=lambda: [0.0], description="Maintenance cost per node ($/MWh)")
     inertia: list[float] = Field(default_factory=lambda: [0.0], description="Inertia constant per node (s)")
     throughput_degradation_cost: list[float] = Field(
         default_factory=lambda: [1.0],
-        description="Cycling wear cost ($/MWh discharged). A strictly positive value is required: "
-        "with 0, the LP is free to dispatch charge=discharge simultaneously every hour with no "
-        "energy net change, producing a degenerate flat-SOC solution. $1/MWh is typical for Li-ion."
+        description="Cycling wear cost ($/MWh discharged)"
     )
     spillage: bool = True
     current_type: Literal["AC", "DC"] = Field(default="DC", description="Current type")
@@ -1040,6 +1186,11 @@ class BatteryTechnologyConfig(BaseModel):
         default_factory=lambda: [0.0],
         description="Fixed O&M per node ($/MW of power built per year)")
     reservable: bool = Field(default=True, description="Headroom counts towards reserves")
+    inter_period_linking: bool = Field(
+        default=True,
+        description="With master_problem.use_tsam and tsam_inter_period_linking: carry the "
+        "level of what it builds through every day of the year (true), or close each "
+        "TSAM period on itself (false), which makes a smaller, faster master")
     availability_file: Optional[str] = Field(
         None, alias="Availability",
         description="Availability profile: hourly factor (0-1) on the charge and discharge power")
@@ -1068,6 +1219,10 @@ class ElectrolyzerConfig(BaseModel):
     water_cost: float = Field(default=0.001, description="$/kg H2")
     invest_cost: list[float]
     invest_max_power: list[float]
+    lead_time: int = Field(
+        default=0, ge=0,
+        description="Years of construction before what the master builds enters service, "
+        "as lead_time of technologies")
 
 
 # =============================================================================
@@ -1083,7 +1238,7 @@ class PrimaryEnergySourceConfig(BaseModel):
     max_availability: list[float] = Field(description="Max availability per node (unit/year)")
     import_cost: list[float] = Field(description="Import cost per node ($/unit)")
     storage_capacity: list[float] = Field(description="Storage capacity per node (units)")
-    initial_storage_level: list[float] = Field(description="Initial storage fraction per node")
+    initial_storage_level: list[float] = Field(description="Storage fraction per node at the start of the run, and the level each dispatch window brings the tank back to")
     min_storage_level: float = Field(default=0.1, ge=0, le=1)
     transport_transit_days_per_100km: float = Field(
         default=0.0, ge=0,
@@ -1113,10 +1268,28 @@ class ConversionTechnologyConfig(BaseModel):
 
 
 class FuelInfrastructureConfig(BaseModel):
-    """Fuel infrastructure investment parameters."""
+    """Fuel infrastructure investment parameters.
+
+    Each facility or route gives, for itself or per fuel in ``fuel_params``,
+    ``investment_cost``, the most the master may add (``invest_max_capacity``,
+    or ``expansion_limit`` times its capacity), ``lifetime`` and ``lead_time``
+    (years of construction before an expansion enters service, 0 by default).
+    With neither a cost nor a limit it is not expanded.
+    """
 
     transport_pipelines: dict[str, dict[str, Any]] = {}
     storage_facilities: dict[str, dict[str, Any]] = {}
+
+    @field_validator("transport_pipelines", "storage_facilities")
+    @classmethod
+    def _lead_time_in_whole_years(cls, v):
+        for key, item in v.items():
+            for params in (item, *(item.get("fuel_params") or {}).values()):
+                lead = params.get("lead_time", 0) if isinstance(params, dict) else 0
+                if type(lead) not in (int, float) or lead < 0 or lead != int(lead):
+                    raise ValueError(f"{key}: lead_time must be a whole number of years >= 0, "
+                                     f"got {lead!r}")
+        return v
 
 
 # =============================================================================
@@ -1377,6 +1550,26 @@ def ineffective_scenario_multipliers(config: "ESFEXConfig") -> list[tuple[str, s
     return out
 
 
+def unused_fuel_data(config: "ESFEXConfig") -> list[tuple[str, int, int]]:
+    """Fuel data that ``enable_primary_energy: false`` leaves out of the run.
+
+    The fuel model of the dispatch and the fuel block of the master need the
+    switch and a system with ``primary_energy_sources`` or
+    ``fuel_entry_points``. With the switch off, a system that declares them
+    runs without fuel availability, import, storage, transport or
+    non-electric demand, and its generators pay their own ``fuel_cost``.
+    Returns ``(system, fuel sources, entry points)`` for each such system.
+    """
+    if config.enable_primary_energy:
+        return []
+    return [(name, len(config.systems[name].primary_energy_sources),
+             len(config.systems[name].fuel_entry_points))
+            for name in config.meta_network.systems
+            if name in config.systems and (
+                config.systems[name].primary_energy_sources
+                or config.systems[name].fuel_entry_points)]
+
+
 class StochasticScenarioConfig(BaseModel):
     """Stochastic programming scenario definition."""
 
@@ -1427,28 +1620,29 @@ class ClimateScenarioConfig(BaseModel):
 
 
 class HazardScenarioConfig(BaseModel):
-    """Discrete disaster scenario for stochastic optimisation.
+    """Discrete disaster scenario of the Risk & Resilience Workbench.
 
     Each scenario describes a single event (e.g. a 500-year tsunami at
     a specific location) together with the damage it inflicts on system
-    components and the time required to restore service.
+    components and the time required to restore service. ``probability``
+    is the event's annual probability; events of different hazards are
+    independent, so the probabilities of a list need not add up to 1.
     """
 
     name: str
     probability: float = Field(ge=0, le=1, description="Annual occurrence probability")
     hazard_type: str = Field(default="", description="earthquake, cyclone, flood, …")
-    year_of_occurrence: int = Field(
-        default=0,
-        description="Planning year when event strikes (0 = any year / steady-state)",
-    )
     affected_nodes: list[int] = Field(default_factory=list)
     damage_fraction: dict[str, float] = Field(
         default_factory=dict,
         description="gen_key or bat_key → fraction of capacity lost (0-1)",
     )
-    recovery_hours: int = Field(
-        default=8760, ge=0,
-        description="Hours to fully restore damaged capacity",
+    recovery_hours: float = Field(
+        default=1560.0, ge=0,
+        description="Hours the damaged capacity stays out of service: the "
+        "damaged elements' expected downtime (RISK-17c). Default 1560 h = "
+        "65 days, the restoration of a generation facility after complete "
+        "damage (Hazus 6.1 Table 8-27)",
     )
     intensity_measure: float = Field(
         default=0.0,
@@ -1457,13 +1651,38 @@ class HazardScenarioConfig(BaseModel):
     description: str = ""
 
 
-class VOLLConfig(BaseModel):
-    """Value of Lost Load by demand sector (USD/MWh)."""
+DAMAGE_STATES: tuple[str, ...] = ("slight", "moderate", "extensive", "complete")
 
-    residential: float = Field(default=5_000.0, ge=0, description="$/MWh")
-    commercial: float = Field(default=25_000.0, ge=0, description="$/MWh")
-    industrial: float = Field(default=15_000.0, ge=0, description="$/MWh")
-    critical: float = Field(default=100_000.0, ge=0, description="$/MWh")
+# Mean days to bring an element back into service after each damage state
+# (RISK-17b). Hazus 6.1 Earthquake Model Technical Manual (FEMA 2024),
+# Table 8-27: the means of "Electric Substations" for substations and
+# transformers, and of "Generation Facilities" for every generating, storage
+# or conversion component, the default of a type the table does not list.
+SUBSTATION_RESTORATION_DAYS: dict[str, float] = {
+    "slight": 1.0, "moderate": 3.0, "extensive": 7.0, "complete": 30.0,
+}
+GENERATION_RESTORATION_DAYS: dict[str, float] = {
+    "slight": 0.5, "moderate": 3.6, "extensive": 22.0, "complete": 65.0,
+}
+# A transmission line takes the repair of a failed transmission support
+# structure, N(72 h, 36 h) in Ouyang & Dueñas-Osorio (2014), Struct. Saf.
+# 48:15-24. The tower is either failed or not, so every damage state of a
+# line takes it.
+TRANSMISSION_LINE_RESTORATION_DAYS: dict[str, float] = {
+    state: 3.0 for state in DAMAGE_STATES
+}
+DEFAULT_RESTORATION_DAYS: dict[str, dict[str, float]] = {
+    "substation": SUBSTATION_RESTORATION_DAYS,
+    "transformer": SUBSTATION_RESTORATION_DAYS,
+    "transmission_line": TRANSMISSION_LINE_RESTORATION_DAYS,
+    **{
+        component: GENERATION_RESTORATION_DAYS
+        for component in (
+            "solar_pv", "wind_turbine", "battery", "diesel_gen",
+            "gas_turbine", "hydroelectric", "biomass", "otec", "electrolyzer",
+        )
+    },
+}
 
 
 class RiskConfig(BaseModel):
@@ -1504,8 +1723,36 @@ class RiskConfig(BaseModel):
         description="Method for combining multi-hazard failure probabilities",
     )
 
-    # ── Value of Lost Load ─────────────────────────────────────────────
-    voll: VOLLConfig = Field(default_factory=VOLLConfig)
+    # ── Restoration after damage ───────────────────────────────────────
+    restoration_days: dict[str, dict[str, float]] = Field(
+        default_factory=lambda: {
+            component: dict(days)
+            for component, days in DEFAULT_RESTORATION_DAYS.items()
+        },
+        description="Component type → damage state → mean days out of "
+        "service (RISK-17b). Entries replace the built-in values of that "
+        "component and state; a type not listed takes the row of "
+        "generation facilities (Hazus 6.1 Table 8-27).",
+    )
+
+    @field_validator("restoration_days")
+    @classmethod
+    def _check_restoration_days(
+        cls, value: dict[str, dict[str, float]],
+    ) -> dict[str, dict[str, float]]:
+        for component, days in value.items():
+            for state, d in days.items():
+                if state not in DAMAGE_STATES:
+                    raise ValueError(
+                        f"restoration_days[{component!r}]: unknown damage "
+                        f"state {state!r}, expected one of {DAMAGE_STATES}"
+                    )
+                if d < 0:
+                    raise ValueError(
+                        f"restoration_days[{component!r}][{state!r}] must "
+                        f"be >= 0, got {d}"
+                    )
+        return value
 
     # ── Temperature-dependent demand ───────────────────────────────────
     demand_base_temperature: float = Field(
@@ -1523,16 +1770,6 @@ class RiskConfig(BaseModel):
         description="Cooling demand sensitivity (%/°C above base temperature). "
         "Refs: Lam et al. (2018), IRENA (2019). Typical 2-4 for Caribbean.",
     )
-
-    # ── Insurance ──────────────────────────────────────────────────────
-    insurance_premium_rate: float = Field(
-        default=0.0, ge=0,
-        description="Annual insurance premium as fraction of asset replacement value",
-    )
-
-    # ── Post-optimisation Monte Carlo ──────────────────────────────────
-    monte_carlo_samples: int = Field(default=1000, ge=100, le=100_000)
-    monte_carlo_seed: int = Field(default=42, ge=0)
 
     @model_validator(mode="after")
     def _validate_climate_probabilities(self) -> "RiskConfig":
@@ -1589,7 +1826,10 @@ class TemporalConfig(BaseModel):
     mid_term_resolution_hours: int = Field(
         default=24, ge=1,
         description="Time step (hours) of the year's mid-term run, which sets the "
-                    "reservoir levels the rolling windows follow. 24 = daily means; "
+                    "reservoir levels the rolling windows follow, the renewable "
+                    "energy each may use of a growth cap of the renewable share "
+                    "and the money each may spend of an operating budget. "
+                    "24 = daily means; "
                     "1 = hourly, so the run sees the peaks within a day, at a longer "
                     "solve. Taken in whole steps of resolution_hours, never below it.",
     )
@@ -1672,13 +1912,15 @@ class N1SecurityConfig(BaseModel):
     generation_reserve_type: Literal["largest_unit", "percentage"] = "largest_unit"
     generation_reserve_percentage: float = Field(default=0.15, ge=0, le=1)
 
-    # SCOPF (Security-Constrained OPF), built in a single pass
+    # SCOPF (Security-Constrained OPF)
     scopf_enabled: bool = Field(
         default=False,
         description=(
             "Use SCOPF instead of preventive N-1 reserves: post-contingency "
-            "flow limits (LODF factors) for every single-line outage, built "
-            "in one pass (soft, priced at loss_of_reserve_static)."
+            "flow limits (LODF factors) for every outage of a line or a "
+            "transformer, added "
+            "where the solution passes them (soft, priced at "
+            "loss_of_reserve_static)."
         ),
     )
 
@@ -1741,36 +1983,20 @@ class N1SecurityConfig(BaseModel):
 
 
 class SporesObjective(str, Enum):
-    """SPORES objective functions for near-optimal alternative generation.
+    """Objectives of the alternatives of ``method="spores"``.
 
-    Each value labels a distinct objective that can be applied (one per
-    alternative) under the same cost-slack envelope. The semantics:
-
-    - ``hsj_diversity``: classical MGA Hop-Skip-Jump — maximise distance
-      from previous alternatives by penalising techs/nodes already used.
-      This is what the runner does today and what the ``mga`` method
-      uses internally.
-    - ``min_total_build``: minimise the sum of all new investments
-      (MW + MWh) → "smallest near-optimal portfolio".
-    - ``max_tech_equity``: equalise investment magnitudes across
-      technologies (Gini-min over per-tech totals).
-    - ``max_regional_equity``: equalise investment magnitudes across
-      nodes (Gini-min over per-node totals) — the *spatially explicit*
-      objective at the heart of SPORES.
-    - ``evolutionary_dist``: maximise Euclidean distance in the
-      (tech × node) decision vector from the cost-optimal solution.
-
-    These are the canonical objectives from Lombardi et al. 2020
-    (Calliope SPORES) plus the HSJ baseline kept for back-compat. They
-    are added to the schema in Phase 1 of the SPORES roadmap; the Julia
-    objective functions themselves arrive in Phase 2.
+    - ``capacity_scores``: SPORES (Lombardi et al. 2020; 2023, as Calliope
+      0.7 runs it): ``num_alternatives`` alternatives, each minimising every
+      build weighted by a score computed from the plans before it
+      (``scoring_algorithm``).
+    - ``min_total_build``: one alternative with the fewest MW built.
+    - ``hsj_diversity``: one Hop-Skip-Jump alternative, the objective the
+      ``mga`` method repeats.
     """
 
-    HSJ_DIVERSITY       = "hsj_diversity"
+    CAPACITY_SCORES     = "capacity_scores"
     MIN_TOTAL_BUILD     = "min_total_build"
-    MAX_TECH_EQUITY     = "max_tech_equity"
-    MAX_REGIONAL_EQUITY = "max_regional_equity"
-    EVOLUTIONARY_DIST   = "evolutionary_dist"
+    HSJ_DIVERSITY       = "hsj_diversity"
 
 
 class MGAConfig(BaseModel):
@@ -1782,15 +2008,9 @@ class MGAConfig(BaseModel):
     - ``method="mga"`` (default, what the runner does today): one
       objective family — the classical MGA Hop-Skip-Jump diversity
       penalty — applied ``num_alternatives`` times sequentially.
-    - ``method="spores"`` (Lombardi 2020 style): a *menu* of distinct
-      objectives — see :class:`SporesObjective`. The runner solves
-      one alternative per objective listed in ``objectives``.
-      ``num_alternatives`` is ignored in this mode (it equals
-      ``len(objectives)``).
-
-    Phase 1 of the roadmap only introduces the schema fields; the
-    Julia objective library and the bridge to dispatch on
-    ``objectives`` arrive in Phases 2-4.
+    - ``method="spores"``: the objectives listed in ``objectives`` (see
+      :class:`SporesObjective`), in turn: ``capacity_scores`` gives
+      ``num_alternatives`` alternatives, each other entry one.
     """
 
     enabled: bool = Field(
@@ -1801,15 +2021,17 @@ class MGAConfig(BaseModel):
         default="mga",
         description=(
             "Generation method. 'mga' runs the classical Hop-Skip-Jump "
-            "loop num_alternatives times. 'spores' solves one alternative "
-            "per objective listed in 'objectives'."
+            "loop num_alternatives times. 'spores' solves the objectives "
+            "listed in 'objectives' in turn."
         ),
     )
     objectives: list[SporesObjective] = Field(
         default_factory=list,
         description=(
-            "Objective menu for method='spores'. Each entry produces one "
-            "alternative under the cost slack. Ignored when method='mga'."
+            "Objectives of method='spores', solved in turn under the cost "
+            "slack: capacity_scores gives num_alternatives alternatives, "
+            "min_total_build and hsj_diversity one each. Only with "
+            "method='spores'."
         ),
     )
     num_alternatives: int = Field(
@@ -1817,9 +2039,8 @@ class MGAConfig(BaseModel):
         ge=1,
         le=100,
         description=(
-            "MGA only: number of diversity alternatives to generate "
-            "(excludes cost-optimal). Ignored when method='spores' — "
-            "len(objectives) drives the count there."
+            "Number of alternatives besides the cost-optimal plan: of the "
+            "MGA loop, or of the SPORES scores (objective capacity_scores)."
         ),
     )
     slack_fraction: float = Field(
@@ -1831,7 +2052,19 @@ class MGAConfig(BaseModel):
     investment_threshold: float = Field(
         default=0.1,
         ge=0.0,
-        description="MW threshold to count as 'invested' for diversity scoring",
+        description="MW a plan builds for Hop-Skip-Jump to count the build as used",
+    )
+    scoring_algorithm: Literal["evolving_average", "relative_deployment"] = Field(
+        default="evolving_average",
+        description=(
+            "Scores of the SPORES objective capacity_scores (Lombardi, "
+            "Pickering and Pfenninger 2023, as Calliope 0.7 computes them). "
+            "'evolving_average': 1 over the relative change of each build "
+            "from the mean of the plans before it (the first alternative "
+            "weighs 1000 every build over 0.1 times the largest). "
+            "'relative_deployment': each alternative adds to a build's score "
+            "the share of its limit the last plan built, over 0.1."
+        ),
     )
 
     @model_validator(mode="after")
@@ -1896,10 +2129,9 @@ class MasterProblemConfig(BaseModel):
     # Master-problem solver method.
     #   "monolithic" — single model coupling investment + representative-day
     #                  operations (default).
-    #   "benders"    — Benders decomposition: investment-only master with theta[y]
-    #                  recourse and one dispatch subproblem per year (all its
-    #                  representative days).
-    #                  Beneficial for very large problems.
+    #   "benders"    — Benders decomposition: investment-only master with one
+    #                  recourse variable and one operation subproblem per day
+    #                  of each year, solved in benders_processes processes.
     solver_method: Literal["monolithic", "benders"] = Field(
         default="monolithic",
         description="Master-problem solver: 'monolithic' or 'benders'.",
@@ -1911,6 +2143,17 @@ class MasterProblemConfig(BaseModel):
     benders_tolerance: float = Field(
         default=1e-4, gt=0.0,
         description="Relative optimality-gap tolerance for Benders convergence.",
+    )
+    benders_processes: int = Field(
+        default=0, ge=0,
+        description="Processes that hold and solve the day subproblems of Benders "
+        "(benders solver only). 0 = automatic: as many as the machine's CPU threads, "
+        "at most one per day subproblem (days per year × years). 1 = no extra "
+        "process: the days are solved one after another in the run's own process. "
+        "A larger number starts that many worker processes on this machine; each "
+        "loads ESFEX and holds its share of the day subproblems in memory. A "
+        "subproblem is solved with one thread by HiGHS and with solver.threads "
+        "threads by another solver.",
     )
     solver_options: dict[str, Any] = Field(
         default_factory=dict,
@@ -1943,8 +2186,9 @@ class MasterProblemConfig(BaseModel):
     tsam_inter_period_linking: bool = Field(
         default=True,
         description=(
-            "Seasonal storage across the TSAM periods: battery SOC and reservoir "
-            "levels carried through every day of the year (Kotzur et al. 2018)."
+            "Seasonal storage across the TSAM periods: the SOC of batteries, "
+            "existing and candidate, and reservoir levels carried through every "
+            "day of the year (Kotzur et al. 2018)."
         ),
     )
 
@@ -2133,26 +2377,43 @@ class SystemConfig(BaseModel):
     sim_rooftop: bool = Field(default=False, alias="SIM_ROOFTOP")
     target_re_penetration: float = Field(default=1.0, ge=0, le=1, alias="TARGET_RE_PENETRATION")
     min_annual_increment: float = Field(default=0.01, ge=0, alias="MIN_ANNUAL_INCREMENT")
-    max_annual_increment: float = Field(default=0.10, ge=0, alias="MAX_ANNUAL_INCREMENT")
+    max_annual_increment: float = Field(
+        default=0.10, ge=0, alias="MAX_ANNUAL_INCREMENT",
+        description="Most the renewable share may grow in a year: the upper "
+                    "bound on the yearly step of the RE target path, and a cap "
+                    "on the renewable generation as a share of demand, in the "
+                    "master (each year at most this much above the year "
+                    "before) and in the dispatch of the years it plans (above "
+                    "the share the dispatch of the year before reached); "
+                    "renewable energy above the cap is curtailed. 1 or more: "
+                    "no cap")
     max_annual_investment: Optional[float] = Field(
         default=20e9,
         description="Annual investment budget ($/yr): in every master mode "
                     "it limits the overnight cost of the technologies, battery "
                     "technologies, transmission and reservoirs built in each "
-                    "investment period (soft, 10 $ per $ over it). With "
+                    "investment period (soft: each $ over it costs "
+                    "penalties.investment_budget_violation). With "
                     "budget_scope 'total' the year's operating cost counts "
-                    "against it too. null: no budget (the master builds no "
-                    "budget row). The old key max_annual_system_cost "
-                    "(MAX_ANNUAL_SYSTEM_COST) is read as this one",
+                    "against it too, and the dispatch of the year operates "
+                    "on what the plan's investment leaves of it. null: no "
+                    "budget (the master builds no budget row). The old key "
+                    "max_annual_system_cost (MAX_ANNUAL_SYSTEM_COST) is read "
+                    "as this one",
     )
     max_annual_operating_cost: Optional[float] = Field(
         default=None, gt=0,
         description="Annual operating budget of the dispatch ($/yr): fuel, "
                     "maintenance and fixed O&M of each year. The year's "
-                    "windows share it in proportion to their demand, what a "
+                    "mid-term run spends it over the whole year and each "
+                    "window may spend what is left less what that run spends "
+                    "after it (with the fuel supply chain on, the windows "
+                    "share it in proportion to their demand); what a "
                     "window leaves unspent stays available to the next ones, "
                     "and spending above it costs 1000 $ per $, so unaffordable "
-                    "fuel becomes unserved energy. Off (no cap) when unset",
+                    "fuel becomes unserved energy. Unset: no budget of its "
+                    "own; with budget_scope 'total' the dispatch then "
+                    "operates on what the plan leaves of max_annual_investment",
     )
     budget_scope: Literal["investment", "total"] = Field(
         default="investment",
@@ -2161,7 +2422,12 @@ class SystemConfig(BaseModel):
                     "year) or 'total' (that investment plus the money the "
                     "year spends on operation: fuel, maintenance, start-ups, "
                     "fixed O&M, life extension, decommissioning; no modelling "
-                    "penalty and no CO2 price). Benders "
+                    "penalty and no CO2 price). With 'total' the dispatch "
+                    "of each year gets as operating budget what the capital "
+                    "the plan pays that year leaves of max_annual_investment, "
+                    "at penalties.investment_budget_violation per $ above it "
+                    "(max_annual_operating_cost, when set, rules instead). "
+                    "Benders "
                     "decomposition supports 'investment' only (with 'total' "
                     "the monolithic master is solved)",
     )
@@ -2246,6 +2512,9 @@ class SystemConfig(BaseModel):
     co2_budget_by_system: list[SystemCO2Budget] = Field(
         default_factory=list, exclude=True,
     )
+    # Set by the multi-system merge: each system's own penalties and fuels,
+    # where ``penalties`` holds the highest of each. Never written to YAML.
+    merged_systems: list[MergedSystem] = Field(default_factory=list, exclude=True)
     criticality_penalties: CriticalityPenalties = CriticalityPenalties()
 
     # Demand
@@ -2304,6 +2573,10 @@ class SystemConfig(BaseModel):
     )
     transformers: list[TransformerConfig] = Field(
         default_factory=list, description="Transformer definitions"
+    )
+    transmission_interfaces: list[TransmissionInterfaceConfig] = Field(
+        default_factory=list,
+        description="Limits on the flow of groups of lines and transformers"
     )
     acdc_converters: list[ACDCConverterConfig] = Field(
         default_factory=list, description="AC/DC converter definitions"
@@ -2366,6 +2639,40 @@ class SystemConfig(BaseModel):
 
     model_config = {"populate_by_name": True}
 
+    def fuels_at(self, node: int) -> dict[str, FuelConfig]:
+        """The fuels as the system *node* belongs to defines them."""
+        for system in self.merged_systems:
+            if node in system.nodes:
+                return {**self.fuels, **system.fuels}
+        return self.fuels
+
+    def own_values(self) -> dict[str, dict]:
+        """What the systems of a merged run set differently, per node:
+        ``{"penalties": {name: values}, "fuels": {field: {fuel: values}}}``.
+        Empty where they agree. A node of no system, or of a system without
+        the fuel, takes the merged value."""
+        def per_node(merged, own) -> Optional[list[float]]:
+            values = [float(merged or 0.0)] * self.num_nodes
+            for system in self.merged_systems:
+                value = own(system)
+                if value is not None:
+                    for n in system.nodes:
+                        values[n] = float(value)
+            return values if len(set(values)) > 1 else None
+
+        penalties = {name: values for name in PenaltiesConfig.model_fields
+                     if name not in _SHARED_PENALTIES
+                     and (values := per_node(getattr(self.penalties, name),
+                                             lambda s: getattr(s.penalties, name)))}
+        fuels = {field: by_fuel for field in _NODE_FUEL_FIELDS
+                 if (by_fuel := {
+                     fuel: values for fuel, merged in self.fuels.items()
+                     if (values := per_node(
+                         getattr(merged, field),
+                         lambda s: getattr(s.fuels[fuel], field) or 0.0
+                         if fuel in s.fuels else None))})}
+        return {"penalties": penalties, "fuels": fuels}
+
     @property
     def num_nodes(self) -> int:
         """Get number of nodes from network configuration."""
@@ -2427,6 +2734,30 @@ class SystemConfig(BaseModel):
             self.name, sorted(rescaled),
             ", ".join(f"{rescaled[n]:g}" for n in sorted(rescaled)),
         )
+        return self
+
+    @model_validator(mode='after')
+    def _check_interfaces(self) -> 'SystemConfig':
+        """Each interface has its own name and names branches of the system,
+        each of them one."""
+        if not self.transmission_interfaces:
+            return self
+        ids = [("line", ln.line_id) for ln in self.transmission_lines_geo or []]
+        ids += [("transformer", t.name) for t in self.transformers]
+        names = [i.name for i in self.transmission_interfaces]
+        for interface in self.transmission_interfaces:
+            where = f"transmission interface {interface.name!r}"
+            if names.count(interface.name) > 1:
+                raise ValueError(f"{where}: two interfaces have this name")
+            members = [("line", k) for k in interface.lines]
+            members += [("transformer", k) for k in interface.transformers]
+            if not members:
+                raise ValueError(f"{where}: no lines and no transformers")
+            for member in members:
+                n = ids.count(member)
+                if n != 1:
+                    raise ValueError(f"{where}: {n or 'no'} {member[0]}{'s' * (n > 1)} "
+                                     f"named {member[1]!r} in system {self.name!r}")
         return self
 
     @model_validator(mode='after')
@@ -2546,7 +2877,8 @@ class SystemLinkConfig(BaseModel):
     ``cost_per_mw_km`` = transport cost ($/unit/km), ``loss_factor`` =
     losses per 100 km and ``distance_km`` = route length. Route capacity
     investment follows ``fuel_infrastructure`` of the fuel, so
-    ``max_investment_MW`` and ``investment_cost_per_MW`` are not used.
+    ``max_investment_MW``, ``investment_cost_per_MW`` and ``lead_time`` are
+    not used.
     """
 
     systems: list[str] = Field(description="Pair of connected systems")
@@ -2562,6 +2894,11 @@ class SystemLinkConfig(BaseModel):
     existing_capacity_mw: list[float] = Field(alias="existing_capacity_MW")
     max_investment_mw: list[float] = Field(alias="max_investment_MW")
     investment_cost_per_mw: list[float] = Field(alias="investment_cost_per_MW")
+    lead_time: list[NonNegativeInt] = Field(
+        default_factory=list,
+        description="Years of construction per connection before the investment enters "
+                    "service, as lead_time of technologies (missing = 0)",
+    )
     loss_factor: list[float] = Field(
         default_factory=list,
         description="fuel_route links: losses per 100 km per connection (missing = 0). "
@@ -2577,9 +2914,7 @@ class SystemLinkConfig(BaseModel):
         default_factory=list,
         description="Series resistance per link (p.u.) for DC-OPF PWL losses",
     )
-    # GUI-only metadata: per-link map geometry. The solver does not
-    # consume these, but the GUI needs them to redraw the polyline after
-    # a save→load round-trip.
+    # Per-link map geometry.
     #   waypoints[i]: list of {"lat": float, "lng": float} dicts for link i
     #   endpoints[i]: [from_endpoint_dict, to_endpoint_dict] where each
     #                 dict is {"element_type": str, "element_id": str}
@@ -2589,14 +2924,13 @@ class SystemLinkConfig(BaseModel):
     )
     endpoints: list[list[dict]] = Field(
         default_factory=list,
-        description="GUI-only: per-link [from, to] endpoint refs "
-                    "({element_type, element_id}) for stable map redraw",
+        description="Per-link [from, to] endpoint refs ({element_type, element_id}). "
+                    "A bus of the connection's node is the bus the link joins in the "
+                    "dispatch; without one, the node's first bus",
     )
-    # GUI-only metadata: extra electrical properties the link form
-    # exposes for parity with LineForm. The solver still consumes only
-    # the canonical fields above (capacity, distance, reactance_pu,
-    # resistance_pu) — these are persisted so the properties form
-    # round-trips visually.
+    # Electrical properties of the line each connection becomes. length_km,
+    # decorative and style are only kept for the Studio (the length is
+    # distance_km)
     voltage_kv: list[float] = Field(default_factory=list)
     line_type: list[str] = Field(default_factory=list)
     length_km: list[float] = Field(default_factory=list)

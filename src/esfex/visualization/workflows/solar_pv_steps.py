@@ -31,17 +31,21 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from esfex.plugins.availability_generator.sources import SOURCES, source_label
 from esfex.visualization.i18n import tr
-# From solarex's submodules: the released solarex (0.1.1) does not export
-# these names from its package root.
 from solarex.config import (
+    CAPACITY_DENSITY,
     CriterionConfig,
     DEFAULT_LULC_SCORES,
     MCDAConfig,
     ModuleSpec,
 )
 from solarex.config import SolarConfig as SolarPVConfig
+from solarex.core.panel import uses_azimuth, uses_tilt
 from solarex.data.module_db import load_module_database
+
+#: Order of the tracking control's items
+_TRACKING_BY_INDEX = ("none", "horizontal", "vertical", "dual")
 
 
 class _ModuleLoaderThread(QThread):
@@ -242,6 +246,7 @@ class SolarPVConfigStep(QWidget):
             tr("wizard_solar_pv.tracking_v1"),
             tr("wizard_solar_pv.tracking_dual"),
         ])
+        self._combo_tracking.currentIndexChanged.connect(self._on_orient_changed)
         orient_form.addRow(tr("wizard_solar_pv.tracking"), self._combo_tracking)
 
         layout.addWidget(orient_group)
@@ -272,12 +277,9 @@ class SolarPVConfigStep(QWidget):
         )
 
         self._combo_data_source = QComboBox()
-        self._combo_data_source.addItems([
-            tr("wizard_common.ds_open_meteo"),
-            tr("wizard_common.ds_nasa_power"),
-            tr("wizard_common.ds_era5_atlite"),
-        ])
-        self._combo_data_source.setToolTip(tr("wizard_solar_pv.data_source_tip"))
+        for name in SOURCES:
+            self._combo_data_source.addItem(source_label(name), name)
+        self._combo_data_source.setToolTip(tr("weather_sources.tip"))
         analysis_form.addRow(tr("wizard_common.data_source"), self._combo_data_source)
 
         self._spin_workers = QSpinBox()
@@ -306,6 +308,15 @@ class SolarPVConfigStep(QWidget):
         self._spin_buffer.setDecimals(1)
         self._spin_buffer.setSuffix(" km")
         zone_form.addRow(tr("wizard_solar_pv.zone_buffer"), self._spin_buffer)
+
+        self._spin_density = QDoubleSpinBox()
+        self._spin_density.setRange(0.1, 200.0)
+        self._spin_density.setDecimals(1)
+        self._spin_density.setSuffix(" MW/km\u00b2")
+        self._spin_density.setToolTip(tr("wizard_solar_pv.capacity_density_tip"))
+        zone_form.addRow(tr("wizard_solar_pv.capacity_density"), self._spin_density)
+        self._combo_install.currentIndexChanged.connect(self._default_density)
+        self._default_density()
 
         layout.addWidget(zone_group)
 
@@ -469,21 +480,26 @@ class SolarPVConfigStep(QWidget):
     # Orientation
     # ------------------------------------------------------------------
 
-    def _on_orient_changed(self, index: int):
-        custom = (index == 1)
-        self._spin_tilt.setEnabled(custom)
-        self._spin_azimuth.setEnabled(custom)
+    def _on_orient_changed(self, _index: int = 0):
+        """Tilt and azimuth can be edited where the tracking mode uses them."""
+        custom = self._combo_orient.currentIndex() == 1
+        tracking = _TRACKING_BY_INDEX[self._combo_tracking.currentIndex()]
+        self._spin_tilt.setEnabled(custom and uses_tilt(tracking))
+        self._spin_azimuth.setEnabled(custom and uses_azimuth(tracking))
 
     # ------------------------------------------------------------------
     # Public API
     # ------------------------------------------------------------------
 
+    def _installation(self) -> str:
+        return ("ground", "floating")[self._combo_install.currentIndex()]
+
+    def _default_density(self):
+        """The capacity density usual for the installation chosen."""
+        self._spin_density.setValue(CAPACITY_DENSITY[self._installation()])
+
     def get_config(self) -> SolarPVConfig:
         m = self._selected_module
-
-        tracking_map = {0: "none", 1: "horizontal", 2: "vertical", 3: "dual"}
-        install_map = {0: "ground", 1: "floating"}
-        ds_map = {0: "open_meteo", 1: "nasa_power", 2: "era5_atlite"}
 
         return SolarPVConfig(
             module_key=m.key if m else "",
@@ -494,21 +510,16 @@ class SolarPVConfigStep(QWidget):
             orientation="latitude_optimal" if self._combo_orient.currentIndex() == 0 else "custom",
             tilt=self._spin_tilt.value(),
             azimuth=self._spin_azimuth.value(),
-            tracking=tracking_map.get(
-                self._combo_tracking.currentIndex(), "none",
-            ),
-            installation=install_map.get(
-                self._combo_install.currentIndex(), "ground",
-            ),
+            tracking=_TRACKING_BY_INDEX[self._combo_tracking.currentIndex()],
+            installation=self._installation(),
             year=self._spin_year.value(),
             grid_resolution=self._spin_grid_res.value(),
             min_capacity_factor=self._spin_min_cf.value(),
             zone_buffer_km=self._spin_buffer.value(),
             module_capacity_kw=m.stc_power_w / 1000.0 if m else 0.4,
-            data_source=ds_map.get(
-                self._combo_data_source.currentIndex(), "open_meteo",
-            ),
+            data_source=self._combo_data_source.currentData(),
             parallel_workers=self._spin_workers.value(),
+            capacity_density=self._spin_density.value(),
         )
 
     def get_module_spec(self) -> ModuleSpec | None:
@@ -818,11 +829,6 @@ class SolarPVAnalysisStep(QWidget):
         else:
             orient_desc = solar_config.orientation
 
-        ds_labels = {
-            "open_meteo": "Open-Meteo (ERA5)",
-            "nasa_power": "NASA POWER (MERRA-2)",
-            "era5_atlite": tr("wizard_solar_pv.ds_era5_atlite_short"),
-        }
         tracking_labels = {
             "none": tr("wizard_solar_pv.tracking_none"),
             "horizontal": tr("wizard_solar_pv.tracking_h1"),
@@ -851,7 +857,7 @@ class SolarPVAnalysisStep(QWidget):
             tracking=tracking_labels.get(solar_config.tracking, solar_config.tracking),
             year=solar_config.year, grid=solar_config.grid_resolution,
             type=install_labels.get(solar_config.installation, solar_config.installation),
-            source=ds_labels.get(solar_config.data_source, solar_config.data_source),
+            source=source_label(solar_config.data_source),
             method=method_labels.get(mcda_config.method, mcda_config.method),
             criteria=", ".join(enabled_criteria),
         ))
@@ -879,7 +885,7 @@ class SolarPVAnalysisStep(QWidget):
                 )
                 return
             self.set_inputs(*args)
-        # Check CDS API credentials only for ERA5/atlite data source
+        # Only the Copernicus source needs CDS API credentials
         if self._solar_config.data_source == "era5_atlite":
             from pathlib import Path as _Path
             cdsapirc = _Path.home() / ".cdsapirc"
@@ -891,16 +897,14 @@ class SolarPVAnalysisStep(QWidget):
                 )
                 return
 
-        from esfex.visualization.workflows._qt_adapters import (
-            QtSolarPVAnalyzer as SolarPVAnalyzer,
-        )
+        from esfex.visualization.workflows._qt_adapters import QtSolarPVAnalyzer
 
         self._btn_run.setEnabled(False)
         self._btn_cancel.setEnabled(True)
         self._progress.setValue(0)
         self._log.clear()
 
-        self._analyzer = SolarPVAnalyzer(
+        self._analyzer = QtSolarPVAnalyzer(
             self._bounds,
             self._solar_config,
             self._mcda_config,
@@ -1166,6 +1170,7 @@ class SolarPVResultsStep(QWidget):
             buffer_km=self._solar_config.zone_buffer_km,
             grid_resolution_deg=self._solar_config.grid_resolution,
             installation_type=self._solar_config.installation,
+            capacity_density=self._solar_config.capacity_density,
         )
 
         if self._zones_gdf.empty:
@@ -1179,6 +1184,7 @@ class SolarPVResultsStep(QWidget):
             lines.append(tr(
                 "wizard_solar_pv.zone_detail",
                 id=zone["zone_id"], area=f"{zone['area_km2']:.1f}",
+                suitable=f"{zone['suitable_km2']:.1f}",
                 sites=zone["num_sites"], cf=f"{zone['avg_cf']:.3f}",
                 mcda=f"{zone['avg_mcda']:.3f}",
                 capacity=f"{zone['total_capacity_mw']:.1f}",

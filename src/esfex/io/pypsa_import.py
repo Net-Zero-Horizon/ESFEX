@@ -141,7 +141,7 @@ class PypsaImportOptions:
     pumped_hydro: str = "battery"            # 23 battery | reservoir
     max_dod: float = 1.0                     # 24
     # F. Network
-    losses: str = "pwl"                      # 25 pwl | none
+    losses: str = "quadratic"                # 25 quadratic | pwl | none
     line_rating: str = "s_max_pu"            # 26 s_max_pu | s_nom
     investment_zones: int = 0                # 27
 
@@ -154,7 +154,7 @@ class PypsaImportOptions:
         "initial_age": ("build_year", "zero"),
         "unit_commitment": ("auto", "on", "off"),
         "pumped_hydro": ("battery", "reservoir"),
-        "losses": ("pwl", "none"),
+        "losses": ("quadratic", "pwl", "none"),
         "line_rating": ("s_max_pu", "s_nom"),
     }
 
@@ -645,8 +645,17 @@ class _Importer:
                         "converter": self.opt.lifetime_converter}[kind])
         return max(1, int(round(f)))
 
+    def entry(self, comp: str, name, row, life: int) -> dict[str, int]:
+        """Point 20: a unit's age at the project's start, or the year it
+        enters service when that is later."""
+        by = int(_num(row.get("build_year")))
+        if self.opt.initial_age == "build_year" and by > self.start_year:
+            return {"initial_age": 0, "in_service_year": by}
+        return {"initial_age": self.age(comp, name, row, life)}
+
     def age(self, comp: str, name, row, life: int) -> int:
-        """Point 20: years in service at the project's start."""
+        """Point 20: years in service at the project's start (a converter,
+        which has no in-service year, is new when it is built later)."""
         if self.opt.initial_age != "build_year":
             return 0
         by = int(_num(row.get("build_year")))
@@ -866,7 +875,7 @@ class _Importer:
                 self.model.add_generator_instance(
                     key, str(name), kind, fuel, bus=self.bus_of[g.bus],
                     rated_power=exist, min_power=common["min_power"],
-                    life_time=life, initial_age=self.age("Generator", name, g, life),
+                    life_time=life, **self.entry("Generator", name, g, life),
                     fuel_cost=common["fuel_cost"], maintenance_cost=common["maintenance_cost"],
                     fixed_cost=common["fixed_cost"], eff_at_rated=common["eff"],
                     eff_at_min=common["eff"], ramp_up=common["ramp_up"],
@@ -968,7 +977,7 @@ class _Importer:
         self.model.add_generator_instance(
             key, str(name), "Renewable", "Water", bus=self.bus_of[s.bus],
             rated_power=p_nom, life_time=life,
-            initial_age=self.age("StorageUnit", name, s, life),
+            **self.entry("StorageUnit", name, s, life),
             maintenance_cost=mc, fixed_cost=self.fom(s),
             eff_at_rated=1.0, eff_at_min=1.0, inertia=self.inertia(s.get("carrier")),
             availability_file=self.write("availability", key, profile) if profile is not None else None,
@@ -992,7 +1001,7 @@ class _Importer:
             MaxChargePower=charge, MaxDischargePower=power,
             efficiency_charge=eta_c, efficiency_discharge=eta_d, soc_initial=soc0,
             max_DoD=self.opt.max_dod, life_time=life,
-            initial_age=self.age(comp, name, row, life),
+            **self.entry(comp, name, row, life),
             throughput_degradation_cost=cost, fixed_cost=fixed,
             current_type=self.state.buses[self.bus_of[bus]].current_type)
         self.counts["batteries"] += 1
@@ -1198,6 +1207,8 @@ class _Importer:
                 continue
             if _num(t.get("phase_shift")):
                 r.approx("Transformer", name, "phase_shift", "The phase shift is left out.")
+            if (tap := _num(t.get("tap_ratio"), 1.0) or 1.0) != 1.0:
+                r.approx("Transformer", name, "tap_ratio", f"Its tap ratio of {tap:g} is taken as 1.")
             smax = self._rating("Transformer", name, t)
             s_nom, ext = self.existing("Transformer", name, t, "s_nom")
             x = _num(t.get("x_pu_eff")) * self.base_mva

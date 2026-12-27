@@ -379,6 +379,10 @@ class TestExtractYearDemand:
 
 class TestCalculateInitialREPenetration:
     def _make_orch_with_cache(self, tmp_path, generators, availability_cache=None):
+        # Units as new: the share counts the power their age leaves them
+        # (test_initial_re_share_in_service.py), not the subject here
+        generators = {k: g.model_copy(update={"degradation_rate": [0.0] * len(g.rated_power)})
+                      for k, g in generators.items()}
         sys_cfg = _make_system_config(num_nodes=2, generators=generators)
         cfg = _make_esfex_config(system_config=sys_cfg)
         orch = Orchestrator(cfg, output_dir=tmp_path)
@@ -750,6 +754,130 @@ class TestOperationalDispatchAllWindowsFail:
                     year=2025, year_idx=0, num_years=1,
                     demand=demand, hours=24, num_nodes=num_nodes,
                 )
+
+
+class TestStateAfterAFailedWindow:
+    """The next window starts from what is still known: the stocks. What
+    described the step before the failed window is gone, and what has a date
+    keeps it."""
+
+    def test_keeps_stocks_and_drops_the_last_step(self):
+        from esfex.runner import _state_after_failed_window
+        state = {k: np.ones((1, 2)) for k in (
+            "battery_soc", "reservoir_level", "gen_status_before", "gen_output_prev",
+            "battery_charge_prev", "battery_discharge_prev")}
+        state["pe_storage_levels"] = {"Diesel": [5.0, 3.0]}
+        out = _state_after_failed_window(state, 42, 42, 24)
+        assert set(out) == {"battery_soc", "reservoir_level", "pe_storage_levels"}
+        assert "gen_output_prev" in state                      # not changed in place
+
+    def test_fuel_in_transit_keeps_its_date(self):
+        from esfex.runner import _state_after_failed_window
+        arrivals = np.zeros((2, 60))
+        arrivals[0, [0, 41, 42, 50]] = [1.0, 2.0, 4.0, 8.0]
+        arrivals[1, 10] = 3.0
+        state = {"pe_in_transit": {"Diesel": arrivals, "Gas": arrivals[:, :12]}}
+        out = _state_after_failed_window(state, 0, 42, 24)["pe_in_transit"]
+        # Due in the 42 failed steps: in the tank from the first one
+        assert out["Diesel"].shape == (2, 18)
+        assert out["Diesel"][0, 0] == 7.0 and out["Diesel"][0, 8] == 8.0
+        assert out["Diesel"][1, 0] == 3.0
+        assert out["Diesel"].sum() == arrivals.sum()
+        assert out["Gas"].tolist() == [[1.0], [3.0]]
+        assert arrivals[0, 0] == 1.0
+
+    @pytest.mark.parametrize("period,kept", [(24, False), (168, True)])
+    def test_quota_of_a_supply_period_goes_with_it(self, period, kept):
+        from esfex.runner import _state_after_failed_window
+        state = {"pe_period_quota": {"supply": {"Diesel": [1.0]}}}
+        assert ("pe_period_quota" in _state_after_failed_window(state, 42, 42, period)) == kept
+
+    def test_the_next_window_gets_it(self, tmp_path):
+        orch = _create_orchestrator(tmp_path=tmp_path)
+        orch.state = SimulationState(year=2025, base_year=2025, units_config={})
+        orch._sector_shares, orch._total_hours = {}, 96
+        orch._rooftop_generation = orch._ev_charging_profiles = orch._progress = None
+        orch._bus_to_node = None
+        given = {}
+
+        def fake_solve(**kw):
+            given[kw["window"]] = kw["boundary_conditions"]
+            if kw["window"] == 1:
+                return None
+            return {"gen_output": np.ones((1, 2, kw["hours"])), "objective": 1.0,
+                    "boundary_conditions": {"battery_soc": np.full((1, 2), 7.0),
+                                            "gen_output_prev": np.ones((1, 2))}}
+
+        with patch.object(orch, "_solve_window", side_effect=fake_solve), \
+                patch.object(orch, "_compute_derived_metrics"):
+            orch._run_operational_dispatch(year=2025, year_idx=0, num_years=1,
+                                           demand=np.ones((2, 96)), hours=96, num_nodes=2)
+        assert "gen_output_prev" in given[1] and "gen_output_prev" not in given[2]
+        assert given[2]["battery_soc"][0, 0] == 7.0
+
+
+class TestFailedWindowKeepsTheTimeAxis:
+    """A window that fails to solve leaves its steps in the year's hourly
+    results as NaN (the later steps stay at their own time), the year's
+    totals sum the solved windows, and the year records which windows failed
+    and how many steps the totals cover."""
+
+    def _run(self, tmp_path, fail):
+        orch = _create_orchestrator(tmp_path=tmp_path)
+        orch.state = SimulationState(year=2025, base_year=2025, units_config={})
+        orch._sector_shares = {}
+        orch._total_hours = 96
+        orch._rooftop_generation = None
+        orch._ev_charging_profiles = None
+        orch._progress = None
+        orch._bus_to_node = None
+        windows = []
+
+        def fake_solve(**kw):
+            w, n, keep = kw["window"], kw["hours"], kw["keep_hours"]
+            windows.append((kw["start_hour"], keep))
+            if w in fail:
+                return None
+            t = kw["start_hour"] + np.arange(n, dtype=float)
+            return {"gen_output": np.broadcast_to(t, (1, 2, n)).copy(),
+                    "power_flow": {(0, 1): t.copy()},
+                    "objective": 100.0, "total_generation": 10.0,
+                    "load_shed_total": 1.0, "boundary_conditions": {}}
+
+        with patch.object(orch, "_solve_window", side_effect=fake_solve), \
+                patch.object(orch, "_compute_derived_metrics"):
+            res = orch._run_operational_dispatch(
+                year=2025, year_idx=0, num_years=1,
+                demand=np.ones((2, 96)), hours=96, num_nodes=2,
+            )
+        return res, windows
+
+    def test_failed_window_steps_are_nan_in_place(self, tmp_path):
+        res, windows = self._run(tmp_path, fail={1})
+        assert len(windows) == 3
+        (s1, k1) = windows[1]
+        assert res.gen_output.shape == (1, 2, 96)
+        gen = res.gen_output[0, 0]
+        assert np.isnan(gen[s1:s1 + k1]).all()
+        solved = np.ones(96, dtype=bool)
+        solved[s1:s1 + k1] = False
+        # Every solved step holds its own hour of the year
+        assert np.array_equal(gen[solved], np.arange(96.0)[solved])
+        flow = res.power_flow[(0, 1)]
+        assert flow.shape == (96,) and np.isnan(flow[~solved]).all()
+        assert res.feasible is False
+        assert res.failed_windows == [2]
+        assert res.dispatched_steps == 96 - k1 and res.year_steps == 96
+        assert np.array_equal(res.dispatched_mask, solved)
+        # The totals sum the two solved windows
+        assert res.objective == 200.0
+        assert res.load_shed == 2.0
+
+    def test_all_windows_solved_record_none_failed(self, tmp_path):
+        res, _ = self._run(tmp_path, fail=set())
+        assert res.failed_windows == [] and res.dispatched_mask is None
+        assert res.dispatched_steps == res.year_steps == 96
+        assert not np.isnan(res.gen_output).any()
 
 
 class TestWindowBoundaryState:

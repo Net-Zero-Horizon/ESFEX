@@ -28,6 +28,7 @@ from esfex.bridge.adapters import (  # noqa: E402
     HIGHS_MASTER_FALLBACK, HIGHS_MASTER_METHOD, MasterProblemAdapter,
     master_default_method, master_method_fallback, master_solver_options,
 )
+from esfex.bridge.julia_setup import get_julia  # noqa: E402
 from esfex.config.schema import (  # noqa: E402
     ESFEXConfig, MasterProblemConfig, MetaNetworkConfig, SolverConfig, SystemConfig,
 )
@@ -129,6 +130,20 @@ def test_benders_and_other_solvers_keep_their_own_method():
         assert master_solver_options(_config({}, {}, solver)) == {}
 
 
+@pytest.mark.parametrize("solver", ["ipopt", "clarabel", "scs"])
+def test_highs_solves_the_master_of_a_run_with_an_ac_solver(solver):
+    """The master is a linear program whatever the dispatch is. It went to
+    Ipopt, with Ipopt's options."""
+    cfg = _config({"mu_strategy": "adaptive"}, {"random_seed": 7}, solver)
+    assert master_solver_options(cfg) == {**IPM, "random_seed": 7}
+    assert master_method_fallback(cfg) == {"solver": "simplex"}
+    master = MasterProblemAdapter(config=cfg, years=[2025], base_year=2025,
+                                  demand=np.full((24, 1), 30.0))
+    assert master._solver.name == "highs"
+    assert master._solver.threads == cfg.solver.threads
+    assert cfg.solver.name == solver            # the dispatch keeps it
+
+
 def test_the_simplex_follows_the_method_the_configuration_did_not_ask_for():
     assert HIGHS_MASTER_FALLBACK == {"solver": "simplex"}
     assert master_method_fallback(_config({}, {}, "highs")) == {"solver": "simplex"}
@@ -156,6 +171,51 @@ def test_benders_and_other_solvers_have_no_fallback():
     assert master_method_fallback(_config({}, {}, "highs", solver_method="benders")) == {}
     for solver in ("gurobi", "cplex", "scip"):
         assert master_method_fallback(_config({}, {}, solver)) == {}
+
+
+def _benders_adapter(cfg) -> MasterProblemAdapter:
+    return MasterProblemAdapter(config=cfg, years=[2025], base_year=2025,
+                                demand=np.full((24, 1), 30.0), solver_method="benders")
+
+
+def test_a_benders_run_that_solves_the_monolithic_master_takes_its_method(caplog):
+    """A run that asks for Benders and uses something Benders does not model
+    solves the monolithic master. It did so without the monolithic master's
+    method and without the simplex after it, because both were decided from
+    the configuration's ``solver_method``."""
+    cfg = _config({"presolve": "on"}, {}, "highs", solver_method="benders")
+    master = _benders_adapter(cfg)
+    assert master._solver_options == {"presolve": "on"}
+    with caplog.at_level(logging.WARNING):
+        master.solve_monolithic_instead(["TSAM periods (use_tsam)"])
+    assert master.solver_method == "monolithic"
+    assert master._solver_options == {"presolve": "on", **IPM}
+    assert master_method_fallback(cfg, master.solver_method) == {"solver": "simplex"}
+    assert any("does not support TSAM periods (use_tsam)" in r.getMessage()
+               for r in caplog.records)
+
+
+def test_nothing_unsupported_leaves_benders(caplog):
+    master = _benders_adapter(_config({}, {}, "highs", solver_method="benders"))
+    with caplog.at_level(logging.WARNING):
+        master.solve_monolithic_instead([])
+    assert master.solver_method == "benders"
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+
+def test_alternative_plans_solve_the_monolithic_master_and_say_so(caplog):
+    """MGA and SPORES build the monolithic master. With
+    ``solver_method: benders`` the run did so without a line in the log."""
+    from esfex.bridge.adapters import MGAAdapter
+    from esfex.config.schema import MGAConfig
+
+    master = _benders_adapter(_config({}, {}, "highs", solver_method="benders"))
+    with caplog.at_level(logging.WARNING):
+        MGAAdapter(master, MGAConfig(enabled=True))
+    assert master.solver_method == "monolithic"
+    assert master._solver_options == IPM
+    assert any("does not support alternative plans (mga.enabled" in r.getMessage()
+               for r in caplog.records)
 
 
 @pytest.mark.parametrize("solver_options, both", [({}, True), ({"solver": "simplex"}, False)])
@@ -199,6 +259,17 @@ def test_studio_round_trips_the_master_solver_options():
 
 
 @pytest.mark.julia
+def test_the_master_of_a_run_with_ipopt_is_solved_by_highs():
+    master = MasterProblemAdapter(
+        config=_config({"mu_strategy": "adaptive"}, {}, "ipopt"), years=[2025],
+        base_year=2025, demand=np.full((24, 1), 30.0))
+    master.build_model()
+    assert master.solve() == 1
+    solver_name = get_julia().seval("ESFEX.JuMP.solver_name")
+    assert str(solver_name(master._jl_model)) == "HiGHS"
+
+
+@pytest.mark.julia
 def test_master_input_carries_the_merged_options():
     cfg = _config({"presolve": "on", "random_seed": 1}, {"random_seed": 7}, "highs")
     master = MasterProblemAdapter(config=cfg, years=[2025], base_year=2025,
@@ -217,3 +288,17 @@ def test_master_input_carries_the_fallback_of_the_default_method(solver_options,
                                   years=[2025], base_year=2025,
                                   demand=np.full((24, 1), 30.0))
     assert dict(master._create_input().method_fallback) == fallback
+
+
+@pytest.mark.julia
+@pytest.mark.parametrize("method", [None, "simplex", "ipm", "hipo", "pdlp"])
+def test_master_input_carries_the_feasibility_tolerances(method):
+    """They were dropped unless the simplex was asked for, and HiGHS stopped
+    and checked the solution at its own 1e-7."""
+    tolerances = {"primal_feasibility_tolerance": 1e-6, "dual_feasibility_tolerance": 1e-5}
+    options = {**tolerances, **({"solver": method} if method else {})}
+    master = MasterProblemAdapter(config=_config(options, {}, "highs"),
+                                  years=[2025], base_year=2025,
+                                  demand=np.full((24, 1), 30.0))
+    sent = dict(master._create_input().solver_options)
+    assert {k: sent[k] for k in tolerances} == tolerances

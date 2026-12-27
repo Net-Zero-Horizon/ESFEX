@@ -27,7 +27,7 @@ Resource computations are powered by standalone Python libraries that can also b
 | [Wind Assessment](wind.md) (**Wind Resource Assessment...**) | 4 | Wind resource assessment with Weibull fitting, MCDA site ranking, financial analysis, Jensen/Park wake modeling, and hourly availability profile generation | windrex |
 | [Solar PV Assessment](solar-pv.md) (**Solar PV Assessment...**) | 4 | Ground-mounted PV potential via Multi-Criteria Decision Analysis (MCDA), financial analysis, GHI characterization, array layout analysis, and hourly availability profile generation | solarex |
 | [EV & V2G Assessment](ev-v2g.md) (**EV & V2G Assessment...**) | 4 | Electric vehicle fleet adoption modeling, charging demand scenario generation, vehicle-to-grid potential assessment, battery degradation analysis, and grid impact evaluation | evrex |
-| [Financial Analysis](financial-analysis.md) (**Financial Analysis...**) | 8 (4+4) | Post-optimization financial assessment: NPV decomposition, IRR/MIRR, LCOE/VALCOE, pro-forma cash flows, sensitivity analysis, and Monte Carlo risk simulation | — |
+| [Financial Analysis](financial-analysis.md) (**Financial Analysis...**) | 8 (4+4) | Post-optimization financial assessment: NPV decomposition, IRR/MIRR, LCOE, pro-forma cash flows, sensitivity analysis, and Monte Carlo risk simulation | — |
 
 [Demand Forecast & Bus Distribution](demand-distribution.md) has no menu entry of its own: it is Step 3 of the Grid Builder and is also opened for a single node by the **Forecast** button of the node attributes panel.
 
@@ -41,5 +41,7 @@ The area-based workflows (Grid Builder, Solar PV, Wind, Rooftop Solar, EV & V2G)
 
 - **Draw domain**: click **Draw domain**, then click on the map to place vertices and click the first vertex to close the polygon. Press Esc to cancel. The wizard window minimizes while you draw and comes back when the polygon is closed.
 - **Use imported area as domain**: select an imported GeoAsset (Shapefile, GeoJSON or KML) and click **Apply as domain** to use its boundary. Multi-part boundaries, such as an archipelago, are kept.
+
+The Grid Builder adds a third box under them, **Country, with its waters**: type a name or a three-letter code, select the country and click **Apply**. The list and the outlines are those of Natural Earth's 1:10m countries, the ones of `esfex grid fetch --country`; the file is downloaded the first time the list is used and kept under the ESFEX data directory, so later uses work offline. See [Step 1 of the Grid Builder](grid-auto-mapping.md#step-1-region-fetch) for what lies in a country's waters.
 
 The most recent action replaces the previous domain. The status line reads `Polygon: n vertices · ~A km²` (or `GeoAsset 'name': ...`), where A is the area of the domain's bounding box, so it overstates the area of irregular shapes. Data downloads use the bounding box; how the polygon itself is used (for example to clip analysis cells or buildings) is described on each workflow page.

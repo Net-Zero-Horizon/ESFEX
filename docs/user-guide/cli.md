@@ -48,7 +48,7 @@ esfex run -c CONFIG --resume [RESULTS.h5] [--force-resume]
 | `--output` | `-o` | Path | `./results` | Output directory (created if missing). Relative to the current directory; a run started from the Studio passes the project's own `results` folder instead |
 | `--years` | `-y` | Integer | `25` | Number of years to simulate. `unit_commitment` mode always runs a single year. |
 | `--start-year` | | Integer | year of `date_start` | Label of the first simulated year. The date labels then start on `date_start`'s day and time in this year. Demand is still read from the first row, and the Feb 29 rows dropped from leap-year data are those of `date_start`'s calendar |
-| `--mid-term-resolution` | | Integer (≥ 1) | value in config | Overrides `temporal.mid_term_resolution_hours`: the time step (hours) of the year's mid-term run that sets the reservoir levels of the rolling windows. `24` = daily means, `1` = hourly |
+| `--mid-term-resolution` | | Integer (≥ 1) | value in config | Overrides `temporal.mid_term_resolution_hours`: the time step (hours) of the year's mid-term run that sets the reservoir levels of the rolling windows and their part of a growth cap of the renewable share and of an operating budget. `24` = daily means, `1` = hourly |
 | `--verbose` | `-v` | Flag | off | Debug-level console logging, solver output on, and the configuration summary table |
 | `--dry-run` | | Flag | off | Load and validate the configuration and check that its data files exist, then exit without starting Julia |
 | `--json` | | Flag | off | At the end print one JSON object on stdout (status, results file, wall time, warnings, KPIs of the last year); everything else goes to stderr. See [Using ESFEX from Scripts and Agents](scripts-and-agents.md#esfex-run-json) |
@@ -157,7 +157,7 @@ The run logged 9 warnings in 7 kinds:
 
 The same groups are written to `/diagnostics/warnings` in the results file (see [The Run's Warnings](scripts-and-agents.md#the-runs-warnings)).
 
-A run that does not finish its work ends instead with `Optimization failed: …` (for instance when the master problem of a `development` run finds no plan: nothing is dispatched) or, when some operational windows of a year failed to solve, with `Optimization finished with errors: operational windows of year(s) … failed to solve and have no dispatch` (the results of the other hours are saved). Both exit with code 1.
+A run that does not finish its work ends instead with `Optimization failed: …` (for instance when the master problem of a `development` run finds no plan: nothing is dispatched) or, when some operational windows of a year failed to solve, with `Optimization finished with errors: operational windows of year(s) … failed to solve and have no dispatch` (the results of the other hours are saved; the failed windows' hours are NaN in the results file and the year's totals cover the other hours, see `esfex summary`). Both exit with code 1.
 
 #### Dry-Run Output
 
@@ -382,7 +382,7 @@ The file attributes (`metadata`), the `summary_results` datasets (`summary`), an
 
 ## `esfex summary`
 
-Summarises a results file without opening it in the Studio: per year the cost and its components (with a check that they add up to the total), the RE share against the target, load shedding, curtailment, emissions, what the master built and retired, capacity in service, storage and transmission losses; then the run's warnings and the master's binding constraints when the file records them.
+Summarises a results file without opening it in the Studio: per year the cost and its components (with a check that they add up to the total), the RE share against the target, load shedding, curtailment, emissions, what the master built and retired, capacity in service, storage, transmission losses and the AC power flow verification of the dispatch, when the run made one; then the run's warnings and the master's binding constraints when the file records them.
 
 ```bash
 esfex summary RESULTS.h5 [--year Y ...] [--section S,...] [--json]
@@ -392,7 +392,7 @@ esfex summary RESULTS.h5 [--year Y ...] [--section S,...] [--json]
 |--------|------|---------|-------------|
 | `RESULTS` | Path | *required* | HDF5 file written by `esfex run` |
 | `--year` | Integer, repeatable | all years | Only these years |
-| `--section` | String, repeatable or comma-separated | all | `costs`, `re`, `shedding`, `curtailment`, `emissions`, `builds`, `capacity`, `storage`, `losses`, `warnings`, `binding` |
+| `--section` | String, repeatable or comma-separated | all | `costs`, `re`, `shedding`, `curtailment`, `emissions`, `builds`, `capacity`, `storage`, `losses`, `ac_power_flow`, `warnings`, `binding` |
 | `--json` | Flag | off | One JSON object (`esfex.summary/1`); see [Using ESFEX from Scripts and Agents](scripts-and-agents.md#esfex-summary-json) for the fields |
 
 It reads attributes and two small datasets per year, never the generation time series, so it is quick on multi-GB files. Files written by older versions are read too; what they do not record is listed as a note. Exit code 0 when the file was read, 1 when it is not an ESFEX results file, 2 for an unknown section or a file that does not exist.
@@ -425,7 +425,7 @@ Downloads the grid of a region from the sources of the Studio's fetch step and k
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `--country` | | A country or territory by ISO code (`JM`, `JAM`) or English name, from Natural Earth's 1:10m countries (public domain; downloaded once under the ESFEX data folder) |
+| `--country` | | A country or territory by ISO code (`JM`, `JAM`) or English name, from Natural Earth's 1:10m countries (public domain; downloaded once under the ESFEX data folder). It is fetched [with its waters](../workflows/grid-auto-mapping.md#step-1-region-fetch): the plants and substations on the shore and at sea |
 | `--region` | | A GeoJSON file; its polygons are dissolved into one boundary, as for a GeoAsset |
 | `--bbox` | | A box `S,W,N,E` |
 | `--sources` | all | Comma-separated: `osm`, `wri`, `gem` |
@@ -641,7 +641,7 @@ esfex info [--json] [--probe/--no-probe]
 ### Example Output
 
 ```
-ESFEX version 0.4.5
+ESFEX version 0.5.0
 Python: 3.12.4 | packaged by conda-forge | (main, Jun 17 2024, 10:23:07) [GCC 12.3.0]
 Julia: Available via juliacall
 Sysimage: Not built
@@ -899,7 +899,7 @@ esfex build-demand-dataset [OPTIONS]
 | `JULIA_DEPOT_PATH` | Julia depot; its first entry also decides where the `esfex_solvers` environment lives |
 | `ESFEX_JULIA_RESOLVE` | Set to `1` to let ESFEX re-resolve its Julia project when `Pkg.instantiate()` cannot install missing packages (off by default; see [Julia Package Errors](../getting-started/installation.md#julia-package-errors)) |
 | `JULIA_NUM_THREADS` | Julia threads; ESFEX sets it to `4` if unset. ESFEX's Julia code is not threaded; solver threads come from `solver.threads` |
-| `ESFEX_DATA_ROOT` | Dataset and cache root (Geofabrik extracts, OSM tiles, CMIP6 subsets, the GDP rasters of the demand forecast, the population and GDP rasters of `train-demand-model`); default `~/.esfex/data` |
+| `ESFEX_DATA_ROOT` | Dataset and cache root (Geofabrik extracts, OSM tiles, the GEM plant database, CMIP6 subsets, the GDP rasters of the demand forecast, the population and GDP rasters of `train-demand-model`); default `~/.esfex/data` |
 | `ESFEX_ASSETS_URL` | Where the demand forecast and `train-demand-model` download their population and GDP rasters; default the ESFEX data release on GitHub. Any URL Python's `urllib` opens, `file://` included |
 | `GUROBI_HOME`, `GRB_LICENSE_FILE` | Gurobi installation and licence, needed when running `esfex add-solver gurobi` and when solving |
 | `CPLEX_STUDIO_BINARIES` | CPLEX installation, needed when running `esfex add-solver cplex` |

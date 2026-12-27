@@ -41,7 +41,7 @@ One checkbox per system. Only the checked systems are validated and run. If none
 | Investment Resolution (h) | 8760 | Hours per investment period of the master problem. Use 8760 for annual periods. |
 | PE Resolution (h) | 24 | Time step of the fuel supply chain model. Only used when Primary Energy is on. |
 | Use Rolling Horizon | On | When off, each year is dispatched in a single window. |
-| Mid-term Resolution (h) | 24 | Time step of the year's mid-term run (`temporal.mid_term_resolution_hours`), which sets the reservoir levels the rolling windows follow. 24 = daily means; 1 = hourly, so the run sees the peaks within a day and takes longer. Counted in whole steps of the Resolution and never below it. Only used with the rolling horizon on and a reservoir in the system. |
+| Mid-term Resolution (h) | 24 | Time step of the year's mid-term run (`temporal.mid_term_resolution_hours`), which sets the reservoir levels the rolling windows follow, the renewable energy each may use of a growth cap of the renewable share and the money each may spend of an operating budget. 24 = daily means; 1 = hourly, so the run sees the peaks within a day and takes longer. Counted in whole steps of the Resolution and never below it. Only used with the rolling horizon on and a reservoir in the system, or a growth cap or an operating budget in the dispatch. |
 | Model Clock | auto | Time base of every hourly series (`temporal.model_clock`): hour 0 = 1 Jan 00:00 on this clock, a fixed offset with no daylight saving time. `auto` is replaced by the zone the Grid Builder, the Solar PV / Wind workflows or the availability generator chose when they write series. Type an IANA zone (`America/Havana`, used at its standard offset), `UTC` or `Etc/GMT+5`; an unknown zone is rejected and the previous value kept. See [Model clock](../user-guide/configuration.md#model-clock). |
 
 **Rolling horizon:** The operational year is solved as overlapping windows. Example with 48-hour windows and 24-hour overlap:
@@ -97,6 +97,7 @@ Strategic multi-year capacity expansion planning. See [Master Problem](../user-g
 | Solver Method | Monolithic (full model) | `Monolithic (full model)` or `Benders Decomposition` |
 | Max Iterations | 50 | Benders only |
 | Convergence Tolerance | 0.0001 | Benders only: relative gap for convergence |
+| Processes | Automatic | Benders only: processes that solve the day subproblems at the same time (`benders_processes`). `Automatic` (0): as many as the machine's CPU threads, at most one per day subproblem; 1: no extra process |
 | Enable TSAM Clustering | Off | Replace peak-day selection with time-series clustering |
 | TSAM Periods | 10 | Number of clustered representative days per year (2 to 365) |
 | Clustering Method | `kmedoids` | `kmedoids` or `kmeans` |
@@ -109,13 +110,14 @@ Part of the Master Problem group. Generates a set of investment portfolios near 
 | Field | Default | Description |
 |-------|---------|-------------|
 | Enable MGA | Off | Master toggle for the near-optimal sub-section |
-| Method | `MGA (HSJ loop)` | `MGA (HSJ loop)` runs the classical loop \(K\) times; `SPORES (per-objective)` solves one alternative per declared objective |
-| Alternatives | 10 | Number of alternatives \(K\) for the HSJ loop. **Hidden when Method = SPORES** (the count equals the number of checked objectives) |
-| SPORES Objectives | (none checked) | Multi-select checklist: `HSJ diversity`, `Min total build`, `Tech equity`, `Regional equity`, `Evolutionary distance`. **Hidden when Method = MGA**. Required when Method = SPORES — saving with the method set but no objectives selected will trigger a validation error at run time |
+| Method | `MGA (HSJ loop)` | `MGA (HSJ loop)` runs the classical loop \(K\) times; `SPORES (per-objective)` solves the checked objectives in turn |
+| SPORES Objectives | (none checked) | Multi-select checklist: `SPORES scores` (`capacity_scores`: \(K\) alternatives), `Min total build` (one), `HSJ diversity` (one). **Hidden when Method = MGA**. Required when Method = SPORES — saving with the method set but no objectives selected will trigger a validation error at run time |
+| Scores | `Evolving average` | Scores of `SPORES scores`: `Evolving average` or `Relative deployment` (`scoring_algorithm`). **Hidden when Method = MGA** |
+| Alternatives | 10 | Number of alternatives \(K\): of the HSJ loop, or of `SPORES scores`. Shown for both methods |
 | Cost Slack (fraction) | 0.05 | Maximum cost increase allowed (0.05 = alternatives can cost up to 105% of optimal), from 0 to 0.5. Shared by both methods |
-| Invest. Threshold (MW) | 0.1 | Minimum investment to count as "selected" by HSJ frequency scoring. Used by `method = mga` and by the SPORES `hsj_diversity` objective; the other SPORES objectives ignore it |
+| Invest. Threshold (MW) | 0.1 | MW a plan builds for HSJ to count the build as used: each build is weighted by the number of earlier plans that used it. Used by `method = mga` and by the SPORES `hsj_diversity` objective; the other SPORES objectives ignore it |
 
-The visible field set updates automatically: choosing `SPORES (per-objective)` hides Alternatives and reveals SPORES Objectives, and vice versa.
+The visible field set updates automatically: choosing `SPORES (per-objective)` reveals SPORES Objectives and Scores; choosing `MGA (HSJ loop)` hides them.
 
 ### N-1 Security
 
@@ -130,7 +132,7 @@ Adds security constraints for the loss of a single element to the dispatch. See 
 | Generation | On | Generator outage constraints |
 | Reserve Type | Largest Unit | `Largest Unit`: the headroom of the other units and batteries must cover the output of the largest unit. `Percentage`: the headroom of all units and batteries must cover Reserve Percentage × the system demand of each step. In a multi-system run each system meets it on its own, with its own largest unit and demand. |
 | Reserve Percentage (frac) | 0.15 | Used when Reserve Type is `Percentage` |
-| Use SCOPF | Off | Replace preventive N-1 reserves with post-contingency (LODF) line limits for every pair of lines, added in one solve (not iterative) |
+| Use SCOPF | Off | Replace preventive N-1 reserves with post-contingency (LODF) line limits for every pair of lines |
 | Allow Corrective Actions | Off | Allow post-contingency battery and generator re-dispatch instead of preventive reserve |
 | Compute N-1 Security Cost | Off | Re-solve each operational window without the N-1 constraints and report the objective difference as the N-1 security cost (`compute_security_cost`). Roughly doubles the solve time; off, the cost is reported as 0 |
 | *SLD contingency analysis* | | The fields below do not change the optimisation: they set up **Run All N-1** and **Run Screening** in the SLD Analysis panel |
@@ -145,7 +147,7 @@ The depth, redistribution and threshold values preset the SLD Analysis panel eac
 
 ### Risk & Resilience
 
-Settings stored in the `risk:` block of the YAML. The fields are greyed out until **Enable Risk & Resilience Analysis** is checked. The **Risk and Resilience** workbench (toolbar) fills the measure, CVaR and combination fields when you click **Apply** there, and stores its climate and hazard scenarios, which are saved as `risk.climate_scenarios` and `risk.hazard_scenarios` (climate probabilities are rescaled to sum to 1 on save, as the schema requires; a scenario the schema rejects is not saved and a warning is logged). When the workbench opens, it starts from these saved values (measure, CVaR, combination method and scenarios), so a second **Apply** keeps what was not changed. The optimization run itself does not read the `risk:` block. See [Risk and Resilience](../formulation/risk-resilience.md).
+Settings stored in the `risk:` block of the YAML. The fields are greyed out until **Enable Risk & Resilience Analysis** is checked. The **Risk and Resilience** workbench (toolbar) fills the measure, CVaR and combination fields when you click **Apply** there, and stores its climate and hazard scenarios, which are saved as `risk.climate_scenarios` and `risk.hazard_scenarios` (climate probabilities are rescaled to sum to 1 on save, as the schema requires; a scenario the schema rejects is not saved and a warning is logged). When the workbench opens, it starts from these saved values (measure, CVaR, combination method and scenarios), so a second **Apply** keeps what was not changed. The same **Apply** writes the `risk_coefficient` of the existing generators and batteries and, one value per node, of every technology and battery technology of each system (not shown in this group; saved with the project). The optimization run itself does not read the `risk:` block. See [Risk and Resilience](../formulation/risk-resilience.md).
 
 | Field | Default | Description |
 |-------|---------|-------------|
@@ -154,12 +156,8 @@ Settings stored in the `risk:` block of the YAML. The fields are greyed out unti
 | CVaR Confidence (α) | 0.95 | CVaR confidence level |
 | Risk Aversion (λ) | 0.5 | Weight of the CVaR term |
 | Hazard Combination | Independent | `Independent`, `Copula` or `MCDA` |
-| Value of Lost Load: Residential / Commercial / Industrial / Critical | 5,000 / 25,000 / 15,000 / 100,000 $/MWh | Sector VOLL used by the risk analysis (not the dispatch VOLL, which is the system Loss of Load penalty) |
 | Base Temperature | 24.0 °C | Reference temperature for degree days (24 °C suits tropical islands; use about 18 °C for temperate regions) |
 | Heating Coeff. (%/°C) / Cooling Coeff. (%/°C) | 0.5 / 2.5 | Demand change per °C below / above the base temperature |
-| Insurance Premium Rate | 0 | Fraction of asset value |
-| Monte Carlo Samples | 1000 | 100 to 100,000 |
-| Monte Carlo Seed | 42 | Random seed |
 
 ### Solver Options
 
@@ -237,6 +235,7 @@ Penalty costs on constraint violations. Higher penalties push the optimizer towa
 | Rooftop Curtailment | 5 | $/MWh | Curtailed rooftop PV |
 | CO2 Cost | 10 | $/t | Carbon price on all emissions |
 | CO2 Budget Violation | 500 | $/t | Emissions above the CO2 budget |
+| Annual Budget Overrun ($/$) | 10 | $/$ | Money spent in a year over Max Annual Investment, in the master problem |
 | FRE Penetration Loss | 100 | $/MWh | Shortfall from the RE target |
 | EV Loss | 50,000 | $/MWh | EV driving energy not supplied. Same as Loss of Load by default; a lower value makes leaving EVs uncharged cheaper than generating. |
 | Loss of Fuel Supply | 100 | $/unit | Fuel supply deficit |

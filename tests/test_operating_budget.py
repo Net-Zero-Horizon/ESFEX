@@ -8,9 +8,10 @@ objective but in no component of the cost breakdown. Now:
 
 - ``max_annual_investment`` (old key read as it) is the master's budget only;
 - ``max_annual_operating_cost`` (off by default) is the dispatch's annual
-  operating budget, shared out among the year's windows by demand, with what
-  a window leaves unspent available to the next; spending above it costs
-  1000 $ per $, so unaffordable fuel becomes unserved energy.
+  operating budget, which the year's windows take from the year's mid-term
+  run (``tests/test_plan_limits_in_dispatch.py``), with what a window leaves
+  unspent available to the next; spending above it costs 1000 $ per $, so
+  unaffordable fuel becomes unserved energy.
 """
 
 import logging

@@ -93,6 +93,67 @@ def test_window_results_reach_year_results_and_hdf5(tmp_path):
         assert len(n1["binding_contingencies"]) > 0
 
 
+
+@pytest.mark.julia
+def test_a_failed_window_keeps_the_year_in_time(tmp_path):
+    """The second window of the year does not solve: the results file keeps
+    every step of the year, with that window's steps NaN, records the failed
+    window and the steps the totals cover, and the summary says so."""
+    from unittest.mock import patch
+
+    from esfex.api.results import summary
+    from esfex.bridge.adapters import PowerSystemAdapter
+    from esfex.runner import Orchestrator
+
+    class FailsWindow2(PowerSystemAdapter):
+        solves = 0
+
+        def solve(self, *a, **kw):
+            status = super().solve(*a, **kw)
+            FailsWindow2.solves += 1
+            return 0 if FailsWindow2.solves == 3 else status   # mid-term, window 1, window 2
+
+    cfg = _case(tmp_path)
+    cfg.n1_security.enabled = False
+    orch = Orchestrator(cfg, output_dir=tmp_path / "out")
+    with patch("esfex.runner.PowerSystemAdapter", FailsWindow2):
+        res = orch.run(years=1, keep_arrays=True)[0]
+
+    # 60-step windows keeping 50: window 2 is steps 50-99
+    failed = np.zeros(STEPS, dtype=bool)
+    failed[50:100] = True
+    assert res.failed_windows == [2]
+    assert res.dispatched_steps == STEPS - 50 and res.year_steps == STEPS
+    assert res.gen_output.shape == (3, 2, STEPS)
+    assert np.isnan(res.gen_output[..., failed]).all()
+    assert not np.isnan(res.gen_output[..., ~failed]).any()
+    # Derived metrics over the dispatched steps, NaN in the others
+    assert np.isnan(res.capacity_factor[..., failed]).all()
+    assert not np.isnan(res.capacity_factor[..., ~failed]).any()
+    steps = np.concatenate([t["prices_weights"][:, 2]
+                            for t in res.technology_selling_prices.values()])
+    assert not failed[steps.astype(int)].any() and steps.max() >= 100
+
+    h5 = next((tmp_path / "out").glob("*.h5"))
+    with h5py.File(h5, "r") as f:
+        sc = f["detailed_results/year_2025_threshold_0"]
+        assert sc.attrs["failed_windows"].tolist() == [2]
+        assert sc.attrs["dispatched_steps"] == STEPS - 50
+        assert sc.attrs["year_steps"] == STEPS
+        gas = sc["generation/TestSystem - Gas"][()]
+        assert gas.shape == (2, STEPS) and np.isnan(gas[:, failed]).all()
+        assert np.isnan(sc["nodal_electricity_prices"][()][:, failed]).all()
+    from esfex.visualization.scripting_api import ESFEXAPI
+    loaded = ESFEXAPI.load_results(h5)["summary"][2025]
+    assert loaded["failed_windows"] == [2] and loaded["dispatched_steps"] == STEPS - 50
+    s = summary(h5)
+    y = s.years[0]
+    assert y["dispatch"] == {"failed_windows": [2], "dispatched_steps": STEPS - 50,
+                             "year_steps": STEPS}
+    assert y["shedding"]["hours"] is not None
+    assert any(c["code"] == "infeasible_year" and "50 of 365 steps" in c["message"]
+               for c in s.checks)
+
 class TestPrimaryEnergyWindowMerge:
     """Primary-energy results of the rolling-horizon windows were summed
     element-wise, overlap included and with no kept fraction on the costs
@@ -113,19 +174,21 @@ class TestPrimaryEnergyWindowMerge:
         def fake_solve(**kw):
             n, keep = kw["hours"], kw["keep_hours"]
             windows.append((kw["start_hour"], n))
-            # One unit of fuel per step, reported per 24-step period.
-            per_period = np.array([min(24, n - s) for s in range(0, n, 24)], dtype=float)
+            # One unit of fuel per step
+            per_step = np.ones(n)
             return {
                 "objective": 0.0,
                 "primary_energy": {
-                    "total_fuel_supply": {"gas": per_period},
-                    "total_ne_demand_satisfied": {"gas": per_period * 2},
-                    "total_loss_of_supply": {"gas": per_period * 0},
-                    # Half a unit per step overflows; the first window had
-                    # no scheduled arrival and reports none
-                    "total_arrival_overflow":
-                        {"gas": per_period * 0.5} if len(windows) > 1 else {},
-                    "transport_flows": {"gas": np.vstack([per_period, per_period * 3])},
+                    "step_series": {
+                        "total_fuel_supply": {"gas": per_step},
+                        "total_ne_demand_satisfied": {"gas": per_step * 2},
+                        "total_loss_of_supply": {"gas": per_step * 0},
+                        # Half a unit per step overflows; the first window had
+                        # no scheduled arrival and reports none
+                        "total_arrival_overflow":
+                            {"gas": per_step * 0.5} if len(windows) > 1 else {},
+                        "transport_flows": {"gas": np.vstack([per_step, per_step * 3])},
+                    },
                     "final_storage_levels": {"gas": np.array([float(len(windows))])},
                     # The window's costs cover its committed steps only
                     "total_fuel_cost": float(keep), "total_transport_cost": 2.0 * keep,
@@ -163,3 +226,86 @@ class TestPrimaryEnergyWindowMerge:
                                    np.vstack([np.arange(130.0)] * 2))
         # End-of-year tank levels from the last window
         assert pe["final_storage_levels"]["gas"].tolist() == [3.0]
+
+    def test_a_period_counts_what_its_kept_steps_took(self):
+        """A period's purchase may be taken in any of its steps. 48-step
+        windows keeping 42, 24-step periods: the first window buys its second
+        day's 24 in step 30 (kept), the second one 6 in its step 3 (step 45 of
+        the year, kept) and 5 in its step 45 (overlap tail, not kept). The
+        periods got the kept share of each window's period totals instead
+        (18 of the 24)."""
+        from esfex.runner import _merge_pe_windows
+
+        def window(bought):
+            steps = np.zeros(48)
+            for step, quantity in bought.items():
+                steps[step - 1] = quantity
+            return ({"step_series": {"total_fuel_supply": {"gas": steps}}}, 48, 42)
+
+        merged = _merge_pe_windows([window({30: 24.0}), window({3: 6.0, 45: 5.0})], 24)
+        np.testing.assert_allclose(merged["total_fuel_supply"]["gas"], [0.0, 30.0, 0.0, 0.0])
+
+    def test_a_failed_window_leaves_its_steps_empty(self):
+        """A window that failed to solve has no fuel result: its steps are
+        NaN in the joined series, a period sums the steps that were solved
+        (NaN when none was), and the window adds no cost. Tank levels come
+        from the last window that solved."""
+        from esfex.runner import _merge_pe_windows
+
+        def window(level):
+            return ({"step_series": {"total_fuel_supply": {"gas": np.ones(24)}},
+                     "total_fuel_cost": 12.0, "final_storage_levels": {"gas": level},
+                     "fuel_for_power": {"Gas plant": np.ones((2, 24))}}, 24, 12)
+
+        merged = _merge_pe_windows(
+            [window(1.0), (None, 24, 12), (None, 24, 12), window(4.0)], 24)
+        # 48 steps in 24-step periods: steps 0-11 and 36-47 solved
+        np.testing.assert_allclose(merged["total_fuel_supply"]["gas"], [12.0, 12.0])
+        assert merged["total_fuel_cost"] == pytest.approx(24.0)
+        assert merged["final_storage_levels"]["gas"] == 4.0
+        burnt = merged["fuel_for_power"]["Gas plant"]
+        assert burnt.shape == (2, 48)
+        assert np.isnan(burnt[:, 12:36]).all() and (burnt[:, :12] == 1).all()
+
+        merged = _merge_pe_windows([window(1.0), (None, 24, 24), window(2.0)], 12)
+        # 12-step periods: the second and third lie wholly in the failed window
+        supply = merged["total_fuel_supply"]["gas"]
+        assert supply[0] == supply[3] == 12.0
+        assert np.isnan(supply[1]) and np.isnan(supply[2])
+
+
+@pytest.mark.julia
+@pytest.mark.parametrize("with_line_list", [True, False])
+def test_an_ac_relaxation_reaches_the_results_file(tmp_path, with_line_list):
+    """SOC with Clarabel: flows and losses computed from the voltages, prices
+    from the conic duals, and no angles, which the relaxation does not have.
+    The network is a line, or only the 200 MW of the connection matrix."""
+    from esfex.config.schema import TransmissionLineGeo
+    from esfex.runner import Orchestrator
+
+    cfg = _case(tmp_path)
+    cfg.n1_security.enabled = False
+    cfg.solver.name = "clarabel"
+    for system in cfg.systems.values():
+        system.power_flow_mode = "acopf_soc"
+        if with_line_list:
+            system.transmission_lines_geo = [TransmissionLineGeo(
+                line_id="L", from_node=0, to_node=1, from_bus=0, to_bus=1,
+                capacity_mw=200.0, voltage_kv=220.0,
+                reactance_pu=0.1, resistance_pu=0.05, susceptance_pu=0.0)]
+    orch = Orchestrator(cfg, output_dir=tmp_path / "out")
+    res = orch.run(years=1, keep_arrays=True)[0]
+    assert res.failed_windows == []
+    assert res.load_shed == pytest.approx(0.0, abs=1.0)
+
+    with h5py.File(next((tmp_path / "out").glob("*.h5")), "r") as f:
+        sc = f["detailed_results/year_2025_threshold_0"]
+        assert "voltage_angle" not in sc and "voltage_magnitude" in sc
+        flow, losses = sc["power_flow"][()], sc["line_losses"][()]
+        prices = sc["nodal_electricity_prices"][()]
+        lost = sc.attrs["transmission_losses"]
+    # What the hydro of node 1 leaves of its 20 MW of load comes over the line
+    assert np.abs(flow).max() > 1.0
+    assert np.isfinite(losses).all() and losses.sum() > 0
+    assert lost == pytest.approx(losses.sum() * 24, rel=1e-6)
+    assert np.isfinite(prices).all() and prices.max() > 40.0

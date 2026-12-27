@@ -66,7 +66,7 @@ The runner is the central orchestrator:
 6. Generates rooftop solar profiles (if enabled)
 7. Solves the multi-year master problem (capacity expansion; `development` mode only)
 8. Iterates year-by-year through operational dispatch (rolling horizon)
-9. Computes derived metrics (LCOE, VALLCOE, capacity factors)
+9. Computes derived metrics (capacity factors, operating cost, LCOE)
 10. Appends each year's results to the HDF5 file
 
 The runner maintains a `SimulationState` dataclass that tracks cumulative investments, retirements, boundary conditions, and primary energy capacities across years.
@@ -170,10 +170,12 @@ The Julia code (`julia/src/`) implements the optimization models using JuMP [**[
 | `master_fuel.jl` | Fuel balance, fuel infrastructure and electrolyzers in the master |
 | `master_diagnostics.jl` | Binding constraints, duals and paid slacks of the master |
 | `benders.jl` | Benders decomposition of the master problem (`master_problem.solver_method: benders`) |
+| `benders_processes.jl` | The day subproblems of Benders in worker processes (`master_problem.benders_processes`) |
 | `mga.jl` | MGA/SPORES near-optimal alternative generation |
 | `transmission_dc.jl` | DC power flow (bus KCL, Kirchhoff's voltage law on cycles) |
 | `transmission_ac.jl` | AC power flow verification (Newton-Raphson post-DC) |
 | `transmission_acopf.jl` | AC-OPF formulations: SOC, QC, SDP, polar NLP, rectangular NLP |
+| `contingency_limits.jl` | SCOPF line-outage limits, added where the solution passes them |
 | `primary_energy.jl` | Fuel supply chain optimization |
 | `electrolyzer.jl` | Stand-alone power-to-hydrogen model, not used by a run (the dispatch's electrolyzers are in `power_system.jl`) |
 | `user_constraints.jl` | Registry for user-defined (custom) constraints and plugin constraint hooks |
@@ -192,7 +194,7 @@ HiGHS [**[21]**](../reference/bibliography.md#ref21) is the default solver. GLPK
 | AC-OPF | `transmission_acopf.jl` | AC-OPF dispatch with convex relaxations (SOC, QC, SDP) or exact NLP (polar, rectangular), selected with `power_flow_mode` |
 | Primary Energy | `primary_energy.jl` | Fuel supply chains with storage, transport, and import constraints |
 | Electrolyzer | `power_system.jl` (dispatch), `master_fuel.jl` (investment) | Power-to-hydrogen conversion; with primary energy on, the hydrogen fills the node's hydrogen tank |
-| MGA/SPORES | `mga.jl` | Near-optimal alternative generation [**[7]**](../reference/bibliography.md#ref7), [**[8]**](../reference/bibliography.md#ref8): Hop-Skip-Jump diversity (MGA) or one alternative per objective (SPORES) |
+| MGA/SPORES | `mga.jl` | Near-optimal alternative generation [**[7]**](../reference/bibliography.md#ref7), [**[8]**](../reference/bibliography.md#ref8): Hop-Skip-Jump diversity (MGA) or the SPORES objectives in turn (SPORES scores, minimum build, HSJ) |
 
 ---
 
@@ -239,7 +241,7 @@ HiGHS [**[21]**](../reference/bibliography.md#ref21) is the default solver. GLPK
     |         - Stitch results (discard overlap)
     |
     |   8e. Compute Derived Metrics
-    |       (LCOE, VALLCOE, capacity factors, CO2)
+    |       (LCOE, operating cost, capacity factors, CO2)
     |
     |   8f. Write year results to HDF5
     |
@@ -310,10 +312,12 @@ src/esfex/
 |       +-- master_fuel.jl        # Fuel block of the master
 |       +-- master_diagnostics.jl # Binding constraints and duals of the master
 |       +-- benders.jl            # Benders decomposition
+|       +-- benders_processes.jl  # Benders day subproblems in worker processes
 |       +-- mga.jl                # MGA/SPORES alternatives
 |       +-- transmission_dc.jl    # DC power flow
 |       +-- transmission_ac.jl    # AC power flow verification
 |       +-- transmission_acopf.jl # AC-OPF formulations
+|       +-- contingency_limits.jl # SCOPF line-outage limits, added on demand
 |       +-- primary_energy.jl     # Fuel supply chain
 |       +-- electrolyzer.jl       # Stand-alone power-to-hydrogen model
 |       +-- user_constraints.jl   # Custom constraint registry

@@ -24,6 +24,7 @@ A node is a geographic aggregation: it owns one or more buses and holds the dema
 | | Losses | frac | Distribution losses at this node (0.0 to 1.0). A value of 0.03 means 3% of generation is lost in local distribution. |
 | | Trans. Invest Cost | $/MW | Cost per MW of transmission built on a corridor at this node (`transference_invest_cost`): a corridor costs the higher of its two nodes' values. |
 | | Trans. Invest Max | MW | Most MW the master may add over the horizon to a corridor at this node (`transference_invest_max`): a corridor gains at most the smaller of its two nodes' values. 0 = no transmission investment. |
+| | Trans. Construction Time | years | Years before the transmission built at this node enters service (`transference_lead_time`): a corridor takes the longer of its two nodes' values. |
 | **Demand** | Electric Demand: Load CSV... | path | Hourly demand in MW from a CSV or Excel file (no header row). A single-column file is used as is; with several columns, the column whose position equals the node index is read. The number of hours must match the demand already loaded on the other nodes. |
 | | Forecast | -- | Opens a demand-forecast dialog for this node only, without running the whole Grid Builder. |
 | | Hours / Peak / Total | h, MW, MWh | Read-only summary of the loaded demand. |
@@ -49,6 +50,7 @@ All forms of electricity production: solar PV, wind turbines, diesel engines, ga
 | **Existing Capacity** | Rated Power | MW | Nameplate capacity. |
 | | Life Time | years | Expected operational life. |
 | | Initial Age | years | Age of the unit at the start of the horizon. |
+| | In-Service Year | year | Calendar year the unit enters service, for a plant under construction ([Units under construction](../user-guide/configuration.md#units-under-construction)). **Not given**: Initial Age holds. |
 | | Degradation | fraction/yr | Annual capacity degradation, as a fraction per year: 0.005 means 0.5 %/yr. |
 | | Risk Coefficient | 0-1 | Geographic risk derating factor, normally computed by the Risk workflow. 1.0 = no derating. |
 | **Operating Parameters** | Units | - | Identical units the plant at this node is made of (`num_units`, default 1). Unit commitment commits a whole number of them, each of Rated Power / Units with its own Min Power, start-ups and Min Up / Min Down; the availability is the share of units available. Merging generators in the Grid Builder adds their units up. |
@@ -86,13 +88,14 @@ The **Reservoir** section appears for a generator whose fuel is `Water`, and for
 | Pump Capacity / Pump Efficiency | MW, frac | Pumping capability; a capacity above 0 makes the unit pumped storage |
 | Allow Spillage | -- | Permit uncontrolled release when the reservoir is full |
 | Reservoir Invest Cost / Max Reservoir Expansion | $/MWh, MWh | Optional endogenous reservoir capacity expansion |
+| Reservoir Construction Time | years | Years before a reservoir expansion enters service (`reservoir_lead_time`) |
 | Min Environmental Flow | MW | Mandatory minimum release (turbined and/or spilled) for ecological flow |
 | Head Min. Power Factor | 0-1 | Available turbine power at the minimum level. `1.0` = no head effect; below 1.0 the peak power scales linearly with the fill level (a low reservoir delivers less power) |
 | Cascade Downstream Reservoir | -- | Another reservoir generator that receives this unit's release (hydraulic cascade). Picked from the other reservoirs in the system |
 | Cascade Travel Delay | h | Water travel time before the release reaches the downstream reservoir (0 to 168) |
 
 !!! tip "Seasonal hydro"
-    Enable **Inter-Period Storage Linking** in [Global Settings](global-settings.md) to let reservoirs carry water across representative periods — water banked in a wet season is then available in a later dry one, instead of the level being cyclic within each period. The same toggle drives seasonal carry-over for batteries.
+    Enable **Inter-Period Storage Linking** in [Global Settings](global-settings.md) to let reservoirs carry water across representative periods — water banked in a wet season is then available in a later dry one, instead of the level being cyclic within each period. The same toggle drives seasonal carry-over for batteries, except those with **Link across periods** off.
 
 ### Battery
 
@@ -114,10 +117,12 @@ All forms of energy storage: lithium-ion, flow batteries, pumped hydro, compress
 | | SOC Initial | frac | Starting state of charge (0.0 to 1.0) at the start of each year. Rolling windows carry the SOC from one to the next; at the end of the year the battery must be back to at least this level (within `soc_end_tolerance`, soft). |
 | | Max DoD | frac | Maximum depth of discharge. |
 | **Lifetime** | Life Time / Initial Age | years | Expected life and age at the start of the horizon. |
+| | In-Service Year | year | Calendar year the battery enters service. **Not given**: Initial Age holds. |
 | | Degradation | fraction/yr | Annual capacity degradation, as a fraction per year (0.01 = 1 %/yr). |
 | | Risk Coefficient | 0-1 | Geographic risk derating factor. 1.0 = no derating. |
 | **Operating Parameters** | Ramp Up / Ramp Down | pu/h | How fast charge or discharge power may rise / fall, as a fraction of Max Charge / Max Discharge per hour. 0 = no limit. |
 | | Provides reserves | checkbox | Its headroom (unused discharge power plus the charging it can stop) counts towards the static and dynamic reserve. |
+| | Link across periods | checkbox | With [Inter-Period Storage Linking](global-settings.md), carry this battery's level through every day of the year in the master. Off: each TSAM period closes on itself, which makes the master smaller and faster. |
 | | Inertia H | s | Inertia constant. |
 | **Costs** | Fixed | $/MW·yr | Fixed O&M per MW of Max Discharge per year, charged while the battery is in service whether or not it is used. |
 | | Maintenance | $/MWh | Variable O&M cost. |
@@ -227,6 +232,7 @@ Interfaces between AC and DC buses for HVDC transmission and DC-coupled storage.
 | **Economics** | Fixed Cost | $/MW/yr | Annual fixed O&M |
 | | Variable Cost | $/MWh | Cost per MWh transferred |
 | **Lifecycle** | Lifetime / Initial Age | years | Expected life and current age |
+| | Construction Time | years | Years before what the master builds enters service (`lead_time`) |
 | | Degradation Rate | fraction/yr | Fraction per year (0 to 0.1; 0.005 = 0.5 %/yr) |
 
 ### Frequency Converter
@@ -247,6 +253,7 @@ Interconnects systems operating at different frequencies (e.g., 50 Hz and 60 Hz)
 | **Economics** | Fixed Cost | $/MW/yr | Annual fixed O&M |
 | | Variable Cost | $/MWh | Cost per MWh transferred |
 | **Lifecycle** | Lifetime / Initial Age | years | Expected life and current age |
+| | Construction Time | years | Years before what the master builds enters service (`lead_time`) |
 | | Degradation Rate | frac/yr | Annual degradation |
 
 
@@ -338,6 +345,7 @@ Converts electricity to hydrogen, enabling power-to-gas coupling.
 | | Variable Cost | $/MWh | Cost per MWh of electricity consumed |
 | | Water Cost | $/kg H₂ | Cost of the water per kg of hydrogen produced |
 | **Lifecycle** | Lifetime | years | Life of an electrolyzer the master builds (existing ones do not age) |
+| | Construction Time | years | Years before what the master builds enters service (`lead_time`) |
 
 Investment in new electrolyzer capacity is configured in the [Investment Portfolio](#investment-portfolio). The **Delete Electrolyzer** button asks for confirmation.
 
@@ -437,8 +445,10 @@ Technology catalogue entries (Element Tree: right-click **Technologies > Add Tec
 | | Fuel | Fuel, or `(None)` |
 | | Color | Colour used in result charts |
 | **Basic Operations** | Lifetime | Expected life (years) |
+| | Construction Time | Only for an entry of the system's `technologies` or `battery_technologies` (same key, or same name): years of construction before what the master builds enters service (`lead_time`, 0 by default) |
 | | Degradation Rate | Annual degradation (fraction) |
 | | Efficiency at Rated / Efficiency at Min | Conversion efficiencies |
+| | Link across periods | Only for an entry of the system's `battery_technologies` (same key, or same name): whether the level of the batteries it builds links the TSAM periods in the master |
 | | Delete Technology | Deletes the entry after a confirmation |
 
 Investment costs and limits are not stored on the technology; they are set in the Investment Portfolio.
@@ -458,6 +468,14 @@ Each entry defines where and how much new capacity of one technology the optimiz
 | | Delete Entry | Deletes the entry after a confirmation |
 
 This is where per-node investment costs and limits are set, except transmission, which is set on the [node form](#node); the generator, battery and line forms have no investment fields.
+
+
+## Group Limits
+
+**Edit > Group Limits...** lists the limits on the total flow of a group of lines and transformers of the current system (`transmission_interfaces`, see [DC-3b](../formulation/dc-power-flow.md#limits-on-a-group-of-lines)). A group has a name, a limit in its direction, and one in the opposite direction or **Same limit**. Its lines and transformers are searched by id or by the names of their nodes; the direction in which each one counts is chosen from its two ends. A line deleted from the system leaves its groups when the project is saved, with a warning in the log, and a group without lines is not saved.
+
+
+---
 
 
 ## Custom Constraints and Interruptions

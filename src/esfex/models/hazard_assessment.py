@@ -3,9 +3,9 @@
 This module implements the four-layer architecture described in the Phase 1
 plan for the Risk & Resilience Analysis module:
 
-1. **HazardFetcher** subclasses — download hazard intensity maps from public
-   databases (USGS, GEM, IBTrACS, STORM, WRI Aqueduct, Fathom, NOAA, NASA
-   FIRMS, Smithsonian GVP, NASA AR6, ThinkHazard!).
+1. **HazardFetcher** subclasses — download hazard intensities from public
+   sources (GEM, STORM, WRI Aqueduct Floods, Global Tsunami Model, GFED)
+   or from the user's rasters.
 
 2. **FragilityLibrary** — lognormal CDF fragility curves for power system
    components, with built-in defaults from published sources (NHESS-2024,
@@ -33,14 +33,96 @@ from typing import Any, Callable, Literal
 import numpy as np
 from scipy.stats import norm
 
-# NumPy 2.0 renamed ``np.trapz`` to ``np.trapezoid`` and removed the old name
-# in later 2.x releases. Use whichever the installed NumPy provides.
-_trapezoid = getattr(np, "trapezoid", None) or getattr(np, "trapz")
+from esfex.config.schema import (
+    DAMAGE_STATES,
+    DEFAULT_RESTORATION_DAYS,
+    GENERATION_RESTORATION_DAYS,
+)
 
 logger = logging.getLogger(__name__)
 
 # Default local cache for downloaded hazard data
 _DEFAULT_CACHE_DIR = Path.home() / ".cache" / "esfex" / "hazards"
+# Part of every cache file name. Files of earlier versions are not read: v1
+# stored a failed query as an intensity of zero, v2 came from the retired
+# sources (catalogue PGA, IBTrACS, Open-Meteo, NOAA, GVP).
+_CACHE_VERSION = "v3"
+
+HOURS_PER_YEAR = 8760.0
+
+# Recovery of a scenario typed by hand: the mean restoration of a generation
+# facility after complete damage, 65 days (Hazus 6.1 Table 8-27), in hours
+MANUAL_SCENARIO_RECOVERY_HOURS = 24 * 65
+
+# Name of the year without any event in a list of hazard scenarios
+BASELINE_SCENARIO = "baseline_no_disaster"
+
+# Share of the replacement cost a damage state costs to repair, by class of
+# electric power component: "Best Estimate Damage Ratio" of Hazus 6.1
+# Earthquake Model Technical Manual (FEMA 2024), Table 11-18. Hazus has no
+# transmission lines: they take its "Electric Default (EDFLT)" row.
+_DAMAGE_RATIOS: dict[str, dict[str, float]] = {
+    "substation": {
+        "slight": 0.05, "moderate": 0.11, "extensive": 0.55, "complete": 1.00,
+    },
+    "generation": {
+        "slight": 0.08, "moderate": 0.35, "extensive": 0.72, "complete": 1.00,
+    },
+    "electric_default": {
+        "slight": 0.05, "moderate": 0.15, "extensive": 0.60, "complete": 1.00,
+    },
+}
+
+
+def damage_ratios(component_type: str) -> dict[str, float]:
+    """Repair cost of each damage state as a share of replacement (Table 11-18).
+
+    Substations and transformers take the row of substations, transmission
+    lines the electric default, every other type the row of generation
+    plants.
+    """
+    if component_type in ("substation", "transformer"):
+        return _DAMAGE_RATIOS["substation"]
+    if component_type == "transmission_line":
+        return _DAMAGE_RATIOS["electric_default"]
+    return _DAMAGE_RATIOS["generation"]
+
+
+# Hazards whose intensity is the annual probability that the event reaches
+# the site (held without return period, key 0), not a physical magnitude
+ANNUAL_PROBABILITY_HAZARDS = frozenset({"wildfire"})
+
+
+def _annual_probabilities(return_periods: list[float]) -> list[float]:
+    """Annual probability of each return-period level (RISK-16).
+
+    For return periods sorted ascending, level ``k`` stands for the events
+    between its own exceedance frequency and the next level's,
+    ``1/RP_k - 1/RP_{k+1}``; the last level stands for every rarer event,
+    ``1/RP_K``.
+    """
+    freq = [1.0 / rp for rp in return_periods]
+    return [f - nxt for f, nxt in zip(freq, freq[1:] + [0.0])]
+
+
+def no_event_probability(scenarios: list[dict]) -> float:
+    """Probability of a year without any of the scenarios' events (RISK-24).
+
+    The scenarios of one hazard exclude each other (one return-period band
+    each); different hazards are independent:
+    ``P_0 = Π_h (1 − Σ_{s ∈ h} π_s)``. The baseline entry itself
+    (``BASELINE_SCENARIO``) does not count.
+    """
+    per_hazard: dict[str, float] = {}
+    for s in scenarios:
+        if s.get("name") == BASELINE_SCENARIO:
+            continue
+        hazard = s.get("hazard_type", "")
+        per_hazard[hazard] = per_hazard.get(hazard, 0.0) + s.get("probability", 0.0)
+    p0 = 1.0
+    for total in per_hazard.values():
+        p0 *= max(0.0, 1.0 - total)
+    return p0
 
 
 # =============================================================================
@@ -58,7 +140,7 @@ class HazardIntensityMap:
         One of ``"earthquake"``, ``"cyclone"``, ``"flood"``, ``"tsunami"``,
         ``"wildfire"``, ``"volcanic"``, ``"sea_level_rise"``.
     source : str
-        Data provider key (e.g. ``"usgs"``, ``"gem"``, ``"ibtracs"``).
+        Data provider key (e.g. ``"gem"``, ``"storm"``, ``"aqueduct"``).
     intensity_measure : str
         Physical quantity (e.g. ``"PGA"``, ``"wind_speed"``, ``"depth"``).
     units : str
@@ -93,7 +175,11 @@ class NodeRiskProfile:
     hazard_intensities : dict
         ``{hazard_type: {return_period: im_value}}``
     component_failure_probs : dict
-        ``{component_key: {hazard_type: P(fail)}}``
+        ``{component_key: {hazard_type: P(fail)}}`` given the intensity of
+        the highest return period.
+    component_annual_unavailability : dict
+        ``{component_key: {hazard_type: U}}``, the expected share of a year
+        the component is out of service because of the hazard.
     composite_risk : float
         Combined multi-hazard failure probability (0–1).
     expected_annual_loss : float
@@ -109,6 +195,9 @@ class NodeRiskProfile:
     composite_risk: float
     expected_annual_loss: float
     dominant_hazard: str
+    component_annual_unavailability: dict[str, dict[str, float]] = field(
+        default_factory=dict
+    )
 
 
 @dataclass
@@ -142,35 +231,43 @@ class MonteCarloRiskResult:
 
 
 @dataclass
+class ScenarioResilience:
+    """What one hazard scenario does to the system (RISK-22, RISK-23).
+
+    ``drop_mw`` and ``duration_hours`` are Λ and E of Panteli et al.
+    (2017): the drop of available capacity and how long the degraded state
+    lasts. ``lole_hours`` and ``eens_mwh`` are those of a year in which the
+    event happens, before weighting by its probability.
+    """
+
+    name: str
+    hazard_type: str
+    probability: float                     # annual probability π_s
+    capacity_mw: float                     # available capacity C_s
+    drop_mw: float                         # Λ_s = C_0 − C_s
+    drop_share: float                      # Λ_s / C_0
+    duration_hours: float                  # E_s = D_s, the recovery
+    lole_hours: float                      # LOLE_s, h in the event's year
+    eens_mwh: float                        # EENS_s, MWh in the event's year
+
+
+@dataclass
 class ResilienceMetrics:
-    """ISO 22372-compliant resilience metrics."""
+    """System adequacy under the hazard scenarios (RISK-22 to RISK-24).
 
-    # Reliability
-    lolp: float                            # Loss of Load Probability (RISK-22)
-    eens_mwh: float                        # Expected Energy Not Supplied (RISK-23)
+    LOLE, LOLP and EENS by enumeration of capacity states against an hourly
+    load (Billinton & Allan), and per scenario the drop Λ and duration E of
+    the degraded state (Panteli et al. 2017).
+    """
 
-    # Resilience index (Panteli & Mancarella)
-    resilience_index: float                # R ∈ [0,1] (RISK-24)
-
-    # Recovery
-    sart_hours: float                      # System Average Recovery Time (RISK-25)
-
-    # ISO 22372 four adaptive capacities (each 0–1)
-    anticipatory_capacity: float
-    absorptive_capacity: float
-    adaptive_capacity: float
-    restorative_capacity: float
-
-    # Redundancy
-    redundancy_index: float                # N-1 survival ratio
-    rto_hours: float                       # Recovery Time Objective
-
-    # Performance curves (for visualisation)
-    time_steps: Any = None                 # np.ndarray or None
-    performance_curve: Any = None          # np.ndarray or None
-
-    # Per-scenario breakdown
-    scenario_eens: dict[str, float] | None = None
+    lole_hours: float                      # Loss of load expectation, h/yr
+    lolp: float                            # LOLE / 8760
+    eens_mwh: float                        # Expected energy not supplied, MWh/yr
+    intact_capacity_mw: float              # C_0
+    peak_demand_mw: float                  # max of the hourly load
+    annual_demand_mwh: float               # sum of the hourly load
+    no_event_probability: float            # P_0 (RISK-24)
+    scenarios: list[ScenarioResilience] = field(default_factory=list)
 
 
 def evaluate_risk_criteria(
@@ -251,58 +348,181 @@ def evaluate_risk_criteria(
 # =============================================================================
 
 
-def _api_get_json(url: str, timeout: int = 15) -> Any:
-    """GET a JSON API endpoint.  Returns parsed data or empty list on failure."""
-    import urllib.error
-    import urllib.request
-
-    try:
-        req = urllib.request.Request(url, headers={
-            "User-Agent": "esfex/1.0",
-            "Accept": "application/json",
-        })
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return json.loads(resp.read().decode())
-    except Exception as exc:
-        logger.debug("API query failed (%s): %s", url[:80], exc)
-        return []
+class HazardDataError(RuntimeError):
+    """A hazard source gave data for none of the locations asked."""
 
 
-def _fit_gumbel_return_periods(
-    annual_maxima: list[float],
-    return_periods: list[int],
+# Return periods (years) asked by default. A source holds the ones its data
+# carry (tsunami: 10 to 2500) or the asked ones it can derive, and
+# ``HazardIntensityMap.return_periods`` says which.
+DEFAULT_RETURN_PERIODS = [10, 25, 50, 100, 250, 500, 1000]
+
+
+def _return_period_curve(
+    known: dict[int, float],
+    wanted: list[int],
+    extrapolate: bool = False,
+    law_k: float | None = None,
 ) -> dict[int, float]:
-    """Fit Gumbel Type-I distribution to annual maxima series.
+    """Intensity at each wanted return period from the known ones.
 
-    Returns ``{return_period: value}`` for each requested period.
-    Falls back to method-of-moments if ``scipy.stats.gumbel_r.fit`` fails.
+    Between two known periods the intensity is interpolated linearly in
+    log(intensity) against log(return period), as CLIMADA's
+    ``local_exceedance_intensity(method="interpolate")``; between a zero and
+    a positive intensity it is zero, the limit of that interpolation.
+    Outside the known periods, with ``extrapolate`` and two or more known
+    ones, the end segment's slope goes on; with one known period, or an end
+    segment that starts at zero, ``law_k`` gives
+    ``a(RP) = a_end (RP / RP_end)^(1/k)`` (EN 1998-1 §2.1(4)). A period that
+    none of these reaches is left out.
     """
-    from scipy.stats import gumbel_r
+    rps = sorted(known)
+    out: dict[int, float] = {}
+    if not rps:
+        return out
 
-    if len(annual_maxima) < 3:
-        peak = max(annual_maxima) if annual_maxima else 0.0
-        return {rp: round(peak, 4) for rp in return_periods}
+    def loglog(r0: int, r1: int, rp: int) -> float:
+        # log v = (1 - t) log v0 + t log v1; a zero intensity is log 0 = -inf,
+        # so its term sends v to 0 (weight > 0) or without bound (weight < 0)
+        t = (np.log(rp) - np.log(r0)) / (np.log(r1) - np.log(r0))
+        total, to_zero, unbounded = 0.0, False, False
+        for weight, v in ((1.0 - t, known[r0]), (t, known[r1])):
+            if v > 0.0:
+                total += weight * np.log(v)
+            elif weight > 0.0:
+                to_zero = True
+            elif weight < 0.0:
+                unbounded = True
+        if unbounded:
+            return float("nan")
+        return 0.0 if to_zero else float(np.exp(total))
 
+    for rp in wanted:
+        if rp in known:
+            out[rp] = float(known[rp])
+            continue
+        if rps[0] < rp < rps[-1]:
+            hi = next(r for r in rps if r > rp)
+            lo = max(r for r in rps if r < rp)
+            out[rp] = loglog(lo, hi, rp)
+            continue
+        if not extrapolate:
+            continue
+        end = rps[0] if rp < rps[0] else rps[-1]
+        if len(rps) >= 2:
+            seg = (rps[0], rps[1]) if rp < rps[0] else (rps[-2], rps[-1])
+            value = loglog(seg[0], seg[1], rp)
+            if not np.isnan(value):
+                out[rp] = value
+                continue
+        if law_k:
+            out[rp] = float(known[end] * (rp / end) ** (1.0 / law_k))
+    return out
+
+
+def _grid_value(
+    grid: np.ndarray, west: float, north: float, xres: float, yres: float,
+    lat: float, lon: float,
+) -> Any:
+    """Value of the cell of a north-up global grid that holds a location;
+    ``None`` when the grid does not reach its latitude."""
+    row = int(np.floor((north - lat) / yres))
+    col = int(np.floor(((lon - west) % 360.0) / xres))
+    if not 0 <= row < grid.shape[0] or not 0 <= col < grid.shape[1]:
+        return None
+    return grid[row, col]
+
+
+def _sample_rasters(
+    paths: dict[int, str], node_coordinates: list[tuple[float, float]],
+) -> dict[int, list[float | None]]:
+    """The pixel of each location in each user raster (``{return period:
+    path}``), ``None`` where the raster has no value or does not reach it."""
+    import rasterio
+    from rasterio.warp import transform as warp_transform
+
+    lats = [c[0] for c in node_coordinates]
+    lons = [c[1] for c in node_coordinates]
+    values: dict[int, list[float | None]] = {}
+    for rp, path in paths.items():
+        with rasterio.open(path) as ds:
+            xs, ys = lons, lats
+            if ds.crs is not None and ds.crs.to_epsg() != 4326:
+                xs, ys = warp_transform("EPSG:4326", ds.crs, lons, lats)
+            column: list[float | None] = []
+            for x, y in zip(xs, ys):
+                row, col = ds.index(x, y)
+                if not (0 <= row < ds.height and 0 <= col < ds.width):
+                    column.append(None)
+                    continue
+                v = float(ds.read(1, window=((row, row + 1), (col, col + 1)))[0, 0])
+                nodata = ds.nodata
+                if not np.isfinite(v) or (nodata is not None and v == nodata):
+                    column.append(None)
+                else:
+                    column.append(v)
+            values[int(rp)] = column
+    return values
+
+
+def _user_raster_map(
+    hazard_type: str,
+    rasters: dict[int, str] | None,
+    node_coordinates: list[tuple[float, float]],
+    wanted: list[int],
+    measure: str,
+    units: str,
+    extrapolate: bool,
+    law_k: float | None,
+) -> HazardIntensityMap:
+    """Hazard map from the user's rasters, one per return period."""
+    if not rasters:
+        raise HazardDataError(
+            f"{hazard_type} (user_raster): no raster given; give one GeoTIFF "
+            f"of {measure} ({units}) per return period")
     try:
-        loc, scale = gumbel_r.fit(annual_maxima)
-    except Exception:
-        mu = float(np.mean(annual_maxima))
-        sigma = max(float(np.std(annual_maxima)), 0.01)
-        scale = sigma * np.sqrt(6) / np.pi
-        loc = mu - 0.5772 * scale
+        sampled = _sample_rasters(
+            {int(rp): str(p) for rp, p in rasters.items()}, node_coordinates)
+    except Exception as exc:
+        raise HazardDataError(
+            f"{hazard_type} (user_raster): a raster could not be read "
+            f"({type(exc).__name__}: {exc})") from exc
 
-    result: dict[int, float] = {}
-    for rp in return_periods:
-        p = 1 - 1.0 / rp
-        result[rp] = round(float(gumbel_r.ppf(p, loc=loc, scale=scale)), 4)
-    return result
+    held = sorted(set(wanted) | set(sampled))
+    node_intensities: dict[int, dict[int, float]] = {}
+    no_value: list[int] = []
+    for idx in range(len(node_coordinates)):
+        known = {rp: column[idx] for rp, column in sampled.items()}
+        if any(v is None for v in known.values()):
+            no_value.append(idx)
+            continue
+        curve = _return_period_curve(known, held, extrapolate, law_k)
+        node_intensities[idx] = {rp: round(v, 4) for rp, v in curve.items()}
+    if not node_intensities:
+        raise HazardDataError(
+            f"{hazard_type} (user_raster): the rasters have no value at any "
+            f"of the {len(node_coordinates)} locations")
+    return HazardIntensityMap(
+        hazard_type=hazard_type, source="user_raster",
+        intensity_measure=measure, units=units,
+        return_periods=sorted({rp for v in node_intensities.values() for rp in v}),
+        node_intensities=node_intensities,
+        metadata={
+            "failed_nodes": [],
+            "no_coverage_nodes": no_value,
+            "rasters": {int(rp): str(p) for rp, p in rasters.items()},
+        },
+    )
 
 
 class HazardFetcher:
     """Base class for hazard data fetchers.
 
-    Subclasses implement ``fetch()`` to download hazard intensity data from
-    a specific source and return a :class:`HazardIntensityMap`.
+    Subclasses implement ``fetch()`` to read hazard intensity data from a
+    specific source and return a :class:`HazardIntensityMap`. A source that
+    gives data for no location raises :class:`HazardDataError`; a location
+    without data is left out of the map and listed in its metadata, never
+    held as an intensity of zero.
 
     Multi-source support: subclasses define ``AVAILABLE_SOURCES`` as a
     ``{key: human_label}`` dict.  The ``source`` constructor parameter
@@ -313,10 +533,8 @@ class HazardFetcher:
     source_name: str = ""
     AVAILABLE_SOURCES: dict[str, str] = {}
 
-    def __init__(self, cache_dir: str | Path = "", api_key: str = "",
-                 source: str = ""):
+    def __init__(self, cache_dir: str | Path = "", source: str = ""):
         self.cache_dir = Path(cache_dir) if cache_dir else _DEFAULT_CACHE_DIR
-        self.api_key = api_key
         if source and source in self.AVAILABLE_SOURCES:
             self.source_name = source
         self._active_source = self.source_name
@@ -326,7 +544,7 @@ class HazardFetcher:
         h = hashlib.md5(key.encode()).hexdigest()[:12]
         d = self.cache_dir / self.hazard_type
         d.mkdir(parents=True, exist_ok=True)
-        return d / f"{self.source_name}_{h}.json"
+        return d / f"{self.source_name}_{_CACHE_VERSION}_{h}.json"
 
     def _load_cache(self, key: str) -> dict | None:
         p = self._cache_path(key)
@@ -343,6 +561,20 @@ class HazardFetcher:
             p.write_text(json.dumps(data, default=str))
         except Exception as exc:
             logger.debug("Cache write failed for %s: %s", key, exc)
+
+    def _report_failed(self, failed: dict[int, str], intensities: dict) -> None:
+        """Warn about the locations a source gave no data for; raise
+        :class:`HazardDataError` when it gave data for none."""
+        if not failed:
+            return
+        message = (
+            f"{self.hazard_type} ({self._active_source}): no data for "
+            f"{len(failed)} of {len(failed) + len(intensities)} locations "
+            f"({next(iter(failed.values()))})"
+        )
+        if not intensities:
+            raise HazardDataError(message)
+        logger.warning(message)
 
     def fetch(
         self,
@@ -372,10 +604,10 @@ class HazardFetcher:
 class ScreeningFetcher(HazardFetcher):
     """Data-driven categorical hazard screening using the per-hazard fetchers.
 
-    Runs each of the 7 per-hazard fetchers (SeismicFetcher, CycloneFetcher,
-    FloodFetcher, TsunamiFetcher, WildfireFetcher, VolcanicFetcher,
-    SeaLevelFetcher) with a standard set of return periods and converts
-    the resulting intensity measures to categorical risk levels (1=High,
+    Runs the per-hazard fetchers (SeismicFetcher, CycloneFetcher,
+    FloodFetcher, TsunamiFetcher, WildfireFetcher, SeaLevelFetcher, and
+    VolcanicFetcher when ash rasters are given) with the default return
+    periods and converts the resulting intensity measures to categorical risk levels (1=High,
     2=Medium, 3=Low, 4=Very Low) using IM-based thresholds from engineering
     standards.
 
@@ -387,9 +619,8 @@ class ScreeningFetcher(HazardFetcher):
     - Cyclone wind: Saffir-Simpson Hurricane Wind Scale
     - Flood depth: FEMA NFIP depth-damage thresholds
     - Tsunami runup: Suppasri et al. (2013) building damage thresholds
-    - Wildfire FWI: Canadian FWI System fire danger classes
     - Volcanic ashfall: Wilson et al. (2017) infrastructure impact levels
-    - Sea level rise: IPCC AR6 WGI Chapter 9 projected impact categories
+    - Coastal flooding (``sea_level_rise``): the flood depth thresholds
     """
 
     hazard_type = "screening"
@@ -418,12 +649,10 @@ class ScreeningFetcher(HazardFetcher):
         "flood": (1.0, 0.3, 0.05),
         # Tsunami runup (m) — Suppasri-2013: 2m=complete, 0.5m=moderate
         "tsunami": (2.0, 0.5, 0.1),
-        # FWI — Canadian FWI: 30+=Very High, 20+=High, 10+=Moderate
-        "wildfire": (30.0, 15.0, 5.0),
         # Ashfall (mm) — Wilson-2017: 10mm=disruption, 1mm=cleaning
         "volcanic": (10.0, 1.0, 0.1),
-        # SLR depth (m) — IPCC AR6: 0.5m=major, 0.2m=moderate
-        "sea_level_rise": (0.50, 0.20, 0.05),
+        # Coastal inundation depth (m) — the flood depth thresholds
+        "sea_level_rise": (1.0, 0.3, 0.05),
     }
 
     def fetch(
@@ -435,12 +664,18 @@ class ScreeningFetcher(HazardFetcher):
     ) -> HazardIntensityMap:
         """Data-driven hazard screening for each node.
 
-        Runs all 7 per-hazard fetchers, then classifies the resulting IMs
+        Runs the per-hazard fetchers, then classifies the resulting IMs
         into categorical levels (1=High, 2=Medium, 3=Low, 4=Very Low)
-        using documented IM thresholds.
+        using documented IM thresholds. ``kwargs`` reach every fetcher:
+        ``accept_licence`` (GEM seismic map), ``pga_rasters`` (seismic from
+        the user's rasters instead), ``ash_rasters`` (volcanic, assessed
+        only with them), ``ssp`` and ``year`` (flood and coastal flooding).
 
         Also stores the raw IM values in ``metadata["raw_im"]`` for
-        downstream use by the composite risk assessment.
+        downstream use by the composite risk assessment. A hazard whose
+        source gave no data for a node has no level there, and a hazard
+        whose fetch failed is listed with its error in
+        ``metadata["no_data"]``.
         """
         total = len(node_coordinates)
         if total == 0:
@@ -452,17 +687,20 @@ class ScreeningFetcher(HazardFetcher):
                 metadata={"n_nodes": 0},
             )
 
-        # Standard return periods for screening
-        screening_rps = [100, 475, 500]
+        screening_rps = sorted(set(return_periods or DEFAULT_RETURN_PERIODS))
         keys = self._HAZARD_KEYS
 
         # ── Run each per-hazard fetcher ──
         fetcher_types = [
             "earthquake", "cyclone", "flood", "tsunami",
-            "wildfire", "volcanic", "sea_level_rise",
+            "wildfire", "sea_level_rise",
         ]
+        if kwargs.get("ash_rasters"):
+            fetcher_types.append("volcanic")
+        sources = {"earthquake": "user_raster" if kwargs.get("pga_rasters") else "gem"}
         hazard_im_maps: dict[str, HazardIntensityMap] = {}
         sources_used: list[str] = []
+        no_data: dict[str, str] = {}
 
         for i, haz_type in enumerate(fetcher_types):
             if on_progress:
@@ -470,12 +708,15 @@ class ScreeningFetcher(HazardFetcher):
                 on_progress(pct, f"Fetching {haz_type.replace('_', ' ')}...")
 
             try:
-                fetcher = create_fetcher(haz_type, source="")
-                haz_map = fetcher.fetch(node_coordinates, screening_rps)
+                fetcher = create_fetcher(
+                    haz_type, source=sources.get(haz_type, ""),
+                    cache_dir=self.cache_dir)
+                haz_map = fetcher.fetch(node_coordinates, screening_rps, **kwargs)
                 hazard_im_maps[haz_type] = haz_map
                 sources_used.append(f"{haz_type}: {haz_map.source}")
             except Exception as exc:
                 logger.warning("Screening fetch failed for %s: %s", haz_type, exc)
+                no_data[haz_type] = str(exc)
 
         if on_progress:
             on_progress(90, "Classifying hazard levels from IMs...")
@@ -491,17 +732,18 @@ class ScreeningFetcher(HazardFetcher):
             for haz_type in fetcher_types:
                 haz_map = hazard_im_maps.get(haz_type)
                 if haz_map is None or idx not in haz_map.node_intensities:
-                    levels[keys[haz_type]] = 4.0  # No data = Very Low
-                    raw_ims[haz_type] = 0.0
-                    continue
+                    continue  # no data is not a level: the hazard is left out
 
                 # Get maximum IM across return periods
                 rp_ims = haz_map.node_intensities[idx]
                 im = max(rp_ims.values()) if rp_ims else 0.0
                 raw_ims[haz_type] = im
 
-                # Classify using IM thresholds
-                thresholds = self._IM_THRESHOLDS.get(haz_type, (1.0, 0.5, 0.1))
+                # Classify using IM thresholds. A hazard without documented
+                # classes (wildfire, an annual burn probability) has no level
+                thresholds = self._IM_THRESHOLDS.get(haz_type)
+                if thresholds is None:
+                    continue
                 high_t, med_t, low_t = thresholds
                 if im >= high_t:
                     levels[keys[haz_type]] = 1.0  # High
@@ -532,250 +774,222 @@ class ScreeningFetcher(HazardFetcher):
                 "raw_im": raw_im_data,
                 "thresholds": dict(self._IM_THRESHOLDS),
                 "hazard_maps": hazard_im_maps,
+                "no_data": no_data,
             },
         )
 
 
 class SeismicFetcher(HazardFetcher):
-    """Seismic hazard from USGS ComCat and/or ISC reviewed catalog.
+    """Peak ground acceleration on rock.
 
     Sources:
-    - **usgs**: USGS ComCat FDSN — global real-time + historical M5+ catalog.
-    - **isc**: ISC-FDSN — definitive reviewed global bulletin (1900–present).
+    - **gem**: GEM Global Seismic Hazard Map v2023.1 (Johnson et al. 2023),
+      PGA on reference rock (Vs30 760-800 m/s) with a 10 % probability of
+      exceedance in 50 years (475 years), 0.05° raster. Licensed CC BY-NC-SA
+      4.0: the first fetch downloads it (35 MB) only when the caller accepts
+      the licence (``accept_licence=True``), and keeps the grid in the cache.
+    - **user_raster**: one PGA GeoTIFF (g) per return period, given as
+      ``pga_rasters={return_period: path}``.
+
+    Other return periods follow EN 1998-1 §2.1(4),
+    ``a(RP) = a_475 (RP / 475)^(1/k)`` with ``k = 3``; with two or more user
+    rasters, log-log interpolation between them and the end segments'
+    slope outside them.
     """
 
     hazard_type = "earthquake"
-    source_name = "usgs"
+    source_name = "gem"
     AVAILABLE_SOURCES = {
-        "usgs": "USGS ComCat (global M5+ catalog)",
-        "isc": "ISC FDSN (definitive reviewed catalog)",
+        "gem": "GEM Global Seismic Hazard Map v2023.1 (PGA on rock, 475 years)",
+        "user_raster": "User PGA rasters (one GeoTIFF per return period)",
     }
+
+    LICENCE = "CC BY-NC-SA 4.0"
+    LICENCE_URL = "https://creativecommons.org/licenses/by-nc-sa/4.0/"
+    ANCHOR_RETURN_PERIOD = 475
+    EC8_K = 3.0
+    # (URL, MD5 published by Zenodo, size in MB), doi:10.5281/zenodo.8409647
+    _ARCHIVE = (
+        "https://zenodo.org/api/records/8409647/files/"
+        "GEM-GSHM_PGA-475y-rock_v2023.zip/content",
+        "aa62c4c9d940637afac8cfe934b64742", 35,
+    )
+    _RASTER = "v2023_1_pga_475_rock_3min.tif"
+    # Grid held in 1e-4 g; cells the map does not cover (sea, Greenland)
+    _NO_VALUE = 65535
+
+    def _grid_path(self) -> Path:
+        return self.cache_dir / self.hazard_type / f"gem_pga475_{_CACHE_VERSION}.npz"
+
+    def licence_needed(self) -> bool:
+        """True while the GEM map is not in the cache: fetching it downloads
+        it, which needs the user's acceptance of its licence."""
+        return self._active_source == "gem" and not self._grid_path().exists()
 
     def fetch(
         self,
         node_coordinates: list[tuple[float, float]],
         return_periods: list[int] | None = None,
         on_progress: Callable[[int, str], None] | None = None,
+        accept_licence: bool = False,
+        pga_rasters: dict[int, str] | None = None,
         **kwargs: Any,
     ) -> HazardIntensityMap:
-        if return_periods is None:
-            return_periods = [475]
-        if self._active_source == "isc":
-            return self._fetch_isc(node_coordinates, return_periods, on_progress)
-        return self._fetch_usgs(node_coordinates, return_periods, on_progress)
+        wanted = sorted(set(return_periods or DEFAULT_RETURN_PERIODS))
+        if self._active_source == "user_raster":
+            return _user_raster_map(
+                "earthquake", pga_rasters, node_coordinates, wanted,
+                "PGA", "g", extrapolate=True, law_k=self.EC8_K)
 
-    # ── PGA estimation shared by both sources ────────────────────────
-
-    @staticmethod
-    def _estimate_pga(
-        events: list[tuple[float, float, float]],
-        lat: float, lon: float,
-        return_periods: list[int],
-    ) -> dict[int, float]:
-        """Estimate PGA from a list of (elat, elon, magnitude) events.
-
-        Uses simplified attenuation: PGA ≈ 10^(0.5·M − 1.8) / max(R, 10)
-        and return-period scaling (rp/475)^0.3.
-        """
-        if not events:
-            return {rp: 0.0 for rp in return_periods}
-        max_mag = max(m for _, _, m in events)
-        # Use event with highest magnitude for distance
-        best = max(events, key=lambda e: e[2])
-        dist_km = max(_haversine(lat, lon, best[0], best[1]), 10.0)
-        pga = min(10 ** (0.5 * max_mag - 1.8) / dist_km, 3.0)
-        return {rp: round(pga * (rp / 475) ** 0.3, 4) for rp in return_periods}
-
-    # ── USGS source ──────────────────────────────────────────────────
-
-    def _fetch_usgs(self, node_coordinates, return_periods, on_progress):
-        """Fetch seismic data from USGS, with ISC fallback for completeness.
-
-        Uses USGS FDSNWS with expanded parameters (500km radius, M4+,
-        100 events) to improve coverage.  Falls back to ISC catalog
-        when USGS returns fewer than 3 events, as USGS has limited
-        coverage of Caribbean and other non-CONUS regions.
-        """
-        import urllib.request
-        import urllib.error
-
+        grid, west, north, xres, yres = self._gem_grid(accept_licence, on_progress)
+        held = sorted(set(wanted) | {self.ANCHOR_RETURN_PERIOD})
         node_intensities: dict[int, dict[int, float]] = {}
-        total = len(node_coordinates)
-
+        no_coverage: list[int] = []
         for idx, (lat, lon) in enumerate(node_coordinates):
-            cache_key = f"usgs_v2_pga_{lat:.3f}_{lon:.3f}"
-            cached = self._load_cache(cache_key)
-
-            if cached is not None:
-                node_intensities[idx] = {int(k): v for k, v in cached.items()}
-            else:
-                events: list[tuple[float, float, float]] = []
-                try:
-                    # Wider search: 500km, M4+, up to 100 events
-                    url = (
-                        f"https://earthquake.usgs.gov/fdsnws/event/1/query?"
-                        f"format=geojson&latitude={lat}&longitude={lon}"
-                        f"&maxradiuskm=500&orderby=magnitude&limit=100"
-                        f"&minmagnitude=4.0"
-                    )
-                    req = urllib.request.Request(url, headers={"Accept": "application/json"})
-                    with urllib.request.urlopen(req, timeout=20) as resp:
-                        data = json.loads(resp.read().decode())
-
-                    for f in data.get("features", []):
-                        mag = f["properties"].get("mag")
-                        coords = f["geometry"]["coordinates"]
-                        if mag:
-                            events.append((coords[1], coords[0], float(mag)))
-
-                except Exception as exc:
-                    logger.warning("USGS query failed for node %d: %s", idx, exc)
-
-                # ISC fallback when USGS catalog is sparse (common for
-                # Caribbean, Central America, and other non-CONUS regions)
-                if len(events) < 3:
-                    isc_events = self._query_isc_catalog(lat, lon)
-                    if isc_events:
-                        # Merge, deduplicating by proximity
-                        for elat, elon, emag in isc_events:
-                            is_dup = any(
-                                _haversine(elat, elon, e[0], e[1]) < 20
-                                and abs(emag - e[2]) < 0.3
-                                for e in events
-                            )
-                            if not is_dup:
-                                events.append((elat, elon, emag))
-
-                intensities = self._estimate_pga(events, lat, lon, return_periods)
-
-                node_intensities[idx] = intensities
-                self._save_cache(cache_key, {str(k): v for k, v in intensities.items()})
-
-            if on_progress:
-                on_progress(int(100 * (idx + 1) / total), f"Seismic node {idx + 1}/{total}")
-
+            cell = _grid_value(grid, west, north, xres, yres, lat, lon)
+            if cell is None or int(cell) == self._NO_VALUE:
+                no_coverage.append(idx)
+                continue
+            a475 = int(cell) / 1e4
+            node_intensities[idx] = {
+                rp: round(a475 * (rp / self.ANCHOR_RETURN_PERIOD) ** (1.0 / self.EC8_K), 4)
+                for rp in held
+            }
+        if not node_intensities:
+            raise HazardDataError(
+                f"earthquake (gem): the map covers none of the "
+                f"{len(node_coordinates)} locations")
+        if no_coverage:
+            logger.warning(
+                "earthquake (gem): the map does not cover %d of %d locations "
+                "(sea or an area without a model)", len(no_coverage),
+                len(node_coordinates))
+        if on_progress:
+            on_progress(100, "Seismic: PGA read")
         return HazardIntensityMap(
-            hazard_type="earthquake",
-            source=self._active_source,
-            intensity_measure="PGA",
-            units="g",
-            return_periods=return_periods,
-            node_intensities=node_intensities,
+            hazard_type="earthquake", source="gem",
+            intensity_measure="PGA", units="g",
+            return_periods=held, node_intensities=node_intensities,
+            metadata={
+                "failed_nodes": [],
+                "no_coverage_nodes": no_coverage,
+                "anchor_return_period": self.ANCHOR_RETURN_PERIOD,
+                "scaling": "EN 1998-1 §2.1(4), a(RP) = a475 (RP/475)^(1/3)",
+                "licence": self.LICENCE,
+            },
         )
 
-    @staticmethod
-    def _query_isc_catalog(
-        lat: float, lon: float,
-        max_radius_deg: float = 5.0,
-        min_mag: float = 4.0,
-        limit: int = 50,
-    ) -> list[tuple[float, float, float]]:
-        """Query ISC reviewed catalog — more complete for non-CONUS regions."""
-        import urllib.request
+    def _gem_grid(self, accept_licence, on_progress):
+        """The GEM PGA grid (1e-4 g, north-up) and its west, north and cell
+        sizes: from the cache, or downloaded on the first use."""
+        path = self._grid_path()
+        if path.exists():
+            try:
+                with np.load(path) as held:
+                    return (held["pga"], float(held["west"]), float(held["north"]),
+                            float(held["xres"]), float(held["yres"]))
+            except Exception as exc:
+                logger.debug("GEM grid cache unreadable: %s", exc)
+        if not accept_licence:
+            raise HazardDataError(
+                f"earthquake (gem): the GEM Global Seismic Hazard Map is "
+                f"licensed {self.LICENCE} ({self.LICENCE_URL}): non-commercial "
+                f"use, attribution to the GEM Foundation, derived works under "
+                f"the same licence. Accept it (accept_licence=True) to download "
+                f"the map")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        archive = path.parent / "GEM-GSHM_PGA-475y-rock_v2023.zip"
         try:
-            url = (
-                f"http://www.isc.ac.uk/fdsnws/event/1/query?"
-                f"starttime=1900-01-01&lat={lat}&lon={lon}"
-                f"&maxradius={max_radius_deg}&minmag={min_mag}"
-                f"&format=text&limit={limit}"
+            url, md5, size_mb = self._ARCHIVE
+            _download_file(
+                url, md5, archive,
+                on_progress=on_progress and (lambda pct: on_progress(
+                    int(0.9 * pct),
+                    f"Seismic: downloading the GEM hazard map ({size_mb} MB, "
+                    f"first use only)")),
             )
-            req = urllib.request.Request(url)
-            with urllib.request.urlopen(req, timeout=25) as resp:
-                text = resp.read().decode("utf-8", errors="replace")
-
-            events: list[tuple[float, float, float]] = []
-            for line in text.strip().split("\n"):
-                if line.startswith("#") or line.startswith("EventID"):
-                    continue
-                parts = line.split("|")
-                if len(parts) >= 11:
-                    try:
-                        elat = float(parts[2])
-                        elon = float(parts[3])
-                        mag = float(parts[10])
-                        events.append((elat, elon, mag))
-                    except (ValueError, IndexError):
-                        continue
-            logger.info("ISC catalog: %d events near (%.1f, %.1f)", len(events), lat, lon)
-            return events
+            import rasterio
+            with rasterio.open(f"/vsizip/{archive}/{self._RASTER}") as ds:
+                values = ds.read(1)
+                nodata = ds.nodata
+                west, north = ds.transform.c, ds.transform.f
+                xres, yres = ds.transform.a, -ds.transform.e
+            covered = np.isfinite(values)
+            if nodata is not None:
+                covered &= values != nodata
+            pga = np.full(values.shape, self._NO_VALUE, dtype="uint16")
+            pga[covered] = np.clip(np.round(values[covered] * 1e4), 0, self._NO_VALUE - 1)
+        except HazardDataError:
+            raise
         except Exception as exc:
-            logger.warning("ISC query failed for (%.1f, %.1f): %s", lat, lon, exc)
-            return []
-
-    # ── ISC FDSN source ──────────────────────────────────────────────
-
-    def _fetch_isc(self, node_coordinates, return_periods, on_progress):
-        import urllib.request
-
-        node_intensities: dict[int, dict[int, float]] = {}
-        total = len(node_coordinates)
-
-        for idx, (lat, lon) in enumerate(node_coordinates):
-            cache_key = f"isc_pga_{lat:.3f}_{lon:.3f}"
-            cached = self._load_cache(cache_key)
-
-            if cached is not None:
-                node_intensities[idx] = {int(k): v for k, v in cached.items()}
-            else:
-                try:
-                    url = (
-                        f"http://www.isc.ac.uk/fdsnws/event/1/query?"
-                        f"starttime=1900-01-01&lat={lat}&lon={lon}"
-                        f"&maxradius=2&minmag=5&format=text&limit=20"
-                    )
-                    req = urllib.request.Request(url)
-                    with urllib.request.urlopen(req, timeout=25) as resp:
-                        text = resp.read().decode("utf-8", errors="replace")
-
-                    events: list[tuple[float, float, float]] = []
-                    for line in text.strip().split("\n"):
-                        if line.startswith("#") or line.startswith("EventID"):
-                            continue
-                        parts = line.split("|")
-                        if len(parts) >= 11:
-                            try:
-                                elat = float(parts[2])
-                                elon = float(parts[3])
-                                mag = float(parts[10])  # Magnitude is field 10
-                                events.append((elat, elon, mag))
-                            except (ValueError, IndexError):
-                                continue
-
-                    intensities = self._estimate_pga(events, lat, lon, return_periods)
-
-                except Exception as exc:
-                    logger.warning("ISC query failed for node %d: %s", idx, exc)
-                    intensities = {rp: 0.0 for rp in return_periods}
-
-                node_intensities[idx] = intensities
-                self._save_cache(cache_key, {str(k): v for k, v in intensities.items()})
-
-            if on_progress:
-                on_progress(int(100 * (idx + 1) / total), f"Seismic node {idx + 1}/{total}")
-
-        return HazardIntensityMap(
-            hazard_type="earthquake",
-            source=self._active_source,
-            intensity_measure="PGA",
-            units="g",
-            return_periods=return_periods,
-            node_intensities=node_intensities,
-        )
+            raise HazardDataError(
+                f"earthquake (gem): the hazard map could not be read "
+                f"({type(exc).__name__}: {exc})") from exc
+        finally:
+            archive.unlink(missing_ok=True)
+        np.savez_compressed(path, pga=pga, west=west, north=north, xres=xres, yres=yres)
+        return pga, west, north, xres, yres
 
 
 class CycloneFetcher(HazardFetcher):
-    """Tropical cyclone wind hazard from IBTrACS historical tracks.
+    """Tropical cyclone wind from the STORM return-period maps.
 
-    Sources:
-    - **ibtracs**: Full basin CSV download — complete history, robust Gumbel fit.
-    - **ibtracs_erddap**: ERDDAP JSON per-node query — faster for few nodes.
+    STORM (Bloemendaal et al. 2020, Sci Data 7:377) gives the 10-minute mean
+    wind at 10 m of each return period on a 0.1° grid, from 10,000 years of
+    synthetic storms of the present climate (the "constant" files of
+    doi:10.5281/zenodo.7438145, CC0). The first fetch downloads the maps of
+    the periods it needs (17 MB each) and keeps each as a small grid in the
+    cache. Periods STORM lacks are interpolated log-log between the
+    neighbouring ones. A cell without value is a wind below the lowest one
+    the maps store, a wind of no damage.
+
+    The intensity is the 3-second gust: the 10-minute mean times the gust
+    factor ``G_3,600`` of WMO/TD-No. 1555 Table 1.1 for the "off-sea"
+    exposure (onshore wind at a coastline), the exposure of a marine mean
+    wind reaching land.
     """
 
     hazard_type = "cyclone"
-    source_name = "ibtracs"
+    source_name = "storm"
     AVAILABLE_SOURCES = {
-        "ibtracs": "IBTrACS v4 CSV (full basin download)",
-        "ibtracs_erddap": "IBTrACS ERDDAP (targeted JSON query)",
+        "storm": "STORM present-climate wind return periods (Bloemendaal et al. 2020)",
+    }
+
+    # WMO/TD-No. 1555 (Harper, Kepert & Ginger 2010), Table 1.1: "Off-Sea"
+    # (onshore winds at a coastline), reference period 600 s, 3-s gust
+    GUST_FACTOR = 1.38
+    _URL = ("https://zenodo.org/api/records/7438145/files/"
+            "STORM_FIXED_RETURN_PERIODS_constant_{rp}_YR_RP.tif/content")
+    # MD5 published by Zenodo of each "constant" (present climate) map
+    _MD5 = {
+        10: "a2c96f34e3c652adb2cf1407be9734d7",
+        20: "760b59d260cf4acd4fddc0e572ff518e",
+        30: "663b3120952dfe66f6e6b7a60376c012",
+        40: "6df30dafe0e0ff2abfda208026bffb63",
+        50: "b642c599d7644e3e802b2a17602ad084",
+        60: "7d99ffc395cc5c858bcdb2ca1e7edd1f",
+        70: "97c9c34855daa5982e68e373b5bee4cd",
+        80: "4901e6d45cf844336e9bbb7f3cf1014b",
+        90: "52591e82a65b93d35428740efff237c4",
+        100: "b45c003ae42f4b8741bec967c3cd29e2",
+        200: "c62fd532667a4c5f5dbbc364efd12fec",
+        300: "4b4c0b2bacb18f513bc0517c779b895b",
+        400: "b68d20e1b25f2f1a0bdecbba688291e0",
+        500: "678f78c6abd3b0cf70ec0a98a63f8eb7",
+        600: "104f5c3460c5208db92f1132593a9787",
+        700: "0c374efbbe9a307c36f75f473de174f3",
+        800: "4ecc621a79e5456c020de51b71cda648",
+        900: "7e4e203d7903ccc0341204a046ca4585",
+        1000: "f8f58d842f02f05fecddbc2b9c947b17",
+        2000: "c0c1255f77b3a9f9b5fe5f423182e00f",
+        3000: "8441a36e1790894166155159571f647a",
+        4000: "1803afa38f6f4c7f28b91c20bb7fff56",
+        5000: "67df2c49e79ddfccbb9141f92e21b0f7",
+        6000: "75e2eacbd810bdb8530191c7b85914f5",
+        7000: "ce7490026a2f15304b9f7e7a5ff53edd",
+        8000: "724b9b91c838b621c3fccac1270ebcb0",
+        9000: "28590465757e6bf67955112bc7435f19",
+        10000: "53284b777efc6a297b23ca29ce0d00c9",
     }
 
     def fetch(
@@ -785,762 +999,385 @@ class CycloneFetcher(HazardFetcher):
         on_progress: Callable[[int, str], None] | None = None,
         **kwargs: Any,
     ) -> HazardIntensityMap:
-        if return_periods is None:
-            return_periods = [100, 500]
-        if self._active_source == "ibtracs_erddap":
-            return self._fetch_erddap(node_coordinates, return_periods, on_progress)
-        return self._fetch_ibtracs_csv(node_coordinates, return_periods, on_progress)
-
-    # ── Shared: wind list → return-period intensities ────────────────
-
-    @staticmethod
-    def _winds_to_rp(
-        max_winds: list[float],
-        return_periods: list[int],
-        n_years: int,
-    ) -> dict[int, float]:
-        if not max_winds:
-            return {rp: 0.0 for rp in return_periods}
-        mw = sorted(max_winds, reverse=True)
-        result: dict[int, float] = {}
-        for rp in return_periods:
-            rank = max(1, int(n_years / rp))
-            if rank <= len(mw):
-                result[rp] = round(mw[rank - 1], 1)
-            else:
-                mu = float(np.mean(mw[:10]) if len(mw) >= 10 else np.mean(mw))
-                beta = max(float(np.std(mw[:10]) if len(mw) >= 10 else np.std(mw)), 1.0)
-                result[rp] = round(mu - beta * np.log(-np.log(1 - 1 / rp)), 1)
-        return result
-
-    # ── IBTrACS CSV (full basin) ─────────────────────────────────────
-
-    def _fetch_ibtracs_csv(self, node_coordinates, return_periods, on_progress):
-        import urllib.request
-
-        mean_lat = float(np.mean([c[0] for c in node_coordinates]))
-        mean_lon = float(np.mean([c[1] for c in node_coordinates]))
-        basin = _determine_tc_basin(mean_lat, mean_lon)
-
-        cache_key = f"ibtracs_{basin}_{mean_lat:.1f}_{mean_lon:.1f}"
-        cached = self._load_cache(cache_key)
-        if cached is not None:
-            tracks = cached
-        else:
-            tracks = self._download_ibtracs_basin(basin, on_progress)
-            if tracks:
-                self._save_cache(cache_key, tracks)
+        storm_rps = sorted(self._MD5)
+        wanted = sorted(set(return_periods or DEFAULT_RETURN_PERIODS))
+        inside = [rp for rp in wanted if storm_rps[0] <= rp <= storm_rps[-1]]
+        if not inside:
+            raise HazardDataError(
+                f"cyclone (storm): the maps hold return periods "
+                f"{storm_rps[0]} to {storm_rps[-1]} years, none of {wanted}")
+        needed = sorted({
+            r for rp in inside for r in (
+                [rp] if rp in self._MD5 else
+                [max(s for s in storm_rps if s < rp), min(s for s in storm_rps if s > rp)])
+        })
+        grids = {}
+        for i, rp in enumerate(needed):
+            grids[rp] = self._storm_grid(rp, on_progress and (
+                lambda pct, i=i: on_progress(
+                    int(100 * (i + pct / 100) / len(needed)),
+                    f"Cyclone: STORM {rp}-year map ({i + 1}/{len(needed)}, "
+                    f"17 MB on the first use)")))
 
         node_intensities: dict[int, dict[int, float]] = {}
-        total = len(node_coordinates)
+        below: dict[int, list[int]] = {}
         for idx, (lat, lon) in enumerate(node_coordinates):
-            max_winds: list[float] = []
-            for track in (tracks or []):
-                for pt in track.get("points", []):
-                    w = pt.get("wind_kts", 0)
-                    if w > 0 and _haversine(lat, lon, pt["lat"], pt["lon"]) < 200:
-                        max_winds.append(w * 0.5144)
-                        break
-            node_intensities[idx] = self._winds_to_rp(max_winds, return_periods, max(len(tracks or []), 1))
-            if on_progress:
-                on_progress(int(100 * (idx + 1) / total), f"Cyclone node {idx + 1}/{total}")
-
+            known: dict[int, float] = {}
+            for rp, (grid, west, north, res) in grids.items():
+                cell = _grid_value(grid, west, north, res, res, lat, lon)
+                # no value, or beyond the maps' 60° band: below the lowest
+                # stored wind, a wind of no damage
+                known[rp] = 0.0 if cell is None else int(cell) / 10.0
+            mean_wind = _return_period_curve(known, inside)
+            node_intensities[idx] = {
+                rp: round(v * self.GUST_FACTOR, 2) for rp, v in mean_wind.items()}
+            calm = [rp for rp, v in mean_wind.items() if v == 0.0]
+            if calm:
+                below[idx] = calm
+        if on_progress:
+            on_progress(100, "Cyclone: wind read")
         return HazardIntensityMap(
-            hazard_type="cyclone", source=self._active_source,
-            intensity_measure="wind_speed", units="m/s",
-            return_periods=return_periods, node_intensities=node_intensities,
-            metadata={"basin": basin},
+            hazard_type="cyclone", source="storm",
+            intensity_measure="3-s gust wind speed", units="m/s",
+            return_periods=inside, node_intensities=node_intensities,
+            metadata={
+                "failed_nodes": [],
+                # {node: return periods whose wind is below the lowest one
+                # STORM stores, held as 0}
+                "below_storage_threshold": below,
+                "gust_factor": self.GUST_FACTOR,
+                "storm_return_periods": needed,
+                "not_covered_return_periods": [rp for rp in wanted if rp not in inside],
+            },
         )
 
-    def _download_ibtracs_basin(self, basin, on_progress):
-        import csv
-        import urllib.request
-
-        url = (
-            f"https://www.ncei.noaa.gov/data/international-best-track-archive-for-"
-            f"climate-stewardship-ibtracs/v04r01/access/csv/"
-            f"ibtracs.{basin}.list.v04r01.csv"
-        )
-        if on_progress:
-            on_progress(5, f"Downloading IBTrACS {basin}…")
-        try:
-            req = urllib.request.Request(url)
-            with urllib.request.urlopen(req, timeout=60) as resp:
-                text = resp.read().decode("utf-8", errors="replace")
-        except Exception as exc:
-            logger.warning("IBTrACS download failed for basin %s: %s", basin, exc)
-            return []
-
-        if on_progress:
-            on_progress(30, "Parsing tracks…")
-
-        lines = text.strip().split("\n")
-        if len(lines) < 3:
-            return []
-        reader = csv.DictReader(lines[2:], fieldnames=lines[0].split(","))
-        tracks_by_sid: dict[str, list[dict]] = {}
-        for row in reader:
-            sid = row.get("SID", "").strip()
-            if not sid:
-                continue
+    def _storm_grid(self, rp, on_progress):
+        """The STORM map of a return period as a grid of 0.1 m/s (0 where the
+        map has no value) with its west, north and cell size."""
+        directory = self.cache_dir / self.hazard_type
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / f"storm_constant_{rp}yr_{_CACHE_VERSION}.npz"
+        if path.exists():
             try:
-                lat = float(row.get("LAT", "0").strip())
-                lon = float(row.get("LON", "0").strip())
-                wind_str = row.get("WMO_WIND", "").strip()
-                wind = float(wind_str) if wind_str else 0.0
-            except (ValueError, TypeError):
+                with np.load(path) as held:
+                    return (held["wind"], float(held["west"]),
+                            float(held["north"]), float(held["res"]))
+            except Exception as exc:
+                logger.debug("STORM grid cache unreadable: %s", exc)
+        raster = directory / f"STORM_FIXED_RETURN_PERIODS_constant_{rp}_YR_RP.tif"
+        try:
+            _download_file(self._URL.format(rp=rp), self._MD5[rp], raster,
+                           on_progress=on_progress)
+            import rasterio
+            with rasterio.open(raster) as ds:
+                values = ds.read(1)
+                nodata = ds.nodata
+                west, north, res = ds.transform.c, ds.transform.f, ds.transform.a
+            stored = np.isfinite(values) & (values > 0)
+            if nodata is not None:
+                stored &= values != nodata
+            wind = np.zeros(values.shape, dtype="uint16")
+            wind[stored] = np.round(values[stored] * 10.0)
+        except Exception as exc:
+            raise HazardDataError(
+                f"cyclone (storm): the {rp}-year map could not be read "
+                f"({type(exc).__name__}: {exc})") from exc
+        finally:
+            raster.unlink(missing_ok=True)
+        np.savez_compressed(path, wind=wind, west=west, north=north, res=res)
+        return wind, west, north, res
+
+
+def _read_remote_pixels(
+    url: str, node_coordinates: list[tuple[float, float]],
+) -> list[float | None]:
+    """The pixel of each location in a remote GeoTIFF, read over HTTP
+    without downloading the file; ``None`` where the raster holds no value
+    or does not reach. A read that fails raises."""
+    import rasterio
+
+    values: list[float | None] = []
+    with rasterio.Env(
+        GDAL_DISABLE_READDIR_ON_OPEN="EMPTY_DIR",
+        CPL_VSIL_CURL_ALLOWED_EXTENSIONS=".tif",
+        GDAL_HTTP_USERAGENT="esfex/1.0",
+        GDAL_HTTP_MAX_RETRY="3",
+        GDAL_HTTP_RETRY_DELAY="2",
+    ), rasterio.open(f"/vsicurl/{url}") as ds:
+        for lat, lon in node_coordinates:
+            row, col = ds.index(lon, lat)
+            if not (0 <= row < ds.height and 0 <= col < ds.width):
+                values.append(None)
                 continue
-            if sid not in tracks_by_sid:
-                tracks_by_sid[sid] = []
-            tracks_by_sid[sid].append({"lat": lat, "lon": lon, "wind_kts": wind})
-
-        tracks = [{"sid": sid, "points": pts} for sid, pts in tracks_by_sid.items()]
-        if on_progress:
-            on_progress(50, f"Parsed {len(tracks)} tracks")
-        return tracks
-
-    # ── IBTrACS ERDDAP (per-node JSON) ──────────────────────────────
-
-    def _fetch_erddap(self, node_coordinates, return_periods, on_progress):
-        node_intensities: dict[int, dict[int, float]] = {}
-        total = len(node_coordinates)
-
-        for idx, (lat, lon) in enumerate(node_coordinates):
-            cache_key = f"erddap_cyclone_{lat:.3f}_{lon:.3f}"
-            cached = self._load_cache(cache_key)
-            if cached is not None:
-                node_intensities[idx] = {int(k): v for k, v in cached.items()}
+            v = float(ds.read(1, window=((row, row + 1), (col, col + 1)))[0, 0])
+            if not np.isfinite(v) or (ds.nodata is not None and v == ds.nodata):
+                values.append(None)
             else:
-                max_winds: list[float] = []
-                try:
-                    # AOML ERDDAP: 4° bbox, url-encoded >= and <= operators
-                    url = (
-                        "https://erddap.aoml.noaa.gov/hdb/erddap/tabledap/"
-                        "IBTrACS_since1980_1.json?"
-                        "sid,usa_lat,usa_lon,usa_wind"
-                        f"&usa_lat%3E={lat - 2}&usa_lat%3C={lat + 2}"
-                        f"&usa_lon%3E={lon - 2}&usa_lon%3C={lon + 2}"
-                        "&usa_wind%3E0"
-                    )
-                    data = _api_get_json(url, timeout=30)
-                    table = data.get("table", {}) if isinstance(data, dict) else {}
-                    rows = table.get("rows", [])
-                    # Group by SID, take max wind per storm within 200 km
-                    storms: dict[str, float] = {}
-                    for row in rows:
-                        if len(row) < 4:
-                            continue
-                        sid, rlat, rlon, wind = row[0], row[1], row[2], row[3]
-                        if wind and rlat and rlon:
-                            try:
-                                w = float(wind)
-                                if w > 0 and _haversine(lat, lon, float(rlat), float(rlon)) < 200:
-                                    storms[sid] = max(storms.get(sid, 0), w * 0.5144)
-                            except (ValueError, TypeError):
-                                continue
-                    max_winds = list(storms.values())
-                except Exception as exc:
-                    logger.warning("ERDDAP cyclone query failed for node %d: %s", idx, exc)
+                values.append(v)
+    return values
 
-                intensities = self._winds_to_rp(max_winds, return_periods, max(len(max_winds), 30))
-                node_intensities[idx] = intensities
-                self._save_cache(cache_key, {str(k): v for k, v in intensities.items()})
 
-            if on_progress:
-                on_progress(int(100 * (idx + 1) / total), f"Cyclone node {idx + 1}/{total}")
+class _AqueductFetcher(HazardFetcher):
+    """Inundation depth from the WRI Aqueduct Floods hazard maps v2
+    (Ward et al. 2020), 30″ GeoTIFFs of depth (m) per return period.
 
+    Only each location's pixel is read over HTTP; the depths are cached per
+    location. A location the maps do not cover (sea, permanent water) has
+    no value and is listed in ``metadata["no_coverage_nodes"]``; a depth of
+    0 is land the flood does not reach, listed in ``metadata["dry_nodes"]``
+    when it holds at every return period. Licence: open, with attribution
+    to WRI (CC BY 4.0).
+
+    ``ssp`` (``"SSP2-4.5"``, ``"ssp245"``, …; none: the historical baseline)
+    is taken to the nearest RCP of the maps (SSP1-2.6 and SSP2-4.5 to
+    RCP4.5, SSP3-7.0 and SSP5-8.5 to RCP8.5) and ``year`` to the nearest
+    time slice (2030, 2050, 2080).
+    """
+
+    BASE_URL = "https://aqueduct.wridata.org/AqueductFloods20/"
+    MAP_RETURN_PERIODS = (2, 5, 10, 25, 50, 100, 250, 500, 1000)
+    _SSP_TO_RCP = {
+        "ssp119": "rcp4p5", "ssp126": "rcp4p5", "ssp245": "rcp4p5",
+        "ssp370": "rcp8p5", "ssp434": "rcp4p5", "ssp460": "rcp4p5",
+        "ssp534": "rcp8p5", "ssp585": "rcp8p5",
+        "rcp4p5": "rcp4p5", "rcp45": "rcp4p5", "rcp8p5": "rcp8p5", "rcp85": "rcp8p5",
+    }
+    _YEARS = (2030, 2050, 2080)
+
+    def _scenario(self, ssp: str | None, year: int | None) -> tuple[str, str]:
+        """``(climate scenario, time slice)`` of the maps."""
+        key = (ssp or "").lower().replace("-", "").replace(".", "").replace("_", "")
+        if not key or key in ("historical", "baseline", "hist"):
+            return "historical", "hist"
+        if key not in self._SSP_TO_RCP:
+            raise HazardDataError(
+                f"{self.hazard_type} (aqueduct): unknown climate scenario {ssp!r}")
+        y = int(year) if year else 2050
+        return self._SSP_TO_RCP[key], str(min(self._YEARS, key=lambda s: abs(s - y)))
+
+    def _file_names(self, rp: int, scenario: str, year: str, **options: Any) -> list[str]:
+        raise NotImplementedError
+
+    def _maps(self, node_coordinates, return_periods, on_progress, label,
+              scenario, year, options, measure, metadata):
+        wanted = sorted(set(return_periods or DEFAULT_RETURN_PERIODS))
+        held = [rp for rp in wanted if rp in self.MAP_RETURN_PERIODS]
+        if not held:
+            raise HazardDataError(
+                f"{self.hazard_type} (aqueduct): the maps hold return periods "
+                f"{list(self.MAP_RETURN_PERIODS)}, none of {wanted}")
+        files = {rp: self._file_names(rp, scenario, year, **options) for rp in held}
+        tag = "_".join(
+            [scenario, year] + [f"{k}{v}" for k, v in sorted(options.items())])
+
+        def key(lat, lon):
+            return f"aqueduct_{self.hazard_type}_{tag}_{lat:.4f}_{lon:.4f}"
+
+        node_intensities: dict[int, dict[int, float]] = {}
+        no_coverage: list[int] = []
+        pending: list[int] = []
+        for idx, (lat, lon) in enumerate(node_coordinates):
+            cached = self._load_cache(key(lat, lon))
+            if cached is None or not (
+                    cached.get("no_coverage")
+                    or all(str(rp) in cached.get("depth", {}) for rp in held)):
+                pending.append(idx)
+            elif cached.get("no_coverage"):
+                no_coverage.append(idx)
+            else:
+                node_intensities[idx] = {rp: cached["depth"][str(rp)] for rp in held}
+
+        failed: dict[int, str] = {}
+        if pending:
+            coords = [node_coordinates[i] for i in pending]
+            depth: dict[int, dict[int, float]] = {i: {} for i in pending}
+            uncovered: set[int] = set()
+            n_files = sum(len(names) for names in files.values())
+            done = 0
+            try:
+                for rp, names in files.items():
+                    per_file = []
+                    for name in names:
+                        per_file.append(_read_remote_pixels(self.BASE_URL + name, coords))
+                        done += 1
+                        if on_progress:
+                            on_progress(int(100 * done / n_files),
+                                        f"{label}: {rp}-year map ({done}/{n_files})")
+                    for j, i in enumerate(pending):
+                        values = [column[j] for column in per_file]
+                        if any(v is None for v in values):
+                            uncovered.add(i)
+                        else:
+                            # several files: WRI's mean of the five GCMs
+                            depth[i][rp] = round(float(np.mean(values)), 3)
+            except Exception as exc:
+                error = f"{type(exc).__name__}: {exc}"
+                failed = {i: error for i in pending}
+            else:
+                for i in pending:
+                    lat, lon = node_coordinates[i]
+                    if i in uncovered:
+                        no_coverage.append(i)
+                        self._save_cache(key(lat, lon), {"no_coverage": True})
+                    else:
+                        node_intensities[i] = depth[i]
+                        self._save_cache(key(lat, lon), {
+                            "depth": {str(rp): v for rp, v in depth[i].items()}})
+
+        if failed or not node_intensities:
+            self._report_failed(failed, node_intensities)
+        if not node_intensities:
+            raise HazardDataError(
+                f"{self.hazard_type} (aqueduct): the maps cover none of the "
+                f"{len(node_coordinates)} locations")
         return HazardIntensityMap(
-            hazard_type="cyclone", source=self._active_source,
-            intensity_measure="wind_speed", units="m/s",
-            return_periods=return_periods, node_intensities=node_intensities,
+            hazard_type=self.hazard_type, source="aqueduct",
+            intensity_measure=measure, units="m",
+            return_periods=held,
+            node_intensities=dict(sorted(node_intensities.items())),
+            metadata={
+                "failed_nodes": sorted(failed),
+                "no_coverage_nodes": sorted(no_coverage),
+                "dry_nodes": sorted(i for i, v in node_intensities.items()
+                                    if all(d == 0.0 for d in v.values())),
+                "scenario": scenario, "year": year,
+                "not_in_maps": [rp for rp in wanted if rp not in held],
+                **metadata,
+            },
         )
 
 
-class FloodFetcher(HazardFetcher):
-    """River flood hazard from Open-Meteo GloFAS river discharge data.
+class FloodFetcher(_AqueductFetcher):
+    """Riverine flood depth from the Aqueduct Floods maps (``inunriver``).
 
-    Sources:
-    - **open_meteo**: Recent 2-year discharge record → Gumbel RP estimate.
-    - **open_meteo_historical**: 40-year reanalysis (1984–present) → robust
-      GEV fit for accurate return-period flood depths.
-
-    Discharge is converted to approximate flood depth using a simplified
-    power-law stage-discharge proxy: ``depth ≈ 0.1 × (Q / Q_ref)^0.6``.
+    The historical baseline (EU-WATCH forcing, 1960-1999) by default; with a
+    climate scenario, the mean depth of the five GCMs of the maps, as WRI
+    averages its riverine results over the five GCMs (Ward et al. 2020).
     """
 
     hazard_type = "flood"
-    source_name = "open_meteo"
+    source_name = "aqueduct"
     AVAILABLE_SOURCES = {
-        "open_meteo": "Open-Meteo Flood API (GloFAS 2yr discharge)",
-        "open_meteo_historical": "Open-Meteo Historical (40yr GEV fit)",
+        "aqueduct": "WRI Aqueduct Floods v2, riverine inundation depth",
     }
+    GCMS = ("00000NorESM1-M", "0000GFDL-ESM2M", "0000HadGEM2-ES",
+            "00IPSL-CM5A-LR", "MIROC-ESM-CHEM")
+
+    def _file_names(self, rp, scenario, year, **options):
+        if scenario == "historical":
+            return [f"inunriver_historical_000000000WATCH_1980_rp{rp:05d}.tif"]
+        return [f"inunriver_{scenario}_{gcm}_{year}_rp{rp:05d}.tif" for gcm in self.GCMS]
 
     def fetch(
         self,
         node_coordinates: list[tuple[float, float]],
         return_periods: list[int] | None = None,
         on_progress: Callable[[int, str], None] | None = None,
+        ssp: str | None = None,
+        year: int | None = None,
         **kwargs: Any,
     ) -> HazardIntensityMap:
-        if return_periods is None:
-            return_periods = [100, 500]
-        if self._active_source == "open_meteo_historical":
-            return self._fetch_historical(node_coordinates, return_periods, on_progress)
-        return self._fetch_recent(node_coordinates, return_periods, on_progress)
-
-    # ── Shared: discharge → depth ────────────────────────────────────
-
-    @staticmethod
-    def _discharge_to_depth(q: float, q_ref: float) -> float:
-        """Approximate flood depth (m) from discharge ratio.
-
-        Uses simplified power-law stage-discharge:
-        depth ≈ 0.1 × (Q / Q_ref)^0.6, capped at 10 m.
-        """
-        if q_ref <= 0 or q <= 0:
-            return 0.0
-        return min(0.1 * (q / q_ref) ** 0.6, 10.0)
-
-    @staticmethod
-    def _parse_annual_maxima(daily_data: dict) -> list[float]:
-        """Extract annual maxima from Open-Meteo daily response."""
-        times = daily_data.get("time", [])
-        values = daily_data.get("river_discharge", [])
-        if not times or not values:
-            return []
-        yearly: dict[str, float] = {}
-        for t, v in zip(times, values):
-            if v is None:
-                continue
-            year = t[:4]
-            yearly[year] = max(yearly.get(year, 0.0), float(v))
-        return sorted(yearly.values())
-
-    # ── Recent discharge (2 years) ───────────────────────────────────
-
-    def _fetch_recent(self, node_coordinates, return_periods, on_progress):
-        node_intensities: dict[int, dict[int, float]] = {}
-        total = len(node_coordinates)
-
-        for idx, (lat, lon) in enumerate(node_coordinates):
-            cache_key = f"flood_recent_{lat:.3f}_{lon:.3f}"
-            cached = self._load_cache(cache_key)
-            if cached is not None:
-                node_intensities[idx] = {int(k): v for k, v in cached.items()}
-            else:
-                intensities = self._query_open_meteo(lat, lon, return_periods, past_days=730)
-                node_intensities[idx] = intensities
-                self._save_cache(cache_key, {str(k): v for k, v in intensities.items()})
-
-            if on_progress:
-                on_progress(int(100 * (idx + 1) / total), f"Flood node {idx + 1}/{total}")
-
-        return HazardIntensityMap(
-            hazard_type="flood", source=self._active_source,
-            intensity_measure="depth", units="m",
-            return_periods=return_periods, node_intensities=node_intensities,
-        )
-
-    # ── Historical discharge (40 years) ──────────────────────────────
-
-    def _fetch_historical(self, node_coordinates, return_periods, on_progress):
-        node_intensities: dict[int, dict[int, float]] = {}
-        total = len(node_coordinates)
-
-        for idx, (lat, lon) in enumerate(node_coordinates):
-            cache_key = f"flood_hist_{lat:.3f}_{lon:.3f}"
-            cached = self._load_cache(cache_key)
-            if cached is not None:
-                node_intensities[idx] = {int(k): v for k, v in cached.items()}
-            else:
-                intensities = self._query_open_meteo(
-                    lat, lon, return_periods,
-                    start_date="1984-01-01", end_date="2025-12-31",
-                )
-                node_intensities[idx] = intensities
-                self._save_cache(cache_key, {str(k): v for k, v in intensities.items()})
-
-            if on_progress:
-                on_progress(int(100 * (idx + 1) / total), f"Flood node {idx + 1}/{total}")
-
-        return HazardIntensityMap(
-            hazard_type="flood", source=self._active_source,
-            intensity_measure="depth", units="m",
-            return_periods=return_periods, node_intensities=node_intensities,
-        )
-
-    # ── Core Open-Meteo query ────────────────────────────────────────
-
-    def _query_open_meteo(
-        self,
-        lat: float,
-        lon: float,
-        return_periods: list[int],
-        past_days: int | None = None,
-        start_date: str | None = None,
-        end_date: str | None = None,
-    ) -> dict[int, float]:
-        """Query Open-Meteo Flood API and compute RP flood depths."""
-        try:
-            base = (
-                f"https://flood-api.open-meteo.com/v1/flood?"
-                f"latitude={lat}&longitude={lon}&daily=river_discharge"
-            )
-            if past_days:
-                base += f"&past_days={past_days}"
-            elif start_date and end_date:
-                base += f"&start_date={start_date}&end_date={end_date}"
-
-            data = _api_get_json(base, timeout=30)
-            if not isinstance(data, dict) or "daily" not in data:
-                logger.debug("Open-Meteo flood: no data for (%.3f, %.3f)", lat, lon)
-                return {rp: 0.0 for rp in return_periods}
-
-            annual_max = self._parse_annual_maxima(data["daily"])
-            if not annual_max:
-                return {rp: 0.0 for rp in return_periods}
-
-            q_ref = float(np.mean(annual_max))
-            rp_discharges = _fit_gumbel_return_periods(annual_max, return_periods)
-
-            return {
-                rp: round(self._discharge_to_depth(q, q_ref), 3)
-                for rp, q in rp_discharges.items()
-            }
-
-        except Exception as exc:
-            logger.warning("Open-Meteo flood query failed (%.3f, %.3f): %s", lat, lon, exc)
-            return {rp: 0.0 for rp in return_periods}
-
-
-class TsunamiFetcher(HazardFetcher):
-    """Tsunami hazard from NOAA NCEI Hazel database.
-
-    Sources:
-    - **noaa_runups**: Runup observations — point coastal measurements.
-    - **noaa_events**: Tsunami source events — max water height per event.
-    """
-
-    hazard_type = "tsunami"
-    source_name = "noaa_runups"
-    AVAILABLE_SOURCES = {
-        "noaa_runups": "NOAA NCEI Runup Observations",
-        "noaa_events": "NOAA NCEI Tsunami Events (max water height)",
-    }
-
-    def fetch(
-        self,
-        node_coordinates: list[tuple[float, float]],
-        return_periods: list[int] | None = None,
-        on_progress: Callable[[int, str], None] | None = None,
-        **kwargs: Any,
-    ) -> HazardIntensityMap:
-        if return_periods is None:
-            return_periods = [500]
-        if self._active_source == "noaa_events":
-            return self._fetch_events(node_coordinates, return_periods, on_progress)
-        return self._fetch_runups(node_coordinates, return_periods, on_progress)
-
-    # ── Shared: extract max height from items list ───────────────────
-
-    @staticmethod
-    def _extract_max_height(items: list, height_fields: list[str]) -> float:
-        """Extract maximum water height from a list of API items."""
-        max_h = 0.0
-        for item in items:
-            for field in height_fields:
-                val = item.get(field)
-                if val is not None:
-                    try:
-                        max_h = max(max_h, float(val))
-                    except (TypeError, ValueError):
-                        pass
-        return max_h
-
-    # ── Runup observations source ────────────────────────────────────
-
-    def _fetch_runups(self, node_coordinates, return_periods, on_progress):
-        node_intensities: dict[int, dict[int, float]] = {}
-        total = len(node_coordinates)
-
-        for idx, (lat, lon) in enumerate(node_coordinates):
-            cache_key = f"tsunami_runup_{lat:.3f}_{lon:.3f}"
-            cached = self._load_cache(cache_key)
-            if cached is not None:
-                node_intensities[idx] = {int(k): v for k, v in cached.items()}
-            else:
-                max_runup = 0.0
-                try:
-                    url = (
-                        f"https://www.ngdc.noaa.gov/hazel/hazard-service/api/v1/"
-                        f"tsunamis/runups?minLatitude={lat - 1}&maxLatitude={lat + 1}"
-                        f"&minLongitude={lon - 1}&maxLongitude={lon + 1}"
-                    )
-                    data = _api_get_json(url, timeout=20)
-                    items = data.get("items", data) if isinstance(data, dict) else data
-                    if isinstance(items, list):
-                        max_runup = self._extract_max_height(items, ["maxWaterHeight", "runup"])
-                except Exception as exc:
-                    logger.warning("NOAA tsunami runup query failed node %d: %s", idx, exc)
-
-                intensities = {rp: round(max_runup, 2) for rp in return_periods}
-                node_intensities[idx] = intensities
-                self._save_cache(cache_key, {str(k): v for k, v in intensities.items()})
-
-            if on_progress:
-                on_progress(int(100 * (idx + 1) / total), f"Tsunami node {idx + 1}/{total}")
-
-        return HazardIntensityMap(
-            hazard_type="tsunami", source=self._active_source,
-            intensity_measure="runup_height", units="m",
-            return_periods=return_periods, node_intensities=node_intensities,
-        )
-
-    # ── Events source (max water height per event) ───────────────────
-
-    def _fetch_events(self, node_coordinates, return_periods, on_progress):
-        node_intensities: dict[int, dict[int, float]] = {}
-        total = len(node_coordinates)
-
-        for idx, (lat, lon) in enumerate(node_coordinates):
-            cache_key = f"tsunami_events_{lat:.3f}_{lon:.3f}"
-            cached = self._load_cache(cache_key)
-            if cached is not None:
-                node_intensities[idx] = {int(k): v for k, v in cached.items()}
-            else:
-                max_height = 0.0
-                try:
-                    url = (
-                        f"https://www.ngdc.noaa.gov/hazel/hazard-service/api/v1/"
-                        f"tsunamis/events?minLatitude={lat - 1}&maxLatitude={lat + 1}"
-                        f"&minLongitude={lon - 1}&maxLongitude={lon + 1}"
-                    )
-                    data = _api_get_json(url, timeout=20)
-                    items = data.get("items", data) if isinstance(data, dict) else data
-                    if isinstance(items, list):
-                        max_height = self._extract_max_height(
-                            items, ["maxWaterHeight", "waterHeight", "maxRunup"]
-                        )
-                except Exception as exc:
-                    logger.warning("NOAA tsunami events query failed node %d: %s", idx, exc)
-
-                intensities = {rp: round(max_height, 2) for rp in return_periods}
-                node_intensities[idx] = intensities
-                self._save_cache(cache_key, {str(k): v for k, v in intensities.items()})
-
-            if on_progress:
-                on_progress(int(100 * (idx + 1) / total), f"Tsunami node {idx + 1}/{total}")
-
-        return HazardIntensityMap(
-            hazard_type="tsunami", source=self._active_source,
-            intensity_measure="wave_height", units="m",
-            return_periods=return_periods, node_intensities=node_intensities,
+        scenario, time_slice = self._scenario(ssp, year)
+        return self._maps(
+            node_coordinates, return_periods, on_progress, "Flood",
+            scenario, time_slice, {}, "riverine inundation depth",
+            {"gcms": [] if scenario == "historical" else
+             [g.lstrip("0") for g in self.GCMS]},
         )
 
 
-class WildfireFetcher(HazardFetcher):
-    """Wildfire hazard from NASA FIRMS active fire archive.
+class SeaLevelFetcher(_AqueductFetcher):
+    """Coastal flooding with sea level rise: inundation depth of the
+    Aqueduct Floods coastal maps (``inuncoast``) per return period.
 
-    FIRMS: REST API (free, MAP_KEY recommended for heavy use).
-    """
-
-    hazard_type = "wildfire"
-    source_name = "firms"
-    AVAILABLE_SOURCES = {
-        "firms": "NASA FIRMS (VIIRS active fire archive)",
-    }
-
-    def fetch(
-        self,
-        node_coordinates: list[tuple[float, float]],
-        return_periods: list[int] | None = None,
-        on_progress: Callable[[int, str], None] | None = None,
-        **kwargs: Any,
-    ) -> HazardIntensityMap:
-        """Estimate wildfire risk from NASA FIRMS fire density."""
-        import urllib.request
-
-        if return_periods is None:
-            return_periods = [100]
-
-        node_intensities: dict[int, dict[int, float]] = {}
-        total = len(node_coordinates)
-        map_key = self.api_key or "DEMO_KEY"
-
-        for idx, (lat, lon) in enumerate(node_coordinates):
-            cache_key = f"wildfire_{lat:.3f}_{lon:.3f}"
-            cached = self._load_cache(cache_key)
-
-            if cached is not None:
-                node_intensities[idx] = {int(k): v for k, v in cached.items()}
-            else:
-                fwi = 0.0
-                try:
-                    # Query FIRMS for fire count in 50 km radius, last 10 years
-                    url = (
-                        f"https://firms.modaps.eosdis.nasa.gov/api/area/csv/"
-                        f"{map_key}/VIIRS_SNPP_NRT/{lon - 0.5},{lat - 0.5},"
-                        f"{lon + 0.5},{lat + 0.5}/10"
-                    )
-                    req = urllib.request.Request(url)
-                    with urllib.request.urlopen(req, timeout=20) as resp:
-                        lines = resp.read().decode().strip().split("\n")
-                    fire_count = max(len(lines) - 1, 0)  # subtract header
-                    # Convert fire count to approximate FWI (0-100 scale)
-                    fwi = min(fire_count / 10.0, 100.0)
-                except Exception as exc:
-                    logger.debug("FIRMS query failed for node %d: %s", idx, exc)
-
-                intensities = {rp: round(fwi, 1) for rp in return_periods}
-                node_intensities[idx] = intensities
-                self._save_cache(cache_key, {str(k): v for k, v in intensities.items()})
-
-            if on_progress:
-                on_progress(int(100 * (idx + 1) / total), f"Wildfire node {idx + 1}/{total}")
-
-        return HazardIntensityMap(
-            hazard_type="wildfire",
-            source="firms",
-            intensity_measure="FWI",
-            units="index",
-            return_periods=return_periods,
-            node_intensities=node_intensities,
-        )
-
-
-class VolcanicFetcher(HazardFetcher):
-    """Volcanic ashfall hazard from Smithsonian GVP and/or NOAA NCEI.
-
-    Sources:
-    - **gvp**: Smithsonian GVP WFS — 1,422 Holocene volcanoes (GeoJSON).
-      Ashfall thickness modelled from VEI × exponential distance decay.
-    - **noaa_ncei**: NOAA NCEI Hazel significant eruptions database.
-    """
-
-    hazard_type = "volcanic"
-    source_name = "gvp"
-    AVAILABLE_SOURCES = {
-        "gvp": "Smithsonian GVP (Holocene volcanoes WFS)",
-        "noaa_ncei": "NOAA NCEI (significant eruptions)",
-    }
-
-    # VEI → characteristic ashfall thickness (mm) at the vent
-    _VEI_FACTOR: dict[int, float] = {
-        0: 0.1, 1: 0.5, 2: 1.0, 3: 5.0, 4: 25.0, 5: 100.0, 6: 500.0, 7: 2000.0,
-    }
-    # VEI → exponential decay length (km)
-    _DECAY_KM: dict[int, float] = {
-        0: 20, 1: 20, 2: 30, 3: 40, 4: 50, 5: 100, 6: 150, 7: 200,
-    }
-
-    def fetch(
-        self,
-        node_coordinates: list[tuple[float, float]],
-        return_periods: list[int] | None = None,
-        on_progress: Callable[[int, str], None] | None = None,
-        **kwargs: Any,
-    ) -> HazardIntensityMap:
-        if return_periods is None:
-            return_periods = [500]
-        if self._active_source == "noaa_ncei":
-            return self._fetch_noaa_ncei(node_coordinates, return_periods, on_progress)
-        return self._fetch_gvp(node_coordinates, return_periods, on_progress)
-
-    # ── Shared: compute ashfall from volcano list ────────────────────
-
-    def _ashfall_for_node(
-        self,
-        lat: float,
-        lon: float,
-        volcanoes: list[tuple[float, float, int]],
-        return_periods: list[int],
-        search_radius_km: float = 300.0,
-    ) -> dict[int, float]:
-        """Compute ashfall thickness (mm) for a node from nearby volcanoes.
-
-        Parameters
-        ----------
-        volcanoes : list of (vlat, vlon, vei)
-        """
-        total_ashfall = 0.0
-        for vlat, vlon, vei in volcanoes:
-            dist = _haversine(lat, lon, vlat, vlon)
-            if dist > search_radius_km:
-                continue
-            vei_clamped = min(max(vei, 0), 7)
-            factor = self._VEI_FACTOR.get(vei_clamped, 1.0)
-            decay = self._DECAY_KM.get(vei_clamped, 50.0)
-            total_ashfall += factor * np.exp(-dist / decay)
-
-        total_ashfall = min(total_ashfall, 5000.0)
-        # Scale by return period: 500-yr baseline; lower RP = less ashfall
-        return {
-            rp: round(total_ashfall * min(rp / 500, 1.0), 2) for rp in return_periods
-        }
-
-    # ── Smithsonian GVP WFS source ──────────────────────────────────
-
-    def _fetch_gvp(self, node_coordinates, return_periods, on_progress):
-        # Global batch download (cache as single entry)
-        cache_key = "gvp_holocene_all"
-        cached = self._load_cache(cache_key)
-        if cached is not None:
-            volcanoes = [(v[0], v[1], v[2]) for v in cached]
-        else:
-            volcanoes = self._download_gvp_volcanoes(on_progress)
-            self._save_cache(cache_key, volcanoes)
-
-        node_intensities: dict[int, dict[int, float]] = {}
-        total = len(node_coordinates)
-        for idx, (lat, lon) in enumerate(node_coordinates):
-            node_intensities[idx] = self._ashfall_for_node(lat, lon, volcanoes, return_periods)
-            if on_progress:
-                on_progress(int(100 * (idx + 1) / total), f"Volcanic node {idx + 1}/{total}")
-
-        return HazardIntensityMap(
-            hazard_type="volcanic", source=self._active_source,
-            intensity_measure="ashfall_thickness", units="mm",
-            return_periods=return_periods, node_intensities=node_intensities,
-            metadata={"volcanoes_total": len(volcanoes)},
-        )
-
-    def _download_gvp_volcanoes(
-        self, on_progress: Callable[[int, str], None] | None = None,
-    ) -> list[tuple[float, float, int]]:
-        """Download all Holocene volcanoes from Smithsonian GVP WFS."""
-        if on_progress:
-            on_progress(5, "Downloading Smithsonian GVP volcano database…")
-
-        url = (
-            "https://webservices.volcano.si.edu/geoserver/GVP-VOTW/ows?"
-            "service=WFS&version=1.0.0&request=GetFeature"
-            "&typeName=GVP-VOTW:Smithsonian_VOTW_Holocene_Volcanoes"
-            "&outputFormat=application/json"
-        )
-        data = _api_get_json(url, timeout=60)
-        volcanoes: list[tuple[float, float, int]] = []
-
-        features = data.get("features", []) if isinstance(data, dict) else []
-        for feat in features:
-            try:
-                coords = feat["geometry"]["coordinates"]
-                props = feat.get("properties", {})
-                vei = 0
-                # Try several possible VEI field names
-                for vei_field in ("Maximum_VEI", "VEI", "vei", "MaxVEI"):
-                    val = props.get(vei_field)
-                    if val is not None:
-                        vei = int(val)
-                        break
-                volcanoes.append((float(coords[1]), float(coords[0]), vei))
-            except (KeyError, TypeError, ValueError, IndexError):
-                continue
-
-        if on_progress:
-            on_progress(50, f"Loaded {len(volcanoes)} volcanoes from GVP")
-
-        logger.info("GVP WFS: loaded %d Holocene volcanoes", len(volcanoes))
-        return volcanoes
-
-    # ── NOAA NCEI Hazel source ───────────────────────────────────────
-
-    def _fetch_noaa_ncei(self, node_coordinates, return_periods, on_progress):
-        # Batch query with bounding box around all nodes
-        lats = [c[0] for c in node_coordinates]
-        lons = [c[1] for c in node_coordinates]
-        margin = 3.0
-        bbox = {
-            "min_lat": min(lats) - margin, "max_lat": max(lats) + margin,
-            "min_lon": min(lons) - margin, "max_lon": max(lons) + margin,
-        }
-
-        cache_key = (
-            f"ncei_volcanic_{bbox['min_lat']:.1f}_{bbox['max_lat']:.1f}_"
-            f"{bbox['min_lon']:.1f}_{bbox['max_lon']:.1f}"
-        )
-        cached = self._load_cache(cache_key)
-        if cached is not None:
-            volcanoes = [(v[0], v[1], v[2]) for v in cached]
-        else:
-            volcanoes = self._download_ncei_volcanoes(bbox, on_progress)
-            self._save_cache(cache_key, volcanoes)
-
-        node_intensities: dict[int, dict[int, float]] = {}
-        total = len(node_coordinates)
-        for idx, (lat, lon) in enumerate(node_coordinates):
-            node_intensities[idx] = self._ashfall_for_node(lat, lon, volcanoes, return_periods)
-            if on_progress:
-                on_progress(int(100 * (idx + 1) / total), f"Volcanic node {idx + 1}/{total}")
-
-        return HazardIntensityMap(
-            hazard_type="volcanic", source=self._active_source,
-            intensity_measure="ashfall_thickness", units="mm",
-            return_periods=return_periods, node_intensities=node_intensities,
-        )
-
-    def _download_ncei_volcanoes(
-        self, bbox: dict[str, float],
-        on_progress: Callable[[int, str], None] | None = None,
-    ) -> list[tuple[float, float, int]]:
-        """Download significant eruptions from NOAA NCEI Hazel API."""
-        if on_progress:
-            on_progress(5, "Downloading NOAA NCEI volcanic eruptions…")
-
-        url = (
-            f"https://www.ngdc.noaa.gov/hazel/hazard-service/api/v1/volcanoes?"
-            f"minLatitude={bbox['min_lat']}&maxLatitude={bbox['max_lat']}"
-            f"&minLongitude={bbox['min_lon']}&maxLongitude={bbox['max_lon']}"
-        )
-        data = _api_get_json(url, timeout=20)
-        items = data.get("items", data) if isinstance(data, dict) else data
-        volcanoes: list[tuple[float, float, int]] = []
-
-        if isinstance(items, list):
-            for item in items:
-                try:
-                    vlat = float(item.get("latitude", 0))
-                    vlon = float(item.get("longitude", 0))
-                    vei = int(item.get("vei", 0) or 0)
-                    volcanoes.append((vlat, vlon, vei))
-                except (TypeError, ValueError):
-                    continue
-
-        if on_progress:
-            on_progress(50, f"Loaded {len(volcanoes)} eruptions from NCEI")
-        return volcanoes
-
-
-class SeaLevelFetcher(HazardFetcher):
-    """Sea level rise projections from NOAA CO-OPS and/or IPCC AR6.
-
-    Sources:
-    - **noaa_slr**: NOAA CO-OPS SLR Projections API — per-location
-      (1° global grid), 7 scenarios, 2020–2150 with confidence intervals.
-    - **ar6_lookup**: IPCC AR6 WG1 global median projections — offline
-      hardcoded tables (fast fallback).
+    The hazard keeps the id ``sea_level_rise`` of saved projects. Options:
+    ``slr_percentile`` of the sea level rise projection (5, 50 or 95; 50,
+    the median, by default; the maps' file without suffix is the 95th) and
+    ``subsidence`` (False by default). Without a climate scenario, the
+    historical baseline.
     """
 
     hazard_type = "sea_level_rise"
-    source_name = "noaa_slr"
+    source_name = "aqueduct"
     AVAILABLE_SOURCES = {
-        "noaa_slr": "NOAA CO-OPS SLR Projections (1° grid)",
-        "ar6_lookup": "IPCC AR6 global lookup (offline tables)",
+        "aqueduct": "WRI Aqueduct Floods v2, coastal inundation depth",
+    }
+    _PERCENTILE_SUFFIX = {5: "_perc_05", 50: "_perc_50", 95: ""}
+
+    def _file_names(self, rp, scenario, year, subsidence=False, slr_percentile=50):
+        sub = "wtsub" if subsidence else "nosub"
+        if scenario == "historical":
+            return [f"inuncoast_historical_{sub}_hist_rp{rp:04d}_0.tif"]
+        return [f"inuncoast_{scenario}_{sub}_{year}_rp{rp:04d}_0"
+                f"{self._PERCENTILE_SUFFIX[slr_percentile]}.tif"]
+
+    def fetch(
+        self,
+        node_coordinates: list[tuple[float, float]],
+        return_periods: list[int] | None = None,
+        on_progress: Callable[[int, str], None] | None = None,
+        ssp: str | None = None,
+        year: int | None = None,
+        slr_percentile: int = 50,
+        subsidence: bool = False,
+        **kwargs: Any,
+    ) -> HazardIntensityMap:
+        if slr_percentile not in self._PERCENTILE_SUFFIX:
+            raise HazardDataError(
+                f"sea_level_rise (aqueduct): the maps hold the 5th, 50th and "
+                f"95th percentiles of sea level rise, not {slr_percentile}")
+        scenario, time_slice = self._scenario(ssp, year)
+        options = {"subsidence": bool(subsidence)}
+        if scenario != "historical":
+            options["slr_percentile"] = int(slr_percentile)
+        return self._maps(
+            node_coordinates, return_periods, on_progress, "Coastal flood",
+            scenario, time_slice, options, "coastal inundation depth",
+            {"slr_percentile": options.get("slr_percentile"),
+             "subsidence": bool(subsidence)},
+        )
+
+
+class TsunamiFetcher(HazardFetcher):
+    """Tsunami run-up from the Global Tsunami Model's probabilistic hazard
+    assessment (Davies et al. 2017), at points off every coast.
+
+    Each location takes the run-up of each return period of the nearest
+    point (10, 50, 100, 200, 500, 1000 and 2500 years, the periods the file
+    holds) when it lies within 10 km of the coastline, the distance the
+    ThinkHazard! methodology (GFDRR 2017) takes as reaching "the maximum
+    inundation of any tsunami"; farther inland the run-up is 0, and the
+    location is listed in ``metadata["beyond_inland_reach_nodes"]``. The
+    coastline is Natural Earth's 1:10m (public domain). The file gives
+    run-ups between 0.1 m ("0.1 m or less") and 20 m ("20 m or more").
+
+    Licence: CC BY 4.0 on Zenodo (doi:10.5281/zenodo.16964551), CC BY 3.0
+    AU in its README; both ask for attribution to Geoscience Australia and
+    NGI and the citation of Davies et al. (2017).
+    """
+
+    hazard_type = "tsunami"
+    source_name = "gtm"
+    AVAILABLE_SOURCES = {
+        "gtm": "Global Tsunami Model PTHA (Davies et al. 2017), run-up off the coast",
     }
 
-    # SSP → NOAA scenario name mapping
-    _SSP_TO_NOAA: dict[str, str] = {
-        "ssp126": "Low",
-        "ssp245": "Intermediate",
-        "ssp370": "Intermediate-High",
-        "ssp585": "High",
-    }
-
-    # IPCC AR6 global median projections (meters, relative to 2005 baseline)
-    _SLR_AR6_2050: dict[str, float] = {
-        "ssp126": 0.19, "ssp245": 0.24, "ssp370": 0.28, "ssp585": 0.32,
-    }
-    _SLR_AR6_2100: dict[str, float] = {
-        "ssp126": 0.38, "ssp245": 0.56, "ssp370": 0.68, "ssp585": 0.77,
+    RETURN_PERIODS = (10, 50, 100, 200, 500, 1000, 2500)
+    # ThinkHazard! methodology report v2.0 (GFDRR 2017), tsunami hazard levels
+    INLAND_REACH_KM = 10.0
+    _POINTS = (
+        "https://zenodo.org/api/records/16964551/files/globalPTHA.txt/content",
+        "d8dd8ad55fe89bd56b455e392387a99e", 7,
+    )
+    # Natural Earth 1:10m coastline, release v5.1.2 (public domain)
+    _COAST = {
+        ext: (f"https://raw.githubusercontent.com/nvkelso/natural-earth-vector/"
+              f"v5.1.2/10m_physical/ne_10m_coastline.{ext}", md5)
+        for ext, md5 in (
+            ("shp", "a01acd61dc274578e4dfa905ea557dda"),
+            ("shx", "47f493e1edba91adaae939896eb57c51"),
+            ("dbf", "e468c4d5597ec1a91c7ca5f4d03b2757"),
+        )
     }
 
     def fetch(
@@ -1550,130 +1387,396 @@ class SeaLevelFetcher(HazardFetcher):
         on_progress: Callable[[int, str], None] | None = None,
         **kwargs: Any,
     ) -> HazardIntensityMap:
-        ssp = kwargs.get("ssp", "ssp245")
-        proj_year = kwargs.get("year", 2050)
+        """Run-up of every return period the file holds (the asked ones are
+        not used)."""
+        lat_p, lon_p, runup = self._points(on_progress)
+        coast = self._coastline(on_progress)
 
-        if self._active_source == "ar6_lookup":
-            return self._fetch_ar6_lookup(node_coordinates, ssp, proj_year, on_progress)
-        return self._fetch_noaa_slr(node_coordinates, ssp, proj_year, on_progress)
-
-    # ── NOAA CO-OPS SLR Projections API ──────────────────────────────
-
-    def _fetch_noaa_slr(self, node_coordinates, ssp, proj_year, on_progress):
-        noaa_scenario = self._SSP_TO_NOAA.get(ssp, "Intermediate")
         node_intensities: dict[int, dict[int, float]] = {}
-        total = len(node_coordinates)
-
+        nearest_km: dict[int, float] = {}
+        coast_km: dict[int, float | None] = {}
+        beyond: list[int] = []
         for idx, (lat, lon) in enumerate(node_coordinates):
-            cache_key = f"noaa_slr_{lat:.2f}_{lon:.2f}_{ssp}_{proj_year}"
-            cached = self._load_cache(cache_key)
-            if cached is not None:
-                node_intensities[idx] = {int(k): v for k, v in cached.items()}
+            dist = _haversine_many(lat, lon, lat_p, lon_p)
+            j = int(np.argmin(dist))
+            nearest_km[idx] = round(float(dist[j]), 1)
+            to_coast = _coast_distance_km(coast, lat, lon, self.INLAND_REACH_KM)
+            coast_km[idx] = None if to_coast is None else round(to_coast, 2)
+            if to_coast is None:
+                beyond.append(idx)
+                node_intensities[idx] = {rp: 0.0 for rp in self.RETURN_PERIODS}
             else:
-                slr = self._query_noaa_slr(lat, lon, noaa_scenario, proj_year)
-                if slr is None:
-                    # Fallback to AR6 tables
-                    slr = self._ar6_interpolate(ssp, proj_year)
-                intensities = {0: round(slr, 3)}
-                node_intensities[idx] = intensities
-                self._save_cache(cache_key, {str(k): v for k, v in intensities.items()})
-
-            if on_progress:
-                on_progress(int(100 * (idx + 1) / total), f"SLR node {idx + 1}/{total}")
-
-        return HazardIntensityMap(
-            hazard_type="sea_level_rise", source=self._active_source,
-            intensity_measure="slr_depth", units="m",
-            return_periods=[0], node_intensities=node_intensities,
-            metadata={"ssp": ssp, "year": proj_year},
-        )
-
-    def _query_noaa_slr(
-        self, lat: float, lon: float, scenario: str, year: int,
-    ) -> float | None:
-        """Query NOAA CO-OPS SLR Projections API for a single location."""
-        try:
-            url = (
-                f"https://api.tidesandcurrents.noaa.gov/dpapi/prod/webapi/"
-                f"product/slr_projections.json?"
-                f"lat={lat}&lon={lon}&scenario=all&units=metric&affil=Global"
-            )
-            data = _api_get_json(url, timeout=20)
-
-            # Navigate response structure
-            projections = []
-            if isinstance(data, dict):
-                projections = data.get("projections", data.get("SlrProjections", []))
-            if not projections:
-                return None
-
-            # Find entries matching the requested scenario
-            matched: list[tuple[int, float]] = []
-            for proj in projections:
-                pscenario = proj.get("scenario", "")
-                if scenario.lower() not in pscenario.lower():
-                    continue
-                pyear = proj.get("projectionYear") or proj.get("year")
-                pslr = proj.get("projectionRsl") or proj.get("slr")
-                if pyear and pslr:
-                    try:
-                        matched.append((int(pyear), float(pslr) / 100.0))  # cm → m
-                    except (TypeError, ValueError):
-                        continue
-
-            if not matched:
-                return None
-
-            # Exact year match or interpolate
-            matched.sort()
-            for y, s in matched:
-                if y == year:
-                    return s
-
-            # Linear interpolation between bracketing years
-            for i in range(len(matched) - 1):
-                y1, s1 = matched[i]
-                y2, s2 = matched[i + 1]
-                if y1 <= year <= y2:
-                    frac = (year - y1) / max(y2 - y1, 1)
-                    return s1 + frac * (s2 - s1)
-
-            # Extrapolate from nearest
-            if year < matched[0][0]:
-                return matched[0][1] * (year - 2020) / max(matched[0][0] - 2020, 1)
-            return matched[-1][1]
-
-        except Exception as exc:
-            logger.debug("NOAA SLR query failed (%.2f, %.2f): %s", lat, lon, exc)
-            return None
-
-    # ── IPCC AR6 offline lookup ──────────────────────────────────────
-
-    def _fetch_ar6_lookup(self, node_coordinates, ssp, proj_year, on_progress):
-        slr = self._ar6_interpolate(ssp, proj_year)
-        node_intensities: dict[int, dict[int, float]] = {}
-        for idx in range(len(node_coordinates)):
-            node_intensities[idx] = {0: round(slr, 3)}
-
+                node_intensities[idx] = {
+                    rp: round(float(runup[j, k]), 2)
+                    for k, rp in enumerate(self.RETURN_PERIODS)}
         if on_progress:
-            on_progress(100, f"SLR {ssp} {proj_year}: {slr:.2f} m (AR6 lookup)")
-
+            on_progress(100, "Tsunami: run-up read")
         return HazardIntensityMap(
-            hazard_type="sea_level_rise", source="ar6_lookup",
-            intensity_measure="slr_depth", units="m",
-            return_periods=[0], node_intensities=node_intensities,
-            metadata={"ssp": ssp, "year": proj_year, "slr_m": slr},
+            hazard_type="tsunami", source="gtm",
+            intensity_measure="run-up height", units="m",
+            return_periods=list(self.RETURN_PERIODS),
+            node_intensities=node_intensities,
+            metadata={
+                "failed_nodes": [],
+                "nearest_point_km": nearest_km,
+                # None: farther than the inland reach
+                "coast_km": coast_km,
+                "beyond_inland_reach_nodes": beyond,
+                "inland_reach_km": self.INLAND_REACH_KM,
+            },
         )
 
-    def _ar6_interpolate(self, ssp: str, proj_year: int) -> float:
-        """Interpolate AR6 global median SLR for given SSP and year."""
-        slr_2050 = self._SLR_AR6_2050.get(ssp, 0.24)
-        slr_2100 = self._SLR_AR6_2100.get(ssp, 0.56)
-        if proj_year <= 2020:
-            return 0.0
-        if proj_year <= 2050:
-            return slr_2050 * (proj_year - 2020) / 30
-        return slr_2050 + (slr_2100 - slr_2050) * (proj_year - 2050) / 50
+    def _points(self, on_progress):
+        """Latitude, longitude and run-up (m) per return period of the
+        hazard points: from the cache, or downloaded on the first use."""
+        directory = self.cache_dir / self.hazard_type
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / f"gtm_ptha_{_CACHE_VERSION}.npz"
+        if path.exists():
+            try:
+                with np.load(path) as held:
+                    return held["lat"], held["lon"], held["runup"]
+            except Exception as exc:
+                logger.debug("Tsunami points cache unreadable: %s", exc)
+        text = directory / "globalPTHA.txt"
+        try:
+            url, md5, size_mb = self._POINTS
+            _download_file(url, md5, text, on_progress=on_progress and (
+                lambda pct: on_progress(int(0.5 * pct),
+                                        f"Tsunami: downloading the hazard points "
+                                        f"({size_mb} MB, first use only)")))
+            table = np.genfromtxt(text, delimiter=";", names=True)
+            lon = np.where(table["POINT_X"] > 180.0, table["POINT_X"] - 360.0,
+                           table["POINT_X"])
+            lat = table["POINT_Y"]
+            runup = np.column_stack(
+                [table[f"ari{rp}"] for rp in self.RETURN_PERIODS]).astype("float32")
+        except Exception as exc:
+            raise HazardDataError(
+                f"tsunami (gtm): the hazard points could not be read "
+                f"({type(exc).__name__}: {exc})") from exc
+        finally:
+            text.unlink(missing_ok=True)
+        np.savez_compressed(path, lat=lat, lon=lon, runup=runup)
+        return lat, lon, runup
+
+    def _coastline(self, on_progress):
+        """Vertices (lon, lat) of the coastline lines and the start of each
+        line: from the cache, or downloaded on the first use."""
+        directory = self.cache_dir / self.hazard_type
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / f"ne_10m_coastline_{_CACHE_VERSION}.npz"
+        if path.exists():
+            try:
+                with np.load(path) as held:
+                    return held["xy"], held["starts"]
+            except Exception as exc:
+                logger.debug("Coastline cache unreadable: %s", exc)
+        files = {ext: directory / f"ne_10m_coastline.{ext}" for ext in self._COAST}
+        try:
+            if on_progress:
+                on_progress(60, "Tsunami: downloading the coastline (7 MB, first use only)")
+            for ext, (url, md5) in self._COAST.items():
+                _download_file(url, md5, files[ext])
+            import geopandas as gpd
+            lines = gpd.read_file(files["shp"]).geometry
+            parts = []
+            for geom in lines:
+                if geom is None:
+                    continue
+                parts.extend(getattr(geom, "geoms", [geom]))
+            starts = np.cumsum([0] + [len(p.coords) for p in parts])
+            xy = np.concatenate([np.asarray(p.coords)[:, :2] for p in parts])
+        except Exception as exc:
+            raise HazardDataError(
+                f"tsunami (gtm): the coastline could not be read "
+                f"({type(exc).__name__}: {exc})") from exc
+        finally:
+            for file in files.values():
+                file.unlink(missing_ok=True)
+        np.savez_compressed(path, xy=xy, starts=starts)
+        return xy, starts
+
+
+def _haversine_many(lat: float, lon: float, lats: np.ndarray, lons: np.ndarray) -> np.ndarray:
+    """Great-circle distance (km) from one location to many."""
+    la1, lo1 = np.radians(lat), np.radians(lon)
+    la2, lo2 = np.radians(lats), np.radians(lons)
+    a = (np.sin((la2 - la1) / 2) ** 2
+         + np.cos(la1) * np.cos(la2) * np.sin((lo2 - lo1) / 2) ** 2)
+    return 2 * 6371.0 * np.arcsin(np.sqrt(np.clip(a, 0.0, 1.0)))
+
+
+def _coast_distance_km(
+    coast: tuple[np.ndarray, np.ndarray], lat: float, lon: float, reach_km: float,
+) -> float | None:
+    """Distance (km) from a location to the nearest coastline segment, or
+    ``None`` when no coastline lies within ``reach_km``. Measured on a local
+    equirectangular projection, accurate at such distances."""
+    xy, starts = coast
+    km_lat = 110.574
+    km_lon = 111.320 * max(np.cos(np.radians(lat)), 1e-6)
+    x = (((xy[:, 0] - lon + 180.0) % 360.0) - 180.0) * km_lon
+    y = (xy[:, 1] - lat) * km_lat
+    # each segment joins consecutive vertices of one line; keep those whose
+    # bounding box reaches the square of side 2 reach_km around the location
+    seg = np.ones(len(xy), dtype=bool)
+    seg[starts[1:-1] - 1] = False
+    seg[-1] = False
+    first = np.flatnonzero(seg)
+    x0, y0, x1, y1 = x[first], y[first], x[first + 1], y[first + 1]
+    near = ((np.minimum(x0, x1) <= reach_km) & (np.maximum(x0, x1) >= -reach_km)
+            & (np.minimum(y0, y1) <= reach_km) & (np.maximum(y0, y1) >= -reach_km))
+    if not near.any():
+        return None
+    x0, y0, x1, y1 = x0[near], y0[near], x1[near], y1[near]
+    dx, dy = x1 - x0, y1 - y0
+    length2 = dx * dx + dy * dy
+    # nearest point of each segment to the location (the origin)
+    t = np.clip(-(x0 * dx + y0 * dy) / np.where(length2 > 0, length2, 1.0), 0.0, 1.0)
+    d = np.hypot(x0 + t * dx, y0 + t * dy)
+    best = float(d.min())
+    return best if best <= reach_km else None
+
+
+class WildfireFetcher(HazardFetcher):
+    """Annual burn probability from the GFED5.1 burned area record.
+
+    The probability that a site burns in a year is the share of the
+    burnable land of its 0.25° cell that burned per year, cropland burning
+    left out, averaged over the record (2002-2022). "Expected annual area
+    burned as a fraction of the burnable area is equivalent to the mean
+    burn probability" (Scott, Thompson & Calkin 2013, USFS RMRS-GTR-315).
+
+    Sources, both CC BY 4.0: burned area of van der Werf et al. (2025),
+    doi:10.5281/zenodo.16794692, and burnable area of Chen et al. (2023),
+    doi:10.5281/zenodo.7668424. The first fetch downloads them (305 MB) and
+    keeps the resulting grid in the cache; later ones need no network.
+    """
+
+    hazard_type = "wildfire"
+    source_name = "gfed5"
+    AVAILABLE_SOURCES = {
+        "gfed5": "GFED5.1 burned area 2002-2022 (annual burn probability)",
+    }
+
+    # (URL, MD5 published by Zenodo, size in MB)
+    _BURNED_AREA = (
+        "https://zenodo.org/api/records/16794692/files/GFED5.1_ecosystem.zip/content",
+        "6df1f662630ff0bccc355a59af54f2e5", 304,
+    )
+    _BURNABLE_AREA = (
+        "https://zenodo.org/api/records/7668424/files/BurnableArea.nc/content",
+        "7f0df5c21bd568c5358b03690f068650", 1,
+    )
+
+    def fetch(
+        self,
+        node_coordinates: list[tuple[float, float]],
+        return_periods: list[int] | None = None,
+        on_progress: Callable[[int, str], None] | None = None,
+        **kwargs: Any,
+    ) -> HazardIntensityMap:
+        """Annual burn probability of each location's cell.
+
+        It has no return period: the intensities are held under key 0. A
+        location whose cell has no burnable land (open sea, an islet the
+        grid does not resolve) has no value and is listed in
+        ``metadata["no_burnable_land_nodes"]``.
+        """
+        grid, years = self._burn_probability(on_progress)
+        n_lat, n_lon = grid.shape
+
+        node_intensities: dict[int, dict[int, float]] = {}
+        no_land: list[int] = []
+        for idx, (lat, lon) in enumerate(node_coordinates):
+            row = min(int((lat + 90.0) * n_lat / 180.0), n_lat - 1)
+            col = int(((lon + 180.0) % 360.0) * n_lon / 360.0) % n_lon
+            value = float(grid[row, col])
+            if np.isnan(value):
+                no_land.append(idx)
+            else:
+                node_intensities[idx] = {0: round(value, 5)}
+
+        if no_land:
+            if not node_intensities:
+                raise HazardDataError(
+                    f"wildfire (gfed5): none of the {len(no_land)} locations "
+                    f"lies in a cell with burnable land")
+            logger.info(
+                "wildfire (gfed5): %d of %d locations lie in a cell without "
+                "burnable land and have no burn probability",
+                len(no_land), len(node_coordinates))
+        if on_progress:
+            on_progress(100, "Wildfire: burn probability read")
+
+        return HazardIntensityMap(
+            hazard_type="wildfire",
+            source="gfed5",
+            intensity_measure="annual burn probability",
+            units="1/yr",
+            return_periods=[0],
+            node_intensities=node_intensities,
+            metadata={
+                "failed_nodes": [],
+                "no_burnable_land_nodes": no_land,
+                "years": years,
+            },
+        )
+
+    def _burn_probability(self, on_progress) -> tuple[np.ndarray, list[int]]:
+        """The world grid of annual burn probability (NaN where a cell has
+        no burnable land) and the years behind it: from the cache, or built
+        from the two downloads on the first use."""
+        directory = self.cache_dir / self.hazard_type
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / f"gfed5_burn_probability_{_CACHE_VERSION}.npz"
+        if path.exists():
+            try:
+                with np.load(path) as held:
+                    return held["burn_probability"], [int(y) for y in held["years"]]
+            except Exception as exc:
+                logger.debug("Burn probability cache unreadable: %s", exc)
+
+        burned = directory / "GFED5.1_ecosystem.zip"
+        burnable = directory / "BurnableArea.nc"
+        try:
+            _download_file(*self._BURNABLE_AREA[:2], burnable)
+            url, md5, size_mb = self._BURNED_AREA
+            _download_file(
+                url, md5, burned,
+                on_progress=on_progress and (lambda pct: on_progress(
+                    int(0.9 * pct),
+                    f"Wildfire: downloading the burned area record "
+                    f"({size_mb} MB, first use only)")),
+            )
+            if on_progress:
+                on_progress(92, "Wildfire: computing the burn probability")
+            grid, years = _burn_probability_grid(burned, burnable)
+        except HazardDataError:
+            raise
+        except Exception as exc:
+            raise HazardDataError(
+                f"wildfire (gfed5): the burned area record could not be "
+                f"read ({type(exc).__name__}: {exc})") from exc
+        finally:
+            for file in (burned, burnable):
+                file.unlink(missing_ok=True)
+
+        np.savez_compressed(path, burn_probability=grid, years=np.array(years))
+        return grid, years
+
+
+def _download_file(
+    url: str,
+    md5: str,
+    destination: Path,
+    on_progress: Callable[[int], None] | None = None,
+) -> None:
+    """Download ``url`` to ``destination`` and check it against ``md5``.
+    Nothing is left at ``destination`` unless the whole file arrived intact."""
+    import urllib.request
+
+    part = destination.with_name(destination.name + ".part")
+    digest = hashlib.md5()
+    req = urllib.request.Request(url, headers={"User-Agent": "esfex/1.0"})
+    try:
+        with urllib.request.urlopen(req, timeout=60) as resp, open(part, "wb") as out:
+            total = int(resp.headers.get("Content-Length") or 0)
+            done = 0
+            while chunk := resp.read(1 << 20):
+                out.write(chunk)
+                digest.update(chunk)
+                done += len(chunk)
+                if on_progress and total:
+                    on_progress(int(100 * done / total))
+        if digest.hexdigest() != md5:
+            raise ValueError(
+                f"the download of {destination.name} does not match its "
+                f"published checksum")
+        part.replace(destination)
+    finally:
+        part.unlink(missing_ok=True)
+
+
+def _burn_probability_grid(
+    burned_area_zip: Path, burnable_area_nc: Path
+) -> tuple[np.ndarray, list[int]]:
+    """Mean annual burned share of each cell's burnable land, without
+    cropland burning, from the GFED5.1 yearly files and the GFED5 burnable
+    area. Rows run from south to north; a cell without burnable land is NaN.
+    """
+    import io
+    import re
+    import zipfile
+
+    import h5py
+
+    def south_up(values, lat):
+        return values if lat[0] < lat[-1] else values[::-1]
+
+    total = None
+    years: list[int] = []
+    with zipfile.ZipFile(burned_area_zip) as archive:
+        for name in sorted(archive.namelist()):
+            # by the file's own name: the archive also carries "._" twins
+            match = re.fullmatch(
+                r"GFED5\.1_ecosystem_(\d{4})\.nc", name.rsplit("/", 1)[-1])
+            if not match:
+                continue
+            with h5py.File(io.BytesIO(archive.read(name)), "r") as year_file:
+                # m2 per month, 12 months
+                burned = year_file["burned_area"][:].sum(axis=0, dtype="float64")
+                cropland = year_file["burned_area_partitioning/BA_14_Cropland"][:].sum(
+                    axis=0, dtype="float64")
+                wild = south_up(burned - cropland, year_file["lat"][:])
+            total = wild if total is None else total + wild
+            years.append(int(match.group(1)))
+    if not years:
+        raise HazardDataError(
+            "wildfire (gfed5): the burned area record holds no yearly file")
+
+    with h5py.File(burnable_area_nc, "r") as area_file:
+        # km2 per cell (the variable's name is spelled so in the file)
+        burnable = south_up(area_file["BurableArea"][:], area_file["lat"][:]) * 1e6
+
+    grid = np.full(burnable.shape, np.nan, dtype="float32")
+    land = burnable > 0
+    grid[land] = np.clip(total[land], 0.0, None) / len(years) / burnable[land]
+    return grid, years
+
+
+class VolcanicFetcher(HazardFetcher):
+    """Volcanic ashfall from the user's rasters of ash thickness (mm), one
+    GeoTIFF per return period (``ash_rasters={return_period: path}``).
+
+    Without them the hazard is not assessed (``HazardDataError``), which is
+    not an ashfall of zero. Between the rasters' return periods the
+    thickness is interpolated log-log; outside them there is none.
+    """
+
+    hazard_type = "volcanic"
+    source_name = "user_raster"
+    AVAILABLE_SOURCES = {
+        "user_raster": "User ash-thickness rasters (one GeoTIFF per return period)",
+    }
+
+    def fetch(
+        self,
+        node_coordinates: list[tuple[float, float]],
+        return_periods: list[int] | None = None,
+        on_progress: Callable[[int, str], None] | None = None,
+        ash_rasters: dict[int, str] | None = None,
+        **kwargs: Any,
+    ) -> HazardIntensityMap:
+        if not ash_rasters:
+            raise HazardDataError(
+                "volcanic: not assessed; give one ash-thickness raster (mm) per "
+                "return period (ash_rasters)")
+        wanted = sorted(set(return_periods or DEFAULT_RETURN_PERIODS))
+        return _user_raster_map(
+            "volcanic", ash_rasters, node_coordinates, wanted,
+            "ashfall thickness", "mm", extrapolate=False, law_k=None)
 
 
 # Fetcher registry for factory construction
@@ -1763,21 +1866,23 @@ class FragilityCurve:
 #       "Volcanic ash impacts on critical infrastructure", Table 2.
 #   Wilson-2017 — Wilson et al. (2017), same series, updated curves, Table 4.
 #   HAZUS-MH-MR5 — FEMA (2020), Multi-hazard Loss Estimation Methodology,
-#       Chapter 5 (earthquake), Chapter 9 (wildfire depth-damage).
-#   Kreibich-2010 — Kreibich et al. (2010), Nat. Hazards Earth Syst. Sci.,
-#       "Flood depth-damage functions", with saltwater correction factor 0.7.
+#       Chapter 5 (earthquake).
 #   FEMA-P-58 — FEMA (2018), Seismic Performance Assessment of Buildings.
 #   ICOLD-2016 — Int'l Commission on Large Dams (2016), Bulletin 155.
 #
 # Intensity measures per hazard:
 #   earthquake → PGA (g)          cyclone → wind speed (m/s)
 #   flood → depth (m)             tsunami → runup height (m)
-#   wildfire → FWI (0-100+)       volcanic → ashfall thickness (mm)
-#   sea_level_rise → inundation depth (m)
+#   volcanic → ashfall thickness (mm)
+#   sea_level_rise → coastal inundation depth (m), same curves as flood
+#
+# Wildfire has no curve: its intensity is the annual probability that the
+# site burns, and the share lost when it does is in
+# ``_BUILTIN_DAMAGE_GIVEN_EVENT``.
 #
 _BUILTIN_CURVES: list[tuple] = [
     # ══════════════════════════════════════════════════════════════
-    # Solar PV — 7/7 hazards
+    # Solar PV — 6 hazards with a curve
     # ══════════════════════════════════════════════════════════════
     ("solar_pv", "earthquake", "slight",   0.3,  0.40, "NHESS-2024"),
     ("solar_pv", "earthquake", "moderate",  0.6,  0.45, "NHESS-2024"),
@@ -1795,18 +1900,16 @@ _BUILTIN_CURVES: list[tuple] = [
     ("solar_pv", "tsunami", "complete", 3.5, 0.50, "Suppasri-2013"),
     # Wildfire: HAZUS-MH MR5 Chapter 9 depth-damage for outdoor electrical +
     # Syphard et al. (2017) WUI structure ignition thresholds
-    ("solar_pv", "wildfire", "slight",   30.0, 0.35, "HAZUS-MH-MR5+Syphard-2017", 0.3, "analytical"),
-    ("solar_pv", "wildfire", "moderate", 50.0, 0.40, "HAZUS-MH-MR5+Syphard-2017", 0.3, "analytical"),
-    ("solar_pv", "wildfire", "complete", 80.0, 0.45, "HAZUS-MH-MR5+Syphard-2017", 0.3, "analytical"),
     ("solar_pv", "volcanic", "slight",    5.0, 0.40, "Wilson-2012"),
     ("solar_pv", "volcanic", "moderate", 20.0, 0.45, "Wilson-2012"),
     ("solar_pv", "volcanic", "complete", 100.0, 0.50, "Wilson-2012"),
-    # SLR: Kreibich-2010 flood curves with saltwater corrosion factor (0.7×)
-    ("solar_pv", "sea_level_rise", "slight",   0.2, 0.30, "Kreibich-2010-saltwater", 0.2, "analytical"),
-    ("solar_pv", "sea_level_rise", "moderate", 0.5, 0.35, "Kreibich-2010-saltwater", 0.2, "analytical"),
-    ("solar_pv", "sea_level_rise", "complete", 1.0, 0.40, "Kreibich-2010-saltwater", 0.2, "analytical"),
+    # Coastal flooding (sea_level_rise, inundation depth): the depth curves
+    # of river flood of the same component, here and for every component
+    ("solar_pv", "sea_level_rise", "slight",   0.3, 0.30, "NHESS-2024"),
+    ("solar_pv", "sea_level_rise", "moderate", 0.7, 0.35, "NHESS-2024"),
+    ("solar_pv", "sea_level_rise", "complete", 1.5, 0.40, "NHESS-2024"),
     # ══════════════════════════════════════════════════════════════
-    # Wind Turbine — 7/7 hazards
+    # Wind Turbine — 6 hazards with a curve
     # ══════════════════════════════════════════════════════════════
     ("wind_turbine", "earthquake", "slight",   0.2, 0.50, "NHESS-2024"),
     ("wind_turbine", "earthquake", "moderate", 0.4, 0.55, "NHESS-2024"),
@@ -1825,15 +1928,13 @@ _BUILTIN_CURVES: list[tuple] = [
     ("wind_turbine", "tsunami", "slight",   1.5, 0.45, "Suppasri-2013", 0.3, "analytical"),
     ("wind_turbine", "tsunami", "complete", 4.0, 0.55, "Suppasri-2013", 0.3, "analytical"),
     # Wildfire: nacelle at 80m safe; substation and access roads vulnerable.
-    ("wind_turbine", "wildfire", "slight",   40.0, 0.35, "HAZUS-MH-MR5+Syphard-2017", 0.4, "analytical"),
-    ("wind_turbine", "wildfire", "complete", 90.0, 0.45, "HAZUS-MH-MR5+Syphard-2017", 0.4, "analytical"),
     ("wind_turbine", "volcanic", "slight",   10.0, 0.35, "Wilson-2012"),
     ("wind_turbine", "volcanic", "complete", 50.0, 0.45, "Wilson-2012"),
-    # SLR: foundation erosion + transformer saltwater corrosion
-    ("wind_turbine", "sea_level_rise", "slight",   0.3, 0.35, "Kreibich-2010-saltwater", 0.3, "analytical"),
-    ("wind_turbine", "sea_level_rise", "complete", 1.2, 0.45, "Kreibich-2010-saltwater", 0.3, "analytical"),
+    ("wind_turbine", "sea_level_rise", "slight",   0.5, 0.35, "NHESS-2024", 0.3, "analytical"),
+    ("wind_turbine", "sea_level_rise", "moderate", 1.0, 0.40, "NHESS-2024", 0.3, "analytical"),
+    ("wind_turbine", "sea_level_rise", "complete", 2.0, 0.45, "NHESS-2024", 0.3, "analytical"),
     # ══════════════════════════════════════════════════════════════
-    # Substation — 7/7 hazards
+    # Substation — 6 hazards with a curve
     # ══════════════════════════════════════════════════════════════
     ("substation", "earthquake", "slight",   0.15, 0.40, "PNNL-33587"),
     ("substation", "earthquake", "moderate", 0.25, 0.45, "PNNL-33587"),
@@ -1848,16 +1949,14 @@ _BUILTIN_CURVES: list[tuple] = [
     ("substation", "tsunami", "slight",   0.5, 0.35, "Suppasri-2013"),
     ("substation", "tsunami", "moderate", 1.0, 0.40, "Suppasri-2013"),
     ("substation", "tsunami", "complete", 2.0, 0.45, "Suppasri-2013"),
-    ("substation", "wildfire", "slight",   35.0, 0.35, "HAZUS-MH-MR5", 0.3, "analytical"),
-    ("substation", "wildfire", "complete", 70.0, 0.45, "HAZUS-MH-MR5", 0.3, "analytical"),
     ("substation", "volcanic", "slight",    2.0, 0.30, "Wilson-2017"),
     ("substation", "volcanic", "moderate", 10.0, 0.35, "Wilson-2017"),
     ("substation", "volcanic", "complete", 25.0, 0.40, "Wilson-2017"),
-    ("substation", "sea_level_rise", "slight",   0.1, 0.25, "Kreibich-2010-saltwater", 0.2, "analytical"),
-    ("substation", "sea_level_rise", "moderate", 0.2, 0.28, "Kreibich-2010-saltwater", 0.2, "analytical"),
-    ("substation", "sea_level_rise", "complete", 0.4, 0.30, "Kreibich-2010-saltwater", 0.2, "analytical"),
+    ("substation", "sea_level_rise", "slight",   0.1, 0.25, "NHESS-2024"),
+    ("substation", "sea_level_rise", "moderate", 0.3, 0.28, "NHESS-2024"),
+    ("substation", "sea_level_rise", "complete", 0.5, 0.30, "NHESS-2024"),
     # ══════════════════════════════════════════════════════════════
-    # Transmission Line — 7/7 hazards
+    # Transmission Line — 6 hazards with a curve
     # ══════════════════════════════════════════════════════════════
     ("transmission_line", "earthquake", "slight",   0.2, 0.40, "NHESS-2024"),
     ("transmission_line", "earthquake", "moderate", 0.4, 0.45, "NHESS-2024"),
@@ -1869,15 +1968,13 @@ _BUILTIN_CURVES: list[tuple] = [
     ("transmission_line", "flood", "complete", 2.0, 0.45, "NHESS-2024", 0.3, "analytical"),
     ("transmission_line", "tsunami", "slight",   2.0, 0.40, "Suppasri-2013"),
     ("transmission_line", "tsunami", "complete", 5.0, 0.50, "Suppasri-2013"),
-    ("transmission_line", "wildfire", "slight",   20.0, 0.30, "HAZUS-MH-MR5", 0.3, "analytical"),
-    ("transmission_line", "wildfire", "moderate", 40.0, 0.35, "HAZUS-MH-MR5", 0.3, "analytical"),
-    ("transmission_line", "wildfire", "complete", 60.0, 0.40, "HAZUS-MH-MR5", 0.3, "analytical"),
     ("transmission_line", "volcanic", "slight",    3.0, 0.30, "Wilson-2017"),
     ("transmission_line", "volcanic", "moderate", 10.0, 0.35, "Wilson-2017"),
     ("transmission_line", "volcanic", "complete", 30.0, 0.40, "Wilson-2017"),
-    ("transmission_line", "sea_level_rise", "complete", 1.5, 0.45, "Kreibich-2010-saltwater", 0.3, "analytical"),
+    ("transmission_line", "sea_level_rise", "slight",   0.5, 0.35, "NHESS-2024", 0.3, "analytical"),
+    ("transmission_line", "sea_level_rise", "complete", 2.0, 0.45, "NHESS-2024", 0.3, "analytical"),
     # ══════════════════════════════════════════════════════════════
-    # Battery (BESS) — 7/7 hazards
+    # Battery (BESS) — 6 hazards with a curve
     # ══════════════════════════════════════════════════════════════
     ("battery", "earthquake", "slight",   0.3, 0.40, "NHESS-2024"),
     ("battery", "earthquake", "complete", 0.8, 0.50, "NHESS-2024"),
@@ -1892,15 +1989,12 @@ _BUILTIN_CURVES: list[tuple] = [
     ("battery", "tsunami", "complete", 1.5, 0.40, "Suppasri-2013"),
     # Wildfire: Li-ion thermal runaway risk; HAZUS-MH enclosed industrial +
     # thermal runway literature (Feng et al. 2020)
-    ("battery", "wildfire", "slight",   25.0, 0.35, "HAZUS-MH-MR5", 0.4, "proxy_derived"),
-    ("battery", "wildfire", "moderate", 45.0, 0.40, "HAZUS-MH-MR5", 0.4, "proxy_derived"),
-    ("battery", "wildfire", "complete", 65.0, 0.45, "HAZUS-MH-MR5", 0.4, "proxy_derived"),
     ("battery", "volcanic", "complete", 50.0, 0.45, "Wilson-2012"),
-    ("battery", "sea_level_rise", "slight",   0.05, 0.25, "Kreibich-2010-saltwater", 0.2, "analytical"),
-    ("battery", "sea_level_rise", "moderate", 0.15, 0.28, "Kreibich-2010-saltwater", 0.2, "analytical"),
-    ("battery", "sea_level_rise", "complete", 0.25, 0.30, "Kreibich-2010-saltwater", 0.2, "analytical"),
+    ("battery", "sea_level_rise", "slight",   0.1, 0.25, "NHESS-2024"),
+    ("battery", "sea_level_rise", "moderate", 0.2, 0.28, "NHESS-2024"),
+    ("battery", "sea_level_rise", "complete", 0.3, 0.30, "NHESS-2024"),
     # ══════════════════════════════════════════════════════════════
-    # Diesel Generator — 7/7 hazards
+    # Diesel Generator — 6 hazards with a curve
     # ══════════════════════════════════════════════════════════════
     ("diesel_gen", "earthquake", "slight",   0.3, 0.40, "PNNL-33587"),
     ("diesel_gen", "earthquake", "moderate", 0.6, 0.45, "PNNL-33587"),
@@ -1913,14 +2007,13 @@ _BUILTIN_CURVES: list[tuple] = [
     ("diesel_gen", "tsunami", "slight",   0.5, 0.35, "Suppasri-2013"),
     ("diesel_gen", "tsunami", "moderate", 1.5, 0.40, "Suppasri-2013"),
     ("diesel_gen", "tsunami", "complete", 3.0, 0.45, "Suppasri-2013"),
-    ("diesel_gen", "wildfire", "complete", 75.0, 0.45, "HAZUS-MH-MR5", 0.3, "analytical"),
     ("diesel_gen", "volcanic", "slight",   15.0, 0.35, "Wilson-2012"),
     ("diesel_gen", "volcanic", "complete", 80.0, 0.50, "Wilson-2012"),
-    ("diesel_gen", "sea_level_rise", "slight",   0.2, 0.30, "Kreibich-2010-saltwater", 0.2, "analytical"),
-    ("diesel_gen", "sea_level_rise", "moderate", 0.4, 0.35, "Kreibich-2010-saltwater", 0.2, "analytical"),
-    ("diesel_gen", "sea_level_rise", "complete", 0.7, 0.40, "Kreibich-2010-saltwater", 0.2, "analytical"),
+    ("diesel_gen", "sea_level_rise", "slight",   0.3, 0.30, "NHESS-2024"),
+    ("diesel_gen", "sea_level_rise", "moderate", 0.6, 0.35, "NHESS-2024"),
+    ("diesel_gen", "sea_level_rise", "complete", 1.0, 0.40, "NHESS-2024"),
     # ══════════════════════════════════════════════════════════════
-    # Gas Turbine — 7/7 hazards (same structural class as diesel_gen)
+    # Gas Turbine — 6 hazards with a curve (same structural class as diesel_gen)
     # ══════════════════════════════════════════════════════════════
     ("gas_turbine", "earthquake", "slight",   0.3, 0.40, "PNNL-33587", 0.2, "proxy_derived"),
     ("gas_turbine", "earthquake", "complete", 1.0, 0.50, "PNNL-33587"),
@@ -1929,23 +2022,21 @@ _BUILTIN_CURVES: list[tuple] = [
     ("gas_turbine", "flood", "complete", 1.0, 0.40, "NHESS-2024"),
     ("gas_turbine", "tsunami", "slight",   0.5, 0.35, "Suppasri-2013", 0.3, "proxy_derived"),
     ("gas_turbine", "tsunami", "complete", 3.0, 0.45, "Suppasri-2013", 0.3, "proxy_derived"),
-    ("gas_turbine", "wildfire", "complete", 75.0, 0.45, "HAZUS-MH-MR5", 0.4, "proxy_derived"),
     ("gas_turbine", "volcanic", "slight",   15.0, 0.35, "Wilson-2012", 0.3, "proxy_derived"),
     ("gas_turbine", "volcanic", "complete", 80.0, 0.50, "Wilson-2012", 0.3, "proxy_derived"),
-    ("gas_turbine", "sea_level_rise", "complete", 0.7, 0.40, "Kreibich-2010-saltwater", 0.3, "proxy_derived"),
+    ("gas_turbine", "sea_level_rise", "complete", 1.0, 0.40, "NHESS-2024"),
     # ══════════════════════════════════════════════════════════════
-    # Transformer — 7/7 hazards
+    # Transformer — 6 hazards with a curve
     # ══════════════════════════════════════════════════════════════
     ("transformer", "earthquake", "slight",   0.15, 0.40, "PNNL-33587"),
     ("transformer", "earthquake", "complete", 0.50, 0.50, "PNNL-33587"),
     ("transformer", "cyclone", "complete", 50.0, 0.30, "PNNL-33587", 0.3, "proxy_derived"),
     ("transformer", "flood", "complete", 0.5, 0.30, "NHESS-2024"),
     ("transformer", "tsunami", "complete", 1.5, 0.40, "Suppasri-2013"),
-    ("transformer", "wildfire", "complete", 65.0, 0.40, "HAZUS-MH-MR5", 0.3, "analytical"),
     ("transformer", "volcanic", "complete", 20.0, 0.40, "Wilson-2017"),
-    ("transformer", "sea_level_rise", "complete", 0.3, 0.30, "Kreibich-2010-saltwater", 0.2, "analytical"),
+    ("transformer", "sea_level_rise", "complete", 0.5, 0.30, "NHESS-2024"),
     # ══════════════════════════════════════════════════════════════
-    # Hydroelectric — 7/7 hazards
+    # Hydroelectric — 6 hazards with a curve
     # ══════════════════════════════════════════════════════════════
     ("hydroelectric", "earthquake", "complete", 0.8, 0.60, "NHESS-2024"),
     # Dam + powerhouse: ICOLD-2016 for cyclone wind on dam crest structures
@@ -1954,13 +2045,12 @@ _BUILTIN_CURVES: list[tuple] = [
     # Tsunami: dam overtop + powerhouse inundation
     ("hydroelectric", "tsunami", "complete", 5.0, 0.55, "Suppasri-2013", 0.4, "proxy_derived"),
     # Wildfire: access road destruction + watershed degradation
-    ("hydroelectric", "wildfire", "complete", 80.0, 0.50, "HAZUS-MH-MR5", 0.5, "expert_judgment"),
     # Volcanic ash: intake clogging + reservoir contamination
     ("hydroelectric", "volcanic", "slight",   10.0, 0.40, "Wilson-2012", 0.3, "analytical"),
     ("hydroelectric", "volcanic", "complete", 80.0, 0.55, "Wilson-2012", 0.3, "analytical"),
-    ("hydroelectric", "sea_level_rise", "complete", 1.5, 0.50, "Kreibich-2010-saltwater", 0.3, "analytical"),
+    ("hydroelectric", "sea_level_rise", "complete", 2.0, 0.50, "NHESS-2024"),
     # ══════════════════════════════════════════════════════════════
-    # Biomass plant — 7/7 hazards (similar to conventional thermal)
+    # Biomass plant — 6 hazards with a curve (similar to conventional thermal)
     # ══════════════════════════════════════════════════════════════
     ("biomass", "earthquake", "slight",   0.3, 0.40, "HAZUS-MH-MR5", 0.4, "proxy_derived"),
     ("biomass", "earthquake", "complete", 1.0, 0.55, "HAZUS-MH-MR5", 0.4, "proxy_derived"),
@@ -1969,12 +2059,11 @@ _BUILTIN_CURVES: list[tuple] = [
     ("biomass", "flood", "complete", 1.0, 0.40, "NHESS-2024", 0.3, "proxy_derived"),
     ("biomass", "tsunami", "complete", 3.0, 0.45, "Suppasri-2013", 0.4, "proxy_derived"),
     # Biomass fuel storage highly combustible
-    ("biomass", "wildfire", "slight",   15.0, 0.30, "HAZUS-MH-MR5", 0.4, "expert_judgment"),
-    ("biomass", "wildfire", "complete", 40.0, 0.40, "HAZUS-MH-MR5", 0.4, "expert_judgment"),
     ("biomass", "volcanic", "complete", 60.0, 0.50, "Wilson-2012", 0.4, "proxy_derived"),
-    ("biomass", "sea_level_rise", "complete", 0.7, 0.40, "Kreibich-2010-saltwater", 0.3, "proxy_derived"),
+    ("biomass", "sea_level_rise", "slight",   0.3, 0.30, "NHESS-2024", 0.3, "proxy_derived"),
+    ("biomass", "sea_level_rise", "complete", 1.0, 0.40, "NHESS-2024", 0.3, "proxy_derived"),
     # ══════════════════════════════════════════════════════════════
-    # OTEC (Ocean Thermal Energy Conversion) — 7/7 hazards
+    # OTEC (Ocean Thermal Energy Conversion) — 6 hazards with a curve
     # Offshore platform + onshore power block; expert judgment with wide β_u
     # ══════════════════════════════════════════════════════════════
     ("otec", "earthquake", "complete", 0.5, 0.50, "expert-judgment", 0.6, "expert_judgment"),
@@ -1983,12 +2072,10 @@ _BUILTIN_CURVES: list[tuple] = [
     ("otec", "flood", "complete", 2.0, 0.50, "expert-judgment", 0.6, "expert_judgment"),
     ("otec", "tsunami", "slight",   1.0, 0.40, "expert-judgment", 0.5, "expert_judgment"),
     ("otec", "tsunami", "complete", 3.0, 0.50, "expert-judgment", 0.5, "expert_judgment"),
-    ("otec", "wildfire", "complete", 80.0, 0.50, "expert-judgment", 0.7, "expert_judgment"),
     ("otec", "volcanic", "complete", 50.0, 0.50, "expert-judgment", 0.6, "expert_judgment"),
-    ("otec", "sea_level_rise", "slight",   0.5, 0.35, "expert-judgment", 0.5, "expert_judgment"),
-    ("otec", "sea_level_rise", "complete", 2.0, 0.50, "expert-judgment", 0.5, "expert_judgment"),
+    ("otec", "sea_level_rise", "complete", 2.0, 0.50, "expert-judgment", 0.6, "expert_judgment"),
     # ══════════════════════════════════════════════════════════════
-    # Electrolyzer (hydrogen production) — 7/7 hazards
+    # Electrolyzer (hydrogen production) — 6 hazards with a curve
     # Industrial enclosed structure; proxied from gas_turbine/battery
     # ══════════════════════════════════════════════════════════════
     ("electrolyzer", "earthquake", "slight",   0.3, 0.40, "FEMA-P-58", 0.4, "proxy_derived"),
@@ -1997,10 +2084,35 @@ _BUILTIN_CURVES: list[tuple] = [
     ("electrolyzer", "flood", "slight",   0.2, 0.28, "NHESS-2024", 0.3, "proxy_derived"),
     ("electrolyzer", "flood", "complete", 0.5, 0.35, "NHESS-2024", 0.3, "proxy_derived"),
     ("electrolyzer", "tsunami", "complete", 2.0, 0.45, "Suppasri-2013", 0.4, "proxy_derived"),
-    ("electrolyzer", "wildfire", "complete", 70.0, 0.45, "HAZUS-MH-MR5", 0.4, "proxy_derived"),
     ("electrolyzer", "volcanic", "complete", 40.0, 0.45, "Wilson-2012", 0.4, "proxy_derived"),
-    ("electrolyzer", "sea_level_rise", "complete", 0.4, 0.35, "Kreibich-2010-saltwater", 0.3, "proxy_derived"),
+    ("electrolyzer", "sea_level_rise", "slight",   0.2, 0.28, "NHESS-2024", 0.3, "proxy_derived"),
+    ("electrolyzer", "sea_level_rise", "complete", 0.5, 0.35, "NHESS-2024", 0.3, "proxy_derived"),
 ]
+
+# Share of a component lost when the event of an annual-probability hazard
+# reaches its site: ``{(component_type, hazard_type): share}``.
+#
+# Wildfire. No measured fragility of power assets to fire exists. The values
+# are the response of "Power Plants" and "Substations" (-30 % of value) and
+# of high-voltage "Transmission Lines" (-60 %) at the highest flame-length
+# class (over 12 ft) of the assessments made with the method of the US
+# Forest Service (Scott, Thompson & Calkin 2013, RMRS-GTR-315): Napoli et
+# al. (2022), "A Pilot Wildfire Risk Assessment for California", Pyrologix,
+# Tables 5-6. They are set by expert workshops, not measured, and a burned
+# area record tells no flame length, so the top class stands as an upper
+# bound. No assessment gives a value for solar, wind, storage or hydro
+# plants: they take the one of power plants.
+_BUILTIN_DAMAGE_GIVEN_EVENT: dict[tuple[str, str], float] = {
+    **{
+        (component, "wildfire"): 0.30
+        for component in (
+            "solar_pv", "wind_turbine", "substation", "battery", "diesel_gen",
+            "gas_turbine", "transformer", "hydroelectric", "biomass", "otec",
+            "electrolyzer",
+        )
+    },
+    ("transmission_line", "wildfire"): 0.60,
+}
 
 
 class FragilityLibrary:
@@ -2014,6 +2126,7 @@ class FragilityLibrary:
 
     def __init__(self) -> None:
         self._curves: dict[tuple[str, str], list[FragilityCurve]] = {}
+        self._damage_given_event = dict(_BUILTIN_DAMAGE_GIVEN_EVENT)
         self._load_builtins()
 
     def _load_builtins(self) -> None:
@@ -2106,20 +2219,64 @@ class FragilityLibrary:
         """
         curves = self.get_curves(component_type, hazard_type)
         if not curves:
+            if (component_type, hazard_type) in self._damage_given_event:
+                return {"complete": self.get_complete_damage_probability(
+                    component_type, hazard_type, im)}
             return {}
-        return {c.damage_state: c.evaluate(im) for c in curves}
+        order = {state: i for i, state in enumerate(DAMAGE_STATES)}
+        ranked = sorted(
+            curves, key=lambda c: order.get(c.damage_state, len(order)))
+        return {c.damage_state: c.evaluate(im) for c in ranked}
+
+    def damage_state_probabilities(
+        self, component_type: str, hazard_type: str, im: float
+    ) -> dict[str, float]:
+        """Probability of being in each damage state, ``P(DS = ds | IM = im)``.
+
+        Hazus 6.1 Earthquake Model Technical Manual, Eq. 11-18 to 11-22,
+        over the states the curve set of the pair has: a state takes its
+        exceedance probability minus the one of the next state present, and
+        the highest state present keeps its own. Where curves cross, the
+        exceedance of a state is raised to the one of the states above it,
+        so no probability is negative. For a hazard given as an annual
+        probability without curves (wildfire) the only state is complete,
+        with the annual probability of complete damage.
+
+        Returns
+        -------
+        dict
+            ``{damage_state: P(DS = ds | IM = im)}`` for the states among
+            slight, moderate, extensive and complete that the pair has.
+        """
+        exceedance = self.evaluate_damage_probability(
+            component_type, hazard_type, im)
+        states = [s for s in DAMAGE_STATES if s in exceedance]
+        in_state: dict[str, float] = {}
+        above = 0.0
+        for state in reversed(states):
+            at_least = max(exceedance[state], above)
+            in_state[state] = at_least - above
+            above = at_least
+        return {state: in_state[state] for state in states}
 
     def get_complete_damage_probability(
         self, component_type: str, hazard_type: str, im: float
     ) -> float:
         """Get P(complete damage) for capacity loss calculations.
 
-        Returns 0.0 if no 'complete' curve exists for this combination.
+        For a hazard given as an annual probability (wildfire), ``im`` is
+        the annual probability that the event reaches the site and the
+        result the annual probability of complete damage: ``im`` times the
+        share lost when it does. Curves loaded for such a hazard take its
+        place. Returns 0.0 if the combination has neither.
         """
         curves = self.get_curves(component_type, hazard_type)
         for c in curves:
             if c.damage_state == "complete":
                 return c.evaluate(im)
+        share = self._damage_given_event.get((component_type, hazard_type))
+        if share is not None and not curves:
+            return min(1.0, max(0.0, im) * share)
         return 0.0
 
     @property
@@ -2129,7 +2286,7 @@ class FragilityLibrary:
 
     @property
     def hazard_types(self) -> set[str]:
-        """Set of all hazard types in the library."""
+        """Set of all hazard types with a curve in the library."""
         return {k[1] for k in self._curves}
 
 
@@ -2141,7 +2298,12 @@ class FragilityLibrary:
 class CompositeRiskAssessment:
     """Overlay multiple hazard layers to compute per-node composite risk.
 
-    Implements formulation §4.5 (RISK-16, RISK-17).
+    Implements formulation §4.4-§4.5 and §6.1 (RISK-16, RISK-17b).
+
+    ``restoration_days`` is ``RiskConfig.restoration_days``: component type
+    → damage state → mean days out of service. Its entries replace the
+    built-in ones (``DEFAULT_RESTORATION_DAYS``) of that component and
+    state; a type in neither takes the row of generation facilities.
     """
 
     def __init__(
@@ -2151,12 +2313,61 @@ class CompositeRiskAssessment:
         risk_measure: Literal["expected", "cvar", "minimax_regret"] = "expected",
         cvar_alpha: float = 0.95,
         cvar_lambda: float = 0.5,
+        restoration_days: dict[str, dict[str, float]] | None = None,
     ):
         self.fragility = fragility_library or FragilityLibrary()
         self.combination_method = combination_method
         self.risk_measure = risk_measure
         self.cvar_alpha = cvar_alpha
         self.cvar_lambda = cvar_lambda
+        given = restoration_days or {}
+        self.restoration_days: dict[str, dict[str, float]] = {
+            component: {
+                **DEFAULT_RESTORATION_DAYS.get(component, {}),
+                **given.get(component, {}),
+            }
+            for component in {*DEFAULT_RESTORATION_DAYS, *given}
+        }
+
+    def _restoration_days_of(self, component_type: str) -> dict[str, float]:
+        """Mean days out of service per damage state for a component type."""
+        return {
+            **GENERATION_RESTORATION_DAYS,
+            **self.restoration_days.get(component_type, {}),
+        }
+
+    def expected_downtime_hours(
+        self, component_type: str, hazard_type: str, im: float,
+    ) -> float:
+        """Expected hours an element is out of service after one event.
+
+        Hazus 6.1 Earthquake Model Technical Manual, Eq. 8-3, with every
+        damage state the curve set of the pair has:
+        ``E[T | im] = Σ_ds P(DS = ds | im) · T_ds``, where ``T_ds`` is the
+        mean restoration time of the state (``restoration_days`` × 24 h).
+
+        Parameters
+        ----------
+        component_type : str
+            Fragility component type (``"substation"``, ``"solar_pv"``, …).
+        hazard_type : str
+            Hazard the intensity belongs to.
+        im : float
+            Intensity of the event at the element. For a hazard given as an
+            annual probability (wildfire) the annual probability that it
+            reaches the site; the result is then the expected hours per year.
+
+        Returns
+        -------
+        float
+            Expected hours out of service (0 when the pair has no curve).
+        """
+        days = self._restoration_days_of(component_type)
+        return 24.0 * sum(
+            p * days.get(state, 0.0)
+            for state, p in self.fragility.damage_state_probabilities(
+                component_type, hazard_type, im).items()
+        )
 
     def assess(
         self,
@@ -2212,6 +2423,17 @@ class CompositeRiskAssessment:
                         comp_probs[hazard] = p_fail
                 comp_fail_probs[comp] = comp_probs
 
+            # Expected share of a year each component is out of service
+            comp_unavailability: dict[str, dict[str, float]] = {}
+            for comp in comp_types:
+                per_hazard = {
+                    hazard: self.annual_unavailability(comp, hazard, rp_ims)
+                    for hazard, rp_ims in hazard_ims.items()
+                }
+                comp_unavailability[comp] = {
+                    hazard: u for hazard, u in per_hazard.items() if u > 0
+                }
+
             # Combine per-hazard probabilities
             all_probs: dict[str, float] = {}
             for comp_probs in comp_fail_probs.values():
@@ -2255,6 +2477,7 @@ class CompositeRiskAssessment:
                 composite_risk=composite,
                 expected_annual_loss=total_eal,
                 dominant_hazard=dominant,
+                component_annual_unavailability=comp_unavailability,
             ))
 
         return profiles
@@ -2351,6 +2574,69 @@ class CompositeRiskAssessment:
 
         return float(1.0 - p_all_survive)
 
+    def annual_unavailability(
+        self,
+        component_type: str,
+        hazard_type: str,
+        rp_intensities: dict[int, float],
+    ) -> float:
+        """Expected share of a year a component is out of service (RISK-17b).
+
+        Each return-period level counts with its annual probability
+        (RISK-16) times the expected downtime of one event at its intensity
+        (``expected_downtime_hours``), over the 8760 hours of a year:
+        ``U = min(1, Σ_k π_k · E[T | im_k] / 8760)``. A hazard given as an
+        annual probability (wildfire, key 0) is one more event, whose
+        expected downtime is already per year. Any other intensity without
+        a return period (key 0) is no event and does not count.
+
+        Parameters
+        ----------
+        component_type : str
+            Infrastructure component type.
+        hazard_type : str
+            Hazard the intensities belong to.
+        rp_intensities : dict
+            ``{return_period: im_value}`` at the component's location.
+
+        Returns
+        -------
+        float
+            Unavailability in [0, 1].
+        """
+        hours = self._annual_expectation(
+            hazard_type, rp_intensities,
+            lambda im: self.expected_downtime_hours(
+                component_type, hazard_type, im),
+        )
+        return min(1.0, hours / HOURS_PER_YEAR)
+
+    @staticmethod
+    def _annual_expectation(
+        hazard_type: str,
+        rp_intensities: dict[int, float],
+        per_event: Callable[[float], float],
+    ) -> float:
+        """Annual expectation of a per-event quantity (RISK-16).
+
+        ``Σ_k π_k · per_event(im_k)`` over the return periods, plus, for a
+        hazard given as an annual probability, ``per_event`` of its
+        intensity without return period (key 0), already per year.
+        """
+        events = sorted((rp, im) for rp, im in rp_intensities.items() if rp > 0)
+        total = sum(
+            prob * per_event(im)
+            for prob, (_, im) in zip(
+                _annual_probabilities([rp for rp, _ in events]), events
+            )
+        )
+        if hazard_type in ANNUAL_PROBABILITY_HAZARDS:
+            total += max(
+                (per_event(im) for rp, im in rp_intensities.items() if rp <= 0),
+                default=0.0,
+            )
+        return total
+
     def compute_eal(
         self,
         node_index: int,
@@ -2358,11 +2644,15 @@ class CompositeRiskAssessment:
         component_type: str,
         replacement_cost: float,
     ) -> float:
-        """Expected Annual Loss via return-period integration.
+        """Expected Annual Loss over the return-period levels.
 
-        Implements equation RISK-17:
-            EAL = ∫ P(IM > im) · L(im) · dim
-        approximated by the trapezoidal rule over return periods.
+        Implements equation RISK-16: each level's loss times its annual
+        probability, ``1/RP_k - 1/RP_{k+1}`` (``1/RP_K`` for the last). The
+        loss of a level is the replacement cost times the damage ratio of
+        each damage state (``damage_ratios``, Hazus 6.1 Table 11-18)
+        weighted by the probability of being in it, Hazus Eq. 11-17. A
+        hazard given as an annual probability (wildfire) adds the loss at
+        its intensity without return period, already per year.
 
         Parameters
         ----------
@@ -2383,32 +2673,18 @@ class CompositeRiskAssessment:
         rp_ims = hazard_map.node_intensities.get(node_index, {})
         if not rp_ims:
             return 0.0
+        hazard_type = hazard_map.hazard_type
+        ratios = damage_ratios(component_type)
 
-        # Sort by return period
-        sorted_rps = sorted(rp_ims.items())
-        eal = 0.0
-
-        for i, (rp, im) in enumerate(sorted_rps):
-            annual_prob = 1.0 / rp if rp > 0 else 0.0
-            p_damage = self.fragility.get_complete_damage_probability(
-                component_type, hazard_map.hazard_type, im
+        def damage_ratio(im: float) -> float:
+            return sum(
+                p * ratios.get(state, 0.0)
+                for state, p in self.fragility.damage_state_probabilities(
+                    component_type, hazard_type, im).items()
             )
-            loss = p_damage * replacement_cost
 
-            if i == 0:
-                # First interval: from annual_prob to next
-                if len(sorted_rps) > 1:
-                    next_rp = sorted_rps[i + 1][0]
-                    width = annual_prob - (1.0 / next_rp if next_rp > 0 else 0)
-                else:
-                    width = annual_prob
-            else:
-                prev_rp = sorted_rps[i - 1][0]
-                width = (1.0 / prev_rp if prev_rp > 0 else 0) - annual_prob
-
-            eal += abs(width) * loss
-
-        return eal
+        return replacement_cost * self._annual_expectation(
+            hazard_type, rp_ims, damage_ratio)
 
     # ── Risk-measure-aware EAL helpers ──────────────────────────────
 
@@ -2785,6 +3061,50 @@ class CompositeRiskAssessment:
             )
         return total
 
+    def _risk_coefficient(
+        self, profile: NodeRiskProfile | None, component_type: str
+    ) -> float:
+        """Share of the year a component at a profile's location is in service.
+
+        A component type the profile did not assess (none of that type sits
+        there) takes it from the profile's hazard intensities.
+        """
+        if profile is None:
+            return 1.0
+        if component_type not in profile.component_annual_unavailability:
+            return self.risk_coefficient_at(profile.hazard_intensities, component_type)
+        unavailability = profile.component_annual_unavailability[component_type]
+        if not unavailability:
+            return 1.0
+        return round(max(0.0, 1.0 - self.combine_hazards(unavailability)), 4)
+
+    def risk_coefficient_at(
+        self,
+        hazard_intensities: dict[str, dict[int, float]],
+        component_type: str,
+    ) -> float:
+        """Risk coefficient of a component type at a location (RISK-17b).
+
+        ``1 − U``, with ``U`` the hazards' annual unavailabilities of the
+        type at the location's intensities, combined with the assessment's
+        method. Needs no element of the type at the location: it is the
+        coefficient of a candidate technology built there.
+
+        Parameters
+        ----------
+        hazard_intensities : dict
+            ``{hazard_type: {return_period: im}}`` at the location.
+        component_type : str
+            Fragility component type.
+        """
+        unavailability = {
+            hazard: u for hazard, rp_ims in hazard_intensities.items()
+            if (u := self.annual_unavailability(component_type, hazard, rp_ims)) > 0
+        }
+        if not unavailability:
+            return 1.0
+        return round(max(0.0, 1.0 - self.combine_hazards(unavailability)), 4)
+
     def compute_risk_coefficients(
         self,
         risk_profiles: list[NodeRiskProfile],
@@ -2793,10 +3113,11 @@ class CompositeRiskAssessment:
     ) -> tuple[dict[str, float], dict[str, float]]:
         """Compute per-element risk coefficients from assessed risk profiles.
 
-        Each generator and battery receives a coefficient in [0, 1] representing
-        the expected fraction of capacity that is *not* lost to natural hazards.
-        This is based on the component-specific failure probability at the
-        element's geographic node, not the node-level composite risk.
+        Each generator and battery receives a coefficient in [0, 1]: one
+        minus the expected share of a year it is out of service because of
+        natural hazards (RISK-17b), from the component-specific annual
+        unavailability at the element's own location. It is a rate, like a
+        forced outage rate, not the chance of surviving the extreme event.
 
         Parameters
         ----------
@@ -2812,40 +3133,19 @@ class CompositeRiskAssessment:
         tuple of (dict, dict)
             ``(gen_coefficients, bat_coefficients)`` where each maps element
             key to risk coefficient in [0, 1].  A value of 1.0 means no risk
-            derating; 0.82 means 18% expected capacity loss from hazards.
+            derating; 0.99 means the element is expected out of service 1 %
+            of the time because of hazards.
         """
-        if battery_map is None:
-            battery_map = {}
-
         profiles_by_node = {p.node_index: p for p in risk_profiles}
 
-        gen_coefficients: dict[str, float] = {}
-        for gen_key, (node_idx, comp_type) in generator_map.items():
-            profile = profiles_by_node.get(node_idx)
-            if profile is None:
-                gen_coefficients[gen_key] = 1.0
-                continue
-            comp_probs = profile.component_failure_probs.get(comp_type, {})
-            if not comp_probs:
-                gen_coefficients[gen_key] = 1.0
-                continue
-            # Combine per-hazard failure probabilities using selected method
-            p_combined = self.combine_hazards(comp_probs)
-            gen_coefficients[gen_key] = round(max(0.0, 1.0 - p_combined), 4)
-
-        bat_coefficients: dict[str, float] = {}
-        for bat_key, (node_idx, comp_type) in battery_map.items():
-            profile = profiles_by_node.get(node_idx)
-            if profile is None:
-                bat_coefficients[bat_key] = 1.0
-                continue
-            comp_probs = profile.component_failure_probs.get(comp_type, {})
-            if not comp_probs:
-                bat_coefficients[bat_key] = 1.0
-                continue
-            p_combined = self.combine_hazards(comp_probs)
-            bat_coefficients[bat_key] = round(max(0.0, 1.0 - p_combined), 4)
-
+        gen_coefficients = {
+            key: self._risk_coefficient(profiles_by_node.get(node_idx), comp_type)
+            for key, (node_idx, comp_type) in generator_map.items()
+        }
+        bat_coefficients = {
+            key: self._risk_coefficient(profiles_by_node.get(node_idx), comp_type)
+            for key, (node_idx, comp_type) in (battery_map or {}).items()
+        }
         return gen_coefficients, bat_coefficients
 
     def compute_technology_risk_coefficients(
@@ -2876,19 +3176,10 @@ class CompositeRiskAssessment:
             Risk coefficient per node, each in [0, 1].
         """
         profiles_by_node = {p.node_index: p for p in risk_profiles}
-        coefficients = []
-        for node_idx in range(n_nodes):
-            profile = profiles_by_node.get(node_idx)
-            if profile is None:
-                coefficients.append(1.0)
-                continue
-            comp_probs = profile.component_failure_probs.get(component_type, {})
-            if not comp_probs:
-                coefficients.append(1.0)
-                continue
-            p_combined = self.combine_hazards(comp_probs)
-            coefficients.append(round(max(0.0, 1.0 - p_combined), 4))
-        return coefficients
+        return [
+            self._risk_coefficient(profiles_by_node.get(node_idx), component_type)
+            for node_idx in range(n_nodes)
+        ]
 
 
 # =============================================================================
@@ -2897,268 +3188,131 @@ class CompositeRiskAssessment:
 
 
 class ScenarioGenerator:
-    """Generate discrete scenarios from risk profiles for the optimiser."""
+    """Generate discrete scenarios from risk profiles.
+
+    ``restoration_days`` is ``RiskConfig.restoration_days``, as in
+    :class:`CompositeRiskAssessment`: it sets the expected downtime of the
+    elements a scenario damages, and so the scenario's recovery.
+    """
 
     def __init__(
         self,
         fragility_library: FragilityLibrary | None = None,
-        seed: int = 42,
+        restoration_days: dict[str, dict[str, float]] | None = None,
     ):
         self.fragility = fragility_library or FragilityLibrary()
-        self.rng = np.random.default_rng(seed)
+        self._downtime = CompositeRiskAssessment(
+            self.fragility, restoration_days=restoration_days)
 
     def generate_hazard_scenarios(
         self,
         risk_profiles: list[NodeRiskProfile],
         generator_map: dict[str, tuple[int, str]],
         battery_map: dict[str, tuple[int, str]] | None = None,
-        n_scenarios: int = 10,
-        method: Literal["importance", "lhs", "enumeration"] = "importance",
+        capacities: dict[str, float] | None = None,
     ) -> list[dict]:
-        """Generate discrete disaster scenarios from risk profiles.
+        """One disaster scenario per hazard and return period (RISK-17c).
 
-        Each scenario describes a single hazard event with specific
-        damage fractions for affected generators and batteries.
+        The scenario of a hazard and a return period strikes every location
+        with the intensity that location has for that return period. Each
+        element there is out of service with the probability that it reaches
+        any damage state, ``φ = Σ_ds P(DS = ds | im)``, which is its damage
+        fraction. The annual probability of the scenario is the weight of its
+        return period in RISK-16, ``1/T_k - 1/T_{k+1}`` (``1/T_K`` for the
+        longest one): the scenarios of one hazard exclude each other, and
+        those of different hazards are independent events.
+
+        The recovery of the scenario is the mean of the damaged elements'
+        downtimes given damage, ``E[T | im] / φ`` (RISK-17a), weighted by the
+        capacity each loses, ``C_g φ_g``. So the scenario's capacity lost
+        times its recovery is the elements' expected MWh out of service,
+        ``Σ_g C_g E[T_g | im]``, and for one element, probability × damage ×
+        recovery / 8760 added over a hazard's scenarios is its annual
+        unavailability (RISK-17b).
+
+        A hazard held without return period makes no scenario: a wildfire's
+        burn probability is each site's own, not one event that strikes
+        them all. Coastal flooding (``sea_level_rise``) has return periods
+        and makes scenarios like river flooding.
 
         Parameters
         ----------
         risk_profiles : list of NodeRiskProfile
-            Pre-computed risk profiles from :meth:`CompositeRiskAssessment.assess`.
+            Profiles from :meth:`CompositeRiskAssessment.assess`.
         generator_map : dict
             ``{gen_key: (node_index, component_type)}``.
         battery_map : dict, optional
             ``{bat_key: (node_index, component_type)}``.
-        n_scenarios : int
-            Number of scenarios to generate.
-        method : str
-            Sampling method: ``"importance"`` (weighted by risk),
-            ``"lhs"`` (Latin Hypercube), or ``"enumeration"`` (all combos).
+        capacities : dict, optional
+            ``{element_key: MW}``, the weights of the recovery; an element
+            not in it weighs 1.
 
         Returns
         -------
         list of dict
-            Each dict has keys matching ``HazardScenarioConfig`` fields.
+            Each dict has the fields of ``HazardScenarioConfig``. The first
+            one is the year without any event (``BASELINE_SCENARIO``), with
+            probability ``Π_h (1 − Σ_k π_h,k)`` (RISK-24), for display.
         """
-        if battery_map is None:
-            battery_map = {}
+        elements = [*generator_map.items(), *(battery_map or {}).items()]
+        capacities = capacities or {}
+        intensities_by_node = {p.node_index: p.hazard_intensities for p in risk_profiles}
 
-        # Index risk profiles by node
-        profiles_by_node: dict[int, NodeRiskProfile] = {
-            p.node_index: p for p in risk_profiles
-        }
+        return_periods: dict[str, set[float]] = {}
+        for hazard_intensities in intensities_by_node.values():
+            for hazard, rp_ims in hazard_intensities.items():
+                return_periods.setdefault(hazard, set()).update(
+                    rp for rp in rp_ims if rp > 0)
 
         scenarios: list[dict] = []
-
-        if method == "enumeration":
-            # One scenario per hazard per node with non-negligible risk.
-            # This ensures ALL hazard types are represented, not just the
-            # dominant one — critical for multi-hazard analysis.
-            for profile in risk_profiles:
-                if profile.composite_risk < 0.001:
-                    continue
-                # Iterate over each hazard that has nonzero failure probability
-                for comp_probs in profile.component_failure_probs.values():
-                    for hazard, p_fail in comp_probs.items():
-                        if p_fail < 0.005:
-                            continue
-                        # Compute damage fractions specific to this hazard
-                        damage_frac = self._compute_damage_fractions(
-                            profile, generator_map, battery_map,
-                            hazard_filter=hazard,
-                        )
-                        if not damage_frac:
-                            continue
-                        # Avoid duplicate (same hazard, same node)
-                        sc_name = f"{hazard}_node{profile.node_index}"
-                        if any(s["name"] == sc_name for s in scenarios):
-                            continue
-                        scenarios.append({
-                            "name": sc_name,
-                            "probability": min(p_fail, 0.5),
-                            "hazard_type": hazard,
-                            "affected_nodes": [profile.node_index],
-                            "damage_fraction": damage_frac,
-                            "recovery_hours": 8760,
-                            "intensity_measure": 0.0,
-                            "description": (
-                                f"{hazard.replace('_', ' ').title()} scenario at "
-                                f"node {profile.node_index} (P={p_fail:.3f})"
-                            ),
-                        })
-        elif method == "lhs":
-            scenarios = self._generate_lhs_scenarios(
-                risk_profiles, generator_map, battery_map, n_scenarios
-            )
-        else:
-            # Importance sampling: sample nodes proportional to composite risk
-            risks = np.array([p.composite_risk for p in risk_profiles])
-            total_risk = risks.sum()
-            if total_risk < 1e-10:
-                return []
-
-            weights = risks / total_risk
-            node_indices = [p.node_index for p in risk_profiles]
-
-            for i in range(n_scenarios):
-                # Sample a node
-                chosen_idx = self.rng.choice(len(risk_profiles), p=weights)
-                profile = risk_profiles[chosen_idx]
-
-                # Sample hazard type
-                hazards = list(profile.hazard_intensities.keys())
-                if not hazards:
-                    continue
-                hazard = self.rng.choice(hazards)
-
-                # Compute damage fractions for this event
-                damage_frac = self._compute_damage_fractions(
-                    profile, generator_map, battery_map, hazard_filter=hazard
-                )
-
-                if damage_frac:
-                    # Probability: proportional to composite risk, normalised
-                    prob = profile.composite_risk / (n_scenarios * total_risk)
-                    scenarios.append({
-                        "name": f"{hazard}_node{profile.node_index}_s{i}",
-                        "probability": round(prob, 6),
-                        "hazard_type": hazard,
-                        "affected_nodes": [profile.node_index],
-                        "damage_fraction": damage_frac,
-                        "recovery_hours": 8760,
-                        "intensity_measure": 0.0,
-                        "description": f"Sampled {hazard} at node {profile.node_index}",
-                    })
-
-        # Add a "no disaster" baseline scenario
-        disaster_prob = sum(s["probability"] for s in scenarios)
-        if disaster_prob < 1.0:
-            scenarios.insert(0, {
-                "name": "baseline_no_disaster",
-                "probability": round(1.0 - disaster_prob, 6),
-                "hazard_type": "",
-                "affected_nodes": [],
-                "damage_fraction": {},
-                "recovery_hours": 0,
-                "intensity_measure": 0.0,
-                "description": "No disaster occurs (baseline)",
-            })
-
-        # Normalise probabilities to sum to 1.0
-        total_prob = sum(s["probability"] for s in scenarios)
-        if total_prob > 0:
-            for s in scenarios:
-                s["probability"] = round(s["probability"] / total_prob, 6)
-
-        return scenarios
-
-    def _compute_damage_fractions(
-        self,
-        profile: NodeRiskProfile,
-        generator_map: dict[str, tuple[int, str]],
-        battery_map: dict[str, tuple[int, str]],
-        hazard_filter: str | None = None,
-    ) -> dict[str, float]:
-        """Compute damage fractions for generators/batteries at a node."""
-        damage: dict[str, float] = {}
-
-        node = profile.node_index
-        comp_probs = profile.component_failure_probs
-
-        # Generators at this node
-        for gen_key, (gen_node, comp_type) in generator_map.items():
-            if gen_node != node:
-                continue
-            probs = comp_probs.get(comp_type, {})
-            if hazard_filter:
-                p = probs.get(hazard_filter, 0.0)
-            else:
-                p = max(probs.values()) if probs else 0.0
-            if p > 0.01:
-                damage[gen_key] = round(p, 4)
-
-        # Batteries at this node
-        for bat_key, (bat_node, comp_type) in battery_map.items():
-            if bat_node != node:
-                continue
-            probs = comp_probs.get(comp_type, {})
-            if hazard_filter:
-                p = probs.get(hazard_filter, 0.0)
-            else:
-                p = max(probs.values()) if probs else 0.0
-            if p > 0.01:
-                damage[bat_key] = round(p, 4)
-
-        return damage
-
-    def _generate_lhs_scenarios(
-        self,
-        risk_profiles: list[NodeRiskProfile],
-        generator_map: dict[str, tuple[int, str]],
-        battery_map: dict[str, tuple[int, str]],
-        n_scenarios: int,
-    ) -> list[dict]:
-        """Generate scenarios using Latin Hypercube Sampling (ISO 31010 B.11.3).
-
-        Creates a stratified sample across the hazard-intensity space,
-        ensuring uniform coverage of the probability domain.
-        """
-        from scipy.stats.qmc import LatinHypercube
-
-        active_profiles = [p for p in risk_profiles if p.composite_risk > 1e-6]
-        n_dims = len(active_profiles)
-        if n_dims == 0:
-            return []
-
-        sampler = LatinHypercube(d=n_dims, seed=int(self.rng.integers(0, 2**31)))
-        samples = sampler.random(n=n_scenarios)  # (n_scenarios, n_dims)
-
-        scenarios: list[dict] = []
-        for i in range(n_scenarios):
-            # Each dimension maps a node; high quantile → severe event
-            for j, profile in enumerate(active_profiles):
-                quantile = float(samples[i, j])
-                # Trigger event when quantile exceeds survival probability
-                if quantile > (1.0 - profile.composite_risk):
-                    hazards = list(profile.hazard_intensities.keys())
-                    if not hazards:
+        for hazard in sorted(return_periods):
+            periods = sorted(return_periods[hazard])
+            for rp, probability in zip(periods, _annual_probabilities(periods)):
+                damage: dict[str, float] = {}
+                struck: dict[int, float] = {}
+                lost_mw = 0.0
+                lost_mwh = 0.0
+                for key, (node, component_type) in elements:
+                    im = intensities_by_node.get(node, {}).get(hazard, {}).get(rp)
+                    if im is None:
                         continue
-                    hazard = hazards[int(quantile * len(hazards)) % len(hazards)]
-                    damage_frac = self._compute_damage_fractions(
-                        profile, generator_map, battery_map, hazard_filter=hazard,
-                    )
-                    if damage_frac:
-                        scenarios.append({
-                            "name": f"lhs_{i}_node{profile.node_index}",
-                            "probability": 1.0 / n_scenarios,
-                            "hazard_type": hazard,
-                            "affected_nodes": [profile.node_index],
-                            "damage_fraction": damage_frac,
-                            "recovery_hours": 8760,
-                            "intensity_measure": 0.0,
-                            "description": (
-                                f"LHS sample {i} at node {profile.node_index} "
-                                f"({hazard}, q={quantile:.3f})"
-                            ),
-                        })
+                    out = round(sum(self.fragility.damage_state_probabilities(
+                        component_type, hazard, im).values()), 4)
+                    if out <= 0:
+                        continue
+                    damage[key] = out
+                    struck[node] = im
+                    weight = capacities.get(key, 1.0)
+                    lost_mw += weight * out
+                    lost_mwh += weight * self._downtime.expected_downtime_hours(
+                        component_type, hazard, im)
+                if not damage:
+                    continue
+                recovery = lost_mwh / lost_mw if lost_mw > 0 else 0.0
+                scenarios.append({
+                    "name": f"{hazard}_rp{rp:g}",
+                    "probability": round(probability, 6),
+                    "hazard_type": hazard,
+                    "affected_nodes": sorted(struck),
+                    "damage_fraction": damage,
+                    "recovery_hours": round(min(recovery, HOURS_PER_YEAR), 2),
+                    "intensity_measure": max(struck.values()),
+                    "description": (
+                        f"{hazard.replace('_', ' ').capitalize()} with a return "
+                        f"period of {rp:g} years"
+                    ),
+                })
 
-        # Baseline "no disaster" + normalise
-        disaster_prob = sum(s["probability"] for s in scenarios)
-        if disaster_prob < 1.0 and scenarios:
-            scenarios.insert(0, {
-                "name": "baseline_no_disaster",
-                "probability": round(1.0 - disaster_prob, 6),
-                "hazard_type": "",
-                "affected_nodes": [],
-                "damage_fraction": {},
-                "recovery_hours": 0,
-                "intensity_measure": 0.0,
-                "description": "No disaster occurs (baseline)",
-            })
-
-        total_prob = sum(s["probability"] for s in scenarios)
-        if total_prob > 0:
-            for s in scenarios:
-                s["probability"] = round(s["probability"] / total_prob, 6)
+        scenarios.insert(0, {
+            "name": BASELINE_SCENARIO,
+            "probability": round(no_event_probability(scenarios), 6),
+            "hazard_type": "",
+            "affected_nodes": [],
+            "damage_fraction": {},
+            "recovery_hours": 0,
+            "intensity_measure": 0.0,
+            "description": "No event of any hazard (baseline)",
+        })
 
         return scenarios
 
@@ -3257,9 +3411,14 @@ class ScenarioGenerator:
     ) -> tuple[list[dict], list[dict]]:
         """Combine climate and hazard scenarios into a manageable set.
 
-        If the total exceeds *max_scenarios*, the least-probable scenarios
-        are merged using forward reduction (simplified version of
-        Heitsch & Römisch, 2009).
+        If the total exceeds *max_scenarios*, every climate scenario stays
+        and, of the hazard events, the most probable ones up to the limit.
+        An event left out becomes a year without that event: the
+        probabilities of the events kept do not change (they are annual
+        probabilities of independent events, not shares of one year), and
+        the year without any event (``BASELINE_SCENARIO``), always kept
+        when present, takes its probability again from the events kept
+        (RISK-24).
 
         Parameters
         ----------
@@ -3285,24 +3444,16 @@ class ScenarioGenerator:
         if remaining < 1:
             remaining = 1
 
-        # Sort hazard scenarios by probability (keep most probable)
-        sorted_hazard = sorted(
-            hazard_scenarios, key=lambda s: s.get("probability", 0), reverse=True
+        baseline = [s for s in hazard_scenarios if s.get("name") == BASELINE_SCENARIO]
+        events = sorted(
+            (s for s in hazard_scenarios if s.get("name") != BASELINE_SCENARIO),
+            key=lambda s: s.get("probability", 0), reverse=True,
         )
-        kept = sorted_hazard[:remaining]
-
-        # Redistribute removed probability mass to the baseline scenario
-        removed_prob = sum(s["probability"] for s in sorted_hazard[remaining:])
-        for s in kept:
-            if s.get("name", "") == "baseline_no_disaster":
-                s["probability"] += removed_prob
-                break
-
-        # Re-normalise
-        total_prob = sum(s["probability"] for s in kept)
-        if total_prob > 0:
-            for s in kept:
-                s["probability"] = round(s["probability"] / total_prob, 6)
+        kept = events[:max(0, remaining - len(baseline[:1]))]
+        if baseline:
+            base = dict(baseline[0])
+            base["probability"] = round(no_event_probability(kept), 6)
+            kept = [base, *kept]
 
         logger.info(
             "Scenario tree reduced: %d → %d hazard scenarios "
@@ -3314,258 +3465,122 @@ class ScenarioGenerator:
 
 
 # =============================================================================
-# Layer 5: Resilience Analysis (ISO 22372:2025)
+# Layer 5: Resilience Analysis
 # =============================================================================
 
 
 class ResilienceAnalyzer:
-    """Compute resilience metrics from risk profiles and scenario outcomes.
+    """System adequacy under the hazard scenarios (RISK-22 to RISK-24).
 
-    Implements ISO 22372:2025 framework with four adaptive capacities
-    and standard resilience metrics (LOLP, EENS, R, SART).
+    State enumeration of Billinton & Allan: each scenario is a state of
+    available capacity that lasts its recovery, set against the hourly load
+    of a year. Gives LOLE, LOLP and EENS of the system, and per scenario the
+    drop Λ and the duration E of the degraded state (Panteli et al. 2017).
     """
-
-    def __init__(self, risk_criteria: dict | None = None):
-        self.criteria = risk_criteria or {}
 
     def compute_metrics(
         self,
-        risk_profiles: list[NodeRiskProfile],
-        hazard_scenarios: list[dict] | None = None,
-        total_demand_mwh: float = 8760.0,
-        total_capacity_mw: float = 100.0,
-        n_generators: int = 6,
+        hazard_scenarios: list[dict] | None,
+        hourly_demand_mw: Any,
+        element_capacity_mw: dict[str, float],
     ) -> ResilienceMetrics:
-        """Compute all resilience metrics from risk profiles and scenarios.
+        """LOLE, LOLP, EENS and each scenario's Λ and E.
+
+        Each element ``g`` of *element_capacity_mw* keeps
+        ``C_g (1 − φ_g,s)`` in scenario ``s`` (``φ`` its
+        ``damage_fraction``, 0 when absent), so the available capacity is
+        ``C_s = Σ_g C_g (1 − φ_g,s)`` and the drop ``Λ_s = C_0 − C_s``
+        (RISK-22). The degraded state lasts ``D_s`` = the scenario's
+        ``recovery_hours`` (at most a year) and starts at an hour drawn
+        uniformly over the year, so in a year with the event (RISK-23)
+
+            LOLE_s = D_s · #{t : L_t > C_s} / N
+            EENS_s = D_s · Σ_t max(0, L_t − C_s) / N
+
+        over the ``N`` hours of the load. The scenarios are independent
+        events with annual probabilities ``π_s``, so the expected annual
+        quantities add up; the rest of the year, a share
+        ``τ_0 = max(0, 1 − Σ_s π_s D_s / 8760)``, the system is intact:
+
+            LOLE = Σ_s π_s LOLE_s + τ_0 · 8760 · #{t : L_t > C_0} / N
+            EENS = Σ_s π_s EENS_s + τ_0 · 8760 · Σ_t max(0, L_t − C_0) / N
+            LOLP = LOLE / 8760
+
+        The year without any event (``BASELINE_SCENARIO``) and scenarios
+        that damage nothing add nothing beyond the intact term.
 
         Parameters
         ----------
-        risk_profiles : list of NodeRiskProfile
-        hazard_scenarios : list of scenario dicts (from ScenarioGenerator)
-        total_demand_mwh : float
-            Annual demand for EENS calculation.
-        total_capacity_mw : float
-            Installed capacity for LOLP calculation.
-        n_generators : int
-            Number of distinct generator types for adaptive capacity.
+        hazard_scenarios : list of dict
+            Scenarios with the fields of ``HazardScenarioConfig``.
+        hourly_demand_mw : array-like
+            Hourly load of one year (8760 values; another length counts as
+            the same year sampled at that many points).
+        element_capacity_mw : dict
+            ``{element_key: MW}`` of the elements the damage fractions name.
         """
-        scenarios = hazard_scenarios or []
+        load = np.asarray(hourly_demand_mw, dtype=float).ravel()
+        n_hours = len(load)
 
-        lolp = self.compute_lolp(scenarios, total_capacity_mw, total_capacity_mw * 0.7)
-        eens, sc_eens = self.compute_eens(
-            scenarios, total_capacity_mw, total_demand_mwh,
-        )
-        r_idx, t_steps, perf_curve = self.compute_resilience_index(
-            scenarios, total_capacity_mw * 0.7, total_capacity_mw,
-        )
-        sart = self.compute_sart(scenarios)
-        antic, absorb, adapt, restore = self._compute_four_capacities(
-            risk_profiles, scenarios, total_capacity_mw, n_generators,
-        )
+        def shortfall(capacity: float) -> tuple[float, float]:
+            """Share of hours short and mean MW short at a capacity."""
+            if n_hours == 0:
+                return 0.0, 0.0
+            gap = load - capacity
+            return float(np.mean(gap > 0)), float(np.mean(np.maximum(gap, 0.0)))
 
-        # Redundancy: N-1 survival = fraction of scenarios with < 50% damage
-        if scenarios:
-            mild = sum(
-                1 for s in scenarios
-                if max(s.get("damage_fraction", {}).values(), default=0) < 0.5
+        intact = float(sum(element_capacity_mw.values()))
+        events = [
+            s for s in (hazard_scenarios or [])
+            if s.get("name") != BASELINE_SCENARIO and s.get("probability", 0) > 0
+        ]
+
+        results: list[ScenarioResilience] = []
+        lole = eens = degraded_share = 0.0
+        for s in events:
+            damage = s.get("damage_fraction", {}) or {}
+            capacity = sum(
+                c * (1.0 - min(1.0, max(0.0, damage.get(key, 0.0))))
+                for key, c in element_capacity_mw.items()
             )
-            redundancy = mild / len(scenarios)
-        else:
-            redundancy = 1.0
+            duration = min(float(s.get("recovery_hours", 0) or 0), HOURS_PER_YEAR)
+            if intact - capacity <= 0 or duration <= 0:
+                capacity, duration = intact, 0.0
+            share_short, mean_short = shortfall(capacity)
+            lole_s = duration * share_short
+            eens_s = duration * mean_short
+            prob = float(s.get("probability", 0))
+            lole += prob * lole_s
+            eens += prob * eens_s
+            degraded_share += prob * duration / HOURS_PER_YEAR
+            drop = intact - capacity
+            results.append(ScenarioResilience(
+                name=s.get("name", ""),
+                hazard_type=s.get("hazard_type", ""),
+                probability=prob,
+                capacity_mw=round(capacity, 3),
+                drop_mw=round(drop, 3),
+                drop_share=round(drop / intact, 6) if intact > 0 else 0.0,
+                duration_hours=round(duration, 2),
+                lole_hours=round(lole_s, 4),
+                eens_mwh=round(eens_s, 3),
+            ))
 
-        # RTO: recovery hours of worst scenario
-        rto = max((s.get("recovery_hours", 0) for s in scenarios), default=0)
+        share_short, mean_short = shortfall(intact)
+        intact_share = max(0.0, 1.0 - degraded_share)
+        lole += intact_share * HOURS_PER_YEAR * share_short
+        eens += intact_share * HOURS_PER_YEAR * mean_short
 
         return ResilienceMetrics(
-            lolp=round(lolp, 6),
-            eens_mwh=round(eens, 2),
-            resilience_index=round(r_idx, 4),
-            sart_hours=round(sart, 1),
-            anticipatory_capacity=round(antic, 3),
-            absorptive_capacity=round(absorb, 3),
-            adaptive_capacity=round(adapt, 3),
-            restorative_capacity=round(restore, 3),
-            redundancy_index=round(redundancy, 3),
-            rto_hours=float(rto),
-            time_steps=t_steps,
-            performance_curve=perf_curve,
-            scenario_eens=sc_eens,
+            lole_hours=round(lole, 4),
+            lolp=round(lole / HOURS_PER_YEAR, 8),
+            eens_mwh=round(eens, 3),
+            intact_capacity_mw=round(intact, 3),
+            peak_demand_mw=round(float(load.max()), 3) if n_hours else 0.0,
+            annual_demand_mwh=round(float(load.sum()), 3),
+            no_event_probability=round(no_event_probability(events), 6),
+            scenarios=results,
         )
-
-    def compute_lolp(
-        self,
-        scenarios: list[dict],
-        total_capacity_mw: float,
-        total_demand_mw: float,
-    ) -> float:
-        """LOLP: probability-weighted fraction where capacity < demand."""
-        if not scenarios:
-            return 0.0
-        lolp = 0.0
-        for s in scenarios:
-            prob = s.get("probability", 0)
-            # Max damage fraction across all affected components
-            max_dmg = max(s.get("damage_fraction", {}).values(), default=0.0)
-            remaining_cap = total_capacity_mw * (1.0 - max_dmg)
-            if remaining_cap < total_demand_mw:
-                lolp += prob
-        return lolp
-
-    def compute_eens(
-        self,
-        scenarios: list[dict],
-        total_capacity_mw: float,
-        total_demand_mwh: float,
-    ) -> tuple[float, dict[str, float]]:
-        """EENS: probability-weighted unserved energy across scenarios."""
-        if not scenarios:
-            return 0.0, {}
-        eens = 0.0
-        sc_eens: dict[str, float] = {}
-        hourly_demand = total_demand_mwh / 8760.0
-        for s in scenarios:
-            prob = s.get("probability", 0)
-            max_dmg = max(s.get("damage_fraction", {}).values(), default=0.0)
-            remaining_cap = total_capacity_mw * (1.0 - max_dmg)
-            shortfall_mw = max(0.0, hourly_demand - remaining_cap)
-            recovery_h = s.get("recovery_hours", 0)
-            ens = shortfall_mw * recovery_h * prob
-            eens += ens
-            sc_eens[s.get("name", "?")] = round(ens, 2)
-        return eens, sc_eens
-
-    def compute_resilience_index(
-        self,
-        scenarios: list[dict],
-        total_demand_mw: float,
-        total_capacity_mw: float,
-    ) -> tuple[float, np.ndarray, np.ndarray]:
-        """Resilience index R = 1 - A_lost/A_ideal (Panteli & Mancarella).
-
-        Returns (R, time_steps, performance_curve).
-        """
-        # Synthesise a representative performance curve
-        max_recovery = max(
-            (s.get("recovery_hours", 0) for s in scenarios), default=24,
-        )
-        max_recovery = max(max_recovery, 24)
-        t_steps = np.linspace(0, max_recovery, 200)
-        perf = np.ones_like(t_steps)  # ideal = 1.0
-
-        if not scenarios:
-            return 1.0, t_steps, perf
-
-        # Probability-weighted performance degradation
-        for s in scenarios:
-            prob = s.get("probability", 0)
-            max_dmg = max(s.get("damage_fraction", {}).values(), default=0.0)
-            recovery_h = max(s.get("recovery_hours", 1), 1)
-            # Linear recovery model: performance drops at t=0, recovers linearly
-            for i, t in enumerate(t_steps):
-                if t < recovery_h:
-                    degradation = max_dmg * (1.0 - t / recovery_h)
-                else:
-                    degradation = 0.0
-                perf[i] -= prob * degradation
-
-        perf = np.clip(perf, 0, 1)
-        # R = 1 - (A_ideal - A_actual) / A_ideal
-        a_ideal = float(_trapezoid(np.ones_like(t_steps), t_steps))
-        a_actual = float(_trapezoid(perf, t_steps))
-        r_idx = a_actual / a_ideal if a_ideal > 0 else 1.0
-        return r_idx, t_steps, perf
-
-    def compute_sart(self, scenarios: list[dict]) -> float:
-        """System Average Recovery Time: probability-weighted average."""
-        if not scenarios:
-            return 0.0
-        total = sum(
-            s.get("probability", 0) * s.get("recovery_hours", 0)
-            for s in scenarios
-        )
-        return total
-
-    def _compute_four_capacities(
-        self,
-        risk_profiles: list[NodeRiskProfile],
-        scenarios: list[dict],
-        total_capacity_mw: float,
-        n_generators: int,
-    ) -> tuple[float, float, float, float]:
-        """ISO 22372:2025 four adaptive capacities (each 0–1).
-
-        Computed from actual system and risk data:
-
-        Anticipatory — ability to anticipate and prepare for disruptions.
-            Measured as the complement of the average composite risk:
-            lower risk across nodes → higher anticipatory capacity.
-            ``1 - mean(composite_risk)``
-
-        Absorptive — ability to absorb shocks without total failure.
-            Measured as the fraction of scenarios where remaining capacity
-            after damage still exceeds peak demand (N-1 survival ratio).
-            Requires actual damage_fraction data from scenarios.
-
-        Adaptive — ability to adapt via technology diversity.
-            Shannon diversity index of generator types, normalized to [0,1].
-            A system with one technology scores 0; evenly distributed
-            across many types scores close to 1.
-
-        Restorative — ability to recover from disruptions.
-            Probability-weighted average of (1 - damage_fraction) across
-            scenarios. Higher when scenarios cause less damage on average.
-        """
-        # Anticipatory: complement of average composite risk
-        if risk_profiles:
-            antic = 1.0 - float(np.mean([p.composite_risk for p in risk_profiles]))
-        else:
-            antic = 0.0
-
-        # Absorptive: fraction of scenarios where capacity > demand
-        if scenarios and total_capacity_mw > 0:
-            survived = 0.0
-            total_prob = 0.0
-            for s in scenarios:
-                prob = s.get("probability", 0)
-                max_dmg = max(s.get("damage_fraction", {}).values(), default=0.0)
-                remaining = total_capacity_mw * (1.0 - max_dmg)
-                # Assume peak demand ~ 70% of installed capacity
-                peak_demand = total_capacity_mw * 0.7
-                if remaining >= peak_demand:
-                    survived += prob
-                total_prob += prob
-            absorb = survived / total_prob if total_prob > 0 else 1.0
-        else:
-            absorb = 1.0
-
-        # Adaptive: Shannon diversity of generator types (normalized)
-        if n_generators > 0:
-            # n_generators is number of distinct fuel types in the system.
-            # Shannon entropy H = -sum(p_i * ln(p_i)); max = ln(n).
-            # With only a count (not proportions), approximate as
-            # diversity = ln(n_types) / ln(max_possible_types).
-            # Use 10 as a reasonable upper bound for technology types.
-            import math
-            adapt = min(1.0, math.log(max(n_generators, 1) + 1) / math.log(11))
-        else:
-            adapt = 0.0
-
-        # Restorative: probability-weighted average survival fraction
-        if scenarios:
-            weighted_survival = 0.0
-            total_prob = 0.0
-            for s in scenarios:
-                prob = s.get("probability", 0)
-                if prob <= 0:
-                    continue
-                max_dmg = max(s.get("damage_fraction", {}).values(), default=0.0)
-                weighted_survival += prob * (1.0 - max_dmg)
-                total_prob += prob
-            restore = weighted_survival / total_prob if total_prob > 0 else 1.0
-        else:
-            restore = 1.0
-
-        return antic, absorb, adapt, restore
 
 
 # =============================================================================
@@ -3582,7 +3597,7 @@ class ISOReportGenerator:
     3. Risk Identification (§6.4.2)
     4. Risk Analysis (§6.4.3)
     5. Risk Evaluation (§6.4.4)
-    6. Resilience Assessment (ISO 22372)
+    6. Resilience Assessment (LOLE, LOLP, EENS; Λ and E per scenario)
     7. Risk Treatment Recommendations (§6.5)
     8. Monitoring & Review (§6.6)
     9. Appendices
@@ -3670,7 +3685,7 @@ footer { margin-top: 40px; padding-top: 10px; border-top: 1px solid #bdc3c7; col
         if evaluations:
             intolerable = sum(1 for e in evaluations if getattr(e, "action_required", False))
 
-        r_idx = getattr(resilience, "resilience_index", None) if resilience else None
+        eens = getattr(resilience, "eens_mwh", None) if resilience else None
 
         parts = [
             "<h2>1. Executive Summary</h2>",
@@ -3680,8 +3695,9 @@ footer { margin-top: 40px; padding-top: 10px; border-top: 1px solid #bdc3c7; col
             f'<div class="metric-box"><div class="value">${total_eal:,.0f}</div><div class="label">Total EAL ($/yr)</div></div>',
             f'<div class="metric-box"><div class="value">{intolerable}</div><div class="label">Intolerable Nodes</div></div>',
         ]
-        if r_idx is not None:
-            parts.append(f'<div class="metric-box"><div class="value">{r_idx:.2f}</div><div class="label">Resilience Index</div></div>')
+        if eens is not None:
+            parts.append(f'<div class="metric-box"><div class="value">{resilience.lole_hours:,.2f}</div><div class="label">LOLE (h/yr)</div></div>')
+            parts.append(f'<div class="metric-box"><div class="value">{eens:,.1f}</div><div class="label">EENS (MWh/yr)</div></div>')
         parts.append('</div>')
         return "\n".join(parts)
 
@@ -3719,7 +3735,7 @@ footer { margin-top: 40px; padding-top: 10px; border-top: 1px solid #bdc3c7; col
             "<h2>4. Risk Analysis (ISO 31000 §6.4.3)</h2>",
             "<h3>Methodology</h3>",
             "<ul>",
-            "<li>Hazard intensity from multi-source fetchers (USGS, NOAA, Open-Meteo, etc.)</li>",
+            "<li>Hazard intensity from global return-period hazard maps (GEM, STORM, WRI Aqueduct Floods, Global Tsunami Model) and GFED5.1 burned area</li>",
             "<li>Fragility: lognormal CDF P(DS|IM) with θ (median) and β (dispersion)</li>",
             "<li>EAL: trapezoidal integration over return periods</li>",
             "<li>Multi-hazard: combined via selected method (independent/copula/MCDA)</li>",
@@ -3769,29 +3785,43 @@ footer { margin-top: 40px; padding-top: 10px; border-top: 1px solid #bdc3c7; col
 
     def _section_resilience_assessment(self, resilience) -> str:
         parts = [
-            "<h2>6. Resilience Assessment (ISO 22372:2025)</h2>",
+            "<h2>6. Resilience Assessment</h2>",
         ]
         if resilience:
             parts.extend([
-                "<h3>Reliability Metrics</h3>",
+                "<h3>Adequacy under the hazard scenarios</h3>",
+                "<p>State enumeration (Billinton &amp; Allan): each scenario "
+                "keeps the capacity its damage fractions leave for its expected "
+                "downtime, starting at a random hour of the year, against the "
+                "hourly load of one year. Variable renewables count with their "
+                "nameplate capacity.</p>",
                 "<table>",
                 "<tr><th>Metric</th><th>Value</th><th>Description</th></tr>",
-                f"<tr><td>LOLP</td><td>{resilience.lolp:.4f}</td><td>Loss of Load Probability</td></tr>",
+                f"<tr><td>LOLE</td><td>{resilience.lole_hours:,.3f} h/yr</td><td>Loss of Load Expectation</td></tr>",
+                f"<tr><td>LOLP</td><td>{resilience.lolp:.6f}</td><td>LOLE / 8760</td></tr>",
                 f"<tr><td>EENS</td><td>{resilience.eens_mwh:,.1f} MWh/yr</td><td>Expected Energy Not Supplied</td></tr>",
-                f"<tr><td>R</td><td>{resilience.resilience_index:.3f}</td><td>Resilience Index (Panteli &amp; Mancarella)</td></tr>",
-                f"<tr><td>SART</td><td>{resilience.sart_hours:.0f} h</td><td>System Average Recovery Time</td></tr>",
-                f"<tr><td>RTO</td><td>{resilience.rto_hours:.0f} h</td><td>Recovery Time Objective (worst-case)</td></tr>",
-                f"<tr><td>Redundancy</td><td>{resilience.redundancy_index:.2f}</td><td>N-1 Survival Ratio</td></tr>",
-                "</table>",
-                "<h3>Adaptive Capacities</h3>",
-                "<table>",
-                "<tr><th>Capacity</th><th>Score</th><th>Description</th></tr>",
-                f"<tr><td>Anticipatory</td><td>{resilience.anticipatory_capacity:.2f}</td><td>Hazard monitoring coverage</td></tr>",
-                f"<tr><td>Absorptive</td><td>{resilience.absorptive_capacity:.2f}</td><td>System headroom under disruption</td></tr>",
-                f"<tr><td>Adaptive</td><td>{resilience.adaptive_capacity:.2f}</td><td>Reconfiguration ability</td></tr>",
-                f"<tr><td>Restorative</td><td>{resilience.restorative_capacity:.2f}</td><td>Recovery speed</td></tr>",
+                f"<tr><td>Intact capacity</td><td>{resilience.intact_capacity_mw:,.1f} MW</td><td>C<sub>0</sub></td></tr>",
+                f"<tr><td>Peak demand</td><td>{resilience.peak_demand_mw:,.1f} MW</td><td>Of the hourly load</td></tr>",
+                f"<tr><td>No-event probability</td><td>{resilience.no_event_probability:.4f}</td><td>Year without any of the events</td></tr>",
                 "</table>",
             ])
+            if resilience.scenarios:
+                parts.extend([
+                    "<h3>Scenarios (Panteli et al. 2017)</h3>",
+                    "<table>",
+                    "<tr><th>Scenario</th><th>Probability (1/yr)</th>"
+                    "<th>&Lambda; drop (MW)</th><th>&Lambda; (% of C<sub>0</sub>)</th>"
+                    "<th>E duration (h)</th><th>LOLE in its year (h)</th>"
+                    "<th>EENS in its year (MWh)</th></tr>",
+                ])
+                for sc in resilience.scenarios:
+                    parts.append(
+                        f"<tr><td>{sc.name}</td><td>{sc.probability:.6f}</td>"
+                        f"<td>{sc.drop_mw:,.1f}</td><td>{100 * sc.drop_share:.1f}</td>"
+                        f"<td>{sc.duration_hours:,.1f}</td><td>{sc.lole_hours:,.2f}</td>"
+                        f"<td>{sc.eens_mwh:,.1f}</td></tr>"
+                    )
+                parts.append("</table>")
         else:
             parts.append("<p><em>No resilience analysis performed.</em></p>")
         return "\n".join(parts)
@@ -3832,7 +3862,7 @@ footer { margin-top: 40px; padding-top: 10px; border-top: 1px solid #bdc3c7; col
         return """<h2>8. Monitoring & Review (ISO 31000 §6.6)</h2>
 <h3>Parameters to Monitor</h3>
 <ul>
-<li>Hazard data updates (annual refresh from USGS, NOAA, Open-Meteo)</li>
+<li>Hazard data updates (new releases of the hazard maps)</li>
 <li>Fragility curve calibration after major events</li>
 <li>Component replacement costs (inflation-adjusted annually)</li>
 <li>Climate scenario updates from IPCC assessment cycles</li>
@@ -3856,46 +3886,12 @@ footer { margin-top: 40px; padding-top: 10px; border-top: 1px solid #bdc3c7; col
 <li>ISO 31000:2018 — Risk management: Guidelines</li>
 <li>ISO/IEC 31010:2019 — Risk assessment techniques</li>
 <li>ISO 22372:2025 — Security and resilience: Adaptive capacity</li>
-<li>Panteli &amp; Mancarella (2015) — Power system resilience metrics</li>
+<li>Billinton &amp; Allan (1996) — Reliability Evaluation of Power Systems (LOLE, EENS)</li>
+<li>Panteli et al. (2017) — Metrics and quantification of operational and infrastructure resilience in power systems (&Lambda;, E)</li>
 <li>NHESS-2024 / PNNL-33587 — Fragility curve libraries</li>
 </ul>
 <h3>B. Data Sources</h3>
-<p>USGS ComCat, ISC FDSN, IBTrACS v4, NOAA NCEI, Open-Meteo GloFAS, Smithsonian GVP, NASA FIRMS, NOAA CO-OPS SLR</p>
+<p>GEM Global Seismic Hazard Map v2023.1, STORM, WRI Aqueduct Floods v2, Global Tsunami Model PTHA, GFED5.1</p>
 <h3>C. Fragility Library</h3>
 <p>{n_curves} curves loaded (component × hazard × damage state)</p>"""
 
-
-# =============================================================================
-# Utility Functions
-# =============================================================================
-
-
-def _haversine(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
-    """Great-circle distance in km between two points."""
-    R = 6371.0
-    dlat = np.radians(lat2 - lat1)
-    dlon = np.radians(lon2 - lon1)
-    a = (
-        np.sin(dlat / 2) ** 2
-        + np.cos(np.radians(lat1)) * np.cos(np.radians(lat2)) * np.sin(dlon / 2) ** 2
-    )
-    return R * 2 * np.arctan2(np.sqrt(a), np.sqrt(1 - a))
-
-
-def _determine_tc_basin(lat: float, lon: float) -> str:
-    """Determine the IBTrACS tropical cyclone basin from coordinates."""
-    if lon < -100 and lat > 0:
-        return "EP"  # Eastern Pacific
-    elif lon < -30 and lat > 0:
-        return "NA"  # North Atlantic
-    elif lon > 40 and lon < 100 and lat > 0:
-        return "NI"  # North Indian
-    elif lon >= 100 and lat > 0:
-        return "WP"  # Western Pacific
-    elif lon > 40 and lon < 135 and lat < 0:
-        return "SI"  # South Indian
-    elif lon >= 135 and lat < 0:
-        return "SP"  # South Pacific
-    elif lon < -30 and lat < 0:
-        return "SA"  # South Atlantic
-    return "ALL"

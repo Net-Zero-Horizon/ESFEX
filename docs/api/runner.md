@@ -125,7 +125,7 @@ In `unit_commitment` mode only the first year is run, whatever `years` is.
         - Rebuild generator/battery name lists for HDF5 alignment
         - **`pre_year`** plugin hook
         - Run rolling horizon dispatch (`_run_operational_dispatch()`)
-        - Compute derived metrics (LCOE, VALLCOE, capacity factor)
+        - Compute derived metrics (capacity factor, operating cost, LCOE)
         - Export year to HDF5
         - **`post_year`** plugin hook (receives the HDF5 file open in append mode)
         - Drop the year's hourly results from memory (unless `keep_arrays`)
@@ -183,7 +183,7 @@ These methods are called internally during `run()` but are documented for subcla
 | `_solve_window(year, window, demand, hours, num_nodes, boundary_conditions, ...)` | Solve a single dispatch window |
 | `_build_config_from_cumulative(units, caps)` | Build unit config with investments applied |
 | `_rebuild_unit_names(units_config)` | Rebuild name lists to match Julia ordering |
-| `_compute_derived_metrics(result)` | Compute LCOE, VALLCOE, capacity factor, selling prices (in place) |
+| `_compute_derived_metrics(result)` | Compute capacity factor, operating cost, LCOE and selling prices (in place) |
 | `_calculate_initial_re_penetration(first_year_demand)` | Estimate initial RE penetration from existing capacity |
 | `_apply_transfer_investments(investments)` | Apply the master's transmission investments to the dispatch network: each corridor's MW go to its lines in proportion to their capacity, or, with no line, to the rating of its transformers |
 | `_extract_year_demand(total_demand, y_idx, hours)` | Slice year-specific demand from multi-year array |
@@ -227,9 +227,9 @@ class SimulationState:
 
 Complete results for one simulation year, including all optimization variables, derived metrics, and scalar summaries.
 
-**What `run()` returns.** A year is whole while it is dispatched, written to the results file and handed to the `post_year` hook. Then its hourly results are dropped from memory: in the list `run()` returns, every array, and every dict or list of arrays, reads `None`, and `arrays_released` is `True`. What stays are the scalars ([System-Level Scalars](#system-level-scalars), `year`, `objective`, `solve_time`, `feasible`, `n1_security_cost`), `investments`, `retirements`, `cost_breakdown`, `master_loss_repair` and `dispatch_loss_repair`. The hourly results are read from `results_file` ([HDF5 Output Schema](../reference/hdf5-output-schema.md), `esfex.load_results`). `run(keep_arrays=True)` keeps them in memory, at the cost of each year's arrays until the run ends; `esfex.solve_dispatch` (one year) always does.
+**What `run()` returns.** A year is whole while it is dispatched, written to the results file and handed to the `post_year` hook. Then its hourly results are dropped from memory: in the list `run()` returns, every array, and every dict or list of arrays, reads `None`, and `arrays_released` is `True`. What stays are the scalars ([System-Level Scalars](#system-level-scalars), `year`, `objective`, `solve_time`, `feasible`, `n1_security_cost`), `investments`, `retirements`, `cost_breakdown`, `master_line_losses`, `dispatch_line_losses` and `failed_windows`. The hourly results are read from `results_file` ([HDF5 Output Schema](../reference/hdf5-output-schema.md), `esfex.load_results`). `run(keep_arrays=True)` keeps them in memory, at the cost of each year's arrays until the run ends; `esfex.solve_dispatch` (one year) always does.
 
-Per-node arrays are at node level: when the operational network has buses that differ from the nodes, the runner aggregates bus results to nodes (sum for quantities, `gen_status` included: units online; max for `prices` and `voltage_angle`). Exceptions are noted in the tables below. With a rolling horizon the hour axis covers the year once (overlap hours are dropped), also for the `power_flow` and N-1 dual series; a key missing from a window (no binding dual there) is zero-filled for that window's steps. The scalars (`objective`, `emissions`, `load_shed`, `total_generation`, `total_demand`) and `cost_breakdown` likewise add up each window's committed steps only ([Result Stitching](../formulation/operational-dispatch.md#104-result-stitching)).
+Per-node arrays are at node level: when the operational network has buses that differ from the nodes, the runner aggregates bus results to nodes (sum for quantities, `gen_status` included: units online; max for `prices` and `voltage_angle`). Exceptions are noted in the tables below. With a rolling horizon the hour axis covers the year once (overlap hours are dropped), also for the `power_flow` and N-1 dual series; a key missing from a window (no binding dual there) is zero-filled for that window's steps. The scalars (`objective`, `emissions`, `load_shed`, `total_generation`, `total_demand`) and `cost_breakdown` likewise add up each window's committed steps only ([Result Stitching](../formulation/operational-dispatch.md#104-result-stitching)). A window that failed to solve keeps its steps in the hour axis as NaN, in every array and series (derived metrics included), and adds nothing to the scalars.
 
 ```python
 @dataclass
@@ -249,6 +249,10 @@ class YearResults:
 | `objective` | `float` | scalar | Total system cost ($) |
 | `solve_time` | `float` | scalar | Total solve time (seconds) |
 | `feasible` | `bool` | scalar | Whether all windows were feasible |
+| `failed_windows` | `list[int]` | — | Dispatch windows that failed to solve (1-based); their steps are NaN |
+| `dispatched_steps` | `int` | scalar | Steps of the year with a dispatch (the steps the scalars cover) |
+| `year_steps` | `int` | scalar | Steps in the year |
+| `dispatched_mask` | `Optional[np.ndarray]` | `(hour,)` | Whether each step's window solved; `None` when all did |
 
 ### Generation Arrays
 
@@ -285,9 +289,10 @@ class YearResults:
 | Field | Type | Shape | Description |
 |-------|------|-------|-------------|
 | `power_flow` | `Optional[dict]` | `{(from_bus, to_bus): array}` | Line power flows (MW), keyed by operational bus pair (not aggregated to nodes); parallel lines and transformers between the same two buses are summed |
-| `voltage_angle` | `Optional[np.ndarray]` | `(node, hour)` | Voltage angles (rad), computed from the DC flows; the AC formulation's own angles in the polar and rectangular ACOPF modes |
+| `voltage_angle` | `Optional[np.ndarray]` | `(node, hour)` | Voltage angles (rad), computed from the DC flows; the AC formulation's own angles in the polar and rectangular ACOPF modes; `None` in the relaxations (SOC, QC, SDP) |
 | `voltage_magnitude` | `Optional[np.ndarray]` | `(bus, hour)` | Voltage magnitude (p.u.), ACOPF modes only |
 | `reactive_generation` | `Optional[np.ndarray]` | `(gen, bus, hour)` | Reactive power (MVAr), ACOPF modes only |
+| `ac_power_flow` | `Optional[dict]` | | AC power flow verification of the DC dispatch: buses, branches, voltage limits and `series`, the per-step results the file's [`ac_power_flow/`](../reference/hdf5-output-schema.md#ac_power_flow) holds; `None` without the verification |
 | `transfer_investment` | `Optional[dict]` | `{(from,to): float}` | Transmission investment (MW) |
 | `prices` | `Optional[np.ndarray]` | `(node, hour)` | Nodal prices ($/MWh, dual of power balance) |
 | `price_energy_component` | `Optional[np.ndarray]` | `(hour,)` | Mean of `prices` over nodes ($/MWh) |
@@ -319,11 +324,10 @@ class YearResults:
 | Field | Type | Shape | Description |
 |-------|------|-------|-------------|
 | `capacity_factor` | `Optional[np.ndarray]` | `(gen, node, hour)` | Generator capacity factors |
-| `lcoe` | `Optional[np.ndarray]` | `(gen, node, hour)` | Levelized cost of energy ($/MWh) |
-| `vallcoe` | `Optional[np.ndarray]` | `(gen, node, hour)` | Value-adjusted LCOE ($/MWh) |
+| `operating_cost` | `Optional[np.ndarray]` | `(gen, node, hour)` | Hourly operating cost ($/MWh), without investment |
+| `lcoe` | `Optional[np.ndarray]` | `(gen, node)` | Levelized cost of the year ($/MWh), with the annuities of what the master built; NaN without energy |
 | `bat_capacity_factor` | `Optional[np.ndarray]` | `(bat, node, hour)` | Battery capacity factors |
-| `bat_lcoe` | `Optional[np.ndarray]` | `(bat, node, hour)` | Battery LCOE ($/MWh) |
-| `bat_vallcoe` | `Optional[np.ndarray]` | `(bat, node, hour)` | Battery value-adjusted LCOE ($/MWh) |
+| `bat_lcoe` | `Optional[np.ndarray]` | `(bat, node)` | Battery LCOE of the year ($/MWh discharged) |
 | `fuel_for_power` | `Optional[dict]` | `{unit: (node, hour)}` | Fuel burnt by each fuel-coupled unit (fuel units per step), keyed by unit name; `None` without primary energy. Written to `primary_energy/fuel_for_power/` |
 | `technology_selling_prices` | `Optional[dict]` | `{dataset_name: dict}` | Selling-price data per generator, keyed by its HDF5 dataset name (`/` replaced, homonyms suffixed ` (1)`, ` (2)`, ...): `prices_weights`, `total_generation`, `total_revenue`, `average_selling_price`, `technology_type` |
 

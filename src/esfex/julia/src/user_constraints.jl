@@ -64,6 +64,7 @@ function _linear_constraint_hook!(model::Model, vars, input, spec)
 
     rhs = Float64(spec["rhs"])
     sense = String(spec["sense"])
+    _check_lead_times(vars, input, name, terms, expr, sense, rhs)
     # Its own family in the master's binding report (master_diagnostics)
     push!(get!(() -> Set{String}(), model.ext, :user_constraint_names), name)
     if sense == "<="
@@ -76,6 +77,56 @@ function _linear_constraint_hook!(model::Model, vars, input, spec)
         error("Invalid sense '$sense' in custom constraint '$name' (use <=, >=, ==).")
     end
     return
+end
+
+# The dispatch has no construction times
+_check_lead_times(vars, input, name, terms, expr, sense, rhs) = nothing
+
+"""
+    _check_lead_times(vars::MasterProblemVariables, input, name, terms, expr, sense, rhs)
+
+Stop with the reason when the constraint asks for a build in years its
+technologies or corridors cannot enter service yet (`lead_time`): no variable
+is left in it and 0 does not meet it, so the master would only come out
+infeasible.
+"""
+function _check_lead_times(vars::MasterProblemVariables, input, name::String, terms,
+                           expr::AffExpr, sense::String, rhs::Float64)
+    isempty(expr.terms) || return nothing
+    met = sense == "<=" ? 0.0 <= rhs : sense == ">=" ? 0.0 >= rhs : rhs == 0.0
+    met && return nothing
+    num_years = length(input.years)
+    ypp = vars.years_per_inv_period
+    late = String[]
+    for term in terms
+        variable, idx = String(term["variable"]), Int.(term["index"])
+        yr = idx[1]
+        # What the term names, with its construction time
+        named = if variable == "transfer_investment"
+            [("line between buses $i and $j", corridor_lead_time(input.network, i, j))
+             for (i, j, _) in corridor_rooms(input)
+             if all(b -> b == -1 || b in (i, j), idx[2:3])]
+        else
+            techs = variable == "tech_investment" ? input.technologies :
+                    input.battery_technologies
+            [(techs[t].name, techs[t].lead_time) for t in eachindex(techs)
+             if idx[2] in (-1, t)]
+        end
+        for (what, lead) in named
+            lead > 0 || continue
+            starts = build_starts(input, lead, ypp, num_years)
+            (yr == -1 ? isempty(starts) :
+             yr <= num_years && is_inv_period_start(yr, ypp) && !(yr in starts)) || continue
+            push!(late, "$what (lead_time $lead) " *
+                (!isempty(starts) ? "from $(input.years[first(starts)]) on" :
+                 num_years == 1 ? "from $(input.years[1] + lead - input.years_before) on" :
+                 "not within the horizon"))
+        end
+    end
+    isempty(late) && return nothing
+    error("Custom constraint '$name' cannot be met: it asks for a build that cannot be in " *
+          "service in the years it names. What it names can enter service: " *
+          join(unique(late), "; ") * ".")
 end
 
 # ── Variable resolvers (the documented "decision-variable registry") ──────
@@ -147,8 +198,12 @@ end
 
 Investment decision variables:
   * "tech_investment"            [year, tech, bus]
-  * "bat_tech_power_investment"  [year, tech, bus]
+  * "bat_tech_power_investment"  [year, battery tech, bus]
+  * "bat_tech_capacity_investment"  [year, battery tech, bus]
   * "transfer_investment"        [year, from_bus, to_bus]
+The year is that of entry into service; a technology or corridor has no
+variable in a year its `lead_time` rules out (`build_starts`), and counts as
+0 there.
 Buses of the master network (one per node when the systems are merged). Use
 `-1` for year/tech/bus to sum over that axis. A corridor has one investment
 variable, whichever order its two buses are given in; with one bus left at
@@ -202,7 +257,8 @@ function resolve_term(vars::MasterProblemVariables, input, variable::String,
     else
         error("Unsupported investment variable '$variable' in custom " *
               "constraint '$cname'. Supported: tech_investment, " *
-              "bat_tech_power_investment, transfer_investment.")
+              "bat_tech_power_investment, bat_tech_capacity_investment, " *
+              "transfer_investment.")
     end
     return e
 end

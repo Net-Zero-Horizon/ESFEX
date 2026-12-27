@@ -47,12 +47,11 @@ with "no progress" and returned its last iterate, feasible or not),
 and the solver has `retry` parameters (`NUMERICAL_RETRY_PARAMS`: Gurobi's
 homogeneous barrier, HiGHS's IPX without crossover), it is solved once
 more with them, with a warning, and they are set back afterwards
-(`solve_retrying!`). With line losses, that holds for each solve of the loss
-repair (`optimize_exact_losses!`), which also keeps the last optimal round
-when a re-solve still ends short of optimal. A barrier run can lose its way
+(`solve_retrying!`). With quadratic line losses, that holds for each of their
+solves (`optimize_line_losses!`), which keep the last optimal one when a
+later one still ends short of optimal. A barrier run can lose its way
 on a large master (Cuba myopic TSAM 2027: `NUMERICAL_ERROR` after 228
-iterations, solved by the homogeneous barrier in 112; Cuba myopic 2037: the
-third repair round ended `SUBOPTIMAL`), and a myopic run stops at the first
+iterations, solved by the homogeneous barrier in 112), and a myopic run stops at the first
 year without an optimal plan. Solvers without retry parameters keep the
 status of the solve. The dispatch solves the same way, with its own retry
 parameters (`optimize_dispatch!`).
@@ -846,6 +845,92 @@ Return true if y_idx is the first year of an investment period.
     return (y_idx - 1) % years_per_inv_period == 0
 end
 
+"""
+    build_starts(lead, years_per_inv_period, last) -> StepRange{Int, Int}
+
+The years up to `last` in which a candidate that takes `lead` years to build
+can enter service: the investment-period starts after year `lead`. No work
+starts before the first year, so what it builds enters in year `lead + 1` at
+the earliest (the first period start from there on); with `lead` 0, every
+period start. Works already under way are existing units with an in-service
+year (a negative `initial_age`).
+
+    build_starts(input, lead, years_per_inv_period, last)
+
+The same in the years of `input`, whose first may not be the run's: in a
+myopic year the work may have started in the `years_before` it.
+"""
+build_starts(lead::Int, years_per_inv_period::Int, last::Int) =
+    (cld(max(lead, 0), years_per_inv_period) * years_per_inv_period + 1):years_per_inv_period:last
+build_starts(input::MasterProblemInput, lead::Int, years_per_inv_period::Int, last::Int) =
+    build_starts(lead - input.years_before, years_per_inv_period, last)
+
+"""
+    outlay_years(entry, lead) -> UnitRange{Int}
+
+The years in which a build that enters service in year `entry` is paid, in
+equal parts: the `lead` years of its construction, `entry − lead` to
+`entry − 1`; the year of entry itself with `lead` 0. In a myopic year they
+are years before the first modelled one: 0 the last of `years_before`, -1 the
+one before it.
+"""
+outlay_years(entry::Int, lead::Int) = lead > 0 ? (entry - lead:entry - 1) : (entry:entry)
+
+"""
+    construction_interest_factor(rate, lead) -> Float64
+
+What a build has cost when it enters service per unit of overnight cost:
+each year's equal part (`outlay_years`) with the interest at `rate` until
+the year of entry, `(1/L) Σ_{j=1..L} (1 + rate)^j`; 1 with `lead` 0. The
+annuities then start in the year of entry, so the discounted cost is that of
+the parts paid in their own years (TIMES, a negative `NCAP_ILED`).
+"""
+construction_interest_factor(rate::Real, lead::Int) =
+    lead > 0 ? sum((1.0 + rate)^j for j in 1:lead) / lead : 1.0
+
+"""
+    last_builds(by_year, years_per_inv_period) -> Dict
+
+The build variables of the last investment-period start. Whatever the master
+can build in some year has one there, also what its construction time keeps
+out of the first years (`build_starts`).
+"""
+function last_builds(by_year::Dict{Int, D}, years_per_inv_period::Int) where {D <: AbstractDict}
+    isempty(by_year) && return D()
+    return get(by_year, inv_period_year(maximum(keys(by_year)), years_per_inv_period), D())
+end
+
+"""
+    construction_times(input) -> Vector{Tuple{String, Int}}
+
+What the master can build that takes years to build, with its `lead_time`:
+technologies, battery technologies, corridors, converters, reservoirs and
+the fuel infrastructure.
+"""
+function construction_times(input::MasterProblemInput)
+    out = Tuple{String, Int}[]
+    slow!(name, lead) = lead > 0 && push!(out, (name, lead))
+    for t in input.technologies
+        slow!(t.name, t.lead_time)
+    end
+    for t in input.battery_technologies
+        slow!(t.name, t.lead_time)
+    end
+    for (i, j, _) in corridor_rooms(input)
+        slow!("corridor $i-$j", corridor_lead_time(input.network, i, j))
+    end
+    for (_, conv) in master_converters(input.network)
+        conv.invest_max_power > 0 && slow!(conv.name, conv.lead_time)
+    end
+    for gen in input.generators
+        any(gen.reservoir_invest_max .> 0) && slow!("reservoir of $(gen.name)", gen.reservoir_lead_time)
+    end
+    for key in master_fuel_keys(input)
+        slow!("$(key[1]) of $(key[2])", master_fuel_lead_time(input, key))
+    end
+    return unique!(out)
+end
+
 # =============================================================================
 # Candidate sites
 # =============================================================================
@@ -969,6 +1054,28 @@ master_bat_tech_sites(input::MasterProblemInput) =
     CandidateSites[candidate_sites(input.network, btech.invest_max_power;
                                    zones = input.investment_zones)
                    for btech in input.battery_technologies]
+
+"""
+    tech_sites_in_year(vars, input, year_idx) -> Vector{CandidateSites}
+    bat_tech_sites_in_year(vars, input, year_idx) -> Vector{CandidateSites}
+
+The sites where each candidate technology (battery technology) can have
+capacity in year `year_idx`: its sites, none before the first year it can
+enter service (`build_starts`), so the year's days hold no variable of it.
+"""
+tech_sites_in_year(vars::MasterProblemVariables, input::MasterProblemInput, year_idx::Int) =
+    CandidateSites[_sites_from(input, sites, tech.lead_time, vars.years_per_inv_period, year_idx)
+                   for (sites, tech) in zip(vars.tech_sites, input.technologies)]
+
+bat_tech_sites_in_year(vars::MasterProblemVariables, input::MasterProblemInput, year_idx::Int) =
+    CandidateSites[_sites_from(input, sites, btech.lead_time, vars.years_per_inv_period, year_idx)
+                   for (sites, btech) in zip(vars.bat_tech_sites, input.battery_technologies)]
+
+function _sites_from(input::MasterProblemInput, sites::CandidateSites, lead::Int, ypp::Int,
+                     year_idx::Int)
+    isempty(build_starts(input, lead, ypp, year_idx)) || return sites
+    return CandidateSites(CandidateSite[], zero(sites.site_of_bus), zero(sites.share_of_bus))
+end
 
 """
     site_value(site, v) -> Float64
@@ -1136,10 +1243,7 @@ function build_master_variables!(
     bat_tech_power_investment = Dict{Int, Dict{Int, Vector{VariableRef}}}()
     bat_tech_capacity_investment = Dict{Int, Dict{Int, Vector{VariableRef}}}()
     transfer_investment = Dict{Int, Dict{Tuple{Int,Int}, VariableRef}}()
-    corridors = Set{Tuple{Int,Int}}()
-    for (i, j) in TransmissionDC(input.network).lines
-        push!(corridors, (i, j), (j, i))
-    end
+    rooms = corridor_rooms(input)
 
     # Life extension variables
     gen_life_extension = Dict{Int, Dict{Int, Vector{Union{VariableRef, Nothing}}}}()
@@ -1170,10 +1274,12 @@ function build_master_variables!(
             # only over period-start years via step `years_per_inv_period`.
         else
             # Technology investment per site (per-technology, not
-            # per-generator), named by the site's node
+            # per-generator), named by the site's node and the year it
+            # enters service; none in a year it cannot (build_starts)
             tech_investment[y_idx] = Dict{Int, Vector{VariableRef}}()
             for t in 1:n_tech
                 tech = input.technologies[t]
+                y_idx in build_starts(input, tech.lead_time, years_per_inv_period, num_years) || continue
                 tech_investment[y_idx][t] = VariableRef[
                     @variable(model,
                         lower_bound = 0,
@@ -1187,6 +1293,7 @@ function build_master_variables!(
             bat_tech_capacity_investment[y_idx] = Dict{Int, Vector{VariableRef}}()
             for bt in 1:n_bat_tech
                 btech = input.battery_technologies[bt]
+                y_idx in build_starts(input, btech.lead_time, years_per_inv_period, num_years) || continue
                 bat_tech_power_investment[y_idx][bt] = VariableRef[
                     @variable(model,
                         lower_bound = 0,
@@ -1204,23 +1311,21 @@ function build_master_variables!(
             # Transmission investment: one variable per corridor, keyed by
             # its buses low→high, only on corridors that exist as a line or
             # transformer (a candidate corridor may start at 0 MW) and can
-            # gain something (`corridor_invest_room`). Capacity bought
-            # between buses with no branch never reaches the dispatch; on a
-            # pair joined by transformers only it raises their rating
+            # gain something (`corridor_rooms`: its bound here is what it may
+            # still gain, also the bound on its sum over the horizon), none in
+            # a year it cannot enter service (`corridor_lead_time`). Capacity
+            # bought between buses with no branch never reaches the dispatch;
+            # on a pair joined by transformers only it raises their rating
             # (`corridor_build_shares`).
             transfer_investment[y_idx] = Dict{Tuple{Int,Int}, VariableRef}()
-            for i in 1:n_buses
-                for j in (i + 1):n_buses
-                    # What the corridor may still gain, also the bound on
-                    # its sum over the horizon
-                    max_inv = corridor_invest_room(input, corridors, i, j)
-                    max_inv > 0 || continue
-                    transfer_investment[y_idx][(i, j)] = @variable(model,
-                        lower_bound = 0,
-                        upper_bound = max_inv,
-                        base_name = "trans_inv_y$(y_idx)_$(i)_$(j)"
-                    )
-                end
+            for (i, j, max_inv) in rooms
+                y_idx in build_starts(input, corridor_lead_time(input.network, i, j),
+                                      years_per_inv_period, num_years) || continue
+                transfer_investment[y_idx][(i, j)] = @variable(model,
+                    lower_bound = 0,
+                    upper_bound = max_inv,
+                    base_name = "trans_inv_y$(y_idx)_$(i)_$(j)"
+                )
             end
         end  # is_inv_period_start
 
@@ -1302,9 +1407,10 @@ function build_master_variables!(
     reservoir_investment = Dict{Int, Dict{Int, Vector{VariableRef}}}()
     for y_idx in 1:num_years
         reservoir_investment[y_idx] = Dict{Int, Vector{VariableRef}}()
-        is_inv_period_start(y_idx, years_per_inv_period) || continue
         for g in 1:n_gen
             gen = input.generators[g]
+            y_idx in build_starts(input, gen.reservoir_lead_time, years_per_inv_period, num_years) ||
+                continue
             if any(gen.reservoir_invest_max .> 0)
                 reservoir_investment[y_idx][g] = @variable(model,
                     [b=1:n_buses],
@@ -1323,6 +1429,7 @@ function build_master_variables!(
         converter_investment[y_idx] = Dict{Tuple{String,Int}, VariableRef}()
         for (key, conv) in master_converters(input.network)
             conv.invest_max_power > 0 || continue
+            y_idx in build_starts(input, conv.lead_time, years_per_inv_period, num_years) || continue
             converter_investment[y_idx][key] = @variable(model,
                 lower_bound = 0, upper_bound = conv.invest_max_power,
                 base_name = "conv_inv_y$(y_idx)_$(key[1])$(key[2])")
@@ -1343,6 +1450,7 @@ function build_master_variables!(
         slack_capacity,
         slack_budget,
         Dict{Int, Dict{Tuple{Int,Int,Int}, VariableRef}}(),  # inter_period_soc (TSAM)
+        Dict{Int, Dict{Tuple{Int,Int,Int}, VariableRef}}(),  # inter_period_bat_tech_soc (TSAM)
         Dict{Int, Dict{Tuple{Int,Int,Int}, VariableRef}}(),  # inter_period_reservoir (TSAM seasonal hydro)
         reservoir_investment,
         years_per_inv_period,
@@ -1381,7 +1489,7 @@ tech_site_capacity(vars::MasterProblemVariables, input::MasterProblemInput,
         life = site_value(site, tech.life_time)
         degradation = site_value(site, tech.degradation_rate)
         cap = AffExpr(0.0)
-        for y in 1:vars.years_per_inv_period:year_idx
+        for y in build_starts(input, tech.lead_time, vars.years_per_inv_period, year_idx)
             age = year_idx - y
             age < life || continue
             add_to_expression!(cap, vars.tech_investment[y][t][s], (1.0 - degradation)^age)
@@ -1480,7 +1588,7 @@ function _bat_tech_built(vars, input, bt, s, year_idx, inv; degraded::Bool = tru
     site = vars.bat_tech_sites[bt][s]
     life = site_value(site, btech.life_time)
     cap = AffExpr(0.0)
-    for y in 1:vars.years_per_inv_period:year_idx
+    for y in build_starts(input, btech.lead_time, vars.years_per_inv_period, year_idx)
         age = year_idx - y
         age < life || continue
         add_to_expression!(cap, inv[y][bt][s],
@@ -1493,15 +1601,15 @@ end
     transfer_capacity_built(vars, from, to, year_idx) -> Union{Nothing, AffExpr}
 
 MW built on the corridor between buses `from` and `to`, in either order, up
-to year `year_idx` (transmission builds do not retire); `nothing` when the
+to year `year_idx` (transmission builds do not retire), 0 before the first
+year one can enter service (`corridor_lead_time`); `nothing` when the
 corridor cannot be expanded.
 """
 function transfer_capacity_built(vars::MasterProblemVariables, from::Int, to::Int,
                                  year_idx::Int)
-    inv = get(vars.transfer_investment, 1, nothing)
-    inv === nothing && return nothing
     i, j = minmax(from, to)
-    haskey(inv, (i, j)) || return nothing
+    haskey(last_builds(vars.transfer_investment, vars.years_per_inv_period), (i, j)) ||
+        return nothing
     return capacity_in_service(vars, (:transfer, year_idx, i, j)) do
         cap = AffExpr(0.0)
         for y in 1:vars.years_per_inv_period:year_idx
@@ -1545,9 +1653,12 @@ corridor gained in earlier years of a myopic run (`transfer_built`), at
 least 0.
 """
 function transfer_invest_room(input::MasterProblemInput, i::Int, j::Int)::Float64
-    built = get(input.transfer_built, (i, j), get(input.transfer_built, (j, i), 0.0))
-    return max(input.network.transference_invest_max[i] - built, 0.0)
+    return max(input.network.transference_invest_max[i] - corridor_built(input, i, j), 0.0)
 end
+
+# MW the corridor gained in earlier years of a myopic run
+corridor_built(input::MasterProblemInput, i::Int, j::Int)::Float64 =
+    get(input.transfer_built, (i, j), get(input.transfer_built, (j, i), 0.0))
 
 """
     corridor_invest_room(input, corridors, i, j) -> Float64
@@ -1560,14 +1671,57 @@ has a line already or that end's bus allows investment (a candidate from a
 development zone allows it at the zone's end only). The corridor's room is
 the smallest `transfer_invest_room` of the ends that take part, 0 when none
 does: a pair of buses with a line and no room at one end has no variable.
+A corridor with a limit of its own (`corridor_invest`, an inter-system link)
+takes that one, less what it gained already, whatever its ends allow.
 Lines do not retire, so the room bounds the sum of the corridor's
 investments (`cumul_trans_*`).
 """
 function corridor_invest_room(input::MasterProblemInput, corridors, i::Int, j::Int)::Float64
+    own = get(input.network.corridor_invest, minmax(i, j), nothing)
+    if own !== nothing
+        (i, j) in corridors || return 0.0
+        return max(own[2] - corridor_built(input, i, j), 0.0)
+    end
     takes_part(a, b) = a != b && (a, b) in corridors &&
         (input.network.connections[a, b] > 0 || input.network.transference_invest_max[a] > 0)
     rooms = [transfer_invest_room(input, a, b) for (a, b) in ((i, j), (j, i)) if takes_part(a, b)]
     return isempty(rooms) ? 0.0 : minimum(rooms)
+end
+
+"""
+    corridor_rooms(input) -> Vector{Tuple{Int, Int, Float64}}
+
+The corridors `(i, j)`, `i < j`, the master may expand, with the MW each may
+gain over the horizon (`corridor_invest_room`): the pairs of buses joined by a
+line or transformer of the network, a candidate of 0 MW included.
+"""
+function corridor_rooms(input::MasterProblemInput)
+    corridors = Set{Tuple{Int,Int}}()
+    for (i, j) in TransmissionDC(input.network).lines
+        push!(corridors, (i, j), (j, i))
+    end
+    out = Tuple{Int, Int, Float64}[]
+    for i in 1:input.network.num_buses, j in (i + 1):input.network.num_buses
+        room = corridor_invest_room(input, corridors, i, j)
+        room > 0 && push!(out, (i, j, room))
+    end
+    return out
+end
+
+"""
+    corridor_lead_time(network, i, j) -> Int
+
+Years it takes to build on the corridor between buses `i` and `j`: the longer
+`transference_lead_time` of its two ends, as it costs the higher
+`transference_invest_cost` of the two. A corridor with a cost of its own
+(`corridor_invest`, an inter-system link) has a construction time of its own.
+"""
+function corridor_lead_time(network::NetworkConfig, i::Int, j::Int)::Int
+    pair = minmax(i, j)
+    haskey(network.corridor_invest, pair) && return get(network.corridor_lead_time, pair, 0)
+    lead = network.transference_lead_time
+    at(b) = b <= length(lead) ? lead[b] : 0
+    return max(at(i), at(j))
 end
 
 """
@@ -1625,23 +1779,26 @@ or may be extended past it. A unit past its lifetime that may not be
 extended is retired, and the year's days have nothing of it: no output, no
 commitment, no reservoir and no state of charge, as the dispatch has none
 for a retired unit and PyPSA none for a component outside its
-`build_year + lifetime`. (Its water is not modelled either: a reservoir
+`build_year + lifetime`. The same holds before it enters service (a negative
+age, `in_lifetime`). (Its water is not modelled either: a reservoir
 without spillage whose plant is retired would otherwise have no way out for
 its inflow.) A battery bus with an investment limit of its own stays.
 """
 function generator_in_year(input, g::Int, b::Int, year_idx::Int)::Bool
     gen = input.generators[g]
     gen.rated_power[b] > 0 || return false
-    return gen.initial_age[b] + (year_idx - 1) < gen.life_time[b] ||
-        may_extend_generator(input, g)
+    age = gen.initial_age[b] + (year_idx - 1)
+    return in_lifetime(age, gen.life_time[b]) ||
+        (age >= 0 && may_extend_generator(input, g))
 end
 
 function battery_in_year(input, bi::Int, b::Int, year_idx::Int)::Bool
     bat = input.batteries[bi]
     length(bat.invest_max_power) >= b && bat.invest_max_power[b] > 0 && return true
     bat.max_discharge_power[b] > 0 || return false
-    return bat.initial_age[b] + (year_idx - 1) < bat.life_time[b] ||
-        may_extend_battery(input, bi)
+    age = bat.initial_age[b] + (year_idx - 1)
+    return in_lifetime(age, bat.life_time[b]) ||
+        (age >= 0 && may_extend_battery(input, bi))
 end
 
 """
@@ -1664,8 +1821,9 @@ end
 
 Discharge power (MW) and energy capacity (MWh) of existing battery `bat`
 (index `bi`) at bus `b` in service in year `year_idx`: its rated values
-degraded by its age (`battery_degradation_factor`, as the dispatch) while
-younger than its `life_time`; afterwards the MW the master extends its life
+degraded by its age (`battery_degradation_factor`, as the dispatch) from the
+year it enters service while younger than its `life_time` (`in_lifetime`; 0
+before); afterwards the MW the master extends its life
 by (`bat_life_extension`, at most the degraded power), the energy at the
 battery's own energy-to-power ratio; 0 if not extended. Every master
 constraint on an existing battery's size (the day's power and SOC bounds,
@@ -1676,7 +1834,7 @@ function battery_power_in_service(vars::MasterProblemVariables, bat, bi::Int, b:
     cap = AffExpr(0.0)
     base_power = bat.max_discharge_power[b]
     base_power > 0 || return cap
-    if bat.initial_age[b] + (year_idx - 1) < bat.life_time[b]
+    if in_lifetime(bat.initial_age[b] + (year_idx - 1), bat.life_time[b])
         add_to_expression!(cap, base_power * battery_degradation_factor(bat, b, year_idx))
     else
         ext = vars.bat_life_extension[year_idx][bi][b]
@@ -1691,7 +1849,7 @@ function battery_energy_in_service(vars::MasterProblemVariables, bat, bi::Int, b
     base_cap = bat.capacity[b]
     base_cap > 0 || return cap
     base_power = bat.max_discharge_power[b]
-    if bat.initial_age[b] + (year_idx - 1) < bat.life_time[b]
+    if in_lifetime(bat.initial_age[b] + (year_idx - 1), bat.life_time[b])
         add_to_expression!(cap, base_cap * battery_degradation_factor(bat, b, year_idx))
     elseif base_power > 0
         ext = vars.bat_life_extension[year_idx][bi][b]
@@ -1768,8 +1926,8 @@ instead of the sum, so each investment variable appears only in these
 definitions and in a few yearly rows (build limits, budget, adequacy,
 objective) rather than in every hour of every later year: the same LP, with
 far fewer nonzeros and no dense investment columns for interior-point
-solvers. A capacity with no investment variable (e.g. no build before its
-first investment period) is the constant 0.
+solvers. A capacity with no investment variable (before the first year
+its builds can enter service) is the constant 0.
 """
 function add_capacity_states!(model::Model, vars::MasterProblemVariables,
                               input::MasterProblemInput)
@@ -1783,9 +1941,10 @@ function add_capacity_states!(model::Model, vars::MasterProblemVariables,
         vars.capacity_state[key] = AffExpr(0.0, cap => 1.0)
     end
     n_buses = input.network.num_buses
-    corridors = collect(keys(get(vars.transfer_investment, 1, Dict{Tuple{Int,Int}, VariableRef}())))
-    reservoirs = collect(keys(get(vars.reservoir_investment, 1, Dict{Int, Vector{VariableRef}}())))
-    converters = collect(keys(get(vars.converter_investment, 1, Dict{Tuple{String,Int}, VariableRef}())))
+    ypp = vars.years_per_inv_period
+    corridors = collect(keys(last_builds(vars.transfer_investment, ypp)))
+    reservoirs = collect(keys(last_builds(vars.reservoir_investment, ypp)))
+    converters = collect(keys(last_builds(vars.converter_investment, ypp)))
     fuel_keys = vars.fuel === nothing ? MasterFuelKey[] : master_fuel_keys(input)
     for y in eachindex(input.years)
         for t in eachindex(input.technologies), (s, site) in enumerate(vars.tech_sites[t])
@@ -1888,9 +2047,9 @@ function add_investment_constraints!(
     n_tech = length(input.technologies)
     n_bat_tech = length(input.battery_technologies)
     ypp = vars.years_per_inv_period  # shorthand
-    starts = collect(1:ypp:num_years)
     for t in 1:n_tech
         tech = input.technologies[t]
+        starts = build_starts(input, tech.lead_time, ypp, num_years)
         for (s, site) in enumerate(vars.tech_sites[t])
             add_in_service_limit!(model, starts, site_value(site, tech.life_time),
                 site_limit(site, tech.invest_max),
@@ -1902,6 +2061,7 @@ function add_investment_constraints!(
     # what is built and in service
     for bt in 1:n_bat_tech
         btech = input.battery_technologies[bt]
+        starts = build_starts(input, btech.lead_time, ypp, num_years)
         for (s, site) in enumerate(vars.bat_tech_sites[bt])
             life = site_value(site, btech.life_time)
             add_in_service_limit!(model, starts, life,
@@ -1922,7 +2082,7 @@ function add_investment_constraints!(
         min_dur = btech.min_duration_hours
         max_dur = btech.max_duration_hours
 
-        for y_idx in 1:ypp:num_years
+        for y_idx in build_starts(input, btech.lead_time, ypp, num_years)
             for (s, site) in enumerate(vars.bat_tech_sites[bt])
                 if min_dur > 0
                     @constraint(model,
@@ -1943,10 +2103,12 @@ function add_investment_constraints!(
     # Reservoir cumulative investment limits per bus
     for g in 1:n_gen
         gen = input.generators[g]
+        starts = build_starts(input, gen.reservoir_lead_time, ypp, num_years)
+        isempty(starts) && continue
         for b in 1:n_buses
             max_res = gen.reservoir_invest_max[b]
-            if max_res > 0 && all(haskey(vars.reservoir_investment[y], g) for y in 1:ypp:num_years)
-                cumulative_res = sum(vars.reservoir_investment[y][g][b] for y in 1:ypp:num_years)
+            if max_res > 0
+                cumulative_res = sum(vars.reservoir_investment[y][g][b] for y in starts)
                 @constraint(model,
                     cumulative_res <= max_res,
                     base_name = "cumul_res_g$(g)_b$(b)"
@@ -1973,8 +2135,10 @@ function add_investment_constraints!(
     # Converter cumulative investment limit
     for (key, conv) in master_converters(input.network)
         conv.invest_max_power > 0 || continue
+        starts = build_starts(input, conv.lead_time, ypp, num_years)
+        isempty(starts) && continue
         @constraint(model,
-            sum(vars.converter_investment[y][key] for y in 1:ypp:num_years) <=
+            sum(vars.converter_investment[y][key] for y in starts) <=
                 conv.invest_max_power,
             base_name = "cumul_conv_$(key[1])$(key[2])")
     end
@@ -1990,14 +2154,18 @@ when the corridor has no investment option.
 corridor_investment(inv::AbstractDict, from::Int, to::Int) = get(inv, minmax(from, to), nothing)
 
 """
-    corridor_cost_terms(inv, costs)
+    corridor_cost_terms(inv, costs, own = Dict())
 
 `(variable, cost per MW)` of each corridor. A corridor costs the higher of
 its two ends' `costs`: an end left at 0, as the grid's end of a development
-zone's interconnection, does not make the line cheaper.
+zone's interconnection, does not make the line cheaper. One in `own`
+(`corridor_invest`, an inter-system link) has a cost of its own.
 """
-function corridor_cost_terms(inv::AbstractDict, costs::AbstractVector)
-    return Tuple{Any, Float64}[(var, max(costs[i], costs[j])) for ((i, j), var) in inv]
+function corridor_cost_terms(inv::AbstractDict, costs::AbstractVector,
+                             own::AbstractDict = Dict{Tuple{Int,Int},Tuple{Float64,Float64}}())
+    return Tuple{Any, Float64}[
+        (var, haskey(own, (i, j)) ? own[(i, j)][1] : max(costs[i], costs[j]))
+        for ((i, j), var) in inv]
 end
 
 """
@@ -2026,13 +2194,32 @@ Annual budget, at each investment-period start: the overnight cost of the
 technologies, battery technologies (power and energy), transmission
 corridors and reservoirs built that year (`master_investment_terms`, base
 costs) stays within `max_annual_investment` plus the slack `slack_budget`.
-The budget limits the capital committed in the build year, not the
-annuities the objective charges. With `operating` (year index =>
+The budget limits the capital spent in the year, not the annuities the
+objective charges: what takes years to build (`lead_time`) is paid in equal
+parts over the years before it enters service (`outlay_years`), without interest, and
+each of those years has its row. In a myopic year they are years planned
+before it: their row, `budget_y1_before{k}` for the year `k` years before,
+holds what they left of the budget (`budget_left`). With `operating` (year index =>
 expression, `budget_operating_cost`; `budget_scope: total`) the year's
 operating cost counts against the same budget. The slack is priced at
-`BUDGET_SLACK_PENALTY` per unit over the budget (`master_slack_cost`), so
+`budget_slack_penalty` per unit over the budget (`master_slack_cost`), so
 the budget binds unless keeping it would cost more than that, and never
 makes the master infeasible. Nothing without a budget (`has_budget`).
+
+The row is written in M\$ (`BUDGET_ROW_UNIT`), and so is its slack:
+
+    Σ cost/10⁶ × build + budget_op_y ≤ max_annual_investment/10⁶ + slack_budget_y
+
+and the year's operating money, which sums every day variable that spends,
+is its own variable `budget_op_y` (M\$), defined by the row of that name
+(`budget_op_y = operating/10⁶`). In dollars the row held the overnight cost
+of a build (up to ~10⁷ \$/MW) beside the day terms (~1 \$/MWh) and a budget
+of ~10⁹ \$: HiGHS's interior point (HiPO) stalled on a 26-year master with
+it. The feasible set and the optimum are the same.
+
+The money of each year's row is kept in `model.ext[:budget_cost]` for the
+result (`budget_spent`), and the capital in it, without the operating money,
+in `model.ext[:budget_investment]` (`budget_investment`).
 """
 function add_budget_constraints!(
     model::Model,
@@ -2041,24 +2228,66 @@ function add_budget_constraints!(
     operating::Union{Nothing, AbstractDict} = nothing
 )
     has_budget(input) || return nothing
+    unit = BUDGET_ROW_UNIT
     annual_cost = Dict{Int, AffExpr}(y => AffExpr(0.0)
         for y in 1:vars.years_per_inv_period:length(input.years))
     for t in master_investment_terms(vars, input)
         t.kind in BUDGET_KINDS || continue
-        add_to_expression!(annual_cost[t.year], t.var, t.cost)
+        years = outlay_years(t.year, t.lead)
+        for y in years
+            add_to_expression!(get!(() -> AffExpr(0.0), annual_cost, y),
+                               t.var, t.cost / unit / length(years))
+        end
     end
+    # The capital alone, before the year's operation joins it
+    model.ext[:budget_investment] = Dict{Int, AffExpr}(y => copy(cost) for (y, cost) in annual_cost)
     if operating !== nothing
-        for (y_idx, cost) in annual_cost
+        for (y_idx, cost) in sort(collect(annual_cost); by = first)
             op = get(operating, y_idx, nothing)
-            op === nothing || add_to_expression!(cost, op)
+            op === nothing && continue
+            spend = @variable(model, base_name = "budget_op_y$(y_idx)")
+            definition = AffExpr(0.0)
+            add_to_expression!(definition, op, 1.0 / unit)
+            add_to_expression!(definition, spend, -1.0)
+            @constraint(model, definition == 0.0, base_name = "budget_op_y$(y_idx)")
+            add_to_expression!(cost, spend)
         end
     end
     for (y_idx, cost) in sort(collect(annual_cost); by = first)
+        # The years planned before the first modelled one have their row, and
+        # its slack, only where a build is paid in them
+        label = budget_row_name(y_idx)
+        y_idx >= 1 || (vars.slack_budget[y_idx] = @variable(model,
+            lower_bound = 0, base_name = "slack_" * label))
         @constraint(model,
-            cost <= input.max_annual_investment + vars.slack_budget[y_idx],
-            base_name = "budget_y$(y_idx)"
+            cost <= budget_left(input, y_idx) / unit + vars.slack_budget[y_idx],
+            base_name = label
         )
     end
+    model.ext[:budget_cost] = annual_cost
+    return nothing
+end
+
+"""
+    budget_row_name(y_idx) -> String
+
+The name of a year's budget row; a year planned before the first modelled
+one is named by how many years before it is.
+"""
+budget_row_name(y_idx::Int) =
+    y_idx >= 1 ? "budget_y$(y_idx)" : "budget_y1_before$(1 - y_idx)"
+
+"""
+    budget_left(input, y_idx) -> Float64
+
+The annual budget of year `y_idx` (\$): `max_annual_investment`; of a year
+planned before the first modelled one (0 the last, -1 the one before it),
+what it left (`budget_left_before`).
+"""
+function budget_left(input::MasterProblemInput, y_idx::Int)
+    y_idx >= 1 && return input.max_annual_investment
+    k = length(input.budget_left_before) + y_idx
+    return k >= 1 ? input.budget_left_before[k] : input.max_annual_investment
 end
 
 """
@@ -2325,8 +2554,8 @@ A year's representative days or TSAM periods for its curtailment limit
 curtailment (`system_day_curtailment`), renewable generation
 (`system_day_renewable`) and the curtailment the RE growth cap forces
 (`re_cap_exempt_energy`) of each system (MW × steps), and the period's
-`scale` (the year its steps stand for: `rep_day_scaling`, or step length ×
-TSAM weight).
+`scale` (the year its steps stand for: the step length × the days of the
+year the day or TSAM period stands for).
 """
 struct CurtailmentYear
     periods::Vector{Tuple{Vector{AffExpr}, Vector{AffExpr}, Vector{Float64}, Float64}}
@@ -2361,6 +2590,26 @@ function curtailment_year_sums(year::CurtailmentYear)
     return curt, re, exempt, smax
 end
 
+# A year curtails above a system's limit when its excess passes
+# CURTAILMENT_LIMIT_ATOL (MWh/year) + CURTAILMENT_LIMIT_RTOL × the system's
+# renewable generation of the year (`curtailment_tolerance`): solver
+# tolerances leave a few MWh/year on a limit of TWh/year
+const CURTAILMENT_LIMIT_RTOL = 1e-6
+const CURTAILMENT_LIMIT_ATOL = 1e-3
+
+"""
+    curtailment_tolerance(re) -> Float64
+
+Curtailment (MWh/year) above a system's limit that still counts as within
+it, for its renewable generation `re` (MWh/year): `CURTAILMENT_LIMIT_ATOL` +
+`CURTAILMENT_LIMIT_RTOL` × `re`.
+"""
+curtailment_tolerance(re::Real) = CURTAILMENT_LIMIT_ATOL + CURTAILMENT_LIMIT_RTOL * max(re, 0.0)
+
+# MWh per unit of the allowance some of a year's periods take from the rest
+# of the year in their curtailment limit (`add_curtailment_limit!`'s `share`)
+const CURTAILMENT_SHARE_UNIT = 1.0e3
+
 """
 Floor of the price (\$ per MWh/year) of curtailment above a master's annual
 curtailment limit (`curtailment_excess_penalty`).
@@ -2375,7 +2624,7 @@ shortfall price.
 const CURTAILMENT_EXCESS_FACTOR = 100.0
 
 """
-    curtailment_excess_penalty(input) -> Float64
+    curtailment_excess_penalty(input, n=1) -> Float64
 
 Price (\$ per MWh/year) of curtailment above a master's annual curtailment
 limit (`add_curtailment_limit!`): `CURTAILMENT_EXCESS_PENALTY` (10⁴ \$/MWh),
@@ -2385,11 +2634,28 @@ scenario's multipliers. A fixed price was beaten by a shortfall price above
 it: the master then curtailed above the limit to meet its RE target. Well
 above them and what avoiding a MWh of curtailment usually costs (the
 limit's dual), the master pays it only where nothing else can hold the
-limit.
+limit. `n`: a node of the system whose prices apply.
 """
-curtailment_excess_penalty(input::MasterProblemInput) =
+curtailment_excess_penalty(input::MasterProblemInput, n::Int = 1) =
     max(CURTAILMENT_EXCESS_PENALTY,
-        CURTAILMENT_EXCESS_FACTOR * max(re_shortfall_penalty(input), input.curtailment_cost))
+        CURTAILMENT_EXCESS_FACTOR * max(re_shortfall_penalty(input, n),
+            node_penalty(input, :curtailment_cost, input.curtailment_cost, n)))
+
+"""
+    curtailment_ratio(input, system::SystemNodeRange) -> Float64
+
+The system's `max_curtailment_ratio`; 1 and above is no limit.
+"""
+curtailment_ratio(input::MasterProblemInput, system::SystemNodeRange) =
+    node_penalty(input, :max_curtailment_ratio, input.max_curtailment_ratio, system.first_bus)
+
+"""
+    limits_curtailment(input) -> Bool
+
+Whether any system has an annual curtailment limit.
+"""
+limits_curtailment(input::MasterProblemInput) =
+    any(curtailment_ratio(input, s) < 1.0 for s in master_systems(input))
 
 """
     add_curtailment_limit!(model, input, year, y_idx; scenario_idx=0) -> AffExpr
@@ -2405,32 +2671,46 @@ an excess `Z_σ` (MWh/year) priced at `curtailment_excess_penalty`:
 over the year's representative days or TSAM periods `p` with weights `w_p`
 (`year`, `curtailment_year_sums`: divided by the largest weight). Single
 days may curtail more. The excess keeps a master feasible when existing
-renewables must curtail more than the limit allows (a repaired loss model
-whose lines can no longer discard energy, say); `optimize_master!` warns
+renewables must curtail more than the limit allows; `optimize_master!` warns
 about any (`warn_curtailment_excess`). Only a system with renewable
 generation to measure it on has one, and none when
 `max_curtailment_ratio` ≥ 1. Returns the excess's cost, an operating cost
 of the year.
+
+`share`: `year` holds some of the year's periods only (a day subproblem of
+the Benders decomposition), and `share(σ)` is the variable of the allowance
+(GWh/year, `CURTAILMENT_SHARE_UNIT`) these periods take from the year's
+other ones, added to the right-hand side, or nothing for a system whose
+limit is not shared out. The rows of all the year's periods then add up to
+the row above, with the sum of their excesses for `Z_σ`.
 """
 function add_curtailment_limit!(model::Model, input::MasterProblemInput,
-                                year::CurtailmentYear, y_idx::Int; scenario_idx::Int = 0)
+                                year::CurtailmentYear, y_idx::Int; scenario_idx::Int = 0,
+                                share = nothing)
     cost = AffExpr(0.0)
-    input.max_curtailment_ratio < 1.0 || return cost
+    limits_curtailment(input) || return cost
     curt, re, exempt, smax = curtailment_year_sums(year)
     tag = scenario_idx > 0 ? "_sc$(scenario_idx)" : ""
     record = get!(() -> CurtailmentExcess[], model.ext, :curtailment_excess)
     systems = master_systems(input)
-    price = curtailment_excess_penalty(input)
     for s in eachindex(curt)
-        isempty(re[s].terms) && continue
+        ratio = curtailment_ratio(input, systems[s])
+        ratio >= 1.0 && continue
+        moved = share === nothing ? nothing : share(s)
+        # Some of the year's periods hold their share of the limit whatever
+        # they generate: the year's other periods have the rest of it
+        isempty(re[s].terms) && moved === nothing && continue
+        price = curtailment_excess_penalty(input, systems[s].first_bus)
         excess = @variable(model, lower_bound = 0,
             base_name = "curtailment_excess$(tag)_s$(s)_y$(y_idx)")
-        @constraint(model,
-            curt[s] <= input.max_curtailment_ratio * re[s] + exempt[s] + excess / smax,
+        allowed = ratio * re[s] + exempt[s] + excess / smax
+        moved === nothing ||
+            add_to_expression!(allowed, CURTAILMENT_SHARE_UNIT / smax, moved)
+        @constraint(model, curt[s] <= allowed,
             base_name = "max_curtailment$(tag)_s$(s)_y$(y_idx)")
         add_to_expression!(cost, price, excess)
         push!(record, CurtailmentExcess(scenario_idx, systems[s].name, input.years[y_idx],
-                                        input.max_curtailment_ratio, excess, re[s], smax, price))
+                                        ratio, excess, re[s], smax, price))
     end
     return cost
 end
@@ -2450,8 +2730,13 @@ struct CurtailmentExcess
     price::Float64
 end
 
+# One entry of `curtailment_excess`
+const CurtailmentExcessEntry = NamedTuple{
+    (:scenario, :system, :year, :ratio, :excess_mwh, :re_mwh, :price),
+    Tuple{Int, String, Int, Float64, Float64, Float64, Float64}}
+
 """
-    curtailment_excess(model) -> Vector{NamedTuple}
+    curtailment_excess(model) -> Vector{CurtailmentExcessEntry}
 
 Curtailment above the annual limit in a solved master
 (`add_curtailment_limit!`): per scenario (0 outside a stochastic master),
@@ -2461,8 +2746,7 @@ the year, the limit's ratio, the excess and the renewable generation
 (MWh/year), and the excess's price (\$/MWh, `curtailment_excess_penalty`).
 """
 function curtailment_excess(model::Model)
-    out = NamedTuple{(:scenario, :system, :year, :ratio, :excess_mwh, :re_mwh, :price),
-                     Tuple{Int, String, Int, Float64, Float64, Float64, Float64}}[]
+    out = CurtailmentExcessEntry[]
     has_values(model) || return out
     for e in get(model.ext, :curtailment_excess, CurtailmentExcess[])
         z = value(e.excess)
@@ -2493,13 +2777,17 @@ excess_grew(before::Real, after::Real) = after > before * (1 + 1e-6) + 1e-3
 
 """
     warn_curtailment_excess(model)
+    warn_curtailment_excess(entries)
 
 A warning for each system and year of a solved master that curtails more
-than its annual limit allows (`curtailment_excess`), with the excess and
-the renewable generation the limit is measured on.
+than its annual limit allows (`curtailment_excess`, or its `entries`: those
+of the subproblems of a Benders run, `benders_year_excess`), with the excess and the
+renewable generation the limit is measured on.
 """
-function warn_curtailment_excess(model::Model)
-    for e in curtailment_excess(model)
+warn_curtailment_excess(model::Model) = warn_curtailment_excess(curtailment_excess(model))
+
+function warn_curtailment_excess(entries::AbstractVector)
+    for e in entries
         sc = e.scenario > 0 ? ", scenario $(e.scenario)" : ""
         @warn "Master problem: system $(e.system), year $(e.year)$(sc) curtails " *
               "$(round(e.excess_mwh / 1e3; sigdigits = 4)) GWh/yr above its annual " *
@@ -2533,18 +2821,20 @@ function hold_curtailment_excess!(model::Model)
 end
 
 """
-    re_shortfall_penalty(input) -> Float64
+    re_shortfall_penalty(input, n=1) -> Float64
 
 Price of a MWh of renewable energy missing from an RE target: the
 configured `fre_penetration_loss_penalty` (`penalties.fre_penetration_loss`,
 a stochastic scenario's × `penalty_fre_penetration`), or the dispatch's
-default (`DEFAULT_RE_SHORTFALL_PENALTY`) when it is not positive.
+default (`DEFAULT_RE_SHORTFALL_PENALTY`) when it is not positive. `n`: a node
+of the system that misses its target.
 """
-re_shortfall_penalty(input::MasterProblemInput) =
-    re_shortfall_penalty(input.fre_penetration_loss_penalty)
+re_shortfall_penalty(input::MasterProblemInput, n::Int = 1) =
+    re_shortfall_penalty(node_penalty(input, :fre_penetration_loss,
+                                      input.fre_penetration_loss_penalty, n))
 
 """
-    re_cap_penalty(input) -> Float64
+    re_cap_penalty(input, n=1) -> Float64
 
 Price of a MWh of renewable energy a system uses above its growth cap
 (`add_re_growth_cap!`): the value of lost load (`loss_of_load_penalty`), and
@@ -2554,8 +2844,9 @@ instead (existing renewables beyond the curtailment limit,
 `re_cap_exemption`); the slack only keeps the master feasible where
 renewable output cannot be curtailed (a reservoir's minimum release, say).
 """
-re_cap_penalty(input::MasterProblemInput) =
-    max(input.loss_of_load_penalty, re_shortfall_penalty(input))
+re_cap_penalty(input::MasterProblemInput, n::Int = 1) =
+    max(node_penalty(input, :loss_of_load, input.loss_of_load_penalty, n),
+        re_shortfall_penalty(input, n))
 
 """
     re_share_anchor(input, s) -> Float64
@@ -2619,7 +2910,7 @@ function existing_vre_available(input::MasterProblemInput, y_idx::Int,
             b <= length(gen.rated_power) && gen.rated_power[b] > 0 || continue
             is_variable_renewable(gen, b) || continue
             age = gen.initial_age[b] + (y_idx - 1)
-            age < gen.life_time[b] || continue
+            in_lifetime(age, gen.life_time[b]) || continue
             power = gen.rated_power[b] * (1.0 - gen.degradation_rate[b])^age
             node = input.network.bus_to_node[b]
             for t in 1:hours
@@ -2675,10 +2966,10 @@ function re_cap_exemption(input::MasterProblemInput,
         avail .+= scale .* existing_vre_available(input, y_idx, start_hour, hours)
         demand .+= scale .* system_day_demand(input, y_idx, start_hour, hours)
     end
-    ratio = input.max_curtailment_ratio
     θ = zeros(n_sys)
     floor = zeros(n_sys)
     for s in 1:n_sys
+        ratio = curtailment_ratio(input, systems[s])
         max_inc = systems[s].max_re_increment
         active = max_inc < 1.0 && ratio < 1.0
         prev = prev_floor === nothing || y_idx == 1 ? re_share_anchor(input, s) :
@@ -2749,20 +3040,53 @@ cap, so the master lost energy it did not need to. `over` (MWh/year,
 the year's operating cost. Existing renewables above the cap are curtailed
 instead, beyond the curtailment limit (`re_cap_exemption`), so the slack is
 a last resort. Nothing when `max_re_increment` ≥ 1.
+
+The row is written in GWh (`RE_CAP_ROW_UNIT`), and so is its slack; the
+year's renewable generation, which sums every renewable day variable, is
+its own variable `re_cap_energy` (GWh), defined by the row of that name
+(`re_cap_energy = energy/10³`), and kept in `model.ext[:re_cap_energy]` for
+the next year's allowance. In MWh the row summed two years' day variables
+against a demand of ~10⁶ MWh: HiGHS's interior point (HiPO) stalled on a
+26-year master with it. The feasible set and the optimum are the same.
 """
 function add_re_growth_cap!(model::Model, input::MasterProblemInput, s::Int, y_idx::Int,
                             energy, demand::Real, allowance; scenario_idx::Int = 0)
     cost = AffExpr(0.0)
     max_inc = master_systems(input)[s].max_re_increment
     max_inc < 1.0 || return cost
+    unit = RE_CAP_ROW_UNIT
     tag = scenario_idx > 0 ? "_sc$(scenario_idx)" : ""
+    held = @variable(model, base_name = "re_cap_energy$(tag)_s$(s)_y$(y_idx)")
+    definition = AffExpr(0.0)
+    add_to_expression!(definition, energy, 1.0 / unit)
+    add_to_expression!(definition, held, -1.0)
+    @constraint(model, definition == 0.0, base_name = "re_cap_energy$(tag)_s$(s)_y$(y_idx)")
+    get!(() -> Dict{Tuple{Int,Int,Int}, VariableRef}(), model.ext,
+         :re_cap_energy)[(scenario_idx, s, y_idx)] = held
     over = @variable(model, lower_bound = 0, base_name = "slack_re_cap$(tag)_s$(s)_y$(y_idx)")
-    @constraint(model, energy - allowance <= max_inc * demand + over,
+    row = AffExpr(0.0)
+    add_to_expression!(row, held)
+    add_to_expression!(row, allowance, -1.0 / unit)
+    @constraint(model, row <= max_inc * demand / unit + over,
         base_name = "re_max_increment$(tag)_s$(s)_y$(y_idx)")
     get!(() -> Dict{Tuple{Int,Int,Int}, VariableRef}(), model.ext,
          :re_cap_slack)[(scenario_idx, s, y_idx)] = over
-    add_to_expression!(cost, re_cap_penalty(input), over)
+    add_to_expression!(cost, re_cap_penalty(input, master_systems(input)[s].first_bus) * unit, over)
     return cost
+end
+
+"""
+    re_cap_held_energy(model, scenario_idx, s, y_idx) -> Union{AffExpr, Nothing}
+
+System `s`'s renewable generation in year `y_idx` (MWh/year) as its growth
+cap holds it, `RE_CAP_ROW_UNIT` × `re_cap_energy` (`add_re_growth_cap!`),
+or nothing where that year has no cap. The next year's allowance reads it,
+so its row holds one variable per year and not two years' day variables.
+"""
+function re_cap_held_energy(model::Model, scenario_idx::Int, s::Int, y_idx::Int)
+    held = get(get(model.ext, :re_cap_energy, Dict{Tuple{Int,Int,Int}, VariableRef}()),
+               (scenario_idx, s, y_idx), nothing)
+    return held === nothing ? nothing : RE_CAP_ROW_UNIT * held
 end
 
 """
@@ -2804,31 +3128,51 @@ function add_re_target_constraints!(
     scenario_idx::Int = 0
 )::AffExpr
     cost = AffExpr(0.0)
-    tag = scenario_idx > 0 ? "_sc$(scenario_idx)" : ""
     record = get!(() -> Dict{Tuple{Int,Int,Int}, Tuple{AffExpr, AffExpr, Float64}}(),
                   model.ext, :master_re)
     for s in eachindex(master_systems(input))
         demand = re_demand[s]
         demand > 0 || continue
-        # A share of 0 asks nothing (no target, no minimum increment): no
-        # row and no slack, as a policy that is switched off. The row holds
-        # every generation variable of the year
-        required = re_required_share(input, targets, s, y_idx)
-        if required > 0
-            slack = @variable(model, lower_bound = 0,
-                base_name = "slack_re$(tag)_s$(s)_y$(y_idx)")
-            vars.slack_re_target[(scenario_idx, s, y_idx)] = slack
-            @constraint(model, re_energy[s] + slack >= required * re_generation[s],
-                base_name = "re_target$(tag)_s$(s)_y$(y_idx)")
-            add_to_expression!(cost, re_shortfall_penalty(input), slack)
-        end
+        add_to_expression!(cost, add_re_target_row!(model, vars, input, s, y_idx, targets,
+            re_energy[s], re_generation[s]; scenario_idx))
         prev = get(record, (scenario_idx, s, y_idx - 1), nothing)
+        # Last year's renewable generation as its own cap holds it, where it has one
+        held = re_cap_held_energy(model, scenario_idx, s, y_idx - 1)
         allowance = re_cap_prev_allowance(
-            prev === nothing ? re_share_anchor(input, s) : (prev[1], prev[3]), demand)
+            prev === nothing ? re_share_anchor(input, s) :
+                (something(held, prev[1]), prev[3]), demand)
         add_to_expression!(cost, add_re_growth_cap!(model, input, s, y_idx, re_energy[s],
                                                     demand, allowance; scenario_idx))
         record[(scenario_idx, s, y_idx)] = (re_energy[s], re_generation[s], demand)
     end
+    return cost
+end
+
+"""
+    add_re_target_row!(model, vars, input, s, y_idx, targets, energy, generation;
+                       scenario_idx=0) -> AffExpr
+
+The RE target row of system `s` in year `y_idx` (`add_re_target_constraints!`):
+`energy + slack ≥ re_required_share × generation`, with the slack kept in
+`vars.slack_re_target`. A share of 0 asks nothing (no target, no minimum
+increment): no row and no slack, as a policy that is switched off. Returns
+the slack's cost (`re_shortfall_penalty` per MWh). The row holds every
+generation variable of the year.
+"""
+function add_re_target_row!(model::Model, vars::MasterProblemVariables,
+                            input::MasterProblemInput, s::Int, y_idx::Int,
+                            targets::Dict{Tuple{Int,Int}, Float64},
+                            energy::AffExpr, generation::AffExpr; scenario_idx::Int = 0)
+    cost = AffExpr(0.0)
+    required = re_required_share(input, targets, s, y_idx)
+    required > 0 || return cost
+    tag = scenario_idx > 0 ? "_sc$(scenario_idx)" : ""
+    slack = @variable(model, lower_bound = 0, base_name = "slack_re$(tag)_s$(s)_y$(y_idx)")
+    vars.slack_re_target[(scenario_idx, s, y_idx)] = slack
+    @constraint(model, energy + slack >= required * generation,
+        base_name = "re_target$(tag)_s$(s)_y$(y_idx)")
+    add_to_expression!(cost,
+        re_shortfall_penalty(input, master_systems(input)[s].first_bus), slack)
     return cost
 end
 
@@ -3003,8 +3347,10 @@ function add_capacity_adequacy_constraints!(
         # each site, firm up to its usable energy over the firm hours:
         # firm ≤ power, firm ≤ usable energy / H
         bat_tech_firm = Dict{Tuple{Int,Int}, VariableRef}()
+        year_tech_sites = tech_sites_in_year(vars, input, y_idx)
+        year_bat_tech_sites = bat_tech_sites_in_year(vars, input, y_idx)
         for (bt, btech) in enumerate(input.battery_technologies),
-                (s, site) in enumerate(vars.bat_tech_sites[bt])
+                (s, site) in enumerate(year_bat_tech_sites[bt])
             firm = @variable(model, lower_bound = 0,
                 base_name = "bat_tech_firm_y$(y_idx)_bt$(bt)_n$(site.node)")
             @constraint(model, firm <= bat_tech_site_power(vars, input, bt, s, y_idx),
@@ -3054,8 +3400,8 @@ function add_capacity_adequacy_constraints!(
                     # Risk coefficient: geographic hazard derating (default 1.0)
                     risk_coef = n <= length(gen.risk_coefficient) ? gen.risk_coefficient[n] : 1.0
 
-                    # Existing: active if age < lifetime, with degradation
-                    if age_at_year < lifetime && rated_power > 0
+                    # Existing: active within its lifetime, with degradation
+                    if in_lifetime(age_at_year, lifetime) && rated_power > 0
                         deg_factor = (1.0 - degradation_rate) ^ age_at_year
                         add_to_expression!(total_capacity, rated_power * deg_factor * capacity_credit * risk_coef)
                     elseif rated_power > 0
@@ -3090,7 +3436,7 @@ function add_capacity_adequacy_constraints!(
             # Technology investments: the capacity in service of each site
             # (degraded), the share at this node's buses at their firm share
             for (t, tech) in enumerate(input.technologies),
-                    (s, site) in enumerate(vars.tech_sites[t])
+                    (s, site) in enumerate(year_tech_sites[t])
                 credit = 0.0
                 for (n, w) in zip(site.buses, site.shares)
                     b2n[n] == ni || continue
@@ -3106,7 +3452,7 @@ function add_capacity_adequacy_constraints!(
             # Battery technology investments: the site's firm power
             # (`bat_tech_firm`), the share at this node's buses
             for (bt, btech) in enumerate(input.battery_technologies),
-                    (s, site) in enumerate(vars.bat_tech_sites[bt])
+                    (s, site) in enumerate(year_bat_tech_sites[bt])
                 credit = 0.0
                 for (n, w) in zip(site.buses, site.shares)
                     b2n[n] == ni || continue
@@ -3134,6 +3480,8 @@ function add_capacity_adequacy_constraints!(
                     built === nothing || add_to_expression!(cap, built)
                 end
             end
+            # Nothing joins them yet: a candidate corridor being built
+            isempty(cap.terms) && cap.constant <= 0 && continue
             imports[(m, n)] = @variable(model, lower_bound = 0,
                 base_name = "cap_import_y$(y_idx)_$(m)_$(n)")
             @constraint(model, imports[(m, n)] <= cap,
@@ -3200,8 +3548,8 @@ function build_cumulative_capacity_expressions(
 
             cap = AffExpr(0.0)
 
-            # Existing: active if age < lifetime, with degradation
-            if age_at_year < lifetime && rated_power > 0
+            # Existing: active within its lifetime, with degradation
+            if in_lifetime(age_at_year, lifetime) && rated_power > 0
                 deg_factor = (1.0 - degradation_rate) ^ age_at_year
                 add_to_expression!(cap, rated_power * deg_factor)
             elseif rated_power > 0
@@ -3258,11 +3606,17 @@ and the years it pays it.
 const DEFAULT_ASSET_LIFETIME = 40.0
 
 """
-Price of the annual investment budget slack (`add_budget_constraints!`) per
-unit of overnight cost over the budget: 10 \$ per \$ exceeded, so a build
-over the budget must save ten times its cost.
+Dollars per unit of the annual budget's row (`add_budget_constraints!`):
+the row, its slack `slack_budget` and the year's operating money
+`budget_op_y` are in M\$.
 """
-const BUDGET_SLACK_PENALTY = 10.0
+const BUDGET_ROW_UNIT = 1.0e6
+
+"""
+MWh per unit of the RE growth cap's row (`add_re_growth_cap!`): the row,
+its slack and the year's renewable generation `re_cap_energy` are in GWh.
+"""
+const RE_CAP_ROW_UNIT = 1.0e3
 
 """
 Investment kinds the annual budget covers (`add_budget_constraints!`):
@@ -3316,17 +3670,19 @@ annuity_npv_factor(rate::Real, life::Real, build_year::Int, num_years::Int) =
 """
     master_investment_terms(vars, input; mult=nothing) -> Vector{NamedTuple}
 
-Every investment variable of the master as `(kind, year, var, cost, life)`:
-its build year (an investment-period start), its overnight cost per unit
-built and its economic lifetime (years):
+Every investment variable of the master as `(kind, year, var, cost, life,
+lead)`: the year it enters service (an investment-period start), its
+overnight cost per unit built, its economic lifetime and its construction
+time (years, its `lead_time`):
 - `:tech`: technology MW per site, `invest_cost`, `life_time`;
 - `:bat_power` / `:bat_energy`: battery-technology MW / MWh per site,
   `invest_cost_power` / `invest_cost_capacity`, `life_time`;
 - `:transfer`: corridor MW, the higher `transference_invest_cost` of its two
-  ends (`corridor_cost_terms`, once per corridor), `DEFAULT_ASSET_LIFETIME`;
+  ends (`corridor_cost_terms`, once per corridor), `DEFAULT_ASSET_LIFETIME`,
+  `corridor_lead_time`;
 - `:converter`: converter MW, `invest_cost`, `life_time`;
 - `:reservoir`: reservoir MWh, `reservoir_invest_cost`, the generator's
-  `life_time`;
+  `life_time` and `reservoir_lead_time`;
 - `:fuel`: fuel storage, route transport and electrolyzer builds
   (`master_fuel_investment_terms`).
 A stochastic scenario's `mult` scales the costs: technologies by
@@ -3346,47 +3702,55 @@ function master_investment_terms(vars::MasterProblemVariables, input::MasterProb
     m_tx = mult === nothing ? 1.0 : mult.invest_cost_transmission
     m_cvt = mult === nothing ? 1.0 : mult.converter_invest_cost
 
-    terms = NamedTuple{(:kind, :year, :var, :cost, :life),
-                       Tuple{Symbol, Int, VariableRef, Float64, Float64}}[]
-    term!(kind, y, v, cost, life) = push!(terms,
-        (kind = kind, year = y, var = v, cost = Float64(cost), life = Float64(life)))
+    terms = NamedTuple{(:kind, :year, :var, :cost, :life, :lead),
+                       Tuple{Symbol, Int, VariableRef, Float64, Float64, Int}}[]
+    term!(kind, y, v, cost, life, lead = 0) = push!(terms,
+        (kind = kind, year = y, var = v, cost = Float64(cost), life = Float64(life),
+         lead = lead))
     for y in 1:vars.years_per_inv_period:length(input.years)
+        year_tech_sites = tech_sites_in_year(vars, input, y)
         for (t, tech) in enumerate(input.technologies)
             m_t = tech.type == "Renewable" ? m_re : m_conv
-            for (s, site) in enumerate(vars.tech_sites[t])
+            for (s, site) in enumerate(year_tech_sites[t])
                 term!(:tech, y, vars.tech_investment[y][t][s],
                       site_value(site, tech.invest_cost) * m_t,
-                      site_value(site, tech.life_time))
+                      site_value(site, tech.life_time), tech.lead_time)
             end
         end
+        year_bat_tech_sites = bat_tech_sites_in_year(vars, input, y)
         for (bt, btech) in enumerate(input.battery_technologies),
-                (s, site) in enumerate(vars.bat_tech_sites[bt])
+                (s, site) in enumerate(year_bat_tech_sites[bt])
             life = site_value(site, btech.life_time)
             term!(:bat_power, y, vars.bat_tech_power_investment[y][bt][s],
-                  site_value(site, btech.invest_cost_power) * m_bat_p, life)
+                  site_value(site, btech.invest_cost_power) * m_bat_p, life, btech.lead_time)
             term!(:bat_energy, y, vars.bat_tech_capacity_investment[y][bt][s],
-                  site_value(site, btech.invest_cost_capacity) * m_bat_e, life)
+                  site_value(site, btech.invest_cost_capacity) * m_bat_e, life, btech.lead_time)
         end
-        for (v, cost) in corridor_cost_terms(vars.transfer_investment[y],
-                                             input.network.transference_invest_cost)
-            term!(:transfer, y, v, cost * m_tx, DEFAULT_ASSET_LIFETIME)
+        corridors = vars.transfer_investment[y]
+        for ((i, j), (v, cost)) in zip(keys(corridors),
+                corridor_cost_terms(corridors, input.network.transference_invest_cost,
+                                    input.network.corridor_invest))
+            term!(:transfer, y, v, cost * m_tx, DEFAULT_ASSET_LIFETIME,
+                  corridor_lead_time(input.network, i, j))
         end
         for (key, conv) in master_converters(input.network)
             v = get(vars.converter_investment[y], key, nothing)
-            v === nothing || term!(:converter, y, v, conv.invest_cost * m_cvt, conv.life_time)
+            v === nothing || term!(:converter, y, v, conv.invest_cost * m_cvt, conv.life_time,
+                                   conv.lead_time)
         end
         for (g, gen) in enumerate(input.generators)
             haskey(vars.reservoir_investment[y], g) || continue
             for n in 1:n_buses
                 gen.reservoir_invest_max[n] > 0 || continue
                 term!(:reservoir, y, vars.reservoir_investment[y][g][n],
-                      gen.reservoir_invest_cost[n], gen.life_time[n])
+                      gen.reservoir_invest_cost[n], gen.life_time[n],
+                      gen.reservoir_lead_time)
             end
         end
     end
     # M2 (#89): fuel storage, route transport and electrolyzer builds
-    for (y, v, cost, life) in master_fuel_investment_terms(vars, input; mult = mult)
-        term!(:fuel, y, v, cost, life)
+    for (y, v, cost, life, lead) in master_fuel_investment_terms(vars, input; mult = mult)
+        term!(:fuel, y, v, cost, life, lead)
     end
     return terms
 end
@@ -3400,7 +3764,9 @@ cost in every year of the horizon it is in service (`annuity_years`),
 discounted to the base year like the other annual costs
 (`annuity_npv_factor`). Nothing is charged after the horizon, so a build
 near its end pays only for the years it serves, as in GenX and PyPSA,
-instead of its whole overnight cost with no residual value. The terms and
+instead of its whole overnight cost with no residual value. What takes years
+to build (`lead_time`) costs its overnight cost with the interest during its
+construction (`construction_interest_factor`). The terms and
 the stochastic multipliers are `master_investment_terms`'; `discount_rate`
 is the scenario's in a stochastic master.
 """
@@ -3415,7 +3781,8 @@ function build_investment_cost_expression(
     for t in master_investment_terms(vars, input; mult = mult)
         t.cost == 0 && continue
         add_to_expression!(inv_cost, t.var,
-            t.cost * annuity_npv_factor(discount_rate, t.life, t.year, num_years))
+            t.cost * construction_interest_factor(discount_rate, t.lead) *
+            annuity_npv_factor(discount_rate, t.life, t.year, num_years))
     end
     return inv_cost
 end
@@ -3431,29 +3798,36 @@ peak would leave load unserved in each of those hours, so the slack costs
 more than any firm capacity and binds unless no build can close the gap.
 """
 adequacy_slack_penalty(input::MasterProblemInput, y_idx::Int, ni::Int) =
-    input.loss_of_load_penalty * length(adequacy_peak_steps(input, y_idx, ni)) *
+    node_penalty(input, :loss_of_load, input.loss_of_load_penalty, ni) * length(adequacy_peak_steps(input, y_idx, ni)) *
     max(1, input.temporal_resolution_hours)
 
 """
     master_slack_cost(vars, input; discount_rate=input.discount_rate) -> AffExpr
 
 Cost of the first-stage slacks, each year discounted like its other costs:
-the investment over the annual budget at `BUDGET_SLACK_PENALTY` per unit and
+the investment over the annual budget at `budget_slack_penalty` per unit and
 the capacity adequacy shortfall at `adequacy_slack_penalty` per MW. (The RE
 target's shortfall is an operating cost of the year, `add_re_target_constraints!`.)
 """
 function master_slack_cost(vars::MasterProblemVariables, input::MasterProblemInput;
                            discount_rate::Float64 = input.discount_rate)
     cost = AffExpr(0.0)
+    # The budget slack is in M$ (BUDGET_ROW_UNIT)
+    over_budget = input.budget_slack_penalty * BUDGET_ROW_UNIT
     for y_idx in eachindex(input.years)
         df = 1.0 / (1.0 + discount_rate)^(y_idx - 1)
         v = get(vars.slack_budget, y_idx, nothing)
-        v === nothing || add_to_expression!(cost, v, BUDGET_SLACK_PENALTY * df)
+        v === nothing || add_to_expression!(cost, v, over_budget * df)
         for ni in 1:input.network.num_nodes
             v = get(vars.slack_capacity, (y_idx, ni), nothing)
             v === nothing && continue
             add_to_expression!(cost, v, adequacy_slack_penalty(input, y_idx, ni) * df)
         end
+    end
+    # The budgets of the years planned before (add_budget_constraints!)
+    for y_idx in sort!(filter(<(1), collect(keys(vars.slack_budget))))
+        add_to_expression!(cost, vars.slack_budget[y_idx],
+            over_budget / (1.0 + discount_rate)^(y_idx - 1))
     end
     return cost
 end
@@ -3547,7 +3921,7 @@ function build_annual_asset_cost(
         for n in 1:n_buses
             fc = bat.fixed_cost[n] * m_fixed
             (fc > 0 && bat.max_discharge_power[n] > 0) || continue
-            if bat.initial_age[n] + (y_idx - 1) < bat.life_time[n]
+            if in_lifetime(bat.initial_age[n] + (y_idx - 1), bat.life_time[n])
                 charge!((:bat, b, n), fc * bat.max_discharge_power[n])
             else
                 lev = vars.bat_life_extension[y_idx][b][n]
@@ -3917,7 +4291,7 @@ function generators_for_day(generators::AbstractVector, start_hour::Int, hours::
             gen.risk_coefficient,
             gen.reservoir_min_release,
             gen.cascade_downstream, gen.cascade_delay_hours,
-            gen.reservoir_head_min_factor, gen.num_units
+            gen.reservoir_head_min_factor, gen.num_units, gen.reservoir_lead_time
         )
     end
 end
@@ -4094,29 +4468,25 @@ end
 
 """
     add_tech_day!(model, input, sites, cap, start_hour, hours;
-                  suffix="", var_suffix=suffix, store=nothing)
+                  suffix="", var_suffix=suffix)
         -> (output, caps, curve_cost)
 
 The candidate technologies' dispatch on one representative day or TSAM
 period starting at master step `start_hour`: one output variable per
 technology, site and step, at most the site's capacity `cap(t, s)` (an
-expression of the investment variables in the master, a number in a Benders
-subproblem) × its availability (every technology's profile, also a
+expression of the master's variables) × its availability (every technology's profile, also a
 dispatchable one's derates and outages, as the dispatch applies it), and the
 offer-curve segments of the technologies that have a curve
 (`add_tech_curve_segments!`).
 
 Returns the output as a per-bus view (`BusShares`), the capacities
-`caps[(t, s)]` and the unscaled fuel cost of the offer curves. With `store`,
-each capacity row is recorded as `(constraint, availability, t, s, ts)` under
-its name `tech_cap_t<t>_n<node>_ts<ts>`, for the Benders cut. Constraint
+`caps[(t, s)]` and the unscaled fuel cost of the offer curves. Constraint
 names end in `suffix`, variable names in `var_suffix`.
 """
 function add_tech_day!(model::Model, input::MasterProblemInput,
                        sites::Vector{CandidateSites}, cap::Function,
                        start_hour::Int, hours::Int;
-                       suffix::String = "", var_suffix::String = suffix,
-                       store = nothing)
+                       suffix::String = "", var_suffix::String = suffix)
     output = BusShares(sites,
         site_step_variables(model, sites, 1:hours, "tech_out$(var_suffix)"), 1)
     caps = Dict{Tuple{Int,Int}, Any}()
@@ -4127,49 +4497,46 @@ function add_tech_day!(model::Model, input::MasterProblemInput,
         avails = [site_value(b -> tech_availability_at(tech, start_hour + ts - 1, b), site)
                   for ts in 1:hours]
         for ts in 1:hours
-            cname = "tech_cap_t$(t)_n$(site.node)_ts$(ts)"
-            cref = @constraint(model, site_var(output, t, s, ts) <= site_cap * avails[ts],
-                base_name = cname * suffix)
-            store === nothing || (store[cname] = (cref, avails[ts], t, s, ts))
+            @constraint(model, site_var(output, t, s, ts) <= site_cap * avails[ts],
+                base_name = "tech_cap_t$(t)_n$(site.node)_ts$(ts)$(suffix)")
         end
         add_tech_curve_segments!(model, input, output, t, s, site_cap, avails, curve_cost;
-            suffix, store)
+            suffix)
     end
     return output, caps, curve_cost
 end
 
 """
     add_battery_tech_day!(model, input, sites, pow_cap, en_cap, start_hour, hours;
-                          suffix="", store=nothing) -> (discharge, charge, soc)
+                          suffix="", soc_change=nothing)
+        -> (discharge, charge, soc)
 
 The candidate battery technologies' operation on one representative day or
 TSAM period, as the dispatch runs the batteries they build, one battery per
 technology and site: charge plus discharge within the power built ×
 availability (one converter, `add_shared_power_limit!`), ramp limits
 (BatteryConfig), SOC between `soc_min` and
-`soc_max` of the energy built (`max_DoD`), cyclic at `soc_initial`.
-`pow_cap(bt, s)` and `en_cap(bt, s)` give the capacity built at site `s`: an
-expression of the investment variables in the master, a number in a Benders
-subproblem. With `store`, each constraint whose right-hand side holds the
-power (energy: the SOC limits and the initial and cyclic SOC) is recorded in
-`store["bt_pow"]` (`store["bt_cap"]`) as `(constraint, coefficient, bt, s)`,
-for the cut. Constraint names end in `suffix`, variable names in
-`var_suffix`. The three results are per-bus views (`BusShares`).
+`soc_max` of the energy built (`max_DoD`). The day ends at the level it
+starts with, which the model chooses for each day (`soc_initial` is the
+dispatch's, at the start of a year). A battery with an entry `(bt, s)` in
+`soc_change`, the change of its SOC over a TSAM period linked to the others
+(`add_tsam_periods_validation!`), ends that much above its start instead.
+`pow_cap(bt, s)` and `en_cap(bt, s)` give the capacity built at site `s`, an
+expression of the master's variables. Constraint names end in `suffix`,
+variable names in `var_suffix`. The three results are per-bus views
+(`BusShares`).
 """
 function add_battery_tech_day!(model::Model, input::MasterProblemInput,
                                sites::Vector{CandidateSites},
                                pow_cap::Function, en_cap::Function,
                                start_hour::Int, hours::Int;
                                suffix::String = "", var_suffix::String = suffix,
-                               store = nothing)
+                               soc_change::Union{Nothing, Dict{Tuple{Int,Int}, Any}} = nothing)
     tres = input.temporal_resolution_hours
     vsfx = var_suffix
     dis = BusShares(sites, site_step_variables(model, sites, 1:hours, "bat_tech_dis$(vsfx)"), 1)
     ch = BusShares(sites, site_step_variables(model, sites, 1:hours, "bat_tech_ch$(vsfx)"), 1)
     soc = BusShares(sites, site_step_variables(model, sites, 0:hours, "bat_tech_soc$(vsfx)"), 0)
-    rec(kind, c, coef, bt, s) = store === nothing ||
-        push!(get!(store, kind, Tuple{Any, Float64, Int, Int}[]), (c, coef, bt, s))
-
     day_techs = batteries_for_day(input.battery_technologies, start_hour, hours)
     for (bt, btech) in enumerate(day_techs), (s, site) in enumerate(sites[bt])
         P = pow_cap(bt, s)
@@ -4178,40 +4545,33 @@ function add_battery_tech_day!(model::Model, input::MasterProblemInput,
         d(ts) = site_var(dis, bt, s, ts)
         c_(ts) = site_var(ch, bt, s, ts)
         e(ts) = site_var(soc, bt, s, ts)
+        power_avail(ts) = site_value(b -> storage_availability(btech.availability, ts, b), site)
         for ts in 1:hours
-            avail = site_value(b -> storage_availability(btech.availability, ts, b), site)
+            avail = power_avail(ts)
             # Charge and discharge within the power built, through one
             # converter (add_shared_power_limit!)
-            c = add_shared_power_limit!(model, c_(ts), d(ts), 1.0, P * avail;
+            add_shared_power_limit!(model, c_(ts), d(ts), 1.0, P * avail;
                 base_name = "bt_pow_cap_$(tag)_ts$(ts)$(suffix)")
-            rec("bt_pow", c, avail, bt, s)
         end
         # SOC between soc_min and soc_max of the energy built, as the
-        # dispatch runs the batteries it builds (max_DoD)
+        # dispatch runs the batteries it builds (max_DoD). The start of the
+        # day is its end, or held by the inter-day state (add_inter_day_state!)
         lo_frac = site_value(site, btech.soc_min)
         hi_frac = max(site_value(site, btech.soc_max), lo_frac)
-        for ts in 0:hours
-            c = @constraint(model, e(ts) <= hi_frac * E,
+        for ts in 1:hours
+            @constraint(model, e(ts) <= hi_frac * E,
                 base_name = "bt_soc_cap_$(tag)_ts$(ts)$(suffix)")
-            rec("bt_cap", c, hi_frac, bt, s)
-            if lo_frac > 0
-                c = @constraint(model, e(ts) >= lo_frac * E,
-                    base_name = "bt_soc_min_$(tag)_ts$(ts)$(suffix)")
-                rec("bt_cap", c, lo_frac, bt, s)
-            end
+            lo_frac > 0 && @constraint(model, e(ts) >= lo_frac * E,
+                base_name = "bt_soc_min_$(tag)_ts$(ts)$(suffix)")
         end
         for (flow, fname) in ((c_, "bt_charge"), (d, "bt_discharge"))
-            for (c, coef) in add_storage_ramp_constraints!(model, flow,
-                    P, NaN, site_value(site, btech.ramp_up),
-                    site_value(site, btech.ramp_down), tres, hours;
-                    name = "$(fname)_$(tag)", suffix = suffix)
-                rec("bt_pow", c, coef, bt, s)
-            end
+            add_storage_ramp_constraints!(model, flow,
+                P, NaN, site_value(site, btech.ramp_up),
+                site_value(site, btech.ramp_down), tres, hours, power_avail;
+                name = "$(fname)_$(tag)", suffix = suffix)
         end
         ch_eff = site_value(site, btech.charge_efficiency)
         dis_eff = site_value(site, btech.discharge_efficiency)
-        # Clamp to the SOC bounds above, so the start and the cyclic end fit
-        initial_soc_frac = clamp(site_value(site, btech.soc_initial), lo_frac, hi_frac)
         # Skip SOC dynamics if efficiency is zero (tech not at this node)
         if dis_eff <= 0.0 || ch_eff <= 0.0
             for ts in 0:hours
@@ -4225,9 +4585,6 @@ function add_battery_tech_day!(model::Model, input::MasterProblemInput,
                     base_name = "bt_ch_zero_$(tag)_ts$(ts)$(suffix)")
             end
         else
-            c = @constraint(model, e(0) == E * initial_soc_frac,
-                base_name = "bt_soc_init_$(tag)$(suffix)")
-            rec("bt_cap", c, initial_soc_frac, bt, s)
             # SOC in MWh; charge/discharge in MW over a step of tres hours
             for ts in 1:hours
                 @constraint(model,
@@ -4235,9 +4592,14 @@ function add_battery_tech_day!(model::Model, input::MasterProblemInput,
                         + tres * (ch_eff * c_(ts) - (1.0/dis_eff) * d(ts)),
                     base_name = "bt_soc_dyn_$(tag)_ts$(ts)$(suffix)")
             end
-            c = @constraint(model, e(hours) == E * initial_soc_frac,
-                base_name = "bt_soc_cyc_$(tag)$(suffix)")
-            rec("bt_cap", c, initial_soc_frac, bt, s)
+            if soc_change !== nothing && haskey(soc_change, (bt, s))
+                @constraint(model, e(hours) == e(0) + soc_change[(bt, s)],
+                    base_name = "bt_soc_link_$(tag)$(suffix)")
+            else
+                # The day closes on itself, at the level that suits it
+                @constraint(model, e(hours) == e(0),
+                    base_name = "bt_soc_cyc_$(tag)$(suffix)")
+            end
         end
     end
     return dis, ch, soc
@@ -4276,6 +4638,9 @@ function add_day_operational_constraints!(
     # TSAM inter-period SOC linking overrides (optional)
     initial_soc_overrides::Union{Nothing, Dict{Tuple{Int,Int}, Any}} = nothing,
     final_soc_targets::Union{Nothing, Dict{Tuple{Int,Int}, Any}} = nothing,
+    # The same for the candidate battery technologies: (technology, site) =>
+    # the change of the SOC over the period (add_battery_tech_day!)
+    bat_tech_soc_change::Union{Nothing, Dict{Tuple{Int,Int}, Any}} = nothing,
     # TSAM inter-period reservoir-level linking overrides (optional, seasonal hydro)
     initial_reservoir_overrides::Union{Nothing, Dict{Tuple{Int,Int}, Any}} = nothing,
     final_reservoir_targets::Union{Nothing, Dict{Tuple{Int,Int}, Any}} = nothing,
@@ -4315,7 +4680,7 @@ function add_day_operational_constraints!(
             age_at_year = initial_age + (year_idx - 1)
             degradation_rate = gen.degradation_rate[b]
 
-            if age_at_year < lifetime && rated_power > 0
+            if in_lifetime(age_at_year, lifetime) && rated_power > 0
                 deg_factor = (1.0 - degradation_rate) ^ age_at_year
                 add_to_expression!(cap, rated_power * deg_factor)
             elseif rated_power > 0
@@ -4345,6 +4710,9 @@ function add_day_operational_constraints!(
     # =========================================================================
     n_tech = length(input.technologies)
     n_bat_tech = length(input.battery_technologies)
+    # Where each can have capacity this year (none before it can enter service)
+    year_tech_sites = tech_sites_in_year(vars, input, year_idx)
+    year_bat_tech_sites = bat_tech_sites_in_year(vars, input, year_idx)
 
     tech_output = nothing
     # Capacity of each technology in service this year, per site
@@ -4354,11 +4722,11 @@ function add_day_operational_constraints!(
     tech_curve_cost = AffExpr(0.0)
     if n_tech > 0
         tech_output, tech_caps, tech_curve_cost = add_tech_day!(model, input,
-            vars.tech_sites, (t, s) -> tech_site_capacity(vars, input, t, s, year_idx),
+            year_tech_sites, (t, s) -> tech_site_capacity(vars, input, t, s, year_idx),
             start_hour, hours; suffix = "_y$(year_idx)_d$(day_idx)")
     end
     # A bus's share of its site's capacity (for the reserves)
-    tech_cap(t, b) = bus_share(s -> tech_caps[(t, s)], vars.tech_sites[t], b)
+    tech_cap(t, b) = bus_share(s -> tech_caps[(t, s)], year_tech_sites[t], b)
 
     bat_tech_discharge = nothing
     bat_tech_charge = nothing
@@ -4367,10 +4735,11 @@ function add_day_operational_constraints!(
     bt_pow(bt, b) = bat_tech_power_built(vars, input, bt, b, year_idx)
     if n_bat_tech > 0
         bat_tech_discharge, bat_tech_charge, bat_tech_soc = add_battery_tech_day!(
-            model, input, vars.bat_tech_sites,
+            model, input, year_bat_tech_sites,
             (bt, s) -> bat_tech_site_power(vars, input, bt, s, year_idx),
             (bt, s) -> bat_tech_site_energy(vars, input, bt, s, year_idx),
-            start_hour, hours; suffix = "_y$(year_idx)_d$(day_idx)")
+            start_hour, hours; suffix = "_y$(year_idx)_d$(day_idx)",
+            soc_change = bat_tech_soc_change)
     end
     # The day's candidate units, for its operation in the results
     # (record_master_day!, extract_master_operation)
@@ -4416,8 +4785,8 @@ function add_day_operational_constraints!(
         soc_end_tolerance = 0.0,
         min_cycling_ratio = 0.0,
         min_cycling_period_days = 1.0,
-        pwl_loss_segments = input.transmission_loss_segments,
-        pwl_loss_tolerance_mw = input.transmission_loss_tolerance_mw,
+        loss_model = input.loss_model,
+        pwl_loss_tolerance_mw = input.pwl_loss_tolerance_mw,
         gen_cost_curves = input.gen_cost_curves,
         bat_cost_curves = input.bat_cost_curves,
         # Rolling-horizon seam slots are not applicable inside the master's
@@ -4452,7 +4821,7 @@ function add_day_operational_constraints!(
     add_reservoir_constraints!(model, ps_vars, day_input;
         initial_reservoir_overrides=initial_reservoir_overrides,
         final_reservoir_targets=final_reservoir_targets,
-        capacity_override=res_cap)
+        capacity_override=res_cap, close_day=true)
     # The units the master builds hold reserve as they will in the dispatch
     add_reserve_constraints!(model, ps_vars, day_input;
         capacity_override=total_cap_gen,
@@ -4500,9 +4869,8 @@ function add_day_operational_constraints!(
     # its lines (or adjacency links) and its transformers
     line_flow_cost = AffExpr(0.0)
     if has_dc_network(input.network)
-        transmission = with_loss_model(TransmissionDC(input.network),
-            input.transmission_loss_segments, input.network.s_base;
-            tolerance_mw = input.transmission_loss_tolerance_mw)
+        transmission = TransmissionDC(input.network; loss_model = input.loss_model,
+                                      loss_tolerance_mw = input.pwl_loss_tolerance_mw)
         # Line capacity: base plus the line's share of the MW built on its
         # corridor so far (`corridor_build_shares`: the corridor's lines
         # split what is built on it; transmission.lines includes transformers)
@@ -4561,22 +4929,23 @@ function add_day_operational_constraints!(
 
     # The candidates' curtailment (variable renewables only, as the
     # dispatch's), cap × avail − output, pays curtailment_cost like the
-    # existing units' (calculate_day_operational_cost), with or without a
+    # existing units' (day_operational_cost), with or without a
     # curtailment limit: the dispatch charges it on what the master builds
-    if tech_output !== nothing && input.curtailment_cost > 0
+    if tech_output !== nothing && input.curtailment_cost > 0   # the highest of a merged run's systems
         for (tc, tech) in enumerate(input.technologies)
             is_variable_renewable(tech, 1) || continue
-            for (s, site) in enumerate(vars.tech_sites[tc]), ts in 1:hours
-                avail = site_value(
-                    b -> tech_availability_at(tech, start_hour + ts - 1, b), site)
-                add_to_expression!(tech_day_cost,
-                    avail * input.curtailment_cost, tech_caps[(tc, s)])
-                add_to_expression!(tech_day_cost,
-                    -input.curtailment_cost, site_var(tech_output, tc, s, ts))
+            for (s, site) in enumerate(year_tech_sites[tc])
+                price = node_penalty(input, :curtailment_cost, input.curtailment_cost, site.node)
+                for ts in 1:hours
+                    avail = site_value(
+                        b -> tech_availability_at(tech, start_hour + ts - 1, b), site)
+                    add_to_expression!(tech_day_cost, avail * price, tech_caps[(tc, s)])
+                    add_to_expression!(tech_day_cost, -price, site_var(tech_output, tc, s, ts))
+                end
             end
         end
     end
-    if input.max_curtailment_ratio < 1.0
+    if limits_curtailment(input)
         curtailment === nothing ||
             add_period_curtailment!(curtailment,
                 system_day_curtailment(ps_vars, tech_output, tech_cap,
@@ -4607,7 +4976,7 @@ function add_day_operational_constraints!(
         add_to_expression!(tech_spend, c)
     end
 
-    # The caller scales tech_day_cost with the day cost (calculate_day_operational_cost)
+    # The caller scales tech_day_cost with the day cost (calculate_day_operational_cost_tsam)
     return tech_output, tech_day_cost, tech_spend
 end
 
@@ -4773,14 +5142,13 @@ VOLL and adds the criticality premium on the sectoral part. `label` names the
 constraints; `nothing` leaves them unnamed (Benders subproblems).
 
 Returns the unscaled premium of the unclassified remainder above VOLL
-(`loss_of_load_penalty`): `VOLL × (m − 1) × (load_shed − Σ sector shed)`, with `m` the remainder's
+(the node's `loss_of_load`): `VOLL × (m − 1) × (load_shed − Σ sector shed)`, with `m` the remainder's
 multiplier (`sector_remainder_multiplier`, the dispatch's rule); the caller
 adds it to the day's cost.
 """
 function add_day_sectoral_shed_constraints!(model, ps_vars, input, demand_slice,
                                             start_hour::Int, growth_factor::Float64;
                                             label::Union{Nothing, String} = nothing)
-    voll = input.loss_of_load_penalty
     premium = AffExpr(0.0)
     lol = ps_vars.loss_of_load_sectoral
     (lol === nothing || isempty(lol)) && return premium
@@ -4812,6 +5180,7 @@ function add_day_sectoral_shed_constraints!(model, ps_vars, input, demand_slice,
         m = sector_remainder_multiplier(keys(lol), input.sectoral_criticality,
                                         s -> sec_vals[s])
         if m != 1.0
+            voll = node_penalty(input, :loss_of_load, input.loss_of_load_penalty, parent)
             add_to_expression!(premium, voll * (m - 1.0), ps_vars.load_shed[b, t])
             add_to_expression!(premium, -voll * (m - 1.0), sector_shed)
         end
@@ -4823,10 +5192,12 @@ end
     co2_cost_per_mwh(input, unit, b)
 
 Carbon cost of one MWh produced by `unit` (generator or technology) at bus `b`
-(\$/t × t/MWh_e, see `co2_per_mwh`), as the dispatch charges it.
+(\$/t × t/MWh_e, see `co2_per_mwh`), as the dispatch charges it: the price of
+the bus's system.
 """
 co2_cost_per_mwh(input::MasterProblemInput, unit, b::Int) =
-    input.co2_cost * co2_per_mwh(input.fuel_co2, unit, b)
+    node_penalty(input, :co2_cost, input.co2_cost, input.network.bus_to_node[b]) *
+    co2_per_mwh(input, unit, b)
 
 """
     tech_curve_segments(input, tc, b)
@@ -4873,23 +5244,20 @@ end
 
 """
     add_tech_curve_segments!(model, input, tech_output, tc, s, cap, avails, cost;
-                             suffix="", store=nothing)
+                             suffix="")
 
 Price candidate technology `tc`'s output at its site `s` with its offer
 curve, as the dispatch prices the generator it becomes: the output is split
 into one variable per segment, segment k is capped at
 `fraction_k × cap × avails[ts]` and its marginal cost is added to `cost`.
 `tech_output` is the day's output (`BusShares`); `cap` is the site's
-cumulative capacity (an expression in the master, a number in a Benders
-subproblem). With `store`, each segment cap is recorded as
-`(cref, fraction_k × avail, tc, s, ts)` under
-`tech_seg_cap_t<tc>_n<node>_k<k>_ts<ts>` for the Benders cut gradient. No-op
+capacity in service (an expression of the master's variables). No-op
 without a curve (`site_curve_segments`).
 """
 function add_tech_curve_segments!(model::Model, input::MasterProblemInput,
                                   tech_output::BusShares, tc::Int, s::Int, cap,
                                   avails::Vector{Float64},
-                                  cost::AffExpr; suffix::String = "", store = nothing)
+                                  cost::AffExpr; suffix::String = "")
     site = tech_output.sites[tc][s]
     segs = site_curve_segments(input, tc, site)
     segs === nothing && return nothing
@@ -4900,11 +5268,8 @@ function add_tech_curve_segments!(model::Model, input::MasterProblemInput,
         @constraint(model, site_var(tech_output, tc, s, ts) == sum(sv[k, ts] for k in 1:n_seg),
                     base_name = "tech_seg_sum_t$(tc)_n$(site.node)_ts$(ts)$(suffix)")
         for k in 1:n_seg
-            cname = "tech_seg_cap_t$(tc)_n$(site.node)_k$(k)_ts$(ts)"
-            coef = segs[k].fraction * avails[ts]
-            cref = @constraint(model, sv[k, ts] <= coef * cap,
-                               base_name = cname * suffix)
-            store === nothing || (store[cname] = (cref, coef, tc, s, ts))
+            @constraint(model, sv[k, ts] <= segs[k].fraction * avails[ts] * cap,
+                        base_name = "tech_seg_cap_t$(tc)_n$(site.node)_k$(k)_ts$(ts)$(suffix)")
             add_to_expression!(cost, segs[k].marginal_cost, sv[k, ts])
         end
     end
@@ -4932,6 +5297,9 @@ function day_operational_cost(
     n_nodes = input.network.num_nodes
 
     cost = AffExpr(0.0)
+    b2n = input.network.bus_to_node
+    price(name, value, n) = node_penalty(input, name, value, n)
+    voll(b) = price(:loss_of_load, input.loss_of_load_penalty, b2n[b])
 
     for t in 1:hours
         for g in 1:n_gen
@@ -4959,7 +5327,7 @@ function day_operational_cost(
 
         # load_shed is per-bus (B2 refactor) — iterate over buses.
         for b in 1:n_buses
-            add_to_expression!(cost, ps_vars.load_shed[b, t], input.loss_of_load_penalty)
+            add_to_expression!(cost, ps_vars.load_shed[b, t], voll(b))
         end
 
         # Curtailment penalty (existing renewable generators).
@@ -4972,7 +5340,7 @@ function day_operational_cost(
         # despite the configured max_curtailment_ratio = 5%).
         for n in 1:n_nodes
             add_to_expression!(cost, node_hour_term(ps_vars.curtailment, n, t),
-                input.curtailment_cost)
+                price(:curtailment_cost, input.curtailment_cost, n))
         end
 
         # Sectoral shed is part of load_shed (add_day_sectoral_shed_constraints!),
@@ -4983,9 +5351,8 @@ function day_operational_cost(
         if ps_vars.loss_of_load_sectoral !== nothing && !isempty(ps_vars.loss_of_load_sectoral)
             for (sector, lol_vars) in ps_vars.loss_of_load_sectoral
                 criticality = get(input.sectoral_criticality, sector, 1.0)
-                sector_premium = input.loss_of_load_penalty * (criticality - 1.0)
                 for n in 1:n_buses
-                    add_to_expression!(cost, lol_vars[n, t], sector_premium)
+                    add_to_expression!(cost, lol_vars[n, t], voll(n) * (criticality - 1.0))
                 end
             end
         end
@@ -5003,9 +5370,9 @@ function day_operational_cost(
     for t in 1:hours
         for n in 1:n_nodes
             add_to_expression!(cost, node_hour_term(ps_vars.reserve_static_loss, n, t),
-                input.loss_of_reserve_static)
+                price(:loss_of_reserve_static, input.loss_of_reserve_static, n))
             add_to_expression!(cost, node_hour_term(ps_vars.reserve_dynamic_loss, n, t),
-                input.loss_of_reserve_dynamic)
+                price(:loss_of_reserve_dynamic, input.loss_of_reserve_dynamic, n))
         end
     end
 
@@ -5140,52 +5507,11 @@ function master_fuel_day_spend(model::Model, input::MasterProblemInput, fuel_day
 end
 
 """
-    calculate_day_operational_cost(ps_vars, input, year_idx, hours;
-                                   tech_output=nothing, tech_day_cost=nothing, ndays)
-
-Calculate operational cost for a representative day, scaled to the year
-(`rep_day_scaling` with `ndays` days selected in the year).
-`tech_day_cost` (from `add_day_operational_constraints!`) is scaled with it.
-"""
-function calculate_day_operational_cost(
-    ps_vars::PowerSystemVariables,
-    input::MasterProblemInput,
-    year_idx::Int,
-    hours::Int;
-    tech_output::Union{Nothing, Any} = nothing,
-    tech_day_cost::Union{Nothing, AffExpr} = nothing,
-    ndays::Integer = input.representative_days_per_year
-)::AffExpr
-    scaling_factor = rep_day_scaling(input, ndays)
-
-    cost = day_operational_cost(ps_vars, input, hours; tech_output)
-    tech_day_cost === nothing || add_to_expression!(cost, tech_day_cost)
-    return cost * scaling_factor
-end
-
-"""
-    rep_day_scaling(input, ndays=input.representative_days_per_year)
-
-Factor from one representative day's per-step quantities to the year: the
-step length times the days each representative day stands for, the year's
-days over `ndays`, the days actually selected for it. Fewer than
-`representative_days_per_year` are selected when the separation or the data
-leave no more; dividing by the setting then underweighted every cost and
-energy of the year.
-"""
-function rep_day_scaling(input::MasterProblemInput,
-                         ndays::Integer = input.representative_days_per_year)
-    tres = max(1.0, input.temporal_resolution_hours)
-    days_in_year = length(input.hours_per_year) > 0 ? input.hours_per_year[1] / 24.0 : 365.0
-    return tres * days_in_year / max(ndays, 1)
-end
-
-"""
     warn_fewer_rep_days(input, ndays)
 
 Warn when only `ndays` representative days could be selected, fewer than
 `representative_days_per_year` (the minimum separation or the data leave
-no more); each then stands for more days of the year (`rep_day_scaling`).
+no more); each then stands for more days of the year (`master_day_plan`).
 """
 function warn_fewer_rep_days(input::MasterProblemInput, ndays::Integer)
     ndays < input.representative_days_per_year || return nothing
@@ -5212,7 +5538,7 @@ function day_co2_by_group(ps_vars::PowerSystemVariables, tech_output,
         in_group = Set(grp.nodes)
         for (g, gen) in enumerate(input.generators), b in ps_vars.buses_of_gen[g]
             b2n[b] in in_group || continue
-            f = co2_per_mwh(input.fuel_co2, gen, b)
+            f = co2_per_mwh(input, gen, b)
             f == 0.0 && continue
             for t in 1:hours
                 add_to_expression!(out[k], f, ps_vars.gen_output[g, b, t])
@@ -5221,7 +5547,7 @@ function day_co2_by_group(ps_vars::PowerSystemVariables, tech_output,
         tech_output === nothing && continue
         for (tc, tech) in enumerate(input.technologies), b in 1:input.network.num_buses
             b2n[b] in in_group || continue
-            f = co2_per_mwh(input.fuel_co2, tech, b)
+            f = co2_per_mwh(input, tech, b)
             f == 0.0 && continue
             for t in 1:hours
                 add_to_expression!(out[k], f, tech_output[tc, b, t])
@@ -5238,10 +5564,16 @@ One annual CO2 budget constraint per budget group (one per system), as in
 the dispatch: the year's emissions `annual_co2[k]` (t) stay within the
 group's budget plus a violation slack. Returns the cost of the slacks at
 each group's own violation penalty, to add to the year's operating cost.
+
+`share`: `annual_co2` is that of some of the year's days only (a day
+subproblem of the Benders decomposition), and `share(k)` is the variable of
+the fraction of group `k`'s budget those days may emit, or nothing for a
+budget that is not shared out.
 """
 function add_co2_budget_constraints!(model::Model, vars::MasterProblemVariables,
                                      input::MasterProblemInput, y_idx::Int,
-                                     annual_co2::Vector{AffExpr}; scenario_idx::Int = 0)
+                                     annual_co2::Vector{AffExpr}; scenario_idx::Int = 0,
+                                     share = nothing)
     cost = AffExpr(0.0)
     for (k, grp) in enumerate(input.co2_budget_groups)
         has_co2_budget(grp) || continue
@@ -5249,7 +5581,8 @@ function add_co2_budget_constraints!(model::Model, vars::MasterProblemVariables,
         viol = @variable(model, lower_bound = 0,
             base_name = "co2_budget_violation$(tag)_y$(y_idx)_$(grp.name)")
         vars.co2_budget_violation[(scenario_idx, y_idx, k)] = viol
-        @constraint(model, annual_co2[k] <= grp.budget + viol,
+        part = share === nothing ? nothing : share(k)
+        @constraint(model, annual_co2[k] <= grp.budget * something(part, 1.0) + viol,
             base_name = "co2_budget$(tag)_y$(y_idx)_$(grp.name)")
         add_to_expression!(cost, grp.violation_penalty, viol)
     end
@@ -5305,75 +5638,108 @@ function add_representative_days_validation!(
                     tres * day_weights[k]) for (k, h) in enumerate(rep_days)]
         cap_exempt, prev_floor = re_cap_exemption(input, targets, y_idx, periods, prev_floor)
 
-        vars.operational_costs[y_idx] = AffExpr[]
-        day_spends = AffExpr[]   # the days' money, for budget_scope: total
-        annual_co2 = [AffExpr(0.0) for _ in input.co2_budget_groups]
-        # Each system's renewable and total generation and demand, scaled
-        # to the year
-        re_energy = [AffExpr(0.0) for _ in master_systems(input)]
-        re_generation = [AffExpr(0.0) for _ in re_energy]
-        re_demand = zeros(length(re_energy))
-        curt_year = CurtailmentYear()
+        year = add_year_days!(model, vars, input, y_idx, rep_days, day_weights, n_rep,
+                              cap_exempt; scenario_idx, day_offset)
 
-        for (day_idx, start_hour) in enumerate(rep_days)
-            end_hour = min(start_hour + timesteps_per_day - 1, size(input.base_demand, 1))
-            hours = end_hour - start_hour + 1
-
-            if hours < 1
-                continue
-            end
-
-            day_demand = input.base_demand[start_hour:end_hour, :]
-            # Step length × the days of the year this day stands for
-            weight = day_weights[day_idx]
-            scale = tres * weight
-
-            # Create PowerSystemVariables for this day
-            ps_vars = create_day_ps_vars!(model, input, y_idx, day_idx + day_offset, hours,
-                                          day_demand)
-
-            # Add operational constraints via delegation to power_system.jl
-            tech_output, tech_day_cost, tech_spend = add_day_operational_constraints!(
-                model, ps_vars, vars, input, y_idx, day_idx + day_offset, day_demand, start_hour;
-                re_cap_exempt = cap_exempt, curtailment = curt_year,
-                period_scale = scale
-            )
-
-            # Operational cost scaled to the year (candidate technologies' too)
-            day_cost = calculate_day_operational_cost_tsam(ps_vars, input, y_idx, hours, weight;
-                tech_output=tech_output, tech_day_cost=tech_day_cost)
-            # M2 (#89): fuel balance, fuel infrastructure and electrolyzers
-            fuel_day = add_master_fuel_day!(model, ps_vars, input, y_idx,
-                start_hour, hours, tech_output;
-                extra = k -> master_fuel_capacity(vars, input, y_idx, k))
-            add_to_expression!(day_cost, fuel_day, weight)
-            push!(vars.operational_costs[y_idx], day_cost)
-            budget_counts_operation(input) && push!(day_spends,
-                year_day_spend(model, ps_vars, input, hours, scale, weight,
-                               tech_output, tech_spend, fuel_day))
-            record_master_day!(model, scenario_idx, y_idx, ps_vars, input, hours, scale;
-                day_idx = day_idx + day_offset, start_hour = start_hour, demand = day_demand,
-                kind = day_idx <= n_rep ? "representative" : "critical")
-
-            # The day's CO2, renewable output and demand, scaled to the
-            # year like its cost
-            for (k, e) in enumerate(day_co2_by_group(ps_vars, tech_output, input, hours))
-                add_to_expression!(annual_co2[k], e, scale)
-            end
-            add_day_re!(re_energy, re_generation, re_demand, ps_vars, tech_output, input, y_idx,
-                        start_hour, hours, scale)
-        end
-
-        budget_counts_operation(input) && record_year_operating_cost!(model, scenario_idx, y_idx, day_spends)
+        budget_counts_operation(input) &&
+            record_year_operating_cost!(model, scenario_idx, y_idx, year.day_spends)
         push!(vars.operational_costs[y_idx],
-            add_curtailment_limit!(model, input, curt_year, y_idx; scenario_idx))
+            add_curtailment_limit!(model, input, year.curtailment, y_idx; scenario_idx))
         push!(vars.operational_costs[y_idx],
-            add_co2_budget_constraints!(model, vars, input, y_idx, annual_co2;
+            add_co2_budget_constraints!(model, vars, input, y_idx, year.co2;
                 scenario_idx=scenario_idx))
         push!(vars.operational_costs[y_idx],
             add_re_target_constraints!(model, vars, input, y_idx, targets,
-                re_energy, re_generation, re_demand; scenario_idx=scenario_idx))
+                year.re_energy, year.re_generation, year.re_demand;
+                scenario_idx=scenario_idx))
     end
+end
+
+"""
+    add_year_days!(model, vars, input, y_idx, rep_days, day_weights, n_rep, cap_exempt;
+                   scenario_idx=0, day_offset=0) -> NamedTuple
+
+The days of year `y_idx` in `model`: one block per day (first steps
+`rep_days`, the first `n_rep` representative and the rest critical, each
+standing for `day_weights` days of the year), with its operation
+(`add_day_operational_constraints!`), its fuel block (`add_master_fuel_day!`)
+and its cost scaled to the year, which starts `vars.operational_costs[y_idx]`.
+`input` is the year's (`year_master_input`), `cap_exempt` its
+`re_cap_exemption`.
+
+Returns what the year's own rows are written on, each scaled to the year:
+`co2` (per budget group), `re_energy`, `re_generation` and `re_demand` (per
+system), `curtailment` (`CurtailmentYear`) and `day_spends` (the days' money,
+for `budget_scope: total`).
+
+The monolithic master calls it for every year
+(`add_representative_days_validation!`); a Benders subproblem for its day
+of the year, on copies of the master's capacities (`create_benders_subproblem`).
+"""
+function add_year_days!(model::Model, vars::MasterProblemVariables,
+                        input::MasterProblemInput, y_idx::Int, rep_days::Vector{Int},
+                        day_weights::Vector{Float64}, n_rep::Int,
+                        cap_exempt::Vector{Float64};
+                        scenario_idx::Int = 0, day_offset::Int = 0)
+    timesteps_per_day = 24 ÷ input.temporal_resolution_hours
+    tres = max(1.0, input.temporal_resolution_hours)
+    vars.operational_costs[y_idx] = AffExpr[]
+    day_spends = AffExpr[]   # the days' money, for budget_scope: total
+    annual_co2 = [AffExpr(0.0) for _ in input.co2_budget_groups]
+    # Each system's renewable and total generation and demand, scaled
+    # to the year
+    re_energy = [AffExpr(0.0) for _ in master_systems(input)]
+    re_generation = [AffExpr(0.0) for _ in re_energy]
+    re_demand = zeros(length(re_energy))
+    curt_year = CurtailmentYear()
+
+    for (day_idx, start_hour) in enumerate(rep_days)
+        end_hour = min(start_hour + timesteps_per_day - 1, size(input.base_demand, 1))
+        hours = end_hour - start_hour + 1
+        hours < 1 && continue
+
+        day_demand = input.base_demand[start_hour:end_hour, :]
+        # Step length × the days of the year this day stands for
+        weight = day_weights[day_idx]
+        scale = tres * weight
+
+        # Create PowerSystemVariables for this day
+        ps_vars = create_day_ps_vars!(model, input, y_idx, day_idx + day_offset, hours,
+                                      day_demand)
+
+        # Add operational constraints via delegation to power_system.jl
+        tech_output, tech_day_cost, tech_spend = add_day_operational_constraints!(
+            model, ps_vars, vars, input, y_idx, day_idx + day_offset, day_demand, start_hour;
+            re_cap_exempt = cap_exempt, curtailment = curt_year,
+            period_scale = scale
+        )
+
+        # Operational cost scaled to the year (candidate technologies' too)
+        day_cost = calculate_day_operational_cost_tsam(ps_vars, input, y_idx, hours, weight;
+            tech_output=tech_output, tech_day_cost=tech_day_cost)
+        # M2 (#89): fuel balance, fuel infrastructure and electrolyzers
+        fuel_day = add_master_fuel_day!(model, ps_vars, input, y_idx,
+            start_hour, hours, tech_output;
+            extra = k -> master_fuel_capacity(vars, input, y_idx, k))
+        add_to_expression!(day_cost, fuel_day, weight)
+        push!(vars.operational_costs[y_idx], day_cost)
+        budget_counts_operation(input) && push!(day_spends,
+            year_day_spend(model, ps_vars, input, hours, scale, weight,
+                           tech_output, tech_spend, fuel_day))
+        record_master_day!(model, scenario_idx, y_idx, ps_vars, input, hours, scale;
+            day_idx = day_idx + day_offset, start_hour = start_hour, demand = day_demand,
+            kind = day_idx <= n_rep ? "representative" : "critical")
+
+        # The day's CO2, renewable output and demand, scaled to the
+        # year like its cost
+        for (k, e) in enumerate(day_co2_by_group(ps_vars, tech_output, input, hours))
+            add_to_expression!(annual_co2[k], e, scale)
+        end
+        add_day_re!(re_energy, re_generation, re_demand, ps_vars, tech_output, input, y_idx,
+                    start_hour, hours, scale)
+    end
+    return (co2 = annual_co2, re_energy = re_energy, re_generation = re_generation,
+            re_demand = re_demand, curtailment = curt_year, day_spends = day_spends)
 end
 
 """
@@ -5505,6 +5871,27 @@ function add_inter_day_state!(model::Model, day_period::Vector{Int}, Δ, u, l, �
 end
 
 """
+    add_intra_period_range!(model, rel, hours, name, tag) -> (u, l)
+
+The highest and lowest level of a linked storage within a period, relative to
+its start (Kotzur et al. 2018): `u ≥ rel(t) ≥ l` with `u ≥ 0 ≥ l`, for the
+relative level `rel(t)` at the end of each step `t`. `(u, l)` go to
+`add_inter_day_state!`. Variables `{name}_max{tag}`, `{name}_min{tag}`; rows
+`{name}_hi{tag}_t{t}`, `{name}_lo{tag}_t{t}`.
+"""
+function add_intra_period_range!(model::Model, rel::Function, hours::Int,
+                                 name::String, tag::String)
+    u = @variable(model, lower_bound = 0, base_name = "$(name)_max$(tag)")
+    l = @variable(model, upper_bound = 0, base_name = "$(name)_min$(tag)")
+    for t in 1:hours
+        level = rel(t)
+        @constraint(model, level <= u, base_name = "$(name)_hi$(tag)_t$(t)")
+        @constraint(model, level >= l, base_name = "$(name)_lo$(tag)_t$(t)")
+    end
+    return 1.0 * u, 1.0 * l
+end
+
+"""
     add_tsam_periods_validation!(model, vars, input, targets)
 
 Add operational validation using TSAM representative periods with seasonal
@@ -5512,15 +5899,17 @@ storage. Replaces add_representative_days_validation! when use_tsam=true.
 
 Each period's costs, energy balance, CO2, RE target and curtailment count
 × its weight (the days it stands for). With `tsam_inter_period_linking`,
-batteries and reservoirs carry energy across the year by the superposition
-of Kotzur et al. (2018, Applied Energy 213:123-135): each period keeps its
-own storage trajectory from a free start level (the intra-period state: its
-change Δ and its highest and lowest level relative to the start), and an
+reservoirs and the batteries and battery technologies with
+`inter_period_linking` (the others close each period on themselves) carry
+energy across the year by the superposition of Kotzur et al. (2018, Applied
+Energy 213:123-135): each period keeps its own storage trajectory
+from a free start level (the intra-period state: its change Δ and its
+highest and lowest level relative to the start), and an
 inter-day state runs through every day of the year on the period of that
 day (`tsam_day_map`, `add_inter_day_state!`), stored in
-`vars.inter_period_soc` / `vars.inter_period_reservoir`. Each period thus
-counts in the storage exactly as often as in the costs and balances. The
-master's candidate battery technologies stay cyclic within each period.
+`vars.inter_period_soc`, `vars.inter_period_bat_tech_soc` and
+`vars.inter_period_reservoir`. Each period thus counts in the storage exactly
+as often as in the costs and balances.
 """
 function add_tsam_periods_validation!(
     model::Model,
@@ -5534,9 +5923,6 @@ function add_tsam_periods_validation!(
     n_bat = length(base_input.batteries)
     n_buses = base_input.network.num_buses
     timesteps_per_day = 24 ÷ base_input.temporal_resolution_hours
-    # Seasonal hydro: any reservoir unit makes the inter-period reservoir state
-    # relevant (gated on the same tsam_inter_period_linking flag as batteries).
-    has_reservoir = any(any(g.reservoir_capacity .> 0) for g in base_input.generators)
     # Distinct names per stochastic scenario (each has its own periods and states)
     day_offset = 1000 * scenario_idx
     stag = scenario_idx > 0 ? "_s$(scenario_idx)" : ""
@@ -5570,29 +5956,45 @@ function add_tsam_periods_validation!(
         # --- Seasonal storage: what is linked this year ---
         # Batteries with energy in service this year (the capacity the
         # period's SOC bounds use) at the buses the day model has them;
-        # reservoirs at the buses of their generator
+        # battery technologies at the sites that can hold energy this year;
+        # reservoirs at the buses of their generator. A battery or technology
+        # without `inter_period_linking` closes each period on itself
         day_period = Int[]
         bat_caps = Dict{Tuple{Int,Int}, AffExpr}()
+        bt_caps = Dict{Tuple{Int,Int}, AffExpr}()
         res_keys = Tuple{Int,Int}[]
-        if input.tsam_inter_period_linking && (n_bat > 0 || has_reservoir)
+        if input.tsam_inter_period_linking
             for b in 1:n_bat, n in 1:n_buses
-                battery_in_year(input, b, n, y_idx) || continue
+                input.batteries[b].inter_period_linking &&
+                    battery_in_year(input, b, n, y_idx) || continue
                 cap = battery_energy_in_service(vars, input.batteries[b], b, n, y_idx)
                 iszero(cap) || (bat_caps[(b, n)] = cap)
+            end
+            for (bt, btech) in enumerate(input.battery_technologies),
+                    (s, site) in enumerate(vars.bat_tech_sites[bt])
+                btech.inter_period_linking &&
+                    site_value(site, btech.charge_efficiency) > 0 &&
+                    site_value(site, btech.discharge_efficiency) > 0 || continue
+                cap = bat_tech_site_energy(vars, input, bt, s, y_idx)
+                iszero(cap) || (bt_caps[(bt, s)] = cap)
             end
             for (g, gen) in enumerate(input.generators), n in 1:n_buses
                 gen.reservoir_capacity[n] > 0 && generator_in_year(input, g, n, y_idx) &&
                     push!(res_keys, (g, n))
             end
-            isempty(bat_caps) && isempty(res_keys) || (day_period = tsam_day_map(input, y_idx))
+            isempty(bat_caps) && isempty(bt_caps) && isempty(res_keys) ||
+                (day_period = tsam_day_map(input, y_idx))
         end
         bat_keys = sort!(collect(keys(bat_caps)))
+        bt_keys = sort!(collect(keys(bt_caps)))
+        bt_tag(bt, s) = "$(stag)_y$(y_idx)_bt$(bt)_n$(vars.bat_tech_sites[bt][s].node)"
         # Per linked storage and period: start level, intra-period change Δ,
         # highest (u) and lowest (l) level relative to the start, decay ρ
         intra() = (s0 = Any[nothing for _ in 1:K], Δ = [AffExpr(0.0) for _ in 1:K],
                    u = [AffExpr(0.0) for _ in 1:K], l = [AffExpr(0.0) for _ in 1:K],
                    ρ = ones(K))
         bat_intra = Dict(key => intra() for key in bat_keys)
+        bt_intra = Dict(key => intra() for key in bt_keys)
         res_intra = Dict(key => intra() for key in res_keys)
 
         # --- Each period ---
@@ -5623,6 +6025,14 @@ function add_tsam_periods_validation!(
                 soc_initial[(b, n)] = st.s0[k]
                 soc_final[(b, n)] = st.s0[k] + st.Δ[k]
             end
+            # A battery technology's start level is its own SOC variable at
+            # step 0, which no other row holds
+            bt_change = isempty(bt_keys) ? nothing : Dict{Tuple{Int,Int}, Any}()
+            for (bt, s) in bt_keys
+                st = bt_intra[(bt, s)]
+                st.Δ[k] = 1.0 * @variable(model, base_name = "bt_soc_delta$(bt_tag(bt, s))_p$(k)")
+                bt_change[(bt, s)] = st.Δ[k]
+            end
             res_initial = isempty(res_keys) ? nothing : Dict{Tuple{Int,Int}, Any}()
             res_final = isempty(res_keys) ? nothing : Dict{Tuple{Int,Int}, Any}()
             for (g, n) in res_keys
@@ -5642,6 +6052,7 @@ function add_tsam_periods_validation!(
                 day_demand, start_hour;
                 initial_soc_overrides=soc_initial,
                 final_soc_targets=soc_final,
+                bat_tech_soc_change=bt_change,
                 initial_reservoir_overrides=res_initial,
                 final_reservoir_targets=res_final,
                 re_cap_exempt=cap_exempt,
@@ -5656,16 +6067,18 @@ function add_tsam_periods_validation!(
             for (b, n) in bat_keys
                 st = bat_intra[(b, n)]
                 tag = "$(stag)_y$(y_idx)_b$(b)_n$(n)_p$(k)"
-                u = @variable(model, lower_bound = 0, base_name = "soc_intra_max$(tag)")
-                l = @variable(model, upper_bound = 0, base_name = "soc_intra_min$(tag)")
-                for t in 2:(hours + 1)
-                    @constraint(model, ps_vars.bat_soc[b, n, t] - st.s0[k] <= u,
-                                base_name = "soc_intra_hi$(tag)_t$(t - 1)")
-                    @constraint(model, ps_vars.bat_soc[b, n, t] - st.s0[k] >= l,
-                                base_name = "soc_intra_lo$(tag)_t$(t - 1)")
+                st.u[k], st.l[k] = add_intra_period_range!(model,
+                    t -> ps_vars.bat_soc[b, n, t + 1] - st.s0[k], hours, "soc_intra", tag)
+            end
+            if !isempty(bt_keys)
+                bt_soc = model.ext[:master_day_candidates][(y_idx, k + day_offset)].bat_tech_soc
+                for (bt, s) in bt_keys
+                    st = bt_intra[(bt, s)]
+                    e0 = site_var(bt_soc, bt, s, 0)
+                    st.u[k], st.l[k] = add_intra_period_range!(model,
+                        t -> site_var(bt_soc, bt, s, t) - e0, hours, "bt_soc_intra",
+                        "$(bt_tag(bt, s))_p$(k)")
                 end
-                st.u[k] = 1.0 * u
-                st.l[k] = 1.0 * l
             end
             for (g, n) in res_keys
                 st = res_intra[(g, n)]
@@ -5673,15 +6086,9 @@ function add_tsam_periods_validation!(
                 # Share of the level left after a step (the rate is per hour)
                 keep = (1.0 - input.generators[g].reservoir_evaporation_rate[n])^max(
                     1.0, input.temporal_resolution_hours)
-                u = @variable(model, lower_bound = 0, base_name = "reslvl_intra_max$(tag)")
-                l = @variable(model, upper_bound = 0, base_name = "reslvl_intra_min$(tag)")
-                for t in 2:(hours + 1)
-                    rel = ps_vars.reservoir_level[g, n, t] - keep^(t - 1) * st.s0[k]
-                    @constraint(model, rel <= u, base_name = "reslvl_intra_hi$(tag)_t$(t - 1)")
-                    @constraint(model, rel >= l, base_name = "reslvl_intra_lo$(tag)_t$(t - 1)")
-                end
-                st.u[k] = 1.0 * u
-                st.l[k] = 1.0 * l
+                st.u[k], st.l[k] = add_intra_period_range!(model,
+                    t -> ps_vars.reservoir_level[g, n, t + 1] - keep^t * st.s0[k], hours,
+                    "reslvl_intra", tag)
             end
 
             # Weighted operational cost (candidate technologies' too)
@@ -5730,6 +6137,24 @@ function add_tsam_periods_validation!(
                     "soc_inter$(stag)_y$(y_idx)_b$(b)_n$(n)")
                 for (d, v) in enumerate(S)
                     vars.inter_period_soc[y_idx][(b, n, d - 1)] = v
+                end
+            end
+        end
+        if !isempty(bt_keys)
+            vars.inter_period_bat_tech_soc[y_idx] = Dict{Tuple{Int,Int,Int}, VariableRef}()
+            for (bt, s) in bt_keys
+                st = bt_intra[(bt, s)]
+                # Between soc_min and soc_max of the energy built, as each
+                # period's own SOC (add_battery_tech_day!)
+                btech = input.battery_technologies[bt]
+                site = vars.bat_tech_sites[bt][s]
+                lo_frac = site_value(site, btech.soc_min)
+                hi_frac = max(site_value(site, btech.soc_max), lo_frac)
+                S = add_inter_day_state!(model, day_period, st.Δ, st.u, st.l, st.ρ,
+                    lo_frac * bt_caps[(bt, s)], hi_frac * bt_caps[(bt, s)],
+                    "bt_soc_inter$(bt_tag(bt, s))")
+                for (d, v) in enumerate(S)
+                    vars.inter_period_bat_tech_soc[y_idx][(bt, s, d - 1)] = v
                 end
             end
         end
@@ -5930,7 +6355,7 @@ function extract_master_solution(
             for n in 1:n_buses
                 age_at_year = gen.initial_age[n] + (y_idx - 1)
                 deg_rate = gen.degradation_rate[n]
-                if age_at_year < gen.life_time[n] && gen.rated_power[n] > 0
+                if in_lifetime(age_at_year, gen.life_time[n]) && gen.rated_power[n] > 0
                     cumul_gen[y_idx][g][n] = gen.rated_power[n] * (1.0 - deg_rate) ^ age_at_year
                 elseif gen.rated_power[n] > 0
                     life_ext_var = vars.gen_life_extension[y_idx][g][n]
@@ -5939,7 +6364,8 @@ function extract_master_solution(
                     end
                 end
             end
-            # Share in service: 1 within the lifetime; past it, the share of
+            # Share not retired: 1 within the lifetime (and before the unit
+            # enters service: nothing is retired); past it, the share of
             # the (degraded) capacity the master keeps by life extension
             gen_life[y_idx][g] = zeros(n_buses)
             for n in 1:n_buses
@@ -5963,7 +6389,7 @@ function extract_master_solution(
             cumul_bat_power[y_idx][b] = zeros(n_buses)
             for n in 1:n_buses
                 age_at_year = bat.initial_age[n] + (y_idx - 1)
-                if age_at_year < bat.life_time[n]
+                if in_lifetime(age_at_year, bat.life_time[n])
                     deg = battery_degradation_factor(bat, n, y_idx)
                     if bat.capacity[n] > 0
                         cumul_bat[y_idx][b][n] = bat.capacity[n] * deg
@@ -5983,7 +6409,7 @@ function extract_master_solution(
                     end
                 end
             end
-            # Share in service, as for generators: past the lifetime, the
+            # Share not retired, as for generators: past the lifetime, the
             # share of the degraded power the master keeps
             bat_life[y_idx][b] = zeros(n_buses)
             for n in 1:n_buses
@@ -6007,7 +6433,7 @@ function extract_master_solution(
             tech = input.technologies[t]
             sites = vars.tech_sites[t]
             # Investment value: only non-zero at period start, zero otherwise
-            if y_idx == yp
+            if y_idx == yp && haskey(vars.tech_investment[yp], t)
                 tech_inv[y_idx][t] = spread_on_buses(sites,
                     capacity_value.(vars.tech_investment[yp][t]), n_buses)
             else
@@ -6018,7 +6444,7 @@ function extract_master_solution(
             for (s, site) in enumerate(sites)
                 life = site_value(site, tech.life_time)
                 degradation = site_value(site, tech.degradation_rate)
-                for y in 1:vars.years_per_inv_period:y_idx
+                for y in build_starts(input, tech.lead_time, vars.years_per_inv_period, y_idx)
                     inv_age = y_idx - y
                     inv_age < life || continue
                     cumul[s] += capacity_value(vars.tech_investment[y][t][s]) *
@@ -6032,7 +6458,7 @@ function extract_master_solution(
         for bt in 1:n_bat_tech
             btech = input.battery_technologies[bt]
             sites = vars.bat_tech_sites[bt]
-            if y_idx == yp
+            if y_idx == yp && haskey(vars.bat_tech_power_investment[yp], bt)
                 bat_tech_pow_inv[y_idx][bt] = spread_on_buses(sites,
                     capacity_value.(vars.bat_tech_power_investment[yp][bt]), n_buses)
                 bat_tech_cap_inv[y_idx][bt] = spread_on_buses(sites,
@@ -6045,7 +6471,7 @@ function extract_master_solution(
             cumul_cap = zeros(length(sites))
             for (s, site) in enumerate(sites)
                 life = site_value(site, btech.life_time)
-                for y in 1:vars.years_per_inv_period:y_idx
+                for y in build_starts(input, btech.lead_time, vars.years_per_inv_period, y_idx)
                     inv_age = y_idx - y
                     inv_age < life || continue
                     deg = bat_tech_degradation_factor(btech, site, inv_age)
@@ -6094,15 +6520,25 @@ function extract_master_solution(
         end
     end
 
-    # Overnight cost of each year's builds, and the annuities each year pays
-    # (base costs and discount rate)
+    # Overnight cost spent in each year (outlay_years), and the annuities each
+    # year pays, interest during construction included (base costs and
+    # discount rate)
     annuity_by_year = zeros(num_years)
+    total_inv_before = zeros(input.years_before)
     streams = Dict{Tuple{Int, Float64}, Float64}()
     for t in master_investment_terms(vars, input)
         t.cost == 0 && continue
         built = value(t.var) * t.cost
-        total_inv_by_year[t.year] += built
-        crf = capital_recovery_factor(input.discount_rate, t.life)
+        years = outlay_years(t.year, t.lead)
+        for y in years
+            if y >= 1
+                total_inv_by_year[y] += built / length(years)
+            else
+                total_inv_before[end + y] += built / length(years)
+            end
+        end
+        crf = capital_recovery_factor(input.discount_rate, t.life) *
+              construction_interest_factor(input.discount_rate, t.lead)
         for y in annuity_years(t.year, t.life, num_years)
             annuity_by_year[y] += built * crf
         end
@@ -6145,7 +6581,12 @@ function extract_master_solution(
         unit_operation ? extract_unit_operation(model, vars, input) : UnitOperation[],
         annuity_by_year,
         sort!([(y, life, a) for ((y, life), a) in streams]),
-        master_re_demand_shares(vars, input)
+        master_re_demand_shares(vars, input),
+        total_inv_before,
+        Dict{Int, Float64}(y => value(cost) * BUDGET_ROW_UNIT
+            for (y, cost) in get(model.ext, :budget_cost, Dict{Int, AffExpr}())),
+        Dict{Int, Float64}(y => value(cost) * BUDGET_ROW_UNIT
+            for (y, cost) in get(model.ext, :budget_investment, Dict{Int, AffExpr}()))
     )
 end
 
@@ -6289,6 +6730,7 @@ function create_stochastic_master_problem(input::StochasticMasterInput;
 
     scenario_costs = Dict{Int, Vector{AffExpr}}[]
     first_soc = nothing
+    first_bt_soc = nothing
     first_res = nothing
     for (k, scenario) in enumerate(input.scenarios)
         empty!(vars.operational_costs)
@@ -6303,10 +6745,12 @@ function create_stochastic_master_problem(input::StochasticMasterInput;
         if k == 1
             # Report the first scenario's seasonal chains (each scenario owns its own)
             first_soc = copy(vars.inter_period_soc)
+            first_bt_soc = copy(vars.inter_period_bat_tech_soc)
             first_res = copy(vars.inter_period_reservoir)
         end
     end
     merge!(empty!(vars.inter_period_soc), first_soc)
+    merge!(empty!(vars.inter_period_bat_tech_soc), first_bt_soc)
     merge!(empty!(vars.inter_period_reservoir), first_res)
 
     # Expected operating cost per year, for anything that reads operational_costs
@@ -6355,16 +6799,27 @@ when no fuel grows. A stochastic scenario builds on it
 price.
 """
 function year_master_input(input::MasterProblemInput, year_idx::Int)::MasterProblemInput
-    rates = input.fuel_price_growth
-    any(!iszero, values(rates)) || return input
-    year = input.years[year_idx]
-    grown(u) = (r = get(rates, u.fuel, 0.0); iszero(r) ? u :
-        with_fields(u; fuel_cost = u.fuel_cost .* fuel_price_factor(r, year,
-                                                                   input.fuel_price_base_year)))
+    own = get(input.node_data.fuels, :price_growth_rate, Dict{String, Vector{Float64}}())
+    any(!iszero, values(input.fuel_price_growth)) || any(v -> any(!iszero, v), values(own)) ||
+        return input
+    factor(u, b) = fuel_price_factor(unit_fuel_growth(input, u, b), input.years[year_idx],
+                                     input.fuel_price_base_year)
+    grown(u) = !haskey(own, u.fuel) && iszero(get(input.fuel_price_growth, u.fuel, 0.0)) ? u :
+        with_fields(u; fuel_cost = [c * factor(u, b) for (b, c) in enumerate(u.fuel_cost)])
     return with_fields(input;
         generators = GeneratorConfig[grown(g) for g in input.generators],
         technologies = TechnologyConfig[grown(t) for t in input.technologies])
 end
+
+"""
+    unit_fuel_growth(input, unit, b) -> Float64
+
+`price_growth_rate` of the fuel of `unit` (generator or technology) at bus
+`b`, in the fuels block of the bus's system; 0 for a fuel not in it.
+"""
+unit_fuel_growth(input::MasterProblemInput, unit, b::Int) =
+    node_fuel(input.node_data, :price_growth_rate, unit.fuel,
+              get(input.fuel_price_growth, unit.fuel, 0.0), input.network.bus_to_node[b])
 
 """
     scenario_master_input(input, mult, year_idx)
@@ -6442,7 +6897,13 @@ function scenario_master_input(
         loss_of_reserve_dynamic=input.loss_of_reserve_dynamic * mult.penalty_loss_of_reserve,
         curtailment_cost=input.curtailment_cost * mult.penalty_curtailment,
         fre_penetration_loss_penalty=input.fre_penetration_loss_penalty *
-                                     mult.penalty_fre_penetration)
+                                     mult.penalty_fre_penetration,
+        node_data=scale_node_penalties(input.node_data, Dict(
+            :co2_cost => mult.carbon_price, :loss_of_load => mult.penalty_loss_of_load,
+            :loss_of_reserve_static => mult.penalty_loss_of_reserve,
+            :loss_of_reserve_dynamic => mult.penalty_loss_of_reserve,
+            :curtailment_cost => mult.penalty_curtailment,
+            :fre_penetration_loss => mult.penalty_fre_penetration)))
 end
 
 """
@@ -6763,7 +7224,7 @@ function add_unit_day_operation!(op::UnitOperation, ps_vars::PowerSystemVariable
         op.fuel_cost[key] = get(op.fuel_cost, key, 0.0) + scale * (fuel + tank)
         if fuel + tank > 0
             growth = tank > 0 ? master_fuel_unit_growth(input, g, n) * fpg : fpg
-            flat = has_curve ? fpg : fpg * (1.0 + get(input.fuel_price_growth, gen.fuel, 0.0))
+            flat = has_curve ? fpg : fpg * (1.0 + unit_fuel_growth(input, gen, n))
             op.fuel_growth[key] = (fuel * flat + tank * growth) / (fuel + tank)
         end
     end
@@ -6868,7 +7329,9 @@ it retires at the end of its `life_time` and pays its decommissioning then;
 discounted on from the last modelled year (`extra_unit_npv`). An
 approximation: the later years' dispatch is not modelled.
 
-`recommend_retirement` when the NPV is below `npv_threshold`;
+`recommend_retirement` when the NPV is below `npv_threshold` (never for a
+unit that enters service later in the horizon: retiring takes a unit out from
+the first year, and its construction is already decided);
 `remaining_lifetime` is the number of years it is in service (modelled and
 extra).
 """
@@ -6904,10 +7367,11 @@ function calculate_unit_npv(
         npv += op.probability * v
     end
     in_service = Float64(count(>(1e-6), caps))
+    unit = kind === :gen ? input.generators[unit_idx] : input.batteries[unit_idx]
     extra_years > 0 && (in_service += extra_unit_npv(result.unit_operation[1], input, kind,
         unit_idx, node, caps[end], extra_years)[2])
     return UnitNPV(unit_type, unit_idx, node, input.system_name, npv, in_service,
-                   npv < npv_threshold)
+                   npv < npv_threshold && unit.initial_age[node] >= 0)
 end
 
 """
@@ -7110,15 +7574,16 @@ themselves: compute each unit's NPV in the solved plan
 horizon (`retire_units`), re-solve, and repeat until no new unit falls below
 it or after `max_iterations` rounds of retirements. A retired unit stays
 retired. `solver = :benders` solves each master by Benders decomposition
-(`run_benders_decomposition` with `benders_kwargs`); `extra_years` is
-passed to `calculate_unit_npv` (a myopic year's master).
+(`run_benders_decomposition` with `benders_kwargs`, always on the days of
+the monolithic master); `extra_years` is passed to `calculate_unit_npv` (a
+myopic year's master).
 
 Each master is solved with `optimize_master!` (a retry with the solver's
 numerical parameters, a warning for curtailment above the annual limits).
 When a re-solve is not optimal, curtails more above the annual curtailment
-limit than the plan before (`curtailment_excess_mwh`: retiring the store
-that held the limit; the limit was a hard constraint, under which such a
-re-solve was infeasible), or costs more in total than the plan before
+limit than the plan before (`curtailment_excess_mwh`, of the model or of
+the Benders run: retiring the store that held the limit; the limit was a
+hard constraint, under which such a re-solve was infeasible), or costs more in total than the plan before
 (`cost_grew` of its objective over `npv_round_reference_cost`: retiring the
 units saved less than it cost elsewhere), the round that led to it is
 undone: the result is the last optimal plan with the retirements made up to
@@ -7140,13 +7605,14 @@ function solve_with_npv_iteration(
 )::NPVIterationResult
     optimal(st) = st in (MOI.OPTIMAL, MOI.LOCALLY_SOLVED)
     # (plan or nothing when not optimal, termination status, curtailment
-    # above the annual limits in MWh/yr: Benders holds them hard)
+    # above the annual limits in MWh/yr)
     function solve_once(inp)
         if solver === :benders
-            sol = run_benders_decomposition(inp; use_representative_days = use_representative_days,
-                                            record_unit_operation = true,
-                                            benders_kwargs...).solution
-            return (optimal(sol.status) ? sol : nothing), sol.status, 0.0
+            run = run_benders_decomposition(inp; record_unit_operation = true,
+                                            benders_kwargs...)
+            sol = run.solution
+            return (optimal(sol.status) ? sol : nothing), sol.status,
+                   run.curtailment_excess_mwh
         end
         model, vars, _ = create_master_problem(inp; use_representative_days = use_representative_days)
         optimize_master!(model)
@@ -7253,10 +7719,11 @@ function diagnose_infeasibility(
                 violations[key] = get(violations, key, 0.0) + re_slack_val
             end
         end
-        # Renewable energy over the RE growth cap (MWh/year)
+        # Renewable energy over the RE growth cap (MWh/year; the slack is in
+        # GWh, RE_CAP_ROW_UNIT)
         total_re_cap_slack = 0.0
         for ((_, s, y_idx), v) in get(model.ext, :re_cap_slack, Dict{Tuple{Int,Int,Int}, VariableRef}())
-            val = value(v)
+            val = value(v) * RE_CAP_ROW_UNIT
             if val > 1e-6
                 total_re_cap_slack += val
                 key = "re_max_increment_s$(s)_y$(y_idx)"
@@ -7264,14 +7731,16 @@ function diagnose_infeasibility(
             end
         end
 
-        for y_idx in 1:num_years
-            haskey(vars.slack_budget, y_idx) || continue   # no budget
-            budget_slack_val = value(vars.slack_budget[y_idx])
+        for (y_idx, v) in vars.slack_budget   # none without a budget
+            # \$ (the slack is in M\$, BUDGET_ROW_UNIT)
+            budget_slack_val = value(v) * BUDGET_ROW_UNIT
             if budget_slack_val > 1.0   # \$: below a dollar is the solver's tolerance
                 total_budget_slack += budget_slack_val
-                violations["budget_y$(y_idx)"] = budget_slack_val
+                violations[budget_row_name(y_idx)] = budget_slack_val
             end
+        end
 
+        for y_idx in 1:num_years
             for ni in 1:input.network.num_nodes
                 cap_slack_val = value(vars.slack_capacity[(y_idx, ni)])
                 if cap_slack_val > 1e-6
@@ -7291,6 +7760,63 @@ function diagnose_infeasibility(
     end
 
     return violations
+end
+
+"""
+    under_construction(result, input, y_idx) -> Vector{String}
+
+What the plan has under construction in year `y_idx`, for its report: the
+amount of each technology, of the lines, of each converter, reservoir and
+fuel build that enters service in a later year and is paid for in this one
+(`outlay_years`).
+"""
+function under_construction(result::MasterProblemResult, input::MasterProblemInput, y_idx::Int)
+    out = String[]
+    later(lead) = (y_idx + 1):min(y_idx + lead, length(input.years))
+    function report!(name, amount, unit, entry)
+        amount > 0.1 && push!(out, "$name $(round(amount, digits=1)) $unit " *
+                                   "(in service in $(input.years[entry]))")
+    end
+    for (configs, built, unit) in (
+            (input.technologies, result.tech_investment, "MW"),
+            (input.battery_technologies, result.bat_tech_power_investment, "MW"),
+            (input.battery_technologies, result.bat_tech_capacity_investment, "MWh"))
+        for (i, cfg) in enumerate(configs), entry in later(cfg.lead_time)
+            report!(cfg.name, sum(get(built[entry], i, 0.0)), unit, entry)
+        end
+    end
+    for entry in (y_idx + 1):length(input.years)
+        lines = get(result.transfer_investment, entry, Dict{Tuple{Int,Int}, Float64}())
+        report!("Lines", sum(mw for ((i, j), mw) in lines
+                             if entry in later(corridor_lead_time(input.network, i, j)); init = 0.0),
+                "MW", entry)
+    end
+    for (key, conv) in master_converters(input.network), entry in later(conv.lead_time)
+        report!(conv.name, get(get(result.converter_investment, entry,
+                                   Dict{Tuple{String,Int}, Float64}()), key, 0.0), "MW", entry)
+    end
+    for (g, gen) in enumerate(input.generators), entry in later(gen.reservoir_lead_time)
+        report!("Reservoir of $(gen.name)",
+                sum(get(get(result.reservoir_investment, entry, Dict{Int, Vector{Float64}}()),
+                        g, 0.0)), "MWh", entry)
+    end
+    # Those of a fuel with the same construction time together
+    fuel_builds = [(key[1], key[2], master_fuel_lead_time(input, key)) => key[3]
+                   for key in master_fuel_keys(input)]
+    for (kind, name, lead) in unique(first.(fuel_builds))
+        sites = [i for (group, i) in fuel_builds if group == (kind, name, lead)]
+        by_year = get(result.fuel_investment, string(kind), nothing)
+        by_year === nothing && continue
+        label, unit = kind === :storage ? ("Storage of $name", "units") :
+                      kind === :transport ? ("Routes of $name", "units/day") :
+                                            ("Electrolyzer $name", "MW")
+        builds = kind === :electrolyzer ? parse(Int, name) : name
+        for entry in later(lead)
+            haskey(by_year, entry) &&
+                report!(label, sum(by_year[entry][builds][sites]), unit, entry)
+        end
+    end
+    return out
 end
 
 """
@@ -7515,6 +8041,14 @@ function log_solution_summary(
         push!(lines, "\n  Year $(year): Total Investment = \$$(musd(total_inv)) M " *
                      "(overnight; annuities paid this year: \$$(musd(annuities[y_idx])) M)")
 
+        # What is being built this year for a later one
+        building = under_construction(result, input, y_idx)
+        isempty(building) || push!(lines, "    Under construction: " * join(building, ", "))
+        # What enters this year and was paid for in the years planned before
+        before = y_idx == 1 ? sum(result.total_investment_before; init = 0.0) : 0.0
+        before > 0 && push!(lines, "    Paid during construction, in the years before: " *
+                                   "\$$(musd(before)) M (overnight)")
+
         # Collect all technologies with investments this year
         tech_names = String[]
         tech_indices = Int[]
@@ -7538,7 +8072,8 @@ function log_solution_summary(
         end
 
         if isempty(tech_names) && isempty(bat_tech_names)
-            push!(lines, "    No investments this year")
+            push!(lines, isempty(building) ? "    No investments this year" :
+                                             "    Nothing enters service this year")
             continue
         end
 
@@ -7678,10 +8213,13 @@ function log_solution_summary(
                 # Sum capacity across nodes for this tech
                 active_cap = 0.0
                 retired_cap = 0.0
+                coming_cap = 0.0
                 for n in 1:n_buses
                     if gen.rated_power[n] > 0
                         age = gen.initial_age[n] + (y_idx - 1)
-                        if age < gen.life_time[n]
+                        if age < 0
+                            coming_cap += gen.rated_power[n]
+                        elseif age < gen.life_time[n]
                             deg = (1.0 - gen.degradation_rate[n]) ^ age
                             active_cap += gen.rated_power[n] * deg
                         else
@@ -7693,6 +8231,8 @@ function log_solution_summary(
                     row *= rpad("RETIRED", col_width)
                 elseif retired_cap > 0
                     row *= rpad("PARTIAL", col_width)
+                elseif coming_cap > 0 && active_cap == 0
+                    row *= rpad("NOT BUILT", col_width)
                 else
                     row *= rpad("ACTIVE", col_width)
                 end
@@ -7878,7 +8418,8 @@ function export_solution_to_dict(
     export_dict["bat_tech_power_investment"] = bat_tech_pow_export
     export_dict["bat_tech_capacity_investment"] = bat_tech_cap_export
 
-    # Share in service (1.0 = active or fully life-extended, 0.0 = retired)
+    # Share not retired (1.0 = active, not in service yet or fully
+    # life-extended, 0.0 = retired)
     gen_life_export = Dict{String, Any}()
     for (y_idx, gen_dict) in result.gen_life_extension
         year_str = string(input.years[y_idx])

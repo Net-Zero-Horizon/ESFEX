@@ -156,7 +156,7 @@ def test_corridor_builds_count_each_corridor_once_and_scale_its_lines():
     lines = [SimpleNamespace(from_bus=0, to_bus=2, capacity_mw=30.0),
              SimpleNamespace(from_bus=2, to_bus=0, capacity_mw=10.0),
              SimpleNamespace(from_bus=1, to_bus=2, capacity_mw=0.0)]
-    sysc = SimpleNamespace(buses=[], num_nodes=3, transmission_lines_geo=lines,
+    sysc = SimpleNamespace(buses=[], num_nodes=3, transmission_lines_geo=lines, transmission_interfaces=[],
                            nodes=SimpleNamespace(nodes_connections=[0.0] * 9))
     add_corridor_builds(sysc, {(0, 2): 4.0, (1, 2): 1.0})
     # In proportion to the lines' capacity; equally when they have none

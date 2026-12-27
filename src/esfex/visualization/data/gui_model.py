@@ -84,6 +84,7 @@ class GuiNode:
     losses: float = 0.0
     transference_invest_cost: float = 0.0
     transference_invest_max: float = 0.0
+    transference_lead_time: int = 0  # years; a line takes the longer of its ends
     # The node's investment zone among its system's own: 0 = it decides its
     # candidates alone, k = zone k (``investment_zone_edit``). Written to the
     # configuration only while the system's mode is "manual".
@@ -92,12 +93,14 @@ class GuiNode:
     demand: GuiNodeDemand = field(default_factory=GuiNodeDemand)
     technologies: list[NodeTechnology] = field(default_factory=list)
     # Where the node's substations delivered demand before the network was
-    # reduced to one bus per node and level: ``(lat, lng)`` of the delivery
-    # bus of each. The demand forecast gives each place to the nearest
-    # delivery point, so the node keeps the area of the substations it
-    # absorbed. Empty on a network that was not reduced: its buses are the
-    # delivery points. Saved as ``_gui_layout.delivery_points``.
-    delivery_points: list[tuple[float, float]] = field(default_factory=list)
+    # reduced to one bus per node and level: ``(lat, lng, bus_id)`` of the
+    # delivery bus of each, *bus_id* being the reduced bus that took it in.
+    # The demand forecast gives each place to the nearest delivery point, so
+    # the node keeps the area of the substations it absorbed and each of its
+    # buses the demand of its own ("" in a project saved without the bus).
+    # Empty on a network that was not reduced: its buses are the delivery
+    # points. Saved as ``_gui_layout.delivery_points``.
+    delivery_points: list[tuple[float, float, str]] = field(default_factory=list)
 
 
 @dataclass
@@ -191,6 +194,7 @@ class GuiGeneratorInstance:
     min_power: float = 0.0
     life_time: int = 25
     initial_age: int = 0
+    in_service_year: int = 0  # calendar year it enters service (0 = initial_age holds)
     degradation_rate: float = 0.0
     fuel_cost: float = 0.0
     fixed_cost: float = 0.0          # $/MW/year of rated power
@@ -225,6 +229,7 @@ class GuiGeneratorInstance:
     reservoir_spillage_allowed: bool = True
     reservoir_invest_cost: float = 0.0        # $/MWh
     reservoir_invest_max: float = 0.0         # MWh
+    reservoir_lead_time: int = 0              # years of construction of an expansion
     reservoir_min_release: float = 0.0        # MW-eq, mandatory minimum / ecological flow
     cascade_downstream: str = ""              # downstream reservoir name (hydraulic cascade)
     cascade_delay_hours: int = 0              # water travel time to downstream (hours)
@@ -247,6 +252,8 @@ class GuiBatteryInstance:
     bus: str = "bus_0"     # bus_id this battery is connected to
     node: int = 0          # DEPRECATED: kept for backward compat, derived from bus
     reservable: bool = True
+    # The master carries its level across the TSAM periods
+    inter_period_linking: bool = True
     # Life extension past life_time: None = the system's setting
     life_extension: Optional[bool] = None
     spillage: bool = True
@@ -265,6 +272,7 @@ class GuiBatteryInstance:
     MaxDischargePower: float = 0.0
     life_time: int = 20
     initial_age: int = 0
+    in_service_year: int = 0  # calendar year it enters service (0 = initial_age holds)
     degradation_rate: float = 0.0
     ramp_up: float = 1.0           # fraction of charge/discharge power per hour
     ramp_down: float = 1.0
@@ -357,6 +365,7 @@ class GuiACDCConverter:
     fixed_cost: float = 0.0          # $/MW/year
     variable_cost: float = 0.0       # $/MWh
     life_time: int = 30
+    lead_time: int = 0               # years of construction of a new build
     initial_age: int = 0
     degradation_rate: float = 0.005
     style: VisualStyle = field(default_factory=VisualStyle)
@@ -387,6 +396,7 @@ class GuiFrequencyConverter:
     fixed_cost: float = 0.0
     variable_cost: float = 0.0
     life_time: int = 30
+    lead_time: int = 0               # years of construction of a new build
     initial_age: int = 0
     degradation_rate: float = 0.005
     style: VisualStyle = field(default_factory=VisualStyle)
@@ -412,6 +422,16 @@ class GuiCustomConstraint:
     rhs: float = 0.0
     terms: list[GuiCustomConstraintTerm] = field(default_factory=list)
     params: dict = field(default_factory=dict)
+
+
+@dataclass
+class GuiTransmissionInterface:
+    """A limit on the flow of a group of branches (see TransmissionInterfaceConfig)."""
+    name: str = ""
+    lines: dict[str, int] = field(default_factory=dict)         # line_id → 1 or -1
+    transformers: dict[str, int] = field(default_factory=dict)  # name → 1 or -1
+    limit_mw: float = 0.0
+    reverse_limit_mw: Optional[float] = None                    # None = limit_mw
 
 
 @dataclass
@@ -485,6 +505,9 @@ class FuelRouteParams:
     capacity: float = 0.0           # transport capacity (units/hour)
     transport_cost: float = 0.0     # $/unit/km
     losses_fraction: float = 0.0    # loss fraction per 100km
+    # What the file gives this fuel that no form edits (its investment
+    # parameters), written back on save
+    file_params: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -499,6 +522,7 @@ class GuiFuelTransportRoute:
     transport_cost: float = 0.0     # $/unit/km — legacy/default
     losses_fraction: float = 0.0    # loss fraction per 100km — legacy/default
     fuel_params: dict[str, FuelRouteParams] = field(default_factory=dict)
+    file_params: dict = field(default_factory=dict)  # as FuelRouteParams.file_params
     length_km: Optional[float] = None
     waypoints: list[GeoPoint] = field(default_factory=list)
     style: VisualStyle = field(default_factory=lambda: VisualStyle(
@@ -515,6 +539,7 @@ class FuelStorageParams:
     capacity: float = 0.0       # storage capacity in fuel units (kTon, MMBTU, etc.)
     initial_level: float = 0.5  # fraction 0-1
     min_level: float = 0.1      # fraction 0-1
+    file_params: dict = field(default_factory=dict)  # as FuelRouteParams.file_params
 
 
 @dataclass
@@ -525,6 +550,7 @@ class GuiFuelStorage:
     name: str
     fuels: list[str] = field(default_factory=list)
     fuel_params: dict[str, FuelStorageParams] = field(default_factory=dict)
+    file_params: dict = field(default_factory=dict)  # as FuelRouteParams.file_params
     node: int = 0
     style: VisualStyle = field(default_factory=VisualStyle)
     latitude: float = 0.0
@@ -600,6 +626,7 @@ class GuiPenalties:
     rooftop_curtailment: float = 5.0
     co2_cost: float = 10.0
     co2_budget_violation: float = 500.0
+    investment_budget_violation: float = 10.0
     fre_penetration_loss: float = 100.0
     ev_loss: float = 50_000.0  # $/MWh — same as loss_of_load
     loss_of_fuel_supply: float = 100.0
@@ -656,6 +683,7 @@ class GuiElectrolyzerInstance:
     bus: str = "bus_0"     # bus_id this electrolyzer is connected to
     node: int = 0          # DEPRECATED
     life_time: int = 20
+    lead_time: int = 0     # years of construction of a new build
     rated_power: float = 0.0
     ramp_up: float = 0.5
     ramp_down: float = 0.5
@@ -883,6 +911,7 @@ class GuiGlobalSettings:
     mp_solver_method: str = "monolithic"
     mp_benders_max_iterations: int = 50
     mp_benders_tolerance: float = 1e-4
+    mp_benders_processes: int = 0       # 0 = automatic
     # master_problem.solver_options (merged over solver_specific_options for
     # the master solves); no form editor, kept so a save keeps them
     mp_solver_options: dict[str, Any] = field(default_factory=dict)
@@ -893,13 +922,12 @@ class GuiGlobalSettings:
     # MGA
     mp_mga_enabled: bool = False
     # Generation method — "mga" runs the classical HSJ loop;
-    # "spores" picks one objective per alternative from mp_mga_objectives.
-    # Phase-1 plumbing: round-trips through YAML, but the Julia
-    # implementation for "spores" is not wired yet, so the adapter
-    # rejects the value at run time.
+    # "spores" solves the objectives of mp_mga_objectives in turn.
     mp_mga_method: str = "mga"
     mp_mga_objectives: list[str] = field(default_factory=list)
     mp_mga_num_alternatives: int = 10
+    # Scores of the SPORES objective capacity_scores
+    mp_mga_scoring_algorithm: str = "evolving_average"
     mp_mga_slack_fraction: float = 0.05
     mp_mga_investment_threshold: float = 0.1
     # Visual scaling
@@ -910,17 +938,13 @@ class GuiGlobalSettings:
     risk_cvar_alpha: float = 0.95
     risk_cvar_lambda: float = 0.5
     risk_combination_method: str = "independent"
-    risk_voll_residential: float = 5000.0
-    risk_voll_commercial: float = 25000.0
-    risk_voll_industrial: float = 15000.0
-    risk_voll_critical: float = 100000.0
     # Same defaults as RiskConfig (schema).
     risk_base_temperature: float = 24.0
     risk_heating_coefficient: float = 0.5
     risk_cooling_coefficient: float = 2.5
-    risk_insurance_premium_rate: float = 0.0
-    risk_monte_carlo_samples: int = 1000
-    risk_monte_carlo_seed: int = 42
+    # ``risk.restoration_days``: component type → damage state → days.
+    # Empty keeps the schema's built-in table.
+    risk_restoration_days: dict[str, dict[str, float]] = field(default_factory=dict)
     # Scenarios set by the Risk & Resilience Workbench (Apply), saved as
     # ``risk.climate_scenarios`` / ``risk.hazard_scenarios`` (dicts with the
     # ClimateScenarioConfig / HazardScenarioConfig fields).
@@ -989,6 +1013,7 @@ class GuiInterSystemLink:
     capacity_mw: float = 0.0
     investment_cost: float = 0.0
     max_investment_mw: float = 0.0
+    lead_time: int = 0        # years of construction of the investment
     loss_factor: float = 0.0
     distance_km: float = 0.0
     cost_per_mw_km: float = 0.0
@@ -1001,11 +1026,8 @@ class GuiInterSystemLink:
     ))
     from_endpoint: Optional[EndpointRef] = None
     to_endpoint: Optional[EndpointRef] = None
-    # Electrical metadata for visual parity with GuiTransmissionLine.
-    # These do NOT change the solver behaviour (the merged config
-    # forwards distance_km/capacity/reactance_pu/resistance_pu only) —
-    # they live here so the properties form can offer the same
-    # editing experience as the intra-system line form.
+    # Electrical data of the line the link becomes, as GuiTransmissionLine's.
+    # Only length_km and decorative do not reach the model.
     voltage_kv: Optional[float] = None
     line_type: Optional[str] = None     # "overhead", "underground", "submarine"
     length_km: Optional[float] = None   # alias of distance_km when shown to user
@@ -1042,6 +1064,12 @@ class GuiTechnology:
     degradation_rate: float = 0.0
     eff_at_rated: float = 0.35
     eff_at_min: float = 0.25
+    # The system's technologies or battery_technologies entry it stands for
+    # ("" = none), and that entry's lead_time and inter_period_linking
+    tech_key: str = ""
+    battery_tech_key: str = ""
+    lead_time: int = 0
+    inter_period_linking: bool = True
     # Investment cost/limit fields were removed: per-node × per-technology
     # investment is defined in the Investment Portfolio (the only path that
     # reaches the optimizer), not on the technology catalog entry.
@@ -1084,6 +1112,7 @@ class GuiSystemState:
     freq_converters: list[GuiFrequencyConverter] = field(default_factory=list)
     development_zones: list[GuiDevelopmentZone] = field(default_factory=list)
     custom_constraints: list[GuiCustomConstraint] = field(default_factory=list)
+    transmission_interfaces: list[GuiTransmissionInterface] = field(default_factory=list)
     outage_schedule: list[GuiOutageWindow] = field(default_factory=list)
     # Where the system's investment zones come from: "auto" (the zones
     # master_problem.investment_zones forms), "none" (every node alone) or

@@ -201,7 +201,7 @@ Execution stages:
 5. **For each year:**
     - apply that year's investments and retirements
     - solve the hourly **operational dispatch** with the rolling horizon
-    - compute derived metrics (capacity factor, LCOE, VALLCOE)
+    - compute derived metrics (capacity factor, operating cost, LCOE)
     - append the year's results to the HDF5 file
 6. **Finish** the HDF5 file
 

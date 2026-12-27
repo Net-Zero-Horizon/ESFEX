@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "esfex"
-version = "0.4.5"
+version = "0.5.0"
 description = "ESFEX: Energy System Flexibility — Power System Optimization"
 readme = "README.md"
 # ESFEX code is Apache-2.0; the package also ships third-party JavaScript
@@ -49,8 +49,8 @@ dependencies = [
     "scipy>=1.10.0",
     # Node time zones from coordinates (the model clock, utils/model_clock.py)
     "timezonefinder>=6.2.0",
-    "windrex>=0.1.0",
-    "solarex>=0.1.0",
+    "windrex[era5]>=0.3.0",
+    "solarex[era5]>=0.3.0",
     "rooftex>=0.1.0",
     "evrex>=0.1.0",
     "PySide6>=6.5.0",
@@ -93,7 +93,6 @@ dependencies = [
     "osmium>=4.0",
     "otex>=0.1.0",
     "scikit-learn>=1.3.0",
-    "atlite>=0.2.11",
     "rasterio>=1.3.0",
     # Country-scale CMIP6 climate from the public Google Cloud (Pangeo) Zarr
     # store — scenario-consistent and not rate-limited (vs the Open-Meteo API).
@@ -143,6 +142,7 @@ where = ["src"]
 [tool.setuptools.package-data]
 esfex = [
     "julia/**/*",
+    "juliapkg.json",
     "visualization/resources/**/*",
     "visualization/translations/**/*.json",
     "icons/**/*",

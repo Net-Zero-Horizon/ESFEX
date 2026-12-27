@@ -227,6 +227,7 @@ class SystemForm(QWidget):
             ("rooftop_curtailment", tr("system_form.penalty_rooftop_curt"), 0, 1e9),
             ("co2_cost", tr("system_form.penalty_co2_cost"), 0, 1e9),
             ("co2_budget_violation", tr("system_form.penalty_co2_budget"), 0, 1e9),
+            ("investment_budget_violation", tr("system_form.penalty_investment_budget"), 0, 1e6),
             ("fre_penetration_loss", tr("system_form.penalty_fre"), 0, 1e9),
             ("ev_loss", tr("system_form.penalty_ev"), 0, 1e9),
             ("loss_of_fuel_supply", tr("system_form.penalty_fuel_supply"), 0, 1e9),

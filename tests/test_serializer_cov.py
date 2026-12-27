@@ -25,6 +25,7 @@ from esfex.config.schema import (
     FuelConfig,
     LoggingConfig,
     MetaNetworkConfig,
+    MGAConfig,
     NodeConfig,
     SystemConfig,
 )
@@ -522,12 +523,17 @@ def test_global_settings_mga_classical_emits_num_alternatives():
 def test_global_settings_mga_spores_emits_objectives():
     g = GuiGlobalSettings()
     g.mp_mga_method = "spores"
-    g.mp_mga_objectives = ["min_cost", "max_re"]
+    g.mp_mga_objectives = ["capacity_scores", "min_total_build"]
+    g.mp_mga_num_alternatives = 4
+    g.mp_mga_scoring_algorithm = "relative_deployment"
     cd = {}
     S.global_settings_to_config_dict(g, cd)
     mga = cd["master_problem"]["mga"]
-    assert mga["objectives"] == ["min_cost", "max_re"]
-    assert "num_alternatives" not in mga
+    assert mga["objectives"] == ["capacity_scores", "min_total_build"]
+    # the number of SPORES scores' alternatives and their scoring
+    assert mga["num_alternatives"] == 4
+    assert mga["scoring_algorithm"] == "relative_deployment"
+    MGAConfig(enabled=True, **{k: v for k, v in mga.items() if k != "enabled"})
 
 
 def test_global_settings_solver_options_only_when_present():
@@ -703,10 +709,10 @@ def test_risk_settings_survive_load_and_save():
     cfg = _minimal_config()
     cfg.risk = RiskConfig(
         enabled=True, risk_measure="cvar", cvar_alpha=0.9, cvar_lambda=0.3,
-        combination_method="copula", voll={"residential": 7000.0, "critical": 9e4},
+        combination_method="copula",
         demand_base_temperature=21.0, demand_heating_coefficient=0.7,
-        demand_cooling_coefficient=3.0, insurance_premium_rate=0.01,
-        monte_carlo_samples=500, monte_carlo_seed=7)
+        demand_cooling_coefficient=3.0,
+        restoration_days={"substation": {"complete": 45.0}})
     g = S.config_to_global_settings(cfg, raw_dict={})
     cd = {}
     S.global_settings_to_config_dict(g, cd)

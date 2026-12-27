@@ -96,6 +96,7 @@ from esfex.config.schema import (
     TechnologyConfig,
     TemporalConfig,
     TransformerConfig,
+    TransmissionInterfaceConfig,
     TransmissionLineGeo,
     normalize_cost_curve,
 )
@@ -179,6 +180,15 @@ def py_to_julia_matrix(arr: np.ndarray) -> Any:
     jl_vec = jl.seval("Vector{Float64}")(flat)
     return jl.seval("reshape")(jl_vec, rows, cols)
 
+
+def py_to_julia_array3(arr: np.ndarray) -> Any:
+    """Convert a 3D numpy array to a Julia ``Array{Float64, 3}`` (bulk
+    transfer, as :func:`py_to_julia_matrix`)."""
+    from esfex.bridge.julia_setup import get_julia
+
+    jl = get_julia()
+    arr = np.asarray(arr, dtype=np.float64)
+    return jl.seval("reshape")(jl.seval("Vector{Float64}")(arr.ravel(order="F")), *arr.shape)
 
 
 def py_to_julia_profile(arr: np.ndarray) -> Any:
@@ -741,8 +751,23 @@ def transformer_bus_pairs(transformers, transmission_lines_geo=None, buses=None,
             for i, trafo in enumerate(transformers or [])]
 
 
+def transformer_tap_ratio(trafo: TransformerConfig, bus_kv=None) -> float:
+    """Off-nominal tap ratio of *trafo*: the ratio of its two voltages over
+    that of its buses, whose ``(from, to)`` nominal voltages *bus_kv* gives
+    (pandapower's ``_calc_nominal_ratio_from_dataframe``). The AC models work
+    in p.u. of each bus's voltage, so a 230/138 kV transformer between buses
+    of 230 and 138 kV has a ratio of 1, and a 235/138 kV one of 1.02. It is 1
+    too where a bus states no voltage.
+    """
+    from_kv, to_kv = bus_kv or (0.0, 0.0)
+    if not (from_kv and to_kv and from_kv > 0 and to_kv > 0):
+        return 1.0
+    return (trafo.from_voltage_kv / from_kv) / (trafo.to_voltage_kv / to_kv)
+
+
 def convert_transformer_data(trafo: TransformerConfig,
-                             ends: Optional[tuple[int, int]] = None) -> Any:
+                             ends: Optional[tuple[int, int]] = None,
+                             bus_kv: Optional[tuple[float, float]] = None) -> Any:
     """
     Convert a Python TransformerConfig to Julia TransformerData struct.
 
@@ -752,6 +777,8 @@ def convert_transformer_data(trafo: TransformerConfig,
         trafo: Python TransformerConfig
         ends: 0-based ``(from, to)`` buses (``_transformer_ends``); the
             transformer's buses, else its nodes, when omitted
+        bus_kv: nominal voltages of those buses, for the tap ratio
+            (``transformer_tap_ratio``)
 
     Returns:
         Julia TransformerData struct
@@ -773,8 +800,6 @@ def convert_transformer_data(trafo: TransformerConfig,
     x_pu_sq = z_pu**2 - r_pu**2
     x_pu = math.sqrt(max(x_pu_sq, 1e-12))
 
-    tap_ratio = trafo.from_voltage_kv / trafo.to_voltage_kv
-
     from_idx, to_idx = ends if ends is not None else _transformer_ends(trafo, 0, {})
 
     return ESFEX.TransformerData(
@@ -787,7 +812,7 @@ def convert_transformer_data(trafo: TransformerConfig,
         z_pu,
         r_pu,
         x_pu,
-        tap_ratio,
+        transformer_tap_ratio(trafo, bus_kv),
         losses_frac,
     )
 
@@ -833,6 +858,7 @@ def convert_acdc_converter_data(conv) -> Any:
         int(getattr(conv, 'life_time', 30)),
         int(getattr(conv, 'initial_age', 0)),
         float(getattr(conv, 'degradation_rate', 0.005)),
+        int(getattr(conv, 'lead_time', 0)),
     )
 
 
@@ -866,6 +892,7 @@ def convert_freq_converter_data(conv) -> Any:
         int(getattr(conv, 'life_time', 30)),
         int(getattr(conv, 'initial_age', 0)),
         float(getattr(conv, 'degradation_rate', 0.005)),
+        int(getattr(conv, 'lead_time', 0)),
     )
 
 
@@ -879,6 +906,7 @@ def convert_network_config(
     freq_converters: Optional[list] = None,
     buses: Optional[List[BusConfig]] = None,
     s_base_mva: float = 100.0,
+    interfaces: Optional[List[TransmissionInterfaceConfig]] = None,
 ) -> Any:
     """
     Convert Python NodeConfig to Julia NetworkConfig struct.
@@ -893,6 +921,8 @@ def convert_network_config(
         freq_converters: Frequency converter definitions (optional)
         buses: Bus definitions (optional, auto-creates one bus per node if omitted)
         s_base_mva: System power base (MVA): ``ac_power_flow.base_mva``
+        interfaces: Limits on the flow of groups of those lines and
+            transformers (optional)
 
     Returns:
         Julia NetworkConfig struct with bus support
@@ -987,9 +1017,11 @@ def convert_network_config(
     # Get transmission investment parameters (per-bus)
     node_invest_cost = config.transference_invest_cost or [1e6] * num_nodes
     node_invest_max = config.transference_invest_max or [0.0] * num_nodes
+    node_lead_time = config.transference_lead_time or [0] * num_nodes
     if num_buses == num_nodes:
         trans_invest_cost = node_invest_cost
         trans_invest_max = node_invest_max
+        trans_lead_time = node_lead_time
     else:
         trans_invest_cost = [
             node_invest_cost[min(bus.parent_node, len(node_invest_cost) - 1)]
@@ -997,6 +1029,10 @@ def convert_network_config(
         ]
         trans_invest_max = [
             node_invest_max[min(bus.parent_node, len(node_invest_max) - 1)]
+            for bus in buses
+        ]
+        trans_lead_time = [
+            node_lead_time[min(bus.parent_node, len(node_lead_time) - 1)]
             for bus in buses
         ]
 
@@ -1020,6 +1056,8 @@ def convert_network_config(
     # distribution side; the other side defaults to the first bus (backbone)
     trafo_to_bus = _transformer_wire_buses(transmission_lines_geo, bus_id_to_idx)
 
+    position: dict[str, int] = {}    # of each line in jl_lines (1-based)
+    n_lines = 0
     if transmission_lines_geo:
         for line in transmission_lines_geo:
             # Resolve from_bus from endpoint reference if not set
@@ -1051,6 +1089,8 @@ def convert_network_config(
             if jl_line is None:
                 continue  # unresolved endpoints
             jl.seval("push!")(jl_lines, jl_line)
+            n_lines += 1
+            position[line.line_id] = n_lines
 
     # Convert transformer data. Its two buses (_transformer_ends): a
     # self-loop transformer (from_bus == to_bus, typically from the
@@ -1058,8 +1098,10 @@ def convert_network_config(
     jl_transformers = jl.seval("TransformerData[]")
     if transformers:
         for i, trafo in enumerate(transformers):
-            jl_trafo = convert_transformer_data(
-                trafo, _transformer_ends(trafo, i, trafo_to_bus))
+            ends = _transformer_ends(trafo, i, trafo_to_bus)
+            bus_kv = (tuple(buses[e].voltage_kv for e in ends)
+                      if buses and max(ends) < len(buses) else None)
+            jl_trafo = convert_transformer_data(trafo, ends, bus_kv)
             jl.seval("push!")(jl_transformers, jl_trafo)
 
     # Convert AC/DC converter data
@@ -1075,6 +1117,33 @@ def convert_network_config(
         for conv in freq_converters:
             jl_conv = convert_freq_converter_data(conv)
             jl.seval("push!")(jl_freq, jl_conv)
+
+    # Corridors with an investment cost, limit and construction time of their
+    # own (inter-system links), by node pair: the network that invests in
+    # them, the master's, has one bus per node
+    jl_corridors = jl.seval("Dict{Tuple{Int,Int},Tuple{Float64,Float64}}()")
+    jl_corridor_lead = jl.seval("Dict{Tuple{Int,Int},Int}()")
+    corridors = getattr(config, "_corridor_invest", None) or {}
+    if corridors and num_buses == num_nodes:
+        put = jl.seval("""(d, l, i, j, c, m, t) -> begin
+            d[(Int(i), Int(j))] = (Float64(c), Float64(m))
+            l[(Int(i), Int(j))] = Int(t)
+            nothing
+        end""")
+        for (i, j), (cost, room, lead) in corridors.items():
+            put(jl_corridors, jl_corridor_lead, i + 1, j + 1, float(cost), float(room), int(lead))
+
+    # Interfaces, their branches by position (an unresolved line is not there)
+    trafo_position = {t.name: i + 1 for i, t in enumerate(transformers or [])}
+    jl_interfaces = jl.seval("TransmissionInterface[]")
+    for interface in interfaces or []:
+        members = (
+            jl.convert(jl.seval("Vector{Tuple{Int, Int}}"),
+                       [(where[key], int(sign)) for key, sign in named.items() if key in where])
+            for named, where in ((interface.lines, position),
+                                 (interface.transformers, trafo_position)))
+        jl.seval("push!")(jl_interfaces, ESFEX.TransmissionInterface(
+            interface.name, *members, float(interface.limit_mw), interface.reverse_mw))
 
     # Use full constructor with bus data
     return ESFEX.NetworkConfig(
@@ -1096,6 +1165,10 @@ def convert_network_config(
         jl_acdc,
         jl_freq,
         getattr(dc_config, 'default_r_to_x_ratio', 0.1),
+        jl_corridors,
+        py_to_julia_int_vector(trans_lead_time),
+        jl_corridor_lead,
+        jl_interfaces,
     )
 
 
@@ -1497,6 +1570,7 @@ def convert_generator_config(
             else (getattr(gen, 'reservoir_head_min_factor', None) or [1.0])
         ),
         py_to_julia_int_vector(num_units),
+        int(getattr(gen, 'reservoir_lead_time', 0)),
     )
 
 
@@ -1674,6 +1748,7 @@ def convert_battery_config(
         py_to_julia_vector(fixed_cost),
         bool(bat.reservable),
         py_to_julia_profile(_storage_availability_matrix(availability, num_nodes, bus_to_node)),
+        bool(bat.inter_period_linking),
     )
 
 
@@ -1782,6 +1857,7 @@ def convert_technology_config(
             prop(getattr(tech, 'risk_coefficient', [1.0]))
             if bus_to_node else getattr(tech, 'risk_coefficient', [1.0])
         ),
+        int(tech.lead_time),
     )
 
 
@@ -1883,6 +1959,8 @@ def convert_battery_technology_config(
         py_to_julia_vector(fixed_cost),
         bool(bat_tech.reservable),
         py_to_julia_profile(_storage_availability_matrix(availability, num_nodes, bus_to_node)),
+        bool(bat_tech.inter_period_linking),
+        int(bat_tech.lead_time),
     )
 
 
@@ -1950,7 +2028,9 @@ def convert_power_system_result(jl_result: Any) -> dict:
         "load_shed": julia_to_py_array(jl_result.load_shed),
         "co2_emissions": julia_to_py_array(jl_result.co2_emissions),
         # Network
-        "voltage_angle": julia_to_py_array(jl_result.voltage_angle),
+        # None in the AC relaxations, which do not determine the angles
+        "voltage_angle": (julia_to_py_array(jl_result.voltage_angle)
+                          if jl_result.voltage_angle is not None else None),
         # AC-specific outputs (None on DC runs, populated when power_flow_mode
         # is acopf_*). voltage_magnitude is per-bus per-hour in p.u.;
         # reactive_generation is [gen × bus × hour] in MVAr.
@@ -1958,7 +2038,7 @@ def convert_power_system_result(jl_result: Any) -> dict:
                               if jl_result.voltage_magnitude is not None else None),
         "reactive_generation": (julia_to_py_array(jl_result.reactive_generation)
                                 if jl_result.reactive_generation is not None else None),
-        # Prices: the duals of the balance rows, $/MWh
+        # Prices: the duals of the balance rows, $/MWh (NaN without duals)
         "energy_prices": julia_to_py_array(jl_result.energy_prices),
         # System metrics
         "total_generation": float(jl_result.total_generation),
@@ -2076,6 +2156,7 @@ def convert_power_system_result(jl_result: Any) -> dict:
             # Operating budget: the money above it and its penalty
             "operating_budget_excess": float(cb.operating_budget_excess),
             "operating_budget_penalty": float(cb.operating_budget_penalty),
+            "re_growth_cap_cost": float(cb.re_growth_cap_cost),
             "total": float(cb.total),
         }
 

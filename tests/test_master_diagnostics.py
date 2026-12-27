@@ -110,6 +110,34 @@ def test_digest_sums_the_slacks_of_one_kind_and_year():
     assert len(from_julia(d, [2030])["year_2030"]["slacks"]) == 4
 
 
+def test_digest_says_how_many_items_a_line_leaves_out():
+    """A line shows four items. The paid slacks and the operation families
+    ended there without a word, so a plan with six paid slacks read as one
+    with four."""
+    d = _diag()
+    d.binding = [r for r in d.binding if r.year == 1] + [
+        _bind(0, f"op{k}", f"Operation family {k}", "operation", "$/MW", 10 - k, 10 - k, 20,
+              100.0) for k in range(6)]
+    d.slacks = [SimpleNamespace(year=1, name=f"slack{k}_y1", family=f"fam{k}",
+                                label=f"Shortfall {k}", value=1.0, value_units="MW",
+                                unit_cost=10.0 * (k + 1), cost=10.0 * (k + 1), count=1)
+                for k in range(6)]
+    lines = digest_lines(from_julia(d, [2030]))
+    slacks = next(x for x in lines if x.startswith("Master paid slacks:"))
+    # The dearest four, then the count of the rest
+    assert slacks == ("Master paid slacks: Shortfall 5 2030 1 MW at 60 $/MW ($60); "
+                      "Shortfall 4 2030 1 MW at 50 $/MW ($50); "
+                      "Shortfall 3 2030 1 MW at 40 $/MW ($40); "
+                      "Shortfall 2 2030 1 MW at 30 $/MW ($30) (+2 more)")
+    oper = next(x for x in lines if x.startswith("Master operation binding:"))
+    assert oper.count(" rows") == 4 and oper.endswith(" (+2 more)")
+    # Four or fewer: nothing added
+    d.slacks = d.slacks[:4]
+    d.binding = d.binding[:-2]
+    lines = digest_lines(from_julia(d, [2030]))
+    assert not any("more)" in x for x in lines)
+
+
 def test_digest_without_duals_counts_tight_rows():
     d = _diag(duals=False)
     d.binding = [r for r in d.binding if r.year == 1]

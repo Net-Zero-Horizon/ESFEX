@@ -40,6 +40,7 @@ from esfex.config.schema import (
     PrimaryEnergySourceConfig,
     ESFEXConfig,
     ineffective_scenario_multipliers,
+    unused_fuel_data,
     RooftopSolarConfig,
     ScenarioMultipliers,
     SolverConfig,
@@ -60,6 +61,7 @@ from esfex.config.legacy_keys import (
     penalty_field,
 )
 from esfex.config.unknown_keys import find_unknown_keys, find_unknown_system_keys
+from esfex.utils.yaml_io import read_yaml
 
 
 class ConfigLoadError(Exception):
@@ -164,7 +166,7 @@ def load_yaml(path: Union[str, Path]) -> dict[str, Any]:
 
     try:
         with open(path, "r", encoding="utf-8") as f:
-            content = yaml.safe_load(f)
+            content = read_yaml(f)
     except yaml.YAMLError as e:
         raise ConfigLoadError(f"Invalid YAML in {path}: {e}", [{
             "key": "", "type": "yaml", "message": f"Invalid YAML in {path}: {e}",
@@ -883,6 +885,19 @@ def _warn_ineffective_multipliers(config: ESFEXConfig) -> None:
                     scenario, key, reason)
 
 
+def _warn_unused_fuel_data(config: ESFEXConfig) -> None:
+    """Warn that ``enable_primary_energy: false`` leaves the fuel data a
+    system declares out of the run (see :func:`unused_fuel_data`)."""
+    unused = unused_fuel_data(config)
+    if unused:
+        log.warning(
+            "enable_primary_energy is false: the fuel data of %s are not used. No fuel "
+            "availability, import, storage, transport or non-electric demand is "
+            "modelled, and generators pay their own fuel_cost.",
+            "; ".join(f"{system} ({sources} fuel source(s), {entries} entry point(s))"
+                      for system, sources, entries in unused))
+
+
 def load_config(path: Union[str, Path]) -> ESFEXConfig:
     """
     Load and validate a ESFEX configuration file.
@@ -967,6 +982,7 @@ def load_config(path: Union[str, Path]) -> ESFEXConfig:
         config = ESFEXConfig(**raw_config)
         config._unknown_keys = unknown
         _warn_ineffective_multipliers(config)
+        _warn_unused_fuel_data(config)
         return config
 
     except ConfigLoadError:

@@ -33,7 +33,6 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from esfex.utils.temporal import year_series_8760
 from esfex.visualization.i18n import tr
 from esfex.visualization.ui_scale import scale_qss_fonts
 
@@ -963,8 +962,9 @@ class _SolarProfileWorker(QThread):
         from pathlib import Path
 
         try:
-            from solarex import compute_solar_hourly_cf
-            from solarex.core.capacity_factor import _irradiance_to_hourly_cf
+            from solarex import panel_cf
+
+            from esfex.plugins.availability_generator.generator import solar_site_cf
         except ImportError:
             self.error.emit(tr("wizard_solar_pv.avail_import_error"))
             return
@@ -974,12 +974,7 @@ class _SolarProfileWorker(QThread):
             output_dir.mkdir(parents=True, exist_ok=True)
 
             cfg = self._solar_config
-            efficiency = cfg.module_efficiency if cfg else 0.20
-            gamma_pmax = cfg.module_gamma_pmax if cfg else -0.40
-            t_noct = cfg.module_t_noct if cfg else 45.0
-            tilt_val = cfg.tilt if cfg and cfg.orientation == "custom" else None
-            azimuth = cfg.azimuth if cfg else 180.0
-            tracking = cfg.tracking if cfg else "none"
+            params = cfg.panel if cfg else {}
             data_source = cfg.data_source if cfg else "open_meteo"
 
             results = {}
@@ -1008,37 +1003,32 @@ class _SolarProfileWorker(QThread):
                         pct, tr("wizard_solar_pv.avail_progress_compute", id=iid))
 
                     cf = None
+                    site_lon = lon  # of the weather: NASA POWER's zone
 
                     if self._hourly_data:
                         cell, dist = _find_nearest_cell(
                             lat, lon, self._hourly_data,
                         )
                         if cell is not None and dist < _MAX_DISTANCE_DEG:
-                            cell_data = self._hourly_data[cell]
-                            cf = _irradiance_to_hourly_cf(
-                                cell_data.ghi,
-                                cell_data.temperature,
-                                efficiency,
-                                gamma_pmax,
-                                t_noct,
+                            data = self._hourly_data[cell]
+                            site_lon = cell[1]
+                            stamps = getattr(data, "timestamps", None)
+                            # The sun is the one of the cell and of the year
+                            # its data were downloaded for.
+                            cf = panel_cf(
+                                data.ghi, data.temperature, cell[0], cell[1],
+                                int(stamps[0][:4]) if stamps else self._year,
+                                data_source, stamps=stamps, **params,
                             )
 
                     if cf is None:
-                        cf = compute_solar_hourly_cf(
-                            lat, lon, self._year, data_source,
-                            efficiency=efficiency,
-                            gamma_pmax=gamma_pmax,
-                            t_noct=t_noct,
-                            tilt=tilt_val,
-                            azimuth=azimuth,
-                            tracking=tracking,
-                        )
+                        cf = solar_site_cf(
+                            lat, lon, self._year, data_source, **params)
 
-                    cf = year_series_8760(cf, self._year)
                     if self._clock is not None:
                         from esfex.utils.model_clock import weather_to_model_clock
                         cf = weather_to_model_clock(
-                            cf, data_source, lon, self._clock, self._year)
+                            cf, data_source, site_lon, self._clock, self._year)
 
                     profile_array[:, node] = cf
                     mean_cf = float(np.mean(cf))

@@ -31,20 +31,20 @@ The runner writes one HDF5 file per run, named `<config_stem>_<ddmmyyyy>_<HHMM>.
 │       ├── battery_soc/           # State of charge
 │       ├── battery_spillage/      # Energy spillage
 │       ├── battery_capacity_factor/
-│       ├── battery_lcoe/
-│       ├── battery_vallcoe/
+│       ├── battery_lcoe/          # LCOE of the year per node
 │       ├── reservoir_level/       # Reservoir water level
 │       ├── reservoir_spillage/    # Reservoir overflow
 │       ├── reservoir_pump/        # Pump-back power
 │       ├── electrolyzer_power/    # Electrolyzer power (if any electrolyzer)
 │       ├── electrolyzer_h2/       # Hydrogen produced (if any electrolyzer)
 │       ├── capacity_factor/       # Generator CF
-│       ├── lcoe/                  # Generator LCOE
-│       ├── vallcoe/               # Generator VALLCOE
+│       ├── operating_cost/        # Generator hourly operating cost
+│       ├── lcoe/                  # Generator LCOE of the year per node
 │       ├── technology_selling_prices/ # Revenue analysis per generator
 │       ├── primary_energy/        # Fuel supply chain results (if enabled)
 │       ├── master_fuel_capacity/  # Fuel storage, routes and electrolyzers the master built (if any)
 │       ├── n1_security/           # N-1 security results (if enabled)
+│       ├── ac_power_flow/         # AC power flow verification of the DC dispatch (if enabled)
 │       └── [datasets]             # Per-node and system-level time series
 ├── global/
 │   ├── summary_results/           # Per-year scalars for the whole meta-network
@@ -101,7 +101,7 @@ The `subsystem_*` attributes are written for single-system runs too. Readers use
 
 ## system_configuration/
 
-Static system configuration stored once at file creation, from the merged operational system. It describes the units that exist in the configuration; investment candidates are listed under `technologies/` and `battery_technologies/`, not under `generators/`.
+Static system configuration stored once at file creation, from the merged operational system. It describes the units that exist in the configuration; investment candidates are listed under `technologies/` and `battery_technologies/`, not under `generators/`. Attribute `discount_rate`: the run's, which the annuities of the [LCOE](#lcoe) use.
 
 ### system_configuration/generators/generator_{g}/
 
@@ -125,11 +125,11 @@ Same encoding, from `BatteryConfig.model_dump()`. Group attribute `num_batteries
 
 ### system_configuration/technologies/technology_{i}/
 
-Attributes `key`, `name`, `type`, `fuel`, `invest_cost`, the operating costs `fuel_cost`, `fixed_cost`, `maintenance_cost` and `start_up_cost` (string-encoded per-node lists) and `color` (if set). Group attribute `num_technologies`. The operating costs are those of the units the master builds from the technology, which have no group under `generators/`; files written before they were recorded lack them.
+Attributes `key`, `name`, `type`, `fuel`, `invest_cost`, `lead_time` (years of construction), `lifetime` (years; the period its investment is annuitised over), the operating costs `fuel_cost`, `fixed_cost`, `maintenance_cost` and `start_up_cost` (string-encoded per-node lists) and `color` (if set). Group attribute `num_technologies`. The operating costs are those of the units the master builds from the technology, which have no group under `generators/`; files written before they were recorded lack them.
 
 ### system_configuration/battery_technologies/battery_technology_{i}/
 
-Attributes `key`, `name`, `invest_cost_power`, `invest_cost_energy`, `maintenance_cost`, `fixed_cost` (string-encoded per-node lists) and `color` (if set). Group attribute `num_battery_technologies`.
+Attributes `key`, `name`, `invest_cost_power`, `invest_cost_energy`, `lead_time`, `lifetime`, `maintenance_cost`, `fixed_cost` (string-encoded per-node lists) and `color` (if set). Group attribute `num_battery_technologies`.
 
 ### system_configuration/fuel_price_growth/
 
@@ -158,7 +158,7 @@ Expandable arrays that grow as each year completes. One row per simulated year.
 | `renewable_penetration` | (num_years,) | float | RE share (0-1): renewable over total generation of the year, energy-weighted; battery discharge is neither |
 | `co2_emissions` | (num_years,) | float | Annual CO2 (tonnes) |
 | `loss_of_load` | (num_years,) | float | Total unserved energy (MWh) |
-| `transmission_losses` | (num_years,) | float | Energy lost on the lines by the DC loss model (MWh); 0 without a loss model (`loss_model: none`) and in ACOPF modes |
+| `transmission_losses` | (num_years,) | float | Energy lost on the lines (MWh): by the DC loss model, or by the AC formulation in the ACOPF modes; 0 in DC without a loss model (`loss_model: none`) |
 
 Energy and CO2 totals here and in the scenario attributes below are sums of the per-step rates times `temporal_resolution_hours`, so they are MWh and tonnes at any time step.
 | `n1_security_cost` | (num_years,) | float | Cost of N-1 security ($): objective with N-1 minus objective without it, with `n1_security.compute_security_cost: true`; 0 otherwise. The shortfall penalty alone is `n1_security_shortfall_cost` in `cost_breakdown/` |
@@ -211,7 +211,7 @@ This group is present when the optimizer exports per-component cost data. The [F
 | `reservoir_spillage_cost` | float | $ | Reservoir overflow penalty |
 | `demand_shift_cost` | float | $ | Demand shifting cost |
 | `rooftop_curtailment_cost` | float | $ | Rooftop solar curtailment penalty |
-| `pe_supply_cost` | float | $ | Primary energy supply cost |
+| `pe_supply_cost` | float | $ | Cost of the fuel used: what was bought, plus what the tanks gave and less what they took at the fuel price |
 | `pe_loss_cost` | float | $ | Primary energy loss-of-supply penalty |
 | `pe_excess_cost` | float | $ | Primary energy excess penalty |
 | `pe_transport_cost` | float | $ | Primary energy transport cost |
@@ -219,9 +219,10 @@ This group is present when the optimizer exports per-component cost data. The [F
 | `pe_electrolyzer_cost` | float | $ | The electrolyzers' cost (`electrolyzer_cost`) when their hydrogen fills the primary-energy `Hydrogen` tank, 0 otherwise. The same money as `electrolyzer_cost`, not an extra cost: do not add both |
 | `n1_security_shortfall_cost` | float | $ | N-1 security shortfall penalty |
 | `line_flow_cost` | float | $ | Flow cost of lines with a `cost_per_mw_km` (inter-system links: length × `cost_per_mw_km` × MWh carried) |
-| `operating_budget_excess` | float | $ | Operating spending above the dispatch's operating budget (`max_annual_operating_cost`, COST-1). Money already in `fuel_cost`, `maintenance_cost`, `fixed_om_cost` and the primary-energy fuel costs, not an extra cost: not part of `total`. 0 without an operating budget |
-| `operating_budget_penalty` | float | $ | Penalty on that excess (1000 $ per $), part of `total` |
-| `total` | float | $ | Objective value of the dispatch, the sum of the other entries. Reporting-only entries, `pe_electrolyzer_cost` (a view of `electrolyzer_cost`), `v2g_compensation` (a transfer) and `operating_budget_excess` (money already in the costs), are not part of it |
+| `operating_budget_excess` | float | $ | Operating spending above the dispatch's operating budget (`max_annual_operating_cost` or, with `budget_scope: total`, what the plan's investment left of `max_annual_investment`; COST-1). Money already in `fuel_cost`, `maintenance_cost`, `fixed_om_cost` and the primary-energy fuel costs, not an extra cost: not part of `total`. 0 without an operating budget |
+| `operating_budget_penalty` | float | $ | Penalty on that excess (1000 $ per $; `penalties.investment_budget_violation` per $ for the budget the plan leaves), part of `total` |
+| `re_growth_cap_cost` | float | $ | Renewable energy above the growth cap of the dispatch that could not be curtailed (RE-2), at the higher of `loss_of_load` and the RE shortfall price; part of `total`. 0 without a cap |
+| `total` | float | $ | Objective value of the dispatch, the sum of the other entries (without the price of the fuel tanks' end levels, PE-5f, which is no cost). Reporting-only entries, `pe_electrolyzer_cost` (a view of `electrolyzer_cost`), `v2g_compensation` (a transfer) and `operating_budget_excess` (money already in the costs), are not part of it |
 
 ### Reading Cost Breakdown
 
@@ -260,23 +261,23 @@ Node axes are at node level: when the operational network has buses that differ 
 | `total_demand` | float | Total energy demand (MWh) |
 | `load_shed` | float | Total unserved energy (MWh) |
 | `transmission_losses` | float | Energy lost on the lines (MWh), the sum of `line_losses` × `temporal_resolution_hours` |
+| `failed_windows` | int[] | Dispatch windows of the year that failed to solve (1-based; empty when all solved). Their steps are NaN in every time series of the year, and the totals above add up the other steps |
+| `dispatched_steps` | int | Steps of the year with a dispatch: the steps the totals cover |
+| `year_steps` | int | Steps in the year |
 | `master_re_target` | float | RE penetration target the dispatch used this year: the master's trajectory value, capped at what the year's fixed plan can deliver (the master's own target can be higher). In a multi-system run the dispatch has a target per system, and this is their mean weighted by each system's demand |
 | `master_re_target_systems` | str[] | Multi-system runs only: the systems, in the order of `master_re_target_by_system` |
 | `master_re_target_by_system` | float[] | Multi-system runs only: each system's own RE target the dispatch used this year (its own path to its own `target_re_penetration`, capped at what the plan can deliver); `master_re_target` is their demand-weighted mean |
-| `master_loss_repair_lower_bound` | float | Objective ($) of the first solve of the master that planned this year, with the PWL loss model: lines may lose more than the PWL loss of their flow, a relaxation, so a lower bound of the master with exact PWL losses. The same value for every year a solve planned (all years of a perfect-foresight master). Written when the master has PWL or linear losses and its first solve was optimal; not under MGA or Benders |
-| `master_loss_repair_objective` | float | Objective ($) of that master after the loss repair: an upper bound of it, within the 2 % tolerance of the linearised losses |
-| `master_loss_repair_gap` | float | (objective − lower bound) / \|objective\|, 0 when no line over-lost |
-| `master_loss_repair_rounds` | int | Repair rounds (re-solves) of that solve |
-| `master_loss_repair_linearised` | int | Line-steps held in one direction at the end |
-| `master_loss_repair_released` | int | Held line-steps the direction check released (0: the check is off in 0.4) |
-| `dispatch_loss_repair_lower_bound` | float | Sum over the year's dispatch windows of the objective ($) of their first, PWL, solve (whole windows, look-ahead steps included, so not comparable to `total_cost`). Written when the dispatch has PWL or linear losses |
-| `dispatch_loss_repair_objective` | float | Sum over the windows of their repaired objective ($), on the same steps |
-| `dispatch_loss_repair_gap` | float | Gap of the two sums |
-| `dispatch_loss_repair_gap_max` | float | Largest gap of a window |
-| `dispatch_loss_repair_rounds`, `dispatch_loss_repair_linearised`, `dispatch_loss_repair_released` | int | Summed over the windows, as for the master |
-| `dispatch_loss_repair_windows`, `dispatch_loss_repair_windows_repaired` | int | Windows with bounds, and those with at least one repair round |
+| `operating_budget` | float | The year's operating budget of the dispatch ($): `max_annual_operating_cost` or, with `budget_scope: total`, what the capital the plan pays that year leaves of `max_annual_investment` (COST-1). Written only with a budget |
+| `re_growth_cap_systems` | str[] | Only with a growth cap in the dispatch (`development` runs, `max_annual_increment` below 1; RE-2): the systems, in the order of the four attributes below |
+| `re_growth_cap` | float[] | Renewable generation over demand each system may reach in the year: `re_growth_cap_anchor` + its `max_annual_increment` |
+| `re_growth_cap_anchor` | float[] | The share the cap is measured from: what the dispatch of the year before reached (the first year: the initial share; a year whose previous one was not dispatched: the plan's share of that year) |
+| `re_demand_share` | float[] | Renewable generation over demand the year's dispatch reached (committed steps) |
+| `re_growth_cap_over` | float[] | Renewable energy above the cap that could not be curtailed (MWh) |
+| `dispatch_line_loss_excess` | float | Share by which the lines lose more than the loss of their flows (`r F²`, or `λ·F` with `loss_model: linear`) over the year's dispatch windows, look-ahead steps included: `(lost − of the flows) / of the flows`. Written when the dispatch has line losses |
+| `dispatch_line_loss_solves`, `dispatch_line_loss_windows` | int | Solves the windows took for their losses, and windows |
+| `master_line_loss_excess`, `master_line_loss_solves`, `master_line_loss_windows` | float, int, int | The same for the master that planned this year (`windows` is 1), equal in every year of a perfect-foresight master. Not under MGA or Benders |
 
-See [Bounds of the repair](../formulation/dc-power-flow.md#bounds-of-the-repair). Files written before this version have none of the `*_loss_repair_*` attributes.
+With `loss_model` `pwl` or `linear` a line can lose more than its flow does, see [Transmission Losses](../formulation/dc-power-flow.md#transmission-losses).
 
 Investment and retirement decisions of the master problem for this year are stored as scalar attributes. Keys use 0-based technology, node and generator *indices*, not names:
 
@@ -390,19 +391,10 @@ Each `generation/{name}` dataset carries the attributes `fuel` (declared fuel, `
 
 | Property | Value |
 |----------|-------|
-| Shape | (num_nodes, hours) |
+| Shape | (num_nodes,) |
 | Type | float64 |
-| Units | $/MWh |
-| Description | Levelized cost of storage (hourly) |
-
-#### battery_vallcoe/{battery_name}
-
-| Property | Value |
-|----------|-------|
-| Shape | (num_nodes, hours) |
-| Type | float64 |
-| Units | $/MWh |
-| Description | Value-adjusted LCOS (hourly) |
+| Units | $/MWh discharged |
+| Description | Levelised cost of the year, with the energy it buys to charge and the annuities of what the master built (see [LCOE](#lcoe)); NaN where it delivers nothing |
 
 ### Reservoir Data
 
@@ -482,23 +474,23 @@ The dispatch builds nothing: in a `development` run the master's builds reach ea
 | Units | Fraction (0-1) |
 | Description | Hourly output / rated power |
 
+#### operating_cost/{generator_name}
+
+| Property | Value |
+|----------|-------|
+| Shape | (num_nodes, hours) |
+| Type | float64 |
+| Units | $/MWh |
+| Description | Hourly operating cost per MWh, without investment (see [Operating cost](#operating-cost)). Files written before 0.5 hold it as `lcoe/` |
+
 #### lcoe/{generator_name}
 
 | Property | Value |
 |----------|-------|
-| Shape | (num_nodes, hours) |
+| Shape | (num_nodes,) |
 | Type | float64 |
 | Units | $/MWh |
-| Description | Hourly operating cost per MWh (see [Derived Metrics Formulas](#derived-metrics-formulas)) |
-
-#### vallcoe/{generator_name}
-
-| Property | Value |
-|----------|-------|
-| Shape | (num_nodes, hours) |
-| Type | float64 |
-| Units | $/MWh |
-| Description | Value-adjusted LCOE (hourly) |
+| Description | Levelised cost of the year, investment included (see [LCOE](#lcoe)); NaN where it delivers nothing |
 
 ### System-Level Time Series
 
@@ -511,7 +503,7 @@ The dispatch builds nothing: in a `development` run the master's builds reach ea
 | `loss_of_reserve_dynamic` | (num_nodes, hours) | float64 | MW | Dynamic reserve deficit, split like the static one |
 | `loss_load` | (num_nodes, hours) | float64 | MW | Load shedding |
 | `CO2_emissions` | (num_nodes, hours) | float64 | tCO2/h | CO2 emission rate per step; × `temporal_resolution_hours` gives the tonnes emitted in the step |
-| `voltage_angle` | (num_nodes, hours) | float64 | radians | Voltage angles (max over a node's buses) |
+| `voltage_angle` | (num_nodes, hours) | float64 | radians | Voltage angles (max over a node's buses). Absent with `acopf_soc`, `acopf_qc` and `acopf_sdp`, which do not determine them |
 | `voltage_magnitude` | (num_buses, hours) | float64 | p.u. | Voltage magnitude, ACOPF modes only |
 | `reactive_generation` | (generators, num_buses, hours) | float64 | MVAr | Reactive power, ACOPF modes only |
 | `rooftop_generation` | (hours, num_nodes) | float64 | MW | Behind-the-meter rooftop solar, already subtracted from the demand sent to the model; diagnostic only |
@@ -524,7 +516,7 @@ The detailed `demand` is always `(num_nodes, hours)` and carries `dimensions = "
 |---------|-------|-------|-------------|
 | `electricity_prices` | (hours,) | $/MWh | Mean of the nodal prices over nodes |
 | `electricity_prices_energy` | (hours,) | $/MWh | Energy component: same values as `electricity_prices` |
-| `nodal_electricity_prices` | (num_nodes, hours) | $/MWh | Locational marginal prices (max over a node's buses; NaN written as 0) |
+| `nodal_electricity_prices` | (num_nodes, hours) | $/MWh | Locational marginal prices (max over a node's buses; NaN in a step without a price: its window failed, or its solve gave no duals) |
 | `nodal_electricity_prices_congestion` | (num_nodes, hours) | $/MWh | Congestion component: nodal price minus the energy component |
 
 ### Network Data
@@ -532,7 +524,7 @@ The detailed `demand` is always `(num_nodes, hours)` and carries `dimensions = "
 | Dataset | Shape | Units | Description |
 |---------|-------|-------|-------------|
 | `power_flow` | (num_nodes, num_nodes, hours) | MW | Flow from node i to node j, aggregated from bus-pair flows (all parallel lines summed); lines inside one node are dropped |
-| `line_losses` | (num_nodes, hours) | MW | Transmission losses of the DC loss model, per node: half of each line's loss at each of its two end buses (as the bus balances take it), summed over the node's buses, lines inside a node included. Its sum over nodes is the system's loss in each step. Written when the dispatch has a loss model (`loss_model` `pwl` or `linear`); attribute `dimensions = "nodes x hours"` |
+| `line_losses` | (num_nodes, hours) | MW | Transmission losses, per node: half of each line's loss at each of its two end buses (as the bus balances take it), summed over the node's buses, lines inside a node included. Its sum over nodes is the system's loss in each step. Written when the dispatch has a loss model (any `loss_model` but `none`) and in the ACOPF modes; attribute `dimensions = "nodes x hours"` |
 
 Losses are kept per node rather than per line: the file has no stable identity for the operational lines (buses, parallel lines, transformers), and a node-pair array like `power_flow` would add another `(num_nodes, num_nodes, hours)` array to every year. Files written before this version have no `line_losses` and no `transmission_losses`; the energy-flow Sankey then estimates the losses from the nodes' `losses` factors or the flows, as before.
 
@@ -595,7 +587,7 @@ Written when the primary energy model is active.
 | `fuel_for_power/{unit}` | dataset | Fuel burnt by each fuel-coupled unit `[nodes x steps]`, in fuel units per step (attribute `units`); `{unit}` is the unit's dataset name in the per-generator groups |
 | `total_fuel_cost`, `total_transport_cost`, `total_loss_penalty` | attributes | Cost totals ($) |
 
-Rolling-horizon windows contribute only their committed steps (the overlap with the next window is dropped, as for the dispatch arrays). The cost totals add up each window's committed steps: a period's supply and flows count for the share of its steps that the window keeps.
+Rolling-horizon windows contribute only their committed steps (the overlap with the next window is dropped, as for the dispatch arrays). The periods count from the start of the year. A period's supply and flows are what was bought and shipped in the committed steps of the windows that cover it, and the cost totals add up those.
 
 #### n1_security/
 
@@ -605,8 +597,35 @@ Written when N-1 security results exist.
 |---------|------|-------------|
 | `security_cost` | attribute | Cost of N-1 security ($); 0 unless `compute_security_cost` is on (see `n1_security_cost` above) |
 | `gen_reserve_duals` | dataset (hours,) | Dual of the generation N-1 reserve constraint (USD/MW) |
-| `trans_reserve_duals/line_{l}_outage_{k}_dir_{d}` | datasets | Duals of the transmission contingency constraints (USD/MW) |
+| `trans_reserve_duals/line_{l}_outage_{k}_dir_{d}` | datasets | Duals of the transmission contingency constraints (USD/MW). `l` and `k` count from 1 the lines of the configuration, without those with both ends on one bus, and then the transformers; `d` is 1 or -1, the direction of the overload from the lower-numbered bus to the higher or back |
 | `binding_contingencies` | dataset (bytes) | IDs of binding contingencies |
+
+#### ac_power_flow/
+
+Written in unit-commitment dispatch with the [AC power flow verification](../formulation/dc-power-flow.md#ac-power-flow-verification) on (`power_flow_mode: dcopf_ac_verify` or `ac_power_flow.enabled: true`) and more than one bus. The time axis is the year's, and a step that was not checked (`check_hours`), or whose window failed, is NaN in every series. A step whose power flow did not converge has `converged` 0 and NaN in the other series but `max_mismatch`.
+
+| Content | Kind | Units | Description |
+|---------|------|-------|-------------|
+| `converged` | dataset (hours,) | | 1 when the power flow converged, 0 when it did not |
+| `max_mismatch` | dataset (hours,) | p.u. | Largest bus power mismatch at the last iteration |
+| `losses` | dataset (hours,) | MW | Active power losses of the network |
+| `voltage_violations` | dataset (hours,) | | Buses with a voltage outside `voltage_min_pu`-`voltage_max_pu` |
+| `branch_overloads` | dataset (hours,) | | Branches above their rating. DC lines, which carry what the dispatch set, and branches with a rating of 0 are not checked |
+| `voltage_magnitude` | dataset (buses, hours) | p.u. | Voltage magnitude |
+| `voltage_angle` | dataset (buses, hours) | radians | Voltage angle |
+| `branch_flow` | dataset (branches, hours) | MVA | Apparent power of each branch, the larger of its two ends |
+| `bus_id` | dataset (buses,), string | | Name of each bus of the bus axis |
+| `branch_id` | dataset (branches,), string | | Name of each branch of the branch axis (lines, then transformers); `{bus}-{bus}` for a line that comes from `nodes_connections` |
+| `branch_type` | dataset (branches,), string | | `line`, `dc_line` or `transformer` |
+| `branch_from_bus`, `branch_to_bus` | datasets (branches,) | | The branch's end buses, 0-based positions in `bus_id` |
+| `branch_rating` | dataset (branches,) | MVA | `rated_power_mva` of a transformer, `capacity_mw` of a line (MW taken as MVA); 0: no limit |
+| `steps_checked`, `steps_converged` | attributes | | Steps with a power flow, and those that converged |
+| `steps_with_voltage_violations`, `steps_with_overloads` | attributes | | Converged steps with at least one |
+| `lowest_voltage`, `highest_voltage` | attributes | p.u. | Extremes over buses and steps; absent when no step converged |
+| `highest_loading` | attribute | | Highest `branch_flow` / `branch_rating` of the checked branches; absent without one |
+| `voltage_min_pu`, `voltage_max_pu` | attributes | p.u. | The limits the voltages were checked against |
+
+The buses and branches are those of the network the dispatch solved: with `network_reduction`, the reduced one.
 
 ---
 
@@ -665,8 +684,8 @@ Virtual unit names start with `"Investment "`, followed by the technology's data
 | Electrolyzer power | `electrolyzer_power/{name}` | (N, H) | float64 | MW |
 | Electrolyzer H2 | `electrolyzer_h2/{name}` | (N, H) | float64 | kg/h |
 | Capacity factor | `capacity_factor/{name}` | (N, H) | float64 | 0-1 |
-| LCOE | `lcoe/{name}` | (N, H) | float64 | $/MWh |
-| VALLCOE | `vallcoe/{name}` | (N, H) | float64 | $/MWh |
+| Operating cost | `operating_cost/{name}` | (N, H) | float64 | $/MWh |
+| LCOE | `lcoe/{name}`, `battery_lcoe/{name}` | (N,) | float64 | $/MWh |
 | Demand (detailed) | `demand` | (N, H); (H, N) in older files when N ≥ H | float32 | MW |
 | Demand (per year) | `/demand/year_YYYY_base_demand` | (H, N) | float32 | MW |
 | Rooftop solar | `rooftop_generation` | (H, N) | float64 | MW |
@@ -682,33 +701,36 @@ Where **N** = `num_nodes` and **H** = time steps in the year (8760 at hourly res
 
 ## Derived Metrics Formulas
 
-Computed by `Orchestrator._compute_derived_metrics()` after each year's dispatch. All are hourly arrays per unit, node and time step; they are not annual scalars. Index g = generator, b = battery, n = node, t = time step.
+Computed by `Orchestrator._compute_derived_metrics()` after each year's dispatch. The capacity factor and the operating cost are hourly, the LCOE is one figure per unit and node for the year. Index g = generator, b = battery, n = node, t = time step.
 
 ### Capacity Factor
 
 \[CF_{g,n,t} = \frac{P_{g,n,t}}{P^{rated}_{g,n}}\]
 
-For batteries, the rated discharge power replaces \(P^{rated}\) and discharge replaces output.
+\(P^{rated}\) is the MW of the unit in service at the node that year, also for what the master built (the `rated_power` attribute of the unit's `generation/` dataset). For batteries, the rated discharge power replaces \(P^{rated}\) and discharge replaces output.
+
+### Operating cost
+
+\[OC_{g,n,t} = \frac{(c^{fuel}_{g,n} + \tilde{c}^{fixed}_{g,n} + c^{maint}_{g,n}) \, P_{g,n,t} + c^{start}_{g,n} \, SU_{g,n,t}}{P_{g,n,t}}, \qquad \tilde{c}^{fixed}_{g,n} = \frac{c^{fixed}_{g,n} \, \bar{P}_{g,n} \, T / 8760}{\sum_t P_{g,n,t}}\]
+
+for hours with output, and 0 otherwise. \(c^{fuel}\), \(c^{fixed}\) ($/MW·yr), \(c^{maint}\) and \(c^{start}\) are the generator's `fuel_cost`, `fixed_cost`, `maintenance_cost` and `start_up_cost`, \(\bar{P}\) the MW its fixed O&M is charged on and \(T\) the hours dispatched; the fixed O&M of those hours is spread over the energy produced in them; \(SU\) is the startup variable (UC mode). When `fuel_cost` is 0, the fuel cost is taken from the fuel registry as price / energy content / efficiency.
 
 ### LCOE
 
-\[LCOE_{g,n,t} = \frac{(c^{fuel}_{g,n} + \tilde{c}^{fixed}_{g,n} + c^{maint}_{g,n}) \, P_{g,n,t} + c^{start}_{g,n} \, SU_{g,n,t}}{P_{g,n,t}}, \qquad \tilde{c}^{fixed}_{g,n} = \frac{c^{fixed}_{g,n} \, \bar{P}_{g,n} \, T / 8760}{\sum_t P_{g,n,t}}\]
+One figure per unit and node: what the unit costs in the year over the energy it delivers.
 
-for hours with output, and 0 otherwise. \(c^{fuel}\), \(c^{fixed}\) ($/MW·yr), \(c^{maint}\) and \(c^{start}\) are the generator's `fuel_cost`, `fixed_cost`, `maintenance_cost` and `start_up_cost`, \(\bar{P}\) its `rated_power` and \(T\) the hours of the result; the fixed O&M of those hours is spread over the energy produced in them; \(SU\) is the startup variable (UC mode). When `fuel_cost` is 0, the fuel cost is taken from the fuel registry as price / energy content / efficiency. No capital cost is included.
+\[LCOE_{g,n} = \frac{\sum_t OC_{g,n,t} \, P_{g,n,t} + \sum_t \lambda_{n,t} \, P^{pump}_{g,n,t} + A_{g,n} \, T / 8760}{\sum_t P_{g,n,t}}\]
 
-Battery LCOE: (charging energy × nodal price / round-trip efficiency + (charge + discharge) × maintenance cost) / discharge, for hours with discharge, clipped to [0, 10000] $/MWh.
+\[LCOE_{b,n} = \frac{\sum_t \lambda_{n,t} \, P^{ch}_{b,n,t} + c^{maint}_{b,n} \sum_t (P^{ch}_{b,n,t} + P^{dis}_{b,n,t}) + (c^{fixed}_{b,n} \, \bar{P}_{b,n} + A_{b,n}) \, T / 8760}{\sum_t P^{dis}_{b,n,t}}\]
 
-### VALLCOE (Value-Adjusted LCOE)
+- \(A\) ($/yr) is the investment annuity of what the master built and is in service that year: MW (and MWh) × investment cost × the annuity factor the master itself charges, over the technology's `lifetime` at the run's `discount_rate`, with the interest of its construction time (`lead_time`).
+- **The units of the configuration carry no investment**: their cost was spent before the run, and the results do not have it. Their LCOE is operation, maintenance and fuel. The life extension of existing units and the expansion of existing reservoirs are not in the LCOE either.
+- The energy a battery buys to charge, and that a reservoir plant buys to pump, is paid at the nodal price \(\lambda\) of each hour. Its losses are in the energy bought, which is more than the energy delivered. Without prices the LCOE of a unit that bought energy is NaN.
+- With hours of failed dispatch windows, \(T\) and the sums cover the hours dispatched.
 
-\[VALLCOE_{g,n,t} = LCOE_{g,n,t} \times (1 + a^{energy} + a^{capacity} + a^{flex})\]
+It is the levelised cost of Calliope: annualised investment, scaled by the share of the year simulated, plus operation, over generation. The financial analysis (`compute_technology_financials`) computes the same figure per unit and year, summed over nodes, with the discount rate of its own assumptions (8 % by default).
 
-with one set of adjustments per generator and node for the year:
-
-- \(a^{energy} = 1 - \text{capture rate}\), where capture rate = (output-weighted average nodal price) / (average demand-weighted system price).
-- \(a^{capacity} = 0.15 \times (0.85 - CC)\), where the capacity credit \(CC\) = output in the top-10 % demand hours / (rated power × number of those hours).
-- \(a^{flex} = -0.1 \times\) `ramp_up` / rated power for non-renewable generators, 0 for renewables.
-
-Battery VALLCOE uses the same energy and capacity adjustments (on discharge) and a fixed \(a^{flex} = -0.05\).
+There is no value-adjusted LCOE. Files written before 0.5 hold a `vallcoe/` and a `battery_vallcoe/` that applied fixed weights to the hourly operating cost.
 
 ---
 
@@ -877,7 +899,9 @@ When near-optimal alternative generation is enabled (`master_problem.mga.enabled
 └── mga/
     ├── @method = "mga" | "spores"
     ├── @objectives = [...]            # Distinct objectives in display order
-    ├── @num_alternatives
+    ├── @num_alternatives              # Found, with the cost-optimal plan
+    ├── @requested_alternatives        # Asked for, without the cost-optimal plan
+    ├── @failures = [...]              # One line per alternative the solver did not solve
     ├── @slack_fraction
     ├── @optimal_cost
     ├── @export_timestamp
@@ -887,6 +911,7 @@ When near-optimal alternative generation is enabled (`master_problem.mga.enabled
     ├── alternative_0/                  # Cost-optimal seed
     │   ├── @is_optimal = True
     │   ├── @objective = "cost_optimal"
+    │   ├── @gini_nodes, @gini_technologies  # equity of the plan's builds
     │   ├── tech_investment             # (years, technologies, nodes)
     │   ├── bat_tech_power_investment   # (years, battery_technologies, nodes)
     │   ├── bat_tech_capacity_investment # (years, battery_technologies, nodes)
@@ -895,13 +920,14 @@ When near-optimal alternative generation is enabled (`master_problem.mga.enabled
     │   └── re_penetration              # (years,)
     ├── alternative_1/
     │   ├── @objective = "hsj_diversity"          # under method=mga
-    │   │   or                "min_total_build"   # under method=spores
+    │   │   or                "capacity_scores"   # under method=spores
     │   └── ... (same datasets as alternative_0)
     ├── alternative_K/
     └── systems/{name}/                 # Multi-system runs only
         ├── @node_offset, @node_count
         ├── generator_names, battery_names
-        └── alternative_N/              # @cost; system slices of the datasets
+        └── alternative_N/              # @cost, @gini_nodes, @gini_technologies;
+                                        # system slices of the datasets
 ```
 
 ### mga/ (root attributes)
@@ -910,7 +936,9 @@ When near-optimal alternative generation is enabled (`master_problem.mga.enabled
 |-----------|------|-------------|
 | `method` | string | `"mga"` or `"spores"`. Older result files without it are read as `"mga"` |
 | `objectives` | string[] | Distinct objectives of the non-optimal alternatives, in display order |
-| `num_alternatives` | int | Total alternatives (including cost-optimal) |
+| `num_alternatives` | int | Alternatives found (including cost-optimal) |
+| `requested_alternatives` | int | Alternatives asked for, without the cost-optimal plan: `num_alternatives` of the config for MGA; under SPORES, `num_alternatives` for `capacity_scores` plus one for each other objective |
+| `failures` | string[] | One line per alternative not solved, with the status of its solve; `"capacity_scores: not attempted after SPORE n"` for each alternative of the SPORES scores' loop after an unsolved one |
 | `slack_fraction` | float | Cost slack used (e.g., 0.05 = 5%) |
 | `optimal_cost` | float | Cost-optimal objective value ($) |
 | `export_timestamp` | string | ISO timestamp when the `/mga/` group was written |
@@ -924,8 +952,10 @@ When near-optimal alternative generation is enabled (`master_problem.mga.enabled
 | `alternative_id` | int | 0 = cost-optimal, 1..K = non-optimal alternatives |
 | `is_optimal` | bool | True for the cost-optimal seed |
 | `cost` | float | Actual system cost ($) |
-| `diversity_objective` | float | Objective value at this alternative. For `method=mga` this is the HSJ diversity score; for `method=spores` it is the value of the SPORES objective named by `attrs["objective"]`. Absent for `alternative_0` |
-| `objective` | string | Which objective produced this alternative: `"cost_optimal"` (seed), `"hsj_diversity"` (any MGA alt), or one of `"min_total_build"`, `"max_tech_equity"`, `"max_regional_equity"`, `"evolutionary_dist"` (SPORES alts). Older files without it are read as `"cost_optimal"` for the seed and `"hsj_diversity"` for the rest |
+| `diversity_objective` | float | Objective value at this alternative. For `method=mga` this is the HSJ objective (MGA-4) at the alternative's own plan: its builds in MW, each times its weight; for `method=spores` it is the value of the SPORES objective named by `attrs["objective"]`. Absent for `alternative_0` |
+| `objective` | string | Which objective produced this alternative: `"cost_optimal"` (seed), `"hsj_diversity"` (any MGA alt), or one of `"capacity_scores"`, `"min_total_build"`, `"hsj_diversity"` (SPORES alts). Older files without it are read as `"cost_optimal"` for the seed and `"hsj_diversity"` for the rest |
+| `gini_nodes` | float | Gini coefficient of the plan's builds (MW of candidate technologies and battery technology power, summed over the horizon) among the nodes, each weighted by its demand over the horizon (base and EV; equal weights when the run holds no demand per node). 0 = every node builds in proportion to its demand; 1 = all builds at a node without demand. NaN when the plan builds nothing. See [Capacity Expansion § 15.12](../formulation/capacity-expansion.md#1512-equity-of-the-alternatives) |
+| `gini_technologies` | float | Gini coefficient of the same builds among the candidate technologies and battery technologies, with equal weights. NaN when the plan builds nothing. Each `systems/{name}/alternative_N/` of a multi-system run carries both coefficients over that system's nodes and technologies |
 
 ### mga/alternative_N/ (Datasets)
 

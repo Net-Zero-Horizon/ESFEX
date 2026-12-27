@@ -88,19 +88,16 @@ One row per generator and battery (including virtual units from technology inves
 |--------|-------|-------------|
 | Name | — | Technology name |
 | Type | — | Generator or battery |
-| Installed | MW | Cumulative installed capacity |
+| Installed | MW | Capacity in service over all the nodes, in the year with most |
 | Generation | GWh | Total energy produced over the planning horizon |
 | Capacity Factor | % | Average ratio of actual output to nameplate capacity |
 | LCOE | \$/MWh | Levelized cost of energy (see [Formulas](#levelized-cost-of-energy-lcoe)) |
-| VALCOE | \$/MWh | Value-adjusted LCOE. Negative values indicate the technology is profitable at market prices |
-| Revenue | M\$ | Total discounted revenue |
-| Fuel Cost | M\$ | Total discounted fuel cost |
-| O&M Cost | M\$ | Total discounted operation and maintenance cost |
-| ROI | % | Return on investment: (revenue − total cost) / CAPEX |
+| Revenue | M\$ | Total revenue over the planning horizon (not discounted) |
+| ROI | % | Return on investment: (revenue − fuel, O&M and start-ups) / CAPEX |
 
 **Bubble chart:**
 
-Technologies plotted with capacity factor on the x-axis and LCOE on the y-axis. Bubble size is proportional to installed capacity (MW). Technologies in the bottom-right quadrant (high capacity factor, low LCOE) represent the most cost-effective investments.
+Technologies plotted with capacity factor on the x-axis and LCOE on the y-axis (those without an LCOE are left out). Bubble size is proportional to installed capacity (MW). Technologies in the bottom-right quadrant (high capacity factor, low LCOE) represent the most cost-effective investments.
 
 **Revenue vs. cost bar chart:**
 
@@ -145,7 +142,7 @@ A scrollable table with one row per planning year and the following columns:
 | Fuel Cost | Fuel consumption cost (\$) |
 | O&M Cost | Fixed and variable operation & maintenance (\$) |
 | Insurance | Annual insurance (\$) |
-| CAPEX | Capital expenditures in this year (\$) |
+| CAPEX | Capital expenditures in this year (\$). The builds of a technology with a construction time (`lead_time`) are paid in equal parts over the years before they enter service |
 | Depreciation | Tax depreciation deduction (\$) |
 | Tax | Corporate income tax (\$) |
 | PTC Benefit | Production Tax Credit revenue (\$) |
@@ -184,7 +181,7 @@ Dashboard of key return and bankability metrics displayed as large-format metric
 | **Discounted Payback** | Year where cumulative NPV ≥ 0 | Time required for discounted cumulative cash flows to recover the initial investment. Projects with shorter payback carry lower risk. |
 | **WACC** | \(D \cdot r_d (1-t) + (1-D) \cdot r_e\) | Weighted average cost of capital. Blends the after-tax cost of debt and cost of equity according to the capital structure. |
 | **Min DSCR** | \(\min_y DSCR_y\) | Minimum annual DSCR during the debt tenor. Lenders typically require ≥ 1.20. |
-| **System LCOE** | \(\displaystyle \frac{\sum_y C_y^{\text{cost}} / (1+r)^y}{\sum_y E_y / (1+r)^y}\) | Levelized cost of energy [**[48]**](../reference/bibliography.md#ref48) [**[64]**](../reference/bibliography.md#ref64). Total discounted cost divided by total discounted generation. |
+| **System LCOE** | \(\displaystyle \frac{\sum_y C_y^{\text{cost}} / (1+r)^y}{\sum_y E_y / (1+r)^y}\) | Levelized cost of energy [**[48]**](../reference/bibliography.md#ref48) [**[64]**](../reference/bibliography.md#ref64): discounted fuel, O&M and investment annuities over discounted generation. |
 
 A supplementary chart plots NPV as a function of discount rate from 0% to 25%. The x-intercept of this curve is the project IRR.
 
@@ -350,24 +347,24 @@ The finance rate is the cost of debt and the reinvestment rate is the cost of eq
 **System LCOE:**
 
 \[
-LCOE_{\text{sys}} = \frac{\sum_{y=0}^{N-1} (C_y^{\text{fuel}} + C_y^{\text{O\&M}} + C_y^{\text{capex}}) / (1+r)^y}{\sum_{y=0}^{N-1} E_y / (1+r)^y} \tag{FA-10}
+LCOE_{\text{sys}} = \frac{\sum_{y=0}^{N-1} (C_y^{\text{fuel}} + C_y^{\text{O\&M}} + A_y \, h_y / 8760) / (1+r)^y}{\sum_{y=0}^{N-1} E_y / (1+r)^y} \tag{FA-10}
 \]
+
+where \(A_y\) is the sum of the annuities of everything the plan built that is in service in year \(y\) and \(h_y\) the hours simulated of the year. \(C^{\text{O\&M}}\) includes here the start-ups and the insurance of the investment (`insurance_rate`), which the LCOE of each technology leaves out. The cash flow pays each investment in full when it is made; the LCOE does not, because the horizon ends before the life of the assets does.
 
 **Per-technology LCOE:**
 
 \[
-LCOE_g = \frac{CRF(r, L_g) \cdot I_g + C_g^{\text{O\&M,annual}}}{E_g^{\text{annual}}} \tag{FA-11}
+LCOE_{g,y} = \frac{A_{g,y} \, h_y / 8760 + C_{g,y}^{\text{fuel}} + C_{g,y}^{\text{O\&M}} + C_{g,y}^{\text{start}} + C_{g,y}^{\text{bought}}}{E_{g,y}}, \qquad
+A_{g,y} = \sum_{b \in \text{builds in service}} CRF(r, L_g) \cdot I_{g,b} \cdot k_g \tag{FA-11}
 \]
 
-where \(I_g\) is the total capital cost, \(L_g\) is the asset lifetime, and \(E_g^{\text{annual}}\) is the average annual generation.
+where \(I_{g,b}\) is the cost of each build, \(L_g\) the technology's lifetime and \(k_g\) the interest of its construction time, all as the master charges them; \(E_{g,y}\) is the energy delivered and \(C^{\text{bought}}\) the energy a battery charges, or a reservoir plant pumps, at the node's prices. The table shows the horizon's figure, the discounted costs over the discounted energy.
 
-**Value-Adjusted LCOE (VALCOE):**
-
-\[
-VALCOE_g = LCOE_g - \frac{\sum_t \lambda_t \cdot p_{g,t}}{\sum_t p_{g,t}} \tag{FA-12}
-\]
-
-where \(\lambda_t\) is the electricity price at hour \(t\). Negative VALCOE indicates that the technology's generation is, on average, sold at prices exceeding its cost — i.e., the technology is profitable at market prices.
+- **The units of the configuration carry no investment.** Their cost was spent before the run and the results do not have it: their LCOE is fuel, O&M and start-ups. Compare it with that of a new technology knowing this.
+- The life extension of existing units and the expansion of existing reservoirs are not in the LCOE of the unit.
+- \(r\) is the discount rate of the assumptions (8 % by default). The `lcoe/` of the [results file](../reference/hdf5-output-schema.md#lcoe) uses that of the run.
+- Results files written before 0.5 do not record the technologies' lifetimes: the LCOE of what the master built is not available, and the log says so. From Python, pass them with `lifetimes={technology name: years}`.
 
 
 ### Debt Service Coverage Ratio (DSCR)

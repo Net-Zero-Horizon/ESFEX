@@ -313,8 +313,8 @@ A name as JuMP writes it in the file: `tech_inv_y1_t2[3]` is `tech_inv_y1_t2_3_`
 
 The renewable target, the curtailment limit and the demand are not LP parameters. The target and the limit are coefficients of their rows (`re_target_*`, `max_curtailment_*`), whose right-hand side is zero, and the demand is spread over the power-balance rows, which have no name. The config mode varies the demand level.
 
-!!! note "The file is the master before its solve"
-    The LP file is written before the master is solved. With piecewise-linear line losses the master's solve goes on from there: it re-solves with the loss blocks that overstate their losses linearised, so its plan can cost more than the file's optimum (0.8 % in a two-node test). The LP mode perturbs the model of the file. With `loss_model: none` the two are the same.
+!!! note "The line losses of the file"
+    With the default quadratic line losses the file holds the last LP of the master's solve, with the losses linearised at the plan's flows and each flow within a limit of the plan's ([Quadratic Losses](../formulation/dc-power-flow.md#quadratic-losses)). The LP mode perturbs that LP: the losses keep their tangents, so it says less the further a sample moves the flows from those of the plan.
 
 ---
 

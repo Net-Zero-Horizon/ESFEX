@@ -88,8 +88,10 @@ def test_committed_extraction_of_one_window():
 
 
 def test_primary_energy_costs_of_the_committed_steps():
-    """Period quantities count for the kept share of their period, the tank
-    drawdown runs from the window's start to the end of the kept steps."""
+    """A period's purchase counts for what was bought in its kept steps (it
+    may be taken in any of the period's steps, so that is not the kept share
+    of the period's total), the tank drawdown runs from the window's start to
+    the end of the kept steps."""
     from esfex.bridge.julia_setup import get_julia
     from test_primary_energy_fixes import _adapter
 
@@ -98,7 +100,7 @@ def test_primary_energy_costs_of_the_committed_steps():
     jl._pe_in = a._create_julia_input()
     jl.seval("using JuMP, HiGHS")
     m, pe_vars, temporal, prices = jl.seval("""
-        let m = Model(ESFEX.create_optimizer(solver_name = "highs"))
+        let m = ESFEX.solver_model(ESFEX.create_optimizer(solver_name = "highs"))
             set_silent(m)
             vars, temporal, prices = ESFEX.create_primary_energy_model(m, _pe_in)
             @objective(m, Min, sum(values(ESFEX.get_primary_energy_objective_terms(
@@ -109,22 +111,25 @@ def test_primary_energy_costs_of_the_committed_steps():
     a._jl_model, a._jl_vars, a._jl_input, a._jl_temporal = m, pe_vars, jl._pe_in, temporal
     keep = 30                          # all of period 1, a quarter of period 2
     jl._v, jl._t, jl._p = pe_vars, temporal, prices
-    supply, level, committed = jl.seval(f"""
+    supply, bought, level, committed = jl.seval(f"""
         let cs = ESFEX.committed_steps(nothing, 72, {keep}; pe_vars = _v, pe_temporal = _t)
             terms = ESFEX.get_primary_energy_objective_terms(_v, _pe_in, _t, _p)
             (JuMP.value.(_v.fuel_supply_periodic["Gas"]),
+             JuMP.value.(_v.fuel_storage_in_hourly["Gas"]),
              JuMP.value.(_v.fuel_storage_level_hourly["Gas"]),
              ESFEX.committed_value(cs, terms[:pe_supply_cost]))
         end""")
-    supply, level = np.asarray(supply), np.asarray(level)
+    supply, bought, level = np.asarray(supply), np.asarray(bought), np.asarray(level)
+    # Each period's purchase is the sum of its steps'
+    np.testing.assert_allclose(bought.reshape(2, 3, 24).sum(axis=-1), supply, atol=1e-9)
     # Node 1's tank keeps emptying after the kept steps (supply < demand)
     assert level[0, keep] - level[0, -1] > 1.0
-    price = float(jl.seval('_p["Gas"]'))   # $/unit
-    share = np.array([1.0, 6 / 24, 0.0])
-    expected = price * ((supply * share).sum() + (level[:, 0] - level[:, keep]).sum())
+    price = float(jl.seval('_p["Gas"][1]'))   # $/unit
+    kept = bought[:, :keep].sum()
+    expected = price * (kept + (level[:, 0] - level[:, keep]).sum())
     assert committed == pytest.approx(expected, rel=1e-9)
     res = a.get_results(keep_steps=keep)
-    assert res["total_fuel_cost"] == pytest.approx(10.0 * (supply * share).sum(), rel=1e-9)
+    assert res["total_fuel_cost"] == pytest.approx(10.0 * kept, rel=1e-9)
     assert a.get_results()["total_fuel_cost"] == pytest.approx(10.0 * supply.sum(), rel=1e-9)
 
 

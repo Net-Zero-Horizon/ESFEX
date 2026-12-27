@@ -67,6 +67,7 @@ struct ACPowerFlowResult
     p_flow_to::Vector{Float64}          # P flow at to-end (MW)
     q_flow_from::Vector{Float64}        # Q flow at from-end (MVAr)
     q_flow_to::Vector{Float64}          # Q flow at to-end (MVAr)
+    s_flow::Vector{Float64}             # Apparent power, the larger of the two ends (MVA)
     p_losses::Vector{Float64}           # Active power losses per branch (MW)
     q_losses::Vector{Float64}           # Reactive power losses per branch (MVAr)
     # Summary
@@ -74,15 +75,30 @@ struct ACPowerFlowResult
     total_q_losses::Float64             # Total reactive losses (MVAr)
     # Violations
     voltage_violations::Vector{Tuple{Int,Float64}}          # (bus, V_pu)
-    line_overloads::Vector{Tuple{Int,Float64,Float64}}      # (branch, flow_mw, capacity_mw)
+    line_overloads::Vector{Tuple{Int,Float64,Float64}}      # (branch, flow_mva, rating_mva)
 end
 
 # =============================================================================
 # Y-bus Matrix Construction
 # =============================================================================
 
+# Defaults of `tap_ratio_min` and `tap_ratio_max`
+const TAP_LIMITS = (0.5, 2.0)
+
 """
-    build_ybus(lines, transformers, num_buses) -> Matrix{ComplexF64}
+    offnominal_tap(trafo::TransformerData, limits = TAP_LIMITS) -> Float64
+
+Tap ratio of the transformer's branch model. No tap reaches a ratio outside
+`limits` (`tap_ratio_min`, `tap_ratio_max`): the voltages given do not match
+the buses, and it is 1.
+"""
+offnominal_tap(trafo::TransformerData, limits = TAP_LIMITS) =
+    limits[1] <= trafo.tap_ratio <= limits[2] ? trafo.tap_ratio : 1.0
+
+"""
+    build_ybus(lines, transformers, num_buses; tap_limits) -> Matrix{ComplexF64}
+
+DC lines (`is_dc_line`) are not in it.
 
 Build the bus admittance matrix Y_bus from transmission line and transformer data.
 
@@ -101,7 +117,7 @@ For transformers with impedance z, tap ratio t:
 """
 function build_ybus(lines::Vector{TransmissionLineData},
                     transformers::Vector{TransformerData},
-                    num_buses::Int)
+                    num_buses::Int; tap_limits = TAP_LIMITS)
     Y = zeros(ComplexF64, num_buses, num_buses)
 
     # Process transmission lines
@@ -112,8 +128,8 @@ function build_ybus(lines::Vector{TransmissionLineData},
         x = line.reactance_pu
         b_sh = line.susceptance_pu
 
-        if abs(x) < 1e-12 && abs(r) < 1e-12
-            continue  # Skip zero-impedance lines
+        if (abs(x) < 1e-12 && abs(r) < 1e-12) || is_dc_line(line)
+            continue  # Skip zero-impedance and DC lines
         end
 
         y_series = 1.0 / complex(r, x)
@@ -130,18 +146,10 @@ function build_ybus(lines::Vector{TransmissionLineData},
         i, j = trafo.from_node, trafo.to_node
         r = trafo.resistance_pu
         x = trafo.reactance_pu
-        t = trafo.tap_ratio
+        t = offnominal_tap(trafo, tap_limits)
 
         if abs(x) < 1e-12
             x = trafo.impedance_pu * 0.99  # Fallback: mostly reactive
-        end
-        if abs(t) < 1e-12
-            t = 1.0  # Fallback: nominal tap
-        end
-
-        # Normalize extreme tap ratios (see transmission_acopf.jl for rationale)
-        if t < 0.5 || t > 2.0
-            t = 1.0
         end
 
         y_series = 1.0 / complex(r, x)
@@ -189,6 +197,51 @@ function classify_buses(gen_output_t::Matrix{Float64},
     bus_types[slack_bus] = 3
 
     return bus_types
+end
+
+"""
+    ybus_islands(Y) -> Vector{Vector{Int}}
+
+Buses of each island of the network of `Y`: the buses joined to one another
+by branches (off-diagonal entries). A bus with no branch is an island of its
+own. Buses are in ascending order within an island.
+"""
+function ybus_islands(Y::AbstractMatrix)
+    n = size(Y, 1)
+    seen = falses(n)
+    islands = Vector{Int}[]
+    for start in 1:n
+        seen[start] && continue
+        seen[start] = true
+        island = [start]
+        k = 1
+        while k <= length(island)
+            i = island[k]
+            for j in 1:n
+                if !seen[j] && (Y[i, j] != 0 || Y[j, i] != 0)
+                    seen[j] = true
+                    push!(island, j)
+                end
+            end
+            k += 1
+        end
+        push!(islands, sort!(island))
+    end
+    return islands
+end
+
+"""
+    island_slack_bus(island, generators) -> Int
+
+Reference bus of an island that does not hold the network's slack bus: the
+bus with the most dispatchable capacity (units that are not variable
+renewables), as PyPSA takes the largest generator of a sub-network. Without
+dispatchable capacity, the island's first bus.
+"""
+function island_slack_bus(island::Vector{Int}, generators::Vector{GeneratorConfig})
+    capacity = [sum((gen.rated_power[b] for gen in generators
+                     if !is_variable_renewable(gen, b)); init = 0.0) for b in island]
+    return island[argmax(capacity)]
 end
 
 # =============================================================================
@@ -334,7 +387,7 @@ end
 # =============================================================================
 
 """
-    calculate_line_flows(V, theta, lines, transformers, base_mva)
+    calculate_line_flows(V, theta, lines, transformers, base_mva; tap_limits)
         -> (p_from, p_to, q_from, q_to, p_losses, q_losses)
 
 Calculate active and reactive power flows on each branch after NR convergence.
@@ -345,7 +398,7 @@ Branch ordering: transmission lines first, then transformers.
 function calculate_line_flows(V::Vector{Float64}, theta::Vector{Float64},
                               lines::Vector{TransmissionLineData},
                               transformers::Vector{TransformerData},
-                              base_mva::Float64)
+                              base_mva::Float64; tap_limits = TAP_LIMITS)
     n_branches = length(lines) + length(transformers)
     p_from = zeros(n_branches)
     p_to = zeros(n_branches)
@@ -359,7 +412,7 @@ function calculate_line_flows(V::Vector{Float64}, theta::Vector{Float64},
         x = line.reactance_pu
         b_sh = line.susceptance_pu
 
-        if abs(x) < 1e-12 && abs(r) < 1e-12
+        if (abs(x) < 1e-12 && abs(r) < 1e-12) || is_dc_line(line)
             continue
         end
 
@@ -387,13 +440,10 @@ function calculate_line_flows(V::Vector{Float64}, theta::Vector{Float64},
         i, j = trafo.from_node, trafo.to_node
         r = trafo.resistance_pu
         x = trafo.reactance_pu
-        t = trafo.tap_ratio
+        t = offnominal_tap(trafo, tap_limits)
 
         if abs(x) < 1e-12
             x = trafo.impedance_pu * 0.99
-        end
-        if abs(t) < 1e-12
-            t = 1.0
         end
 
         y = 1.0 / complex(r, x)
@@ -424,9 +474,100 @@ function calculate_line_flows(V::Vector{Float64}, theta::Vector{Float64},
     return p_from, p_to, q_from, q_to, p_losses, q_losses
 end
 
+"""
+    apparent_flows(p_from, p_to, q_from, q_to) -> Vector{Float64}
+
+Apparent power (MVA) of each branch: `sqrt(P² + Q²)` at the end where it is
+larger.
+"""
+apparent_flows(p_from, p_to, q_from, q_to) =
+    max.(hypot.(p_from, q_from), hypot.(p_to, q_to))
+
+"""
+    branch_overloads(s_flow, lines, transformers) -> Vector{Tuple{Int,Float64,Float64}}
+
+`(branch, flow, rating)` in MVA of the branches (lines, then transformers)
+whose apparent power is above their rating: `rated_power_mva` of a transformer
+and `capacity_mw` of a line, whose MW are taken as MVA as in the AC-OPF. A
+rating of 0 is no limit. A DC line is not checked: it carries what the
+dispatch set, within its rating.
+"""
+function branch_overloads(s_flow::Vector{Float64}, lines::Vector{TransmissionLineData},
+                          transformers::Vector{TransformerData})
+    ratings = vcat([is_dc_line(line) ? 0.0 : line.capacity_mw for line in lines],
+                   [trafo.rated_power_mva for trafo in transformers])
+    return [(k, s, cap) for (k, (s, cap)) in enumerate(zip(s_flow, ratings))
+            if cap > 0 && s > cap]
+end
+
 # =============================================================================
 # Main Entry Point
 # =============================================================================
+
+"""
+    dispatch_bus_injections(input, result, hour) -> Vector{Float64}
+
+Net active power (MW) each bus injects into the network at `hour` in a DC
+dispatch solution: what leaves the bus over its branches plus its half of
+their losses, the right-hand side of the bus's balance. Every term of the
+balance is therefore in it: generation, storage, served load, electric
+vehicles, converters, electrolyzers and pumping.
+"""
+function dispatch_bus_injections(input::PowerSystemInput, result::PowerSystemResult,
+                                 hour::Int)
+    flows = result.power_flow_by_line
+    flows === nothing && throw(ArgumentError(
+        "the AC power flow verification needs the branch flows of a DC dispatch"))
+    K = TransmissionDC(input.network).incidence_matrix
+    size(K, 2) == length(flows) || throw(ArgumentError(
+        "the dispatch solution has $(length(flows)) branch flows and the network " *
+        "$(size(K, 2)) branches"))
+    injection = K * [flow[hour] for flow in flows]
+    if result.line_losses !== nothing
+        injection .+= @view result.line_losses[:, hour]
+    end
+    return injection
+end
+
+"""
+    dc_line_powers(input, result, lines, hour) -> Vector{Tuple{Int, Tuple{Float64, Float64}}}
+
+`(k, (P_from, P_to))` in MW of every DC line `lines[k]` at `hour` of the
+dispatch: the power each end takes from its bus. The dispatch reports the
+losses per bus, so the line's are `R f²`, or none in a lossless dispatch.
+"""
+function dc_line_powers(input::PowerSystemInput, result::PowerSystemResult,
+                        lines::Vector{TransmissionLineData}, hour::Int)
+    ends = Tuple{Int, Tuple{Float64, Float64}}[]
+    lossy = result.line_losses !== nothing && any(>(0), result.line_losses)
+    ℓ = 0
+    for (k, line) in enumerate(lines)
+        line.from_node == line.to_node && continue
+        ℓ += 1
+        is_dc_line(line) || continue
+        f = result.power_flow_by_line[ℓ][hour] * (line.from_node < line.to_node ? 1 : -1)
+        loss = lossy ? line.resistance_pu * f^2 / input.network.s_base : 0.0
+        push!(ends, (k, (f + loss / 2, -f + loss / 2)))
+    end
+    return ends
+end
+
+"""
+    served_bus_load(input, result, hour) -> Vector{Float64}
+
+Load (MW) served at each bus at `hour`: the bus's share of its node's demand
+less the load shed there. Only load and mixed buses carry demand.
+"""
+function served_bus_load(input::PowerSystemInput, result::PowerSystemResult, hour::Int)
+    network = input.network
+    load = zeros(network.num_buses)
+    for (i, bus) in enumerate(network.buses)
+        (bus.role == "load" || bus.role == "mixed") || continue
+        demand = input.demand[hour, network.bus_to_node[i]] * bus.demand_fraction
+        load[i] = max(0.0, demand - result.load_shed[i, hour])
+    end
+    return load
+end
 
 """
     run_ac_power_flow(input::PowerSystemInput, result::PowerSystemResult,
@@ -434,59 +575,58 @@ end
 
 Run AC power flow verification for a single hour using the DC-OPF dispatch solution.
 
-Extracts bus injections from the optimization result, builds Y-bus from the
-explicit network data, and runs Newton-Raphson to determine actual voltages,
-reactive power, and losses.
+Takes each bus's net injection from the dispatch solution
+(`dispatch_bus_injections`), builds Y-bus from the explicit network data, and
+runs Newton-Raphson to determine actual voltages, reactive power, and losses.
 """
 function run_ac_power_flow(input::PowerSystemInput, result::PowerSystemResult,
                            config::ACPowerFlowConfig, hour::Int)
     n_bus = input.network.num_buses
     n = n_bus  # alias used by the Newton-Raphson state vectors below
     base_mva = config.base_mva
-    lines = input.network.transmission_lines
+    lines = network_lines(input.network)
     trafos = input.network.transformers
 
+    # The branches the dispatch leaves out are open here too: those without a
+    # capacity and those on a scheduled outage at this hour
+    closed(id, rating) = rating >= BRANCH_MIN_MW && branch_outage_factor(input, id, hour) > 0
+    line_on = findall(l -> closed(l.line_id, l.capacity_mw), lines)
+    trafo_on = findall(tr -> closed(tr.name, tr.rated_power_mva), trafos)
+
     # Build Y-bus
-    Y = build_ybus(lines, trafos, n_bus)
+    tap_limits = (input.acopf_tap_ratio_min, input.acopf_tap_ratio_max)
+    Y = build_ybus(lines[line_on], trafos[trafo_on], n_bus; tap_limits)
 
-    # Extract scheduled active power injections from optimization result
-    P_gen = zeros(n_bus)
-    for g in 1:length(input.generators)
-        for i in 1:n_bus
-            P_gen[i] += result.gen_output[g, i, hour]
-        end
+    # Scheduled active power injections of the dispatch, in p.u.
+    P_scheduled = dispatch_bus_injections(input, result, hour) ./ base_mva
+    # A DC line carries what the dispatch set: to the AC network it is a load
+    # at one end and a source at the other
+    dc_ends = dc_line_powers(input, result, lines, hour)
+    for (k, (p_from, p_to)) in dc_ends
+        P_scheduled[lines[k].from_node] -= p_from / base_mva
+        P_scheduled[lines[k].to_node] -= p_to / base_mva
     end
 
-    # Include battery discharge - charge
-    for b in 1:length(input.batteries)
-        for i in 1:n_bus
-            P_gen[i] += result.bat_discharge[b, i, hour]
-            P_gen[i] -= result.bat_charge[b, i, hour]
-        end
-    end
-
-    P_load = zeros(n_bus)
-    for i in 1:n_bus
-        P_load[i] = input.demand[hour, i]
-    end
-
-    # Net injection in p.u.
-    P_scheduled = (P_gen .- P_load) ./ base_mva
-
-    # Reactive power: assume power factor 0.9 lagging for loads
+    # Reactive power: assume power factor 0.9 lagging for the served load
     pf_load = 0.9
-    Q_load = P_load .* tan(acos(pf_load))
+    Q_load = served_bus_load(input, result, hour) .* tan(acos(pf_load))
     Q_scheduled = -Q_load ./ base_mva  # Negative = consuming reactive power
 
     # Classify buses
     gen_at_t = result.gen_output[:, :, hour]
     bus_types = classify_buses(gen_at_t, n, input.generators, input.network.slack_bus)
+    # Every island needs its own reference, as in the dispatch: the slack bus
+    # holds only the angles of the island it is in
+    for island in ybus_islands(Y)
+        input.network.slack_bus in island && continue
+        bus_types[island_slack_bus(island, input.generators)] = 3
+    end
 
     # Initial guess: flat start or use DC angles
     V_init = ones(n)
     theta_init = zeros(n)
     # Use DC voltage angles as better initial guess if available
-    if size(result.voltage_angle, 2) >= hour
+    if result.voltage_angle !== nothing && size(result.voltage_angle, 2) >= hour
         theta_init = result.voltage_angle[:, hour]
     end
 
@@ -503,8 +643,17 @@ function run_ac_power_flow(input::PowerSystemInput, result::PowerSystemResult,
                            V_init, theta_init, config)
 
     # Calculate line flows
-    p_from, p_to, q_from, q_to, p_losses, q_losses =
-        calculate_line_flows(V, theta, lines, trafos, base_mva)
+    in_network = vcat(line_on, length(lines) .+ trafo_on)
+    p_from, p_to, q_from, q_to, p_losses, q_losses = map(
+        calculate_line_flows(V, theta, lines[line_on], trafos[trafo_on], base_mva;
+                             tap_limits)) do flow
+        whole = zeros(length(lines) + length(trafos))
+        whole[in_network] = flow
+        whole
+    end
+    for (k, (pf_k, pt_k)) in dc_ends
+        p_from[k], p_to[k], p_losses[k] = pf_k, pt_k, pf_k + pt_k
+    end
 
     # Compute bus injections from converged solution
     G_mat = real.(Y)
@@ -529,32 +678,14 @@ function run_ac_power_flow(input::PowerSystemInput, result::PowerSystemResult,
         end
     end
 
-    # Check line overloads
-    line_overloads = Tuple{Int,Float64,Float64}[]
-    for (k, line) in enumerate(lines)
-        flow = max(abs(p_from[k]), abs(p_to[k]))
-        cap = line.capacity_mw
-        if cap > 0 && flow > cap
-            push!(line_overloads, (k, flow, cap))
-        end
-    end
-    # Check transformer overloads
-    offset = length(lines)
-    for (k, trafo) in enumerate(trafos)
-        idx = offset + k
-        flow = max(abs(p_from[idx]), abs(p_to[idx]))
-        cap = trafo.rated_power_mva
-        if cap > 0 && flow > cap
-            push!(line_overloads, (idx, flow, cap))
-        end
-    end
+    s_flow = apparent_flows(p_from, p_to, q_from, q_to)
 
     return ACPowerFlowResult(
         converged, iters, max_mismatch,
         V, theta, P_calc, Q_calc,
-        p_from, p_to, q_from, q_to, p_losses, q_losses,
+        p_from, p_to, q_from, q_to, s_flow, p_losses, q_losses,
         sum(p_losses), sum(q_losses),
-        voltage_violations, line_overloads
+        voltage_violations, branch_overloads(s_flow, lines, trafos)
     )
 end
 
@@ -584,7 +715,7 @@ from the Python GUI without building a full optimization model.
 - `line_r_pu::Vector{Float64}`: Series resistance per line (p.u.).
 - `line_x_pu::Vector{Float64}`: Series reactance per line (p.u.).
 - `line_b_pu::Vector{Float64}`: Shunt susceptance per line (p.u.).
-- `line_capacity_mw::Vector{Float64}`: Thermal limit per line (MW).
+- `line_capacity_mw::Vector{Float64}`: Thermal limit per line (MW, taken as MVA; 0 = none).
 - `line_ids::Vector{String}`: Line identifiers.
 - `trafo_from::Vector{Int}`: From-bus index (1-based) for each transformer.
 - `trafo_to::Vector{Int}`: To-bus index (1-based) for each transformer.
@@ -732,31 +863,13 @@ function solve_gui_ac_power_flow(gui::GuiACPowerFlowInput;
         end
     end
 
-    # ── Line overloads ──
-    line_overloads = Tuple{Int,Float64,Float64}[]
-    for k in 1:n_lines
-        flow = max(abs(p_from[k]), abs(p_to[k]))
-        cap = gui.line_capacity_mw[k]
-        if cap > 0 && flow > cap
-            push!(line_overloads, (k, flow, cap))
-        end
-    end
-    # Transformer overloads
-    offset = n_lines
-    for k in 1:n_trafo
-        idx = offset + k
-        flow = max(abs(p_from[idx]), abs(p_to[idx]))
-        cap = gui.trafo_rated_mva[k]
-        if cap > 0 && flow > cap
-            push!(line_overloads, (idx, flow, cap))
-        end
-    end
+    s_flow = apparent_flows(p_from, p_to, q_from, q_to)
 
     return ACPowerFlowResult(
         converged, iters, max_mismatch,
         V, theta, P_calc, Q_calc,
-        p_from, p_to, q_from, q_to, p_losses, q_losses,
+        p_from, p_to, q_from, q_to, s_flow, p_losses, q_losses,
         sum(p_losses), sum(q_losses),
-        voltage_violations, line_overloads
+        voltage_violations, branch_overloads(s_flow, lines, trafos)
     )
 end

@@ -504,7 +504,7 @@ class GlobalSettingsForm(QWidget):
         mpl.addRow(tr("global_form.mp_investment_zones"), self._mp_investment_zones)
 
         # Master-problem solver method: monolithic (default) or Benders
-        # decomposition. The two Benders settings below only apply to "benders".
+        # decomposition. The Benders settings below only apply to "benders".
         self._mp_solver_method = QComboBox()
         self._mp_solver_method.addItem(
             tr("global_form.mp_solver_monolithic"), "monolithic")
@@ -525,6 +525,15 @@ class GlobalSettingsForm(QWidget):
         self._mp_benders_tol.setSingleStep(1e-4)
         self._mp_benders_tol.editingFinished.connect(self._on_changed)
         mpl.addRow(tr("global_form.mp_benders_tol"), self._mp_benders_tol)
+
+        # Processes for the day subproblems: 0 = automatic
+        self._mp_benders_processes = QSpinBox()
+        self._mp_benders_processes.setRange(0, 1024)
+        self._mp_benders_processes.setSpecialValueText(
+            tr("global_form.mp_benders_processes_auto"))
+        self._mp_benders_processes.setToolTip(tr("global_form.mp_benders_processes_tip"))
+        self._mp_benders_processes.editingFinished.connect(self._on_changed)
+        mpl.addRow(tr("global_form.mp_benders_processes"), self._mp_benders_processes)
 
         # TSAM sub-section
         self._mp_use_tsam = QCheckBox(tr("global_form.mp_use_tsam"))
@@ -554,10 +563,9 @@ class GlobalSettingsForm(QWidget):
         self._mp_mga_enabled.toggled.connect(self._on_mga_toggled)
         mpl.addRow("", self._mp_mga_enabled)
 
-        # Method selector: classical MGA (HSJ loop) vs SPORES (one alt
-        # per objective). The two paths live behind one ``MGAConfig`` in
-        # the schema and route to different Julia entry points in the
-        # adapter (Phase 3 of the SPORES roadmap).
+        # Method selector: classical MGA (HSJ loop) vs SPORES (its
+        # objectives in turn). The two paths live behind one ``MGAConfig``
+        # in the schema and route to different Julia entry points.
         self._mp_mga_method = QComboBox()
         self._mp_mga_method.addItem(tr("global_form.mp_mga_method_mga"), "mga")
         self._mp_mga_method.addItem(tr("global_form.mp_mga_method_spores"), "spores")
@@ -572,9 +580,9 @@ class GlobalSettingsForm(QWidget):
         self._mp_mga_objectives.setSelectionMode(
             QListWidget.SelectionMode.NoSelection
         )
-        self._mp_mga_objectives.setFixedHeight(120)
-        # The objective labels are short ("Tech equity", "Min total build",
-        # …). The default behaviour stretches the QListWidget to fill the
+        self._mp_mga_objectives.setFixedHeight(80)
+        # The objective labels are short ("SPORES scores", "Min total
+        # build", …). The default behaviour stretches the QListWidget to fill the
         # form-field column (~360 px on common screens), which leaves a
         # large empty area on the right of every row. Capping at 60 % of
         # that natural width (≈ 220 px) tightens the visual footprint
@@ -592,6 +600,14 @@ class GlobalSettingsForm(QWidget):
             lambda _it: self._on_changed()
         )
         mpl.addRow(tr("global_form.mp_mga_objectives"), self._mp_mga_objectives)
+
+        # Scores of the SPORES objective capacity_scores
+        self._mp_mga_scoring = QComboBox()
+        for algorithm in ("evolving_average", "relative_deployment"):
+            self._mp_mga_scoring.addItem(
+                tr(f"global_form.mp_mga_scoring_{algorithm}"), algorithm)
+        self._mp_mga_scoring.currentIndexChanged.connect(self._on_changed)
+        mpl.addRow(tr("global_form.mp_mga_scoring"), self._mp_mga_scoring)
 
         self._mp_mga_num_alts = QSpinBox()
         self._mp_mga_num_alts.setRange(1, 100)
@@ -652,37 +668,6 @@ class GlobalSettingsForm(QWidget):
         self._risk_combination.currentIndexChanged.connect(self._on_changed)
         rl.addRow(tr("global_form.risk_combination"), self._risk_combination)
 
-        # VOLL sub-section
-        rl.addRow(QLabel(tr("global_form.risk_voll_header")))
-
-        self._risk_voll_res = QDoubleSpinBox()
-        self._risk_voll_res.setRange(0, 1_000_000)
-        self._risk_voll_res.setDecimals(0)
-        self._risk_voll_res.setSuffix(" $/MWh")
-        self._risk_voll_res.editingFinished.connect(self._on_changed)
-        rl.addRow(tr("global_form.risk_voll_residential"), self._risk_voll_res)
-
-        self._risk_voll_com = QDoubleSpinBox()
-        self._risk_voll_com.setRange(0, 1_000_000)
-        self._risk_voll_com.setDecimals(0)
-        self._risk_voll_com.setSuffix(" $/MWh")
-        self._risk_voll_com.editingFinished.connect(self._on_changed)
-        rl.addRow(tr("global_form.risk_voll_commercial"), self._risk_voll_com)
-
-        self._risk_voll_ind = QDoubleSpinBox()
-        self._risk_voll_ind.setRange(0, 1_000_000)
-        self._risk_voll_ind.setDecimals(0)
-        self._risk_voll_ind.setSuffix(" $/MWh")
-        self._risk_voll_ind.editingFinished.connect(self._on_changed)
-        rl.addRow(tr("global_form.risk_voll_industrial"), self._risk_voll_ind)
-
-        self._risk_voll_crit = QDoubleSpinBox()
-        self._risk_voll_crit.setRange(0, 1_000_000)
-        self._risk_voll_crit.setDecimals(0)
-        self._risk_voll_crit.setSuffix(" $/MWh")
-        self._risk_voll_crit.editingFinished.connect(self._on_changed)
-        rl.addRow(tr("global_form.risk_voll_critical"), self._risk_voll_crit)
-
         # Temperature-dependent demand
         self._risk_base_temp = QDoubleSpinBox()
         self._risk_base_temp.setRange(-20, 40)
@@ -702,25 +687,6 @@ class GlobalSettingsForm(QWidget):
         self._risk_cool_coeff.setDecimals(4)
         self._risk_cool_coeff.editingFinished.connect(self._on_changed)
         rl.addRow(tr("global_form.risk_cool_coeff"), self._risk_cool_coeff)
-
-        # Insurance & Monte Carlo
-        self._risk_insurance = QDoubleSpinBox()
-        self._risk_insurance.setRange(0, 1)
-        self._risk_insurance.setDecimals(4)
-        self._risk_insurance.setSingleStep(0.001)
-        self._risk_insurance.editingFinished.connect(self._on_changed)
-        rl.addRow(tr("global_form.risk_insurance"), self._risk_insurance)
-
-        self._risk_mc_samples = QSpinBox()
-        self._risk_mc_samples.setRange(100, 100000)
-        self._risk_mc_samples.setSingleStep(100)
-        self._risk_mc_samples.editingFinished.connect(self._on_changed)
-        rl.addRow(tr("global_form.risk_mc_samples"), self._risk_mc_samples)
-
-        self._risk_mc_seed = QSpinBox()
-        self._risk_mc_seed.setRange(0, 999999)
-        self._risk_mc_seed.editingFinished.connect(self._on_changed)
-        rl.addRow(tr("global_form.risk_mc_seed"), self._risk_mc_seed)
 
         # Initial enabled state
         self._update_risk_enabled(False)
@@ -905,6 +871,7 @@ class GlobalSettingsForm(QWidget):
         self._mp_solver_method.setCurrentIndex(_sm_idx if _sm_idx >= 0 else 0)
         self._mp_benders_max_iter.setValue(g.mp_benders_max_iterations)
         self._mp_benders_tol.setValue(g.mp_benders_tolerance)
+        self._mp_benders_processes.setValue(g.mp_benders_processes)
         self._update_benders_enabled()
         self._mp_use_tsam.setChecked(g.mp_use_tsam)
         self._mp_tsam_num_periods.setValue(g.mp_tsam_num_periods)
@@ -928,6 +895,8 @@ class GlobalSettingsForm(QWidget):
                 else Qt.CheckState.Unchecked
             )
         self._mp_mga_num_alts.setValue(g.mp_mga_num_alternatives)
+        sidx = self._mp_mga_scoring.findData(g.mp_mga_scoring_algorithm)
+        self._mp_mga_scoring.setCurrentIndex(max(sidx, 0))
         self._mp_mga_slack.setValue(g.mp_mga_slack_fraction)
         self._mp_mga_threshold.setValue(g.mp_mga_investment_threshold)
         self._update_mga_enabled(g.mp_mga_enabled)
@@ -942,16 +911,9 @@ class GlobalSettingsForm(QWidget):
         idx = self._risk_combination.findData(g.risk_combination_method)
         if idx >= 0:
             self._risk_combination.setCurrentIndex(idx)
-        self._risk_voll_res.setValue(g.risk_voll_residential)
-        self._risk_voll_com.setValue(g.risk_voll_commercial)
-        self._risk_voll_ind.setValue(g.risk_voll_industrial)
-        self._risk_voll_crit.setValue(g.risk_voll_critical)
         self._risk_base_temp.setValue(g.risk_base_temperature)
         self._risk_heat_coeff.setValue(g.risk_heating_coefficient)
         self._risk_cool_coeff.setValue(g.risk_cooling_coefficient)
-        self._risk_insurance.setValue(g.risk_insurance_premium_rate)
-        self._risk_mc_samples.setValue(g.risk_monte_carlo_samples)
-        self._risk_mc_seed.setValue(g.risk_monte_carlo_seed)
         self._update_risk_enabled(g.risk_enabled)
 
         # Visual Scaling
@@ -998,6 +960,7 @@ class GlobalSettingsForm(QWidget):
         is_benders = self._mp_solver_method.currentData() == "benders"
         self._mp_benders_max_iter.setEnabled(is_benders)
         self._mp_benders_tol.setEnabled(is_benders)
+        self._mp_benders_processes.setEnabled(is_benders)
 
     def _update_tsam_enabled(self, enabled: bool):
         """Toggle TSAM sub-fields enabled state."""
@@ -1015,16 +978,16 @@ class GlobalSettingsForm(QWidget):
 
     def _on_mga_method_changed(self, _idx: int):
         """Re-evaluate which MGA sub-fields are enabled when the method
-        changes; ``num_alternatives`` is meaningful only for the
-        classical MGA loop, ``objectives`` only for SPORES."""
+        changes; ``objectives`` and the scoring algorithm belong to
+        SPORES."""
         self._update_mga_enabled(self._mp_mga_enabled.isChecked())
         self._on_changed()
 
     def _update_mga_enabled(self, enabled: bool):
         """Toggle MGA / SPORES sub-fields enabled / visible state.
 
-        ``num_alternatives`` lives in the MGA path; ``objectives`` lives
-        in the SPORES path. The method-specific knobs are *hidden*
+        ``objectives`` and the scoring algorithm live in the SPORES
+        path. The method-specific knobs are *hidden*
         rather than just greyed out when the other method is selected —
         a disabled field that doesn't apply to the chosen method is
         visual clutter. The shared knobs (slack, threshold, method
@@ -1036,6 +999,8 @@ class GlobalSettingsForm(QWidget):
         self._mp_mga_method.setEnabled(enabled)
         self._mp_mga_slack.setEnabled(enabled)
         self._mp_mga_threshold.setEnabled(enabled)
+        # The MGA loop's alternatives, or the SPORES scores'
+        self._mp_mga_num_alts.setEnabled(enabled)
 
         # Method-specific knobs: hide the row entirely (label + widget)
         # for the inactive method. setRowVisible would be cleaner but is
@@ -1043,8 +1008,8 @@ class GlobalSettingsForm(QWidget):
         # labelForField so older Qt builds keep working.
         form_layout = self._mp_mga_objectives.parent().layout()
         for widget, show in (
-            (self._mp_mga_num_alts,    enabled and not is_spores),
             (self._mp_mga_objectives,  enabled and is_spores),
+            (self._mp_mga_scoring,     enabled and is_spores),
         ):
             widget.setEnabled(show)
             widget.setVisible(show)
@@ -1063,16 +1028,9 @@ class GlobalSettingsForm(QWidget):
         self._risk_cvar_alpha.setEnabled(enabled)
         self._risk_cvar_lambda.setEnabled(enabled)
         self._risk_combination.setEnabled(enabled)
-        self._risk_voll_res.setEnabled(enabled)
-        self._risk_voll_com.setEnabled(enabled)
-        self._risk_voll_ind.setEnabled(enabled)
-        self._risk_voll_crit.setEnabled(enabled)
         self._risk_base_temp.setEnabled(enabled)
         self._risk_heat_coeff.setEnabled(enabled)
         self._risk_cool_coeff.setEnabled(enabled)
-        self._risk_insurance.setEnabled(enabled)
-        self._risk_mc_samples.setEnabled(enabled)
-        self._risk_mc_seed.setEnabled(enabled)
 
     def _refresh_sim_mode_widgets(self):
         """Show UC Hours only in unit_commitment mode; Enable-UC only in dev.
@@ -1179,6 +1137,7 @@ class GlobalSettingsForm(QWidget):
         g.mp_solver_method = self._mp_solver_method.currentData()
         g.mp_benders_max_iterations = self._mp_benders_max_iter.value()
         g.mp_benders_tolerance = self._mp_benders_tol.value()
+        g.mp_benders_processes = self._mp_benders_processes.value()
         g.mp_use_tsam = self._mp_use_tsam.isChecked()
         g.mp_tsam_num_periods = self._mp_tsam_num_periods.value()
         g.mp_tsam_method = self._mp_tsam_method.currentData()
@@ -1196,6 +1155,8 @@ class GlobalSettingsForm(QWidget):
                 == Qt.CheckState.Checked
         ]
         g.mp_mga_num_alternatives = self._mp_mga_num_alts.value()
+        g.mp_mga_scoring_algorithm = (
+            self._mp_mga_scoring.currentData() or "evolving_average")
         g.mp_mga_slack_fraction = self._mp_mga_slack.value()
         g.mp_mga_investment_threshold = self._mp_mga_threshold.value()
 
@@ -1205,16 +1166,9 @@ class GlobalSettingsForm(QWidget):
         g.risk_cvar_alpha = self._risk_cvar_alpha.value()
         g.risk_cvar_lambda = self._risk_cvar_lambda.value()
         g.risk_combination_method = self._risk_combination.currentData() or "independent"
-        g.risk_voll_residential = self._risk_voll_res.value()
-        g.risk_voll_commercial = self._risk_voll_com.value()
-        g.risk_voll_industrial = self._risk_voll_ind.value()
-        g.risk_voll_critical = self._risk_voll_crit.value()
         g.risk_base_temperature = self._risk_base_temp.value()
         g.risk_heating_coefficient = self._risk_heat_coeff.value()
         g.risk_cooling_coefficient = self._risk_cool_coeff.value()
-        g.risk_insurance_premium_rate = self._risk_insurance.value()
-        g.risk_monte_carlo_samples = self._risk_mc_samples.value()
-        g.risk_monte_carlo_seed = self._risk_mc_seed.value()
 
         # Visual Scaling
         vs = g.visual_scaling
@@ -1347,8 +1301,10 @@ class GlobalSettingsForm(QWidget):
                     self._refresh_solver_option_states)
             elif opt["type"] == "float":
                 widget = QDoubleSpinBox()
-                widget.setRange(opt.get("min", 0), opt.get("max", 1e6))
+                # The decimals first: a range set before them is rounded to
+                # the widget's two, and a tolerance's minimum became 0
                 widget.setDecimals(opt.get("decimals", 4))
+                widget.setRange(opt.get("min", 0), opt.get("max", 1e6))
                 widget.setValue(opt.get("default", 0))
                 widget.editingFinished.connect(self._on_changed)
             elif opt["type"] == "int":

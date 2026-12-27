@@ -300,11 +300,11 @@ class _ConfigParseWorker(QThread):
 
     def run(self):
         try:
-            import yaml as _yaml
             from esfex.config.loader import load_config
+            from esfex.utils.yaml_io import read_yaml
 
             with open(self._path, "r", encoding="utf-8") as fh:
-                raw_dict = _yaml.safe_load(fh) or {}
+                raw_dict = read_yaml(fh) or {}
             config = load_config(self._path)
             states = config_to_gui_states(config, base_dir=self._base_dir)
             self.done.emit(config, raw_dict, states)
@@ -2043,6 +2043,12 @@ class MainWindow(QMainWindow):
             self._on_custom_constraints)
         edit_menu.addAction(self._act_custom_constraints)
 
+        self._act_transmission_interfaces = QAction(
+            tr("menu.transmission_interfaces"), self)
+        self._act_transmission_interfaces.triggered.connect(
+            self._on_transmission_interfaces)
+        edit_menu.addAction(self._act_transmission_interfaces)
+
         self._act_interruptions = QAction(tr("menu.interruptions"), self)
         self._act_interruptions.triggered.connect(self._on_interruptions)
         edit_menu.addAction(self._act_interruptions)
@@ -2759,6 +2765,18 @@ class MainWindow(QMainWindow):
             state.custom_constraints = dlg.result_constraints()
             self.model.dataMutated.emit()
 
+    def _on_transmission_interfaces(self):
+        """Edit the limits on groups of lines of the current system."""
+        from PySide6.QtWidgets import QDialog
+        from esfex.visualization.panels.transmission_interfaces_dialog import (
+            TransmissionInterfacesDialog,
+        )
+        state = self.model.state
+        dlg = TransmissionInterfacesDialog(state, self)
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            state.transmission_interfaces = dlg.result_interfaces()
+            self.model.dataMutated.emit()
+
     def _on_interruptions(self):
         """Open the deterministic-interruptions calendar for the current system."""
         from PySide6.QtWidgets import QDialog
@@ -3083,6 +3101,7 @@ class MainWindow(QMainWindow):
         self._open_wizard("_risk_wizard", lambda: RiskWorkbench(
             map_widget=self.map_widget, model=self.model,
             all_states=self._all_states, parent=self,
+            config_provider=lambda: self._loaded_config,
         ))
 
     def _on_new_scenario(self):
@@ -3372,9 +3391,11 @@ class MainWindow(QMainWindow):
         """``True`` if ``path`` is a YAML config defining at least one system
         with content (generators, storage, technologies or several nodes)."""
         import yaml as _yaml
+
+        from esfex.utils.yaml_io import read_yaml
         try:
             with open(path, encoding="utf-8") as fh:
-                data = _yaml.safe_load(fh)
+                data = read_yaml(fh)
         except (OSError, _yaml.YAMLError):
             return False
         systems = data.get("systems") if isinstance(data, dict) else None
@@ -5418,10 +5439,10 @@ class MainWindow(QMainWindow):
     def _propagate_islink_bus_properties(self, link_id: str) -> None:
         """Mirror GuiModel._propagate_line_properties for inter-system links.
 
-        Reads voltage_kv / frequency_hz / current_type from the endpoint
-        buses (each living in its respective system's GuiSystemState) and
-        copies them onto the link so the properties form auto-fills them
-        the same way a standard transmission line does.
+        Reads voltage_kv / frequency_hz from the endpoint buses (each living
+        in its respective system's GuiSystemState) and copies them onto the
+        link so the properties form auto-fills them the same way a standard
+        transmission line does.
 
         NOTE: this function only mutates the dataclass — it does NOT
         refresh the form. The caller is responsible for repainting the
@@ -5446,8 +5467,11 @@ class MainWindow(QMainWindow):
             src = from_bus or to_bus
             if src is not None:
                 lk.voltage_kv = src.voltage_kv
-                lk.frequency_hz = src.frequency_hz
-                lk.current_type = src.current_type
+                # A DC bus makes the link DC. Between AC buses the user says
+                # which it is: an HVDC link includes its converters
+                if "DC" in {b.current_type for b in (from_bus, to_bus) if b is not None}:
+                    lk.current_type = "DC"
+                lk.frequency_hz = 0.0 if lk.current_type == "DC" else src.frequency_hz
             return
 
     def _on_islink_edit_trace_toggled(self, link_id: str, enabled: bool):

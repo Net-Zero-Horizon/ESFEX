@@ -9,6 +9,10 @@ The Benders master has neither TSAM periods, user investment constraints nor
 the years' operating cost (``budget_scope: total``); with any of them, the
 runner solves the monolithic master instead (Benders used to drop the user
 constraints silently).
+
+``master_problem.benders_processes`` is the number of processes that solve the
+day subproblems (0, the default: as many as CPU threads). The tests here ask
+for one, except the one that deals the days out between two.
 """
 
 import logging
@@ -28,11 +32,13 @@ from esfex.config.schema import (  # noqa: E402
 FALLBACK = "Benders decomposition does not support"
 
 
-def _solar_built(tmp_path, method, *, cap=None, use_tsam=False, max_inc=1.0, **sys_update):
+def _solar_built(tmp_path, method, *, cap=None, use_tsam=False, max_inc=1.0, years=1,
+                 planning_mode="perfect_foresight", processes=1, **sys_update):
+    """MW of solar built in the first year, or in each year when ``years`` > 1."""
     from esfex.runner import Orchestrator
 
     demand = tmp_path / f"demand_{method}.csv"
-    np.savetxt(demand, np.full(8760, 60.0))
+    np.savetxt(demand, np.full(8760 * years, 60.0))
     diesel = _make_generator("Diesel", "Non-renewable", "Diesel", [100.0], degradation_rate=[0.0],
                              fuel_cost=[200.0], min_power=[0.0])
     solar = _make_technology("solar_new", "Sun", 1, tech_type="Renewable",
@@ -54,10 +60,13 @@ def _solar_built(tmp_path, method, *, cap=None, use_tsam=False, max_inc=1.0, **s
         sysc, simulation_mode="development",
         temporal=TemporalConfig(resolution_hours=24, rolling_horizon_hours=720, overlap_hours=0),
         master_problem=MasterProblemConfig(solver_method=method, use_tsam=use_tsam,
-                                           tsam_num_periods=2))
-    tag = f"{method}_{cap}_{use_tsam}_{max_inc}_{'_'.join(map(str, sys_update.values()))}"
-    results = Orchestrator(cfg, output_dir=tmp_path / tag).run(years=1)
-    return results[0].investments.get("tech_investment_power_0_0", 0.0)
+                                           tsam_num_periods=2, planning_mode=planning_mode,
+                                           benders_processes=processes))
+    tag = (f"{method}_{cap}_{use_tsam}_{max_inc}_{years}_{planning_mode}_{processes}_"
+           f"{'_'.join(map(str, sys_update.values()))}")
+    results = Orchestrator(cfg, output_dir=tmp_path / tag).run(years=years)
+    built = [r.investments.get("tech_investment_power_0_0", 0.0) for r in results]
+    return built[0] if years == 1 else built
 
 
 @pytest.mark.julia
@@ -70,12 +79,47 @@ def test_benders_builds_what_the_monolithic_master_builds(tmp_path, caplog):
 
 
 @pytest.mark.julia
+def test_benders_days_in_two_processes_build_the_same(tmp_path, caplog):
+    """``benders_processes: 2``: the run starts two worker processes, which
+    share the days out and answer every plan, and builds what the monolithic
+    master builds."""
+    mono = _solar_built(tmp_path, "monolithic", max_inc=0.10)
+    with caplog.at_level(logging.INFO):
+        built = _solar_built(tmp_path, "benders", max_inc=0.10, processes=2)
+    assert built == pytest.approx(mono, abs=0.05)
+    log = "\n".join(r.getMessage() for r in caplog.records)
+    assert "processes=2" in log
+    assert "day subproblem(s) in 2 processes, ready in" in log
+
+
+def test_benders_processes_default_to_automatic():
+    assert MasterProblemConfig().benders_processes == 0
+    assert MasterProblemConfig(benders_processes=6).benders_processes == 6
+    with pytest.raises(ValueError):
+        MasterProblemConfig(benders_processes=-1)
+
+
+@pytest.mark.julia
 def test_benders_holds_the_re_growth_cap_like_the_monolithic_master(tmp_path):
     """No renewables to start with and at most +10 points a year: both
     masters build 6 MW of solar (10 % of the 60 MW load), not 50 MW."""
     mono = _solar_built(tmp_path, "monolithic", max_inc=0.10)
     assert mono == pytest.approx(6.0, abs=1e-3)
     assert _solar_built(tmp_path, "benders", max_inc=0.10) == pytest.approx(mono, abs=0.05)
+
+
+@pytest.mark.julia
+def test_myopic_benders_measures_the_growth_cap_from_the_year_before(tmp_path):
+    """Year by year, each master's cap starts from the renewable share of
+    demand the year before reached. A Benders master reported 0 for its last
+    year, the only one of a myopic master: every year's cap was then 10 % of
+    the load, and after the 6 MW of the first year it built 0.03 MW a year
+    (the monolithic master 6.03 and 6.06 MW)."""
+    kw = dict(max_inc=0.10, years=3, planning_mode="myopic")
+    mono = _solar_built(tmp_path, "monolithic", **kw)
+    # About 6 MW a year: 10 % of the 60 MW load more each year
+    assert all(5.9 < mw < 6.2 for mw in mono)
+    assert _solar_built(tmp_path, "benders", **kw) == pytest.approx(mono, abs=0.05)
 
 
 @pytest.mark.julia

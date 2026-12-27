@@ -3,9 +3,8 @@
 Every tool runs an ``esfex <command> --json`` and returns the document the
 command prints (the same schemas and error codes, see the "Using ESFEX from
 Scripts and Agents" guide). The quick ones (info, validate, summary, PyPSA
-inspect, Grid Builder export) wait for it; the long ones (a run, the Grid
-Builder's fetch, build, demand and availability steps, a PyPSA import) start
-a job and return at once (:mod:`esfex.mcp_server.jobs`). Each command runs in
+and OSeMOSYS inspect) wait for it; the long ones (a run, the Grid Builder's
+steps, an import) start a job and return at once (:mod:`esfex.mcp_server.jobs`). Each command runs in
 its own process, so the server never starts Julia or Qt itself.
 """
 
@@ -37,7 +36,7 @@ the result's output_file, sections costs, re, shedding, warnings, binding.
 Read "checks" and "warnings" before trusting numbers, and "binding" to see what
 constrained the plan.
 
-Runs, Grid Builder steps (fetch, build, demand, availability) and PyPSA imports
+Runs, Grid Builder steps (fetch, build, demand, availability, export) and imports
 are jobs: the tool returns a job id at once; ask job_status (it gives the log's
 last lines while it runs and the command's document when it ends). Jobs outlive
 the server; list_jobs shows them.
@@ -124,10 +123,12 @@ def build_server(roots: Roots) -> MCPServer:
         years: Annotated[Optional[list[int]], Field(description="Keep these years")] = None,
         sections: Annotated[Optional[list[str]], Field(
             description="Keep these sections: costs, re, shedding, curtailment, emissions, "
-                        "builds, capacity, storage, losses, warnings, binding")] = None,
+                        "builds, capacity, storage, losses, ac_power_flow, warnings, "
+                        "binding")] = None,
     ) -> dict[str, Any]:
         """Per-year results of a run: costs, RE share, shedding, curtailment, emissions,
-        builds, capacity, storage, losses; the run's warnings; the master's binding
+        builds, capacity, storage, losses, the AC power flow check of the dispatch when
+        the run made one; the run's warnings; the master's binding
         constraints and paid slacks (schema esfex.summary/1). Reads only small datasets."""
         try:
             args = ["summary", path(results, "results"), "--json"]
@@ -170,19 +171,6 @@ def build_server(roots: Roots) -> MCPServer:
         except PathOutsideRootError as exc:
             return refused("import-osemosys", exc)
         return await quick("import-osemosys", args)
-
-    @server.tool(annotations=_JOB)
-    async def grid_export(
-        project: Annotated[str, Field(description="Grid Builder project folder")],
-        out: Annotated[str, Field(description="The .esfexp file to write")],
-    ) -> dict[str, Any]:
-        """Pack a Grid Builder project into an .esfexp bundle (schema esfex.grid-export/1)."""
-        try:
-            args = ["grid", "export", "-p", path(project, "project"), "-o", path(out, "out"),
-                    "--json"]
-        except PathOutsideRootError as exc:
-            return refused("grid-export", exc)
-        return await quick("grid-export", args)
 
     # ----------------------------------------------------------------- jobs
 
@@ -357,6 +345,20 @@ def build_server(roots: Roots) -> MCPServer:
         if no_weather:
             args.append("--no-weather")
         return start("grid-availability", args)
+
+    @server.tool(annotations=_JOB)
+    async def grid_export(
+        project: Annotated[str, Field(description="Project folder")],
+        out: Annotated[str, Field(description="The .esfexp file to write")],
+    ) -> dict[str, Any]:
+        """Pack a Grid Builder project into an .esfexp bundle, as a job
+        (esfex.grid-export/1)."""
+        try:
+            args = ["grid", "export", "-p", path(project, "project"), "-o", path(out, "out"),
+                    "--json"]
+        except PathOutsideRootError as exc:
+            return _job_doc(False, errors=[exc.error], job=None)
+        return start("grid-export", args)
 
     @server.tool(annotations=_JOB)
     async def pypsa_import(

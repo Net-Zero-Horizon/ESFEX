@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Callable, Optional, Union
@@ -67,12 +68,16 @@ def _say(progress: Progress, text: str) -> None:
 @dataclass
 class Region:
     """A study region: its rings of ``(lat, lng)`` and their bounding box
-    ``(south, west, north, east)``."""
+    ``(south, west, north, east)``. The region of a country also has its
+    ``area``, the country with its waters
+    (:class:`~esfex.visualization.workflows.geo_domain.CountryArea`), which
+    :func:`fetch` takes the elements of."""
 
     rings: list
     bounds: tuple
     name: str = ""
     source: str = ""
+    area: Optional[object] = field(default=None, repr=False, compare=False)
 
     def to_geojson(self) -> dict:
         polys = [[[[lng, lat] for lat, lng in ring]] for ring in self.rings]
@@ -142,21 +147,46 @@ def _natural_earth_countries(data_dir: Optional[Path] = None):
     folder = Path(data_dir) if data_dir else SHAPEFILES_DIR / "ne_10m_admin_0"
     zpath = folder / "ne_10m_admin_0_countries.zip"
     if not zpath.is_file():
+        import threading
+
         import requests
 
         folder.mkdir(parents=True, exist_ok=True)
         resp = requests.get(NATURAL_EARTH_URL, timeout=120,
                             headers={"User-Agent": "ESFEX-Grid/1.0"})
         resp.raise_for_status()
-        tmp = zpath.with_suffix(".part")
+        # A name of its own: the Studio may ask for the file from two threads
+        tmp = zpath.with_suffix(f".{os.getpid()}-{threading.get_ident()}.part")
         tmp.write_bytes(resp.content)
         tmp.replace(zpath)
     return gpd.read_file(zpath)
 
 
+def countries(lang: str = "en", data_dir: Optional[Path] = None) -> list:
+    """The countries and territories :func:`region_from_country` takes, as
+    ``{"code", "name"}`` in the order of their names in *lang* (a language
+    Natural Earth lacks falls back to English)."""
+    gdf = _natural_earth_countries(data_dir)
+    col = next(c for c in (f"NAME_{lang.upper()}", "NAME_EN", "NAME") if c in gdf.columns)
+    rows = [{"code": str(code), "name": str(name)}
+            for code, name in zip(gdf["ADM0_A3"], gdf[col].fillna(gdf["NAME"]))]
+    return sorted(rows, key=lambda r: _sort_key(r["name"]))
+
+
+def _sort_key(name: str) -> str:
+    """*name* without accents or case, so that Åland sorts with the A."""
+    import unicodedata
+
+    return "".join(c for c in unicodedata.normalize("NFKD", name)
+                   if not unicodedata.combining(c)).casefold()
+
+
 def region_from_country(code: str, data_dir: Optional[Path] = None) -> Region:
     """The region of a country or territory by ISO code (``JM``, ``JAM``) or
-    English name, from Natural Earth's 1:10m countries."""
+    English name, from Natural Earth's 1:10m countries. A fetch also takes
+    what lies in its waters (``Region.area``)."""
+    from esfex.visualization.workflows.geo_domain import CountryArea
+
     gdf = _natural_earth_countries(data_dir)
     want = code.strip().upper()
     hit = None
@@ -174,7 +204,9 @@ def region_from_country(code: str, data_dir: Optional[Path] = None) -> Region:
     polys = list(geom.geoms) if geom.geom_type == "MultiPolygon" else [geom]
     rings = [[(y, x) for x, y in p.exterior.coords] for p in polys]
     name = str(hit.get("NAME", code))
-    return _region(rings, name, f"country:{hit.get('ADM0_A3', want)}")
+    region = _region(rings, name, f"country:{hit.get('ADM0_A3', want)}")
+    region.area = CountryArea(geom, gdf.geometry.drop(hit.name))
+    return region
 
 
 def resolve_region(country: Optional[str] = None, geojson=None,
@@ -265,8 +297,6 @@ class GridProject:
 def open_project(path: Union[str, Path], create: bool = False) -> GridProject:
     """The project of a folder (its ``config.yaml``) or of a config file.
     With *create*, a missing project starts empty."""
-    import yaml
-
     p = Path(path)
     cfg_path = p / "config.yaml" if (p.is_dir() or not p.suffix) else p
     if not cfg_path.is_file():
@@ -280,6 +310,7 @@ def open_project(path: Union[str, Path], create: bool = False) -> GridProject:
     from types import SimpleNamespace
 
     from esfex.config.loader import load_config
+    from esfex.utils.yaml_io import read_yaml
     from esfex.visualization.data.serializer import (
         config_to_global_settings,
         config_to_gui_states,
@@ -288,7 +319,7 @@ def open_project(path: Union[str, Path], create: bool = False) -> GridProject:
     )
 
     cfg_path = cfg_path.resolve()
-    raw = yaml.safe_load(cfg_path.read_text(encoding="utf-8")) or {}
+    raw = read_yaml(cfg_path.read_text(encoding="utf-8")) or {}
     config = load_config(str(cfg_path))
     states = config_to_gui_states(config, base_dir=str(cfg_path.parent))
     geo = {aid: SimpleNamespace(name=e.get("name") or aid, geojson_data=e.get("geojson") or {},
@@ -421,12 +452,14 @@ def fetch(project: GridProject, system: str, region: Region, *,
         min_capacity_mw = suggested_min_capacity_mw(min_voltage_kv)
     etypes = set(element_types)
     bounds = region.bounds
+    plant_bounds = region.area.bounds if region.area else bounds
     makers = {
         "osm": lambda: make_osm_fetcher(bounds, min_voltage_kv=min_voltage_kv,
                                         min_capacity_mw=min_capacity_mw,
-                                        element_types=etypes, polygon=region.rings),
-        "wri": lambda: WRIGridFetcher(bounds, min_capacity_mw=min_capacity_mw),
-        "gem": lambda: GEMGridFetcher(bounds, min_capacity_mw=min_capacity_mw),
+                                        element_types=etypes, polygon=region.rings,
+                                        area=region.area),
+        "wri": lambda: WRIGridFetcher(plant_bounds, min_capacity_mw=min_capacity_mw),
+        "gem": lambda: GEMGridFetcher(plant_bounds, min_capacity_mw=min_capacity_mw),
     }
     raw: list = []
     by_source: dict = {}
@@ -446,7 +479,7 @@ def fetch(project: GridProject, system: str, region: Region, *,
             feats = []
         by_source[name] = dict(Counter(f.feature_type for f in feats))
         raw.extend(feats)
-    feats = filter_features_by_polygon(raw, region.rings)
+    feats = filter_features_by_polygon(raw, region.area or region.rings)
     feats = deduplicate_features(feats)
     path = project.features_path(system)
     save_features(feats, path)
@@ -541,7 +574,8 @@ def build(project: GridProject, system: str, *, min_nodes: int = 2,
             "lines": sum(1 for ln in s.transmission_lines if not getattr(ln, "decorative", False)),
             "transformers": len(s.transformers), "generators": len(s.generators),
             "batteries": len(s.batteries),
-            "generation_mw": round(sum((g.rated_power or 0) * (g.num_units or 1)
+            # rated_power is the plant's total, whatever its num_units
+            "generation_mw": round(sum(g.rated_power or 0
                                        for g in s.generators.values()), 1),
             "criterion": nodes.criterion_used,
             "report": {k: r.get(k, "") for k in ("build_summary", "inference_summary",

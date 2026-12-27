@@ -80,7 +80,8 @@ Generator and battery variables exist only for the (unit, bus) pairs with instal
 | \(\lambda^{\text{dyn}}_{n,t}\) | \(n,t\) | \(\geq 0\) | MW | Dynamic reserve shortage (`reserve_dynamic_loss`) |
 | \(\text{LS}_{n,t}\) | \(n,t\) | \(\geq 0\) | MW | Load shedding per bus (`load_shed`) |
 | \(\text{CU}_{i,t}\) | \(i,t\) | \(\geq 0\) | MW | Renewable curtailment per node (`curtailment`) |
-| \(\phi\) | -- | \(\geq 0\) | MWh | RE target shortfall of the window (`re_target_shortfall`): one variable, created only with an RE target (RE-1) |
+| \(\phi\) | -- | \(\geq 0\) | MWh | RE target shortfall of the window (`re_target_shortfall`): one variable, created only with an RE target (RE-1). The year's mid-term run has one per window (`re_target_shortfall_p{p}` from the second on) |
+| \(s^{\text{cap}}\) | -- | \(\geq 0\) | MWh | Renewable energy of the committed steps above what they may use of the year's growth cap (`re_growth_cap_over_s{k}_t1`): one variable per system, created only with a growth cap (RE-2) |
 | \(H_t\) | \(t\) | \(\geq 0\) | MW-s | Inertia shortfall (`loss_of_inertia`) |
 
 ### 2.6 Emissions Variables
@@ -372,10 +373,24 @@ p_{g,n,t} - p_{g,n,t-1} \leq \bar{P}^{\text{eff}}_{g,n} \cdot \min\left(1, R^{\t
 \]
 
 \[
-p_{g,n,t-1} - p_{g,n,t} \leq \bar{P}^{\text{eff}}_{g,n} \cdot \min\left(1, R^{\text{down}}_{g,n} \Delta t\right) \quad \forall g, n, t \geq 2 \tag{GEN-3b}
+p_{g,n,t-1} - p_{g,n,t} \leq \bar{P}^{\text{eff}}_{g,n} \cdot \min\left(1, R^{\text{down}}_{g,n} \Delta t\right) + \bar{P}^{\text{eff}}_{g,n} \, [a_{g,n,t-1} - a_{g,n,t}]^+ \quad \forall g, n, t \geq 2 \tag{GEN-3b}
 \]
 
 where \(R^{\text{up}}_{g,n}\) and \(R^{\text{down}}_{g,n}\) are ramp rates in fractions of capacity per hour (`ramp_up[n]`, `ramp_down[n]`) and \(\Delta t\) is the time step (`resolution_hours`): with 6-hour steps a unit with `ramp_up: 0.1` may rise 60 % of its capacity from one step to the next. A rate of 0 means no ramp limit: the constraint is omitted (a literal zero would freeze the unit at its initial output). In rolling-horizon dispatch the same limits also apply between the last committed hour of one window and the first hour of the next.
+
+The last term of GEN-3b is the capacity that the unit loses with its availability \(a\) (\([x]^+ = \max(0, x)\)): a unit in outage stops at once, whatever its ramp rate. At a window's first step it is what the previous output exceeds the available capacity.
+
+**With unit commitment** the ramp limits only the units that stay on. Let \(\rho^{x} = \min(1, R^{x}_{g,n} \Delta t)\), \(v\) the units started and \(w_{g,n,t} = v_{g,n,t} - u_{g,n,t} + u_{g,n,t-1}\) the units stopped, each of the \(N_{g,n}\) units (GEN-6; one by default) with the capacity \(c = \bar{P}^{\text{eff}}_{g,n} / N_{g,n}\). For a committed unit with \(\rho^{x} < 1\), GEN-3 is
+
+\[
+p_{g,n,t} - p_{g,n,t-1} \leq c \left[ \rho^{\text{up}} (u_{g,n,t} - v_{g,n,t}) + \max(\underline{P}_{g,n}, \rho^{\text{up}}) \, v_{g,n,t} - \underline{P}_{g,n} \, w_{g,n,t} \right] \tag{GEN-3c}
+\]
+
+\[
+p_{g,n,t-1} - p_{g,n,t} \leq c \left[ \rho^{\text{down}} (u_{g,n,t} - v_{g,n,t}) + \max(\underline{P}_{g,n}, \rho^{\text{down}}) \, w_{g,n,t} - \underline{P}_{g,n} \, v_{g,n,t} \right] + \bar{P}^{\text{eff}}_{g,n} \, [a_{g,n,t-1} - a_{g,n,t}]^+ \tag{GEN-3d}
+\]
+
+A unit starts at up to its minimum stable output, or at what its ramp allows in the step when that is more, and stops from up to that level. This is the clustered form of GenX. With GEN-3a and GEN-3b a unit whose `min_power` is above its ramp in one step could never start, nor stop.
 
 **Configuration parameters:**
 
@@ -388,7 +403,7 @@ where \(R^{\text{up}}_{g,n}\) and \(R^{\text{down}}_{g,n}\) are ramp rates in fr
 v_{g,n,t} \geq u_{g,n,t} - u_{g,n,t-1} \quad \forall g, n, t \tag{GEN-4}
 \]
 
-For \(t=1\), the previous status \(u_{g,n,0}\) is taken from `generator_initial_status`. The startup variable \(v_{g,n,t}\) captures the transition from off to on.
+For \(t=1\), the previous status \(u_{g,n,0}\) is that of the previous window's last kept step (`generator_status_before`; off in the first window of a year). The startup variable \(v_{g,n,t}\) captures the transition from off to on.
 
 #### GEN-5: Minimum Up/Down Time (UC mode only)
 
@@ -411,6 +426,15 @@ u_{g,n,t} \geq u_{g,n,\tau} - u_{g,n,\tau-1} \quad \forall g, n, t, \; \tau \in 
 
 The windows above count time steps: \(T^{\text{up}}_g\) and \(T^{\text{down}}_g\) are the minimum times in hours divided by the time step (`resolution_hours`) and rounded up, so 8 h at 6-hour steps spans 2 steps.
 
+**Across rolling windows.** A window is given the status of the unit in the steps before it (`generator_status_before`), as many as the longest minimum time, from as many windows as they span. A unit that started, or stopped, \(k\) steps before the end of the previous window's kept part, with \(k\) shorter than its minimum time, keeps its status for the steps that are left, as PyPSA's `up_time_before` and `down_time_before`:
+
+\[
+u_{g,n,t} \geq 1 \quad t \leq T^{\text{up}}_g - k, \qquad
+u_{g,n,t} \leq 0 \quad t \leq T^{\text{down}}_g - k \tag{GEN-5s}
+\]
+
+A unit that a scheduled outage leaves without the power to run at its minimum output is off, and what was left of its minimum up time ends there. An `overlap_hours` as long as the longest `min_up` lets the window that starts a unit see all the time it has to stay on.
+
 #### GEN-6: Plants of Several Units (clustered unit commitment)
 
 A generator's capacity at a node is made of \(N_{g,n}\) identical units (`num_units[n]`, default 1). With \(N_{g,n} = 1\) the plant is one on/off unit and GEN-1b to GEN-5 above apply unchanged. With \(N_{g,n} > 1\), unit commitment decides how many units are online: \(u_{g,n,t} \in \{0, \dots, N_{g,n}\}\) is an integer, \(v_{g,n,t} \in [0, N_{g,n}]\) counts the units started, and every unit has the rating \(\bar{P}_{g,n} / N_{g,n}\), with \(\bar{P}_{g,n}\) the plant's degraded rated power as in GEN-2. GEN-1b, GEN-2 and GEN-5 are replaced by
@@ -424,23 +448,24 @@ u_{g,n,t} \leq \left\lceil N_{g,n} \, a_{g,n,t} \right\rceil \tag{GEN-6b}
 \]
 
 \[
-\sum_{\tau = \max(1,\, t - T^{\text{up}}_g + 1)}^{t} v_{g,n,\tau} \;\leq\; u_{g,n,t} \tag{GEN-6c}
+U_{g,n,t} + \sum_{\tau = \max(1,\, t - T^{\text{up}}_g + 1)}^{t} v_{g,n,\tau} \;\leq\; u_{g,n,t} \tag{GEN-6c}
 \]
 
 \[
-\sum_{\tau = \max(1,\, t - T^{\text{down}}_g + 1)}^{t} \left( v_{g,n,\tau} - u_{g,n,\tau} + u_{g,n,\tau-1} \right) \;\leq\; N_{g,n} - u_{g,n,t} \tag{GEN-6d}
+D_{g,n,t} + \sum_{\tau = \max(1,\, t - T^{\text{down}}_g + 1)}^{t} \left( v_{g,n,\tau} - u_{g,n,\tau} + u_{g,n,\tau-1} \right) \;\leq\; N_{g,n} - u_{g,n,t} \tag{GEN-6d}
 \]
 
-while GEN-1a (\(p \leq \bar{P}^{\text{eff}} a\)), GEN-3 and GEN-4 hold as written.
+while GEN-1a (\(p \leq \bar{P}^{\text{eff}} a\)), GEN-3 (its form with commitment) and GEN-4 hold as written.
 
 - **GEN-6a**: each online unit runs between its minimum stable output (`min_power` is a fraction of one unit's rating) and its rating. A plant can follow a load below its whole-plant minimum by running fewer units.
 - **GEN-6b**: the availability \(a_{g,n,t}\) (profile × scheduled-outage factor) is read as the share of the plant's units available. With GEN-1a it caps the output at \(\bar{P}^{\text{eff}} a\), and GEN-6b keeps the committed units to those that are available, rounded up: at 30 % availability a 2-unit plant can commit one unit (\(\lceil 0.6 \rceil\)), and a 4-unit plant two units (\(\lceil 1.2 \rceil\)) that share 1.2 units' worth of power. A derated plant whose availability is below `min_power` can still run units, while a single-unit plant with \(a < \underline{P}\) cannot be committed (GEN-1a and GEN-2 exclude each other). The constraint is added only for steps with \(\lceil N a \rceil < N\); \(10^{-6}\) is subtracted before rounding up, so 0.30000001 × 10 counts as 3 units.
 - **GEN-6c** (minimum up time, added when \(T^{\text{up}}_g \geq 2\) steps): the units started in the last \(T^{\text{up}}_g\) steps are still online.
 - **GEN-6d** (minimum down time, added when \(T^{\text{down}}_g \geq 2\) steps): \(v_{g,n,\tau} - (u_{g,n,\tau} - u_{g,n,\tau-1})\) is the number of units shut down in step \(\tau\); those shut down in the last \(T^{\text{down}}_g\) steps cannot be online again.
 - \(v\) has only a lower bound (GEN-4): a larger value costs more and only tightens GEN-6c and GEN-6d, so at the optimum it equals the units started and GEN-6d counts the units shut down. Units are identical, so which unit stops is not modelled: the plant may stop a unit that has met its minimum up time while a younger one keeps running.
-- \(u_{g,n,0}\), the units online at the end of the previous window (`generator_initial_status`), is capped at \(N_{g,n}\).
+- \(U_{g,n,t}\) and \(D_{g,n,t}\) are the units the previous windows started, or stopped, less than \(T^{\text{up}}_g\) (\(T^{\text{down}}_g\)) steps before \(t\) (GEN-5s), \(U_{g,n,t}\) up to the units an outage leaves able to run.
+- \(u_{g,n,0}\), the units online at the end of the previous window (the last step of `generator_status_before`), is capped at \(N_{g,n}\).
 
-The start-up cost of a unit is \(c^{\text{su}}_{g,n} / N_{g,n}\) (OBJ-2). Ramp limits (GEN-3) apply to the plant's total output. Spinning reserve (RES-3) and the N-1 headroom count the capacity of the units online, \(\min(\bar{P}_{g,n} u_{g,n,t} / N_{g,n},\; \bar{P}_{g,n} a_{g,n,t})\), and the dynamic reserve (RES-2a) \(\alpha^{\text{dyn}} \bar{P}_{g,n} u_{g,n,t} / N_{g,n}\). Economic dispatch and the master problem (LP) do not use \(N_{g,n}\): the master's linear start-ups (with `use_uc_in_dispatch`) already price a MW started at \(c^{\text{su}}_{g,n} / \bar{P}_{g,n}\), which is \(c^{\text{su}}_{g,n} / N_{g,n}\) per unit.
+The start-up cost of a unit is \(c^{\text{su}}_{g,n} / N_{g,n}\) (OBJ-2). Ramp limits (GEN-3) apply to the plant's total output, counting the units that stay on, start and stop. Spinning reserve (RES-3) and the N-1 headroom count the capacity of the units online, \(\min(\bar{P}_{g,n} u_{g,n,t} / N_{g,n},\; \bar{P}_{g,n} a_{g,n,t})\), and the dynamic reserve (RES-2a) \(\alpha^{\text{dyn}} \bar{P}_{g,n} u_{g,n,t} / N_{g,n}\). Economic dispatch and the master problem (LP) do not use \(N_{g,n}\): the master's linear start-ups (with `use_uc_in_dispatch`) already price a MW started at \(c^{\text{su}}_{g,n} / \bar{P}_{g,n}\), which is \(c^{\text{su}}_{g,n} / N_{g,n}\) per unit.
 
 **Units of master-built and life-extended capacity.** Capacity the master builds from a candidate technology reaches the dispatch as a generator of \(\lceil P / \text{unit\_size} \rceil\) units at each bus it is placed on (\(P\) the MW at that bus, `unit_size` of the technology; one unit when `unit_size` is 0, the default). An existing plant keeps its `num_units` while the master keeps at least its degraded rating \(\bar{P}_{g,n}\); when it keeps less (a partial life extension), it keeps \(\lceil N_{g,n} \, P / \bar{P}_{g,n} \rceil\) units (at least 1), whole units of the original size with the last one possibly smaller.
 
@@ -529,7 +554,7 @@ E_{b,n,T+1} + s^{\text{end}}_{b,n} \geq E^{\text{year}}_{b,n} \cdot (1 - \epsilo
 where \(\epsilon\) is the `soc_end_tolerance`. The shortfall \(s^{\text{end}}\) costs \(0.1 \cdot C^{\text{LOL}} / \Delta t\) per MWh in the objective: well above any generation cost, so the battery is refilled from generation, but below the cost of load shedding, so load is never shed to refill it, and a last window too short to refill stays feasible. It is reported in the cost breakdown's `soc_violation_cost` (earlier versions left it out of every component, so the breakdown's total exceeded the sum of its parts).
 
 !!! note "Why the year-end floor matters"
-    Each year restarts from the configured `soc_initial`. Without the floor the last window would empty the batteries and the year would get that stored energy for free. The master problem applies the same rule (year-cyclic SOC).
+    Each year restarts from the configured `soc_initial`. Without the floor the last window would empty the batteries and the year would get that stored energy for free. The master problem creates no stored energy either: each of its days ends at the level it starts with ([Capacity Expansion](capacity-expansion.md), BAT-M).
 
 #### BAT-6: Charge and Discharge Share the Converter
 
@@ -567,7 +592,7 @@ Only applies to batteries with `spillage = true`.
 -R^{\text{down}}_{b,n} \Delta t \, \bar{P}^{x}_{b,n} \leq p^{x}_{b,n,t} - p^{x}_{b,n,t-1} \leq R^{\text{up}}_{b,n} \Delta t \, \bar{P}^{x}_{b,n} \quad \forall b, n, t, \; x \in \{\text{ch}, \text{dis}\} \tag{BAT-9}
 \]
 
-Charge and discharge each rise by at most `ramp_up` and fall by at most `ramp_down` (fraction of their rated power per hour) per step. A ramp of 0, or \(R \Delta t \geq 1\), sets no limit. At \(t = 1\) the previous rolling window's last committed step is \(p^{x}_{b,n,0}\) (`battery_charge_prev`, `battery_discharge_prev`); the first window and a new year start free. The master problem applies the same limits within each representative day.
+Charge and discharge each rise by at most `ramp_up` and fall by at most `ramp_down` (fraction of their rated power per hour) per step. A ramp of 0, or \(R \Delta t \geq 1\), sets no limit. The power that a battery loses with its availability (a scheduled interruption, or a technology's profile) is not limited by `ramp_down`, as in GEN-3b. At \(t = 1\) the previous rolling window's last committed step is \(p^{x}_{b,n,0}\) (`battery_charge_prev`, `battery_discharge_prev`); the first window and a new year start free. The master problem applies the same limits within each representative day.
 
 ---
 
@@ -655,7 +680,7 @@ Implemented in `add_dc_constraints!()` in `transmission_dc.jl`. For multi-bus ne
 - \underbrace{\left( D_{n,t} + \alpha_n S_{n_i,t} + p^{\text{elz}}_{n,t} + \sum_b p^{\text{ch}}_{b,n,t} + \sum_g p^{\text{pump}}_{g,n,t} + \alpha_n p^{\text{ev,ch}}_{n_i,t} + \alpha_n \text{RC}_{n_i,t} \right)}_{\text{demand}} = \sum_{\ell} \left( K_{n,\ell} \, f_{\ell,t} + \tfrac{1}{2} |K_{n,\ell}| \, P^{\text{loss}}_{\ell,t} \right)
 \]
 
-where \(K_{n,\ell}\) is the bus-line incidence matrix element (\(+1\) if line \(\ell\) leaves bus \(n\), \(-1\) if it enters), \(P^{\text{conv}}_{n,t}\) aggregates AC/DC and frequency converter injections at the bus, and \(P^{\text{loss}}_{\ell,t}\) is the loss of line \(\ell\) (piecewise-linear, or linear with `loss_model: linear`, and never more than that loss of the line's net flow, see [Exact losses](dc-power-flow.md#exact-losses)): each end supplies half of it. With `loss_model: none` the losses are zero. See [DC Power Flow](dc-power-flow.md) for the loss model.
+where \(K_{n,\ell}\) is the bus-line incidence matrix element (\(+1\) if line \(\ell\) leaves bus \(n\), \(-1\) if it enters), \(P^{\text{conv}}_{n,t}\) aggregates AC/DC and frequency converter injections at the bus, and \(P^{\text{loss}}_{\ell,t}\) is the loss of line \(\ell\) by the model that `loss_model` sets (quadratic by default, zero with `none`): each end supplies half of it. See [Transmission Losses](dc-power-flow.md#transmission-losses).
 
 The constraint reference is stored for dual price extraction.
 
@@ -744,8 +769,50 @@ where:
 
 Battery discharge counts neither as renewable nor as generation: a battery may have been charged from fossil generation. The slack \(\phi\), the renewable energy the window is short of its target (MWh), costs \(C^{\text{FRE}}\) per MWh, so the target never makes the problem infeasible. It is one variable for the one constraint, as the master's annual shortfall (RE-2) and the CO2 budget's violation: of a rolling window, the committed steps carry their share of the window, `keep / hours` of its cost. It is energy of the window, not power of a step: its cost is not multiplied by \(\Delta t\).
 
+In the year's mid-term run, whose model is the whole year, RE-1 is one row over the steps of each rolling window, look-ahead included, each with its own shortfall (`re_penetration_target_p{p}`, `re_target_shortfall_p{p}` from the second window on): the rows the windows will hold, so that the reservoir levels and the energy of the growth cap (RE-2) the windows take from that run are those of a year operated under them.
+
 !!! note "RE penetration is measured against generation, not demand"
     The target \(\tau^{\text{RE}}\) is the share of the generation that must be renewable. The reported `re_penetration` of a window is the same ratio, and a year's is energy-weighted: the renewable generation of its windows (committed steps) over their total generation, not the mean of the windows' shares.
+
+#### RE-2: Growth Cap of the Renewable Share
+
+Implemented in `add_window_re_cap!()` (the runner adds it to each window once the objective is complete). Only in a `development` run, in the dispatch of the years its master plans, and only for a system whose `max_annual_increment` is below 1.
+
+\[
+\Delta t \sum_{g \in \mathcal{G}^{\text{RE}},\, n \in \mathcal{N}_s,\, t \leq K} p_{g,n,t} - s^{\text{cap}}_s \leq E^{\text{cap}}_{s,w} \tag{RE-2}
+\]
+
+over the window's committed steps \(t \leq K\), for the renewable generators at the nodes of system \(s\) (the systems of RE-1; battery discharge is not renewable generation). The master holds each system's renewable generation of a year within the share of demand of the year before plus `max_annual_increment` ([RE-3b](capacity-expansion.md)). The dispatch of year \(y\) holds the same cap, measured from its own year before:
+
+\[
+E^{\text{cap}}_{s,y} = \left( \rho^{\text{disp}}_{s,y-1} + \Delta\rho^{max}_s \right) D_{s,y}
+\]
+
+with \(D_{s,y}\) the system's demand of the year (MWh, the demand data, as in the master) and \(\rho^{\text{disp}}_{s,y-1}\) the renewable generation over demand that the dispatch of year \(y-1\) reached. Before the first year it is the initial share, from which the master measures its own first cap; for a year whose previous one is not dispatched in the run, the share the plan has for that year. So a year in which the dispatch uses less renewable energy than the plan lowers the next year's cap, and one in which it would use more than its cap is held at it.
+
+The year's energy is a stock the windows draw from, as the water of a reservoir. Before the windows of a year the year is solved once as a linear program on steps of `temporal.mid_term_resolution_hours` (the mid-term schedule of [§10.3](#103-window-boundary-handling) and [HYD-7](reservoir-hydro.md#hyd-7-mid-term-schedule-rolling-horizon)), with the cap as one row of the year's energy \(E^{\text{cap}}_{s,y}\). That run gives the renewable energy \(R_{s,t}\) the year uses at each step \(t\) of the dispatch (that of each of its own steps, spread evenly over the steps of the dispatch it covers). The committed steps of window \(w\), the last of them step \(k_w\) of the year, may use what is left of the year's energy less what the schedule uses after them:
+
+\[
+E^{\text{cap}}_{s,w} = \max\!\left(0,\; E^{\text{cap}}_{s,y} - \sum_{w' < w} \left( E_{s,w'} - s^{\text{cap}}_{s,w'} \right) - \sum_{t > k_w} R_{s,t} \right)
+\]
+
+with \(E_{s,w'}\) the renewable energy the committed steps of an earlier window used. The committed steps therefore end with at least the energy the schedule keeps for the rest of the year, as a reservoir ends a window at or above its scheduled level (HYD-7). A window that uses less than the schedule leaves the rest to the next ones, and what the schedule does not use of the year's energy is there for any window. So in a year whose renewables cannot reach the cap the row limits no window whose committed steps end with a step of the schedule (windows of whole days on the default daily step): the schedule uses in each of its steps no more than the renewable energy \(A_{s,t}\) available in it, so with \(\sum_t A_{s,t} \leq E^{\text{cap}}_{s,y}\), \(E^{\text{cap}}_{s,w}\) is at least the energy available in the committed steps of \(w\). A window that ends inside a step of the schedule gets that step's energy in proportion to the time, whatever the hours it is available in: keep `temporal.mid_term_resolution_hours` no longer than the steps a window commits. Where the cap binds, the schedule decides in which steps the year's renewable energy goes, with the storage, the reservoirs and the year's demand and availability in it: a reservoir's water waits for the days it saves the most fuel.
+
+Shared among the windows by an estimate of what each can use (per step, the lower of the available renewable power and the demand), the year's energy left the storage out: a sunny window, which stores for the night, was held under what it could use while the dull ones kept energy they had no use for, and the year ended under a cap it could not reach. In a two-year run of a 136-bus case (2 h steps, windows of 48 h with 24 h of look-ahead) whose second year has renewables for 14.72 % of its demand under a cap of 14.75 %, that split curtailed 4,525 MWh of them over 90 days; from the schedule, none is curtailed.
+
+All the window's steps, the look-ahead after step \(K\) included, hold a second row (`re_growth_cap_ahead_s{k}`), up to the window's last step \(e_w\) of the year:
+
+\[
+\Delta t \sum_{g \in \mathcal{G}^{\text{RE}},\, n \in \mathcal{N}_s,\, t} p_{g,n,t} - s^{\text{cap}}_s - s^{\text{cap}+}_s \leq \max\!\left(0,\; E^{\text{cap}}_{s,y} - \sum_{w' < w} \left( E_{s,w'} - s^{\text{cap}}_{s,w'} \right) - \sum_{t > e_w} R_{s,t} \right)
+\]
+
+The look-ahead may use what the schedule has for its own steps and what the committed steps leave of theirs, so the window does not count on renewable energy the next ones will not have. Its slack \(s^{\text{cap}+}\) (`re_growth_cap_over_s{k}_t{K+1}`) is no cost of the committed steps, and what the committed steps are over, \(s^{\text{cap}}\), is not counted again in it. A window without look-ahead has no such row.
+
+The mid-term run has the RE target rows (RE-1) the windows will have, one over the steps of each window, so its schedule leaves no window less renewable energy than the window's own target asks. The schedule is as fine as its steps: on daily means it places the year's energy among the days, not among the hours of a day, which the windows do within what the two rows allow. Where the cap binds and renewable energy is worth the same in several steps, the schedule's choice among them is not unique. If the mid-term run does not solve, the runner warns and the windows take the year's energy in their order, with nothing kept for the later ones.
+
+The renewable energy the rows keep out is curtailed and pays `curtailment_cost` as any curtailment. The slack \(s^{\text{cap}}\) is for renewable output that cannot be curtailed (a reservoir's minimum release, say): it costs the higher of \(C^{\text{VOLL}}\) and \(C^{\text{FRE}}\) per MWh, as the master's (`window_re_cap_penalty`), its cost is the `re_growth_cap_cost` of the cost breakdown, and the runner warns for a year that has any. Energy above what a window may use is already priced, so it is not taken off the year's energy again.
+
+The year's RE target (RE-1) is never above the cap's share: a target the cap keeps out of reach would only be paid as a shortfall. The results file has, per year and system, the share the cap allowed, the share of the year before and the share the dispatch reached (`re_growth_cap`, `re_growth_cap_anchor`, `re_demand_share`).
 
 ---
 
@@ -931,19 +998,19 @@ With `generation_reserve_type: percentage` the right-hand side of N1-1 is `gener
 
 #### SCOPF variant
 
-With `scopf_enabled`, post-contingency line limits replace N1-2. For every pair of lines \(l \neq k\) with non-negligible LODF, one set of constraints is added once (no iteration, no reserve factor), on each physical line's flow in its from→to direction:
+With `scopf_enabled`, post-contingency limits replace N1-2. For every pair of branches \(l \neq k\), lines and transformers, with non-negligible LODF, the post-contingency flow stays within the branch's whole capacity (no reserve factor; × its scheduled outage factor):
 
 \[
 -\bar{F}_l - o_{l,t} \leq f_{l,t} + \text{LODF}_{l,k} \, f_{k,t} \leq \bar{F}_l + o_{l,t} \quad \forall l, k, t \tag{N1-3}
 \]
 
-(`scopf_line*_outage*_t*_pos/neg`), where \(o_{l,t}\) is line \(l\)'s worst post-contingency overload (`scopf_over_l*_t*`). Generation N-1 is either N1-1 (`scopf_n1_gen_reserve_t*`) or, with `corrective_enabled`, a re-dispatch form: every unit other than \((g^*, n^*)\) and the variable renewables, reservable or not, contributes its headroom \(h_{g,n,t}\) up to what it can ramp in one step, plus the headroom of every battery, reservable or not (`n1_corrective_gen_t*`):
+(`scopf_line*_outage*_t*_pos/neg`), where \(o_{l,t}\) is branch \(l\)'s worst post-contingency overload (`scopf_over_l*_t*`). Generation N-1 is either N1-1 (`scopf_n1_gen_reserve_t*`) or, with `corrective_enabled`, a re-dispatch form: every unit other than \((g^*, n^*)\) and the variable renewables, reservable or not, contributes its headroom \(h_{g,n,t}\) up to what it can ramp in one step, plus the headroom of every battery, reservable or not (`n1_corrective_gen_t*`):
 
 \[
 \sum_{(g,n) \neq (g^*,n^*)} r_{g,n,t} + \sum_{b,n} \left( \bar{P}^{\text{dis}}_{b,n} \, o_{b,t} - p^{\text{dis}}_{b,n,t} + p^{\text{ch}}_{b,n,t} \right) + s^{\text{N1,g}}_t \geq p_{g^*,n^*,t}, \quad r_{g,n,t} \leq \min\left(h_{g,n,t}, \bar{P}_{g,n} R^{\text{up}}_{g,n} \Delta t\right) \tag{N1-4}
 \]
 
-All SCOPF slacks are priced like the preventive ones.
+All SCOPF slacks are priced like the preventive ones. The N1-3 rows are not in the model when it is built: the solve adds the ones its solution passes and solves again until none is passed, which gives the optimum with all of them (see [Limits on demand](dc-power-flow.md#limits-on-demand)).
 
 **Configuration parameters** (section `n1_security:`):
 
@@ -958,7 +1025,15 @@ All SCOPF slacks are priced like the preventive ones.
 
 ### Annual Operating Budget
 
-Implemented in `add_operating_budget!()` (the runner adds it to each window once the objective is complete, primary energy included). Only when the system sets `max_annual_operating_cost` (\$/yr); off by default. The master's investment budget, `max_annual_investment`, plays no part in the dispatch.
+Implemented in `add_operating_budget!()` (the runner adds it to each window once the objective is complete, primary energy included, and to the year's mid-term run). The year's budget \(B^{op}\) is `max_annual_operating_cost` (\$/yr) where the system sets it. Otherwise, in a `development` run whose annual budget covers the operation too (`budget_scope: total`), it is what the capital the plan pays that year leaves of `max_annual_investment`:
+
+\[
+B^{op}_y = \max\!\left(0,\; B - I_y\right)
+\]
+
+with \(I_y\) the investment of the year's budget row in the master ([BUD-1](capacity-expansion.md#72-budget-constraint-bud): the builds of the year and, with a `lead_time`, the parts of later builds paid in it; in a myopic run, what each year's master pays in it). The year the master budgeted is so the year the dispatch operates: the master counts the operation of its representative days against the budget, the dispatch that of the whole year. Without either there is no budget row; a budget of the investment alone (`budget_scope: investment`) plays no part in the dispatch.
+
+The year's budget is a stock the windows draw from, shared among them by the year's mid-term run (below). In the first year of that 136-bus run (a budget of 3,220.5 M\$, 1,422.7 M\$ of it invested, 100 \$ per \$ above it) the dispatch without the budget spent 18.9 M\$ more than the 1,797.8 M\$ left and left 6.12 TWh unserved. With it the year spends the 1,797.8 M\$ and leaves 6.19 TWh unserved, as its mid-term run, the year as one program on daily steps, does (the master's representative days: 6.43 TWh). Shared among the windows by their demand, the same budget left 50.9 M\$ unspent at the end of the year and 6.47 TWh unserved: the first months shed load for lack of money that later months did not use.
 
 #### COST-1: Operating Budget of the Window
 
@@ -966,15 +1041,25 @@ Implemented in `add_operating_budget!()` (the runner adds it to each window once
 \Delta t \sum_{g,n,\, t \leq K} \left( c^{\text{fuel}}_{g,n} + c^{\text{maint}}_{g,n} \right) p_{g,n,t} + \frac{K \Delta t}{H_{\text{year}}} \left( Z^{\text{fix}} + Z^{\text{bat,fix}} \right) + Z^{\text{PE,fuel}}_{\leq K} - s^{\text{bud}} \leq B_w \tag{COST-1}
 \]
 
-over the window's committed steps \(t \leq K\) (the overlap tail is solved again by the next window). The left side is the money the window pays (`OPERATING_BUDGET_COSTS`); the formula shows its main terms, and the start-ups, battery maintenance, electrolyzer, converter and line-flow costs count too. \(Z^{\text{PE,fuel}}\) is the fuel bought and transported in the primary-energy block (a fuel-coupled unit pays its fuel there, not in \(c^{\text{fuel}}\)). Modelling penalties (unserved energy, reserve, inertia and N-1 shortfalls, curtailment, RE shortfall, SOC and spillage, fuel shortfall), battery degradation and the CO2 price (a transfer to the state) are not spending. The master's `budget_scope: total` budget (BUD-2) counts the same categories. The window's budget is its share of what is left of the year's:
+over the window's committed steps \(t \leq K\) (the overlap tail is solved again by the next window). The left side is the money the window pays (`OPERATING_BUDGET_COSTS`); the formula shows its main terms, and the start-ups, battery maintenance, electrolyzer, converter and line-flow costs count too. \(Z^{\text{PE,fuel}}\) is the fuel bought and transported in the primary-energy block (a fuel-coupled unit pays its fuel there, not in \(c^{\text{fuel}}\)). Modelling penalties (unserved energy, reserve, inertia and N-1 shortfalls, curtailment, RE shortfall, SOC and spillage, fuel shortfall), battery degradation and the CO2 price (a transfer to the state) are not spending. The master's `budget_scope: total` budget (BUD-2) counts the same categories.
+
+The year's budget is a stock the windows draw from, as the energy of the growth cap ([RE-2](#re-2-growth-cap-of-the-renewable-share)) and the water of a reservoir. Before the windows of a year with a budget the year is solved once as a linear program on steps of `temporal.mid_term_resolution_hours` (the mid-term schedule of [§10.3](#103-window-boundary-handling) and [HYD-7](reservoir-hydro.md#hyd-7-mid-term-schedule-rolling-horizon)), with COST-1 as one row over all its steps and \(B^{op}\) on its right side. That run gives the money \(\hat S_t\) the year spends at each step \(t\) of the dispatch (that of each of its own steps, spread evenly over the steps of the dispatch it covers). The committed steps of window \(w\), the last of them step \(k_w\) of the year, may spend what is left of the year's budget less what the schedule spends after them:
+
+\[
+B_w = \max\!\left(0,\; B^{op} - \sum_{w' < w} \left( S_{w'} - s^{\text{bud}}_{w'} \right) - \sum_{t > k_w} \hat S_t \right)
+\]
+
+with \(S_{w'}\) what an earlier window's committed steps spent. The committed steps therefore end with at least the money the schedule spends in the rest of the year. A window that spends less than the schedule leaves the rest to the next ones, and what the schedule does not spend of the year's budget is there for any window. Spending above \(B_w\) is already penalised, so it does not shrink the later windows' money again. Where the budget binds, the schedule decides in which steps the year's money goes: the months that need the most fuel get the most, and where many steps are worth the same the windows follow the steps the run chose. The steps of the look-ahead are not held to a budget.
+
+The mid-term run has no unit commitment and no fuel supply chain, so it spends no start-up cost and, on the default daily step, the fuel of a day's mean load. With the fuel supply chain on (`enable_primary_energy`), the windows count the fuel bought and transported, which that run does not have: the budget is then not in the run, and the windows share it by demand, as they do in a year whose mid-term run does not solve (a warning says so):
 
 \[
 B_w = \max\!\left(0,\; B^{op} - \sum_{w' < w} \left( S_{w'} - s^{\text{bud}}_{w'} \right) \right) \cdot \frac{D_w}{D^{rest}_w}
 \]
 
-with \(S_{w'}\) what an earlier window's committed steps spent, \(D_w\) the demand of this window's committed steps and \(D^{rest}_w\) the demand from its start to the end of the year. A window that spends less than its share leaves the rest to the next ones; the last window gets all that is left. Spending above \(B_w\) is already penalised, so it does not shrink the later windows' shares again.
+with \(D_w\) the demand of this window's committed steps and \(D^{rest}_w\) the demand from its start to the end of the year. A window that spends less than its share leaves the rest to the next ones and none can take from the ones after it, so a year can shed load in some windows and leave money in others.
 
-The excess \(s^{\text{bud}} \geq 0\) (`operating_budget_excess`) costs `OPERATING_BUDGET_PENALTY` = 1000 \$ per \$. Above the budget a MWh from a unit with variable cost \(c\) then costs \(1001\,c\), more than shedding the load at VOLL whenever \(c > \text{VOLL}/1001\) (1 \$/MWh at a VOLL of 1000 \$/MWh, 50 \$/MWh at 50 000 \$/MWh): fuel the budget cannot pay for becomes unserved energy, as a fuel shortage would. The constant is a ratio, so the M\$ scaling of the costs leaves it unchanged; a higher one would only widen the range of the objective's coefficients. An excess remains only where the spending cannot be avoided (fixed O&M above the budget). The excess and its penalty are in the cost breakdown (`operating_budget_excess`, money already counted in fuel and O&M; `operating_budget_penalty`, a cost) and in the HDF5 `cost_breakdown/year_*` attributes, and the runner logs a warning for a year with an excess.
+The excess \(s^{\text{bud}} \geq 0\) (`operating_budget_excess`) costs \(\pi^{\text{bud}}\) per \$. For the budget the plan leaves, \(\pi^{\text{bud}}\) is the master's price of a \$ over the budget, `penalties.investment_budget_violation` (10 by default): a MWh above the budget costs \((1 + \pi^{\text{bud}})\,c\), so the dispatch, like the master, goes over the budget for a unit with \(c < \text{VOLL}/(1 + \pi^{\text{bud}})\) and sheds the load a dearer unit would serve. For `max_annual_operating_cost` it is `OPERATING_BUDGET_PENALTY` = 1000 \$ per \$. Above that budget a MWh from a unit with variable cost \(c\) then costs \(1001\,c\), more than shedding the load at VOLL whenever \(c > \text{VOLL}/1001\) (1 \$/MWh at a VOLL of 1000 \$/MWh, 50 \$/MWh at 50 000 \$/MWh): fuel the budget cannot pay for becomes unserved energy, as a fuel shortage would. The constant is a ratio, so the M\$ scaling of the costs leaves it unchanged; a higher one would only widen the range of the objective's coefficients. An excess remains only where the spending cannot be avoided (fixed O&M above the budget). The excess and its penalty are in the cost breakdown (`operating_budget_excess`, money already counted in fuel and O&M; `operating_budget_penalty`, a cost) and in the HDF5 `cost_breakdown/year_*` attributes, and the runner logs a warning for a year with an excess.
 
 Earlier versions used `max_annual_system_cost`, the master's investment budget, as this cap, prorated to each window by its hours, priced at 10 × the largest variable cost, and left its penalty out of every component of the cost breakdown (whose total then exceeded the sum of its parts).
 
@@ -1020,7 +1105,7 @@ In LP mode (economic dispatch or relaxed unit commitment), the shadow prices of 
 The constraint references are stored in `vars.balance_constraints[(n,t)]` during construction of either `add_demand_constraints!()` (single bus) or `add_dc_constraints!()` (multi-bus). Prices are extracted in `extract_solution()` using JuMP's `dual()` function.
 
 !!! warning "Duals are unavailable in MIP mode"
-    When the model contains binary variables (unit commitment mode), dual prices are not directly available from the solver. The model must be fixed and re-solved as an LP to obtain meaningful price signals.
+    When the model contains binary variables (unit commitment mode), dual prices are not directly available from the solver. The model must be fixed and re-solved as an LP to obtain meaningful price signals. The conic AC relaxations also need an LP when their solver returns no duals ([Results](ac-power-flow.md#results)). A window that gets no price from any of these has NaN prices.
 
 ---
 
@@ -1055,10 +1140,13 @@ Penalty coefficients and their YAML keys. Keys under `penalties:` belong to each
 | \(C^{\text{ine}}\) | `penalties.loss_of_inertia` | 200 | Inertia shortfall penalty |
 | \(C^{\text{ev}}\) | `penalties.ev_loss` | = `loss_of_load` | Unserved EV driving energy (\$/MWh) |
 | \(C^{\text{FRE}}\) | `penalties.fre_penetration_loss` | 100 | RE target shortfall (\$/MWh); 100 also when the value is 0 or less, as in the master |
+| \(\pi^{\text{bud}}\) | `penalties.investment_budget_violation` | 10 | \$ per \$ the year's dispatch spends above what the plan's investment left of the annual budget (COST-1, `budget_scope: total`); 1000 for `max_annual_operating_cost` |
 | \(C^{\text{CO2}}\) | `penalties.co2_cost` | 10 | Carbon price (\$/t) |
 | \(C^{\text{CO2,bud}}\) | `penalties.co2_budget_violation` | 500 | CO2 budget excess (\$/t) |
 | \(C^{\text{RC}}\) | `penalties.rooftop_curtailment` | 5 | Rooftop solar curtailment (\$/MWh) |
 | \(\gamma^{\text{shift}}\) | `demand_shift_cost_rate` | 0.1 | Shift cost per MWh and per hour moved (\$/MWh/h) |
+
+In a merged run of several systems each one keeps its own penalties, and its own fuel prices and emission factors, over its nodes. A shortfall that several of them share (inertia, the overload of a line or after a line outage) is priced at the highest.
 
 !!! note "Penalty tuning"
     Penalty coefficients establish a merit order for constraint relaxation. They should be set so that \(C^{\text{VOLL}} \gg C^{\text{CU}} > C^{\text{FRE}}\) to ensure that load shedding is the last resort, curtailment is preferred to shedding, and RE targets create appropriate investment signals without dominating the objective.
@@ -1084,6 +1172,7 @@ Penalty coefficients and their YAML keys. Keys under `penalties:` belong to each
 | `add_converter_constraints!()` | DC-6 | `transmission_dc.jl` |
 | `add_curtailment_constraints!()` | CUR-1, CUR-2 | `power_system.jl` |
 | `add_renewable_constraint!()` | RE-1 | `power_system.jl` |
+| `add_window_re_cap!()` | RE-2 | `power_system.jl` |
 | `add_co2_emissions_definition!()` | CO2-1 | `power_system.jl` |
 | `add_co2_constraint!()` | CO2-2 | `power_system.jl` |
 | `add_inertia_constraints!()` | INE-1 | `power_system.jl` |
@@ -1091,6 +1180,7 @@ Penalty coefficients and their YAML keys. Keys under `penalties:` belong to each
 | `add_sectoral_demand_constraints!()` | SEC-1, SEC-2, SHIFT-1 | `power_system.jl` |
 | `add_n1_security_constraints!()` | N1-1, N1-2 | `power_system.jl` |
 | `add_scopf_constraints!()` | N1-3, N1-4 | `power_system.jl` |
+| `optimize_contingencies!()` | N1-3 | `contingency_limits.jl` |
 | `add_operating_budget!()` | COST-1 | `power_system.jl` |
 | `extract_solution()` | Solution extraction and metrics | `power_system.jl` |
 
@@ -1122,7 +1212,7 @@ Each window (except the first) receives initial conditions from the previous win
 | State Variable | Initial Condition |
 |----------------|-------------------|
 | Battery SOC | Energy (MWh) at the end of the previous window's last kept hour, per battery and bus, clamped to this window's SOC bounds, `soc_min` to `soc_max` of the capacity (carried as energy, so it stays exact when the capacity is degraded) |
-| Generator status (UC) | On/off status at last kept hour |
+| Generator status (UC) | Units online in the last kept steps, as many as the longest `min_up` or `min_down`: GEN-4 applies from the last one, and what is left of the minimum times goes on in the window (GEN-5s: `min_up_seam_*`, `min_down_seam_*`; GEN-6c and GEN-6d for a plant of several units). Not carried from one year to the next |
 | Generator output | Output at the last kept hour; GEN-3 applies between it and the window's first step (`ramp_up_seam_*`, `ramp_down_seam_*`) |
 | Reservoir level | Water level at the end of the last kept hour |
 
@@ -1132,7 +1222,7 @@ EV fleet SOC and demand shifting are not carried: each window starts the EV flee
 
 Intermediate windows have no end-of-window SOC condition: stored energy has no value at a window's end, so the overlap (look-ahead) is what makes a window keep energy for the next day. The last window of the year carries the soft year-end floor (BAT-5), so the year cannot end with less stored energy than it started with.
 
-Reservoirs have an end condition in every window. Before the windows of a year, the year is solved once as a linear program on steps of `temporal.mid_term_resolution_hours`, daily by default (the mid-term schedule), and each window ends, look-ahead included, at or above the reservoir level that schedule has at the window's last hour: a soft minimum priced as BAT-5 ([HYD-7](reservoir-hydro.md#hyd-7-mid-term-schedule-rolling-horizon)). The time of this run is part of the year's solve time.
+Reservoirs have an end condition in every window. Before the windows of a year with a reservoir, a growth cap of the renewable share (RE-2) or an operating budget (COST-1), the year is solved once as a linear program on steps of `temporal.mid_term_resolution_hours`, daily by default (the mid-term schedule), and each window ends, look-ahead included, at or above the reservoir level that schedule has at the window's last hour: a soft minimum priced as BAT-5 ([HYD-7](reservoir-hydro.md#hyd-7-mid-term-schedule-rolling-horizon)). The year's energy under the growth cap and the money of its operating budget are handed to the windows from the same schedule (RE-2, COST-1). The time of this run is part of the year's solve time.
 
 ### 10.4 Result Stitching
 
@@ -1144,7 +1234,9 @@ Results from all windows are concatenated to form the full-year dispatch, keepin
 
 where the last window may have fewer than \(K\) kept hours (remainder of the year).
 
-The year's totals are stitched the same way: the objective, the cost breakdown, generation, demand, curtailment, load shedding and CO2 add up each window's first \(K\) hours only (the overlap tail is solved again by the next window). A cost term counts for the hours it belongs to; a term without an hour (investment annuities, the CO2-budget slack) counts for the window's share \(K / H_w\); a primary-energy period counts for the share of its hours among the first \(K\); and fuel drawn from a tank is valued from the window's start to the end of hour \(K\). `n1_security_cost` is valued the same way: the objectives with and without N-1 both over the first \(K\) hours.
+The year's totals are stitched the same way: the objective, the cost breakdown, generation, demand, curtailment, load shedding and CO2 add up each window's first \(K\) hours only (the overlap tail is solved again by the next window). A cost term counts for the hours it belongs to; a term without an hour (investment annuities, the CO2-budget slack) counts for the window's share \(K / H_w\); a primary-energy period's purchases, shipments and non-electric use count for those of its hours among the first \(K\) (they may be taken in any hour of the period), and its slacks for the share of its hours among them; and fuel drawn from a tank is valued from the window's start to the end of hour \(K\). `n1_security_cost` is valued the same way: the objectives with and without N-1 both over the first \(K\) hours.
+
+A window that does not solve keeps its \(K\) hours in the year: they are NaN in every hourly result, so the later hours stay at their own time, and the year's totals add up the windows that solved. The next window starts from what is still known, the stocks (batteries, reservoirs, tanks) where the last solved window's kept hours end. The state of the hour before it is unknown, so it has no ramp limit or commitment carried into its first hour. Fuel in transit keeps its arrival date, and what was due in the failed hours enters the tank in the first one. The supply quota left of a period that has ended is dropped. The year is marked infeasible (`feasible` = 0), and the results file records the windows that failed and the steps the totals cover (`failed_windows`, `dispatched_steps`, `year_steps`); the run ends with an error ([CLI](../user-guide/cli.md)). The model of the failed window is written to `logs/` for inspection.
 
 ### 10.5 Time Resolution
 

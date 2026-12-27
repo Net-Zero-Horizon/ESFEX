@@ -19,6 +19,8 @@ from __future__ import annotations
 import logging
 import math
 
+from esfex.visualization.workflows.geo_domain import as_rings
+
 logger = logging.getLogger(__name__)
 
 LatLng = tuple[float, float]
@@ -35,8 +37,9 @@ def compute_voronoi_cells(
     centroids:
         ``(lat, lng)`` per node, index-aligned to ``state.nodes``.
     domain_polygon:
-        ``(lat, lng)`` ring of the study region (the drawn domain). The cells
-        are clipped to this polygon so they tile exactly the area of interest.
+        ``(lat, lng)`` ring of the study region (the drawn domain), or the
+        list of rings of an archipelago. The cells are clipped to it so they
+        tile exactly the area of interest.
 
     Returns
     -------
@@ -47,7 +50,8 @@ def compute_voronoi_cells(
     never raises on degenerate input; it logs and returns empties.
     """
     n = len(centroids)
-    if n == 0 or len(domain_polygon) < 3:
+    rings = as_rings(domain_polygon)
+    if n == 0 or not rings:
         return [[] for _ in range(n)]
 
     # Projection consistent with geo_asset_parser bus assignment.
@@ -64,13 +68,14 @@ def compute_voronoi_cells(
     try:
         from shapely import voronoi_polygons
         from shapely.geometry import MultiPoint, Point, Polygon
+        from shapely.ops import unary_union
     except Exception as exc:  # shapely is a declared dep; be defensive anyway
         logger.warning("shapely unavailable, skipping Voronoi cells: %s", exc)
         return [[] for _ in range(n)]
 
-    domain_proj = Polygon([project(p) for p in domain_polygon])
-    if not domain_proj.is_valid:
-        domain_proj = domain_proj.buffer(0)  # repair self-intersections
+    # buffer(0) repairs self-intersections
+    parts = [Polygon([project(p) for p in ring]) for ring in rings]
+    domain_proj = unary_union([p if p.is_valid else p.buffer(0) for p in parts])
     if domain_proj.is_empty or domain_proj.area <= 0:
         return [[] for _ in range(n)]
 

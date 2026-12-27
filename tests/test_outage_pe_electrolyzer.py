@@ -107,7 +107,7 @@ def _shortfall(adapter):
     jl._pe_masks = adapter._outage_masks()
     jl.seval("using JuMP, HiGHS")
     return float(jl.seval("""
-        let m = Model(ESFEX.create_optimizer(solver_name = "highs"))
+        let m = ESFEX.solver_model(ESFEX.create_optimizer(solver_name = "highs"))
             set_silent(m)
             vars, temporal, prices = ESFEX.create_primary_energy_model(m, _pe_in;
                                                                        outage_masks = _pe_masks)

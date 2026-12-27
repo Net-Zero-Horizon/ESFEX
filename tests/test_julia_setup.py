@@ -906,6 +906,38 @@ class TestOptionalSolverEnv:
         with pytest.raises(ValueError, match="Unknown optional solver"):
             remove_solver("nonexistent_solver")
 
+    @pytest.mark.parametrize("func, code", [
+        ("add_solver", 'using Pkg; Pkg.add("Cbc"); import Cbc'),
+        ("remove_solver", 'using Pkg; Pkg.rm("Cbc")'),
+    ])
+    def test_pkg_runs_in_a_separate_julia(self, monkeypatch, tmp_path, func, code):
+        """Pkg inside juliacall's multithreaded runtime ended the process
+        with SIGSEGV, as on a first install."""
+        monkeypatch.setenv("JULIA_DEPOT_PATH", str(tmp_path))
+        jl = TestRunPkgInJulia._jl()
+        monkeypatch.setattr(julia_setup_mod, "_juliacall_main", lambda: jl)
+        with patch("esfex.bridge.julia_setup.subprocess.run",
+                   return_value=MagicMock(returncode=0)) as run:
+            assert getattr(julia_setup_mod, func)("cbc") == "Cbc"
+        env = tmp_path / "environments" / "esfex_solvers"
+        assert run.call_args.args[0] == [
+            "/opt/julia/bin/julia", "--startup-file=no", f"--project={env}",
+            "-e", code]
+        assert not any("Pkg" in str(c) or "import" in str(c)
+                       for c in jl.seval.call_args_list)
+
+    @pytest.mark.parametrize("func, verb", [
+        ("add_solver", "install"), ("remove_solver", "remove")])
+    def test_pkg_failure_raises(self, monkeypatch, tmp_path, func, verb):
+        monkeypatch.setenv("JULIA_DEPOT_PATH", str(tmp_path))
+        monkeypatch.setattr(julia_setup_mod, "_juliacall_main",
+                            TestRunPkgInJulia._jl)
+        with patch("esfex.bridge.julia_setup.subprocess.run",
+                   return_value=MagicMock(returncode=1)):
+            with pytest.raises(RuntimeError,
+                               match=f"Failed to {verb} solver 'cbc'.*exit code 1"):
+                getattr(julia_setup_mod, func)("cbc")
+
     def test_optional_solver_packages_map(self):
         from esfex.bridge.julia_setup import OPTIONAL_SOLVER_PACKAGES
         # Only the non-bundled solvers; must map to their Julia package names.

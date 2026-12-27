@@ -138,6 +138,10 @@ class GeneratorForm(QWidget):
         fl_cap.addRow(tr("generator_form.life_time"), self._life_time)
         self._initial_age = self._int_spin(0, 100)
         fl_cap.addRow(tr("generator_form.initial_age"), self._initial_age)
+        self._in_service_year = self._int_spin(0, 2200)
+        self._in_service_year.setSpecialValueText(tr("in_service_year.not_given"))
+        self._in_service_year.setToolTip(tr("in_service_year.tooltip"))
+        fl_cap.addRow(tr("in_service_year.label"), self._in_service_year)
         self._life_extension = life_extension_combo(tr("generator_form.life_extension_tooltip"))
         self._life_extension.currentIndexChanged.connect(self._on_changed)
         fl_cap.addRow(tr("generator_form.life_extension"), self._life_extension)
@@ -330,6 +334,13 @@ class GeneratorForm(QWidget):
         self._reservoir_invest_max = self._dbl_spin(0, 1e6, 3)
         fl_res.addRow(tr("generator_form.reservoir_invest_max"), self._reservoir_invest_max)
 
+        self._reservoir_lead_time = QSpinBox()
+        self._reservoir_lead_time.setRange(0, 50)
+        self._reservoir_lead_time.setSuffix(" years")
+        self._reservoir_lead_time.setToolTip(tr("technology_form.lead_time_tooltip"))
+        self._reservoir_lead_time.editingFinished.connect(self._on_changed)
+        fl_res.addRow(tr("generator_form.reservoir_lead_time"), self._reservoir_lead_time)
+
         self._reservoir_min_release = self._dbl_spin(0, 1e6, 3)
         fl_res.addRow(tr("generator_form.reservoir_min_release"), self._reservoir_min_release)
 
@@ -428,6 +439,7 @@ class GeneratorForm(QWidget):
         self._rated_power.setValue(inst.rated_power)
         self._life_time.setValue(inst.life_time)
         self._initial_age.setValue(inst.initial_age)
+        self._in_service_year.setValue(inst.in_service_year)
         load_life_extension(self._life_extension, [inst])
         self._degradation_rate.setValue(inst.degradation_rate)
         self._risk_coefficient.setValue(getattr(inst, "risk_coefficient", 1.0))
@@ -472,6 +484,7 @@ class GeneratorForm(QWidget):
         self._reservoir_spillage_allowed.setChecked(inst.reservoir_spillage_allowed)
         self._reservoir_invest_cost.setValue(inst.reservoir_invest_cost)
         self._reservoir_invest_max.setValue(inst.reservoir_invest_max)
+        self._reservoir_lead_time.setValue(inst.reservoir_lead_time)
         self._reservoir_min_release.setValue(
             getattr(inst, "reservoir_min_release", 0.0))
         self._reservoir_head_min_factor.setValue(
@@ -545,6 +558,7 @@ class GeneratorForm(QWidget):
             ("rated_power", self._rated_power),
             ("life_time", self._life_time),
             ("initial_age", self._initial_age),
+            ("in_service_year", self._in_service_year),
             ("degradation_rate", self._degradation_rate),
             ("risk_coefficient", self._risk_coefficient),
             ("num_units", self._num_units),
@@ -576,6 +590,7 @@ class GeneratorForm(QWidget):
             ("reservoir_pump_efficiency", self._reservoir_pump_efficiency),
             ("reservoir_invest_cost", self._reservoir_invest_cost),
             ("reservoir_invest_max", self._reservoir_invest_max),
+            ("reservoir_lead_time", self._reservoir_lead_time),
             ("reservoir_min_release", self._reservoir_min_release),
             ("reservoir_head_min_factor", self._reservoir_head_min_factor),
             ("cascade_downstream", self._cascade_downstream),

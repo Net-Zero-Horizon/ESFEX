@@ -156,9 +156,9 @@ def generate_for_grid_build(
         for their (lat, lng) — realistic, but network-bound. Queries are
         de-duplicated per ~11 km grid cell, so the cost scales with the
         number of *distinct* locations, not the generator count. With
-        ``open_meteo`` one request per cell serves solar and wind, requests
-        are paced to the free tier's per-minute quota, and downloaded cells
-        are cached on disk (see :mod:`open_meteo_weather`). Hydro generators
+        ``open_meteo`` and ``era5`` one request per cell serves solar and wind,
+        requests are paced to the free tier's per-minute quota, and downloaded
+        cells are cached on disk (see :mod:`open_meteo_weather`). Hydro generators
         take the season of their river: the daily discharge of their cell in
         the same year (:mod:`river_discharge`), scaled to the annual factor
         0.45. If a query fails (or the backend is unavailable),
@@ -171,8 +171,8 @@ def generate_for_grid_build(
         Calendar year for the weather query (only used if
         ``use_weather_data`` is True).
     weather_source
-        Weather backend of wind and solar: ``open_meteo`` / ``nasa_power`` /
-        ``era5_atlite``. The river discharge always comes from Open-Meteo.
+        Weather source of wind and solar: one of :data:`sources.SOURCES`. The
+        river discharge always comes from Open-Meteo.
     progress_callback
         Optional ``callback(percent, message)``.
     model_clock
@@ -275,12 +275,7 @@ def generate_for_grid_build(
             # Synthetic fuels (thermal/geothermal/biomass), or weather
             # explicitly disabled → the cheap local profile (no I/O).
             try:
-                cf = _compute_cf(
-                    kind, canonical, gen,
-                    use_weather_data=use_weather_data,
-                    weather_year=weather_year,
-                    weather_source=weather_source,
-                )
+                cf = _local_cf(kind, canonical)
             except Exception as exc:
                 logger.warning(
                     "Synthetic profile failed for %s (%s): %s — flat default.",
@@ -360,12 +355,22 @@ def _prefetch_weather_cfs(
     if not total:
         return cache
 
-    if weather_source == "open_meteo":
-        return _prefetch_open_meteo(keys, weather_year, progress_callback, limiter)
+    if weather_source in ("open_meteo", "era5"):
+        return _prefetch_open_meteo(keys, weather_year, weather_source,
+                                    progress_callback, limiter)
 
     if progress_callback:
         progress_callback(0, tr("availability_generator.progress_fetching_weather",
                                   n=total))
+
+    from esfex.plugins.availability_generator.sources import download_shared
+    try:
+        download_shared(weather_source, weather_year, *(
+            [(reps[k].latitude, reps[k].longitude) for k in keys if kinds[k] == kind]
+            for kind in ("solar", "wind")))
+    except Exception as exc:
+        logger.warning("The download of %s failed: %s", weather_source, exc)
+        return cache
 
     def _work(key: tuple):
         return key, _fetch_one_weather_cf(
@@ -401,6 +406,7 @@ def _prefetch_weather_cfs(
 def _prefetch_open_meteo(
     keys: list[tuple],
     weather_year: int,
+    weather_source: str,
     progress_callback: Optional[Callable[[int, str], None]],
     limiter=None,
 ) -> dict[tuple, np.ndarray]:
@@ -408,20 +414,14 @@ def _prefetch_open_meteo(
     solar and the wind units in it, with a disk cache across builds."""
     from esfex.plugins.availability_generator import open_meteo_weather as om
 
-    try:  # the CF models live in solarex / windrex
-        import solarex  # noqa: F401
-        import windrex  # noqa: F401
-    except ImportError:
-        logger.debug("solarex / windrex unavailable — no weather profiles")
-        return {}
-
     cells: dict[tuple, list[tuple]] = {}
     for key in keys:
         cells.setdefault((key[1], key[2]), []).append(key)
 
     cache_dir = om.default_cache_dir()
     to_download = [c for c in cells
-                   if not om._cache_path(cache_dir, *c, weather_year).exists()]
+                   if not om._cache_path(cache_dir, *c, weather_year,
+                                         weather_source).exists()]
     n_cells = len(cells)
     if progress_callback:
         if to_download:
@@ -438,12 +438,14 @@ def _prefetch_open_meteo(
 
     def _work(cell, stop):
         weather = om.fetch_cell_weather(cell[0], cell[1], weather_year,
-                                        limiter, cache_dir, stop)
+                                        limiter, cache_dir, stop,
+                                        source=weather_source)
         if weather is None:
             return {}
         out = {}
         for key in cells[cell]:
-            cf = om.solar_cf(weather) if key[0] == "solar" else om.wind_cf(weather)
+            cf = (om.solar_cf(weather, *cell, weather_year) if key[0] == "solar"
+                  else om.wind_cf(weather))
             if np.any(cf):
                 out[key] = cf
         return out
@@ -556,34 +558,17 @@ def _fetch_one_weather_cf(
     weather_year: int,
     weather_source: str,
 ) -> Optional[np.ndarray]:
-    """Query the weather backend for one location.
+    """Query the weather backend for one location, with the default panel or
+    turbine.
 
-    ``None`` (backend not installed) → the caller uses the flat default. A
-    transient failure (429 / 5xx / timeout) is retried with backoff; if every
+    A transient failure (429 / 5xx / timeout) is retried with backoff; if every
     attempt fails the exception propagates so the caller skips that generator.
     Runs on a worker thread; must not touch Qt or shared mutable state.
     """
-    from esfex.plugins.availability_generator.sources import solarex_source, windrex_source
-
     if kind == "solar":
-        try:
-            from solarex import compute_solar_hourly_cf
-        except ImportError:
-            logger.debug("solarex unavailable — using flat default")
-            return None
-        query = lambda: np.asarray(compute_solar_hourly_cf(  # noqa: E731
-            gen.latitude, gen.longitude, weather_year, solarex_source(weather_source),
-        ))
+        from solarex import compute_solar_hourly_cf as hourly_cf
     elif kind == "wind":
-        try:
-            from windrex import compute_wind_hourly_cf
-        except ImportError:
-            logger.debug("windrex unavailable — using flat default")
-            return None
-        query = lambda: np.asarray(compute_wind_hourly_cf(  # noqa: E731
-            gen.latitude, gen.longitude, weather_year, windrex_source(weather_source),
-            rated_power_mw=max(gen.rated_power, 1.0),
-        ))
+        from windrex import compute_wind_hourly_cf as hourly_cf
     else:
         return None
 
@@ -591,10 +576,10 @@ def _fetch_one_weather_cf(
     last_exc: Optional[Exception] = None
     for attempt in range(_WEATHER_RETRIES):
         try:
-            res = query()
+            res = hourly_cf(gen.latitude, gen.longitude, weather_year, weather_source)
             # The backends swallow a failed fetch (HTTP 429/5xx/timeout) and
             # return an all-zero series rather than raising, so a bare
-            # ``return query()`` would treat a rate-limited miss as success and
+            # ``return`` would treat a rate-limited miss as success and
             # never retry. A real yearly CF series is never identically zero, so
             # treat all-zeros (or empty/None) as a transient failure and retry.
             if res is None or getattr(res, "size", 0) == 0 or not np.any(res):
@@ -624,43 +609,13 @@ def _default_for_kind(kind: str) -> float:
     return 0.85
 
 
-def _compute_cf(
-    kind: str,
-    canonical_fuel: str,
-    gen: "GuiGeneratorInstance",
-    *,
-    use_weather_data: bool,
-    weather_year: int,
-    weather_source: str,
-) -> np.ndarray:
-    if kind == "solar":
-        if use_weather_data:
-            try:
-                from solarex import compute_solar_hourly_cf
-                return np.asarray(compute_solar_hourly_cf(
-                    gen.latitude, gen.longitude, weather_year, weather_source,
-                ))
-            except ImportError:
-                logger.debug("solarex unavailable — using flat default")
-        from esfex.plugins.availability_generator.synthetic_cf import (
-            compute_constant_cf,
-        )
-        return compute_constant_cf(0.20)
+def _local_cf(kind: str, canonical_fuel: str) -> np.ndarray:
+    """The profile without weather data."""
+    from esfex.plugins.availability_generator.synthetic_cf import (
+        compute_constant_cf,
+    )
 
-    if kind == "wind":
-        if use_weather_data:
-            try:
-                from windrex import compute_wind_hourly_cf
-                return np.asarray(compute_wind_hourly_cf(
-                    gen.latitude, gen.longitude, weather_year, weather_source,
-                    rated_power_mw=max(gen.rated_power, 1.0),
-                ))
-            except ImportError:
-                logger.debug("windrex unavailable — using flat default")
-        from esfex.plugins.availability_generator.synthetic_cf import (
-            compute_constant_cf,
-        )
-        return compute_constant_cf(0.32)
-
-    # Synthetic family; hydro without weather data: its flat annual factor
+    if kind in ("solar", "wind"):
+        return compute_constant_cf(_default_for_kind(kind))
+    # Synthetic family; hydro: its flat annual factor
     return compute_synthetic_cf(canonical_fuel)

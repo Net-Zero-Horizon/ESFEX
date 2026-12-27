@@ -56,6 +56,8 @@ class ParseResult:
     voltage_decisions: list[dict] = field(default_factory=list)
     # Bus ids the Grid Builder created from substation features
     substation_bus_ids: set = field(default_factory=set)
+    # Line ids whose rating the data states; the others have an estimate
+    rated_line_ids: set = field(default_factory=set)
     # Indices of the nodes the build left without a bus when it moved their
     # plants to the network (generation islands)
     emptied_nodes: set = field(default_factory=set)
@@ -766,6 +768,7 @@ def apply_assignments(
                     min_power=_prop_float(p, "min_power"),
                     life_time=_prop_int(p, "life_time", "lifetime", default=25),
                     initial_age=_prop_int(p, "initial_age", "age"),
+                    in_service_year=_prop_int(p, "in_service_year"),
                     fuel_cost=_prop_float(p, "fuel_cost"),
                     fixed_cost=_prop_float(p, "fixed_cost"),
                     maintenance_cost=_prop_float(p, "maintenance_cost"),
@@ -806,6 +809,7 @@ def apply_assignments(
                                                      default=0.9),
                     life_time=_prop_int(p, "life_time", "lifetime", default=20),
                     initial_age=_prop_int(p, "initial_age", "age"),
+                    in_service_year=_prop_int(p, "in_service_year"),
                     latitude=lat,
                     longitude=lng,
                 )

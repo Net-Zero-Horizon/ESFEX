@@ -1398,30 +1398,18 @@ class _Importer:
                 life, ends = g["life"], False
             else:
                 ends = b < n
-                life = b if ends else max(n, g["life"])
+                life = b - a + 1 if ends else max(n, g["life"])
             self.model.add_generator_instance(
                 key, key, g["kind"], fuel_key, bus=bus, rated_power=mw, min_power=0.0,
-                life_time=int(life), initial_age=0, life_extension=False if ends else None,
+                life_time=int(life), initial_age=0,
+                in_service_year=int(src.years[a - 1]) if a > 1 else 0,
+                life_extension=False if ends else None,
                 fuel_cost=g["fuel_cost"], maintenance_cost=g["vom"], fixed_cost=g["fixed"],
                 eff_at_rated=g["eff"], eff_at_min=g["eff"], ramp_up=1.0, ramp_down=1.0,
                 inertia=g["inertia"], availability_file=avail, current_type="AC",
                 latitude=self.state.nodes[node].centroid_lat,
                 longitude=self.state.nodes[node].centroid_lng)
             self.counts["generators"] += 1
-            if a > 1:
-                self._late(key, a, f"In service from {src.years[a - 1]} (ResidualCapacity)")
-
-    def _late(self, key: str, first: int, label: str, element: str = "generator") -> None:
-        """A unit OSeMOSYS has from year *first* on: out until then."""
-        from esfex.visualization.data.gui_model import GuiOutageWindow
-
-        self.state.outage_schedule.append(GuiOutageWindow(
-            element_type=element, element_id=key, start_hour=0,
-            end_hour=(first - 1) * HOURS, availability=0.0, label=label))
-        self.counts["outage_windows"] += 1
-        self.r.approx("TECHNOLOGY", key, "late_unit",
-                      f"{label}: out of service until then (a scheduled interruption), with "
-                      "its fixed O&M paid.")
 
     def _room(self, reg: _Region, t: str, residual: np.ndarray, mw: float,
               bound: float, what: str = "what alone covers the peak demand") -> float:
@@ -2000,7 +1988,7 @@ class _Importer:
             reserve_margin=float(self.margin),
             reserve_static_default_ratio=float(self.opt.reserve_static_ratio),
             dc_power_flow=DCPowerFlowConfig(
-                loss_model="pwl" if self.opt.line_losses == "efficiency" else "none"),
+                loss_model="quadratic" if self.opt.line_losses == "efficiency" else "none"),
             co2_budget=CO2BudgetConfig(enabled=self.state.settings.co2_budget_enabled,
                                        annual_budget=self.state.settings.co2_annual_budget))
 

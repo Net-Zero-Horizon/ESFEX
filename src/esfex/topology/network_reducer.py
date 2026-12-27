@@ -90,6 +90,10 @@ def _identify_protected_buses(sys_config: "SystemConfig") -> set[int]:
     - Is the bus-side endpoint of a transmission line whose other
       endpoint is a generator or battery (explicit unit placement
       recorded in ``transmission_lines_geo``).
+    - Is an end of a DC line, which stays out of the reduction: its flow
+      follows no reactance.
+    - Is an end of a line or transformer of a transmission interface, which
+      stays out of it too: the interface limits their own flow.
     - Hosts a generator or battery through ``bus_index`` or
       ``bus_id_per_node``. Removing it would move the unit to another bus
       and drop the limit of the line that connects it.
@@ -119,7 +123,9 @@ def _identify_protected_buses(sys_config: "SystemConfig") -> set[int]:
         add(getattr(fc, "from_bus", None))
         add(getattr(fc, "to_bus", None))
 
-    # 3) Bus-side endpoints of generator/battery-anchored lines.
+    # 3) Bus-side endpoints of generator/battery-anchored lines, and the
+    #    ends of the branches that stay out of the reduction.
+    in_interface = _interface_members(sys_config)
     for line in (sys_config.transmission_lines_geo or []):
         f_type = getattr(line, "from_endpoint_type", None)
         t_type = getattr(line, "to_endpoint_type", None)
@@ -127,6 +133,13 @@ def _identify_protected_buses(sys_config: "SystemConfig") -> set[int]:
             add(getattr(line, "to_bus", None))
         if t_type in ("generator", "battery"):
             add(getattr(line, "from_bus", None))
+        if getattr(line, "current_type", "AC") == "DC" or line.line_id in in_interface[0]:
+            add(getattr(line, "from_bus", None))
+            add(getattr(line, "to_bus", None))
+    for tf in (sys_config.transformers or []):
+        if tf.name in in_interface[1]:
+            add(tf.from_bus)
+            add(tf.to_bus)
 
     # 4) Buses that host a generator or battery.
     bus_id_to_idx = {b.bus_id: i for i, b in enumerate(buses)}
@@ -137,6 +150,13 @@ def _identify_protected_buses(sys_config: "SystemConfig") -> set[int]:
                 add(bus_id_to_idx.get(bus_id))
 
     return protected
+
+
+def _interface_members(sys_config: "SystemConfig") -> tuple[set[str], set[str]]:
+    """Ids of the lines and names of the transformers of the interfaces."""
+    interfaces = getattr(sys_config, "transmission_interfaces", None) or []
+    return ({k for i in interfaces for k in i.lines},
+            {k for i in interfaces for k in i.transformers})
 
 
 def _build_graph(
@@ -160,7 +180,8 @@ def _build_graph(
     graph : _ReductionGraph
     skipped_ids : list[str]
         IDs of edges (lines or transformers) that could not be added
-        (e.g. missing from_bus/to_bus). These pass through unchanged.
+        (e.g. missing from_bus/to_bus), of the DC lines and of those of a
+        transmission interface. These pass through unchanged.
     n_lines : int
         Count of transmission lines from the source config.
     n_transformers : int
@@ -178,6 +199,7 @@ def _build_graph(
     transformers = sys_config.transformers or []
     n_lines = len(lines)
     n_tf = len(transformers)
+    in_interface = _interface_members(sys_config)
 
     # DC power flow defaults for deriving reactance from line length
     # (same rule as converters.convert_transmission_line_data).
@@ -192,7 +214,8 @@ def _build_graph(
         if fb is None or tb is None:
             skipped.append(line.line_id or f"line_{orig_idx}")
             continue
-        if fb == tb:
+        if (fb == tb or getattr(line, "current_type", "AC") == "DC"
+                or line.line_id in in_interface[0]):
             skipped.append(line.line_id or f"line_{orig_idx}")
             continue
         if not (0 <= fb < len(buses)) or not (0 <= tb < len(buses)):
@@ -228,7 +251,7 @@ def _build_graph(
     for t_idx, tf in enumerate(transformers):
         fb = getattr(tf, "from_bus", None)
         tb = getattr(tf, "to_bus", None)
-        if fb is None or tb is None or fb == tb:
+        if fb is None or tb is None or fb == tb or tf.name in in_interface[1]:
             skipped.append(getattr(tf, "name", None) or f"transformer_{t_idx}")
             continue
         if not (0 <= fb < len(buses)) or not (0 <= tb < len(buses)):

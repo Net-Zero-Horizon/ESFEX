@@ -28,7 +28,7 @@
     <img src="https://img.shields.io/pypi/pyversions/esfex.svg" alt="Python versions">
   </a>
   <a href="https://julialang.org/">
-    <img src="https://img.shields.io/badge/Julia-1.9%2B-9558B2.svg" alt="Julia">
+    <img src="https://img.shields.io/badge/Julia-1.11--1.13-9558B2.svg" alt="Julia">
   </a>
   <a href="LICENSE">
     <img src="https://img.shields.io/badge/License-Apache%202.0-blue.svg" alt="License">
@@ -93,7 +93,7 @@ ESFEX is implemented as a hybrid system: **Python** handles configuration, data 
 
 ### Power System Modeling
 
-- **DC power flow** — Bus-level KCL with angle-based line flows (`P = (S_base/x)·Δθ`, one angle reference per connected component), piecewise-linear losses, and transmission investment.
+- **DC power flow** — Bus-level KCL with angle-based line flows (`P = (S_base/x)·Δθ`, one angle reference per connected component), quadratic line losses, and transmission investment.
 - **AC optimal power flow** — Five selectable ACOPF formulations: SOC relaxation (convex W-space), QC relaxation (McCormick envelopes), SDP relaxation, Polar NLP (exact V-θ) and Rectangular NLP (exact e-f). The relaxations use conic solvers (Clarabel, SCS, or a commercial solver for SOC/QC); the exact NLP formulations use Ipopt. Models voltage magnitudes, reactive balance, apparent-power limits (`P² + Q² ≤ S²`).
 - **AC power flow verification** — Post-DC Newton-Raphson AC power flow (native Julia solver + pandapower bridge for IEC 60909 short-circuit analysis) to validate voltage profiles and detect violations the DC approximation misses.
 - **N-1 security** — Automatic critical-contingency identification with post-contingency flow redistribution for generation and transmission, in both DC and AC.
@@ -123,7 +123,7 @@ ESFEX treats sector coupling as a first-class architectural principle. Any energ
 - **GIS-based Studio** — A PySide6 + Leaflet.js map for visually building power systems: place nodes, generators, batteries, and transmission lines with polyline routing. Includes resource-assessment wizards for rooftop solar, utility-scale PV ([solarex](https://github.com/Net-Zero-Horizon/solarex)), wind ([windrex](https://github.com/Net-Zero-Horizon/windrex)), and OTEC ([OTEX](https://github.com/Net-Zero-Horizon/OTEX)) availability profiles.
 - **Plugin system** — Directory-based plugins with simulation lifecycle hooks, GUI integration, and Julia overlay modules for custom constraints.
 - **CLI** — `run`, `validate`, `export`, `studio`, `precompile`, `info`, `add-solver` / `remove-solver` / `list-solvers` and `plugin` commands (plus `train-demand-model` / `build-demand-dataset` demand-data utilities) with Rich formatting and progress tracking.
-- **HDF5 output** — Structured results with derived metrics (LCOE, VALLCOE, capacity factor) exportable to CSV, Excel, and JSON.
+- **HDF5 output** — Structured results with derived metrics (capacity factor, operating cost, LCOE) exportable to CSV, Excel, and JSON.
 
 ---
 
@@ -155,7 +155,7 @@ ESFEX treats sector coupling as a first-class architectural principle. Any energ
 
 ## Installation
 
-ESFEX is a hybrid Python/Julia package. It needs Python 3.10–3.13. Julia (≥ 1.9) is managed through `juliacall`: a suitable Julia on your `PATH` is used, otherwise one is downloaded on first use, and ESFEX's Julia dependencies are installed automatically.
+ESFEX is a hybrid Python/Julia package. It needs Python 3.10–3.13. Julia (1.11, 1.12 or 1.13) is managed through `juliacall`, which finds or downloads one on first use, and ESFEX's Julia dependencies are installed automatically.
 
 > **Windows note:** install Python from [python.org](https://www.python.org/downloads/windows/) or Anaconda/Miniconda — **not** from the Microsoft Store. The Store build runs in a sandbox with a redirected filesystem that breaks native DLL loading (PySide6/Qt) and per-user `pip` paths.
 
@@ -410,7 +410,7 @@ mkdocs serve
 ## Requirements
 
 - **Python** 3.10, 3.11, 3.12 or 3.13
-- **Julia** ≥ 1.9 (managed via `juliacall`)
+- **Julia** 1.11, 1.12 or 1.13 (managed via `juliacall`)
 - Core Python: NumPy, Pandas, SciPy, h5py, Pydantic, NetworkX, Typer, Rich, PySide6
 - A supported solver: HiGHS (default, open-source), or Gurobi / CPLEX / CBC / GLPK / SCIP / Xpress / Clarabel / SCS / Ipopt
 
@@ -442,7 +442,7 @@ To cite the software of a given release, use its Zenodo record:
   year    = {2026},
   url     = {https://github.com/Net-Zero-Horizon/ESFEX},
   doi     = {10.5281/zenodo.20504838},
-  version = {0.4.5},
+  version = {0.5.0},
   license = {Apache-2.0}
 }
 ```

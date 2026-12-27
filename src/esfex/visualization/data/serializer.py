@@ -8,9 +8,10 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-import yaml
 
+from esfex.utils.fuel_infrastructure import fuel_investment
 from esfex.utils.temporal import HOURS_STD_YEAR
+from esfex.utils.yaml_io import write_yaml
 from esfex.config.legacy_keys import LEGACY_SYSTEM_KEYS
 from esfex.config.schema import (
     ESFEXConfig,
@@ -35,6 +36,7 @@ from esfex.visualization.data.gui_model import (
     GuiDCPowerFlow,
     GuiDemandSector,
     GuiCustomConstraint,
+    GuiTransmissionInterface,
     GuiCustomConstraintTerm,
     GuiOutageWindow,
     GuiDevelopmentZone,
@@ -114,7 +116,8 @@ def _normalize_voltage_kv(value: float) -> float:
 
 # Generator scalar fields (batteries use a subset, _BAT_SCALAR_FIELDS)
 _COMMON_SCALAR_FIELDS = [
-    "life_time", "initial_age", "degradation_rate", "decommissioning_cost",
+    "life_time", "initial_age", "in_service_year", "degradation_rate",
+    "decommissioning_cost",
     "rated_power", "min_power", "min_up", "min_down", "ramp_up", "ramp_down",
     "eff_at_rated", "eff_at_min", "inertia", "risk_coefficient",
     "start_up_cost",
@@ -142,7 +145,8 @@ _GEN_SCALAR_FIELDS = _GEN_SCALAR_FIELDS_BASE + _GEN_RESERVOIR_FIELDS
 # Batteries share only these generator fields (no commitment, efficiency
 # curve, start-up or fuel cost)
 _BAT_SCALAR_FIELDS = [
-    "life_time", "initial_age", "degradation_rate", "decommissioning_cost",
+    "life_time", "initial_age", "in_service_year", "degradation_rate",
+    "decommissioning_cost",
     "rated_power", "ramp_up", "ramp_down", "inertia", "risk_coefficient",
     "fixed_cost", "maintenance_cost",
     "efficiency_charge", "efficiency_discharge", "soc_initial",
@@ -314,6 +318,7 @@ def config_to_inter_system_links(
                 capacity_mw=sl.existing_capacity_mw[i] if i < len(sl.existing_capacity_mw) else 0.0,
                 max_investment_mw=sl.max_investment_mw[i] if i < len(sl.max_investment_mw) else 0.0,
                 investment_cost=sl.investment_cost_per_mw[i] if i < len(sl.investment_cost_per_mw) else 0.0,
+                lead_time=sl.lead_time[i] if i < len(sl.lead_time) else 0,
                 loss_factor=sl.loss_factor[i] if i < len(sl.loss_factor) else 0.0,
                 distance_km=sl.distance_km[i] if i < len(sl.distance_km) else 0.0,
                 cost_per_mw_km=sl.cost_per_mw_km[i] if i < len(sl.cost_per_mw_km) else 0.0,
@@ -339,6 +344,50 @@ def config_to_inter_system_links(
     return links
 
 
+# What the Studio writes of each fuel storage and route, and of each fuel in
+# them. The file's other keys (the investment parameters of
+# FuelInfrastructureConfig) are kept as they came.
+_FUEL_STORAGE_KEYS = frozenset({
+    "name", "fuel", "fuels", "node", "capacity", "initial_level", "min_level",
+    "fuel_params"})
+# What the investment portfolio holds of a storage facility
+_FUEL_INVEST_KEYS = frozenset({
+    "investment_cost", "invest_cost", "invest_max_capacity", "expansion_limit"})
+_FUEL_ROUTE_KEYS = frozenset({
+    "route_id", "fuel", "fuels", "from_node", "to_node", "capacity", "transport_cost",
+    "losses_fraction", "fuel_params", "length_km", "waypoints", "from_endpoint_type",
+    "from_endpoint_id", "to_endpoint_type", "to_endpoint_id"})
+
+
+def _file_params(data: Any, written: frozenset) -> dict:
+    """Entries of a file's *data* that the Studio does not write itself."""
+    return {k: v for k, v in data.items() if k not in written} if isinstance(data, dict) else {}
+
+
+def _take_storage_investment(storage: GuiFuelStorage) -> tuple[float, float]:
+    """Cost ($/unit) and limit (units) of what the master may build of the
+    facility, moved out of its ``file_params``: the investment portfolio
+    holds them from then on.
+
+    The portfolio has one pair per facility. Of a facility with several
+    fuels it is the facility's own, and what a fuel's ``fuel_params`` say
+    stays there and wins for that fuel.
+    """
+    sources = [storage.file_params]
+    if len(storage.fuel_params) == 1:
+        sources = [next(iter(storage.fuel_params.values())).file_params, *sources]
+        capacity = next(iter(storage.fuel_params.values())).capacity
+    elif "expansion_limit" in storage.file_params:
+        return 0.0, 0.0             # times each fuel's own capacity
+    else:
+        capacity = 0.0
+    inv = fuel_investment(sources[0], sources[-1], capacity, expansion=1.0, lifetime=0.0)
+    for source in sources:
+        for key in _FUEL_INVEST_KEYS:
+            source.pop(key, None)
+    return inv["cost"], inv["room"]
+
+
 def inter_system_links_to_config_dict(
     links: list[GuiInterSystemLink],
     config_dict: dict,
@@ -361,9 +410,8 @@ def inter_system_links_to_config_dict(
 
     systems_links = []
     for (from_sys, to_sys, link_type, fuel), group in groups.items():
-        # Per-link GUI metadata so the map polyline survives save→load.
-        # SystemLinkConfig now accepts these as optional fields; the
-        # solver pipeline ignores them.
+        # Per-link geometry, so the map polyline survives save→load. The
+        # run reads the endpoints (the buses the link joins).
         waypoints_per_link: list[list[dict]] = []
         endpoints_per_link: list[list[dict]] = []
         for lk in group:
@@ -403,6 +451,7 @@ def inter_system_links_to_config_dict(
             "existing_capacity_MW": [lk.capacity_mw for lk in group],
             "max_investment_MW": [lk.max_investment_mw for lk in group],
             "investment_cost_per_MW": [lk.investment_cost for lk in group],
+            "lead_time": [int(lk.lead_time) for lk in group],
             "loss_factor": [lk.loss_factor for lk in group],
             "distance_km": [lk.distance_km for lk in group],
             "cost_per_mw_km": [lk.cost_per_mw_km for lk in group],
@@ -410,8 +459,7 @@ def inter_system_links_to_config_dict(
             "resistance_pu": [lk.resistance_pu for lk in group],
             "waypoints": waypoints_per_link,
             "endpoints": endpoints_per_link,
-            # Extra LineForm-parity electrical metadata (GUI-only;
-            # solver doesn't read these).
+            # Electrical data of the line the link becomes
             "voltage_kv":       [lk.voltage_kv or 0.0      for lk in group],
             "line_type":        [lk.line_type or ""        for lk in group],
             "length_km":        [lk.length_km or 0.0       for lk in group],
@@ -561,6 +609,10 @@ def _system_to_gui_state(sys: SystemConfig,
                 transference_invest_max=(
                     sys.nodes.transference_invest_max[i]
                     if i < len(sys.nodes.transference_invest_max) else 0
+                ),
+                transference_lead_time=(
+                    sys.nodes.transference_lead_time[i]
+                    if i < len(sys.nodes.transference_lead_time) else 0
                 ),
             )
         )
@@ -735,6 +787,7 @@ def _system_to_gui_state(sys: SystemConfig,
                 reservoir_spillage_allowed=getattr(gen, 'reservoir_spillage_allowed', True),
                 cascade_downstream=getattr(gen, 'cascade_downstream', '') or '',
                 cascade_delay_hours=int(getattr(gen, 'cascade_delay_hours', 0) or 0),
+                reservoir_lead_time=gen.reservoir_lead_time,
             )
             # Copy scalar values from per-node arrays (the file's costs, not
             # the ones the loader derived for the run)
@@ -775,6 +828,7 @@ def _system_to_gui_state(sys: SystemConfig,
                 fuel=bat.fuel,
                 node=node_idx,
                 reservable=bat.reservable,
+                inter_period_linking=bat.inter_period_linking,
                 life_extension=bat.life_extension,
                 spillage=bat.spillage,
                 min_duration_hours=bat.min_duration_hours,
@@ -927,6 +981,7 @@ def _system_to_gui_state(sys: SystemConfig,
                 fixed_cost=getattr(conv, 'fixed_cost', 0.0),
                 variable_cost=getattr(conv, 'variable_cost', 0.0),
                 life_time=getattr(conv, 'life_time', 30),
+                lead_time=conv.lead_time,
                 initial_age=getattr(conv, 'initial_age', 0),
                 degradation_rate=getattr(conv, 'degradation_rate', 0.005),
             ))
@@ -957,6 +1012,7 @@ def _system_to_gui_state(sys: SystemConfig,
                 fixed_cost=getattr(conv, 'fixed_cost', 0.0),
                 variable_cost=getattr(conv, 'variable_cost', 0.0),
                 life_time=getattr(conv, 'life_time', 30),
+                lead_time=conv.lead_time,
                 initial_age=getattr(conv, 'initial_age', 0),
                 degradation_rate=getattr(conv, 'degradation_rate', 0.005),
             ))
@@ -1047,6 +1103,7 @@ def _system_to_gui_state(sys: SystemConfig,
                         capacity=fdata.get("capacity", 0.0) if isinstance(fdata, dict) else 0.0,
                         transport_cost=fdata.get("transport_cost", 0.0) if isinstance(fdata, dict) else 0.0,
                         losses_fraction=fdata.get("losses_fraction", 0.0) if isinstance(fdata, dict) else 0.0,
+                        file_params=_file_params(fdata, _FUEL_ROUTE_KEYS),
                     )
                     for fname, fdata in raw_fp.items()
                 }
@@ -1066,6 +1123,7 @@ def _system_to_gui_state(sys: SystemConfig,
                 transport_cost=pipe_data.get("transport_cost", 0.0),
                 losses_fraction=pipe_data.get("losses_fraction", 0.0),
                 fuel_params=fuel_params,
+                file_params=_file_params(pipe_data, _FUEL_ROUTE_KEYS),
                 length_km=pipe_data.get("length_km"),
                 waypoints=wps,
                 from_endpoint=EndpointRef(pipe_data["from_endpoint_type"], pipe_data["from_endpoint_id"])
@@ -1092,6 +1150,7 @@ def _system_to_gui_state(sys: SystemConfig,
                             capacity=fdata.get("capacity", 0.0),
                             initial_level=fdata.get("initial_level", 0.5),
                             min_level=fdata.get("min_level", 0.1),
+                            file_params=_file_params(fdata, _FUEL_STORAGE_KEYS),
                         )
                         for fname, fdata in raw_fp.items()
                     }
@@ -1112,6 +1171,7 @@ def _system_to_gui_state(sys: SystemConfig,
                     name=sdata.get("name", sid),
                     fuels=fuels_list,
                     fuel_params=fp,
+                    file_params=_file_params(sdata, _FUEL_STORAGE_KEYS),
                     node=sdata.get("node", 0),
                 )
 
@@ -1164,7 +1224,8 @@ def _system_to_gui_state(sys: SystemConfig,
             'loss_of_inertia',
             'max_curtailment_ratio', 'curtailment_cost',
             'rooftop_curtailment', 'co2_cost',
-            'co2_budget_violation', 'fre_penetration_loss', 'ev_loss',
+            'co2_budget_violation', 'investment_budget_violation',
+            'fre_penetration_loss', 'ev_loss',
             'loss_of_fuel_supply',
             'non_electric_demand_loss',
         ):
@@ -1232,7 +1293,7 @@ def _system_to_gui_state(sys: SystemConfig,
             for fld in (
                 'life_time', 'rated_power', 'ramp_up', 'ramp_down',
                 'eff_at_rated', 'eff_at_min', 'energy_per_kg_h2',
-                'fixed_cost', 'variable_cost', 'water_cost',
+                'fixed_cost', 'variable_cost', 'water_cost', 'lead_time',
             ):
                 arr = getattr(el_cfg, fld, [])
                 if isinstance(arr, list) and node_idx < len(arr):
@@ -1468,7 +1529,8 @@ def _system_to_gui_state(sys: SystemConfig,
             idx = int(idx_str)
             if 0 <= idx < len(nodes):
                 nodes[idx].delivery_points = [
-                    (float(p[0]), float(p[1])) for p in pts or [] if len(p) == 2]
+                    (float(p[0]), float(p[1]), str(p[2]) if len(p) > 2 else "")
+                    for p in pts or [] if len(p) >= 2]
         # For buses not in gui_layout, inherit parent node coordinates
         for bus_id, bus in buses.items():
             if bus_id not in gui_layout.get("buses", {}):
@@ -1598,25 +1660,17 @@ def _system_to_gui_state(sys: SystemConfig,
                 node_data=[GuiInvestmentNodeData(node_index=0, invest_cost=ic, invest_max=im)],
             )
 
-    # Fuel storages — extract invest data from raw config dicts
-    if hasattr(sys, 'fuel_infrastructure') and sys.fuel_infrastructure:
-        raw_stores = getattr(sys.fuel_infrastructure, 'storage_facilities', None) or {}
-        for sid, fst in fuel_storages.items():
-            sdata = raw_stores.get(sid, {})
-            if isinstance(sdata, dict):
-                ic_val = sdata.get("invest_cost", 0.0)
-                im_val = sdata.get("invest_max_capacity", 0.0)
-            else:
-                ic_val = getattr(sdata, 'invest_cost', 0.0)
-                im_val = getattr(sdata, 'invest_max_capacity', 0.0)
-            if ic_val > 0 or im_val > 0:
-                entry_id = f"inv_{inv_counter}"
-                inv_counter += 1
-                investment_portfolio[entry_id] = GuiInvestmentEntry(
-                    entry_id=entry_id, name=f"Fuel Storage {fst.name}",
-                    technology_type="fuel_storage", target_key=sid,
-                    node_data=[GuiInvestmentNodeData(node_index=fst.node, invest_cost=ic_val, invest_max=im_val)],
-                )
+    # Fuel storages
+    for sid, fst in fuel_storages.items():
+        ic_val, im_val = _take_storage_investment(fst)
+        if ic_val > 0 or im_val > 0:
+            entry_id = f"inv_{inv_counter}"
+            inv_counter += 1
+            investment_portfolio[entry_id] = GuiInvestmentEntry(
+                entry_id=entry_id, name=f"Fuel Storage {fst.name}",
+                technology_type="fuel_storage", target_key=sid,
+                node_data=[GuiInvestmentNodeData(node_index=fst.node, invest_cost=ic_val, invest_max=im_val)],
+            )
 
     # Transmission investment is the nodes' (node form), not a portfolio entry
 
@@ -1713,6 +1767,20 @@ def _system_to_gui_state(sys: SystemConfig,
                         tech_counter = num + 1
                 except ValueError:
                     pass
+
+    # The technology or battery technology each catalog entry stands for: the
+    # one of its id, else the one of its name
+    for attr, copied in (("technologies", ("lead_time",)),
+                         ("battery_technologies", ("lead_time", "inter_period_linking"))):
+        entries = getattr(sys, attr, None) or {}
+        key_by_name = {entry.name.strip().lower(): key for key, entry in entries.items()
+                       if key not in technologies}
+        for tid, tech in technologies.items():
+            key = tid if tid in entries else key_by_name.pop(tech.name.strip().lower(), "")
+            if key:
+                setattr(tech, "tech_key" if attr == "technologies" else "battery_tech_key", key)
+                for name in copied:
+                    setattr(tech, name, getattr(entries[key], name))
 
     # ── Phase 1: Wire lines to bus-type endpoints ──
     # Lines: wire to buses, creating endpoint-specific buses when a line
@@ -1992,6 +2060,10 @@ def _system_to_gui_state(sys: SystemConfig,
         nodes=nodes,
         buses=buses,
         custom_constraints=custom_constraints,
+        transmission_interfaces=[
+            GuiTransmissionInterface(**{**it.model_dump(), "lines": dict(it.lines),
+                                        "transformers": dict(it.transformers)})
+            for it in sys.transmission_interfaces],
         outage_schedule=outage_schedule,
         # Each node's zone from the system's own lists (the nodes exist by now)
         investment_zones_mode=load_zone_lists(
@@ -2209,6 +2281,7 @@ def config_to_global_settings(
         g.mp_solver_method = getattr(mp, 'solver_method', 'monolithic')
         g.mp_benders_max_iterations = getattr(mp, 'benders_max_iterations', 50)
         g.mp_benders_tolerance = getattr(mp, 'benders_tolerance', 1e-4)
+        g.mp_benders_processes = getattr(mp, 'benders_processes', 0)
         g.mp_solver_options = dict(getattr(mp, 'solver_options', None) or {})
         g.mp_use_tsam = getattr(mp, 'use_tsam', False)
         g.mp_tsam_num_periods = getattr(mp, 'tsam_num_periods', 10)
@@ -2227,6 +2300,8 @@ def config_to_global_settings(
                 o.value if hasattr(o, 'value') else str(o) for o in objectives
             ]
             g.mp_mga_num_alternatives = getattr(mga, 'num_alternatives', 10)
+            g.mp_mga_scoring_algorithm = getattr(
+                mga, 'scoring_algorithm', 'evolving_average')
             g.mp_mga_slack_fraction = getattr(mga, 'slack_fraction', 0.05)
             g.mp_mga_investment_threshold = getattr(mga, 'investment_threshold', 0.1)
 
@@ -2239,16 +2314,11 @@ def config_to_global_settings(
         g.risk_cvar_alpha = rk.cvar_alpha
         g.risk_cvar_lambda = rk.cvar_lambda
         g.risk_combination_method = rk.combination_method
-        g.risk_voll_residential = rk.voll.residential
-        g.risk_voll_commercial = rk.voll.commercial
-        g.risk_voll_industrial = rk.voll.industrial
-        g.risk_voll_critical = rk.voll.critical
         g.risk_base_temperature = rk.demand_base_temperature
         g.risk_heating_coefficient = rk.demand_heating_coefficient
         g.risk_cooling_coefficient = rk.demand_cooling_coefficient
-        g.risk_insurance_premium_rate = rk.insurance_premium_rate
-        g.risk_monte_carlo_samples = rk.monte_carlo_samples
-        g.risk_monte_carlo_seed = rk.monte_carlo_seed
+        g.risk_restoration_days = {
+            comp: dict(days) for comp, days in rk.restoration_days.items()}
         g.risk_climate_scenarios = [
             sc.model_dump(mode="python") for sc in rk.climate_scenarios]
         g.risk_hazard_scenarios = [
@@ -2364,6 +2434,7 @@ def global_settings_to_config_dict(
     config_dict["master_problem"]["solver_method"] = g.mp_solver_method
     config_dict["master_problem"]["benders_max_iterations"] = g.mp_benders_max_iterations
     config_dict["master_problem"]["benders_tolerance"] = g.mp_benders_tolerance
+    config_dict["master_problem"]["benders_processes"] = g.mp_benders_processes
     if g.mp_solver_options:
         config_dict["master_problem"]["solver_options"] = dict(g.mp_solver_options)
     config_dict["master_problem"]["use_tsam"] = g.mp_use_tsam
@@ -2382,11 +2453,11 @@ def global_settings_to_config_dict(
         "slack_fraction": g.mp_mga_slack_fraction,
         "investment_threshold": g.mp_mga_investment_threshold,
     }
+    # num_alternatives: the HSJ loop's, or the SPORES scores'
+    mga_dict["num_alternatives"] = g.mp_mga_num_alternatives
     if g.mp_mga_method == "spores":
         mga_dict["objectives"] = list(g.mp_mga_objectives)
-    else:
-        # Classical MGA: num_alternatives drives the HSJ loop; objectives unused.
-        mga_dict["num_alternatives"] = g.mp_mga_num_alternatives
+        mga_dict["scoring_algorithm"] = g.mp_mga_scoring_algorithm
     config_dict["master_problem"]["mga"] = mga_dict
 
     vs = g.visual_scaling
@@ -2405,18 +2476,12 @@ def global_settings_to_config_dict(
     config_dict["risk"]["cvar_alpha"] = g.risk_cvar_alpha
     config_dict["risk"]["cvar_lambda"] = g.risk_cvar_lambda
     config_dict["risk"]["combination_method"] = g.risk_combination_method
-    config_dict["risk"]["voll"] = {
-        "residential": g.risk_voll_residential,
-        "commercial": g.risk_voll_commercial,
-        "industrial": g.risk_voll_industrial,
-        "critical": g.risk_voll_critical,
-    }
     config_dict["risk"]["demand_base_temperature"] = g.risk_base_temperature
     config_dict["risk"]["demand_heating_coefficient"] = g.risk_heating_coefficient
     config_dict["risk"]["demand_cooling_coefficient"] = g.risk_cooling_coefficient
-    config_dict["risk"]["insurance_premium_rate"] = g.risk_insurance_premium_rate
-    config_dict["risk"]["monte_carlo_samples"] = g.risk_monte_carlo_samples
-    config_dict["risk"]["monte_carlo_seed"] = g.risk_monte_carlo_seed
+    if g.risk_restoration_days:
+        config_dict["risk"]["restoration_days"] = {
+            comp: dict(days) for comp, days in g.risk_restoration_days.items()}
     config_dict["risk"]["climate_scenarios"] = _risk_scenario_dicts(
         g.risk_climate_scenarios, "climate")
     config_dict["risk"]["hazard_scenarios"] = _risk_scenario_dicts(
@@ -2648,7 +2713,7 @@ def gui_state_to_yaml(
             last_results_file, output_path.parent)
 
     with open(output_path, "w", encoding="utf-8") as f:
-        yaml.dump(config_dict, f, default_flow_style=False, sort_keys=False)
+        write_yaml(config_dict, f)
 
 
 def _rebase_data_paths(config_dict: dict, src_dir: Path, dest_dir: Path) -> None:
@@ -3051,6 +3116,8 @@ def _apply_gui_state_to_dict(state: GuiSystemState, sys_dict: dict):
         nd.transference_invest_cost for nd in state.nodes]
     sys_dict["nodes"]["transference_invest_max"] = [
         nd.transference_invest_max for nd in state.nodes]
+    sys_dict["nodes"]["transference_lead_time"] = [
+        nd.transference_lead_time for nd in state.nodes]
 
     # --- Generators: aggregate instances back to per-node arrays ---
     # Remove old unit_* top-level keys (legacy format)
@@ -3109,16 +3176,20 @@ def _apply_gui_state_to_dict(state: GuiSystemState, sys_dict: dict):
         if _casc:
             gen_dict["cascade_downstream"] = _casc
             gen_dict["cascade_delay_hours"] = int(getattr(rep, 'cascade_delay_hours', 0) or 0)
+        gen_dict["reservoir_lead_time"] = rep.reservoir_lead_time
         # Rebuild per-node arrays
         for field_name in _GEN_SCALAR_FIELDS:
             if field_name == "num_units":
                 arr = [1] * n   # at least one unit, also where there is none
-            elif field_name in ("life_time", "initial_age", "min_up", "min_down"):
+            elif field_name in ("life_time", "initial_age", "in_service_year",
+                                "min_up", "min_down"):
                 arr = [0] * n
             else:
                 arr = [0.0] * n
             for node_idx, inst in node_instances.items():
                 arr[node_idx] = getattr(inst, field_name)
+            if field_name == "in_service_year" and not any(arr):
+                continue  # written only where a unit gives the year
             gen_dict[field_name] = arr
         # Add invest cost from portfolio
         inv_cost_arr = [0.0] * n
@@ -3158,6 +3229,7 @@ def _apply_gui_state_to_dict(state: GuiSystemState, sys_dict: dict):
             "type": "Storage",
             "fuel": rep.fuel,
             "reservable": rep.reservable,
+            "inter_period_linking": rep.inter_period_linking,
             "spillage": rep.spillage,
         }
         if rep.life_extension is not None:
@@ -3178,9 +3250,11 @@ def _apply_gui_state_to_dict(state: GuiSystemState, sys_dict: dict):
             bat_dict["Availability"] = rep.availability_file
         bat_dict["current_type"] = getattr(rep, 'current_type', 'DC')
         for field_name in _BAT_SCALAR_FIELDS:
-            arr = [0] * n if field_name in ("life_time", "initial_age", "min_up", "min_down") else [0.0] * n
+            arr = [0] * n if field_name in ("life_time", "initial_age", "in_service_year") else [0.0] * n
             for node_idx, inst in node_instances.items():
                 arr[node_idx] = getattr(inst, field_name)
+            if field_name == "in_service_year" and not any(arr):
+                continue
             bat_dict[field_name] = arr
         # Add invest fields from portfolio
         inv_cost_arr = [0.0] * n
@@ -3254,6 +3328,7 @@ def _apply_gui_state_to_dict(state: GuiSystemState, sys_dict: dict):
         "electric_demand",
         "sector_distribution",
         "non_electric_demand",
+        "custom_constraints", "outage_schedule", "transmission_interfaces",
     ):
         sys_dict.pop(_clear_key, None)
 
@@ -3406,6 +3481,7 @@ def _apply_gui_state_to_dict(state: GuiSystemState, sys_dict: dict):
                 "fixed_cost": c.fixed_cost,
                 "variable_cost": c.variable_cost,
                 "life_time": c.life_time,
+                "lead_time": c.lead_time,
                 "initial_age": c.initial_age,
                 "degradation_rate": c.degradation_rate,
             }
@@ -3450,6 +3526,7 @@ def _apply_gui_state_to_dict(state: GuiSystemState, sys_dict: dict):
                 "fixed_cost": c.fixed_cost,
                 "variable_cost": c.variable_cost,
                 "life_time": c.life_time,
+                "lead_time": c.lead_time,
                 "initial_age": c.initial_age,
                 "degradation_rate": c.degradation_rate,
             }
@@ -3489,6 +3566,30 @@ def _apply_gui_state_to_dict(state: GuiSystemState, sys_dict: dict):
             if cc.params:
                 cd["params"] = dict(cc.params)
             sys_dict["custom_constraints"].append(cd)
+
+    # Limits on groups of lines and transformers, without the members that are
+    # no longer in the system
+    import logging
+
+    from esfex.visualization.data.validation import interface_branches
+
+    known = interface_branches(state) if state.transmission_interfaces else {}
+    groups = []
+    for it in state.transmission_interfaces:
+        kept = {}
+        for kind, members in (("line", it.lines), ("transformer", it.transformers)):
+            kept[kind] = {k: v for k, v in members.items() if (kind, k) in known}
+            for k in members.keys() - kept[kind].keys():
+                logging.getLogger(__name__).warning(
+                    "Transmission interface %r of system %r: %s %r is not in the "
+                    "system and leaves the group", it.name, state.name, kind, k)
+        if kept["line"] or kept["transformer"]:
+            groups.append({k: v for k, v in {
+                "name": it.name, "lines": kept["line"], "transformers": kept["transformer"],
+                "limit_mw": it.limit_mw, "reverse_limit_mw": it.reverse_limit_mw,
+            }.items() if v not in (None, {})})
+    if groups:
+        sys_dict["transmission_interfaces"] = groups
 
     # The system's own investment zones: the lists the nodes' zones give in
     # "manual", an empty list in "none", nothing in "auto"
@@ -3581,6 +3682,7 @@ def _apply_gui_state_to_dict(state: GuiSystemState, sys_dict: dict):
         sys_dict.setdefault("fuel_infrastructure", {})
         sys_dict["fuel_infrastructure"]["transport_pipelines"] = {
             rt.route_id: {
+                **rt.file_params,
                 "route_id": rt.route_id,
                 "fuel": rt.fuels[0] if rt.fuels else "",
                 "fuels": rt.fuels,
@@ -3594,6 +3696,7 @@ def _apply_gui_state_to_dict(state: GuiSystemState, sys_dict: dict):
                                     if rt.fuels and rt.fuels[0] in rt.fuel_params else rt.losses_fraction),
                 "fuel_params": {
                     fname: {
+                        **fp.file_params,
                         "capacity": fp.capacity,
                         "transport_cost": fp.transport_cost,
                         "losses_fraction": fp.losses_fraction,
@@ -3620,6 +3723,7 @@ def _apply_gui_state_to_dict(state: GuiSystemState, sys_dict: dict):
         sys_dict.setdefault("fuel_infrastructure", {})
         sys_dict["fuel_infrastructure"]["storage_facilities"] = {
             fs.storage_id: {
+                **fs.file_params,
                 "name": fs.name,
                 "fuel": fs.fuels[0] if fs.fuels else "",
                 "fuels": list(fs.fuels),
@@ -3632,6 +3736,7 @@ def _apply_gui_state_to_dict(state: GuiSystemState, sys_dict: dict):
                               if fs.fuels and fs.fuels[0] in fs.fuel_params else 0.1),
                 "fuel_params": {
                     fname: {
+                        **fp.file_params,
                         "capacity": fp.capacity,
                         "initial_level": fp.initial_level,
                         "min_level": fp.min_level,
@@ -3643,12 +3748,12 @@ def _apply_gui_state_to_dict(state: GuiSystemState, sys_dict: dict):
         }
         # Inject invest fields from portfolio
         for entry in state.investment_portfolio.values():
-            if entry.technology_type == "fuel_storage" and entry.target_key:
-                sid = entry.target_key
-                if sid in sys_dict["fuel_infrastructure"]["storage_facilities"]:
-                    nd = entry.node_data[0] if entry.node_data else None
-                    sys_dict["fuel_infrastructure"]["storage_facilities"][sid]["invest_cost"] = nd.invest_cost if nd else 0.0
-                    sys_dict["fuel_infrastructure"]["storage_facilities"][sid]["invest_max_capacity"] = nd.invest_max if nd else 0.0
+            fs = state.fuel_storages.get(entry.target_key)
+            if entry.technology_type == "fuel_storage" and fs and entry.node_data:
+                nd = next((d for d in entry.node_data if d.node_index == fs.node),
+                          entry.node_data[0])
+                sys_dict["fuel_infrastructure"]["storage_facilities"][fs.storage_id].update(
+                    investment_cost=nd.invest_cost, invest_max_capacity=nd.invest_max)
 
     # Route-based fuel transport model
     sys_dict["fuel_transport_routes"] = _build_fuel_transport_routes(state)
@@ -3743,6 +3848,7 @@ def _apply_gui_state_to_dict(state: GuiSystemState, sys_dict: dict):
         "rooftop_curtailment": p.rooftop_curtailment,
         "CO2_cost": p.co2_cost,
         "CO2_budget_violation": p.co2_budget_violation,
+        "investment_budget_violation": p.investment_budget_violation,
         "FRE_penetration_loss": p.fre_penetration_loss,
         "EV_loss": p.ev_loss,
         "loss_of_fuel_supply": p.loss_of_fuel_supply,
@@ -3831,6 +3937,7 @@ def _apply_gui_state_to_dict(state: GuiSystemState, sys_dict: dict):
             # Scalar fields
             entry["energy_per_kg_h2"] = rep.energy_per_kg_h2
             entry["water_cost"] = rep.water_cost
+            entry["lead_time"] = rep.lead_time
             el_dict[unit_key] = entry
         sys_dict["electrolyzers"] = el_dict
 
@@ -3944,7 +4051,8 @@ def _apply_gui_state_to_dict(state: GuiSystemState, sys_dict: dict):
         bid for bid, bus in state.buses.items() if bus.role_user_set)
     if user_roles:
         layout["user_set_bus_roles"] = user_roles
-    points = {str(i): [[float(la), float(lo)] for la, lo in nd.delivery_points]
+    points = {str(i): [[float(la), float(lo), *([bid] if bid else [])]
+                       for la, lo, bid in nd.delivery_points]
               for i, nd in enumerate(state.nodes)
               if getattr(nd, "delivery_points", None)}
     if points:
@@ -4041,3 +4149,11 @@ def _apply_gui_state_to_dict(state: GuiSystemState, sys_dict: dict):
             if tech.style.color and tech.category == "Storage":
                 if tid in opt_bt and isinstance(opt_bt[tid], dict):
                     opt_bt[tid]["color"] = tech.style.color
+        for tech in state.technologies.values():
+            for entry in (opt_techs.get(tech.tech_key), opt_bt.get(tech.battery_tech_key)):
+                if isinstance(entry, dict) and (tech.lead_time or "lead_time" in entry):
+                    entry["lead_time"] = tech.lead_time
+            bt = opt_bt.get(tech.battery_tech_key)
+            if isinstance(bt, dict) and (
+                    not tech.inter_period_linking or "inter_period_linking" in bt):
+                bt["inter_period_linking"] = tech.inter_period_linking

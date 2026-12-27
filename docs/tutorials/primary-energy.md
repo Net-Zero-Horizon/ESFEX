@@ -96,7 +96,7 @@ Each source is keyed by the fuel it supplies. All per-node values are lists with
 | `max_availability` | units/year, per node | Fuel that can enter the system at each node. Each primary-energy period gets its share of the year. 0 = no supply at that node |
 | `import_cost` | $/unit, per node | Landed cost added to `price_base` (shipping, handling, duties) |
 | `storage_capacity` | units, per node | Fuel tank capacity |
-| `initial_storage_level` | fraction, per node | Starting inventory as a fraction of capacity |
+| `initial_storage_level` | fraction, per node | Starting inventory as a fraction of capacity, and the level each dispatch window brings the tank back to when it can |
 | `min_storage_level` | fraction | Safety stock that must be kept (default 0.1) |
 | `transport_transit_days_per_100km` | days | Optional delivery lead time along routes (default 0, instantaneous): a shipment reaches the destination tank that many days per 100 km after it leaves |
 | `disruption_start_hour`, `disruption_end_hour`, `disruption_availability` | hour, hour, fraction | Optional supply cut: availability is scaled to `disruption_availability` inside the window. Hours count from 1 January of the base year (8760 per year), like [scheduled interruptions](../user-guide/scheduled-interruptions.md) |
@@ -429,7 +429,7 @@ Results are written to `results/<config_stem>_<ddmmyyyy>_<HHMM>.h5` (or the `--o
 | `transport_flows/<fuel>` | Flow per route `[routes x periods]`, same periods |
 | attrs `total_fuel_cost`, `total_transport_cost`, `total_loss_penalty` | Yearly totals, in $ |
 
-With a rolling horizon each window reports its own periods; the year keeps only each window's committed steps (not the overlap with the next window), like the dispatch arrays, and the costs add up those steps (a period's supply counts for the share of its steps that the window keeps).
+With a rolling horizon the year keeps only each window's committed steps (not the overlap with the next window), like the dispatch arrays, and the periods are those of the year (24 h periods: its days), whichever window their steps were solved in. A period's supply and flows are what was bought and shipped in the committed steps, and the costs add up those.
 
 ### Fuel Supply and Storage
 

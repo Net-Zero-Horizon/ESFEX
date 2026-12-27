@@ -25,6 +25,10 @@ from esfex.visualization.i18n import tr
 
 logger = logging.getLogger(__name__)
 
+# How the downloads name themselves to Overpass and the other servers: the
+# program and its public page, never a person (every user's requests carry it)
+USER_AGENT = "ESFEX-Grid/1.0 (+https://github.com/Net-Zero-Horizon/ESFEX)"
+
 # Voltage tag parsing (see _parse_voltage_tag).
 _VOLT_CIRCUITS = re.compile(r"\b\d+\s*[x×*]\s*(?=\d)", re.IGNORECASE)
 # One decimal only ("13,8 kV"): "33,11 kV" is a list of 33 and 11 kV.
@@ -595,17 +599,6 @@ def _point_in_polygon(
     return inside
 
 
-def _line_intersects_polygon(
-    line_coords: list[tuple[float, float]],
-    polygon: list[tuple[float, float]],
-) -> bool:
-    """Return True if any vertex of the line lies inside the polygon."""
-    for lat, lng in line_coords:
-        if _point_in_polygon(lat, lng, polygon):
-            return True
-    return False
-
-
 def filter_features_by_polygon(
     features: list[GridFeature],
     polygon,
@@ -620,17 +613,31 @@ def filter_features_by_polygon(
     in the domain (:func:`~esfex.visualization.workflows.geo_domain.line_ends_in`,
     the rule of PyPSA-Earth), whatever its course in between; a road, when at
     least one vertex does.
+
+    A country's :class:`~esfex.visualization.workflows.geo_domain.CountryArea`
+    in place of the rings also keeps what lies in its waters.
     """
+    from shapely.geometry import Point
+
     from esfex.visualization.workflows.geo_domain import (
+        CountryArea,
         as_rings,
         line_domain,
         line_ends_in,
     )
 
-    rings = as_rings(polygon)
-    if not rings:
-        return features  # no polygon → keep all
-    lines_in = line_domain(rings)
+    if isinstance(polygon, CountryArea):
+        def inside(lat, lng):
+            return polygon.contains(Point(lng, lat))
+        lines_in = line_domain(polygon)
+    else:
+        rings = as_rings(polygon)
+        if not rings:
+            return features  # no polygon → keep all
+
+        def inside(lat, lng):
+            return any(_point_in_polygon(lat, lng, r) for r in rings)
+        lines_in = line_domain(rings)
 
     filtered: list[GridFeature] = []
     for f in features:
@@ -638,12 +645,10 @@ def filter_features_by_polygon(
             if line_ends_in(f.line_coords, lines_in):
                 filtered.append(f)
         elif f.feature_type == "road" and f.line_coords:
-            if any(_line_intersects_polygon(f.line_coords, r) for r in rings):
+            if any(inside(lat, lng) for lat, lng in f.line_coords):
                 filtered.append(f)
-        else:
-            if any(_point_in_polygon(f.latitude, f.longitude, r)
-                   for r in rings):
-                filtered.append(f)
+        elif inside(f.latitude, f.longitude):
+            filtered.append(f)
     return filtered
 
 
@@ -1179,9 +1184,13 @@ class OSMGridFetcher(QThread):
         element_types: set[str] | None = None,
         parent=None,
         polygon=None,
+        area=None,
     ):
         super().__init__(parent)
         self.south, self.west, self.north, self.east = bounds
+        # The domain's CountryArea when it is a country: its waters are read
+        # too, by Overpass as far as _TERRITORIAL_SEA_DEG
+        self._area = area
         # Domain ring(s). Used to skip tiles that fall entirely outside the
         # study region: for an archipelago the bounding box spans huge tracts
         # of open ocean between islands (Japan: 24-45°N × 123-154°E), and
@@ -1236,12 +1245,7 @@ class OSMGridFetcher(QThread):
         # Overpass rejects urllib's default User-Agent with HTTP 406, so bypass
         # overpy's urlopen-based transport and POST via requests with an
         # identifying UA; parse_json still does the heavy lifting.
-        headers = {
-            "User-Agent": (
-                "esfex-gridbuilder/1.0 "
-                "(+https://github.com/; contact: manuel.sotocalvo@gmail.com)"
-            ),
-        }
+        headers = {"User-Agent": USER_AGENT}
 
         tiles = self._tile_bboxes()
         n_tiles = len(tiles)
@@ -1509,6 +1513,10 @@ class OSMGridFetcher(QThread):
     _MAX_TILE_DEG = 1.0
     _MIN_TILE_DEG = 0.25
 
+    # Sea queried around a country: the 12 nautical miles a country's own
+    # boundary in OSM takes in, the area PyPSA-Eur queries.
+    _TERRITORIAL_SEA_DEG = 12 / 60
+
     # Seconds to wait before the retry pass, so a transient Overpass load spike
     # (the usual cause of a lone failed tile) has time to clear.
     _RETRY_PAUSE_S = 20
@@ -1529,6 +1537,9 @@ class OSMGridFetcher(QThread):
         import math
 
         s, w, n, e = self.south, self.west, self.north, self.east
+        if self._area is not None:
+            sea = self._TERRITORIAL_SEA_DEG
+            s, w, n, e = s - sea, w - sea, n + sea, e + sea
         n_lat = max(1, math.ceil((n - s) / self._MAX_TILE_DEG))
         n_lon = max(1, math.ceil((e - w) / self._MAX_TILE_DEG))
         d_lat = (n - s) / n_lat
@@ -1568,6 +1579,8 @@ class OSMGridFetcher(QThread):
             dom = polys[0] if len(polys) == 1 else MultiPolygon(polys)
             if not dom.is_valid:
                 dom = dom.buffer(0)
+            if self._area is not None:
+                dom = dom.buffer(self._TERRITORIAL_SEA_DEG)
             # tile = (s, w, n, e); shapely box takes (minx, miny, maxx, maxy)
             # in (lng, lat) order.
             kept = [t for t in tiles
@@ -2366,11 +2379,6 @@ class OSMGridFetcher(QThread):
 
     # ── Filters ──────────────────────────────────────────────────
 
-    # Hard ceiling on features handed to the GUI. Dense countries (e.g. Japan)
-    # map hundreds of thousands of rooftop PV panels; even after dropping them,
-    # cap the rest so the single-threaded GUI/dedup never chokes.
-    _MAX_GUI_FEATURES = 25000
-
     @staticmethod
     def _is_rooftop_solar(f: GridFeature) -> bool:
         """A ``power=generator`` point tagged solar with no usable capacity is
@@ -2388,7 +2396,7 @@ class OSMGridFetcher(QThread):
         return not (f.capacity_mw and f.capacity_mw > 0)
 
     def _apply_filters(self, features: list[GridFeature]) -> list[GridFeature]:
-        """Apply voltage/capacity filters, drop rooftop PV, and cap the total.
+        """Apply voltage/capacity filters and drop rooftop PV.
 
         ``voltage_levels`` keeps what the voltage floor leaves out, per level
         (:func:`voltage_level_summary`).
@@ -2416,25 +2424,7 @@ class OSMGridFetcher(QThread):
                 if f.capacity_mw > 0 and f.capacity_mw < self.min_capacity_mw:
                     continue
             filtered.append(f)
-        return self._cap_features(filtered)
-
-    def _cap_features(self, features: list[GridFeature]) -> list[GridFeature]:
-        """Keep all network infrastructure; if the total still exceeds
-        ``_MAX_GUI_FEATURES``, keep only the largest generators so the GUI
-        stays responsive. Logs what was dropped instead of silently truncating."""
-        if len(features) <= self._MAX_GUI_FEATURES:
-            return features
-        infra = [f for f in features if f.feature_type != "generator"]
-        gens = [f for f in features if f.feature_type == "generator"]
-        budget = max(0, self._MAX_GUI_FEATURES - len(infra))
-        gens.sort(key=lambda g: g.capacity_mw, reverse=True)
-        kept = infra + gens[:budget]
-        logger.warning(
-            "OSM features capped %d -> %d (dropped %d low-priority generators; "
-            "raise min_voltage/min_capacity or select a smaller region)",
-            len(features), len(kept), len(features) - len(kept),
-        )
-        return kept
+        return filtered
 
 
 def _is_dc_frequency(raw: str) -> bool:
@@ -2519,12 +2509,7 @@ def _http_get_with_retry(
     import time
     import requests
 
-    hdrs = {
-        "User-Agent": (
-            "esfex-gridbuilder/1.0 "
-            "(+https://github.com/; contact: manuel.sotocalvo@gmail.com)"
-        ),
-    }
+    hdrs = {"User-Agent": USER_AGENT}
     if headers:
         hdrs.update(headers)
 
@@ -2749,8 +2734,8 @@ class GEMGridFetcher(QThread):
     """Fetch power plants from the GEM Global Integrated Power database.
 
     Downloads the Feb 2025 Excel file from GitHub (open-energy-transition/
-    gem_per_country) and filters by bounding box.  More recent than WRI
-    (2021) with similar global coverage.
+    gem_per_country), keeps it on disk and filters by bounding box.  More
+    recent than WRI (2021) with similar global coverage.
     """
 
     progress = Signal(int, str)
@@ -2788,17 +2773,34 @@ class GEMGridFetcher(QThread):
             logger.exception("GEMGridFetcher error")
             self.error.emit(str(exc))
 
-    def _fetch(self) -> list[GridFeature]:
+    def _load_table(self):
+        """The database as a data frame, ``None`` if cancelled.
+
+        The workbook takes about a minute to read, so its sheet is kept as a
+        CSV under ``GEM_DIR`` and used for 30 days, as an OSM extract is. The
+        file is named after the workbook: another release is another file.
+        """
+        import os
+        import time
+        from pathlib import PurePosixPath
+
         import pandas as pd
+
+        from esfex.paths import GEM_DIR
+
+        dest = GEM_DIR / f"{PurePosixPath(self._XLSX_URL).stem}.csv"
+        if dest.exists() and (time.time() - dest.stat().st_mtime) < 30 * 86400:
+            logger.info("Using cached GEM database: %s", dest)
+            return pd.read_csv(dest, low_memory=False,
+                               float_precision="round_trip")
 
         self.progress.emit(10, tr("grid_builder.progress_gem_download"))
         resp = _http_get_with_retry(
             self._XLSX_URL, timeout=180,
             cancelled_cb=lambda: self._cancelled,
         )
-
         if self._cancelled:
-            return []
+            return None
 
         self.progress.emit(40, tr("grid_builder.progress_parsing_excel"))
         df = pd.read_excel(
@@ -2806,8 +2808,17 @@ class GEMGridFetcher(QThread):
             engine="openpyxl",
             sheet_name=self._SHEET_NAME,
         )
+        GEM_DIR.mkdir(parents=True, exist_ok=True)
+        tmp = dest.with_suffix(".part")
+        df.to_csv(tmp, index=False)
+        os.replace(tmp, dest)
+        return df
 
-        if self._cancelled:
+    def _fetch(self) -> list[GridFeature]:
+        import pandas as pd
+
+        df = self._load_table()
+        if df is None or self._cancelled:
             return []
 
         # Status is filtered per row below (operating + blank kept, the

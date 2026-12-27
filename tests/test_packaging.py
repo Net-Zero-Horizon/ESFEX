@@ -3,6 +3,7 @@ third-party code and data carry their own licences and attributions."""
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 
@@ -27,6 +28,73 @@ def test_environment_yml_python_matches_requires_python():
     python = next(d for d in env["dependencies"]
                   if isinstance(d, str) and re.match(r"python\b", d))
     assert re.sub(r"\s", "", python.removeprefix("python")) == re.sub(r"\s", "", requires)
+
+
+def test_ci_tests_every_python_version_the_package_declares():
+    data = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
+    declared = [c.rsplit(" ", 1)[1] for c in data["classifiers"]
+                if re.search(r"Python :: 3\.\d+$", c)]
+    low, high = re.fullmatch(r">=3\.(\d+),<3\.(\d+)", data["requires-python"]).groups()
+    assert declared == [f"3.{minor}" for minor in range(int(low), int(high))]
+    ci = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
+    assert ci["jobs"]["test"]["strategy"]["matrix"]["python-version"] == declared
+
+
+def test_one_version_number():
+    """The Python package, the Julia package (whose `ESFEX.version()` reads
+    it) and the citation data carry one version. The Julia module said 0.1.0
+    until 0.4.5."""
+    version = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"]
+    julia = tomllib.loads((ROOT / "src/esfex/julia/Project.toml").read_text())
+    assert julia["version"] == version
+    assert str(yaml.safe_load((ROOT / "CITATION.cff").read_text())["version"]) == version
+    for page in ("README.md", "docs/index.md"):
+        text = (ROOT / page).read_text(encoding="utf-8")
+        assert re.findall(r"^\s*version\s*=\s*\{([^}]+)\}", text, re.M) == [version], page
+    assert f"| Current version | {version} " in (ROOT / "docs/index.md").read_text(encoding="utf-8")
+
+
+def test_one_changelog():
+    """The changelog is the page the documentation site and the Studio's
+    viewer show; the file at the root points to it. As two copies they had
+    come to differ in 98 entries."""
+    root = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    assert "](docs/reference/changelog.md)" in root
+    assert not re.search(r"^##", root, re.M)
+    page = (ROOT / "docs/reference/changelog.md").read_text(encoding="utf-8")
+    releases = re.findall(r"^## \[([^\]]+)\]", page, re.M)
+    assert releases[0] == "Unreleased" and len(set(releases)) == len(releases)
+    # The released version has its section
+    version = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"]
+    assert version in releases
+    # One entry, one title, in what is not released yet and in the release
+    sections = dict(zip(releases, re.split(r"^## \[[^\]]+\].*$", page, flags=re.M)[1:]))
+    for name in ("Unreleased", version):
+        titles = [" ".join(title.split()) for title in
+                  re.findall(r"^- \*\*(.+?)\*\*", sections[name], re.M | re.S)]
+        assert len(titles) == len(re.findall(r"^- ", sections[name], re.M)), name
+        assert len(set(titles)) == len(titles), name
+    assert len(re.findall(r"^- \*\*", sections[version], re.M)) > 100
+
+
+def test_juliacall_takes_a_julia_esfex_is_tested_with():
+    """juliapkg reads the range from the package's folder. Without one it
+    installed the newest Julia, whatever ESFEX ran on."""
+    data = tomllib.loads((ROOT / "pyproject.toml").read_text())
+    assert "juliapkg.json" in data["tool"]["setuptools"]["package-data"]["esfex"]
+    julia = json.loads((ROOT / "src/esfex/juliapkg.json").read_text())["julia"]
+    minors = re.findall(r"~(\d+\.\d+)", julia)
+    assert julia == ", ".join(f"~{m}" for m in minors)
+    project = tomllib.loads((ROOT / "src/esfex/julia/Project.toml").read_text())
+    assert project["compat"]["julia"] == minors[0]
+    # ... and the CI runs the Julia suite on each of them
+    ci = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
+    assert ci["jobs"]["julia"]["strategy"]["matrix"]["julia-version"] == minors
+    deps = pytest.importorskip("juliapkg.deps")
+    with pytest.MonkeyPatch.context() as mp:
+        mp.syspath_prepend(str(ROOT / "src"))
+        assert any(Path(f).samefile(ROOT / "src/esfex/juliapkg.json")
+                   for f in deps.deps_files())
 
 
 # ── Licences and attribution of shipped third-party code and data ───────────

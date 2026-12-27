@@ -38,6 +38,7 @@ from esfex.visualization.data.gui_model import (
     GeoPoint,
     GuiACDCConverter,
     GuiBatteryInstance,
+    GuiFrequencyConverter,
     GuiFuel,
     GuiGeneratorInstance,
     GuiTechnology,
@@ -723,7 +724,9 @@ def build_grid_from_features(
     # each station are one): a converter station where a DC line ends gives
     # that converter its name and its rating. One no DC line reaches (a
     # back-to-back station, for instance) has no DC side in the data and is
-    # left out, as PyPSA-Earth builds converters from the lines alone.
+    # left out, as PyPSA-Earth builds converters from the lines alone; the
+    # back-to-back stations come from the bundled register
+    # (_place_registered_stations).
 
     dc_station_converters: list[GridFeature] = []
     lone_converters: list[str] = []
@@ -847,8 +850,17 @@ def build_grid_from_features(
     # The ends of each direct-current link reach the AC network through a
     # converter: without it the link carries nothing. Done before the
     # substations without lines are joined, so that the converter follows the
-    # AC bus of its station to where the lines are.
+    # AC bus of its station to where the lines are. A bus of a station with
+    # two frequencies is told by its network's.
     try:
+        _propagate_stated_frequency(model.state)
+        registered = _rate_registered_dc_links(
+            model.state, result, station_radius_km)
+        if registered:
+            result.warnings.append(_tr(
+                "grid_builder.report_dc_links_registered",
+                count=len(registered), names="; ".join(registered[:20])
+                + (" …" if len(registered) > 20 else "")))
         connected, loose = _connect_dc_terminals(
             model.state, result, station_radius_km, dc_station_converters)
         if connected:
@@ -912,7 +924,7 @@ def build_grid_from_features(
     # electrically separate, fragmenting the real OSM grid by voltage level.
     try:
         vt = _connect_colocated_voltage_levels(
-            model.state, result, station_radius_km,
+            model.state, result, station_radius_km, stations=substations,
         )
         if vt:
             result.warnings.append(_tr(
@@ -965,6 +977,28 @@ def build_grid_from_features(
         result.warnings.append(_tr(
             "grid_builder.report_frequency_error", error=exc))
 
+    # ── Back-to-back stations ─────────────────────────────────────────────
+    # Once every bus has its frequency: the stations of the bundled register
+    # that join two of them take their frequency converter, and its other
+    # back-to-back stations at buses of the network are named.
+    try:
+        placed, named = _place_registered_stations(
+            model.state, result, station_radius_km, snap_threshold_km)
+        if placed:
+            result.warnings.append(_tr(
+                "grid_builder.report_registered_stations_placed",
+                count=len(placed), names="; ".join(placed[:20])
+                + (" …" if len(placed) > 20 else "")))
+        if named:
+            result.warnings.append(_tr(
+                "grid_builder.report_registered_stations_named",
+                count=len(named), km=f"{snap_threshold_km:g}",
+                names="; ".join(named[:20])
+                + (" …" if len(named) > 20 else "")))
+    except Exception as exc:
+        result.warnings.append(_tr(
+            "grid_builder.report_registered_stations_error", error=exc))
+
     return result
 
 
@@ -985,6 +1019,168 @@ def _converter_rating_mw(feature) -> float:
     return float(getattr(feature, "capacity_mw", 0.0) or 0.0)
 
 
+def _rate_registered_dc_links(state, result, station_radius_km: float) -> list[str]:
+    """Give the HVDC links of the bundled register their rated power.
+
+    A built link is a registered one when its two ends lie within
+    ``station_radius_km`` of the two converter stations of that link and of
+    no other. The register states the power of the link as a whole. The
+    lines the data draws for it, whatever their circuits, poles and parts,
+    keep their proportions and are scaled so that together they carry that
+    power from end to end, no two buses being joined by more than it. A link
+    with a line whose rating the data states is left alone.
+
+    Returns one text per link rated.
+    """
+    from collections import defaultdict
+
+    import networkx as nx
+
+    from esfex.utils.infrastructure_register import registered_links
+
+    buses = state.buses
+    pairs: dict[frozenset, list] = defaultdict(list)
+    for ln in state.transmission_lines:
+        if (not getattr(ln, "decorative", False) and ln.from_bus != ln.to_bus
+                and ln.from_bus in buses and ln.to_bus in buses
+                and is_dc(buses[ln.from_bus]) and is_dc(buses[ln.to_bus])):
+            pairs[frozenset((ln.from_bus, ln.to_bus))].append(ln)
+    net = nx.Graph()
+    for pair, lines in pairs.items():
+        net.add_edge(*sorted(pair), capacity=sum(
+            float(ln.capacity_mw or 0.0) for ln in lines))
+
+    def near(bid, station) -> bool:
+        b = buses[bid]
+        return _haversine_km(b.latitude, b.longitude, *station) <= station_radius_km
+
+    rated: list[str] = []
+    for part in list(nx.connected_components(net)):
+        ends = sorted(bid for bid in part if net.degree(bid) == 1)
+        if len(ends) != 2:
+            continue
+        a, b = ends
+        found = [link for link in registered_links()
+                 if (near(a, link.stations[0]) and near(b, link.stations[1]))
+                 or (near(b, link.stations[0]) and near(a, link.stations[1]))]
+        if len(found) != 1:
+            continue
+        link = found[0]
+        edges = [frozenset(e) for e in net.subgraph(part).edges]
+        if any(ln.line_id in result.rated_line_ids
+               for e in edges for ln in pairs[e]):
+            continue
+        carried = nx.maximum_flow_value(net.subgraph(part), a, b)
+        if carried <= 0:
+            continue
+        for e in edges:
+            total = net.edges[tuple(e)]["capacity"]
+            if total <= 0:
+                continue
+            k = min(link.rated_mw / carried, link.rated_mw / total)
+            for ln in pairs[e]:
+                ln.capacity_mw = float(ln.capacity_mw or 0.0) * k
+        rated.append(f"{link.name}: {link.rated_mw:,.0f} MW ({link.asset_id})")
+    return rated
+
+
+def _place_registered_stations(state, result, station_radius_km: float,
+                               reach_km: float) -> tuple[list[str], list[str]]:
+    """Place the frequency converter stations of the bundled register, and
+    name its other back-to-back stations at buses of the network.
+
+    A back-to-back station has no DC line in the data, so it gets no
+    converter with the DC links, and PyPSA-Eur and PyPSA-Earth build none.
+    One that joins two frequencies (Sakuma, Japan: 50 and 60 Hz) has its two
+    sides on buses the build keeps apart, and takes a frequency converter of
+    the station's rated power between them. On each side that is the AC bus
+    of the side's frequency whose voltage is closest to the one the register
+    states for the side (the nearest on a tie, or when it states none),
+    among those within ``station_radius_km`` of the station or, when the
+    station has none of that frequency, within ``reach_km``. Only a bus with
+    a line, a transformer or a unit on it counts: Sakuma's own 60 Hz bus has
+    none, its 60 Hz lines ending at a switching station 1.1 km from it.
+
+    A station at buses of the network is named instead, with its ratings,
+    the frequencies of its sides and the AC buses at it, when its two sides
+    are of one frequency, when its sources state more than one rating, or
+    when the network has no bus of one of its frequencies in reach. Of a
+    station of one frequency the data do not say which lines and
+    transformers belong to each side: at Châteauguay, Canada, the line to
+    New York is drawn into the 735 kV yard of Québec's network.
+
+    Returns ``(placed, named)``, one text per station.
+    """
+    from esfex.utils.infrastructure_register import registered_stations
+
+    buses = state.buses
+    unused = _unused_buses(state)
+    ac = [(bid, b) for bid, b in buses.items()
+          if bid not in unused and not is_dc(b) and (b.voltage_kv or 0) > 0]
+    joined = {frozenset((c.from_bus, c.to_bus)) for c in state.freq_converters}
+
+    def label(bid) -> str:
+        b = buses[bid]
+        hz = f", {float(b.frequency_hz):g} Hz" if (b.frequency_hz or 0) > 0 else ""
+        return f"{b.name or bid} ({float(b.voltage_kv):g} kV{hz})"
+
+    placed: list[str] = []
+    named: list[str] = []
+    for station in registered_stations():
+        near = sorted(
+            (d, bid) for bid, b in ac
+            if (d := _haversine_km(*station.place, b.latitude, b.longitude))
+            <= max(station_radius_km, reach_km))
+        at_station = [bid for d, bid in near if d <= station_radius_km]
+        if not at_station:
+            continue
+
+        def side(hz: float, kv: float, near=near):
+            for reach in (station_radius_km, reach_km):
+                hits = [(abs(float(buses[bid].voltage_kv) - kv) if kv > 0 else 0.0,
+                         d, bid)
+                        for d, bid in near
+                        if d <= reach
+                        and abs(float(buses[bid].frequency_hz or 0) - hz) <= 0.5]
+                if hits:
+                    return min(hits)[2]
+            return None
+
+        ends = [None, None]
+        if station.joins_two_frequencies and station.rated_mw > 0:
+            ends = [side(hz, kv) for hz, kv in zip(
+                station.frequency_hz, station.voltage_kv)]
+        if None in ends:
+            mw = " / ".join(f"{r:,.0f}" for r in station.ratings_mw)
+            hz = "/".join(f"{f:g}" for f in dict.fromkeys(station.frequency_hz)
+                          if f > 0)
+            stated = ", ".join(
+                text for text in (f"{mw} MW" if mw else "", f"{hz} Hz" if hz else "")
+                if text)
+            named.append(
+                station.name + (f": {stated}" if stated else "") + "; "
+                + ", ".join(label(bid) for bid in at_station[:6])
+                + (" …" if len(at_station) > 6 else "")
+                + f" ({station.asset_id})")
+            continue
+        if frozenset(ends) in joined:
+            continue
+        a, b = ends
+        state.freq_converters.append(GuiFrequencyConverter(
+            name=station.name, from_bus=a, to_bus=b,
+            from_node=buses[a].parent_node, to_node=buses[b].parent_node,
+            from_frequency_hz=station.frequency_hz[0],
+            to_frequency_hz=station.frequency_hz[1],
+            rated_power_mva=station.rated_mw,
+            latitude=station.place[0], longitude=station.place[1],
+        ))
+        joined.add(frozenset(ends))
+        result.freq_converters_added += 1
+        placed.append(f"{station.name}: {station.rated_mw:,.0f} MW, {label(a)} ↔ "
+                      f"{label(b)} ({station.asset_id})")
+    return placed, named
+
+
 def _connect_dc_terminals(state, result, station_radius_km: float,
                           stations: list = ()) -> tuple[list[str], list[str]]:
     """Join each end of a direct-current link to the AC network with a
@@ -999,6 +1195,13 @@ def _connect_dc_terminals(state, result, station_radius_km: float,
     ``station_radius_km`` (the nearest on a tie). A DC bus two lines meet at
     is a point the link passes, a cable landing for instance, and takes
     none, whatever AC substation lies beside it.
+
+    At a station whose AC buses state two frequencies, a link whose other
+    ends run at one of them takes the bus of the other: that is what the
+    station is for (Shin-Shinano, Japan, reached from the 60 Hz side at Hida;
+    Foz do Iguaçu, Brazil, whose link sends Itaipu's 50 Hz generation to the
+    60 Hz grid). An end whose frequency the data does not state has that of
+    the 50/60 Hz map.
 
     The converter is rated as the DC lines it serves, so that the link is
     limited by its lines alone, unless a converter of the data (``stations``,
@@ -1028,19 +1231,48 @@ def _connect_dc_terminals(state, result, station_radius_km: float,
     ac = [(bid, b) for bid, b in buses.items()
           if not is_dc(b) and (b.voltage_kv or 0) > 0]
 
-    connected: list[str] = []
-    loose: list[str] = []
+    # The AC buses in the station of each end of a link, and the frequencies
+    # they state
+    near: dict = {}
     for bid in sorted(neighbours):
-        if len(neighbours[bid]) != 1 or bid in served:
+        if len(neighbours[bid]) != 1:
             continue
         b = buses[bid]
-        best = None
-        for oid, o in ac:
-            d = _haversine_km(b.latitude, b.longitude, o.latitude, o.longitude)
-            if d <= station_radius_km:
-                key = (abs(float(o.voltage_kv) - float(b.voltage_kv or 0)), d, oid)
-                if best is None or key < best:
-                    best = key
+        near[bid] = [(d, oid) for oid, o in ac
+                     if (d := _haversine_km(b.latitude, b.longitude,
+                                            o.latitude, o.longitude))
+                     <= station_radius_km]
+    stated = {bid: {float(buses[oid].frequency_hz) for _, oid in hits
+                    if (buses[oid].frequency_hz or 0) > 0}
+              for bid, hits in near.items()}
+
+    def other_ends(start) -> set:
+        """The ends of the link *start* belongs to, but for *start*."""
+        seen, stack = {start}, [start]
+        while stack:
+            for y in neighbours[stack.pop()] - seen:
+                seen.add(y)
+                stack.append(y)
+        return (seen & near.keys()) - {start}
+
+    connected: list[str] = []
+    loose: list[str] = []
+    for bid, hits in near.items():
+        if bid in served:
+            continue
+        b = buses[bid]
+        hz = ""
+        if len(stated[bid]) == 2:
+            far = {f for e in other_ends(bid) if len(stated[e]) < 2
+                   for f in (stated[e] or {infer_frequency_hz(
+                       buses[e].latitude, buses[e].longitude)})}
+            across = stated[bid] - far
+            if len(across) == 1:
+                hits = [(d, oid) for d, oid in hits
+                        if buses[oid].frequency_hz in across]
+                hz = f"{min(across):g} Hz, "
+        best = min(((abs(float(buses[oid].voltage_kv) - float(b.voltage_kv or 0)), d, oid)
+                    for d, oid in hits), default=None)
         label = f"{b.name or bid} ({float(b.voltage_kv or 0):g} kV)"
         if best is None:
             loose.append(label)
@@ -1066,7 +1298,7 @@ def _connect_dc_terminals(state, result, station_radius_km: float,
         ))
         result.acdc_converters_added += 1
         connected.append(
-            f"{label} → {o.name or oid} ({float(o.voltage_kv):g} kV, "
+            f"{label} → {o.name or oid} ({float(o.voltage_kv):g} kV, {hz}"
             f"{rated:,.0f} MW)")
     return connected, loose
 
@@ -1945,10 +2177,13 @@ def _create_generator(
     unit_key = _unique_unit_key(fuel_key, node_idx, state.generators)
     inst_id = _make_instance_id("gen", unit_key, node_idx, state.generators)
 
-    # Compute initial age from commissioning year if available
-    initial_age = 0
+    # Age from the commissioning year if available; a plant still to be
+    # commissioned enters service in its year
+    initial_age = in_service_year = 0
     if gen.commissioning_year:
-        initial_age = max(0, datetime.date.today().year - gen.commissioning_year)
+        initial_age = datetime.date.today().year - int(gen.commissioning_year)
+        if initial_age < 0:
+            initial_age, in_service_year = 0, int(gen.commissioning_year)
 
     # Pull in operating defaults by canonical fuel; never override
     # explicit values from the source.
@@ -1978,6 +2213,7 @@ def _create_generator(
         node=node_idx,
         rated_power=rp,
         initial_age=initial_age,
+        in_service_year=in_service_year,
         latitude=gen.latitude,
         longitude=gen.longitude,
         eff_at_rated=gen_defaults.get("eff_at_rated", 0.35),
@@ -2143,6 +2379,8 @@ def _create_line(
         susceptance_pu=b_pu,
     ))
     result.lines_added += 1
+    if line.capacity_mw > 0:
+        result.rated_line_ids.add(lid)
     return lid
 
 
@@ -2152,30 +2390,44 @@ def _create_line(
 # 138 kV substation 620 m away have no transformer between them).
 _SAME_SITE_KM = 0.3
 
+# Values of OSM's ``substation`` tag of the stations that do not transform
+# between two levels of the grid: a converter station, a switching station, a
+# railway's feeding station.
+_STATIONS_WITHOUT_TRANSFORMER = frozenset({"converter", "switching", "traction"})
+
 
 def _connect_colocated_voltage_levels(
     state: GuiSystemState, result: ParseResult, radius_km: float,
-    same_site_km: float = _SAME_SITE_KM,
+    same_site_km: float = _SAME_SITE_KM, stations=(),
 ) -> int:
     """Tie the voltage levels of one substation with an auto-transformer.
 
     Voltage-aware line endpoints (#18) can leave a substation with a separate
     bus per voltage level — correct, but electrically disconnected. Adjacent
     levels (sorted high→low) of AC buses in the same node get a transformer,
-    unless one already bridges them there, in two cases (a DC bus takes
+    unless one already bridges them there, in three cases (a DC bus takes
     none: a converter joins it to the AC side, see
     :func:`_connect_dc_terminals`):
 
     * **Same site.** The two buses lie within ``same_site_km`` of each other:
       they are one substation, and its transformer physically exists.
+    * **Same station.** The same substation of the data (``stations``, the
+      substation features) is the nearest to both, within ``radius_km``, and
+      its tag gives the higher level or one above. In a large yard the
+      lower-voltage lines end up to 1 km from the centre OSM gives for it: a
+      Korean 345 kV station tagged with that level alone kept its 154 kV
+      lines apart from it. As a line end belongs to its nearest station in
+      :func:`_reconcile_station_voltages`. A 345 kV line that ends beside a
+      station tagged 154 kV says nothing of a transformer there, nor does
+      one of :data:`_STATIONS_WITHOUT_TRANSFORMER`.
     * **Needed.** The two buses lie within ``radius_km`` (chained) and their
       levels are not connected at all through the rest of the network: without
       the transformer one of them would be an island.
 
     Two different-voltage substations farther apart than ``same_site_km``
     whose levels the network already connects elsewhere are separate sites
-    and get none: a transformer there would open a path the real grid does
-    not have.
+    (each has its own substation in the data) and get none: a transformer
+    there would open a path the real grid does not have.
     """
     if not state.buses:
         return 0
@@ -2221,6 +2473,27 @@ def _connect_colocated_voltage_levels(
         ba, bb = state.buses[a], state.buses[b]
         return _haversine_km(ba.latitude, ba.longitude, bb.latitude, bb.longitude)
 
+    def _near_pairs(bids, km):
+        """Index pairs of ``bids`` that may lie within ``km``: a KD-tree over
+        the buses' points on the sphere (the radius ``_haversine_km`` uses)
+        finds those whose chord is within the chord of ``km``, with a margin
+        so that rounding drops none. The chord grows with the great-circle
+        distance, so no pair within ``km`` is missed, and only these pairs
+        are measured instead of every pair of the node's buses."""
+        if len(bids) < 2:
+            return []
+        import numpy as np
+        from scipy.spatial import cKDTree
+
+        r = 6371.0
+        lat = np.radians([state.buses[b].latitude for b in bids])
+        lng = np.radians([state.buses[b].longitude for b in bids])
+        pts = r * np.column_stack(
+            (np.cos(lat) * np.cos(lng), np.cos(lat) * np.sin(lng), np.sin(lat)))
+        chord = 2 * r * math.sin(min(km / (2 * r), math.pi / 2))
+        return cKDTree(pts).query_pairs(
+            chord * (1 + 1e-6) + 1e-9, output_type="ndarray").tolist()
+
     def _clusters(bids, km):
         parent = {bid: bid for bid in bids}
 
@@ -2230,10 +2503,11 @@ def _connect_colocated_voltage_levels(
                 x = parent[x]
             return x
 
-        for i in range(len(bids)):
-            for j in range(i + 1, len(bids)):
-                if _dist(bids[i], bids[j]) <= km:
-                    parent[_find(bids[i])] = _find(bids[j])
+        # The same rule as measuring every pair: buses within ``km`` of each
+        # other, chained
+        for i, j in _near_pairs(bids, km):
+            if _dist(bids[i], bids[j]) <= km:
+                parent[_find(bids[i])] = _find(bids[j])
         out: dict[str, list[str]] = {}
         for bid in bids:
             out.setdefault(_find(bid), []).append(bid)
@@ -2275,11 +2549,44 @@ def _connect_colocated_voltage_levels(
             out.append((v_hi, v_lo, bh, bl, d))
         return out
 
+    def _by_station(bids):
+        """The buses of each substation of the data: those it is the nearest
+        one to, within ``radius_km``, up to the highest level of its tag."""
+        out: dict[int, list[str]] = {}
+        for bid in bids:
+            b = state.buses[bid]
+            d, k = min(((_haversine_km(b.latitude, b.longitude, st.latitude, st.longitude), k)
+                        for k, st in stations_near(b)), default=(math.inf, -1))
+            if d <= radius_km and b.voltage_kv <= _SAME_LEVEL_RATIO * tops[k]:
+                out.setdefault(k, []).append(bid)
+        return [m for m in out.values() if len(m) > 1]
+
+    # 0: a station that says nothing of its levels, or has no transformer
+    tops = [0.0 if (st.raw_tags or {}).get("substation") in _STATIONS_WITHOUT_TRANSFORMER
+            else max(st.voltage_kv or 0.0, st.voltage_kv_secondary or 0.0) for st in stations]
+
+    cell = max(radius_km, 0.1) / 111.0
+    station_cells: dict[tuple[int, int], list] = {}
+    for k, st in enumerate(stations):
+        station_cells.setdefault(
+            (int(st.latitude // cell), int(st.longitude // cell)), []).append((k, st))
+
+    def stations_near(b):
+        # A degree of longitude is shorter than one of latitude
+        reach = math.ceil(1.0 / max(math.cos(math.radians(b.latitude)), 0.05))
+        ci, cj = int(b.latitude // cell), int(b.longitude // cell)
+        for di in (-1, 0, 1):
+            for dj in range(-reach, reach + 1):
+                yield from station_cells.get((ci + di, cj + dj), ())
+
     # Every site's own transformers first: whether two levels are connected
     # elsewhere depends on them
-    for rule_km in (same_site_km, radius_km):
+    rules = (("site", lambda bids: _clusters(bids, same_site_km)),
+             ("station", _by_station),
+             ("needed", lambda bids: _clusters(bids, radius_km)))
+    for rule, groups_of in rules:
         for node, bids in by_node.items():
-            for members in _clusters(bids, rule_km):
+            for members in groups_of(bids):
                 mset = set(members)
                 bridged = {
                     frozenset((
@@ -2290,9 +2597,8 @@ def _connect_colocated_voltage_levels(
                 for v_hi, v_lo, bh, bl, d in _level_pairs(members):
                     if frozenset((v_hi, v_lo)) in bridged:
                         continue
-                    same_site = rule_km == same_site_km and d <= same_site_km
-                    needed = rule_km == radius_km and _root(bh) != _root(bl)
-                    if same_site or needed:
+                    if (rule == "station" or (rule == "site" and d <= same_site_km)
+                            or (rule == "needed" and _root(bh) != _root(bl))):
                         _add(node, bh, bl, v_hi, v_lo)
                         bridged.add(frozenset((v_hi, v_lo)))
 

@@ -259,13 +259,13 @@ end
 Check the existing conventions before adding a storage element:
 
 - Batteries are not cyclic per dispatch window. State of charge carries over between rolling-horizon windows in MWh (`battery_soc_prev`). The last window of each year has a soft floor that brings the SOC back to at least its year-start level; `cyclic_end_soc` forces an exact cycle for single full-year solves.
-- Reservoirs are cyclic over a year solved as one window and over a master day (`res_end_lower_…`, `res_end_upper_…`). A rolling window ends instead at or above the level of the year's mid-term schedule (`reservoir_level_end_min`, a soft minimum, `res_end_target_…`).
+- Reservoirs are cyclic over a year solved as one window (`res_end_lower_…`, `res_end_upper_…`) and over a master day, at a level the master chooses (`res_cyclic_…`). A rolling window ends instead at or above the level of the year's mid-term schedule (`reservoir_level_end_min`, a soft minimum, `res_end_target_…`).
 - The EV fleet is cyclic within each window (`ev_soc_cyclic_n…`).
 - The master problem makes battery SOC cyclic over each representative day; with TSAM seasonal linking, SOC is carried across periods and cyclic over the year.
 
 #### Linking Constraints Across Time Steps
 
-Ramp constraints link consecutive time steps. In `add_generator_constraints!` the ramp rate is a fraction of capacity per hour, scaled by the step length and capped at full capacity; a rate <= 0 means no limit. The first step is linked to the previous window's output (`gen_output_prev`). Batteries do the same for their charge and their discharge (`add_storage_ramp_constraints!`, from `battery_charge_prev` / `battery_discharge_prev`), without the cap: a rate × step of 1 or more sets no limit.
+Ramp constraints link consecutive time steps. In `add_generator_ramp_constraints!` the ramp rate is a fraction of capacity per hour, scaled by the step length and capped at full capacity; a rate <= 0 means no limit. With unit commitment the row covers the units that stay on, and the ones that start or stop have their own level; the ramp-down row also leaves free what the unit loses with its availability (`availability_drop`). The first step is linked to the previous window's output (`gen_output_prev`). Batteries do the same for their charge and their discharge (`add_storage_ramp_constraints!`, from `battery_charge_prev` / `battery_discharge_prev`), without the cap: a rate × step of 1 or more sets no limit.
 
 ```julia
 tres = input.temporal.resolution_hours
@@ -307,7 +307,7 @@ Flows are one variable vector per physical branch, `vars.power_flow_by_line[ℓ]
 
 #### Age-Based Retirement
 
-The master problem retires units by age without binary variables: an existing unit is active while `initial_age + (year_idx - 1) < life_time`, and an investment made in year `y` is active for `life_time` years after it.
+The master problem retires units by age without binary variables: an existing unit is active while its age `initial_age + (year_idx - 1)` is at least 0 (negative until it enters service) and below `life_time`, and an investment made in year `y` is active for `life_time` years after it.
 
 
 ---
@@ -329,7 +329,7 @@ Fields of `PowerSystemVariables` (`types.jl`):
 | `curtailment[n, t]` | node, time | `SparseAxisArray` over the nodes with a variable renewable (`curtailment_variables`) |
 | `load_shed[b, t]` | bus, time | `Array` |
 | `reserve_static`, `reserve_dynamic` (+ `_loss`) | node, time | `SparseAxisArray` where the node requires the reserve (`static_reserve_variables`, `dynamic_reserve_variables`); read them with `node_hour_term` and `node_hour_values` |
-| `re_target_shortfall` | — | One `VariableRef`, the MWh the window is short of its RE target; `nothing` without a target |
+| `re_target_shortfall[k]` | system with a target | `Dict{Int, Vector{VariableRef}}`: the MWh the window is short of the RE target of system `k` of `re_target_groups`, one variable per stretch of `re_target_periods` (one, the whole window, except in the year's mid-term run); `nothing` without a target |
 | `power_flow_by_line[ℓ][t]` | branch, time | `Vector{Vector{VariableRef}}` (`nothing` without DC flows) |
 | `pair_lines[(i, j)]` | bus pair `i < j` | `Dict{Tuple{Int,Int}, Vector{Int}}`: indices into `power_flow_by_line` |
 | `angle_network` | — | `DCAngleNetwork` (`nothing` without DC flows): what `dc_voltage_angles` needs to compute the bus angles from the solved flows |
@@ -516,7 +516,7 @@ end
 julia --project=src/esfex/julia -e 'using Pkg; Pkg.test()'
 ```
 
-The test dependencies (Ipopt, JuMP, Test) are in `src/esfex/julia/test/Project.toml`. CI runs this suite on Julia 1.11.
+The test dependencies (Clarabel, Ipopt, JuMP, Test) are in `src/esfex/julia/test/Project.toml`. CI runs this suite on Julia 1.11, 1.12 and 1.13.
 
 ### Writing Tests
 

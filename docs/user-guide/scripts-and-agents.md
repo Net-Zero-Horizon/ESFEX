@@ -6,7 +6,7 @@ Everything a study needs can be done from the command line, without the Studio o
 |---------|--------|---------------|
 | `esfex validate -c CASE --json` | `esfex.validate/1` | Whether the case loads, each error with the YAML key it is about, missing data files, warnings, a description of the case |
 | `esfex run -c CASE --json` | `esfex.run/1` | Status, results file, wall time, the run's warnings, the KPIs of the last year |
-| `esfex summary RESULTS.h5 --json` | `esfex.summary/1` | Per-year costs, RE share, shedding, curtailment, emissions, builds, capacity, storage, losses; the run's warnings; the master's binding constraints |
+| `esfex summary RESULTS.h5 --json` | `esfex.summary/1` | Per-year costs, RE share, shedding, curtailment, emissions, builds, capacity, storage, losses, AC power flow verification; the run's warnings; the master's binding constraints |
 | `esfex info --json` | `esfex.info/1` | ESFEX, Python and Julia versions, solvers installed and licensed, data assets, paths |
 | `esfex grid <step> --json` | `esfex.grid-<step>/1` | A system built from open grid data: the fetch, the network, the demand forecast, the availability profiles (see [below](#building-a-system-esfex-grid)) |
 
@@ -137,11 +137,12 @@ Without `--json` the same data is printed as tables. `--year` (repeatable) keeps
 | `builds` | `generation_mw` and `storage_mw` / `storage_mwh` built that year by technology, `retired` (existing units retired by that year: `share`, `mw`) |
 | `capacity` | `generation_mw_by_fuel`: MW in service by fuel |
 | `storage` | `in_service_mw` per battery, `built_mw`, `built_mwh` |
-| `losses` | `energy_mwh`, `share_of_demand`, `loss_repair` (the loss-repair bounds, when the file records them) |
+| `losses` | `energy_mwh`, `share_of_demand`, `dispatch_excess` and `master_excess` (share by which the lines lose more than their flows do, when the file records it) |
+| `ac_power_flow` | The [AC power flow verification](../formulation/dc-power-flow.md#ac-power-flow-verification) of the dispatch, `null` when the run made none: `steps_checked`, `steps_converged`, `steps_with_voltage_violations`, `steps_with_overloads`, `voltage_limits_pu`, `voltage_range_pu` (lowest and highest), `highest_loading` (MVA over rating) |
 | `warnings` | (run-wide) the run's warnings, from `/diagnostics/warnings` |
 | `binding` | (run-wide) `master`: per master year, the binding constraint families (`family`, `count_binding`, `count_total`, `max_abs_dual`, `sum_abs_dual`, `units`) and the paid slacks (`name`, `value`, `unit_cost`, `cost`), from `/diagnostics/master` |
 
-Each year also has `year`, `feasible`, `total_cost`, `demand_mwh`, `generation_mwh` and `solve_time_s`. The document adds:
+Each year also has `year`, `feasible`, `total_cost`, `demand_mwh`, `generation_mwh` and `solve_time_s`, and, in files from this version on, `dispatch`: `failed_windows` (the dispatch windows that failed to solve, 1-based), `dispatched_steps` (the steps the year's totals cover) and `year_steps`. A failed window's steps are NaN in the file's time series and count as zero in the shedding and curtailment sections. The document adds:
 
 - `metadata`: `esfex_version`, `config_file`, `solver`, `simulation_mode`, `years_range`, `years`, `num_nodes`, `systems`, `temporal_resolution_hours`, `created`, `finished`, `file_size_mb` and `status`: `complete`, `incomplete` (the run did not finish writing the file: still running, or it stopped), `failed_windows` or `empty`.
 - `totals`: sums over the years shown (`total_cost`, `load_shed_mwh`, `curtailment_mwh`, `co2_t`, `demand_mwh`).
@@ -264,9 +265,8 @@ Register it with the client, giving the folders it may use. Most clients take a 
 | `summary` | `esfex summary RESULTS --json [--year] [--section]` | `esfex.summary/1` |
 | `pypsa_inspect` | `esfex import pypsa NETWORK --inspect --json` | `esfex.import-pypsa/1` |
 | `osemosys_inspect` | `esfex import osemosys MODEL --inspect --json [--otoole-config]` | `esfex.import-osemosys/1` |
-| `grid_export` | `esfex grid export --json` | `esfex.grid-export/1` |
 | `run` | `esfex run -c CASE --json` and its options | a job (`esfex.job/1`) |
-| `grid_fetch`, `grid_build`, `grid_demand`, `grid_availability` | `esfex grid <step> --json` and its options | a job |
+| `grid_fetch`, `grid_build`, `grid_demand`, `grid_availability`, `grid_export` | `esfex grid <step> --json` and its options | a job |
 | `pypsa_import` | `esfex import pypsa NETWORK -o PROJECT --json`; `options` is the dict of `--options` | a job |
 | `osemosys_import` | `esfex import osemosys MODEL -o PROJECT --json`; `options` is the dict of `--options` (its files, such as `config` or `hour_map`, inside the roots) | a job |
 | `job_status` | | `esfex.job/1`: the job's state and, once it ended, the command's document in `result` |
@@ -277,7 +277,7 @@ The arguments are the command's options (`years`, `mode`, `solver`, `output`, `d
 
 ### Jobs
 
-A run, a Grid Builder step that downloads or builds, and an import can take minutes to hours, longer than a client waits for one tool call. Their tool starts the command in its own process and returns at once with the job:
+A run, a Grid Builder step and an import can take minutes to hours, longer than a client waits for one tool call. Their tool starts the command in its own process and returns at once with the job:
 
 ```json
 {

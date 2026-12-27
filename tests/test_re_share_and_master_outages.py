@@ -149,7 +149,8 @@ class TestInitialShareWithOutages:
         renewables' scheduled outages, as the dispatch does: Cuba 2025's
         pv_2025 is out until each park is commissioned."""
         gens = {"solar": _make_generator("Solar", "Renewable", "Sun", [100.0, 100.0],
-                                         availability_file="solar.csv")}
+                                         availability_file="solar.csv",
+                                         degradation_rate=[0.0, 0.0])}
         sys_cfg = _make_system_config(num_nodes=2, generators=gens)
         sys_cfg = sys_cfg.model_copy(update={"outage_schedule": [
             _ow("solar", 0, 4380, node=1)]})

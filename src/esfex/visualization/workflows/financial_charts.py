@@ -392,7 +392,7 @@ class BubbleChart(FigureCanvasQTAgg):
         colors = []
 
         for i, (name, tf) in enumerate(tech_financials.items()):
-            if tf.generation_mwh <= 0:
+            if tf.generation_mwh <= 0 or not np.isfinite(tf.lcoe):
                 continue
             names.append(name)
             cfs.append(tf.capacity_factor * 100)

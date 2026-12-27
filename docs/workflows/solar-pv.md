@@ -22,7 +22,7 @@ All spatial and PV computations use the `solarex` library, which can also be use
 
 ### Domain Definition
 
-Define the study area with the shared domain selector: **Draw domain** on the map, or **Use imported area as domain** with an imported GeoAsset (see [Study area selector](index.md#study-area-selector)). Weather and geospatial data are downloaded for the domain's bounding box; the analysis grid is then clipped to the polygon, so only cells inside it are evaluated.
+Define the study area with the shared domain selector: **Draw domain** on the map, or **Use imported area as domain** with an imported GeoAsset (see [Study area selector](index.md#study-area-selector)). Weather and geospatial data are downloaded and evaluated for the cells of the analysis grid whose centre is inside the polygon.
 
 **Tips:**
 
@@ -55,19 +55,19 @@ A module must be selected before proceeding.
 
 | Parameter | Default | Description |
 |-----------|---------|-------------|
-| Orientation | Latitude-optimal | "Latitude-optimal" sets tilt equal to the absolute site latitude and south-facing azimuth (180 degrees in the northern hemisphere). "Custom" enables manual tilt and azimuth entry. |
-| Tilt | 20 degrees | Panel tilt angle. Only editable when orientation is "Custom". |
-| Azimuth | 180 degrees | Panel azimuth. Only editable when orientation is "Custom". |
+| Orientation | Latitude-optimal | "Latitude-optimal" faces the panel to the equator with the default tilt for the latitude (see [Panel orientation](../user-guide/availability-profiles.md#panel-orientation)). "Custom" enables manual tilt and azimuth entry. |
+| Tilt | 20 degrees | Panel tilt angle. Only editable when orientation is "Custom" and the tracking mode uses it (none, vertical). |
+| Azimuth | 180 degrees | Panel azimuth; with horizontal tracking, the direction of the axis. Only editable when orientation is "Custom" and the tracking mode uses it (none, horizontal). |
 | Tracking | None (fixed tilt) | None, Horizontal single-axis, Vertical single-axis, or Dual-axis. Tracking increases energy yield but adds mechanical cost and complexity. |
 
 **Analysis parameters:**
 
 | Parameter | Default | Description |
 |-----------|---------|-------------|
-| Analysis Year | 2022 | Reference year for weather data retrieval (1979-2023 for ERA5). |
+| Analysis Year | 2022 | Calendar year of the weather data (1979-2023). |
 | Grid Resolution | 0.25 degrees | Spatial resolution of the analysis grid. Finer resolution increases accuracy but also computation time and data volume. |
-| Installation Type | Ground-mount | Ground-mount or Floating. Affects the capacity density assumption. |
-| Data Source | Open-Meteo (ERA5) | Weather data source. Open-Meteo provides fast access to ERA5 reanalysis data. NASA POWER uses MERRA-2 reanalysis. ERA5 via atlite is the slowest option (requires a CDS API key) but gives the most control. |
+| Installation Type | Ground-mount | Ground-mount or Floating. A floating plant is only suitable on water, and has its own default capacity density. |
+| Data Source | Open-Meteo, best match | Weather source: Open-Meteo's best match, ERA5 from Open-Meteo, NASA POWER (MERRA-2) or ERA5 from Copernicus, which needs an account and may take hours (see [Weather sources](../user-guide/availability-profiles.md#weather-sources)). |
 | Parallel Workers | Auto | Number of parallel threads for computation. 0 means automatic (uses all available cores). |
 
 **Zone criteria:**
@@ -76,6 +76,7 @@ A module must be selected before proceeding.
 |-----------|---------|-------------|
 | Min Capacity Factor | 0.15 | Minimum CF threshold for a grid cell to be classified as feasible. |
 | Zone Buffer | 5 km | Buffer distance for clustering feasible cells into development zones. |
+| Capacity Density | 5.1 MW/km² ground, 30 floating | MW that fit in a km² of suitable land (floating: of water). It gives the capacity of each zone. The ground value is that of [PyPSA-Eur](https://github.com/PyPSA/pypsa-eur/blob/master/config/config.default.yaml). |
 
 **Tips:**
 
@@ -147,8 +148,8 @@ Run the solar PV resource assessment pipeline. Before execution, an input summar
 
 **Execution pipeline:**
 
-1. **Data fetch** -- Downloads weather data (GHI, DNI, DHI, ambient temperature, wind speed) from the selected data source for the analysis year. For ERA5 via atlite, a valid CDS API key (~/.cdsapirc) is required. Downloads digital elevation model (DEM) and land use / land cover (LULC) classification.
-2. **PV simulation** -- Runs a PV performance model for each grid cell using the selected module parameters (efficiency, temperature coefficient, NOCT). Computes hourly power output, annual energy yield, and capacity factor.
+1. **Data fetch** -- Downloads the hourly global horizontal radiation and air temperature of each grid cell from the selected data source for the analysis year. ERA5 from Copernicus needs a CDS API key (`~/.cdsapirc`). Downloads the elevation and the land cover of the cells.
+2. **PV simulation** -- Takes the horizontal radiation of each grid cell to the plane of the panel (tilt, azimuth and tracking of Step 1, see [SPV-2](#ghi-to-poa-irradiance)) and runs a PV performance model with the selected module parameters (efficiency, temperature coefficient, NOCT). Computes hourly power output, annual energy yield, and capacity factor.
 3. **MCDA scoring** -- Evaluates each criterion for every grid cell, normalizes scores to [0, 1], and computes the weighted composite suitability score. When using entropy or PCA weighting, the weights are computed in this step.
 4. **Zone identification** -- Filters cells by the minimum capacity factor threshold and applies spatial clustering to identify contiguous feasible areas.
 
@@ -162,7 +163,7 @@ The analysis produces a `SolarPVAnalysisSummary` containing: total grid cells, f
 
 **Tips:**
 
-- Open-Meteo and NASA POWER are the fastest data sources (seconds to minutes). ERA5 via atlite may take hours for large domains.
+- Open-Meteo (best match and ERA5) and NASA POWER answer in seconds to minutes. ERA5 from Copernicus may take hours.
 - Downloaded data is cached for reuse. Re-running the analysis with the same domain and year is faster.
 - The "Next" button is only enabled after the analysis completes successfully.
 
@@ -183,7 +184,7 @@ Inspect the analysis results and generate development zones for integration into
 | CF Min / Avg / Max | Capacity factor statistics across all cells |
 | Average GHI | Mean annual global horizontal irradiance (kWh/m^2/yr) |
 | MCDA Score Range | Minimum and maximum composite suitability scores |
-| Total Installable Capacity | Estimated installable capacity across all feasible cells (MW) |
+| Total Installable Capacity | Suitable area of the feasible cells × capacity density (MW) |
 
 When entropy or PCA weighting was used, the computed weights are displayed with a visual bar chart.
 
@@ -194,7 +195,9 @@ When entropy or PCA weighting was used, the computed weights are displayed with 
 
 **Development zone generation:**
 
-Click "Generate Development Zones" to cluster feasible cells into development zone polygons. The algorithm uses the minimum capacity factor threshold from the configuration panel, a minimum MCDA score at the 50th percentile of feasible cells, and the configured buffer distance and grid resolution. Each zone reports: zone ID, area (km^2), number of sites, average CF, average MCDA score, and total capacity (MW).
+Click "Generate Development Zones" to cluster feasible cells into development zone polygons. The algorithm uses the minimum capacity factor threshold from the configuration panel, a minimum MCDA score at the 50th percentile of feasible cells, and the configured buffer distance and grid resolution. Each zone reports: zone ID, area and suitable area (km^2), number of sites, average CF, average MCDA score, and total capacity (MW).
+
+The capacity of a zone is its suitable area × the capacity density, and the master cannot build more than that in it (`max_capacity_mw`). Suitable is the land whose [ESA WorldCover](https://esa-worldcover.org) class has a suitability score above zero: by default everything but built-up areas, water, mangroves, snow and ice. Forest has a low score, but counts; set its score to 0 in the suitability step to leave it out. For a floating plant only water counts. Protected areas are not considered: lower the density, or the zone's `max_capacity_mw`, to account for them.
 
 Generated zones are automatically added to the system model as `GuiDevelopmentZone` elements (technology = "Solar") and displayed on the map.
 
@@ -373,7 +376,7 @@ The wizard automatically identifies all renewable generators with solar fuel typ
 For each selected generator instance, the wizard:
 
 1. **Locates the nearest grid cell** -- Matches the generator's geographic position to the nearest cell of the analysis domain (up to 0.5 degrees distance).
-2. **Converts irradiance to capacity factors** -- If hourly GHI and temperature data are available from the analysis, applies the irradiance-to-CF model using the module parameters (efficiency, gamma_pmax, NOCT). This avoids a redundant API call.
+2. **Converts irradiance to capacity factors** -- If hourly GHI and temperature data are available from the analysis, takes the irradiance to the plane of the panel and applies the irradiance-to-CF model using the module parameters (efficiency, gamma_pmax, NOCT). This avoids a redundant API call.
 3. **Falls back to fresh data fetch** -- If no nearby analysis data exists (generator is outside the analysis domain), downloads hourly weather data for the generator's location and year from the configured data source, then computes capacity factors.
 4. **Writes CSV file** -- Saves an 8,760-row CSV file (one column per node) in the selected output directory. The file is automatically assigned as the generator's availability profile in the model. The weather comes in UTC (NASA POWER: local solar time); the profile is saved on the [model clock](../user-guide/configuration.md#model-clock), which is recorded in the project's global settings.
 
@@ -423,8 +426,10 @@ For "maximize" criteria, values are normalized as \(c = (x - x_{\min}) / (x_{\ma
 The plane-of-array (POA) irradiance depends on the module tilt and azimuth relative to the sun position:
 
 \[
-G_{\text{POA}} = G_b \cdot \cos\theta_i + G_d \cdot \frac{1 + \cos\beta}{2} + G \cdot \rho \cdot \frac{1 - \cos\beta}{2} \tag{SPV-2}
+G_{\text{POA}} = G_b \cdot \cos\theta_i + G_d \left[ A \frac{\cos\theta_i}{\cos\theta_z} + (1 - A) \frac{1 + \cos\beta}{2} \right] + G \cdot \rho \cdot \frac{1 - \cos\beta}{2} \tag{SPV-2}
 \]
+
+The diffuse part follows Hay and Davies. The weather source gives only \(G\); its beam and diffuse parts come from the Erbs correlation, with the sun at the middle of the hour.
 
 | Symbol | Description |
 |--------|-------------|
@@ -432,8 +437,10 @@ G_{\text{POA}} = G_b \cdot \cos\theta_i + G_d \cdot \frac{1 + \cos\beta}{2} + G 
 | \(G_d\) | Diffuse horizontal irradiance (W/m^2) |
 | \(G\) | Global horizontal irradiance (W/m^2) |
 | \(\theta_i\) | Angle of incidence between the sun vector and the panel normal |
+| \(\theta_z\) | Zenith angle of the sun |
+| \(A\) | Anisotropy index: \(G_b\) over the extraterrestrial normal irradiance |
 | \(\beta\) | Panel tilt angle (degrees from horizontal) |
-| \(\rho\) | Ground reflectance (albedo) |
+| \(\rho\) | Ground reflectance (albedo), 0.2 |
 
 
 ### Capacity Factor
@@ -576,16 +583,17 @@ from solarex import (
     SolarFinancialInputs,
     compute_pv_financials,
     compute_pv_lcoe_sensitivity,
-    compute_solar_hourly_cf,
     compute_gcr_shading_loss,
     compute_gcr_curve,
     compute_bifacial_gain,
     compute_clearness_index,
     compute_peak_sun_hours,
     compute_performance_ratio,
+    compute_solar_hourly_cf,
     load_module_database,
 )
 from solarex.config import SolarConfig
+from solarex.core.panel import default_tilt
 
 # 1. Load module database and select a module
 modules = load_module_database()
@@ -593,6 +601,7 @@ module = next(m for m in modules if "Canadian" in m.manufacturer and m.stc_power
 print(f"Selected: {module.manufacturer} {module.name}, {module.stc_power_w:.0f} W")
 
 # 2. Compute hourly capacity factors for a location
+#    (panel towards the equator; tilt=, azimuth= and tracking= change it)
 cf_hourly = compute_solar_hourly_cf(
     lat=21.5, lon=-82.3, year=2022, data_source="open_meteo",
     efficiency=module.efficiency,
@@ -618,9 +627,10 @@ print(f"LCOE: ${results.lcoe:.2f}/MWh, NPV: ${results.npv:,.0f}, IRR: {results.i
 
 # 4. Array shading analysis
 shading_loss = compute_gcr_shading_loss(
-    latitude=21.5, tilt=21.5, gcr=0.40, module_height=2.0,
+    latitude=21.5, tilt=default_tilt(21.5), gcr=0.40, module_height=2.0,
 )
-bifacial = compute_bifacial_gain(albedo=0.25, gcr=0.40, module_height=2.0, tilt=21.5)
+bifacial = compute_bifacial_gain(
+    albedo=0.25, gcr=0.40, module_height=2.0, tilt=default_tilt(21.5))
 net_cf = float(np.mean(cf_hourly)) * (1 - shading_loss) * (1 + bifacial)
 print(f"Shading loss: {shading_loss:.1%}, Bifacial gain: {bifacial:.1%}, Net CF: {net_cf:.3f}")
 

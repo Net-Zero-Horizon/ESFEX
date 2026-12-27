@@ -132,6 +132,84 @@ class TestGeofabrikStreaming:
         ids = {ft.osm_id for ft in f._stream_pbf(pbf, dom)}
         assert ids == {"way/10"}
 
+    def test_only_objects_with_a_tag_it_reads_reach_python(self, tmp_path):
+        """The tag filter runs in C++: it passes every object that becomes a
+        feature, fuel sites and roads included, and none without such a tag."""
+        import osmium
+        from osmium.osm import mutable
+
+        read = [
+            {"power": "substation"}, {"power": "generator"}, {"power": "plant"},
+            {"power": "transformer", "voltage": "110000"}, {"power": "converter"},
+            {"power": "storage"}, {"industrial": "refinery"},
+            {"industrial": "fuel_depot"}, {"industrial": "petroleum_terminal"},
+            {"industrial": "oil"}, {"industrial": "tank_farm"},
+            {"man_made": "oil_terminal"},
+            {"man_made": "storage_tank", "content": "oil"},
+            {"landuse": "port", "cargo": "fuel"}, {"harbour": "yes", "cargo": "lng"},
+        ]
+        rest = [{}, {"power": "tower"}, {"building": "yes"},
+                {"industrial": "factory"}, {"highway": "crossing"}]
+        pbf = tmp_path / "tags.osm.pbf"
+        w = osmium.SimpleWriter(str(pbf))
+        for i, tags in enumerate(read + rest, start=1):
+            w.add_node(mutable.Node(id=i, location=(139.5, 35.5), tags=tags))
+        ways = [{"power": "line"}, {"power": "cable"}, {"highway": "motorway"},
+                {"highway": "trunk"}, {"highway": "primary"},
+                {"highway": "secondary"}, {"highway": "residential"}]
+        for i, tags in enumerate(ways, start=1):
+            w.add_way(mutable.Way(id=i, nodes=[1, 2], tags=tags))
+        w.close()
+
+        def run(types):
+            f = _silence(GeofabrikGridFetcher((35.0, 139.0, 36.0, 140.0),
+                                              element_types=types))
+            seen = []
+            relevant = f._pbf_relevant
+            f._pbf_relevant = lambda t: seen.append(1) or relevant(t)
+            return {ft.osm_id for ft in f._stream_pbf(pbf, None)}, len(seen)
+
+        ids, reached = run(_ALL)
+        assert ids == ({f"node/{i}" for i in range(1, len(read) + 1)}
+                       | {f"way/{i}" for i in range(1, 7)})
+        assert reached == len(ids)
+        assert run({"line"}) == ({"way/1", "way/2"}, 2)
+
+    def test_a_country_is_read_with_its_waters(self, tmp_path):
+        import osmium
+        from osmium.osm import mutable
+
+        from esfex.visualization.workflows.geo_domain import CountryArea
+
+        pbf = tmp_path / "coast.osm.pbf"
+        w = osmium.SimpleWriter(str(pbf))
+        for i, lon in enumerate((139.5, 138.95, 140.02), start=1):
+            w.add_node(mutable.Node(id=i, location=(lon, 35.5),
+                                    tags={"power": "substation"}))
+        w.add_way(mutable.Way(id=1, nodes=[1, 2], tags={"power": "cable"}))
+        w.close()
+        home = box(139.0, 35.0, 140.0, 36.0)
+        f = _silence(GeofabrikGridFetcher(
+            (35.0, 139.0, 36.0, 140.0), element_types=_ALL,
+            area=CountryArea(home, [box(140.0, 35.0, 141.0, 36.0)])))
+        ids = {ft.osm_id for ft in f._stream_pbf(pbf, home)}
+        assert ids == {"node/1", "node/2", "way/1"}
+
+    def test_overpass_tiles_cover_the_shore_of_a_country(self):
+        """A bounding box of the outline leaves out a quay beyond its
+        westernmost point."""
+        from esfex.visualization.workflows.geo_domain import CountryArea
+
+        ring = [(1.2, 103.65), (1.2, 104.0), (1.4, 104.0), (1.4, 103.65)]
+        home = box(103.65, 1.2, 104.0, 1.4)
+        bounds = (1.2, 103.65, 1.4, 104.0)
+
+        def covered(lat, lng, area):
+            tiles = OSMGridFetcher(bounds, polygon=ring, area=area)._tile_bboxes()
+            return any(s <= lat <= n and w <= lng <= e for s, w, n, e in tiles)
+        assert not covered(1.3, 103.62, None)
+        assert covered(1.3, 103.62, CountryArea(home))
+
     def test_relevance_filter_respects_element_types(self):
         # A fetcher that only wants substations must ignore generators/roads.
         f = GeofabrikGridFetcher((34.0, 138.0, 37.0, 141.5),

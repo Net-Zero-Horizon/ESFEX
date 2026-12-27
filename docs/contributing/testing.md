@@ -159,7 +159,7 @@ Or from the Julia REPL:
 ] test
 ```
 
-The test dependencies (Ipopt, JuMP, Test) are declared in `src/esfex/julia/test/Project.toml`.
+The test dependencies (Clarabel, Ipopt, JuMP, Test) are declared in `src/esfex/julia/test/Project.toml`.
 
 ### Julia Test Structure
 
@@ -251,9 +251,9 @@ Coverage is informational: `codecov.yml` marks both the project and patch status
 | Job | What it does |
 |-----|--------------|
 | `lint` | `ruff check --exit-zero src tests` on Python 3.11. Informational: findings appear as annotations but never fail the build. No mypy step. |
-| `test` | Ubuntu, Python 3.10, 3.11 and 3.12. Installs Qt system libraries and Xvfb, runs `pip install ".[dev]"` (non-editable), loads ESFEX's Julia module once (some tests outside the `julia` marker use it, and the workers would otherwise all install and compile it at the same time), then runs `xvfb-run -a pytest tests/ -m "not julia" -n logical --cov=esfex`: one worker per CPU of the runner. `-n auto` counts physical cores, which can be half the runner's CPUs. Coverage from 3.11 is uploaded to Codecov. |
+| `test` | Ubuntu, Python 3.10, 3.11, 3.12 and 3.13. Installs Qt system libraries and Xvfb, runs `pip install ".[dev]"` (non-editable), loads ESFEX's Julia module once (some tests outside the `julia` marker use it, and the workers would otherwise all install and compile it at the same time), then runs `xvfb-run -a pytest tests/ -m "not julia" -n logical --cov=esfex`: one worker per CPU of the runner. `-n auto` counts physical cores, which can be half the runner's CPUs. Coverage from 3.11 is uploaded to Codecov. |
 | `test-julia` | Ubuntu, Python 3.11, the same setup as `test`, then `xvfb-run -a pytest tests/ -m julia -n logical --cov=esfex`: the tests that build and solve the models through juliacall (HiGHS, GLPK, Ipopt). On a runner-sized machine (4 CPUs, 16 GB) they take about 6 minutes after Julia is installed and peak near 8 GB with four workers. Its coverage is uploaded to Codecov with the `python` flag. |
-| `julia` | Julia 1.11: builds `src/esfex/julia` and runs its `Pkg.test` suite with coverage. |
+| `julia` | Julia 1.11, 1.12 and 1.13, the versions of `esfex/juliapkg.json`: builds `src/esfex/julia` and runs its `Pkg.test` suite, with coverage on 1.11. |
 | `build` | Builds sdist and wheel and checks them with `twine check`, after `test` and `test-julia`, so a release whose tests fail is not published. |
 | `publish` | On a published GitHub release only: publishes to PyPI with trusted publishing. |
 

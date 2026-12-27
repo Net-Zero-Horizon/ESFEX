@@ -6,7 +6,7 @@ the ESFEX operational dispatch model. The user selects one via power_flow_mode:
 
   - "acopf_soc"   : Second-Order Cone relaxation (W-space)  — convex, conic solver
   - "acopf_qc"    : Quadratic Convex relaxation (W-space + McCormick) — convex, conic solver
-  - "acopf_sdp"   : Semidefinite Programming relaxation — convex, SCS/Mosek
+  - "acopf_sdp"   : Semidefinite Programming relaxation — convex, Clarabel/SCS
   - "acopf_polar"  : Polar NLP (exact, V-θ) — nonlinear, Ipopt
   - "acopf_rect"   : Rectangular NLP (exact, e-f) — nonlinear, Ipopt
 
@@ -17,12 +17,19 @@ Reference:
   - Jabr (2006): Radial distribution load flow using conic programming
   - Coffrin et al. (2015): The QC relaxation
   - Bai et al. (2008): SDP relaxation of OPF
+  - Jabr (2012), Molzahn et al. (2013): its chordal decomposition
+  - Gan and Low (2014): voltages and currents in place of voltages
   - Cain et al. (2012): History of optimal power flow
 """
 
 using JuMP: @variable, @constraint, @expression, Model, AffExpr, VariableRef
 using JuMP: add_to_expression!, SecondOrderCone, RotatedSecondOrderCone, PSDCone
 using JuMP: fix, value, has_values, set_objective_coefficient, set_start_value
+using JuMP: all_variables, all_constraints, constraint_object, name
+using JuMP: is_fixed, fix_value, has_lower_bound, has_upper_bound, lower_bound, upper_bound
+using JuMP: set_lower_bound, set_upper_bound, set_optimizer, set_optimize_hook, copy_model
+using JuMP: list_of_constraint_types, optimize!, termination_status, objective_function
+using JuMP: @objective
 import MathOptInterface as MOI
 
 # =============================================================================
@@ -89,6 +96,23 @@ struct ACOPFBranch
 end
 
 """
+    ACOPFDCLine
+
+A DC line of an ACOPF network: a flow its converters set, within its rating
+(`limit` [step], MW, scheduled outages included), from `from_bus` to
+`to_bus`, with a loss of `r f²` MW, half at each end. It ties no voltages and
+exchanges no reactive power. `listed` is its position in the DC formulation's
+list of branches.
+"""
+struct ACOPFDCLine
+    from_bus::Int
+    to_bus::Int
+    r::Float64                 # MW lost per MW² carried
+    limit::Vector{Float64}
+    listed::Int
+end
+
+"""
     ACOPFNetwork
 
 Precomputed network data for ACOPF formulations.
@@ -105,16 +129,34 @@ struct ACOPFNetwork
     max_angle_diff_rad::Float64
     # Y-bus matrix (for NLP bus-injection form and SDP)
     ybus::Matrix{ComplexF64}
+    # Thermal limit [branch, step] in p.u., scheduled outages included: 0
+    # while the branch is out of service (open: it carries nothing and ties no
+    # voltages, as in the DC flow)
+    limit_pu::Matrix{Float64}
+    # Position of each branch in the DC formulation's list (`TransmissionDC`:
+    # lines, then transformers, without self-loops), and the buses of each
+    # entry of that list, lower first
+    listed::Vector{Int}
+    ends::Vector{Tuple{Int, Int}}
+    dc_lines::Vector{ACOPFDCLine}
 end
+
+in_service(net::ACOPFNetwork, l::Int, t::Int) = net.limit_pu[l, t] > 0
 
 """
     ACOPFNetwork(network::NetworkConfig, input::PowerSystemInput)
 
-Build ACOPF network data from the system configuration.
+Build ACOPF network data from the system configuration. A line or transformer
+below `BRANCH_MIN_MW` is not in it, as it carries nothing in the DC flow: a
+line without a capacity, or a candidate the master has not built, would
+otherwise tie its two ends with no limit.
 """
 function ACOPFNetwork(network::NetworkConfig, input::PowerSystemInput)
     n_bus = network.num_buses
     branches = ACOPFBranch[]
+    listed = Int[]
+    ends = Tuple{Int, Int}[]
+    dc_lines = ACOPFDCLine[]
 
     # Minimum reactance to prevent extreme admittances from very short
     # lines/bus-ties. With x_min=0.01: max |b| = 100 p.u. per branch.
@@ -123,9 +165,18 @@ function ACOPFNetwork(network::NetworkConfig, input::PowerSystemInput)
     x_min_pu = input.acopf_min_reactance_pu
 
     # Process transmission lines
-    for line in network.transmission_lines
+    line_data = network_lines(network)
+    for line in line_data
         i, j = line.from_node, line.to_node
         i == j && continue  # skip self-loops
+        push!(ends, minmax(i, j))
+        line.capacity_mw >= BRANCH_MIN_MW || continue
+        if is_dc_line(line)
+            push!(dc_lines, ACOPFDCLine(i, j, line.resistance_pu / network.s_base,
+                [line.capacity_mw * max(branch_outage_factor(input, line.line_id, t), 0.0)
+                 for t in 1:size(input.demand, 1)], length(ends)))
+            continue
+        end
 
         r = line.resistance_pu
         x = line.reactance_pu
@@ -155,30 +206,21 @@ function ACOPFNetwork(network::NetworkConfig, input::PowerSystemInput)
             1.0,                         # tap
             line.line_id
         ))
+        push!(listed, length(ends))
     end
 
     # Process transformers
+    tap_limits = (input.acopf_tap_ratio_min, input.acopf_tap_ratio_max)
     for trafo in network.transformers
         i, j = trafo.from_node, trafo.to_node
+        i == j || push!(ends, minmax(i, j))
+        trafo.rated_power_mva >= BRANCH_MIN_MW || continue
         r = trafo.resistance_pu
         x = trafo.reactance_pu
-        t = trafo.tap_ratio
+        t = offnominal_tap(trafo, tap_limits)
 
         if abs(x) < 1e-12
             x = trafo.impedance_pu * 0.99
-        end
-        if abs(t) < 1e-12
-            t = 1.0
-        end
-
-        # Normalize tap ratios that represent voltage level changes (e.g.
-        # 480V/34.5kV = 0.014) to 1.0.  In a single-base per-unit system,
-        # extreme taps create enormous admittances that make the ACOPF
-        # numerically intractable.  Setting tap=1.0 treats the transformer
-        # as a simple series impedance — an appropriate approximation for
-        # operational dispatch when not modeling voltage regulation.
-        if t < input.acopf_tap_ratio_min || t > input.acopf_tap_ratio_max
-            t = 1.0
         end
 
         y_s = 1.0 / complex(r, x)
@@ -195,6 +237,7 @@ function ACOPFNetwork(network::NetworkConfig, input::PowerSystemInput)
             t,                           # tap
             trafo.name
         ))
+        push!(listed, i == j ? 0 : length(ends))
     end
 
     # Build bus → branch index
@@ -205,17 +248,22 @@ function ACOPFNetwork(network::NetworkConfig, input::PowerSystemInput)
     end
 
     # Build Y-bus from existing function (for NLP and SDP)
-    ybus = build_ybus(network.transmission_lines, network.transformers, n_bus)
+    ybus = build_ybus(filter(l -> l.capacity_mw >= BRANCH_MIN_MW, line_data),
+                      filter(tr -> tr.rated_power_mva >= BRANCH_MIN_MW, network.transformers),
+                      n_bus; tap_limits)
 
     # Read ACOPF parameters from input
     base_mva = input.acopf_base_mva
     v_min = input.acopf_v_min
     v_max = input.acopf_v_max
 
+    limit_pu = [br.capacity_mva * max(branch_outage_factor(input, br.id, t), 0.0) / base_mva
+                for br in branches, t in 1:size(input.demand, 1)]
+
     return ACOPFNetwork(
         n_bus, branches, bus_branches,
         network.slack_bus, base_mva, v_min, v_max,
-        network.max_angle_diff_rad, ybus
+        network.max_angle_diff_rad, ybus, limit_pu, listed, ends, dc_lines
     )
 end
 
@@ -237,11 +285,6 @@ mutable struct ACOPFVariables
     wr::Union{Matrix{VariableRef}, Nothing}               # Re(V_i⋅V_j*) [branch, hour]
     wi::Union{Matrix{VariableRef}, Nothing}               # Im(V_i⋅V_j*) [branch, hour]
 
-    # Full W matrix for SDP (all bus pairs, upper triangle)
-    # Dict[(i,j)] → [hour] where i < j for off-diagonal
-    wr_full::Union{Dict{Tuple{Int,Int}, Vector{VariableRef}}, Nothing}
-    wi_full::Union{Dict{Tuple{Int,Int}, Vector{VariableRef}}, Nothing}
-
     # Polar NLP variables
     vm::Union{Matrix{VariableRef}, Nothing}               # |V| [bus, hour]
     va::Union{Matrix{VariableRef}, Nothing}               # θ   [bus, hour]
@@ -255,17 +298,30 @@ mutable struct ACOPFVariables
 
     # Reactive power balance constraint refs (for dual extraction)
     q_balance_constraints::Union{Dict{Tuple{Int,Int}, Any}, Nothing}
+
+    # Net active injection [bus, hour] in MW (exact formulations): the DC
+    # dispatch that Ipopt starts from balances it with DC flows
+    injection::Union{Matrix{AffExpr}, Nothing}
+
+    # The branches, for the flows of the solved model
+    net::Union{ACOPFNetwork, Nothing}
+
+    # Flow and loss of the DC lines [line, step] in MW
+    dc_flow::Union{Matrix{VariableRef}, Nothing}
+    dc_loss::Union{Matrix{VariableRef}, Nothing}
 end
 
 function ACOPFVariables(formulation::String)
     return ACOPFVariables(
         formulation,
         nothing, nothing, nothing,    # w, wr, wi
-        nothing, nothing,             # wr_full, wi_full
         nothing, nothing,             # vm, va
         nothing, nothing,             # vr, vi_rect
         nothing,                      # q_gen
-        Dict{Tuple{Int,Int}, Any}()   # q_balance_constraints
+        Dict{Tuple{Int,Int}, Any}(),  # q_balance_constraints
+        nothing,                      # injection
+        nothing,                      # net
+        nothing, nothing              # dc_flow, dc_loss
     )
 end
 
@@ -286,6 +342,7 @@ function build_acopf_variables!(model::Model, net::ACOPFNetwork,
     n_br = length(net.branches)
     hours = size(input.demand, 1)
     av = ACOPFVariables(input.power_flow_mode)
+    av.net = net
 
     # --- Reactive generation variables (shared across all formulations) ---
     # Sparse: only for gen-bus pairs with capacity
@@ -311,8 +368,51 @@ function build_acopf_variables!(model::Model, net::ACOPFNetwork,
     # --- Formulation-specific voltage variables ---
     _build_voltage_variables!(model, net, av, input, hours, formulation)
 
+    isempty(net.dc_lines) || _build_dc_lines!(model, net, av, hours, formulation)
+
     return av
 end
+
+"""
+    _build_dc_lines!(model, net, av, hours, formulation)
+
+Flow `f` and loss `p = r f²` (MW) of the DC lines (`ACOPFDCLine`): an
+equality in the exact formulations, `p ≥ r f²` as a cone in the relaxations,
+where `p` is at most the loss at the rating.
+"""
+function _build_dc_lines!(model, net, av, hours, formulation)
+    exact = formulation isa Union{PolarNLPFormulation, RectNLPFormulation}
+    lines = net.dc_lines
+    av.dc_flow = [@variable(model, lower_bound = -d.limit[t], upper_bound = d.limit[t],
+                            base_name = "dc_line_flow_$(k)_$(t)")
+                  for (k, d) in enumerate(lines), t in 1:hours]
+    av.dc_loss = [@variable(model, lower_bound = 0, upper_bound = d.r * d.limit[t]^2,
+                            base_name = "dc_line_loss_$(k)_$(t)")
+                  for (k, d) in enumerate(lines), t in 1:hours]
+    for (k, d) in enumerate(lines), t in 1:hours
+        d.r * d.limit[t] > 0 || continue
+        f, p = av.dc_flow[k, t], av.dc_loss[k, t]
+        # In units of the rating: MW² beside MW spreads the coefficients
+        F = d.limit[t]
+        if exact
+            @constraint(model, p / (d.r * F^2) == (f / F)^2,
+                        base_name = "dc_line_loss_def_$(k)_$(t)")
+        else
+            @constraint(model, [0.5, p / (d.r * F^2), f / F] in RotatedSecondOrderCone(),
+                        base_name = "dc_line_loss_def_$(k)_$(t)")
+        end
+    end
+end
+
+"""
+    _angle_references(net) -> Vector{Int}
+
+The lowest bus of every island of the AC network without the slack bus. The
+angles of an island joined to the rest by DC lines or converters alone need a
+reference of their own.
+"""
+_angle_references(net::ACOPFNetwork) =
+    [first(island) for island in ybus_islands(net.ybus) if !(net.slack_bus in island)]
 
 # Q limit helpers
 # Note: rated_power is per-bus (not per-node) when num_buses > num_nodes.
@@ -386,78 +486,55 @@ function _build_voltage_variables!(model, net, av, input, hours,
 end
 
 # ---------------------------------------------------------------------------
-# SDP variables: W-space + full matrix
+# SDP variables: W-space, one entry per bus pair
 # ---------------------------------------------------------------------------
 function _build_voltage_variables!(model, net, av, input, hours, ::SDPFormulation)
-    n_bus = net.num_buses
-
-    # Warn for large systems
-    if n_bus > 30
-        @warn "SDP relaxation with $n_bus buses creates a $(2*n_bus)×$(2*n_bus) PSD constraint. " *
-              "Consider using acopf_soc or acopf_qc for better performance."
-    end
-
-    # Diagonal: w[i,t] = V_i²
-    av.w = @variable(model, [i=1:n_bus, t=1:hours],
+    # w[i,t] = V_i² (voltage magnitude squared)
+    av.w = @variable(model, [i=1:net.num_buses, t=1:hours],
         lower_bound = net.v_min^2,
         upper_bound = net.v_max^2,
         base_name = "w")
-
     for t in 1:hours
         fix(av.w[net.slack_bus, t], 1.0; force=true)
     end
 
-    # Branch-indexed wr/wi (for power flow expressions in KCL)
+    # wr + j wi [l,t] = V_i × V_j* of branch l: an entry of the voltage matrix,
+    # the same one for the branches in parallel. SDP-1 bounds it: |W_ij| ≤ v_max²
     n_br = length(net.branches)
-    av.wr = @variable(model, [l=1:n_br, t=1:hours],
-        lower_bound = -net.v_max^2, upper_bound = net.v_max^2,
-        base_name = "wr")
-    av.wi = @variable(model, [l=1:n_br, t=1:hours],
-        lower_bound = -net.v_max^2, upper_bound = net.v_max^2,
-        base_name = "wi")
-
-    # Full off-diagonal W for PSD constraint: all (i,j) pairs with i < j
-    av.wr_full = Dict{Tuple{Int,Int}, Vector{VariableRef}}()
-    av.wi_full = Dict{Tuple{Int,Int}, Vector{VariableRef}}()
-
-    # Map from (from_bus, to_bus) → branch index (for linking)
-    branch_map = Dict{Tuple{Int,Int}, Int}()
-    for (l, br) in enumerate(net.branches)
-        branch_map[(br.from_bus, br.to_bus)] = l
-    end
-
-    for i in 1:n_bus
-        for j in (i+1):n_bus
-            key = (i, j)
-            if haskey(branch_map, (i, j))
-                # This pair has a branch — link to branch-indexed variables
-                l = branch_map[(i, j)]
-                av.wr_full[key] = [av.wr[l, t] for t in 1:hours]
-                av.wi_full[key] = [av.wi[l, t] for t in 1:hours]
-            elseif haskey(branch_map, (j, i))
-                # Branch exists in reverse direction
-                l = branch_map[(j, i)]
-                # W_ij = conj(W_ji), so wr is same, wi is negated
-                av.wr_full[key] = [av.wr[l, t] for t in 1:hours]
-                av.wi_full[key] = [@variable(model,
-                    lower_bound=-net.v_max^2, upper_bound=net.v_max^2,
-                    base_name="wi_full_$(i)_$(j)_$(t)") for t in 1:hours]
-                # Link: wi_full[(i,j)] = -wi[(j,i)]
-                for t in 1:hours
-                    @constraint(model, av.wi_full[key][t] == -av.wi[l, t],
-                                base_name = "wi_full_link_$(i)_$(j)_$(t)")
-                end
-            else
-                # No branch — free variables constrained only by PSD
-                av.wr_full[key] = [@variable(model,
-                    lower_bound=-net.v_max^2, upper_bound=net.v_max^2,
-                    base_name="wr_full_$(i)_$(j)_$(t)") for t in 1:hours]
-                av.wi_full[key] = [@variable(model,
-                    lower_bound=-net.v_max^2, upper_bound=net.v_max^2,
-                    base_name="wi_full_$(i)_$(j)_$(t)") for t in 1:hours]
+    av.wr = Matrix{VariableRef}(undef, n_br, hours)
+    av.wi = Matrix{VariableRef}(undef, n_br, hours)
+    first_of = _pair_branches(net)
+    for (l, br) in enumerate(net.branches), t in 1:hours
+        i, j = br.from_bus, br.to_bus
+        f = i == j ? l : first_of[minmax(i, j)]
+        if i == j                       # both ends at one bus: V_i V_i*
+            av.wr[l, t] = av.w[i, t]
+            av.wi[l, t] = @variable(model, base_name = "wi[$l,$t]")
+            fix(av.wi[l, t], 0.0)
+        elseif f == l
+            av.wr[l, t] = @variable(model, base_name = "wr[$l,$t]")
+            av.wi[l, t] = @variable(model, base_name = "wi[$l,$t]")
+        else
+            av.wr[l, t] = av.wr[f, t]
+            if net.branches[f].from_bus == i
+                av.wi[l, t] = av.wi[f, t]
+            else                        # drawn the other way: W_ji = W_ij*
+                av.wi[l, t] = @variable(model, base_name = "wi[$l,$t]")
+                @constraint(model, av.wi[l, t] == -av.wi[f, t],
+                            base_name = "wi_reversed_$(l)_$(t)")
             end
         end
     end
+end
+
+# The first branch of each pair of buses (lower, higher) joined by any
+function _pair_branches(net::ACOPFNetwork)
+    first_of = Dict{Tuple{Int, Int}, Int}()
+    for (l, br) in enumerate(net.branches)
+        br.from_bus == br.to_bus && continue
+        get!(first_of, minmax(br.from_bus, br.to_bus), l)
+    end
+    return first_of
 end
 
 # ---------------------------------------------------------------------------
@@ -479,6 +556,9 @@ function _build_voltage_variables!(model, net, av, input, hours, ::PolarNLPFormu
     for t in 1:hours
         fix(av.vm[net.slack_bus, t], 1.0; force=true)
         fix(av.va[net.slack_bus, t], 0.0; force=true)
+        for i in _angle_references(net)
+            fix(av.va[i, t], 0.0; force=true)
+        end
     end
 
     # Flat voltage start: V=1, θ=0
@@ -509,6 +589,10 @@ function _build_voltage_variables!(model, net, av, input, hours, ::RectNLPFormul
     for t in 1:hours
         fix(av.vr[net.slack_bus, t], 1.0; force=true)
         fix(av.vi_rect[net.slack_bus, t], 0.0; force=true)
+        for i in _angle_references(net)
+            fix(av.vi_rect[i, t], 0.0; force=true)
+            set_lower_bound(av.vr[i, t], 0.0)
+        end
     end
 
     # Set flat voltage starting point: e = 1.0, f = 0.0 (V=1, θ=0)
@@ -555,6 +639,7 @@ function add_acopf_voltage_constraints!(model, net, av, hours, ::SOCFormulation)
     for (l, br) in enumerate(net.branches)
         i, j = br.from_bus, br.to_bus
         for t in 1:hours
+            in_service(net, l, t) || continue
             @constraint(model,
                 [0.5 * av.w[i,t], av.w[j,t], av.wr[l,t], av.wi[l,t]]
                     in RotatedSecondOrderCone(),
@@ -582,6 +667,7 @@ function add_acopf_voltage_constraints!(model, net, av, hours, ::QCFormulation)
         v_hi = net.v_max
 
         for t in 1:hours
+            in_service(net, l, t) || continue
             # Tighter bounds on wr using cos bounds:
             # wr = V_i × V_j × cos(θ_ij)
             # wr_lb = v_lo² × cos_lb  (both V at min, cos at min)
@@ -630,63 +716,120 @@ function add_acopf_voltage_constraints!(model, net, av, hours, ::QCFormulation)
     end
 end
 
+"""
+    chordal_cliques(n, pairs) -> Vector{Vector{Int}}
+
+The maximal cliques of a chordal extension of the graph with vertices `1:n`
+and edges `pairs`: vertices are eliminated by minimum degree, and each one
+forms a clique with the neighbours it has left, which become adjacent to one
+another. Vertices without edges have none.
+"""
+function chordal_cliques(n::Int, pairs)
+    adjacent = [Set{Int}() for _ in 1:n]
+    for (i, j) in pairs
+        push!(adjacent[i], j)
+        push!(adjacent[j], i)
+    end
+    cliques = Vector{Int}[]
+    holding = [Int[] for _ in 1:n]      # the cliques found so far with each vertex
+    left = Set(i for i in 1:n if !isempty(adjacent[i]))
+    while !isempty(left)
+        v = argmin(i -> (length(adjacent[i]), i), left)
+        delete!(left, v)
+        rest = adjacent[v]
+        for i in rest
+            union!(adjacent[i], rest)
+            delete!(adjacent[i], i)
+            delete!(adjacent[i], v)
+        end
+        clique = sort!([v; collect(rest)])
+        any(k -> issubset(clique, cliques[k]), holding[v]) && continue
+        push!(cliques, clique)
+        foreach(i -> push!(holding[i], length(cliques)), clique)
+    end
+    return cliques
+end
+
+"""
+    clique_currents(buses, admittance) -> Vector{Vector{Tuple{Int, Float64}}}
+
+The quantities SDP-1 is written in for a clique, each as `(position in buses,
+coefficient)` of its voltages: the voltage of the first bus, and then for each
+other the current `|y| (V_i - V_j)` toward the bus of the clique its strongest
+branch joins it to (`admittance` by pair of buses; 1 for a pair without one).
+"""
+function clique_currents(buses, admittance)
+    y(i, j) = get(admittance, minmax(buses[i], buses[j]), 1.0)
+    placed = [1]
+    rows = [[(1, 1.0)]]
+    while length(placed) < length(buses)
+        (s, i, j) = maximum((y(i, j), i, j) for i in eachindex(buses) if !(i in placed)
+                            for j in placed)
+        push!(rows, [(i, s), (j, -s)])
+        push!(placed, i)
+    end
+    return rows
+end
+
 function add_acopf_voltage_constraints!(model, net, av, hours, ::SDPFormulation)
-    n_bus = net.num_buses
-
-    # Add per-branch SOC constraints (baseline)
-    add_acopf_voltage_constraints!(model, net, av, hours, SOCFormulation())
-
-    # Full W matrix PSD constraint (tighter than per-branch SOC)
-    # W_real[i,j] = wr(i,j), W_imag[i,j] = wi(i,j)
-    # The real representation [W_R  -W_I; W_I  W_R] ∈ PSD
-
+    # W ⪰ 0 on the voltage matrix, clique by clique (SDP-1): the entries that
+    # no branch uses only have to exist, and they do when the submatrix of each
+    # clique of a chordal extension of the network is positive semidefinite
+    # (Grone et al. 1984; Jabr 2012). A single matrix over all the buses has
+    # n² of them per step, and a PSD cone whose cost grows with n⁶.
+    first_of = _pair_branches(net)
+    cliques = chordal_cliques(net.num_buses, keys(first_of))
+    admittance = Dict{Tuple{Int, Int}, Float64}()
+    for br in net.branches
+        pair = minmax(br.from_bus, br.to_bus)
+        admittance[pair] = get(admittance, pair, 0.0) + hypot(br.g_ft, br.b_ft)
+    end
+    # The products of a clique's voltages differ by the square of a voltage
+    # drop, 1e-6 beside 1: its matrix is as good as singular everywhere, and
+    # Clarabel stopped far from the optimum. T W Tᴴ, the products of one
+    # voltage and the currents, is semidefinite when W is, and its entries are
+    # of one size (the branch flow model of Gan and Low 2014).
+    rows = [clique_currents(buses, admittance) for buses in cliques]
     for t in 1:hours
-        # Build the 2n × 2n real matrix using uniform AffExpr type
-        # to avoid Vector{AbstractJuMPScalar} from mixed VariableRef + AffExpr
-        M = Matrix{AffExpr}(undef, 2*n_bus, 2*n_bus)
-
-        for i in 1:n_bus
-            for j in 1:n_bus
+        added = Dict{Tuple{Int, Int}, NTuple{2, VariableRef}}()
+        # Re and Im of W_ij: columns and the sign of Im
+        function entry(i, j)
+            pair = minmax(i, j)
+            l = get(first_of, pair, 0)
+            wr, wi = l > 0 ? (av.wr[l, t], av.wi[l, t]) :
+                get!(added, pair) do
+                    (@variable(model, base_name = "wr_fill[$(pair[1]),$(pair[2]),$t]"),
+                     @variable(model, base_name = "wi_fill[$(pair[1]),$(pair[2]),$t]"))
+                end
+            from = l > 0 ? net.branches[l].from_bus : pair[1]
+            return wr, wi, i == from ? 1.0 : -1.0
+        end
+        for (c, buses) in enumerate(cliques)
+            if length(buses) == 2
+                # A 2×2 matrix is a second-order cone: |W_ij|² ≤ w_i w_j
+                i, j = buses
+                l = first_of[(i, j)]
+                @constraint(model,
+                    [0.5 * av.w[i,t], av.w[j,t], av.wr[l,t], av.wi[l,t]]
+                        in RotatedSecondOrderCone(),
+                    base_name = "soc_$(l)_$(t)")
+                continue
+            end
+            n = length(buses)
+            Re = [AffExpr(0.0) for _ in 1:n, _ in 1:n]
+            Im = [AffExpr(0.0) for _ in 1:n, _ in 1:n]
+            for p in 1:n, q in 1:n, (i, a) in rows[c][p], (j, b) in rows[c][q]
                 if i == j
-                    # Diagonal: w[i,t] — convert VariableRef to AffExpr
-                    M[i, j] = AffExpr(0.0, av.w[i, t] => 1.0)
-                    M[i + n_bus, j + n_bus] = AffExpr(0.0, av.w[i, t] => 1.0)
-                    M[i, j + n_bus] = AffExpr(0.0)
-                    M[i + n_bus, j] = AffExpr(0.0)
+                    add_to_expression!(Re[p, q], a * b, av.w[buses[i], t])
                 else
-                    # Off-diagonal: wr, wi
-                    ii, jj = min(i,j), max(i,j)
-                    key = (ii, jj)
-                    if haskey(av.wr_full, key)
-                        # Convert VariableRef → AffExpr for uniform matrix type
-                        wr_val = AffExpr(0.0, av.wr_full[key][t] => 1.0)
-                        wi_val = AffExpr(0.0, av.wi_full[key][t] => 1.0)
-                        # W_R is symmetric: W_R[i,j] = W_R[j,i] = wr
-                        M[i, j] = copy(wr_val)
-                        M[j, i] = copy(wr_val)
-                        # W_I is antisymmetric: W_I[i,j] = wi, W_I[j,i] = -wi
-                        sign = i < j ? 1.0 : -1.0
-                        # [W_R  -W_I; W_I  W_R]
-                        M[i, j + n_bus] = -sign * wi_val
-                        M[j, i + n_bus] = sign * wi_val
-                        M[i + n_bus, j] = sign * wi_val
-                        M[j + n_bus, i] = -sign * wi_val
-                        M[i + n_bus, j + n_bus] = copy(wr_val)
-                        M[j + n_bus, i + n_bus] = copy(wr_val)
-                    else
-                        M[i, j] = AffExpr(0.0)
-                        M[i, j + n_bus] = AffExpr(0.0)
-                        M[i + n_bus, j] = AffExpr(0.0)
-                        M[i + n_bus, j + n_bus] = AffExpr(0.0)
-                    end
+                    wr, wi, sign = entry(buses[i], buses[j])
+                    add_to_expression!(Re[p, q], a * b, wr)
+                    p == q || add_to_expression!(Im[p, q], a * b * sign, wi)
                 end
             end
+            @constraint(model, Symmetric([Re -Im; Im Re]) in PSDCone(),
+                        base_name = "psd_$(c)_$(t)")
         end
-
-        # Build symmetric JuMP matrix expression
-        W_mat = @expression(model, [i=1:2*n_bus, j=1:2*n_bus], M[i, j])
-        @constraint(model, W_mat in PSDCone(),
-            base_name = "psd_$(t)")
     end
 end
 
@@ -696,6 +839,7 @@ function add_acopf_voltage_constraints!(model, net, av, hours, ::PolarNLPFormula
     if net.max_angle_diff_rad < π
         for (l, br) in enumerate(net.branches)
             for t in 1:hours
+                in_service(net, l, t) || continue
                 @constraint(model,
                     av.va[br.from_bus, t] - av.va[br.to_bus, t] <=
                     net.max_angle_diff_rad,
@@ -719,6 +863,7 @@ function add_acopf_voltage_constraints!(model, net, av, hours, ::RectNLPFormulat
         for (l, br) in enumerate(net.branches)
             i, j = br.from_bus, br.to_bus
             for t in 1:hours
+                in_service(net, l, t) || continue
                 # wi_ij = fi*ej - ei*fj (cross product ~ sin(θ_ij) × Vi × Vj)
                 wi_expr = av.vi_rect[i,t] * av.vr[j,t] - av.vr[i,t] * av.vi_rect[j,t]
                 # wr_ij = ei*ej + fi*fj (dot product ~ cos(θ_ij) × Vi × Vj)
@@ -748,13 +893,8 @@ function _branch_flow_expressions(net::ACOPFNetwork, av::ACOPFVariables,
     br = net.branches[l]
     i, j = br.from_bus, br.to_bus
 
-    # These are AffExpr via JuMP operator overloading (Float64 * VariableRef)
-    p_from = br.g_ff * av.w[i,t] + br.g_ft * av.wr[l,t] + br.b_ft * av.wi[l,t]
-    q_from = -br.b_ff * av.w[i,t] - br.b_ft * av.wr[l,t] + br.g_ft * av.wi[l,t]
-    p_to   = br.g_tt * av.w[j,t] + br.g_tf * av.wr[l,t] - br.b_tf * av.wi[l,t]
-    q_to   = -br.b_tt * av.w[j,t] - br.b_tf * av.wr[l,t] - br.g_tf * av.wi[l,t]
-
-    return p_from, q_from, p_to, q_to
+    # AffExpr via JuMP operator overloading (Float64 * VariableRef)
+    return _w_space_flows(br, av.w[i, t], av.w[j, t], av.wr[l, t], av.wi[l, t])
 end
 
 # --- Polar NLP ---
@@ -849,6 +989,8 @@ function add_acopf_power_balance!(model::Model, net::ACOPFNetwork,
     end
 
     shift_net = demand_shift_net(vars)
+    exact = formulation isa Union{PolarNLPFormulation, RectNLPFormulation}
+    exact && (av.injection = Matrix{AffExpr}(undef, n_bus, hours))
 
     for t in 1:hours
         for i in 1:n_bus
@@ -938,16 +1080,25 @@ function add_acopf_power_balance!(model::Model, net::ACOPFNetwork,
             extra_term = extra_injections_fn !== nothing ?
                 extra_injections_fn(i, t) : AffExpr(0.0)
 
+            # DC lines: what each takes from the bus, its half of the loss included
+            dc_term = AffExpr(0.0)
+            for (k, d) in enumerate(net.dc_lines)
+                i == d.from_bus || i == d.to_bus || continue
+                add_to_expression!(dc_term, i == d.from_bus ? -1.0 : 1.0, av.dc_flow[k, t])
+                add_to_expression!(dc_term, -0.5, av.dc_loss[k, t])
+            end
+
             # Demand moved into this step by demand shifting (net, may be < 0)
             shift_term = haskey(shift_net, (ni, t)) ? shift_net[(ni, t)] * bus_df : AffExpr(0.0)
 
             # Net active injection (same as DC KCL).  load_shed is per-bus (B2).
             net_inj_p = @expression(model,
                 gen_sum + bat_discharge + ev_v2g_term + vars.load_shed[i, t] +
-                rooftop_gen_term + acdc_term + freq_term + extra_term -
+                rooftop_gen_term + acdc_term + freq_term + extra_term + dc_term -
                 bus_demand - shift_term - electrolyzer_term - bat_charge_sum - reservoir_pump_term -
                 ev_charging_term - rooftop_curt_term
             )
+            exact && (av.injection[i, t] = net_inj_p)
 
             # ============================================================
             # Active power flow sum (formulation-specific)
@@ -960,6 +1111,7 @@ function add_acopf_power_balance!(model::Model, net::ACOPFNetwork,
             p_terms = Any[]
             q_terms = Any[]
             for (l, is_from) in net.bus_branches[i]
+                in_service(net, l, t) || continue
                 pf, qf, pt, qt = _branch_flow_expressions(net, av, l, t, formulation)
                 if is_from
                     push!(p_terms, pf)
@@ -1050,58 +1202,332 @@ end
 # =============================================================================
 
 """
-    add_acopf_line_limits!(model, net, av, input, formulation)
+    add_acopf_line_limits!(model, net, av, vars, input, formulation)
 
-Add apparent power (MVA) limits on branches: |S_from| ≤ S_max, |S_to| ≤ S_max.
+Apparent power (MVA) limits of the branches, |S_from| ≤ S_max and
+|S_to| ≤ S_max, scaled by scheduled outages.
 
-For convex formulations (SOC/QC/SDP): uses SOC constraint [cap; P; Q] ∈ SOC.
-For NLP formulations (Polar/Rect): uses nonlinear P² + Q² ≤ cap² (Ipopt
-does not support SecondOrderCone).
+- Polar, Rectangular: the quadratic rows P² + Q² ≤ S_max² (Ipopt does not
+  take cones over nonlinear expressions).
+- SOC, QC, SDP: second-order cones, added only where the solution passes
+  the limit (`optimize_thermal_limits!`).
 """
-# Apparent-power thermal limits |S| ≤ S_max picked per formulation:
-# * Conic relaxations (SOC/QC/SDP) → JuMP's SecondOrderCone set, which
-#   Clarabel/Mosek/Gurobi accept natively.
-# * NLP (Polar/Rect) → quadratic P²+Q² ≤ cap², because Ipopt does not
-#   implement the SecondOrderCone constraint set even via MOI bridges
-#   when the underlying expressions are nonlinear.
 function add_acopf_line_limits!(model::Model, net::ACOPFNetwork,
                                  av::ACOPFVariables,
                                  vars::PowerSystemVariables,
                                  input::PowerSystemInput,
-                                 formulation::ACOPFFormulation)
-    hours = size(input.demand, 1)
-    base_mva = net.base_mva
-    is_nlp = formulation isa PolarNLPFormulation || formulation isa RectNLPFormulation
-
-    for (l, br) in enumerate(net.branches)
-        br.capacity_mva <= 0 && continue  # no limit
-
-        for t in 1:hours
-            # Thermal limit (p.u.) × scheduled-outage factor
-            om = branch_outage_factor(input, br.id, t)
-            cap_pu = br.capacity_mva * om / base_mva
-            p_from, q_from, p_to, q_to = _branch_flow_expressions(
-                net, av, l, t, formulation)
-
-            if is_nlp
-                # Ipopt: nonlinear quadratic constraint
-                @constraint(model,
-                    p_from^2 + q_from^2 <= cap_pu^2,
+                                 formulation::Union{PolarNLPFormulation, RectNLPFormulation})
+    for l in eachindex(net.branches), t in axes(net.limit_pu, 2)
+        cap_pu = net.limit_pu[l, t]
+        0 < cap_pu < Inf || continue
+        p_from, q_from, p_to, q_to = _branch_flow_expressions(net, av, l, t, formulation)
+        @constraint(model, p_from^2 + q_from^2 <= cap_pu^2,
                     base_name = "sline_from_$(l)_$(t)")
-                @constraint(model,
-                    p_to^2 + q_to^2 <= cap_pu^2,
+        @constraint(model, p_to^2 + q_to^2 <= cap_pu^2,
                     base_name = "sline_to_$(l)_$(t)")
-            else
-                # Conic relaxation: SOC set
-                @constraint(model,
-                    [cap_pu, p_from, q_from] in SecondOrderCone(),
-                    base_name = "sline_from_$(l)_$(t)")
-                @constraint(model,
-                    [cap_pu, p_to, q_to] in SecondOrderCone(),
-                    base_name = "sline_to_$(l)_$(t)")
+    end
+end
+
+function add_acopf_line_limits!(model::Model, net::ACOPFNetwork,
+                                 av::ACOPFVariables,
+                                 vars::PowerSystemVariables,
+                                 input::PowerSystemInput,
+                                 formulation::Union{SOCFormulation, QCFormulation, SDPFormulation})
+    register_thermal_limits!(model, ThermalLimits(net, av.w, av.wr, av.wi,
+                                                  Set{Tuple{Int, Int}}()))
+end
+
+"""
+    ThermalLimits
+
+The branch limits of a relaxation (`model.ext[:thermal_limits]`): the network
+with each limit, the columns the flows are computed from, and the
+(branch, step) pairs whose cones the model already holds.
+"""
+struct ThermalLimits
+    net::ACOPFNetwork
+    w::Matrix{VariableRef}
+    wr::Matrix{VariableRef}
+    wi::Matrix{VariableRef}
+    active::Set{Tuple{Int, Int}}
+end
+
+function register_thermal_limits!(model, limits::ThermalLimits)
+    model.ext[:thermal_limits] = limits
+    set_optimize_hook(model, optimize_thermal_limits!)
+    return limits
+end
+
+# The limits of a copy of `model`, over the copy's columns: the copy checks
+# them for its own solution
+function copy_thermal_limits!(new_model, model, reference_map)
+    limits = get(model.ext, :thermal_limits, nothing)
+    limits === nothing && return
+    here(M) = VariableRef[reference_map[x] for x in M]
+    register_thermal_limits!(new_model, ThermalLimits(
+        limits.net, here(limits.w), here(limits.wr), here(limits.wi), copy(limits.active)))
+    return
+end
+
+# P and Q at both ends (p.u.) of branch `br`, from W-space columns or values
+function _w_space_flows(br::ACOPFBranch, w_i, w_j, wr, wi)
+    return (br.g_ff * w_i + br.g_ft * wr + br.b_ft * wi,
+            -br.b_ff * w_i - br.b_ft * wr + br.g_ft * wi,
+            br.g_tt * w_j + br.g_tf * wr - br.b_tf * wi,
+            -br.b_tt * w_j - br.b_tf * wr - br.g_tf * wi)
+end
+
+# How far a flow may pass its limit (p.u., and relative to the limit)
+const THERMAL_LIMIT_TOL_PU = 1e-6
+const THERMAL_LIMIT_RTOL = 1e-6
+
+# The (branch, step) pairs of the solved model whose flow passes a limit the
+# model does not hold yet
+function violated_thermal_limits(limits::ThermalLimits)
+    net = limits.net
+    w, wr, wi = value.(limits.w), value.(limits.wr), value.(limits.wi)
+    over = Tuple{Int, Int}[]
+    for (l, br) in enumerate(net.branches), t in axes(net.limit_pu, 2)
+        cap = net.limit_pu[l, t]
+        (0 < cap < Inf && !((l, t) in limits.active)) || continue
+        pf, qf, pt, qt = _w_space_flows(br, w[br.from_bus, t], w[br.to_bus, t],
+                                        wr[l, t], wi[l, t])
+        max(hypot(pf, qf), hypot(pt, qt)) > cap * (1 + THERMAL_LIMIT_RTOL) + THERMAL_LIMIT_TOL_PU &&
+            push!(over, (l, t))
+    end
+    return over
+end
+
+"""
+    optimize_thermal_limits!(model; kwargs...)
+
+The optimize hook of the relaxations (SOC, QC, SDP): solve without the branch
+limits, add the cones of those the solution passes, and solve again until it
+passes none, as PowerModels' `solve_opf_branch_power_cuts!`. The result is the
+optimum of the model with every limit: one left out holds at the solution.
+Limits added in one solve stay for the next.
+
+Most limits of a real network never bind (none in the windows of Cuba
+tried), and tens of thousands of slack cones made Gurobi's barrier break
+down in its first iterations in one window out of five, whatever the scale of
+the model.
+
+Under `optimize_dispatch!` each solve that ends `retry_worthy` is solved once
+more with the solver's retry parameters.
+"""
+function optimize_thermal_limits!(model; kwargs...)
+    sync_highs_threads!(model)
+    limits = get(model.ext, :thermal_limits, nothing)
+    retry = get(model.ext, :solve_retry, nothing)
+    resolve!() = optimize!(model; ignore_optimize_hook = true, kwargs...)
+    rounds = 0
+    while true
+        solve_retrying!(resolve!, model, retry)
+        (limits isa ThermalLimits && has_values(model)) || break
+        over = violated_thermal_limits(limits)     # read before the model changes
+        isempty(over) && break
+        rounds += 1
+        net = limits.net
+        for (l, t) in over
+            br, cap = net.branches[l], net.limit_pu[l, t]
+            pf, qf, pt, qt = _w_space_flows(br, limits.w[br.from_bus, t], limits.w[br.to_bus, t],
+                                            limits.wr[l, t], limits.wi[l, t])
+            @constraint(model, [cap, pf, qf] in SecondOrderCone(),
+                        base_name = "sline_from_$(l)_$(t)")
+            @constraint(model, [cap, pt, qt] in SecondOrderCone(),
+                        base_name = "sline_to_$(l)_$(t)")
+            push!(limits.active, (l, t))
+        end
+        @debug "Branch limits: round $(rounds), $(length(over)) passed, " *
+               "$(length(limits.active)) in the model"
+    end
+    return
+end
+
+# =============================================================================
+# Start of the Exact Formulations
+# =============================================================================
+
+"""
+    ACOPFStart
+
+What `optimize_from_dc!` needs of an exact formulation
+(`model.ext[:acopf_start]`).
+"""
+struct ACOPFStart
+    net::ACOPFNetwork
+    av::ACOPFVariables
+    threads::Int
+    time_limit::Float64
+end
+
+"""
+    optimize_from_dc!(model; kwargs...)
+
+The optimize hook of the exact formulations (polar, rectangular): solve the DC
+dispatch of the same model with HiGHS, and start the nonlinear solver from it.
+
+Ipopt starts from the values it is given, 0 where there are none. A tank or a
+reservoir that opens the window with 60,000 units and starts at 0 leaves that
+error in its first balance, and Ipopt took most of its iterations to close
+it, with steps of 1e-6: 1,219 of them (1,794 s) in a 48 h window of Cuba,
+against 53 (83 s) from the DC dispatch, with the same optimum.
+"""
+function optimize_from_dc!(model; kwargs...)
+    start = get(model.ext, :acopf_start, nothing)
+    if start isa ACOPFStart
+        single_rows_to_bounds!(model)
+        start_from_dc!(model, start)
+    end
+    return optimize!(model; ignore_optimize_hook = true, kwargs...)
+end
+
+"""
+    single_rows_to_bounds!(model) -> Int
+
+Turn each linear row with one variable (`x ≤ 0` at night, `x == initial`)
+into a bound of the variable, and return how many. An LP solver's presolve
+does it; Ipopt has none, and a pair of rows without room between them leaves
+its interior empty, while a variable whose bounds coincide is a constant to
+it. Rows read back by name or for their dual (`kcl_*`, N-1) stay, and so does
+a row that contradicts a bound: the solver reports it.
+"""
+function single_rows_to_bounds!(model)
+    moved = 0
+    for S in (MOI.EqualTo{Float64}, MOI.LessThan{Float64}, MOI.GreaterThan{Float64})
+        done = ConstraintRef[]
+        for c in all_constraints(model, AffExpr, S)
+            o = constraint_object(c)
+            length(o.func.terms) == 1 || continue
+            (x, a) = first(o.func.terms)
+            a == 0 && continue
+            n = name(c)
+            (startswith(n, "kcl_") || occursin("n1_", n)) && continue
+            b = (MOI.constant(o.set) - o.func.constant) / a
+            lo = is_fixed(x) ? fix_value(x) : has_lower_bound(x) ? lower_bound(x) : -Inf
+            hi = is_fixed(x) ? fix_value(x) : has_upper_bound(x) ? upper_bound(x) : Inf
+            from_above = S == MOI.LessThan{Float64} ? a > 0 : a < 0
+            new_lo = S == MOI.EqualTo{Float64} || !from_above ? max(lo, b) : lo
+            new_hi = S == MOI.EqualTo{Float64} || from_above ? min(hi, b) : hi
+            new_lo <= new_hi || continue
+            if !is_fixed(x)
+                if new_hi - new_lo <= 1e-9
+                    fix(x, new_hi; force = true)
+                else
+                    new_lo > lo && set_lower_bound(x, new_lo)
+                    new_hi < hi && set_upper_bound(x, new_hi)
+                end
             end
+            push!(done, c)
+        end
+        isempty(done) || JuMP.delete(model, [done...])
+        moved += length(done)
+    end
+    return moved
+end
+
+"""
+    start_from_dc!(model, start::ACOPFStart) -> Bool
+
+Give every variable of `model` its value in the DC dispatch, and the voltages
+1 p.u. with the DC angles. The DC dispatch is the model's own linear part
+(units, storage, fuel, user constraints, objective) with the AC flow replaced
+by lossless DC flows on the same branches. `false` (with a warning, and the
+start left flat) when it does not solve.
+"""
+function start_from_dc!(model, start::ACOPFStart)
+    net, av = start.net, start.av
+    solved = dc_start_dispatch(model, start)
+    if solved === nothing
+        @warn "AC-OPF: the DC dispatch to start from did not solve; starting from " *
+              "V = 1 p.u. and everything else at 0"
+        return false
+    end
+    values, angles = solved
+    for (x, v) in values
+        set_start_value(x, v)
+    end
+    for i in 1:net.num_buses, t in axes(angles, 2)
+        if av.vm !== nothing
+            is_fixed(av.vm[i, t]) || set_start_value(av.vm[i, t], 1.0)
+            is_fixed(av.va[i, t]) || set_start_value(av.va[i, t], angles[i, t])
+        else
+            is_fixed(av.vr[i, t]) || set_start_value(av.vr[i, t], cos(angles[i, t]))
+            is_fixed(av.vi_rect[i, t]) || set_start_value(av.vi_rect[i, t], sin(angles[i, t]))
         end
     end
+    return true
+end
+
+_is_linear(c::ConstraintRef) = _is_linear(typeof(c.index))
+_is_linear(::Type{<:MOI.ConstraintIndex{F}}) where {F} =
+    F in (MOI.VariableIndex, MOI.ScalarAffineFunction{Float64})
+
+# (value of each variable, angles [bus, step]) of the DC dispatch, or `nothing`
+function dc_start_dispatch(model, start::ACOPFStart)
+    net, av = start.net, start.av
+    hours = size(net.limit_pu, 2)
+    # copy_model warns about every entry of `ext` it cannot copy
+    saved = copy(model.ext)
+    empty!(model.ext)
+    lp, refs = try
+        copy_model(model; filter_constraints = _is_linear)
+    finally
+        merge!(model.ext, saved)
+    end
+    set_optimizer(lp, create_optimizer(solver_name = "highs", threads = start.threads,
+                                       time_limit = start.time_limit, verbose = false);
+                  add_bridges = false)
+    set_optimize_hook(lp, optimize_synced!)
+
+    lines = [(br.from_bus, br.to_bus) for br in net.branches]
+    # Series reactance back from the mutual admittance, -y/tap
+    x_pu = [imag(-1 / (complex(br.g_ft, br.b_ft) * br.tap)) for br in net.branches]
+    n_br = length(lines)
+    flow = @variable(lp, [l = 1:n_br, t = 1:hours], base_name = "dc_flow")
+    patterns = BitVector[]
+    cycles = Vector{Vector{Tuple{Int, Int}}}[]
+    step_pattern = zeros(Int, hours)
+    for t in 1:hours
+        on = BitVector(in_service(net, l, t) for l in 1:n_br)
+        k = findfirst(==(on), patterns)
+        if k === nothing
+            push!(patterns, on)
+            push!(cycles, kvl_cycle_basis(net.num_buses, lines, on))
+            k = length(patterns)
+        end
+        step_pattern[t] = k
+        for l in 1:n_br
+            cap = net.limit_pu[l, t] * net.base_mva
+            cap == 0 && (fix(flow[l, t], 0.0); continue)
+            isfinite(cap) && (set_lower_bound(flow[l, t], -cap); set_upper_bound(flow[l, t], cap))
+        end
+        for i in 1:net.num_buses
+            out = AffExpr(0.0)
+            for (l, is_from) in net.bus_branches[i]
+                add_to_expression!(out, is_from ? 1.0 : -1.0, flow[l, t])
+            end
+            inj = av.injection[i, t]
+            here = AffExpr(inj.constant)
+            for (x, a) in inj.terms
+                add_to_expression!(here, a, refs[x])
+            end
+            @constraint(lp, here == out, base_name = "dc_balance_$(i)_$(t)")
+        end
+        for (c, cycle) in enumerate(cycles[k])
+            @constraint(lp, sum(s * x_pu[l] * flow[l, t] for (l, s) in cycle) == 0,
+                        base_name = "dc_kvl_$(c)_$(t)")
+        end
+    end
+    optimize!(lp)
+    termination_status(lp) == MOI.OPTIMAL && has_values(lp) || return nothing
+
+    values = [(x, value(refs[x])) for x in all_variables(model)]
+    flows = [Float64[value(flow[l, t]) for t in 1:hours] for l in 1:n_br]
+    angles = dc_voltage_angles(
+        DCAngleNetwork(lines, net.base_mva ./ x_pu, net.slack_bus, patterns, step_pattern),
+        flows, net.num_buses)
+    return values, angles
 end
 
 # =============================================================================
@@ -1145,6 +1571,17 @@ function setup_acopf!(model::Model, vars::PowerSystemVariables,
     # Add apparent power line limits
     add_acopf_line_limits!(model, net, av, vars, input, formulation)
 
+    # Limits on the active power of a group of branches
+    if !isempty(input.network.interfaces)
+        flow = acopf_branch_flows(net, av, formulation)
+        add_interface_constraints!(model, input.network, (ℓ, t) -> flow[ℓ][t], hours)
+    end
+
+    if formulation isa Union{PolarNLPFormulation, RectNLPFormulation}
+        model.ext[:acopf_start] = ACOPFStart(net, av, input.threads, input.time_limit)
+        set_optimize_hook(model, optimize_from_dc!)
+    end
+
     return av
 end
 
@@ -1159,7 +1596,7 @@ function _validate_solver_for_formulation(model, ::Union{SOCFormulation, QCFormu
 end
 
 function _validate_solver_for_formulation(model, ::SDPFormulation)
-    @info "SDP formulation requires an SDP-capable solver (SCS, Mosek, CSDP). " *
+    @info "SDP formulation requires a solver with semidefinite cones (Clarabel, SCS). " *
           "Set solver_name accordingly."
 end
 
@@ -1176,7 +1613,9 @@ end
     extract_acopf_voltages(av::ACOPFVariables, n_bus, hours) → (vm, va)
 
 Extract voltage magnitude and angle from the solved ACOPF model.
-Returns matrices [bus × hour].
+Returns matrices [bus × hour]. `va` is `nothing` in the W-space relaxations
+(SOC, QC, SDP), which do not determine the angles: the products they hold
+need not come from one set of bus voltages in a meshed network.
 """
 function extract_acopf_voltages(av::ACOPFVariables, n_bus::Int, hours::Int)
     vm_result = ones(n_bus, hours)
@@ -1201,13 +1640,74 @@ function extract_acopf_voltages(av::ACOPFVariables, n_bus::Int, hours::Int)
         for i in 1:n_bus, t in 1:hours
             w_val = value(av.w[i, t])
             vm_result[i, t] = sqrt(max(w_val, 0.0))
-            # Angle: can be estimated from wr/wi of incident branches
-            # but is not uniquely determined in relaxed formulations
-            va_result[i, t] = 0.0  # Not available from W-space
         end
+        va_result = nothing
     end
 
     return vm_result, va_result
+end
+
+"""
+    acopf_branch_flows(net, av, formulation) -> Vector{Vector}
+
+Active flow (MW) of every branch of the model, one expression per step, in
+the order and the direction of `extract_acopf_flows`; 0 out of service.
+"""
+function acopf_branch_flows(net::ACOPFNetwork, av::ACOPFVariables, formulation)
+    hours = size(net.limit_pu, 2)
+    flow = [Vector{Any}(fill(0.0, hours)) for _ in net.ends]
+    for (l, br) in enumerate(net.branches)
+        ℓ = net.listed[l]
+        ℓ == 0 && continue                       # both ends at the same bus
+        for t in 1:hours
+            in_service(net, l, t) || continue
+            p_from, _, p_to, _ = _branch_flow_expressions(net, av, l, t, formulation)
+            flow[ℓ][t] = (br.from_bus < br.to_bus ? 0.5 : -0.5) * net.base_mva * (p_from - p_to)
+        end
+    end
+    for (k, d) in enumerate(net.dc_lines)
+        flow[d.listed] = (d.from_bus < d.to_bus ? 1.0 : -1.0) .* av.dc_flow[k, :]
+    end
+    return flow
+end
+
+"""
+    extract_acopf_flows(av::ACOPFVariables) → (lines, flow, loss)
+
+Active flow and loss (MW) of every branch of the solved ACOPF model, each a
+vector per branch with one value per step, in the DC formulation's order and
+direction: lines, then transformers, from the lower bus of `lines[ℓ]` to the
+higher. The flow is the one in the middle of the branch, `(P_from - P_to)/2`:
+with half of the loss `P_from + P_to` at each end, as the DC loss model has
+it, it gives the power that leaves each bus.
+"""
+function extract_acopf_flows(av::ACOPFVariables)
+    net = av.net
+    hours = size(net.limit_pu, 2)
+    flow = [zeros(hours) for _ in net.ends]
+    loss = [zeros(hours) for _ in net.ends]
+    # Voltage products V_i V_j* at the solution, whatever the variables are
+    V = av.vm !== nothing ? value.(av.vm) .* cis.(value.(av.va)) :
+        av.vr !== nothing ? complex.(value.(av.vr), value.(av.vi_rect)) : nothing
+    w, wr, wi = V === nothing ? (value.(av.w), value.(av.wr), value.(av.wi)) :
+                (abs2.(V), nothing, nothing)
+    for (l, br) in enumerate(net.branches)
+        ℓ = net.listed[l]
+        ℓ == 0 && continue                       # both ends at the same bus
+        i, j = br.from_bus, br.to_bus
+        for t in 1:hours
+            in_service(net, l, t) || continue
+            w_ij = V === nothing ? complex(wr[l, t], wi[l, t]) : V[i, t] * conj(V[j, t])
+            p_from, _, p_to, _ = _w_space_flows(br, w[i, t], w[j, t], real(w_ij), imag(w_ij))
+            flow[ℓ][t] = (i < j ? 1 : -1) * 0.5 * (p_from - p_to) * net.base_mva
+            loss[ℓ][t] = (p_from + p_to) * net.base_mva
+        end
+    end
+    for (k, d) in enumerate(net.dc_lines)
+        flow[d.listed] = (d.from_bus < d.to_bus ? 1 : -1) .* value.(av.dc_flow[k, :])
+        loss[d.listed] = value.(av.dc_loss[k, :])
+    end
+    return net.ends, flow, loss
 end
 
 """

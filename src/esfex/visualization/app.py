@@ -139,10 +139,9 @@ def run_studio(config=None, system: str | None = None,
         # Deferred import to keep module lightweight
         from pathlib import Path
 
-        import yaml as _yaml
-
         from esfex.config.loader import load_config
         from esfex.config.schema import ESFEXConfig
+        from esfex.utils.yaml_io import read_yaml
 
         config_path = None
         if isinstance(config, (str, Path)):
@@ -156,7 +155,7 @@ def run_studio(config=None, system: str | None = None,
             # Read raw YAML dict for GUI-only keys (e.g. visual_scaling)
             if config_path and config_path.is_file():
                 with open(config_path, "r", encoding="utf-8") as fh:
-                    window._raw_config_dict = _yaml.safe_load(fh) or {}
+                    window._raw_config_dict = read_yaml(fh) or {}
             # Actual population happens in Phase 3 (GuiModel + serializer)
         if config_path is not None:
             window._config_path = str(config_path)

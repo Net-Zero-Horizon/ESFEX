@@ -60,6 +60,11 @@ class GeoAssetDomainControl(QGroupBox):
 
         self.refresh()
 
+    def current(self) -> tuple[str, dict]:
+        """Name and GeoJSON of the selected asset."""
+        info = self._assets().get(self._combo.currentData())
+        return self._combo.currentText(), getattr(info, "geojson_data", None) or {}
+
     def _assets(self) -> dict:
         if self._provider is None:
             return {}

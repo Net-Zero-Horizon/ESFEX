@@ -152,7 +152,8 @@ class _PlotNamespace:
             total = demand.sum(axis=0)
         else:
             total = demand
-        sorted_load = np.sort(total)[::-1]
+        # Steps of a failed dispatch window are NaN: left out of the curve
+        sorted_load = np.sort(total[~np.isnan(total)])[::-1]
         ax.plot(sorted_load)
         ax.set_xlabel("Hours")
         ax.set_ylabel("MW")
@@ -303,13 +304,24 @@ class _WorkflowsNamespace:
     # ── Hazard Assessment ─────────────────────────────────────
 
     @staticmethod
-    def hazard_screening(coordinates):
-        """Screen multiple locations for all 7 natural hazard types.
+    def hazard_screening(coordinates, return_periods=None,
+                         accept_licence=False, **kwargs):
+        """Screen multiple locations for the natural hazards.
 
         Parameters
         ----------
         coordinates : list of (lat, lon) tuples
             Locations to screen.
+        return_periods : list of int, optional
+            Years; default 10, 25, 50, 100, 250, 500 and 1000.
+        accept_licence : bool
+            Accept the CC BY-NC-SA 4.0 licence of the GEM seismic hazard
+            map, which the first seismic fetch downloads. Without it the
+            earthquake is listed in ``metadata["no_data"]``.
+        **kwargs
+            ``pga_rasters`` / ``ash_rasters`` (``{return_period: path}``,
+            volcanic is screened only with them), ``ssp`` and ``year``
+            (flood and coastal flooding; none: historical baseline).
 
         Returns
         -------
@@ -319,11 +331,15 @@ class _WorkflowsNamespace:
         Example
         -------
         >>> coords = [(21.5, -77.8), (22.4, -79.9)]
-        >>> him = esfex.workflows.hazard_screening(coords)
+        >>> him = esfex.workflows.hazard_screening(coords, accept_licence=True)
         """
-        from esfex.models.hazard_assessment import ScreeningFetcher
+        from esfex.models.hazard_assessment import (
+            DEFAULT_RETURN_PERIODS, ScreeningFetcher,
+        )
         fetcher = ScreeningFetcher()
-        return fetcher.fetch(coordinates)
+        return fetcher.fetch(
+            coordinates, return_periods or DEFAULT_RETURN_PERIODS,
+            accept_licence=accept_licence, **kwargs)
 
     @staticmethod
     def risk_assessment(hazard_maps, node_components,
@@ -683,7 +699,9 @@ class ESFEXAPI:
         when a file has none). ``investments`` is the new capacity of each
         technology in the year, in MW, summed over nodes. ``summary`` holds
         the year's scalars (``total_cost``, ``renewable_penetration``,
-        ``co2_emissions``, ``loss_of_load``, ``solve_time``, ...).
+        ``co2_emissions``, ``loss_of_load``, ``solve_time``, ...). The steps
+        of a dispatch window that failed to solve are NaN in every hourly
+        series: aggregate them with ``np.nansum`` / ``np.nanmean``.
 
         Parameters
         ----------
@@ -795,7 +813,10 @@ class ESFEXAPI:
                                 name = names_by_kind[kind].get(idx, f"{kind}_{idx}")
                                 investments[name] = investments.get(name, 0.0) + float(value)
                     elif not attr.startswith("retirement_"):
-                        summary[attr] = value.item() if hasattr(value, "item") else value
+                        # Array attributes (failed_windows, a merged run's
+                        # targets per system) as lists
+                        summary[attr] = (value.tolist() if isinstance(value, np.ndarray)
+                                         else value.item() if hasattr(value, "item") else value)
                 out["summary"][yr] = summary
                 if investments:
                     out["investments"][yr] = investments

@@ -18,6 +18,11 @@ using LinearAlgebra
 using SparseArrays
 using Statistics: mean
 import MathOptInterface as MOI
+# Worker processes for the day subproblems of Benders (benders_processes.jl)
+using Distributed: addprocs, rmprocs, remotecall, remotecall_eval,
+    ProcessExitedException
+import Distributed
+using Serialization: serialize, deserialize
 
 # Optional solver packages -- loaded on demand via `import`
 # (using `import` avoids errors when packages are not installed)
@@ -121,11 +126,14 @@ function sync_highs_threads!(model::JuMP.Model)
     return
 end
 
-# The optimize hook of a model ESFEX builds (`solver_model`); the loss
-# repair's hook (`optimize_exact_losses!`) replaces it and syncs too
+# The optimize hook of a model ESFEX builds (`solver_model`). The hook of
+# quadratic line losses (`optimize_line_losses!`) replaces it, syncs too and
+# adds the SCOPF's limits in each of its solves
 function optimize_synced!(model; kwargs...)
     sync_highs_threads!(model)
-    return JuMP.optimize!(model; ignore_optimize_hook = true, kwargs...)
+    return optimize_contingencies!(model; kwargs...) do
+        JuMP.optimize!(model; ignore_optimize_hook = true, kwargs...)
+    end
 end
 
 # Solvers whose native problem form is the one ESFEX writes for a DC model:
@@ -170,15 +178,20 @@ end
 # Include type definitions first (depends on JuMP and MOI imports above)
 include("types.jl")
 
+# Units, bounds and constants of the problem Clarabel gets
+include("conic_scaling.jl")
+
 # User-defined constraint registry + built-in declarative hook (additive;
 # applied at the end of a model build). Must precede the builders that call it.
 include("user_constraints.jl")
 
 # Include model components
+include("line_losses.jl")
 include("transmission_dc.jl")
 include("transmission_ac.jl")
 include("transmission_acopf.jl")
 include("power_system.jl")
+include("contingency_limits.jl")   # post-contingency limits of the SCOPF
 include("primary_energy.jl")
 include("committed_steps.jl")
 include("master_problem.jl")
@@ -190,14 +203,16 @@ include("electrolyzer.jl")
 include("dcopf_benchmark.jl")
 include("acopf_benchmark.jl")
 include("log_forwarding.jl")   # Julia logs → the Python logger
+include("benders_processes.jl")   # Benders day subproblems in worker processes
 
 # =============================================================================
 # Exports
 # =============================================================================
 
 # Configuration types
-export NetworkConfig, GeneratorConfig, BatteryConfig, BusData
+export NetworkConfig, TransmissionInterface, GeneratorConfig, BatteryConfig, BusData
 export UnitProfile
+export write_debug_model
 export TechnologyConfig, BatteryTechnologyConfig
 export CostSegment, CO2BudgetGroup
 export TransmissionLineData, TransformerData
@@ -209,7 +224,7 @@ export PowerSystemInput, PowerSystemVariables, PowerSystemResult
 
 # TransmissionDC functions
 export TransmissionDC, build_incidence_matrix
-export add_dc_constraints!, add_line_capacity_constraints!
+export add_dc_constraints!, add_line_capacity_constraints!, add_interface_constraints!
 export add_converter_constraints!, add_converter_objective_terms
 
 # TransmissionAC functions (Newton-Raphson verification)
@@ -247,17 +262,17 @@ export build_electrolyzer_variables!, add_electrolyzer_constraints!
 export get_electrolyzer_objective_terms, extract_electrolyzer_solution
 
 # Primary Energy types and functions
-export FuelConfig, FuelInfrastructureConfig, NonElectricDemandConfig
+export FuelConfig, FuelInvestment, FuelInfrastructureConfig, NonElectricDemandConfig
 export FuelRouteParams, TransportRoute
 export PrimaryEnergyInput, PrimaryEnergyVariables, PrimaryEnergyResult
 export create_primary_energy_model, create_temporal_mapping
 export build_primary_energy_variables!, add_primary_energy_constraints!
 export get_primary_energy_objective_terms, extract_primary_energy_solution
-export couple_primary_energy_to_power_system!, in_transit_arrivals
+export couple_primary_energy_to_power_system!, in_transit_arrivals, period_quota_carry
 export final_storage_levels, pe_node_roles, pe_generator_nodes, PENodeRoles
 
 # Master Problem types and functions
-export SystemNodeRange
+export SystemNodeRange, NodeData
 export MasterProblemInput, MasterProblemVariables, MasterProblemResult
 export create_master_problem, build_master_variables!
 export add_investment_constraints!, add_budget_constraints!
@@ -265,7 +280,7 @@ export add_retirement_cascade_constraints!, add_re_target_constraints!
 export add_re_growth_cap!, define_re_share!
 export add_capacity_adequacy_constraints!
 export build_master_objective!, extract_master_solution, optimize_master!, optimize_dispatch!,
-       loss_repair_bounds
+       line_loss_totals
 
 # Fuel block of the master (#89)
 export MasterFuelInput, MasterFuelVariables, add_master_fuel_day!
@@ -286,7 +301,7 @@ export build_cumulative_capacity_expressions
 
 # Representative Days Validation (CRITICAL for correct RE investment)
 export create_day_ps_vars!, add_day_operational_constraints!
-export calculate_day_operational_cost, add_representative_days_validation!
+export calculate_day_operational_cost_tsam, add_representative_days_validation!
 
 # Stochastic Programming types and functions
 export ScenarioMultipliers, Scenario, StochasticMasterInput
@@ -300,11 +315,10 @@ export extract_unit_operation, retire_units, solve_with_npv_iteration, npv_round
 
 # MGA / SPORES
 export MGAResult
-export run_mga_spores, compute_frequency_scores, set_spores_objective!
-# SPORES roadmap (Phase 2): distinct objective functions and dispatcher
-export run_spores, apply_spores_objective!
-export set_min_build_objective!, set_tech_equity_objective!
-export set_regional_equity_objective!, set_evolutionary_distance_objective!
+export run_mga_spores, hsj_elements, hsj_weights
+export run_spores
+export set_min_build_objective!, set_capacity_scores_objective!
+export SporesElement, spores_elements, spores_capacities, spores_scores
 
 export build_investment_cost_expression
 
@@ -341,7 +355,7 @@ const HIGHS_OPTIONS_KNOWN = Dict{String, Bool}()
     highs_has_option(name) -> Bool
 
 Whether the HiGHS library in use has the option `name` (HiPO's `hipo_system`
-came with HiGHS 1.12).
+came with HiGHS 1.12, `pdlp_scaling_mode` after it).
 """
 highs_has_option(name::String) = get!(HIGHS_OPTIONS_KNOWN, name) do
     probe = HiGHS.Optimizer()
@@ -369,8 +383,10 @@ function create_optimizer(; solver_name::String="highs", threads::Int=4,
         # Apply user-provided solver_options (override defaults)
         for (k, v) in solver_options
             # HiGHS before 1.12 has no HiPO: its interior point is IPX, and
-            # the Newton system of HiPO is not an option it knows
-            string(k) == "hipo_system" && !highs_has_option("hipo_system") && continue
+            # the Newton system of HiPO is not an option it knows. An older
+            # PDLP has no scaling mode either
+            string(k) in ("hipo_system", "pdlp_scaling_mode") &&
+                !highs_has_option(string(k)) && continue
             push!(attrs, string(k) => v)
         end
         # LP algorithm: when the user does not pin "solver", let HiGHS choose
@@ -473,7 +489,8 @@ function create_optimizer(; solver_name::String="highs", threads::Int=4,
         for (k, v) in solver_options
             push!(attrs, string(k) => v)
         end
-        return optimizer_with_attributes(OptimizerType, attrs...)
+        return optimizer_with_attributes(
+            () -> ScaledConic(OptimizerType(), _dispatch_column_unit), attrs...)
     elseif name == "scs"
         attrs = Pair{String,Any}[
             "max_iters" => 100_000,
@@ -507,14 +524,23 @@ The smaller of `time_limit` and `cap`; `cap` when `time_limit` sets no limit
 capped_time_limit(time_limit::Real, cap::Real) =
     Float64(has_time_limit(time_limit) ? min(time_limit, cap) : cap)
 
+# The `version` line of this package's Project.toml. Read from the file: the
+# Python side loads this module with `include`, where `pkgversion` has no
+# package to ask.
+const ESFEX_VERSION = let project = joinpath(dirname(@__DIR__), "Project.toml")
+    include_dependency(project)
+    found = match(r"^version\s*=\s*\"([^\"]+)\""m, read(project, String))
+    found === nothing && error("No version in $project")
+    String(found.captures[1])
+end
+
 """
     version()
 
-Return the ESFEX.jl version string.
+The version of ESFEX.jl as a string: the `version` of its `Project.toml`,
+which is the version of the Python package it ships with.
 """
-function version()
-    return "0.1.0"
-end
+version() = ESFEX_VERSION
 
 export version
 

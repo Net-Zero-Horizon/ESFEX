@@ -29,8 +29,10 @@ struct TransmissionDC
     max_angle_diff_rad::Float64
     slack_bus::Int
     line_losses::Vector{Float64}        # Per-line series resistance R_pu (loss coefficient)
-    pwl_losses::Union{PWLLossSegments, Nothing}  # Loss segments, see with_loss_model (nothing = lossless)
+    loss_model::String                  # "none", "linear", "pwl" or "quadratic" (line_losses.jl)
+    loss_tolerance_mw::Float64          # Error of the "pwl" segments (MW)
     line_ids::Vector{String}            # line_id per entry in `lines` ("" = transformer/adjacency); id-addresses outage masks
+    controlled::Vector{Bool}            # a DC line (`is_dc_line`): its flow is outside Kirchhoff's voltage law
 end
 
 """
@@ -49,28 +51,28 @@ network in the dispatch.
 has_dc_network(network::NetworkConfig) = network.num_buses > 1
 
 """
-    TransmissionDC(network::NetworkConfig) -> TransmissionDC
+    TransmissionDC(network::NetworkConfig; loss_model = "none", loss_tolerance_mw = 0.01)
+        -> TransmissionDC
 
-Construct TransmissionDC from network configuration.
-Uses per-line data if available, otherwise falls back to adjacency matrix.
+Construct TransmissionDC from network configuration, with the losses of
+`loss_model` (`line_losses.jl`).
+Its lines are `network_lines(network)`: the line data, or the links of the
+adjacency matrix without any.
 Transformer branches are appended as additional lines.
 All indexing is per bus (electrical), not per node (geographic).
 """
-function TransmissionDC(network::NetworkConfig)
-    if !isempty(network.transmission_lines)
-        # Enhanced mode: per-line data with individual impedances
-        raw_lines, raw_capacities, raw_reactances = build_from_line_data(network)
-    else
-        # Legacy mode: adjacency matrix with uniform reactance
-        raw_lines, raw_capacities, raw_reactances = build_from_adjacency(network)
-    end
+function TransmissionDC(network::NetworkConfig; loss_model::AbstractString = "none",
+                        loss_tolerance_mw::Real = 0.01)
+    loss_model in LOSS_MODELS ||
+        throw(ArgumentError("loss_model must be one of $(join(LOSS_MODELS, ", ")), not $(loss_model)"))
+    line_data = network_lines(network)
+    raw_lines, raw_capacities, raw_reactances = build_from_line_data(line_data)
 
     # Track which raw transmission lines are valid (non-self-loop)
-    # Also track per-line loss data source indices
     lines = Tuple{Int, Int}[]
     capacities = Float64[]
     reactances = Float64[]
-    transmission_src_indices = Int[]  # index into network.transmission_lines or 0 for adjacency
+    transmission_src_indices = Int[]  # index into line_data
 
     for (idx, (i, j)) in enumerate(raw_lines)
         if i == j
@@ -105,14 +107,8 @@ function TransmissionDC(network::NetworkConfig)
     losses = Float64[]
     for (idx, (i, j)) in enumerate(lines)
         if idx <= n_transmission
-            # Transmission line
-            src = transmission_src_indices[idx]
-            if !isempty(network.transmission_lines) && src <= length(network.transmission_lines)
-                # Whole-line R, like the reactance in build_from_line_data
-                push!(losses, network.transmission_lines[src].resistance_pu)
-            else
-                push!(losses, reactances[idx] * network.default_r_to_x_ratio)
-            end
+            # Whole-line R, like the reactance in build_from_line_data
+            push!(losses, line_data[transmission_src_indices[idx]].resistance_pu)
         else
             # Transformer branch: use actual series resistance (not losses_fraction)
             # resistance_pu is the proper R for conductance g = R/(R²+X²)
@@ -127,12 +123,7 @@ function TransmissionDC(network::NetworkConfig)
     line_ids = String[]
     for idx in 1:length(lines)
         if idx <= n_transmission
-            src = transmission_src_indices[idx]
-            if !isempty(network.transmission_lines) && src >= 1 && src <= length(network.transmission_lines)
-                push!(line_ids, network.transmission_lines[src].line_id)
-            else
-                push!(line_ids, "")
-            end
+            push!(line_ids, line_data[transmission_src_indices[idx]].line_id)
         else
             # Transformer branch: use the transformer name so its outage mask
             # (keyed under "transformer") can be looked up on this same flow.
@@ -150,181 +141,41 @@ function TransmissionDC(network::NetworkConfig)
         network.max_angle_diff_rad,
         network.slack_bus,
         losses,
-        nothing,  # pwl_losses: attached by with_loss_model() after construction
-        line_ids
+        loss_model,
+        loss_tolerance_mw,
+        line_ids,
+        [ℓ <= n_transmission && is_dc_line(line_data[transmission_src_indices[ℓ]])
+         for ℓ in eachindex(lines)]
     )
 end
 
 """
-    with_loss_model(transmission::TransmissionDC, segments::Int, s_base::Float64;
-                    tolerance_mw = 0.0) -> TransmissionDC
+    loss_coefficient(transmission, ℓ, s_base) -> Float64
 
-Attach the configured loss model (`pwl_loss_segments` / `transmission_loss_segments`):
-`segments > 0` → PWL quadratic losses (`compute_pwl_loss_segments`): `segments`
-equal segments, or, with `tolerance_mw > 0` (`pwl_loss_tolerance_mw`), segments
-placed by that error tolerance, at most `segments` of them; `segments < 0` →
-linear losses (`linear_loss_segments`), `0` → lossless.
+What the loss of branch `ℓ` takes of its flow (`line_loss`): `r = R_pu / s_base`
+in 1/MW, or in the linear model the constant fraction `R_pu`, at most 1. The
+DC loss of a branch is `R_pu × f_pu²`: its series resistance, not the
+conductance `R / (R² + X²)`, which is some 400 times larger.
 """
-function with_loss_model(t::TransmissionDC, segments::Int, s_base::Float64;
-                         tolerance_mw::Float64 = 0.0)
-    pwl = segments > 0 ? compute_pwl_loss_segments(t, segments, s_base;
-                                                   tolerance_mw = tolerance_mw) :
-          segments < 0 ? linear_loss_segments(t) : nothing
-    losses = segments == 0 ? zeros(length(t.lines)) : t.line_losses
-    return TransmissionDC(t.num_buses, t.lines, t.line_reactances, t.line_capacities,
-        t.incidence_matrix, t.max_angle_diff_rad, t.slack_bus, losses, pwl, t.line_ids)
+function loss_coefficient(transmission::TransmissionDC, ℓ::Int, s_base::Real)
+    R = max(transmission.line_losses[ℓ], 0.0)
+    transmission.loss_model == "none" && return 0.0
+    transmission.loss_model == "linear" && return min(R, 1.0)
+    return min(R, MAX_LOSS_RESISTANCE) / (s_base > 0 ? s_base : 100.0)
 end
 
 """
-    linear_loss_segments(transmission::TransmissionDC) -> PWLLossSegments
-
-Linear loss model as a single segment of slope `λ_l = R_pu`: a constant fraction
-`λ_l` of the flow is lost whichever way it runs, split between both ends like the
-PWL losses. (It used to scale the flow at the lower-index end by `1 - λ_l`, which
-created energy whenever the flow ran from that end.)
-"""
-function linear_loss_segments(transmission::TransmissionDC)
-    n_lines = length(transmission.lines)
-    λ = [l <= length(transmission.line_losses) ? clamp(transmission.line_losses[l], 0.0, 1.0) : 0.0
-         for l in 1:n_lines]
-    widths = [[max(transmission.line_capacities[l], 0.0)] for l in 1:n_lines]
-    return PWLLossSegments(1, widths, [[λ[l]] for l in 1:n_lines], λ)
-end
-
-# Relative error of the loss segments placed by tolerance, as in PyPSA's
-# `define_secant_loss_constraints` (its default `rtol`)
-const PWL_LOSS_RTOL = 0.1
-
-"""
-    loss_breakpoints(r, f_max, tolerance_mw, max_segments) -> Vector{Float64}
-
-Breakpoints `0 = p_0 < p_1 < … < p_K = f_max` (MW) of the secants of the loss
-curve `r × p²` (`r` in 1/MW) that keep each secant within `tolerance_mw` of the
-curve, or within `PWL_LOSS_RTOL` of it once that is wider, as PyPSA places
-them (`define_secant_loss_constraints`). A secant over `[a, b]` lies at most
-`r (b - a)² / 4` above the curve, so the first `p_1 = 2 √(tolerance_mw / r)`;
-then `p_k = p_{k-1} × max(k / (k - 1), 1 + 2 (rtol + √(rtol + rtol²)))`: equal
-widths at the absolute tolerance first, then widths growing with the flow at
-the relative one. A line whose capacity is below `p_1` has one segment. At
-most `max_segments`: the last one then reaches `f_max` (wider than the
-tolerance).
-"""
-function loss_breakpoints(r::Float64, f_max::Float64, tolerance_mw::Float64,
-                          max_segments::Int)
-    p1 = 2 * sqrt(tolerance_mw / r)
-    step_rtol = 1 + 2 * (PWL_LOSS_RTOL + sqrt(PWL_LOSS_RTOL + PWL_LOSS_RTOL^2))
-    bp = [0.0]
-    factor = 1.0      # p_k / p_1
-    k = 1
-    while factor * p1 < f_max && length(bp) < max_segments
-        push!(bp, factor * p1)
-        k += 1
-        factor *= max(k / (k - 1), step_rtol)
-    end
-    push!(bp, f_max)
-    return bp
-end
-
-"""
-    compute_pwl_loss_segments(transmission::TransmissionDC, num_segments::Int, s_base::Float64;
-                              tolerance_mw = 0.0) -> PWLLossSegments
-
-Pre-compute piecewise linear loss segments for all transmission lines.
-
-Approximates quadratic losses `P_loss(f) = g_l × f²_pu × S_base` by secants:
-linear segments with increasing marginal slopes, exact at their breakpoints
-and above the curve between them. Since power flow `pf` is in MW, we convert
-to per-unit: `f_pu = pf / S_base`, giving `P_loss = r × pf²` with
-`r = g_l / S_base` (1/MW). Convexity ensures the LP solver fills lower-cost
-segments first without binary variables.
-
-For each line `l` with loss coefficient `g_l` (its R in p.u.) and capacity
-`f_max` (MW), the segment from breakpoint `a` to `b` has slope `r (a + b)`:
-- `tolerance_mw > 0` (`pwl_loss_tolerance_mw`: the dispatch, the master and
-  Benders): breakpoints by error tolerance (`loss_breakpoints`), at most
-  `num_segments` of them, so many on a heavily rated line and one on a short
-  or lightly rated one. Most island lines run below a third of their rating,
-  where equal segments lose in proportion to the flow, not to its square
-  (+38 % to +126 % with 3 segments on the Caribbean systems' 48-hour
-  dispatches, +80 % to +1,000 % with 2 in their masters; +6 % to +36 % at
-  0.01 MW, the larger figures on lines that carry almost nothing).
-- `tolerance_mw = 0`: `num_segments` equal segments, breakpoints
-  `f_k = k × f_max / N`, slopes `g_l × (2k - 1) × Δf / S_base`.
-
-Lines with zero resistance or zero capacity get zero slopes (lossless).
-`num_segments` of the result is the most segments of a line.
-"""
-function compute_pwl_loss_segments(transmission::TransmissionDC, num_segments::Int, s_base::Float64=100.0;
-                                   tolerance_mw::Float64 = 0.0)
-    if s_base <= 0
-        s_base = 100.0
-    end
-    n_lines = length(transmission.lines)
-    widths = Vector{Vector{Float64}}(undef, n_lines)
-    slopes = Vector{Vector{Float64}}(undef, n_lines)
-    conductances = zeros(n_lines)
-
-    # Defensive clamp on the loss coefficient.  The DC loss coefficient is
-    # R_pu (per-unit series resistance); a physical branch has R_pu well
-    # under 1.0 p.u.  MAX_G guards against pathological R_pu from bad
-    # configs so PWL slopes stay within a solver-friendly range.
-    MAX_G = 50.0
-
-    for l in 1:n_lines
-        R_l = l <= length(transmission.line_losses) ? transmission.line_losses[l] : 0.0
-        f_max = transmission.line_capacities[l]
-
-        if R_l <= 0 || f_max <= 0
-            # Lossless line: zero slopes
-            conductances[l] = 0.0
-            n = tolerance_mw > 0 ? 1 : num_segments
-            widths[l] = fill(f_max > 0 ? f_max / n : 1.0, n)
-            slopes[l] = zeros(n)
-            continue
-        end
-
-        # DC power-flow series loss: P_loss_pu ≈ R_pu · P_flow_pu², so the
-        # loss coefficient is the per-unit SERIES RESISTANCE R_pu — NOT the
-        # admittance conductance G = R/(R²+X²).  Using G overstated losses
-        # by ≈1/X² (~400× for a typical 0.05 p.u. branch): the PWL slope
-        # g_l·(2k-1)·Δf/S_base reached ~13 MW-loss per MW-flow, making
-        # power routing infeasible and forcing ~100% load shed.
-        # MAX_G is kept as a defensive clamp against pathological R_pu from
-        # bad configs (a physical branch has R_pu well under 1.0 p.u.).
-        g_l = min(R_l, MAX_G)
-        conductances[l] = g_l
-
-        if tolerance_mw > 0
-            r = g_l / s_base
-            bp = loss_breakpoints(r, f_max, tolerance_mw, num_segments)
-            widths[l] = diff(bp)
-            slopes[l] = [r * (bp[k] + bp[k + 1]) for k in 1:length(bp) - 1]
-            continue
-        end
-
-        Δf = f_max / num_segments
-        widths[l] = fill(Δf, num_segments)
-        # PWL slope in MW/MW: m_k = g_l × (2k-1) × Δf / S_base
-        # The /S_base converts from per-unit loss to MW loss for MW-valued flows.
-        slopes[l] = [g_l * (2k - 1) * Δf / s_base for k in 1:num_segments]
-    end
-
-    return PWLLossSegments(maximum(length, widths; init = num_segments > 0 ? 1 : 0),
-                           widths, slopes, conductances)
-end
-
-"""
-    build_from_line_data(network::NetworkConfig) -> (lines, capacities, reactances)
+    build_from_line_data(line_data) -> (lines, capacities, reactances)
 
 Build line list from explicit TransmissionLineData.
 Each physical line gets its own entry (supports parallel lines between same node pair).
 """
-function build_from_line_data(network::NetworkConfig)
+function build_from_line_data(line_data::Vector{TransmissionLineData})
     lines = Tuple{Int, Int}[]
     capacities = Float64[]
     reactances = Float64[]
 
-    for tl in network.transmission_lines
+    for tl in line_data
         i, j = tl.from_node, tl.to_node
         edge = i < j ? (i, j) : (j, i)
         push!(lines, edge)
@@ -337,35 +188,31 @@ function build_from_line_data(network::NetworkConfig)
 end
 
 """
-    build_from_adjacency(network::NetworkConfig) -> (lines, capacities, reactances)
+    network_lines(network::NetworkConfig) -> Vector{TransmissionLineData}
 
-Legacy mode: build line list from adjacency matrix with uniform reactance.
-X_ij = reactance_per_km × distance_km / Z_base, Z_base = voltage_level_kv² / s_base
-(0.01 p.u. without a distance)
-Adjacency matrix is now bus×bus.
+The lines the power flow of `network` runs on, in every formulation (DC, the
+AC ones and the AC verification): its line data or, without any, one line per
+link of the adjacency matrix (bus × bus), from the lower bus to the higher,
+with the larger of the pair's two capacities.
+
+Such a line has no id, X = reactance_per_km × distance_km / Z_base with
+Z_base = voltage_level_kv² / s_base (0.01 p.u. without a distance),
+R = X × default_r_to_x_ratio, and no charging.
 """
-function build_from_adjacency(network::NetworkConfig)
-    lines = Tuple{Int, Int}[]
-    capacities = Float64[]
-    reactances = Float64[]
-    n = network.num_buses
-
-    for i in 1:n
-        for j in (i+1):n
-            cap_ij = network.connections[i, j]
-            cap_ji = network.connections[j, i]
-            if cap_ij > 0 || cap_ji > 0
-                push!(lines, (i, j))
-                push!(capacities, max(cap_ij, cap_ji))
-                distance_km = network.distances[i, j]
-                z_base = network.voltage_level_kv^2 / network.s_base
-                x_pu = distance_km > 0 ? network.reactance_per_km * distance_km / z_base : 0.01
-                push!(reactances, x_pu)
-            end
-        end
+function network_lines(network::NetworkConfig)
+    isempty(network.transmission_lines) || return network.transmission_lines
+    lines = TransmissionLineData[]
+    z_base = network.voltage_level_kv^2 / network.s_base
+    for i in 1:network.num_buses, j in (i + 1):network.num_buses
+        cap = max(network.connections[i, j], network.connections[j, i])
+        cap > 0 || continue
+        km = network.distances[i, j]
+        x = km > 0 ? network.reactance_per_km * km / z_base : 0.01
+        push!(lines, TransmissionLineData(
+            "", i, j, cap, x, x * network.default_r_to_x_ratio, 0.0, km,
+            network.voltage_level_kv, 1, 50.0, "AC"))
     end
-
-    return lines, capacities, reactances
+    return lines
 end
 
 """
@@ -402,82 +249,6 @@ function pair_flow(vars::PowerSystemVariables, i::Int, j::Int, t::Int)
     return e
 end
 
-# =============================================================================
-# Exact PWL losses: no line may lose more than the PWL loss of its net flow
-# =============================================================================
-#
-# The PWL loss of a line-step is `ploss = Σ_k m_k (dp_k + dn_k)` with the flow
-# `pf = Σ dp_k − Σ dn_k`. Nothing in an LP stops both directions carrying flow
-# at once, or a steep segment filling before a flat one, so whenever energy is
-# worth less than nothing somewhere (curtailment has a cost, a curtailment
-# limit or an RE target that counts renewable output binds) the solver loses
-# energy on the lines on purpose: up to twice the full-flow loss of every lossy
-# line, at no cost. Cuba, 2049: 9.3 TWh "lost" (23 % of supply) and no
-# curtailment. No LP can forbid it (the set {loss = f(|pf|)} is not convex),
-# so each solve is repaired instead (`optimize_exact_losses!`).
-
-"""
-    LossBlock
-
-One lossy line at one step, as `add_dc_constraints!` builds it: the loss
-constraint `ploss == Σ m_k (dp_k + dn_k)`, the flow and its segments, and the
-repair state (`dir` 0 = PWL; ±1 = linearised, flow held in that direction
-and `ploss = alpha × |pf|`; `retunes`, times `alpha` was updated;
-`releases`, times the direction check released it in this solve, and
-`prefer`, the direction it is held in when linearised again, 0 for none).
-"""
-mutable struct LossBlock
-    con::ConstraintRef
-    ploss::VariableRef
-    pf::VariableRef
-    dp::Vector{VariableRef}
-    dn::Vector{VariableRef}
-    widths::Vector{Float64}
-    slopes::Vector{Float64}
-    open_last::Bool        # last segment unbounded (expandable line)
-    group::Int             # time step (of one add_dc_constraints! call)
-    dir::Int
-    alpha::Float64
-    retunes::Int           # times alpha followed the flow in this solve
-    releases::Int          # times released by the direction check in this solve
-    prefer::Int            # direction to hold it in when linearised again (0: its flow's)
-end
-
-"""
-    PWLLossRepair
-
-The lossy line-steps of a model (`model.ext[:pwl_loss_repair]`) and the
-number of time-step groups registered so far (one per step of each
-`add_dc_constraints!` call: a dispatch window, or one representative day of
-a master or Benders subproblem).
-"""
-mutable struct PWLLossRepair
-    blocks::Vector{LossBlock}
-    n_groups::Int
-end
-
-# A copy (copy_model) gets no registry: the hook then solves it as it stands
-JuMP.copy_extension_data(::PWLLossRepair, ::JuMP.AbstractModel, ::JuMP.AbstractModel) = nothing
-
-# Rounds of the repair, the ones that release directions included
-const LOSS_REPAIR_MAX_ROUNDS = 8
-# The direction check (step 3 of `optimize_exact_losses!`) is off: on Cuba's
-# master it took the repair from 3 rounds to 19 and the master 2.5 to 10 times
-# longer (a TSAM year from 0.5 h to over 6 h). Tests switch it on.
-const LOSS_REPAIR_DIRECTION_CHECK = Ref(false)
-const LOSS_REPAIR_TOL_MW = 1e-3      # over-loss (MW) ignored as solver noise
-# A line-step released twice by the direction check stays held (no cycling)
-const LOSS_REPAIR_MAX_RELEASES = 2
-# A held line-step is released when reversing it would save more than this
-# share of the objective (first-order: its reduced cost × its first segment)
-const LOSS_REPAIR_REVERSE_RTOL = 1e-7
-const LOSS_REPAIR_SECANT_RTOL = 0.02 # linearised loss within 2 % of the PWL loss
-const LOSS_REPAIR_SECANT_TOL_MW = 0.1 # ... or within 0.1 MW
-const LOSS_REPAIR_MAX_RETUNES = 2    # then the line-step keeps its alpha
-# A round only to update alphas runs while the linearised losses, together,
-# miss the PWL losses of their flows by more than 0.1 % of all line losses
-const LOSS_REPAIR_RETUNE_SHARE = 1e-3
-
 # Per solver: the parameter that makes a re-solve ignore the previous basis,
 # its value, and the LP method parameter with its simplex values (for which
 # the previous basis is the method's own warm start)
@@ -505,7 +276,8 @@ end
 """
     optimize_like_first!(model; kwargs...)
 
-Re-solve a model the loss repair has changed with the LP method of its first
+Solve a model that may have changed since its last solve (another round of the
+line losses or of the SCOPF's contingencies) with the LP method of its first
 solve. Gurobi and CPLEX restart a changed LP from the previous basis with
 simplex, whatever method the user set: on a Cuba master that barrier solves
 in 2 minutes, that dual/primal simplex ran 47+ minutes. Unless the user chose
@@ -594,6 +366,35 @@ function clear_solver_state!(model)
 end
 
 """
+    write_debug_model(model, path) -> String
+
+Write `model` to `path` (an `.lp` file) when the LP format holds it, and
+otherwise, for a model with cones (the SOC and QC relaxations), a PSD
+matrix (SDP) or nonlinear constraints (polar AC), to the same name with
+`.mof.json` (MathOptFormat, which holds every constraint JuMP builds and
+which `read_from_file` reads back). Returns the path written.
+"""
+function write_debug_model(model::JuMP.Model, path::AbstractString)
+    out = String(path)
+    if !lp_format_holds(model)
+        out = replace(out, r"\.lp$" => "") * ".mof.json"
+    end
+    JuMP.write_to_file(model, out)
+    return out
+end
+
+# Whether the LP file format holds every constraint and the objective of `model`
+function lp_format_holds(model::JuMP.Model)
+    lp = MOI.FileFormats.Model(format = MOI.FileFormats.FORMAT_LP)
+    for (F, S) in JuMP.list_of_constraint_types(model)
+        MOI.supports_constraint(lp, JuMP.moi_function_type(F), S) || return false
+    end
+    G = JuMP.moi_function_type(JuMP.objective_function_type(model))
+    return MOI.supports(lp, MOI.ObjectiveFunction{G}())
+end
+
+
+"""
     solve_retrying!(solve!, model, retry; again = solve!, label)
 
 Run `solve!()`. When it ends `retry_worthy` and `retry` holds solver
@@ -636,16 +437,15 @@ end
 
 Solve a master problem (`optimize_master!`) or a dispatch window
 (`optimize_dispatch!`): a solve that ends `retry_worthy` is solved once more
-with the solver's `retry` parameters (`solve_retrying!`). With line losses
-each solve of the loss repair is retried there (`optimize_exact_losses!`),
-and a repair round whose re-solve is still not `OPTIMAL` is undone.
+with the solver's `retry` parameters (`solve_retrying!`). With quadratic line
+losses each of their solves is retried there (`optimize_line_losses!`).
 `label` names the model in the warnings.
 """
 function optimize_retrying!(model, retry, label::AbstractString)
-    reg = get(model.ext, :pwl_loss_repair, nothing)
-    if reg isa PWLLossRepair && !isempty(reg.blocks)
-        # Each solve of the loss repair is retried there: retrying the whole
-        # repair would solve every round again
+    if successive_losses(model) || haskey(model.ext, :thermal_limits)
+        # Each solve of the line losses, or of the branch limits of an AC
+        # relaxation (`optimize_thermal_limits!`), is retried there: retrying
+        # the whole sequence would solve every round again
         model.ext[:solve_retry] = retry
         model.ext[:solve_label] = label
         try
@@ -678,8 +478,8 @@ When `model` carries fallback solver options (`model.ext[:method_fallback]`,
 from `MasterProblemInput.method_fallback`: the LP method of its solver
 options is ESFEX's choice and not the user's) and its solve ended
 `undecided`, solve it again from cold with them, with a warning that starts
-with `label`, and set the options back afterwards. With line losses the
-whole loss repair is solved again (`optimize_retrying!`).
+with `label`, and set the options back afterwards. Quadratic line losses
+start again from their first solve (`optimize_retrying!`).
 
 It is the rule of HiGHS's own solver selection (`solveLpWithSelection`,
 HiGHS 1.16.1): "The user didn't ask for IPM, so its failure must not end the
@@ -717,446 +517,6 @@ function optimize_falling_back!(model, label::AbstractString)
     return
 end
 
-"""
-    pwl_loss_repair!(model) -> PWLLossRepair
-
-The model's loss registry, created (with `optimize_exact_losses!` as its
-optimize hook) on first use.
-"""
-function pwl_loss_repair!(model)
-    reg = get(model.ext, :pwl_loss_repair, nothing)
-    reg isa PWLLossRepair && return reg
-    reg = PWLLossRepair(LossBlock[], 0)
-    model.ext[:pwl_loss_repair] = reg
-    set_optimize_hook(model, optimize_exact_losses!)
-    return reg
-end
-
-"""
-    pwl_loss_value(blk::LossBlock, F) -> Float64
-
-PWL loss of a flow of magnitude `F` on the line: its segments filled in
-order (the open last segment of an expandable line takes the rest).
-"""
-function pwl_loss_value(blk::LossBlock, F::Real)
-    rem = max(F, 0.0)
-    loss = 0.0
-    N = length(blk.widths)
-    for k in 1:N
-        take = (k == N && blk.open_last) ? rem : min(rem, blk.widths[k])
-        loss += blk.slopes[k] * take
-        rem -= take
-        rem <= 0 && break
-    end
-    return loss
-end
-
-# Loss per MW of a linearised block at flow F: the PWL secant (first slope at 0)
-loss_secant(blk::LossBlock, F::Real) = F > 1e-6 ? pwl_loss_value(blk, F) / F : blk.slopes[1]
-
-# A linearised block carries its whole flow on the first segment of its
-# direction (`ploss = alpha × that segment`)
-function set_block_alpha!(blk::LossBlock, alpha::Float64)
-    set_normalized_coefficient(blk.con, (blk.dir > 0 ? blk.dp : blk.dn)[1], -alpha)
-    blk.alpha = alpha
-end
-
-function linearise_block!(blk::LossBlock, dir::Int, alpha::Float64)
-    same, opp = dir > 0 ? (blk.dp, blk.dn) : (blk.dn, blk.dp)
-    foreach(v -> set_upper_bound(v, 0.0), opp)
-    # The other segments would be copies of the first at the same alpha: a
-    # degenerate LP the solvers then wander through
-    foreach(v -> set_upper_bound(v, 0.0), @view same[2:end])
-    if blk.open_last
-        has_upper_bound(same[1]) && delete_upper_bound(same[1])
-    else
-        set_upper_bound(same[1], sum(blk.widths))
-    end
-    blk.dir = dir
-    blk.retunes = 0
-    set_block_alpha!(blk, alpha)
-end
-
-function restore_block!(blk::LossBlock)
-    blk.dir == 0 && return false
-    same, opp = blk.dir > 0 ? (blk.dp, blk.dn) : (blk.dn, blk.dp)
-    set_normalized_coefficient(blk.con, same[1], -blk.slopes[1])
-    N = length(blk.widths)
-    for k in 1:N, v in (same[k], opp[k])
-        if k < N || !blk.open_last
-            set_upper_bound(v, blk.widths[k])
-        elseif has_upper_bound(v)
-            delete_upper_bound(v)
-        end
-    end
-    blk.dir = 0
-    blk.alpha = 0.0
-    blk.retunes = 0
-    return true
-end
-
-# Back to the PWL model as built; true if some block was linearised
-restore_pwl_losses!(reg::PWLLossRepair) =
-    foldl((changed, b) -> restore_block!(b) | changed, reg.blocks; init = false)
-
-"""
-    optimize_exact_losses!(model; kwargs...)
-
-Optimize hook of every model with PWL line losses (set by
-`add_dc_constraints!`), so each `optimize!` returns losses that never exceed
-the PWL loss of the net flow on any line:
-
-1. Solve with the PWL loss model as built (exact wherever energy has a
-   positive value: the LP then fills segments in order, one direction).
-2. Each step where some line loses more than the PWL loss of its flow
-   `|pf|` is repaired on every lossy line of that step: the flow is held in
-   the direction it had and the loss becomes `alpha × |pf|`, with `alpha`
-   the PWL secant at that flow (a linear function of the flow, so nothing
-   can be lost beyond it). The model is solved again; `alpha` follows the
-   new flow until the loss is within 2 % (or 0.1 MW) of the PWL loss, at most
-   twice per line-step, and steps that now over-lose are repaired too. A
-   round that would only update alphas is skipped when the linearised
-   losses together miss the PWL losses of their flows by at most
-   $(100 * LOSS_REPAIR_RETUNE_SHARE) % of all line losses.
-3. Direction check (`reversible_blocks`), off unless
-   `LOSS_REPAIR_DIRECTION_CHECK[]` is set (it multiplies the rounds and the
-   solve time of a large master): once the losses are settled, a
-   held line-step whose flow sits at zero and whose opposite direction
-   would lower the objective (reduced cost of that direction's first
-   segment, held at 0) is released back to the PWL model and the repair
-   goes on from step 2; if it over-loses again it is held in the direction
-   its reduced cost asked for. The direction an over-losing PWL solve
-   happens to put on a line was otherwise kept for the whole solve, and the
-   end point depended on it (Cuba's one-year master: 4.4 % between two
-   Gurobi methods; with the check, 4.3 % lower under barrier).
-   A line-step is released at most $(LOSS_REPAIR_MAX_RELEASES) times per
-   solve, and the repair runs at most $(LOSS_REPAIR_MAX_ROUNDS) rounds. It
-   ends on the round without over-loss of lowest objective: when a later
-   round ends higher (or still over-losing), that model is solved again.
-   Needs duals: a MIP (unit commitment) skips the check.
-
-Each re-solve of a changed model uses the LP method of the first solve
-(`optimize_like_first!`): Gurobi and CPLEX would otherwise restart from the
-previous basis with simplex, even under barrier.
-
-The surplus that was lost on the lines is then curtailed (at its cost,
-within its limits), stored or not produced. Steps without over-loss keep the
-PWL model and its marginal losses. Every call starts again from the PWL
-model, so a model re-solved after a change (Benders, MGA, NPV retirement) is
-repaired for its new solution. If a repaired solve finds no solution (only
-discarding energy on the lines kept the model feasible), the PWL solve is
-kept with a warning. A first solve that is not optimal (stopped at a limit,
-or a solver without an answer, as HiGHS's "no progress") is returned as it
-is, with a warning: its losses mean nothing, and each round re-solves the
-whole model. The model stays an LP (or the MIP it was).
-
-The bounds of the solve are recorded in `model.ext[:loss_repair_bounds]`
-(`loss_repair_bounds`): the objective of the first (PWL) solve, a lower
-bound of the model with exact PWL losses (the PWL model with over-loss
-allowed relaxes it), the final objective (a feasible point of it, up to the
-2 % tolerance of the linearised losses: an upper bound), their gap, the
-repair rounds, the line-steps linearised at the end and the releases.
-
-Under `optimize_master!` or `optimize_dispatch!` (`optimize_retrying!`,
-which sets `model.ext[:solve_retry]`), each solve that ends `NUMERICAL_ERROR`,
-`LOCALLY_SOLVED` or `OTHER_ERROR` is solved once more with the retry parameters
-(`solve_retrying!`), and a repair round whose re-solve is still not
-`OPTIMAL` is undone (`undo_loss_round!`): the model of the round before is
-solved again and kept, with a warning. The master takes only an optimal
-plan, and an interior point short of optimal runs flow both ways on lines
-the optimum leaves alone, which the next round would read as over-loss. A
-plain `optimize!` neither retries nor undoes a round.
-"""
-# An optimal solve, whose losses the repair can start from
-loss_repair_solved(model) =
-    termination_status(model) in (MOI.OPTIMAL, MOI.LOCALLY_SOLVED) &&
-    primal_status(model) == MOI.FEASIBLE_POINT
-
-# Re-solves and releases of one repair
-mutable struct LossRepairStats
-    rounds::Int
-    released::Int
-end
-
-function optimize_exact_losses!(model; kwargs...)
-    sync_highs_threads!(model)
-    reg = get(model.ext, :pwl_loss_repair, nothing)
-    if !(reg isa PWLLossRepair) || isempty(reg.blocks)
-        return optimize!(model; ignore_optimize_hook = true, kwargs...)
-    end
-    delete!(model.ext, :loss_repair_bounds)
-    # A master or a dispatch window (`optimize_retrying!` sets the key for
-    # the duration of its solve) repairs only from optimal rounds; its value
-    # holds the solver parameters for one more attempt at a solve that stalls
-    retrying = haskey(model.ext, :solve_retry)
-    retry = get(model.ext, :solve_retry, nothing)
-    resolve!() = optimize_like_first!(model; kwargs...)
-    for b in reg.blocks
-        b.releases = 0
-        b.prefer = 0
-    end
-    if restore_pwl_losses!(reg)
-        solve_retrying!(resolve!, model, retry)
-    else
-        solve_retrying!(() -> optimize!(model; ignore_optimize_hook = true, kwargs...),
-                        model, retry; again = resolve!)
-    end
-    if has_values(model) && !loss_repair_solved(model)
-        # Cuba on HiGHS: "no progress" after 12.8 h (relative primal-dual
-        # objective gap 1.0), and its repair started another solve as long
-        @warn "Line losses: not repaired, the solve ended " *
-              "$(termination_status(model)) ($(primal_status(model)))"
-        return
-    end
-    has_values(model) || return
-    lower = objective_value(model)
-    stats = LossRepairStats(0, 0)
-    repair_losses!(model, reg, resolve!, retry, retrying, stats)
-    record_loss_repair_bounds!(model, reg, lower, stats)
-    return
-end
-
-# The rounds of `optimize_exact_losses!` after its first (PWL) solve
-function repair_losses!(model, reg::PWLLossRepair, resolve!, retry, retrying,
-                        stats::LossRepairStats)
-    repaired = Set{Int}()
-    best = nothing      # (objective, state) of the best settled round
-    for r in 1:LOSS_REPAIR_MAX_ROUNDS
-        has_values(model) || break
-        # Read the whole solution before touching the model
-        pf = [value(b.pf) for b in reg.blocks]
-        F = abs.(pf)
-        L = [value(b.ploss) for b in reg.blocks]
-        over_groups = Set{Int}()
-        retune = Int[]
-        over_mw = 0.0
-        retune_mw = 0.0
-        for (i, b) in enumerate(reg.blocks)
-            exact = pwl_loss_value(b, F[i])
-            if b.dir == 0
-                excess = L[i] - exact
-                if excess > LOSS_REPAIR_TOL_MW + 1e-5 * F[i]
-                    push!(over_groups, b.group)
-                    over_mw += excess
-                end
-            elseif b.retunes < LOSS_REPAIR_MAX_RETUNES &&
-                   abs(L[i] - exact) > max(LOSS_REPAIR_SECANT_TOL_MW,
-                                           LOSS_REPAIR_SECANT_RTOL * exact)
-                # A flow that keeps moving with alpha (it sits where alpha
-                # decides it) keeps the alpha of its second update
-                push!(retune, i)
-                retune_mw += abs(L[i] - exact)
-            end
-        end
-        settled = isempty(over_groups) &&
-                  retune_mw <= LOSS_REPAIR_RETUNE_SHARE * sum(L; init = 0.0)
-        release = Int[]
-        if settled
-            obj = objective_value(model)
-            if best === nothing || obj < best[1]
-                best = (obj, loss_repair_state(reg))
-            end
-            # A release needs two more rounds: its solve, and the repair of
-            # the steps that over-lose again
-            LOSS_REPAIR_DIRECTION_CHECK[] && r + 2 <= LOSS_REPAIR_MAX_ROUNDS &&
-                (release = reversible_blocks(model, reg, F, obj))
-            isempty(release) && return keep_best_round!(model, best, obj, resolve!, retry)
-        elseif r == LOSS_REPAIR_MAX_ROUNDS
-            if !isempty(over_groups)
-                msg = "Line losses: lines still lose $(round(over_mw; digits = 1)) MW·step " *
-                      "beyond the PWL loss of their flows after " *
-                      "$(LOSS_REPAIR_MAX_ROUNDS) repair rounds"
-                # With a settled round to go back to, the result is repaired
-                best === nothing ? @warn(msg) :
-                    @debug(msg * "; keeping the best earlier round without over-loss")
-            end
-            return keep_best_round!(model, best, nothing, resolve!, retry)
-        end
-        # (block, dir, alpha, retunes) before this round, to undo it
-        undo = Tuple{LossBlock, Int, Float64, Int}[]
-        if !isempty(release)
-            @debug "Line losses: releasing $(length(release)) linearised line-step(s) " *
-                   "held at zero flow whose reversal would lower the objective (round $(r))"
-            for i in release
-                b = reg.blocks[i]
-                push!(undo, (b, b.dir, b.alpha, b.retunes))
-                b.prefer = -b.dir
-                b.releases += 1
-                restore_block!(b)
-            end
-            stats.released += length(release)
-        else
-            @debug "Line losses: repairing $(length(over_groups)) step(s) losing " *
-                   "$(round(over_mw; digits = 1)) MW·step beyond the PWL loss, updating " *
-                   "$(length(retune)) linearised loss(es) off by " *
-                   "$(round(retune_mw; digits = 1)) MW·step (all lines lose " *
-                   "$(round(sum(L; init = 0.0); digits = 1)) MW·step; round $(r))"
-            for i in retune
-                b = reg.blocks[i]
-                push!(undo, (b, b.dir, b.alpha, b.retunes))
-                set_block_alpha!(b, loss_secant(b, F[i]))
-                b.retunes += 1
-            end
-            for (i, b) in enumerate(reg.blocks)
-                (b.dir == 0 && b.group in over_groups) || continue
-                push!(undo, (b, 0, 0.0, 0))
-                # Held in the direction of its flow (+ at 0), or, released
-                # by the direction check, in the one its reduced cost asked for
-                dir = b.prefer != 0 ? b.prefer : (pf[i] < 0 ? -1 : 1)
-                linearise_block!(b, dir, loss_secant(b, F[i]))
-            end
-            union!(repaired, over_groups)
-        end
-        stats.rounds += 1
-        solve_retrying!(resolve!, model, retry)
-        if !loss_repair_solved(model)
-            @warn "Line losses: the model has no optimal solution once $(length(repaired)) " *
-                  "step(s) lose no more than the PWL loss of their flows " *
-                  "($(termination_status(model))); keeping the PWL solution, whose " *
-                  "lines lose energy beyond their flows' losses"
-            restore_pwl_losses!(reg)
-            solve_retrying!(resolve!, model, retry)
-            return
-        end
-        if retrying && termination_status(model) != MOI.OPTIMAL
-            # A master would end on a status it rejects, and a point short of
-            # optimal (Gurobi's barrier stalled: SUBOPTIMAL, LOCALLY_SOLVED)
-            # is no ground for another round: an interior point, it runs flow
-            # both ways on lines the optimum leaves alone (Cuba 2037: 85
-            # steps "over-losing" after a round that only updated alphas; 0
-            # at the optimum of the same model). The model of the round
-            # before, whose solve was optimal, is solved again. The dispatch
-            # does the same (round 39).
-            st = termination_status(model)
-            undo_loss_round!(undo)
-            solve_retrying!(resolve!, model, retry)
-            @warn "Line losses: the solve of repair round $(r + 1) ended $(st), not " *
-                  "proven optimal; keeping the model of round $(r) (solved again: " *
-                  "$(termination_status(model))), whose lines lose " *
-                  "$(round(over_mw; digits = 1)) MW·step beyond the PWL loss of their " *
-                  "flows and whose linearised losses miss it by " *
-                  "$(round(retune_mw; digits = 1)) MW·step"
-            return
-        end
-    end
-    return
-end
-
-"""
-    reversible_blocks(model, reg, F, obj) -> Vector{Int}
-
-The linearised line-steps (indices into `reg.blocks`, `F` their flows)
-whose held direction costs the model: the flow sits at zero (within
-$(LOSS_REPAIR_TOL_MW) MW) and the first segment of the opposite direction,
-held at 0, has a negative reduced cost, worth more than
-$(LOSS_REPAIR_REVERSE_RTOL) of the objective `obj` over that segment's width.
-
-At zero flow that segment is exactly the PWL model's first segment in the
-other direction (loss slope `m_1`, nothing flowing the held way), so its
-reduced cost is the first-order change of the objective of the exact-loss
-model when the flow starts to reverse: negative, reversing pays. Each
-reduced cost holds for one line moving, the others adjusting (the lines of
-a step are tied by KVL); all of them are released at once all the same. On
-Cuba's one-year master that settled in a few cycles (2377 releases, then
-fewer each cycle) where releasing only the best line of each step moved
-~190 per cycle and was still far from it after 30 rounds; in small meshed
-cases (300 random 3-4 bus cases) it left 64 of the 97 that ended above the
-best direction pattern there, against 50 one line per step at a time.
-A held flow above zero is a local optimum of its direction (moving it is
-free at the margin) and is not checked; neither is a line-step released
-$(LOSS_REPAIR_MAX_RELEASES) times already. Needs the solve's duals (a
-barrier without crossover has them): a MIP, or a solve without duals,
-checks nothing, with a debug note.
-"""
-function reversible_blocks(model, reg::PWLLossRepair, F, obj)
-    held = [i for (i, b) in enumerate(reg.blocks)
-            if b.dir != 0 && b.releases < LOSS_REPAIR_MAX_RELEASES &&
-               F[i] <= LOSS_REPAIR_TOL_MW]
-    isempty(held) && return Int[]
-    if !has_duals(model)
-        @debug "Line losses: the solve has no duals (a MIP, or none returned); the " *
-               "directions of $(length(held)) linearised line-step(s) at zero flow " *
-               "are not checked"
-        return Int[]
-    end
-    tol = max(LOSS_REPAIR_REVERSE_RTOL * abs(obj), 1e-12)
-    return filter(held) do i
-        b = reg.blocks[i]
-        rc = reduced_cost((b.dir > 0 ? b.dn : b.dp)[1])
-        -rc * max(b.widths[1], LOSS_REPAIR_TOL_MW) > tol
-    end
-end
-
-# Every block's (block, dir, alpha, retunes), as `undo_loss_round!` takes it
-loss_repair_state(reg::PWLLossRepair) =
-    [(b, b.dir, b.alpha, b.retunes) for b in reg.blocks]
-
-# End the repair on the best settled round (`best`: its objective and
-# state): the current round is kept when it is settled (`obj`, its
-# objective) and no worse; otherwise the best round's model is solved again
-function keep_best_round!(model, best, obj, resolve!, retry)
-    best === nothing && return
-    obj !== nothing && obj <= best[1] + 1e-9 * abs(best[1]) && return
-    @debug "Line losses: the repair ends on its best round without over-loss " *
-           "(objective $(best[1])$(obj === nothing ? "" : ", not $(obj)")), solved again"
-    undo_loss_round!(best[2])
-    solve_retrying!(resolve!, model, retry)
-    return
-end
-
-# Set blocks back to an earlier state (`undo`: block, dir, alpha, retunes),
-# the round before (`undo_loss_round!`) or the best round (`keep_best_round!`)
-function undo_loss_round!(undo)
-    for (b, dir, alpha, retunes) in undo
-        if dir == 0
-            restore_block!(b)
-            continue
-        end
-        if b.dir != dir
-            # Released, or held the other way: back to PWL, then held again
-            restore_block!(b)
-            linearise_block!(b, dir, alpha)
-        elseif b.alpha != alpha
-            set_block_alpha!(b, alpha)
-        end
-        b.retunes = retunes
-    end
-end
-
-# `model.ext[:loss_repair_bounds]` of a repaired solve (`lower`: the
-# objective of its first, PWL, solve)
-function record_loss_repair_bounds!(model, reg::PWLLossRepair, lower::Float64,
-                                    stats::LossRepairStats)
-    final = has_values(model) ? objective_value(model) : NaN
-    gap = final == lower ? 0.0 : (final - lower) / max(abs(final), 1e-12)
-    linearised = count(b -> b.dir != 0, reg.blocks)
-    model.ext[:loss_repair_bounds] = (lower_bound = lower, objective = final, gap = gap,
-        rounds = stats.rounds, linearised = linearised, released = stats.released)
-    stats.rounds > 0 && @debug "Line losses: PWL solve $(lower) (lower bound), repaired " *
-        "$(final): gap $(round(100 * gap; digits = 3)) % after $(stats.rounds) round(s), " *
-        "$(linearised) line-step(s) linearised, $(stats.released) released"
-    return
-end
-
-"""
-    loss_repair_bounds(model) -> Union{Nothing, Dict{String, Float64}}
-
-The bounds of the model's last loss-repaired solve (`optimize_exact_losses!`):
-`lower_bound`, the objective of the first solve with the PWL loss model
-(over-loss allowed: a relaxation of the model whose lines lose exactly the
-PWL loss of their net flow, so a lower bound of it); `objective`, the final
-objective (losses repaired: an upper bound, within the 2 % tolerance of the
-linearised losses); `gap` = (objective − lower_bound) / |objective|;
-`rounds` (repair rounds, one re-solve each), `linearised` (line-steps held in a direction at the
-end) and `released` (by the direction check). `nothing` for a model without
-PWL losses or whose first solve was not optimal. In \$, as the objective.
-"""
-function loss_repair_bounds(model)
-    nt = get(model.ext, :loss_repair_bounds, nothing)
-    nt === nothing && return nothing
-    return Dict{String, Float64}(string(k) => Float64(v) for (k, v) in pairs(nt))
-end
-
 # Kirchhoff's voltage law is scaled as PyPSA scales it: the reactance of the
 # branch on a 1 MVA base (its `x_pu_eff`; here reactance_pu / S_base) × 1e5
 const KVL_SCALE = 1.0e5
@@ -1165,6 +525,10 @@ const KVL_SCALE = 1.0e5
 # negative one (a virtual or copper-plate branch) counts as 0.01
 flow_reactance(t::TransmissionDC, ℓ::Int) =
     t.line_reactances[ℓ] > 0.0 ? t.line_reactances[ℓ] : 0.01
+
+# A branch below this rating (MW) is electrically nothing: it carries no power
+# in any formulation, unless investment can expand it
+const BRANCH_MIN_MW = 0.1
 
 """
     branches_in_service(transmission, input, hours, expandable_lines)
@@ -1193,24 +557,28 @@ service:
   expansion (Villasana, Garver and Salon 1985): the existing network obeys
   both laws, the candidates the first one. An existing branch that
   investment reinforces stays in the law with its reactance.
+- A DC line (`controlled`) is a link too, built or not: its converters set
+  its flow. In the law, an HVDC line beside AC lines carried the share its
+  reactance gave it.
 """
 function branches_in_service(transmission::TransmissionDC, input, hours::Int,
                              expandable_lines::Set{Int})
     n_line = length(transmission.lines)
-    exists = [transmission.line_capacities[ℓ] >= 0.1 for ℓ in 1:n_line]
+    exists = [transmission.line_capacities[ℓ] >= BRANCH_MIN_MW for ℓ in 1:n_line]
     carries = [exists[ℓ] || ℓ in expandable_lines for ℓ in 1:n_line]
+    tied = [exists[ℓ] && !transmission.controlled[ℓ] for ℓ in 1:n_line]
     outages = Tuple{Int, Any}[]
     for ℓ in 1:n_line
-        exists[ℓ] || continue
+        tied[ℓ] || continue
         mask = branch_outage_mask(input, transmission.line_ids[ℓ])
         mask === nothing || push!(outages, (ℓ, mask))
     end
-    patterns = [BitVector(exists)]
+    patterns = [BitVector(tied)]
     step_pattern = ones(Int, hours)
     isempty(outages) && return carries, patterns, step_pattern
     pattern_of = Dict(patterns[1] => 1)
     for t in 1:hours
-        in_service = BitVector(exists)
+        in_service = BitVector(tied)
         for (ℓ, mask) in outages
             mask[t] > 0 || (in_service[ℓ] = false)
         end
@@ -1392,13 +760,6 @@ function add_dc_constraints!(model, transmission::TransmissionDC,
     n_node = input.network.num_nodes
     b2n = input.network.bus_to_node
 
-    # PWL loss model: pre-allocate storage for per-line per-timestep loss variables
-    has_pwl = transmission.pwl_losses !== nothing
-    pwl = transmission.pwl_losses  # may be nothing
-    pwl_loss_by_line = has_pwl ?
-        [Vector{VariableRef}(undef, hours) for _ in 1:n_line] : nothing
-    vars.line_losses = pwl_loss_by_line
-
     shift_net = demand_shift_net(vars)
 
     # Kirchhoff's voltage law holds on the existing branches in service at
@@ -1413,84 +774,28 @@ function add_dc_constraints!(model, transmission::TransmissionDC,
         [s_base / flow_reactance(transmission, ℓ) for ℓ in 1:n_line],
         slack, patterns, step_pattern)
 
-    # Every lossy line-step is registered for the exact-loss repair
-    # (`optimize_exact_losses!`), each time step of this call as one group
-    loss_repair = has_pwl ? pwl_loss_repair!(model) : nothing
-    group0 = has_pwl ? loss_repair.n_groups : 0
-    has_pwl && (loss_repair.n_groups += hours)
+    # Branches with losses → (coefficient of the loss, the most the branch can
+    # carry, what investment can add included); the loss variables of "pwl"
+    # and "linear" ("quadratic" has none)
+    lossy = Dict{Int, Tuple{Float64, Float64}}()
+    for ℓ in 1:n_line
+        coef = loss_coefficient(transmission, ℓ, s_base)
+        cap = transmission.line_capacities[ℓ]
+        expandable = ℓ in expandable_lines
+        coef > 0 && (cap >= BRANCH_MIN_MW || expandable) &&
+            (lossy[ℓ] = (coef, cap + (expandable ? get(expansion_max, ℓ, Inf) : 0.0)))
+    end
+    ploss = Dict{Int, Vector{VariableRef}}()
+    if transmission.loss_model in ("pwl", "linear")
+        for (ℓ, (coef, f_max)) in sort!(collect(lossy))
+            ploss[ℓ] = [add_loss_envelope!(model, transmission.loss_model, pf_by_line[ℓ][t],
+                                           coef, f_max, transmission.loss_tolerance_mw,
+                                           "l$(ℓ)_t$(t)$(sfx)") for t in 1:hours]
+        end
+    end
+    balances = Matrix{ConstraintRef}(undef, n_bus, hours)
 
     for t in 1:hours
-        # PWL loss: create direction decomposition + segment variables for each line
-        if has_pwl
-            for ℓ in 1:n_line
-                g_l = pwl.conductances[ℓ]
-                cap_ℓ = transmission.line_capacities[ℓ]
-                if g_l <= 0 || (cap_ℓ < 0.1 && !(ℓ in expandable_lines))  # lossless or negligible capacity
-                    # Lossless line: loss = 0
-                    ploss = @variable(model, lower_bound=0, upper_bound=0,
-                        base_name="ploss_$(ℓ)_$(t)$(sfx)")
-                    pwl_loss_by_line[ℓ][t] = ploss
-                    continue
-                end
-
-                # Direction decomposition: pf = f_pos - f_neg
-                f_pos = @variable(model, lower_bound=0,
-                    base_name="fpos_$(ℓ)_$(t)$(sfx)")
-                f_neg = @variable(model, lower_bound=0,
-                    base_name="fneg_$(ℓ)_$(t)$(sfx)")
-                @constraint(model, pf_by_line[ℓ][t] == f_pos - f_neg,
-                            base_name = "loss_split_l$(ℓ)_t$(t)$(sfx)")
-
-                # Incremental segment variables with PWL loss accumulation.
-                # Segments span the base capacity; on a line that investment can
-                # expand, the last one also spans the MW that can be built
-                # (`expansion_max`), or is left open when that has no limit.
-                # An open segment in both directions lets f_pos and f_neg grow
-                # together: Cuba's masters had one on every line (round 36),
-                # and barrier iterates ran to 10⁶ MW and ended NUMERICAL_ERROR.
-                loss_expr = AffExpr(0.0)
-                fpos_sum = AffExpr(0.0)
-                fneg_sum = AffExpr(0.0)
-                widths = copy(pwl.segment_widths[ℓ])
-                N = length(widths)          # segments of this line
-                dps = Vector{VariableRef}(undef, N)
-                dns = Vector{VariableRef}(undef, N)
-                extra = ℓ in expandable_lines ? get(expansion_max, ℓ, Inf) : 0.0
-                open_last = !isfinite(extra)
-                open_last || (widths[N] += extra)
-                for k in 1:N
-                    w = widths[k]
-                    m = pwl.slopes[ℓ][k]
-                    dp = @variable(model, lower_bound=0,
-                        base_name="dp_$(ℓ)_$(k)_$(t)$(sfx)")
-                    dn = @variable(model, lower_bound=0,
-                        base_name="dn_$(ℓ)_$(k)_$(t)$(sfx)")
-                    if k < N || !open_last
-                        set_upper_bound(dp, w)
-                        set_upper_bound(dn, w)
-                    end
-                    dps[k] = dp
-                    dns[k] = dn
-                    add_to_expression!(fpos_sum, dp)
-                    add_to_expression!(fneg_sum, dn)
-                    add_to_expression!(loss_expr, m, dp)
-                    add_to_expression!(loss_expr, m, dn)
-                end
-                @constraint(model, f_pos == fpos_sum, base_name = "loss_sum_pos_l$(ℓ)_t$(t)$(sfx)")
-                @constraint(model, f_neg == fneg_sum, base_name = "loss_sum_neg_l$(ℓ)_t$(t)$(sfx)")
-
-                # Store loss variable for KCL half-loss split
-                ploss = @variable(model, lower_bound=0,
-                    base_name="ploss_$(ℓ)_$(t)$(sfx)")
-                loss_con = @constraint(model, ploss == loss_expr,
-                                       base_name = "loss_pwl_l$(ℓ)_t$(t)$(sfx)")
-                pwl_loss_by_line[ℓ][t] = ploss
-                push!(loss_repair.blocks, LossBlock(loss_con, ploss, pf_by_line[ℓ][t],
-                    dps, dns, widths, pwl.slopes[ℓ], open_last,
-                    group0 + t, 0, 0.0, 0, 0, 0))
-            end
-        end
-
         # 2. KCL at each bus
         for i in 1:n_bus
             # Node index and bus role (drives how demand-side terms are handled)
@@ -1642,28 +947,20 @@ function add_dc_constraints!(model, transmission::TransmissionDC,
             )
 
             # Sum of flows using incidence matrix (per physical line)
-            # With losses (PWL or linear segments, see with_loss_model):
+            # Each end supplies the flow and half of the branch's loss:
             #   net_inj = Σ_l (K[i,l] × pf[l,t] + 0.5 × |K[i,l]| × loss[l,t])
+            # (in the "quadratic" model `linearise_losses!` puts the loss in)
             flow_sum = AffExpr(0.0)
             for ℓ in 1:n_line
                 coeff = transmission.incidence_matrix[i, ℓ]
-                if abs(coeff) < 1e-10
-                    continue
-                end
-
-                if has_pwl
-                    # PWL model: flow + half-loss allocated at each endpoint
-                    # Sign: +0.5 because losses INCREASE power extracted from bus
-                    # (bus must supply midpoint flow + its half of losses)
-                    # net_inj_i = Σ_l [K[i,l]*pf + 0.5*|K[i,l]|*ploss]
-                    add_to_expression!(flow_sum, coeff, pf_by_line[ℓ][t])
-                    add_to_expression!(flow_sum, 0.5 * abs(coeff), pwl_loss_by_line[ℓ][t])
-                else
-                    add_to_expression!(flow_sum, coeff, pf_by_line[ℓ][t])
-                end
+                abs(coeff) < 1e-10 && continue
+                add_to_expression!(flow_sum, coeff, pf_by_line[ℓ][t])
+                haskey(ploss, ℓ) &&
+                    add_to_expression!(flow_sum, 0.5 * abs(coeff), ploss[ℓ][t])
             end
 
             con = @constraint(model, net_inj == flow_sum, base_name = "kcl_b$(i)_t$(t)$(sfx)")
+            balances[i, t] = con
 
             # Store constraint reference for dual extraction
             if vars.balance_constraints !== nothing
@@ -1714,6 +1011,19 @@ function add_dc_constraints!(model, transmission::TransmissionDC,
         # belong to the ACOPF formulations (transmission_acopf.jl, gated by
         # max_angle_diff_rad < π).
     end
+
+    transmission.loss_model == "none" && return
+    losses = line_losses!(model, transmission.loss_model)
+    vars.line_losses = Union{Nothing, Vector{LossStep}}[nothing for _ in 1:n_line]
+    for (ℓ, (coef, f_max)) in sort!(collect(lossy))
+        i, j = transmission.lines[ℓ]
+        steps = [LossStep(ℓ, pf_by_line[ℓ][t], coef, f_max,
+                          haskey(ploss, ℓ) ? ploss[ℓ][t] : nothing,
+                          (balances[i, t], balances[j, t]), 0.0) for t in 1:hours]
+        vars.line_losses[ℓ] = steps
+        append!(losses.steps, steps)
+    end
+    return
 end
 
 """
@@ -1827,6 +1137,66 @@ function add_line_capacity_constraints!(model, transmission::TransmissionDC,
                         base_name = "line_cap_pos_l$(ℓ)_t$(t)$(sfx)")
             @constraint(model, pf_by_line[ℓ][t] >= -total_cap * om,
                         base_name = "line_cap_neg_l$(ℓ)_t$(t)$(sfx)")
+        end
+    end
+
+    # What the master builds on a branch raises the limits of its interfaces
+    built = AffExpr[]
+    if capacity_override !== nothing && !isempty(input.network.interfaces)
+        built = [get(capacity_override, ℓ, transmission.line_capacities[ℓ]) -
+                 transmission.line_capacities[ℓ] for ℓ in eachindex(transmission.lines)]
+    end
+    add_interface_constraints!(model, input.network, (ℓ, t) -> pf_by_line[ℓ][t], hours;
+                               built, suffix = sfx)
+end
+
+"""
+    interface_branches(network, interface) -> Vector{Tuple{Int, Float64}}
+
+`(ℓ, sign)` of the interface's branches: `ℓ` their position in the network
+the models build (`TransmissionDC`: lines, then transformers, without those
+that join a bus to itself) and `sign` what turns their flow, counted from the
+lower bus to the higher, into the interface's direction.
+"""
+function interface_branches(network::NetworkConfig, interface::TransmissionInterface)
+    out = Tuple{Int, Float64}[]
+    ℓ = 0
+    for (branches, members) in ((network_lines(network), interface.lines),
+                                (network.transformers, interface.transformers))
+        direction = Dict(members)
+        for (k, branch) in enumerate(branches)
+            branch.from_node == branch.to_node && continue
+            ℓ += 1
+            haskey(direction, k) || continue
+            push!(out, (ℓ, direction[k] * (branch.from_node < branch.to_node ? 1.0 : -1.0)))
+        end
+    end
+    return out
+end
+
+"""
+    add_interface_constraints!(model, network, flow, steps; built, suffix)
+
+Keep the flow of each interface of the network (`TransmissionInterface`), the
+sum of its branches' flows in its direction, between `-reverse_limit` and
+`limit` in every step. `flow(ℓ, t)` is the flow (MW) of branch `ℓ` from its
+lower bus to its higher one, and `built[ℓ]` the MW the master builds on it:
+both limits grow with those of the interface's branches.
+"""
+function add_interface_constraints!(model, network::NetworkConfig, flow, steps::Int;
+                                    built::Vector{AffExpr} = AffExpr[], suffix::String = "")
+    for (k, interface) in enumerate(network.interfaces)
+        branches = interface_branches(network, interface)
+        isempty(branches) && continue
+        room = AffExpr(0.0)
+        isempty(built) || foreach(((ℓ, _),) -> add_to_expression!(room, built[ℓ]), branches)
+        for t in 1:steps
+            total = sum(sign * flow(ℓ, t) for (ℓ, sign) in branches)
+            total isa Number && continue        # all out of service
+            @constraint(model, total <= interface.limit + room,
+                        base_name = "interface_max_i$(k)_t$(t)$(suffix)")
+            @constraint(model, total >= -interface.reverse_limit - room,
+                        base_name = "interface_min_i$(k)_t$(t)$(suffix)")
         end
     end
 end

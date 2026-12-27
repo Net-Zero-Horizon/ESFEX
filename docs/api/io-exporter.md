@@ -218,12 +218,12 @@ results_20260215_143000.h5
                     Wind      [array as given]  (dimensionless)
                     ...
 
-                lcoe/
+                operating_cost/
                     Solar_PV  [array as given]  (USD/MWh)
                     Diesel    [array as given]  (USD/MWh)
                     ...
 
-                vallcoe/
+                lcoe/
                     Solar_PV  [array as given]  (USD/MWh)
                     ...
 
@@ -241,7 +241,7 @@ All time-series datasets use gzip compression and chunked storage for efficient 
 
 ## Derived Metrics
 
-The derived metrics in runner files (`capacity_factor/`, `lcoe/`, `vallcoe/`, `battery_*` and `technology_selling_prices/`) are computed by the runner's `Orchestrator._compute_derived_metrics()`, not by this module. They are hourly `(nodes, hours)` arrays per unit, not scalars. See [Results Export § Derived Metrics](../user-guide/results-export.md#derived-metrics) for the formulas.
+The derived metrics in runner files (`capacity_factor/`, `operating_cost/`, `lcoe/`, `battery_*` and `technology_selling_prices/`) are computed by the runner's `Orchestrator._compute_derived_metrics()`, not by this module. The capacity factors and the operating cost are hourly `(nodes, hours)` arrays per unit; the LCOE is one figure per node, `(nodes,)`. See [Results Export § Derived Metrics](../user-guide/results-export.md#derived-metrics) for the formulas.
 
 ---
 

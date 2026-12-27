@@ -25,6 +25,7 @@ from esfex.utils.temporal import HOURS_STD_YEAR
 from esfex.visualization.i18n import tr
 
 from esfex.visualization.panels.results_charts import (
+    _finite_or_none,
     _SlicedScenarioView,
     _open_scenario,
     _open_summary_results,
@@ -554,7 +555,7 @@ class DashboardLoader:
         # as is, the non-generation series in the current language.
         series = []
         for label, vals in sorted(
-            tech_series.items(), key=lambda kv: -float(_np.mean(kv[1]))
+            tech_series.items(), key=lambda kv: -float(_np.nan_to_num(kv[1]).mean())
         ):
             series.append({
                 "id": label,
@@ -601,7 +602,8 @@ class DashboardLoader:
             "tres": tres,
             "re_mw": (None if re_hourly is None else [float(v) for v in re_hourly]),
         }
-        return {"trajectory": trajectory, "mix": mix}
+        # Steps of a failed dispatch window are NaN: null in the JSON
+        return _finite_or_none({"trajectory": trajectory, "mix": mix})
 
     def _uc_kpis(self, f: h5py.File, bp: str, sc, hourly: dict,
                  year: int) -> dict:
@@ -619,6 +621,8 @@ class DashboardLoader:
         trj = hourly.get("trajectory") or {}
         mix = hourly.get("mix") or {}
         tres = int(mix.get("tres", 1))
+        # None (a step of a failed dispatch window) reads as NaN; the
+        # sums below skip those steps
         lmp = _np.asarray(trj.get("lmp", []), dtype=float)
         demand = _np.asarray(trj.get("demand_mw", []), dtype=float)
         load_shed = _np.asarray(trj.get("load_shed_mw", []), dtype=float)
@@ -636,15 +640,17 @@ class DashboardLoader:
         # Energy-weighted avg LMP: ignore hours with no demand to avoid
         # the VOLL-dominated all-hours average mis-reading. If the run
         # is fully at VOLL the value still reflects that.
-        if demand.size and lmp.size and demand.sum() > 0:
-            n = min(len(demand), len(lmp))
-            avg_lmp = float((demand[:n] * lmp[:n]).sum() / demand[:n].sum())
+        n = min(len(demand), len(lmp))
+        ok = ~(_np.isnan(demand[:n]) | _np.isnan(lmp[:n]))
+        d_ok = demand[:n][ok]
+        if d_ok.size and d_ok.sum() > 0:
+            avg_lmp = float((d_ok * lmp[:n][ok]).sum() / d_ok.sum())
         else:
             avg_lmp = None
 
         # Unserved energy & demand share.
-        ens_mwh = float(load_shed.sum() * tres)
-        dem_mwh = float(demand.sum() * tres)
+        ens_mwh = float(_np.nansum(load_shed) * tres)
+        dem_mwh = float(_np.nansum(demand) * tres)
         ens_pct = (ens_mwh / dem_mwh * 100.0) if dem_mwh > 0 else 0.0
 
         # RE share (energy-weighted): renewable over total generation.
@@ -656,12 +662,12 @@ class DashboardLoader:
             sid = self._series_id(s)
             if sid in self._NOT_GENERATION_LABELS:
                 continue
-            v = _np.asarray(s.get("values", []), dtype=float).sum() * tres
+            v = _np.nansum(_np.asarray(s.get("values", []), dtype=float)) * tres
             total_gen += v
             if sid in self._RENEWABLE_MIX_LABELS:
                 re_gen += v
         if mix.get("re_mw") is not None:
-            re_gen = float(_np.sum(mix["re_mw"])) * tres
+            re_gen = float(_np.nansum(_np.asarray(mix["re_mw"], dtype=float))) * tres
         re_share = (re_gen / total_gen) if total_gen > 0 else None
 
         # Battery cycles (equivalent full): Σ discharge MWh / capacity.
@@ -681,7 +687,7 @@ class DashboardLoader:
         dis_mwh = 0.0
         for arr in dis_d.values():
             if arr.size:
-                dis_mwh += float(arr.sum()) * tres
+                dis_mwh += float(_np.nansum(arr)) * tres
         cycles = (dis_mwh / cap_mwh) if cap_mwh > 0 else 0.0
 
         def _card(value_text, delta_text=None,
@@ -958,6 +964,7 @@ class DashboardLoader:
         ("fre_penetration_cost",     "RE-penetration penalty"),
         ("demand_shift_cost",        "Demand shift"),
         ("operating_budget_penalty", "Operating budget excess"),
+        ("re_growth_cap_cost",       "RE above growth cap"),
     ]
 
     @classmethod
@@ -1205,7 +1212,7 @@ class DashboardLoader:
         tres = int(f.attrs.get("temporal_resolution_hours", 1))
 
         from esfex.models.financial_analysis import (
-            _index_configs_by_name, _lookup_config, power_in_service,
+            _index_configs_by_name, _lookup_config, power_in_service, year_outlay,
         )
         from esfex.visualization.panels.results_charts import (
             _load_gen_configs, _load_bat_configs, _load_tech_configs,
@@ -1289,7 +1296,8 @@ class DashboardLoader:
                 cfg = gen_cfg_by_ds[gname]
                 # units started per node = sum of the increases
                 diffs = np.diff(arr, axis=1, prepend=0)
-                starts_by_node = np.clip(diffs, 0, None).sum(axis=1)
+                # steps of a failed dispatch window are NaN
+                starts_by_node = np.nansum(np.clip(diffs, 0, None), axis=1)
                 for k, st in enumerate(starts_by_node):
                     if st == 0:
                         continue
@@ -1328,34 +1336,14 @@ class DashboardLoader:
                         cfg, "maintenance_cost", n
                     )
 
-        # Investment cost: MW (MWh) the master added this year × the
-        # technology's invest cost per MW (per MWh). The attrs are on the
-        # ROOT scenario, keyed by global technology and node index:
-        # ``investment_tech_investment_power_<t>_<n>``,
-        # ``investment_bat_tech_investment_{power|capacity}_<bt>_<n>``.
-        tech_cfgs = _load_tech_configs(f, "")
-        bat_tech_cfgs = _load_bat_tech_configs(f, "")
+        # Investment cost: what the master's builds cost this year, at the
+        # nodes of the system
         inv_cost = 0.0
-        root_path = f"detailed_results/year_{year}_threshold_0"
-        if root_path in f:
-            for attr_key, attr_val in f[root_path].attrs.items():
-                if attr_key.startswith("investment_bat_tech_investment_power_"):
-                    pool, cost_key = bat_tech_cfgs, "invest_cost_power"
-                elif attr_key.startswith("investment_bat_tech_investment_capacity_"):
-                    pool, cost_key = bat_tech_cfgs, "invest_cost_energy"
-                elif attr_key.startswith("investment_tech_investment_power_"):
-                    pool, cost_key = tech_cfgs, "invest_cost"
-                else:
-                    continue
-                try:
-                    t_idx, node = (int(v) for v in attr_key.rsplit("_", 2)[-2:])
-                    mw = float(attr_val)
-                except (TypeError, ValueError):
-                    continue
-                if rng is not None and not (rng[0] <= node < rng[1]):
-                    continue
-                tech_cfg = pool[t_idx] if 0 <= t_idx < len(pool) else {}
-                inv_cost += mw * self._attr_at_node(tech_cfg, cost_key, node)
+        if "detailed_results" in f:
+            inv_cost = sum(
+                usd for _, node, usd in year_outlay(
+                    f, sc_key, _load_tech_configs(f, ""), _load_bat_tech_configs(f, ""))
+                if rng is None or rng[0] <= node < rng[1])
 
         components = {
             "fuel_cost": fuel_c,
@@ -1636,8 +1624,10 @@ class DashboardLoader:
         for gen_name, arr, fuel_attr in _collect_arrays_with_fuel(grp, "generation"):
             if arr.ndim < 2:
                 continue
-            # Sum nodes -> 1D trace [hours]
-            trace = np.nansum(arr, axis=0).astype(float)
+            # Sum nodes -> 1D trace [hours]; a step of a failed dispatch
+            # window (NaN at every node) stays NaN, a gap in the chart
+            trace = np.where(np.isnan(arr).all(axis=0), np.nan,
+                             np.nansum(arr, axis=0)).astype(float)
             n_hours = max(n_hours, trace.shape[0])
             # Authoritative fuel from dataset attr when available;
             # fallback to name-based heuristics for legacy HDF5.

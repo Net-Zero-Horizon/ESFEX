@@ -142,6 +142,13 @@ class NodeForm(QWidget):
         self._invest_max.editingFinished.connect(self._on_changed)
         form.addRow(tr("node_form.invest_max"), self._invest_max)
 
+        self._lead_time = QSpinBox()
+        self._lead_time.setRange(0, 50)
+        self._lead_time.setSuffix(" years")
+        self._lead_time.setToolTip(tr("node_form.lead_time_tooltip"))
+        self._lead_time.editingFinished.connect(self._on_changed)
+        form.addRow(tr("node_form.lead_time"), self._lead_time)
+
         # The node's investment zone among its system's own. Editable while
         # the system sets its zones by hand; the hint below says why not, or
         # why no zone is offered (`_load_investment_zone`).
@@ -675,6 +682,7 @@ class NodeForm(QWidget):
             ("losses", self._losses),
             ("transference_invest_cost", self._invest_cost),
             ("transference_invest_max", self._invest_max),
+            ("transference_lead_time", self._lead_time),
         ]
 
     def load_elements(self, element_ids: list[str]):
@@ -727,6 +735,7 @@ class NodeForm(QWidget):
         self._losses.setValue(node.losses)
         self._invest_cost.setValue(node.transference_invest_cost)
         self._invest_max.setValue(node.transference_invest_max)
+        self._lead_time.setValue(node.transference_lead_time)
         self._load_investment_zone()
 
         # Demand tab

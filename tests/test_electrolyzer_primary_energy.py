@@ -274,13 +274,7 @@ def test_primary_energy_builds():
     # Create infrastructure config
     infra = ESFEX.FuelInfrastructureConfig(
         50.0,   # transport_capacity
-        10.0,   # transport_investment_cost
-        0.5,    # transport_expansion_limit
-        50.0,   # storage_investment_cost
-        1.0,    # storage_expansion_limit
         0.95,   # storage_efficiency
-        20.0,   # lifetime_transport
-        30.0,   # lifetime_storage
         -1.0,   # max_hourly_dispatch_rate (-1 = no limit)
     )
 
@@ -441,8 +435,7 @@ def test_transport_transit_delay_causes_supply_stress():
         )
         jl._f = fuel
         fuels = jl.seval("FuelConfig[_f]")
-        infra = ESFEX.FuelInfrastructureConfig(
-            1000.0, 10.0, 0.5, 50.0, 1.0, 1.0, 20.0, 30.0, -1.0)
+        infra = ESFEX.FuelInfrastructureConfig(1000.0, 1.0, -1.0)
         jl._i = infra
         infra_dict = jl.seval(
             'Dict{String,FuelInfrastructureConfig}("Gas"=>_i)')
@@ -511,8 +504,7 @@ def test_source_disruption_cuts_supply():
         )
         jl._f = fuel
         fuels = jl.seval("FuelConfig[_f]")
-        infra = ESFEX.FuelInfrastructureConfig(
-            1000.0, 10.0, 0.5, 50.0, 1.0, 1.0, 20.0, 30.0, -1.0)
+        infra = ESFEX.FuelInfrastructureConfig(1000.0, 1.0, -1.0)
         jl._i = infra
         infra_dict = jl.seval(
             'Dict{String,FuelInfrastructureConfig}("Gas"=>_i)')
@@ -570,8 +562,7 @@ def test_tank_min_storage_floor_binds():
             py_to_julia_vector([0.0]), 0.0, 0.0, 0.0, 0, 0, 1.0)
         jl._f = fuel
         fuels = jl.seval("FuelConfig[_f]")
-        infra = ESFEX.FuelInfrastructureConfig(
-            1000.0, 10.0, 0.5, 50.0, 1.0, 1.0, 20.0, 30.0, -1.0)
+        infra = ESFEX.FuelInfrastructureConfig(1000.0, 1.0, -1.0)
         jl._i = infra
         infra_dict = jl.seval(
             'Dict{String,FuelInfrastructureConfig}("Gas"=>_i)')
@@ -750,6 +741,7 @@ def test_primary_energy_power_system_coupling():
     # Add primary energy costs to objective
     jl._pe_temporal = pe_temporal
     jl._pe_prices = pe_prices
+    jl.seval("using JuMP")
     jl.seval("""
     pe_costs = get_primary_energy_objective_terms(_pe_vars, _pe_input, _pe_temporal, _pe_prices)
     current_obj = objective_function(_ps_model)

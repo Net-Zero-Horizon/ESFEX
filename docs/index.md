@@ -32,12 +32,12 @@ ESFEX is implemented as a hybrid Python/Julia system. Python handles configurati
 
 ### Power System Modeling
 
-- **DC power flow** — Bus-level KCL with Kirchhoff's voltage law on the cycles of the network [**[1]**](reference/bibliography.md#ref1) [**[87]**](reference/bibliography.md#ref87), voltage angles computed from the flows, piecewise-linear loss approximation, and transmission investment.
+- **DC power flow** — Bus-level KCL with Kirchhoff's voltage law on the cycles of the network [**[1]**](reference/bibliography.md#ref1) [**[87]**](reference/bibliography.md#ref87), voltage angles computed from the flows, quadratic line losses, and transmission investment.
 - **AC optimal power flow** — Five ACOPF formulations selectable via `power_flow_mode`: SOC relaxation [**[2]**](reference/bibliography.md#ref2) (convex W-space), QC relaxation [**[3]**](reference/bibliography.md#ref3) (McCormick envelopes), SDP relaxation, Polar NLP (exact V-θ) and Rectangular NLP (exact e-f). SOC and QC need a conic-capable solver (Clarabel, SCS, Gurobi, ...), SDP needs SCS or Clarabel, and the two exact NLP formulations use Ipopt [**[4]**](reference/bibliography.md#ref4). Models voltage magnitudes, reactive power balance, apparent power line limits (`P² + Q² ≤ S²`), and reactive generation with configurable Q limits. See [AC OPF](formulation/ac-power-flow.md) and the [Solver Guide](user-guide/solver-guide.md).
 - **AC power flow verification** — Post-DC Newton-Raphson AC power flow for validating voltage profiles, reactive power flows, and actual transmission losses. Dual implementation: a native Julia solver (`transmission_ac.jl`) and a pandapower bridge (`pandapower_bridge.py`) for IEC 60909 short-circuit analysis. Detects voltage magnitude violations and line overloads not captured by the DC approximation.
 - **N-1 security** — Automatic identification of critical contingencies; post-contingency flow redistribution constraints for both generation and transmission elements. Supports both DC and AC contingency analysis with automatic fallback.
 - **Frequency stability** — Post-contingency frequency metrics via center-of-inertia (COI) model [**[5]**](reference/bibliography.md#ref5), [**[6]**](reference/bibliography.md#ref6): ROCOF, frequency nadir, and steady-state frequency. N-1 screening for all online generators with configurable protection thresholds.
-- **Battery storage** — Cyclic SOC constraints (final SOC = initial SOC per day), charge/discharge efficiency, calendar and throughput degradation, power/energy co-optimization with duration bounds.
+- **Battery storage** — Daily cyclic SOC in the master at a level the model chooses, SOC carried from window to window in the dispatch, charge/discharge efficiency, calendar and throughput degradation, power/energy co-optimization with duration bounds.
 - **Flexible demand** — Multi-sector decomposition with criticality-weighted load shedding and intra-day temporal shifting for deferrable loads.
 
 ### Sector Coupling
@@ -54,7 +54,7 @@ The currently implemented sector coupling modules are:
 
 ### Planning and Analysis
 
-- **MGA and SPORES** [**[7]**](reference/bibliography.md#ref7), [**[8]**](reference/bibliography.md#ref8) — Two distinct methods for near-optimal alternative generation under a shared cost-slack envelope. MGA runs the classical Hop-Skip-Jump diversity loop; SPORES solves one alternative per *named objective* (minimum build, technology equity, regional equity, evolutionary distance). See the [tutorial](tutorials/mga.md) for the dual workflow.
+- **MGA and SPORES** [**[7]**](reference/bibliography.md#ref7), [**[8]**](reference/bibliography.md#ref8) — Two distinct methods for near-optimal alternative generation under a shared cost-slack envelope. MGA runs the classical Hop-Skip-Jump diversity loop; SPORES solves its objectives in turn: the scores' loop of Lombardi et al. (`capacity_scores`), minimum build and the HSJ step. Every alternative reports the Gini coefficients of its builds among nodes and technologies. See the [tutorial](tutorials/mga.md) for the dual workflow.
 - **Stochastic programming** [**[9]**](reference/bibliography.md#ref9), [**[10]**](reference/bibliography.md#ref10) — Scenario-based capacity expansion with probability-weighted costs, shared investment variables across scenarios (EVPI/VSS analysis).
 - **Sobol sensitivity analysis** [**[11]**](reference/bibliography.md#ref11), [**[12]**](reference/bibliography.md#ref12) — Global sensitivity indices for quantifying how input parameter uncertainty (costs, demand growth, availability) propagates to investment decisions and system cost.
 - **Progressive RE targets** — Linear interpolation from initial to target RE penetration with annual increment bounds. Annual curtailment limits per system (a constraint whose excess is priced at max(10⁴, 100 × the dearer of the RE shortfall price and the curtailment cost) $/MWh, not just a curtailment cost).
@@ -64,7 +64,7 @@ The currently implemented sector coupling modules are:
 - **GIS-based Studio** — PySide6 + Leaflet.js map for visually building power systems: place nodes, generators, batteries, transmission lines with polyline routing. Includes resource assessment wizards for solar rooftop, solar PV utility-scale, wind and OTEC availability profiles.
 - **Plugin system** — Directory-based plugins with simulation lifecycle hooks, GUI integration, and Julia overlay modules for custom constraints.
 - **CLI** — `esfex run`, `validate`, `export`, `studio`, `precompile`, `info`, `add-solver` / `remove-solver` / `list-solvers` and `plugin` commands with Rich formatting and progress tracking.
-- **HDF5 output** — Structured results with derived metrics (LCOE, VALLCOE, capacity factor) exportable to CSV, Excel, and JSON.
+- **HDF5 output** — Structured results with derived metrics (capacity factor, operating cost, LCOE) exportable to CSV, Excel, and JSON.
 
 
 ---
@@ -180,9 +180,9 @@ for year in results:
 
 | Property | Value |
 |----------|-------|
-| Current version | 0.4.5 (alpha) |
+| Current version | 0.5.0 (alpha) |
 | Python support | 3.10, 3.11, 3.12, 3.13 |
-| Julia support | 1.9+ (via juliacall) |
+| Julia support | 1.11, 1.12 and 1.13 (via juliacall) |
 | Default solver | HiGHS (open-source LP/MIP); GLPK, Clarabel, SCS and Ipopt also bundled |
 | License | Apache-2.0 |
 | Status | Active development |
@@ -218,7 +218,7 @@ To cite the software of a given release, use its Zenodo record:
   url     = {https://github.com/Net-Zero-Horizon/ESFEX},
   doi     = {10.5281/zenodo.20504838},
   license = {Apache-2.0},
-  version = {0.4.5}
+  version = {0.5.0}
 }
 ```
 

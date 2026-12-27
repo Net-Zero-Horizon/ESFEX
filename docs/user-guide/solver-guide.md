@@ -26,7 +26,7 @@ ESFEX builds its models with JuMP [**[20]**](../reference/bibliography.md#ref20)
 
 ### Formulation and Solver Compatibility
 
-The operational dispatch formulation is chosen per system with `power_flow_mode`. ESFEX passes the configured solver to the model unchanged; it does not switch solvers for you, so an incompatible choice makes the operational solve fail. The Studio greys out incompatible solvers once a formulation is selected.
+The operational dispatch formulation is chosen per system with `power_flow_mode`. ESFEX passes the configured solver to the dispatch unchanged; it does not switch solvers for you, so an incompatible choice makes the operational solve fail. The Studio greys out incompatible solvers once a formulation is selected. Two solves are linear in every mode: the master problem and the [mid-term schedule of the reservoirs](../formulation/reservoir-hydro.md#hyd-7-mid-term-schedule-rolling-horizon). When the configured solver is `ipopt`, `clarabel` or `scs`, HiGHS solves both, with the same `threads`, `time_limit` and `verbose` and without the keys of `options`; the master takes those of `master_problem.solver_options`, which are then HiGHS's.
 
 | `power_flow_mode` | Problem class | Compatible solvers |
 |-------------------|---------------|--------------------|
@@ -35,7 +35,7 @@ The operational dispatch formulation is chosen per system with `power_flow_mode`
 | `acopf_sdp` | Semidefinite relaxation | `scs`, `clarabel` |
 | `acopf_polar`, `acopf_rect` | Exact nonlinear AC-OPF | `ipopt` |
 
-The master problem (capacity expansion) is always an LP and uses the same `solver` settings.
+The master problem (capacity expansion) is always an LP and uses the same `solver` settings when the solver takes an LP formulation (first row of the table), and HiGHS otherwise.
 
 
 ---
@@ -64,7 +64,7 @@ solver:
 |-------|------|---------|-------------|
 | `name` | string | `"highs"` | One of `highs`, `gurobi`, `cplex`, `xpress`, `cbc`, `glpk`, `scip`, `clarabel`, `scs`, `ipopt` |
 | `threads` | int | `4` | Threads for the solver. Ignored by GLPK, Clarabel, SCS and Ipopt; for SCIP it only affects concurrent mode. |
-| `time_limit` | int | `10800` | Maximum solve time per model, in seconds; `0` = no limit (every solver, every model: dispatch windows and master problems). Ignored by SCS. Benders also keeps its own caps with `0`: 300 s per subproblem day, and 600 s per master solve until a master reaches them without a plan (that master and the later ones then get `time_limit`). |
+| `time_limit` | int | `10800` | Maximum solve time per model, in seconds; `0` = no limit (every solver, every model: dispatch windows and master problems). Ignored by SCS. Benders also keeps its own caps with `0`: 300 s per day subproblem, and 600 s per master solve until a master reaches them without a plan (that master and the later ones then get `time_limit`). |
 | `gap` | float | `0.01` | MIP relative optimality gap (0.01 = 1%). Ignored for pure LP. Not passed to GLPK (set `mip_gap` in `options`). For Ipopt, the value is passed as its convergence tolerance `tol`. |
 | `verbose` | bool | `false` | Print the solver log, at any `logging.console_level`. `esfex run -v` turns it on. |
 | `options` | dict | `{}` | Solver-specific options (see [Advanced Solver Options](#advanced-solver-options)) |
@@ -318,6 +318,17 @@ One dispatch window of Cuba (136 buses, HiGHS 1.16, 8 threads):
 
 The three reach the same objective (within 1e-8). A year in one window (9.2 million variables) took 385 s and 23 GB of memory with `ipm` and crossover off. A year of 48 h rolling windows gains nothing (9 min with either method): each window is a small LP.
 
+On a network of hundreds of buses a 48 h window is already a large LP, and interior point pays off there too. The first window, solved once with 4 threads:
+
+| Network | Variables | `choose` (dual simplex) | `hipo`, crossover off |
+|---------|-----------|-------------------------|-----------------------|
+| Jamaica, 61 buses | 55,000 | 1.2 s | 3.7 s |
+| Japan, 443 buses, 3 h steps | 190,000 | 33 s | 17 s |
+| South Korea, 160 buses | 244,000 | 82 s | 28 s |
+| South Korea, 1,280 buses | 950,000 | not finished in 900 s | 113 s |
+
+In the three that both methods solved, the objective is the same (within 1e-8) and the nodal prices differ by more than 1 $/MWh in 1 to 5 % of the bus-hours, where the optimum has more than one set of prices. On small systems keep `choose`: in Jamaica a window of a rolling run took 1.9 s with it and 6.1 s with `hipo` (medians).
+
 Without crossover the solution is not a vertex. Values that are zero in a simplex solution come out as small positive numbers (a thousandth of a MWh of curtailment in a year, builds of 1e-12 MW), and where costs tie, units share an output that a simplex solution gives to one. On some models HiGHS also reports a finished solve as `Unknown` (the run stops with `OTHER_ERROR`) because its primal and dual objectives differ by more than its tolerance; go back to `choose` for that model. Crossover gives a vertex, but on these LPs it took longer than the dual simplex.
 
 
@@ -328,7 +339,7 @@ Without crossover the solution is not a vertex. Values that are zero in a simple
 
 Each solver exposes tunable parameters through the `options` dictionary. The tables list the options the Studio offers; the key in the first column is what you write in `options`.
 
-**Method-specific options.** Some options apply to some LP algorithms only (column *Applies when*, or the *Method-specific* line under a table). With another method selected, the option is dropped with a warning in the log (once per run). With HiGHS, the method must be set **explicitly**: under `solver_method: choose` the option is dropped too, because some HiGHS builds reject an option of an algorithm that is not running. For example, `simplex_scale_strategy` takes effect only together with `solver_method: simplex`. Gurobi, CPLEX and Xpress accept every parameter whatever the algorithm, and their automatic method may run barrier, so with the method on `auto` the option is passed when the line under the table lists `auto`. The method may be written as its name (`method: barrier`) or, as the Studio saves it, as the solver's value (`Method: 2`).
+**Method-specific options.** Some options apply to some LP algorithms only (column *Applies when*, or the *Method-specific* line under a table). With another method selected, the option is dropped with a warning in the log (once per run). With the method on the solver's own choice (`choose` in HiGHS, `auto` in the others) the option is passed when that column or line lists it, and takes effect if the solver runs that algorithm: `simplex_scale_strategy` applies to the dispatch under `choose`, and is dropped with `solver_method: ipm`. The monolithic master runs `ipm` unless a method is set, so it takes no simplex option. The method may be written as its name (`method: barrier`) or, as the Studio saves it, as the solver's value (`Method: 2`).
 
 Keys that are not in any table are passed to the solver unchanged, so any native solver parameter can be set. Keys that belong to another solver's table are dropped with a warning (this keeps a Gurobi option from breaking a HiGHS run after `-s highs`).
 
@@ -339,15 +350,15 @@ Keys that are not in any table are passed to the solver unchanged, so any native
 | `presolve` | combo | `off`, `on`, `choose` | `choose` | always | Presolve reduction |
 | `solver_method` | combo | `choose`, `simplex`, `ipm`, `ipx`, `hipo`, `pdlp` | `choose` | always | LP algorithm; `choose`: HiGHS's own for the dispatch, interior point on the augmented system, without crossover, for the monolithic master |
 | `parallel` | combo | `choose`, `off`, `on` | `choose` | always | Parallel computation |
-| `simplex_strategy` | combo | `choose`, `dual_serial`, `dual_pami`, `dual_sip`, `primal` | `choose` | `solver_method: simplex` | Simplex variant |
-| `run_crossover` | combo | `off`, `choose`, `on` | `on` | `solver_method: ipm`, `ipx` or `hipo` | Crossover after interior point |
-| `primal_feasibility_tolerance` | float | 1e-10 to 1.0 | 1e-7 | `solver_method: simplex` | Primal feasibility tolerance |
-| `dual_feasibility_tolerance` | float | 1e-10 to 1.0 | 1e-7 | `solver_method: simplex` | Dual feasibility tolerance |
-| `ipm_optimality_tolerance` | float | 1e-12 to 1.0 | 1e-8 | `solver_method: ipm`, `ipx` or `hipo` | IPM optimality tolerance |
-| `pdlp_scaling` | combo | `off`, `on` | `on` | `solver_method: pdlp` | PDLP scaling |
-| `pdlp_iteration_limit` | int | 0 to 2,147,483,647 | 2,147,483,647 | `solver_method: pdlp` | Max PDLP iterations |
-| `simplex_iteration_limit` | int | 0 to 2,147,483,647 | 2,147,483,647 | `solver_method: simplex` | Max simplex iterations |
-| `simplex_scale_strategy` | combo | `off`, `choose`, `forced_equilibration`, `mean_equilibration`, `max_equilibration`, `max_value_0`, `max_value_1` | `choose` | `solver_method: simplex` | Scaling strategy |
+| `simplex_strategy` | combo | `choose`, `dual_serial`, `dual_sip`, `dual_pami`, `primal` | `choose` | `solver_method: choose` or `simplex` | Simplex variant |
+| `run_crossover` | combo | `off`, `choose`, `on` | `on` | `solver_method: choose`, `ipm`, `ipx` or `hipo` | Crossover after interior point |
+| `primal_feasibility_tolerance` | float | 1e-10 to 1.0 | 1e-7 | always | Primal feasibility tolerance. The interior-point methods stop on the smaller of the two feasibility tolerances, and HiGHS checks the solution of every method against both |
+| `dual_feasibility_tolerance` | float | 1e-10 to 1.0 | 1e-7 | always | Dual feasibility tolerance (as above) |
+| `ipm_optimality_tolerance` | float | 1e-12 to 1.0 | 1e-8 | `solver_method: choose`, `ipm`, `ipx` or `hipo` | IPM optimality tolerance |
+| `pdlp_scaling_mode` | combo | `off`, `ruiz`, `l2`, `ruiz_l2`, `pc`, `ruiz_pc`, `l2_pc`, `ruiz_l2_pc` | `ruiz_pc` | `solver_method: choose` or `pdlp` | PDLP scaling (Ruiz, L2, Pock-Chambolle) |
+| `pdlp_iteration_limit` | int | 0 to 2,147,483,647 | 2,147,483,647 | `solver_method: choose` or `pdlp` | Max PDLP iterations |
+| `simplex_iteration_limit` | int | 0 to 2,147,483,647 | 2,147,483,647 | `solver_method: choose` or `simplex` | Max simplex iterations |
+| `simplex_scale_strategy` | combo | `off`, `choose`, `equilibration`, `forced_equilibration`, `max_value` | `choose` | `solver_method: choose` or `simplex` | Scaling strategy |
 
 When `solver_method: simplex` is set, ESFEX also turns crossover off. With no method set, the monolithic master runs `ipm` with `hipo_system: augmented` and crossover off (see [Large LP Master Problems](#large-lp-master-problems)). `hipo_system` (`choose`, `augmented`, `normaleq`) is HiGHS's own option for the Newton system of `ipm` and `hipo`; it is not in the table and is passed as written.
 
@@ -434,7 +445,7 @@ Method-specific: `BARGAPSTOP` needs `DEFAULTALG: auto` or `barrier`.
 
 ### Clarabel, SCS and Ipopt
 
-These have no option tables; any key in `options` is passed to the solver as a native parameter. ESFEX sets `time_limit` and `verbose` for Clarabel; `max_iters = 100000`, `eps_abs = eps_rel = 1e-6` and `verbose` for SCS; `max_cpu_time`, `tol` (from `solver.gap`) and `print_level` for Ipopt. Because `gap` defaults to 0.01, set a tighter value (e.g. `gap: 1.0e-6`) when running Ipopt.
+These have no option tables; any key in `options` is passed to the solver as a native parameter. ESFEX sets `time_limit` and `verbose` for Clarabel, which it gives the problem in [units of its own](../formulation/ac-power-flow.md#units-for-clarabel), and its `static_regularization_constant` in `acopf_sdp` mode; `max_iters = 100000`, `eps_abs = eps_rel = 1e-6` and `verbose` for SCS; `max_cpu_time`, `tol` (from `solver.gap`) and `print_level` for Ipopt. Because `gap` defaults to 0.01, set a tighter value (e.g. `gap: 1.0e-6`) when running Ipopt.
 
 
 ---
@@ -460,13 +471,12 @@ This creates a coefficient range spanning 6-9 orders of magnitude, which can cau
 
 HiGHS uses automatic scaling by default. Other solvers also enable scaling. If you encounter numerical issues, try:
 
-**HiGHS** (the scaling option needs simplex to be selected explicitly):
+**HiGHS** (simplex scaling):
 ```yaml
 solver:
   name: highs
   options:
-    solver_method: simplex
-    simplex_scale_strategy: max_equilibration
+    simplex_scale_strategy: forced_equilibration
 ```
 
 **Gurobi**:
@@ -501,7 +511,7 @@ solver:
 
 ### Numerical Trouble in a Master Problem
 
-A barrier run without crossover can lose its way on a large master although the model is feasible: it ends "Numerical trouble encountered" (termination `NUMERICAL_ERROR`), or it stalls short of its tolerances and returns its best iterate ("Sub-optimal termination", Gurobi `SUBOPTIMAL`, which JuMP reports as `LOCALLY_SOLVED`). The master takes only an optimal plan, so either stopped a myopic run. When a master solve (every master mode, MGA included; Benders excepted) ends `NUMERICAL_ERROR` or `LOCALLY_SOLVED` with Gurobi, ESFEX solves it once more with Gurobi's homogeneous barrier (`BarHomogeneous = 1`, the solver's own advice), with a WARNING in the log, and sets the parameter back afterwards. With line losses this applies to each solve of the [loss repair](../formulation/dc-power-flow.md#exact-losses): a repair round whose re-solve is still not optimal is undone, and the model of the round before (whose solve was optimal) is solved again, with a WARNING. Other solvers keep the status of the solve (a repair round they do not solve to optimality is undone the same way). The dispatch windows are solved the same way: a window's solve that ends `NUMERICAL_ERROR` or `LOCALLY_SOLVED` with Gurobi is solved once more with the homogeneous barrier, and a repair round still not optimal is undone. A window still `LOCALLY_SOLVED` after that keeps its feasible point (its cost may lie above the optimum), with a WARNING naming the window, its year and first hour; the run goes on. (Ipopt's `LOCALLY_SOLVED`, its normal answer on the AC models, is kept without a warning.) On Cuba's rep-day myopic run, the 2037 master's third repair round, which differed from the optimal second round only in 50 loss coefficients within the range the model already had, stalled after 117 barrier iterations; the homogeneous barrier solved it to optimality in 136, and the year's plan was found.
+A barrier run without crossover can lose its way on a large master although the model is feasible: it ends "Numerical trouble encountered" (termination `NUMERICAL_ERROR`), or it stalls short of its tolerances and returns its best iterate ("Sub-optimal termination", Gurobi `SUBOPTIMAL`, which JuMP reports as `LOCALLY_SOLVED`). The master takes only an optimal plan, so either stopped a myopic run. When a master solve (every master mode, MGA included; Benders excepted) ends `NUMERICAL_ERROR` or `LOCALLY_SOLVED` with Gurobi, ESFEX solves it once more with Gurobi's homogeneous barrier (`BarHomogeneous = 1`, the solver's own advice), with a WARNING in the log, and sets the parameter back afterwards. With [quadratic line losses](../formulation/dc-power-flow.md#quadratic-losses) this applies to each solve: one after the first that is still not optimal gives way to the solve before it, which is solved again, with a WARNING. Other solvers keep the status of the solve (and give way in the same case). The dispatch windows are solved the same way: a window's solve that ends `NUMERICAL_ERROR` or `LOCALLY_SOLVED` with Gurobi is solved once more with the homogeneous barrier. A window still `LOCALLY_SOLVED` after that keeps its feasible point (its cost may lie above the optimum), with a WARNING naming the window, its year and first hour; the run goes on. (Ipopt's `LOCALLY_SOLVED`, its normal answer on the AC models, is kept without a warning.) On a myopic run of Cuba with representative days, a 2037 master that differed from the one just solved only in 50 loss coefficients stalled after 117 barrier iterations; the homogeneous barrier solved it to optimality in 136, and the year's plan was found.
 
 **HiGHS.** HiGHS's barrier (HiPO, then IPX as its fallback) can stop with "ipm no progress" short of its tolerances. With `run_crossover: off` HiGHS then returns its last iterate with model status Unknown, which JuMP reports as `OTHER_ERROR` with a feasible point. The last iterate can also be infeasible (`OTHER_ERROR` with an infeasible point); a dispatch window that ends so leaves its year without dispatch. ESFEX solves a master that ends `OTHER_ERROR` once more with IPX alone and crossover off (`solver = "ipx"`, `run_crossover = "off"`), and a dispatch window with the dual simplex (`solver = "simplex"`, `simplex_strategy = 1`), with a WARNING, and sets the parameters back afterwards; it does not when the solve already ran with those values. On Cuba's dispatch windows (48 h, 0.2 M rows) IPX without crossover stalled again in each of the 59 windows it retried; the dual simplex solved each of six windows where HiPO had stopped short, two of them with an infeasible last iterate, in 10-16 s. The retry starts cold (HiGHS forgets its last solution and basis first): HiPO leaves a basis behind, and from it the dual simplex skipped presolve (0.19 M rows instead of 0.02 M) and took 90-565 s per window. On Cuba's 2027 master (representative days, 0.9 M rows, HiGHS 1.15.1, 6 threads) HiPO stopped after 12 min at 1.5 % above the optimum; IPX alone reached the optimum in 24 min. Every other variant failed: crossover on (after HiPO, IPM or IPX) and plain simplex ended after 68-112 min with the dual simplex breaking down numerically. IPX is not deterministic with several threads: on the same master it can also stall, and the run then stops at that year as before. On large masters Gurobi remains the reliable choice. A monolithic master solved by the method ESFEX chose (interior point without crossover, when the configuration sets no LP method) and still undecided after that solve with IPX (`OTHER_ERROR`, `NUMERICAL_ERROR` or `INFEASIBLE_OR_UNBOUNDED`) is solved again with the simplex: see [Large LP Master Problems](#large-lp-master-problems).
 
@@ -520,6 +530,7 @@ An availability below 0.001 (a solar plant at dawn, 1.4·10⁻⁴) reaches the m
 | Symptom | Cause | Fix |
 |---------|-------|-----|
 | Solver runs for hours with no improvement | Penalty too high (e.g., `penalties.fre_penetration_loss: 600000000`) | Reduce penalty coefficients to < 1,000 |
+| HiGHS writes `Restarting with IPX` in a master of several years with a high `penalties.investment_budget_violation` | HiPO, HiGHS's interior point, gives up after a few iterations without progress. On a 3-year master of Cuba (136 buses, `budget_scope: total`), HiGHS 1.16.0 ended optimal in 40 minutes at 10 $ per $; at 100 HiPO gave up and IPX had not finished after 40 minutes | Use Gurobi, which solved the same master at 100, or lower the price |
 | Simplex cycling | Degenerate problem | Switch to barrier method: `solver_method: ipm` |
 | MIP not finding feasible solutions | Tight constraints | Increase `time_limit`, relax `gap`, or use a faster solver |
 
@@ -560,7 +571,7 @@ WARNING: Numerical issues detected
 The solver encountered precision issues during solution:
 
 1. **Wide coefficient range**: Check penalty/cost ratios. Reduce the largest penalties.
-2. **Enable scaling**: For HiGHS, set `solver_method: simplex` and `simplex_scale_strategy: max_equilibration`.
+2. **Enable scaling**: For HiGHS with the simplex, set `simplex_scale_strategy: forced_equilibration`.
 3. **Increase tolerance**: Slightly relax feasibility tolerances if the solution is acceptable.
 4. **Switch method**: Try barrier method instead of simplex (or vice versa).
 

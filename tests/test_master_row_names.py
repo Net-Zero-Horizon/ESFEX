@@ -40,8 +40,8 @@ from esfex.config.schema import (  # noqa: E402
 )
 
 JULIA_SRC = Path(esfex.__file__).parent / "julia" / "src"
-# Not the dispatch or the master: the OPF benchmarks, and Benders (parked)
-OTHER_MODELS = {"acopf_benchmark.jl", "dcopf_benchmark.jl", "benders.jl"}
+# Not the dispatch or the master: the OPF benchmarks
+OTHER_MODELS = {"acopf_benchmark.jl", "dcopf_benchmark.jl"}
 
 
 def _rows_without_a_name(text):
@@ -80,8 +80,7 @@ def test_the_finder_sees_a_row_without_a_name():
 def test_no_row_of_the_dispatch_or_the_master_is_built_without_a_name():
     found = [f"{path.name}:{line} ({fn})"
              for path in sorted(JULIA_SRC.glob("*.jl")) if path.name not in OTHER_MODELS
-             for line, fn in _rows_without_a_name(path.read_text(encoding="utf-8"))
-             if not fn.startswith("benders_")]
+             for line, fn in _rows_without_a_name(path.read_text(encoding="utf-8"))]
     assert found == []
 
 

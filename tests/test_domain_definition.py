@@ -149,3 +149,15 @@ def test_invalid_polygon_ignored(app):
     w = DomainDefinitionWidget(_FakeMap(), geo_assets_provider=lambda: {})
     _emit_drawn(w, [])  # empty ring
     assert not w.is_defined()
+
+
+def test_the_area_shown_is_the_region_s_not_its_box(app):
+    # A right triangle of one degree at the equator, and an island like it:
+    # half of the box each
+    w = DomainDefinitionWidget(None)
+    triangle = [(0.0, 0.0), (0.0, 1.0), (1.0, 0.0)]
+    half_box = 0.5 * 111.19 ** 2
+    w._set_domain(triangle, source="")
+    assert w._area_km2() == pytest.approx(half_box, rel=0.01)
+    w._set_domain([triangle, [(lat, lng + 5.0) for lat, lng in triangle]], source="")
+    assert w._area_km2() == pytest.approx(2 * half_box, rel=0.01)

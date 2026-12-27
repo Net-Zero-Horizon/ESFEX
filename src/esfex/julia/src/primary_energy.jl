@@ -63,37 +63,43 @@ struct TemporalMapping
 end
 
 """
-    create_temporal_mapping(hours, primary_resolution, investment_resolution)
+    create_temporal_mapping(hours, primary_resolution, investment_resolution; offset = 0)
 
 Create temporal period mappings for multi-scale optimization.
+
+The primary periods are those of the calendar: `offset` is the number of
+steps of the period in progress that came before the window's first step, so
+the window's first period holds only the rest of it (`primary_resolution -
+offset` steps). A rolling-horizon window that starts inside a period then
+shares that period with the window before it (see `period_quota_carry`).
+The last period ends with the window.
 """
 function create_temporal_mapping(
     hours::Int,
     primary_resolution::Int,
-    investment_resolution::Int
+    investment_resolution::Int;
+    offset::Int = 0
 )::TemporalMapping
     # Primary periods
-    period_length = min(primary_resolution, hours)
-    if period_length <= 0
-        period_length = hours
-    end
+    period_length = primary_resolution > 0 ? primary_resolution : hours
 
-    num_primary_periods = cld(hours, period_length)  # Ceiling division
-
-    primary_period_indices = collect(1:num_primary_periods)
     hour_to_primary_period = Dict{Int, Int}()
     hours_in_primary_period = Dict{Int, Vector{Int}}()
 
-    current_hour = 1
-    for p in 1:num_primary_periods
-        start_h = current_hour
-        end_h = min(hours, start_h + period_length - 1)
-        hours_in_primary_period[p] = collect(start_h:end_h)
+    num_primary_periods = 0
+    start_h = 1
+    len = period_length - mod(offset, period_length)
+    while start_h <= hours
+        end_h = min(hours, start_h + len - 1)
+        num_primary_periods += 1
+        hours_in_primary_period[num_primary_periods] = collect(start_h:end_h)
         for h in start_h:end_h
-            hour_to_primary_period[h] = p
+            hour_to_primary_period[h] = num_primary_periods
         end
-        current_hour = end_h + 1
+        start_h = end_h + 1
+        len = period_length
     end
+    primary_period_indices = collect(1:num_primary_periods)
 
     # Investment periods (typically spans entire simulation)
     inv_period_length = min(investment_resolution, hours)
@@ -196,6 +202,89 @@ function _storage_efficiency(input::PrimaryEnergyInput, fuel_name::String)
 end
 
 """
+    _period_offset(input) -> Int
+
+Steps of the calendar's primary period in progress that came before the
+window's first step (0 when the window starts with a period). The periods
+count from the start of the year.
+"""
+function _period_offset(input::PrimaryEnergyInput)
+    len = input.primary_energy_resolution
+    len > 0 || return 0
+    return mod(input.year_hour_offset ÷ max(input.step_hours, 1), len)
+end
+
+"""
+    _supply_quota(input, fuel, n, steps) -> Float64
+
+Fuel the source at node `n` can supply over the window's `steps`: the annual
+availability for their share of the year, reduced inside a source disruption.
+"""
+function _supply_quota(input::PrimaryEnergyInput, fuel::FuelConfig, n::Int, steps)
+    hours_in_p = length(steps)
+    step_h = max(input.step_hours, 1)
+    # The annual availability is for the whole year: a window gets the share
+    # of the year its steps cover (not the whole of it each window)
+    fraction = hours_in_p * step_h / Float64(hours_in_year(input.year))
+    # Source disruption: scale availability by the fraction of these steps'
+    # hours that fall inside the disruption window (reduced to
+    # disruption_availability there). Step s covers the absolute hours
+    # [window_hour0 + (s-1)*step_h, window_hour0 + s*step_h), hour 0 being
+    # Jan 1 of base_year.
+    disruption_mult = 1.0
+    if fuel.disruption_end_hour > fuel.disruption_start_hour && hours_in_p > 0
+        window_hour0 = _window_start_hour(input)
+        n_cut = sum(steps) do s
+            h0 = window_hour0 + (s - 1) * step_h
+            max(0, min(h0 + step_h, fuel.disruption_end_hour) -
+                   max(h0, fuel.disruption_start_hour))
+        end
+        frac_cut = n_cut / (hours_in_p * step_h)
+        disruption_mult = (1.0 - frac_cut) +
+            frac_cut * fuel.disruption_availability
+    end
+    return fuel.max_availability[n] * fraction * disruption_mult
+end
+
+"""
+    _quota_carry(input, kind, fuel_name, idx) -> Float64
+
+Quota of the window's first period carried from the window before it
+(`input.period_quota_carry`): `kind` "supply" (idx = node) or "transport"
+(idx = route). 0 without one, and when the window starts with a period.
+"""
+function _quota_carry(input::PrimaryEnergyInput, kind::String, fuel_name::AbstractString, idx::Int)
+    input.period_quota_carry === nothing && return 0.0
+    _period_offset(input) == 0 && return 0.0
+    by_fuel = get(input.period_quota_carry, kind, nothing)
+    by_fuel === nothing && return 0.0
+    carried = get(by_fuel, fuel_name, nothing)
+    (carried === nothing || idx > length(carried)) && return 0.0
+    return carried[idx]
+end
+
+"""
+    _route_availability(route_masks, route, steps) -> Float64
+
+Mean availability of `route` over `steps` (its scheduled outages; 1 without).
+"""
+function _route_availability(route_masks, route::TransportRoute, steps)
+    rmask = get(route_masks, route.route_id, nothing)
+    rmask === nothing && return 1.0
+    inside = [t for t in steps if t <= length(rmask)]
+    isempty(inside) && return 1.0
+    return sum(rmask[t] for t in inside) / length(inside)
+end
+
+"""
+    fuel_prices(input) -> Dict{String, Vector{Float64}}
+
+Price of each fuel at each node in the input's year ([`fuel_price`](@ref)).
+"""
+fuel_prices(input::PrimaryEnergyInput) = Dict{String, Vector{Float64}}(
+    fuel.name => [fuel_price(input, fuel, n) for n in 1:input.num_nodes] for fuel in input.fuels)
+
+"""
     prepare_fuel_data(input, temporal)
 
 Prepare fuel supply limits and demand requirements per period.
@@ -203,55 +292,24 @@ Prepare fuel supply limits and demand requirements per period.
 function prepare_fuel_data(input::PrimaryEnergyInput, temporal::TemporalMapping)
     years_diff = input.year - input.base_year
 
-    # Adjusted fuel prices
-    adjusted_prices = Dict{String, Float64}()
-    for fuel in input.fuels
-        adjusted_prices[fuel.name] = fuel.price_base *
-            fuel_price_factor(fuel.price_growth_rate, input.year, input.base_year)
-    end
+    # The year's fuel prices, per node
+    adjusted_prices = fuel_prices(input)
 
-    # Max supply per period (scaled from annual availability)
-    # CRITICAL FIX: Always use full-year hours as scaling base for annual availability
-    # The max_availability in config is specified as "tons/year" (annual availability)
-    # In rolling horizon, each window covers a portion of the year, so availability must be
-    # prorated based on the actual fraction of the year covered, not the window duration.
-    # Using window duration (total_operational_hours) would allow each window to access
-    # 100% of annual availability, leading to over-consumption across multiple windows.
-    scaling_base_hours = Float64(hours_in_year(input.year))  # Full year hours (always 8760 for leap)
-    # Absolute horizon hour at which the window's first step starts (hour 0 =
-    # Jan 1 of base_year); disruption windows are given in these hours.
-    window_hour0 = _window_start_hour(input)
-    step_h = max(input.step_hours, 1)
+    # Max supply per period: the quota of the period's steps in the window.
+    # A first period that began in the window before this one also gets the
+    # quota that window left of it (negative when it used this part's too).
     max_supply_periodic = Dict{String, Dict{Int, Dict{Int, Float64}}}()
     for fuel in input.fuels
         max_supply_periodic[fuel.name] = Dict{Int, Dict{Int, Float64}}()
         for n in 1:input.num_nodes
             max_supply_periodic[fuel.name][n] = Dict{Int, Float64}()
-            annual_avail = fuel.max_availability[n]
-
             for p in temporal.primary_period_indices
-                hrs = temporal.hours_in_primary_period[p]
-                hours_in_p = length(hrs)
-                # Scale availability proportionally to this period's duration
-                # (steps × step length, in hours) relative to the full year
-                fraction = hours_in_p * step_h / scaling_base_hours
-                # Source disruption: scale availability by the fraction of this
-                # period's hours that fall inside the disruption window (reduced
-                # to disruption_availability there). Step s covers the absolute
-                # hours [window_hour0 + (s-1)*step_h, window_hour0 + s*step_h).
-                disruption_mult = 1.0
-                if fuel.disruption_end_hour > fuel.disruption_start_hour && hours_in_p > 0
-                    n_cut = sum(hrs) do s
-                        h0 = window_hour0 + (s - 1) * step_h
-                        max(0, min(h0 + step_h, fuel.disruption_end_hour) -
-                               max(h0, fuel.disruption_start_hour))
-                    end
-                    frac_cut = n_cut / (hours_in_p * step_h)
-                    disruption_mult = (1.0 - frac_cut) +
-                        frac_cut * fuel.disruption_availability
+                quota = _supply_quota(input, fuel, n, temporal.hours_in_primary_period[p])
+                if p == 1
+                    carried = _quota_carry(input, "supply", fuel.name, n)
+                    carried == 0 || (quota = max(0.0, quota + carried))
                 end
-                max_supply_periodic[fuel.name][n][p] =
-                    annual_avail * fraction * disruption_mult
+                max_supply_periodic[fuel.name][n][p] = quota
             end
         end
     end
@@ -318,19 +376,42 @@ end
 const FUEL_SHORTAGE_PRICE_FACTOR = 10.0
 
 """
-    fuel_shortage_penalty(input, fuel, price)
+    fuel_shortage_penalty(input, fuel, price, n=1)
 
-Price of a unit of `fuel` missing at a node (`fuel_loss_of_supply_hourly`):
-`input.loss_of_fuel_supply_penalty`, or `FUEL_SHORTAGE_PRICE_FACTOR` × the
+Price of a unit of `fuel` missing at node `n` (`fuel_loss_of_supply_hourly`):
+its system's `loss_of_fuel_supply`, or `FUEL_SHORTAGE_PRICE_FACTOR` × the
 dearest unit bought (the year's `price` plus the fuel's largest import cost)
 when that is higher. The fuel a
 unit burns is covered by what is drawn from the tank plus this shortfall, so
 below the fuel price the shortfall was a cheaper fuel: units ran on it instead
 of buying fuel.
 """
-function fuel_shortage_penalty(input::PrimaryEnergyInput, fuel::FuelConfig, price::Float64)
+function fuel_shortage_penalty(input::PrimaryEnergyInput, fuel::FuelConfig, price::Float64,
+                               n::Int = 1)
     bought = price + maximum(fuel.import_cost; init = 0.0)
-    return max(input.loss_of_fuel_supply_penalty, FUEL_SHORTAGE_PRICE_FACTOR * bought)
+    return max(node_penalty(input, :loss_of_fuel_supply, input.loss_of_fuel_supply_penalty, n),
+               FUEL_SHORTAGE_PRICE_FACTOR * bought)
+end
+
+# $/MWh of fuel that stands for the price of a free fuel in the end levels of
+# its tanks, so that they too decide what is bought; the size of the costs
+# PyPSA-Eur adds to separate equal solutions (`noisy_costs`)
+const FREE_FUEL_END_PRICE = 0.01
+
+"""
+    end_level_prices(fuel, price) -> (short, over)
+
+Prices of a unit of `fuel` a tank is below (`short`) and above (`over`) its
+initial level at the end of a dispatch window, on top of the stock's value in
+`pe_supply_cost` (`add_tank_end_levels!`). `short` is the dearest unit bought
+(the year's `price` plus the fuel's largest import cost), so refilling pays
+wherever fuel can be had; `over` is the `price` the stock was credited, so
+fuel above the level is worth nothing.
+"""
+function end_level_prices(fuel::FuelConfig, price::Float64)
+    free = FREE_FUEL_END_PRICE * (fuel.energy_content > 0 ? fuel.energy_content : 1.0)
+    return (short = max(price + maximum(fuel.import_cost; init = 0.0), free),
+            over = max(price, free))
 end
 
 # A sector's demand for a fuel below this (fuel units in a period) is none
@@ -355,16 +436,15 @@ end
 # =============================================================================
 
 """
-    pe_node_roles(input, ne_demand, generator_nodes) -> PENodeRoles
+    pe_node_roles(input, ne_demand, generator_nodes; candidates = false) -> PENodeRoles
 
 What each node does with each fuel in a dispatch window or a day of the
 master. A node `reach`es a fuel when it has a tank of it (configured or built
 earlier) or a level carried over from the previous window, an end of one of
 the fuel's routes, fuel of it in transit to it, a coupled unit that burns it
 (`generator_nodes`: unit index => the nodes where it can burn it) or
-non-electric demand for it. The master builds a tank only where one is
-configured and route capacity only on the routes, so a build never needs
-another node. Elsewhere the fuel can be neither stored, shipped nor used, so
+non-electric demand for it. The master (`candidates`) counts a tank it may
+build as one; route capacity it builds only on the routes. Elsewhere the fuel can be neither stored, shipped nor used, so
 every variable of it there is 0 at the optimum. Of the nodes it reaches, it
 `holds` some only with a tank or a carried-over level (`initial_storage_level`
 is a share of the configured tank: without one it is no level), and it is
@@ -374,7 +454,8 @@ Cuba (136 nodes, 5 fuels) most pairs of fuel and node are such. Hydrogen
 keeps every role at every node: the electrolyzers' output fills its tank at
 their node.
 """
-function pe_node_roles(input::PrimaryEnergyInput, ne_demand, generator_nodes::AbstractDict)
+function pe_node_roles(input::PrimaryEnergyInput, ne_demand, generator_nodes::AbstractDict;
+                       candidates::Bool = false)
     n_nodes = input.num_nodes
     reach, holds, uses = (Dict{String, Vector{Bool}}() for _ in 1:3)
     for fuel in input.fuels
@@ -392,6 +473,7 @@ function pe_node_roles(input::PrimaryEnergyInput, ne_demand, generator_nodes::Ab
         for n in 1:n_nodes
             if fuel.storage_capacity[n] > 0 ||
                _cumulative_capacity(input, "storage", name, n) > 0 ||
+               (candidates && master_fuel_storage_limit(input, name, n) > 0) ||
                (initial !== nothing && n <= length(initial) && initial[n] > 0)
                 mark!(h, n)
             end
@@ -665,6 +747,8 @@ function build_primary_energy_variables!(
         arrival_overflow_hr,
         ne_short_pp,
         transport_step,
+        Dict{String, Dict{Int, VariableRef}}(),   # add_tank_end_levels!
+        Dict{String, Dict{Int, VariableRef}}(),
         nodes,
         unused
     )
@@ -707,7 +791,7 @@ function add_primary_energy_constraints!(
     vars::PrimaryEnergyVariables,
     input::PrimaryEnergyInput,
     temporal::TemporalMapping,
-    adjusted_prices::Dict{String, Float64},
+    adjusted_prices::Dict{String, Vector{Float64}},
     max_supply::Dict{String, Dict{Int, Dict{Int, Float64}}},
     ne_demand::Dict{Tuple{String, String}, Dict{Int, Dict{Int, Float64}}};
     outage_masks::Dict{String, Any} = Dict{String, Any}(),
@@ -793,16 +877,18 @@ function add_primary_energy_constraints!(
                 total_daily_cap = base_daily_cap + cumul_cap + inv_cap
 
                 # Scheduled route outage: the period's mean availability
-                avail = 1.0
-                rmask = get(route_masks, route.route_id, nothing)
-                if rmask !== nothing
-                    steps = [t for t in temporal.hours_in_primary_period[p] if t <= length(rmask)]
-                    isempty(steps) || (avail = sum(rmask[t] for t in steps) / length(steps))
+                avail = _route_availability(route_masks, route,
+                                            temporal.hours_in_primary_period[p])
+                period_cap = total_daily_cap * days_in_p * avail
+                # A first period that began in the window before this one:
+                # plus the capacity that window left of it
+                if p == 1 && period_cap isa Real
+                    carried = _quota_carry(input, "transport", fuel_name, r)
+                    carried == 0 || (period_cap = max(0.0, period_cap + carried))
                 end
 
                 @constraint(model,
-                    vars.fuel_transport_periodic[fuel_name][r, p] <=
-                    total_daily_cap * days_in_p * avail,
+                    vars.fuel_transport_periodic[fuel_name][r, p] <= period_cap,
                     base_name = "pp_transport_cap_$(fuel_name)_r$(r)_$(p)"
                 )
             end
@@ -1140,9 +1226,69 @@ function add_primary_energy_constraints!(
         end
     end
 
+    # A representative day ends at the level it starts with instead
+    cyclic || add_tank_end_levels!(model, vars, input,
+        (fuel_name, n) -> tank_capacity(fuel_by_name[fuel_name], fuel_name, n, 1)[3]; nodes)
+
     if HYDROGEN_FUEL in fuel_names
         model.ext[:pe_hydrogen_balance] = (h2_balance, _storage_efficiency(input, HYDROGEN_FUEL))
     end
+    # For period_quota_carry: the routes' capacity depends on their outages
+    model.ext[:pe_route_masks] = route_masks
+end
+
+"""
+    add_tank_end_levels!(model, vars, input, total_capacity; nodes = nothing)
+
+End levels of a dispatch window's tanks. Each tank goes back to its configured
+initial level (`initial_storage_level` × configured capacity, at most
+`total_capacity(fuel_name, n)`), at the last step the window commits
+(`input.keep_steps`) and at its last step; `fuel_end_short` is the larger of
+the two shortfalls, `fuel_end_over` what the tank holds above the level at the
+last step, both priced by `end_level_prices`. Without the committed step's
+row, a window could leave the refill to its look-ahead, which the next window
+decides again.
+
+The end stock has the fuel's price in `pe_supply_cost`, and where the fuel
+has no import cost, buying it to store it cost nothing: what was bought was
+the solver's choice. The `Hydrogen` tank has no end level: electrolyzers fill
+it, and its stock keeps its full value.
+"""
+function add_tank_end_levels!(model::Model, vars::PrimaryEnergyVariables,
+                              input::PrimaryEnergyInput, total_capacity;
+                              nodes::Union{Nothing, PENodeRoles} = nothing)
+    last_step = input.hours
+    keep = 0 < input.keep_steps < last_step ? input.keep_steps : last_step
+    for fuel in input.fuels
+        name = fuel.name
+        name == HYDROGEN_FUEL && continue
+        level = vars.fuel_storage_level_hourly[name]
+        short = Dict{Int, VariableRef}()
+        over = Dict{Int, VariableRef}()
+        for n in 1:input.num_nodes
+            _has(nodes, :holds, name, n) || continue
+            capacity = total_capacity(name, n)
+            capacity > 0 || continue
+            target = min(fuel.initial_storage_level[n] * fuel.storage_capacity[n], capacity)
+            if target > 0
+                short[n] = @variable(model, lower_bound = 0,
+                                     base_name = "hr_storage_end_short_$(name)[$(n)]")
+                for t in unique((keep, last_step))
+                    @constraint(model, level[n, t+1] + short[n] >= target,
+                                base_name = "hr_storage_end_$(name)_$(n)_$(t)")
+                end
+            end
+            if target < capacity
+                over[n] = @variable(model, lower_bound = 0,
+                                    base_name = "hr_storage_end_over_$(name)[$(n)]")
+                @constraint(model, level[n, last_step+1] - over[n] <= target,
+                            base_name = "hr_storage_end_over_$(name)_$(n)")
+            end
+        end
+        vars.fuel_end_short[name] = short
+        vars.fuel_end_over[name] = over
+    end
+    return nothing
 end
 
 # =============================================================================
@@ -1163,12 +1309,16 @@ Buckets:
   :pe_loss_cost           — fuel shortfall (hourly) and unmet non-electric demand penalties
   :pe_excess_cost         — excess-supply penalty
   :pe_transport_cost      — route transport cost × periodic flow
+  :pe_end_level_cost      — tanks below or above their initial level at the
+                            window's end (`end_level_prices`). It steers what a
+                            window buys and is no spending: the reported costs
+                            and objective leave it out
 """
 function get_primary_energy_objective_terms(
     vars::PrimaryEnergyVariables,
     input::PrimaryEnergyInput,
     temporal::TemporalMapping,
-    adjusted_prices::Dict{String, Float64}
+    adjusted_prices::Dict{String, Vector{Float64}}
 )::Dict{Symbol, AffExpr}
     pe_investment_cost     = AffExpr(0.0)
     pe_supply_cost         = AffExpr(0.0)
@@ -1180,7 +1330,7 @@ function get_primary_energy_objective_terms(
     fuel_by_name = Dict(f.name => f for f in input.fuels)
     n_nodes = input.num_nodes
 
-    loss_penalty = input.loss_of_fuel_supply_penalty
+    loss_penalty(n) = node_penalty(input, :loss_of_fuel_supply, input.loss_of_fuel_supply_penalty, n)
     reaches(fuel_name, n) = _has(vars.nodes, :reach, fuel_name, n)
 
     # =========================================================================
@@ -1190,7 +1340,6 @@ function get_primary_energy_objective_terms(
     for p in temporal.primary_period_indices
         for fuel_name in fuel_names
             fuel = fuel_by_name[fuel_name]
-            base_price = adjusted_prices[fuel_name]
 
             for n in 1:n_nodes
                 reaches(fuel_name, n) || continue
@@ -1198,12 +1347,12 @@ function get_primary_energy_objective_terms(
                 import_cost = fuel.import_cost[n]
                 add_to_expression!(pe_supply_cost,
                     vars.fuel_supply_periodic[fuel_name][n, p],
-                    base_price + import_cost)
+                    adjusted_prices[fuel_name][n] + import_cost)
 
                 # Excess supply penalty
                 add_to_expression!(pe_excess_cost,
                     vars.fuel_excess_supply_periodic[fuel_name][n, p],
-                    loss_penalty)
+                    loss_penalty(n))
             end
 
             # Transport cost (route-based, outside node loop to avoid counting N times)
@@ -1221,14 +1370,15 @@ function get_primary_energy_objective_terms(
 
     # Fuel drawn from the tanks is valued at the fuel price too (stock at the
     # window's start minus at its end), so burning stored fuel is not free.
+    # What a tank holds above its initial level gives this value back below.
     # With that, the fuel cost is the price of what is used whether it was
     # bought now or before; the dispatch drops the coupled units' fuel_cost.
     for fuel_name in fuel_names
         haskey(vars.fuel_storage_level_hourly, fuel_name) || continue
         level = vars.fuel_storage_level_hourly[fuel_name]
-        price = adjusted_prices[fuel_name]
         for n in 1:n_nodes
             reaches(fuel_name, n) || continue
+            price = adjusted_prices[fuel_name][n]
             add_to_expression!(pe_supply_cost, level[n, 1], price)
             add_to_expression!(pe_supply_cost, level[n, size(level, 2)], -price)
         end
@@ -1239,10 +1389,10 @@ function get_primary_energy_objective_terms(
     # =========================================================================
 
     for fuel_name in fuel_names
-        shortage = fuel_shortage_penalty(input, fuel_by_name[fuel_name],
-                                         adjusted_prices[fuel_name])
         for n in 1:n_nodes
             reaches(fuel_name, n) || continue
+            shortage = fuel_shortage_penalty(input, fuel_by_name[fuel_name],
+                                             adjusted_prices[fuel_name][n], n)
             for t in 1:input.hours
                 add_to_expression!(pe_loss_cost,
                     vars.fuel_loss_of_supply_hourly[fuel_name][n, t],
@@ -1250,8 +1400,19 @@ function get_primary_energy_objective_terms(
             end
         end
     end
-    for short in values(vars.ne_demand_shortfall_periodic), v in values(short.data)
-        add_to_expression!(pe_loss_cost, v, input.non_electric_demand_loss_penalty)
+    for short in values(vars.ne_demand_shortfall_periodic), ((n, _), v) in short.data
+        add_to_expression!(pe_loss_cost, v, node_penalty(input, :non_electric_demand_loss,
+                                                         input.non_electric_demand_loss_penalty, n))
+    end
+
+    pe_end_level_cost = AffExpr(0.0)
+    for fuel_name in fuel_names
+        for (by_node, end_) in ((vars.fuel_end_short, :short), (vars.fuel_end_over, :over)),
+            (n, v) in get(by_node, fuel_name, Dict{Int, VariableRef}())
+
+            prices = end_level_prices(fuel_by_name[fuel_name], adjusted_prices[fuel_name][n])
+            add_to_expression!(pe_end_level_cost, v, prices[end_])
+        end
     end
 
     return Dict{Symbol, AffExpr}(
@@ -1260,6 +1421,7 @@ function get_primary_energy_objective_terms(
         :pe_loss_cost           => pe_loss_cost,
         :pe_excess_cost         => pe_excess_cost,
         :pe_transport_cost      => pe_transport_cost,
+        :pe_end_level_cost      => pe_end_level_cost,
     )
 end
 
@@ -1498,6 +1660,71 @@ function in_transit_arrivals(vars::PrimaryEnergyVariables, input::PrimaryEnergyI
     return out
 end
 
+"""
+    period_quota_carry(model, vars, input, temporal, k) -> Dict{String, Dict{String, Vector{Float64}}}
+
+Quota of the primary period in progress after the window's first `k` steps (a
+rolling horizon's committed part), for the next window's `period_quota_carry`:
+
+- `"supply"` => fuel => [node]: what the source could supply in the period's
+  steps up to `k`, less what was bought in them;
+- `"transport"` => fuel => [route]: the route's capacity over those steps,
+  less what it shipped in them.
+
+A period's quantity may be taken in any of its steps, so a window may use in
+its committed steps the quota of the period's later ones: the carried value is
+then negative and the next window, which starts inside that period, has that
+much less for the rest of it. Without this each window would start a period
+of its own with a whole quota. Empty when step `k` ends a period: the next
+window starts a new one.
+"""
+function period_quota_carry(model::Model, vars::PrimaryEnergyVariables,
+                            input::PrimaryEnergyInput, temporal::TemporalMapping, k::Int)
+    out = Dict{String, Dict{String, Vector{Float64}}}()
+    k = clamp(k, 0, input.hours)
+    len = input.primary_energy_resolution
+    (k == 0 || len <= 0) && return out
+    mod(_period_offset(input) + k, len) == 0 && return out
+
+    p = temporal.hour_to_primary_period[k]
+    steps = [t for t in temporal.hours_in_primary_period[p] if t <= k]
+    # The window's first period has what the window before it left, too
+    carried(kind, fuel_name, idx) = p == 1 ? _quota_carry(input, kind, fuel_name, idx) : 0.0
+    route_masks = get(model.ext, :pe_route_masks, Dict{String, Vector{Float64}}())
+    days = length(steps) * input.step_hours / 24.0
+
+    supply = Dict{String, Vector{Float64}}()
+    transport = Dict{String, Vector{Float64}}()
+    for fuel in input.fuels
+        name = fuel.name
+        if haskey(vars.fuel_storage_in_hourly, name)
+            bought = vars.fuel_storage_in_hourly[name]
+            left = map(1:input.num_nodes) do n
+                quota = _supply_quota(input, fuel, n, steps) + carried("supply", name, n)
+                isfinite(quota) || return 0.0     # no limit: nothing to carry
+                quota - sum(_pe_value(vars, bought[n, t]) for t in steps)
+            end
+            any(!=(0), left) && (supply[name] = left)
+        end
+        if haskey(vars.fuel_transport_step, name)
+            left = zeros(length(input.transport_routes))
+            for (r, route) in enumerate(input.transport_routes)
+                haskey(route.fuel_params, name) || continue
+                daily_cap = route.fuel_params[name].capacity +
+                            _cumulative_capacity(input, "transport", name, r)
+                isfinite(daily_cap) || continue
+                ship = vars.fuel_transport_step[name][r]
+                left[r] = daily_cap * days * _route_availability(route_masks, route, steps) +
+                          carried("transport", name, r) - sum(value(ship[t]) for t in steps)
+            end
+            any(!=(0), left) && (transport[name] = left)
+        end
+    end
+    isempty(supply) || (out["supply"] = supply)
+    isempty(transport) || (out["transport"] = transport)
+    return out
+end
+
 # =============================================================================
 # Solution Extraction
 # =============================================================================
@@ -1508,15 +1735,15 @@ end
 Extract solution values from the primary energy model.
 
 The cost totals cover the first `keep` steps (default: all): a rolling-horizon
-window keeps only those, and a period's quantities count for the share of its
-steps among them (see `period_committed_share`).
+window keeps only those, so a period's purchases and shipments count for what
+entered the tanks and left on the routes in them.
 """
 function extract_primary_energy_solution(
     model::Model,
     vars::PrimaryEnergyVariables,
     input::PrimaryEnergyInput,
     temporal::TemporalMapping;
-    adjusted_prices::Dict{String, Float64} = Dict{String, Float64}(),
+    adjusted_prices::Dict{String, Vector{Float64}} = fuel_prices(input),
     keep::Int = input.hours
 )::PrimaryEnergyResult
     fuel_names = [f.name for f in input.fuels]
@@ -1620,39 +1847,34 @@ function extract_primary_energy_solution(
 
     for fuel in input.fuels
         fuel_name = fuel.name
-        price = get(adjusted_prices, fuel_name, fuel.price_base)
+        price = adjusted_prices[fuel_name]
 
         # Fuel supply cost
-        if haskey(vars.fuel_supply_periodic, fuel_name)
-            for p in 1:n_primary, n in 1:n_nodes
-                total_fuel_cost += _pe_value(vars, vars.fuel_supply_periodic[fuel_name][n, p]) * price *
-                    period_committed_share(temporal, p, keep)
+        if haskey(vars.fuel_storage_in_hourly, fuel_name)
+            for t in 1:min(keep, input.hours), n in 1:n_nodes
+                total_fuel_cost += _pe_value(vars, vars.fuel_storage_in_hourly[fuel_name][n, t]) * price[n]
             end
         end
 
         # Transport cost (route-based)
-        if haskey(vars.fuel_transport_periodic, fuel_name)
-            for p in 1:n_primary
-                for (r, route) in enumerate(input.transport_routes)
-                    if !haskey(route.fuel_params, fuel_name)
-                        continue
-                    end
-                    flow_val = value(vars.fuel_transport_periodic[fuel_name][r, p])
-                    if flow_val > 1e-6
-                        fparams = route.fuel_params[fuel_name]
-                        total_transport_cost += flow_val * fparams.transport_cost * route.distance_km *
-                            period_committed_share(temporal, p, keep)
-                    end
+        if haskey(vars.fuel_transport_step, fuel_name)
+            for (r, route) in enumerate(input.transport_routes)
+                haskey(route.fuel_params, fuel_name) || continue
+                ship = vars.fuel_transport_step[fuel_name][r]
+                shipped = sum(value(ship[t]) for t in 1:min(keep, input.hours); init = 0.0)
+                if shipped > 1e-6
+                    fparams = route.fuel_params[fuel_name]
+                    total_transport_cost += shipped * fparams.transport_cost * route.distance_km
                 end
             end
         end
 
         # Fuel shortfall penalty (hourly)
         if haskey(vars.fuel_loss_of_supply_hourly, fuel_name)
-            shortage = fuel_shortage_penalty(input, fuel, price)
+            shortage = [fuel_shortage_penalty(input, fuel, price[n], n) for n in 1:n_nodes]
             for t in 1:min(keep, input.hours), n in 1:n_nodes
                 total_loss_penalty += _pe_value(vars, vars.fuel_loss_of_supply_hourly[fuel_name][n, t]) *
-                    shortage
+                    shortage[n]
             end
         end
     end
@@ -1683,6 +1905,11 @@ Returns Dict with:
 - "non_electric_consumption_hourly" → Dict{String, Dict{String, Matrix{Float64}}} (fuel → sector → [node, hour])
 - "fuel_supply_periodic" → Dict{String, Matrix{Float64}} (fuel → [node, period])
 - "fuel_storage_level_hourly" → Dict{String, Matrix{Float64}} (fuel → [node, hour+1])
+- "step_series" → the quantities of `PrimaryEnergyResult` per step instead of
+  per period, so a rolling horizon can keep a window's committed steps:
+  "total_fuel_supply", "total_ne_demand_satisfied", "total_loss_of_supply" and
+  "total_arrival_overflow" (fuel → [hour], summed over nodes), and
+  "transport_flows" (fuel → [route, hour])
 """
 function extract_hourly_results(
     vars::PrimaryEnergyVariables,
@@ -1735,6 +1962,48 @@ function extract_hourly_results(
     end
     results["fuel_storage_level_hourly"] = storage_hourly
 
+    # The period quantities, step by step
+    n_routes = length(input.transport_routes)
+    supply_step = Dict{String, Vector{Float64}}()
+    ne_step = Dict{String, Vector{Float64}}()
+    loss_step = Dict{String, Vector{Float64}}()
+    overflow_step = Dict{String, Vector{Float64}}()
+    flow_step = Dict{String, Matrix{Float64}}()
+    for fuel in input.fuels
+        name = fuel.name
+        supply_step[name] = [sum(_pe_value(vars, vars.fuel_storage_in_hourly[name][n, t])
+                                 for n in 1:n_nodes) for t in 1:hours]
+        loss_step[name] = [sum(_pe_value(vars, vars.fuel_loss_of_supply_hourly[name][n, t])
+                               for n in 1:n_nodes) for t in 1:hours]
+        ne_step[name] = zeros(hours)
+        for ((f, _), ne_var) in vars.non_electric_consumption_hourly
+            f == name || continue
+            for ((_, t), v) in ne_var.data
+                ne_step[name][t] += value(v)
+            end
+        end
+        if haskey(vars.fuel_arrival_overflow_hourly, name)
+            overflow_step[name] = zeros(hours)
+            for ((_, t), v) in vars.fuel_arrival_overflow_hourly[name].data
+                overflow_step[name][t] += value(v)
+            end
+        end
+        if n_routes > 0
+            # Every route, with 0 on those that do not carry the fuel
+            flow_step[name] = zeros(n_routes, hours)
+            for (r, ship) in get(vars.fuel_transport_step, name, Dict{Int, Vector{VariableRef}}())
+                flow_step[name][r, :] = [value(ship[t]) for t in 1:hours]
+            end
+        end
+    end
+    results["step_series"] = Dict{String, Any}(
+        "total_fuel_supply" => supply_step,
+        "total_ne_demand_satisfied" => ne_step,
+        "total_loss_of_supply" => loss_step,
+        "total_arrival_overflow" => overflow_step,
+        "transport_flows" => flow_step,
+    )
+
     return results
 end
 
@@ -1757,9 +2026,7 @@ Create the primary energy optimization model components.
 - `generator_nodes`: the nodes at which each fuel-coupled unit burns its fuel
   (a dispatch window: `pe_generator_nodes`; the master's day:
   `master_fuel_unit_nodes`). Given, each node gets only what it does with each
-  fuel (`pe_node_roles`). The master builds tanks only where one is
-  configured and route capacity only on the routes, so its builds are at
-  nodes the fuel already reaches.
+  fuel (`pe_node_roles`)
 
 # Returns
 - `vars::PrimaryEnergyVariables`: Variable container
@@ -1774,11 +2041,14 @@ function create_primary_energy_model(
     cyclic::Bool = false,
     generator_nodes = nothing
 )
-    # Create temporal mapping
+    # Create temporal mapping. A dispatch window's periods are those of the
+    # calendar; a cyclic block (a representative day of the master) stands
+    # for no particular hours of the year.
     temporal = create_temporal_mapping(
         input.hours,
         input.primary_energy_resolution,
-        input.investment_resolution
+        input.investment_resolution;
+        offset = cyclic ? 0 : _period_offset(input)
     )
 
     # Prepare input data
@@ -1786,7 +2056,8 @@ function create_primary_energy_model(
 
     # What each node does with each fuel
     nodes = generator_nodes === nothing ? nothing :
-            pe_node_roles(input, ne_demand, generator_nodes)
+            pe_node_roles(input, ne_demand, generator_nodes;
+                          candidates = storage_extra !== nothing)
 
     # Create variables
     vars = build_primary_energy_variables!(model, input, temporal, ne_demand;

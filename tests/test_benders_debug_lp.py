@@ -48,3 +48,11 @@ def test_adapter_hands_the_folder_to_benders(debug_dir, expected):
         with pytest.raises(Stop):
             master._solve_benders()
     assert seen["debug_lp_dir"] == expected
+    # The processes for the day subproblems: 0 (as many as CPU threads)
+    # unless the configuration gives a number
+    assert seen["processes"] == 0
+    master.benders_processes = 3
+    with patch("esfex.bridge.adapters.get_esfex_module", return_value=FakeESFEX):
+        with pytest.raises(Stop):
+            master._solve_benders()
+    assert seen["processes"] == 3

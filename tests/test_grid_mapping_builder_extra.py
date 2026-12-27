@@ -14,6 +14,7 @@ GuiModel mutation methods the builder calls so no live QApplication is needed.
 
 from __future__ import annotations
 
+import datetime
 import sys
 from types import ModuleType
 
@@ -513,6 +514,16 @@ class TestCreateGenerator:
         gmb._create_generator(state, gen, 5.0, result, {}, None)
         inst = next(iter(state.generators.values()))
         assert inst.initial_age > 0
+
+    def test_a_plant_to_be_commissioned_enters_service_in_its_year(self):
+        state = _make_state()
+        result = ParseResult()
+        gen = _feat("generator", name="G1", capacity_mw=10.0, fuel="coal",
+                    commissioning_year=datetime.date.today().year + 3)
+        gmb._create_generator(state, gen, 5.0, result, {}, None)
+        inst = next(iter(state.generators.values()))
+        assert inst.initial_age == 0
+        assert inst.in_service_year == datetime.date.today().year + 3
 
     def test_no_commissioning_year_zero_age(self):
         state = _make_state()
@@ -1288,20 +1299,14 @@ class TestOSMFeatureReduction:
         assert "x" not in names                      # rooftop PV dropped
         assert {"farm", "sized", "thermal", "ss"} <= names
 
-    def test_feature_cap_keeps_infra_and_largest_gens(self):
-        f = self._fetcher()
-        f._MAX_GUI_FEATURES = 100
+    def test_a_dense_country_keeps_its_plants(self):
+        """The fetch kept 25,000 features, the network first: Japan's 39,634
+        network elements left no room for any of its OSM plants."""
         feats = [self._gf(feature_type="substation", name=f"ss{i}",
-                          voltage_kv=275.0) for i in range(60)]
+                          voltage_kv=275.0) for i in range(26000)]
         feats += [self._gf(feature_type="generator", name=f"g{i}",
-                           capacity_mw=float(i)) for i in range(200)]
-        out = f._cap_features(feats)
-        assert len(out) == 100
-        # all 60 substations survive; 40 largest generators kept
-        assert sum(1 for x in out if x.feature_type == "substation") == 60
-        gens = [x for x in out if x.feature_type == "generator"]
-        assert len(gens) == 40
-        assert min(g.capacity_mw for g in gens) == 160.0  # 200-40
+                           capacity_mw=50.0) for i in range(10)]
+        assert self._fetcher()._apply_filters(feats) == feats
 
     def test_dedup_osm_authoritative_gapfill(self):
         from esfex.visualization.workflows.grid_mapping_fetchers import (
@@ -1900,6 +1905,123 @@ class TestVoltageConsistency:
         added = gmb._connect_colocated_voltage_levels(state, ParseResult(), 1.0)
         assert added == 1
         assert {(t.from_bus, t.to_bus) for t in state.transformers} == {("y230", "s138")}
+
+    @staticmethod
+    def _station(kv, tag="transmission", lat=18.4935):
+        return GridFeature(
+            source="osm", feature_type="substation", name=f"{kv:.0f} kV station",
+            latitude=lat, longitude=-69.3490, voltage_kv=kv, voltage_kv_secondary=0.0,
+            raw_tags={"substation": tag})
+
+    def _tied(self, *stations):
+        """Whether y230 and s138, 620 m apart, are joined with ``stations``."""
+        state = self._two_sites([("y230", "f230"), ("s138", "f138")])
+        gmb._connect_colocated_voltage_levels(
+            state, ParseResult(), 1.0, stations=stations)
+        return ("y230", "s138") in {(t.from_bus, t.to_bus) for t in state.transformers}
+
+    def test_the_line_ends_of_one_large_station_get_its_transformer(self):
+        """A Korean 345 kV station OSM tags with that level alone: its 154 kV
+        lines end up to 1 km from its centre, with no other substation there."""
+        assert self._tied(self._station(230.0))
+
+    def test_a_substation_of_its_own_keeps_the_lower_level_apart(self):
+        # San Pedro de Macorís: each level has its own substation in the data
+        other = self._station(138.0)
+        other.latitude, other.longitude = 18.4933, -69.3437
+        assert not self._tied(self._station(230.0), other)
+
+    def test_a_station_ties_no_level_above_its_tag(self):
+        # A 230 kV line that ends beside a 138 kV substation
+        assert not self._tied(self._station(138.0))
+        assert not self._tied(self._station(0.0))
+
+    @pytest.mark.parametrize("tag", ["converter", "switching", "traction"])
+    def test_a_station_without_grid_transformers_ties_nothing(self, tag):
+        assert not self._tied(self._station(230.0, tag))
+
+    def test_a_station_beyond_the_merge_radius_ties_nothing(self):
+        assert not self._tied(self._station(230.0, lat=18.5100))
+
+    @staticmethod
+    def _random_sites(seed):
+        """Stations of several voltage levels, buses 0-3 km apart (around
+        the 0.3 km and 1 km rules), at any latitude, some across the
+        antimeridian, and a few lines between buses of one level."""
+        import math
+        import random
+
+        from esfex.visualization.data.gui_model import GuiTransmissionLine
+        rng = random.Random(seed)
+        lat0 = rng.choice([rng.uniform(-60, 60), 69.9, -54.8])
+        lng0 = rng.choice([rng.uniform(-179, 179), 179.9995])
+        buses = {}
+        for i in range(rng.randint(2, 50)):
+            st = rng.randint(0, 10)
+            lat = lat0 + st * 0.004
+            lng = lng0 + (st % 3) * 0.004
+            km = rng.choice([0.0, rng.uniform(0, 0.35), rng.uniform(0.25, 1.1),
+                             0.3, 1.0, rng.uniform(1, 3)])
+            ang = rng.uniform(0, 2 * math.pi)
+            lat += km * math.cos(ang) / 111.195
+            lng += km * math.sin(ang) / (111.195 * math.cos(math.radians(lat)))
+            lng = (lng + 180) % 360 - 180
+            buses[f"b{i}"] = GuiBus(
+                bus_id=f"b{i}", parent_node=rng.randrange(3),
+                voltage_kv=rng.choice([400.0, 220.0, 132.0, 66.0]),
+                latitude=lat, longitude=lng)
+        state = _make_state(buses=buses)
+        ids = list(buses)
+        for k in range(len(ids) // 3):
+            u, v = rng.sample(ids, 2)
+            if buses[u].voltage_kv == buses[v].voltage_kv:
+                state.transmission_lines.append(
+                    GuiTransmissionLine(line_id=f"l{k}", from_bus=u, to_bus=v))
+        return state
+
+    def test_near_pairs_add_what_every_pair_adds(self, monkeypatch):
+        # The KD-tree only chooses which pairs to measure. A tree that
+        # returns every pair is the old rule (each pair of a node's buses
+        # measured): both must add the same transformers.
+        import copy
+
+        import numpy as np
+        import scipy.spatial
+
+        class _EveryPair:
+            def __init__(self, pts):
+                self.n = len(pts)
+
+            def query_pairs(self, r, output_type="set"):
+                return np.array([(i, j) for i in range(self.n)
+                                 for j in range(i + 1, self.n)], dtype=int)
+
+        added = 0
+        for seed in range(120):
+            state = self._random_sites(seed)
+            for radius in (1.0, 2.0):
+                fast = copy.deepcopy(state)
+                n_fast = gmb._connect_colocated_voltage_levels(fast, ParseResult(), radius)
+                every = copy.deepcopy(state)
+                with monkeypatch.context() as m:
+                    m.setattr(scipy.spatial, "cKDTree", _EveryPair)
+                    n_every = gmb._connect_colocated_voltage_levels(
+                        every, ParseResult(), radius)
+                assert n_fast == n_every, (seed, radius)
+                assert ([(t.from_bus, t.to_bus) for t in fast.transformers]
+                        == [(t.from_bus, t.to_bus) for t in every.transformers]), (seed, radius)
+                added += n_fast
+        assert added > 500     # the cases do join levels
+
+    def test_near_pairs_reach_across_the_antimeridian(self):
+        # 179.999° E and 179.999° W are 22 m apart at the equator
+        state = _make_state(buses={
+            "e220": GuiBus(bus_id="e220", parent_node=0, voltage_kv=220.0,
+                           latitude=0.0, longitude=179.9999),
+            "w132": GuiBus(bus_id="w132", parent_node=0, voltage_kv=132.0,
+                           latitude=0.0, longitude=-179.9999),
+        })
+        assert gmb._connect_colocated_voltage_levels(state, ParseResult(), 1.0) == 1
 
     def test_three_levels_chain_not_mesh(self):
         # 220/132/110 co-located → adjacent-level chain (2 TR), not a mesh (3).

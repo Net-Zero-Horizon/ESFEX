@@ -204,6 +204,76 @@ def test_risk_workbench_opens_with_saved_settings(tmp_path, qapp, monkeypatch):
     assert [s.name for s in rk.climate_scenarios] == ["SSP5-8.5"]
 
 
+def _island_with_candidates(tmp_path) -> Path:
+    """The island fixture with one solar and one battery technology and a
+    two-year demand file (year 1: 10 + 5 MW, year 2: 99 + 99 MW)."""
+    d = yaml.safe_load(FIXTURE.read_text())
+    sys_d = d["systems"]["island"]
+    sys_d["technologies"] = {"pv": {
+        "name": "PV", "type": "Renewable", "fuel": "Sun",
+        "invest_cost": [1e6, 1e6], "invest_max_power": [100.0, 100.0],
+        "eff_at_rated": [1.0, 1.0], "degradation_rate": [0.0, 0.0],
+        "lifetime": 25}}
+    sys_d["battery_technologies"] = {"li": {
+        "name": "Li-ion", "invest_cost_power": [1e5, 1e5],
+        "invest_cost_energy": [2e5, 2e5], "invest_max_power": [50.0, 50.0],
+        "invest_max_capacity": [200.0, 200.0],
+        "efficiency_charge": [0.95, 0.95], "efficiency_discharge": [0.95, 0.95],
+        "degradation_rate": [0.0, 0.0], "lifetime": 15}}
+    demand = tmp_path / "demand.csv"
+    rows = ["10,5"] * 8760 + ["99,99"] * 8760
+    demand.write_text("\n".join(rows) + "\n")
+    sys_d["demand_path"] = str(demand)
+    src = tmp_path / "candidates.yaml"
+    src.write_text(yaml.safe_dump(d, sort_keys=False))
+    return src
+
+
+def test_risk_apply_gives_candidate_technologies_a_coefficient_per_node(
+        tmp_path, qapp, monkeypatch):
+    """Apply writes one risk coefficient per node into every candidate
+    technology of the configuration (RISK-17b at the node's centroid, with
+    no element of the type there), the project file saves them and the
+    configuration loads them."""
+    from esfex.models.hazard_assessment import HazardIntensityMap
+    from esfex.visualization.data.gui_model import GuiModel
+    from esfex.visualization.workflows import risk_panels
+    from esfex.visualization.workflows.risk_wizard import RiskWorkbench
+
+    monkeypatch.setattr(risk_panels.QMessageBox, "information",
+                        staticmethod(lambda *a, **k: None))
+    cfg, states, gs = _load(_island_with_candidates(tmp_path))
+    model = GuiModel()
+    model.global_settings = gs
+    wb = RiskWorkbench(model=model, all_states=states, config_provider=lambda: cfg)
+    try:
+        st = wb._state
+        # every node's centroid is a query location
+        north, south = (st.system_node_coord[gi] for _, gi in st.system_nodes["island"])
+        assert st.node_coordinates[north] == (21.5, -80.0)
+        assert st.node_coordinates[south] == (21.0, -80.0)
+        # the demand of the metrics is the first year, summed over the nodes
+        assert len(st.hourly_demand_mw) == 8760
+        assert st.total_demand_mwh == pytest.approx(8760 * 15.0)
+        # a strong earthquake at the northern node only
+        st.hazard_maps = [HazardIntensityMap(
+            "earthquake", "test", "PGA", "g", [100, 475],
+            {north: {100: 0.8, 475: 1.5}, south: {100: 0.0, 475: 0.0}})]
+        wb._panels[2]._apply()
+    finally:
+        wb.close()
+        wb.deleteLater()
+
+    out = tmp_path / "resaved.yaml"
+    S.gui_state_to_yaml(states, cfg, out, global_settings=model.global_settings)
+    island = load_config(out).systems["island"]
+    pv = island.technologies["pv"].risk_coefficient
+    li = island.battery_technologies["li"].risk_coefficient
+    assert len(pv) == len(li) == 2
+    assert pv[0] < 1.0 and li[0] < 1.0
+    assert pv[1] == li[1] == 1.0
+
+
 def test_risk_dashboard_cvar_alpha_takes_the_schema_range(qapp):
     """risk.cvar_alpha may be any value in (0, 1); the CVaR α spin box only
     took 0.80-0.99, so a saved 0.5 showed (and was saved back) as 0.80."""

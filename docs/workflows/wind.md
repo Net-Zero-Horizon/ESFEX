@@ -2,7 +2,7 @@
 
 Wind resource assessment and advanced analysis wizard. Access via **Workflows > Wind Resource Assessment...**.
 
-The wizard evaluates onshore and offshore wind energy potential over a user-defined geographic domain. It downloads ERA5 reanalysis wind data (or MERRA-2 via NASA POWER), fits Weibull distributions, applies turbine power curves from a comprehensive database, runs multi-criteria suitability analysis, and generates development zone maps. The advanced analysis phase adds detailed wind characterization, project-level financial evaluation, inter-turbine wake modeling, and hourly availability profile generation for the ESFEX optimization engine. Wind resource modeling is provided by the `windrex` library.
+The wizard evaluates onshore and offshore wind energy potential over a user-defined geographic domain. It downloads hourly wind data (ERA5, ECMWF IFS or MERRA-2), fits Weibull distributions, applies turbine power curves from a comprehensive database, runs multi-criteria suitability analysis, and generates development zone maps. The advanced analysis phase adds detailed wind characterization, project-level financial evaluation, inter-turbine wake modeling, and hourly availability profile generation for the ESFEX optimization engine. Wind resource modeling is provided by the `windrex` library.
 
 The wizard has four steps. Each step stacks several panels:
 
@@ -22,7 +22,7 @@ All wind-specific computations use the `windrex` library, which can also be used
 
 ### Domain Definition
 
-Define the study area with the shared domain selector: **Draw domain** on the map, or **Use imported area as domain** with an imported GeoAsset (see [Study area selector](index.md#study-area-selector)). Wind data is downloaded for the domain's bounding box; the analysis grid is then clipped to the polygon, so only cells inside it are evaluated. For offshore wind, include the maritime area of interest in the domain.
+Define the study area with the shared domain selector: **Draw domain** on the map, or **Use imported area as domain** with an imported GeoAsset (see [Study area selector](index.md#study-area-selector)). Wind data is downloaded and evaluated for the cells of the analysis grid whose centre is inside the polygon. For offshore wind, include the maritime area of interest in the domain.
 
 **Tips:**
 
@@ -35,7 +35,7 @@ Select a turbine model from a comprehensive database and configure the assessmen
 
 **Turbine selection:**
 
-The wizard loads the built-in atlite turbine database on a background thread when the step is first displayed. An additional 100+ turbine models from the Open Energy Database (OEDB) can be downloaded by clicking **Load OEDB** (requires internet).
+The wizard loads `windrex`'s turbine database (atlite's) on a background thread when the step is first displayed. An additional 100+ turbine models from the Open Energy Database (OEDB) can be downloaded by clicking **Load OEDB** (requires internet).
 
 The turbine table can be filtered by:
 
@@ -66,10 +66,10 @@ The hub height defaults to the selected turbine's specification but can be overr
 
 | Parameter | Default | Range | Description |
 |-----------|---------|-------|-------------|
-| Analysis Year | 2022 | 1979-2023 | Calendar year for ERA5 reanalysis data |
+| Analysis Year | 2022 | 1979-2023 | Calendar year of the wind data |
 | Grid Resolution | 0.25 deg | 0.05-2.0 deg | Spatial grid spacing. Finer resolution increases accuracy but also download time and computation |
 | Installation Type | Onshore | Onshore / Offshore | Determines terrain assumptions and cost parameters |
-| Data Source | Open-Meteo | Open-Meteo / NASA POWER / ERA5 via atlite | Wind data provider. Open-Meteo uses ERA5 data with fast download. NASA POWER uses MERRA-2 reanalysis. ERA5 via atlite provides the most control but requires a CDS API key and can take hours |
+| Data Source | Open-Meteo, best match | 4 sources | Open-Meteo's best match, ERA5 from Open-Meteo, NASA POWER (MERRA-2) or ERA5 from Copernicus, which needs an account and may take hours (see [Weather sources](../user-guide/availability-profiles.md#weather-sources)) |
 | Parallel Workers | Auto | 0-64 | Number of parallel threads for data fetching and computation. 0 (Auto) uses all available cores |
 
 **Zone criteria:**
@@ -78,11 +78,11 @@ The hub height defaults to the selected turbine's specification but can be overr
 |-----------|---------|-------|-------------|
 | Min Capacity Factor | 0.25 | 0.05-0.80 | Minimum CF for a site to be considered feasible |
 | Zone Buffer | 5.0 km | 1-100 km | Buffer distance around feasible clusters for development zone delineation |
+| Capacity Density | 3 onshore, 2 offshore | 0.1-200 MW/km² | MW that fit in a km² of suitable land (offshore: of water). It gives the capacity of each zone. The defaults are those of [PyPSA-Eur](https://github.com/PyPSA/pypsa-eur/blob/master/config/config.default.yaml) |
 
 **Tips:**
 
-- For ERA5 via atlite, you need a Copernicus Climate Data Store account. Create the file `~/.cdsapirc` with your API key before running the analysis.
-- Open-Meteo provides the fastest downloads for exploratory assessments; switch to ERA5 via atlite for final studies requiring full control over the data pipeline.
+- ERA5 from Open-Meteo and from Copernicus are the same data; the second one needs a Copernicus Climate Data Store account and the file `~/.cdsapirc` with your API key.
 - Specific power (W/m^2 of swept area) is shown in the turbine detail panel. Lower specific power turbines (below 300 W/m^2) capture more energy in low-wind regimes.
 
 
@@ -185,7 +185,7 @@ Review the analysis results and generate wind development zones.
 | Feasible Cells | Cells with CF above the minimum threshold |
 | CF Min / Avg / Max | Capacity factor statistics across feasible cells |
 | MCDA Score Range | Suitability score range |
-| Installable Capacity | Estimated total capacity based on feasible area and turbine spacing |
+| Installable Capacity | Suitable area of the feasible cells × capacity density |
 
 **Map layers:**
 
@@ -207,6 +207,7 @@ The results are displayed as overlays on the map:
 
 **Tips:**
 
+- The capacity of a zone is its suitable area × the capacity density, and the master cannot build more than that in it (`max_capacity_mw`). Suitable is the land whose [ESA WorldCover](https://esa-worldcover.org) class has a suitability score above zero: by default everything but built-up areas, water, mangroves, snow and ice. Forest has a low score, but counts; set its score to 0 in the suitability step to leave it out. Offshore, only water counts, whatever its depth. Protected areas and distances to towns are not considered: lower the density, or the zone's `max_capacity_mw`, to account for them.
 - Development zones group adjacent feasible cells into coherent areas. The zone buffer parameter in the configuration panel controls how far apart cells can be and still belong to the same zone.
 - After adding zones to the model, go on to Step 4 to generate availability profiles for the new wind generators.
 
@@ -598,7 +599,22 @@ The capacity factor is the ratio of actual energy output to the theoretical maxi
 
 ## Scripting
 
-The spatial MCDA assessment runs only inside the wizard (`WindAnalyzer` in `esfex.visualization.workflows.wind_analysis`, a Qt thread). The site-level computations are available as functions in the `windrex` library:
+The regional assessment is `windrex.WindAnalyzer`, the class the wizard runs; it needs no window:
+
+```python
+from windrex import MCDAConfig, WindAnalyzer, WindConfig
+
+config = WindConfig(
+    bounds=(21.8, -83.0, 22.6, -82.0),      # south, west, north, east
+    hub_height_m=100, grid_resolution=0.25,
+    data_source="era5", year=2022, mcda=MCDAConfig(),
+)
+summary = WindAnalyzer(config).run()
+print(f"{summary.feasible_cells} of {summary.total_cells} cells, best CF {summary.cf_max:.3f}")
+summary.results_gdf.to_file("wind_cells.geojson")
+```
+
+The site-level computations are functions of the same library:
 
 ```python
 import numpy as np

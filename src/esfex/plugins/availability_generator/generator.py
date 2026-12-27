@@ -14,14 +14,10 @@ from typing import Any, Callable, Optional, Union
 import numpy as np
 
 from solarex import compute_solar_hourly_cf
-from windrex import compute_wind_hourly_cf
+from solarex.core.panel import check_tracking, panel_orientation
+from windrex import compute_wind_hourly_cf, fetch_wind
 
-from esfex.plugins.availability_generator.sources import (
-    check_source,
-    solarex_source,
-    windrex_source,
-)
-
+from esfex.plugins.availability_generator.sources import check_source, download_shared
 from esfex.utils.model_clock import (
     ModelClock,
     resolve_model_clock,
@@ -62,8 +58,15 @@ def config_model_clock(config: Any) -> ModelClock:
     return resolve_model_clock(setting, coords)
 
 
-# Data sources whose hourly wind speeds the profile can be calibrated on
-_WIND_SPEED_SOURCES = ("open_meteo", "nasa_power")
+def solar_site_cf(lat: float, lon: float, year: int, data_source: str,
+                  tilt: Optional[float] = None, azimuth: Optional[float] = None,
+                  **panel) -> np.ndarray:
+    """Hourly capacity factor of a panel at one place, in the source's own time.
+    Tilt and azimuth left as None each take their own default: solarex's
+    function leaves an azimuth given without a tilt aside."""
+    tilt, azimuth = panel_orientation(lat, tilt, azimuth)
+    return compute_solar_hourly_cf(lat, lon, year, data_source,
+                                   tilt=tilt, azimuth=azimuth, **panel)
 
 
 def _hub_wind_speeds(lat: float, lon: float, year: int, data_source: str,
@@ -72,11 +75,7 @@ def _hub_wind_speeds(lat: float, lon: float, year: int, data_source: str,
     None when the weather service has none."""
     from windrex.core.capacity_factor import normalize_to_8760
 
-    if data_source == "nasa_power":
-        from windrex.data.nasa_power import fetch_nasa_power_wind as fetch
-    else:
-        from windrex.data.open_meteo import fetch_open_meteo_wind as fetch
-    ws = fetch(lat, lon, year, hub_height)
+    ws = fetch_wind(lat, lon, year, hub_height, data_source)
     if ws is None:
         return None
     return normalize_to_8760(np.nan_to_num(np.asarray(ws, dtype=float)))
@@ -87,9 +86,8 @@ def wind_speed_factor(speeds: np.ndarray, annual_cf: float,
     """The factor on the hourly wind speeds that gives the capacity factor
     *annual_cf* over the whole series.
 
-    Reanalysis wind (Open-Meteo, NASA POWER) averages the wind over cells of
-    tens of kilometres and misses the speed-up on the ridges and capes where
-    wind farms stand: at real farms it can give a quarter of the output they
+    Reanalysis averages the wind over cells of tens of kilometres and misses
+    the speed-up on the ridges and capes where wind farms stand: at real farms it can give a quarter of the output they
     produce. As in the calibration of Renewables.ninja (Staffell and
     Pfenninger, 2016), the correction is made on the wind speeds, so the
     hourly shape is kept and no hour goes above full output. It is one
@@ -181,8 +179,7 @@ def generate_availability_profiles(
     output_dir : Path
         Directory where CSV files are saved.
     data_source : str
-        Weather data backend: ``"open_meteo"``, ``"nasa_power"``,
-        ``"era5_atlite"``.
+        Weather data: one of :data:`sources.SOURCES`.
     solar_params : dict or None
         Solar PV parameters: efficiency, gamma_pmax, t_noct, tilt, azimuth,
         tracking.
@@ -205,7 +202,6 @@ def generate_availability_profiles(
         ``"system_name/gen_key"`` or ``gen_key``. The hourly wind speed at
         each of the generator's nodes is multiplied by the one factor that
         gives this capacity factor over the *years* (:func:`wind_speed_factor`).
-        Needs a source of wind speeds: ``open_meteo`` or ``nasa_power``.
 
     Returns
     -------
@@ -215,6 +211,7 @@ def generate_availability_profiles(
     check_source(data_source)
     output_dir.mkdir(parents=True, exist_ok=True)
     solar_params = solar_params or {}
+    check_tracking(solar_params.get("tracking", "none"))
     wind_params = wind_params or {}
 
     # Collect all renewable generators across systems
@@ -227,10 +224,6 @@ def generate_availability_profiles(
     calibrated = {(s, g): _annual_cf_of(annual_cf, s, g)
                   for s, g, _, _, pt in tasks if pt == "Wind"}
     calibrated = {k: v for k, v in calibrated.items() if v is not None}
-    if calibrated and data_source not in _WIND_SPEED_SOURCES:
-        raise ValueError(
-            f"An observed capacity factor needs hourly wind speeds: use the "
-            f"data source {' or '.join(_WIND_SPEED_SOURCES)}, not {data_source}.")
     for (s, g), value in calibrated.items():
         if not 0.0 < value < 1.0:
             raise ValueError(f"{s}/{g}: an observed capacity factor is between 0 "
@@ -243,6 +236,13 @@ def generate_availability_profiles(
     else:
         clock = resolve_model_clock(model_clock)
     logger.info("Availability profiles on the model clock: %s", clock.label)
+
+    for sys_name in dict.fromkeys(t[0] for t in tasks):
+        places = {kind: [xy for s, _, gen, coords, pt in tasks if (s, pt) == (sys_name, kind)
+                         for xy, power in zip(coords, gen.rated_power) if power > 0]
+                  for kind in ("Solar", "Wind")}
+        for year in years:
+            download_shared(data_source, year, places["Solar"], places["Wind"])
 
     total_steps = len(tasks) * len(years)
     step = 0
@@ -297,18 +297,18 @@ def generate_availability_profiles(
                 )
 
                 if profile_type == "Solar":
-                    cf = compute_solar_hourly_cf(
-                        lat, lon, year, solarex_source(data_source),
+                    cf = solar_site_cf(
+                        lat, lon, year, data_source,
                         efficiency=solar_params.get("efficiency", 0.20),
                         gamma_pmax=solar_params.get("gamma_pmax", -0.40),
                         t_noct=solar_params.get("t_noct", 45.0),
                         tilt=solar_params.get("tilt"),
-                        azimuth=solar_params.get("azimuth", 180.0),
+                        azimuth=solar_params.get("azimuth"),
                         tracking=solar_params.get("tracking", "none"),
                     )
                 elif profile_type == "Wind":
                     cf = compute_wind_hourly_cf(
-                        lat, lon, year, windrex_source(data_source),
+                        lat, lon, year, data_source,
                         wind_speeds=wind_params.get("wind_speeds"),
                         power_curve=wind_params.get("power_curve"),
                         rated_power_mw=wind_params.get("rated_power_mw", 3.0),

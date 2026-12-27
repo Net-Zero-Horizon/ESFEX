@@ -196,3 +196,66 @@ def test_electrolyzer_invest_multiplier_reaches_the_plan(tmp_path):
     orch, _ = _hydrogen_plan(tmp_path, "dear", scenario)
     caps = next(iter(orch._master_fuel_by_year.values()))
     assert sum(caps.get("electrolyzer", {}).get("elz", [0.0])) == pytest.approx(0.0, abs=1e-6)
+
+
+
+# ---------------------------------------------------------------------------
+# Fuel data with primary energy off
+# ---------------------------------------------------------------------------
+
+def _config_with_fuel_data(**system):
+    src = dict(unit="t", import_cost=[0.0], storage_capacity=[0.0],
+               initial_storage_level=[0.0], transport_cost=0.0, transport_losses=0.0)
+    sysc = _make_system_config(num_nodes=1, coords=[(21.0, -80.0)])
+    sysc = sysc.model_copy(update=system or {"primary_energy_sources": {
+        "Diesel": PrimaryEnergySourceConfig(name="Diesel", max_availability=[5000.0], **src)}})
+    return _make_esfex_config(sysc)
+
+
+def test_fuel_data_with_primary_energy_off_are_reported():
+    """A fuel with 5,000 t a year and ``enable_primary_energy: false``: the
+    run burns it without limit, and nothing said so."""
+    from esfex.config.schema import unused_fuel_data
+
+    cfg = _config_with_fuel_data().model_copy(update={"enable_primary_energy": False})
+    (name,) = cfg.meta_network.systems
+    assert unused_fuel_data(cfg) == [(name, 1, 0)]
+    # On: the data are used
+    assert unused_fuel_data(cfg.model_copy(update={"enable_primary_energy": True})) == []
+    # Off without fuel data: nothing to say
+    plain = _make_esfex_config(_make_system_config(num_nodes=1, coords=[(21.0, -80.0)]))
+    assert unused_fuel_data(plain.model_copy(update={"enable_primary_energy": False})) == []
+
+
+def test_entry_points_alone_count_as_fuel_data():
+    from esfex.config.schema import FuelEntryPointConfig, unused_fuel_data
+
+    port = FuelEntryPointConfig(name="Port", fuel="Diesel", node=0,
+                                coordinate={"latitude": 21.0, "longitude": -80.0},
+                                max_import_rate=10.0)
+    cfg = _config_with_fuel_data(fuel_entry_points=[port]).model_copy(
+        update={"enable_primary_energy": False})
+    assert [(s, e) for _, s, e in unused_fuel_data(cfg)] == [(0, 1)]
+
+
+def test_loader_warns_of_fuel_data_with_primary_energy_off(tmp_path, caplog):
+    import logging
+
+    import yaml
+
+    from esfex.config.loader import load_config
+
+    cfg = _config_with_fuel_data().model_copy(update={"enable_primary_energy": False})
+    path = tmp_path / "c.yaml"
+    path.write_text(yaml.safe_dump(cfg.model_dump(mode="json", by_alias=True)))
+    with caplog.at_level(logging.WARNING, logger="esfex.config.loader"):
+        load_config(path)
+    (name,) = cfg.meta_network.systems
+    assert (f"enable_primary_energy is false: the fuel data of {name} (1 fuel source(s), "
+            "0 entry point(s)) are not used") in caplog.text
+    caplog.clear()
+    on = cfg.model_copy(update={"enable_primary_energy": True})
+    path.write_text(yaml.safe_dump(on.model_dump(mode="json", by_alias=True)))
+    with caplog.at_level(logging.WARNING, logger="esfex.config.loader"):
+        load_config(path)
+    assert "enable_primary_energy is false" not in caplog.text

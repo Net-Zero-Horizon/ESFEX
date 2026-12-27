@@ -266,22 +266,17 @@ def density_model_missing(result) -> Optional[tuple[str, str]]:
 # ── Distribution among buses ───────────────────────────────────────────
 
 
-def distribution_buses(state, node_index):
-    """Busbars eligible to receive a demand split for one node.
+def distribution_buses(state, node_index, sets=None):
+    """The buses one node's demand is split among: the delivery bus of each
+    of its substations (``delivery_buses``, whose *sets* this is), those of
+    a fragment without a plant left out while the node has another. The role
+    a bus has is no guide, since it follows from the demand put on it; only
+    one the user picked in the bus form counts."""
+    from esfex.visualization.workflows.grid_mapping_quality import delivery_buses
 
-    Normally the node's ``load``/``mixed`` buses. A faithful HV import leaves
-    every busbar as ``connection``, and ``repair_bus_roles_and_demand`` then
-    promotes just one bus per node to ``load``, which makes a multi-busbar
-    node look single-bus. So with fewer than two load/mixed buses, all of the
-    node's busbars count; the apply promotes those that receive demand to
-    ``load``.
-    """
-    lm = [b for b in state.buses.values()
-          if b.parent_node == node_index and b.role in ("load", "mixed")]
-    if len(lm) >= 2:
-        return lm
-    allb = [b for b in state.buses.values() if b.parent_node == node_index]
-    return allb if len(allb) >= 2 else lm
+    return delivery_buses(
+        state, [b for b in state.buses.values() if b.parent_node == node_index], sets,
+        served=True)
 
 
 def spatial_assignments(state, nodes, result):
@@ -290,15 +285,18 @@ def spatial_assignments(state, nodes, result):
     when the forecast has no spatial cells (no density model).
 
     Each of the node's demand points (its parts of the forecast's cells,
-    at the centre of their people) goes to the nearest delivery bus of the
-    node (``delivery_buses``). It is the rule the forecast gave the node its
-    demand by, so on a network that was not reduced each substation takes
-    the demand of the places nearest to it. The node's other buses get a
-    zero share, so its shares still sum to 1. An assignment is
+    at the centre of their people) goes to the nearest of the node's
+    substations, on the bus that delivers for it (``distribution_buses``): in
+    a reduced node, the bus that took the substation in
+    (``bus_delivery_points``). It is the rule the forecast gave the node its
+    demand by, so each substation takes the demand of the places nearest to
+    it, reduced or not.
+    The node's other buses get a zero share, so its shares still sum to 1.
+    An assignment is
     ``{"node_name", "bus_id", "bus_name", "building_count" (MWh/yr served),
     "old_fraction", "new_fraction"}``.
     """
-    from esfex.visualization.workflows.grid_mapping_quality import delivery_buses
+    from esfex.visualization.workflows.grid_mapping_quality import _delivery_sets
 
     cells = getattr(result, "cell_annual_mwh", None) if result is not None else None
     if not cells:
@@ -327,11 +325,12 @@ def spatial_assignments(state, nodes, result):
 
     out: list[dict] = []
     n_multi = n_single = 0
+    sets = _delivery_sets(state)
+    points = sets[4]
     for ni, nd in enumerate(nodes):
-        cand = distribution_buses(state, nd.index)
-        if not cand:
+        bs = distribution_buses(state, nd.index, sets)
+        if not bs:
             continue
-        bs = delivery_buses(state, cand)
         keep = {b.bus_id for b in bs}
         for b in state.buses.values():
             if b.parent_node == nd.index and b.bus_id not in keep:
@@ -352,24 +351,23 @@ def spatial_assignments(state, nodes, result):
         n_multi += 1
         if sel.size:
             mlng = math.cos(math.radians(float(np.mean(clat[sel]))))
-            blat = np.array([b.latitude for b in bs], dtype=float)
-            blon = np.array([b.longitude for b in bs], dtype=float)
-            d2 = ((clon[sel][:, None] - blon[None, :]) * mlng) ** 2 \
-                + (clat[sel][:, None] - blat[None, :]) ** 2
-            served = np.bincount(np.argmin(d2, axis=1), weights=cann[sel],
-                                 minlength=len(bs))
+            sites: dict[tuple[float, float], list[int]] = {}
+            for j, b in enumerate(bs):
+                for at in points.get(b.bus_id) or [(b.latitude, b.longitude)]:
+                    sites.setdefault(at, []).append(j)
+            slat, slon = np.array(list(sites), dtype=float).T
+            d2 = ((clon[sel][:, None] - slon[None, :]) * mlng) ** 2 \
+                + (clat[sel][:, None] - slat[None, :]) ** 2
+            taken = np.bincount(np.argmin(d2, axis=1), weights=cann[sel],
+                                minlength=len(sites))
             # Buses at one position (the sides of a converter in a reduced
             # node) cannot be told apart by distance: they share what the
             # position takes as they shared the node's demand before
-            sites: dict[tuple[float, float], list[int]] = {}
-            for j, b in enumerate(bs):
-                sites.setdefault((b.latitude, b.longitude), []).append(j)
-            for js in sites.values():
-                if len(js) > 1:
-                    prior = np.array([float(bs[j].demand_fraction or 0.0) for j in js])
-                    prior = prior / prior.sum() if prior.sum() > 0 \
-                        else np.full(len(js), 1.0 / len(js))
-                    served[js] = served[js].sum() * prior
+            served = np.zeros(len(bs))
+            for js, mwh in zip(sites.values(), taken):
+                prior = np.array([float(bs[j].demand_fraction or 0.0) for j in js])
+                served[js] += mwh * (prior / prior.sum() if prior.sum() > 0
+                                     else np.full(len(js), 1.0 / len(js)))
             tot = float(np.sum(served))
         else:
             served, tot = None, 0.0
@@ -533,7 +531,9 @@ def store_demand(model, nodes, demands, assignments) -> tuple[int, int]:
     *demands* is :func:`forecast_node_demands`' ``[(node index, demand)]``.
     The bus shares go in one batch (one undo step). A ``connection`` bus that
     receives a share is promoted to ``load``; one with a zero share and no
-    demand keeps none. Returns ``(nodes given demand, buses given a share)``.
+    demand keeps none. The shares of a node are all of its demand, so a bus
+    of it that has none here loses the one it had. Returns ``(nodes given
+    demand, buses given a share)``.
     """
     for i, demand in demands:
         nodes[i].demand = demand
@@ -551,6 +551,12 @@ def store_demand(model, nodes, demands, assignments) -> tuple[int, int]:
                 skipped += 1
                 continue
         fractions[bus_id] = new_frac
+    shared = {state.buses[a["bus_id"]].parent_node for a in assignments
+              if a["bus_id"] in state.buses}
+    listed = {a["bus_id"] for a in assignments}
+    fractions.update((bid, 0.0) for bid, b in state.buses.items()
+                     if b.parent_node in shared and bid not in listed
+                     and b.demand_fraction)
     applied = model.set_demand_fractions(fractions, roles) if fractions else 0
     if skipped:
         logger.info("Demand allocation: %d HV connection busbar(s) left "

@@ -223,6 +223,11 @@ class TestPenaltiesConfig:
         assert PenaltiesConfig().ev_loss == PenaltiesConfig().loss_of_load
         assert PenaltiesConfig(loss_of_load=5e4).ev_loss == 5e4
 
+    def test_investment_budget_violation(self):
+        assert PenaltiesConfig().investment_budget_violation == 10
+        with pytest.raises(ValidationError):
+            PenaltiesConfig(investment_budget_violation=-1)
+
 
 # ========================================================================
 # CO2BudgetConfig
@@ -1847,11 +1852,17 @@ class TestMaxAnnualSystemCostDescription:
         # The investment budget (formerly max_annual_system_cost, whose name
         # read as a cap on the total annual system cost) caps each build
         # year's overnight investment (add_budget_constraints!); the
-        # dispatch's operating budget is a key of its own.
+        # dispatch's operating budget is a key of its own, and without it
+        # a budget that covers the operation (budget_scope: total) is the
+        # dispatch's too.
         from esfex.config.schema import SystemConfig
 
         desc = SystemConfig.model_fields["max_annual_investment"].description
         assert desc and "overnight" in desc and "investment period" in desc
         assert "max_annual_system_cost" in desc
         desc = SystemConfig.model_fields["max_annual_operating_cost"].description
-        assert desc and "fuel" in desc and "Off" in desc
+        assert desc and "fuel" in desc and "budget_scope 'total'" in desc
+        desc = SystemConfig.model_fields["budget_scope"].description
+        assert "dispatch" in desc and "investment_budget_violation" in desc
+        desc = SystemConfig.model_fields["max_annual_increment"].description
+        assert desc and "dispatch" in desc and "curtailed" in desc

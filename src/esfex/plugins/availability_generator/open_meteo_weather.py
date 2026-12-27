@@ -14,8 +14,9 @@ on disk so a re-run only fetches what is missing.
 
 One request per grid cell fetches the variables for both solar and wind (four
 variables cost the same as one: the multiplier only starts above ten), and the
-capacity factors are then computed locally with the same models as
-``solarex`` / ``windrex``.
+capacity factors are then computed locally with the models of ``solarex`` and
+``windrex``. The data are Open-Meteo's best match (``open_meteo``) or ERA5
+(``era5``).
 """
 
 from __future__ import annotations
@@ -107,8 +108,10 @@ class MinuteRateLimiter:
                                      self._clock() + seconds)
 
 
-def _cache_path(cache_dir: Path, lat: float, lon: float, year: int) -> Path:
-    return cache_dir / f"{year}_{lat:+08.3f}_{lon:+09.3f}.npz"
+def _cache_path(cache_dir: Path, lat: float, lon: float, year: int,
+                source: str = "open_meteo") -> Path:
+    tag = "" if source == "open_meteo" else f"{source}_"
+    return cache_dir / f"{tag}{year}_{lat:+08.3f}_{lon:+09.3f}.npz"
 
 
 def paced_get(
@@ -183,15 +186,17 @@ def fetch_cell_weather(
     cache_dir: Optional[Path] = None,
     stop: Optional[threading.Event] = None,
     sleep: Optional[Callable[[float], None]] = None,
+    source: str = "open_meteo",
 ) -> Optional[dict[str, np.ndarray]]:
-    """Hourly ``VARIABLES`` for one location-year, from the disk cache or
-    Open-Meteo. Returns None if ``stop`` is set before a download succeeds.
+    """Hourly ``VARIABLES`` of *source* (``open_meteo`` or ``era5``) for one
+    location-year, from the disk cache or Open-Meteo. Returns None if ``stop``
+    is set before a download succeeds.
 
     Raises :class:`OpenMeteoQuotaExhausted` on an hourly / daily limit, and
     the last error when every attempt fails.
     """
     cache_dir = cache_dir or default_cache_dir()
-    path = _cache_path(cache_dir, lat, lon, year)
+    path = _cache_path(cache_dir, lat, lon, year, source)
     if path.exists():
         try:
             with np.load(path) as z:
@@ -208,6 +213,8 @@ def fetch_cell_weather(
         "wind_speed_unit": "ms",
         "timezone": "UTC",
     }
+    if source == "era5":
+        params["models"] = "era5"
     body = paced_get(ARCHIVE_URL, params, year_request_cost(year), limiter, stop, sleep)
     if body is None:
         return None
@@ -242,42 +249,32 @@ def _retry_after(resp) -> Optional[float]:
         return None
 
 
-# ── Capacity factors (same models as solarex / windrex) ─────────────
+# ── Capacity factors ────────────────────────────────────────────────
 
 
-def solar_cf(weather: dict[str, np.ndarray]) -> np.ndarray:
-    """Hourly PV capacity factor, as ``solarex.compute_solar_hourly_cf``
-    computes it for Open-Meteo data with its default module parameters."""
-    from solarex.core.capacity_factor import (
-        _irradiance_to_hourly_cf,
-        normalize_to_8760,
-    )
-    ghi = np.nan_to_num(weather["shortwave_radiation"].astype(float))
-    temp = weather["temperature_2m"].astype(float)
-    if temp.size < ghi.size:
-        temp = np.full_like(ghi, 25.0)
-    temp = np.nan_to_num(temp[: ghi.size], nan=25.0)
-    cf = _irradiance_to_hourly_cf(ghi, temp, 0.20, -0.40, 45.0)
-    return normalize_to_8760(cf)
+def solar_cf(weather: dict[str, np.ndarray], lat: float, lon: float,
+             year: int) -> np.ndarray:
+    """Hourly PV capacity factor of a cell for solarex's default module and
+    orientation."""
+    from solarex.core.panel import panel_cf
+
+    return panel_cf(weather["shortwave_radiation"], weather["temperature_2m"],
+                    lat, lon, year, "open_meteo")
 
 
 def wind_cf(weather: dict[str, np.ndarray], hub_height: int = 80) -> np.ndarray:
-    """Hourly wind capacity factor, as ``windrex.compute_wind_hourly_cf``
-    computes it for Open-Meteo data with its default turbine and hub height
-    (power-law shear between 10 m and 100 m)."""
+    """Hourly wind capacity factor of a cell for windrex's default turbine."""
     from windrex.core.capacity_factor import (
         _resolve_power_curve,
         _wind_speed_to_hourly_cf,
         normalize_to_8760,
     )
+    from windrex.core.shear import hourly_shear, speed_at_height
+
     ws100 = np.nan_to_num(weather["wind_speed_100m"].astype(float))
     ws10 = np.nan_to_num(weather["wind_speed_10m"].astype(float))
-    if hub_height == 100 or ws10.size == 0:
-        ws_hub = ws100
-    else:
-        ws10_safe = np.maximum(ws10, 0.01)
-        alpha = np.log(np.maximum(ws100, 0.01) / ws10_safe) / np.log(100.0 / 10.0)
-        alpha = np.clip(alpha, 0.05, 0.50)
-        ws_hub = ws100 * (hub_height / 100.0) ** alpha
-    pc_ws, pc_mw, rated = _resolve_power_curve(None, None, 3.0, None)
-    return normalize_to_8760(_wind_speed_to_hourly_cf(ws_hub, pc_ws, pc_mw, rated))
+    if ws10.size:
+        ws100 = speed_at_height(ws100, hourly_shear(ws10, ws100, 10.0, 100.0),
+                                100.0, hub_height)
+    curve = _resolve_power_curve(None, None, 3.0, None)
+    return normalize_to_8760(_wind_speed_to_hourly_cf(ws100, *curve))

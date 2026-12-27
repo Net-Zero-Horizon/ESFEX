@@ -42,7 +42,7 @@ ESFEXConfig / SystemConfig + years + demand
     --> Python dict with investment/retirement decisions per year
 ```
 
-With `solver_method="benders"`, `build_model()` only creates the input and `solve()` calls `ESFEX.run_benders_decomposition(input; ...)`, which builds its own investment master and one dispatch subproblem per year (all its representative days).
+With `solver_method="benders"`, `build_model()` only creates the input and `solve()` calls `ESFEX.run_benders_decomposition(input; ...)`, which builds its own investment master and one operation subproblem per modelled day of each year (representative and critical), in `benders_processes` processes.
 
 ---
 
@@ -92,10 +92,11 @@ class PowerSystemAdapter:
 | `system_config` | `SystemConfig` | Overrides the system taken from `config`. The runner passes the merged (multi-system, zone-expanded) system here. |
 | `config_path` | `str` or `Path` | The configuration file. A profile missing from `availability_cache` is read relative to its directory (current directory when absent). |
 | `units_config` | `dict` | Updated unit capacities from MasterProblem investments. Keys are generator/battery config keys, values are dicts with `rated_power`, `capacity`, etc. Virtual generators/batteries created by `_build_config_from_cumulative()` are also included here. |
-| `boundary_conditions` | `dict` | State carried over from the previous rolling window, each a `(unit, bus)` array: `gen_status_init`, `gen_output_prev`, `reservoir_level`, `battery_soc` (MWh), `battery_discharge_prev` and `battery_charge_prev` (MW, for the batteries' ramp limits). On the year's last window also `battery_soc_end_min` (MWh floor) and `battery_soc_end_cyclic` (bool). With a mid-term schedule, `reservoir_level_end_min` (MWh-eq): the level each reservoir must reach at the end of the window, a soft minimum; absent, the reservoirs are cyclic within the window. |
+| `boundary_conditions` | `dict` | State carried over from the previous rolling window, each a `(unit, bus)` array: `gen_output_prev`, `reservoir_level`, `battery_soc` (MWh), `battery_discharge_prev` and `battery_charge_prev` (MW, for the batteries' ramp limits); and `gen_status_before`, a `(unit, bus, step)` array with the units online in the steps before the window (unit commitment). On the year's last window also `battery_soc_end_min` (MWh floor) and `battery_soc_end_cyclic` (bool). With a mid-term schedule, `reservoir_level_end_min` (MWh-eq): the level each reservoir must reach at the end of the window, a soft minimum; absent, the reservoirs are cyclic within the window. |
 | `sectoral_demand` | `dict` | Sectoral demand arrays `{sector_name: np.ndarray(hours, nodes)}`. |
 | `rooftop_generation` | `np.ndarray` | Rooftop solar generation profile `(hours, nodes)` in MW. The runner passes `None`: rooftop output is already subtracted from the demand it sends. |
 | `re_penetration_target` | `float` or `list[float]` | The year's RE penetration target (0-1) from the development master's path. A list holds one target per system of a merged multi-system run, in the systems' order: the dispatch then has one target row per system. `None` or 0: no RE-penetration constraint (`target_re_penetration` is a planning target and is not applied by the dispatch on its own). |
+| `re_target_ranges` | `list[tuple[int, int]]` | First and last step (0-based, inclusive) of each stretch of steps the RE target is held over, each with its own row and shortfall. `None` or empty: one row over the whole model, as a dispatch window. The runner passes it to the year's mid-term run only: the steps of each rolling window, look-ahead included. |
 | `ev_config_data` | `dict` | EV fleet configuration for V2G constraints. |
 | `electricity_price` | `list[float]` | Time-varying electricity prices for V2G compensation. |
 
@@ -129,10 +130,22 @@ Converts Python configuration into a Julia `PowerSystemInput` struct. Steps:
 
 ```python
 def add_operating_budget(self, budget: float, keep_steps: int | None = None,
-                         primary_energy: PrimaryEnergyAdapter | None = None) -> None
+                         primary_energy: PrimaryEnergyAdapter | None = None,
+                         penalty: float | None = None) -> None
+def operating_spend_profile(self) -> np.ndarray
 ```
 
-Cap the operating spending (fuel, maintenance, fixed O&M; with `primary_energy`, the fuel bought and transported) of the window's first `keep_steps` steps at `budget` ($), soft at 1000 $ per $ over it ([COST-1](../formulation/operational-dispatch.md#annual-operating-budget), `ESFEX.add_operating_budget!`). Call it after `build_model` and the primary-energy integration, before `solve`. The runner calls it for each window when the system sets `max_annual_operating_cost`, with the window's share of what is left of the year's budget.
+Cap the operating spending (fuel, maintenance, fixed O&M; with `primary_energy`, the fuel bought and transported) of the window's first `keep_steps` steps at `budget` ($), soft at `penalty` $ per $ over it (None: 1000; [COST-1](../formulation/operational-dispatch.md#annual-operating-budget), `ESFEX.add_operating_budget!`). Call it after `build_model` and the primary-energy integration, before `solve`. The runner calls it for each window of a year with an operating budget, with the window's part of what is left of it: `max_annual_operating_cost`, or with `budget_scope: total` what the plan's investment leaves of `max_annual_investment`, then at `penalties.investment_budget_violation` per $. It also calls it on the year's mid-term run, over all its steps and with the year's budget; after that solve `operating_spend_profile()` gives the spending of each step ($), from which the windows take their part.
+
+### add_re_growth_cap
+
+```python
+def add_re_growth_cap(self, caps: Sequence[tuple], keep_steps: int | None = None) -> None
+def re_growth_cap_values(self) -> list[tuple[float, float]]
+def re_growth_cap_profile(self) -> list[np.ndarray]
+```
+
+Hold the renewable generation of the window within what it may use of the year's growth cap ([RE-2](../formulation/operational-dispatch.md#re-2-growth-cap-of-the-renewable-share), `ESFEX.add_window_re_cap!`): `caps` has, per system, `(nodes, energy)` or `(nodes, energy, window)`: its nodes (0-based), the renewable energy the first `keep_steps` steps may use and, with it, what all the window's steps, look-ahead included, may (MWh; `None`: no limit on them). Call it after `build_model` and the primary-energy integration, before `solve`. After the solve, `re_growth_cap_values()` gives per system the renewable energy of the first `keep_steps` steps and the part of it above what they may use (MWh), and `re_growth_cap_profile()` the renewable energy of each step (MWh). The runner calls the first two for each window of a `development` run with `max_annual_increment` below 1, and the third on the year's mid-term run, from which the windows get their part of the year's energy.
 
 ### solve
 
@@ -185,11 +198,11 @@ Extract all variable values from the solved model. Calls `ESFEX.extract_solution
 | `curtailment`, `load_shed` | `(bus, hour)` MW |
 | `reserve_static`, `reserve_dynamic`, `loss_of_reserve_static`, `loss_of_reserve_dynamic` | Reserves and their shortfalls |
 | `co2_emissions` | `(bus, hour)` tCO2/h (× `resolution_hours` for tonnes per step) |
-| `voltage_angle` | `(bus, hour)` rad, computed from the DC flows; the AC formulation's own angles in the polar and rectangular ACOPF modes |
+| `voltage_angle` | `(bus, hour)` rad, computed from the DC flows; the AC formulation's own angles in the polar and rectangular ACOPF modes; `None` in the relaxations (SOC, QC, SDP) |
 | `voltage_magnitude`, `reactive_generation` | ACOPF modes only, otherwise `None` |
-| `energy_prices` | Balance-constraint duals, `(bus, hour)` USD/MWh (recovered by a fixed-commitment LP re-solve in UC mode) |
+| `energy_prices` | Balance-constraint duals, `(bus, hour)` USD/MWh (recovered by a fixed-commitment LP re-solve in UC mode, and by the tangent-plane LP in a conic mode whose solver has no duals; NaN without any) |
 | `power_flow`, `power_flow_by_line` | Flow per bus pair `{(i, j): array}` and per physical line |
-| `line_losses` | `(bus, hour)` MW: transmission losses of the DC loss model, half of each line's loss at each end bus (present only with a loss model) |
+| `line_losses` | `(bus, hour)` MW: transmission losses, half of each line's loss at each end bus (present with a DC loss model and in the ACOPF modes) |
 | `bat_spillage`, `ev_*`, `loss_of_inertia`, `reservoir_*` | Present when the feature is active |
 | `n1_gen_reserve_duals`, `n1_trans_reserve_duals`, `n1_binding_contingencies`, `n1_security_cost` | N-1 security outputs |
 | `unattached_load_shed` | `(node, hour)` MW: the demand of nodes with no load bus, unserved (present only when such nodes exist); it is included in `load_shed_total`, `objective` and `cost_breakdown` |
@@ -253,6 +266,8 @@ class MasterProblemAdapter:
         stochastic_scenarios: Optional[List[dict]] = None,
         system_node_ranges: Optional[List[tuple]] = None,
         re_share_anchor: Optional[List[float]] = None,  # actual RE share per system before year 1
+        years_before: int = 0,
+        budget_left_before: Optional[List[float]] = None,
         config_path: Optional[str] = None,
         availability_cache: Optional[Dict[str, np.ndarray]] = None,
         inflow_cache: Optional[Dict[str, np.ndarray]] = None,
@@ -261,6 +276,7 @@ class MasterProblemAdapter:
         solver_method: str = "monolithic",
         benders_max_iterations: int = 50,
         benders_tolerance: float = 1e-4,
+        benders_processes: int = 0,
         **kwargs
     ) -> None
 ```
@@ -291,7 +307,7 @@ class MasterProblemAdapter:
 | `tsam_period_start_hours` | `list[list[int]]` | Per-year start hours for TSAM periods (1-indexed); the runner passes the same days of the year for every year. |
 | `tsam_period_weights` | `list[list[float]]` | Per-year weights for TSAM periods (the days of the year each stands for). |
 | `tsam_day_period` | `list[list[int]]` | Per year, the period (1-indexed) of each day of the year, in calendar order (`TSAMResult.day_period` + 1). Each period's count must equal its weight; Julia checks it (`tsam_day_map`). |
-| `tsam_inter_period_linking` | `bool` | Seasonal storage: batteries and reservoirs carry energy across the year through an inter-day state over `tsam_day_period` (Kotzur et al. 2018). |
+| `tsam_inter_period_linking` | `bool` | Seasonal storage: batteries (existing and candidate) and reservoirs carry energy across the year through an inter-day state over `tsam_day_period` (Kotzur et al. 2018). A battery or battery technology with `inter_period_linking = False` is left out. |
 | `tsam_critical_periods` | `list[int] \| None` | Indices (0-based) of the TSAM periods that are critical days. With TSAM, every renewable availability profile the master reads (renewable generators and technologies) is rescaled on the periods so their weighted energy equals each modelled year's (`rescale_profile_periods` in `esfex.models.tsam`: shape kept, capped at full availability, the energy a capped step cannot take spread over the others); these periods are kept as they are and count in that energy. Only the rows of the periods change. |
 | `use_stochastic`, `stochastic_scenarios` | `bool`, `list[dict]` | Build the two-stage stochastic master (`create_stochastic_master_problem`): shared investment, one representative-day operation per scenario. Ignored, with a warning, when `solver_method="benders"`. |
 | `system_node_ranges` | `list[tuple]` | `(name, first_bus, num_buses, initial_re, target_re, min_inc, max_inc)` per system (1-indexed buses), for per-system RE targets in multi-system runs: each system's own target and yearly increments. Without the last three, the system takes `target_re_penetration`, `min_re_increment` and `max_re_increment`. |
@@ -300,8 +316,10 @@ class MasterProblemAdapter:
 | `inflow_cache` | `dict` | Pre-loaded hourly reservoir inflows (MW-eq) by generator key; a unit not in it is read from its `reservoir_inflow_file` (not clipped). |
 | `date_start` | `str` | Timestamp of the first data row (`"DD/MM/YYYY HH:MM"`) for profiles read from disk, so Feb 29 is dropped by the data's calendar as in the dispatch. |
 | `profile_start_hour` | `int` | Horizon hour (year index × 8760 + hour) of the first planned hour: every profile is rotated to start there, wrapping around a shorter one. The myopic runner passes `y_idx × 8760` for each one-year model. |
+| `years_before`, `budget_left_before` | `int`, `list[float]` | Years of the run planned before `years[0]` and what each left of `max_annual_investment` ($, in order; None = all of it). What takes `lead_time` years to build can enter service in `years[0]` when that is not longer than `years_before`, and is paid for in those years. The myopic runner passes them. |
 | `solver_method` | `str` | `"monolithic"` (one JuMP model) or `"benders"` (`run_benders_decomposition`). |
 | `benders_max_iterations`, `benders_tolerance` | `int`, `float` | Benders settings: iteration cap and relative gap for convergence. |
+| `benders_processes` | `int` | Processes for the day subproblems of Benders: 0 (default) = as many as CPU threads, at most one per day subproblem; 1 = the run's own process alone; more = that many worker processes (`processes` of `run_benders_decomposition`). |
 | `retired_units` | `list[tuple]` | NPV-based retirement: `(kind, unit key, bus)` units an earlier myopic year retired; they stay out of this model and do not pay their decommissioning again. |
 | `npv_unit_keys` | `set[str]` | NPV-based retirement: the generator and battery keys whose NPV is checked (default: all; the myopic runner passes the original units). |
 | `npv_horizon_end` | `int` | NPV-based retirement: last planning year when it goes past `years` (the myopic runner passes it): the NPV also covers the unit's in-service years up to it (`extra_years` of Julia `unit_npvs`). |
@@ -323,7 +341,7 @@ Build the JuMP capacity expansion model. If `use_representative_days` is True, i
 def solve(self) -> int
 ```
 
-Optimize the master problem (or run Benders decomposition). Returns PuLP-compatible status code: 1 when optimal, and also when the solver stopped at a limit (time, iterations…) holding a feasible plan, which is used with a WARNING giving the objective, the solver's bound and the gap; 0 for a limit without a feasible plan (the error suggests raising `solver.time_limit` or barrier without crossover), -1 infeasible, -2 unbounded. Benders uses a master iteration stopped at a limit with a feasible plan in the same way (Julia `run_benders_decomposition`).
+Optimize the master problem (or run Benders decomposition). Returns PuLP-compatible status code: 1 when optimal, and also when the solver stopped at a limit (time, iterations…) holding a feasible plan, which is used with a WARNING giving the objective, the solver's bound and the gap; 0 for a limit without a feasible plan (the error suggests raising `solver.time_limit` or barrier without crossover), -1 infeasible, -2 unbounded. Benders uses a master iteration stopped at a limit with a feasible plan in the same way (Julia `run_benders_decomposition`), and a Benders run that stops before its gap is below `benders_tolerance` (`benders_max_iterations` reached) returns 1 with the same WARNING: its plan is feasible, not proven optimal.
 
 With the system's `npv_retirement` on, it then runs the NPV-based retirement ([Capacity Expansion §9](../formulation/capacity-expansion.md#9-npv-based-iterative-retirement)): it computes each existing unit's NPV in the plan (Julia `unit_npvs`), retires the units below `npv_retirement_threshold` (Julia `retire_units`), rebuilds the model with `build_model` and solves again, for at most `npv_retirement_max_iterations` rounds, in every solver mode. A re-solve that is not optimal (or raises), that curtails more above the annual curtailment limit than the plan before (Julia `curtailment_excess_mwh`), or whose objective is above the plan before's (relative 1e-6; in a myopic year less the retired units' NPV past it, Julia `npv_round_reference_cost`) undoes its round: the last optimal model and its retirements are restored, a warning names the round's units and the reason, and `solve()` returns 1 for that plan. The retired units are listed in `npv_retirements` (dicts with `kind`, `key`, `name`, `bus`, `node`, `npv` in $ and `iteration`), and stay retired in later builds of this adapter.
 
@@ -342,7 +360,7 @@ Extract investment and retirement decisions keyed by year. Returns a dictionary 
 - Retirement decisions
 - Total NPV cost
 
-The top-level keys include `status`, `objective`, `solve_time`, `solution` (per-year dicts of `tech_investment_power_{t}_{n}`, `bat_tech_investment_power_{bt}_{n}`, `bat_tech_investment_capacity_{bt}_{n}` and `transfer_investment_{i}_{j}` values), `tech_investment`, `bat_tech_power_investment`, `bat_tech_capacity_investment`, `cumulative_*` capacities, `total_investment_by_year` (overnight cost of each year's builds, what the budget limits), `annuity_cost_by_year` (investment annuities paid each year, what the objective charges), `annuity_streams` (the streams behind them: `(build year index, life, annuity $ per year)`, 1-based build years; the myopic runner adds earlier years' streams to each year's reported cost), `total_operational_by_year`, `re_penetration_by_year` (achieved RE share) and `re_demand_share_by_system` (renewable generation over demand per system and year, the RE growth cap's base; the myopic runner measures the next year's cap from it).
+The top-level keys include `status`, `objective`, `solve_time`, `solution` (per-year dicts of `tech_investment_power_{t}_{n}`, `bat_tech_investment_power_{bt}_{n}`, `bat_tech_investment_capacity_{bt}_{n}` and `transfer_investment_{i}_{j}` values), `tech_investment`, `bat_tech_power_investment`, `bat_tech_capacity_investment`, `cumulative_*` capacities, `total_investment_by_year` (overnight cost of each year's builds, what the budget limits), `budget_spent` (what counts against the annual budget per year, 1-based; 0 and below are the years before the first one, `years_before`), `budget_investment` (the capital in it, the same keys; with `budget_scope: total` the rest of `budget_spent` is the year's operation), `annuity_cost_by_year` (investment annuities paid each year, what the objective charges), `annuity_streams` (the streams behind them: `(build year index, life, annuity $ per year)`, 1-based build years; the myopic runner adds earlier years' streams to each year's reported cost), `total_operational_by_year`, `re_penetration_by_year` (achieved RE share) and `re_demand_share_by_system` (renewable generation over demand per system and year, the RE growth cap's base; the myopic runner measures the next year's cap from it).
 
 The `{n}`, `{i}`, `{j}` indices and the per-bus arrays refer to the system's own buses (one per node in the merged multi-node master). When network reduction is enabled the master solves on the reduced network, and its results are laid out on the original buses before they are returned: eliminated buses hold no capacity.
 
@@ -407,8 +425,8 @@ class TransmissionDCAdapter:
 
 Wraps near-optimal alternative exploration (`mga.jl`). Two methods share this adapter, dispatched by `MGAConfig.method`:
 
-- **`"mga"`** (default): wraps Julia's `run_mga_spores` — the classical Hop-Skip-Jump loop. Produces `num_alternatives` alternatives, each maximising a diversity objective weighted by the frequency score `1 − 2·freq`.
-- **`"spores"`**: wraps Julia's `run_spores` — the per-objective sweep. Solves one alternative per entry in `MGAConfig.objectives`, with each entry mapped to its matching `Symbol` (see [§ SPORES](julia-api.md#spores-phase-2)).
+- **`"mga"`** (default): wraps Julia's `run_mga_spores` — the classical Hop-Skip-Jump loop. Produces `num_alternatives` alternatives, each minimising the builds weighted by the number of earlier plans that used them (DeCarolis 2011).
+- **`"spores"`**: wraps Julia's `run_spores` — the per-objective sweep. Solves the entries of `MGAConfig.objectives` in turn, each mapped to its matching `Symbol` (see [§ SPORES](julia-api.md#spores-phase-2)): `capacity_scores` gives `num_alternatives` alternatives (passed as `spores_number`, with `scoring_algorithm`), each other entry one.
 
 Both paths return a uniform dictionary; each alternative carries an `objective` tag so downstream consumers (runner export, viewer) render them with one code path.
 
@@ -426,7 +444,7 @@ class MGAAdapter:
 | Parameter | Type | Description |
 |-----------|------|-------------|
 | `master_adapter` | `MasterProblemAdapter` | A fully configured MasterProblemAdapter instance. Provides system data, demand, and Julia input construction. The adapter must NOT have been solved yet -- MGAAdapter handles the initial solve internally. |
-| `mga_config` | `MGAConfig` | Settings from `config.master_problem.mga`. Fields: `enabled`, `method`, `objectives` (SPORES only), `num_alternatives` (MGA only), `slack_fraction`, `investment_threshold`. See [MGAConfig](config-schema.md#mgaconfig). |
+| `mga_config` | `MGAConfig` | Settings from `config.master_problem.mga`. Fields: `enabled`, `method`, `objectives` (SPORES only), `num_alternatives` (MGA loop, or SPORES `capacity_scores`), `slack_fraction`, `investment_threshold`, `scoring_algorithm` (SPORES `capacity_scores`). See [MGAConfig](config-schema.md#mgaconfig). |
 
 **Methods:**
 
@@ -441,7 +459,9 @@ Execute the configured method (MGA or SPORES). The Julia input is built once via
 | Key | Type | Description |
 |-----|------|-------------|
 | `method` | `str` | `"mga"` or `"spores"` — the method that was actually run |
-| `num_alternatives` | `int` | Total number of alternatives (including cost-optimal) |
+| `num_alternatives` | `int` | Number of alternatives found (including cost-optimal) |
+| `requested_alternatives` | `int` | Number of alternatives asked for, without the cost-optimal plan: `num_alternatives` of the config for MGA; under SPORES, `num_alternatives` for `capacity_scores` plus one for each other objective |
+| `failures` | `list[str]` | One entry per alternative not solved |
 | `slack_fraction` | `float` | Cost slack used |
 | `optimal_cost` | `float` | Cost-optimal objective value ($) |
 | `alternatives` | `list[dict]` | Per-alternative results, ordered with the cost-optimal seed at index 0 |
@@ -454,7 +474,7 @@ Each alternative dict contains:
 | `is_optimal` | `bool` | `True` for alternative 0 |
 | `cost` | `float` | Actual system cost for this alternative ($) |
 | `diversity_objective` | `float` or `None` | Objective value at this alternative. `None` for the cost-optimal seed |
-| `objective` | `str` | SPORES tag: `"cost_optimal"` for the seed, `"hsj_diversity"` for any MGA alt, or one of `"min_total_build"`, `"max_tech_equity"`, `"max_regional_equity"`, `"evolutionary_dist"` for SPORES alts |
+| `objective` | `str` | SPORES tag: `"cost_optimal"` for the seed, `"hsj_diversity"` for any MGA alt, or one of `"capacity_scores"`, `"min_total_build"`, `"hsj_diversity"` for SPORES alts |
 | Investment data | various | Same structure as `MasterProblemAdapter.get_solution_values()` |
 
 **Example — classical MGA:**
@@ -486,18 +506,18 @@ from esfex.config.schema import MGAConfig, SporesObjective
 mga_cfg = MGAConfig(
     enabled=True, method="spores",
     objectives=[
+        SporesObjective.CAPACITY_SCORES,
         SporesObjective.MIN_TOTAL_BUILD,
-        SporesObjective.MAX_TECH_EQUITY,
-        SporesObjective.MAX_REGIONAL_EQUITY,
-        SporesObjective.EVOLUTIONARY_DIST,
     ],
+    num_alternatives=3,                      # alternatives of capacity_scores
+    scoring_algorithm="evolving_average",
     slack_fraction=0.05,
 )
 mga = MGAAdapter(master, mga_cfg)
 result = mga.run(use_representative_days=True)
 
 assert result["method"] == "spores"
-assert result["num_alternatives"] == 1 + 4  # cost-optimal + 4 objectives
+assert result["requested_alternatives"] == 3 + 1  # 3 SPORES scores + min_total_build
 for alt in result["alternatives"]:
     print(f"Alt {alt['alternative_id']:>2}  "
           f"objective={alt['objective']:<22}  "
@@ -584,9 +604,9 @@ Wraps the stand-alone electrolyzer model (`electrolyzer.jl`). The runner does no
 
 ## PrimaryEnergyAdapter
 
-Wraps the primary energy model (`primary_energy.jl`). Optimizes fuel supply chains including storage, transport, and procurement.
+Wraps the primary energy model (`primary_energy.jl`). Optimizes fuel supply chains including storage, transport, and procurement. `keep_steps` is the number of steps a rolling-horizon window commits (default: all): the tanks are back at their initial level by then.
 
-`integrate_with_power_system(ps)` adds the block to the dispatch model: the fuel coupling of the generators and the hydrogen of the dispatch's electrolyzers into the `Hydrogen` tank. `get_results(keep_steps=None)` returns the per-period series, the investments, the cost totals in $ (`total_fuel_cost`, `total_transport_cost`, `total_loss_penalty`, over the first `keep_steps` steps when given) and `fuel_for_power` (`{generator index: [node, step]}`, fuel burnt per step by each coupled unit). For rolling horizons, `get_final_storage_levels(step=k)` and `get_in_transit_arrivals(step=k)` give the tank levels and the fuel still in transit after the `k` committed steps; the runner passes them to the next window's adapter as `initial_storage_levels` and `scheduled_arrivals` (`{fuel: array [node, step]}`).
+`integrate_with_power_system(ps)` adds the block to the dispatch model: the fuel coupling of the generators and the hydrogen of the dispatch's electrolyzers into the `Hydrogen` tank. `get_results(keep_steps=None)` returns the per-period series, the investments, the cost totals in $ (`total_fuel_cost`, `total_transport_cost`, `total_loss_penalty`, over the first `keep_steps` steps when given) and `fuel_for_power` (`{generator index: [node, step]}`, fuel burnt per step by each coupled unit). `step_series` holds the per-period quantities step by step (`{fuel: [step]}`, `transport_flows`: `{fuel: [route, step]}`), which the runner joins over the committed steps of the windows. For rolling horizons, `get_final_storage_levels(step=k)`, `get_in_transit_arrivals(step=k)` and `get_period_quota_carry(step=k)` give the tank levels, the fuel still in transit and the supply and route quota left of the period in progress after the `k` committed steps; the runner passes them to the next window's adapter as `initial_storage_levels`, `scheduled_arrivals` (`{fuel: array [node, step]}`) and `period_quota_carry` (`{"supply": {fuel: [node]}, "transport": {fuel: [route]}}`).
 
 ---
 

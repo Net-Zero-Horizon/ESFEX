@@ -23,28 +23,6 @@ in 8760-h blocks (Feb 29 is dropped on input), so a leap year is not longer."""
 hours_in_year(year::Int) = HOURS_STD_YEAR
 
 # =============================================================================
-# PWL (Piecewise Linear) Transmission Loss Model
-# =============================================================================
-
-"""
-    PWLLossSegments
-
-Pre-computed piecewise linear loss segments for transmission lines.
-
-Approximates quadratic losses P_loss(f) = g_l × f² using linear segments (secants).
-For each line l and segment k, the marginal loss slope is m_k = g_l × (f_k + f_{k-1}).
-Convexity guarantees correct LP behavior without binary variables. The lines
-may have different numbers of segments (breakpoints by error tolerance, see
-`compute_pwl_loss_segments`).
-"""
-struct PWLLossSegments
-    num_segments::Int                       # most segments of a line
-    segment_widths::Vector{Vector{Float64}} # [line][k] = Δf_k = f_k - f_{k-1}
-    slopes::Vector{Vector{Float64}}         # [line][k] = m_k = g_l × (f_k + f_{k-1})
-    conductances::Vector{Float64}           # [line] = g_l = R/(R²+X²)
-end
-
-# =============================================================================
 # Configuration Structs (Input)
 # =============================================================================
 
@@ -94,6 +72,15 @@ TransmissionLineData(line_id, from_node, to_node, capacity_mw, reactance_pu,
                          num_circuits, frequency_hz, current_type, 0.0)
 
 """
+    is_dc_line(line::TransmissionLineData) -> Bool
+
+Whether the line is DC. Its converters set its flow, so in every formulation
+it carries what its capacity allows, less its losses, and Kirchhoff's voltage
+law does not tie it to the AC network (PyPSA's `Link`).
+"""
+is_dc_line(line::TransmissionLineData) = line.current_type == "DC"
+
+"""
     BusData
 
 Electrical bus within a geographic node.
@@ -139,7 +126,8 @@ In AC power flow: full model with tap ratio, resistance, and reactance.
 - `impedance_pu::Float64`: Series impedance magnitude (p.u. on transformer base)
 - `resistance_pu::Float64`: Series resistance (p.u.), derived from losses
 - `reactance_pu::Float64`: Series reactance (p.u.), sqrt(z² - r²)
-- `tap_ratio::Float64`: Off-nominal tap ratio = from_voltage / to_voltage (p.u.)
+- `tap_ratio::Float64`: Off-nominal tap ratio: from_voltage / to_voltage over the same
+  ratio of its two buses (1 where they agree)
 - `losses_fraction::Float64`: Active power losses as fraction of rated
 """
 struct TransformerData
@@ -188,6 +176,8 @@ from_node = AC side, to_node = DC side.
 - `life_time::Int`: Economic lifetime (years)
 - `initial_age::Int`: Initial age (years)
 - `degradation_rate::Float64`: Annual degradation rate
+- `lead_time::Int`: years of construction before a build enters service, as
+  in `TechnologyConfig`
 """
 struct ACDCConverterData
     name::String
@@ -213,7 +203,11 @@ struct ACDCConverterData
     life_time::Int
     initial_age::Int
     degradation_rate::Float64
+    lead_time::Int  # years of construction before a build enters service
 end
+
+# Without a construction time
+ACDCConverterData(args::Vararg{Any, 23}) = ACDCConverterData(args..., 0)
 
 """
     FrequencyConverterData
@@ -245,6 +239,8 @@ from_node = frequency A side, to_node = frequency B side.
 - `life_time::Int`: Economic lifetime (years)
 - `initial_age::Int`: Initial age (years)
 - `degradation_rate::Float64`: Annual degradation rate
+- `lead_time::Int`: years of construction before a build enters service, as
+  in `TechnologyConfig`
 """
 struct FrequencyConverterData
     name::String
@@ -268,6 +264,35 @@ struct FrequencyConverterData
     life_time::Int
     initial_age::Int
     degradation_rate::Float64
+    lead_time::Int  # years of construction before a build enters service
+end
+
+# Without a construction time
+FrequencyConverterData(args::Vararg{Any, 21}) = FrequencyConverterData(args..., 0)
+
+"""
+    TransmissionInterface
+
+A group of branches whose flows together stay within a limit in each
+direction, as an operator limits the exchange between two areas
+(`add_interface_constraints!`).
+
+# Fields
+- `name::String`
+- `lines::Vector{Tuple{Int,Int}}`: `(k, direction)` of its lines, `k` in
+  `NetworkConfig.transmission_lines`. `direction` 1 counts the flow of the
+  line from `from_node` to `to_node`, -1 the opposite one
+- `transformers::Vector{Tuple{Int,Int}}`: the same for its transformers, `k`
+  in `NetworkConfig.transformers`
+- `limit::Float64`, `reverse_limit::Float64`: MW in the group's direction
+  and against it
+"""
+struct TransmissionInterface
+    name::String
+    lines::Vector{Tuple{Int, Int}}
+    transformers::Vector{Tuple{Int, Int}}
+    limit::Float64
+    reverse_limit::Float64
 end
 
 """
@@ -293,6 +318,18 @@ Network configuration for DC power flow modeling.
 - `transformers::Vector{TransformerData}`: Transformer branches (empty = none)
 - `acdc_converters::Vector{ACDCConverterData}`: AC/DC converter branches (empty = none)
 - `freq_converters::Vector{FrequencyConverterData}`: Frequency converter branches (empty = none)
+- `default_r_to_x_ratio::Float64`: R/X of a line without a resistance
+- `corridor_invest::Dict{Tuple{Int,Int},Tuple{Float64,Float64}}`: investment
+  cost (\$/MW) and MW it may gain over the horizon of each corridor (buses
+  low→high) with values of its own, an inter-system link. Every other
+  corridor takes those of its two ends (`transference_invest_*`). Optional.
+- `transference_lead_time::Vector{Int}`: years of construction of the
+  transmission investment per bus, the longer of a corridor's two ends
+  (`corridor_lead_time`); empty = 0 everywhere. Optional.
+- `corridor_lead_time::Dict{Tuple{Int,Int},Int}`: the construction time of the
+  corridors of `corridor_invest` that have one. Optional.
+- `interfaces::Vector{TransmissionInterface}`: limits on the flow of groups
+  of its lines and transformers. Optional.
 """
 struct NetworkConfig
     num_nodes::Int
@@ -313,7 +350,26 @@ struct NetworkConfig
     acdc_converters::Vector{ACDCConverterData}
     freq_converters::Vector{FrequencyConverterData}
     default_r_to_x_ratio::Float64       # Default R/X ratio when resistance not specified (0.1)
+    corridor_invest::Dict{Tuple{Int,Int},Tuple{Float64,Float64}}
+    transference_lead_time::Vector{Int}
+    corridor_lead_time::Dict{Tuple{Int,Int},Int}
+    interfaces::Vector{TransmissionInterface}
 end
+
+# Without interfaces, and without construction times
+NetworkConfig(args::Vararg{Any, 21}) = NetworkConfig(args..., TransmissionInterface[])
+NetworkConfig(args::Vararg{Any, 19}) =
+    NetworkConfig(args..., Int[], Dict{Tuple{Int,Int},Int}())
+
+NetworkConfig(num_nodes, num_buses, buses, bus_to_node, connections, distances, s_base,
+              reactance_per_km, voltage_level_kv, max_angle_diff_rad, slack_bus,
+              transference_invest_cost, transference_invest_max, transmission_lines,
+              transformers, acdc_converters, freq_converters, default_r_to_x_ratio) =
+    NetworkConfig(num_nodes, num_buses, buses, bus_to_node, connections, distances, s_base,
+                  reactance_per_km, voltage_level_kv, max_angle_diff_rad, slack_bus,
+                  transference_invest_cost, transference_invest_max, transmission_lines,
+                  transformers, acdc_converters, freq_converters, default_r_to_x_ratio,
+                  Dict{Tuple{Int,Int},Tuple{Float64,Float64}}())
 
 """
     UnitProfile <: AbstractMatrix{Float64}
@@ -407,13 +463,14 @@ Generator/technology configuration.
 - `availability::UnitProfile`: Availability [hours × nodes] (a matrix converts)
 - `reservable::Bool`: Whether this generator can provide reserves
 - `life_time::Vector{Float64}`: Economic lifetime per node (years)
-- `initial_age::Vector{Float64}`: Initial age per node (years)
+- `initial_age::Vector{Float64}`: Age in the first year per node (years;
+    negative: years until the unit enters service)
 - `degradation_rate::Vector{Float64}`: Annual degradation rate per node
 - `decommissioning_cost::Vector{Float64}`: Decommissioning cost per node (\$/MW)
 - `frequency_hz::Float64`: Operating frequency (Hz), default 50.0
 - `current_type::String`: Current type ("AC", "DC", or "AC_DC")
 - `reservoir_capacity::Vector{Float64}`: Reservoir capacity per node (MWh-eq), 0 = no reservoir
-- `reservoir_initial_level::Vector{Float64}`: Initial reservoir level fraction (0-1)
+- `reservoir_initial_level::Vector{Float64}`: Reservoir level fraction (0-1) at the start of a dispatched year (the master closes each day at a level of its choice)
 - `reservoir_min_level::Vector{Float64}`: Minimum reservoir level fraction (0-1)
 - `reservoir_max_level::Vector{Float64}`: Maximum reservoir level fraction (0-1)
 - `reservoir_inflow::UnitProfile`: Inflow time series [hours × nodes] (MW-eq; a matrix converts)
@@ -424,6 +481,8 @@ Generator/technology configuration.
 - `reservoir_spillage_allowed::Bool`: Whether reservoir spillage is permitted
 - `reservoir_invest_cost::Vector{Float64}`: Reservoir expansion cost per node (\$/MWh)
 - `reservoir_invest_max::Vector{Float64}`: Max reservoir expansion per node (MWh)
+- `reservoir_lead_time::Int`: years of construction of a reservoir expansion
+  before it enters service, as `lead_time` in `TechnologyConfig`
 - `num_units::Vector{Int}`: Identical units the capacity at each bus is made of
   (clustered unit commitment: `min_power`, start-ups and min up/down apply per
   unit of `rated_power / num_units`; `start_up_cost` is per start of all of
@@ -488,14 +547,19 @@ struct GeneratorConfig
     reservoir_head_min_factor::Vector{Float64}
     # Clustered unit commitment: identical units per bus (1 = one unit)
     num_units::Vector{Int}
+    # Years of construction of a reservoir expansion
+    reservoir_lead_time::Int
 end
 
 # Backward-compatible constructors. The struct grew over time, so older call
 # sites pass fewer positional arguments and the newer fields take neutral
 # defaults: reservoir_min_release = zeros, cascade_downstream = "" (terminal),
 # cascade_delay_hours = 0, reservoir_head_min_factor = ones (no head effect),
-# num_units = ones (one unit per bus).
-# Dispatch is by argument count (38 / 39 / 41 / 42 / full 43).
+# num_units = ones (one unit per bus), reservoir_lead_time = 0.
+# Dispatch is by argument count (38 / 39 / 41 / 42 / 43 / full 44).
+
+# 43-arg: through num_units (no construction time).
+GeneratorConfig(args::Vararg{Any, 43}) = GeneratorConfig(args..., 0)
 
 # 38-arg: through risk_coefficient.
 function GeneratorConfig(
@@ -707,12 +771,13 @@ Battery/storage configuration.
 - `discharge_efficiency::Vector{Float64}`: Discharging efficiency (0-1)
 - `soc_min::Vector{Float64}`: Minimum SOC as fraction (0-1)
 - `soc_max::Vector{Float64}`: Maximum SOC as fraction (0-1)
-- `soc_initial::Vector{Float64}`: Initial SOC as fraction (0-1)
+- `soc_initial::Vector{Float64}`: SOC as fraction (0-1) at the start of a dispatched year (the master closes each day at a level of its choice)
 - `self_discharge::Vector{Float64}`: Self-discharge rate per hour
 - `invest_cost_power::Vector{Float64}`: Power investment cost (\$/MW); prices the master's life extension
 - `invest_max_power::Vector{Float64}`: Power (MW) > 0 places the battery at a bus in the master's representative days
 - `life_time::Vector{Float64}`: Economic lifetime per node (years)
-- `initial_age::Vector{Float64}`: Initial age per node (years)
+- `initial_age::Vector{Float64}`: Age in the first year per node (years;
+    negative: years until the unit enters service)
 - `decommissioning_cost::Vector{Float64}`: Decommissioning cost per node (\$/MW)
 - `min_duration_hours::Float64`: Minimum energy-to-power ratio (hours)
 - `max_duration_hours::Float64`: Maximum energy-to-power ratio (hours)
@@ -730,6 +795,9 @@ Battery/storage configuration.
 - `reservable::Bool`: Whether the battery's headroom counts towards reserves
 - `availability::UnitProfile`: Factor on the charge and discharge power
   limits, `[step × bus]`; a 0-row matrix means fully available
+- `inter_period_linking::Bool`: With the master's `tsam_inter_period_linking`,
+  whether its level runs through the days of the year (true) or each TSAM
+  period closes on itself
 """
 struct BatteryConfig
     name::String
@@ -761,7 +829,11 @@ struct BatteryConfig
     fixed_cost::Vector{Float64}    # per MW of discharge power per year
     reservable::Bool
     availability::UnitProfile  # [step × bus]; 0 rows = always 1.0
+    inter_period_linking::Bool  # its level links the TSAM periods
 end
+
+# Without inter_period_linking: linked
+BatteryConfig(args::Vararg{Any, 29}) = BatteryConfig(args..., true)
 
 # Without the operating fields added later: no ramp limit, no fixed cost,
 # reservable, fully available.
@@ -841,6 +913,10 @@ not per-generator.
 - `invest_cost::Vector{Float64}`: Investment cost per bus (\$/MW)
 - `invest_max::Vector{Float64}`: Maximum investment per bus (MW)
 - `availability::UnitProfile`: Availability [hours × buses] (a matrix converts)
+- `lead_time::Int`: whole years of construction before a build enters service
+  (0 = in the year it is decided): the earliest year it can enter
+  (`build_starts`), the years its cost is spent in (`outlay_years`) and the
+  interest on that money (`construction_interest_factor`)
 - Other fields mirror GeneratorConfig for operational dispatch
 """
 struct TechnologyConfig
@@ -869,7 +945,11 @@ struct TechnologyConfig
     current_type::String
     reservable::Bool
     risk_coefficient::Vector{Float64}  # Geographic risk derating per node (0-1)
+    lead_time::Int  # years of construction before a build enters service
 end
+
+# Without a construction time
+TechnologyConfig(args::Vararg{Any, 25}) = TechnologyConfig(args..., 0)
 
 """
     BatteryTechnologyConfig
@@ -881,6 +961,8 @@ Candidate battery/storage technology for new investment.
 - Investment: cost and max per bus for power (MW) and capacity (MWh)
 - Duration: min/max energy-to-power ratio
 - Performance: charge/discharge efficiency, degradation
+- `lead_time::Int`: whole years of construction before a build enters
+  service, as in `TechnologyConfig`
 """
 struct BatteryTechnologyConfig
     name::String
@@ -910,7 +992,15 @@ struct BatteryTechnologyConfig
     fixed_cost::Vector{Float64}    # per MW of power built per year
     reservable::Bool
     availability::UnitProfile  # [step × bus]; 0 rows = always 1.0
+    inter_period_linking::Bool  # its level links the TSAM periods
+    lead_time::Int  # years of construction before a build enters service
 end
+
+# Without a construction time
+BatteryTechnologyConfig(args::Vararg{Any, 27}) = BatteryTechnologyConfig(args..., 0)
+
+# Without inter_period_linking: linked
+BatteryTechnologyConfig(args::Vararg{Any, 26}) = BatteryTechnologyConfig(args..., true)
 
 # Without the operating fields added later (see BatteryConfig)
 function BatteryTechnologyConfig(
@@ -1111,6 +1201,8 @@ Configuration for electrolyzer/hydrogen production system.
 - `variable_cost::Vector{Float64}`: Variable cost (\$/MWh)
 - `water_cost::Float64`: Water cost (\$/kg H2)
 - `life_time::Vector{Float64}`: Economic lifetime per node (years)
+- `lead_time::Int`: years of construction before a build enters service, as
+  in `TechnologyConfig`
 """
 struct ElectrolyzerConfig
     rated_power::Vector{Float64}
@@ -1125,7 +1217,11 @@ struct ElectrolyzerConfig
     variable_cost::Vector{Float64}
     water_cost::Float64
     life_time::Vector{Float64}
+    lead_time::Int  # years of construction before a build enters service
 end
+
+# Without a construction time
+ElectrolyzerConfig(args::Vararg{Any, 12}) = ElectrolyzerConfig(args..., 0)
 
 """
     electrolyzer_h2_per_mwh(ec::ElectrolyzerConfig, i::Int) -> Float64
@@ -1256,6 +1352,62 @@ struct CO2BudgetGroup
     violation_penalty::Float64
 end
 
+"""
+    NodeData
+
+What each system of a merged run sets for itself, as values per node: its
+penalties and prices (`penalties`, by their name in the configuration, e.g.
+`:co2_cost`) and the data of its fuels (`fuels[:price_base]["LNG"]`; also
+`:price_growth_rate` and `:emission_factor`). Only what differs between the
+systems is here: the rest is the input's one value ([`node_penalty`](@ref),
+[`node_fuel`](@ref)).
+"""
+struct NodeData
+    penalties::Dict{Symbol, Vector{Float64}}
+    fuels::Dict{Symbol, Dict{String, Vector{Float64}}}
+end
+NodeData() = NodeData(Dict{Symbol, Vector{Float64}}(), Dict{Symbol, Dict{String, Vector{Float64}}}())
+
+"""
+    node_penalty(input, name, value, n) -> Float64
+
+Penalty or price `name` (`NodeData`) at node `n`; `value`, the input's own,
+where every system has the same.
+"""
+function node_penalty(input, name::Symbol, value::Real, n::Int)::Float64
+    own = get(input.node_data.penalties, name, nothing)
+    return own === nothing ? value : own[n]
+end
+
+"""
+    area_penalty(input, name, value, nodes) -> Float64
+
+Price of a shortfall that several `nodes` share: the highest of theirs.
+"""
+area_penalty(input, name::Symbol, value::Real, nodes) =
+    maximum(node_penalty(input, name, value, n) for n in nodes)
+
+"""
+    node_fuel(data::NodeData, field, fuel, value, n) -> Float64
+
+`field` of `fuel` at node `n`; `value` where every system has the same.
+"""
+function node_fuel(data::NodeData, field::Symbol, fuel::AbstractString, value::Real, n::Int)::Float64
+    by_fuel = get(data.fuels, field, nothing)
+    own = by_fuel === nothing ? nothing : get(by_fuel, fuel, nothing)
+    return own === nothing ? value : own[n]
+end
+
+"""
+    scale_node_penalties(data::NodeData, factors) -> NodeData
+
+`data` with each penalty of `factors` (`name => factor`) multiplied, as a
+stochastic scenario does with the input's own.
+"""
+scale_node_penalties(data::NodeData, factors) = NodeData(
+    Dict{Symbol, Vector{Float64}}(k => v .* get(factors, k, 1.0) for (k, v) in data.penalties),
+    data.fuels)
+
 struct PowerSystemInput
     # System identification
     name::String
@@ -1336,10 +1488,9 @@ struct PowerSystemInput
     # Rooftop solar generation (hours × nodes) - optional
     rooftop_generation::Union{Matrix{Float64}, Nothing}
 
-    # Generator initial status for carry-over between rolling horizons
-    # Dict{gen_idx => Dict{node => status (0.0 or 1.0)}}
-    # Matches Python legacy generator_initial_status (lines 163-209)
-    generator_initial_status::Dict{Int, Dict{Int, Float64}}
+    # Units online in the steps before a rolling window, [gen × bus × step],
+    # the last one just before the window. No steps = every unit off.
+    generator_status_before::Array{Float64, 3}
 
     # Last-timestep generator output from previous rolling window (MW).
     # Empty Dict = no boundary; ramp constraint at t=1 is then relaxed
@@ -1393,10 +1544,10 @@ struct PowerSystemInput
     # Hours in this year (always 8760: leap years are modelled as 8760 h)
     hours_per_year::Int
 
-    # PWL loss model: 0=no losses, -1=linear legacy, N>0=PWL with N segments
-    # (equal, or at most N placed by pwl_loss_tolerance_mw when it is > 0)
-    pwl_loss_segments::Int
-    # Error tolerance (MW) of the PWL loss segments; 0 = equal segments
+    # Losses of the lines in the DC power flow: "none", "linear", "pwl" or
+    # "quadratic" (line_losses.jl)
+    loss_model::String
+    # Error tolerance (MW) of the segments of the "pwl" model
     pwl_loss_tolerance_mw::Float64
 
     # Bidding/offer cost curves: gen_index => Dict{bus_index => Vector{CostSegment}}
@@ -1441,6 +1592,15 @@ struct PowerSystemInput
     # per system, as in the master. Empty = `re_penetration_target` over all
     # nodes.
     re_penetration_targets::Vector{Float64}
+
+    # First and last step of each stretch the RE target is held over
+    # (`add_renewable_constraint!`). Empty = the whole model, as a dispatch
+    # window. The year's mid-term run holds it over the steps of each
+    # rolling window, look-ahead included, as the windows will
+    re_target_ranges::Vector{Tuple{Int, Int}}
+
+    # What each system of a merged run sets for itself, per node
+    node_data::NodeData
 end
 
 # Constructor with sensible defaults
@@ -1490,8 +1650,8 @@ function PowerSystemInput(;
     n1_corrective_enabled::Bool = false,
     # Rooftop solar generation
     rooftop_generation::Union{Matrix{Float64}, Nothing} = nothing,
-    # Generator initial status for rolling horizon carry-over
-    generator_initial_status::Dict{Int, Dict{Int, Float64}} = Dict{Int, Dict{Int, Float64}}(),
+    # Units online in the steps before the window [gen × bus × step]
+    generator_status_before::Array{Float64, 3} = zeros(0, 0, 0),
     # Last-timestep gen_output from previous window (for t=1 ramp continuity).
     # Empty = no boundary; preserves legacy behaviour (no t=1 ramp).
     generator_output_prev::Dict{Int, Dict{Int, Float64}} = Dict{Int, Dict{Int, Float64}}(),
@@ -1527,11 +1687,9 @@ function PowerSystemInput(;
     demand_shift_cost_rate::Float64 = 0.1,
     dynamic_reserve_contribution::Float64 = 0.5,
     hours_per_year::Int = hours_in_year(year),
-    # PWL loss model: 0=no losses, -1=linear legacy, N>0=PWL with N segments
-    pwl_loss_segments::Int = 3,
-    # Error tolerance (MW) of the PWL loss segments (`pwl_loss_tolerance_mw`);
-    # 0 = `pwl_loss_segments` equal segments
-    pwl_loss_tolerance_mw::Float64 = 0.0,
+    # Losses of the lines (line_losses.jl)
+    loss_model::String = "quadratic",
+    pwl_loss_tolerance_mw::Float64 = 0.01,
     # Bidding/offer cost curves (empty = all generators use flat fuel_cost)
     gen_cost_curves::Dict{Int, Dict{Int, Vector{CostSegment}}} = Dict{Int, Dict{Int, Vector{CostSegment}}}(),
     bat_cost_curves::Dict{Int, Dict{Int, Vector{CostSegment}}} = Dict{Int, Dict{Int, Vector{CostSegment}}}(),
@@ -1551,7 +1709,9 @@ function PowerSystemInput(;
     gen_q_limits_min::Dict{Int, Vector{Float64}} = Dict{Int, Vector{Float64}}(),
     outage_masks::Dict{String, Any} = Dict{String, Any}(),
     co2_budget_groups::Vector{CO2BudgetGroup} = CO2BudgetGroup[],
-    re_penetration_targets::Vector{Float64} = Float64[]
+    re_penetration_targets::Vector{Float64} = Float64[],
+    re_target_ranges::Vector{Tuple{Int, Int}} = Tuple{Int, Int}[],
+    node_data::NodeData = NodeData()
 )
     return PowerSystemInput(
         name, year, base_year,
@@ -1582,7 +1742,7 @@ function PowerSystemInput(;
         n1_scopf_enabled,
         n1_corrective_enabled,
         rooftop_generation,
-        generator_initial_status,
+        generator_status_before,
         generator_output_prev,
         reservoir_level_prev,
         reservoir_level_end_min,
@@ -1606,7 +1766,7 @@ function PowerSystemInput(;
         demand_shift_cost_rate,
         dynamic_reserve_contribution,
         hours_per_year,
-        pwl_loss_segments,
+        loss_model,
         pwl_loss_tolerance_mw,
         gen_cost_curves,
         bat_cost_curves,
@@ -1625,13 +1785,35 @@ function PowerSystemInput(;
         gen_q_limits_min,
         outage_masks,
         co2_budget_groups,
-        re_penetration_targets
+        re_penetration_targets,
+        re_target_ranges,
+        node_data
     )
 end
 
 # =============================================================================
 # PowerSystem Variables (Decision Variables Container)
 # =============================================================================
+
+"""
+    LossStep
+
+One lossy branch at one step of the DC power flow (`line_losses.jl`): the
+branch `line`, its flow `pf`, the coefficient of its loss (`r` in 1/MW; the
+fraction of the flow in the linear model) and its `capacity`, with what
+investment can add (MW). Its loss is the variable `ploss` in the `"pwl"` and
+`"linear"` models; in `"quadratic"` it is in the bus `balances` of its ends,
+the one the flow leaves and the one it reaches, linearised at the flow `at`.
+"""
+mutable struct LossStep
+    const line::Int
+    const pf::VariableRef
+    const coef::Float64
+    const capacity::Float64
+    const ploss::Union{VariableRef, Nothing}
+    const balances::Tuple{ConstraintRef, ConstraintRef}
+    at::Float64
+end
 
 """
     DCAngleNetwork
@@ -1675,10 +1857,12 @@ mutable struct PowerSystemVariables
     # (`curtailment_variables`)
     curtailment::Any
 
-    # RE target shortfall (MWh over the window): the slack of each of the
-    # dispatch's RE target rows (`add_renewable_constraint!`), group index =>
-    # variable (see `re_target_groups`); nothing without a target
-    re_target_shortfall::Union{Dict{Int, VariableRef}, Nothing}
+    # RE target shortfall (MWh): the slack of each of the dispatch's RE
+    # target rows (`add_renewable_constraint!`), group index => one variable
+    # per stretch of steps the target is held over (see `re_target_groups`,
+    # `re_target_periods`: one, the whole window, unless the input names
+    # others); nothing without a target
+    re_target_shortfall::Union{Dict{Int, Vector{VariableRef}}, Nothing}
 
     # CO2 emissions (node × hour): expressions of the output
     # (`add_co2_emissions_definition!`), not variables
@@ -1769,9 +1953,9 @@ mutable struct PowerSystemVariables
     # ACOPF variables (nothing when using DCOPF)
     acopf_vars::Any  # Union{ACOPFVariables, Nothing}
 
-    # Transmission loss per line (line × hour, MW) of the DC power flow's
-    # loss model; nothing when the flow is lossless or not DC
-    line_losses::Union{Vector{Vector{VariableRef}}, Nothing}
+    # Losses per line and hour of the DC power flow (`loss_value`), nothing for
+    # a line without; nothing when the flow is lossless or not DC
+    line_losses::Union{Vector{Union{Nothing, Vector{LossStep}}}, Nothing}
 end
 
 # Constructor with optional fields defaulting to nothing
@@ -1894,6 +2078,9 @@ struct CostBreakdown
     # fuel, maintenance and fixed O&M) and its penalty (a cost).
     operating_budget_excess::Float64
     operating_budget_penalty::Float64
+    # Renewable energy above what the window may use of the RE growth cap
+    # (add_window_re_cap!), at its price.
+    re_growth_cap_cost::Float64
     total::Float64
 end
 
@@ -1928,7 +2115,7 @@ struct PowerSystemResult
     # Transmission
     power_flow::Dict{Tuple{Int,Int}, Vector{Float64}}
     power_flow_by_line::Union{Vector{Vector{Float64}}, Nothing}  # Per physical line flows
-    voltage_angle::Matrix{Float64}
+    voltage_angle::Union{Matrix{Float64}, Nothing}
     # ACOPF AC-specific outputs (filled when power_flow_mode is acopf_*).
     # Default to nothing for DC runs.
     voltage_magnitude::Union{Matrix{Float64}, Nothing}              # [bus × hour] in p.u.
@@ -2094,32 +2281,60 @@ function FuelConfig(
 end
 
 """
+    FuelInvestment
+
+What the master may build of a fuel at one node's tank or on one route.
+
+# Fields
+- `cost::Float64`: storage: \$ per unit; route: \$ per unit/day and km
+- `room::Float64`: the most it may add over the whole run (units, units/day);
+  0 = the tank or the route stays as it is
+- `lifetime::Float64`: years of annuities
+- `lead_time::Int`: years of construction before a build enters service, as
+  `lead_time` in `TechnologyConfig`
+"""
+struct FuelInvestment
+    cost::Float64
+    room::Float64
+    lifetime::Float64
+    lead_time::Int
+end
+
+"""
     FuelInfrastructureConfig
 
-Configuration for fuel transport and storage infrastructure.
+Fuel transport and storage infrastructure of one fuel.
 
 # Fields
 - `transport_capacity::Float64`: Daily transport capacity (units/day)
-- `transport_investment_cost::Float64`: Investment cost (\$/unit-day/km)
-- `transport_expansion_limit::Float64`: Maximum expansion factor
-- `storage_investment_cost::Float64`: Storage investment cost (\$/unit)
-- `storage_expansion_limit::Float64`: Maximum storage expansion factor
 - `storage_efficiency::Float64`: Storage round-trip efficiency
-- `lifetime_transport::Float64`: Transport infrastructure lifetime (years)
-- `lifetime_storage::Float64`: Storage infrastructure lifetime (years)
 - `max_hourly_dispatch_rate::Float64`: Max hourly dispatch as fraction of capacity (-1.0 = no limit)
+- `storage::Vector{FuelInvestment}`: what the master may build per node
+- `transport::Vector{FuelInvestment}`: what the master may build per route of
+  `PrimaryEnergyInput.transport_routes`
+
+A node or a route past the end of its vector cannot be expanded.
 """
 struct FuelInfrastructureConfig
     transport_capacity::Float64
-    transport_investment_cost::Float64
-    transport_expansion_limit::Float64
-    storage_investment_cost::Float64
-    storage_expansion_limit::Float64
     storage_efficiency::Float64
-    lifetime_transport::Float64
-    lifetime_storage::Float64
     max_hourly_dispatch_rate::Float64  # -1.0 means no limit
+    storage::Vector{FuelInvestment}
+    transport::Vector{FuelInvestment}
 end
+
+# One row per node or route: cost, room, lifetime, lead time (the Python bridge)
+function FuelInfrastructureConfig(transport_capacity, storage_efficiency, max_hourly_dispatch_rate,
+                                  storage::AbstractMatrix{<:Real}, transport::AbstractMatrix{<:Real})
+    sites(table) = [FuelInvestment(row[1], row[2], row[3], Int(row[4])) for row in eachrow(table)]
+    return FuelInfrastructureConfig(transport_capacity, storage_efficiency,
+                                    max_hourly_dispatch_rate, sites(storage), sites(transport))
+end
+
+# Nothing to build
+FuelInfrastructureConfig(transport_capacity, storage_efficiency, max_hourly_dispatch_rate) =
+    FuelInfrastructureConfig(transport_capacity, storage_efficiency, max_hourly_dispatch_rate,
+                             FuelInvestment[], FuelInvestment[])
 
 """
     FuelRouteParams
@@ -2210,6 +2425,11 @@ Complete input for the Primary Energy optimization model.
     shipped in an earlier window that is still in transit at this window's
     start: fuel => [node, step], arriving at the destination tank in that
     step (net of transport losses; `in_transit_arrivals` builds it)
+- `period_quota_carry::Union{Nothing, Dict{String, Dict{String, Vector{Float64}}}}`:
+    quota of the primary period in progress at this window's start, left by
+    the window before it: "supply" => fuel => [node], "transport" => fuel =>
+    [route] (`period_quota_carry` builds it); added to the first period's
+    supply limit and route capacity when the window starts inside a period
 """
 struct PrimaryEnergyInput
     year::Int
@@ -2239,7 +2459,37 @@ struct PrimaryEnergyInput
     year_hour_offset::Int
     # Fuel still in transit from earlier windows: fuel => [node, step] arrivals
     scheduled_arrivals::Union{Nothing, Dict{String, Matrix{Float64}}}
+    # Quota of the period in progress left by the window before this one:
+    # "supply" => fuel => [node], "transport" => fuel => [route]
+    period_quota_carry::Union{Nothing, Dict{String, Dict{String, Vector{Float64}}}}
+    # Steps the window commits, the rest being solved again by the next
+    # window (0 = all)
+    keep_steps::Int
+    # What each system of a merged run sets for itself, per node
+    node_data::NodeData
 end
+
+"""
+    fuel_price(input::PrimaryEnergyInput, fuel::FuelConfig, n) -> Float64
+
+Price of a unit of `fuel` at node `n` in the input's year: the `price_base`
+of the node's system grown at its `price_growth_rate`.
+"""
+fuel_price(input::PrimaryEnergyInput, fuel::FuelConfig, n::Int, year::Int = input.year) =
+    node_fuel(input.node_data, :price_base, fuel.name, fuel.price_base, n) *
+    fuel_price_factor(fuel_price_growth(input, fuel, n), year, input.base_year)
+
+fuel_price_growth(input::PrimaryEnergyInput, fuel::FuelConfig, n::Int) =
+    node_fuel(input.node_data, :price_growth_rate, fuel.name, fuel.price_growth_rate, n)
+
+# Every system with the same prices and penalties.
+PrimaryEnergyInput(args::Vararg{Any, 23}) = PrimaryEnergyInput(args..., NodeData())
+
+# Without the committed steps: all of them.
+PrimaryEnergyInput(args::Vararg{Any, 22}) = PrimaryEnergyInput(args..., 0)
+
+# Without a carried quota: the window's first period has its own quota only.
+PrimaryEnergyInput(args::Vararg{Any, 21}) = PrimaryEnergyInput(args..., nothing)
 
 # Without scheduled arrivals: no fuel in transit at the window's start.
 PrimaryEnergyInput(args::Vararg{Any, 20}) = PrimaryEnergyInput(args..., nothing)
@@ -2412,6 +2662,11 @@ mutable struct PrimaryEnergyVariables
     # Shipments per step
     fuel_transport_step::Dict{String, Dict{Int, Vector{VariableRef}}}  # fuel => route => [step]
 
+    # A dispatch window's tanks below and above their initial level at its
+    # end (add_tank_end_levels!): fuel => node => variable
+    fuel_end_short::Dict{String, Dict{Int, VariableRef}}
+    fuel_end_over::Dict{String, Dict{Int, VariableRef}}
+
     # What each node does with each fuel, and the fixed-zero stand-in
     nodes::Union{Nothing, PENodeRoles}
     unused::Union{Nothing, VariableRef}
@@ -2513,6 +2768,8 @@ Input configuration for the Master Problem (capacity expansion planning).
 - `budget_total::Bool`: The budget also covers each budget year's operating
   cost (`budget_scope: total`, `budget_operating_cost`), not only its
   overnight investment
+- `budget_slack_penalty::Float64`: Price of each \$ over that budget
+  (`penalties.investment_budget_violation`)
 
 ## Targets
 - `target_re_penetration::Float64`: Target RE penetration (final year)
@@ -2541,6 +2798,14 @@ Input configuration for the Master Problem (capacity expansion planning).
   `fuel_price_factor(rate, year, fuel_price_base_year)` (`year_master_input`)
 - `fuel_price_base_year::Int`: the year the fuel prices are given for, the
   run's first planning year (a myopic year's master keeps the run's)
+
+## Years planned before
+- `years_before::Int`: years of the run before the first modelled one (a
+  myopic year; 0 in perfect foresight). What takes `lead_time` years to build
+  can enter service in the first modelled year when that is not longer than
+  these years, in which it is paid (`build_starts`, `outlay_years`)
+- `budget_left_before::Vector{Float64}`: what each of those years left of
+  `max_annual_investment` (\$, in order; `budget_left`); empty = all of it
 
 ## Transmission built earlier
 - `transfer_built::Dict{Tuple{Int,Int},Float64}`: MW each corridor `(i, j)`
@@ -2668,6 +2933,7 @@ struct MasterProblemInput
     discount_rate::Float64
     max_annual_investment::Float64
     budget_total::Bool
+    budget_slack_penalty::Float64
 
     # Targets
     target_re_penetration::Float64
@@ -2745,9 +3011,9 @@ struct MasterProblemInput
     transmission_lines::Vector{Tuple{Int,Int}}      # (from_bus, to_bus) per physical line
     transmission_reactances::Vector{Float64}        # Per-line reactance (pu)
     transmission_capacities::Vector{Float64}        # Per-line MW capacity
-    transmission_resistances::Vector{Float64}       # Per-line resistance (pu) for PWL losses
-    transmission_loss_segments::Int                  # PWL segments (0=no losses, -1=linear, N>0=PWL, at most N per line)
-    transmission_loss_tolerance_mw::Float64          # PWL breakpoints by this error tolerance (MW); 0 = N equal segments
+    transmission_resistances::Vector{Float64}       # Per-line resistance (pu) for the losses
+    loss_model::String                               # "none", "linear", "pwl" or "quadratic" (line_losses.jl)
+    pwl_loss_tolerance_mw::Float64                   # Error tolerance (MW) of the "pwl" segments
 
     # Solver
     solver_name::String
@@ -2818,6 +3084,15 @@ struct MasterProblemInput
     # not decide it (`optimize_falling_back!`); empty = the status stands.
     # Set when the LP method of `solver_options` is ESFEX's, not the user's
     method_fallback::Dict{String, Any}
+    # Years of the run planned before `years[1]` (a myopic year: those of the
+    # masters before it), in which what takes years to build (`lead_time`)
+    # may have been under construction (build_starts), and what each of them,
+    # in order, left of max_annual_investment ($, budget_left)
+    years_before::Int
+    budget_left_before::Vector{Float64}
+
+    # What each system of a merged run sets for itself, per node
+    node_data::NodeData
 end
 
 # Constructor with defaults
@@ -2835,6 +3110,7 @@ function MasterProblemInput(;
     discount_rate::Float64 = 0.05,
     max_annual_investment::Float64 = 1.0e10,
     budget_total::Bool = false,
+    budget_slack_penalty::Float64 = 10.0,
     target_re_penetration::Float64 = 1.0,
     initial_re_penetration::Float64 = 0.0,
     min_re_increment::Float64 = 0.0,
@@ -2877,10 +3153,8 @@ function MasterProblemInput(;
     transmission_reactances::Vector{Float64} = Float64[],
     transmission_capacities::Vector{Float64} = Float64[],
     transmission_resistances::Vector{Float64} = Float64[],
-    transmission_loss_segments::Int = 2,
-    # > 0: segments placed by error tolerance (`pwl_loss_tolerance_mw`),
-    # at most `transmission_loss_segments` per line; 0 = equal segments
-    transmission_loss_tolerance_mw::Float64 = 0.0,
+    loss_model::String = "quadratic",
+    pwl_loss_tolerance_mw::Float64 = 0.01,
     solver_name::String = "highs",
     threads::Int = 4,
     time_limit::Float64 = 3600.0,
@@ -2907,14 +3181,17 @@ function MasterProblemInput(;
     fuel_price_base_year::Int = years[1],
     transfer_built::Dict{Tuple{Int,Int}, Float64} = Dict{Tuple{Int,Int}, Float64}(),
     investment_zones::Vector{Vector{Int}} = Vector{Int}[],
-    method_fallback::Dict{String, Any} = Dict{String, Any}()
+    method_fallback::Dict{String, Any} = Dict{String, Any}(),
+    years_before::Int = 0,
+    budget_left_before::Vector{Float64} = Float64[],
+    node_data::NodeData = NodeData()
 )
     return MasterProblemInput(
         years, base_year,
         system_name, network, generators, batteries,
         technologies, battery_technologies,
         base_demand, demand_growth,
-        discount_rate, max_annual_investment, budget_total,
+        discount_rate, max_annual_investment, budget_total, budget_slack_penalty,
         target_re_penetration, initial_re_penetration,
         min_re_increment, max_re_increment,
         system_node_ranges,
@@ -2937,8 +3214,7 @@ function MasterProblemInput(;
         inertia_limit, loss_of_inertia_penalty,
         fuel_co2, co2_cost,
         transmission_lines, transmission_reactances, transmission_capacities,
-        transmission_resistances, transmission_loss_segments,
-        transmission_loss_tolerance_mw,
+        transmission_resistances, loss_model, pwl_loss_tolerance_mw,
         solver_name, threads, time_limit, gap, verbose, solver_options,
         gen_cost_curves, tech_cost_curves, bat_cost_curves,
         re_target_override,
@@ -2947,7 +3223,7 @@ function MasterProblemInput(;
         critical_days, critical_day_offsets, rep_day_weights, storage_firm_hours,
         gen_outage_factors, bat_outage_factors,
         fuel_price_growth, fuel_price_base_year, transfer_built, investment_zones,
-        method_fallback
+        method_fallback, years_before, budget_left_before, node_data
     )
 end
 
@@ -3007,7 +3283,9 @@ Container for Master Problem decision variables.
 
 # Investment Variables
 - `tech_investment`: Technology capacity investment (MW), indexed
-  [year][technology][site] with the sites of `tech_sites[technology]`
+  [year of entry into service][technology][site] with the sites of
+  `tech_sites[technology]`; no entry for a technology in a year its
+  `lead_time` rules out (`build_starts`)
 - `bat_tech_power_investment`: Battery technology power investment (MW),
   indexed [year][battery technology][site] with the sites of
   `bat_tech_sites[battery technology]`
@@ -3035,10 +3313,11 @@ Container for Master Problem decision variables.
 - `slack_re_target`: renewable energy missing from the RE target (MWh/year)
   per (scenario, system, year), scenario 0 when deterministic; created with
   the representative days (`add_re_target_constraints!`). The renewable
-  energy over the growth cap (`add_re_growth_cap!`) is in
+  energy over the growth cap (`add_re_growth_cap!`, GWh/year) is in
   `model.ext[:re_cap_slack]`, keyed the same way.
 - `slack_capacity`: Capacity adequacy shortfall (MW) per year per node
-- `slack_budget`: Investment over the annual budget per year
+- `slack_budget`: Investment over the annual budget per year (M\$,
+  `BUDGET_ROW_UNIT`)
 
 # Capacity in service
 - `capacity_state`: per year, the capacity built and still in service of each
@@ -3078,6 +3357,10 @@ mutable struct MasterProblemVariables
     # (bat_idx, node_idx, day) => the inter-day state, the SOC (MWh) at the
     # start of day `day` (0-based, 0..D-1) of the year; year-cyclic
     inter_period_soc::Dict{Int, Dict{Tuple{Int,Int,Int}, VariableRef}}
+
+    # The same state for the candidate battery technologies: year_idx =>
+    # (bat_tech_idx, site_idx, day), the site as in bat_tech_sites
+    inter_period_bat_tech_soc::Dict{Int, Dict{Tuple{Int,Int,Int}, VariableRef}}
 
     # Inter-period reservoir-level linking (TSAM seasonal hydro): year_idx =>
     # (gen_idx, node_idx, day) => the reservoir energy (MWh-eq) at the start
@@ -3166,15 +3449,28 @@ Solution output from the Master Problem.
 
 ## Life Decisions
 - `gen_life_extension`: [year, gen, node] share of the generator in service:
-    1.0 within its original `life_time`; past it, the life-extended MW over
+    1.0 within its original `life_time` (and before it enters service, when
+    nothing is retired); past it, the life-extended MW over
     the (degraded) capacity the master could keep (0.0 = retired). Not MW: the
     capacity is in `cumulative_gen_capacity`
 - `bat_life_extension`: the same share for batteries [year, bat, node]
     (life-extended MW over the degraded discharge power)
 
 ## Summary Metrics
-- `total_investment_by_year`: overnight cost of the builds of each year (\$,
-    undiscounted): what the annual budget limits
+- `total_investment_by_year`: overnight cost spent in each year (\$,
+    undiscounted): what the annual budget limits. A build is paid in the year
+    it enters service, one with a `lead_time` in equal parts over the years
+    before it (`outlay_years`)
+- `total_investment_before`: the same for each of the `years_before` the
+    first modelled year, in order (a myopic year's builds with a `lead_time`)
+- `budget_spent`: what counts against the annual budget per year index
+    (\$, with `budget_scope: total` the year's operating cost too), 0 the year
+    before the first modelled one, -1 the one before it; empty without a
+    budget. The myopic runner hands what is left to the next years
+    (`budget_left_before`)
+- `budget_investment`: the investment in `budget_spent`, the capital paid
+    in each of those years (\$). With `budget_scope: total` the dispatch of a
+    year operates on what it leaves of the budget
 - `total_operational_cost_by_year`: Operating cost per year (\$, undiscounted):
     the representative days' (or TSAM periods') cost scaled to the year,
     CO2-budget violations included; the expected value over the scenarios in
@@ -3257,6 +3553,14 @@ struct MasterProblemResult
     annuity_streams::Vector{Tuple{Int, Float64, Float64}}
     # Renewable generation over demand per system and year (re_energy_ratio)
     re_demand_share_by_system::Dict{String, Vector{Float64}}
+    # Overnight cost spent in the years of the run before the first modelled
+    # one, in order (input.years_before)
+    total_investment_before::Vector{Float64}
+    # Money counted against the annual budget per year, 0 and below = the
+    # years before the first modelled one (add_budget_constraints!)
+    budget_spent::Dict{Int, Float64}
+    # The investment in it: the capital paid in each of those years
+    budget_investment::Dict{Int, Float64}
 end
 
 # Without the fuel builds (no primary energy)
@@ -3274,6 +3578,12 @@ MasterProblemResult(args::Vararg{Any, 24}) =
 # Without the renewable share of demand
 MasterProblemResult(args::Vararg{Any, 25}) =
     MasterProblemResult(args..., Dict{String, Vector{Float64}}())
+# Without the money of the years before
+MasterProblemResult(args::Vararg{Any, 26}) =
+    MasterProblemResult(args..., Float64[], Dict{Int, Float64}())
+# Without the investment of each year's budget
+MasterProblemResult(args::Vararg{Any, 28}) =
+    MasterProblemResult(args..., Dict{Int, Float64}())
 
 """
     BendersResult
@@ -3288,6 +3598,14 @@ Output of the Benders decomposition solver for the master problem.
 - `lb_history`: lower bound per iteration (master objective)
 - `ub_history`: upper bound per iteration (investment + subproblem cost)
 - `solve_time`: total wall-clock time (seconds)
+- `converged`: the gap closed within the tolerance. Otherwise the loop
+  stopped before (`benders_max_iterations`, or a master it could not solve)
+  and `solution` is the best plan found, `gap` away from the lower bound at
+  most; `solution.status` says why it stopped (`ITERATION_LIMIT`, or the
+  master's status)
+- `curtailment_excess_mwh`: MWh/year the plan's years curtail above their
+  annual curtailment limits, summed over systems and years (the monolithic
+  master's `curtailment_excess_mwh`); 0 within them
 """
 struct BendersResult
     solution::MasterProblemResult
@@ -3297,6 +3615,8 @@ struct BendersResult
     lb_history::Vector{Float64}
     ub_history::Vector{Float64}
     solve_time::Float64
+    converged::Bool
+    curtailment_excess_mwh::Float64
 end
 
 # =============================================================================
@@ -3489,6 +3809,8 @@ Contains multiple near-optimal alternatives with diverse investment patterns.
 - `optimal_cost::Float64`: Cost-optimal objective value C*
 - `alternative_costs::Vector{Float64}`: Actual cost of each alternative
 - `diversity_objectives::Vector{Float64}`: Diversity objective for alternatives 2..K
+- `failures::Vector{String}`: One line per alternative asked for that the solver
+  did not solve (which one, and the status of its solve); empty when all are there
 """
 struct MGAResult
     alternatives::Vector{MasterProblemResult}
@@ -3499,13 +3821,22 @@ struct MGAResult
     diversity_objectives::Vector{Float64}
     # Tag for each non-optimal alternative naming the SPORES objective
     # that produced it (e.g. "hsj_diversity", "min_total_build",
-    # "max_tech_equity"…). For the classical MGA loop every entry is
+    # "capacity_scores"). For the classical MGA loop every entry is
     # "hsj_diversity"; for SPORES runs each entry matches one of the
     # SporesObjective values in the Python schema. Length matches
     # ``diversity_objectives``; empty for back-compat with old result
     # files that predate the SPORES roadmap.
     objective_labels::Vector{String}
+    failures::Vector{String}
 end
+
+# Without failures
+MGAResult(alternatives::Vector{MasterProblemResult}, num_alternatives::Int,
+          slack_fraction::Float64, optimal_cost::Float64,
+          alternative_costs::Vector{Float64}, diversity_objectives::Vector{Float64},
+          objective_labels::Vector{String}) =
+    MGAResult(alternatives, num_alternatives, slack_fraction, optimal_cost,
+              alternative_costs, diversity_objectives, objective_labels, String[])
 
 # Convenience constructor for back-compat with sites that don't pass
 # labels (e.g., old test fixtures): defaults the labels to all

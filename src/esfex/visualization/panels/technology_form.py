@@ -5,6 +5,7 @@ from __future__ import annotations
 from PySide6.QtCore import Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
+    QCheckBox,
     QColorDialog,
     QComboBox,
     QDoubleSpinBox,
@@ -23,7 +24,9 @@ from PySide6.QtWidgets import (
 
 from esfex.visualization.data.gui_model import GuiModel
 from esfex.visualization.i18n import tr
-from esfex.visualization.panels.multi_edit import add_choices, combo_value, select_value
+from esfex.visualization.panels.multi_edit import (
+    add_choices, combo_value, load_flag, select_value, store_flag,
+)
 
 
 _CATEGORY_OPTIONS = ["Renewable", "Non-renewable", "Storage", "Electrolyzer"]
@@ -118,6 +121,14 @@ class TechnologyForm(QWidget):
         self._life_time.editingFinished.connect(self._on_changed)
         ops_layout.addRow(tr("technology_form.lifetime"), self._life_time)
 
+        # Only for an entry of the system's technologies or battery_technologies
+        self._lead_time = QSpinBox()
+        self._lead_time.setRange(0, 50)
+        self._lead_time.setSuffix(" years")
+        self._lead_time.setToolTip(tr("technology_form.lead_time_tooltip"))
+        self._lead_time.editingFinished.connect(self._on_changed)
+        ops_layout.addRow(tr("technology_form.lead_time"), self._lead_time)
+
         self._degradation_rate = QDoubleSpinBox()
         self._degradation_rate.setRange(0, 1)
         self._degradation_rate.setDecimals(4)
@@ -139,6 +150,14 @@ class TechnologyForm(QWidget):
         self._eff_at_min.editingFinished.connect(self._on_changed)
         ops_layout.addRow(tr("technology_form.eff_at_min"), self._eff_at_min)
 
+        # Only for an entry of the system's battery_technologies
+        self._inter_period_linking = QCheckBox()
+        self._inter_period_linking.setToolTip(tr("technology_form.inter_period_linking_tooltip"))
+        self._inter_period_linking.stateChanged.connect(self._on_changed)
+        ops_layout.addRow(
+            tr("technology_form.inter_period_linking"), self._inter_period_linking)
+        self._ops_layout = ops_layout
+
         outer.addWidget(ops_grp)
 
         # -- Delete button --
@@ -159,10 +178,19 @@ class TechnologyForm(QWidget):
             ("category", self._category),
             ("fuel", self._fuel),
             ("life_time", self._life_time),
+            ("lead_time", self._lead_time),
             ("degradation_rate", self._degradation_rate),
             ("eff_at_rated", self._eff_at_rated),
             ("eff_at_min", self._eff_at_min),
         ]
+
+    def _load_candidate_fields(self, techs: list):
+        """What only an entry the master can build has."""
+        self._ops_layout.setRowVisible(
+            self._lead_time, all(t.tech_key or t.battery_tech_key for t in techs))
+        self._ops_layout.setRowVisible(
+            self._inter_period_linking, all(t.battery_tech_key for t in techs))
+        load_flag(self._inter_period_linking, techs, "inter_period_linking")
 
     def load_elements(self, element_ids: list[str]):
         """Load multiple technologies for batch editing."""
@@ -180,6 +208,7 @@ class TechnologyForm(QWidget):
         for attr, w in self._field_map():
             val = collect_attr(instances, attr)
             set_widget_value(w, val)
+        self._load_candidate_fields(instances)
 
         self._updating = False
 
@@ -213,6 +242,8 @@ class TechnologyForm(QWidget):
         self._degradation_rate.setValue(tech.degradation_rate)
         self._eff_at_rated.setValue(tech.eff_at_rated)
         self._eff_at_min.setValue(tech.eff_at_min)
+        self._lead_time.setValue(tech.lead_time)
+        self._load_candidate_fields([tech])
         self._update_color_btn_style(tech.style.color or "")
         self._updating = False
 
@@ -264,6 +295,9 @@ class TechnologyForm(QWidget):
             else:
                 kwargs[attr] = w.value()
 
+        techs = self._model.state.technologies
+        store_flag(self._inter_period_linking,
+                   [techs[eid] for eid in ids if eid in techs], "inter_period_linking")
         for eid in ids:
             self._model.update_technology(eid, **kwargs)
             # Update style.color separately (nested field)

@@ -1577,7 +1577,11 @@ def test_inter_system_links_endpoint_and_zero_capacity_and_dup():
     msgs = " | ".join(i.message for i in issues)
     assert "not in" in msgs  # endpoint warning
     assert "capacity_mw is 0" in msgs
-    assert "duplicate" in msgs
+    assert "add up" in msgs
+    # A candidate: the master may build it
+    link1.max_investment_mw = 500.0
+    issues = V.validate_inter_system_links([link1], states)
+    assert not any("capacity_mw is 0" in i.message for i in issues)
 
 
 def test_inter_system_links_none_input():

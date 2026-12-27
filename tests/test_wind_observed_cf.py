@@ -19,6 +19,7 @@ import typer
 
 from esfex.plugins.availability_generator import generator as G
 from esfex.plugins.availability_generator.cli_commands import parse_annual_cf
+from esfex.plugins.availability_generator.sources import SOURCES
 from windrex.core.capacity_factor import _resolve_power_curve, _wind_speed_to_hourly_cf
 
 CURVE = _resolve_power_curve(None, None, 3.0, None)
@@ -95,11 +96,20 @@ def test_without_an_observed_capacity_factor_the_profile_is_the_weathers(tmp_pat
     np.testing.assert_array_equal(other, plain)
 
 
-def test_a_source_without_wind_speeds_is_refused(tmp_path, monkeypatch):
-    monkeypatch.setattr(G, "_hub_wind_speeds", lambda *a: pytest.fail("fetched"))
-    with pytest.raises(ValueError, match="open_meteo or nasa_power"):
-        G.generate_availability_profiles(_config(), [2023], tmp_path, data_source="era5_atlite",
-                                         model_clock="UTC", annual_cf={"farm": 0.3})
+@pytest.mark.parametrize("source", SOURCES)
+def test_the_wind_speeds_come_from_the_chosen_source(tmp_path, monkeypatch, source):
+    asked = []
+
+    def fetch(lat, lon, year, hub_height, source):
+        asked.append((source, hub_height))
+        return _speeds(3.2, seed=1)
+
+    monkeypatch.setattr(G, "fetch_wind", fetch)
+    monkeypatch.setattr(G, "download_shared", lambda *a: None)
+    cf = _generate(tmp_path, _config(), [2023], data_source=source, annual_cf={"farm": 0.3},
+                   wind_params={"hub_height": 90})
+    assert asked == [(source, 90)]
+    assert cf.mean() == pytest.approx(0.3, abs=1e-3)
 
 
 @pytest.mark.parametrize("value", [0.0, 1.0, 1.3])

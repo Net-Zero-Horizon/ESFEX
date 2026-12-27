@@ -31,26 +31,17 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-# From their modules: windrex 0.1.1 (PyPI) does not re-export them at the top.
-from windrex.config import TurbineSpec
-from windrex.data.turbine_db import load_turbine_database
-
-# esfex's own fat wind config (turbine as a key string, hub_height, installation,
-# effective_workers, …) — matches what esfex's analyzer/wizard read. windrex's
-# WindConfig is a different, slimmer dataclass (turbine as a TurbineSpec) used by
-# windrex's own analyzer, which esfex does not use; importing it here passed
-# kwargs it no longer accepts and broke get_config().
-from esfex.visualization.workflows.wind_analysis import WindConfig
-# Same for the MCDA settings: esfex's analyzer reads a dict of criteria with a
-# ``direction`` and the LULC scores; windrex's MCDAConfig takes a list of
-# criteria with ``is_benefit`` and no LULC scores, so building it from the
-# criteria step raised a TypeError.
-from esfex.visualization.workflows.wind_analysis import (
+from windrex.config import (
+    CAPACITY_DENSITY,
     DEFAULT_LULC_SCORES,
     CriterionConfig,
     MCDAConfig,
+    TurbineSpec,
+    WindConfig,
 )
+from windrex.data.turbine_db import load_turbine_database
 
+from esfex.plugins.availability_generator.sources import SOURCES, source_label
 from esfex.visualization.i18n import tr
 
 
@@ -238,12 +229,9 @@ class WindConfigStep(QWidget):
         analysis_form.addRow(tr("wizard_wind.installation_type"), self._combo_install)
 
         self._combo_data_source = QComboBox()
-        self._combo_data_source.addItems([
-            tr("wizard_common.ds_open_meteo"),
-            tr("wizard_common.ds_nasa_power"),
-            tr("wizard_common.ds_era5_atlite"),
-        ])
-        self._combo_data_source.setToolTip(tr("wizard_wind.data_source_tip"))
+        for name in SOURCES:
+            self._combo_data_source.addItem(source_label(name), name)
+        self._combo_data_source.setToolTip(tr("weather_sources.tip"))
         analysis_form.addRow(tr("wizard_common.data_source"), self._combo_data_source)
 
         self._spin_workers = QSpinBox()
@@ -275,6 +263,15 @@ class WindConfigStep(QWidget):
         self._spin_buffer.setDecimals(1)
         self._spin_buffer.setSuffix(" km")
         zone_form.addRow(tr("wizard_wind.zone_buffer"), self._spin_buffer)
+
+        self._spin_density = QDoubleSpinBox()
+        self._spin_density.setRange(0.1, 200.0)
+        self._spin_density.setDecimals(1)
+        self._spin_density.setSuffix(" MW/km\u00b2")
+        self._spin_density.setToolTip(tr("wizard_wind.capacity_density_tip"))
+        zone_form.addRow(tr("wizard_wind.capacity_density"), self._spin_density)
+        self._combo_install.currentIndexChanged.connect(self._default_density)
+        self._default_density()
 
         layout.addWidget(zone_group)
 
@@ -489,16 +486,15 @@ class WindConfigStep(QWidget):
     # Public API
     # ------------------------------------------------------------------
 
-    def get_config(self) -> WindConfig:
-        t = self._selected_turbine
-        turbine_key = t.key if t else "Vestas_V112_3MW"
-        rated_mw = t.rated_power_mw if t else 3.0
+    def _default_density(self):
+        """The capacity density usual for the installation chosen."""
+        self._spin_density.setValue(CAPACITY_DENSITY[self._combo_install.currentData()])
 
+    def get_config(self) -> WindConfig:
         install_map = {0: "onshore", 1: "offshore"}
-        ds_map = {0: "open_meteo", 1: "nasa_power", 2: "era5_atlite"}
         return WindConfig(
-            turbine=turbine_key,
-            hub_height=self._spin_hub_height.value(),
+            turbine=self._selected_turbine or TurbineSpec(key="Vestas_V112_3MW"),
+            hub_height_m=self._spin_hub_height.value(),
             year=self._spin_year.value(),
             grid_resolution=self._spin_grid_res.value(),
             min_capacity_factor=self._spin_min_cf.value(),
@@ -506,13 +502,9 @@ class WindConfigStep(QWidget):
                 self._combo_install.currentIndex(), "onshore",
             ),
             zone_buffer_km=self._spin_buffer.value(),
-            turbine_capacity_mw=rated_mw,
-            data_source=ds_map.get(
-                self._combo_data_source.currentIndex(), "open_meteo",
-            ),
+            data_source=self._combo_data_source.currentData(),
             parallel_workers=self._spin_workers.value(),
-            wind_speeds=t.wind_speeds if t else [],
-            power_curve=t.power_curve if t else [],
+            capacity_density=self._spin_density.value(),
         )
 
     def get_turbine_spec(self) -> "TurbineSpec | None":
@@ -804,11 +796,6 @@ class WindAnalysisStep(QWidget):
         enabled_criteria = [
             name for name, c in mcda_config.criteria.items() if c.enabled
         ]
-        ds_labels = {
-            "open_meteo": "Open-Meteo (ERA5)",
-            "nasa_power": "NASA POWER (MERRA-2)",
-            "era5_atlite": tr("wizard_wind.ds_era5_atlite_short"),
-        }
         install_key = f"wizard_wind.install_{wind_config.installation}"
         install_label = tr(install_key)
         if install_label == install_key:
@@ -821,10 +808,10 @@ class WindAnalysisStep(QWidget):
         self._summary_label.setText(tr(
             "wizard_wind.run_summary",
             south=f"{s:.4f}", west=f"{w:.4f}", north=f"{n:.4f}", east=f"{e:.4f}",
-            turbine=wind_config.turbine, hub=wind_config.hub_height,
+            turbine=wind_config.turbine.key, hub=wind_config.hub_height_m,
             year=wind_config.year, grid=wind_config.grid_resolution,
             type=install_label,
-            source=ds_labels.get(wind_config.data_source, wind_config.data_source),
+            source=source_label(wind_config.data_source),
             method=method_labels.get(mcda_config.method, mcda_config.method),
             criteria=", ".join(enabled_criteria),
         ))
@@ -851,7 +838,7 @@ class WindAnalysisStep(QWidget):
                 )
                 return
             self.set_inputs(*args)
-        # Check CDS API credentials only for ERA5/atlite data source
+        # Only the Copernicus source needs CDS API credentials
         if self._wind_config.data_source == "era5_atlite":
             from pathlib import Path as _Path
             cdsapirc = _Path.home() / ".cdsapirc"
@@ -1097,6 +1084,7 @@ class WindResultsStep(QWidget):
             buffer_km=self._wind_config.zone_buffer_km,
             grid_resolution_deg=self._wind_config.grid_resolution,
             installation_type=self._wind_config.installation,
+            capacity_density=self._wind_config.capacity_density,
         )
 
         if self._zones_gdf.empty:
@@ -1109,7 +1097,8 @@ class WindResultsStep(QWidget):
         for _, zone in self._zones_gdf.iterrows():
             lines.append(tr(
                 "wizard_wind.zone_detail",
-                id=zone["zone_id"], area=zone["area_km2"], sites=zone["num_sites"],
+                id=zone["zone_id"], area=zone["area_km2"],
+                suitable=zone["suitable_km2"], sites=zone["num_sites"],
                 cf=zone["avg_cf"], mcda=zone["avg_mcda"],
                 capacity=zone["total_capacity_mw"],
             ))

@@ -96,9 +96,59 @@ def test_a_country_region_comes_from_natural_earth(monkeypatch):
     assert r.rings[0][0] == (1.0, 10.0)          # (lat, lng)
     # Natural Earth gives France ISO_A3 -99; its ADM0_A3 still finds it
     assert G.region_from_country("FRA").name == "France"
+    # The list the Studio offers: codes that function takes
+    assert [r["code"] for r in G.countries()] == ["FRA", "XYZ"]
     with pytest.raises(G.GridError) as e:
         G.region_from_country("QQQ")
     assert e.value.error.code == "unknown_country"
+
+
+def test_a_country_is_fetched_with_its_waters(tmp_path, monkeypatch):
+    """What stands on the shore, outside the 1:10m outline, or at sea is the
+    country's; what stands in the country next door is not."""
+    import geopandas as gpd
+    from shapely.geometry import box
+
+    from esfex.visualization.workflows import grid_mapping_fetchers as fetchers
+    from esfex.visualization.workflows import grid_mapping_geofabrik as geofabrik
+
+    gdf = gpd.GeoDataFrame({"ISO_A2": ["XY", "XZ"], "NAME": ["Testland", "Next"],
+                            "geometry": [box(10, 1, 11, 2), box(11, 1, 12, 2)]},
+                           crs="EPSG:4326")
+    monkeypatch.setattr(G, "_natural_earth_countries", lambda data_dir=None: gdf)
+    asked = {}
+
+    def source(name, feats):
+        class S:
+            def __init__(self, bounds, **k):
+                from unittest.mock import MagicMock
+                self.progress = MagicMock()
+                asked[name] = (bounds, k.get("area"))
+
+            def _fetch(self):
+                return feats
+        return S
+
+    def plant(src, name, lat, lng):
+        return GridFeature(source=src, feature_type="generator", name=name,
+                           latitude=lat, longitude=lng, capacity_mw=100.0, fuel="Coal")
+
+    monkeypatch.setattr(geofabrik, "make_osm_fetcher", source("osm", [
+        plant("osm", "Inland", 1.5, 10.5), plant("osm", "Quay", 1.5, 9.97),
+        plant("osm", "Next door", 1.5, 11.01)]))
+    monkeypatch.setattr(fetchers, "GEMGridFetcher", source("gem", [
+        plant("gem", "Offshore", 1.5, 9.0), plant("gem", "Their quay", 1.5, 12.02)]))
+    region = G.region_from_country("XY")
+    proj = G.open_project(tmp_path / "p", create=True)
+    rep = G.fetch(proj, "S", region, sources=("osm", "gem"))
+    assert not rep["errors"]
+    names = {f.name for f in G.load_features(proj.features_path("S"))}
+    assert names == {"Inland", "Quay", "Offshore"}
+    # Plants are asked for as far as the waters reach; the region kept is the
+    # country's outline
+    assert asked["osm"] == (region.bounds, region.area)
+    assert asked["gem"][0] == region.area.bounds
+    assert proj.region("S").bounds == pytest.approx((1, 10, 2, 11))
 
 
 def test_one_region_kind_at_a_time():
@@ -226,6 +276,24 @@ def test_build_places_the_nodes_and_builds_the_network(project):
     assert rep["generation_mw"] == pytest.approx(300.0)
     s = G.open_project(project).states["Island"]
     assert len(s.generators) == 2 and s.transmission_lines
+
+
+def test_the_build_report_counts_a_plant_of_several_units_once(project):
+    """``rated_power`` is the plant's total, ``num_units`` how many units it
+    is made of: units merged by the simplification count with their sum."""
+    proj = G.open_project(project)
+    unit = {"feature_type": "generator", "source": "osm", "frequency_hz": 60.0,
+            "capacity_mw": 50.0, "fuel": "gas", "gen_type": "Non-renewable"}
+    G.save_features(_features() + [
+        GridFeature(name=f"Unit {i}", latitude=21.001 + i * 1e-4,
+                    longitude=-80.001, **unit) for i in range(4)],
+        proj.features_path("Island"))
+    rep = G.build(proj, "Island", min_nodes=1, max_nodes=2, availability=False,
+                  simplify_level=1)
+    gens = G.open_project(project).states["Island"].generators.values()
+    assert max(g.num_units for g in gens) > 1
+    assert rep["generation_mw"] == pytest.approx(500.0)
+    assert rep["generation_mw"] == pytest.approx(sum(g.rated_power for g in gens))
 
 
 def test_a_built_system_is_rebuilt_only_on_request(project):

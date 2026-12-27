@@ -23,6 +23,7 @@ Example usage::
 from __future__ import annotations
 
 import logging
+import math
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -98,11 +99,12 @@ class TechnologyFinancials:
     fuel_cost_total: float = 0.0
     om_cost_total: float = 0.0
     startup_cost_total: float = 0.0
+    bought_energy_total: float = 0.0  # what it charges or pumps, at the node's prices
     co2_cost_total: float = 0.0
 
     # Metrics
-    lcoe: float = 0.0
-    valcoe: float = 0.0
+    lcoe: float = 0.0  # over the horizon
+    annual_lcoe: np.ndarray = field(default_factory=lambda: np.array([]))
     roi: float = 0.0
     contribution_to_npv: float = 0.0
 
@@ -150,7 +152,6 @@ class SystemFinancials:
     lcoe_system: float = 0.0
     lcoe_by_tech: dict = field(default_factory=dict)
     lcos_by_battery: dict = field(default_factory=dict)
-    valcoe_by_tech: dict = field(default_factory=dict)
 
     # Per-technology
     tech_financials: dict = field(default_factory=dict)
@@ -204,11 +205,31 @@ class MonteCarloResult:
 # =====================================================================
 
 
-def _crf(rate: float, years: int) -> float:
+def _crf(rate: float, years: float) -> float:
     """Capital Recovery Factor."""
     if rate <= 0:
         return 1.0 / max(years, 1)
     return rate * (1 + rate) ** years / ((1 + rate) ** years - 1)
+
+
+# Economic lifetime of a build without a positive one (the Julia
+# DEFAULT_ASSET_LIFETIME)
+DEFAULT_ASSET_LIFETIME = 40.0
+
+
+def annuity_factor(rate: float, life: float, lead: int = 0) -> float:
+    """What a build pays each year of its life per $ of overnight cost, as
+    the master charges it: the capital recovery factor (Julia's
+    ``capital_recovery_factor``) × the interest during the *lead* years of
+    its construction (``construction_interest_factor``)."""
+    interest = sum((1.0 + rate) ** j for j in range(1, lead + 1)) / lead if lead > 0 else 1.0
+    return _crf(rate, life if life > 0 else DEFAULT_ASSET_LIFETIME) * interest
+
+
+def within_life(entry: int, life: float, year: int) -> bool:
+    """Whether a build that enters service in *entry* is in service, and pays
+    its annuity, in *year* (Julia's ``annuity_years``)."""
+    return 0 <= year - entry < math.ceil(life if life > 0 else DEFAULT_ASSET_LIFETIME)
 
 
 def _compute_irr(cash_flows: list[float], tol: float = 1e-6) -> float:
@@ -404,10 +425,15 @@ def _investment_cashflow_metrics(
     assumptions: "FinancialAssumptions",
     discount: float,
     n_years: int,
+    inv_annuity: np.ndarray,
+    inv_bought: np.ndarray,
 ) -> dict:
     """Project metrics (NPV, IRR, payback, LCOE) for the new-investment stream
     only: revenue and operating cost of the built capacity against its CAPEX,
     with the same tax / depreciation / debt machinery as the system view.
+    The LCOE is that of :func:`compute_technology_financials` over everything
+    built: the annuities (*inv_annuity*) instead of the CAPEX, and the energy
+    the batteries buy (*inv_bought*, which the revenue is already net of).
     """
     opex = inv_fuel + inv_om
     cum_capex = np.cumsum(inv_capex)
@@ -438,10 +464,8 @@ def _investment_cashflow_metrics(
     payback = _payback(project_cf)
 
     gen_disc = float(np.sum(inv_generation * disc))
-    cost_disc = (
-        float(np.sum((inv_fuel + inv_om + insurance) * disc))
-        + float(np.sum(inv_capex * disc))
-    )
+    cost_disc = float(np.sum(
+        (inv_fuel + inv_om + insurance + inv_annuity + inv_bought) * disc))
     lcoe = cost_disc / gen_disc if gen_disc > 0 else float("inf")
 
     return {
@@ -460,7 +484,7 @@ def _load_system_from_h5(h5_path: Path | str) -> dict:
 
     Returns dict with keys: gen_configs, bat_configs, tech_configs,
     bat_tech_configs, years, scenarios, temporal_res, num_nodes,
-    discount_rate, penalties, fuel_price_growth (``{fuel: annual rate}``)
+    penalties, fuel_price_growth (``{fuel: annual rate}``)
     and fuel_price_base_year (None for a file written before they were
     recorded, see :func:`_fuel_price_factor`).
     """
@@ -476,7 +500,6 @@ def _load_system_from_h5(h5_path: Path | str) -> dict:
         "scenarios": {},
         "temporal_res": 1,
         "num_nodes": 1,
-        "discount_rate": 0.08,
         "penalties": {},
         "fuel_price_growth": {},
         "fuel_price_base_year": None,
@@ -544,14 +567,19 @@ def _load_system_from_h5(h5_path: Path | str) -> dict:
     return info
 
 
-def _fuel_price_factor(info: dict, fuel, year: int) -> float:
+def _fuel_price_factor(info: dict, fuel, year: int, unit=None) -> float:
     """Growth of *fuel*'s price from the run's base year to *year*, as the
     dispatch charges a unit's ``fuel_cost``: ``(1 + price_growth_rate) **
     (year - base_year)`` of the fuels block (``fuel_price_factor`` in the
     config schema and in Julia); 1 for a fuel without growth and for a file
-    that does not record it (:func:`_note_flat_fuel_prices`)."""
+    that does not record it (:func:`_note_flat_fuel_prices`). In a merged run
+    the rate is that of the system in front of the *unit*'s name
+    (``System/unit``)."""
     base = info.get("fuel_price_base_year")
-    rate = info.get("fuel_price_growth", {}).get(str(fuel or "").strip(), 0.0)
+    rates = info.get("fuel_price_growth", {})
+    fuel = str(fuel or "").strip()
+    system = str(unit or "").split("/", 1)[0]
+    rate = rates.get(f"{system}/{fuel}", rates.get(fuel, 0.0))
     if base is None or not rate:
         return 1.0
     return (1.0 + rate) ** (int(year) - base)
@@ -589,28 +617,85 @@ def _year_builds(h5_path: Path | str, scenario_key: str) -> dict[str, dict[int, 
     master investments, see the runner's export); empty without builds."""
     import h5py
 
-    out: dict[str, dict[int, dict[int, float]]] = {k: {} for k, _, _ in _BUILD_ATTRS}
     with h5py.File(h5_path, "r") as f:
-        attrs = f[f"detailed_results/{scenario_key}"].attrs
-        for attr_key, val in attrs.items():
-            for kind, prefix, _ in _BUILD_ATTRS:
-                if not attr_key.startswith(prefix):
-                    continue
-                parts = attr_key[len(prefix):].split("_")
-                try:
-                    t_idx, n_idx = int(parts[0]), int(parts[1])
-                    mw = float(val)
-                except (IndexError, ValueError, TypeError):
-                    break
-                if mw > 0:
-                    per_node = out[kind].setdefault(t_idx, {})
-                    per_node[n_idx] = per_node.get(n_idx, 0.0) + mw
+        return attr_builds(f[f"detailed_results/{scenario_key}"].attrs)
+
+
+def attr_builds(attrs) -> dict[str, dict[int, dict[int, float]]]:
+    """:func:`_year_builds` from the attrs of the year's results group."""
+    out: dict[str, dict[int, dict[int, float]]] = {k: {} for k, _, _ in _BUILD_ATTRS}
+    for attr_key, val in attrs.items():
+        for kind, prefix, _ in _BUILD_ATTRS:
+            if not attr_key.startswith(prefix):
+                continue
+            parts = attr_key[len(prefix):].split("_")
+            try:
+                t_idx, n_idx = int(parts[0]), int(parts[1])
+                mw = float(val)
+            except (IndexError, ValueError, TypeError):
                 break
+            if mw > 0:
+                per_node = out[kind].setdefault(t_idx, {})
+                per_node[n_idx] = per_node.get(n_idx, 0.0) + mw
+            break
     return out
 
 
+def outlay_years(entry: int, lead: int) -> range:
+    """The years a build that enters service in *entry* is paid in, in equal
+    parts: the *lead* years of its construction before it, or *entry* itself
+    without one (Julia's ``outlay_years``, what the annual budget counts)."""
+    return range(entry - lead, entry) if lead > 0 else range(entry, entry + 1)
+
+
+def _outlay(builds_of, year: int, tech_configs: list, bat_tech_configs: list
+            ) -> list[tuple[str, int, float]]:
+    """``(technology name, node, $)`` spent in *year* on what the master
+    builds: MW (MWh) × the technology's cost per MW (MWh) at the node, in the
+    technology's :func:`outlay_years`. ``builds_of(year)`` gives the builds
+    that enter service in a year (:func:`_year_builds`), or None."""
+    def lead_of(cfg) -> int:
+        return int(cfg.get("lead_time", 0))
+
+    out: list[tuple[str, int, float]] = []
+    longest = max(map(lead_of, [*tech_configs, *bat_tech_configs]), default=0)
+    for entry in range(year, year + longest + 1):
+        builds = builds_of(entry) or {}
+        for kind, configs, cost_key in (("tech", tech_configs, "invest_cost"),
+                                        ("bat_power", bat_tech_configs, "invest_cost_power"),
+                                        ("bat_energy", bat_tech_configs, "invest_cost_energy")):
+            for t_idx, per_node in builds.get(kind, {}).items():
+                if not 0 <= t_idx < len(configs):
+                    continue
+                cfg = configs[t_idx]
+                years = outlay_years(entry, lead_of(cfg))
+                if year not in years:
+                    continue
+                cost = _as_array(cfg.get(cost_key, 0.0), max(per_node) + 1)
+                name = cfg.get("name", "")
+                name = name.decode() if isinstance(name, bytes) else str(name)
+                out.extend((name, n, mw * float(cost[n]) / len(years))
+                           for n, mw in per_node.items() if n >= 0)
+    return out
+
+
+def year_outlay(h5f, scenario_key: str, tech_configs: list, bat_tech_configs: list
+                ) -> list[tuple[str, int, float]]:
+    """:func:`_outlay` of an open results file for the year of *scenario_key*
+    (``year_<year>_...``), from the build records of the root scenarios."""
+    _, year, rest = scenario_key.split("_", 2)
+    root = h5f["detailed_results"]
+
+    def builds_of(entry: int):
+        key = f"year_{entry}_{rest}"
+        return attr_builds(root[key].attrs) if key in root else None
+
+    return _outlay(builds_of, int(year), tech_configs, bat_tech_configs)
+
+
 def _build_capex(builds: dict, info: dict) -> dict[str, float]:
-    """Capex of one year's builds (:func:`_year_builds`) per built unit
+    """Capex of the builds that enter service in one year
+    (:func:`_year_builds`), whatever the years it is paid in, per built unit
     (``"Investment <technology>"``): MW (MWh) built at each node × the
     technology's ``invest_cost`` (``invest_cost_power`` /
     ``invest_cost_energy``) at that node."""
@@ -633,6 +718,65 @@ def _build_capex(builds: dict, info: dict) -> dict[str, float]:
     return out
 
 
+def _life_and_lead(tech_cfg: dict, lifetimes: dict | None) -> tuple[float | None, int]:
+    """Economic lifetime (None when the file does not record it and
+    *lifetimes*, ``{technology name: years}``, does not give it) and years of
+    construction of a candidate technology."""
+    life = (lifetimes or {}).get(str(tech_cfg.get("name", "")), tech_cfg.get("lifetime"))
+    return None if life is None else float(life), int(tech_cfg.get("lead_time", 0))
+
+
+def _annuities(vintages: list[tuple], years: list[int], rate: float) -> np.ndarray:
+    """What the builds *vintages*, ``(year of entry, overnight $, life, years
+    of construction)``, pay in each of *years* for their investment ($ per
+    full year, :func:`annuity_factor`); NaN once a build without a known life
+    is in service."""
+    out = np.zeros(len(years))
+    for entry, usd, life, lead in vintages:
+        for i, year in enumerate(years):
+            if life is None:
+                out[i] += np.nan if usd > 0 and year >= entry else 0.0
+            elif within_life(entry, life, year):
+                out[i] += usd * annuity_factor(rate, life, lead)
+    return out
+
+
+_NO_LIFETIME_NOTED: set[str] = set()
+
+
+def _note_missing_lifetimes(annuities: np.ndarray, h5_path) -> None:
+    """Warn (once per file) that the LCOE of what was built is NaN because
+    the file does not record the technologies' lifetimes."""
+    key = str(Path(h5_path).resolve())
+    if np.isnan(annuities).any() and key not in _NO_LIFETIME_NOTED:
+        _NO_LIFETIME_NOTED.add(key)
+        logger.warning(
+            "%s does not record the lifetimes of the technologies built (written by an "
+            "older ESFEX): their LCOE is NaN. Give them with lifetimes={technology name: "
+            "years}", Path(h5_path).name)
+
+
+def _node_prices(year_data: dict, n: int):
+    """The hourly price at node *n* (the system's in a file without nodal
+    prices), or None."""
+    nodal = year_data.get("nodal_prices")
+    if nodal is not None and n < nodal.shape[0]:
+        return nodal[n, :]
+    return year_data.get("system_prices")
+
+
+def _bought_energy(energy, year_data: dict, temporal_res: float) -> float:
+    """$ paid at the node's prices for *energy* [node, step], what a battery
+    charges or a reservoir plant pumps; NaN in a file without prices."""
+    total = 0.0
+    for n in range(0 if energy is None else energy.shape[0]):
+        if energy[n].any():
+            prices = _node_prices(year_data, n)
+            total += (np.nan if prices is None
+                      else float(np.sum(energy[n] * prices)) * temporal_res)
+    return total
+
+
 def _load_year_builds(h5_path: Path | str, info: dict) -> dict[int, dict] | None:
     """The build records of every year (:func:`_year_builds`), or None when
     the file records none (no master builds, or a file written without
@@ -643,11 +787,21 @@ def _load_year_builds(h5_path: Path | str, info: dict) -> dict[int, dict] | None
     return builds
 
 
+def _steps(ds) -> np.ndarray:
+    """An hourly dataset with the steps of a failed dispatch window (NaN)
+    read as 0: every use here is a sum over the steps, or a peak of
+    non-negative values, of the dispatched steps."""
+    a = ds[:]
+    return np.where(np.isnan(a), 0.0, a) if np.issubdtype(a.dtype, np.floating) else a
+
+
 def _load_year_data(h5_path: Path | str, scenario_key: str) -> dict:
     """Load operational data for one year from HDF5.
 
     Returns dict with generation (per-gen arrays), prices, demand,
     curtailment, load_shed, co2_emissions, battery data, investment data.
+    The hourly series hold 0 at the steps of a failed dispatch window
+    (:func:`_steps`).
     """
     import h5py
 
@@ -662,7 +816,7 @@ def _load_year_data(h5_path: Path | str, scenario_key: str) -> dict:
         data["generation"] = {}
         if "generation" in grp:
             for name in grp["generation"]:
-                data["generation"][name] = grp["generation"][name][:]
+                data["generation"][name] = _steps(grp["generation"][name])
 
         # MW in service of each unit, {group: {name: [node]}}
         data["power_in_service"] = {}
@@ -674,9 +828,9 @@ def _load_year_data(h5_path: Path | str, scenario_key: str) -> dict:
 
         # Prices
         if "nodal_electricity_prices" in grp:
-            data["nodal_prices"] = grp["nodal_electricity_prices"][:]
+            data["nodal_prices"] = _steps(grp["nodal_electricity_prices"])
         if "electricity_prices" in grp:
-            data["system_prices"] = grp["electricity_prices"][:]
+            data["system_prices"] = _steps(grp["electricity_prices"])
 
         # Demand [node, step] (old files may store it [step, node])
         if "demand" in grp:
@@ -687,13 +841,13 @@ def _load_year_data(h5_path: Path | str, scenario_key: str) -> dict:
 
         # Curtailment & load shed
         if "curtailment" in grp:
-            data["curtailment"] = grp["curtailment"][:]
+            data["curtailment"] = _steps(grp["curtailment"])
         if "loss_load" in grp:
-            data["loss_load"] = grp["loss_load"][:]
+            data["loss_load"] = _steps(grp["loss_load"])
 
         # CO2
         if "CO2_emissions" in grp:
-            data["co2_emissions"] = grp["CO2_emissions"][:]
+            data["co2_emissions"] = _steps(grp["CO2_emissions"])
 
         # Startup: units started, and the units per node each start is a
         # share of (older files: one unit)
@@ -702,27 +856,20 @@ def _load_year_data(h5_path: Path | str, scenario_key: str) -> dict:
             data["gen_num_units"] = {}
             for name in grp["gen_startup"]:
                 ds = grp["gen_startup"][name]
-                data["gen_startup"][name] = ds[:]
+                data["gen_startup"][name] = _steps(ds)
                 if "num_units" in ds.attrs:
                     data["gen_num_units"][name] = np.asarray(ds.attrs["num_units"])
 
-        # Battery data
-        for key in ("battery_charge", "battery_discharge", "battery_soc"):
+        # Battery data, and what the reservoir plants pump
+        for key in ("battery_charge", "battery_discharge", "battery_soc", "reservoir_pump"):
             if key in grp:
                 data[key] = {}
                 for name in grp[key]:
-                    data[key][name] = grp[key][name][:]
+                    data[key][name] = _steps(grp[key][name])
 
         # Investments
         for key in ("gen_investment_power", "bat_investment_power",
                      "bat_investment_capacity"):
-            if key in grp:
-                data[key] = {}
-                for name in grp[key]:
-                    data[key][name] = grp[key][name][:]
-
-        # LCOE / VALLCOE (pre-computed)
-        for key in ("lcoe", "vallcoe", "capacity_factor"):
             if key in grp:
                 data[key] = {}
                 for name in grp[key]:
@@ -769,7 +916,7 @@ def _recalculate_costs(
     Used when /cost_breakdown/ is not present in HDF5. The units the
     master built are costed with their technology's config; fixed O&M is
     charged on each unit's MW in service (``year_data["power_in_service"]``,
-    the configured rating for older files). *fuel_factor* (fuel name →
+    the configured rating for older files). *fuel_factor* (unit config →
     factor, see :func:`_fuel_price_factor`) grows each unit's ``fuel_cost``
     to the year's price; flat without it.
     """
@@ -803,7 +950,7 @@ def _recalculate_costs(
         # Get per-node cost arrays (stored as scalar or list in HDF5 attrs)
         fuel_cost = _as_array(cfg.get("fuel_cost", 0.0), gen_output.shape[0])
         if fuel_factor is not None:
-            fuel_cost = fuel_cost * fuel_factor(cfg.get("fuel", cfg.get("fuel_type")))
+            fuel_cost = fuel_cost * fuel_factor(cfg)
         fixed_cost = _as_array(cfg.get("fixed_cost", 0.0), gen_output.shape[0])
         rated = _as_array(cfg.get("rated_power", 0.0), gen_output.shape[0])
         maint_cost = _as_array(cfg.get("maintenance_cost", 0.0), gen_output.shape[0])
@@ -1003,6 +1150,16 @@ def power_in_service(group, name: str):
     return None if val is None else np.asarray(val, dtype=float)
 
 
+def _linked_technology(cfg: dict, tech_configs: list[dict]) -> dict:
+    """The technology whose terms an expanding unit's investment has: its
+    ``technology`` link, else the first one (as :func:`_resolve_invest_cost`)."""
+    name = str(cfg.get("technology", "") or "").strip()
+    for tc in tech_configs:
+        if name and str(tc.get("name", "")).strip() == name:
+            return tc
+    return tech_configs[0] if tech_configs else {}
+
+
 def _resolve_invest_cost(
     cfg: dict, tech_configs: list[dict], cost_field: str,
 ) -> float:
@@ -1036,6 +1193,7 @@ def _resolve_invest_cost(
 def compute_system_financials(
     h5_path: Path | str,
     assumptions: FinancialAssumptions | None = None,
+    lifetimes: dict[str, float] | None = None,
 ) -> SystemFinancials:
     """Compute comprehensive system-level financial analysis from HDF5 results.
 
@@ -1043,6 +1201,8 @@ def compute_system_financials(
     ----------
     h5_path : path to results HDF5 file
     assumptions : financial parameters (uses defaults if None)
+    lifetimes : ``{technology name: years}``, the economic lifetimes the LCOE
+        needs of what was built, for a file that does not record them
 
     Returns
     -------
@@ -1092,6 +1252,12 @@ def compute_system_financials(
     inv_om = np.zeros(n_years)
     inv_capex_stream = np.zeros(n_years)
     inv_generation = np.zeros(n_years)
+    inv_bought = np.zeros(n_years)
+    # What was built, for the annuities of the LCOE (see _annuities): all of
+    # it, and that of the Investment units
+    vintages: list[tuple] = []
+    inv_vintages: list[tuple] = []
+    year_share = np.zeros(n_years)
     fuel_opex = _fuel_opex_map(info["gen_configs"], info["num_nodes"])
     bat_maint_rate = _battery_opex_rate(info["bat_configs"], info["num_nodes"])
     _note_flat_fuel_prices(info, h5_path)
@@ -1139,6 +1305,7 @@ def compute_system_financials(
                 + cbd.get("reservoir_spillage_cost", 0.0)
                 + cbd.get("rooftop_curtailment_cost", 0.0)
                 + cbd.get("operating_budget_penalty", 0.0)
+                + cbd.get("re_growth_cap_cost", 0.0)
             )
         else:
             # Fallback: recalculate from generation × config
@@ -1146,7 +1313,8 @@ def compute_system_financials(
                 year_data, info["gen_configs"], info["bat_configs"],
                 info["temporal_res"], info["tech_configs"],
                 info["bat_tech_configs"],
-                fuel_factor=lambda fuel: _fuel_price_factor(info, fuel, year),
+                fuel_factor=lambda cfg: _fuel_price_factor(
+                    info, cfg.get("fuel", cfg.get("fuel_type")), year, cfg.get("name")),
             )
             annual_fuel[y_idx] = recalc["fuel_cost"]
             annual_om[y_idx] = recalc["om_cost"] + recalc["battery_cost"]
@@ -1155,6 +1323,7 @@ def compute_system_financials(
 
         # Generation total
         for gen_name, gen_arr in year_data.get("generation", {}).items():
+            year_share[y_idx] = _year_share(gen_arr, info["temporal_res"])
             gen_mwh = float(np.sum(gen_arr)) * info["temporal_res"]
             annual_generation[y_idx] += gen_mwh
 
@@ -1192,6 +1361,8 @@ def compute_system_financials(
                 inv_cost = inv_mw * cost_per_mw
                 annual_capex[y_idx] += inv_cost
                 total_capex += inv_cost
+                vintages.append((year, inv_cost, *_life_and_lead(
+                    _linked_technology(cfg, info["tech_configs"]), lifetimes)))
 
         bat_by_name = _index_configs_by_name(info["bat_configs"])
         bat_inv = year_data.get("bat_investment_power", {})
@@ -1205,13 +1376,20 @@ def compute_system_financials(
                 inv_cost = inv_mw * cost_p
                 annual_capex[y_idx] += inv_cost
                 total_capex += inv_cost
+                vintages.append((year, inv_cost, *_life_and_lead(
+                    _linked_technology(bcfg, info["bat_tech_configs"]), lifetimes)))
 
-        # The master's builds of the year × their technologies' invest_cost
+        # What the master's builds cost in the year (_outlay)
         if year_builds is not None:
-            build_cost = sum(_build_capex(year_builds.get(year, {}), info).values())
+            build_cost = sum(usd for _, _, usd in _outlay(
+                year_builds.get, year, info["tech_configs"], info["bat_tech_configs"]))
             annual_capex[y_idx] += build_cost
             total_capex += build_cost
             inv_capex_stream[y_idx] += build_cost
+            for unit, usd in _build_capex(year_builds.get(year, {}), info).items():
+                tcfg = (_lookup_config(unit, {}, [], tech_by_name=tech_by_name)
+                        or _lookup_config(unit, {}, [], tech_by_name=bat_tech_by_name))
+                inv_vintages.append((year, usd, *_life_and_lead(tcfg, lifetimes)))
 
         # Capacity expansion expressed as "Investment <tech>" generation series
         # (runs without a gen_investment_power group). The installed MW per
@@ -1238,13 +1416,15 @@ def compute_system_financials(
                 total_capex += inv_cost
                 invest_installed_mw[ds_name] = np.maximum(mw_node, prev)
                 inv_capex_stream[y_idx] += inv_cost
+                inv_vintages.append((year, inv_cost, *_life_and_lead(tcfg, lifetimes)))
 
             # New-investment cash-flow stream: revenue + opex of this unit.
             energy_node = np.sum(gen_arr, axis=1) * info["temporal_res"]
             inv_generation[y_idx] += float(np.sum(energy_node))
             fc_node, fx_node, mc_node = _technology_opex(
                 tcfg, fuel_opex, n_g)
-            fc_node = fc_node * _fuel_price_factor(info, tcfg.get("fuel"), year)
+            fc_node = fc_node * _fuel_price_factor(
+                info, tcfg.get("fuel"), year, tcfg.get("name"))
             inv_fuel[y_idx] += float(np.sum(energy_node * fc_node))
             # Fixed O&M ($/MW·yr) on the MW in service over the simulated hours
             inv_om[y_idx] += float(np.sum(energy_node * mc_node)) + float(np.sum(
@@ -1301,6 +1481,7 @@ def compute_system_financials(
                 invest_installed_power[ds_name] = np.maximum(power_node, prev_p)
                 invest_installed_energy[ds_name] = np.maximum(energy_node, prev_e)
                 inv_capex_stream[y_idx] += cap_cost
+                inv_vintages.append((year, cap_cost, *_life_and_lead(btcfg, lifetimes)))
 
             # Investment stream: arbitrage revenue, throughput O&M, discharge.
             # O&M from the battery technology, or (files whose technology
@@ -1310,6 +1491,7 @@ def compute_system_financials(
             else:
                 bat_maint = np.full(n_b, bat_maint_rate)
             bat_fixed = _as_array(btcfg.get("fixed_cost", 0.0), n_b)
+            inv_bought[y_idx] += _bought_energy(chg_arr, year_data, info["temporal_res"])
             b_prices = year_data.get("nodal_prices")
             b_sys = year_data.get("system_prices")
             for n in range(n_b):
@@ -1474,9 +1656,13 @@ def compute_system_financials(
     else:
         llcr = float("inf")
 
-    # System LCOE
+    # System LCOE: the annuities of what was built while it is in service,
+    # not its whole capex (the horizon ends before the assets' life does)
+    inv_annuity = _annuities(inv_vintages, years, discount) * year_share
+    annual_annuity = _annuities(vintages, years, discount) * year_share + inv_annuity
+    _note_missing_lifetimes(annual_annuity, h5_path)
     total_gen_discounted = float(np.sum(annual_generation * disc_factors))
-    total_cost_discounted = npv_fuel + npv_om + npv_capex
+    total_cost_discounted = npv_fuel + npv_om + float(np.sum(annual_annuity * disc_factors))
     lcoe_system = (
         total_cost_discounted / total_gen_discounted
         if total_gen_discounted > 0 else float("inf")
@@ -1486,7 +1672,7 @@ def compute_system_financials(
     # only, not inflated by revenue from pre-existing sunk-cost plants.
     inv_metrics = _investment_cashflow_metrics(
         inv_revenue, inv_fuel, inv_om, inv_capex_stream, inv_generation,
-        assumptions, discount, n_years,
+        assumptions, discount, n_years, inv_annuity, inv_bought,
     )
 
     # Cash flows DataFrame
@@ -1543,16 +1729,30 @@ def compute_system_financials(
     )
 
 
+def _new_account(kind: str, fuel: str, n_years: int) -> dict:
+    """What :func:`compute_technology_financials` adds up of one unit."""
+    per_year = ("generation", "revenue", "fuel_cost", "om_cost", "startup_cost",
+                "bought", "arbitrage_revenue", "rated_power", "year_share")
+    return {"type": kind, "fuel": fuel, "capex": 0.0, "installed_mw": 0.0, "vintages": [],
+            **{key: np.zeros(n_years) for key in per_year}}
+
+
 def compute_technology_financials(
     h5_path: Path | str,
     assumptions: FinancialAssumptions | None = None,
+    lifetimes: dict[str, float] | None = None,
 ) -> dict[str, TechnologyFinancials]:
     """Compute per-technology financial breakdown.
+
+    The LCOE of a unit is what it costs a year over the energy it delivers:
+    the annuities of what the master built of it (none for the units of the
+    config), O&M, fuel, start-ups and the energy it buys to charge or pump.
 
     Parameters
     ----------
     h5_path : path to results HDF5 file
     assumptions : financial parameters
+    lifetimes : as in :func:`compute_system_financials`
 
     Returns
     -------
@@ -1582,9 +1782,6 @@ def compute_technology_financials(
         if not scenario_key:
             continue
         year_data = _load_year_data(h5_path, scenario_key)
-        # Capex of the master's builds of the year, per built unit
-        build_capex = _build_capex(year_builds.get(year, {}), info)
-
         gen_names = sorted(year_data.get("generation", {}).keys())
         nodal_prices = year_data.get("nodal_prices")
         sys_prices = year_data.get("system_prices")
@@ -1594,6 +1791,16 @@ def compute_technology_financials(
         bat_tech_by_name = _index_configs_by_name(info["bat_tech_configs"])
         in_service = year_data.get("power_in_service", {})
 
+        # Capex of the master's builds of the year, per built unit
+        build_capex = _build_capex(year_builds.get(year, {}), info)
+
+        def _book_build(acc, unit, techs):
+            usd = build_capex.get(unit, 0.0)
+            if usd > 0:
+                acc["capex"] += usd
+                acc["vintages"].append((year, usd, *_life_and_lead(
+                    _lookup_config(unit, {}, [], tech_by_name=techs), lifetimes)))
+
         for g_idx, gen_name in enumerate(gen_names):
             gen_arr = year_data["generation"][gen_name]
             cfg = _lookup_config(
@@ -1602,27 +1809,29 @@ def compute_technology_financials(
                 in_service_mw=in_service.get("generation", {}).get(gen_name))
 
             if gen_name not in tech_acc:
-                tech_acc[gen_name] = {
-                    "type": "generator",
-                    "fuel": str(cfg.get("fuel_type", cfg.get("type", ""))),
-                    "generation": np.zeros(n_years),
-                    "revenue": np.zeros(n_years),
-                    "fuel_cost": np.zeros(n_years),
-                    "om_cost": np.zeros(n_years),
-                    "startup_cost": np.zeros(n_years),
-                    "capex": 0.0,
-                    "installed_mw": 0.0,
-                    "rated_power": 0.0,
-                }
+                tech_acc[gen_name] = _new_account(
+                    "generator", str(cfg.get("fuel_type", cfg.get("type", ""))), n_years)
 
             acc = tech_acc[gen_name]
             n_g = gen_arr.shape[0]
             rated = _as_array(cfg.get("rated_power", 0.0), n_g)
-            acc["rated_power"] = max(acc["rated_power"], float(np.max(rated)))
+            acc["year_share"][y_idx] = _year_share(gen_arr, info["temporal_res"])
+            acc["rated_power"][y_idx] = float(np.sum(rated))
+            acc["bought"][y_idx] = _bought_energy(
+                year_data.get("reservoir_pump", {}).get(gen_name), year_data,
+                info["temporal_res"])
+            # Starts: one of num_units units costs start_up_cost / num_units
+            starts = year_data.get("gen_startup", {}).get(gen_name)
+            if starts is not None:
+                units = np.maximum(1.0, _as_array(
+                    year_data["gen_num_units"].get(gen_name, 1.0), n_g))
+                acc["startup_cost"][y_idx] = float(np.sum(
+                    np.sum(starts, axis=1) * _as_array(cfg.get("start_up_cost", 0.0), n_g)
+                    / units))
             # Per-node costs (a merged system's lists are zero at the other
             # systems' nodes, so the first entry is not the unit's cost)
             fc_n = _as_array(cfg.get("fuel_cost", 0.0), n_g) * _fuel_price_factor(
-                info, cfg.get("fuel", cfg.get("fuel_type")), year)
+                info, cfg.get("fuel", cfg.get("fuel_type")), year, cfg.get("name"))
             fxc_n = _as_array(cfg.get("fixed_cost", 0.0), n_g)
             mc_n = _as_array(cfg.get("maintenance_cost", 0.0), n_g)
 
@@ -1649,7 +1858,7 @@ def compute_technology_financials(
                 elif sys_prices is not None:
                     acc["revenue"][y_idx] += float(np.sum(energy * sys_prices))
 
-            acc["capex"] += build_capex.get(gen_name, 0.0)
+            _book_build(acc, gen_name, tech_by_name)
             # Investments — at this generator's own technology cost
             inv = year_data.get("gen_investment_power", {}).get(gen_name)
             if inv is not None:
@@ -1659,6 +1868,8 @@ def compute_technology_financials(
                     cfg, info["tech_configs"], "invest_cost",
                 )
                 acc["capex"] += inv_mw * cost
+                acc["vintages"].append((year, inv_mw * cost, *_life_and_lead(
+                    _linked_technology(cfg, info["tech_configs"]), lifetimes)))
 
         # Batteries
         for b_idx, bat_name in enumerate(
@@ -1674,23 +1885,14 @@ def compute_technology_financials(
             charge = year_data.get("battery_charge", {}).get(bat_name)
 
             if bat_name not in tech_acc:
-                tech_acc[bat_name] = {
-                    "type": "battery",
-                    "fuel": "Storage",
-                    "generation": np.zeros(n_years),
-                    "revenue": np.zeros(n_years),
-                    "fuel_cost": np.zeros(n_years),
-                    "om_cost": np.zeros(n_years),
-                    "startup_cost": np.zeros(n_years),
-                    "capex": 0.0,
-                    "installed_mw": 0.0,
-                    "rated_power": 0.0,
-                    "arbitrage_revenue": np.zeros(n_years),
-                    "degradation_cost": np.zeros(n_years),
-                }
+                tech_acc[bat_name] = _new_account("battery", "Storage", n_years)
 
             acc = tech_acc[bat_name]
-            acc["capex"] += build_capex.get(bat_name, 0.0)
+            _book_build(acc, bat_name, bat_tech_by_name)
+            acc["year_share"][y_idx] = _year_share(discharge, info["temporal_res"])
+            acc["rated_power"][y_idx] = float(np.sum(_as_array(
+                bat_cfg.get("MaxDischargePower", 0.0), discharge.shape[0])))
+            acc["bought"][y_idx] = _bought_energy(charge, year_data, info["temporal_res"])
             for n in range(discharge.shape[0]):
                 dis_energy = discharge[n, :] * info["temporal_res"]
                 acc["generation"][y_idx] += float(np.sum(dis_energy))
@@ -1704,7 +1906,6 @@ def compute_technology_financials(
                         acc["revenue"][y_idx] -= float(
                             np.sum(chg_energy * prices_n)
                         )
-                        acc.setdefault("arbitrage_revenue", np.zeros(n_years))
                         acc["arbitrage_revenue"][y_idx] += float(
                             np.sum(dis_energy * prices_n)
                             - np.sum(chg_energy * prices_n)
@@ -1729,35 +1930,37 @@ def compute_technology_financials(
         total_rev = float(np.sum(acc["revenue"]))
         total_fuel = float(np.sum(acc["fuel_cost"]))
         total_om = float(np.sum(acc["om_cost"]))
+        total_startup = float(np.sum(acc["startup_cost"]))
         capex = acc["capex"]
 
-        hours_per_year = 8760
-        cf = 0.0
-        if acc["rated_power"] > 0 and n_years > 0:
-            cf = total_gen / (acc["rated_power"] * hours_per_year * n_years)
+        # Energy over what the MW in service each year could have delivered
+        # in the simulated hours
+        potential = float(np.sum(acc["rated_power"] * acc["year_share"])) * HOURS_STD_YEAR
+        cf = total_gen / potential if potential > 0 else 0.0
 
         avg_price = total_rev / total_gen if total_gen > 0 else 0.0
 
-        # LCOE
-        if total_gen > 0 and capex > 0:
-            gen_disc = float(np.sum(acc["generation"] * disc_factors))
-            cost_disc = float(np.sum(
-                (acc["fuel_cost"] + acc["om_cost"]) * disc_factors
-            )) + capex
-            lcoe = cost_disc / gen_disc if gen_disc > 0 else float("inf")
-        elif total_gen > 0:
-            lcoe = (total_fuel + total_om) / total_gen
-        else:
-            lcoe = float("inf")
+        # LCOE: the year's costs over its energy, and both discounted over
+        # the horizon
+        annuity = _annuities(acc["vintages"], years, discount) * acc["year_share"]
+        _note_missing_lifetimes(annuity, h5_path)
+        annual_cost = (annuity + acc["fuel_cost"] + acc["om_cost"] + acc["startup_cost"]
+                       + acc["bought"])
+        annual_lcoe = np.divide(annual_cost, acc["generation"],
+                                out=np.full(n_years, np.nan), where=acc["generation"] > 0)
+        lcoe = (float(np.sum(annual_cost * disc_factors))
+                / float(np.sum(acc["generation"] * disc_factors))
+                if total_gen > 0 else float("inf"))
 
-        roi = (total_rev - total_fuel - total_om) / capex if capex > 0 else 0.0
+        roi = ((total_rev - total_fuel - total_om - total_startup) / capex
+               if capex > 0 else 0.0)
 
         tf = TechnologyFinancials(
             name=name,
             tech_type=acc["type"],
             fuel_type=acc["fuel"],
             capex_total=capex,
-            installed_mw=acc["installed_mw"] + acc["rated_power"],
+            installed_mw=acc["installed_mw"] + float(np.max(acc["rated_power"])),
             generation_mwh=total_gen,
             annual_generation=acc["generation"],
             capacity_factor=cf,
@@ -1766,18 +1969,19 @@ def compute_technology_financials(
             average_selling_price=avg_price,
             fuel_cost_total=total_fuel,
             om_cost_total=total_om,
+            startup_cost_total=total_startup,
+            bought_energy_total=float(np.sum(acc["bought"])),
             lcoe=lcoe,
+            annual_lcoe=annual_lcoe,
             roi=roi,
         )
 
         # Storage-specific
         if acc["type"] == "battery":
-            arb = acc.get("arbitrage_revenue", np.zeros(n_years))
-            deg = acc.get("degradation_cost", np.zeros(n_years))
-            tf.arbitrage_revenue = float(np.sum(arb))
-            tf.degradation_cost = float(np.sum(deg))
+            tf.arbitrage_revenue = float(np.sum(acc["arbitrage_revenue"]))
+            tf.degradation_cost = 0.0
             if total_gen > 0:
-                tf.lcos = (total_om + capex) / total_gen
+                tf.lcos = lcoe
 
         result[name] = tf
 
@@ -1801,13 +2005,15 @@ def load_price_series(
     key = info["scenarios"].get(target)
     if key is None:
         return np.array([])
-    data = _load_year_data(h5_path, key)
-    nodal = data.get("nodal_prices")
-    if nodal is not None:
-        return np.asarray(nodal, dtype=float).ravel()
-    sys_prices = data.get("system_prices")
-    if sys_prices is not None:
-        return np.asarray(sys_prices, dtype=float).ravel()
+    import h5py
+
+    with h5py.File(h5_path, "r") as f:
+        grp = f[f"detailed_results/{key}"]
+        for name in ("nodal_electricity_prices", "electricity_prices"):
+            if name in grp:
+                prices = np.asarray(grp[name][:], dtype=float).ravel()
+                # Steps of a failed dispatch window are NaN: no price
+                return prices[~np.isnan(prices)]
     return np.array([])
 
 

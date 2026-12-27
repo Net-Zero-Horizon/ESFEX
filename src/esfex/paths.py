@@ -52,6 +52,8 @@ OSM_TILE_CACHE_DIR = PROJECT_DATA / "osm_tile_cache"
 # Country-scale grid builds read these locally instead of the (rate-limited,
 # frequently-degraded) live Overpass API. See grid_mapping_geofabrik.py.
 GEOFABRIK_DIR = PROJECT_DATA / "geofabrik"
+# GEM Global Integrated Power database (its sheet as CSV), cached for reuse.
+GEM_DIR = PROJECT_DATA / "gem"
 ERA5_DIR = PROJECT_DATA / "era5"
 NEW_SOURCES_DIR = PROJECT_DATA / "new_sources"
 OWID_DIR = PROJECT_DATA / "owid"

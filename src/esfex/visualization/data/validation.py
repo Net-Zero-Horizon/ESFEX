@@ -651,7 +651,8 @@ def _validate_generators(state: GuiSystemState) -> list[ValidationIssue]:
                 ))
 
         # Lifetime already expired
-        if gen.rated_power > 0 and gen.initial_age >= gen.life_time:
+        if (gen.rated_power > 0 and not gen.in_service_year
+                and gen.initial_age >= gen.life_time):
             issues.append(ValidationIssue(
                 severity="warning", category="Generator",
                 message=tr("validation.msg_gen_retired", name=gen.name,
@@ -724,7 +725,8 @@ def _validate_batteries(state: GuiSystemState) -> list[ValidationIssue]:
             ))
 
         # Lifetime already expired
-        if bat.rated_power > 0 and bat.initial_age >= bat.life_time:
+        if (bat.rated_power > 0 and not bat.in_service_year
+                and bat.initial_age >= bat.life_time):
             issues.append(ValidationIssue(
                 severity="warning", category="Battery",
                 message=tr("validation.msg_bat_retired", name=bat.name,
@@ -1933,6 +1935,7 @@ def _merged_generator_params(units: list) -> dict:
         "min_down": int(round(_merge_avg(units, "min_down", w))),
         "life_time": min(u.life_time for u in units),
         "initial_age": max(u.initial_age for u in units),
+        "in_service_year": min(u.in_service_year for u in units),
     }
     for attr in ("min_power", "eff_at_rated", "eff_at_min", "fuel_cost",
                  "fixed_cost", "maintenance_cost", "degradation_rate",
@@ -1968,6 +1971,7 @@ def _merged_battery_params(units: list) -> dict:
         "max_DoD": min(u.max_DoD for u in units),
         "life_time": min(u.life_time for u in units),
         "initial_age": max(u.initial_age for u in units),
+        "in_service_year": min(u.in_service_year for u in units),
     }
     for attr in ("efficiency_charge", "efficiency_discharge", "soc_initial",
                  "degradation_rate"):
@@ -2022,16 +2026,18 @@ def find_infrastructure_simplifications(
                     bus_to_scope[bid] = key
                     scope_to_buses.setdefault(key, set()).add(bid)
 
-    # -- Group generators by (scope, fuel, gen_type, availability_file) --
+    # -- Group generators by (scope, fuel, gen_type, availability_file, year
+    #    they enter service): units entering in different years stay apart --
     gen_groups: dict[tuple, list[str]] = defaultdict(list)
     for gid, gen in state.generators.items():
         scope = bus_to_scope.get(gen.bus)
         if scope is None:
             continue
-        key = (scope, gen.fuel, gen.gen_type, gen.availability_file or "")
+        key = (scope, gen.fuel, gen.gen_type, gen.availability_file or "",
+               gen.in_service_year)
         gen_groups[key].append(gid)
 
-    for (scope, fuel, gen_type, avail), gids in gen_groups.items():
+    for (scope, fuel, gen_type, avail, _year), gids in gen_groups.items():
         if len(gids) < 2:
             continue
         instances = [state.generators[gid] for gid in gids]
@@ -2101,10 +2107,10 @@ def find_infrastructure_simplifications(
         scope = bus_to_scope.get(bat.bus)
         if scope is None:
             continue
-        key = (scope, bat.fuel, bat.availability_file or "")
+        key = (scope, bat.fuel, bat.availability_file or "", bat.in_service_year)
         bat_groups[key].append(bid)
 
-    for (scope, fuel, avail), bids in bat_groups.items():
+    for (scope, fuel, avail, _year), bids in bat_groups.items():
         if len(bids) < 2:
             continue
         instances = [state.batteries[bid] for bid in bids]
@@ -2364,6 +2370,26 @@ def _is_wire_line(ln) -> bool:
     )
     zero_capacity = (getattr(ln, "capacity_mw", 0) or 0) <= 0
     return has_eq_endpoint and zero_capacity
+
+
+def interface_branches(state: GuiSystemState) -> dict[tuple[str, str], tuple[int, int, float]]:
+    """The lines and transformers a transmission interface can name:
+    ``("line", line_id)`` or ``("transformer", name)`` → its two nodes and its
+    capacity (MW). Not the lines that only draw a connection, nor an id that
+    two of them share."""
+    def node(bus_id, own):
+        bus = state.buses.get(bus_id)
+        return own if bus is None else bus.parent_node
+
+    found: dict[tuple[str, str], list] = {}
+    for ln in state.transmission_lines:
+        if not _is_wire_line(ln):
+            found.setdefault(("line", ln.line_id), []).append(
+                (node(ln.from_bus, ln.from_node), node(ln.to_bus, ln.to_node), ln.capacity_mw))
+    for t in state.transformers:
+        found.setdefault(("transformer", t.name), []).append(
+            (node(t.from_bus, t.from_node), node(t.to_bus, t.to_node), t.rated_power_mva))
+    return {key: one[0] for key, one in found.items() if len(one) == 1}
 
 
 def _logical_bus_adjacency(
@@ -3814,15 +3840,15 @@ def _find_small_generators(
         if bus:
             node_gen_cap[bus.parent_node] += gen.rated_power
 
-    # Group generators by (node, fuel, gen_type)
+    # Group generators by (node, fuel, gen_type, year they enter service)
     groups: dict[tuple, list[str]] = defaultdict(list)
     for gid, gen in state.generators.items():
         bus = state.buses.get(gen.bus)
         if bus is None:
             continue
-        groups[(bus.parent_node, gen.fuel, gen.gen_type)].append(gid)
+        groups[(bus.parent_node, gen.fuel, gen.gen_type, gen.in_service_year)].append(gid)
 
-    for (node_idx, fuel, gen_type), gids in groups.items():
+    for (node_idx, fuel, gen_type, _year), gids in groups.items():
         if len(gids) < 2:
             continue
 
@@ -4787,7 +4813,7 @@ def _aggregate_equipment(state: GuiSystemState, model: "GuiModel") -> int:
             continue
         comp = comp_of_bus.get(gen.bus, -1)
         key = (comp, bus.parent_node, gen.fuel, gen.gen_type,
-               gen.availability_file or "")
+               gen.availability_file or "", gen.in_service_year)
         gen_groups[key].append(gid)
 
     for key, gids in gen_groups.items():
@@ -4820,7 +4846,8 @@ def _aggregate_equipment(state: GuiSystemState, model: "GuiModel") -> int:
         if bus is None:
             continue
         comp = comp_of_bus.get(bat.bus, -1)
-        key = (comp, bus.parent_node, bat.fuel, bat.availability_file or "")
+        key = (comp, bus.parent_node, bat.fuel, bat.availability_file or "",
+               bat.in_service_year)
         bat_groups[key].append(bid)
 
     for key, bids in bat_groups.items():
@@ -5247,33 +5274,103 @@ def _cleanup_fuel_infrastructure(
     return simplify_network(model, fuel_actions)
 
 
-def reduce_to_node_mesh(state: GuiSystemState) -> int:
-    """Collapse the bus-level network to a node-level equivalent mesh.
+def _ac_networks_a_dc_link_joins(state: GuiSystemState, dc_ids: set
+                                 ) -> tuple[dict[str, str], set[frozenset]]:
+    """The AC network of each AC bus (its lines and transformers reach the
+    others; named by one of its buses), and the pairs of networks that
+    converters and DC lines join, both with buses in more than one node.
 
-    This is the canonical PyPSA / Ward-style spatial reduction used for the
-    reduced (L2+) representation, replacing the ad-hoc radial/series/collapse
+    Such a pair is two real networks: a fragment OSM leaves unconnected
+    (a transformer or a line it lacks) has no DC link to the rest, or does
+    not leave its node.
+    """
+    parent = {bid: bid for bid in state.buses}
+
+    def find(x):
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    dc_lines = []
+    for br in list(state.transmission_lines) + list(state.transformers):
+        u, v = getattr(br, "from_bus", None), getattr(br, "to_bus", None)
+        if getattr(br, "decorative", False) or u not in parent or v not in parent:
+            continue
+        if u in dc_ids or v in dc_ids or is_dc(br):
+            dc_lines.append((u, v))
+        else:
+            parent[find(u)] = find(v)
+    network_of = {bid: find(bid) for bid in state.buses if bid not in dc_ids}
+
+    # What the DC side joins: its buses, and the AC networks its converters
+    # and DC lines end at
+    side = {**{bid: bid for bid in dc_ids}, **{n: n for n in network_of.values()}}
+
+    def dc_find(x):
+        while side[x] != x:
+            side[x] = side[side[x]]
+            x = side[x]
+        return x
+    joins = dc_lines + [
+        (c.from_bus, c.to_bus)
+        for c in [*(getattr(state, "acdc_converters", None) or []),
+                  *(getattr(state, "freq_converters", None) or [])]
+        if getattr(c, "from_bus", None) in state.buses
+        and getattr(c, "to_bus", None) in state.buses]
+    for u, v in joins:
+        side[dc_find(network_of.get(u, u))] = dc_find(network_of.get(v, v))
+
+    nodes_of: dict[str, set] = {}
+    for bid, n in network_of.items():
+        nodes_of.setdefault(n, set()).add(state.buses[bid].parent_node)
+    joined: dict[str, list] = {}
+    for n, where in nodes_of.items():
+        if len(where) > 1:
+            joined.setdefault(dc_find(n), []).append(n)
+    return network_of, {frozenset((a, b)) for group in joined.values()
+                        for i, a in enumerate(group) for b in group[i + 1:]}
+
+
+def reduce_to_node_mesh(state: GuiSystemState,
+                        added: Optional[list[str]] = None) -> int:
+    """Collapse the bus-level network to a node-level mesh.
+
+    The reduction of the reduced (L2+) representation: a bus aggregation, as
+    PyPSA's clustering by a busmap. It replaced the radial/series/collapse
     pruning that stranded generation on weak sub-buses (Japan: 37 GW of gas
     behind a 504 MW line, so the DC-OPF could only deliver ~48 GW of ~250 GW
-    available). Podar ≠ reducir: pruning removes buses without recomputing the
-    equivalent impedances, so the retained network no longer represents the
-    original's power transfer. A proper reduction computes those equivalents.
+    available). It is not a Ward equivalent: every branch keeps its own
+    impedance and none is computed from the buses taken out, so the flows of
+    the reduced network differ from those of the bus-level one.
 
     Each node (the Grid Builder cluster carried by ``bus.parent_node``) becomes
     one bus per voltage level that carries lines, joined by the node's own
     transformers (combined in parallel per level pair, HV to LV). A bus at a
     level without lines (a generator terminal, an unknown voltage) joins the
     nearest kept level, and a level the data does not connect to the rest
-    joins the node's highest one: no transformer is invented. The reduced
-    buses are wired by ONE equivalent branch per bus pair, combining every
-    original line (and same-level transformer) between them in parallel:
-    thermal capacity summed, ``1/x_eq = Σ 1/x_i``, the loss-equivalent
-    ``r_eq = x_eq² Σ r_i/x_i²`` and ``b_eq = Σ b_i``, over the same branches
-    (a line without R or X gets them from its length and voltage, see
-    :func:`_line_impedance_pu`). The branch carries the voltage and the
-    total circuits of its lines. Because
-    the inter-node adjacency is inherited from the real lines' node-pairs, the
-    result is a genuine mesh (not a hub-and-spoke star) and preserves the
-    network's transfer capability by construction.
+    joins the node's main level of the nearest voltage.
+
+    Two levels of a node that the data joins only through other nodes get a
+    transformer. The reduction stands for a node by one place, as PyPSA's
+    clustering does (there a node is one bus, at one voltage): without it,
+    the demand of the lower level depended on the lines of other nodes while
+    the node's own higher level had power to spare. Its rating is the one
+    PyPSA-Eur gives the transformers of a station, the larger of what the
+    lines at its two buses carry. *added*, a list, receives the name, rating
+    and distance of each.
+
+    The reduced buses are wired by ONE equivalent branch per bus pair,
+    combining every original line (and same-level transformer) between them
+    in parallel: thermal capacity summed, ``1/x_eq = Σ 1/x_i``, the
+    loss-equivalent ``r_eq = x_eq² Σ r_i/x_i²`` and ``b_eq = Σ b_i``, over
+    the same branches (a line without R or X gets them from its length and
+    voltage, see :func:`_line_impedance_pu`). The branch carries the voltage
+    and the total circuits of its lines. Because the inter-node adjacency is
+    inherited from the real lines' node-pairs, the result is a genuine mesh
+    (not a hub-and-spoke star). The capacities of a pair's branches are added
+    whether or not they leave from buses the node joins at that level, so the
+    reduced network may carry more between two nodes than the bus-level one.
 
     Direct current stays apart from the AC side: a DC bus stays a bus, which
     no transformer and no AC line reaches, and the converters keep joining
@@ -5282,6 +5379,10 @@ def reduce_to_node_mesh(state: GuiSystemState) -> int:
     without a converter that two DC lines meet at (a cable landing) is taken
     out, and the line through it carries the smallest capacity of its parts
     over their summed length and impedance.
+
+    Two AC networks that only direct current joins stay two: a node with
+    buses of both (a cluster across a strait) keeps a bus for each, see
+    :func:`_ac_networks_a_dc_link_joins`.
 
     Mutates ``state`` in place; returns the reduced-bus count.
     """
@@ -5302,15 +5403,22 @@ def reduce_to_node_mesh(state: GuiSystemState) -> int:
     # Where each node delivers demand, before its substations become one bus:
     # the demand forecast gives each place to the nearest of these points, so
     # the node keeps the area of the substations it absorbs (PyPSA dissolves
-    # the regions of the buses a cluster takes in the same way). A node that
-    # was reduced before keeps the points of its first reduction.
+    # the regions of the buses a cluster takes in the same way). Each point
+    # names its bus, turned into the reduced bus that takes it in below. A
+    # node that was reduced before keeps the points of its first reduction.
     from esfex.visualization.workflows.grid_mapping_quality import (
-        node_delivery_points,
+        _delivery_sets,
+        delivery_buses,
     )
-    points = node_delivery_points(state)
+    sets = _delivery_sets(state)
     for nd in nodes:
         if not getattr(nd, "delivery_points", None):
-            nd.delivery_points = list(points.get(nd.index, ()))
+            nd.delivery_points = [
+                (float(b.latitude), float(b.longitude), b.bus_id)
+                for b in delivery_buses(
+                    state, [b for b in B.values() if b.parent_node == nd.index],
+                    sets)
+                if b.latitude or b.longitude]
 
     # AC and DC buses are reduced apart (the bus states the current type)
     dc_ids = {bid for bid, b in B.items() if is_dc(b)}
@@ -5333,8 +5441,8 @@ def reduce_to_node_mesh(state: GuiSystemState) -> int:
     #
     # A node is a geographic aggregation and may hold several buses (buses >=
     # nodes); only the *electrical* connection is bus-to-bus. So a node that
-    # contains a converter is split into the AC-connected groups the converter
-    # separates, and the converter survives to link the resulting buses.
+    # contains a converter is split into the networks the converter separates,
+    # and the converter survives to link the resulting buses.
     def _all_converters():
         yield from (getattr(state, "acdc_converters", None) or [])
         yield from (getattr(state, "freq_converters", None) or [])
@@ -5392,6 +5500,54 @@ def reduce_to_node_mesh(state: GuiSystemState) -> int:
             out.append([B[bid] for bid in comp])
         return out
 
+    network_of, dc_joined = _ac_networks_a_dc_link_joins(state, dc_ids)
+
+    def _by_network(nb):
+        """The node's buses as one group, or as one per AC network where two
+        that a DC link joins meet in it. A bus of neither (a fragment the
+        data leaves unconnected) goes with the nearest of theirs."""
+        here = {network_of[b.bus_id] for b in nb}
+        apart = {n for pair in dc_joined if pair <= here for n in pair}
+        if not apart:
+            return [list(nb)]
+        groups: dict[str, list] = defaultdict(list)
+        for b in nb:
+            if network_of[b.bus_id] in apart:
+                groups[network_of[b.bus_id]].append(b)
+        size = {n: len(g) for n, g in groups.items()}
+        anchors = [b for g in groups.values() for b in g]
+        for b in nb:
+            if network_of[b.bus_id] not in apart:
+                near = min(anchors, key=lambda a: (
+                    (a.latitude - b.latitude) ** 2 + (a.longitude - b.longitude) ** 2,
+                    -size[network_of[a.bus_id]]))
+                groups[network_of[near.bus_id]].append(b)
+        return sorted(groups.values(), key=len, reverse=True)
+
+    def _sides(nb):
+        """The buses of a node that a converter or two frequencies split: one
+        group per frequency and AC network, whatever their connection inside
+        the node (the pieces of a network that only meet outside it are one
+        group, as in any other node). A bus of unknown frequency goes with
+        the nearest of a known one. Where both ends of a converter would
+        still share a group, its AC-connected pieces stay apart."""
+        known = [b for b in nb if _hz(b) > 0]
+        by_hz: dict[float, list] = defaultdict(list)
+        for b in nb:
+            near = b if _hz(b) > 0 or not known else min(
+                known, key=lambda a: (a.latitude - b.latitude) ** 2
+                + (a.longitude - b.longitude) ** 2)
+            by_hz[_hz(near)].append(b)
+        out = []
+        for same_hz in by_hz.values():
+            for group in _by_network(same_hz):
+                ids = {b.bus_id for b in group}
+                inside = any(getattr(c, "from_bus", None) in ids
+                             and getattr(c, "to_bus", None) in ids
+                             for c in _all_converters())
+                out += _islands(group) if inside else [group]
+        return sorted(out, key=len, reverse=True)
+
     # Voltage levels a reduced bus keeps: those that carry lines, i.e. lines
     # whose two buses are at that voltage.
     line_kv: set = set()
@@ -5448,7 +5604,7 @@ def reduce_to_node_mesh(state: GuiSystemState) -> int:
         nb = buses_of_node.get(i, [])
         if not nb:
             continue
-        islands = _islands(nb) if i in split_nodes else [list(nb)]
+        islands = _sides(nb) if i in split_nodes else _by_network(nb)
         for island in islands:
             freqs = [getattr(b, "frequency_hz", 50.0) or 50.0 for b in island]
             island_levels.append((i, max(set(freqs), key=freqs.count),
@@ -5457,7 +5613,7 @@ def reduce_to_node_mesh(state: GuiSystemState) -> int:
     # A level the data does not connect to the node's main levels, inside the
     # node or through the rest of the network (OSM often lacks the
     # transformer), joins one of them: kept apart it would be an island of
-    # its own. The data's branches decide; no transformer is invented.
+    # its own. The data's branches decide.
     lvl_of: dict[str, tuple[int, int]] = {}
     for a, (_, _, levels) in enumerate(island_levels):
         for k, (_, members) in enumerate(levels):
@@ -5485,6 +5641,7 @@ def reduce_to_node_mesh(state: GuiSystemState) -> int:
     grp_v: list[float] = []
     # Frequency of the island (the levels of one island share it).
     grp_freq: list[float] = []
+    grp_island: list[int] = []         # reduced-bus index -> its island
     # Buses reached by each connected set of levels, network-wide.
     reach: dict = defaultdict(int)
     for key in lvl_of.values():
@@ -5508,6 +5665,7 @@ def reduce_to_node_mesh(state: GuiSystemState) -> int:
             group_node.append(i)
             grp_v.append(v)
             grp_freq.append(freq)
+            grp_island.append(a)
             for b in members:
                 group_of[b.bus_id] = g
     # Direct current: each DC bus stays a bus of its own (the chains they
@@ -5520,6 +5678,7 @@ def reduce_to_node_mesh(state: GuiSystemState) -> int:
             group_node.append(i)
             grp_v.append(float(b.voltage_kv or 0.0))
             grp_freq.append(getattr(b, "frequency_hz", 50.0) or 50.0)
+            grp_island.append(-1)
             grp_dc.append(True)
     NG = len(group_members)
 
@@ -5587,7 +5746,8 @@ def reduce_to_node_mesh(state: GuiSystemState) -> int:
 
     # One reduced bus per group. The node's demand is shared between its
     # groups in proportion to the demand its member buses already carried, so
-    # a split node does not duplicate or lose load.
+    # a split node does not duplicate or lose load. Before any demand is on
+    # the network, each group counts its delivery points.
     groups_of_node: dict[int, list[int]] = defaultdict(list)
     for g, i in enumerate(group_node):
         if g not in folded:
@@ -5610,6 +5770,14 @@ def reduce_to_node_mesh(state: GuiSystemState) -> int:
                        sum(p[1] for p in pts) / len(pts)) if pts
                       else (nd.centroid_lat, nd.centroid_lng))
 
+    n_points: dict[str, int] = defaultdict(int)
+    for nd in nodes:
+        nd.delivery_points = sorted({
+            (la, lo, grp_bus_id[group_of[bid]] if bid in group_of else "")
+            for la, lo, bid in nd.delivery_points})
+        for _, _, bid in nd.delivery_points:
+            n_points[bid] += 1
+
     new_buses: dict[str, GuiBus] = {}
     for i, gs in groups_of_node.items():
         nd = nodes[i]
@@ -5620,7 +5788,11 @@ def reduce_to_node_mesh(state: GuiSystemState) -> int:
                 for b in group_members[g]) for g in gs
         ]
         total_w = sum(weights)
-        if total_w <= 0:                       # no load anywhere → largest group
+        if total_w <= 0:                       # no load anywhere yet
+            weights = [0.0 if grp_dc[g] else float(n_points[grp_bus_id[g]])
+                       for g in gs]
+            total_w = sum(weights)
+        if total_w <= 0:                       # nor a point → largest group
             pool = ([k for k, g in enumerate(gs) if not grp_dc[g]]
                     or list(range(len(gs))))
             weights = [0.0] * len(gs)
@@ -5640,10 +5812,15 @@ def reduce_to_node_mesh(state: GuiSystemState) -> int:
                     tags.append(f"{grp_v[g]:g} kV")
                 if grp_freq[g] != grp_freq[gs[0]]:
                     tags.append(f"{grp_freq[g]:.0f} Hz")
+            name = ((nd.name or grp_bus_id[g]) if k == 0
+                    else f"{base} ({', '.join(tags) or f'{grp_freq[g]:.0f} Hz'})")
+            taken = {new_buses[grp_bus_id[x]].name for x in gs[:k]}
+            same, n = name, 2                  # two networks at one voltage
+            while name in taken:
+                name, n = f"{same[:-1]}, {n})", n + 1
             new_buses[grp_bus_id[g]] = GuiBus(
                 bus_id=grp_bus_id[g],
-                name=(nd.name or grp_bus_id[g]) if k == 0
-                else f"{base} ({', '.join(tags) or f'{grp_freq[g]:.0f} Hz'})",
+                name=name,
                 parent_node=i, voltage_kv=grp_v[g], frequency_hz=grp_freq[g],
                 current_type="DC" if grp_dc[g] else "AC",
                 role="load" if share > 0 else "connection",
@@ -5814,6 +5991,62 @@ def reduce_to_node_mesh(state: GuiSystemState) -> int:
             impedance_pu=zeq, losses_fraction=(req / zeq) if zeq > 0 else 0.0,
             latitude=bh.latitude, longitude=bh.longitude))
 
+    # Levels of a node that no transformer joins inside it, though both are on
+    # one AC network: each takes one from the next level above. Its rating is
+    # PyPSA-Eur's for a station (build_osm_network.py: s_nom is the larger of
+    # the summed line capacities of the two buses).
+    from esfex.visualization.workflows.grid_mapping_quality import (
+        estimate_transformer_impedance_pu,
+        estimate_transformer_losses_fraction,
+    )
+    net = {g: g for g in range(NG)}
+    inside = {g: g for g in range(NG)}
+
+    def _top(up, x):
+        while up[x] != x:
+            up[x] = up[up[x]]
+            x = up[x]
+        return x
+    for gi, gj in [*crossing, *tr_crossing]:
+        net[_top(net, gi)] = _top(net, gj)
+    for gi, gj in tr_crossing:
+        if grp_island[gi] == grp_island[gj]:
+            inside[_top(inside, gi)] = _top(inside, gj)
+    line_mw: dict[str, float] = defaultdict(float)
+    for ln in new_lines:
+        for bid in (ln.from_bus, ln.to_bus):
+            line_mw[bid] += ln.capacity_mw
+    levels_of: dict[int, list[int]] = defaultdict(list)
+    for g in range(NG):
+        if not grp_dc[g]:
+            levels_of[grp_island[g]].append(g)
+    for gs in levels_of.values():
+        gs.sort(key=lambda g: -grp_v[g])
+        for k in range(1, len(gs)):
+            hi, lo = gs[k - 1], gs[k]
+            mva = max(line_mw[grp_bus_id[hi]], line_mw[grp_bus_id[lo]])
+            if (mva <= 0 or _top(net, hi) != _top(net, lo) or _top(inside, lo) in {
+                    _top(inside, g) for g in gs[:k]}):
+                continue
+            inside[_top(inside, lo)] = _top(inside, hi)
+            node = nodes[group_node[hi]]
+            bh = new_buses[grp_bus_id[hi]]
+            ratio = f"{grp_v[hi]:g}/{grp_v[lo]:g} kV"
+            new_trs.append(GuiTransformer(
+                name=f"Auto TR {ratio}",
+                from_bus=grp_bus_id[hi], to_bus=grp_bus_id[lo],
+                from_node=group_node[hi], to_node=group_node[lo],
+                from_voltage_kv=grp_v[hi], to_voltage_kv=grp_v[lo],
+                rated_power_mva=mva,
+                impedance_pu=estimate_transformer_impedance_pu(
+                    mva, grp_v[hi] / grp_v[lo], base_mva),
+                losses_fraction=estimate_transformer_losses_fraction(mva),
+                latitude=bh.latitude, longitude=bh.longitude))
+            if added is not None:
+                km = min(_haversine_km(a.latitude, a.longitude, b.latitude, b.longitude)
+                         for a in group_members[hi] for b in group_members[lo])
+                added.append(f"{node.name or bh.bus_id} {ratio} ({mva:.0f} MVA, {km:.1f} km)")
+
     # Swap in the reduced network.
     state.buses = new_buses
     state.transmission_lines = new_lines
@@ -5853,8 +6086,8 @@ def apply_simplification_level(
     state = model.state
     all_log: list[str] = []
 
-    # L2+ uses the canonical PyPSA/Ward equivalent-network reduction (one node
-    # bus with aggregated gen+demand, meshed by equivalent branches) instead of
+    # L2+ uses the node-mesh bus aggregation (one bus per node and voltage
+    # level with aggregated gen+demand, meshed by equivalent branches) instead of
     # the ad-hoc radial/series/collapse pruning below, which stranded
     # generation on weak sub-buses. L0/L1 stay faithful (lossless); the
     # reduction runs once after the L0/L1 fixpoint converges.
@@ -5979,12 +6212,16 @@ def apply_simplification_level(
     if _reduce:
         try:
             nb_before = len(state.buses)
-            n_reduced = reduce_to_node_mesh(state)
+            level_trs: list[str] = []
+            n_reduced = reduce_to_node_mesh(state, level_trs)
             repair_network(state)
             all_log.append(tr("validation.log_reduction", buses=nb_before,
                               reduced=n_reduced, nodes=len(state.nodes),
                               branches=len(state.transmission_lines),
                               transformers=len(state.transformers)))
+            if level_trs:
+                all_log.append(tr("validation.log_level_transformers",
+                                  n=len(level_trs), names="; ".join(level_trs)))
         except Exception as exc:
             all_log.append(tr("validation.log_reduction_failed", error=exc))
 
@@ -6266,7 +6503,7 @@ def _find_aggregatable_equipment(
             continue
         comp = comp_of_bus.get(gen.bus, -1)
         key = (comp, bus.parent_node, gen.fuel, gen.gen_type,
-               gen.availability_file or "")
+               gen.availability_file or "", gen.in_service_year)
         gen_groups[key].append(gid)
 
     for key, gids in gen_groups.items():
@@ -6303,7 +6540,8 @@ def _find_aggregatable_equipment(
         if bus is None:
             continue
         comp = comp_of_bus.get(bat.bus, -1)
-        key = (comp, bus.parent_node, bat.fuel, bat.availability_file or "")
+        key = (comp, bus.parent_node, bat.fuel, bat.availability_file or "",
+               bat.in_service_year)
         bat_groups[key].append(bid)
 
     for key, bids in bat_groups.items():
@@ -6556,7 +6794,8 @@ def validate_inter_system_links(
                 ))
 
         # Capacity for an active transmission link sanity-check
-        if lk.link_type == "transmission" and (lk.capacity_mw or 0.0) <= 0:
+        if (lk.link_type == "transmission" and (lk.capacity_mw or 0.0) <= 0
+                and (lk.max_investment_mw or 0.0) <= 0):
             issues.append(ValidationIssue(
                 severity="warning", category="Inter-System",
                 element_type="inter_system_link", element_id=lid,

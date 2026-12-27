@@ -13,6 +13,16 @@ This section provides the full bibliography for the ESFEX documentation. Referen
 
 <a id="ref87"></a>**[87]** Hörsch J, Ronellenfitsch H, Witthaut D, Brown T. Linear optimal power flow using cycle flows. *Electric Power Systems Research* 2018;158:126–135. [doi:10.1016/j.epsr.2017.12.034](https://doi.org/10.1016/j.epsr.2017.12.034)
 
+<a id="ref118"></a>**[118]** Eldridge B, O'Neill RP, Castillo A. Marginal Loss Calculations for the DCOPF. SAND2017-0563R. Federal Energy Regulatory Commission and Sandia National Laboratories; 2016. Available: [ferc.gov](https://www.ferc.gov/sites/default/files/2020-05/marginallosscalculations.pdf)
+
+<a id="ref119"></a>**[119]** FICO. Xpress NonLinear Reference Manual: controls XSLP_SHRINK, XSLP_EXPAND and XSLP_SAMECOUNT. Fair Isaac Corporation; 2025. Available: [fico.com](https://www.fico.com/fico-xpress-optimization/docs/dms2025-02/solver/nonlinear/HTML/XSLP_SHRINK.html)
+
+<a id="ref120"></a>**[120]** Campaigne C, Lipka PA, Pirnia M, O'Neill RP, Oren S. Testing Step-size Limits for Solving the Linearized Current Voltage AC Optimal Power Flow. Optimal Power Flow Paper 9. Federal Energy Regulatory Commission; 2013. Available: [ferc.gov](https://www.ferc.gov/sites/default/files/2020-05/acopf-9-stepsizelimits-iliv-acopf.pdf)
+
+<a id="ref121"></a>**[121]** Neumann F, Hagenmeyer V, Brown T. Assessments of linear power flow and transmission loss approximations in coordinated capacity expansion problems. *Applied Energy* 2022;314:118859. [doi:10.1016/j.apenergy.2022.118859](https://doi.org/10.1016/j.apenergy.2022.118859)
+
+<a id="ref122"></a>**[122]** FICO. Xpress Optimization Help: Convergence criteria of Xpress NonLinear (SLP), with the control SLPXCOUNT. Fair Isaac Corporation; 2026. Available: [fico.com](https://www.fico.com/fico-xpress-optimization/docs/latest/solver/nonlinear/HTML/chapConvergence.html)
+
 ## Optimal Power Flow
 
 <a id="ref2"></a>**[2]** Jabr RA. Radial Distribution Load Flow Using Conic Programming. *IEEE Transactions on Power Systems* 2006;21(3):1458–1459. [doi:10.1109/TPWRS.2006.879234](https://doi.org/10.1109/TPWRS.2006.879234)
@@ -26,6 +36,14 @@ This section provides the full bibliography for the ESFEX documentation. Referen
 <a id="ref57"></a>**[57]** Bai X, Wei H, Fujisawa K, Wang Y. Semidefinite Programming for Optimal Power Flow Problems. *International Journal of Electrical Power & Energy Systems* 2008;30(6–7):383–392. [doi:10.1016/j.ijepes.2007.12.003](https://doi.org/10.1016/j.ijepes.2007.12.003)
 
 <a id="ref58"></a>**[58]** Molzahn DK, Hiskens IA. A Survey of Relaxations and Approximations of the Power Flow Equations. *Foundations and Trends in Electric Energy Systems* 2019;4(1–2):1–221. [doi:10.1561/3100000012](https://doi.org/10.1561/3100000012)
+
+<a id="ref114"></a>**[114]** Jabr RA. Exploiting Sparsity in SDP Relaxations of the OPF Problem. *IEEE Transactions on Power Systems* 2012;27(2):1138–1139. [doi:10.1109/TPWRS.2011.2170772](https://doi.org/10.1109/TPWRS.2011.2170772)
+
+<a id="ref115"></a>**[115]** Molzahn DK, Holzer JT, Lesieutre BC, DeMarco CL. Implementation of a Large-Scale Optimal Power Flow Solver Based on Semidefinite Programming. *IEEE Transactions on Power Systems* 2013;28(4):3987–3998. [doi:10.1109/TPWRS.2013.2258044](https://doi.org/10.1109/TPWRS.2013.2258044)
+
+<a id="ref116"></a>**[116]** Grone R, Johnson CR, Sá EM, Wolkowicz H. Positive definite completions of partial Hermitian matrices. *Linear Algebra and its Applications* 1984;58:109–124. [doi:10.1016/0024-3795(84)90207-6](https://doi.org/10.1016/0024-3795%2884%2990207-6)
+
+<a id="ref117"></a>**[117]** Gan L, Low SH. Convex relaxations and linear approximation for optimal power flow in multiphase radial networks. *2014 Power Systems Computation Conference*, Wroclaw; 2014. [doi:10.1109/PSCC.2014.7038399](https://doi.org/10.1109/PSCC.2014.7038399)
 
 ## Software and Solvers
 
@@ -69,7 +87,13 @@ This section provides the full bibliography for the ESFEX documentation. Referen
 
 <a id="ref8"></a>**[8]** DeCarolis JF. Using modeling to generate alternatives (MGA) to expand our thinking on energy futures. *Energy Economics* 2011;33(2):145–152. [doi:10.1016/j.eneco.2010.05.002](https://doi.org/10.1016/j.eneco.2010.05.002)
 
+<a id="ref113"></a>**[113]** Brill ED Jr, Chang SY, Hopkins LD. Modeling to Generate Alternatives: The HSJ Approach and an Illustration Using a Problem in Land Use Planning. *Management Science* 1982;28(3):221–235. [doi:10.1287/mnsc.28.3.221](https://doi.org/10.1287/mnsc.28.3.221)
+
 <a id="ref38"></a>**[38]** Neumann F, Brown T. The near-optimal feasible space of a renewable power system model. *Electric Power Systems Research* 2021;190:106690. [doi:10.1016/j.epsr.2020.106690](https://doi.org/10.1016/j.epsr.2020.106690)
+
+<a id="ref111"></a>**[111]** Lombardi F, Pickering B, Pfenninger S. What is redundant and what is not? Computational trade-offs in modelling to generate alternatives for energy infrastructure deployment. *Applied Energy* 2023;339:121002. [doi:10.1016/j.apenergy.2023.121002](https://doi.org/10.1016/j.apenergy.2023.121002)
+
+<a id="ref112"></a>**[112]** Sasse JP, Trutnevyte E. Distributional trade-offs between regionally equitable and cost-efficient allocation of renewable electricity generation. *Applied Energy* 2019;254:113724. [doi:10.1016/j.apenergy.2019.113724](https://doi.org/10.1016/j.apenergy.2019.113724)
 
 ## Stochastic Programming in Energy Systems
 
@@ -193,7 +217,7 @@ This section provides the full bibliography for the ESFEX documentation. Referen
 
 <a id="ref72"></a>**[72]** Birge JR, Louveaux F. *Introduction to Stochastic Programming*. 2nd ed. New York: Springer; 2011. [doi:10.1007/978-1-4614-0237-4](https://doi.org/10.1007/978-1-4614-0237-4)
 
-<a id="ref73"></a>**[73]** Panteli M, Mancarella P. Metrics and quantification of operational and infrastructure resilience in power systems. *IEEE Transactions on Power Systems* 2017;32(6):4732–4742. [doi:10.1109/TPWRS.2017.2664141](https://doi.org/10.1109/TPWRS.2017.2664141)
+<a id="ref73"></a>**[73]** Panteli M, Mancarella P, Trakas DN, Kyriakides E, Hatziargyriou ND. Metrics and quantification of operational and infrastructure resilience in power systems. *IEEE Transactions on Power Systems* 2017;32(6):4732–4742. [doi:10.1109/TPWRS.2017.2664141](https://doi.org/10.1109/TPWRS.2017.2664141)
 
 <a id="ref74"></a>**[74]** Panteli M, Mancarella P. The grid: Stronger, bigger, smarter? Presenting a conceptual framework of power system resilience. *IEEE Power and Energy Magazine* 2015;13(3):58–66. [doi:10.1109/MPE.2015.2397334](https://doi.org/10.1109/MPE.2015.2397334)
 
@@ -217,6 +241,32 @@ This section provides the full bibliography for the ESFEX documentation. Referen
 
 <a id="ref84"></a>**[84]** Brattle Group. Value of Lost Load Study for the ERCOT Region. Prepared for the Public Utility Commission of Texas; 2024. Available: [brattle.com](https://www.brattle.com/wp-content/uploads/2024/09/Value-of-Lost-Load-Study-for-the-ERCOT-Region.pdf)
 
+<a id="ref98"></a>**[98]** FEMA. Hazus Earthquake Model Technical Manual, Hazus 6.1. Washington, DC: Federal Emergency Management Agency; 2024. Available: [fema.gov](https://www.fema.gov/flood-maps/products-tools/hazus/user-technical-manuals)
+
+<a id="ref99"></a>**[99]** Ouyang M, Dueñas-Osorio L. Multi-dimensional hurricane resilience assessment of electric power systems. *Structural Safety* 2014;48:15–24. [doi:10.1016/j.strusafe.2014.01.001](https://doi.org/10.1016/j.strusafe.2014.01.001)
+
+<a id="ref100"></a>**[100]** Johnson K, Villani M, Bayliss K, Brooks C, Chandrasekhar S, Chartier T, Chen Y, Garcia-Pelaez J, Gee R, Styron R, Rood A, Simionato M, Pagani M. Global Seismic Hazard Map, version 2023.1. GEM Foundation; 2023. CC BY-NC-SA 4.0. [doi:10.5281/zenodo.8409647](https://doi.org/10.5281/zenodo.8409647)
+
+<a id="ref101"></a>**[101]** Bloemendaal N, de Moel H, Muis S, Haigh ID, Aerts JCJH. Estimation of global tropical cyclone wind speed probabilities using the STORM dataset. *Scientific Data* 2020;7:377. [doi:10.1038/s41597-020-00720-x](https://doi.org/10.1038/s41597-020-00720-x). Data as global GeoTIFFs (Russell T, 2022): [doi:10.5281/zenodo.7438145](https://doi.org/10.5281/zenodo.7438145)
+
+<a id="ref102"></a>**[102]** Harper BA, Kepert JD, Ginger JD. Guidelines for converting between various wind averaging periods in tropical cyclone conditions. WMO/TD-No. 1555. Geneva: World Meteorological Organization; 2010. Available: [library.wmo.int](https://library.wmo.int/idurl/4/48652)
+
+<a id="ref103"></a>**[103]** Ward PJ, Winsemius HC, Kuzma S, Bierkens MFP, Bouwman A, de Moel H, et al. Aqueduct Floods Methodology. Technical Note. Washington, DC: World Resources Institute; 2020. Available: [wri.org](https://www.wri.org/publication/aqueduct-floods-methodology). Hazard maps v2: [aqueduct.wridata.org](https://aqueduct.wridata.org/AqueductFloods20/index.html)
+
+<a id="ref104"></a>**[104]** Davies G, Griffin J, Løvholt F, Glimsdal S, Harbitz C, Thio HK, Lorito S, Basili R, Selva J, Geist E, Baptista MA. A global probabilistic tsunami hazard assessment from earthquake sources. *Geological Society, London, Special Publications* 2017;456:219–244. [doi:10.1144/SP456.5](https://doi.org/10.1144/SP456.5). Data: [doi:10.5281/zenodo.16964551](https://doi.org/10.5281/zenodo.16964551)
+
+<a id="ref105"></a>**[105]** Fraser S, et al. ThinkHazard! Methodology Report, version 2.0. Washington, DC: Global Facility for Disaster Reduction and Recovery (GFDRR); 2017. Available: [gfdrr.github.io](https://gfdrr.github.io/thinkhazardmethods/download/thinkhazard-methodology-report_v2_0.pdf)
+
+<a id="ref106"></a>**[106]** CEN. EN 1998-1:2004. Eurocode 8: Design of structures for earthquake resistance — Part 1: General rules, seismic actions and rules for buildings. Brussels: European Committee for Standardization; 2004.
+
+<a id="ref107"></a>**[107]** Aznar-Siguan G, Bresch DN. CLIMADA v1: a global weather and climate risk assessment platform. *Geoscientific Model Development* 2019;12(7):3085–3097. [doi:10.5194/gmd-12-3085-2019](https://doi.org/10.5194/gmd-12-3085-2019)
+
+<a id="ref108"></a>**[108]** Natural Earth. 1:10m Physical Vectors: Coastline, version 5.1.2. Public domain. Available: [naturalearthdata.com](https://www.naturalearthdata.com/downloads/10m-physical-vectors/10m-coastline/)
+
+<a id="ref109"></a>**[109]** Billinton R, Allan RN. *Reliability Evaluation of Power Systems*. 2nd ed. New York: Plenum Press; 1996. [doi:10.1007/978-1-4899-1860-4](https://doi.org/10.1007/978-1-4899-1860-4)
+
+<a id="ref110"></a>**[110]** Bennett JA, Trevisan CN, DeCarolis JF, Ortiz-García C, Pérez-Lugo M, Etienne BT, Clarens AF. Extending energy system modelling to include extreme weather risks and application to hurricane events in Puerto Rico. *Nature Energy* 2021;6(3):240–249. [doi:10.1038/s41560-020-00758-6](https://doi.org/10.1038/s41560-020-00758-6)
+
 ## Weather and River Data
 
 <a id="ref90"></a>**[90]** Harrigan S, Zsoter E, Alfieri L, Prudhomme C, Salamon P, Wetterhall F, Barnard C, Cloke H, Pappenberger F. GloFAS-ERA5 operational global river discharge reanalysis 1979–present. *Earth System Science Data* 2020;12(3):2043–2060. [doi:10.5194/essd-12-2043-2020](https://doi.org/10.5194/essd-12-2043-2020)
@@ -224,6 +274,14 @@ This section provides the full bibliography for the ESFEX documentation. Referen
 <a id="ref91"></a>**[91]** Zsoter E. River discharge historical data from the Global Flood Awareness System. ECMWF; 2019. [doi:10.24381/cds.a4fdd6b9](https://doi.org/10.24381/cds.a4fdd6b9)
 
 <a id="ref92"></a>**[92]** Zippenfenig P. Open-Meteo.com Weather API. Zenodo; 2023. [doi:10.5281/zenodo.7970649](https://doi.org/10.5281/zenodo.7970649)
+
+<a id="ref94"></a>**[94]** van der Werf GR, Randerson JT, van Wees D, Chen Y, Giglio L, Hall J, Vernooij R, Mu M, Binte Shahid S, Barsanti KC, Yokelson R, Morton DC. Landscape fire emissions from the 5th version of the Global Fire Emissions Database (GFED5). *Scientific Data* 2025;12:1870. [doi:10.1038/s41597-025-06127-w](https://doi.org/10.1038/s41597-025-06127-w). Data: [doi:10.5281/zenodo.16794692](https://doi.org/10.5281/zenodo.16794692)
+
+<a id="ref95"></a>**[95]** Chen Y, Hall J, van Wees D, Andela N, Hantson S, Giglio L, van der Werf GR, Morton DC, Randerson JT. Multi-decadal trends and variability in burned area from the fifth version of the Global Fire Emissions Database (GFED5). *Earth System Science Data* 2023;15(11):5227–5259. [doi:10.5194/essd-15-5227-2023](https://doi.org/10.5194/essd-15-5227-2023). Data: [doi:10.5281/zenodo.7668424](https://doi.org/10.5281/zenodo.7668424)
+
+<a id="ref96"></a>**[96]** Scott JH, Thompson MP, Calkin DE. A wildfire risk assessment framework for land and resource management. Gen. Tech. Rep. RMRS-GTR-315. Fort Collins: U.S. Department of Agriculture, Forest Service, Rocky Mountain Research Station; 2013. [doi:10.2737/RMRS-GTR-315](https://doi.org/10.2737/RMRS-GTR-315)
+
+<a id="ref97"></a>**[97]** Napoli J, Gilbertson-Day JW, Scott JH, Vogler KC, Brough A. A Pilot Wildfire Risk Assessment for California. Pyrologix; 2022. Available: [pyrologix.com](https://pyrologix.com/reports/CAL_WildfireRiskPilot_Report.pdf)
 
 ## Standards
 

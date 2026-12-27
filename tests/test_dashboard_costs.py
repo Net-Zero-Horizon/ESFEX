@@ -187,3 +187,62 @@ def test_second_system_costs_are_not_zero(tmp_path):
     assert a["startup_cost"] == 0.0
     assert whole["fuel_cost"] == pytest.approx(72.0)
     assert whole["startup_cost"] == pytest.approx(5.0)
+
+
+# ── A year whose dispatch window failed: NaN at its steps ─────────────
+
+
+def _blank_steps(path, steps, value):
+    """Set *steps* of every hourly (24-step) dataset of the year to *value*."""
+    with h5py.File(path, "r+") as f:
+        def _visit(_name, obj):
+            if isinstance(obj, h5py.Dataset) and obj.shape[-1:] == (24,):
+                arr = obj[()].astype(float)
+                arr[..., steps] = value
+                obj[...] = arr
+        f["detailed_results"].visititems(_visit)
+
+
+def test_costs_of_a_year_with_a_failed_window_skip_its_steps(tmp_path):
+    """Steps 14-19 failed (NaN): every cost is that of the other steps,
+    the same as with those steps at 0, never NaN."""
+    nan_p, zero_p = tmp_path / "nan.h5", tmp_path / "zero.h5"
+    for p, value in ((nan_p, np.nan), (zero_p, 0.0)):
+        _master_built_file(p)
+        _blank_steps(p, slice(14, 20), value)
+    with h5py.File(nan_p, "r") as f:
+        got = DashboardLoader({}, {})._per_system_cost(f, "", 2025)
+    with h5py.File(zero_p, "r") as f:
+        ref = DashboardLoader({}, {})._per_system_cost(f, "", 2025)
+    assert got == pytest.approx(ref)
+    assert all(np.isfinite(v) for v in got.values() if isinstance(v, float))
+    # coal 18 MWh × 1 + Gas CC 72 MWh × 3; the two starts stay
+    assert got["fuel_cost"] == pytest.approx(18 + 72 * 3.0)
+    assert got["startup_cost"] == pytest.approx(2 * 10.0)
+
+
+def test_uc_overview_of_a_year_with_a_failed_window(tmp_path):
+    """KPIs of the dispatched steps; the hourly series reach the page as
+    strict JSON (null at the failed steps)."""
+    import json
+
+    from test_results_charts_tech import _dispatched_prices, _failed_window_file
+
+    from esfex.visualization.panels.results_charts import _open_scenario
+    path = _failed_window_file(tmp_path / "res.h5")
+    loader = DashboardLoader({}, {})
+    with h5py.File(path, "r") as f:
+        sc = _open_scenario(f, "", "year_2025_threshold_0")
+        hourly = loader._read_uc_hourly(f, "", sc)
+        kpis = loader._uc_kpis(f, "", sc, hourly, 2025)
+        dispatch = loader._read_year_dispatch(f, "", 2025)
+    json.dumps(hourly, allow_nan=False)
+    assert hourly["trajectory"]["lmp"][30] is None
+    # 36 dispatched steps: 0.5 MW shed, 2 MW discharged of a 20 MWh battery
+    assert "18 MWh" in kpis["ens"]["value"]
+    assert "3.60" in kpis["battery_cycles"]["value"]
+    avg = float(np.mean(_dispatched_prices()))
+    assert kpis["avg_lmp"]["value"] == f"{avg:,.1f} USD/MWh"
+    # Coal 40 + gas 25 MW at a dispatched step, a gap at a failed one
+    assert sum(s["values"][0] for s in dispatch["series"]) == pytest.approx(65.0)
+    assert all(s["values"][30] is None for s in dispatch["series"])

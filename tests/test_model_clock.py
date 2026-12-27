@@ -152,8 +152,12 @@ def test_clock_setting_validation():
 
 
 def test_weather_backends_time_base():
-    assert weather_source_zone("open_meteo", -82.4) == "UTC"
-    assert weather_source_zone("era5_atlite", -82.4) == "UTC"
+    from solarex.data.sources import SOURCES, source_time_zone
+
+    for source in SOURCES:
+        for lon in (-180.0, -97.0, -82.4, 0.0, 7.5, 137.0, 180.0):
+            assert weather_source_zone(source, lon) == source_time_zone(source, lon)
+    assert weather_source_zone("era5", -82.4) == "UTC"
     # NASA POWER answers in local solar time: the 15° longitude band.
     assert weather_source_zone("nasa_power", -97.0) == "Etc/GMT+6"
     lst = weather_to_model_clock(HOURS, "nasa_power", -97.0, "America/Havana", 2023)

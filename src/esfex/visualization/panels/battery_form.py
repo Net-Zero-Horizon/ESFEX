@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -25,8 +25,8 @@ from PySide6.QtWidgets import (
 from esfex.visualization.data.gui_model import GuiModel
 from esfex.visualization.i18n import tr
 from esfex.visualization.panels.multi_edit import (
-    add_choices, combo_value, life_extension_combo, load_life_extension,
-    select_value, store_life_extension,
+    add_choices, combo_value, life_extension_combo, load_flag, load_life_extension,
+    select_value, store_flag, store_life_extension,
 )
 from esfex.visualization.panels.visual_style_widget import VisualStyleWidget
 
@@ -119,6 +119,10 @@ class BatteryForm(QWidget):
         fl_life.addRow(tr("battery_form.life_time"), self._life_time)
         self._initial_age = self._int_spin(0, 100)
         fl_life.addRow(tr("battery_form.initial_age"), self._initial_age)
+        self._in_service_year = self._int_spin(0, 2200)
+        self._in_service_year.setSpecialValueText(tr("in_service_year.not_given"))
+        self._in_service_year.setToolTip(tr("in_service_year.tooltip"))
+        fl_life.addRow(tr("in_service_year.label"), self._in_service_year)
         self._life_extension = life_extension_combo(tr("battery_form.life_extension_tooltip"))
         self._life_extension.currentIndexChanged.connect(self._on_changed)
         fl_life.addRow(tr("battery_form.life_extension"), self._life_extension)
@@ -144,6 +148,10 @@ class BatteryForm(QWidget):
         self._reservable.setToolTip(tr("battery_form.reservable_tooltip"))
         self._reservable.stateChanged.connect(self._on_changed)
         fl_op.addRow(tr("battery_form.reservable"), self._reservable)
+        self._inter_period_linking = QCheckBox()
+        self._inter_period_linking.setToolTip(tr("battery_form.inter_period_linking_tooltip"))
+        self._inter_period_linking.stateChanged.connect(self._on_changed)
+        fl_op.addRow(tr("battery_form.inter_period_linking"), self._inter_period_linking)
         self._inertia = self._dbl_spin(0, 100, 2)
         fl_op.addRow(tr("battery_form.inertia"), self._inertia)
         layout.addWidget(grp_op)
@@ -313,14 +321,15 @@ class BatteryForm(QWidget):
 
         self._life_time.setValue(inst.life_time)
         self._initial_age.setValue(inst.initial_age)
+        self._in_service_year.setValue(inst.in_service_year)
         load_life_extension(self._life_extension, [inst])
         self._degradation_rate.setValue(inst.degradation_rate)
         self._risk_coefficient.setValue(getattr(inst, "risk_coefficient", 1.0))
 
         self._ramp_up.setValue(inst.ramp_up)
         self._ramp_down.setValue(inst.ramp_down)
-        self._reservable.setTristate(False)
-        self._reservable.setChecked(bool(inst.reservable))
+        for attr, box in self._flag_map():
+            load_flag(box, [inst], attr)
         self._inertia.setValue(inst.inertia)
 
         self._fixed_cost.setValue(inst.fixed_cost)
@@ -362,13 +371,17 @@ class BatteryForm(QWidget):
         for attr, w in self._field_map():
             set_widget_value(w, collect_attr(instances, attr))
         load_life_extension(self._life_extension, instances)
-        flags = {bool(i.reservable) for i in instances}
-        self._reservable.setTristate(len(flags) > 1)
-        self._reservable.setCheckState(
-            Qt.PartiallyChecked if len(flags) > 1
-            else Qt.Checked if flags.pop() else Qt.Unchecked)
+        for attr, box in self._flag_map():
+            load_flag(box, instances, attr)
 
         self._updating = False
+
+    def _flag_map(self):
+        """Return (model_attr, check box) pairs."""
+        return [
+            ("reservable", self._reservable),
+            ("inter_period_linking", self._inter_period_linking),
+        ]
 
     def _field_map(self):
         """Return (model_attr, widget) pairs for simple fields."""
@@ -389,6 +402,7 @@ class BatteryForm(QWidget):
             ("max_DoD", self._max_DoD),
             ("life_time", self._life_time),
             ("initial_age", self._initial_age),
+            ("in_service_year", self._in_service_year),
             ("degradation_rate", self._degradation_rate),
             ("risk_coefficient", self._risk_coefficient),
             ("ramp_up", self._ramp_up),
@@ -447,10 +461,8 @@ class BatteryForm(QWidget):
             for inst in instances:
                 inst.technology_id = tech_id
 
-        if self._reservable.checkState() != Qt.PartiallyChecked:
-            self._reservable.setTristate(False)
-            for inst in instances:
-                inst.reservable = self._reservable.isChecked()
+        for attr, box in self._flag_map():
+            store_flag(box, instances, attr)
 
         store_life_extension(self._life_extension, instances)
 

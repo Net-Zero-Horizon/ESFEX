@@ -4,7 +4,8 @@
 run is sound and what it decided: cost and its components (with a check
 that they add up to the total), RE share against the target, load shed,
 curtailment, emissions, builds and retirements, capacity in service,
-storage, transmission losses, and the run's warnings and the master's
+storage, transmission losses, the AC power flow verification of the
+dispatch, and the run's warnings and the master's
 binding constraints when the file records them.
 
 It reads lazily: attributes, the per-year scalars and only the two
@@ -27,7 +28,7 @@ from esfex.api._common import ApiError
 
 # Sections of a summary, in display order (``esfex summary --section``)
 SECTIONS = ("costs", "re", "shedding", "curtailment", "emissions", "builds",
-            "capacity", "storage", "losses", "warnings", "binding")
+            "capacity", "storage", "losses", "ac_power_flow", "warnings", "binding")
 
 # A cost total and the sum of its components may differ by this much
 _COST_ABS_TOL = 1.0      # $
@@ -230,10 +231,11 @@ def _year_dataset(sc, name: str):
 
 
 def _step_totals(ds, num_nodes: Optional[int]):
-    """A ``(nodes, steps)`` (or old ``(steps,)``) dataset summed over nodes."""
+    """A ``(nodes, steps)`` (or old ``(steps,)``) dataset summed over nodes.
+    The steps of a dispatch window that failed (NaN) count as zero."""
     import numpy as np
 
-    arr = np.asarray(ds[()], dtype=float)
+    arr = np.nan_to_num(np.asarray(ds[()], dtype=float), nan=0.0)
     if arr.ndim == 1:
         return arr
     if arr.ndim == 2:
@@ -370,22 +372,34 @@ def _storage(sc, builds: Optional[dict]) -> dict:
             "built_mwh": (builds or {}).get("storage_mwh")}
 
 
-def _loss_repair(f, sc, year: int) -> Optional[dict]:
-    """Loss-repair bounds (first PWL solve: lower bound; final repaired
-    solve: upper bound) wherever the file records them: ``loss_repair*``
-    attributes of the year's group, or ``/diagnostics/loss_repair/year_Y``."""
-    out = {k: _txt(v) for k, v in sc.attrs.items() if "loss_repair" in k}
-    gp = f"diagnostics/loss_repair/year_{year}"
-    if gp in f:
-        out.update({k: _txt(v) for k, v in f[gp].attrs.items()})
-    return out or None
-
-
-def _losses(f, sc, attrs, year: int) -> dict:
+def _losses(sc, attrs) -> dict:
+    """The year's line losses; ``*_excess``: the share by which the lines of
+    the dispatch or the master lost more than their flows' losses, None in a
+    file that does not record it."""
     mwh = _f(attrs.get("transmission_losses"))
     demand = _f(attrs.get("total_demand"))
     return {"energy_mwh": mwh, "share_of_demand": mwh / demand if mwh is not None and demand else None,
-            "loss_repair": _loss_repair(f, sc, year)}
+            "dispatch_excess": _f(sc.attrs.get("dispatch_line_loss_excess")),
+            "master_excess": _f(sc.attrs.get("master_line_loss_excess"))}
+
+
+def _ac_power_flow(sc) -> Optional[dict]:
+    """The AC power flow verification of the year's dispatch in figures
+    (attributes of ``ac_power_flow``); None when the run made none."""
+    grp = sc.get("ac_power_flow") if sc is not None else None
+    if grp is None:
+        return None
+    a = {k: _txt(v) for k, v in grp.attrs.items()}
+    return {
+        "steps_checked": a.get("steps_checked"),
+        "steps_converged": a.get("steps_converged"),
+        "steps_with_voltage_violations": a.get("steps_with_voltage_violations"),
+        "steps_with_overloads": a.get("steps_with_overloads"),
+        "voltage_limits_pu": [a.get("voltage_min_pu"), a.get("voltage_max_pu")],
+        "voltage_range_pu": ([a["lowest_voltage"], a["highest_voltage"]]
+                             if "lowest_voltage" in a else None),
+        "highest_loading": a.get("highest_loading"),
+    }
 
 
 # ── Public ────────────────────────────────────────────────────────────────
@@ -470,6 +484,14 @@ def summary(path: Union[str, Path], years: Optional[Iterable[int]] = None,
                        "demand_mwh": _f(attrs.get("total_demand")),
                        "generation_mwh": _f(attrs.get("total_generation")),
                        "solve_time_s": _f(attrs.get("solve_time"))}
+            failed = attrs.get("failed_windows")
+            failed = [int(w) for w in (failed if isinstance(failed, list) else
+                                       [] if failed is None else [failed])]
+            if "year_steps" in attrs:
+                # The dispatch windows that failed and the steps the totals cover
+                y["dispatch"] = {"failed_windows": failed,
+                                 "dispatched_steps": int(attrs.get("dispatched_steps", 0)),
+                                 "year_steps": int(attrs["year_steps"])}
             if "costs" in secs:
                 y["costs"] = _costs(path, f, year, attrs, out.checks)
             if "re" in secs:
@@ -492,13 +514,20 @@ def summary(path: Union[str, Path], years: Optional[Iterable[int]] = None,
             if "storage" in secs and sc is not None:
                 y["storage"] = _storage(sc, builds)
             if "losses" in secs:
-                y["losses"] = _losses(f, sc, attrs, year) if sc is not None else {
+                y["losses"] = _losses(sc, attrs) if sc is not None else {
                     "energy_mwh": _f(attrs.get("transmission_losses")),
-                    "share_of_demand": None, "loss_repair": None}
+                    "share_of_demand": None, "dispatch_excess": None, "master_excess": None}
+            if "ac_power_flow" in secs:
+                y["ac_power_flow"] = _ac_power_flow(sc)
             if not y["feasible"]:
+                d = y.get("dispatch")
+                detail = ("no dispatch for their hours" if not d or not d["failed_windows"] else
+                          f"{len(d['failed_windows'])} windows, no dispatch for "
+                          f"{d['year_steps'] - d['dispatched_steps']} of {d['year_steps']} "
+                          "steps; the year's totals cover the others")
                 out.checks.append({"code": "infeasible_year", "year": year,
                                    "message": f"Year {year}: some dispatch windows failed "
-                                              "(no dispatch for their hours)"})
+                                              f"({detail})"})
             out.years.append(y)
         # One note per kind, not one per year
         out.notes.extend(dict.fromkeys(notes))

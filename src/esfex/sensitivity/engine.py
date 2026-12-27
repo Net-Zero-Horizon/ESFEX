@@ -17,7 +17,8 @@ from pathlib import Path
 from typing import Callable
 
 import numpy as np
-import yaml
+
+from esfex.utils.yaml_io import read_yaml, write_yaml
 
 logger = logging.getLogger(__name__)
 
@@ -225,7 +226,7 @@ class SensitivityEngine:
             progress_callback(0, self.n_evaluations, "Generating samples...")
 
         with open(base_config_path) as f:
-            base_config = yaml.safe_load(f)
+            base_config = read_yaml(f)
 
         samples = self.generate_samples()
         n_eval = samples.shape[0]
@@ -248,7 +249,7 @@ class SensitivityEngine:
             tmp_path = tmp.name
             tmp.close()
             with open(tmp_path, "w") as f:
-                yaml.safe_dump(config, f, default_flow_style=False)
+                write_yaml(config, f, sort_keys=True)
 
             # Run simulation
             run_output = str(output_base / f"run_{i:04d}")
@@ -565,7 +566,8 @@ def _extract_kpis_from_results(output_dir: str) -> dict[str, float]:
                             continue
                         found_years = True
                         if "curtailment" in yg:
-                            curtailment += float(np.sum(yg["curtailment"][...]))
+                            # steps of a failed dispatch window are NaN
+                            curtailment += float(np.nansum(yg["curtailment"][...]))
                             found_curt = True
                         # Investments below 0.1 MW are not written (count as 0)
                         for key, val in yg.attrs.items():

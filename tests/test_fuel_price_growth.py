@@ -76,6 +76,18 @@ def test_master_input_carries_the_fuel_growth():
 
 
 @pytest.mark.julia
+def test_master_input_carries_the_price_of_the_budget_overrun():
+    from esfex.bridge.adapters import MasterProblemAdapter
+
+    system = _system()
+    for price in (10.0, 100.0):
+        system.penalties.investment_budget_violation = price
+        master = MasterProblemAdapter(config=system, years=[2025], base_year=2025,
+                                      demand=np.full((24, 1), 30.0))
+        assert master._create_input().budget_slack_penalty == price
+
+
+@pytest.mark.julia
 def test_masters_grow_fuel_prices_from_the_runs_first_year(tmp_path):
     """Each myopic year's master (base_year = its own year) and the
     foresight master get the run's first year as the fuel price base."""
@@ -88,7 +100,7 @@ def test_masters_grow_fuel_prices_from_the_runs_first_year(tmp_path):
     assert captured["fuel_price_base_year"] == 2025
 
 
-def test_lcoe_charges_the_years_fuel_price(tmp_path):
+def test_operating_cost_charges_the_years_fuel_price(tmp_path):
     from types import SimpleNamespace
 
     from test_runner import _create_orchestrator
@@ -108,4 +120,5 @@ def test_lcoe_charges_the_years_fuel_price(tmp_path):
     res = YearResults(year=2027, objective=0.0, solve_time=0.0, feasible=True,
                       gen_output=np.array([[[5.0, 5.0]]]), prices=np.array([[10.0, 20.0]]))
     orch._compute_derived_metrics(res)
-    np.testing.assert_allclose(res.lcoe[0, 0], [1.21, 1.21])
+    np.testing.assert_allclose(res.operating_cost[0, 0], [1.21, 1.21])
+    assert res.lcoe[0, 0] == pytest.approx(1.21)

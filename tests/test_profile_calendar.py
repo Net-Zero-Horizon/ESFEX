@@ -208,9 +208,10 @@ def test_profile_year_block_follows_horizon_hours():
 # ── initial RE share ───────────────────────────────────────────────────────
 
 def test_renewable_without_profile_counts_at_full_capacity(tmp_path):
-    gens = {"bio": _make_generator("Bio", "Renewable", "Biomass", [30.0, 0.0]),
+    new = {"degradation_rate": [0.0, 0.0]}
+    gens = {"bio": _make_generator("Bio", "Renewable", "Biomass", [30.0, 0.0], **new),
             "pv": _make_generator("PV", "Renewable", "Sun", [100.0, 0.0],
-                                  availability_file="pv.csv")}
+                                  availability_file="pv.csv", **new)}
     orch = Orchestrator(_make_esfex_config(_make_system_config(generators=gens)),
                         output_dir=tmp_path)
     key = next(k for k in orch.primary_system.generators if k.endswith("pv"))

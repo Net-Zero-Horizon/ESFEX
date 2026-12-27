@@ -75,9 +75,7 @@ function objectiveLabel(obj, fallback) {
         cost_optimal: _t("web.charts.mga_annotated_dendrogram.obj_cost_optimal"),
         hsj_diversity: _t("web.charts.mga_annotated_dendrogram.obj_hsj_diversity"),
         min_total_build: _t("web.charts.mga_annotated_dendrogram.obj_min_total_build"),
-        max_tech_equity: _t("web.charts.mga_annotated_dendrogram.obj_max_tech_equity"),
-        max_regional_equity: _t("web.charts.mga_annotated_dendrogram.obj_max_regional_equity"),
-        evolutionary_dist: _t("web.charts.mga_annotated_dendrogram.obj_evolutionary_dist"),
+        capacity_scores: _t("web.charts.mga_annotated_dendrogram.obj_capacity_scores"),
     };
     return names[obj] || fallback || obj;
 }

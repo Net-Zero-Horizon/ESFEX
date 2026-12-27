@@ -38,6 +38,24 @@ GEOFABRIK_INDEX_URL = "https://download.geofabrik.de/index-v1.json"
 
 # Major-road classes kept for fuel-truck routing (mirrors the Overpass path).
 _ROAD_CLASSES = ("motorway", "trunk", "primary", "secondary")
+# Tags read from an extract, per element type. One object in several hundred
+# carries any of them, so they go to pyosmium as a filter in C++
+# (_pbf_tag_filter); _pbf_relevant has the conditions on more than one tag.
+_POWER_TAGS = {
+    "substation": ("substation",),
+    "generator": ("generator", "plant"),
+    "line": ("line", "cable"),
+    "transformer": ("transformer",),
+    "converter": ("converter",),
+    "storage": ("storage",),
+}
+_FUEL_TAGS = {
+    "industrial": ("refinery", "fuel_depot", "petroleum_terminal", "oil",
+                   "tank_farm"),
+    "man_made": ("storage_tank", "oil_terminal"),
+}
+# Fuel sites only with a fuel cargo
+_FUEL_CARGO_TAGS = {"landuse": ("port",), "harbour": ("yes",)}
 # Roads are auxiliary; keep only those within this many degrees (~55 km) of a
 # fuel feature so the routing graph stays small instead of holding every major
 # road in the country.
@@ -72,12 +90,13 @@ def should_use_geofabrik(bounds, polygon, min_span_deg: float = 2.0) -> bool:
 
 
 def make_osm_fetcher(bounds, *, min_voltage_kv, min_capacity_mw,
-                     element_types, polygon, parent=None):
+                     element_types, polygon, parent=None, area=None):
     """Return the appropriate OSM fetcher for the domain: Geofabrik for
-    country-scale study areas, Overpass for small bounding boxes."""
+    country-scale study areas, Overpass for small bounding boxes. *area* is
+    the domain's :class:`~.geo_domain.CountryArea` when it is a country."""
     kw = dict(
         min_voltage_kv=min_voltage_kv, min_capacity_mw=min_capacity_mw,
-        element_types=element_types, parent=parent, polygon=polygon,
+        element_types=element_types, parent=parent, polygon=polygon, area=area,
     )
     if should_use_geofabrik(bounds, polygon):
         logger.info("OSM backend: Geofabrik local extract (country-scale).")
@@ -267,82 +286,98 @@ class GeofabrikGridFetcher(OSMGridFetcher):
     def _tagdict(taglist) -> dict:
         return {t.k: t.v for t in taglist}
 
+    def _pbf_tag_filter(self):
+        """The pyosmium filter that passes the objects with a tag the
+        selected element types read."""
+        from osmium.filter import TagFilter
+
+        tags = [("power", v) for et, vals in _POWER_TAGS.items()
+                if et in self.element_types for v in vals]
+        if {"fuel_entry", "fuel_storage"} & self.element_types:
+            tags += [(k, v) for group in (_FUEL_TAGS, _FUEL_CARGO_TAGS)
+                     for k, vals in group.items() for v in vals]
+        if self._wants_roads:
+            tags += [("highway", v) for v in _ROAD_CLASSES]
+        return TagFilter(*tags)
+
     def _pbf_relevant(self, t) -> bool:
-        """Fast pre-filter on a pyosmium TagList — avoids building a full dict
-        for the vast majority of irrelevant elements."""
+        """Whether an object of the extract becomes a feature, by its tags."""
         et = self.element_types
         power = t.get("power")
         if power:
-            if power == "substation":
-                return "substation" in et
+            if not any(power in vals for k, vals in _POWER_TAGS.items() if k in et):
+                return False
             if power in ("generator", "plant"):
-                if "generator" not in et:
-                    return False
                 # Exclude roof-mounted PV — matches the Overpass query filter,
                 # and the vast rooftop flood is dropped downstream anyway
                 # (_is_rooftop_solar in _apply_filters).
                 return not (t.get("generator:place") == "roof"
                             or t.get("location") == "roof")
-            if power in ("line", "cable"):
-                return "line" in et
             if power == "transformer":
                 # Only voltage-tagged (transmission) transformers. A voltage-less
                 # pole/distribution transformer defaults to a spurious 220/110
                 # unit and injects fake buses — mirror the Overpass ["voltage"]
                 # requirement so both backends build the same network.
-                return "transformer" in et and bool(t.get("voltage"))
-            if power == "converter":
-                return "converter" in et
-            if power == "storage":
-                return "storage" in et
-            return False
+                return bool(t.get("voltage"))
+            return True
         if {"fuel_entry", "fuel_storage"} & et:
-            if t.get("industrial") in (
-                "refinery", "fuel_depot", "petroleum_terminal", "oil",
-                "tank_farm",
-            ):
+            if any(t.get(k) in vals for k, vals in _FUEL_TAGS.items()):
                 return True
-            if t.get("man_made") in ("storage_tank", "oil_terminal"):
-                return True
-            if t.get("landuse") == "port" and _is_fuel_cargo(t.get("cargo") or ""):
-                return True
-            if t.get("harbour") == "yes" and _is_fuel_cargo(t.get("cargo") or ""):
+            if (any(t.get(k) in vals for k, vals in _FUEL_CARGO_TAGS.items())
+                    and _is_fuel_cargo(t.get("cargo") or "")):
                 return True
         if self._wants_roads and t.get("highway") in _ROAD_CLASSES:
             return True
         return False
 
-    def _stream_pbf(self, pbf_path, domain) -> list[GridFeature]:
-        """Single streaming pass over the extract, converting relevant nodes and
-        ways to GridFeatures. Closed ways (substation/plant/fuel polygons) are
-        reduced to their node centroid in the same pass, so no expensive area
-        assembly is needed; multipolygon *relations* (a small minority) are
-        skipped."""
+    def _pbf_objects(self, pbf_path):
+        """The nodes and ways of the extract that pass
+        :meth:`_pbf_tag_filter`, the ways with the location of their nodes.
+
+        A first pass collects the nodes the ways use. The second keeps the
+        location of those alone: every node of a large country (Japan's
+        extract is 2.6 GB) would take more than 7 GB of memory.
+        """
         import osmium
+
+        kinds = osmium.osm.NODE | osmium.osm.WAY
+        tags = self._pbf_tag_filter()
+        used = osmium.IdTracker()
+        for obj in osmium.FileProcessor(str(pbf_path), kinds).with_filter(tags):
+            if self._cancelled:
+                return
+            if obj.is_node():
+                used.add_node(obj.id)
+            else:
+                used.add_references(obj)
+        locations = osmium.NodeLocationsForWays(osmium.index.create_map("flex_mem"))
+        locations.ignore_errors()
+        yield from (osmium.FileProcessor(str(pbf_path), kinds)
+                    .with_filter(used.id_filter().enable_for(osmium.osm.NODE))
+                    .with_filter(locations)
+                    .with_filter(tags))
+
+    def _stream_pbf(self, pbf_path, domain) -> list[GridFeature]:
+        """Convert the relevant nodes and ways of the extract to GridFeatures.
+        Closed ways (substation/plant/fuel polygons) are reduced to their node
+        centroid, so no expensive area assembly is needed; multipolygon
+        *relations* (a small minority) are skipped."""
         from shapely.geometry import Point
         from shapely.prepared import prep
 
-        prepared = prep(domain) if domain is not None else None
+        # A country is read with its waters
+        prepared = self._area or (prep(domain) if domain is not None else None)
         # A power line is kept by its two ends (see line_ends_in)
-        lines_in = line_domain(domain) if domain is not None else None
+        lines_in = line_domain(self._area or domain) if prepared else None
 
         def in_domain(lat, lng):
             return prepared is None or prepared.contains(Point(lng, lat))
 
         feats: list[GridFeature] = []
         seen: set = set()
-        n = 0
-        fp = osmium.FileProcessor(str(pbf_path)).with_locations()
-        for obj in fp:
+        for obj in self._pbf_objects(pbf_path):
             if self._cancelled:
                 break
-            n += 1
-            if n % 5_000_000 == 0:
-                self.progress.emit(
-                    min(60 + int(n / 1_000_000) % 30, 90),
-                    tr("grid_builder.progress_geofabrik_scanning",
-                       millions=n // 1_000_000, kept=len(feats)),
-                )
             t = obj.tags
             if not self._pbf_relevant(t):
                 continue
@@ -358,7 +393,7 @@ class GeofabrikGridFetcher(OSMGridFetcher):
                     oid = f"node/{obj.id}"
                     f = (self._process_element(tags, lat, lng, oid)
                          or self._process_fuel_element(tags, lat, lng, oid))
-                elif obj.is_way():
+                else:
                     power = t.get("power") or ""
                     highway = t.get("highway") or ""
                     coords: list = []
@@ -386,8 +421,6 @@ class GeofabrikGridFetcher(OSMGridFetcher):
                             continue
                     tags = self._tagdict(t)
                     f = self._build_feature(tags, geom_coords, f"way/{obj.id}")
-                else:
-                    continue  # relations skipped
             except Exception:
                 continue
             if f is not None and f.osm_id not in seen:

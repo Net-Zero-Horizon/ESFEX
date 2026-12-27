@@ -23,8 +23,7 @@ ESFEXConfig
  ├── MetaNetworkConfig
  │    └── SystemLinkConfig
  ├── RiskConfig
- │    ├── ClimateScenarioConfig, HazardScenarioConfig
- │    └── VOLLConfig
+ │    └── ClimateScenarioConfig, HazardScenarioConfig
  ├── LoggingConfig
  └── systems: dict[str, SystemConfig]
       ├── NodeConfig ── GeoCoordinate
@@ -134,6 +133,8 @@ Legacy uppercase aliases: `SIM_ROOFTOP`, `TARGET_RE_PENETRATION`, `MIN_ANNUAL_IN
 
 - `num_nodes -> int`: `nodes.num_nodes`.
 - `num_buses -> int`: `len(buses)`, or `num_nodes` when `buses` is empty. In practice `buses` is never empty after validation, because `_ensure_buses` creates one bus per node.
+- `fuels_at(node) -> dict`: the fuels as the system of the node defines them in a merged run (`fuels` otherwise).
+- `own_values() -> dict`: the penalties and fuel data that the systems of a merged run set differently, per node; empty when they agree or there is one system.
 
 **Validators (run after field validation, in this order):**
 
@@ -159,6 +160,7 @@ class NodeConfig(BaseModel):
     losses: list[float] = []                      # fraction per node
     transference_invest_cost: list[float] = []    # $/MW per node
     transference_invest_max: list[float] = []     # MW per node
+    transference_lead_time: list[int] = []        # years of construction per node
     node_coordinates: Optional[list[GeoCoordinate]] = None
     node_names: Optional[list[str]] = None
 ```
@@ -205,7 +207,8 @@ class GeneratorConfig(BaseModel):
     reservable: bool = True
     life_extension: Optional[bool] = None  # past life_time; None = the system's life_extension
     life_time: list[int]
-    initial_age: list[int]
+    initial_age: list[int]                 # in the first year
+    in_service_year: list[int] = []        # calendar year it enters service; 0 = initial_age holds
     degradation_rate: list[float]          # fraction/year
     decommissioning_cost: list[float]      # $/MW
     rated_power: list[float]               # MW
@@ -245,6 +248,7 @@ class BatteryConfig(BaseModel):
     fuel: str = "None"
     technology: Optional[str] = None       # battery technology pricing life extension
     reservable: bool = True
+    inter_period_linking: bool = True      # its level links the master's TSAM periods
     life_extension: Optional[bool] = None  # past life_time; None = the system's life_extension
     spillage: bool = True
     min_duration_hours: Optional[int] = None
@@ -264,6 +268,7 @@ class BatteryConfig(BaseModel):
     availability_file: Optional[str] = None   # alias "Availability"
     bus_index: Optional[int] = None
     bus_id_per_node: Optional[dict[int, str]] = None
+    in_service_year: list[int] = []        # calendar year it enters service; 0 = initial_age holds
     # plus the per-node lists life_time, initial_age, degradation_rate,
     # decommissioning_cost, rated_power, inertia, maintenance_cost,
     # invest_cost (prices life extension), invest_max_power (> 0 places the
@@ -288,6 +293,7 @@ class TechnologyConfig(BaseModel):
     eff_at_rated: list[float]
     degradation_rate: list[float]
     lifetime: int                          # years (scalar)
+    lead_time: int = 0                     # years of construction before it enters service
     availability_file: Optional[str] = None   # alias "Availability"
     fuel_cost: list[float] = [0.0]
     fuel_cost_curve: Optional[list[CostCurveConfig]] = None
@@ -315,6 +321,7 @@ class BatteryTechnologyConfig(BaseModel):
     efficiency_discharge: list[float]
     degradation_rate: list[float]
     lifetime: int
+    lead_time: int = 0                     # years of construction before it enters service
     soc_initial: list[float] = [0.5]
     max_DoD: list[float] = [0.9]
     throughput_degradation_cost: list[float] = [1.0]   # $/MWh discharged
@@ -322,6 +329,7 @@ class BatteryTechnologyConfig(BaseModel):
     ramp_down: list[float] = [0.0]
     fixed_cost: list[float] = [0.0]        # $/MW built per year
     reservable: bool = True
+    inter_period_linking: bool = True
     availability_file: Optional[str] = None   # alias "Availability"
     ...
 ```
@@ -362,7 +370,7 @@ class TemporalConfig(BaseModel):
     investment_resolution: int = 8760     # hours per investment period
     primary_energy_resolution: int = 24
     use_rolling_horizon: bool = True
-    mid_term_resolution_hours: int = 24   # >= 1, step of the year's mid-term run (reservoirs)
+    mid_term_resolution_hours: int = 24   # >= 1, step of the year's mid-term run (reservoirs, RE growth cap, operating budget)
     model_clock: str = "auto"            # 'auto', an IANA zone, 'UTC', 'Etc/GMT+5'
 ```
 
@@ -417,6 +425,7 @@ class PenaltiesConfig(BaseModel):
     rooftop_curtailment: float = 5
     co2_cost: float = 10                       # $/tCO2
     co2_budget_violation: float = 500
+    investment_budget_violation: float = 10    # $ per $ over max_annual_investment (master; dispatch with budget_scope: total)
     fre_penetration_loss: float = 100
     ev_loss: Optional[float] = None          # None -> loss_of_load
     loss_of_fuel_supply: float = 100
@@ -440,6 +449,7 @@ class MasterProblemConfig(BaseModel):
     solver_method: Literal["monolithic", "benders"] = "monolithic"
     benders_max_iterations: int = 50
     benders_tolerance: float = 1e-4
+    benders_processes: int = 0                   # 0 = as many as CPU threads, 1 = no extra process
     solver_options: dict[str, Any] = {}          # merged over solver.options, masters only
     use_tsam: bool = False
     tsam_num_periods: int = 10
@@ -460,11 +470,14 @@ Configuration for near-optimal alternative generation. Two methods share most fi
 class MGAConfig(BaseModel):
     enabled: bool = False
     method: Literal["mga", "spores"] = "mga"
-    objectives: list[SporesObjective] = []      # SPORES only
-    num_alternatives: int = 10                  # 1-100, MGA only
+    objectives: list[SporesObjective] = []      # SPORES only, solved in turn
+    num_alternatives: int = 10                  # 1-100: MGA loop, or SPORES capacity_scores
     slack_fraction: float = 0.05                # 0-0.5
     investment_threshold: float = 0.1
+    scoring_algorithm: Literal["evolving_average", "relative_deployment"] = "evolving_average"
 ```
+
+`scoring_algorithm` sets the scores of the SPORES objective `capacity_scores` ([SPORES-3 and SPORES-4](../formulation/capacity-expansion.md#1511-spores-scores-objective)). Under SPORES, `capacity_scores` gives `num_alternatives` alternatives and each other objective one.
 
 ### MGAConfig validation
 
@@ -480,14 +493,18 @@ A `@model_validator(mode="after")` activates when `enabled = True`:
 
 ```python
 class SporesObjective(str, Enum):
-    HSJ_DIVERSITY       = "hsj_diversity"
+    CAPACITY_SCORES     = "capacity_scores"
     MIN_TOTAL_BUILD     = "min_total_build"
-    MAX_TECH_EQUITY     = "max_tech_equity"
-    MAX_REGIONAL_EQUITY = "max_regional_equity"
-    EVOLUTIONARY_DIST   = "evolutionary_dist"
+    HSJ_DIVERSITY       = "hsj_diversity"
 ```
 
-The lowercase snake_case values match the Julia `Symbol` keys used by `apply_spores_objective!` in `mga.jl` (e.g. `"min_total_build"` \(\leftrightarrow\) `:min_total_build`) so round-tripping through YAML, the Pydantic schema, and the bridge layer is lossless. See [Capacity Expansion §15.10–§15.13](../formulation/capacity-expansion.md#1510-minimum-total-build-objective) for the LP formulation of each objective.
+- `capacity_scores`: SPORES (Lombardi et al. 2020; 2023, as Calliope 0.7 runs it): `num_alternatives` alternatives, each minimising every build weighted by a score computed from the plans before it (`scoring_algorithm`).
+- `min_total_build`: one alternative with the fewest MW built.
+- `hsj_diversity`: one Hop-Skip-Jump alternative, the objective the `mga` method repeats.
+
+A YAML file naming any other value is refused with the list of valid values.
+
+The lowercase snake_case values match the Julia `Symbol` keys of `run_spores` in `mga.jl` (e.g. `"min_total_build"` \(\leftrightarrow\) `:min_total_build`) so round-tripping through YAML, the Pydantic schema, and the bridge layer is lossless. See [Capacity Expansion §15.10–§15.11](../formulation/capacity-expansion.md#1510-minimum-total-build-objective) for the LP formulation of each objective.
 
 ---
 
@@ -518,8 +535,8 @@ class DCPowerFlowConfig(BaseModel):
     voltage_level_kv: float = 220.0     # kV
     max_angle_diff_deg: float = 30.0    # degrees (0-90), AC-OPF only
     slack_bus: int = 0                  # 0-indexed
-    loss_model: Literal["none", "linear", "pwl"] = "pwl"
-    pwl_loss_tolerance_mw: float = 0.01 # MW, dispatch, master and Benders (> 0)
+    loss_model: Literal["none", "linear", "pwl", "quadratic"] = "quadratic"
+    pwl_loss_tolerance_mw: float = 0.01 # MW, segments of "pwl" (> 0)
 ```
 
 There is no `enabled` or `enable_angle_limits` field; the network formulation is selected by `SystemConfig.power_flow_mode`.
@@ -593,6 +610,7 @@ class ElectrolyzerConfig(BaseModel):
     fuel: str = "Hydrogen"
     energy_per_kg_h2: float = 50.0      # kWh/kg H2
     water_cost: float = 0.001           # $/kg H2
+    lead_time: int = 0                  # years of construction before it enters service
     ...                                 # per-node lists, all required
 ```
 
