@@ -442,7 +442,7 @@ To cite the software of a given release, use its Zenodo record:
   year    = {2026},
   url     = {https://github.com/Net-Zero-Horizon/ESFEX},
   doi     = {10.5281/zenodo.20504838},
-  version = {0.4.5},
+  version = {0.5.0},
   license = {Apache-2.0}
 }
 ```
