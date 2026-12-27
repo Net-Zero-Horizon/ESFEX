@@ -67,10 +67,14 @@ def test_one_changelog():
     # The released version has its section
     version = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"]
     assert version in releases
-    # One entry, one title
-    unreleased = page.split("## [Unreleased]", 1)[1].split("\n## [", 1)[0]
-    titles = re.findall(r"^- \*\*(.+?)\*\*", unreleased, re.M | re.S)
-    assert len(titles) > 100 and len(set(titles)) == len(titles)
+    # One entry, one title, in what is not released yet and in the release
+    sections = dict(zip(releases, re.split(r"^## \[[^\]]+\].*$", page, flags=re.M)[1:]))
+    for name in ("Unreleased", version):
+        titles = [" ".join(title.split()) for title in
+                  re.findall(r"^- \*\*(.+?)\*\*", sections[name], re.M | re.S)]
+        assert len(titles) == len(re.findall(r"^- ", sections[name], re.M)), name
+        assert len(set(titles)) == len(titles), name
+    assert len(re.findall(r"^- \*\*", sections[version], re.M)) > 100
 
 
 def test_juliacall_takes_a_julia_esfex_is_tested_with():

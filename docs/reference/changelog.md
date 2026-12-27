@@ -9,6 +9,83 @@ Per-release notes are also published on the
 
 ## [Unreleased]
 
+## [0.5.0] — 2026-12-27
+
+### Highlights
+
+- **What the master builds can take years to build.** With `lead_time`
+  (`transference_lead_time` for lines, `reservoir_lead_time` for a
+  reservoir expansion) a build enters service that many years after the
+  decision, its cost is spent over the construction years and its
+  annuities include their interest, in perfect foresight and in myopic
+  mode. `in_service_year` puts an existing unit in service in a later year
+  of the run.
+- **The dispatch holds the plan's annual limits.** With
+  `budget_scope: total`, a year's dispatch has the operating budget that
+  the plan's investment leaves of `max_annual_investment`, and in a
+  `development` run it keeps to the growth cap of the renewable share
+  (`max_annual_increment`). The year's mid-term run, which gave the rolling
+  windows their reservoir levels, also gives them the year's budget and the
+  energy of the cap; with the fuel supply chain on, the windows still share
+  the budget by demand.
+- **Line losses are quadratic by default.** Each line loses `r·F²` of its
+  flow, found by successive linearisation, and the nodal prices include the
+  marginal losses. `loss_model: pwl` is PyPSA's piecewise-linear model in
+  one solve, and the loss repair is gone.
+- **Benders decomposes the master by day, in several processes.** Each
+  modelled day of each year is a subproblem, as in the Benders
+  decomposition of GenX, with the days, weights and prices of the
+  monolithic master. Over 25 years of a Cuba case (136 nodes) it converges
+  0.0005 % above the monolithic master's cost, in 798 s and 28.3 GB with 16
+  processes against 894 s and 10.5 GB.
+- **The AC-OPF modes and the SCOPF on real networks.** The SOC and QC
+  relaxations and the SCOPF add only the limits in use, the SDP relaxation
+  is written clique by clique and the exact AC-OPF starts from the DC
+  dispatch. The five AC modes write their flows and losses, the results
+  file holds the AC power flow verification, and the SCOPF sees
+  transformers and scheduled outages.
+- **Limits on the flow of a group of lines** (`transmission_interfaces`),
+  in the master, the dispatch and the AC-OPF modes. An inter-system link
+  has its own cost, limit and current type, the flow of a DC line is
+  controlled, and each system of a joint run pays its own prices.
+- **MGA and SPORES as published.** Hop-Skip-Jump is DeCarolis's objective
+  and SPORES the scores' loop of Lombardi et al., computed as Calliope 0.7
+  does. Three objectives are removed, each alternative reports the Gini of
+  its builds, and a run that asks for alternatives and gets none ends with
+  an error.
+- **The Risk & Resilience Workbench reads published hazard maps** (STORM,
+  GEM, WRI Aqueduct Floods, the Global Tsunami Model, GFED5.1). The risk
+  coefficient is the expected share of a year an element is in service, as
+  Hazus computes the loss of function; candidate technologies get one per
+  node, and the resilience metrics are the LOLE and the EENS of a year.
+- **The Grid Builder on large countries.** pyosmium filters an OSM extract
+  (South Korea: from 285 s to 12 s), a country is fetched with its coast and
+  sea and without a limit of features, and the bundled infrastructure
+  database gives the frequency converter stations and the rated power of
+  HVDC links. A node delivers its demand at every one of its substations,
+  and the voltage levels of a reduced node are joined inside it.
+- **Solar and wind resources come from solarex and windrex** (0.3.0 or
+  later), with ERA5 as a weather source of its own. Solar profiles are
+  those of a tilted panel, and those from Open-Meteo no longer come one
+  hour late.
+- **The LCOE of the results is a levelised cost,** one figure per node and
+  year with the investment annuities the master charges. Scripts that read
+  `lcoe/` by hour have to read `operating_cost/`; `vallcoe/` and
+  `battery_vallcoe/` are no longer written.
+- **ESFEX runs on Julia 1.11, 1.12 and 1.13,** the versions its tests pass
+  on, and juliacall installs one of them.
+- **Results differ from 0.4.5.** Besides the losses and the dispatch's
+  annual limits: the master chooses the level at which a battery and a
+  reservoir start and end each representative day, each dispatch window
+  brings the fuel tanks back to their initial level, minimum up and down
+  times last across windows, the initial RE share counts the renewables in
+  service, and a fuel tank or a route is expanded only where the
+  configuration says so. See *Changed* and *Fixed*. The settings
+  `risk.voll`, `risk.insurance_premium_rate`, `risk.monte_carlo_samples`,
+  `risk.monte_carlo_seed` and a hazard scenario's `year_of_occurrence` are
+  reported as unknown keys, and the SPORES objectives `evolutionary_dist`,
+  `max_tech_equity` and `max_regional_equity` are refused.
+
 ### Performance
 
 - **Projects are read and written with libyaml.** PyYAML's own parser and
@@ -387,16 +464,22 @@ Per-release notes are also published on the
 
 - **Line losses are quadratic by default, `loss_model: quadratic`.** Each
   line loses `r·F²` of its flow: the model is solved without losses, then
-  with the losses linearised at the flows just found, until they agree
-  within 0.5 % and the cost stops moving (Eldridge, O'Neill and Castillo,
-  2016, with the stopping rule of Xpress SLP). This replaces the
-  piecewise-linear losses with their repair, which solved again, up to 8
-  rounds, the hours whose lines lost more than their flows. Dispatch windows
-  of 48 h take 6 to 9 solves: 4-5 s each in a case of Japan (137 nodes)
-  that took 16-19 s, 6-11 s in one of Cuba that took 12-13 s and 2-4 s in
-  one of South Korea that took 4-5 s. The losses are in the bus balances,
-  with no variable or row of their own, and the nodal prices include the
-  marginal losses.
+  with the losses linearised at the flows just found (Eldridge, O'Neill and
+  Castillo, 2016). The solves go on until the losses are within 0.5 % of
+  those of the flows and, as Xpress SLP does with active step bounds, no
+  flow is at its step limit or the costs of the last five solves lie within
+  0.01 % of their mean (for a unit commitment window, within the gap of its
+  solves where that is wider). This replaces the piecewise-linear losses
+  with their repair, which solved again, up to 8 rounds, the hours whose
+  lines lost more than their flows. Dispatch windows of 48 h take 6 to 9
+  solves: 4-5 s each in a case of Japan (137 nodes) that took 16-19 s, 6-11
+  s in one of Cuba that took 12-13 s and 2-4 s in one of South Korea that
+  took 4-5 s. With HiGHS, windows of a case of Japan take 58-60 s where
+  Gurobi takes 4.3-4.7 s. In 18 windows of Japan and South Korea the cost
+  ends within 0.003 % of that of 14 solves, and the lines lose within 0.07 %
+  of what their flows do. The losses are in the bus balances, with no
+  variable or row of their own, and the nodal prices include the marginal
+  losses.
 
 - **`loss_model: pwl` is PyPSA's piecewise-linear model, one solve and no
   correction.** One loss variable per line above the secants of `r·F²`,
@@ -1388,26 +1471,6 @@ Per-release notes are also published on the
   started at 50 % and the master built 48 MW of wind in the first year; it
   starts at 0 % and builds 8 MW. A Cuba case with no renewable unit past
   its lifetime starts at 4.21 % instead of 4.25 %.
-
-- **Quadratic line losses are not taken for converged with flows held by
-  their step limits.** The solves stopped once the losses were within
-  0.5 % of those of the flows. A flow at its step limit moves little, so
-  its losses hold while it is still on its way: a 48 h window of South
-  Korea stopped at the third solve with 38 of 4,512 flows at their limits,
-  0.17 % above its optimum (241.03 against 240.62 M$). As Xpress SLP does
-  with active step bounds, the solves now go on until no flow is at its
-  step limit or the costs of the last five solves lie within 0.01 % of
-  their mean (for a unit commitment window, within the gap of its solves
-  where that is wider). That window takes 9 solves and ends at 240.62 M$.
-  In 18 windows of Japan and South Korea the solves go from 2-5 to 6-9 and
-  the cost ends within 0.003 % of that of 14 solves; it was up to 0.17 %
-  away. The lines lose within 0.07 % of what their flows do, where it was
-  0.13 to 0.50 %. Windows take longer: 1.2-2.7 s become 2.4-4.1 s in a case
-  of South Korea, and 3.8-6.4 s become 6.4-11.4 s in one of Cuba, whose
-  mid-term schedule goes from 149 to 220 s. In one of Japan they take
-  3.8-5.3 s before and 4.3-4.7 s after with Gurobi, 37-39 s become 58-60 s
-  with HiGHS, and a unit commitment window goes from 5 solves and 43 s to
-  6 solves and 52 s.
 
 ## [0.4.5] — 2026-12-18
 
