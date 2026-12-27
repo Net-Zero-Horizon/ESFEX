@@ -324,6 +324,8 @@
     "risk_coefficient": "Coefficient de risque (0-1) :",
     "num_units": "Unités :",
     "num_units_tooltip": "Unités identiques qui composent la centrale à ce nœud. L’engagement des unités (unit commitment) en démarre un nombre entier, chacune de puissance nominale / unités, avec sa propre puissance minimale, ses démarrages et ses durées minimales de marche et d’arrêt ; la disponibilité est la part des unités disponibles.",
+    "reservable": "Fournit des réserves :",
+    "reservable_tooltip": "Sa marge (la capacité disponible qu'elle ne produit pas) compte pour la réserve statique et dynamique. Une unité solaire, éolienne ou océanique, et l'hydraulique sans réservoir, ne fournissent aucune réserve quelle que soit cette case.",
     "min_power": "Puissance min. (pu) :",
     "min_up": "Durée min. en marche (h) :",
     "min_down": "Durée min. à l'arrêt (h) :",

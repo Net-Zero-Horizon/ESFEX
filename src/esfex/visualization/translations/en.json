@@ -324,6 +324,8 @@
     "risk_coefficient": "Risk Coefficient (0-1):",
     "num_units": "Units:",
     "num_units_tooltip": "Identical units the plant at this node is made of. Unit commitment commits a whole number of them, each with rated power / units, its own minimum power, start-ups and min up/down times; availability is the share of units available.",
+    "reservable": "Provides reserves:",
+    "reservable_tooltip": "Its headroom (the available capacity it does not generate) counts towards the static and dynamic reserve. A solar, wind or ocean unit, and hydro without a reservoir, hold no reserve whatever this box says.",
     "min_power": "Min Power (pu):",
     "min_up": "Min Up (h):",
     "min_down": "Min Down (h):",

@@ -54,6 +54,7 @@ All forms of electricity production: solar PV, wind turbines, diesel engines, ga
 | | Degradation | fraction/yr | Annual capacity degradation, as a fraction per year: 0.005 means 0.5 %/yr. |
 | | Risk Coefficient | 0-1 | Geographic risk derating factor, normally computed by the Risk workflow. 1.0 = no derating. |
 | **Operating Parameters** | Units | - | Identical units the plant at this node is made of (`num_units`, default 1). Unit commitment commits a whole number of them, each of Rated Power / Units with its own Min Power, start-ups and Min Up / Min Down; the availability is the share of units available. Merging generators in the Grid Builder adds their units up. |
+| | Provides reserves | checkbox | Its headroom (the available capacity it does not generate) counts towards the static and dynamic reserve (`reservable`). A solar, wind or ocean unit, and hydro without a reservoir, hold no reserve whatever the box says; a new unit of those classes, hydro apart, starts unchecked. |
 | | Min Power | pu | Minimum stable output as a fraction of rated power (of one unit's rating when Units > 1). Applied with unit commitment. |
 | | Min Up / Min Down | h | Minimum on / off time after a start / stop. Unit commitment only. |
 | | Ramp Up / Ramp Down | pu/h | Maximum change in output per hour as a fraction of capacity; the limit per time step is `min(1, ramp × resolution)`. Default 1.0; 0 = no limit. |
