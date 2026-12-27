@@ -1826,8 +1826,9 @@ class TemporalConfig(BaseModel):
     mid_term_resolution_hours: int = Field(
         default=24, ge=1,
         description="Time step (hours) of the year's mid-term run, which sets the "
-                    "reservoir levels the rolling windows follow and the renewable "
-                    "energy each may use of a growth cap of the renewable share. "
+                    "reservoir levels the rolling windows follow, the renewable "
+                    "energy each may use of a growth cap of the renewable share "
+                    "and the money each may spend of an operating budget. "
                     "24 = daily means; "
                     "1 = hourly, so the run sees the peaks within a day, at a longer "
                     "solve. Taken in whole steps of resolution_hours, never below it.",
@@ -2404,7 +2405,10 @@ class SystemConfig(BaseModel):
         default=None, gt=0,
         description="Annual operating budget of the dispatch ($/yr): fuel, "
                     "maintenance and fixed O&M of each year. The year's "
-                    "windows share it in proportion to their demand, what a "
+                    "mid-term run spends it over the whole year and each "
+                    "window may spend what is left less what that run spends "
+                    "after it (with the fuel supply chain on, the windows "
+                    "share it in proportion to their demand); what a "
                     "window leaves unspent stays available to the next ones, "
                     "and spending above it costs 1000 $ per $, so unaffordable "
                     "fuel becomes unserved energy. Unset: no budget of its "

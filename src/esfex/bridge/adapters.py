@@ -2701,6 +2701,13 @@ class PowerSystemAdapter:
             self._committed_steps(keep_steps, primary_energy),
             float(esfex.OPERATING_BUDGET_PENALTY if penalty is None else penalty))
 
+    def operating_spend_profile(self) -> np.ndarray:
+        """The operating spending of each step of the solved model ($), with
+        :meth:`add_operating_budget` over all its steps (the year's mid-term
+        run). Empty without the budget."""
+        return np.asarray([float(v) for v in get_esfex_module().operating_spend_profile(
+            self._jl_model, self._jl_vars)], dtype=float)
+
     def add_re_growth_cap(self, caps: Sequence[Tuple], keep_steps: Optional[int] = None) -> None:
         """Hold the renewable generation of the window within what it may
         use of the year's RE growth cap (the dispatch's RE-2,

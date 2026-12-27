@@ -188,7 +188,7 @@ The dispatch builds nothing, so it has no investment limits (the master's are un
 
 | Label Pattern | Family | Description |
 |---------------|--------|-------------|
-| `operating_budget` | COST-1 | Only with a budget for the year's operation, `max_annual_operating_cost` or, with `budget_scope: total`, what the plan's investment leaves of `max_annual_investment`: `operating spending of the committed steps - operating_budget_excess_t1 <= window budget` (spending: fuel and maintenance per MWh, the committed steps' share of the fixed O&M, primary-energy fuel bought and transported; window budget: what is left of the year's, × the window's share of the remaining demand); the excess priced at `OPERATING_BUDGET_PENALTY` (1000 $/$), or at `penalties.investment_budget_violation` for the budget the plan leaves |
+| `operating_budget` | COST-1 | Only with a budget for the year's operation, `max_annual_operating_cost` or, with `budget_scope: total`, what the plan's investment leaves of `max_annual_investment`: `operating spending of the committed steps - operating_budget_excess_t1 <= window budget` (spending: fuel and maintenance per MWh, the committed steps' share of the fixed O&M, primary-energy fuel bought and transported; window budget: what is left of the year's less what the year's mid-term run spends after the committed steps; with the fuel supply chain on or without that run, what is left × the window's share of the remaining demand). In the mid-term run, one row over all its steps with the year's budget; the excess priced at `OPERATING_BUDGET_PENALTY` (1000 $/$), or at `penalties.investment_budget_violation` for the budget the plan leaves |
 
 ### User-Defined Constraints
 

@@ -132,9 +132,10 @@ Converts Python configuration into a Julia `PowerSystemInput` struct. Steps:
 def add_operating_budget(self, budget: float, keep_steps: int | None = None,
                          primary_energy: PrimaryEnergyAdapter | None = None,
                          penalty: float | None = None) -> None
+def operating_spend_profile(self) -> np.ndarray
 ```
 
-Cap the operating spending (fuel, maintenance, fixed O&M; with `primary_energy`, the fuel bought and transported) of the window's first `keep_steps` steps at `budget` ($), soft at `penalty` $ per $ over it (None: 1000; [COST-1](../formulation/operational-dispatch.md#annual-operating-budget), `ESFEX.add_operating_budget!`). Call it after `build_model` and the primary-energy integration, before `solve`. The runner calls it for each window of a year with an operating budget, with the window's share of what is left of it: `max_annual_operating_cost`, or with `budget_scope: total` what the plan's investment leaves of `max_annual_investment`, then at `penalties.investment_budget_violation` per $.
+Cap the operating spending (fuel, maintenance, fixed O&M; with `primary_energy`, the fuel bought and transported) of the window's first `keep_steps` steps at `budget` ($), soft at `penalty` $ per $ over it (None: 1000; [COST-1](../formulation/operational-dispatch.md#annual-operating-budget), `ESFEX.add_operating_budget!`). Call it after `build_model` and the primary-energy integration, before `solve`. The runner calls it for each window of a year with an operating budget, with the window's part of what is left of it: `max_annual_operating_cost`, or with `budget_scope: total` what the plan's investment leaves of `max_annual_investment`, then at `penalties.investment_budget_violation` per $. It also calls it on the year's mid-term run, over all its steps and with the year's budget; after that solve `operating_spend_profile()` gives the spending of each step ($), from which the windows take their part.
 
 ### add_re_growth_cap
 

@@ -296,3 +296,39 @@ committed_value(cs::CommittedSteps, x::Real; val = value) = Float64(x) * cs.keep
 # Any other expression (e.g. nonlinear): the window's share
 committed_value(cs::CommittedSteps, ex; val = value) =
     (val === value ? value(ex) : value(val, ex)) * cs.keep / cs.hours
+
+"""
+    step_values(ps_vars, hours, ex; val = value) -> Vector{Float64}
+
+Value of the solved expression `ex` at each of a window's `hours` steps:
+each term at the step of its variable (a state level after the last step
+counts at the last one), a variable with no step and the constant spread
+evenly over the steps. The values add up to that of `ex`.
+"""
+function step_values(ps_vars::PowerSystemVariables, hours::Int, ex::GenericAffExpr;
+                     val = value)
+    step = Dict{VariableRef, Int}()
+    for f in _STEP_INDEXED_PS_FIELDS
+        _each_indexed((t, v) -> (step[v] = min(t, hours)), getfield(ps_vars, f))
+    end
+    if ps_vars.demand_shift !== nothing
+        for shifts in values(ps_vars.demand_shift), ((_, t, _), v) in shifts
+            step[v] = min(t, hours)
+        end
+    end
+    out = zeros(Float64, hours)
+    spread = ex.constant
+    for (v, c) in ex.terms
+        t = get(step, v, 0)
+        if t == 0
+            m = match(r"_t(\d+)$", name(v))
+            t = m === nothing ? 0 : min(parse(Int, m.captures[1]), hours)
+        end
+        if t == 0
+            spread += c * val(v)
+        else
+            out[t] += c * val(v)
+        end
+    end
+    return out .+ spread / hours
+end

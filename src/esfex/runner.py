@@ -437,9 +437,10 @@ def window_share(left: float, part: float, rest: float) -> float:
 
 def window_operating_budget(budget_left: float, window_demand: float,
                             remaining_demand: float) -> float:
-    """A rolling window's share of the year's operating budget: what is left
-    of it × the demand of the window's committed steps over the demand of the
-    rest of the year (from the window's start), so a window that spends less
+    """A rolling window's share of the year's operating budget in a year
+    without a mid-term schedule of it (``YearStock``): what is left of it ×
+    the demand of the window's committed steps over the demand of the rest
+    of the year (from the window's start), so a window that spends less
     leaves more to the next ones. Never negative."""
     return window_share(budget_left, window_demand, remaining_demand)
 
@@ -460,18 +461,55 @@ class RECap:
 
 
 @dataclass
-class YearRECap:
-    """A system's growth cap over a dispatch year: its demand and the
-    renewable energy the cap allows it (MWh), a stock the windows draw from;
-    what they left of it, the energy the year's mid-term schedule keeps for
-    the steps from each one on (*reserved_from*, MWh; zero without a
-    schedule), and what the windows' committed steps used, and used above
-    what they could."""
-    cap: RECap
-    demand: float
-    allowance: float
+class YearStock:
+    """An allowance of a dispatch year its rolling windows draw from (the
+    renewable energy of a growth cap, MWh; the operating budget, $): what
+    they *left* of it and what the year's mid-term schedule uses of it from
+    each step on (*reserved_from*; zero without a schedule)."""
     left: float
     reserved_from: np.ndarray
+
+    @classmethod
+    def over_steps(cls, allowance: float, steps: int) -> "YearStock":
+        """The *allowance* of a year of *steps* steps, no schedule yet."""
+        return cls(float(allowance), np.zeros(int(steps) + 1))
+
+    def follow(self, use: np.ndarray, steps_each: int) -> None:
+        """Take the year's mid-term schedule: what each of its steps uses
+        of the allowance (*use*), each as long as *steps_each* steps of the
+        dispatch, spread evenly over them."""
+        steps = len(self.reserved_from) - 1
+        each = max(1, int(steps_each))
+        per_step = np.repeat(np.maximum(np.asarray(use, dtype=float), 0.0) / each, each)[:steps]
+        per_step = np.concatenate([per_step, np.zeros(steps - len(per_step))])
+        self.reserved_from = np.concatenate([np.cumsum(per_step[::-1])[::-1], [0.0]])
+
+    def window(self, end: int) -> float:
+        """What the steps of a window up to step *end* may use (the end of
+        its committed steps, or of its look-ahead): what is left of the
+        year's allowance less what the schedule uses in the steps after it,
+        so the window gets there with at least that (as a reservoir ends
+        at or above its scheduled level). Without a schedule, all that is
+        left. Never negative."""
+        end = min(max(int(end), 0), len(self.reserved_from) - 1)
+        return max(self.left - float(self.reserved_from[end]), 0.0)
+
+    def take(self, used: float, over: float = 0.0) -> None:
+        """Count what a window's committed steps *used* and the part of it
+        its row could not hold (*over*: already penalised, it stays in the
+        stock, so the next windows do not pay it again)."""
+        self.left -= used - over
+
+
+@dataclass
+class YearRECap(YearStock):
+    """A system's growth cap over a dispatch year, a :class:`YearStock` of
+    the renewable energy the cap allows it (MWh): its demand, that
+    allowance, and what the windows' committed steps used, and used above
+    what they could."""
+    cap: Optional[RECap] = None
+    demand: float = 0.0
+    allowance: float = 0.0
     used: float = 0.0
     over: float = 0.0
 
@@ -481,35 +519,12 @@ class YearRECap:
         (steps × nodes, MW): its share of the system's demand."""
         need = np.asarray(demand, dtype=float)[:, cap.nodes].sum(axis=1)
         total = float(need.sum()) * step_hours
-        return cls(cap, total, cap.share * total, cap.share * total,
-                   np.zeros(len(need) + 1))
+        return cls(left=cap.share * total, reserved_from=np.zeros(len(need) + 1),
+                   cap=cap, demand=total, allowance=cap.share * total)
 
-    def follow(self, energy: np.ndarray, steps_each: int) -> None:
-        """Take the year's mid-term schedule: the renewable *energy* (MWh)
-        of each of its steps, each as long as *steps_each* steps of the
-        dispatch, spread evenly over them."""
-        steps = len(self.reserved_from) - 1
-        each = max(1, int(steps_each))
-        per_step = np.repeat(np.maximum(np.asarray(energy, dtype=float), 0.0) / each, each)[:steps]
-        per_step = np.concatenate([per_step, np.zeros(steps - len(per_step))])
-        self.reserved_from = np.concatenate([np.cumsum(per_step[::-1])[::-1], [0.0]])
-
-    def window(self, end: int) -> float:
-        """The renewable energy (MWh) the steps of a window up to step
-        *end* may use (the end of its committed steps, or of its
-        look-ahead): what is left of the year's less what the schedule
-        keeps for the steps after it, so the window gets there with at
-        least that (as a reservoir ends at or above its scheduled level).
-        Without a schedule, all that is left. Never negative."""
-        end = min(max(int(end), 0), len(self.reserved_from) - 1)
-        return max(self.left - float(self.reserved_from[end]), 0.0)
-
-    def take(self, energy: float, over: float) -> None:
-        """Count what a window's committed steps used (*energy*, MWh) and
-        the energy its row could not hold (*over*: already penalised, it
-        stays in the stock, so the next windows do not pay it again)."""
-        self.left -= energy - over
-        self.used += energy
+    def take(self, used: float, over: float = 0.0) -> None:
+        super().take(used, over)
+        self.used += used
         self.over += over
 
     @property
@@ -539,12 +554,15 @@ class MidTermSchedule:
     """What the windows of a year take from its mid-term run, of *steps*
     steps of *step_hours* hours: the reservoir *levels* (unit × bus ×
     (steps + 1), MWh-eq: at the start of each step, then at the end of the
-    year; None without a reservoir) and, per system with a growth cap, the
-    renewable energy of each step (*re_energy*, MWh; None without a cap)."""
+    year; None without a reservoir), per system with a growth cap, the
+    renewable energy of each step (*re_energy*, MWh; None without a cap)
+    and the operating spending of each step (*spend*, $; None when the run
+    does not hold the year's operating budget)."""
     step_hours: int
     steps: int
     levels: Optional[np.ndarray] = None
     re_energy: Optional[list] = None
+    spend: Optional[np.ndarray] = None
 
 
 def _concat_window_series(windows) -> dict:
@@ -7951,21 +7969,26 @@ class Orchestrator:
         resolution_hours: int,
         re_cap: Optional[list[tuple]] = None,
         windows: Optional[list[tuple[int, int]]] = None,
+        operating_budget: Optional[tuple[float, Optional[float]]] = None,
     ) -> Optional[MidTermSchedule]:
         """What the windows of a year follow, from a mid-term scheduling run.
 
         Before the rolling windows, the year is solved once as a single
         linear program with perfect foresight, on steps of
         ``temporal.mid_term_resolution_hours`` (daily by default), without
-        unit commitment, N-1 security, the fuel supply chain or the annual
-        operating budget (Dispa-SET's mid-term scheduling). The windows
-        take from it what no window can see by itself. Its reservoir levels:
-        each window ends at or above the scheduled level of its last step,
-        look-ahead included. And, with ``re_cap`` (per system, its nodes and
-        the renewable energy the year's growth cap allows it, MWh), which the
-        run holds over the whole year, the renewable energy of each of its
-        steps: each window ends with at least the allowance the run keeps
-        for the steps after it (``YearRECap``).
+        unit commitment, N-1 security or the fuel supply chain (Dispa-SET's
+        mid-term scheduling). The windows take from it what no window can
+        see by itself. Its reservoir levels: each window ends at or above
+        the scheduled level of its last step, look-ahead included. With
+        ``re_cap`` (per system, its nodes and the renewable energy the
+        year's growth cap allows it, MWh), which the run holds over the
+        whole year, the renewable energy of each of its steps: each window
+        ends with at least the allowance the run keeps for the steps after
+        it (``YearRECap``). And with ``operating_budget`` (the year's, $,
+        and the price of a $ above it), which the run holds over the whole
+        year too, what each of its steps spends: each window's committed
+        steps end with at least the money the run spends after them
+        (``YearStock``).
 
         ``demand`` and ``year_rooftop`` are the year's series at the
         dispatch's time step; each sector's demand is the net demand times
@@ -8024,6 +8047,8 @@ class Orchestrator:
             mid_term_step_hours=step_hours,
             re_cap=re_cap,
             re_target_ranges=mid_term_ranges(windows or [], factor, steps),
+            operating_budget=None if operating_budget is None else operating_budget[0],
+            operating_budget_price=None if operating_budget is None else operating_budget[1],
         )
         if result is None:
             return None
@@ -8033,7 +8058,8 @@ class Orchestrator:
         else:
             levels = np.asarray(levels, dtype=float)[..., :steps + 1]
         return MidTermSchedule(step_hours=step_hours, steps=steps, levels=levels,
-                               re_energy=result.get("re_cap_profile") if re_cap else None)
+                               re_energy=result.get("re_cap_profile") if re_cap else None,
+                               spend=result.get("operating_spend_profile"))
 
     def _warn_short_overlap(self, overlap_hours: int) -> None:
         """Warn once when storage dispatch is myopic because the look-ahead is short.
@@ -8201,11 +8227,17 @@ class Orchestrator:
 
         # Annual operating budget ($/yr: max_annual_operating_cost, or what
         # the plan's investment leaves of a budget that covers the operation
-        # too): each window gets what is left of it in proportion to its
-        # committed steps' demand, and what those steps spent is carried
-        year_budget = self._dispatch_operating_budget(year)
-        op_budget, op_budget_price, op_budget_source = year_budget or (None, None, "")
-        op_budget_left = op_budget
+        # too), a stock the windows draw from: the year's mid-term schedule
+        # says how much of it the rest of the year spends, and what the
+        # committed steps spent is carried
+        op_budget, op_budget_price, op_budget_source = (
+            self._dispatch_operating_budget(year) or (None, None, ""))
+        year_budget = None if op_budget is None else YearStock.over_steps(op_budget, len(demand))
+        # The mid-term run has no fuel supply chain, whose purchases the
+        # windows count: with it the windows share the budget by demand
+        budget_in_schedule = (year_budget is not None
+                              and not self._pe_enabled(self.primary_system))
+        budget_scheduled = False
         if op_budget_source == "max_annual_investment":
             logger.info(
                 f"Year {year}: operating budget of the dispatch {op_budget / 1e6:,.1f} M$, "
@@ -8253,11 +8285,12 @@ class Orchestrator:
                     )
 
         # What no rolling window sees, the year solved once does: the dry
-        # season of a reservoir, and where the year's RE growth cap is worth
-        # most. The windows follow the year's mid-term schedule for both
+        # season of a reservoir, and where the year's RE growth cap and its
+        # operating budget are worth most. The windows follow the year's
+        # mid-term schedule for the three
         reservoir_schedule = None
         has_reservoir = self._has_reservoir(year, units_config)
-        if num_windows > 1 and (has_reservoir or year_caps):
+        if num_windows > 1 and (has_reservoir or year_caps or budget_in_schedule):
             if self._progress:
                 self._progress.update(
                     self._progress.task_ids[0],
@@ -8270,18 +8303,24 @@ class Orchestrator:
                 resolution_hours=resolution_hours,
                 re_cap=[(yc.cap.nodes, yc.allowance) for yc in year_caps] or None,
                 windows=[(w * effective_hours, min(w * effective_hours + rolling_hours, hours))
-                         for w in range(num_windows)])
+                         for w in range(num_windows)],
+                operating_budget=(op_budget, op_budget_price) if budget_in_schedule else None)
             total_solve_time += time.time() - mid_term_start
             levels = None if schedule is None else schedule.levels
             if levels is not None:
                 reservoir_schedule = (levels, schedule.step_hours)
+            steps_each = (1 if schedule is None else
+                          max(1, int(round(schedule.step_hours / max(1, resolution_hours)))))
             cap_energy = None if schedule is None else schedule.re_energy
             if cap_energy is not None and len(cap_energy) == len(year_caps):
-                steps_each = max(1, int(round(schedule.step_hours / max(1, resolution_hours))))
                 for yc, energy in zip(year_caps, cap_energy):
                     yc.follow(energy, steps_each)
             else:
                 cap_energy = None
+            if (budget_in_schedule and schedule is not None and schedule.spend is not None
+                    and len(schedule.spend) == schedule.steps):
+                year_budget.follow(schedule.spend, steps_each)
+                budget_scheduled = True
             unscheduled = []
             if has_reservoir and reservoir_schedule is None:
                 unscheduled.append(
@@ -8291,6 +8330,9 @@ class Orchestrator:
                 unscheduled.append(
                     "The windows take the renewable energy of the RE growth cap in "
                     "their order: nothing of it is kept for the rest of the year.")
+            if budget_in_schedule and not budget_scheduled:
+                unscheduled.append(
+                    "The windows share the operating budget by their demand.")
             if unscheduled:
                 logger.warning(
                     f"Year {year}: the mid-term schedule "
@@ -8392,9 +8434,13 @@ class Orchestrator:
 
             window_budget = None
             kept_end = min(start_hour + keep_hours, hours)
-            if op_budget is not None:
+            if budget_scheduled:
+                # The committed steps end with at least the money the
+                # year's schedule spends after them
+                window_budget = year_budget.window(kept_end)
+            elif year_budget is not None:
                 window_budget = window_operating_budget(
-                    op_budget_left, demand_from[start_hour] - demand_from[kept_end],
+                    year_budget.left, demand_from[start_hour] - demand_from[kept_end],
                     demand_from[start_hour])
             # The committed steps, and the window with its look-ahead, end
             # with at least the allowance the year's schedule keeps for the
@@ -8500,11 +8546,11 @@ class Orchestrator:
             if wbd:
                 for k, v in wbd.items():
                     accumulated_cost_breakdown[k] = accumulated_cost_breakdown.get(k, 0.0) + v
-            if op_budget_left is not None:
+            if year_budget is not None:
                 # What the window spent within its budget: the excess is
-                # already penalised and leaves the later windows' share alone
-                op_budget_left -= (operating_spend(wbd)
-                                   - (wbd or {}).get("operating_budget_excess", 0.0))
+                # already penalised and leaves the later windows' part alone
+                year_budget.take(operating_spend(wbd),
+                                 (wbd or {}).get("operating_budget_excess", 0.0))
             for yc, (energy, over) in zip(year_caps, window_result.get("re_cap_values") or []):
                 yc.take(energy, over)
 
@@ -9331,8 +9377,10 @@ class Orchestrator:
             keep_hours: Steps of this window that are committed (the next
                 window starts after them); the boundary state handed to the
                 next window is taken there. Defaults to the whole window.
-            operating_budget: The window's operating budget ($) for its
-                committed steps (``window_operating_budget``); None: no budget.
+            operating_budget: The operating budget ($) of the window's
+                committed steps (what the year's ``YearStock`` gives them, or
+                ``window_operating_budget``), or the year's for the mid-term
+                run; None: no budget.
             operating_budget_price: Price of a $ above it; None: the
                 dispatch's own (``max_annual_operating_cost``).
             re_cap: Per system, its nodes (0-based), the renewable energy
@@ -9683,6 +9731,10 @@ class Orchestrator:
                 # The year's mid-term run: that energy step by step (MWh)
                 "re_cap_profile": (ps.re_growth_cap_profile()
                                    if re_cap and mid_term else None),
+                # ... and its operating spending step by step ($)
+                "operating_spend_profile": (
+                    ps.operating_spend_profile()
+                    if operating_budget is not None and mid_term else None),
                 # Primary energy results (if enabled)
                 "primary_energy": pe_results,
             }
