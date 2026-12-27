@@ -236,6 +236,7 @@ One entry under `systems`. The uppercase aliases are the legacy keys the Studio 
 | `npv_retirement_max_iterations` | int (≥ 0) | `5` | Most rounds of retirements, each followed by a master re-solve; units still below the threshold after them are kept |
 | `npv_retirement_threshold` | float | `0` | A unit whose NPV ($) is below this is retired |
 | `reserve_margin` | float (≥ 1.0) | `1.15` | Capacity adequacy reserve margin (e.g. 1.15 = 15%) |
+| `planning_reserve` | bool | `true` | Whether the master requires its capacity reserve: firm capacity for each node's peak × `reserve_margin` ([Capacity Adequacy](../user-guide/master-problem.md#capacity-adequacy)). `false`: the master has no adequacy rule; its representative and critical days still serve the demand |
 
 There is no `demand_growth` or `initial_re_penetration` key; both are ignored if present. The initial RE share is always computed from existing capacity.
 
@@ -253,6 +254,7 @@ There is no `demand_growth` or `initial_re_penetration` key; both are ignored if
 | `min_cycling_ratio` | float (0–1) | `0.8` | Min battery cycling as fraction of capacity |
 | `min_cycling_period_days` | float (> 0) | `7` | Period for min cycling calculation (days) |
 | `reserve_static_default_ratio` | float (0–1) | `0.15` | Default static reserve as fraction of demand |
+| `operating_reserve` | bool | `true` | Whether the system holds its operating reserve: the static and dynamic requirements of its nodes (`reserve_static`, `reserve_dynamic`, `reserve_static_default_ratio`), in the dispatch and in the master's days. `false`: the system requires no operating reserve |
 | `demand_shift_cost_rate` | float (≥ 0) | `0.1` | Cost of shifting demand, $/MWh per hour moved |
 | `dynamic_reserve_contribution` | float (0–1) | `0.5` | Fraction of rated_power for dynamic reserve |
 

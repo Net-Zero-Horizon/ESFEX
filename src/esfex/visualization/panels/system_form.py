@@ -140,6 +140,16 @@ class SystemForm(QWidget):
         self._inertia_limit_thr.editingFinished.connect(self._on_changed)
         gl.addRow(tr("system_form.inertia_limit_thr"), self._inertia_limit_thr)
 
+        self._operating_reserve = QCheckBox(tr("common.enable"))
+        self._operating_reserve.setToolTip(tr("system_form.operating_reserve_tooltip"))
+        self._operating_reserve.toggled.connect(self._on_changed)
+        gl.addRow(tr("system_form.operating_reserve"), self._operating_reserve)
+
+        self._planning_reserve = QCheckBox(tr("common.enable"))
+        self._planning_reserve.setToolTip(tr("system_form.planning_reserve_tooltip"))
+        self._planning_reserve.toggled.connect(self._on_changed)
+        gl.addRow(tr("system_form.planning_reserve"), self._planning_reserve)
+
         self._sim_rooftop = QCheckBox(tr("common.enable"))
         self._sim_rooftop.toggled.connect(self._on_changed)
         gl.addRow(tr("system_form.sim_rooftop"), self._sim_rooftop)
@@ -282,6 +292,8 @@ class SystemForm(QWidget):
         self._min_increment.setValue(s.min_annual_increment)
         self._max_increment.setValue(s.max_annual_increment)
         self._inertia_limit_thr.setValue(s.inertia_limit_threshold)
+        self._operating_reserve.setChecked(s.operating_reserve)
+        self._planning_reserve.setChecked(s.planning_reserve)
         self._sim_rooftop.setChecked(s.sim_rooftop)
 
         # CO2 Budget (now in General section)
@@ -341,6 +353,8 @@ class SystemForm(QWidget):
         s.min_annual_increment = self._min_increment.value()
         s.max_annual_increment = self._max_increment.value()
         s.inertia_limit_threshold = self._inertia_limit_thr.value()
+        s.operating_reserve = self._operating_reserve.isChecked()
+        s.planning_reserve = self._planning_reserve.isChecked()
         s.sim_rooftop = self._sim_rooftop.isChecked()
 
         # CO2 Budget (now in settings)

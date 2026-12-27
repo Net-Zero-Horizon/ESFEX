@@ -514,6 +514,8 @@ Each corridor without a cost of its own is charged once, at the higher of its tw
 
 **Julia function**: `add_capacity_adequacy_constraints!(model, vars, input)`
 
+The system's `planning_reserve` switches this rule (on by default). Off, the master has none of the rows and variables of this section: no CAP row, no shortfall \(s^{cap}_{y,n}\) and no import variable.
+
 Firm generation and storage capacity, plus net imports at the peak, must meet peak demand with a reserve margin at each node:
 
 \[

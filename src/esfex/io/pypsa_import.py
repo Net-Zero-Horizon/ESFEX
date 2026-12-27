@@ -188,7 +188,7 @@ class PypsaImportOptions:
             if not 0.0 <= float(getattr(self, key)) <= 1.0:
                 bad(key, "must be between 0 and 1")
         if self.reserve_margin < 1.0:
-            bad("reserve_margin", "must be at least 1.0 (ESFEX cannot switch adequacy off)")
+            bad("reserve_margin", "must be at least 1.0")
         if not 0.0 < self.max_dod <= 1.0:
             bad("max_dod", "must be above 0 and at most 1")
         if self.unlimited_factor <= 0:

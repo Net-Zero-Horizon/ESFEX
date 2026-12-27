@@ -750,6 +750,18 @@ def _build_gen_q_limits_min(sys) -> "Any":
     return jl.seval(f"Dict{{Int64, Vector{{Float64}}}}({', '.join(pairs)})")
 
 
+def _operating_reserve(system) -> tuple[float, list, list]:
+    """What *system* requires of operating reserve: its static default ratio
+    and its nodes' static and dynamic requirements (MW). Nothing with its
+    ``operating_reserve`` off: the models then have no reserve row."""
+    if not getattr(system, "operating_reserve", True):
+        return 0.0, [], []
+    nodes = system.nodes
+    return (float(getattr(system, "reserve_static_default_ratio", 0.15)),
+            list(getattr(nodes, "reserve_static", []) or []),
+            list(getattr(nodes, "reserve_dynamic", []) or []))
+
+
 def _build_reserve_requirement_dict(reserve_list) -> "Any":
     """Convert per-node reserve list (Python, 0-indexed) into Julia
     Dict{Int64, Float64} keyed by 1-indexed node id. Drop zeros so the LP
@@ -2376,13 +2388,11 @@ class PowerSystemAdapter:
             bat_soc_end_min_cyclic=bool(self.boundary_conditions.get('battery_soc_end_cyclic', False)),
             min_cycling_ratio=float(getattr(sys, 'min_cycling_ratio', 0.8)),
             min_cycling_period_days=float(getattr(sys, 'min_cycling_period_days', 7.0)),
-            reserve_static_default_ratio=float(getattr(sys, 'reserve_static_default_ratio', 0.15)),
+            reserve_static_default_ratio=_operating_reserve(sys)[0],
             reserve_static_requirement=_build_reserve_requirement_dict(
-                list(getattr(sys.nodes, 'reserve_static', []) or [])
-            ),
+                _operating_reserve(sys)[1]),
             reserve_dynamic_requirement=_build_reserve_requirement_dict(
-                list(getattr(sys.nodes, 'reserve_dynamic', []) or [])
-            ),
+                _operating_reserve(sys)[2]),
             demand_shift_cost_rate=float(getattr(sys, 'demand_shift_cost_rate', 0.1)),
             dynamic_reserve_contribution=float(getattr(sys, 'dynamic_reserve_contribution', 0.5)),
             # Transmission loss model
@@ -3215,8 +3225,7 @@ class MasterProblemAdapter:
         self.decommissioning_cost_factor = decommissioning_cost_factor
 
         # Reserve parameters for master problem operational constraints
-        self.reserve_static_default_ratio = float(getattr(
-            self.system_config, 'reserve_static_default_ratio', 0.15))
+        self.reserve_static_default_ratio = _operating_reserve(self.system_config)[0]
         self.dynamic_reserve_contribution = float(getattr(
             self.system_config, 'dynamic_reserve_contribution', 0.5))
         # Penalty values from config penalties
@@ -3715,6 +3724,7 @@ class MasterProblemAdapter:
             sectoral_criticality=jl_sectoral_criticality,
             # Configurable parameters (previously hardcoded)
             reserve_margin=float(getattr(sys, 'reserve_margin', 1.15)),
+            planning_reserve=bool(getattr(sys, 'planning_reserve', True)),
             npv_annual_return_rate=float(getattr(sys, 'npv_annual_return_rate', 0.15)),
             base_lcoe=float(getattr(sys, 'base_lcoe', 93.0)),
             solver_name=self._solver.name,
@@ -3729,11 +3739,9 @@ class MasterProblemAdapter:
             # Reserve, inertia, CO2 parameters for operational constraints
             reserve_static_default_ratio=self.reserve_static_default_ratio,
             reserve_static_requirement=_build_reserve_requirement_dict(
-                list(getattr(self.system_config.nodes, 'reserve_static', []) or [])
-            ),
+                _operating_reserve(self.system_config)[1]),
             reserve_dynamic_requirement=_build_reserve_requirement_dict(
-                list(getattr(self.system_config.nodes, 'reserve_dynamic', []) or [])
-            ),
+                _operating_reserve(self.system_config)[2]),
             dynamic_reserve_contribution=self.dynamic_reserve_contribution,
             loss_of_reserve_static=self.loss_of_reserve_static,
             loss_of_reserve_dynamic=self.loss_of_reserve_dynamic,
