@@ -25,8 +25,8 @@ from PySide6.QtWidgets import (
 from esfex.visualization.data.gui_model import GuiModel
 from esfex.visualization.i18n import tr
 from esfex.visualization.panels.multi_edit import (
-    add_choices, combo_value, life_extension_combo, load_life_extension,
-    select_value, store_life_extension,
+    add_choices, combo_value, life_extension_combo, load_flag, load_life_extension,
+    select_value, store_flag, store_life_extension,
 )
 from esfex.visualization.panels.visual_style_widget import VisualStyleWidget
 
@@ -159,6 +159,10 @@ class GeneratorForm(QWidget):
         self._num_units = self._int_spin(1, 10000)
         self._num_units.setToolTip(tr("generator_form.num_units_tooltip"))
         fl_op.addRow(tr("generator_form.num_units"), self._num_units)
+        self._reservable = QCheckBox()
+        self._reservable.setToolTip(tr("generator_form.reservable_tooltip"))
+        self._reservable.stateChanged.connect(self._on_changed)
+        fl_op.addRow(tr("generator_form.reservable"), self._reservable)
         self._min_power = self._dbl_spin(0, 1, 3)
         fl_op.addRow(tr("generator_form.min_power"), self._min_power)
         self._min_up = self._int_spin(0, 168)
@@ -445,6 +449,7 @@ class GeneratorForm(QWidget):
         self._risk_coefficient.setValue(getattr(inst, "risk_coefficient", 1.0))
 
         self._num_units.setValue(getattr(inst, "num_units", 1))
+        load_flag(self._reservable, [inst], "reservable")
         self._min_power.setValue(inst.min_power)
         self._min_up.setValue(inst.min_up)
         self._min_down.setValue(inst.min_down)
@@ -545,6 +550,7 @@ class GeneratorForm(QWidget):
         for attr, w in self._field_map():
             set_widget_value(w, collect_attr(instances, attr))
         load_life_extension(self._life_extension, instances)
+        load_flag(self._reservable, instances, "reservable")
 
         self._updating = False
 
@@ -650,6 +656,7 @@ class GeneratorForm(QWidget):
                 inst.reservoir_spillage_allowed = val
 
         store_life_extension(self._life_extension, instances)
+        store_flag(self._reservable, instances, "reservable")
 
         # Sync cost curve type and data
         ct = combo_value(self._fuel_curve_type)

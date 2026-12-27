@@ -9,6 +9,13 @@ Per-release notes are also published on the
 
 ## [Unreleased]
 
+### Added
+
+- **The generator form declares whether a unit holds reserve.** The Studio
+  had the "Provides reserves" check box only in the battery form; a
+  generator's `reservable` could be changed only in the YAML. The generator
+  form has the box now, also with several generators selected.
+
 ### Changed
 
 - **A new generator declares whether it holds reserve by its class.** Every
