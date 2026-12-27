@@ -5334,15 +5334,15 @@ def _ac_networks_a_dc_link_joins(state: GuiSystemState, dc_ids: set
 
 def reduce_to_node_mesh(state: GuiSystemState,
                         added: Optional[list[str]] = None) -> int:
-    """Collapse the bus-level network to a node-level equivalent mesh.
+    """Collapse the bus-level network to a node-level mesh.
 
-    This is the canonical PyPSA / Ward-style spatial reduction used for the
-    reduced (L2+) representation, replacing the ad-hoc radial/series/collapse
+    The reduction of the reduced (L2+) representation: a bus aggregation, as
+    PyPSA's clustering by a busmap. It replaced the radial/series/collapse
     pruning that stranded generation on weak sub-buses (Japan: 37 GW of gas
     behind a 504 MW line, so the DC-OPF could only deliver ~48 GW of ~250 GW
-    available). Podar ≠ reducir: pruning removes buses without recomputing the
-    equivalent impedances, so the retained network no longer represents the
-    original's power transfer. A proper reduction computes those equivalents.
+    available). It is not a Ward equivalent: every branch keeps its own
+    impedance and none is computed from the buses taken out, so the flows of
+    the reduced network differ from those of the bus-level one.
 
     Each node (the Grid Builder cluster carried by ``bus.parent_node``) becomes
     one bus per voltage level that carries lines, joined by the node's own
@@ -5368,8 +5368,9 @@ def reduce_to_node_mesh(state: GuiSystemState,
     voltage, see :func:`_line_impedance_pu`). The branch carries the voltage
     and the total circuits of its lines. Because the inter-node adjacency is
     inherited from the real lines' node-pairs, the result is a genuine mesh
-    (not a hub-and-spoke star) and preserves the network's transfer
-    capability by construction.
+    (not a hub-and-spoke star). The capacities of a pair's branches are added
+    whether or not they leave from buses the node joins at that level, so the
+    reduced network may carry more between two nodes than the bus-level one.
 
     Direct current stays apart from the AC side: a DC bus stays a bus, which
     no transformer and no AC line reaches, and the converters keep joining
@@ -6085,8 +6086,8 @@ def apply_simplification_level(
     state = model.state
     all_log: list[str] = []
 
-    # L2+ uses the canonical PyPSA/Ward equivalent-network reduction (one node
-    # bus with aggregated gen+demand, meshed by equivalent branches) instead of
+    # L2+ uses the node-mesh bus aggregation (one bus per node and voltage
+    # level with aggregated gen+demand, meshed by equivalent branches) instead of
     # the ad-hoc radial/series/collapse pruning below, which stranded
     # generation on weak sub-buses. L0/L1 stay faithful (lossless); the
     # reduction runs once after the L0/L1 fixpoint converges.
