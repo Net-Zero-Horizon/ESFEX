@@ -9,6 +9,7 @@ came one hour late.
 from __future__ import annotations
 
 import os
+import re
 from types import SimpleNamespace
 
 import numpy as np
@@ -240,4 +241,6 @@ def test_the_command_refuses_an_option_without_effect(tmp_path, args, message):
     config.write_text("systems: {}\n")
     result = CliRunner().invoke(app, ["--config", str(config), *args])
     assert result.exit_code == 2
-    assert message in result.output
+    # Without the colour codes, which Typer writes on GitHub's runners and
+    # which split the name of the option
+    assert message in re.sub(r"\x1b\[[0-9;]*m", "", result.output)
