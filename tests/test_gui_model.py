@@ -285,7 +285,8 @@ class TestGuiGeneratorInstance:
         g = self._make()
         assert g.bus == "bus_0"
         assert g.node == 0
-        assert g.reservable is True
+        # A solar unit: what its class declares (test_reservable_declaration.py)
+        assert g.reservable is False
         assert g.technology_id is None
         assert g.availability_file is None
         assert g.rated_power == 0.0

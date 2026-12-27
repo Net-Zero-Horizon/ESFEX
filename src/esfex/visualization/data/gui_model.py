@@ -9,6 +9,7 @@ from typing import Any, Optional
 
 from PySide6.QtCore import QObject, Signal
 
+from esfex.config.schema import default_reservable
 from esfex.visualization.data.investment_zone_edit import assign_zone, renumber_zones
 from esfex.visualization.data.undo import UndoStack
 from esfex.utils.temporal import HOURS_STD_YEAR
@@ -179,7 +180,9 @@ class GuiGeneratorInstance:
     fuel: str
     bus: str = "bus_0"     # bus_id this generator is connected to
     node: int = 0          # DEPRECATED: kept for backward compat, derived from bus
-    reservable: bool = True
+    # Holds reserve. Not given = what its class declares (default_reservable):
+    # false for sun, wind and ocean, true for every other unit
+    reservable: Optional[bool] = None
     # Life extension past life_time: None = the system's setting
     life_extension: Optional[bool] = None
     technology_id: Optional[str] = None  # references GuiTechnology.tech_id
@@ -239,6 +242,10 @@ class GuiGeneratorInstance:
     fuel_cost_curve_data: Optional[dict] = None
     # Risk & Resilience — geographic risk derating (0-1)
     risk_coefficient: float = 1.0
+
+    def __post_init__(self):
+        if self.reservable is None:
+            self.reservable = default_reservable(self.gen_type, self.fuel)
 
 
 @dataclass

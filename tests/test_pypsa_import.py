@@ -591,3 +591,16 @@ def test_the_window_starts_from_the_networks_options(qapp):
     assert opt.losses == "none" and opt.max_annual_investment is None
     text = report_text(import_pypsa("toy", network=_toy(), options=opt, dry_run=True))
     assert "loss_model = none" in text
+
+
+def test_generators_declare_reserve_by_their_class(toy):
+    """Every imported generator was written reservable, solar and wind
+    included (tests/test_reservable_declaration.py)."""
+    n, rep, cfg, root = toy
+    gens = cfg["systems"]["Toy"]["generators"]
+    by_fuel = {}
+    for g in gens.values():
+        by_fuel.setdefault(g["fuel"], set()).add(g["reservable"])
+    assert by_fuel["Sun"] == {False} and by_fuel["Wind"] == {False}
+    assert all(flags == {True} for fuel, flags in by_fuel.items() if fuel not in ("Sun", "Wind"))
+    assert len(by_fuel) > 2

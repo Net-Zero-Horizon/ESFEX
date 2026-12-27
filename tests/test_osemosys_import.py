@@ -589,3 +589,20 @@ def test_the_window_starts_from_the_models_options(qapp, tmp_path):
     assert opt.line_model == "ac" and opt.max_annual_investment is None
     text = report_text(import_osemosys(src, options=opt, dry_run=True))
     assert "--years 3" in text
+
+
+def test_generators_declare_reserve_by_their_class(tmp_path):
+    """Every imported generator was written reservable, wind and solar
+    included (tests/test_reservable_declaration.py)."""
+    from esfex.config.schema import default_reservable
+
+    sets, p = _two_nodes()
+    for y in (2030, 2031, 2032):
+        p["ResidualCapacity"][(R, "WIND_A", y)] = 0.2
+        p["ResidualCapacity"][(R, "SOLAR_B", y)] = 0.1
+    _, cfg, _ = _imported(tmp_path, (sets, p))
+    gens = cfg["systems"][R]["generators"]
+    declared = {k: g["reservable"] for k, g in gens.items()}
+    assert declared == {k: default_reservable(g["type"], g["fuel"]) for k, g in gens.items()}
+    assert declared["WIND_A"] is False and declared["SOLAR_B"] is False
+    assert any(declared.values())

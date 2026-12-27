@@ -487,6 +487,30 @@ class TestCreateGenerator:
         inst = next(iter(state.generators.values()))
         assert inst.rated_power == 50.0
 
+    @pytest.mark.parametrize("fuel,gen_type,declared", [
+        ("solar", "Renewable", False), ("wind", "Renewable", False),
+        ("hydro", "Renewable", True), ("biomass", "Renewable", True),
+        ("gas", "Non-renewable", True), ("coal", "Non-renewable", True),
+        ("nuclear", "Non-renewable", True),
+    ])
+    def test_reservable_follows_the_class(self, fuel, gen_type, declared):
+        """Every plant was created reservable, solar and wind included."""
+        state = _make_state()
+        gmb._create_generator(
+            state, _feat("generator", name="G1", capacity_mw=10.0, fuel=fuel, gen_type=gen_type),
+            5.0, ParseResult(), {}, None)
+        assert next(iter(state.generators.values())).reservable is declared
+
+    def test_reservable_follows_the_mapped_fuel(self):
+        state = _make_state()
+        gmb._create_generator(
+            state, _feat("generator", name="G1", capacity_mw=10.0, fuel="solar",
+                         gen_type="Renewable"),
+            5.0, ParseResult(), {}, None,
+            fuel_remap={"solar": "Sun"}, tech_remap={("PV", "Sun"): "tech_0"})
+        inst = next(iter(state.generators.values()))
+        assert inst.fuel == "Sun" and inst.reservable is False
+
     def test_fuel_remap_applied(self):
         state = _make_state()
         result = ParseResult()
