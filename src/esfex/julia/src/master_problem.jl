@@ -1391,7 +1391,8 @@ function build_master_variables!(
 
         # Slack capacity per NODE (not per bus) — generators on different buses
         # of the same node can serve demand on any bus via internal transmission
-        for ni in 1:input.network.num_nodes
+        # (none without the planning reserve: there is no adequacy row)
+        for ni in (input.planning_reserve ? (1:input.network.num_nodes) : (1:0))
             slack_capacity[(y_idx, ni)] = @variable(model,
                 lower_bound = 0,
                 base_name = "slack_cap_y$(y_idx)_node$(ni)"
@@ -3296,6 +3297,10 @@ rely on a neighbour's surplus instead of building locally. Nodal peaks are
 taken as coincident (conservative). With a slack variable to allow
 infeasibility at a penalty cost.
 
+With `input.planning_reserve = false` (the system's `planning_reserve`) the
+master has no adequacy rule: no row and no shortfall variable. Its
+representative and critical days still serve the demand.
+
 The limit was read from the adjacency matrix, which holds the lines only: a
 transformer between buses of two nodes carried power in the plan's days and
 counted for nothing here, so the node behind it paid the shortfall or the
@@ -3306,6 +3311,7 @@ function add_capacity_adequacy_constraints!(
     vars::MasterProblemVariables,
     input::MasterProblemInput
 )
+    input.planning_reserve || return nothing
     num_years = length(input.years)
     n_buses = input.network.num_buses
     n_gen = length(input.generators)
@@ -7742,6 +7748,7 @@ function diagnose_infeasibility(
 
         for y_idx in 1:num_years
             for ni in 1:input.network.num_nodes
+                haskey(vars.slack_capacity, (y_idx, ni)) || continue
                 cap_slack_val = value(vars.slack_capacity[(y_idx, ni)])
                 if cap_slack_val > 1e-6
                     total_capacity_slack += cap_slack_val

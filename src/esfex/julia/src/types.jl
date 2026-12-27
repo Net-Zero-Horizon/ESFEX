@@ -2844,6 +2844,9 @@ Input configuration for the Master Problem (capacity expansion planning).
   count as firm in the capacity adequacy constraint, which credits it
   min(power, usable energy / hours) (`master_storage_firm_hours`); ≤ 0 =
   derived from the data (`critical_day_plan`)
+- `planning_reserve::Bool`: whether the master has the capacity adequacy
+  rule (`add_capacity_adequacy_constraints!`, with `reserve_margin`); `false`
+  = no adequacy row and no shortfall variable
 
 ## Life Extension
 - `extendable_generators::Vector{Bool}`, `extendable_batteries::Vector{Bool}`:
@@ -3093,6 +3096,11 @@ struct MasterProblemInput
 
     # What each system of a merged run sets for itself, per node
     node_data::NodeData
+
+    # The master requires firm capacity for each node's peak × reserve_margin
+    # (add_capacity_adequacy_constraints!). false: no adequacy rows, no
+    # shortfall variables (the system's `planning_reserve`)
+    planning_reserve::Bool
 end
 
 # Constructor with defaults
@@ -3184,7 +3192,8 @@ function MasterProblemInput(;
     method_fallback::Dict{String, Any} = Dict{String, Any}(),
     years_before::Int = 0,
     budget_left_before::Vector{Float64} = Float64[],
-    node_data::NodeData = NodeData()
+    node_data::NodeData = NodeData(),
+    planning_reserve::Bool = true
 )
     return MasterProblemInput(
         years, base_year,
@@ -3223,7 +3232,8 @@ function MasterProblemInput(;
         critical_days, critical_day_offsets, rep_day_weights, storage_firm_hours,
         gen_outage_factors, bat_outage_factors,
         fuel_price_growth, fuel_price_base_year, transfer_built, investment_zones,
-        method_fallback, years_before, budget_left_before, node_data
+        method_fallback, years_before, budget_left_before, node_data,
+        planning_reserve
     )
 end
 

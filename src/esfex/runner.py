@@ -250,6 +250,7 @@ _FREQUENCY_SCALARS = (
     "frequency_nominal", "frequency_nadir_limit", "rocof_limit", "load_damping")
 _BASE_SCALARS = (
     "reserve_margin", "reserve_static_default_ratio",
+    "operating_reserve", "planning_reserve",
     "dynamic_reserve_contribution", "soc_end_tolerance",
     "min_cycling_ratio", "min_cycling_period_days",
     "demand_shift_cost_rate",
@@ -6027,10 +6028,11 @@ class Orchestrator:
         configured = master_cfg.storage_firm_hours if master_cfg else None
         if configured:
             firm_hours = float(configured)
-        logger.info("Storage firm hours in the capacity adequacy: %.1f h (%s); a battery "
-                    "counts min(power, usable energy / %.1f h)", firm_hours,
-                    "configured" if configured else "longest stretch without solar on "
-                    "the critical days", firm_hours)
+        if getattr(self.primary_system, "planning_reserve", True):
+            logger.info("Storage firm hours in the capacity adequacy: %.1f h (%s); a battery "
+                        "counts min(power, usable energy / %.1f h)", firm_hours,
+                        "configured" if configured else "longest stretch without solar on "
+                        "the critical days", firm_hours)
 
         if tsam is not None:
             weights = []

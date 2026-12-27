@@ -607,6 +607,11 @@ class GuiSystemSettings:
     life_extension: bool = False
     life_extension_cost_factor: float = 0.20
     inertia_limit_threshold: float = 0.1
+    # Reserve the models consider: the operating reserve (static and dynamic,
+    # in the dispatch and in the master's days) and the master's capacity
+    # reserve (capacity adequacy, reserve_margin)
+    operating_reserve: bool = True
+    planning_reserve: bool = True
     sim_rooftop: bool = False
     # CO2 budget (merged from former GuiCO2Budget)
     co2_budget_enabled: bool = True

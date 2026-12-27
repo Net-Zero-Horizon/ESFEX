@@ -2334,7 +2334,7 @@ def _frictions(ins: OsemosysInspection, report: OsemosysImportReport, limits: bo
             f"{r}: {p.get('co2_limit_strictest')}" for r, p in ins.policies.items())},
         {"point": 32, "key": "target_re_penetration", "why": "; ".join(
             f"{r}: {p['re_target_last_year']:g}" for r, p in ins.policies.items())},
-        {"point": 33, "key": "reserve_margin", "why": "ESFEX always asks firm capacity for the "
+        {"point": 33, "key": "reserve_margin", "why": "ESFEX asks firm capacity for the "
          "peak demand."},
         {"point": 37, "key": "max_annual_investment", "why": "Budget, curtailment cap and static "
          "reserve are ESFEX's own policies."},

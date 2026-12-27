@@ -1212,6 +1212,8 @@ def _system_to_gui_state(sys: SystemConfig,
         life_extension=getattr(sys, 'life_extension', False),
         life_extension_cost_factor=getattr(sys, 'life_extension_cost_factor', 0.20),
         inertia_limit_threshold=getattr(sys, 'inertia_limit_threshold', 0.1),
+        operating_reserve=bool(getattr(sys, 'operating_reserve', True)),
+        planning_reserve=bool(getattr(sys, 'planning_reserve', True)),
         sim_rooftop=getattr(sys, 'sim_rooftop', False),
     )
 
@@ -3835,6 +3837,8 @@ def _apply_gui_state_to_dict(state: GuiSystemState, sys_dict: dict):
     sys_dict["life_extension"] = s.life_extension
     sys_dict["life_extension_cost_factor"] = s.life_extension_cost_factor
     sys_dict["inertia_limit_threshold"] = s.inertia_limit_threshold
+    sys_dict["operating_reserve"] = s.operating_reserve
+    sys_dict["planning_reserve"] = s.planning_reserve
     sys_dict["sim_rooftop"] = s.sim_rooftop
 
     # Penalties

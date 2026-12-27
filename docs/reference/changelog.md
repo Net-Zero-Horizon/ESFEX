@@ -11,6 +11,18 @@ Per-release notes are also published on the
 
 ### Added
 
+- **Each reserve of a system can be switched off.** Two settings of the
+  system, both on by default, in the YAML and in the Studio's system
+  settings: `operating_reserve` (Operating Reserve) and `planning_reserve`
+  (Planning Reserve). With `operating_reserve: false` no node of the system
+  requires static or dynamic reserve, in the dispatch and in the master's
+  days. With `planning_reserve: false` the master has no capacity adequacy
+  rule (firm capacity for each node's peak × `reserve_margin`): no row and
+  no shortfall variable; its representative and critical days still serve
+  the demand. The adequacy rule could not be switched off before, and the
+  operating reserve only by setting every requirement to zero. A run that
+  solves several systems together takes both from its first system, as it
+  takes `reserve_margin`.
 - **The generator form declares whether a unit holds reserve.** The Studio
   had the "Provides reserves" check box only in the battery form; a
   generator's `reservable` could be changed only in the YAML. The generator

@@ -582,9 +582,13 @@ Any other key under `penalties` is reported as an unknown key when the configura
     discount_rate: 0.05
     life_extension: false                # true: the master may keep units past their life_time
     life_extension_cost_factor: 0.2
+    operating_reserve: true              # false: the system requires no static or dynamic reserve
+    planning_reserve: true               # false: the master has no capacity adequacy rule (reserve_margin)
 ```
 
 The uppercase names are legacy aliases written by older Studio versions; the lowercase field names (`target_re_penetration`, ...) work too.
+
+A system has two reserves, each with its switch, both on by default. `operating_reserve` is the static and dynamic reserve its nodes require (`reserve_static`, `reserve_dynamic` and, where the static one is 0, `reserve_static_default_ratio` × the node's demand), held in the dispatch and in the master's days. `planning_reserve` is the master's [capacity adequacy](master-problem.md#capacity-adequacy): firm capacity for each node's peak × `reserve_margin`. Switched off, a reserve leaves no row and no variable in the model. Which units hold operating reserve is declared per unit (`reservable`).
 
 Two separate budgets, each per system:
 

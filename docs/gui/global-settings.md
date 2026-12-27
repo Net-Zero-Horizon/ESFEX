@@ -205,6 +205,8 @@ Click a **system name** in the Element Tree. Each system has independent paramet
 | Max Annual Increment (frac) | 0.10 | Maximum yearly increase in RE share |
 | Loss Demand Threshold (frac) | 0.05 | Acceptable unserved energy ratio |
 | Min. System Inertia (MW·s) | 0.1 | Minimum system inertia per hour, the sum of output × H over online units (an absolute value; 0.1 is effectively no requirement) |
+| Operating Reserve | On | Hold the static and dynamic reserve the nodes require, in the dispatch and in the master's days (`operating_reserve`). Off: the system requires no operating reserve |
+| Planning Reserve | On | The master requires firm capacity for each node's peak demand × the reserve margin (`planning_reserve`, [Capacity Adequacy](../user-guide/master-problem.md#capacity-adequacy)). Off: the master has no such rule |
 | Simulate Rooftop | Off | Include distributed rooftop PV |
 | Enable CO2 Budget | On | Enforce an annual CO2 budget for this system; emissions above it pay the CO2 Budget Violation penalty |
 | CO2 Annual Budget (tonnes/year) | 1,000,000 | Annual CO2 budget |

@@ -9237,6 +9237,58 @@ import Clarabel
             @test ESFEX.normalized_coefficient(con, vars.tech_investment[1][1][1]) ≈ 0.5
         end
 
+        @testset "capacity adequacy: off without the planning reserve" begin
+            # 20 MW of demand all day, 40 MW of solar (no firm capacity) and a
+            # gas technology to build. With the rule the master builds the
+            # firm 20 MW × 1.25. With `planning_reserve = false` it has no
+            # adequacy row and no shortfall variable: its days alone decide,
+            # and they need the 20 MW of the night, without the margin.
+            sun = zeros(H24, 1); sun[7:18, 1] .= 1.0
+            pv = mkgen("PV", "Renewable", "Sun", [40.0], [0.0], sun; nb = 1, H = H24)
+            o = [0.0]
+            gt = TechnologyConfig("GT", "Non-renewable", "Gas", [1.0e-3], [50.0], ones(H24, 1),
+                                  [1.0], [1.0], [1.0], [1.0], o, o, o, o, o, o, o, o,
+                                  [25.0], o, o, 50.0, "AC", false, [1.0])
+            inp = MasterProblemInput(years = [2025], network = net1, generators = [pv],
+                batteries = BatteryConfig[], technologies = [gt],
+                base_demand = fill(20.0, H24, 1),
+                target_re_penetration = 0.0, initial_re_penetration = 0.0,
+                representative_days_per_year = 1, min_day_separation = 1,
+                loss_of_load_penalty = 10.0, reserve_margin = 1.25, verbose = false)
+            @test inp.planning_reserve
+            off = ESFEX.with_fields(inp; planning_reserve = false)
+            built(v) = value(v.tech_investment[1][1][1])
+
+            # The rule alone (no days)
+            m, v, _ = create_master_problem(inp; use_representative_days = false)
+            optimize!(m)
+            @test constraint_by_name(m, "cap_adequacy_y1_node1") !== nothing
+            @test length(v.slack_capacity) == 1
+            @test built(v) ≈ 25.0 rtol = 1e-6
+            m0, v0, _ = create_master_problem(off; use_representative_days = false)
+            optimize!(m0)
+            @test constraint_by_name(m0, "cap_adequacy_y1_node1") === nothing
+            @test isempty(v0.slack_capacity)
+            @test !any(x -> startswith(name(x), "slack_cap") || startswith(name(x), "cap_import"),
+                       all_variables(m0))
+            @test built(v0) ≈ 0.0 atol = 1e-6
+
+            # With its days: 25 MW with the rule, the night's 20 MW without
+            md, vd, _ = create_master_problem(inp)
+            optimize!(md)
+            @test built(vd) ≈ 25.0 rtol = 1e-6
+            md0, vd0, _ = create_master_problem(off)
+            optimize!(md0)
+            @test string(termination_status(md0)) == "OPTIMAL"
+            @test built(vd0) ≈ 20.0 rtol = 1e-4
+            res = extract_master_solution(md0, vd0, off)
+            @test res.total_investment_by_year[1] > 0
+            # The checks that read the shortfall work without it
+            @test value(ESFEX.master_slack_cost(vd0, off)) == 0.0
+            violations = ESFEX.diagnose_infeasibility(md0, vd0, off)
+            @test get(violations, "total_capacity_slack", 0.0) == 0.0
+        end
+
         @testset "capacity adequacy: storage counts up to its energy (round 33)" begin
             # 12 dark hours a day; a 20 MW / 80 MWh battery (4 h, 95 %) used to
             # count its full 20 MW, so it alone "met" a 20 MW peak that lasts

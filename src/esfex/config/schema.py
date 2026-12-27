@@ -2472,6 +2472,16 @@ class SystemConfig(BaseModel):
     demand_shift_cost_rate: float = Field(default=0.1, ge=0, description="Cost rate per hour of demand shift distance")
     dynamic_reserve_contribution: float = Field(default=0.5, ge=0, le=1, description="Fraction of rated_power for dynamic reserve")
     reserve_margin: float = Field(default=1.15, ge=1.0, description="Capacity adequacy reserve margin (e.g. 1.15 = 15%)")
+    operating_reserve: bool = Field(
+        default=True,
+        description="Hold the operating reserve: the static and dynamic requirements of the "
+        "nodes (reserve_static, reserve_dynamic, reserve_static_default_ratio), in the "
+        "dispatch and in the master's days. False: the system requires no operating reserve")
+    planning_reserve: bool = Field(
+        default=True,
+        description="Require the master's capacity reserve: firm capacity for each node's "
+        "peak × reserve_margin (capacity adequacy). False: the master has no adequacy rule "
+        "(its representative and critical days still serve the demand)")
     npv_annual_return_rate: float = Field(default=0.15, ge=0, le=1, description="An existing battery's yearly revenue in its NPV, as a fraction of its power investment cost (invest_cost × MW), for the NPV-based retirement")
     # NPV-based retirement of existing units (development runs)
     npv_retirement: bool = Field(
