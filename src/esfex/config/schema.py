@@ -764,6 +764,16 @@ def is_variable_renewable(unit_type, fuel, reservoir_capacity: float = 0.0) -> b
     return key in HYDRO_FUELS and not (reservoir_capacity or 0.0) > 0
 
 
+def default_reservable(unit_type, fuel) -> bool:
+    """What a new generator declares in ``reservable``: every unit holds
+    reserve except a renewable with nothing to dispatch (sun, wind, ocean,
+    no fuel). Hydro is declared reservable: the model gives it reserve at
+    the nodes where it has a reservoir (:func:`is_variable_renewable`).
+    """
+    return not (canonical_unit_type(unit_type) == "Renewable"
+                and _fuel_key(fuel) in VARIABLE_RENEWABLE_FUELS)
+
+
 def is_committed_unit(unit_type, fuel, reservoir_capacity=None) -> bool:
     """Whether a generator is committed in unit commitment at any node
     (on/off status, start-ups, minimum stable output, minimum up and down

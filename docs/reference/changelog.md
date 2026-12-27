@@ -9,6 +9,17 @@ Per-release notes are also published on the
 
 ## [Unreleased]
 
+### Changed
+
+- **A new generator declares whether it holds reserve by its class.** Every
+  generator the Grid Builder, the PyPSA and OSeMOSYS importers or the Studio
+  created was written with `reservable: true`, solar and wind plants
+  included. One created now declares `false` when it is a renewable with
+  nothing to dispatch (sun, wind, ocean, no fuel) and `true` otherwise;
+  hydro is declared reservable, and the model gives it reserve where it has
+  a reservoir. No result changes: a variable renewable holds no reserve
+  whatever its file says. A project keeps the values of its file.
+
 ## [0.5.0] — 2026-12-27
 
 ### Highlights
