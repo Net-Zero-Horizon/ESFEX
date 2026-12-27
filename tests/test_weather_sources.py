@@ -7,6 +7,7 @@ request for the wind and one for the solar data.
 
 from __future__ import annotations
 
+import re
 import types
 from pathlib import Path
 
@@ -89,7 +90,9 @@ def test_an_unknown_source_is_refused(tmp_path):
     config = tmp_path / "case.yaml"
     config.write_text("systems: {}\n")
     result = CliRunner().invoke(app, ["--config", str(config), "--source", "merra"])
-    assert result.exit_code == 2 and "--source" in result.output
+    # Without the colour codes, which Typer writes on GitHub's runners and
+    # which split the name of the option
+    assert result.exit_code == 2 and "--source" in re.sub(r"\x1b\[[0-9;]*m", "", result.output)
 
 
 def _unit(lat, lon=-77.0):
