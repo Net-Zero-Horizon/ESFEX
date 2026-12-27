@@ -30,7 +30,7 @@ from esfex.config.schema import (  # noqa: E402
     PenaltiesConfig,
     TemporalConfig,
 )
-from esfex.runner import RECap, YearRECap, window_share  # noqa: E402
+from esfex.runner import RECap, YearRECap, YearStock, window_share  # noqa: E402
 
 LOAD = 60.0        # MW
 DIESEL = 200.0     # $/MWh
@@ -141,6 +141,23 @@ def test_a_schedule_of_another_length_is_filled_or_cut():
     assert yc.reserved_from == pytest.approx([12.0, 9.0, 6.0, 3.0, 0.0, 0.0])
     yc.follow([6.0, 6.0, 6.0], 2)                  # a step more than the year
     assert yc.reserved_from == pytest.approx([15.0, 12.0, 9.0, 6.0, 3.0, 0.0])
+
+
+def test_a_years_budget_goes_where_its_schedule_spends_it():
+    """A year of four steps and 100 $. Its schedule spends 10, 50, 0 and
+    30 $: 10 $ are not in it."""
+    budget = YearStock.over_steps(100.0, 4)
+    assert budget.window(2) == pytest.approx(100.0)    # no schedule: all of it
+    budget.follow([10.0, 50.0, 0.0, 30.0], 1)
+    assert budget.reserved_from == pytest.approx([90.0, 80.0, 30.0, 30.0, 0.0])
+    # The first step: its 10 $ and the 10 $ the schedule leaves unspent
+    assert budget.window(1) == pytest.approx(20.0)
+    budget.take(12.0)
+    assert budget.window(2) == pytest.approx(58.0)
+    # 5 $ above that, paid as excess: the steps after it keep their money
+    budget.take(63.0, 5.0)
+    assert budget.left == pytest.approx(30.0)
+    assert budget.window(3) == 0.0 and budget.window(4) == pytest.approx(30.0)
 
 
 # ---------------------------------------------------------------------------
@@ -344,6 +361,70 @@ def test_the_dispatch_budget_of_the_user_rules(tmp_path):
     assert res.operating_budget == 5e6
     assert res.cost_breakdown["fuel_cost"] == pytest.approx(5e6, rel=1e-6)
     assert res.cost_breakdown["operating_budget_excess"] == pytest.approx(0.0, abs=1.0)
+
+
+HALF_YEAR = 182 * 24                     # hours the unit that costs nothing is out
+
+
+def _half_a_year_on_diesel(tmp_path, tag, **sys_update):
+    """The year of ``_run`` with the 50 MW of solar built and 60 MW that
+    cost nothing, out of service during the first 182 days: the year burns
+    diesel for 10 MW in them, 8.736 M$, and none afterwards. Windows of 30
+    days."""
+    free = _make_generator("Free", "Non-renewable", "Diesel", [60.0], fuel_cost=[0.0],
+                           min_power=[0.0], **NO_OTHER_COST)
+    return _run(tmp_path, tag, generators={"free": free}, outages=[OutageWindow(
+        element_type="generator", element_id="free", start_hour=0, end_hour=HALF_YEAR,
+        availability=0.0)], **BUDGET, **sys_update)
+
+
+@pytest.mark.julia
+def test_the_windows_take_the_budget_where_the_year_spends_it(tmp_path, caplog):
+    """An operating budget of 9 M$ for a year that needs 8.736 M$ of diesel,
+    all of it in its first half. The year's mid-term run spends it there,
+    and each window may spend what the run does not spend after it: no load
+    is shed. Shared by demand, a window of 30 days of the first half had
+    0.74 M$ for 1.44 M$ of diesel."""
+    with caplog.at_level(logging.WARNING):
+        (res,), _, _ = _half_a_year_on_diesel(tmp_path, "sched", max_annual_operating_cost=9e6)
+    assert not [r for r in caplog.records if "schedule" in r.getMessage().lower()]
+    need = (LOAD - 50.0) * HALF_YEAR * DIESEL
+    assert res.investments["tech_investment_power_0_0"] == pytest.approx(50.0, abs=1e-3)
+    assert res.operating_budget == 9e6
+    assert res.load_shed == pytest.approx(0.0, abs=1e-3)
+    assert res.cost_breakdown["fuel_cost"] == pytest.approx(need, rel=1e-6)
+    assert res.cost_breakdown["operating_budget_excess"] == pytest.approx(0.0, abs=1.0)
+
+
+@pytest.mark.julia
+def test_a_budget_below_the_years_need_is_spent_in_full(tmp_path):
+    """The same year with 6 M$: all of it is spent on diesel and the rest
+    of the first half's load is shed."""
+    (res,), _, _ = _half_a_year_on_diesel(tmp_path, "tight", max_annual_operating_cost=6e6)
+    need = (LOAD - 50.0) * HALF_YEAR * DIESEL
+    assert res.cost_breakdown["fuel_cost"] == pytest.approx(6e6, rel=1e-6)
+    assert res.cost_breakdown["operating_budget_excess"] == pytest.approx(0.0, abs=1.0)
+    assert res.load_shed == pytest.approx((need - 6e6) / DIESEL, rel=1e-6)
+
+
+@pytest.mark.julia
+def test_without_the_years_schedule_the_windows_share_the_budget_by_demand(
+        tmp_path, monkeypatch, caplog):
+    """The mid-term run does not solve: each window gets what is left of
+    the budget in proportion to its demand, the first half sheds load and
+    the second leaves money unspent. The log says so."""
+    from esfex.runner import Orchestrator
+
+    monkeypatch.setattr(Orchestrator, "_mid_term_schedule", lambda self, **kw: None)
+    with caplog.at_level(logging.WARNING):
+        (res,), _, _ = _half_a_year_on_diesel(tmp_path, "split", max_annual_operating_cost=9e6)
+    log = "\n".join(r.getMessage() for r in caplog.records)
+    assert "the mid-term schedule did not solve" in log
+    assert "The windows share the operating budget by their demand." in log
+    need = (LOAD - 50.0) * HALF_YEAR * DIESEL
+    assert res.cost_breakdown["fuel_cost"] < 0.8 * need
+    assert res.load_shed == pytest.approx(
+        (need - res.cost_breakdown["fuel_cost"]) / DIESEL, rel=1e-6)
 
 
 @pytest.mark.julia

@@ -3852,9 +3852,12 @@ COST-1: the window's operating spending (`OPERATING_BUDGET_COSTS`) stays
 within `budget` (solver cost units), plus the excess
 `operating_budget_excess`, priced at `penalty` per unit.
 With `committed` (a [`CommittedSteps`](@ref)) the spending is that of the
-window's committed steps only: the runner gives each window its share of
+window's committed steps only: the runner gives each window its part of
 what is left of the year's budget and carries what the committed steps
-spent. The year's budget is `max_annual_operating_cost`, or what the
+spent. Without it the row covers all the steps: the year's mid-term run
+holds the year's budget so, and its spending step by step
+(`operating_spend_profile`) says what part each window gets. The year's
+budget is `max_annual_operating_cost`, or what the
 master's plan leaves of `max_annual_investment` when that budget covers the
 operation too (`budget_scope: total`), then at the master's price of a \$
 over it. Call it once the objective is complete (after the
@@ -3870,6 +3873,9 @@ function add_operating_budget!(model, budget::Real; committed = nothing,
         ex = get(ce, sym, nothing)
         ex === nothing || add_to_expression!(spend, ex, is_energy ? tres : 1.0)
     end
+    # The spending of every step, for the year's mid-term run
+    # (`operating_spend_profile`)
+    model.ext[:operating_budget_spend] = spend
     committed === nothing || (spend = committed_expression(committed, spend))
     # Named as a variable of step 1, so a committed valuation (CommittedSteps)
     # counts it in full: it is the excess of the committed steps
@@ -3881,6 +3887,20 @@ function add_operating_budget!(model, budget::Real; committed = nothing,
     ce[:operating_budget_excess] = 1.0 * excess
     ce[:operating_budget_penalty] = price * excess
     return excess
+end
+
+"""
+    operating_spend_profile(model, vars) -> Vector{Float64}
+
+The operating spending (`OPERATING_BUDGET_COSTS`) of each step of the solved
+model, whose `add_operating_budget!` row covers all its steps: what the
+year's mid-term run spends step by step, from which the windows take their
+part of the year's budget. Empty without the row.
+"""
+function operating_spend_profile(model, vars::PowerSystemVariables)
+    spend = get(model.ext, :operating_budget_spend, nothing)
+    spend === nothing && return Float64[]
+    return step_values(vars, size(vars.load_shed, 2), spend)
 end
 
 """

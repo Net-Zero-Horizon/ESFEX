@@ -67,7 +67,7 @@ temporal:
   use_rolling_horizon: true       # split each year into windows
   rolling_horizon_hours: 48       # window length
   overlap_hours: 24               # look-ahead appended to each window (< window)
-  mid_term_resolution_hours: 24   # step of the year's mid-term run (reservoir levels, RE growth cap)
+  mid_term_resolution_hours: 24   # step of the year's mid-term run (reservoir levels, RE growth cap, operating budget)
   investment_resolution: 8760     # hours per investment period (8760 = yearly)
   primary_energy_resolution: 24   # fuel-model time step (hours)
   model_clock: America/Havana     # time base of every hourly series (default auto)
@@ -589,7 +589,7 @@ The uppercase names are legacy aliases written by older Studio versions; the low
 Two separate budgets, each per system:
 
 - `max_annual_investment` caps the overnight investment of each build year in the master; each $ over it costs `penalties.investment_budget_violation` (10 $ by default). With `budget_scope: total` the money the year spends on operation (fuel, maintenance, start-ups, fixed O&M, life extension, decommissioning; no modelling penalty and no CO2 price) counts against the same budget, so a build that lowers the fuel bill by more than its cost makes room in it, and the dispatch of each year operates on what the capital the plan pays that year leaves of the budget, at the same price per $ above it. `max_annual_investment: null` means no budget: the master builds no budget row (writing a huge number instead keeps a row whose bound HiGHS warns about). Older files call it `max_annual_system_cost` (or `MAX_ANNUAL_SYSTEM_COST`); that key is read as `max_annual_investment` and the Studio saves it under the new name.
-- `max_annual_operating_cost` (off unless set) caps the dispatch's fuel, maintenance and fixed O&M over each year. The windows share it by demand and carry what earlier windows left; spending above it costs 1000 $ per $, so fuel the budget cannot pay for becomes unserved energy, and the runner warns for a year that goes over it. Where it is set it is the dispatch's budget, whatever `budget_scope` says. See [COST-1](../formulation/operational-dispatch.md#annual-operating-budget).
+- `max_annual_operating_cost` (off unless set) caps the dispatch's fuel, maintenance and fixed O&M over each year. The year's mid-term run spends it over the whole year, and each window may spend what is left less what that run spends after it (with the fuel supply chain on, the windows share it by demand); spending above it costs 1000 $ per $, so fuel the budget cannot pay for becomes unserved energy, and the runner warns for a year that goes over it. Where it is set it is the dispatch's budget, whatever `budget_scope` says. See [COST-1](../formulation/operational-dispatch.md#annual-operating-budget).
 
 There is no `initial_re_penetration` key: the starting RE share is always computed from existing capacity. The RE target is a planning target, used only in `development` runs; `economic_dispatch` and `unit_commitment` runs apply none. How the target path is built is described in [Master Problem](master-problem.md).
 

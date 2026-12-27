@@ -708,6 +708,23 @@ import Clarabel
             @test pres.gen_output[1, 1, :] ≈ [50.0, 60.0] atol = 1e-6
             @test pres.cost_breakdown.operating_budget_excess ≈ 0.5 * 50.0 * 30.0 rtol = 1e-9
             @test pres.cost_breakdown.operating_budget_penalty ≈ 5.0 * 0.5 * 50.0 * 30.0 rtol = 1e-9
+
+            # The year's mid-term run holds the budget over all its steps
+            # and gives what each step spends. No row, no profile; with
+            # fuel for 80 of the 110 MWh the steps' spending is their fuel
+            @test isempty(ESFEX.operating_spend_profile(model, vars))
+            ymodel, yvars = create_power_system(input)
+            add_operating_budget!(ymodel, 80.0 * 30.0)
+            optimize!(ymodel)
+            yres = extract_solution(ymodel, yvars, input)
+            spend = ESFEX.operating_spend_profile(ymodel, yvars)
+            @test spend ≈ 30.0 .* yres.gen_output[1, 1, :] atol = 1e-6
+            @test sum(spend) ≈ 80.0 * 30.0 rtol = 1e-9
+            @test yres.load_shed_total ≈ 30.0 atol = 1e-6
+            # A term counts at the step of its variable, a constant evenly
+            ex = 2.0 * yvars.gen_output[1, 1, 2] + 10.0
+            @test ESFEX.step_values(yvars, H, ex) ≈
+                  [5.0, 2.0 * yres.gen_output[1, 1, 2] + 5.0] atol = 1e-6
         end
 
         @testset "growth cap of the renewable share in a window" begin

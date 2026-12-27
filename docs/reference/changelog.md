@@ -270,14 +270,37 @@ Per-release notes are also published on the
   `re_growth_cap_anchor`, `re_demand_share`, and `re_growth_cap_cost` in the
   cost breakdown).
   A two-year run of a 136-bus case (2 h steps, windows of 48 h with 24 h of
-  look-ahead, Gurobi) took 23.4 minutes instead of 23.0. Its first year,
-  with 1,797.8 M$ left of the budget and 100 $ per $ above it, had spent
-  18.9 M$ more; it now spends 1,746.9 M$ and leaves 6.47 TWh unserved
-  instead of 6.12 TWh (the master's representative days: 6.43 TWh). The
-  windows cannot take from the ones after them, so the year sheds load in
-  some and leaves money in others. The renewables of its second year do
+  look-ahead, Gurobi) took 22.1 minutes, against 23.0 before. Its first
+  year, with 1,797.8 M$ left of the budget and 100 $ per $ above it, had
+  spent 18.9 M$ more; it now spends the 1,797.8 M$ and leaves 6.19 TWh
+  unserved instead of 6.12 TWh (the master's representative days:
+  6.43 TWh). The year's operating budget reaches the windows through the
+  mid-term run as well (next entry). The renewables of its second year do
   not reach the cap (14.72 % of demand, cap 14.75 %), and none of their
   energy is curtailed.
+
+- **The windows take the year's operating budget from its mid-term run.**
+  The operating budget of a dispatch year (`max_annual_operating_cost`, or
+  what the plan's investment leaves of `max_annual_investment` with
+  `budget_scope: total`) was shared among the rolling windows by their
+  demand. A window could not take from the ones after it, so months that
+  needed more fuel than their share shed load while later months left
+  money unspent. The year's mid-term run, which gave the windows their
+  reservoir levels and the energy of the RE growth cap, now holds the
+  budget over the whole year too, and runs for a year with a budget. Each
+  window may spend what is left of the budget less what that run spends
+  after it. Shared by demand, the first year of the 136-bus case above
+  (22.9 TWh of demand, a budget of 1,797.8 M$ where the year without it
+  spends 1,816.7 M$) left 50.9 M$ unspent and 6.47 TWh unserved; it now
+  spends the budget and leaves 6.19 TWh unserved, as the year solved as
+  one program on daily steps (6.12 TWh without a budget). With a budget
+  of 1,200 M$, spent in full either way, it left 10.48 TWh unserved and
+  now 10.46 TWh, as the year solved as one program on the dispatch's 2 h
+  steps. In a year whose budget does not bind the dispatch is the same
+  (the second year of the first run: 1.2947 TWh unserved against 1.2948).
+  With the fuel supply chain on (`enable_primary_energy`), which the
+  mid-term run does not have, the windows still share the budget by demand
+  ([COST-1](../formulation/operational-dispatch.md#annual-operating-budget)).
 
 - **The year's mid-term run holds the RE target as the windows do.** The
   run that schedules the reservoirs of a year had one RE target row over
