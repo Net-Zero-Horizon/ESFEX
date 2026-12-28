@@ -185,6 +185,9 @@ include("conic_scaling.jl")
 # applied at the end of a model build). Must precede the builders that call it.
 include("user_constraints.jl")
 
+# Limits on one variable, as bounds where they hold no variable
+include("limit_bounds.jl")
+
 # Include model components
 include("line_losses.jl")
 include("transmission_dc.jl")

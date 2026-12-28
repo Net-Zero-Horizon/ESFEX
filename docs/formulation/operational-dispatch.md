@@ -378,6 +378,8 @@ p_{g,n,t-1} - p_{g,n,t} \leq \bar{P}^{\text{eff}}_{g,n} \cdot \min\left(1, R^{\t
 
 where \(R^{\text{up}}_{g,n}\) and \(R^{\text{down}}_{g,n}\) are ramp rates in fractions of capacity per hour (`ramp_up[n]`, `ramp_down[n]`) and \(\Delta t\) is the time step (`resolution_hours`): with 6-hour steps a unit with `ramp_up: 0.1` may rise 60 % of its capacity from one step to the next. A rate of 0 means no ramp limit: the constraint is omitted (a literal zero would freeze the unit at its initial output). In rolling-horizon dispatch the same limits also apply between the last committed hour of one window and the first hour of the next.
 
+Where \(R \Delta t \geq 1\) the ramp covers the whole rating in one step, and GEN-3 follows from GEN-1 and \(p \geq 0\): the dispatch has no ramp row for that unit and direction (with 2-hour steps, every unit that crosses its range in two hours or less). One row stays, the ramp down at a window's first step when the previous output is above the capacity (the capacity fell between two years). The master's days keep the row.
+
 The last term of GEN-3b is the capacity that the unit loses with its availability \(a\) (\([x]^+ = \max(0, x)\)): a unit in outage stops at once, whatever its ramp rate. At a window's first step it is what the previous output exceeds the available capacity.
 
 **With unit commitment** the ramp limits only the units that stay on. Let \(\rho^{x} = \min(1, R^{x}_{g,n} \Delta t)\), \(v\) the units started and \(w_{g,n,t} = v_{g,n,t} - u_{g,n,t} + u_{g,n,t-1}\) the units stopped, each of the \(N_{g,n}\) units (GEN-6; one by default) with the capacity \(c = \bar{P}^{\text{eff}}_{g,n} / N_{g,n}\). For a committed unit with \(\rho^{x} < 1\), GEN-3 is

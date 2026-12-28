@@ -182,7 +182,8 @@ function limit_flows!(losses::LineLosses, flows::Vector{Float64}, steps::Vector{
                   has_upper_bound(s.pf) ? upper_bound(s.pf) : Inf) for s in losses.steps])
     end
     for (s, (lo, up), f, d) in zip(losses.steps, losses.bounds, flows, steps)
-        lo, up = max(lo, f - d), min(up, f + d)
+        # (a flow a solver's tolerance beyond its limit stays at the limit)
+        lo, up = max(lo, min(f - d, up)), min(up, max(f + d, lo))
         isfinite(lo) ? set_lower_bound(s.pf, lo) :
             has_lower_bound(s.pf) && delete_lower_bound(s.pf)
         isfinite(up) ? set_upper_bound(s.pf, up) :

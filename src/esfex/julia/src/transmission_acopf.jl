@@ -1190,9 +1190,8 @@ function add_acopf_power_balance!(model::Model, net::ACOPFNetwork,
             is_load_bus = bus_role == "load" || bus_role == "mixed"
             bus_df = is_load_bus ? input.network.buses[b].demand_fraction : 0.0
             bus_demand_t = input.demand[t, ni] * bus_df
-            @constraint(model,
-                vars.load_shed[b, t] <= max(bus_demand_t, 0.0),
-                base_name = "max_load_shed_acopf_b$(b)_t$(t)")
+            limit_above!(model, vars.load_shed[b, t], max(bus_demand_t, 0.0),
+                         () -> "max_load_shed_acopf_b$(b)_t$(t)")
         end
     end
 end

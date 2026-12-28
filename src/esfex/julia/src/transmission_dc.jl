@@ -895,9 +895,8 @@ function add_dc_constraints!(model, transmission::TransmissionDC,
             # the DC-OPF path — the default for every UC run — did not.
             # Connection buses (bus_df = 0) get the bound at 0, which is the
             # same rule: nothing to leave unserved where there is no load.
-            @constraint(model,
-                vars.load_shed[i, t] <= max(bus_demand, 0.0),
-                base_name = "max_load_shed_dc_b$(i)_t$(t)$(sfx)")
+            limit_above!(model, vars.load_shed[i, t], max(bus_demand, 0.0),
+                         () -> "max_load_shed_dc_b$(i)_t$(t)$(sfx)")
 
             # Reservoir pump power (demand side — pumping consumes electricity)
             reservoir_pump_term = AffExpr(0.0)
@@ -974,9 +973,8 @@ function add_dc_constraints!(model, transmission::TransmissionDC,
         for ni in 1:n_node
             # Rooftop curtailment cannot exceed available rooftop generation at node
             if vars.rooftop_curtailment !== nothing && hasproperty(input, :rooftop_generation) && input.rooftop_generation !== nothing
-                @constraint(model,
-                    vars.rooftop_curtailment[ni, t] <= input.rooftop_generation[t, ni],
-                    base_name = "rooftop_curt_limit_dc_n$(ni)_t$(t)$(sfx)")
+                limit_above!(model, vars.rooftop_curtailment[ni, t], input.rooftop_generation[t, ni],
+                             () -> "rooftop_curt_limit_dc_n$(ni)_t$(t)$(sfx)")
             end
 
         end
@@ -1133,10 +1131,10 @@ function add_line_capacity_constraints!(model, transmission::TransmissionDC,
         for t in 1:hours
             # Bidirectional flow limits per physical line (× outage factor)
             om = branch_outage_factor(input, transmission.line_ids[ℓ], t)
-            @constraint(model, pf_by_line[ℓ][t] <= total_cap * om,
-                        base_name = "line_cap_pos_l$(ℓ)_t$(t)$(sfx)")
-            @constraint(model, pf_by_line[ℓ][t] >= -total_cap * om,
-                        base_name = "line_cap_neg_l$(ℓ)_t$(t)$(sfx)")
+            limit_above!(model, pf_by_line[ℓ][t], total_cap * om,
+                         () -> "line_cap_pos_l$(ℓ)_t$(t)$(sfx)")
+            limit_below!(model, pf_by_line[ℓ][t], -total_cap * om,
+                         () -> "line_cap_neg_l$(ℓ)_t$(t)$(sfx)")
         end
     end
 

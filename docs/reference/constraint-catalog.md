@@ -4,6 +4,8 @@ Constraint names as they appear in the JuMP model (and in an LP file written by 
 
 Generator and battery variables exist only for (unit, bus) pairs with capacity or investment potential, so there are no zero-capacity constraints. `bat_spillage_{bi}_{b}_{t}` is a variable name, not a constraint.
 
+**In the dispatch a limit on one variable is its bound.** Where a row would read `variable <= limit` or `variable >= limit` and the limit holds no variable (a rating, a demand, a level), a dispatch model has no row: the limit is the upper or lower bound of the variable, and an LP file shows it in its bounds section. This holds for `gen_max_*`, `gseg_cap_*`, `max_load_shed_*`, `rooftop_curt_limit_*`, `bat_charge_max_*`, `bat_discharge_max_*`, `bat_soc_min_*`, `bat_soc_max_*`, `bat_spill_max_*`, `bseg_cap_*`, `res_min_level_*`, `res_max_level_*`, `res_pump_limit_*`, `electrolyzer_max_*`, `ev_loss_max_*`, `ev_max_charge_*`, `ev_max_v2g_*`, `ev_soc_min_*`, `ev_soc_max_*`, `line_cap_pos_*`, `line_cap_neg_*`, `pp_ne_max_*`, `pp_transport_cap_*`, `hr_arrival_overflow_max_*` and `hr_storage_max_*`. The name is a row where the variable is fixed and where the limit contradicts the variable's other bound (the model is infeasible, and its conflict names the row). Several limits on one variable leave the tightest as its bound. The master's models (monolithic and Benders) keep all these limits as rows: they are built once, the solver's presolve turns the rows into bounds, and the binding report reads their duals.
+
 ## power_system.jl --- Operational Dispatch
 
 ### Generator Constraints
@@ -16,6 +18,7 @@ Generator and battery variables exist only for (unit, bus) pairs with capacity o
 | `ramp_up_g{g}_b{b}_t{t}` | GEN-3a | `gen_output[t] - gen_output[t-1] <= cap * min(1, ramp_up * Δt)`: ramp-up limit (omitted when `ramp_up <= 0`). With commitment it covers the units that stay on; a unit starts at up to `max(min_power, ramp_up * Δt)` (GEN-3c) |
 | `ramp_down_g{g}_b{b}_t{t}` | GEN-3b | `gen_output[t-1] - gen_output[t] <= cap * min(1, ramp_down * Δt)` + the capacity lost with the availability: ramp-down limit. With commitment, a unit stops from up to `max(min_power, ramp_down * Δt)` (GEN-3d) |
 | `ramp_up_seam_g{g}_b{b}`, `ramp_down_seam_g{g}_b{b}` | GEN-3s | Ramp limits between the previous window's last kept output and step 1 |
+| (no row) | GEN-3 | In the dispatch, a ramp that covers the whole rating in one step (`ramp * Δt >= 1`) limits nothing, the output being between 0 and the capacity: no ramp row is written. `ramp_down_seam_*` stays where the previous window's output is above the capacity |
 | `startup_detect_g{g}_b{b}_t{t}` | GEN-4 | Startup detection: `startup >= status[t] - status[t-1]` |
 | `min_up_g{g}_b{b}_t{t}_tau{τ}` | GEN-5a | Minimum up time (in steps: `ceil(hours / Δt)`) |
 | `min_down_g{g}_b{b}_t{t}_tau{τ}` | GEN-5b | Minimum down time |

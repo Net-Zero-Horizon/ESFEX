@@ -4169,6 +4169,111 @@ import Clarabel
             @test step_change(6) > 40.0                # 0.2 × 6 ≥ 1: no limit
         end
 
+        @testset "a limit that holds no variable is a bound, not a row" begin
+            J = ESFEX.JuMP
+            # A model keeps the rows unless it asks for bounds, as the
+            # dispatch does: the master's models do not
+            m = J.Model()
+            x = ESFEX.JuMP.@variable(m, lower_bound = 0, base_name = "x")
+            @test name(ESFEX.limit_above!(m, x, 5.0, () -> "kept_up")) == "kept_up"
+            @test name(ESFEX.limit_below!(m, x, 1.0, () -> "kept_down")) == "kept_down"
+            @test !J.has_upper_bound(x) && J.lower_bound(x) == 0.0
+
+            m = J.Model()
+            m.ext[:limits_as_bounds] = true
+            x = ESFEX.JuMP.@variable(m, lower_bound = 0, base_name = "x")
+            k = ESFEX.JuMP.@variable(m, lower_bound = 0, base_name = "k")
+            # A number, or an expression whose coefficients are zero (a
+            # capacity the master builds, at a step without availability)
+            @test ESFEX.limit_above!(m, x, 5.0, () -> "a") === nothing
+            @test J.upper_bound(x) == 5.0
+            @test ESFEX.limit_above!(m, x, 0.0 * k + 3.0, () -> "b") === nothing
+            @test J.upper_bound(x) == 3.0
+            # Only tightened: of several limits the tightest stays
+            ESFEX.limit_above!(m, x, 7.0, () -> "c")
+            @test J.upper_bound(x) == 3.0
+            ESFEX.limit_below!(m, x, 1.0, () -> "d")
+            ESFEX.limit_below!(m, x, 0.5, () -> "e")
+            @test J.lower_bound(x) == 1.0
+            @test J.num_constraints(m; count_variable_in_set_constraints = false) == 0
+            # A limit that holds a variable is the row, under its name
+            @test name(ESFEX.limit_above!(m, x, 2.0 * k, () -> "row_up")) == "row_up"
+            @test name(ESFEX.limit_below!(m, x, 0.5 * k, () -> "row_down")) == "row_down"
+            # So is one beyond the variable's other bound (it made the model
+            # infeasible, and still does), and one on a fixed variable or on
+            # an expression
+            @test name(ESFEX.limit_above!(m, x, 0.5, () -> "under")) == "under"
+            @test name(ESFEX.limit_below!(m, x, 4.0, () -> "over")) == "over"
+            @test (J.lower_bound(x), J.upper_bound(x)) == (1.0, 3.0)
+            fix(k, 2.0; force = true)
+            @test name(ESFEX.limit_above!(m, k, 9.0, () -> "fixed")) == "fixed"
+            @test name(ESFEX.limit_above!(m, x + k, 9.0, () -> "sum")) == "sum"
+        end
+
+        @testset "dispatch limits are bounds; a ramp over the whole rating has no row" begin
+            # 100 MW at 0.2/h, a 40 MWh battery (soc between 10 and 80 %) and
+            # 20 then 90 MW of load, after a window that ended at `prev` MW
+            H = 2
+            J = ESFEX.JuMP
+            bus = BusData(1, 1, 220.0, 50.0, "AC", "slack", "mixed", 1.0)
+            net = NetworkConfig(1, 1, [bus], [1], zeros(1, 1), zeros(1, 1),
+                                100.0, 0.4, 220.0, 0.5, 1, [0.0], [0.0],
+                                TransmissionLineData[], TransformerData[],
+                                ACDCConverterData[], FrequencyConverterData[], 0.1)
+            bat = BatteryConfig("Li1", [40.0], [20.0], [15.0],
+                [0.95], [0.95], [0.1], [0.8], [0.5], [0.0], [0.0], [0.0],
+                [30.0], [0.0], [0.0], 0.0, 100.0, [0.0],
+                [0.0], false, "AC", [0.0], [0.0], [0.0])
+            function build(tres; prev = 20.0)
+                gen = mkgen("GasCC", "Non-renewable", "Gas", [100.0],
+                            [3.0e-5], ones(H, 1); nb = 1, H = H)
+                gen.ramp_up[1] = 0.2
+                gen.ramp_down[1] = 0.2
+                input = PowerSystemInput(
+                    name = "limits", year = 2025, base_year = 2025, network = net,
+                    generators = [gen], batteries = [bat], demand = reshape([20.0, 90.0], H, 1),
+                    temporal = TemporalConfig(H, tres, H, 0, H, H, 1, 1, 1),
+                    generator_output_prev = Dict(1 => Dict(1 => prev)),
+                    mode = "economic_dispatch", solver_name = "highs", verbose = false)
+                return create_power_system(input)
+            end
+            names(m) = [name(c) for (F, S) in list_of_constraint_types(m)
+                        for c in all_constraints(m, F, S)]
+            has(m, prefix) = any(startswith(nm, prefix) for nm in names(m))
+
+            m, v = build(1)
+            # Rating, demand and the battery's power and levels: bounds
+            @test !any(has(m, p) for p in ("gen_max", "max_load_shed", "bat_charge_max",
+                                           "bat_discharge_max", "bat_soc_max", "bat_soc_min"))
+            @test J.upper_bound(v.gen_output[1, 1, 2]) == 100.0
+            @test J.upper_bound(v.load_shed[1, 2]) == 90.0
+            @test J.upper_bound(v.bat_charge[1, 1, 1]) == 20.0
+            @test J.upper_bound(v.bat_discharge[1, 1, 1]) == 15.0
+            @test (J.lower_bound(v.bat_soc[1, 1, 2]), J.upper_bound(v.bat_soc[1, 1, 2])) ==
+                  (4.0, 32.0)
+            # 20 MW an hour: the ramp limits, its rows are there
+            @test all(constraint_by_name(m, nm) !== nothing for nm in
+                      ("ramp_up_g1_b1_t2", "ramp_down_g1_b1_t2", "ramp_up_seam_g1_b1",
+                       "ramp_down_seam_g1_b1"))
+            optimize!(m)
+            @test value(v.gen_output[1, 1, 2]) - value(v.gen_output[1, 1, 1]) <= 20.0 + 1e-6
+
+            # 0.2/h over 6 h covers the rating: the output moves between 0
+            # and 100 MW whatever the ramp, no row
+            m, v = build(6)
+            @test !has(m, "ramp_")
+            optimize!(m)
+            @test string(termination_status(m)) == "OPTIMAL"
+            # The ramp down from an output above the rating (the capacity
+            # fell between two years) still holds the first step up:
+            # 150 - p(1) <= 100
+            m, v = build(6; prev = 150.0)
+            @test [nm for nm in names(m) if startswith(nm, "ramp_")] == ["ramp_down_seam_g1_b1"]
+            seam = constraint_by_name(m, "ramp_down_seam_g1_b1")
+            @test normalized_coefficient(seam, v.gen_output[1, 1, 1]) == -1.0
+            @test normalized_rhs(seam) == -50.0
+        end
+
         @testset "clustered unit commitment (num_units)" begin
             # Each generator at a bus was ONE on/off unit: a derated fleet
             # (availability < min_power) could never be committed, a 2-unit
@@ -7374,7 +7479,9 @@ import Clarabel
             overflow = pv.fuel_arrival_overflow_hourly["Diesel"]
             @test collect(keys(overflow.data)) == [(1, 3)]
             @test value(overflow[1, 3]) ≈ 30.0 - 3 * 10.0 / 4.75 rtol = 1e-9
-            @test constraint_by_name(m, "hr_arrival_overflow_max_Diesel_1_3") !== nothing
+            # At most what arrives: the bound of the overflow, not a row
+            @test constraint_by_name(m, "hr_arrival_overflow_max_Diesel_1_3") === nothing
+            @test ESFEX.JuMP.upper_bound(overflow[1, 3]) == 30.0
             @test is_equality(m, "hr_demand_coverage_Diesel_1_1")
             @test is_equality(m, "pe_coupling_gen1_n1_1")
             res = ESFEX.extract_primary_energy_solution(m, pv, pe_in, temporal)

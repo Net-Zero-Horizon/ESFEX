@@ -179,6 +179,7 @@ The Julia code (`julia/src/`) implements the optimization models using JuMP [**[
 | `primary_energy.jl` | Fuel supply chain optimization |
 | `electrolyzer.jl` | Stand-alone power-to-hydrogen model, not used by a run (the dispatch's electrolyzers are in `power_system.jl`) |
 | `user_constraints.jl` | Registry for user-defined (custom) constraints and plugin constraint hooks |
+| `limit_bounds.jl` | Limits on one variable, written in the dispatch as its bound where they hold no variable (`limit_above!`, `limit_below!`) |
 | `dcopf_benchmark.jl`, `acopf_benchmark.jl` | Stand-alone DC/AC-OPF solves used for benchmarking |
 
 HiGHS [**[21]**](../reference/bibliography.md#ref21) is the default solver. GLPK, Clarabel, SCS and Ipopt are bundled as well; Gurobi, CPLEX, Xpress, CBC and SCIP can be added with `esfex add-solver`. See the [Solver Guide](../user-guide/solver-guide.md) for which solver suits which formulation.
@@ -321,6 +322,7 @@ src/esfex/
 |       +-- primary_energy.jl     # Fuel supply chain
 |       +-- electrolyzer.jl       # Stand-alone power-to-hydrogen model
 |       +-- user_constraints.jl   # Custom constraint registry
+|       +-- limit_bounds.jl       # Limits on one variable as bounds
 +-- visualization/        # Studio (PySide6 + Leaflet.js)
     +-- app.py            # Application entry point
     +-- main_window.py    # Main window layout and orchestration

@@ -11,6 +11,26 @@ Per-release notes are also published on the
 
 ### Performance
 
+- **In the dispatch a limit on one variable is its bound, and a ramp that
+  limits nothing has no row.** A limit whose right-hand side holds no
+  variable was a row of the model: a generator's output under its rating ×
+  availability, load shed under the demand, a battery's power and levels,
+  a reservoir's levels, a line's flow under its rating, and the like for
+  pumps, electric vehicles, electrolyzers, cost-curve segments and the fuel
+  chain. In a dispatch model each is now the bound of its variable, which
+  a solver holds at no cost, and an LP file shows it in its bounds section.
+  A ramp limit that covers the whole rating in one step (`ramp × Δt ≥ 1`:
+  with 2-hour steps, every unit that crosses its range in two hours or
+  less) follows from the capacity limit and is no longer written there. A
+  48-hour window of a 136-node case with 2-hour steps has 15,012 rows
+  instead of 45,636, and the schedule of its year 228,510 instead of
+  693,876. Built both ways from the same input, the year's schedule and 26
+  of its windows have the same optimum (to 4 × 10⁻¹³ of the objective).
+  The 364 rolling windows of that year take 224 s instead of 284 s. A
+  window with several solutions of the same cost may hand another one to
+  the next window, so a year's totals can move a little: in that year, the
+  cost by 2.6 × 10⁻⁵ and the load shed not at all. The master's models
+  keep these limits as rows.
 - **A dispatch window's input is prepared in a third of the time.** For
   every Julia function or type it needed, the bridge evaluated the name as
   code again: about 2,000 evaluations per rolling window of a 136-node
