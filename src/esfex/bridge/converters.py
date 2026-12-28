@@ -12,6 +12,7 @@ from typing import Any, List, Optional, Union
 
 import numpy as np
 
+from esfex.bridge.julia_setup import jl_once
 from esfex.utils.profiles import columnwise, uniform_column, uniform_profile
 from esfex.utils.temporal import HOURS_STD_YEAR
 
@@ -122,7 +123,7 @@ def py_to_julia_vector(arr: Union[np.ndarray, list]) -> Any:
         arr = np.array(arr, dtype=np.float64)
 
     # Use juliacall's pyconvert for numpy arrays
-    return jl.seval("Vector{Float64}")(arr)
+    return jl_once(jl, "Vector{Float64}")(arr)
 
 
 def py_to_julia_int_vector(arr: Union[np.ndarray, list]) -> Any:
@@ -145,7 +146,7 @@ def py_to_julia_int_vector(arr: Union[np.ndarray, list]) -> Any:
         arr = np.array(arr, dtype=np.int64)
 
     # Use juliacall's pyconvert for numpy arrays
-    return jl.seval("Vector{Int}")(arr)
+    return jl_once(jl, "Vector{Int}")(arr)
 
 
 def py_to_julia_matrix(arr: np.ndarray) -> Any:
@@ -177,8 +178,8 @@ def py_to_julia_matrix(arr: np.ndarray) -> Any:
 
     # Julia is column-major: flatten in Fortran order, bulk-transfer, reshape
     flat = np.asfortranarray(arr).ravel(order='F')
-    jl_vec = jl.seval("Vector{Float64}")(flat)
-    return jl.seval("reshape")(jl_vec, rows, cols)
+    jl_vec = jl_once(jl, "Vector{Float64}")(flat)
+    return jl_once(jl, "reshape")(jl_vec, rows, cols)
 
 
 def py_to_julia_array3(arr: np.ndarray) -> Any:
@@ -188,7 +189,7 @@ def py_to_julia_array3(arr: np.ndarray) -> Any:
 
     jl = get_julia()
     arr = np.asarray(arr, dtype=np.float64)
-    return jl.seval("reshape")(jl.seval("Vector{Float64}")(arr.ravel(order="F")), *arr.shape)
+    return jl_once(jl, "reshape")(jl_once(jl, "Vector{Float64}")(arr.ravel(order="F")), *arr.shape)
 
 
 def py_to_julia_profile(arr: np.ndarray) -> Any:
@@ -245,10 +246,10 @@ def blocks_to_julia_cost_segments(blocks: list[CostCurveBlock]) -> Any:
     jl = get_julia()
     ESFEX = get_esfex_module()
 
-    jl_vec = jl.seval("CostSegment[]")
+    jl_vec = jl_once(jl, "Vector{CostSegment}")()
     for b in blocks:
         seg = ESFEX.CostSegment(float(b.fraction), float(b.price))
-        jl.seval("push!")(jl_vec, seg)
+        jl_once(jl, "push!")(jl_vec, seg)
     return jl_vec
 
 
@@ -299,7 +300,7 @@ def build_gen_cost_curves_dict(
 
     jl = get_julia()
 
-    outer = jl.seval("Dict{Int, Dict{Int, Vector{CostSegment}}}()")
+    outer = jl_once(jl, "Dict{Int, Dict{Int, Vector{CostSegment}}}")()
 
     for g_idx_0, (key, gen) in enumerate(generators):
         g = g_idx_0 + 1  # Julia 1-based
@@ -308,7 +309,7 @@ def build_gen_cost_curves_dict(
         if not curves:
             continue
 
-        inner = jl.seval("Dict{Int, Vector{CostSegment}}()")
+        inner = jl_once(jl, "Dict{Int, Vector{CostSegment}}")()
         has_entries = False
 
         per_bus = per_bus_keys is not None and key in per_bus_keys
@@ -385,7 +386,7 @@ def build_bat_cost_curves_dict(
 
     jl = get_julia()
 
-    outer = jl.seval("Dict{Int, Dict{Int, Vector{CostSegment}}}()")
+    outer = jl_once(jl, "Dict{Int, Dict{Int, Vector{CostSegment}}}")()
 
     for bi_0, (key, bat) in enumerate(batteries):
         bi = bi_0 + 1  # Julia 1-based
@@ -396,7 +397,7 @@ def build_bat_cost_curves_dict(
 
         fallback_costs = bat.throughput_degradation_cost or [0.0] * len(curves)
 
-        inner = jl.seval("Dict{Int, Vector{CostSegment}}()")
+        inner = jl_once(jl, "Dict{Int, Vector{CostSegment}}")()
         has_entries = False
 
         for node_idx, curve in enumerate(curves):
@@ -943,7 +944,7 @@ def convert_network_config(
     num_buses = len(buses)
 
     # Build Julia BusData vector and bus_to_node mapping
-    jl_buses = jl.seval("BusData[]")
+    jl_buses = jl_once(jl, "Vector{BusData}")()
     bus_to_node = []
     for i, bus in enumerate(buses):
         jl_bus = ESFEX.BusData(
@@ -956,7 +957,7 @@ def convert_network_config(
             bus.role,
             bus.demand_fraction,
         )
-        jl.seval("push!")(jl_buses, jl_bus)
+        jl_once(jl, "push!")(jl_buses, jl_bus)
         bus_to_node.append(bus.parent_node + 1)  # 1-indexed
 
     # Convert flat connections list to node-level matrix
@@ -1047,7 +1048,7 @@ def convert_network_config(
     # Resolve bus indices from endpoint references when from_bus/to_bus are None.
     # In single-node multi-bus configs, from_node/to_node are both 0 (the only node),
     # creating self-loops unless we resolve to actual bus indices.
-    jl_lines = jl.seval("TransmissionLineData[]")
+    jl_lines = jl_once(jl, "Vector{TransmissionLineData}")()
 
     # Build bus_id → 0-based index mapping for endpoint resolution
     bus_id_to_idx = {bus.bus_id: i for i, bus in enumerate(buses)} if buses else {}
@@ -1088,44 +1089,44 @@ def convert_network_config(
             jl_line = convert_transmission_line_data(line, dc_config, distances, s_base_mva)
             if jl_line is None:
                 continue  # unresolved endpoints
-            jl.seval("push!")(jl_lines, jl_line)
+            jl_once(jl, "push!")(jl_lines, jl_line)
             n_lines += 1
             position[line.line_id] = n_lines
 
     # Convert transformer data. Its two buses (_transformer_ends): a
     # self-loop transformer (from_bus == to_bus, typically from the
     # node-to-bus fallback) takes its distribution bus from its wire line.
-    jl_transformers = jl.seval("TransformerData[]")
+    jl_transformers = jl_once(jl, "Vector{TransformerData}")()
     if transformers:
         for i, trafo in enumerate(transformers):
             ends = _transformer_ends(trafo, i, trafo_to_bus)
             bus_kv = (tuple(buses[e].voltage_kv for e in ends)
                       if buses and max(ends) < len(buses) else None)
             jl_trafo = convert_transformer_data(trafo, ends, bus_kv)
-            jl.seval("push!")(jl_transformers, jl_trafo)
+            jl_once(jl, "push!")(jl_transformers, jl_trafo)
 
     # Convert AC/DC converter data
-    jl_acdc = jl.seval("ACDCConverterData[]")
+    jl_acdc = jl_once(jl, "Vector{ACDCConverterData}")()
     if acdc_converters:
         for conv in acdc_converters:
             jl_conv = convert_acdc_converter_data(conv)
-            jl.seval("push!")(jl_acdc, jl_conv)
+            jl_once(jl, "push!")(jl_acdc, jl_conv)
 
     # Convert frequency converter data
-    jl_freq = jl.seval("FrequencyConverterData[]")
+    jl_freq = jl_once(jl, "Vector{FrequencyConverterData}")()
     if freq_converters:
         for conv in freq_converters:
             jl_conv = convert_freq_converter_data(conv)
-            jl.seval("push!")(jl_freq, jl_conv)
+            jl_once(jl, "push!")(jl_freq, jl_conv)
 
     # Corridors with an investment cost, limit and construction time of their
     # own (inter-system links), by node pair: the network that invests in
     # them, the master's, has one bus per node
-    jl_corridors = jl.seval("Dict{Tuple{Int,Int},Tuple{Float64,Float64}}()")
-    jl_corridor_lead = jl.seval("Dict{Tuple{Int,Int},Int}()")
+    jl_corridors = jl_once(jl, "Dict{Tuple{Int,Int},Tuple{Float64,Float64}}")()
+    jl_corridor_lead = jl_once(jl, "Dict{Tuple{Int,Int},Int}")()
     corridors = getattr(config, "_corridor_invest", None) or {}
     if corridors and num_buses == num_nodes:
-        put = jl.seval("""(d, l, i, j, c, m, t) -> begin
+        put = jl_once(jl, """(d, l, i, j, c, m, t) -> begin
             d[(Int(i), Int(j))] = (Float64(c), Float64(m))
             l[(Int(i), Int(j))] = Int(t)
             nothing
@@ -1135,14 +1136,14 @@ def convert_network_config(
 
     # Interfaces, their branches by position (an unresolved line is not there)
     trafo_position = {t.name: i + 1 for i, t in enumerate(transformers or [])}
-    jl_interfaces = jl.seval("TransmissionInterface[]")
+    jl_interfaces = jl_once(jl, "Vector{TransmissionInterface}")()
     for interface in interfaces or []:
         members = (
-            jl.convert(jl.seval("Vector{Tuple{Int, Int}}"),
+            jl.convert(jl_once(jl, "Vector{Tuple{Int, Int}}"),
                        [(where[key], int(sign)) for key, sign in named.items() if key in where])
             for named, where in ((interface.lines, position),
                                  (interface.transformers, trafo_position)))
-        jl.seval("push!")(jl_interfaces, ESFEX.TransmissionInterface(
+        jl_once(jl, "push!")(jl_interfaces, ESFEX.TransmissionInterface(
             interface.name, *members, float(interface.limit_mw), interface.reverse_mw))
 
     # Use full constructor with bus data

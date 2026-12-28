@@ -105,6 +105,24 @@ ESFEX = get_esfex_module()
 model, vars = ESFEX.create_power_system(input)
 ```
 
+### jl_once
+
+```python
+def jl_once(jl: Any, code: str) -> Any
+```
+
+What the Julia `code` evaluates to; evaluated the first time only. `jl.seval` parses and evaluates its string on every call (about 0.1 ms), so the bridge asks for the Julia functions and types it needs through `jl_once`, which keeps what each piece of code gave.
+
+For code that gives the same object every time or that needs to run once: a function (`"push!"`), a type (`"Vector{Float64}"`), an anonymous function, `"using JuMP"`. A new container is a call of its type; code that builds one would hand the same container to every caller:
+
+```python
+jl = get_julia()
+units = jl_once(jl, "Vector{GeneratorConfig}")()   # a new, empty vector
+jl_once(jl, "push!")(units, unit)
+```
+
+`jl` is the runtime of `get_julia()`; with another one (a test double) nothing is kept from before.
+
 ### get_julia_path
 
 ```python

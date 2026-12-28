@@ -56,7 +56,7 @@ from esfex.bridge.converters import (
     py_to_julia_vector,
     py_to_julia_int_vector,
 )
-from esfex.bridge.julia_setup import get_julia, get_esfex_module
+from esfex.bridge.julia_setup import get_julia, get_esfex_module, jl_once
 from esfex.io.demand import load_availability_profile, load_inflow_profile
 from esfex.utils.fuel_infrastructure import fuel_infrastructure_by_fuel
 from esfex.utils.profiles import columnwise
@@ -213,8 +213,8 @@ def _accept_limit_incumbent(jl, model, status_str: str,
     if primal_status.split(".")[-1] != "FEASIBLE_POINT" or not _is_limit_status(status_str):
         return False
     try:
-        obj = float(jl.seval("objective_value")(model))
-        bound = float(jl.seval("objective_bound")(model))
+        obj = float(jl_once(jl, "objective_value")(model))
+        bound = float(jl_once(jl, "objective_bound")(model))
         if not np.isfinite(bound):
             raise ValueError("no bound")
         gap = abs(obj - bound) / (abs(obj) + 1e-9)
@@ -409,7 +409,7 @@ def _solver_options_to_julia(options: dict, solver_name: str = "highs") -> Any:
     """
     jl = get_julia()
     if not options:
-        return jl.seval("Dict{String, Any}()")
+        return jl_once(jl, "Dict{String, Any}")()
 
     # Build per-solver maps: key → attr remap, and per-attr value normalization.
     # Also build a cross-solver index so we can drop options whose attr clearly
@@ -458,7 +458,7 @@ def _solver_options_to_julia(options: dict, solver_name: str = "highs") -> Any:
             "(Method 2).",
         )
 
-    jl_dict = jl.seval("Dict{String, Any}()")
+    jl_dict = jl_once(jl, "Dict{String, Any}")()
     for k, v in options.items():
         key_str = str(k)
         # Remap legacy GUI key → real solver attribute
@@ -497,7 +497,7 @@ def _solver_options_to_julia(options: dict, solver_name: str = "highs") -> Any:
                     f"Solver option {key_str!r}: unknown value {v!r}; "
                     f"one of {', '.join(map(str, value_map[attr_str]))}")
             v = value_map[attr_str][v]
-        jl.seval("setindex!")(jl_dict, v, attr_str)
+        jl_once(jl, "setindex!")(jl_dict, v, attr_str)
     return jl_dict
 
 
@@ -604,21 +604,21 @@ def _custom_constraints_to_julia(specs: list[dict], jl) -> Any:
     """Build a Julia ``Vector{Any}`` of ``Dict{String,Any}`` from resolved specs
     (mirrors the seval/setindex! pattern used for solver options). The ``target``
     routing key is dropped — the Julia hooks don't need it."""
-    setindex = jl.seval("setindex!")
-    push = jl.seval("push!")
-    jl_vec = jl.seval("Vector{Any}()")
+    setindex = jl_once(jl, "setindex!")
+    push = jl_once(jl, "push!")
+    jl_vec = jl_once(jl, "Vector{Any}")()
     for spec in specs:
-        jl_spec = jl.seval("Dict{String, Any}()")
+        jl_spec = jl_once(jl, "Dict{String, Any}")()
         for k, v in spec.items():
             if k == "target":
                 continue
             if k == "terms":
-                jl_terms = jl.seval("Vector{Any}()")
+                jl_terms = jl_once(jl, "Vector{Any}")()
                 for term in v:
-                    jl_term = jl.seval("Dict{String, Any}()")
+                    jl_term = jl_once(jl, "Dict{String, Any}")()
                     setindex(jl_term, str(term["variable"]), "variable")
                     setindex(jl_term, float(term["coefficient"]), "coefficient")
-                    jl_idx = jl.seval("Int[]")
+                    jl_idx = jl_once(jl, "Vector{Int}")()
                     for i in term["index"]:
                         push(jl_idx, int(i))
                     setindex(jl_term, jl_idx, "index")
@@ -674,10 +674,10 @@ def _haversine_km(lat1: float, lng1: float, lat2: float, lng2: float) -> float:
 
 def _py_nested_list_to_julia_vec_vec(jl: Any, nested: List[List], elem_type: str = "Int") -> Any:
     """Convert Python list[list[int|float]] to Julia Vector{Vector{T}}."""
-    outer = jl.seval(f"Vector{{{elem_type}}}[]")
+    outer = jl_once(jl, f"Vector{{Vector{{{elem_type}}}}}")()
+    to_julia = py_to_julia_int_vector if elem_type == "Int" else py_to_julia_vector
     for inner in nested:
-        jl_inner = jl.seval(f"{elem_type}{list(inner)}")
-        jl.seval("push!")(outer, jl_inner)
+        jl_once(jl, "push!")(outer, to_julia(list(inner)))
     return outer
 
 
@@ -693,13 +693,10 @@ def _build_gen_q_limits(sys) -> "Any":
         q_max = getattr(gen, 'q_max_mvar', [])
         if q_max:
             result[g_idx] = [float(q) for q in q_max]
-    if not result:
-        return jl.seval("Dict{Int64, Vector{Float64}}()")
-    pairs = []
-    for k, v in result.items():
-        vals = ", ".join(str(x) for x in v)
-        pairs.append(f"{int(k)} => Float64[{vals}]")
-    return jl.seval(f"Dict{{Int64, Vector{{Float64}}}}({', '.join(pairs)})")
+    limits = jl_once(jl, "Dict{Int64, Vector{Float64}}")()
+    for g_idx, values in result.items():
+        limits[g_idx] = py_to_julia_vector(values)
+    return limits
 
 
 def _node_data(own_values: Optional[dict]) -> "Any":
@@ -707,14 +704,14 @@ def _node_data(own_values: Optional[dict]) -> "Any":
     inputs (empty without them: every node takes the input's one value)."""
     jl = get_julia()
     data = get_esfex_module().NodeData()
-    setindex = jl.seval("setindex!")
+    setindex = jl_once(jl, "setindex!")
     own_values = own_values or {}
     for name, values in (own_values.get("penalties") or {}).items():
         setindex(data.penalties, py_to_julia_vector(values), jl.Symbol(name))
     for field, by_fuel in (own_values.get("fuels") or {}).items():
         if field == "energy_content":
             continue  # in each generator's MWh per fuel unit
-        fuels = jl.seval("Dict{String, Vector{Float64}}()")
+        fuels = jl_once(jl, "Dict{String, Vector{Float64}}")()
         for fuel, values in by_fuel.items():
             setindex(fuels, py_to_julia_vector(values), str(fuel))
         setindex(data.fuels, fuels, jl.Symbol(field))
@@ -725,8 +722,8 @@ def _fuel_price_growth(sys) -> "Any":
     """``price_growth_rate`` of each fuel of the ``fuels`` block that grows,
     as the Julia ``Dict{String, Float64}`` the master input takes."""
     jl = get_julia()
-    rates = jl.seval("Dict{String, Float64}()")
-    setindex = jl.seval("setindex!")
+    rates = jl_once(jl, "Dict{String, Float64}")()
+    setindex = jl_once(jl, "setindex!")
     for key, fuel in (getattr(sys, "fuels", None) or {}).items():
         if fuel.price_growth_rate:
             setindex(rates, float(fuel.price_growth_rate), str(key))
@@ -741,13 +738,25 @@ def _build_gen_q_limits_min(sys) -> "Any":
         q_min = getattr(gen, 'q_min_mvar', [])
         if q_min:
             result[g_idx] = [float(q) for q in q_min]
-    if not result:
-        return jl.seval("Dict{Int64, Vector{Float64}}()")
-    pairs = []
-    for k, v in result.items():
-        vals = ", ".join(str(x) for x in v)
-        pairs.append(f"{int(k)} => Float64[{vals}]")
-    return jl.seval(f"Dict{{Int64, Vector{{Float64}}}}({', '.join(pairs)})")
+    limits = jl_once(jl, "Dict{Int64, Vector{Float64}}")()
+    for g_idx, values in result.items():
+        limits[g_idx] = py_to_julia_vector(values)
+    return limits
+
+
+# A matrix [unit × bus] as Dict{Int, Dict{Int, Float64}}, every entry in
+# (rolling-horizon boundary state)
+_UNIT_BUS_DICT = """a -> begin
+    outer = Dict{Int, Dict{Int, Float64}}()
+    for g in axes(a, 1)
+        inner = Dict{Int, Float64}()
+        for b in axes(a, 2)
+            inner[b] = a[g, b]
+        end
+        outer[g] = inner
+    end
+    outer
+end"""
 
 
 def _operating_reserve(system) -> tuple[float, list, list]:
@@ -768,19 +777,15 @@ def _build_reserve_requirement_dict(reserve_list) -> "Any":
     falls back to default_ratio for those nodes.
     """
     jl = get_julia()
-    if not reserve_list:
-        return jl.seval("Dict{Int64, Float64}()")
-    pairs = []
-    for i, v in enumerate(reserve_list):
+    requirement = jl_once(jl, "Dict{Int64, Float64}")()
+    for i, v in enumerate(reserve_list or []):
         try:
             f = float(v)
         except (TypeError, ValueError):
             continue
         if f > 0:
-            pairs.append(f"{i + 1} => {f}")
-    if not pairs:
-        return jl.seval("Dict{Int64, Float64}()")
-    return jl.seval(f"Dict{{Int64, Float64}}({', '.join(pairs)})")
+            requirement[i + 1] = f
+    return requirement
 
 
 # Per-bus fields of a virtual unit that hold capacity: summed when buses merge
@@ -1761,7 +1766,7 @@ class PowerSystemAdapter:
         # Convert generators with availability profiles
         # Track order for cost curve mapping (key, python_config) in Julia push order
         gen_order = []
-        jl_generators = jl.seval("GeneratorConfig[]")
+        jl_generators = jl_once(jl, "Vector{GeneratorConfig}")()
         for key, gen in sys.generators.items():
             # Use cached availability if available, otherwise load from file
             availability = None
@@ -1836,7 +1841,7 @@ class PowerSystemAdapter:
             jl_gen = convert_generator_config(gen_to_convert, availability, inflow,
                                                bus_to_node=b2n_arg,
                                                bus_per_node=gen_bus_map)
-            jl.seval("push!")(jl_generators, jl_gen)
+            jl_once(jl, "push!")(jl_generators, jl_gen)
             gen_order.append((key, gen_to_convert))
 
         # Create virtual generators from investment units in units_config
@@ -1942,7 +1947,7 @@ class PowerSystemAdapter:
                 # gymnastics that risk LP infeasibility.
                 jl_vgen = convert_generator_config(vgen, v_avail, None,
                                                     bus_to_node=b2n_arg)
-            jl.seval("push!")(jl_generators, jl_vgen)
+            jl_once(jl, "push!")(jl_generators, jl_vgen)
             gen_order.append((key, vgen))
             if is_per_bus and b2n_arg is not None:
                 per_bus_gen_keys.add(key)
@@ -1954,7 +1959,7 @@ class PowerSystemAdapter:
 
         # Convert batteries
         bat_order = []  # (key, python_config) in Julia push order
-        jl_batteries = jl.seval("BatteryConfig[]")
+        jl_batteries = jl_once(jl, "Vector{BatteryConfig}")()
         for key, bat in sys.batteries.items():
             # Apply updated capacities from units_config if available
             bat_to_convert = bat
@@ -1982,7 +1987,7 @@ class PowerSystemAdapter:
             jl_bat = convert_battery_config(bat_to_convert, bus_to_node=b2n_arg,
                                              bus_per_node=bat_bus_map,
                                              availability=bat_avail)
-            jl.seval("push!")(jl_batteries, jl_bat)
+            jl_once(jl, "push!")(jl_batteries, jl_bat)
             bat_order.append((key, bat_to_convert))
 
         # Create virtual batteries from investment units in units_config
@@ -2050,7 +2055,7 @@ class PowerSystemAdapter:
                 # falls back to the node's first (canonical) bus.
                 jl_vbat = convert_battery_config(vbat, bus_to_node=b2n_arg,
                                                  availability=v_avail)
-            jl.seval("push!")(jl_batteries, jl_vbat)
+            jl_once(jl, "push!")(jl_batteries, jl_vbat)
             bat_order.append((key, vbat))
             logger.info(f"Virtual bat: {vdata.get('name', key)}, "
                        f"power={charge_pow} MW, capacity={cap} MWh")
@@ -2094,10 +2099,10 @@ class PowerSystemAdapter:
                     fuel_co2[fuel_name] = fuel_config.emission_factor
 
         # Convert fuel_co2 to Julia Dict{String, Float64}
-        jl_fuel_co2 = jl.seval("Dict{String, Float64}")(fuel_co2) if fuel_co2 else jl.seval("Dict{String, Float64}()")
+        jl_fuel_co2 = jl_once(jl, "Dict{String, Float64}")(fuel_co2) if fuel_co2 else jl_once(jl, "Dict{String, Float64}")()
 
         # Convert sectoral demand to Julia
-        jl_sectoral = jl.seval("Dict{String, Matrix{Float64}}()")
+        jl_sectoral = jl_once(jl, "Dict{String, Matrix{Float64}}")()
         if self.sectoral_demand:
             for sector_name, sector_arr in self.sectoral_demand.items():
                 jl_sectoral[sector_name] = py_to_julia_matrix(sector_arr)
@@ -2112,8 +2117,8 @@ class PowerSystemAdapter:
         }
         # Flexible sectors can shift up to flexibility_ratio of their demand
         # by up to delay_tolerance hours.
-        jl_shift_ratio = jl.seval("Dict{String, Float64}()")
-        jl_shift_delay = jl.seval("Dict{String, Int}()")
+        jl_shift_ratio = jl_once(jl, "Dict{String, Float64}")()
+        jl_shift_delay = jl_once(jl, "Dict{String, Int}")()
         if sys.electric_demand:
             for sector_name, sector_cfg in sys.electric_demand.items():
                 level = getattr(sector_cfg, 'criticality', 'medium')
@@ -2123,12 +2128,12 @@ class PowerSystemAdapter:
                 if getattr(sector_cfg, 'is_flexible', False) and ratio > 0 and delay > 0:
                     jl_shift_ratio[sector_name] = ratio
                     jl_shift_delay[sector_name] = delay
-        jl_sectoral_criticality = jl.seval("Dict{String, Float64}()")
+        jl_sectoral_criticality = jl_once(jl, "Dict{String, Float64}")()
         for k, v in jl_crit.items():
             jl_sectoral_criticality[k] = float(v)
 
         # Build EV config if available
-        jl_ev_config = jl.seval("nothing")
+        jl_ev_config = jl_once(jl, "nothing")
         ev_config_data = self.kwargs.get('ev_config_data')
         if ev_config_data is not None:
             # Compute initial SOC per node (MWh)
@@ -2164,7 +2169,7 @@ class PowerSystemAdapter:
         # The Julia electrolyzer is indexed by bus; its config lists are per
         # node. Map them like generators: capacity at the node's first bus,
         # properties replicated to every bus of the node.
-        jl_electrolyzers = jl.seval("ElectrolyzerConfig[]")
+        jl_electrolyzers = jl_once(jl, "Vector{ElectrolyzerConfig}")()
         electrolyzers = getattr(sys, 'electrolyzers', None) or {}
 
         def _elz(values, mode="property"):
@@ -2189,7 +2194,7 @@ class PowerSystemAdapter:
                 py_to_julia_vector(_elz(e.life_time)),
                 int(e.lead_time),
             )
-            jl.seval("push!")(jl_electrolyzers, jl_elz)
+            jl_once(jl, "push!")(jl_electrolyzers, jl_elz)
 
         # N-1 security: apply_to_modes lists simulation modes, so a
         # development run is "development" whatever its dispatch formulation
@@ -2202,19 +2207,14 @@ class PowerSystemAdapter:
         # (units off, no t=1 ramp constraint, configured reservoir initial).
         def _np2d_to_jl_gen_bus_dict(arr) -> Any:
             """numpy (gen × bus) → Julia Dict{Int, Dict{Int, Float64}}."""
-            outer = jl.seval("Dict{Int, Dict{Int, Float64}}()")
             if arr is None:
-                return outer
+                return jl_once(jl, "Dict{Int, Dict{Int, Float64}}")()
             a = np.asarray(arr, dtype=float)
             if a.ndim != 2:
-                return outer
-            n_gen, n_bus = a.shape
-            for g in range(n_gen):
-                inner = jl.seval("Dict{Int, Float64}()")
-                for b in range(n_bus):
-                    inner[b + 1] = float(a[g, b])
-                outer[g + 1] = inner
-            return outer
+                return jl_once(jl, "Dict{Int, Dict{Int, Float64}}")()
+            # One call for the matrix: an entry at a time was 17,000 calls
+            # into Julia per window of a 136-bus case.
+            return jl_once(jl, _UNIT_BUS_DICT)(py_to_julia_matrix(a))
 
         def _to_model_buses(arr):
             # Boundary state (unit × bus, × step for the commitment) comes
@@ -2257,7 +2257,7 @@ class PowerSystemAdapter:
         # Centralised deterministic-outage masks for non-generator elements,
         # each aligned to that element's Julia push order (generators fold their
         # outage into `availability` instead). Empty dict ⇒ no masking.
-        jl_outage_masks = jl.seval("Dict{String, Any}()")
+        jl_outage_masks = jl_once(jl, "Dict{String, Any}")()
         # Batteries: position-indexed matrix (unfiltered push order).
         bat_mask = build_outage_mask_matrix(
             bat_windows_by_key,
@@ -2265,7 +2265,7 @@ class PowerSystemAdapter:
             outage_hour0, self.hours, resolution_hours,
         )
         if bat_mask is not None:
-            jl.seval("setindex!")(
+            jl_once(jl, "setindex!")(
                 jl_outage_masks, py_to_julia_matrix(bat_mask), "battery")
         # Lines: id-addressed (multi-stage filtered) → Dict{line_id → factor}.
         line_masks = build_outage_mask_by_id(
@@ -2273,11 +2273,11 @@ class PowerSystemAdapter:
             outage_hour0, self.hours, resolution_hours,
         )
         if line_masks is not None:
-            jl_line_masks = jl.seval("Dict{String, Vector{Float64}}()")
+            jl_line_masks = jl_once(jl, "Dict{String, Vector{Float64}}")()
             for lid, fac in line_masks.items():
-                jl.seval("setindex!")(
+                jl_once(jl, "setindex!")(
                     jl_line_masks, py_to_julia_vector(fac), str(lid))
-            jl.seval("setindex!")(jl_outage_masks, jl_line_masks, "line")
+            jl_once(jl, "setindex!")(jl_outage_masks, jl_line_masks, "line")
         # Electrolyzers: position-indexed matrix in config order (whole unit).
         elz_windows = outage_by_type.get("electrolyzer", {})
         if any(n is not None for ns in outage_nodes.get("electrolyzer", {}).values() for n in ns):
@@ -2288,7 +2288,7 @@ class PowerSystemAdapter:
             outage_hour0, self.hours, resolution_hours,
         )
         if elz_mask is not None:
-            jl.seval("setindex!")(
+            jl_once(jl, "setindex!")(
                 jl_outage_masks, py_to_julia_matrix(elz_mask), "electrolyzer")
         # Converters (AC/DC, frequency) and transformers: id-addressed by name.
         for _cat in ("acdc_converter", "freq_converter", "transformer"):
@@ -2297,10 +2297,10 @@ class PowerSystemAdapter:
                 outage_hour0, self.hours, resolution_hours,
             )
             if _m is not None:
-                _jl_m = jl.seval("Dict{String, Vector{Float64}}()")
+                _jl_m = jl_once(jl, "Dict{String, Vector{Float64}}")()
                 for _id, _fac in _m.items():
-                    jl.seval("setindex!")(_jl_m, py_to_julia_vector(_fac), str(_id))
-                jl.seval("setindex!")(jl_outage_masks, _jl_m, _cat)
+                    jl_once(jl, "setindex!")(_jl_m, py_to_julia_vector(_fac), str(_id))
+                jl_once(jl, "setindex!")(jl_outage_masks, _jl_m, _cat)
 
         # The year's RE target: one for the network (a number), or one per
         # system of a merged multi-system run (a list, in the systems' order)
@@ -2309,9 +2309,9 @@ class PowerSystemAdapter:
                              if isinstance(_re_target, (list, tuple, np.ndarray)) else [])
 
         # The stretches of steps the RE target is held over (1-based in Julia)
-        jl_re_target_ranges = jl.seval("Tuple{Int, Int}[]")
+        jl_re_target_ranges = jl_once(jl, "Vector{Tuple{Int, Int}}")()
         for first, last in self.re_target_ranges:
-            jl.seval("(v, a, b) -> push!(v, (Int(a), Int(b)))")(
+            jl_once(jl, "(v, a, b) -> push!(v, (Int(a), Int(b)))")(
                 jl_re_target_ranges, first + 1, last + 1)
 
         # Create input struct using keyword constructor
@@ -2399,7 +2399,7 @@ class PowerSystemAdapter:
             loss_model=sys.dc_power_flow.loss_model,
             pwl_loss_tolerance_mw=float(sys.dc_power_flow.pwl_loss_tolerance_mw),
             # Rooftop solar generation (hours × nodes matrix, or nothing)
-            rooftop_generation=py_to_julia_matrix(self.rooftop_generation) if self.rooftop_generation is not None else jl.seval("nothing"),
+            rooftop_generation=py_to_julia_matrix(self.rooftop_generation) if self.rooftop_generation is not None else jl_once(jl, "nothing"),
             # Bidding/offer curves (PWL cost decomposition)
             gen_cost_curves=jl_gen_cost_curves,
             bat_cost_curves=jl_bat_cost_curves,
@@ -2431,11 +2431,11 @@ class PowerSystemAdapter:
         ``co2_budget_violation_penalty`` over all nodes.
         """
         jl = get_julia()
-        groups = jl.seval("CO2BudgetGroup[]")
+        groups = jl_once(jl, "Vector{CO2BudgetGroup}")()
         for b in getattr(sys, "co2_budget_by_system", None) or []:
             nodes = ([b.first_node + k + 1 for k in range(b.num_nodes)]  # 1-indexed
                      + [n + 1 for n in b.extra_nodes])
-            jl.seval("push!")(groups, ESFEX.CO2BudgetGroup(
+            jl_once(jl, "push!")(groups, ESFEX.CO2BudgetGroup(
                 str(b.system),
                 py_to_julia_int_vector(nodes),
                 float(b.annual_budget) if b.enabled else float("inf"),
@@ -2461,7 +2461,7 @@ class PowerSystemAdapter:
         if self._jl_model is None:
             raise RuntimeError("Model not built. Call build_model() first.")
 
-        written = str(jl.seval("ESFEX.write_debug_model")(
+        written = str(jl_once(jl, "ESFEX.write_debug_model")(
             self._jl_model, filepath.replace(chr(92), "/")))
 
         logger.debug(f"PowerSystem model exported to: {written}")
@@ -2487,9 +2487,9 @@ class PowerSystemAdapter:
         # dispatch retry parameters (Gurobi's homogeneous barrier, HiGHS's
         # dual simplex; ESFEX.optimize_dispatch!). No fallback to another
         # solver.
-        jl.seval("using JuMP")
+        jl_once(jl, "using JuMP")
         t0 = _time.perf_counter()
-        jl.seval("(m, label) -> ESFEX.optimize_dispatch!(m; label = label)")(
+        jl_once(jl, "(m, label) -> ESFEX.optimize_dispatch!(m; label = label)")(
             self._jl_model, self._window_label())
         t_solve = _time.perf_counter() - t0
         logger.info(f"⏱ PowerSystem solve: {t_solve:.2f}s")
@@ -2505,7 +2505,7 @@ class PowerSystemAdapter:
         if status_code == 1 and self._n1_security_cost_requested():
             try:
                 t0 = _time.perf_counter()
-                cost = float(jl.seval("compute_n1_security_cost!")(
+                cost = float(jl_once(jl, "compute_n1_security_cost!")(
                     self._jl_model, self._jl_input))
                 logger.info(
                     f"⏱ N-1 security cost re-solve: {_time.perf_counter() - t0:.2f}s "
@@ -2583,7 +2583,7 @@ class PowerSystemAdapter:
         ``solver.time_limit`` to close it. INFEASIBLE / UNBOUNDED stay failures.
         """
         model = self._jl_model
-        status = jl.seval("termination_status")(model)
+        status = jl_once(jl, "termination_status")(model)
         status_str = str(status)
         logger.info(f"Solve completed with status: {status_str}")
 
@@ -2596,13 +2596,13 @@ class PowerSystemAdapter:
             return -1
 
         try:
-            primal_status = str(jl.seval("primal_status")(model))
+            primal_status = str(jl_once(jl, "primal_status")(model))
         except Exception:
             primal_status = "NO_SOLUTION"
         if ("LOCALLY_SOLVED" in status_str
                 and primal_status.split(".")[-1] == "FEASIBLE_POINT"):
             try:
-                local_solver = str(jl.seval("solver_name")(model)) == "Ipopt"
+                local_solver = str(jl_once(jl, "solver_name")(model)) == "Ipopt"
             except Exception:
                 local_solver = False
             if not local_solver:
@@ -2622,7 +2622,7 @@ class PowerSystemAdapter:
 
         # Diagnose anything else as a failure (no fallback, no acceptance)
         try:
-            dual_status = str(jl.seval("dual_status")(model))
+            dual_status = str(jl_once(jl, "dual_status")(model))
             logger.error(
                 f"Solver failed with non-optimal termination: {status_str}, "
                 f"primal={primal_status}, dual={dual_status}"
@@ -2649,9 +2649,9 @@ class PowerSystemAdapter:
             out_dir = os.environ.get("ESFEX_IIS_DIR", "/tmp")
             os.makedirs(out_dir, exist_ok=True)
             lp_path = os.path.join(out_dir, f"esfex_infeasible_{ts}.lp")
-            jl.seval("write_to_file")(model, lp_path)
+            jl_once(jl, "write_to_file")(model, lp_path)
             logger.error(f"Infeasible LP written to: {lp_path}")
-            jl.seval("compute_conflict!")(model)
+            jl_once(jl, "compute_conflict!")(model)
             conflict = [str(nm) for nm in jl.seval("""
                 m -> begin
                     found = String[]
@@ -2705,8 +2705,7 @@ class PowerSystemAdapter:
         if self._jl_model is None:
             raise RuntimeError("Model not built. Call build_model() first.")
         esfex = get_esfex_module()
-        get_julia().seval(
-            "(m, b, c, p) -> ESFEX.add_operating_budget!(m, b; committed = c, penalty = p)")(
+        jl_once(get_julia(), "(m, b, c, p) -> ESFEX.add_operating_budget!(m, b; committed = c, penalty = p)")(
             self._jl_model, float(budget),
             self._committed_steps(keep_steps, primary_energy),
             float(esfex.OPERATING_BUDGET_PENALTY if penalty is None else penalty))
@@ -2730,15 +2729,14 @@ class PowerSystemAdapter:
         if self._jl_model is None:
             raise RuntimeError("Model not built. Call build_model() first.")
         jl = get_julia()
-        jl_caps = jl.seval("Tuple{Vector{Int}, Float64, Float64}[]")
-        push = jl.seval(
-            "(v, nodes, e, w) -> push!(v, (collect(Int, nodes), Float64(e), Float64(w)))")
+        jl_caps = jl_once(jl, "Vector{Tuple{Vector{Int}, Float64, Float64}}")()
+        push = jl_once(jl, "(v, nodes, e, w) -> push!(v, (collect(Int, nodes), Float64(e), Float64(w)))")
         for nodes, energy, *window in caps:
             push(jl_caps, [int(n) + 1 for n in nodes], float(energy),
                  float("inf") if not window or window[0] is None else float(window[0]))
         n_steps = int(self._jl_input.temporal.hours)
         keep = n_steps if keep_steps is None else max(1, min(int(keep_steps), n_steps))
-        jl.seval("(m, v, i, c, k) -> ESFEX.add_window_re_cap!(m, v, i, c; keep = k)")(
+        jl_once(jl, "(m, v, i, c, k) -> ESFEX.add_window_re_cap!(m, v, i, c; keep = k)")(
             self._jl_model, self._jl_vars, self._jl_input, jl_caps, keep)
 
     def re_growth_cap_values(self) -> List[Tuple[float, float]]:
@@ -2842,7 +2840,7 @@ class PowerSystemAdapter:
         if self._jl_model is None:
             return float("nan")
 
-        return float(jl.seval("objective_value")(self._jl_model))
+        return float(jl_once(jl, "objective_value")(self._jl_model))
 
 
 def _master_co2_budget_groups(sys, ESFEX):
@@ -2854,10 +2852,10 @@ def _master_co2_budget_groups(sys, ESFEX):
     jl = get_julia()
     if getattr(sys, "co2_budget_by_system", None):
         return PowerSystemAdapter._co2_budget_groups(sys, ESFEX)
-    groups = jl.seval("CO2BudgetGroup[]")
+    groups = jl_once(jl, "Vector{CO2BudgetGroup}")()
     budget = getattr(sys, "co2_budget", None)
     if budget is not None and budget.enabled:
-        jl.seval("push!")(groups, ESFEX.CO2BudgetGroup(
+        jl_once(jl, "push!")(groups, ESFEX.CO2BudgetGroup(
             str(sys.name),
             py_to_julia_int_vector(list(range(1, sys.num_nodes + 1))),
             float(budget.annual_budget),
@@ -2869,9 +2867,9 @@ def _master_co2_budget_groups(sys, ESFEX):
 def _julia_profiles(profiles: Optional[List[np.ndarray]]) -> Any:
     """*profiles* (1-D series) as a Julia ``Vector{Vector{Float64}}``."""
     jl = get_julia()
-    out = jl.seval("Vector{Float64}[]")
+    out = jl_once(jl, "Vector{Vector{Float64}}")()
     for p in profiles or []:
-        jl.seval("push!")(out, py_to_julia_vector(np.asarray(p, dtype=float).ravel()))
+        jl_once(jl, "push!")(out, py_to_julia_vector(np.asarray(p, dtype=float).ravel()))
     return out
 
 
@@ -3383,11 +3381,11 @@ class MasterProblemAdapter:
         last year, least and most yearly increment), NaN (the arguments'
         value) when a range has only the first four entries."""
         ESFEX = get_esfex_module()
-        jl_ranges = jl.seval("SystemNodeRange[]")
+        jl_ranges = jl_once(jl, "Vector{SystemNodeRange}")()
         for rng in self.system_node_ranges:
             name, first_bus, num_buses, initial_re = rng[:4]
             policy = [float(v) for v in rng[4:7]] or [float("nan")] * 3
-            jl.seval("push!")(jl_ranges, ESFEX.SystemNodeRange(
+            jl_once(jl, "push!")(jl_ranges, ESFEX.SystemNodeRange(
                 str(name), int(first_bus), int(num_buses), float(initial_re), *policy
             ))
         return jl_ranges
@@ -3395,7 +3393,7 @@ class MasterProblemAdapter:
     def _build_jl_transmission_lines(self, jl: Any) -> Any:
         """Convert transmission_lines list of (int,int) tuples to Julia Vector{Tuple{Int64,Int64}}."""
         if not self.transmission_lines:
-            return jl.seval("Tuple{Int64,Int64}[]")
+            return jl_once(jl, "Vector{Tuple{Int64,Int64}}")()
         pairs_str = ", ".join(f"({f}, {t})" for f, t in self.transmission_lines)
         return jl.seval(f"Tuple{{Int64,Int64}}[{pairs_str}]")
 
@@ -3528,7 +3526,7 @@ class MasterProblemAdapter:
 
         # Convert generators with availability profiles
         gen_order = []  # (key, python_config) in Julia push order
-        jl_generators = jl.seval("GeneratorConfig[]")
+        jl_generators = jl_once(jl, "Vector{GeneratorConfig}")()
         for key, gen in sys.generators.items():
             if key in ext_gen_costs:
                 gen = gen.model_copy(update={"invest_cost": ext_gen_costs[key]})
@@ -3555,12 +3553,12 @@ class MasterProblemAdapter:
             jl_gen = convert_generator_config(gen_to_convert, availability, inflow,
                                                bus_to_node=b2n_arg,
                                                bus_per_node=gen_bus_map)
-            jl.seval("push!")(jl_generators, jl_gen)
+            jl_once(jl, "push!")(jl_generators, jl_gen)
             gen_order.append((key, gen_to_convert))
 
         # Convert batteries
         bat_order = []  # (key, python_config) in Julia push order
-        jl_batteries = jl.seval("BatteryConfig[]")
+        jl_batteries = jl_once(jl, "Vector{BatteryConfig}")()
         for key, bat in sys.batteries.items():
             if key in ext_bat_costs:
                 bat = bat.model_copy(update={"invest_cost": ext_bat_costs[key]})
@@ -3571,12 +3569,12 @@ class MasterProblemAdapter:
             jl_bat = convert_battery_config(bat, bus_to_node=b2n_arg,
                                              bus_per_node=bat_bus_map,
                                              availability=bat_avail)
-            jl.seval("push!")(jl_batteries, jl_bat)
+            jl_once(jl, "push!")(jl_batteries, jl_bat)
             bat_order.append((key, bat))
 
         # Convert technologies (investment candidates)
         tech_order = []  # (key, python_config) in Julia push order
-        jl_technologies = jl.seval("TechnologyConfig[]")
+        jl_technologies = jl_once(jl, "Vector{TechnologyConfig}")()
         for key, tech in sys.technologies.items():
             # Use cached availability if available, otherwise load from disk
             tech_availability = self._master_profile(
@@ -3587,18 +3585,18 @@ class MasterProblemAdapter:
             if tech_availability is not None:
                 logger.debug(f"Availability for tech {tech.name}: shape={tech_availability.shape}")
             jl_tech = convert_technology_config(tech, tech_availability, bus_to_node=b2n_arg)
-            jl.seval("push!")(jl_technologies, jl_tech)
+            jl_once(jl, "push!")(jl_technologies, jl_tech)
             tech_order.append((key, tech))
 
         # Convert battery technologies (investment candidates)
-        jl_battery_technologies = jl.seval("BatteryTechnologyConfig[]")
+        jl_battery_technologies = jl_once(jl, "Vector{BatteryTechnologyConfig}")()
         for key, bat_tech in sys.battery_technologies.items():
             bt_avail = self._master_profile(
                 self._availability_cache, battery_technology_availability_key(key),
                 bat_tech.availability_file, num_nodes, load_availability_profile)
             jl_bat_tech = convert_battery_technology_config(bat_tech, bus_to_node=b2n_arg,
                                                             availability=bt_avail)
-            jl.seval("push!")(jl_battery_technologies, jl_bat_tech)
+            jl_once(jl, "push!")(jl_battery_technologies, jl_bat_tech)
 
         # Build cost curve dicts for generators, technologies, and batteries
         jl_gen_cost_curves = build_gen_cost_curves_dict(
@@ -3652,13 +3650,13 @@ class MasterProblemAdapter:
         curtailment_cost = float(getattr(penalties, 'curtailment_cost', 20.0))  # $/MWh
 
         # Build sectoral demand for master problem (M2)
-        jl_sectoral = jl.seval("Dict{String, Matrix{Float64}}()")
+        jl_sectoral = jl_once(jl, "Dict{String, Matrix{Float64}}")()
         sectoral_demand = self.kwargs.get('sectoral_demand', {})
         if sectoral_demand:
             for sector_name, sector_arr in sectoral_demand.items():
                 jl_sectoral[sector_name] = py_to_julia_matrix(sector_arr)
 
-        jl_sectoral_criticality = jl.seval("Dict{String, Float64}()")
+        jl_sectoral_criticality = jl_once(jl, "Dict{String, Float64}")()
         sectoral_criticality = self.kwargs.get('sectoral_criticality', {})
         if sectoral_criticality:
             for sector_name, crit_val in sectoral_criticality.items():
@@ -3704,8 +3702,8 @@ class MasterProblemAdapter:
             temporal_resolution_hours=self.temporal_resolution_hours,
             representative_days_per_year=self.representative_days_per_year,
             min_day_separation=self.min_day_separation,
-            rep_day_offsets=(jl.seval("Int[]") if not self.rep_day_offsets else
-                             jl.seval("Vector{Int}")(self.rep_day_offsets)),
+            rep_day_offsets=(jl_once(jl, "Vector{Int}")() if not self.rep_day_offsets else
+                             jl_once(jl, "Vector{Int}")(self.rep_day_offsets)),
             critical_days=self.critical_days,
             critical_day_offsets=py_to_julia_int_vector(self.critical_day_offsets),
             rep_day_weights=py_to_julia_vector(self.rep_day_weights),
@@ -3716,8 +3714,8 @@ class MasterProblemAdapter:
             tsam_period_weights=_py_nested_list_to_julia_vec_vec(jl, self.tsam_period_weights, "Float64"),
             tsam_day_period=_py_nested_list_to_julia_vec_vec(jl, self.tsam_day_period, "Int"),
             tsam_inter_period_linking=self.tsam_inter_period_linking,
-            extendable_generators=jl.seval("Vector{Bool}")(gen_extendable),
-            extendable_batteries=jl.seval("Vector{Bool}")(bat_extendable),
+            extendable_generators=jl_once(jl, "Vector{Bool}")(gen_extendable),
+            extendable_batteries=jl_once(jl, "Vector{Bool}")(bat_extendable),
             life_extension_cost_factor=self.life_extension_cost_factor,
             decommissioning_cost_factor=self.decommissioning_cost_factor,
             sectoral_demand=jl_sectoral,
@@ -3747,14 +3745,14 @@ class MasterProblemAdapter:
             loss_of_reserve_dynamic=self.loss_of_reserve_dynamic,
             inertia_limit=self.inertia_limit,
             loss_of_inertia_penalty=self.loss_of_inertia_penalty,
-            fuel_co2=jl.seval("Dict{String, Float64}")(self.fuel_co2) if self.fuel_co2 else jl.seval("Dict{String, Float64}()"),
+            fuel_co2=jl_once(jl, "Dict{String, Float64}")(self.fuel_co2) if self.fuel_co2 else jl_once(jl, "Dict{String, Float64}")(),
             co2_cost=self.co2_cost,
             # Transmission line data for DC power flow
             transmission_lines=self._build_jl_transmission_lines(jl),
-            transmission_reactances=py_to_julia_vector(self.transmission_reactances) if self.transmission_reactances else jl.seval("Float64[]"),
-            transmission_capacities=py_to_julia_vector(self.transmission_capacities) if self.transmission_capacities else jl.seval("Float64[]"),
+            transmission_reactances=py_to_julia_vector(self.transmission_reactances) if self.transmission_reactances else jl_once(jl, "Vector{Float64}")(),
+            transmission_capacities=py_to_julia_vector(self.transmission_capacities) if self.transmission_capacities else jl_once(jl, "Vector{Float64}")(),
             # Transmission loss model
-            transmission_resistances=py_to_julia_vector(self.transmission_resistances) if self.transmission_resistances else jl.seval("Float64[]"),
+            transmission_resistances=py_to_julia_vector(self.transmission_resistances) if self.transmission_resistances else jl_once(jl, "Vector{Float64}")(),
             loss_model=self.system_config.dc_power_flow.loss_model,
             pwl_loss_tolerance_mw=float(self.system_config.dc_power_flow.pwl_loss_tolerance_mw),
             # Bidding/offer curves (PWL cost decomposition)
@@ -3766,7 +3764,7 @@ class MasterProblemAdapter:
                     f"({int(s)}, {int(y)}) => {float(v)!r}"
                     for (s, y), v in self.re_target_override.items()) + ")"),
             re_share_anchor=(py_to_julia_vector(self.re_share_anchor)
-                             if self.re_share_anchor else jl.seval("Float64[]")),
+                             if self.re_share_anchor else jl_once(jl, "Vector{Float64}")()),
             # CO2 budgets and start-ups, as in the dispatch (link flow costs
             # ride on the network's lines, `flow_cost`)
             co2_budget_groups=_master_co2_budget_groups(sys, ESFEX),
@@ -3785,7 +3783,7 @@ class MasterProblemAdapter:
                     for (i, j), v in self.transfer_built.items()) + ")"),
             years_before=self.years_before,
             budget_left_before=(py_to_julia_vector(self.budget_left_before)
-                                if self.budget_left_before else jl.seval("Float64[]")),
+                                if self.budget_left_before else jl_once(jl, "Vector{Float64}")()),
             investment_zones=_py_nested_list_to_julia_vec_vec(
                 jl, [[n + 1 for n in zone] for zone in self.investment_zones], "Int"),
         )
@@ -3802,11 +3800,11 @@ class MasterProblemAdapter:
         res = max(1, int(self.temporal_resolution_hours))
         steps = len(self.years) * (HOURS_STD_YEAR // res)
         sched = getattr(sys, "outage_schedule", None) or []
-        put = jl.seval("(d, u, n, v) -> (d[(Int(u), Int(n))] = Vector{Float64}(v); nothing)")
+        put = jl_once(jl, "(d, u, n, v) -> (d[(Int(u), Int(n))] = Vector{Float64}(v); nothing)")
         out = []
         for kind, order, by_node in (("generator", gen_order, True),
                                      ("battery", bat_order, False)):
-            d = jl.seval("Dict{Tuple{Int,Int}, Vector{Float64}}()")
+            d = jl_once(jl, "Dict{Tuple{Int,Int}, Vector{Float64}}")()
             factors = unit_outage_factors(sched, kind, [k for k, _ in order],
                                           self._profile_start_hour, steps, res, by_node)
             for (u, n), f in factors.items():
@@ -3843,7 +3841,7 @@ class MasterProblemAdapter:
         ``create_master_problem`` takes (``nothing`` without any)."""
         specs = self.investment_constraint_specs()
         jl = get_julia()
-        return _custom_constraints_to_julia(specs, jl) if specs else jl.seval("nothing")
+        return _custom_constraints_to_julia(specs, jl) if specs else jl_once(jl, "nothing")
 
     @property
     def _solver_options(self) -> dict:
@@ -3964,7 +3962,7 @@ class MasterProblemAdapter:
         self._fuel_bus_to_node = None
         pe_kw = self.kwargs.get('primary_energy')
         if not pe_kw:
-            return jl.seval("nothing")
+            return jl_once(jl, "nothing")
         pe_kw = dict(pe_kw)
         base_year = int(pe_kw.pop('base_year', self.base_year))
         last_year = int(pe_kw.pop('last_year', self.years[-1]))
@@ -3991,9 +3989,9 @@ class MasterProblemAdapter:
                 return values
             return expand_node_to_bus_array(values, b2n_arg, mode=mode)
 
-        jl_elz = jl.seval("ElectrolyzerConfig[]")
+        jl_elz = jl_once(jl, "Vector{ElectrolyzerConfig}")()
         for key, e in (getattr(sys, 'electrolyzers', None) or {}).items():
-            jl.seval("push!")(jl_elz, ESFEX.ElectrolyzerConfig(
+            jl_once(jl, "push!")(jl_elz, ESFEX.ElectrolyzerConfig(
                 py_to_julia_vector(_elz(e.rated_power, "capacity")),
                 py_to_julia_vector(_elz(e.eff_at_rated)),
                 py_to_julia_vector(_elz(e.eff_at_min)),
@@ -4049,10 +4047,10 @@ class MasterProblemAdapter:
         jl = get_julia()
         ESFEX = get_esfex_module()
 
-        jl_scenarios = jl.seval("ESFEX.Scenario[]")
+        jl_scenarios = jl_once(jl, "Vector{ESFEX.Scenario}")()
         for sc_dict in self.stochastic_scenarios:
             jl_sc = convert_scenario(sc_dict)
-            jl.seval("push!")(jl_scenarios, jl_sc)
+            jl_once(jl, "push!")(jl_scenarios, jl_sc)
 
         return jl_scenarios
 
@@ -4073,8 +4071,8 @@ class MasterProblemAdapter:
         if self._jl_model is None:
             raise RuntimeError("Model not built. Call build_model() first.")
 
-        jl.seval("using JuMP")
-        jl.seval("write_to_file")(self._jl_model, filepath.replace(chr(92), "/"))
+        jl_once(jl, "using JuMP")
+        jl_once(jl, "write_to_file")(self._jl_model, filepath.replace(chr(92), "/"))
 
         logger.debug(f"MasterProblem LP exported to: {filepath}")
 
@@ -4091,12 +4089,12 @@ class MasterProblemAdapter:
         """Julia ``Vector{UnitNPV}`` of ``(kind, key, bus)`` units."""
         jl = get_julia()
         ESFEX = get_esfex_module()
-        vec = jl.seval("ESFEX.UnitNPV[]")
+        vec = jl_once(jl, "Vector{ESFEX.UnitNPV}")()
         name = str(getattr(self.system_config, 'name', 'primary'))
         for kind, key, bus in units:
             idx = self._unit_index(kind, key)
             if idx is not None:
-                jl.seval("push!")(vec, ESFEX.UnitNPV(kind, idx, int(bus), name, 0.0, 0.0, True))
+                jl_once(jl, "push!")(vec, ESFEX.UnitNPV(kind, idx, int(bus), name, 0.0, 0.0, True))
         return vec
 
     def _with_npv_retirements(self, jl_input: Any) -> Any:
@@ -4132,7 +4130,7 @@ class MasterProblemAdapter:
         npvs = ESFEX.unit_npvs(result, self._jl_input,
                                npv_threshold=self.npv_threshold,
                                extra_years=self.npv_extra_years)
-        node_of = jl.seval("(inp, b) -> inp.network.bus_to_node[b]")
+        node_of = jl_once(jl, "(inp, b) -> inp.network.bus_to_node[b]")
         out = []
         for u in npvs:
             kind = str(u.unit_type)
@@ -4245,7 +4243,7 @@ class MasterProblemAdapter:
         """Objective ($) of the solved master: the plan's total cost."""
         if self.solver_method == "benders":
             return float(self._benders_solution.objective)
-        return float(get_julia().seval("objective_value")(self._jl_model))
+        return float(jl_once(get_julia(), "objective_value")(self._jl_model))
 
     def _curtailment_excess_mwh(self) -> float:
         """MWh/yr the solved master curtails above its annual curtailment
@@ -4293,21 +4291,21 @@ class MasterProblemAdapter:
         # Main: a global kept the solved master, its solver's memory
         # included, alive for the whole dispatch that follows
         model = self._jl_model
-        jl.seval("using JuMP")
+        jl_once(jl, "using JuMP")
         # Solver output from config, through MOI.Silent: every solver has it,
         # while a raw parameter name ("output_flag") is HiGHS's own and GLPK
         # rejects it
         jl.seval("unset_silent" if self._solver.verbose else "set_silent")(model)
         logger.debug(f"Solver verbose={self._solver.verbose}, calling optimize!...")
         # NUMERICAL_ERROR: one more solve with the solver's retry parameters
-        jl.seval("ESFEX.optimize_master!")(model)
+        jl_once(jl, "ESFEX.optimize_master!")(model)
         self.loss_totals = line_loss_totals(self._jl_model)
 
-        status = jl.seval("termination_status")(model)
+        status = jl_once(jl, "termination_status")(model)
         status_str = str(status)
         self._last_status = status_str
 
-        primal_status = str(jl.seval("primal_status")(model))
+        primal_status = str(jl_once(jl, "primal_status")(model))
         logger.info(f"MasterProblem termination: {status_str}, primal: {primal_status}")
 
         if "INFEASIBLE" in status_str:
@@ -4321,7 +4319,7 @@ class MasterProblemAdapter:
             jl, model, status_str, primal_status, "The master problem solver",
             "raise solver.time_limit (or loosen solver.gap) to close the gap.")
         if accepted:
-            obj_val = float(jl.seval("objective_value")(model))
+            obj_val = float(jl_once(jl, "objective_value")(model))
             logger.info(f"MasterProblem objective value: {obj_val:,.2f}")
             ESFEX = get_esfex_module()
             jl_result = None
@@ -4910,7 +4908,7 @@ class MasterProblemAdapter:
         if self._jl_model is None:
             return float("nan")
 
-        return float(jl.seval("objective_value")(self._jl_model))
+        return float(jl_once(jl, "objective_value")(self._jl_model))
 
     def export_solution(self, filepath: str) -> None:
         """
@@ -5291,7 +5289,7 @@ class ElectrolyzerAdapter:
         self._jl_config = self._create_julia_config()
 
         # Build variables
-        self._jl_vars = jl.seval("build_electrolyzer_variables!")(
+        self._jl_vars = jl_once(jl, "build_electrolyzer_variables!")(
             model, self._jl_config, self.num_nodes, self.num_hours,
             var_prefix=self.var_prefix)
 
@@ -5305,7 +5303,7 @@ class ElectrolyzerAdapter:
         if self._jl_model is None or self._jl_vars is None:
             raise RuntimeError("Variables not created. Call create_variables() first.")
 
-        jl.seval("add_electrolyzer_constraints!")(
+        jl_once(jl, "add_electrolyzer_constraints!")(
             self._jl_model, self._jl_vars, self._jl_config, self.num_nodes, self.num_hours)
 
     def get_objective_terms(self) -> Any:
@@ -5529,7 +5527,7 @@ class PrimaryEnergyAdapter:
         n = self.num_nodes
 
         # Convert fuel configurations
-        jl_fuels = jl.seval("FuelConfig[]")
+        jl_fuels = jl_once(jl, "Vector{FuelConfig}")()
         for fuel_name, fuel_cfg in self.fuels_config.items():
             fuel_def = self.fuels_definition.get(fuel_name, {})
 
@@ -5580,10 +5578,10 @@ class PrimaryEnergyAdapter:
                 d_end,
                 d_avail,
             )
-            jl.seval("push!")(jl_fuels, jl_fuel)
+            jl_once(jl, "push!")(jl_fuels, jl_fuel)
 
         # Convert infrastructure configurations
-        jl_infra = jl.seval("Dict{String, FuelInfrastructureConfig}()")
+        jl_infra = jl_once(jl, "Dict{String, FuelInfrastructureConfig}")()
         for fuel_name, cfg in fuel_infrastructure_by_fuel(
                 self.infrastructure_config, n, self.transport_routes).items():
             storage, transport = (
@@ -5596,7 +5594,7 @@ class PrimaryEnergyAdapter:
                 cfg['max_hourly_dispatch_rate_fraction_of_capacity'], storage, transport)
 
         # Convert non-electric demand configurations
-        jl_ne_demand = jl.seval("NonElectricDemandConfig[]")
+        jl_ne_demand = jl_once(jl, "Vector{NonElectricDemandConfig}")()
         for demand_key, demand_cfg in self.non_electric_demand.items():
             parts = demand_key.split('_')
             sector = parts[0]
@@ -5617,10 +5615,10 @@ class PrimaryEnergyAdapter:
                 float(demand_cfg.get('growth_rate', 0.0)),
                 py_to_julia_vector(seasonal),
             )
-            jl.seval("push!")(jl_ne_demand, jl_ne)
+            jl_once(jl, "push!")(jl_ne_demand, jl_ne)
 
         # Convert generator fuel map
-        jl_gen_map = jl.seval("Dict{Int, Tuple{String, Float64, Float64, Float64}}()")
+        jl_gen_map = jl_once(jl, "Dict{Int, Tuple{String, Float64, Float64, Float64}}")()
         for gen_idx, fuel_info in self.generator_fuel_map.items():
             fuel_name, mwhe_per_unit, energy_content, eff = fuel_info
             # Julia is 1-indexed
@@ -5628,20 +5626,20 @@ class PrimaryEnergyAdapter:
 
         # Convert cumulative capacities
         # {kind: {fuel: {0-based node/route: capacity}}} -> 1-based for Julia
-        jl_cumul = jl.seval("Dict{String, Any}()")
+        jl_cumul = jl_once(jl, "Dict{String, Any}")()
         for kind in ("storage", "transport"):
-            jl_kind = jl.seval("Dict{String, Dict{Int, Float64}}()")
+            jl_kind = jl_once(jl, "Dict{String, Dict{Int, Float64}}")()
             for fuel_name, by_idx in (self.cumulative_capacities.get(kind) or {}).items():
-                jl_idx = jl.seval("Dict{Int, Float64}()")
+                jl_idx = jl_once(jl, "Dict{Int, Float64}")()
                 for idx, cap in by_idx.items():
                     jl_idx[int(idx) + 1] = float(cap)
                 jl_kind[fuel_name] = jl_idx
             jl_cumul[kind] = jl_kind
 
         # Convert initial storage levels
-        jl_initial_storage = jl.seval("nothing")
+        jl_initial_storage = jl_once(jl, "nothing")
         if self.initial_storage_levels:
-            jl_initial_storage = jl.seval("Dict{String, Vector{Float64}}()")
+            jl_initial_storage = jl_once(jl, "Dict{String, Vector{Float64}}")()
             for fuel_name, levels in self.initial_storage_levels.items():
                 if isinstance(levels, dict):
                     # Convert {node_idx: level} dict to ordered list
@@ -5652,9 +5650,9 @@ class PrimaryEnergyAdapter:
                     jl_initial_storage[fuel_name] = py_to_julia_vector(levels)
 
         # Fuel still in transit from the previous window: {fuel: [node, step]}
-        jl_arrivals = jl.seval("nothing")
+        jl_arrivals = jl_once(jl, "nothing")
         if self.scheduled_arrivals:
-            jl_arrivals = jl.seval("Dict{String, Matrix{Float64}}()")
+            jl_arrivals = jl_once(jl, "Dict{String, Matrix{Float64}}")()
             for fuel_name, arr in self.scheduled_arrivals.items():
                 arr = np.asarray(arr, dtype=float)
                 if arr.ndim == 2 and arr.size:
@@ -5662,17 +5660,17 @@ class PrimaryEnergyAdapter:
 
         # Quota of the period in progress left by the previous window:
         # {"supply": {fuel: [node]}, "transport": {fuel: [route]}}
-        jl_carry = jl.seval("nothing")
+        jl_carry = jl_once(jl, "nothing")
         if self.period_quota_carry:
-            jl_carry = jl.seval("Dict{String, Dict{String, Vector{Float64}}}()")
+            jl_carry = jl_once(jl, "Dict{String, Dict{String, Vector{Float64}}}")()
             for kind, by_fuel in self.period_quota_carry.items():
-                jl_carry[kind] = jl.seval("Dict{String, Vector{Float64}}()")
+                jl_carry[kind] = jl_once(jl, "Dict{String, Vector{Float64}}")()
                 for fuel_name, left in by_fuel.items():
                     jl_carry[kind][fuel_name] = py_to_julia_vector(
                         np.asarray(left, dtype=float).tolist())
 
         # Build generator rated_power dict for coupling optimization (skip zero-capacity nodes)
-        jl_gen_rated = jl.seval("Dict{Int, Vector{Float64}}()")
+        jl_gen_rated = jl_once(jl, "Dict{Int, Vector{Float64}}")()
         for gen_idx in self.generator_fuel_map:
             gen = self.generators[gen_idx]
             rated = gen.get('rated_power', [0.0] * self.num_nodes)
@@ -5682,13 +5680,13 @@ class PrimaryEnergyAdapter:
             jl_gen_rated[gen_idx + 1] = py_to_julia_vector(rated)
 
         # Build transport routes
-        jl_routes = jl.seval("TransportRoute[]")
+        jl_routes = jl_once(jl, "Vector{TransportRoute}")()
         for i, rt in enumerate(self.transport_routes):
             missing = [k for k in ("from_node", "to_node", "distance_km") if rt.get(k) is None]
             if missing:
                 raise ValueError(f"Fuel transport route {rt.get('route_id', i)!r} has no "
                                  f"{', '.join(missing)}")
-            jl_fparams = jl.seval("Dict{String, FuelRouteParams}()")
+            jl_fparams = jl_once(jl, "Dict{String, FuelRouteParams}")()
             for fuel_name, fp in rt.get("fuel_params", {}).items():
                 jl_fparams[fuel_name] = ESFEX.FuelRouteParams(
                     float(fp.get("capacity", 0.0)),
@@ -5702,7 +5700,7 @@ class PrimaryEnergyAdapter:
                 float(rt["distance_km"]),
                 jl_fparams,
             )
-            jl.seval("push!")(jl_routes, jl_route)
+            jl_once(jl, "push!")(jl_routes, jl_route)
 
         jl_input = ESFEX.PrimaryEnergyInput(
             self.year,
@@ -5775,7 +5773,7 @@ class PrimaryEnergyAdapter:
         other outage masks (:func:`compile_outage_factor`).
         """
         jl = get_julia()
-        out = jl.seval("Dict{String, Any}()")
+        out = jl_once(jl, "Dict{String, Any}")()
         win_lo = absolute_start_hour(self.year, self.base_year, self.year_hour_offset)
         res = max(1, int(self.step_hours))
         route_ids = {str(rt.get("route_id") or f"route_{i}")
@@ -5806,15 +5804,15 @@ class PrimaryEnergyAdapter:
                 routes.setdefault(ow.element_id, np.ones(self.hours))
                 routes[ow.element_id] *= fac
         if tanks:
-            jl_tanks = jl.seval("Dict{String, Matrix{Float64}}()")
+            jl_tanks = jl_once(jl, "Dict{String, Matrix{Float64}}")()
             for fuel, mask in tanks.items():
                 jl_tanks[fuel] = py_to_julia_matrix(mask)
-            jl.seval("setindex!")(out, jl_tanks, "fuel_storage")
+            jl_once(jl, "setindex!")(out, jl_tanks, "fuel_storage")
         if routes:
-            jl_routes = jl.seval("Dict{String, Vector{Float64}}()")
+            jl_routes = jl_once(jl, "Dict{String, Vector{Float64}}")()
             for rid, fac in routes.items():
                 jl_routes[rid] = py_to_julia_vector(fac)
-            jl.seval("setindex!")(out, jl_routes, "fuel_route")
+            jl_once(jl, "setindex!")(out, jl_routes, "fuel_route")
         return out
 
     def add_constraints(self, model: Any):
@@ -5901,7 +5899,7 @@ class PrimaryEnergyAdapter:
             # temporaries became globals of Main, new ones every window, each
             # holding its window's model (0.3 GB a window on Cuba: a year of
             # rolling horizon ran out of memory)
-            jl.seval("using JuMP")
+            jl_once(jl, "using JuMP")
             jl.seval("""
             let pe_sum = isempty(_pe_costs_dict) ? JuMP.AffExpr(0.0) : sum(values(_pe_costs_dict))
                 current_obj = JuMP.objective_function(_ps_model)
@@ -5990,14 +5988,14 @@ class PrimaryEnergyAdapter:
             for gen_idx_jl in self._jl_vars.fuel_for_power_hourly:
                 gen_idx = int(gen_idx_jl)
                 mat = self._jl_vars.fuel_for_power_hourly[gen_idx_jl]
-                total = float(jl.seval("m -> sum(JuMP.value.(m))")(mat))
+                total = float(jl_once(jl, "m -> sum(JuMP.value.(m))")(mat))
                 info[f'fuel_for_power_gen{gen_idx}'] = total
 
             # fuel_supply_periodic: fuel → [node, period]
             for fuel_jl in self._jl_vars.fuel_supply_periodic:
                 fuel = str(fuel_jl)
                 mat = self._jl_vars.fuel_supply_periodic[fuel_jl]
-                total = float(jl.seval("m -> sum(JuMP.value.(m))")(mat))
+                total = float(jl_once(jl, "m -> sum(JuMP.value.(m))")(mat))
                 info[f'supply_periodic_{fuel}'] = total
 
             # hourly loss: hr_loss_supply
@@ -6005,7 +6003,7 @@ class PrimaryEnergyAdapter:
                 for fuel_jl in self._jl_vars.fuel_loss_of_supply_hourly:
                     fuel = str(fuel_jl)
                     mat = self._jl_vars.fuel_loss_of_supply_hourly[fuel_jl]
-                    total = float(jl.seval("m -> sum(JuMP.value.(m))")(mat))
+                    total = float(jl_once(jl, "m -> sum(JuMP.value.(m))")(mat))
                     info[f'loss_hourly_{fuel}'] = total
 
             # storage_in, storage_out hourly
@@ -6013,14 +6011,14 @@ class PrimaryEnergyAdapter:
                 for fuel_jl in self._jl_vars.fuel_storage_in_hourly:
                     fuel = str(fuel_jl)
                     mat = self._jl_vars.fuel_storage_in_hourly[fuel_jl]
-                    total = float(jl.seval("m -> sum(JuMP.value.(m))")(mat))
+                    total = float(jl_once(jl, "m -> sum(JuMP.value.(m))")(mat))
                     info[f'storage_in_{fuel}'] = total
 
             if hasattr(self._jl_vars, 'fuel_storage_out_hourly'):
                 for fuel_jl in self._jl_vars.fuel_storage_out_hourly:
                     fuel = str(fuel_jl)
                     mat = self._jl_vars.fuel_storage_out_hourly[fuel_jl]
-                    total = float(jl.seval("m -> sum(JuMP.value.(m))")(mat))
+                    total = float(jl_once(jl, "m -> sum(JuMP.value.(m))")(mat))
                     info[f'storage_out_{fuel}'] = total
 
         except Exception as e:
