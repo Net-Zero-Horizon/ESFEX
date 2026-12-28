@@ -15,6 +15,7 @@ src/esfex/julia/
     ├── ESFEX.jl              # Module entry point, solver factory, exports
     ├── types.jl              # Input, variable and result structs
     ├── user_constraints.jl   # Custom-constraint hooks (register_constraint_hook!)
+    ├── limit_bounds.jl       # A limit on one variable: its bound, or a row (limit_above!)
     ├── transmission_dc.jl    # DC power flow
     ├── transmission_ac.jl    # AC power flow (Newton-Raphson), Y-bus
     ├── transmission_acopf.jl # ACOPF formulations (SOC, QC, SDP, NLP)
@@ -48,6 +49,7 @@ module ESFEX
 
     include("types.jl")
     include("user_constraints.jl")
+    include("limit_bounds.jl")
     include("transmission_dc.jl")
     include("transmission_ac.jl")
     include("transmission_acopf.jl")
@@ -217,6 +219,13 @@ Use descriptive base names that include indices:
 
 # Avoid
 @constraint(model, ..., base_name = "c1")
+```
+
+In the code that builds the dispatch, a limit on one variable (`x <= limit`, `x >= limit`) is written with `limit_above!` or `limit_below!`, not with `@constraint`: where the limit holds no variable it becomes the bound of `x` in a dispatch model, which costs the solver nothing, and stays a row in the master's models, whose binding report reads its dual. The name is a function, so that it is only built when it is needed:
+
+```julia
+limit_above!(model, vars.gen_output[g, b, t], total_capacity * avail,
+             () -> "gen_max_g$(g)_b$(b)_t$(t)$(sfx)")
 ```
 
 ### Handling Inactive Units

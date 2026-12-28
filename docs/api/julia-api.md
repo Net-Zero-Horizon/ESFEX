@@ -11,6 +11,7 @@ module ESFEX
 
     include("types.jl")              # Core type definitions
     include("user_constraints.jl")   # User constraint registry and hooks
+    include("limit_bounds.jl")       # Limits on one variable as bounds
     include("transmission_dc.jl")    # DC power flow (KVL on cycles)
     include("transmission_ac.jl")    # AC power flow (Newton-Raphson verification)
     include("transmission_acopf.jl") # ACOPF relaxations and NLP formulations
@@ -565,6 +566,7 @@ No MGA or SPORES objective adds variables or constraints to the master.
 | `export_solution_to_dict(result::MasterProblemResult, input) -> Dict{String, Any}` | Convert a master solution to a Dict for JSON/HDF5 serialization. |
 | `log_solution_summary(result::MasterProblemResult, input; ev_demand=nothing) -> String` | Formatted summary of a master solution (investments, costs, RE penetration). |
 | `set_log_callback(callback) -> CallbackLogger` | Install a `CallbackLogger` as Julia's global logger: each record goes to `callback(level, message, milestone)`, `level` as a Python logging level (10/20/30/40), `message` with its key = value pairs, `milestone` true for Benders progress (group `:benders`). Debug records only from ESFEX; `maxlog` honoured. Records logged on another thread than the installing one are queued and sent before the next record of that thread, or by `flush_log_queue()`. The Python bridge installs it after loading ESFEX. |
+| `limit_above!(model, x, limit, name)`, `limit_below!(model, x, limit, name)` | `x <= limit` (`x >= limit`) for the model builders. In a model with `model.ext[:limits_as_bounds]` (the dispatch sets it; `limits_as_bounds(model)`) it is the bound of `x` where `limit` holds no variable; in any other model (the master's), and for a limit that holds a variable, the row named `name()`. The bound is only tightened; the row is also written for a fixed `x`, a limit that is not finite and one beyond the other bound of `x`. Not exported. |
 | `register_constraint_hook!(type, fn)` | Register a user constraint type; `fn(model, vars, input, spec)` is called for each spec with `spec["type"] == type`. Not exported (call as `ESFEX.register_constraint_hook!`). |
 
 ---

@@ -212,10 +212,10 @@ def test_load_shed_is_bounded_by_bus_demand():
     jl.seval("global _shedcap_model")
     jl._shedcap_model = ps._jl_model
     jl.seval("import JuMP")
+    # The limit holds no variable: it is the upper bound of load_shed
     n_bounds = int(jl.seval(
-        '''length([c for (F, S) in JuMP.list_of_constraint_types(_shedcap_model)
-                    for c in JuMP.all_constraints(_shedcap_model, F, S)
-                    if occursin("max_load_shed", JuMP.name(c))])'''
+        '''count(v -> startswith(JuMP.name(v), "load_shed[") && JuMP.has_upper_bound(v),
+                 JuMP.all_variables(_shedcap_model))'''
     ))
 
     n_buses = len(sysc.buses or []) or num_nodes

@@ -2658,7 +2658,10 @@ class PowerSystemAdapter:
                     for (F, S) in list_of_constraint_types(m)
                         for c in all_constraints(m, F, S)
                             st = MOI.get(m, MOI.ConstraintConflictStatus(), c)
-                            st == MOI.IN_CONFLICT && push!(found, JuMP.name(c))
+                            st == MOI.IN_CONFLICT || continue
+                            # A variable's bound has no name: as it reads
+                            nm = JuMP.name(c)
+                            push!(found, isempty(nm) ? string(c) : nm)
                         end
                     end
                     found
