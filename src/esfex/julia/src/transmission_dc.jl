@@ -1116,6 +1116,11 @@ end
 Add thermal capacity limits for transmission lines (per physical line), scaled
 by scheduled outages. The master passes its investment-augmented capacities in
 `capacity_override`; the dispatch never builds lines.
+
+In a model whose line limits are written on demand (`model.ext[:line_limits]`,
+the master problem), the limits of the branches Kirchhoff's voltage law ties
+(`line_limit_waits`) are kept there instead, for the solve to write those a
+flow passes (`optimize_line_limits!`).
 """
 function add_line_capacity_constraints!(model, transmission::TransmissionDC,
                                         vars::PowerSystemVariables, input;
@@ -1124,6 +1129,12 @@ function add_line_capacity_constraints!(model, transmission::TransmissionDC,
     hours = input.temporal.hours
     pf_by_line = vars.power_flow_by_line
 
+    waiting = get(model.ext, :line_limits, nothing)
+    day = 0
+    if waiting isa LineLimits
+        push!(waiting.suffixes, sfx)
+        day = length(waiting.suffixes)
+    end
     for ℓ in eachindex(transmission.lines)
         # Master: investment-augmented line capacity (AffExpr)
         total_cap = capacity_override !== nothing && haskey(capacity_override, ℓ) ?
@@ -1131,10 +1142,12 @@ function add_line_capacity_constraints!(model, transmission::TransmissionDC,
         for t in 1:hours
             # Bidirectional flow limits per physical line (× outage factor)
             om = branch_outage_factor(input, transmission.line_ids[ℓ], t)
-            limit_above!(model, pf_by_line[ℓ][t], total_cap * om,
-                         () -> "line_cap_pos_l$(ℓ)_t$(t)$(sfx)")
-            limit_below!(model, pf_by_line[ℓ][t], -total_cap * om,
-                         () -> "line_cap_neg_l$(ℓ)_t$(t)$(sfx)")
+            if waiting isa LineLimits && line_limit_waits(transmission, ℓ, om)
+                push!(get!(Vector{WaitingLimit}, waiting.steps, ℓ),
+                      WaitingLimit(pf_by_line[ℓ][t], total_cap, om, t, day))
+                continue
+            end
+            write_line_limit!(model, pf_by_line[ℓ][t], total_cap, om, ℓ, t, sfx)
         end
     end
 

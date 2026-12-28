@@ -244,7 +244,15 @@ def test_the_file_of_a_master_has_every_group(tmp_path):
                                   base_year=2025, demand=np.full((8760, 2), 30.0))
     master.build_model(use_representative_days=True)
     lp = tmp_path / "master_problem_debug.lp"
+    rows = get_julia().seval(
+        'm -> count(c -> startswith(ESFEX.JuMP.name(c), "line_cap_"), '
+        'ESFEX.JuMP.all_constraints(m; include_variable_in_set_constraints = false))')
+    # The limits of the existing line wait for a flow to pass them; the file
+    # holds them, for whoever solves it
+    assert rows(master._jl_model) == 0
     master.write_lp(str(lp))
+    assert rows(master._jl_model) > 0
+    assert "line_cap_pos_l1_t1_" in lp.read_text()
     assert master.solve() == 1
 
     model = read_lp_file(lp)

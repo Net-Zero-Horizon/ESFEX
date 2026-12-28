@@ -144,6 +144,7 @@ Contents:
 - `src/user_constraints.jl` -- User-defined constraint registry and hooks.
 - `src/power_system.jl` -- Operational dispatch model.
 - `src/contingency_limits.jl` -- SCOPF line-outage limits, added on demand.
+- `src/line_limits.jl` -- Line limits of the master problem, written on demand.
 - `src/master_problem.jl` -- Capacity expansion model (deterministic, multi-system and stochastic).
 - `src/benders.jl` -- Benders decomposition of the master problem.
 - `src/benders_processes.jl` -- The day subproblems of Benders in worker processes.

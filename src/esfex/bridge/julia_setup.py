@@ -28,8 +28,8 @@ _julia_logger = logging.getLogger("esfex.julia")
 
 def _forward_julia_log(level: int, message: str, milestone: bool) -> None:
     """One Julia log record (``ESFEX.CallbackLogger``) → the ``esfex.julia``
-    logger, at its level. Benders progress lines are milestones, shown by
-    the basic console too."""
+    logger, at its level. Benders progress lines and the rounds of the
+    master's line limits are milestones, shown by the basic console too."""
     _julia_logger.log(int(level), str(message), extra={"milestone": bool(milestone)})
 
 

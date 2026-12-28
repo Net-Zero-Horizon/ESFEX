@@ -51,13 +51,14 @@ import Clarabel
             ESFEX.eval(:(@debug "esfex debug"))
             @debug "foreign debug"
             ESFEX.eval(:(@info "Benders iteration 1" _group = :benders))
+            ESFEX.eval(:(@info "Line limits: solve 1" _group = :line_limits))
             for _ in 1:3
                 @info "once" maxlog = 1
             end
         end
         @test got == [(20, "plain\n  k = 1", false), (30, "careful", false),
                       (10, "esfex debug", false), (20, "Benders iteration 1", true),
-                      (20, "once", false)]
+                      (20, "Line limits: solve 1", true), (20, "once", false)]
         # Records from another thread wait for the logger's own thread
         empty!(got)
         lg.thread = -1
@@ -3876,6 +3877,126 @@ import Clarabel
             cm, cv, _ = create_master_problem(ESFEX.with_fields(xinp; network = idle);
                                               use_representative_days = true)
             @test length(line_steps(cm)) == 24 && all(s -> s.capacity == 50.0, line_steps(cm))
+        end
+
+        @testset "the master writes a line's limits when a flow passes them" begin
+            # Free PV at bus 1 for the 100 MW of bus 3, gas at 30 $/MWh there,
+            # and a triangle of lines of the same reactance: 2/3 of what bus 1
+            # sends takes line 1-3, whose 50 MW let 75 MW of PV through
+            H = 48
+            function triangle(; invest = 0.0, losses = "none", direct = 50.0, type = "AC")
+                window = lossy_window([(1, 2, 200.0, 0.05), (2, 3, 200.0, 0.05), (1, 3, direct, 0.05)],
+                                      [200.0, 0.0, 0.0], [0.0, 0.0, 200.0], [0.0, 0.0, 100.0];
+                                      H, losses, invest, type)
+                return MasterProblemInput(
+                    years = [2025], network = window.network, generators = window.generators,
+                    batteries = BatteryConfig[], base_demand = window.demand,
+                    target_re_penetration = 0.0, initial_re_penetration = 0.0,
+                    representative_days_per_year = 1, min_day_separation = 1,
+                    max_curtailment_ratio = 1.0, curtailment_cost = 20.0,
+                    loss_model = losses, verbose = false)
+            end
+            rows(m, l) = count(c -> startswith(name(c), "line_cap_pos_l$(l)_") ||
+                                    startswith(name(c), "line_cap_neg_l$(l)_"),
+                               all_constraints(m; include_variable_in_set_constraints = false))
+            waiting(m) = sort!(collect(keys(m.ext[:line_limits].steps)))
+            function solved(inp; on_demand = true)
+                m, _, _ = create_master_problem(inp; use_representative_days = true,
+                                                line_limits_on_demand = on_demand)
+                ESFEX.optimize_master!(m)
+                @test string(termination_status(m)) == "OPTIMAL"
+                return m
+            end
+
+            # Built without the limits of its three lines; the solve writes
+            # those of the one that passes its limit, for its 24 steps
+            inp = triangle()
+            model, _, _ = create_master_problem(inp; use_representative_days = true)
+            limits = model.ext[:line_limits]
+            @test waiting(model) == [1, 2, 3] && all(v -> length(v) == 24, values(limits.steps))
+            @test rows(model, 1) == rows(model, 2) == rows(model, 3) == 0
+            ESFEX.optimize_master!(model)
+            @test string(termination_status(model)) == "OPTIMAL"
+            @test limits.rounds == 1 && limits.written == 1 && waiting(model) == [1, 2]
+            @test rows(model, 3) == 48 && rows(model, 1) == rows(model, 2) == 0
+            @test value(variable_by_name(model, "pf_3_1_3_y1_d1[1]")) ≈ 50.0 atol = 1e-6
+            @test value(variable_by_name(model, "pf_1_1_2_y1_d1[1]")) ≈ 25.0 atol = 1e-6
+            # The optimum of the master with every limit written
+            full = solved(inp; on_demand = false)
+            @test !haskey(full.ext, :line_limits) && rows(full, 1) == rows(full, 3) == 48
+            @test objective_value(model) ≈ objective_value(full) rtol = 1e-9
+            @test objective_value(model) > 0
+            # A limit written stays: the next solve is one solve
+            ESFEX.optimize_master!(model)
+            @test limits.rounds == 1 && rows(model, 3) == 48
+
+            # A file of the model holds every limit: they are written first
+            whole, _, _ = create_master_problem(inp; use_representative_days = true)
+            ESFEX.write_waiting_line_limits!(whole)
+            @test isempty(waiting(whole)) && rows(whole, 1) == rows(whole, 2) == rows(whole, 3) == 48
+            ESFEX.optimize_master!(whole)
+            @test whole.ext[:line_limits].rounds == 0
+            @test objective_value(whole) ≈ objective_value(full) rtol = 1e-9
+
+            # No line over its limit: one solve, no limit written
+            wide = solved(triangle(direct = 200.0))
+            @test wide.ext[:line_limits].rounds == 0 && waiting(wide) == [1, 2, 3]
+            @test rows(wide, 3) == 0
+            @test objective_value(wide) ≈ objective_value(solved(triangle(direct = 200.0); on_demand = false)) atol = 1e-6
+
+            # A line the master can reinforce: its limit holds what is built
+            grown = solved(triangle(invest = 50.0))
+            @test grown.ext[:line_limits].rounds >= 1 && !(3 in waiting(grown))
+            @test objective_value(grown) ≈ objective_value(solved(triangle(invest = 50.0); on_demand = false)) rtol = 1e-9
+
+            # With the losses of the default model each of its solves holds the limits
+            lossy = solved(triangle(losses = "quadratic"))
+            @test lossy.ext[:line_limits].rounds >= 1 && rows(lossy, 3) == 48
+            @test lossy.ext[:line_losses].converged
+            @test objective_value(lossy) ≈ objective_value(solved(triangle(losses = "quadratic"); on_demand = false)) rtol = 1e-4
+
+            # A candidate corridor, a DC line and a branch out of service keep
+            # their limits in the model: nothing else holds their flow
+            net = inp.network
+            tr = ESFEX.TransmissionDC(net)
+            @test ESFEX.line_limit_waits(tr, 3, 1.0) && ESFEX.line_limit_waits(tr, 3, 0.5)
+            @test !ESFEX.line_limit_waits(tr, 3, 0.0)
+            @test !ESFEX.line_limit_waits(ESFEX.TransmissionDC(triangle(type = "DC").network), 3, 1.0)
+            @test !ESFEX.line_limit_waits(ESFEX.TransmissionDC(triangle(direct = 0.0).network), 3, 1.0)
+            cand, _, _ = create_master_problem(triangle(direct = 0.0, invest = 50.0);
+                                               use_representative_days = true)
+            @test waiting(cand) == [1, 2] && rows(cand, 3) == 48
+            dc, _, _ = create_master_problem(triangle(type = "DC"); use_representative_days = true)
+            @test isempty(waiting(dc)) && rows(dc, 1) == rows(dc, 3) == 48
+
+            # The rounds on a hand-made model: x1 + x2 = 10 at least cost, the
+            # limit of x1 waits
+            m = ESFEX.solver_model(ESFEX.create_optimizer(solver_name = "highs", verbose = false))
+            ESFEX.JuMP.@variable(m, x[1:2] >= 0)
+            ESFEX.JuMP.@constraint(m, x[1] + x[2] == 10)
+            ESFEX.JuMP.@objective(m, Min, x[1] + 3 * x[2])
+            lim = ESFEX.LineLimits()
+            push!(lim.suffixes, "_z")
+            lim.steps[7] = [ESFEX.WaitingLimit(x[1], 4.0, 1.0, 1, 1)]
+            lim.steps[8] = [ESFEX.WaitingLimit(x[2], 20.0, 0.5, 1, 1)]
+            m.ext[:line_limits] = lim
+            optimize!(m)
+            @test value(x[1]) ≈ 4.0 && value(x[2]) ≈ 6.0 && objective_value(m) ≈ 22.0
+            @test lim.rounds == 1 && collect(keys(lim.steps)) == [8]
+            @test constraint_by_name(m, "line_cap_pos_l7_t1_z") !== nothing
+            @test constraint_by_name(m, "line_cap_neg_l7_t1_z") !== nothing
+            @test constraint_by_name(m, "line_cap_pos_l8_t1_z") === nothing
+            # A flow within the tolerance of its limit (0.1 kW and 1e-6 of it) is not over it
+            t = ESFEX.solver_model(ESFEX.create_optimizer(solver_name = "highs", verbose = false))
+            ESFEX.JuMP.@variable(t, y[1:2])
+            fix(y[1], 4.0 + 5e-5)
+            fix(y[2], 4.0 + 2e-4)
+            optimize!(t)
+            tol = ESFEX.LineLimits()
+            tol.steps[1] = [ESFEX.WaitingLimit(y[1], 4.0, 1.0, 1, 1)]
+            tol.steps[2] = [ESFEX.WaitingLimit(y[2], 8.0, 0.5, 1, 1)]
+            over, worst = ESFEX.lines_over_limit(tol)
+            @test over == [2] && worst ≈ (4.0 + 2e-4) / 4.0
         end
 
         @testset "line losses: a stalled solve is retried, or the one before kept" begin

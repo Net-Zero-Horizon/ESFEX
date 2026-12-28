@@ -4061,6 +4061,11 @@ class MasterProblemAdapter:
         """
         Export the model to LP format for debugging.
 
+        The file holds every line limit. A master is built without the
+        limits of its existing AC branches, which a solve writes when a flow
+        passes them: exporting the model writes them all, and the solves
+        after it carry them.
+
         Args:
             filepath: Path to write the LP file
         """
@@ -4075,6 +4080,9 @@ class MasterProblemAdapter:
             raise RuntimeError("Model not built. Call build_model() first.")
 
         jl_once(jl, "using JuMP")
+        # The file is the whole model: the line limits that wait for a flow
+        # to pass them (optimize_line_limits!) go into the model first
+        jl_once(jl, "ESFEX.write_waiting_line_limits!")(self._jl_model)
         jl_once(jl, "write_to_file")(self._jl_model, filepath.replace(chr(92), "/"))
 
         logger.debug(f"MasterProblem LP exported to: {filepath}")
