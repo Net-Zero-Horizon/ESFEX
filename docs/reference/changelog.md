@@ -11,6 +11,36 @@ Per-release notes are also published on the
 
 ### Performance
 
+- **The master writes a line's limits when a flow passes them.** A master
+  problem had two limit rows per branch (lines and transformers) and step
+  of every day of its years, and in a network with transfer capacity to
+  spare none of them holds a flow back. The monolithic master is now built
+  without the limits of its existing AC branches in service, whose flows
+  Kirchhoff's voltage law sets from the injections. Each solve checks the
+  flows of its solution against them, writes the limits of the branches
+  that pass one, for all their steps, and solves again until no flow does,
+  as PowerModels' `solve_opf_branch_power_cuts!` and as the SCOPF's
+  contingencies here. The optimum is that of the model with every limit: a
+  limit left out holds at the solution. Candidate corridors, DC lines and
+  branches out of service keep their limits from the start, and the
+  dispatch and the Benders decomposition write every limit as before. In a
+  26-year plan of a 136-node case with 266 branches, none of which reaches
+  its limit, the model has 3.64 million rows instead of 4.97 million,
+  HiGHS's interior point solves it in 733 s instead of 2,185 s and the run
+  takes 928 s instead of 2,400 s, with the same optimum (to 6 × 10⁻⁹ of
+  the objective); over the horizon the output of each new technology
+  differs by less than 0.07 %, and the days' operation is another one of
+  the same cost. With every line rating of that case cut to a quarter, 33
+  of the 266 branches get their limits in three solves, with the optimum
+  of the model with every limit (to 6 × 10⁻¹⁰), and the three solves take
+  about as long as the one solve of that model: the time is saved where
+  the network does not limit. Each round is a whole solve, with one line
+  in the log and on the basic console, and `solver.time_limit` applies to
+  each. The binding report lists the `line_capacity` family when the model
+  holds line limits. A file of the master (`ESFEX_MASTER_DEBUG_LP=1`,
+  `MasterProblemAdapter.write_lp`) holds every limit: writing it puts them
+  all into the model, which is then solved with them. See
+  [Line limits of the master, on demand](../formulation/dc-power-flow.md#line-limits-of-the-master-on-demand).
 - **In the dispatch a limit on one variable is its bound, and a ramp that
   limits nothing has no row.** A limit whose right-hand side holds no
   variable was a row of the model: a generator's output under its rating ×

@@ -176,6 +176,7 @@ The Julia code (`julia/src/`) implements the optimization models using JuMP [**[
 | `transmission_ac.jl` | AC power flow verification (Newton-Raphson post-DC) |
 | `transmission_acopf.jl` | AC-OPF formulations: SOC, QC, SDP, polar NLP, rectangular NLP |
 | `contingency_limits.jl` | SCOPF line-outage limits, added where the solution passes them |
+| `line_limits.jl` | Line limits of the master, written for the branches whose flow passes them |
 | `primary_energy.jl` | Fuel supply chain optimization |
 | `electrolyzer.jl` | Stand-alone power-to-hydrogen model, not used by a run (the dispatch's electrolyzers are in `power_system.jl`) |
 | `user_constraints.jl` | Registry for user-defined (custom) constraints and plugin constraint hooks |
@@ -319,6 +320,7 @@ src/esfex/
 |       +-- transmission_ac.jl    # AC power flow verification
 |       +-- transmission_acopf.jl # AC-OPF formulations
 |       +-- contingency_limits.jl # SCOPF line-outage limits, added on demand
+|       +-- line_limits.jl        # Line limits of the master, written on demand
 |       +-- primary_energy.jl     # Fuel supply chain
 |       +-- electrolyzer.jl       # Stand-alone power-to-hydrogen model
 |       +-- user_constraints.jl   # Custom constraint registry

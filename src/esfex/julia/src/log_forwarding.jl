@@ -13,13 +13,17 @@ the level as a Python logging level (10 DEBUG, 20 INFO, 30 WARNING,
 import Base.CoreLogging: AbstractLogger, LogLevel, handle_message, shouldlog,
     min_enabled_level, catch_exceptions, global_logger
 
+# Log groups whose records are the progress of a long solve: the iterations
+# of Benders and the rounds of the master's line limits
+const MILESTONE_GROUPS = (:benders, :line_limits)
+
 """
     CallbackLogger(callback; thread = Threads.threadid())
 
 Logger handing every record to `callback(level::Int, message::String,
 milestone::Bool)`. `message` is the formatted text with its key = value
-pairs; `milestone` marks the Benders progress lines (group `:benders`), which
-ESFEX's basic console shows. Debug records are kept only from ESFEX itself
+pairs; `milestone` marks the progress lines of a long solve (the groups of
+`MILESTONE_GROUPS`), which ESFEX's basic console shows. Debug records are kept only from ESFEX itself
 (not from Base or the packages it loads); `maxlog` is honoured.
 
 The callback runs only on `thread`, the one that installed the logger (the
@@ -92,7 +96,7 @@ function handle_message(logger::CallbackLogger, level, message, _module, group, 
         remaining > 0 || return nothing
     end
     record = (host_log_level(level), format_log_message(message, kwargs),
-              group === :benders && level >= Base.CoreLogging.Info)
+              group in MILESTONE_GROUPS && level >= Base.CoreLogging.Info)
     if Threads.threadid() == logger.thread
         flush_log_queue(logger)
         _emit(logger, record)

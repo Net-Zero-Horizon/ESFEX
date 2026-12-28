@@ -6226,6 +6226,11 @@ Create the Master Problem optimization model.
 - `defer_budget::Bool`: with `input.budget_total`, leave the budget out (the
                         stochastic master adds it once its scenarios'
                         operating costs exist)
+- `line_limits_on_demand::Bool`: leave out the limits of the branches
+                        Kirchhoff's voltage law ties; each solve writes those
+                        a flow passes and solves again
+                        (`optimize_line_limits!`, default). `false` writes
+                        every limit with the model; the optimum is the same
 
 # Returns
 - `model::Model`: JuMP model
@@ -6237,7 +6242,8 @@ function create_master_problem(
     use_representative_days::Bool = true,
     custom_constraints = nothing,
     capacity_states::Bool = true,
-    defer_budget::Bool = false
+    defer_budget::Bool = false,
+    line_limits_on_demand::Bool = true
 )
     # Create model with optimizer
     model = solver_model(create_optimizer(
@@ -6248,6 +6254,8 @@ function create_master_problem(
         verbose=input.verbose,
         solver_options=input.solver_options
     ); add_bridges = needs_bridges(input.solver_name))
+    # The line limits wait for a flow to pass them (`add_line_capacity_constraints!`)
+    line_limits_on_demand && (model.ext[:line_limits] = LineLimits())
     # What solves the master when the method of its solver options does not
     # decide it (`optimize_master!`)
     isempty(input.method_fallback) || (model.ext[:method_fallback] = input.method_fallback)

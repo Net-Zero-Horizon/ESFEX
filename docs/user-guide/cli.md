@@ -101,7 +101,7 @@ How much appears on the console is set by `logging.console_level` in the configu
 
 The solver log is shown when `solver.verbose` is `true`, whatever the `console_level`. `--verbose` forces `debug` and turns the solver log on, regardless of the configuration.
 
-Messages from the Julia models (logger `esfex.julia`) follow the same rules: Benders iterations (lower and upper bound, gap) are milestones and also show in `basic`, other Julia INFO lines from `verbose` on, Julia warnings as warnings.
+Messages from the Julia models (logger `esfex.julia`) follow the same rules: Benders iterations (lower and upper bound, gap) and the rounds of the master's line limits (the branches found over their limit before the master is solved again) are milestones and also show in `basic`, other Julia INFO lines from `verbose` on, Julia warnings as warnings.
 
 #### Console Output
 

@@ -128,11 +128,13 @@ end
 
 # The optimize hook of a model ESFEX builds (`solver_model`). The hook of
 # quadratic line losses (`optimize_line_losses!`) replaces it, syncs too and
-# adds the SCOPF's limits in each of its solves
+# adds the SCOPF's limits and the master's line limits in each of its solves
 function optimize_synced!(model; kwargs...)
     sync_highs_threads!(model)
-    return optimize_contingencies!(model; kwargs...) do
-        JuMP.optimize!(model; ignore_optimize_hook = true, kwargs...)
+    return optimize_line_limits!(model) do
+        optimize_contingencies!(model; kwargs...) do
+            JuMP.optimize!(model; ignore_optimize_hook = true, kwargs...)
+        end
     end
 end
 
@@ -195,6 +197,7 @@ include("transmission_ac.jl")
 include("transmission_acopf.jl")
 include("power_system.jl")
 include("contingency_limits.jl")   # post-contingency limits of the SCOPF
+include("line_limits.jl")   # line limits of the master, written when a flow passes them
 include("primary_energy.jl")
 include("committed_steps.jl")
 include("master_problem.jl")

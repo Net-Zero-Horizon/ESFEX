@@ -233,6 +233,7 @@ There is no DC angle-difference limit; `max_angle_diff_deg` applies to AC-OPF on
 |---------------|--------|-------------|
 | `line_cap_pos_l{ℓ}_t{t}` | DC-5a | `flow <= (capacity + investment) * outage_factor`: line/transformer capacity (positive direction) |
 | `line_cap_neg_l{ℓ}_t{t}` | DC-5b | `flow >= -(capacity + investment) * outage_factor`: line/transformer capacity (negative direction) |
+| (no row) | DC-5 | In the monolithic master, an existing AC branch in service has these two rows once a solve finds its flow over the limit at some step, and then for all its steps ([Line limits of the master, on demand](../formulation/dc-power-flow.md#line-limits-of-the-master-on-demand)); candidate corridors, DC lines and branches out of service have them from the start |
 | `interface_max_i{k}_t{t}` | DC-3b | `sum(direction * flow) <= limit_mw + investment on its lines`: the k-th entry of `transmission_interfaces`, a limit on a group of lines and transformers; on a master day `…_y{y}_d{d}` |
 | `interface_min_i{k}_t{t}` | DC-3b | `sum(direction * flow) >= -(reverse_limit_mw + investment on its lines)` |
 | `line_flow_abs_l{l}_t{t}_pos`, `_neg` | OBJ-17 | Lines with a `cost_per_mw_km` (inter-system links): `line_flow_abs_l{l}_t{t} >= ±flow`, charged length × `cost_per_mw_km` per MWh; on a master day `line_flow_abs_l{l}_t{t}_y{y}_d{d}` and its rows `…_pos`, `…_neg` |

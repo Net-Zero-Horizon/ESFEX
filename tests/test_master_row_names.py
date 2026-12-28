@@ -132,6 +132,7 @@ def _config(tmp_path):
 @pytest.fixture(scope="module")
 def solved_master(tmp_path_factory):
     from esfex.bridge.adapters import MasterProblemAdapter
+    from esfex.bridge.julia_setup import get_julia
     from esfex.runner import Orchestrator
 
     tmp_path = tmp_path_factory.mktemp("names")
@@ -139,6 +140,9 @@ def solved_master(tmp_path_factory):
     solve = MasterProblemAdapter.solve
 
     def keep(self, *args, **kwargs):
+        # Every row the master can hold: the line limits that wait for a
+        # flow to pass them (none does here) are written before the solve
+        get_julia().seval("ESFEX.write_waiting_line_limits!")(self._jl_model)
         seen.append(self)
         return solve(self, *args, **kwargs)
 
