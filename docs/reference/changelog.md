@@ -11,6 +11,32 @@ Per-release notes are also published on the
 
 ### Performance
 
+- **A run loads ESFEX's Julia code compiled.** Every start included the
+  Julia module from its source files, and Julia compiled again all that
+  the run used. In a 136-node case with 32 generators, 9 batteries and
+  2-hour steps, a run from its start to the end of its third dispatch
+  window (a plan of three years, the schedule of a year and three windows)
+  took 182 s, of which Julia compiled 1,438 methods for 111 s. The Julia
+  code is now loaded as the package it is (`using ESFEX`), whose compiled
+  code Julia keeps in its depot. The package holds an example case (three
+  buses in a ring, a gas, a solar and a reservoir unit, a battery, and
+  candidates of generation, storage and transfer) that is planned and
+  dispatched while the package is compiled, through the calls the adapters
+  make and with their argument types
+  ([PrecompileTools](https://julialang.github.io/PrecompileTools.jl/stable/)),
+  as GenX compiles an example case into its package; the code of those
+  calls is in the cache. The same run takes 87 s, of which Julia compiles
+  for 22 s; with HiGHS in the dispatch, 104 s instead of 202 s. Loading the
+  module takes 2.6 s instead of 10.7 s, and loading it in a worker process
+  of Benders by day 3 s instead of 13 s. Of the 679 methods the run still
+  compiles, 321 are conversions between Python and Julia, which the
+  package does not hold, and 67 the code of Gurobi, which is not one of
+  its dependencies. Julia compiles the package the first time it is loaded
+  and again when one of its source files changes, as after an update: 85 s
+  here, and about 100 MB in the depot. A message says so when it starts,
+  and [`esfex precompile`](../user-guide/cli.md#esfex-precompile) does it
+  ahead of a run. See
+  [Compiled package](../api/bridge-julia-setup.md#compiled-package).
 - **A solved dispatch window is read from the solver once.** The solution
   of a window was read one number at a time: `value(x)` asks the solver
   through JuMP and MathOptInterface, with their checks on every call (0.8 μs
@@ -137,6 +163,27 @@ Per-release notes are also published on the
 
 ### Changed
 
+- **`esfex precompile` compiles the ESFEX Julia package; the system image
+  is gone.** The command built a system image of JuMP, HiGHS, Graphs and
+  three standard libraries with PackageCompiler. ESFEX's own module was
+  not in it, the build needed a `julia` executable on `PATH`, and its
+  workload solved a random sparse linear system: a build here ended with
+  `SingularException` after 176 s. The command now compiles the package
+  that the runs load (see Performance), in the Julia that juliacall runs:
+  the copy of the runs and the copy of a plain `julia` process, which the
+  worker processes of Benders by day load, each only when it is missing or
+  out of date. `--force` compiles both again. With both compiled the
+  command ends in 8 s. `precompile_esfex` returns nothing and raises when
+  the package does not compile, with the failing file and line.
+  `build_sysimage.jl`, the image file next to the sources, the value ESFEX
+  gave `PYTHON_JULIACALL_SYSIMAGE`, the `Sysimage` line of `esfex info`,
+  the `julia.sysimage` field of `esfex info --json` and the Studio
+  preference for an image path, which nothing read, are removed.
+  PackageCompiler is no longer a dependency of the Julia project;
+  PrecompileTools is. After a validation the Studio compiles the package
+  in the background with the same command. A Julia project without
+  `Manifest.toml`, as in a first install, has its dependencies installed
+  before the package is loaded, not after a load that fails.
 - **A new generator declares whether it holds reserve by its class.** Every
   generator the Grid Builder, the PyPSA and OSeMOSYS importers or the Studio
   created was written with `reservable: true`, solar and wind plants

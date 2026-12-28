@@ -1199,8 +1199,6 @@
     "csv_tab": "タブ",
     "include_metadata": "エクスポートにメタデータを含める",
     "open_after_export": "エクスポート後にフォルダを開く",
-    "julia_sysimage": "Julia sysimageパス:",
-    "julia_sysimage_tip": "自動検出する場合は空欄",
     "julia_precompile": "初回実行時にJuliaをプリコンパイル",
     "max_workers": "最大同時ワーカー数:",
     "cache_strategy": "可用性キャッシュ戦略:",

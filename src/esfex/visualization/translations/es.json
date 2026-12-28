@@ -1200,8 +1200,6 @@
     "csv_tab": "Tabulación",
     "include_metadata": "Incluir metadatos en exportaciones",
     "open_after_export": "Abrir carpeta después de exportar",
-    "julia_sysimage": "Ruta de sysimage de Julia:",
-    "julia_sysimage_tip": "Dejar vacío para detección automática",
     "julia_precompile": "Pre-compilar Julia en primera ejecución",
     "max_workers": "Máximo de trabajadores concurrentes:",
     "cache_strategy": "Estrategia de caché de disponibilidad:",

@@ -533,9 +533,9 @@ The smaller of `time_limit` and `cap`; `cap` when `time_limit` sets no limit
 capped_time_limit(time_limit::Real, cap::Real) =
     Float64(has_time_limit(time_limit) ? min(time_limit, cap) : cap)
 
-# The `version` line of this package's Project.toml. Read from the file: the
-# Python side loads this module with `include`, where `pkgversion` has no
-# package to ask.
+# The `version` line of this package's Project.toml. Read from the file: it
+# holds too when the module is loaded from its source file (`include`), where
+# `pkgversion` has no package to ask.
 const ESFEX_VERSION = let project = joinpath(dirname(@__DIR__), "Project.toml")
     include_dependency(project)
     found = match(r"^version\s*=\s*\"([^\"]+)\""m, read(project, String))
@@ -561,5 +561,8 @@ export solve_acopf
 
 # Julia logs → the Python logger
 export CallbackLogger, set_log_callback, flush_log_queue
+
+# The example case planned and dispatched while the package precompiles
+include("precompile_workload.jl")
 
 end # module ESFEX

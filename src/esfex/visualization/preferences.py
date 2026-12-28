@@ -112,7 +112,6 @@ DEFAULT_PREFERENCES: dict[str, dict[str, Any]] = {
         "open_after_export": False,
     },
     "advanced": {
-        "julia_sysimage": "",
         "julia_precompile": True,
         "max_workers": 1,
         "cache_strategy": "preload",
