@@ -212,7 +212,7 @@ Extract all variable values from the solved model. Calls `ESFEX.extract_solution
 | `voltage_angle` | `(bus, hour)` rad, computed from the DC flows; the AC formulation's own angles in the polar and rectangular ACOPF modes; `None` in the relaxations (SOC, QC, SDP) |
 | `voltage_magnitude`, `reactive_generation` | ACOPF modes only, otherwise `None` |
 | `energy_prices` | Balance-constraint duals, `(bus, hour)` USD/MWh (recovered by a fixed-commitment LP re-solve in UC mode, and by the tangent-plane LP in a conic mode whose solver has no duals; NaN without any) |
-| `power_flow`, `power_flow_by_line` | Flow per bus pair `{(i, j): array}` and per physical line |
+| `power_flow`, `power_flow_by_line` | Flow per bus pair `{(i, j): array}` and per physical line (a list of arrays); the arrays of each are the rows of one matrix, which crosses from Julia in one call |
 | `line_losses` | `(bus, hour)` MW: transmission losses, half of each line's loss at each end bus (present with a DC loss model and in the ACOPF modes) |
 | `bat_spillage`, `ev_*`, `loss_of_inertia`, `reservoir_*` | Present when the feature is active |
 | `n1_gen_reserve_duals`, `n1_trans_reserve_duals`, `n1_binding_contingencies`, `n1_security_cost` | N-1 security outputs |

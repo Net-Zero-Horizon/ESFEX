@@ -11,6 +11,27 @@ Per-release notes are also published on the
 
 ### Performance
 
+- **A solved dispatch window is read from the solver once.** The solution
+  of a window was read one number at a time: `value(x)` asks the solver
+  through JuMP and MathOptInterface, with their checks on every call (0.8 μs
+  a value with Gurobi), and a variable with a cost was asked again for the
+  objective of the window's committed steps and again for the cost
+  breakdown, each of which also looked its share of those steps up in a
+  dictionary that hashed the variable. `extract_solution` now reads every
+  value in one call (`SolvedValues`) and looks it up by the variable's
+  index, and the share of each variable in the committed steps is kept by
+  that index too (`ByVariable`). The duals of the balance rows come in one
+  call (`row_duals`); the objective over the committed steps is valued from
+  the terms the solver interface holds (`committed_objective`), without the
+  JuMP expression of them; battery spillage is read at the battery's buses;
+  and the flows of the lines and of the bus pairs cross to Python as one
+  matrix each, not a vector at a time. In a 136-node case with 2-hour steps
+  (a window of 23,367 variables and 15,015 rows, solved by Gurobi), reading
+  a window's solution takes 28 ms instead of 95 ms, and the 365 readings of
+  a year 16 s instead of 41 s, the two codes run side by side. With a
+  deterministic solver method (dual simplex) the year's results of the two
+  codes are the same in all 822 datasets of the results file, the clock
+  time of two logged warnings apart.
 - **A dispatch window converts only what the window changes.** Every
   rolling window converted the whole system again: each unit's
   configuration was built again with the year's capacities, its vectors

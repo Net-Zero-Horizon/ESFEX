@@ -114,13 +114,14 @@ function loss_breakpoints(r::Float64, f_max::Float64, tolerance_mw::Float64,
 end
 
 """
-    loss_value(step::LossStep) -> Float64
+    loss_value(step::LossStep, val = value) -> Float64
 
 Loss (MW) of a branch at one step in the solution of its model: with
 `"quadratic"`, that of the tangent the balances of the last solve hold.
+`val` gives a variable's value.
 """
-loss_value(s::LossStep) =
-    s.ploss === nothing ? s.coef * s.at * (2 * value(s.pf) - s.at) : value(s.ploss)
+loss_value(s::LossStep, val::F = value) where {F} =
+    s.ploss === nothing ? s.coef * s.at * (2 * val(s.pf) - s.at) : val(s.ploss)
 
 """
     add_loss_envelope!(model, loss_model, pf, coef, f_max, tolerance_mw, id) -> VariableRef

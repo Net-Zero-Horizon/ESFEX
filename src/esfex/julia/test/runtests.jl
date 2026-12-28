@@ -1547,6 +1547,79 @@ import Clarabel
                   full.objective rtol = 1e-12
         end
 
+        @testset "a window's solution is read from the solver once" begin
+            # The extraction asks the solver for every value in one call and
+            # looks each up by the variable's index: the numbers are those
+            # JuMP gives one by one, and so are the costs made of them.
+            H, keep = 4, 2
+            bus = BusData(1, 1, 220.0, 50.0, "AC", "slack", "mixed", 1.0)
+            net = NetworkConfig(1, 1, [bus], [1], zeros(1, 1), zeros(1, 1),
+                                100.0, 0.4, 220.0, 0.5, 1, [0.0], [0.0],
+                                TransmissionLineData[], TransformerData[],
+                                ACDCConverterData[], FrequencyConverterData[], 0.1)
+            units = [mkgen("PV", "Renewable", "Sun", [100.0], [0.0], ones(H, 1); nb = 1, H = H),
+                     mkgen("GasCC", "Non-renewable", "Gas", [100.0], [30.0], ones(H, 1);
+                           nb = 1, H = H)]
+            input = PowerSystemInput(
+                name = "read", year = 2025, network = net, generators = units,
+                batteries = BatteryConfig[], demand = reshape([50.0, 60.0, 40.0, 30.0], H, 1),
+                temporal = TemporalConfig(H, 2, H, 0, H, H, 1, 1, 1),
+                reserve_static_default_ratio = 0.0,
+                mode = "economic_dispatch", solver_name = "highs", verbose = false)
+            model, vars = create_power_system(input)
+            cs = ESFEX.committed_steps(vars, H, keep)
+            # A slack outside the containers: its step comes from its name
+            ESFEX.add_window_re_cap!(model, vars, input, [([1], 140.0)]; keep = keep)
+            optimize!(model)
+
+            vals = ESFEX.SolvedValues(model)
+            @test all(vals(v) === value(v) for v in all_variables(model))
+            ex = 2.0 * vars.gen_output[1, 1, 1] + 3.0 * vars.gen_output[2, 1, 2] + 1.5
+            @test vals(ex) === value(ex)
+            @test vals(4.0) === 4.0
+            other, ovars = create_power_system(input)
+            @test_throws ErrorException vals(ovars.gen_output[1, 1, 1])
+
+            # The objective over the kept steps: from the solver's terms, and
+            # from the expression JuMP builds of them
+            obj = objective_function(model)
+            @test ESFEX.committed_objective(cs, model; val = vals) === ESFEX.committed_value(cs, obj)
+            @test ESFEX.committed_objective(cs, model) === ESFEX.committed_value(cs, obj)
+            @test ESFEX.committed_value(cs, obj; val = vals) === ESFEX.committed_value(cs, obj)
+            for (sym, cost) in model.ext[:cost_expressions]
+                cost isa AffExpr || continue
+                @test ESFEX.committed_value(cs, cost; val = vals) === ESFEX.committed_value(cs, cost)
+            end
+            term(i, c) = ESFEX.MOI.ScalarAffineTerm(c, ESFEX.MOI.VariableIndex(i))
+            @test ESFEX._once_each([term(1, 1.0), term(3, 2.0), term(2, 0.0)])
+            @test !ESFEX._once_each([term(1, 1.0), term(3, 2.0), term(1, 0.5)])
+            @test ESFEX._once_each(typeof(term(1, 1.0))[])
+
+            # The duals of rows, one call per kind of row
+            rows = collect(values(vars.balance_constraints))
+            @test ESFEX.row_duals(rows) == ESFEX.JuMP.dual.(rows)
+            @test ESFEX.row_duals(Any[rows[2], rows[1]]) == [ESFEX.JuMP.dual(rows[2]), ESFEX.JuMP.dual(rows[1])]
+            @test ESFEX.row_duals(eltype(rows)[]) == Float64[]
+            res = extract_solution(model, vars, input; committed = cs)
+            @test res.energy_prices ≈ [ESFEX.JuMP.dual(vars.balance_constraints[(1, t)]) / 2.0 for t in 1:H]' rtol = 1e-12
+            @test res.gen_output[1, 1, :] == [value(vars.gen_output[1, 1, t]) for t in 1:H]
+            @test res.objective === ESFEX.committed_value(cs, obj)
+
+            # A value kept by variable, as a dictionary keeps it
+            m = ESFEX.ByVariable{Float64}()
+            x, y = vars.gen_output[2, 1, 3], vars.gen_output[1, 1, 1]
+            @test !haskey(m, x) && get(m, x, -1.0) == -1.0 && length(m) == 0
+            m[x] = 0.25
+            @test haskey(m, x) && get(m, x, -1.0) == 0.25 && length(m) == 1
+            @test !haskey(m, y) && get(m, y, nothing) === nothing
+            m[y] = 0.5
+            m[x] = 0.75
+            @test get(m, x, -1.0) == 0.75 && get(m, y, -1.0) == 0.5 && length(m) == 2
+            refs = ESFEX.ByVariable{VariableRef}()
+            refs[x] = y
+            @test get(refs, x, x) === y && get(refs, y, y) === y
+        end
+
         @testset "sectoral shed bounded by each sector's demand" begin
             # 100 MW of load, 40 MW of gas: 60 MW must be shed. The cheap
             # sector holds only 30 MW, so the other 30 MW come out of the
