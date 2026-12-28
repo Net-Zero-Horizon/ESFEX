@@ -443,6 +443,53 @@ def julia_to_py_array(jl_arr: Any) -> np.ndarray:
     return np.array(jl_arr)
 
 
+# Vectors of one length as the rows of one matrix (nothing when they are not),
+# and a dictionary of such vectors by pair of indices as (first indices,
+# second indices, matrix)
+_ROWS_AS_MATRIX = ("rows -> all(r -> length(r) == length(first(rows)), rows) ? "
+                   "permutedims(reduce(hcat, rows)) : nothing")
+_PAIRS_AND_ROWS = ("flows -> (pairs = collect(keys(flows)); rows = [flows[p] for p in pairs]; "
+                   "all(r -> length(r) == length(first(rows)), rows) ? "
+                   "(first.(pairs), last.(pairs), permutedims(reduce(hcat, rows))) : nothing)")
+
+
+def _is_julia_value(value: Any) -> bool:
+    return type(value).__module__.partition(".")[0] == "juliacall"
+
+
+def julia_vectors_to_py(jl_vectors: Any) -> List[np.ndarray]:
+    """Each of a Julia vector's vectors as a numpy array.
+
+    Vectors of one length cross in one matrix, whose rows the arrays are:
+    a call for each of them took longer than everything they hold (the
+    flows of the lines of a window). Anything else is converted one by one.
+    """
+    if _is_julia_value(jl_vectors) and len(jl_vectors) > 0:
+        from esfex.bridge.julia_setup import get_julia
+
+        rows = jl_once(get_julia(), _ROWS_AS_MATRIX)(jl_vectors)
+        if rows is not None:
+            return list(np.ascontiguousarray(np.array(rows)))
+    return [julia_to_py_array(v) for v in jl_vectors]
+
+
+def julia_pair_vectors_to_py(jl_dict: Any) -> dict:
+    """A Julia ``Dict{Tuple{Int,Int}, Vector}`` as a dictionary of numpy
+    arrays by 0-based pair, in the order of the Julia dictionary; the
+    vectors cross in one matrix (see :func:`julia_vectors_to_py`)."""
+    if _is_julia_value(jl_dict) and len(jl_dict) > 0:
+        from esfex.bridge.julia_setup import get_julia
+
+        crossed = jl_once(get_julia(), _PAIRS_AND_ROWS)(jl_dict)
+        if crossed is not None:
+            first, second, rows = crossed
+            rows = np.ascontiguousarray(np.array(rows))
+            return {(int(i) - 1, int(j) - 1): rows[k]
+                    for k, (i, j) in enumerate(zip(np.array(first), np.array(second)))}
+    return {(convert_index_julia_to_py(key[0]), convert_index_julia_to_py(key[1])):
+            julia_to_py_array(value) for key, value in jl_dict.items()}
+
+
 def julia_to_py_dict(jl_dict: Any) -> dict:
     """
     Convert a Julia Dict to a Python dictionary.
@@ -2216,18 +2263,11 @@ def convert_power_system_result(jl_result: Any) -> dict:
         result["gen_startup"] = julia_to_py_array(jl_result.gen_startup)
 
     # Convert power flow dict (legacy node-pair aggregated flows)
-    power_flow = {}
-    for key, value in jl_result.power_flow.items():
-        py_key = (convert_index_julia_to_py(key[0]), convert_index_julia_to_py(key[1]))
-        power_flow[py_key] = julia_to_py_array(value)
-    result["power_flow"] = power_flow
+    result["power_flow"] = julia_pair_vectors_to_py(jl_result.power_flow)
 
     # Convert per-line power flow (if available from enhanced DC PF)
     if jl_result.power_flow_by_line is not None:
-        pf_by_line = []
-        for line_pf in jl_result.power_flow_by_line:
-            pf_by_line.append(julia_to_py_array(line_pf))
-        result["power_flow_by_line"] = pf_by_line
+        result["power_flow_by_line"] = julia_vectors_to_py(jl_result.power_flow_by_line)
 
     # Line losses [bus x hour] (MW): half of each line's loss at each end
     if jl_result.line_losses is not None:

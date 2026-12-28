@@ -16,6 +16,7 @@ src/esfex/julia/
     ├── types.jl              # Input, variable and result structs
     ├── user_constraints.jl   # Custom-constraint hooks (register_constraint_hook!)
     ├── limit_bounds.jl       # A limit on one variable: its bound, or a row (limit_above!)
+    ├── solved_values.jl      # A solution read from the solver once (SolvedValues, row_duals)
     ├── transmission_dc.jl    # DC power flow
     ├── transmission_ac.jl    # AC power flow (Newton-Raphson), Y-bus
     ├── transmission_acopf.jl # ACOPF formulations (SOC, QC, SDP, NLP)
@@ -51,6 +52,7 @@ module ESFEX
     include("types.jl")
     include("user_constraints.jl")
     include("limit_bounds.jl")
+    include("solved_values.jl")
     include("transmission_dc.jl")
     include("transmission_ac.jl")
     include("transmission_acopf.jl")

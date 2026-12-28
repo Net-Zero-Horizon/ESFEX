@@ -190,6 +190,9 @@ include("user_constraints.jl")
 # Limits on one variable, as bounds where they hold no variable
 include("limit_bounds.jl")
 
+# A model's solution read from its solver once, values kept by variable
+include("solved_values.jl")
+
 # Include model components
 include("line_losses.jl")
 include("transmission_dc.jl")

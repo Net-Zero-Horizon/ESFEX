@@ -2312,11 +2312,11 @@ Values of a node × hour container as a dense matrix: a `SparseAxisArray`
 (`curtailment_variables`, `static_reserve_variables`,
 `dynamic_reserve_variables`) has zeros where it has no variable.
 """
-function node_hour_values(A, n_node::Int, hours::Int)
-    A isa JuMP.Containers.SparseAxisArray || return value.(A)
+function node_hour_values(A, n_node::Int, hours::Int, val::F = value) where {F}
+    A isa JuMP.Containers.SparseAxisArray || return val.(A)
     out = zeros(n_node, hours)
     for ((n, t), v) in A.data
-        out[n, t] = value(v)
+        out[n, t] = val(v)
     end
     return out
 end
@@ -4330,14 +4330,14 @@ The window's cost of N-1 security computed by
 N-1 are both valued over the committed steps, as `extract_solution` values
 the window's objective, instead of the whole window.
 """
-function n1_security_cost(model, committed = nothing)
+function n1_security_cost(model, committed = nothing; val = value)
     cost = Float64(get(model.ext, :n1_security_cost, 0.0))
     resolve = get(model.ext, :n1_security_resolve, nothing)
     (committed === nothing || resolve === nothing) && return cost
     obj = objective_function(model)
     without = committed_value(committed, obj - resolve.free;
                               val = v -> resolve.values[v])
-    return committed_value(committed, obj) - without
+    return committed_value(committed, obj; val = val) - without
 end
 
 """
@@ -4416,14 +4416,18 @@ function price_model(model, input::PowerSystemInput)
 end
 
 # Prices [bus × hour] ($/MWh): the duals of the balance rows. The objective is
-# scaled by the hours of a step, and so are they
+# scaled by the hours of a step, and so are they. The duals of the model
+# itself (`dual`) are read from the solver in one call (`row_duals`)
 function balance_prices(dual_of, vars::PowerSystemVariables, input::PowerSystemInput;
                         con_of = identity)
     prices = zeros(input.network.num_buses, input.temporal.hours)
     vars.balance_constraints === nothing && return prices
     tres = max(1.0, Float64(input.temporal.resolution_hours))
-    for ((b, t), con) in vars.balance_constraints
-        prices[b, t] = dual_of(con_of(con)) / tres
+    at = collect(keys(vars.balance_constraints))
+    rows = [con_of(vars.balance_constraints[bt]) for bt in at]
+    duals = dual_of === dual ? row_duals(rows) : map(dual_of, rows)
+    for (k, (b, t)) in enumerate(at)
+        prices[b, t] = duals[k] / tres
     end
     return prices
 end
@@ -4547,9 +4551,12 @@ window's first `committed.keep` steps; the arrays still span the window.
 function extract_solution(model, vars::PowerSystemVariables, input::PowerSystemInput;
                           committed = nothing)
     status = termination_status(model)
-    obj = !has_values(model) ? NaN :
-        committed === nothing ? objective_value(model) - end_level_cost(model) :
-        committed_value(committed, objective_function(model))
+    solved = has_values(model)
+    # Every variable's value, read from the solver once
+    val = solved ? SolvedValues(model) : value
+    obj = !solved ? NaN :
+        committed === nothing ? objective_value(model) - end_level_cost(model; val = val) :
+        committed_objective(committed, model; val = val)
     solve_t = solve_time(model)
 
     n_gen = length(input.generators)
@@ -4564,11 +4571,11 @@ function extract_solution(model, vars::PowerSystemVariables, input::PowerSystemI
 
     # Extract values (with default for infeasible)
     # SparseAxisArray variables must be manually converted to dense arrays
-    if has_values(model)
+    if solved
         # Generator output — sparse to dense
         gen_out = zeros(n_gen, n_bus, hours)
         for g in 1:n_gen, b in vars.buses_of_gen[g], t in 1:hours
-            gen_out[g, b, t] = value(vars.gen_output[g, b, t])
+            gen_out[g, b, t] = val(vars.gen_output[g, b, t])
         end
 
         # Generator status and startup — sparse to dense. Only committed
@@ -4578,7 +4585,7 @@ function extract_solution(model, vars::PowerSystemVariables, input::PowerSystemI
             gen_stat = zeros(n_gen, n_bus, hours)
             for g in 1:n_gen, b in committed_buses(input.generators[g], vars.buses_of_gen[g]),
                     t in 1:hours
-                gen_stat[g, b, t] = value(vars.gen_status[g, b, t])
+                gen_stat[g, b, t] = val(vars.gen_status[g, b, t])
             end
         end
 
@@ -4587,7 +4594,7 @@ function extract_solution(model, vars::PowerSystemVariables, input::PowerSystemI
             gen_start = zeros(n_gen, n_bus, hours)
             for g in 1:n_gen, b in committed_buses(input.generators[g], vars.buses_of_gen[g]),
                     t in 1:hours
-                gen_start[g, b, t] = value(vars.gen_startup[g, b, t])
+                gen_start[g, b, t] = val(vars.gen_startup[g, b, t])
             end
         end
 
@@ -4596,7 +4603,7 @@ function extract_solution(model, vars::PowerSystemVariables, input::PowerSystemI
         if vars.gen_shutdown !== nothing
             gen_shut = zeros(n_gen, n_bus, hours)
             for g in 1:n_gen, b in vars.buses_of_gen[g], t in 1:hours
-                gen_shut[g, b, t] = value(vars.gen_shutdown[g, b, t])
+                gen_shut[g, b, t] = val(vars.gen_shutdown[g, b, t])
             end
         end
 
@@ -4611,7 +4618,7 @@ function extract_solution(model, vars::PowerSystemVariables, input::PowerSystemI
         for b in 1:n_bus
             buses_per_node[b2n[b]] += 1
         end
-        curt_node = node_hour_values(vars.curtailment, n_node, hours)
+        curt_node = node_hour_values(vars.curtailment, n_node, hours, val)
         curt = zeros(n_bus, hours)
         for b in 1:n_bus
             curt[b, :] = curt_node[b2n[b], :] ./ max(buses_per_node[b2n[b]], 1)
@@ -4624,11 +4631,11 @@ function extract_solution(model, vars::PowerSystemVariables, input::PowerSystemI
             b_soc = zeros(n_bat, n_bus, hours + 1)
             for bi in 1:n_bat, b in vars.buses_of_bat[bi]
                 for t in 1:hours
-                    b_charge[bi, b, t] = value(vars.bat_charge[bi, b, t])
-                    b_discharge[bi, b, t] = value(vars.bat_discharge[bi, b, t])
+                    b_charge[bi, b, t] = val(vars.bat_charge[bi, b, t])
+                    b_discharge[bi, b, t] = val(vars.bat_discharge[bi, b, t])
                 end
                 for t in 1:(hours+1)
-                    b_soc[bi, b, t] = value(vars.bat_soc[bi, b, t])
+                    b_soc[bi, b, t] = val(vars.bat_soc[bi, b, t])
                 end
             end
         else
@@ -4638,14 +4645,14 @@ function extract_solution(model, vars::PowerSystemVariables, input::PowerSystemI
         end
 
         # load_shed is per-bus natively (B2 refactor); extract directly.
-        ls = value.(vars.load_shed)
+        ls = val.(vars.load_shed)
         # Expand co2, reserves to bus-level (still node-level vars)
 
         # co2: same distribute-don't-copy treatment as curtailment above —
         # node-level emissions split uniformly across the node's buses so the
         # downstream bus→node sum recovers the true node total (a plain copy
         # would inflate it by buses-per-node).
-        co2_node = vars.co2_emissions !== nothing ? value.(vars.co2_emissions) : zeros(n_node, hours)
+        co2_node = vars.co2_emissions !== nothing ? val.(vars.co2_emissions) : zeros(n_node, hours)
         co2_em = zeros(n_bus, hours)
         for b in 1:n_bus
             co2_em[b, :] = co2_node[b2n[b], :] ./ max(buses_per_node[b2n[b]], 1)
@@ -4653,10 +4660,10 @@ function extract_solution(model, vars::PowerSystemVariables, input::PowerSystemI
 
         v_angle = zeros(n_bus, hours)     # filled from the flows below
 
-        res_static_node = node_hour_values(vars.reserve_static, n_node, hours)
-        res_dynamic_node = node_hour_values(vars.reserve_dynamic, n_node, hours)
-        res_static_loss_node = node_hour_values(vars.reserve_static_loss, n_node, hours)
-        res_dynamic_loss_node = node_hour_values(vars.reserve_dynamic_loss, n_node, hours)
+        res_static_node = node_hour_values(vars.reserve_static, n_node, hours, val)
+        res_dynamic_node = node_hour_values(vars.reserve_dynamic, n_node, hours, val)
+        res_static_loss_node = node_hour_values(vars.reserve_static_loss, n_node, hours, val)
+        res_dynamic_loss_node = node_hour_values(vars.reserve_dynamic_loss, n_node, hours, val)
         res_static = zeros(n_bus, hours)
         res_dynamic = zeros(n_bus, hours)
         res_static_loss = zeros(n_bus, hours)
@@ -4709,11 +4716,11 @@ function extract_solution(model, vars::PowerSystemVariables, input::PowerSystemI
     # half of each line's loss at each end, as the bus balances take it
     total_losses = 0.0
     bus_losses = nothing
-    if vars.line_losses !== nothing && has_values(model)
+    if vars.line_losses !== nothing && solved
         bus_losses = zeros(n_bus, hours)
         for ((i, j), lines) in vars.pair_lines, ℓ in lines
             vars.line_losses[ℓ] === nothing && continue
-            lv = loss_value.(vars.line_losses[ℓ])
+            lv = loss_value.(vars.line_losses[ℓ], val)
             @views bus_losses[i, :] .+= 0.5 .* lv
             @views bus_losses[j, :] .+= 0.5 .* lv
         end
@@ -4741,9 +4748,9 @@ function extract_solution(model, vars::PowerSystemVariables, input::PowerSystemI
     # variables: their flows and losses come from the voltages
     pf_by_line = nothing
     pair_lines = vars.pair_lines
-    if has_values(model) && vars.power_flow_by_line !== nothing
-        pf_by_line = [value.(pf_var) for pf_var in vars.power_flow_by_line]
-    elseif has_values(model) && vars.acopf_vars !== nothing
+    if solved && vars.power_flow_by_line !== nothing
+        pf_by_line = [val.(pf_var) for pf_var in vars.power_flow_by_line]
+    elseif solved && vars.acopf_vars !== nothing
         ac_lines, pf_by_line, ac_losses = extract_acopf_flows(vars.acopf_vars)
         pair_lines = Dict{Tuple{Int,Int}, Vector{Int}}()
         bus_losses = zeros(n_bus, hours)
@@ -4771,11 +4778,12 @@ function extract_solution(model, vars::PowerSystemVariables, input::PowerSystemI
 
     # Battery spillage
     spillage_out = nothing
-    if has_values(model) && vars.bat_spillage !== nothing
+    if solved && vars.bat_spillage !== nothing
         spillage_out = zeros(n_bat, n_bus, hours)
-        for bi in 1:n_bat, b in 1:n_bus, t in 1:hours
+        # A battery has these variables at its own buses only
+        for bi in 1:n_bat, b in vars.buses_of_bat[bi], t in 1:hours
             if vars.bat_spillage[bi, b, t] !== nothing
-                spillage_out[bi, b, t] = value(vars.bat_spillage[bi, b, t])
+                spillage_out[bi, b, t] = val(vars.bat_spillage[bi, b, t])
             end
         end
     end
@@ -4785,19 +4793,19 @@ function extract_solution(model, vars::PowerSystemVariables, input::PowerSystemI
     ev_v2g_out = nothing
     ev_soc_out = nothing
     ev_loss_out = nothing
-    if has_values(model) && vars.ev_charging !== nothing
-        ev_charge_out = value.(vars.ev_charging)
-        ev_v2g_out = value.(vars.ev_v2g)
+    if solved && vars.ev_charging !== nothing
+        ev_charge_out = val.(vars.ev_charging)
+        ev_v2g_out = val.(vars.ev_v2g)
         # ev_soc has hours+1 columns, take first `hours` for consistency
-        ev_soc_full = value.(vars.ev_soc)
+        ev_soc_full = val.(vars.ev_soc)
         ev_soc_out = ev_soc_full[:, 1:hours]
-        ev_loss_out = value.(vars.ev_loss)
+        ev_loss_out = val.(vars.ev_loss)
     end
 
     # Loss of inertia
     loi_out = nothing
-    if has_values(model) && vars.loss_of_inertia !== nothing
-        loi_out = value.(vars.loss_of_inertia)
+    if solved && vars.loss_of_inertia !== nothing
+        loi_out = val.(vars.loss_of_inertia)
     end
 
     # Reservoir hydroelectric results — sparse to dense, zero where a
@@ -4805,7 +4813,7 @@ function extract_solution(model, vars::PowerSystemVariables, input::PowerSystemI
     res_level_out = nothing
     res_spillage_out = nothing
     res_pump_out = nothing
-    if has_values(model) && vars.reservoir_level !== nothing
+    if solved && vars.reservoir_level !== nothing
         res_level_out = zeros(n_gen, n_bus, hours + 1)
         res_spillage_out = zeros(n_gen, n_bus, hours)
         res_pump_out = zeros(n_gen, n_bus, hours)
@@ -4813,7 +4821,7 @@ function extract_solution(model, vars::PowerSystemVariables, input::PowerSystemI
                          (res_spillage_out, vars.reservoir_spillage),
                          (res_pump_out, vars.reservoir_pump))
             for (gbt, x) in v.data
-                out[gbt...] = value(x)
+                out[gbt...] = val(x)
             end
         end
     end
@@ -4879,16 +4887,16 @@ function extract_solution(model, vars::PowerSystemVariables, input::PowerSystemI
     end
     # Objective with N-1 minus without, over the committed steps
     # (compute_n1_security_cost!; 0 when not run)
-    n1_cost = n1_security_cost(model, committed)
+    n1_cost = n1_security_cost(model, committed; val = val)
 
     # ── Extract granular cost breakdown ──
     cost_bd = nothing
-    if has_values(model) && haskey(model.ext, :cost_expressions)
+    if solved && haskey(model.ext, :cost_expressions)
         ce = model.ext[:cost_expressions]
         tres = get(model.ext, :temporal_resolution_hours, 1.0)
         _v(sym, is_energy=true) = try
             ex = get(ce, sym, AffExpr(0.0))
-            raw = committed === nothing ? value(ex) : committed_value(committed, ex)
+            raw = committed === nothing ? val(ex) : committed_value(committed, ex; val = val)
             is_energy ? raw * tres : raw
         catch
             0.0
@@ -4947,8 +4955,8 @@ function extract_solution(model, vars::PowerSystemVariables, input::PowerSystemI
     # Electrolyzers: power drawn and hydrogen produced (electrolyzer × bus × hour)
     elz_power_out = nothing
     elz_h2_out = nothing
-    if has_values(model) && vars.electrolyzer_power !== nothing
-        elz_power_out = value.(vars.electrolyzer_power)
+    if solved && vars.electrolyzer_power !== nothing
+        elz_power_out = val.(vars.electrolyzer_power)
         elz_h2_out = zeros(size(elz_power_out))
         for (e, ec) in enumerate(input.electrolyzers), b in 1:size(elz_power_out, 2)
             b <= length(ec.eff_at_rated) || continue
