@@ -41,6 +41,11 @@ from esfex.bridge.converters import (
     fuel_source_outage_windows,
     outage_window_spans,
     outage_window_tuple,
+    StaticConversions,
+    battery_static,
+    battery_with_availability,
+    generator_static,
+    generator_with_profiles,
     convert_battery_config,
     convert_battery_technology_config,
     convert_generator_config,
@@ -792,6 +797,15 @@ def _build_reserve_requirement_dict(reserve_list) -> "Any":
 _PER_BUS_CAPACITY_FIELDS = ("rated_power", "MaxChargePower", "MaxDischargePower", "capacity")
 
 
+def _unit_overrides(data: Optional[Dict[str, Any]], needs: Sequence[str],
+                    fields: Sequence[str]) -> Optional[Dict[str, Any]]:
+    """The *fields* that a unit's entry of ``units_config`` sets on its
+    configuration: None without an entry, or when it sets none of *needs*."""
+    if data is None or not any(f in data for f in needs):
+        return None
+    return {f: data[f] for f in fields if f in data}
+
+
 def _per_bus_unit_on_model_buses(
     vdata: Dict[str, Any],
     reduction_map: Optional["ReductionMap"],
@@ -1449,13 +1463,19 @@ class PowerSystemAdapter:
                 "unit_commitment", "economic_dispatch"), which
                 ``n1_security.apply_to_modes`` lists. Defaults to the
                 configuration's ``simulation_mode`` (``mode`` without one).
-            **kwargs: Additional parameters (system_config: explicit SystemConfig override)
+            **kwargs: Additional parameters (system_config: explicit
+                SystemConfig override; static_conversions: the
+                :class:`~esfex.bridge.converters.StaticConversions` of the
+                run, without one nothing is taken from an earlier window)
         """
         # Accept explicit system_config override (used by runner to pass
         # the merged system instead of config.primary_system).
         system_config_override = kwargs.pop("system_config", None)
         # The configuration file: relative profile paths resolve next to it
         self._config_path = kwargs.pop("config_path", None)
+        # What the input holds that does not depend on the window: the
+        # runner hands every window of a run the same store
+        self._static = kwargs.pop("static_conversions", None) or StaticConversions()
         if isinstance(config, ESFEXConfig):
             self.esfex_config = config
             self.system_config = system_config_override or config.primary_system
@@ -1508,6 +1528,18 @@ class PowerSystemAdapter:
                  for n, c in enumerate(gen.fuel_cost)]
         return gen if grown == gen.fuel_cost else gen.model_copy(update={"fuel_cost": grown})
 
+    def _fuel_growth_source(self) -> tuple:
+        """What :meth:`_grown_fuel_cost` reads besides the unit: the two
+        years, and each fuel's ``price_growth_rate`` as the run and each
+        system of a merged run set it."""
+        def rates(fuels) -> dict:
+            return {name: fuel.price_growth_rate for name, fuel in (fuels or {}).items()}
+
+        sysc = self.system_config
+        return (self.year, self.base_year, rates(sysc.fuels),
+                [(list(merged.nodes), rates(merged.fuels))
+                 for merged in getattr(sysc, "merged_systems", None) or []])
+
     def _slice_availability(self, cached: np.ndarray, resolution_hours: int) -> Optional[np.ndarray]:
         """Slice a cached hourly profile (availability, inflow) to this window.
 
@@ -1523,10 +1555,14 @@ class PowerSystemAdapter:
         """The rows of this window of ``cached`` (see :meth:`_slice_availability`)."""
         start = absolute_start_hour(self.year, self.base_year, self.start_hour) % max(len(cached), 1)
         if resolution_hours > 1 and len(cached) > self.hours:
-            resampled = aggregate_to_resolution(cached, target_hours=resolution_hours)
-            start_idx = start // resolution_hours
-            end_idx = start_idx + self.hours
-            return resampled[start_idx:end_idx]
+            # The steps of the window, each the mean of its own hours: the
+            # rows the whole profile has there once averaged, which every
+            # window averaged again
+            first = start // resolution_hours
+            last = max(first, min(first + self.hours, len(cached) // resolution_hours))
+            return aggregate_to_resolution(
+                cached[first * resolution_hours:last * resolution_hours],
+                target_hours=resolution_hours)
         else:
             end_h = start + self.hours
             if end_h <= len(cached):
@@ -1763,6 +1799,11 @@ class PowerSystemAdapter:
                     "apply to the whole unit, which has capacity at several "
                     "nodes.", _key)
 
+        # What the units and the network have that no window changes is
+        # converted once and taken from the run's store (StaticConversions)
+        static = self._static
+        fuel_growth = self._fuel_growth_source()
+
         # Convert generators with availability profiles
         # Track order for cost curve mapping (key, python_config) in Julia push order
         gen_order = []
@@ -1786,24 +1827,25 @@ class PowerSystemAdapter:
                     resolution_hours,
                 )
 
-            # Apply updated capacities from units_config if available
-            # This includes investments and cumulative capacities from MasterProblem
-            gen_to_convert = gen
-            if key in self.units_config:
-                updated_data = self.units_config[key]
-                if 'rated_power' in updated_data:
-                    gen_dict = gen.model_dump()
-                    gen_dict['rated_power'] = updated_data['rated_power']
-                    # Also propagate the ageing overrides (no degradation and
-                    # no end of life for MasterProblem cumulative capacities,
-                    # which already hold the retirements and life extension)
-                    # and the units left of that capacity (units_in_service)
-                    for f in ('degradation_rate', 'initial_age', 'life_time', 'num_units'):
-                        if f in updated_data:
-                            gen_dict[f] = updated_data[f]
-                    gen_to_convert = GeneratorConfig(**gen_dict)
+            # Updated capacities from units_config (investments and
+            # cumulative capacities from MasterProblem), with the ageing
+            # overrides (no degradation and no end of life for MasterProblem
+            # cumulative capacities, which already hold the retirements and
+            # life extension) and the units left of that capacity
+            # (units_in_service)
+            updated = _unit_overrides(
+                self.units_config.get(key), ('rated_power',),
+                ('rated_power', 'degradation_rate', 'initial_age', 'life_time', 'num_units'))
+            gen_bus_map = gen_bus_per_node.get(key)
 
-            gen_to_convert = self._grown_fuel_cost(gen_to_convert)
+            def build_generator(gen=gen, updated=updated, gen_bus_map=gen_bus_map):
+                unit = GeneratorConfig(**{**gen.model_dump(), **updated}) if updated else gen
+                unit = self._grown_fuel_cost(unit)
+                return unit, generator_static(unit, bus_to_node=b2n_arg, bus_per_node=gen_bus_map)
+
+            gen_to_convert, jl_static = static.get(
+                ("generator", key), (gen, updated, fuel_growth, b2n_arg, gen_bus_map),
+                build_generator)
 
             # Reservoir inflow profile
             inflow = None
@@ -1837,10 +1879,8 @@ class PowerSystemAdapter:
                     elif node < availability.shape[1]:
                         availability[:, node] = availability[:, node] * factor
 
-            gen_bus_map = gen_bus_per_node.get(key)
-            jl_gen = convert_generator_config(gen_to_convert, availability, inflow,
-                                               bus_to_node=b2n_arg,
-                                               bus_per_node=gen_bus_map)
+            jl_gen = generator_with_profiles(jl_static, availability, inflow,
+                                             len(gen_to_convert.rated_power), b2n_arg, static)
             jl_once(jl, "push!")(jl_generators, jl_gen)
             gen_order.append((key, gen_to_convert))
 
@@ -1861,41 +1901,55 @@ class PowerSystemAdapter:
             if not rp or max(rp) < 0.01:
                 continue
 
-            # Build a GeneratorConfig from the virtual unit dict
             nn = len(rp)
-            vgen = GeneratorConfig(
-                name=vdata.get("name", key),
-                type=vdata.get("type", "Renewable"),
-                fuel=vdata.get("fuel", "None"),
-                reservable=vdata.get("reservable", False),
-                rated_power=rp,
-                min_power=vdata.get("min_power", [0.0] * nn),
-                eff_at_rated=vdata.get("eff_at_rated", [1.0] * nn),
-                eff_at_min=vdata.get("eff_at_min", [1.0] * nn),
-                ramp_up=vdata.get("ramp_up", [1.0] * nn),
-                ramp_down=vdata.get("ramp_down", [1.0] * nn),
-                min_up=vdata.get("min_up", [0] * nn),
-                min_down=vdata.get("min_down", [0] * nn),
-                fuel_cost=vdata.get("fuel_cost", [0.0] * nn),
-                fixed_cost=vdata.get("fixed_cost", [0.0] * nn),
-                maintenance_cost=vdata.get("maintenance_cost", [0.0] * nn),
-                start_up_cost=vdata.get("start_up_cost", [0.0] * nn),
-                inertia=vdata.get("inertia", [0.0] * nn),
-                life_time=vdata.get("life_time", [999] * nn),
-                initial_age=vdata.get("initial_age", [0] * nn),
-                degradation_rate=vdata.get("degradation_rate", [0.0] * nn),
-                decommissioning_cost=vdata.get("decommissioning_cost", [0.0] * nn),
-                # Units of the technology's unit_size (one when it has none)
-                num_units=vdata.get("num_units", [1] * nn),
-                invest_cost=[0.0] * nn,
-                frequency_hz=vdata.get("frequency_hz", 50.0),
-                current_type=vdata.get("current_type", "AC"),
-                availability_file=vdata.get("availability_file") or vdata.get("Availability"),
-                # The technology's bidding curve, so the dispatch prices the
-                # unit as the master did (flat fuel_cost otherwise).
-                fuel_cost_curve=vdata.get("fuel_cost_curve"),
-            )
-            vgen = self._grown_fuel_cost(vgen)
+            # Per-bus virtual generators: arrays already at bus-level length,
+            # no node→bus expansion. The others (master investments) have no
+            # fixed physical bus per node: placed at the role-aware preferred
+            # bus per node, so the operational LP receives the master's
+            # per-node capacity at a sensible bus — no replication / node cap
+            # gymnastics that risk LP infeasibility.
+            is_per_bus = vdata.get('_is_per_bus', False)
+            v_b2n = None if is_per_bus and b2n_arg is not None else b2n_arg
+
+            def build_virtual_generator(key=key, vdata=vdata, nn=nn, v_b2n=v_b2n):
+                # A GeneratorConfig from the virtual unit dict
+                unit = GeneratorConfig(
+                    name=vdata.get("name", key),
+                    type=vdata.get("type", "Renewable"),
+                    fuel=vdata.get("fuel", "None"),
+                    reservable=vdata.get("reservable", False),
+                    rated_power=vdata["rated_power"],
+                    min_power=vdata.get("min_power", [0.0] * nn),
+                    eff_at_rated=vdata.get("eff_at_rated", [1.0] * nn),
+                    eff_at_min=vdata.get("eff_at_min", [1.0] * nn),
+                    ramp_up=vdata.get("ramp_up", [1.0] * nn),
+                    ramp_down=vdata.get("ramp_down", [1.0] * nn),
+                    min_up=vdata.get("min_up", [0] * nn),
+                    min_down=vdata.get("min_down", [0] * nn),
+                    fuel_cost=vdata.get("fuel_cost", [0.0] * nn),
+                    fixed_cost=vdata.get("fixed_cost", [0.0] * nn),
+                    maintenance_cost=vdata.get("maintenance_cost", [0.0] * nn),
+                    start_up_cost=vdata.get("start_up_cost", [0.0] * nn),
+                    inertia=vdata.get("inertia", [0.0] * nn),
+                    life_time=vdata.get("life_time", [999] * nn),
+                    initial_age=vdata.get("initial_age", [0] * nn),
+                    degradation_rate=vdata.get("degradation_rate", [0.0] * nn),
+                    decommissioning_cost=vdata.get("decommissioning_cost", [0.0] * nn),
+                    # Units of the technology's unit_size (one when it has none)
+                    num_units=vdata.get("num_units", [1] * nn),
+                    invest_cost=[0.0] * nn,
+                    frequency_hz=vdata.get("frequency_hz", 50.0),
+                    current_type=vdata.get("current_type", "AC"),
+                    availability_file=vdata.get("availability_file") or vdata.get("Availability"),
+                    # The technology's bidding curve, so the dispatch prices the
+                    # unit as the master did (flat fuel_cost otherwise).
+                    fuel_cost_curve=vdata.get("fuel_cost_curve"),
+                )
+                unit = self._grown_fuel_cost(unit)
+                return unit, generator_static(unit, bus_to_node=v_b2n)
+
+            vgen, jl_static = static.get(
+                ("virtual generator", key), (vdata, fuel_growth, v_b2n), build_virtual_generator)
 
             # Load availability profile for virtual generator
             v_avail = None
@@ -1926,9 +1980,7 @@ class PowerSystemAdapter:
             # thermal technology; a renewable one is reported once per run
             # when the runner preloads the profiles, not in every window).
 
-            # Per-bus virtual generators: arrays already at bus-level length,
-            # expand availability to per-bus and skip node→bus expansion.
-            is_per_bus = vdata.get('_is_per_bus', False)
+            # Per-bus virtual generators: the availability on the buses too
             if is_per_bus and b2n_arg is not None:
                 if v_avail is not None and v_avail.shape[1] < num_buses:
                     v_avail_bus = np.zeros((v_avail.shape[0], num_buses))
@@ -1937,16 +1989,7 @@ class PowerSystemAdapter:
                         if n_idx < v_avail.shape[1]:
                             v_avail_bus[:, b_idx] = v_avail[:, n_idx]
                     v_avail = v_avail_bus
-                jl_vgen = convert_generator_config(vgen, v_avail, None,
-                                                    bus_to_node=None)
-            else:
-                # Virtual gens (master investments) have no fixed physical
-                # bus per node.  Place at the role-aware preferred bus per
-                # node so the operational LP receives the master's per-node
-                # capacity at a sensible bus — no replication / node cap
-                # gymnastics that risk LP infeasibility.
-                jl_vgen = convert_generator_config(vgen, v_avail, None,
-                                                    bus_to_node=b2n_arg)
+            jl_vgen = generator_with_profiles(jl_static, v_avail, None, nn, v_b2n, static)
             jl_once(jl, "push!")(jl_generators, jl_vgen)
             gen_order.append((key, vgen))
             if is_per_bus and b2n_arg is not None:
@@ -1961,32 +2004,27 @@ class PowerSystemAdapter:
         bat_order = []  # (key, python_config) in Julia push order
         jl_batteries = jl_once(jl, "Vector{BatteryConfig}")()
         for key, bat in sys.batteries.items():
-            # Apply updated capacities from units_config if available
-            bat_to_convert = bat
-            if key in self.units_config:
-                updated_data = self.units_config[key]
-                # Check for updated capacity or power ratings
-                if 'capacity' in updated_data or 'MaxChargePower' in updated_data:
-                    bat_dict = bat.model_dump()
-                    if 'capacity' in updated_data:
-                        bat_dict['capacity'] = updated_data['capacity']
-                    if 'MaxChargePower' in updated_data:
-                        bat_dict['MaxChargePower'] = updated_data['MaxChargePower']
-                    # Power, energy and ageing of a battery the master keeps
-                    # past its lifetime (_apply_master_battery_life)
-                    for f in ('MaxDischargePower', 'rated_power', 'degradation_rate',
-                              'initial_age', 'life_time'):
-                        if f in updated_data:
-                            bat_dict[f] = updated_data[f]
-                    bat_to_convert = BatteryConfig(**bat_dict)
-
+            # Updated capacity or power ratings from units_config, with the
+            # power, energy and ageing of a battery the master keeps past its
+            # lifetime (_apply_master_battery_life)
+            updated = _unit_overrides(
+                self.units_config.get(key), ('capacity', 'MaxChargePower'),
+                ('capacity', 'MaxChargePower', 'MaxDischargePower', 'rated_power',
+                 'degradation_rate', 'initial_age', 'life_time'))
             bat_bus_map = bat_bus_per_node.get(key)
+
+            def build_battery(bat=bat, updated=updated, bat_bus_map=bat_bus_map):
+                unit = BatteryConfig(**{**bat.model_dump(), **updated}) if updated else bat
+                return unit, battery_static(unit, bus_to_node=b2n_arg, bus_per_node=bat_bus_map)
+
+            bat_to_convert, jl_static = static.get(
+                ("battery", key), (bat, updated, b2n_arg, bat_bus_map), build_battery)
+
             bat_avail = self._storage_availability(
                 battery_availability_key(key), bat.availability_file, num_nodes,
                 resolution_hours, f"Battery {key!r}")
-            jl_bat = convert_battery_config(bat_to_convert, bus_to_node=b2n_arg,
-                                             bus_per_node=bat_bus_map,
-                                             availability=bat_avail)
+            jl_bat = battery_with_availability(jl_static, bat_avail,
+                                               len(bat_to_convert.capacity), b2n_arg)
             jl_once(jl, "push!")(jl_batteries, jl_bat)
             bat_order.append((key, bat_to_convert))
 
@@ -2006,55 +2044,58 @@ class PowerSystemAdapter:
                 continue
 
             nn = len(cap)
-            soc_init_default = vdata.get("soc_initial", [0.5] * nn)
-            # Operating fields of the battery technology it was built from
-            # (battery_technology_unit_fields)
-            vbat = BatteryConfig(
-                name=vdata.get("name", key),
-                type="Storage",
-                fuel="None",
-                reservable=vdata.get("reservable", True),
-                inter_period_linking=vdata.get("inter_period_linking", True),
-                spillage=vdata.get("spillage", True),
-                capacity=cap,
-                MaxChargePower=charge_pow,
-                MaxDischargePower=vdata.get("MaxDischargePower", charge_pow),
-                efficiency_charge=vdata.get("efficiency_charge", [0.95] * nn),
-                efficiency_discharge=vdata.get("efficiency_discharge", [0.95] * nn),
-                soc_initial=soc_init_default,
-                max_DoD=vdata.get("max_DoD", [0.9] * nn),
-                rated_power=charge_pow,  # BatteryConfig requires rated_power
-                ramp_up=vdata.get("ramp_up", [0.0] * nn),
-                ramp_down=vdata.get("ramp_down", [0.0] * nn),
-                fixed_cost=vdata.get("fixed_cost", [0.0] * nn),
-                maintenance_cost=vdata.get("maintenance_cost", [0.0] * nn),
-                inertia=vdata.get("inertia", [0.0] * nn),
-                life_time=vdata.get("life_time", [999] * nn),
-                initial_age=vdata.get("initial_age", [0] * nn),
-                degradation_rate=vdata.get("degradation_rate", [0.0] * nn),
-                decommissioning_cost=vdata.get("decommissioning_cost", [0.0] * nn),
-                invest_cost=[0.0] * nn,
-                invest_max_power=[0.0] * nn,
-                throughput_degradation_cost=vdata.get("throughput_degradation_cost", [0.0] * nn),
-                current_type=vdata.get("current_type", "DC"),
-                availability_file=vdata.get("availability_file") or vdata.get("Availability"),
-            )
+            # Arrays already per bus: no node→bus expansion. Otherwise a
+            # virtual battery (master investment) has its per-node capacity
+            # at the node's first (canonical) bus.
+            is_per_bus = vdata.get('_is_per_bus', False)
+            v_b2n = None if is_per_bus and b2n_arg is not None else b2n_arg
+
+            def build_virtual_battery(key=key, vdata=vdata, nn=nn, v_b2n=v_b2n):
+                cap, charge_pow = vdata.get("capacity", []), vdata.get("MaxChargePower", [])
+                # Operating fields of the battery technology it was built from
+                # (battery_technology_unit_fields)
+                unit = BatteryConfig(
+                    name=vdata.get("name", key),
+                    type="Storage",
+                    fuel="None",
+                    reservable=vdata.get("reservable", True),
+                    inter_period_linking=vdata.get("inter_period_linking", True),
+                    spillage=vdata.get("spillage", True),
+                    capacity=cap,
+                    MaxChargePower=charge_pow,
+                    MaxDischargePower=vdata.get("MaxDischargePower", charge_pow),
+                    efficiency_charge=vdata.get("efficiency_charge", [0.95] * nn),
+                    efficiency_discharge=vdata.get("efficiency_discharge", [0.95] * nn),
+                    soc_initial=vdata.get("soc_initial", [0.5] * nn),
+                    max_DoD=vdata.get("max_DoD", [0.9] * nn),
+                    rated_power=charge_pow,  # BatteryConfig requires rated_power
+                    ramp_up=vdata.get("ramp_up", [0.0] * nn),
+                    ramp_down=vdata.get("ramp_down", [0.0] * nn),
+                    fixed_cost=vdata.get("fixed_cost", [0.0] * nn),
+                    maintenance_cost=vdata.get("maintenance_cost", [0.0] * nn),
+                    inertia=vdata.get("inertia", [0.0] * nn),
+                    life_time=vdata.get("life_time", [999] * nn),
+                    initial_age=vdata.get("initial_age", [0] * nn),
+                    degradation_rate=vdata.get("degradation_rate", [0.0] * nn),
+                    decommissioning_cost=vdata.get("decommissioning_cost", [0.0] * nn),
+                    invest_cost=[0.0] * nn,
+                    invest_max_power=[0.0] * nn,
+                    throughput_degradation_cost=vdata.get("throughput_degradation_cost", [0.0] * nn),
+                    current_type=vdata.get("current_type", "DC"),
+                    availability_file=vdata.get("availability_file") or vdata.get("Availability"),
+                )
+                return unit, battery_static(unit, bus_to_node=v_b2n)
+
+            vbat, jl_static = static.get(
+                ("virtual battery", key), (vdata, v_b2n), build_virtual_battery)
             # Cached under the technology's file name by the runner
             v_avail = self._storage_availability(
                 vbat.availability_file or "", vbat.availability_file, num_nodes,
                 resolution_hours, f"Battery technology unit {key!r}")
-            is_per_bus = vdata.get('_is_per_bus', False)
-            if is_per_bus and b2n_arg is not None:
-                # Arrays already per bus: lay the per-node profile on the buses
-                if v_avail is not None:
-                    v_avail = expand_node_to_bus_matrix(v_avail, bus_to_node_0idx)
-                jl_vbat = convert_battery_config(vbat, bus_to_node=None,
-                                                 availability=v_avail)
-            else:
-                # Virtual battery (master investment): per-node capacity
-                # falls back to the node's first (canonical) bus.
-                jl_vbat = convert_battery_config(vbat, bus_to_node=b2n_arg,
-                                                 availability=v_avail)
+            if is_per_bus and b2n_arg is not None and v_avail is not None:
+                # Lay the per-node profile on the buses
+                v_avail = expand_node_to_bus_matrix(v_avail, bus_to_node_0idx)
+            jl_vbat = battery_with_availability(jl_static, v_avail, nn, v_b2n)
             jl_once(jl, "push!")(jl_batteries, jl_vbat)
             bat_order.append((key, vbat))
             logger.info(f"Virtual bat: {vdata.get('name', key)}, "
@@ -2074,16 +2115,19 @@ class PowerSystemAdapter:
         )
 
         # Convert network (pass actual distances + per-line data + buses)
-        jl_network = convert_network_config(
-            sys.nodes, sys.dc_power_flow, sys.fuel_transport_distances,
-            transmission_lines_geo=sys.transmission_lines_geo or None,
-            transformers=sys.transformers or None,
-            acdc_converters=getattr(sys, 'acdc_converters', None) or None,
-            freq_converters=getattr(sys, 'freq_converters', None) or None,
-            buses=sys.buses or None,
-            s_base_mva=system_s_base(sys),
-            interfaces=sys.transmission_interfaces,
-        )
+        network = (
+            (sys.nodes, sys.dc_power_flow, sys.fuel_transport_distances),
+            dict(
+                transmission_lines_geo=sys.transmission_lines_geo or None,
+                transformers=sys.transformers or None,
+                acdc_converters=getattr(sys, 'acdc_converters', None) or None,
+                freq_converters=getattr(sys, 'freq_converters', None) or None,
+                buses=sys.buses or None,
+                s_base_mva=system_s_base(sys),
+                interfaces=sys.transmission_interfaces,
+            ))
+        jl_network = static.get(
+            "network", network, lambda: convert_network_config(*network[0], **network[1]))
 
         # Convert temporal config (already retrieved above)
         jl_temporal = convert_temporal_config(temporal, self.hours)

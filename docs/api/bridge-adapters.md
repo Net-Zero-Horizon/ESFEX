@@ -17,9 +17,10 @@ For operational dispatch:
 ```
 ESFEXConfig / SystemConfig
     --> PowerSystemAdapter._create_input()
-        --> convert_generator_config() per generator
-        --> convert_battery_config() per battery
+        --> generator_static() per generator, then the window's profiles
+        --> battery_static() per battery, then the window's availability
         --> convert_network_config() for DC power flow topology
+            (the three once, while their sources stay equal: StaticConversions)
         --> ESFEX.PowerSystemInput(...) Julia struct
     --> ESFEX.create_power_system(input; custom_constraints) --> (model, vars)  [JuMP [20]](../reference/bibliography.md#ref20)
     --> JuMP.optimize!(model)
@@ -91,6 +92,7 @@ class PowerSystemAdapter:
 |-----|------|-------------|
 | `system_config` | `SystemConfig` | Overrides the system taken from `config`. The runner passes the merged (multi-system, zone-expanded) system here. |
 | `config_path` | `str` or `Path` | The configuration file. A profile missing from `availability_cache` is read relative to its directory (current directory when absent). |
+| `static_conversions` | `StaticConversions` | The run's store of what an input holds that does not depend on the window (see [`_create_input`](#_create_input)). The runner hands the same one to every window of a run. Without it the adapter converts everything itself. |
 | `units_config` | `dict` | Updated unit capacities from MasterProblem investments. Keys are generator/battery config keys, values are dicts with `rated_power`, `capacity`, etc. Virtual generators/batteries created by `_build_config_from_cumulative()` are also included here. |
 | `boundary_conditions` | `dict` | State carried over from the previous rolling window, each a `(unit, bus)` array: `gen_output_prev`, `reservoir_level`, `battery_soc` (MWh), `battery_discharge_prev` and `battery_charge_prev` (MW, for the batteries' ramp limits); and `gen_status_before`, a `(unit, bus, step)` array with the units online in the steps before the window (unit commitment). On the year's last window also `battery_soc_end_min` (MWh floor) and `battery_soc_end_cyclic` (bool). With a mid-term schedule, `reservoir_level_end_min` (MWh-eq): the level each reservoir must reach at the end of the window, a soft minimum; absent, the reservoirs are cyclic within the window. |
 | `sectoral_demand` | `dict` | Sectoral demand arrays `{sector_name: np.ndarray(hours, nodes)}`. |
@@ -118,13 +120,22 @@ def _create_input(self) -> Any  # Julia PowerSystemInput
 
 Converts Python configuration into a Julia `PowerSystemInput` struct. Steps:
 
-1. Iterates over `sys.generators` and converts each to a Julia `GeneratorConfig` via `convert_generator_config()`.
-2. Resolves availability profiles from `availability_cache` (slicing to the current window using `start_hour`). A unit missing from the cache is read from its file with the runner's reader (`esfex.io.demand.load_run_availability`: path relative to `config_path`, hourly, Feb 29 dropped by the calendar of `date_start`) and sliced the same way; a missing file is an error.
+1. Iterates over `sys.generators` and gives each its Julia `GeneratorConfig`: what the unit has that no window changes (`generator_static()`: its vectors, on the buses) with the window's availability and inflow (`generator_with_profiles()`).
+2. Resolves availability profiles from `availability_cache` (slicing to the current window using `start_hour`; at a time step of several hours each step is the mean of its own hours). A unit missing from the cache is read from its file with the runner's reader (`esfex.io.demand.load_run_availability`: path relative to `config_path`, hourly, Feb 29 dropped by the calendar of `date_start`) and sliced the same way; a missing file is an error.
 3. Applies `units_config` overrides to update `rated_power` for generators whose capacity was modified by MasterProblem investments.
 4. Creates virtual generators for technology investments that do not exist in `sys.generators` (e.g., "Investment Solar PV"). Their arrays are per bus of the system (`_is_per_bus`); with network reduction they are laid out on the reduced buses, and capacity on an eliminated bus moves to the retained bus of the same node with the largest `demand_fraction`.
 5. Repeats the above for batteries and virtual batteries.
 6. Builds network, temporal, penalty, and solver configuration Julia structs.
 7. Constructs the final `ESFEX.PowerSystemInput(...)` with all fields.
+
+**What no window changes is converted once.** The windows of a year run on one fleet and one network. The part of steps 1, 3, 4, 5 that does not depend on the window (a unit's configuration with the year's capacities and fuel price, its vectors laid out on the buses and converted to Julia; the network of step 6) goes through the `StaticConversions` of the run (`esfex.bridge.converters`):
+
+```python
+class StaticConversions:
+    def get(self, key, sources, build) -> Any
+```
+
+`get` keeps one result per `key` with a copy of its `sources`, everything the result was computed from, and returns it again only when the sources of the next call equal that copy; otherwise it calls `build()` and keeps the new result. The comparison is by value: a unit edited in place, another year's capacities or a fuel price that has grown convert again, and nothing depends on an object being the same one. The windows that get a result share its Julia structs (a unit without profiles is one struct in all of them; a unit with profiles has its vectors once and a profile per window): the Julia model reads its input and never writes to it, which the test suite checks on the dispatch inputs its tests build (`_dispatch_models_leave_their_input_as_it_was` in `tests/conftest.py`).
 
 ### add_operating_budget
 

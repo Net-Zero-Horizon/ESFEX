@@ -8,7 +8,8 @@ Money crosses the bridge in $ both ways, as in PyPSA: the Julia models
 work in $/MWh, $/MW and $, so no value is rescaled on its way in or out.
 """
 
-from typing import Any, List, Optional, Union
+import copy
+from typing import Any, Callable, List, Optional, Union
 
 import numpy as np
 
@@ -1358,6 +1359,50 @@ def build_outage_mask_by_id(
     return out or None
 
 
+def _equal(a: Any, b: Any) -> bool:
+    """``a == b`` as one answer; what cannot give one (arrays) is not equal."""
+    try:
+        return bool(a == b)
+    except (TypeError, ValueError):
+        return False
+
+
+class StaticConversions:
+    """What the input of a dispatch window holds that does not depend on the
+    window (a unit's vectors, the network), converted once and used again
+    while what it was made from stays the same.
+
+    The windows of a year run on one fleet and one network; without a store
+    they share, each of them converts both again.
+
+    :meth:`get` keeps one result per *key*, with a copy of its *sources*:
+    everything the result was computed from. The next call gets that result
+    only when its sources equal the copy; any other value (another year's
+    capacities, an edited unit) converts again and replaces it. The
+    comparison is by value: nothing relies on an object being the same one,
+    or on its not having been changed in place.
+
+    A result is shared by the windows that get it: the Julia model reads its
+    input and never writes to it.
+    """
+
+    def __init__(self) -> None:
+        self._kept: dict = {}
+
+    def get(self, key: Any, sources: Any, build: Callable[[], Any]) -> Any:
+        """The result kept for *key* if it was made from *sources*, else
+        ``build()``, which is then kept with a copy of *sources*.
+
+        *build* may read nothing that is not in *sources* or in *key*.
+        """
+        kept = self._kept.get(key)
+        if kept is not None and _equal(kept[0], sources):
+            return kept[1]
+        value = build()
+        self._kept[key] = (copy.deepcopy(sources), value)
+        return value
+
+
 def convert_generator_config(
     gen: GeneratorConfig,
     availability: Optional[np.ndarray] = None,
@@ -1366,7 +1411,9 @@ def convert_generator_config(
     bus_per_node: Optional[dict] = None,
     replicate_capacity_across_node: bool = False,
 ) -> Any:
-    """Convert Python GeneratorConfig to Julia GeneratorConfig struct.
+    """Convert Python GeneratorConfig to Julia GeneratorConfig struct:
+    :func:`generator_static` with the profiles of
+    :func:`generator_with_profiles`.
 
     Per-node arrays are expanded to per-bus arrays when ``bus_to_node`` is
     provided.  Capacity placement rules:
@@ -1384,16 +1431,102 @@ def convert_generator_config(
     When neither is supplied, per-node capacity falls back to the node's
     first (canonical) bus.
     """
+    return generator_with_profiles(
+        generator_static(gen, bus_to_node, bus_per_node, replicate_capacity_across_node),
+        availability, inflow, len(gen.rated_power), bus_to_node)
+
+
+def availability_profile(
+    availability: Optional[np.ndarray],
+    num_nodes: int,
+    bus_to_node: Optional[list] = None,
+) -> Any:
+    """A generator's availability ``[steps × nodes]`` as a Julia
+    ``UnitProfile`` on the buses (all buses of a node see the node's
+    profile). Without one the unit is available at full capacity: a year of
+    ones."""
+    if availability is None:
+        availability = uniform_profile(np.ones(HOURS_STD_YEAR), num_nodes)
+    if bus_to_node is not None:
+        availability = expand_node_to_bus_matrix(availability, bus_to_node, default_value=1.0)
+    return py_to_julia_profile(availability_for_julia(availability))
+
+
+def inflow_profile(
+    inflow: Optional[np.ndarray],
+    steps: int,
+    num_nodes: int,
+    bus_to_node: Optional[list] = None,
+) -> Any:
+    """A generator's reservoir inflow ``[steps × nodes]`` as a Julia
+    ``UnitProfile`` on the buses. Without one it has no inflow: *steps* rows
+    of zeros."""
+    if inflow is None:
+        inflow = uniform_profile(np.zeros(steps), num_nodes)
+    if bus_to_node is not None:
+        inflow = expand_node_to_bus_matrix(inflow, bus_to_node, default_value=0.0)
+    return py_to_julia_profile(inflow)
+
+
+def generator_with_profiles(
+    jl_gen: Any,
+    availability: Optional[np.ndarray],
+    inflow: Optional[np.ndarray],
+    num_nodes: int,
+    bus_to_node: Optional[list] = None,
+    static: Optional[StaticConversions] = None,
+) -> Any:
+    """The Julia generator *jl_gen* of :func:`generator_static` with the
+    profiles ``[steps × nodes]`` of a window: itself when it has neither,
+    else a struct with the same vectors (not copies) and those profiles.
+
+    A unit with one of the two has the other as :func:`availability_profile`
+    and :func:`inflow_profile` give it without one (the inflow over the steps
+    of the availability); with *static*, that one is converted once for all
+    the units and windows that need it.
+    """
+    if availability is None and inflow is None:
+        return jl_gen
+    from esfex.bridge.julia_setup import get_julia
+
+    static = static or StaticConversions()
+    steps = availability.shape[0] if availability is not None else HOURS_STD_YEAR
+    on_nodes = bus_to_node is None
+    jl_availability = (
+        availability_profile(availability, num_nodes, bus_to_node) if availability is not None
+        else static.get(("full availability", num_nodes, on_nodes), bus_to_node,
+                        lambda: availability_profile(None, num_nodes, bus_to_node)))
+    jl_inflow = (
+        inflow_profile(inflow, steps, num_nodes, bus_to_node) if inflow is not None
+        else static.get(("no inflow", steps, num_nodes, on_nodes), bus_to_node,
+                        lambda: inflow_profile(None, steps, num_nodes, bus_to_node)))
+    return jl_once(get_julia(), _WITH_GENERATOR_PROFILES)(jl_gen, jl_availability, jl_inflow)
+
+
+_WITH_GENERATOR_PROFILES = (
+    "(g, a, i) -> ESFEX.with_fields(g; availability = a, reservoir_inflow = i)")
+_WITH_BATTERY_AVAILABILITY = "(b, a) -> ESFEX.with_fields(b; availability = a)"
+
+
+def generator_static(
+    gen: GeneratorConfig,
+    bus_to_node: Optional[list] = None,
+    bus_per_node: Optional[dict] = None,
+    replicate_capacity_across_node: bool = False,
+) -> Any:
+    """The Julia ``GeneratorConfig`` of *gen* without profiles of its own:
+    available at full capacity and with no inflow, over a year. It is what
+    the unit has that does not depend on the window;
+    :func:`generator_with_profiles` gives it a window's profiles. The
+    arguments are those of :func:`convert_generator_config`.
+    """
     from esfex.bridge.julia_setup import get_esfex_module
 
     ESFEX = get_esfex_module()
 
     num_nodes = len(gen.rated_power)
-    hours = availability.shape[0] if availability is not None else HOURS_STD_YEAR
-
-    # Use availability if provided, otherwise default to 1.0
-    if availability is None:
-        availability = uniform_profile(np.ones(HOURS_STD_YEAR), num_nodes)
+    jl_availability = availability_profile(None, num_nodes, bus_to_node)
+    jl_inflow = inflow_profile(None, HOURS_STD_YEAR, num_nodes, bus_to_node)
 
     # Convert min_up and min_down to float arrays (Julia expects Float64)
     min_up_float = [float(x) for x in gen.min_up]
@@ -1424,10 +1557,6 @@ def convert_generator_config(
     res_pump_eff = gen.reservoir_pump_efficiency if gen.reservoir_pump_efficiency else [0.85] * num_nodes
     res_inv_cost = gen.reservoir_invest_cost if gen.reservoir_invest_cost else [0.0] * num_nodes
     res_inv_max = gen.reservoir_invest_max if gen.reservoir_invest_max else [0.0] * num_nodes
-
-    # Inflow matrix (hours x nodes)
-    if inflow is None:
-        inflow = uniform_profile(np.zeros(hours), num_nodes)
 
     # --- Expand per-node → per-bus when multi-bus ---
     if bus_to_node is not None:
@@ -1476,10 +1605,6 @@ def convert_generator_config(
         r_pump_eff = prop(res_pump_eff)
         r_inv_cost = prop(res_inv_cost)
         r_inv_max = prop(res_inv_max)
-
-        # Matrices: property expansion (all buses see same profile)
-        availability = expand_node_to_bus_matrix(availability, bus_to_node, default_value=1.0)
-        inflow = expand_node_to_bus_matrix(inflow, bus_to_node, default_value=0.0)
     else:
         rated_power = gen.rated_power
         min_power = gen.min_power
@@ -1529,7 +1654,7 @@ def convert_generator_config(
         py_to_julia_vector(maint_cost),
         py_to_julia_vector(inertia_arr),
         py_to_julia_vector(invest_cost),
-        py_to_julia_profile(availability_for_julia(availability)),
+        jl_availability,
         gen.reservable,
         py_to_julia_vector(life_time),
         py_to_julia_vector(initial_age),
@@ -1542,7 +1667,7 @@ def convert_generator_config(
         py_to_julia_vector(r_initial),
         py_to_julia_vector(r_min),
         py_to_julia_vector(r_max),
-        py_to_julia_profile(inflow),
+        jl_inflow,
         py_to_julia_vector(r_turb_eff),
         py_to_julia_vector(r_evap),
         py_to_julia_vector(r_pump_cap),
@@ -1596,7 +1721,9 @@ def convert_battery_config(
     replicate_capacity_across_node: bool = False,
     availability: Optional[np.ndarray] = None,
 ) -> Any:
-    """Convert Python BatteryConfig to Julia BatteryConfig struct.
+    """Convert Python BatteryConfig to Julia BatteryConfig struct:
+    :func:`battery_static` with the availability of
+    :func:`battery_with_availability`.
 
     ``availability`` is the battery's profile ``[steps × nodes]`` (factor on
     charge and discharge power), None when it has none.
@@ -1610,6 +1737,37 @@ def convert_battery_config(
       buses of each active node; a node-level cap in the Julia model
       enforces the master's per-node investment decision.
     """
+    return battery_with_availability(
+        battery_static(bat, bus_to_node, bus_per_node, replicate_capacity_across_node),
+        availability, len(bat.capacity), bus_to_node)
+
+
+def battery_with_availability(
+    jl_bat: Any,
+    availability: Optional[np.ndarray],
+    num_nodes: int,
+    bus_to_node: Optional[list] = None,
+) -> Any:
+    """The Julia battery *jl_bat* of :func:`battery_static` with the
+    availability ``[steps × nodes]`` of a window: itself when it has none,
+    else a struct with the same vectors (not copies) and that profile."""
+    if availability is None:
+        return jl_bat
+    from esfex.bridge.julia_setup import get_julia
+
+    return jl_once(get_julia(), _WITH_BATTERY_AVAILABILITY)(
+        jl_bat, py_to_julia_profile(_storage_availability_matrix(availability, num_nodes, bus_to_node)))
+
+
+def battery_static(
+    bat: BatteryConfig,
+    bus_to_node: Optional[list] = None,
+    bus_per_node: Optional[dict] = None,
+    replicate_capacity_across_node: bool = False,
+) -> Any:
+    """The Julia ``BatteryConfig`` of *bat* without an availability profile
+    (fully available): what the battery has that does not depend on the
+    window. The arguments are those of :func:`convert_battery_config`."""
     from esfex.bridge.julia_setup import get_esfex_module
 
     ESFEX = get_esfex_module()
@@ -1748,7 +1906,7 @@ def convert_battery_config(
         py_to_julia_vector(ramp_down),
         py_to_julia_vector(fixed_cost),
         bool(bat.reservable),
-        py_to_julia_profile(_storage_availability_matrix(availability, num_nodes, bus_to_node)),
+        py_to_julia_profile(_storage_availability_matrix(None, num_nodes, bus_to_node)),
         bool(bat.inter_period_linking),
     )
 

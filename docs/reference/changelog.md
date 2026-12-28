@@ -11,6 +11,28 @@ Per-release notes are also published on the
 
 ### Performance
 
+- **A dispatch window converts only what the window changes.** Every
+  rolling window converted the whole system again: each unit's
+  configuration was built again with the year's capacities, its vectors
+  were laid out on the buses and sent to Julia, and the network with them,
+  all the same in every window of a year. A run now keeps what an input
+  holds that does not depend on the window (`StaticConversions`): a unit's
+  Julia struct and the network are converted once, and a window adds its
+  availability and inflow profiles to a struct that shares the unit's
+  vectors. A result is used again only while everything it was computed
+  from equals, by value, what it was computed from the first time: a unit
+  edited in place, another year's capacities or a fuel price that has
+  grown convert again. At a time step of several hours a window also
+  averaged every unit's whole profile to that step to take its own rows;
+  it now averages its own hours. In a 136-node case with 32 generators, 9
+  batteries and 2-hour steps a window's input takes 13 ms instead of 84 to
+  90 ms, built both ways in turn in the same run for two of its years (the
+  schedule of each year and its 364 windows); the 730 inputs are equal
+  field by field. In a run of one year the 365 inputs take 6.2 s instead
+  of 28.7 s. The windows of a run share those structs, so a dispatch model
+  must not write to its input: the test suite compares the dispatch inputs
+  its tests build with a copy taken when each was built. See
+  [`_create_input`](../api/bridge-adapters.md#_create_input).
 - **The master writes a line's limits when a flow passes them.** A master
   problem had two limit rows per branch (lines and transformers) and step
   of every day of its years, and in a network with transfer capacity to
