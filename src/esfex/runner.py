@@ -47,6 +47,7 @@ from esfex.bridge.adapters import (
 )
 from esfex.bridge.converters import (
     OPERATING_BUDGET_COSTS,
+    StaticConversions,
     battery_availability_key,
     battery_technology_availability_key,
     transformer_bus_pairs,
@@ -9444,6 +9445,12 @@ class Orchestrator:
                     "solver": linear_solver(self.config.solver)})
                 run_system = run_system.model_copy(update={"power_flow_mode": "dcopf"})
 
+            # What a window's input holds that no window changes (the units'
+            # vectors, the network) is converted once and kept for the run
+            static_conversions = getattr(self, "_static_conversions", None)
+            if static_conversions is None:
+                static_conversions = self._static_conversions = StaticConversions()
+
             # Create PowerSystem adapter with cached availability and inflow
             # Pass ESFEXConfig (not just SystemConfig) so the adapter can
             # access temporal.resolution_hours for correct availability slicing
@@ -9471,6 +9478,7 @@ class Orchestrator:
                 re_target_ranges=re_target_ranges if mid_term else None,
                 system_config=run_system,
                 config_path=self.config_path,
+                static_conversions=static_conversions,
             )
 
             # Build power system model

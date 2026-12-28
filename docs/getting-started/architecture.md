@@ -152,6 +152,8 @@ Key characteristics:
 | `BatteryTechnologyConfig` | `BatteryTechnologyConfig` (Julia struct) | `convert_battery_technology_config()` |
 | `dict` (network) | `NetworkConfig` (Julia struct) | `convert_network_config()` |
 
+A dispatch window takes a unit in two parts: `generator_static()` and `battery_static()` convert what no window changes, which the run keeps (`StaticConversions`), and `generator_with_profiles()` and `battery_with_availability()` add the window's profiles. `convert_generator_config()` and `convert_battery_config()` do both at once.
+
 Costs cross into Julia unchanged, as in PyPSA: the models work in $/MWh, $/MW and $, and their results come back in $.
 
 ---

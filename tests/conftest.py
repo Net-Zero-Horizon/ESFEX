@@ -121,3 +121,48 @@ def _studio_language_back_to_english():
     i18n = sys.modules.get("esfex.visualization.i18n")
     if i18n is not None and i18n.get_language() != "en":
         i18n.init_i18n("en")
+
+
+@pytest.fixture(autouse=True)
+def _dispatch_models_leave_their_input_as_it_was(monkeypatch):
+    """A dispatch model reads its input and never writes to it.
+
+    The windows of a run share the Julia structs that no window changes
+    (``StaticConversions``): a model that wrote to one would change the
+    input of the windows after it. Every dispatch input a test builds (the
+    first 20 of a test) is compared, when the test ends, with a copy taken
+    when it was built. A test that is the first of its process to load the
+    adapters is not checked.
+    """
+    import sys
+    adapters = sys.modules.get("esfex.bridge.adapters")
+    if adapters is None:
+        yield
+        return
+    create_input = adapters.PowerSystemAdapter._create_input
+    built = []
+
+    def kept(self):
+        jl_input = create_input(self)
+        juliacall = sys.modules.get("juliacall")
+        if juliacall is not None and isinstance(jl_input, juliacall.AnyValue) and len(built) < 20:
+            from esfex.bridge.julia_setup import get_julia, jl_once
+            try:
+                built.append((jl_input, jl_once(get_julia(), "deepcopy")(jl_input)))
+            except Exception:   # an input that cannot be copied is not checked
+                pass
+        return jl_input
+
+    monkeypatch.setattr(adapters.PowerSystemAdapter, "_create_input", kept)
+    yield
+    if built:
+        from pathlib import Path
+        tests_dir = str(Path(__file__).parent)
+        if tests_dir not in sys.path:
+            sys.path.insert(0, tests_dir)
+        from julia_deep_equal import deep_equal
+        same = deep_equal()
+        written = [i for i, (now, before) in enumerate(built) if not same(now, before)]
+        assert not written, (
+            f"dispatch input(s) {written} of this test changed after they were built: "
+            "a model wrote to its input")
