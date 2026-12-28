@@ -431,6 +431,40 @@ def get_julia() -> Any:
     return _julia_instance
 
 
+# ── Julia code the bridge needs again and again ───────────────────
+#
+# ``jl.seval("push!")`` parses and evaluates its string on every call, about
+# 0.1 ms each, and one dispatch window made two thousand of them: more time
+# than everything else the window's input needs.
+
+_jl_once_owner: Any = None
+_jl_once_values: dict[str, Any] = {}
+
+
+def jl_once(jl: Any, code: str) -> Any:
+    """What the Julia *code* evaluates to; evaluated the first time only.
+
+    For code that gives the same object every time, or that needs to run
+    once: a function (``"push!"``), a type (``"Vector{Float64}"``), an
+    anonymous function, ``"using JuMP"``. A new container is a call of
+    its type, ``jl_once(jl, "Dict{String, Any}")()``: code that builds
+    one (``"Dict{String, Any}()"``) would hand the same container to
+    every caller.
+
+    *jl* is the Julia runtime of :func:`get_julia`; another one (a test
+    double) starts from nothing.
+    """
+    global _jl_once_owner
+    if jl is not _jl_once_owner:
+        _jl_once_values.clear()
+        _jl_once_owner = jl
+    try:
+        return _jl_once_values[code]
+    except KeyError:
+        value = _jl_once_values[code] = jl.seval(code)
+        return value
+
+
 # ── Optional / commercial solver management ───────────────────────
 #
 # Optional solvers are NOT bundled (commit "do not bundle commercial solvers"):

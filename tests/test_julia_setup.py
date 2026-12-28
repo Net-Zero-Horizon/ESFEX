@@ -960,3 +960,42 @@ class TestOptionalSolverEnv:
         monkeypatch.setattr(
             js, "get_solvers_env_path", lambda: tmp_path / "nope")
         assert js.list_installed_optional_solvers() == []
+
+
+class TestJlOnce:
+    """``jl_once``: the bridge evaluates a piece of Julia code the first time
+    it needs it and keeps what it gave."""
+
+    def test_code_is_evaluated_the_first_time_only(self):
+        from esfex.bridge.julia_setup import jl_once
+        jl = MagicMock()
+        first = jl_once(jl, "push!")
+        assert jl_once(jl, "push!") is first
+        jl.seval.assert_called_once_with("push!")
+
+    def test_each_code_keeps_its_own_value(self):
+        from esfex.bridge.julia_setup import jl_once
+        jl = MagicMock()
+        jl.seval.side_effect = lambda code: ("value of", code)
+        assert jl_once(jl, "push!") == ("value of", "push!")
+        assert jl_once(jl, "Vector{Float64}") == ("value of", "Vector{Float64}")
+        assert jl_once(jl, "push!") == ("value of", "push!")
+        assert jl.seval.call_count == 2
+
+    def test_code_that_gives_nothing_is_not_evaluated_again(self):
+        from esfex.bridge.julia_setup import jl_once
+        jl = MagicMock()
+        jl.seval.return_value = None
+        assert jl_once(jl, "using JuMP") is None
+        assert jl_once(jl, "using JuMP") is None
+        jl.seval.assert_called_once_with("using JuMP")
+
+    def test_another_runtime_starts_from_nothing(self):
+        from esfex.bridge.julia_setup import jl_once
+        one, other = MagicMock(), MagicMock()
+        assert jl_once(one, "push!") is one.seval.return_value
+        assert jl_once(other, "push!") is other.seval.return_value
+        other.seval.assert_called_once_with("push!")
+        jl_once(one, "push!")
+        assert one.seval.call_count == 2
+

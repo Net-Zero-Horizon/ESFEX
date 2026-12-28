@@ -9,6 +9,20 @@ Per-release notes are also published on the
 
 ## [Unreleased]
 
+### Performance
+
+- **A dispatch window's input is prepared in a third of the time.** For
+  every Julia function or type it needed, the bridge evaluated the name as
+  code again: about 2,000 evaluations per rolling window of a 136-node
+  case, 0.1 ms each, more than everything else the input needs. The state
+  a window inherits from the one before (output, reservoir level and
+  battery charge of every unit at every bus) crossed to Julia one number at
+  a time, 17,000 calls per window of that case. Each name is now evaluated
+  once per run and each of those matrices crosses in one call. The 364
+  rolling windows of one year of that case, with 2-hour steps, take 284 s
+  instead of 387 s (a window's input 0.08 s instead of 0.27 s); every
+  result is identical.
+
 ### Added
 
 - **Each reserve of a system can be switched off.** Two settings of the
