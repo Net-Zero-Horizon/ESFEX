@@ -117,19 +117,18 @@ Pkg.activate("src/esfex/julia/")  -- activates the Julia project
 push!(LOAD_PATH, "<depot>/environments/esfex_solvers")
     |                    -- optional solvers from `esfex add-solver`
     v
-include("src/esfex/julia/src/ESFEX.jl")  -- loads the ESFEX module
-    |                    (Pkg.instantiate() and retry if packages are missing)
+using ESFEX  -- loads the project's package, compiled; makes all exported functions available
+    |                    (compiled first when it is not, or when its sources changed;
+    |                     Pkg.instantiate() and retry if packages are missing)
     v
-using .ESFEX  -- makes all exported functions available
-    |
-    v
+
 import Clarabel, Ipopt, SCS, GLPK, Cbc, SCIP, Gurobi, CPLEX, Xpress
     |                    -- each one that is installed; missing ones are skipped
     v
 Adapters call ESFEX functions through juliacall
 ```
 
-If a sysimage built by `esfex precompile` exists in `src/esfex/julia/`, it is passed to juliacall before Julia starts.
+ESFEX's Julia code is a package, and Julia keeps its compiled code: a run loads it instead of compiling the sources. It is compiled the first time it is loaded and again after an update of ESFEX; `esfex precompile` does it ahead of a run ([Compiled package](../api/bridge-julia-setup.md#compiled-package)).
 
 Key characteristics:
 
@@ -289,7 +288,7 @@ src/esfex/
 +-- bridge/
 |   +-- adapters.py       # Julia model wrappers (6 adapters)
 |   +-- converters.py     # Data type conversion (Python <-> Julia)
-|   +-- julia_setup.py    # Julia runtime, sysimage, add/remove solver
+|   +-- julia_setup.py    # Julia runtime, compiled package, add/remove solver
 |   +-- topology_audit.py # GUI topology vs. solver view cross-check
 +-- io/
 |   +-- demand.py         # Demand and availability loading
@@ -308,7 +307,6 @@ src/esfex/
 +-- julia/
 |   +-- Project.toml      # Julia project dependencies
 |   +-- Manifest.toml     # Julia dependency lockfile
-|   +-- build_sysimage.jl # Used by `esfex precompile`
 |   +-- src/
 |       +-- ESFEX.jl              # Module definition, solver loading
 |       +-- types.jl              # Data structures

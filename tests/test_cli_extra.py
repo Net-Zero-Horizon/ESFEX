@@ -7,7 +7,7 @@ Focus areas (Missing line numbers from coverage):
   - studio command (ImportError + saved/not-saved paths)
   - plugin install / uninstall / enable / disable commands
   - precompile command (up-to-date, stale, build success/failure)
-  - info command sysimage + solver branches
+  - info command solver branches
   - train_demand_model (success, ImportError, generic failure)
   - build_demand_dataset (success, failure)
   - _show_config_summary verbose path
@@ -18,7 +18,6 @@ Commands import their dependencies locally, so we patch at origin modules.
 
 import re
 import sys
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -377,67 +376,31 @@ class TestPluginCommands:
 # ---------------------------------------------------------------------------
 
 class TestPrecompile:
-    def test_up_to_date(self):
-        with patch("esfex.bridge.julia_setup._find_sysimage",
-                   return_value=Path("/tmp/sys.so")), \
-             patch("esfex.bridge.julia_setup._sysimage_is_stale",
-                   return_value=False), \
-             patch("esfex.bridge.julia_setup.precompile_esfex"):
+    def test_compiles(self):
+        with patch("esfex.bridge.julia_setup.precompile_esfex") as compile_:
             result = runner.invoke(app, ["precompile"])
         assert result.exit_code == 0
-        assert "up to date" in result.output.lower()
+        assert "Compiling the ESFEX Julia package" in result.output
+        assert "is compiled" in result.output
+        compile_.assert_called_once_with(force=False)
 
-    def test_stale_rebuild_success(self, tmp_path):
-        built = tmp_path / "sys.so"
-        built.write_bytes(b"x" * 2048)
-        with patch("esfex.bridge.julia_setup._find_sysimage",
-                   return_value=Path("/tmp/old.so")), \
-             patch("esfex.bridge.julia_setup._sysimage_is_stale",
-                   return_value=True), \
-             patch("esfex.bridge.julia_setup.precompile_esfex",
-                   return_value=built):
-            result = runner.invoke(app, ["precompile"])
-        assert result.exit_code == 0
-        assert "stale" in result.output.lower()
-        assert "successfully" in result.output.lower()
-
-    def test_no_existing_build_success(self, tmp_path):
-        built = tmp_path / "sys.so"
-        built.write_bytes(b"x" * 1024)
-        with patch("esfex.bridge.julia_setup._find_sysimage",
-                   return_value=None), \
-             patch("esfex.bridge.julia_setup._sysimage_is_stale",
-                   return_value=False), \
-             patch("esfex.bridge.julia_setup.precompile_esfex",
-                   return_value=built):
-            result = runner.invoke(app, ["precompile"])
-        assert result.exit_code == 0
-        assert "Building" in result.output
-
-    def test_build_failure(self):
-        with patch("esfex.bridge.julia_setup._find_sysimage",
-                   return_value=None), \
-             patch("esfex.bridge.julia_setup._sysimage_is_stale",
-                   return_value=False), \
-             patch("esfex.bridge.julia_setup.precompile_esfex",
-                   return_value=None):
-            result = runner.invoke(app, ["precompile"])
-        assert result.exit_code == 1
-        assert "failed" in result.output.lower()
-
-    def test_force_rebuild_when_up_to_date(self, tmp_path):
-        built = tmp_path / "sys.so"
-        built.write_bytes(b"x" * 512)
-        # existing + up-to-date but --force -> skip early return, rebuild
-        with patch("esfex.bridge.julia_setup._find_sysimage",
-                   return_value=Path("/tmp/old.so")), \
-             patch("esfex.bridge.julia_setup._sysimage_is_stale",
-                   return_value=False), \
-             patch("esfex.bridge.julia_setup.precompile_esfex",
-                   return_value=built):
+    def test_force_compiles_again(self):
+        with patch("esfex.bridge.julia_setup.precompile_esfex") as compile_:
             result = runner.invoke(app, ["precompile", "--force"])
         assert result.exit_code == 0
-        assert "successfully" in result.output.lower()
+        assert "is compiled" in result.output
+        compile_.assert_called_once_with(force=True)
+
+    def test_failure_shows_the_error(self):
+        with patch("esfex.bridge.julia_setup.precompile_esfex",
+                   side_effect=RuntimeError(
+                       "the ESFEX Julia sources failed to load at "
+                       "/pkg/julia/src/types.jl:3:5.")):
+            result = runner.invoke(app, ["precompile"])
+        assert result.exit_code == 1
+        assert "did not compile" in result.output
+        assert "types.jl:3:5" in result.output
+        assert "is compiled" not in result.output
 
 
 # ---------------------------------------------------------------------------
@@ -445,39 +408,22 @@ class TestPrecompile:
 # ---------------------------------------------------------------------------
 
 class TestInfo:
-    def test_info_with_sysimage_up_to_date_and_julia(self, tmp_path):
-        img = tmp_path / "sys.so"
-        img.write_bytes(b"x" * 4096)
+    def test_info_with_julia(self):
         fake_jl = SimpleNamespace(Main=object())
         with patch.dict(sys.modules, {"juliacall": fake_jl}), \
-             patch("esfex.bridge.julia_setup._find_sysimage", return_value=img), \
-             patch("esfex.bridge.julia_setup._sysimage_is_stale",
-                   return_value=False), \
              patch("esfex.config.solver.get_solver_info",
                    return_value={"available": True, "version": "1.2"}):
             result = runner.invoke(app, ["info"])
         assert result.exit_code == 0
-        assert "UP TO DATE" in result.output
+        assert "Available" in result.output
+        assert "Sysimage" not in result.output
 
-    def test_info_with_stale_sysimage(self, tmp_path):
-        img = tmp_path / "sys.so"
-        img.write_bytes(b"x" * 4096)
-        # No juliacall -> ImportError branch
-        with patch.dict(sys.modules, {"juliacall": None}), \
-             patch("esfex.bridge.julia_setup._find_sysimage", return_value=img), \
-             patch("esfex.bridge.julia_setup._sysimage_is_stale",
-                   return_value=True):
+    def test_info_without_juliacall(self):
+        with patch.dict(sys.modules, {"juliacall": None}):
             result = runner.invoke(app, ["info"])
         assert result.exit_code == 0
-        assert "STALE" in result.output
         assert "Not available" in result.output
-
-    def test_info_no_sysimage(self):
-        with patch.dict(sys.modules, {"juliacall": None}), \
-             patch("esfex.bridge.julia_setup._find_sysimage", return_value=None):
-            result = runner.invoke(app, ["info"])
-        assert result.exit_code == 0
-        assert "Not built" in result.output
+        assert "Sysimage" not in result.output
 
 
 # ---------------------------------------------------------------------------

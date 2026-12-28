@@ -8,8 +8,6 @@ The Julia code lives in `src/esfex/julia/`:
 src/esfex/julia/
 ├── Project.toml              # Dependencies
 ├── Manifest.toml             # Lockfile
-├── build_sysimage.jl         # Used by `esfex precompile`
-├── precompile_workload.jl    # Workload traced into the sysimage
 ├── test/                     # runtests.jl + test Project.toml
 └── src/
     ├── ESFEX.jl              # Module entry point, solver factory, exports
@@ -32,7 +30,8 @@ src/esfex/julia/
     ├── electrolyzer.jl       # Stand-alone electrolyzer model (not used by a run)
     ├── dcopf_benchmark.jl    # Standalone DCOPF benchmark (solve_dcopf)
     ├── acopf_benchmark.jl    # Standalone ACOPF benchmark (solve_acopf)
-    └── log_forwarding.jl     # Julia logs to the Python logger
+    ├── log_forwarding.jl     # Julia logs to the Python logger
+    └── precompile_workload.jl # Example case planned and dispatched while the package is compiled
 ```
 
 ### Module Entry Point
@@ -78,8 +77,24 @@ end
 
 Solvers other than HiGHS are loaded lazily by `create_optimizer` (`_load_solver_module`), from ESFEX's Julia project or the optional-solver environment.
 
+### Compiled Package and Example Case
 
----
+The Python side loads the module as the package of the project (`using ESFEX`), and Julia keeps the package's compiled code in its depot ([Compiled package](../api/bridge-julia-setup.md#compiled-package)). After an edit of a `.jl` file under `src/`, the next start of Julia compiles the package again: a run, a Python test that starts Julia, the Julia test suite or `esfex precompile`.
+
+The last file of the module, `precompile_workload.jl`, holds an example case that is planned and dispatched while the package is compiled (`@compile_workload` of PrecompileTools), so that the code of those calls is in the cache. `ESFEX.run_precompile_workload()` runs it in a session, and the test suite checks that it ends optimal. Three rules keep it useful:
+
+- It calls what the Python adapters call, with their argument types and keywords, through `entry` (a call by `invokelatest`): a method is compiled for the types it is called with, and a call that the compiler resolves inside another function is not the method a call from Python needs.
+- It leaves nothing in the module: the block runs under a logger that drops its records and resets the state its solves set (`_HIGHS_SCHEDULER_THREADS`, `HIGHS_OPTIONS_KNOWN`). A new global that a solve fills must be reset there too.
+- A feature that most runs use and the example case does not is compiled at every start of those runs. When adding one, give the example case what it needs to reach it.
+
+Compiling the package with the example case takes 85 s on the workstation where it was measured, and 11 s without it. To leave it out while editing the sources, create `src/esfex/julia/LocalPreferences.toml` (not tracked by git):
+
+```toml
+[ESFEX]
+precompile_workload = false
+```
+
+Runs then compile what they use as they go. Remove the file, or set the value to `true`, to compile the example case again.
 
 
 ## Type System

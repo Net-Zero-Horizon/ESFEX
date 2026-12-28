@@ -63,17 +63,13 @@ def _licensed(name: str, installed: bool) -> bool:
 
 
 def _julia_info(probe: bool) -> dict:
-    from esfex.bridge.julia_setup import _find_sysimage, _sysimage_is_stale, get_julia_path
+    from esfex.bridge.julia_setup import get_julia_path
 
-    sysimage = _find_sysimage()
     info = {
         "juliacall_installed": importlib.util.find_spec("juliacall") is not None,
         "julia_on_path": shutil.which("julia"),
         "project": str(get_julia_path()),
         "manifest_present": (get_julia_path() / "Manifest.toml").exists(),
-        "sysimage": None if sysimage is None else {
-            "path": str(sysimage), "stale": _sysimage_is_stale(sysimage),
-            "size_mb": round(sysimage.stat().st_size / 1e6)},
         "probed": bool(probe),
         "starts": None,
         "version": None,

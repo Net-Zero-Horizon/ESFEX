@@ -33,6 +33,45 @@ import Clarabel
         @test pkgversion(ESFEX) >= v"0.4.5"
     end
 
+    @testset "the compiled package keeps no state of the example case" begin
+        # The example case is solved while the package is compiled; what its
+        # solves leave in the module must not be in the cache a run loads.
+        # First of the tests that solve: nothing has set this state yet.
+        @test ESFEX._HIGHS_SCHEDULER_THREADS[] == -1
+        @test isempty(ESFEX.HIGHS_OPTIONS_KNOWN)
+        @test isempty(ESFEX._SOLVER_MODULES)
+        @test ESFEX.BENDERS_WORKER[] === nothing
+    end
+
+    @testset "the example case of the precompile workload" begin
+        plan, window = ESFEX.run_precompile_workload()
+        # The plan of two years, with its budget, and the window of a day
+        @test string(plan.status) == "OPTIMAL"
+        @test string(window.status) == "OPTIMAL"
+        @test length(plan.total_investment_by_year) == 2
+        @test sum(plan.total_investment_by_year) > 0
+        @test all(<=(6.0e7 * (1 + 1e-6)), plan.total_investment_by_year)
+        @test sum(window.load_shed) ≈ 0 atol = 1e-6
+        # The case has what its text says: a ring, three kinds of unit, a
+        # battery, and candidates of generation, storage and transfer
+        input = ESFEX.workload_plan_input()
+        @test input.network.num_buses == 3 && length(input.network.transmission_lines) == 3
+        @test [g.name for g in input.generators] == ["Gas", "PV", "Hydro"]
+        @test length(input.batteries) == 1
+        @test [t.name for t in input.technologies] == ["PV", "Gas turbine"]
+        @test [t.name for t in input.battery_technologies] == ["Storage"]
+        @test all(>(0), input.network.transference_invest_max)
+        # It writes nothing: its log records go to a logger that drops them
+        mktemp() do path, io
+            redirect_stdio(stdout = io, stderr = io) do
+                Base.CoreLogging.with_logger(ESFEX.run_precompile_workload,
+                                             Base.CoreLogging.NullLogger())
+            end
+            flush(io)
+            @test filesize(path) == 0
+        end
+    end
+
     @testset "hours_in_year" begin
         @test ESFEX.HOURS_STD_YEAR == 8760
         @test ESFEX.hours_in_year(2025) == 8760  # common year

@@ -8461,8 +8461,8 @@ class MainWindow(QMainWindow):
         self.toolbar.set_run_enabled(ok and not self._run_completed)
         if ok:
             self.toolbar.set_validate_enabled(False)
-            # Pre-warm Julia dependency cache in background
-            self._ensure_julia_deps_precompiled()
+            # Compile the Julia package in the background, if it is not yet
+            self._ensure_julia_package_compiled()
 
     def _on_validation_closed(self, dlg):
         """Update validation state when the dialog is closed."""
@@ -8471,32 +8471,20 @@ class MainWindow(QMainWindow):
         if self._validated_ok:
             self.toolbar.set_validate_enabled(False)
 
-    def _ensure_julia_deps_precompiled(self):
-        """Ensure Julia dependency cache is warm (background, fire-and-forget).
+    def _ensure_julia_package_compiled(self):
+        """Compile the ESFEX Julia package in the background (fire-and-forget).
 
-        Runs ``Pkg.precompile()`` in a background subprocess so that when the
-        user clicks *Run*, the Julia startup in the simulation subprocess is
-        faster.  If a sysimage already exists this is a no-op (instant return).
+        Runs ``esfex precompile`` in a subprocess, so that a run started
+        after it ends loads the compiled package. It ends in a few seconds
+        when the package is compiled already, and a run started while it
+        works waits for it instead of compiling again.
         """
         try:
-            from esfex.bridge.julia_setup import _find_sysimage
-
-            if _find_sysimage():
-                return  # sysimage exists → startup already fast
-
-            import shutil
             import subprocess as _sp
 
-            julia_exe = shutil.which("julia")
-            if julia_exe is None:
-                return
-
-            from esfex.bridge.julia_setup import get_julia_path
-
-            julia_dir = str(get_julia_path())
             _sp.Popen(
-                [julia_exe, f"--project={julia_dir}", "-e",
-                 "using Pkg; Pkg.precompile()"],
+                [sys.executable, "-m", "esfex.cli", "precompile"],
+                stdin=_sp.DEVNULL,
                 stdout=_sp.DEVNULL,
                 stderr=_sp.DEVNULL,
             )
@@ -8577,16 +8565,7 @@ class MainWindow(QMainWindow):
         if self.model.global_settings.console_log_level == "high":
             cmd.append("--verbose")
 
-        # Pass sysimage path to subprocess for faster Julia startup
         env_extra: dict[str, str] = {}
-        try:
-            from esfex.bridge.julia_setup import _find_sysimage
-
-            sysimage = _find_sysimage()
-            if sysimage:
-                env_extra["PYTHON_JULIACALL_SYSIMAGE"] = str(sysimage)
-        except Exception:
-            pass
 
         self.toolbar.set_run_enabled(False)
         # Surface the run output on the dedicated terminal tab. If the

@@ -39,6 +39,16 @@ def _reset_globals(monkeypatch):
     monkeypatch.setattr(julia_setup_mod, "_esfex_module", None)
 
 
+def _julia_project(path):
+    """A Julia project as ``initialize_julia`` finds it after an install:
+    the project file, its Manifest and the module's source file."""
+    (path / "Project.toml").touch()
+    (path / "Manifest.toml").touch()
+    (path / "src").mkdir(exist_ok=True)
+    (path / "src" / "ESFEX.jl").touch()
+    return path
+
+
 # ---------------------------------------------------------------------------
 # get_julia_path
 # ---------------------------------------------------------------------------
@@ -135,9 +145,7 @@ class TestInitializeJulia:
             "esfex.bridge.julia_setup.get_julia_path",
             return_value=tmp_path,
         ):
-            (tmp_path / "Project.toml").touch()
-            (tmp_path / "src").mkdir(exist_ok=True)
-            (tmp_path / "src" / "ESFEX.jl").touch()
+            _julia_project(tmp_path)
 
             # Patch the juliacall import inside initialize_julia
             fake_juliacall = MagicMock()
@@ -155,9 +163,7 @@ class TestInitializeJulia:
             "esfex.bridge.julia_setup.get_julia_path",
             return_value=tmp_path,
         ):
-            (tmp_path / "Project.toml").touch()
-            (tmp_path / "src").mkdir(exist_ok=True)
-            (tmp_path / "src" / "ESFEX.jl").touch()
+            _julia_project(tmp_path)
 
             fake_juliacall = MagicMock()
             fake_juliacall.Main = mock_jl
@@ -169,7 +175,9 @@ class TestInitializeJulia:
         activate_calls = [c for c in seval_calls if "Pkg.activate" in c]
         assert len(activate_calls) >= 1
 
-    def test_calls_include_esfex_jl(self, tmp_path):
+    def test_loads_esfex_as_a_package(self, tmp_path):
+        """ESFEX is loaded as the package of the active project, which Julia
+        keeps compiled, and not included from its source file."""
         mock_jl = MagicMock()
         mock_jl.ESFEX = MagicMock()
 
@@ -177,39 +185,19 @@ class TestInitializeJulia:
             "esfex.bridge.julia_setup.get_julia_path",
             return_value=tmp_path,
         ):
-            (tmp_path / "Project.toml").touch()
-            (tmp_path / "src").mkdir(exist_ok=True)
-            (tmp_path / "src" / "ESFEX.jl").touch()
+            _julia_project(tmp_path)
 
             fake_juliacall = MagicMock()
             fake_juliacall.Main = mock_jl
             with patch.dict(sys.modules, {"juliacall": fake_juliacall}):
                 initialize_julia()
 
-        seval_calls = [str(c) for c in mock_jl.seval.call_args_list]
-        include_calls = [c for c in seval_calls if "include" in c]
-        assert len(include_calls) >= 1
-
-    def test_calls_using_esfex(self, tmp_path):
-        mock_jl = MagicMock()
-        mock_jl.ESFEX = MagicMock()
-
-        with patch(
-            "esfex.bridge.julia_setup.get_julia_path",
-            return_value=tmp_path,
-        ):
-            (tmp_path / "Project.toml").touch()
-            (tmp_path / "src").mkdir(exist_ok=True)
-            (tmp_path / "src" / "ESFEX.jl").touch()
-
-            fake_juliacall = MagicMock()
-            fake_juliacall.Main = mock_jl
-            with patch.dict(sys.modules, {"juliacall": fake_juliacall}):
-                initialize_julia()
-
-        seval_calls = [str(c) for c in mock_jl.seval.call_args_list]
-        using_calls = [c for c in seval_calls if "using .ESFEX" in c]
-        assert len(using_calls) >= 1
+        seval_calls = [c.args[0] for c in mock_jl.seval.call_args_list]
+        assert "using ESFEX" in seval_calls
+        assert not any("include(" in c for c in seval_calls)
+        # Loaded after its project is the active one
+        activate = next(i for i, c in enumerate(seval_calls) if "Pkg.activate" in c)
+        assert activate < seval_calls.index("using ESFEX")
 
     def test_cached_instance_returned_on_second_call(self, monkeypatch, tmp_path):
         mock_jl = MagicMock()
@@ -232,9 +220,7 @@ class TestInitializeJulia:
             "esfex.bridge.julia_setup.get_julia_path",
             return_value=tmp_path,
         ):
-            (tmp_path / "Project.toml").touch()
-            (tmp_path / "src").mkdir(exist_ok=True)
-            (tmp_path / "src" / "ESFEX.jl").touch()
+            _julia_project(tmp_path)
 
             fake_juliacall = MagicMock()
             fake_juliacall.Main = mock_jl
@@ -266,45 +252,13 @@ class TestInitializeJulia:
             "esfex.bridge.julia_setup.get_julia_path",
             return_value=tmp_path,
         ):
-            (tmp_path / "Project.toml").touch()
-            (tmp_path / "src").mkdir(exist_ok=True)
-            (tmp_path / "src" / "ESFEX.jl").touch()
+            _julia_project(tmp_path)
 
             fake_juliacall = MagicMock()
             fake_juliacall.Main = mock_jl
             with patch.dict(sys.modules, {"juliacall": fake_juliacall}):
                 with pytest.raises(RuntimeError, match="Julia initialization failed"):
                     initialize_julia()
-
-    def test_handles_invalid_redefinition_error(self, tmp_path):
-        """When 'invalid redefinition of constant' occurs, should reuse module."""
-        mock_jl = MagicMock()
-        mock_jl.ESFEX = MagicMock()
-
-        call_count = [0]
-
-        def seval_side_effect(code):
-            call_count[0] += 1
-            if "include(" in code:
-                raise Exception("invalid redefinition of constant ESFEX")
-            return None
-
-        mock_jl.seval.side_effect = seval_side_effect
-
-        with patch(
-            "esfex.bridge.julia_setup.get_julia_path",
-            return_value=tmp_path,
-        ):
-            (tmp_path / "Project.toml").touch()
-            (tmp_path / "src").mkdir(exist_ok=True)
-            (tmp_path / "src" / "ESFEX.jl").touch()
-
-            fake_juliacall = MagicMock()
-            fake_juliacall.Main = mock_jl
-            with patch.dict(sys.modules, {"juliacall": fake_juliacall}):
-                result = initialize_julia()
-
-        assert result is mock_jl
 
     def test_handles_load_error_with_instantiate(self, tmp_path):
         """When a LoadError occurs, should try Pkg.instantiate then retry."""
@@ -314,7 +268,7 @@ class TestInitializeJulia:
         installed = [False]
 
         def seval_side_effect(code):
-            if "include(" in code and not installed[0]:
+            if code == "using ESFEX" and not installed[0]:
                 raise Exception(
                     "LoadError: ArgumentError: Package JuMP not found in "
                     "current path."
@@ -331,9 +285,7 @@ class TestInitializeJulia:
             return_value=tmp_path,
         ), patch("esfex.bridge.julia_setup._run_pkg_in_julia",
                  side_effect=install) as run_pkg:
-            (tmp_path / "Project.toml").touch()
-            (tmp_path / "src").mkdir(exist_ok=True)
-            (tmp_path / "src" / "ESFEX.jl").touch()
+            _julia_project(tmp_path)
 
             fake_juliacall = MagicMock()
             fake_juliacall.Main = mock_jl
@@ -387,23 +339,39 @@ class TestRunPkgInJulia:
 # initialize_julia: load errors vs dependency repair (Manifest.toml safety)
 # ---------------------------------------------------------------------------
 
+# Load errors as Julia words them when the package does not compile
+_FAILED = (
+    "The following 1 direct dependency failed to precompile:\n\nESFEX \n\n"
+    "Failed to precompile ESFEX [12345678-1234-1234-1234-123456789abc] to "
+    '"/depot/compiled/v1.11/ESFEX/jl_kFdHwV".\n'
+)
 _SYNTAX_ERROR = (
-    "LoadError: LoadError: ParseError:\n"
+    _FAILED + "ERROR: LoadError: ParseError:\n"
     "# Error @ /pkg/julia/src/types.jl:3:5\n"
     "x = 1 +\ny = )\n"
     "#   \u2559 \u2500\u2500 unexpected `)`\n"
+    "Stacktrace:\n [1] top-level scope\n   @ /pkg/julia/src/types.jl:3\n"
     "in expression starting at /pkg/julia/src/types.jl:3\n"
-    "in expression starting at /pkg/julia/src/ESFEX.jl:12"
+    "in expression starting at /pkg/julia/src/ESFEX.jl:1\n"
+    "in expression starting at stdin:"
 )
 _ESFEX_ARGUMENT_ERROR = (
-    "LoadError: ArgumentError: bad value in ESFEX code\n"
-    "in expression starting at /pkg/julia/src/master_problem.jl:40"
+    _FAILED + "ERROR: LoadError: ArgumentError: bad value in ESFEX code\n"
+    "Stacktrace:\n [1] top-level scope\n   @ /pkg/julia/src/master_problem.jl:40\n"
+    "in expression starting at /pkg/julia/src/master_problem.jl:40\n"
+    "in expression starting at /pkg/julia/src/ESFEX.jl:1\n"
+    "in expression starting at stdin:"
 )
 _NOT_INSTALLED = (
-    "LoadError: ArgumentError: Package JuMP "
+    _FAILED + "ERROR: LoadError: ArgumentError: Package JuMP "
     "[4076af6c-e467-56ae-b986-b466b2749572] is required but does not seem to "
     "be installed:\n - Run `Pkg.instantiate()` to install all recorded "
-    "dependencies.\n\nin expression starting at /pkg/julia/src/ESFEX.jl:3"
+    "dependencies.\n\nin expression starting at /pkg/julia/src/ESFEX.jl:1"
+)
+# The same failure when Julia only prints what the compiling process said
+_FAILED_UNEXPLAINED = (
+    "Failed to precompile ESFEX [12345678-1234-1234-1234-123456789abc] to "
+    '"/depot/compiled/v1.11/ESFEX/jl_gQ7ogp".'
 )
 _MANIFEST = 'julia_version = "1.12.4"\nmanifest_format = "2.0"\n'
 
@@ -420,6 +388,10 @@ class TestLoadErrorHandling:
         if manifest is not None:
             (tmp_path / "Manifest.toml").write_text(manifest, encoding="utf-8")
         return tmp_path
+
+    @staticmethod
+    def _asks_uninstalled(code):
+        return code == julia_setup_mod._UNINSTALLED_DEPENDENCIES
 
     @staticmethod
     def _run(tmp_path, seval, version="1.12.4"):
@@ -463,7 +435,7 @@ class TestLoadErrorHandling:
         d = self._julia_dir(tmp_path)
 
         def seval(code):
-            if "include(" in code:
+            if code == "using ESFEX":
                 raise Exception(error)
 
         with pytest.raises(RuntimeError) as exc:
@@ -477,7 +449,7 @@ class TestLoadErrorHandling:
         d = self._julia_dir(tmp_path)
 
         def seval(code):
-            if "include(" in code:
+            if code == "using ESFEX":
                 raise Exception(_SYNTAX_ERROR)
 
         with pytest.raises(RuntimeError, match=r"failed to load at /pkg/julia/src/types\.jl:3:5"):
@@ -487,7 +459,7 @@ class TestLoadErrorHandling:
         d = self._julia_dir(tmp_path)
 
         def seval(code):
-            if "include(" in code:
+            if code == "using ESFEX":
                 raise Exception(_ESFEX_ARGUMENT_ERROR)
 
         with pytest.raises(
@@ -505,7 +477,7 @@ class TestLoadErrorHandling:
         def seval(code):
             if code == "Pkg.instantiate()":
                 state["installed"] = True
-            elif "include(" in code and not state["installed"]:
+            elif code == "using ESFEX" and not state["installed"]:
                 raise Exception(_NOT_INSTALLED)
 
         with caplog.at_level("WARNING", logger="esfex.bridge.julia_setup"):
@@ -525,7 +497,7 @@ class TestLoadErrorHandling:
         def seval(code):
             if code == "Pkg.instantiate()":
                 raise Exception("Unsatisfiable requirements detected")
-            if "include(" in code:
+            if code == "using ESFEX":
                 raise Exception(_NOT_INSTALLED)
 
         with pytest.raises(RuntimeError, match="ESFEX_JULIA_RESOLVE=1") as exc:
@@ -538,7 +510,7 @@ class TestLoadErrorHandling:
         d = self._julia_dir(tmp_path)
 
         def seval(code):
-            if "include(" in code:
+            if code == "using ESFEX":
                 raise Exception(_NOT_INSTALLED)
 
         with pytest.raises(RuntimeError, match="still fails to load") as exc:
@@ -561,13 +533,74 @@ class TestLoadErrorHandling:
                     'julia_version = "1.11.8"\n', encoding="utf-8"
                 )
                 state["resolved"] = True
-            elif "include(" in code and not state["resolved"]:
+            elif code == "using ESFEX" and not state["resolved"]:
                 raise Exception(_NOT_INSTALLED)
 
         self._run(d, seval)
         backups = list(d.glob("Manifest.toml.bak-*"))
         assert len(backups) == 1
         assert backups[0].read_text(encoding="utf-8") == _MANIFEST
+
+    def test_missing_package_that_the_error_does_not_name(self, tmp_path):
+        """Julia compiles the package in a process of its own, whose error
+        is not always in the error of the load: the dependencies Julia does
+        not find decide."""
+        d = self._julia_dir(tmp_path)
+        state = {"installed": False}
+
+        def seval(code):
+            if code == "Pkg.instantiate()":
+                state["installed"] = True
+            elif self._asks_uninstalled(code):
+                return "" if state["installed"] else "Graphs, JuMP"
+            elif code == "using ESFEX" and not state["installed"]:
+                raise Exception(_FAILED_UNEXPLAINED)
+
+        _, calls = self._run(d, seval)
+        assert self._pkg_calls(calls) == ["Pkg.instantiate()"]
+        assert calls.count("using ESFEX") == 2
+
+    def test_unexplained_failure_with_all_installed_is_a_source_error(self, tmp_path):
+        d = self._julia_dir(tmp_path)
+
+        def seval(code):
+            if self._asks_uninstalled(code):
+                return ""
+            if code == "using ESFEX":
+                raise Exception(_FAILED_UNEXPLAINED)
+
+        with pytest.raises(RuntimeError, match="not a missing package") as exc:
+            self._run(d, seval)
+        assert self._pkg_calls(exc.value.calls) == []
+
+    def test_first_install_installs_before_loading(self, tmp_path, caplog):
+        """Without a Manifest nothing is installed yet: the dependencies are
+        installed first, and the package is loaded once."""
+        d = self._julia_dir(tmp_path, manifest=None)
+        with caplog.at_level("WARNING", logger="esfex.bridge.julia_setup"):
+            _, calls = self._run(d, lambda code: None)
+        assert self._pkg_calls(calls) == ["Pkg.instantiate()"]
+        assert calls.index("Pkg.instantiate()") < calls.index("using ESFEX")
+        assert calls.count("using ESFEX") == 1
+        assert "no Manifest.toml" in caplog.text
+
+    @pytest.mark.parametrize("compiled,announced", [(False, True), (True, False)])
+    def test_compiling_is_announced_when_it_will_happen(
+        self, tmp_path, caplog, compiled, announced
+    ):
+        d = self._julia_dir(tmp_path)
+
+        def seval(code):
+            if "Base.isprecompiled" in code:
+                return compiled
+
+        with caplog.at_level("INFO", logger="esfex.bridge.julia_setup"):
+            self._run(d, seval)
+        records = [r for r in caplog.records
+                   if "Compiling the ESFEX Julia package" in r.getMessage()]
+        assert bool(records) is announced
+        # Shown by the basic console too
+        assert all(getattr(r, "milestone", False) for r in records)
 
     def test_version_mismatch_warns_once(self, tmp_path, caplog):
         d = self._julia_dir(tmp_path)
@@ -849,30 +882,104 @@ class TestGetJuliaVersion:
 
 
 class TestPrecompileEsfex:
-    """Tests for precompile_esfex() — now a PackageCompiler-based sysimage
-    build, so it returns an existing Path when the cached sysimage is fresh
-    and skips the (slow) subprocess invocation."""
+    """``precompile_esfex`` compiles the ESFEX Julia package where it is
+    not compiled yet: the copy of the Julia that juliacall runs, and the
+    copy of a plain ``julia`` process."""
 
-    def test_returns_existing_sysimage_when_fresh(self, monkeypatch, tmp_path):
-        fake = tmp_path / "sysimage.so"
-        fake.touch()
-        monkeypatch.setattr(
-            julia_setup_mod, "_find_sysimage", lambda: fake,
-        )
-        monkeypatch.setattr(
-            julia_setup_mod, "_sysimage_is_stale", lambda p: False,
-        )
-        result = precompile_esfex(force=False)
-        assert result == fake
+    @staticmethod
+    def _run(tmp_path, seval, force, manifest=True):
+        """What Julia was asked, in order: juliacall's Julia (``seval``) and
+        the separate julia process (``_run_pkg_in_julia``, marked ``julia:``)."""
+        (tmp_path / "Project.toml").touch()
+        if manifest:
+            (tmp_path / "Manifest.toml").touch()
+        mock_jl = MagicMock()
+        mock_jl.ESFEX = MagicMock()
+        calls: list[str] = []
 
-    def test_returns_none_when_no_build_script(self, monkeypatch, tmp_path):
-        monkeypatch.setattr(julia_setup_mod, "_find_sysimage", lambda: None)
-        # Point get_julia_path at an empty dir so build_sysimage.jl is missing.
-        monkeypatch.setattr(
-            julia_setup_mod, "get_julia_path", lambda: tmp_path,
-        )
-        result = precompile_esfex(force=True)
-        assert result is None
+        def _seval(code):
+            calls.append(code)
+            return seval(code)
+
+        mock_jl.seval.side_effect = _seval
+        fake_juliacall = MagicMock()
+        fake_juliacall.Main = mock_jl
+        with patch(
+            "esfex.bridge.julia_setup.get_julia_path", return_value=tmp_path
+        ), patch(
+            "esfex.bridge.julia_setup._run_pkg_in_julia",
+            side_effect=lambda jl, path, code: calls.append(f"julia: {code}"),
+        ), patch.dict(sys.modules, {"juliacall": fake_juliacall}):
+            precompile_esfex(force=force)
+        return calls
+
+    @staticmethod
+    def _compiled(state):
+        return lambda code: state if "Base.isprecompiled" in code else None
+
+    def test_compiles_both_copies(self, tmp_path):
+        calls = self._run(tmp_path, self._compiled(False), force=False)
+        assert "using ESFEX" in calls
+        assert calls[-1] == "julia: import ESFEX"
+        assert not any("Base.compilecache" in c for c in calls)
+        activated = next(i for i, c in enumerate(calls) if "Pkg.activate" in c)
+        assert activated < calls.index("using ESFEX")
+
+    def test_a_compiled_copy_is_not_loaded(self, tmp_path):
+        """Already compiled for the runs: ESFEX is not loaded; the plain
+        julia still looks at its own copy."""
+        calls = self._run(tmp_path, self._compiled(True), force=False)
+        assert "using ESFEX" not in calls
+        assert calls[-1] == "julia: import ESFEX"
+
+    def test_force_compiles_both_again(self, tmp_path):
+        state = {"compiled": True}
+        calls = self._run(
+            tmp_path,
+            lambda code: state["compiled"] if "Base.isprecompiled" in code else None,
+            force=True)
+        compile_now = [c for c in calls if "Base.compilecache" in c]
+        assert len(compile_now) == 2
+        assert compile_now[1].startswith("julia: ") and not compile_now[0].startswith("julia: ")
+        assert "julia: import ESFEX" not in calls
+
+    def test_force_reports_a_source_error(self, tmp_path):
+        def seval(code):
+            if "Base.compilecache" in code:
+                raise Exception(_SYNTAX_ERROR)
+            if code == julia_setup_mod._UNINSTALLED_DEPENDENCIES:
+                return ""
+
+        with pytest.raises(
+            RuntimeError, match=r"failed to load at /pkg/julia/src/types\.jl:3:5"
+        ):
+            self._run(tmp_path, seval, force=True)
+
+    @pytest.mark.parametrize("force", [False, True])
+    def test_first_install_leaves_it_to_the_load(self, tmp_path, force):
+        """Without a Manifest the load installs the dependencies and
+        compiles: nothing is compiled before it."""
+        calls = self._run(tmp_path, self._compiled(True), force=force, manifest=False)
+        installed = calls.index("julia: Pkg.instantiate()")
+        loaded = calls.index("using ESFEX")
+        assert installed < loaded
+        assert not any("Base.compilecache" in c for c in calls[:loaded])
+
+    def test_a_failure_of_the_plain_julia_is_raised(self, tmp_path):
+        (tmp_path / "Project.toml").touch()
+        (tmp_path / "Manifest.toml").touch()
+        mock_jl = MagicMock()
+        mock_jl.seval.side_effect = self._compiled(True)
+        fake_juliacall = MagicMock()
+        fake_juliacall.Main = mock_jl
+        with patch(
+            "esfex.bridge.julia_setup.get_julia_path", return_value=tmp_path
+        ), patch(
+            "esfex.bridge.julia_setup._run_pkg_in_julia",
+            side_effect=RuntimeError("`import ESFEX` in julia ended with exit code 1"),
+        ), patch.dict(sys.modules, {"juliacall": fake_juliacall}):
+            with pytest.raises(RuntimeError, match="exit code 1"):
+                precompile_esfex()
 
 
 # ---------------------------------------------------------------------------

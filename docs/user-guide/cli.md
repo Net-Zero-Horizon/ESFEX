@@ -14,8 +14,8 @@ All commands are accessed through the `esfex` entry point, built with [Typer](ht
 | `esfex grid` | Build a system from open grid data without the Studio (fetch, build, demand, availability, export) |
 | `esfex import pypsa` | Write a PyPSA network as an ESFEX project, with a report of what was not translated |
 | `esfex import osemosys` | Write an OSeMOSYS model's electricity part as an ESFEX project, with a report of what was not translated |
-| `esfex precompile` | Build a Julia sysimage for faster startup |
-| `esfex info` | Show version, Julia and sysimage status, solvers and data |
+| `esfex precompile` | Compile the ESFEX Julia package ahead of the first run |
+| `esfex info` | Show version, Julia status, solvers and data |
 | `esfex add-solver` | Install an optional solver (Gurobi, CPLEX, CBC, SCIP, Xpress) |
 | `esfex remove-solver` | Remove an optional solver installed with `add-solver` |
 | `esfex list-solvers` | Show which solvers ESFEX can use |
@@ -605,7 +605,7 @@ See the [GUI Editor](../gui/overview.md) pages for what the Studio can do.
 
 ## `esfex precompile`
 
-Builds a Julia sysimage (`ESFEX.so`, `.dll` or `.dylib` in the package's `julia/` directory) containing JuMP, HiGHS and the ESFEX Julia code, which shortens Julia startup on later runs. The sysimage is picked up automatically.
+Compiles the ESFEX Julia package ahead of the first run. Julia compiles ESFEX's optimization code the first time a run loads it, and again after ESFEX is updated; the runs after that load the compiled package from the Julia depot. This command does that compilation now, so that the next run starts without it. A run does not need the command: without it, the first run compiles.
 
 ```bash
 esfex precompile [--force]
@@ -613,13 +613,15 @@ esfex precompile [--force]
 
 | Option | Short | Description |
 |--------|-------|-------------|
-| `--force` | `-f` | Rebuild even if an up-to-date sysimage exists |
+| `--force` | `-f` | Compile again what is compiled already |
 
-- The build takes several minutes (the command announces 5–10).
-- It runs `julia` as a separate process, so a `julia` executable must be on `PATH`. The Julia that `juliacall` downloads for itself is not on `PATH`; if `which julia` finds nothing, install Julia (e.g. with [juliaup](https://github.com/JuliaLang/juliaup)) first.
-- A sysimage counts as **stale** when any `.jl` file under `julia/src/` is newer than it. A stale sysimage is still used, but `esfex precompile` rebuilds it without `--force`, and `esfex info` reports it.
+- Two copies are compiled, each only when it is missing or out of date: the one the runs load, and the one the worker processes of Benders by day load.
+- It runs in the Julia that `juliacall` uses, so no `julia` executable is needed on `PATH`.
+- With both copies compiled it ends in a few seconds.
+- The package is compiled again when one of its `.jl` files changes. See [Compiled package](../api/bridge-julia-setup.md#compiled-package) for what is compiled and the times measured.
 
-Exits with code `1` if the build fails.
+
+Exits with code `1` if the package does not compile; the message names the failing file and line.
 
 
 ---
@@ -627,7 +629,7 @@ Exits with code `1` if the build fails.
 
 ## `esfex info`
 
-Shows the ESFEX and Python versions, whether `juliacall` can be imported, the sysimage status, and a quick check of three solvers.
+Shows the ESFEX and Python versions, whether `juliacall` can be imported, and a quick check of three solvers.
 
 ```bash
 esfex info [--json] [--probe/--no-probe]
@@ -644,16 +646,12 @@ esfex info [--json] [--probe/--no-probe]
 ESFEX version 0.5.0
 Python: 3.12.4 | packaged by conda-forge | (main, Jun 17 2024, 10:23:07) [GCC 12.3.0]
 Julia: Available via juliacall
-Sysimage: Not built
-  Run `esfex precompile` for faster simulation startup
 
 Available solvers (Julia/JuMP):
   HiGHS: Available (v1.23.0)
   Gurobi: Not found
   CPLEX: Not found
 ```
-
-The `Sysimage:` line is `UP TO DATE (<path>, <size> MB)`, `STALE (<path>, <size> MB)` with a hint to run `esfex precompile --force`, or `Not built`.
 
 `info` starts Julia and loads the ESFEX module to check HiGHS, Gurobi and CPLEX, so on a fresh installation it also triggers the first-time Julia setup and compilation. For the complete list of solvers, use [`esfex list-solvers`](#esfex-list-solvers).
 

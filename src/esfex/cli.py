@@ -1115,49 +1115,37 @@ def precompile(
         False,
         "--force",
         "-f",
-        help="Rebuild sysimage even if one already exists",
+        help="Compile again even if the compiled package is up to date",
     ),
 ):
     """
-    Build a Julia sysimage for faster simulation startup.
+    Compile the ESFEX Julia package ahead of the first run.
 
-    Creates a native sysimage containing JuMP, HiGHS, and the ESFEX
-    optimization pipeline pre-compiled into machine code. This is a
-    one-time operation (~5-10 minutes) that reduces simulation startup
-    from ~30s to <3s.
+    Julia compiles ESFEX's optimization code the first time a run loads
+    it, and again after ESFEX is updated; the runs after that load the
+    compiled package. This command compiles it now, so that the next run
+    starts without that wait. What is compiled already is left as it is.
 
-    The sysimage is automatically detected on subsequent runs.
-    Rebuild with --force after modifying Julia source files.
+    The compiled package is kept in the Julia depot, where the runs find
+    it on their own.
     """
-    from esfex.bridge.julia_setup import (
-        _find_sysimage,
-        _sysimage_is_stale,
-        precompile_esfex,
-    )
+    import time
 
-    # Check current state
-    existing = _find_sysimage()
-    if existing and not force and not _sysimage_is_stale(existing):
-        console.print(f"[green]Sysimage is up to date:[/green] {existing}")
-        console.print("Use --force to rebuild.")
-        return
+    from esfex.bridge.julia_setup import precompile_esfex
 
-    if existing and _sysimage_is_stale(existing):
-        console.print("[yellow]Sysimage is stale — rebuilding...[/yellow]")
-    else:
-        console.print("[bold]Building Julia sysimage (this may take 5-10 minutes)...[/bold]")
-
-    path = precompile_esfex(force=force)
-
-    if path:
-        console.print(f"\n[green]Sysimage built successfully:[/green] {path}")
-        size_mb = path.stat().st_size / (1024 * 1024)
-        console.print(f"Size: {size_mb:.0f} MB")
-        console.print("Subsequent simulations will start ~10-20x faster.")
-    else:
-        console.print("\n[red]Sysimage build failed.[/red]")
-        console.print("Make sure Julia is installed and available in PATH.")
+    console.print("[bold]Compiling the ESFEX Julia package...[/bold]")
+    start = time.perf_counter()
+    try:
+        precompile_esfex(force=force)
+    except Exception as e:
+        console.print("\n[red]The ESFEX Julia package did not compile.[/red]")
+        console.print(str(e), markup=False, highlight=False, soft_wrap=True)
         raise typer.Exit(code=1)
+
+    console.print(
+        f"[green]The ESFEX Julia package is compiled[/green] "
+        f"({time.perf_counter() - start:.0f} s)"
+    )
 
 
 @app.command()
@@ -1204,26 +1192,6 @@ def info(
     except ImportError:
         console.print(f"Julia: [yellow]Not available (juliacall not installed)[/yellow]")
 
-    # Sysimage status
-    from esfex.bridge.julia_setup import _find_sysimage, _sysimage_is_stale
-
-    sysimage = _find_sysimage()
-    if sysimage:
-        stale = _sysimage_is_stale(sysimage)
-        size_mb = sysimage.stat().st_size / (1024 * 1024)
-        if stale:
-            console.print(
-                f"Sysimage: [yellow]STALE[/yellow] ({sysimage}, {size_mb:.0f} MB)"
-            )
-            console.print("  Run `esfex precompile --force` to rebuild")
-        else:
-            console.print(
-                f"Sysimage: [green]UP TO DATE[/green] ({sysimage}, {size_mb:.0f} MB)"
-            )
-    else:
-        console.print("Sysimage: [yellow]Not built[/yellow]")
-        console.print("  Run `esfex precompile` for faster simulation startup")
-
     # Check for solvers (via Julia/JuMP)
     console.print("\n[bold]Available solvers (Julia/JuMP):[/bold]")
     if julia_available:
@@ -1242,10 +1210,6 @@ def _show_system_info(data: dict) -> None:
     console.print("Julia: " + ("juliacall installed" if jl["juliacall_installed"]
                                else "[yellow]juliacall not installed[/yellow]")
                   + (f", julia at {jl['julia_on_path']}" if jl["julia_on_path"] else ""))
-    si = jl.get("sysimage")
-    console.print("Sysimage: " + ("[yellow]Not built[/yellow]" if not si else
-                                  f"{'[yellow]STALE[/yellow]' if si['stale'] else 'up to date'} "
-                                  f"({si['path']}, {si['size_mb']} MB)"))
     table = Table(title="Solvers (from the Julia project files)")
     for col in ("Solver", "Installed", "Licensed", "Type"):
         table.add_column(col)

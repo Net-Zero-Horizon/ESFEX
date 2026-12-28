@@ -9,7 +9,7 @@
 | Git | Any recent | Version control |
 | pip | >= 22.0 | Package management |
 
-A `julia` executable on `PATH` is needed only to build the sysimage (`esfex precompile`) and to run the Julia test suite directly.
+A `julia` executable on `PATH` is needed only to run the Julia test suite directly.
 
 
 ---
@@ -65,7 +65,7 @@ julia --project=src/esfex/julia -e 'using Pkg; Pkg.instantiate()'
 
 ### Julia Dependencies
 
-`src/esfex/julia/Project.toml` lists JuMP, MathOptInterface, the bundled solvers (HiGHS, GLPK, Ipopt, SCS, Clarabel), PowerModels, Graphs, PackageCompiler and a few standard libraries. The Julia tests have their own `src/esfex/julia/test/Project.toml`.
+`src/esfex/julia/Project.toml` lists JuMP, MathOptInterface, the bundled solvers (HiGHS, GLPK, Ipopt, SCS, Clarabel), PowerModels, Graphs, PrecompileTools and a few standard libraries. The Julia tests have their own `src/esfex/julia/test/Project.toml`.
 
 Commercial and other optional solvers are installed with the CLI:
 
@@ -83,14 +83,15 @@ esfex remove-solver gurobi
 
 ## System Image (Optional)
 
-Build a Julia system image for faster startup:
+Compile the Julia package ahead of a run:
 
 ```bash
-esfex precompile           # build if missing or stale
-esfex precompile --force   # rebuild
+esfex precompile           # compile what is not compiled yet
+esfex precompile --force   # compile again
 ```
 
-Builds `src/esfex/julia/ESFEX.so` (`.dll`/`.dylib` on other platforms) with JuMP, HiGHS and the ESFEX pipeline compiled in. The build takes several minutes and needs `julia` on `PATH`. ESFEX picks the image up automatically on later runs. It becomes stale when a `.jl` file under `src/esfex/julia/src` is newer than the image; a stale image is still used, so rebuild after editing Julia code.
+Julia compiles the ESFEX package the first time it is loaded and again after any edit of a `.jl` file under `src/esfex/julia/src`, in the next run or test that starts Julia. See [Compiled package and example case](julia-development.md#compiled-package-and-example-case) for what that takes and how to shorten it while editing.
+
 
 
 ---
@@ -213,7 +214,7 @@ Set breakpoints in `runner.py` or `adapters.py` to inspect the simulation loop. 
             "problemMatcher": []
         },
         {
-            "label": "Build Julia sysimage",
+            "label": "Compile Julia package",
             "type": "shell",
             "command": "esfex precompile --force",
             "problemMatcher": []
@@ -260,7 +261,6 @@ ESFEX/
 │   ├── utils/                   # helpers.py, temporal.py, paths.py
 │   ├── julia/
 │   │   ├── Project.toml         # Julia dependencies
-│   │   ├── build_sysimage.jl, precompile_workload.jl
 │   │   ├── src/                 # ESFEX.jl and the model files (see Julia Development)
 │   │   └── test/                # runtests.jl, Project.toml
 │   └── visualization/           # Studio
@@ -406,7 +406,7 @@ See the [HDF5 output schema](../reference/hdf5-output-schema.md) for the full la
 
 ## Environment Variables
 
-Julia-related variables (`JULIA_NUM_THREADS`, `JULIA_DEPOT_PATH`, juliacall options) are described in [Installation](../getting-started/installation.md#environment-variables). ESFEX sets `JULIA_NUM_THREADS` to 4 and `PYTHON_JULIACALL_SYSIMAGE` to the sysimage path when they are unset. The solver is chosen with `--solver` or `solver.name`, and the console log level with `--verbose` or `logging.console_level`; there are no environment variables for these.
+Julia-related variables (`JULIA_NUM_THREADS`, `JULIA_DEPOT_PATH`, juliacall options) are described in [Installation](../getting-started/installation.md#environment-variables). ESFEX sets `JULIA_NUM_THREADS` to 4 when it is unset. The solver is chosen with `--solver` or `solver.name`, and the console log level with `--verbose` or `logging.console_level`; there are no environment variables for these.
 
 ESFEX's own variables:
 

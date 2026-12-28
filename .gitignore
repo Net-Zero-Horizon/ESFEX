@@ -63,6 +63,9 @@ coverage.xml
 Manifest.toml
 # Backups made by the automatic dependency repair (bridge/julia_setup.py)
 Manifest.toml.bak-*
+# A developer's Julia preferences (the example case left out of the compiled
+# package while editing, see docs/contributing/julia-development.md)
+LocalPreferences.toml
 # Coverage tracefiles emitted by `Pkg.test(coverage=true)`.
 *.cov
 lcov.info

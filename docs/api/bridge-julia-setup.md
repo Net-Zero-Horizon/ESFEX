@@ -13,11 +13,10 @@ _esfex_module = None     # ESFEX Julia module reference
 
 On first access (via `get_julia()` or any adapter constructor), the module:
 
-1. Points juliacall at the ESFEX sysimage, if one has been built (see [Sysimage](#sysimage)).
-2. Imports `juliacall.Main` as the Julia runtime handle.
-3. Activates the ESFEX Julia project environment located at `src/esfex/julia/` and stacks the optional-solvers environment on `LOAD_PATH` (see [Optional solvers](#optional-solvers)).
-4. Includes and loads the `ESFEX.jl` module.
-5. Caches both references for subsequent calls.
+1. Imports `juliacall.Main` as the Julia runtime handle.
+2. Activates the ESFEX Julia project environment located at `src/esfex/julia/` and stacks the optional-solvers environment on `LOAD_PATH` (see [Optional solvers](#optional-solvers)).
+3. Loads the ESFEX package of that project: Julia loads its compiled cache, and compiles it first when there is none or a source file changed (see [Compiled package](#compiled-package)).
+4. Caches both references for subsequent calls.
 
 Subsequent calls return the cached instances immediately, with no reinitialization overhead.
 
@@ -54,18 +53,17 @@ Initialize the Julia runtime and load the ESFEX module.
 **Initialization Steps:**
 
 1. Sets `JULIA_NUM_THREADS` environment variable (uses `setdefault` to avoid overriding user-set values).
-2. Looks for a sysimage `src/esfex/julia/ESFEX.{so,dll,dylib}`. If found, sets `PYTHON_JULIACALL_SYSIMAGE` to it (unless already set). A sysimage older than any `src/*.jl` file is still used, with a log message suggesting `esfex precompile`.
-3. Imports `juliacall` and resolves the Julia project path: `src/esfex/julia/Project.toml`.
-4. Activates the Julia project via `Pkg.activate()` and pushes the optional-solvers environment ([`get_solvers_env_path()`](#get_solvers_env_path)) onto `LOAD_PATH`. If the project's `Manifest.toml` records a different Julia minor version (`julia_version`) than the Julia juliacall runs, logs one warning naming both versions: a Manifest resolved by one Julia version may fail to load or install on another.
-5. Attempts to load the ESFEX module via `include()` and `using .ESFEX`.
-6. If loading fails with "invalid redefinition of constant", reuses the already-loaded module (happens during Julia session reuse).
-7. If loading fails because a package is missing or not installed (Julia's `Package X not found in current path`, `Package X [...] is required but does not seem to be installed`, or any message telling to run `Pkg.instantiate()`), repairs the dependencies and retries loading. Every step is logged at WARNING:
+2. Imports `juliacall` and resolves the Julia project path: `src/esfex/julia/Project.toml`.
+3. Activates the Julia project via `Pkg.activate()` and pushes the optional-solvers environment ([`get_solvers_env_path()`](#get_solvers_env_path)) onto `LOAD_PATH`. If the project's `Manifest.toml` records a different Julia minor version (`julia_version`) than the Julia juliacall runs, logs one warning naming both versions: a Manifest resolved by one Julia version may fail to load or install on another.
+4. If the project has no `Manifest.toml` (a first install), installs its dependencies before loading, as in step 6.
+5. Loads the ESFEX package with `using ESFEX`. When Julia holds no valid compiled cache of it (`Base.isprecompiled`), the load compiles it, and a message says so before it starts; the message is a milestone, shown by the `basic` console too. See [Compiled package](#compiled-package).
+6. If loading fails because a package is missing or not installed, repairs the dependencies and retries loading. A package is missing when the error says so (Julia's `Package X not found in current path`, `Package X [...] is required but does not seem to be installed`, or any message telling to run `Pkg.instantiate()`) or when Julia does not find one of the project's dependencies on disk: Julia compiles a package in a process of its own, and that process's error is not always in the error of the load. Every step is logged at WARNING:
     - `Manifest.toml` is first copied to `Manifest.toml.bak-<timestamp>`; the copy is removed again if the repair leaves the Manifest unchanged.
     - `Pkg.instantiate()` installs the versions the Manifest records. It runs in a separate `julia` process (`_run_pkg_in_julia`: the Julia juliacall runs, on the same depots), as juliapkg installs PythonCall: juliacall's runtime runs several threads (`JULIA_NUM_THREADS`) without Julia's own signal handling, and an install there ended the Python process with a segmentation fault.
     - If `Pkg.instantiate()` fails, initialization stops with a `RuntimeError`. `Manifest.toml` is never deleted. Only when the environment variable `ESFEX_JULIA_RESOLVE=1` is set does ESFEX run `Pkg.resolve(); Pkg.instantiate()`, which may pick other package versions (the previous Manifest stays in the backup).
-8. Any other load error (a syntax error or an error thrown while loading ESFEX's own `.jl` sources) raises a `RuntimeError` that names the file and line, and the Julia environment is left untouched.
-9. Forwards Julia's log records to Python logging (`ESFEX.set_log_callback`): `@debug`/`@info`/`@warn`/`@error` reach the `esfex.julia` logger at the same level, so they appear on the console and in the run's log file like every other ESFEX message. Benders progress lines are milestones, shown by the `basic` console too. Debug records come only from ESFEX itself.
-10. Tries `import` for each optional solver package (Clarabel, Ipopt, SCS, GLPK, Cbc, SCIP, Gurobi, CPLEX, Xpress) so that their methods exist in the current world age; missing packages are skipped.
+7. Any other load error (a syntax error or an error thrown while loading ESFEX's own `.jl` sources) raises a `RuntimeError` that names the file and line, and the Julia environment is left untouched.
+8. Forwards Julia's log records to Python logging (`ESFEX.set_log_callback`): `@debug`/`@info`/`@warn`/`@error` reach the `esfex.julia` logger at the same level, so they appear on the console and in the run's log file like every other ESFEX message. Benders progress lines are milestones, shown by the `basic` console too. Debug records come only from ESFEX itself.
+9. Tries `import` for each optional solver package (Clarabel, Ipopt, SCS, GLPK, Cbc, SCIP, Gurobi, CPLEX, Xpress) so that their methods exist in the current world age; missing packages are skipped.
 
 **Example:**
 
@@ -136,10 +134,8 @@ Get the path to the Julia source directory.
 Contents:
 - `Project.toml` -- Julia project dependencies.
 - `Manifest.toml` -- Resolved dependency versions (auto-generated).
-- `build_sysimage.jl` -- PackageCompiler script used by `esfex precompile`.
-- `precompile_workload.jl` -- Workload run while building the sysimage.
-- `ESFEX.so` / `.dll` / `.dylib` -- The sysimage, once built.
 - `src/ESFEX.jl` -- Main module entry point.
+- `src/precompile_workload.jl` -- Example case planned and dispatched while the package is compiled.
 - `src/types.jl` -- Type definitions.
 - `src/user_constraints.jl` -- User-defined constraint registry and hooks.
 - `src/power_system.jl` -- Operational dispatch model.
@@ -253,31 +249,34 @@ Get the Julia version string (e.g., `"1.10.2"`). Returns `None` if Julia is not 
 ### precompile_esfex
 
 ```python
-def precompile_esfex(force: bool = False) -> Optional[Path]
+def precompile_esfex(force: bool = False) -> None
 ```
 
-Build the ESFEX sysimage. If a sysimage exists, is newer than every `src/*.jl` file and `force` is false, returns its path without rebuilding. Otherwise runs `julia --project=src/esfex/julia src/esfex/julia/build_sysimage.jl` (needs `julia` on `PATH`) and returns the path of the built sysimage, or `None` if the build fails. See [Sysimage](#sysimage).
+Compile the ESFEX Julia package ahead of the first run: the copy of the Julia that juliacall runs, which the runs load, and the copy of a plain `julia` process, which the worker processes of Benders by day load. A copy that is compiled already is left as it is; `force` compiles both again. Raises a `RuntimeError` when the package does not compile or load, with the failing file and line. See [Compiled package](#compiled-package).
 
 ---
 
-## Sysimage
+## Compiled package
 
-A Julia system image built with `PackageCompiler.jl` contains JuMP, HiGHS and the ESFEX pipeline compiled to native code, which shortens Julia startup considerably.
+ESFEX's Julia code is a package (`src/esfex/julia/Project.toml` names it), and Julia keeps the code it compiles for a package in its depot: `compiled/v<Julia version>/ESFEX` under the first entry of `JULIA_DEPOT_PATH` (`~/.julia` by default). A run loads that code instead of compiling the sources again.
 
-**Building:**
+The package holds an example case, `src/precompile_workload.jl`: three buses in a ring, a gas unit, a solar unit, a reservoir unit, a battery, and candidates of generation, storage and transfer. While the package is compiled the case is planned and dispatched through the calls the adapters make ([PrecompileTools](https://julialang.github.io/PrecompileTools.jl/stable/)): the inputs, the days of the plan, the plan with its solution, diagnostics and operation, the dispatch of a year's schedule and the dispatch of a rolling window. The code those calls run is in the cache. What a run does and the example case does not is compiled when the run reaches it.
+
+Julia writes the cache the first time the package is loaded and again when a source file of the package changes, as after an update of ESFEX. To do it ahead of a run:
 
 ```bash
-esfex precompile          # build, or report that the existing sysimage is up to date
-esfex precompile --force  # rebuild anyway
+esfex precompile          # compile what is not compiled yet
+esfex precompile --force  # compile again
 ```
 
-This calls [`precompile_esfex()`](#precompile_esfex), which runs `src/esfex/julia/build_sysimage.jl`. The script installs PackageCompiler if needed, runs the workload `src/esfex/julia/precompile_workload.jl`, and writes `src/esfex/julia/ESFEX.so` (`ESFEX.dll` on Windows, `ESFEX.dylib` on macOS). The build takes several minutes.
+This calls [`precompile_esfex()`](#precompile_esfex). There are two copies of about 100 MB each: the Julia that juliacall runs inside Python loads one, and a plain `julia` process, as the worker processes of Benders by day are, loads another. Compiling one takes 85 s on the workstation of the measurements below; with both compiled the command ends in 8 s.
 
-**Using:**
+In a 136-node case with 32 generators, 9 batteries and 2-hour steps, a run from its start to the end of its third dispatch window (a plan of three years, the schedule of a year and three windows) takes 87 s with the compiled package, of which Julia compiles for 22 s; when the module was included from its source files at every start the same run took 182 s, of which Julia compiled for 111 s. Of the 679 methods still compiled in that run, 321 are conversions between Python and Julia (PythonCall's, which the package does not hold) and 67 are the code of the dispatch's solver, Gurobi, which is not a dependency of the package. Loading ESFEX in a worker process of Benders takes 3 s instead of 13 s.
 
-No setup is needed. `initialize_julia` finds the sysimage and sets `PYTHON_JULIACALL_SYSIMAGE` before juliacall starts. If `PYTHON_JULIACALL_SYSIMAGE` is already set, that value wins. After editing Julia sources the sysimage is stale: it is still loaded, a log message says so, and `esfex precompile` rebuilds it.
+A developer who edits the Julia sources compiles the package at the next start; see [Julia Development](../contributing/julia-development.md#compiled-package-and-example-case) for how to leave the example case out while editing.
 
 ---
+
 
 ## Environment Variables
 
@@ -286,8 +285,7 @@ No setup is needed. `initialize_julia` finds the sysimage and sets `PYTHON_JULIA
 | `JULIA_NUM_THREADS` | Number of Julia threads | `4` (set by `initialize_julia`) |
 | `PYTHON_JULIACALL_THREADS` | Alternative thread setting (juliacall-specific) | Not set |
 | `JULIA_PROJECT` | Not read; `initialize_julia` activates `src/esfex/julia/` with `Pkg.activate()` | Not set |
-| `PYTHON_JULIACALL_SYSIMAGE` | Path to pre-built sysimage for faster startup | Set to `src/esfex/julia/ESFEX.*` when that file exists |
-| `JULIA_DEPOT_PATH` | Julia package depot location; its first entry also hosts the optional-solvers environment | System default |
+| `JULIA_DEPOT_PATH` | Julia package depot location; its first entry also hosts the optional-solvers environment and the compiled ESFEX package | System default |
 
 ---
 
@@ -318,15 +316,10 @@ A syntax error or an error thrown while loading ESFEX's Julia code (for example 
 
 The Manifest was written by another Julia version (for example by the `julia` on your `PATH`, while juliacall uses its own Julia). See [Julia Version Mismatch](../getting-started/installation.md#julia-version-mismatch).
 
-**`invalid redefinition of constant ESFEX`**
+**Slow first start**
 
-Harmless. Occurs when the Julia session already has the ESFEX module loaded (e.g., during interactive development). The module handles this automatically by reusing the existing module.
+The first start after an install installs and compiles the Julia packages, and the first start after an install or an update of ESFEX compiles the ESFEX package (see [Compiled package](#compiled-package)). The starts after it load what was compiled. `esfex precompile` compiles ahead of a run.
 
-**Slow first startup (2-5 minutes)**
-
-Normal behavior. Julia compiles all code on first use. To speed up subsequent runs:
-1. Keep the Julia session alive (use the ESFEX Studio which maintains state).
-2. Build a sysimage with `esfex precompile` (see above).
 
 **`Manifest.toml` corruption**
 

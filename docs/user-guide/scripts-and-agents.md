@@ -158,7 +158,7 @@ esfex info --json
 esfex info --json --probe
 ```
 
-Lists `esfex` (version, package path), `python`, `platform`, `julia` (whether `juliacall` is installed, the `julia` on `PATH`, the project and sysimage), `solvers` and `data` (data root, the GDP rasters and population tiles present out of those published, the demand dataset and model). Each solver has `installed` (its Julia package is in ESFEX's project or in the optional-solvers environment), `licensed` and `kind` (`bundled` or `optional`). Open solvers are always licensed; for Gurobi, `licensed` says whether a licence file is where Gurobi looks for one (`GRB_LICENSE_FILE`, the home directory, the default install paths), for Xpress whether `XPAUTH_PATH` or `XPRESSDIR` holds one. The licence files are never read or printed.
+Lists `esfex` (version, package path), `python`, `platform`, `julia` (whether `juliacall` is installed, the `julia` on `PATH` and the project), `solvers` and `data` (data root, the GDP rasters and population tiles present out of those published, the demand dataset and model). Each solver has `installed` (its Julia package is in ESFEX's project or in the optional-solvers environment), `licensed` and `kind` (`bundled` or `optional`). Open solvers are always licensed; for Gurobi, `licensed` says whether a licence file is where Gurobi looks for one (`GRB_LICENSE_FILE`, the home directory, the default install paths), for Xpress whether `XPAUTH_PATH` or `XPRESSDIR` holds one. The licence files are never read or printed.
 
 By default nothing is started (a fraction of a second). `--probe` starts Julia and loads each installed solver package, filling `julia.starts`, `julia.version` and each solver's `loads` and `version`; it takes as long as a Julia start.
 

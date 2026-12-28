@@ -1,9 +1,9 @@
 """
 Julia setup and initialization for ESFEX.
 
-Handles Julia environment initialization, package loading,
-module compilation, and sysimage management for the ESFEX
-optimization models.
+Handles Julia environment initialization, the loading of the ESFEX
+Julia package and its compilation ahead of a run, and the optional
+solvers.
 """
 
 import logging
@@ -15,6 +15,8 @@ import sys
 import time
 from pathlib import Path
 from typing import Any, Optional
+
+from esfex.logging_config import log_milestone
 
 logger = logging.getLogger(__name__)
 
@@ -60,34 +62,48 @@ def get_solvers_env_path() -> Path:
     return Path(depot_root) / "environments" / "esfex_solvers"
 
 
-# ── Sysimage utilities ────────────────────────────────────────────
+# ── The ESFEX Julia package ───────────────────────────────────────
+#
+# The Julia sources are a package (``julia/Project.toml`` names it), and
+# Julia keeps the code it compiles for a package in the ``compiled``
+# directory of its depot: a run loads that code instead of compiling the
+# sources again. The package holds an example case that is planned and
+# dispatched while it is compiled (``julia/src/precompile_workload.jl``), so
+# the code a run needs is in the cache. Julia writes the cache the first
+# time the package is loaded and again when a source file changes;
+# ``esfex precompile`` does it ahead of a run.
+#
+# There are two copies. The Julia that juliacall runs inside Python loads
+# one; a plain ``julia`` process, as the worker processes of Benders by day
+# are, loads another.
+
+_ESFEX_PKG = 'Base.identify_package("ESFEX")'
 
 
-def _find_sysimage() -> Optional[Path]:
-    """Find the ESFEX sysimage if it exists.
+def _activate_julia_project(jl: Any, julia_path: Path) -> None:
+    """Make ESFEX's Julia project the active one, with the environment of
+    the optional solvers after it on ``LOAD_PATH``."""
+    # Forward slashes so Julia doesn't interpret backslashes as escapes
+    jl_project = str(julia_path).replace("\\", "/")
+    jl.seval(f'using Pkg; Pkg.activate("{jl_project}")')
 
-    Checks the Julia project directory for ESFEX.so / .dll / .dylib.
-    """
-    julia_dir = get_julia_path()
-    for ext in (".so", ".dll", ".dylib"):
-        p = julia_dir / f"ESFEX{ext}"
-        if p.exists():
-            return p
-    return None
+    # Stack ESFEX's optional-solvers environment on LOAD_PATH so any
+    # commercial solver the user installed via `esfex add-solver` (Gurobi,
+    # CPLEX, …) is import-able on demand — without bundling it into the
+    # shipped project. Pushing a non-existent path is harmless (it simply
+    # resolves nothing until a solver is added).
+    solvers_env = str(get_solvers_env_path()).replace("\\", "/")
+    jl.seval(f'("{solvers_env}" in LOAD_PATH) || push!(LOAD_PATH, "{solvers_env}")')
 
 
-def _sysimage_is_stale(sysimage: Path) -> bool:
-    """Check if any .jl source file is newer than the sysimage."""
-    if not sysimage.exists():
-        return True
-    mtime = sysimage.stat().st_mtime
-    src_dir = get_julia_path() / "src"
-    if not src_dir.exists():
-        return False
-    for jl_file in src_dir.glob("*.jl"):
-        if jl_file.stat().st_mtime > mtime:
-            return True
-    return False
+def _package_is_compiled(jl: Any) -> Optional[bool]:
+    """Whether Julia holds the compiled ESFEX package for this session
+    (ESFEX's project must be the active one); None when Julia cannot
+    tell."""
+    try:
+        return bool(jl.seval(f"Base.isprecompiled({_ESFEX_PKG})"))
+    except Exception:
+        return None
 
 
 # ── Dependency repair ─────────────────────────────────────────────
@@ -110,6 +126,36 @@ _MISSING_PACKAGE_PATTERNS = (
 def _is_missing_package_error(err_str: str) -> bool:
     """True when a module load error is a missing/uninstalled package."""
     return any(p.search(err_str) for p in _MISSING_PACKAGE_PATTERNS)
+
+
+# The direct dependencies of the active Julia project that Julia does not
+# find on disk, as one text
+_UNINSTALLED_DEPENDENCIES = """
+let out = String[]
+    for (name, _) in get(Base.parsed_toml(Base.active_project()), "deps", Dict{String, Any}())
+        id = Base.identify_package(name)
+        (id === nothing || Base.locate_package(id) === nothing) && push!(out, name)
+    end
+    join(sort!(out), ", ")
+end
+"""
+
+
+def _uninstalled_dependencies(jl: Any) -> str:
+    """The dependencies of ESFEX's Julia project (the active one) that are
+    not installed, comma-separated; empty when all are, or when Julia
+    cannot tell.
+
+    Julia compiles a package in a process of its own, and that process's
+    error does not always reach the error of the load (with no
+    Manifest.toml it is only printed): the load error alone does not say
+    that a package is missing.
+    """
+    try:
+        names = jl.seval(_UNINSTALLED_DEPENDENCIES)
+    except Exception:
+        return ""
+    return names if isinstance(names, str) else ""
 
 
 def _source_load_error_message(err_str: str) -> str:
@@ -182,9 +228,9 @@ def _backup_manifest(manifest: Path) -> Optional[Path]:
 
 
 def _run_pkg_in_julia(jl: Any, project: Path, code: str) -> None:
-    """Run the Pkg statements ``code`` on the Julia project at ``project``
-    in a separate ``julia`` process, the Julia juliacall runs, on the same
-    depots.
+    """Run the Julia statements ``code`` (``Pkg`` is loaded) on the Julia
+    project at ``project`` in a separate ``julia`` process, the Julia
+    juliacall runs, on the same depots.
 
     juliacall's Julia runs several threads (``JULIA_NUM_THREADS``) without
     Julia's own signal handling (``PYTHON_JULIACALL_HANDLE_SIGNALS``), and
@@ -272,6 +318,47 @@ def _repair_julia_dependencies(jl: Any, julia_path: Path, err_str: str) -> None:
 # ── Julia initialization ──────────────────────────────────────────
 
 
+def _load_esfex_package(jl: Any, julia_path: Path) -> None:
+    """Load the ESFEX package into the Julia session (its project is the
+    active one), installing its dependencies first when they are missing.
+
+    Only a missing/uninstalled package triggers a dependency repair; any
+    other load error (syntax error, error thrown by ESFEX's own top-level
+    code) is reported as-is and the Julia environment is left untouched.
+    """
+    if not (julia_path / "Manifest.toml").exists():
+        # A first install: no package version is recorded or installed yet
+        _repair_julia_dependencies(
+            jl, julia_path, "no Manifest.toml: the packages are not installed yet")
+    if _package_is_compiled(jl) is False:
+        log_milestone(
+            logger,
+            "Compiling the ESFEX Julia package. This is done once, and "
+            "again when ESFEX is updated; `esfex precompile` does it "
+            "ahead of a run.",
+        )
+    logger.info("Loading ESFEX Julia module...")
+    try:
+        jl.seval("using ESFEX")
+    except Exception as load_error:
+        err_str = str(load_error)
+        missing = _uninstalled_dependencies(jl)
+        if not (missing or _is_missing_package_error(err_str)):
+            raise RuntimeError(_source_load_error_message(err_str)) from None
+        _repair_julia_dependencies(
+            jl, julia_path, f"not installed: {missing}" if missing else err_str)
+        try:
+            jl.seval("using ESFEX")
+        except Exception as retry_error:
+            raise RuntimeError(
+                "the ESFEX Julia module still fails to load after "
+                "Pkg.instantiate(). A package used by the code but "
+                "missing from Project.toml must be added to it; to "
+                f"re-resolve the project set {RESOLVE_ENV_VAR}=1.\n"
+                f"{retry_error}"
+            ) from None
+
+
 def initialize_julia(
     threads: int = 4,
     compile: bool = True,
@@ -280,7 +367,9 @@ def initialize_julia(
     """
     Initialize the Julia runtime and load the ESFEX module.
 
-    Automatically detects and uses a sysimage if one exists.
+    ESFEX is a Julia package: Julia loads its compiled cache, and compiles
+    it first when there is none or the sources changed (announced on the
+    console; ``esfex precompile`` does it ahead of a run).
     Subsequent calls return the cached Julia instance. A load error caused
     by a missing package runs ``Pkg.instantiate()`` (see
     :func:`_repair_julia_dependencies`; Manifest.toml is never deleted);
@@ -288,8 +377,7 @@ def initialize_julia(
 
     Args:
         threads: Number of threads for Julia
-        compile: Accepted for compatibility; not used (build a sysimage
-            with ``esfex precompile`` instead)
+        compile: Accepted for compatibility; not used
         verbose: Enable verbose output
 
     Returns:
@@ -307,25 +395,6 @@ def initialize_julia(
     # Set Julia thread count
     os.environ.setdefault("JULIA_NUM_THREADS", str(threads))
 
-    # Auto-detect sysimage BEFORE importing juliacall
-    # (PYTHON_JULIACALL_SYSIMAGE must be set before first import)
-    sysimage = _find_sysimage()
-    if sysimage:
-        if _sysimage_is_stale(sysimage):
-            logger.info(
-                "Julia sysimage is stale (run `esfex precompile` to rebuild)"
-            )
-            # Still use it — dependency precompilation is still valid
-            os.environ.setdefault("PYTHON_JULIACALL_SYSIMAGE", str(sysimage))
-        else:
-            os.environ.setdefault("PYTHON_JULIACALL_SYSIMAGE", str(sysimage))
-            logger.info(f"Using Julia sysimage: {sysimage}")
-    else:
-        logger.debug(
-            "No Julia sysimage found. "
-            "Run `esfex precompile` for faster startup."
-        )
-
     try:
         from juliacall import Main as jl
     except ImportError:
@@ -339,57 +408,16 @@ def initialize_julia(
     # Get Julia source path
     julia_path = get_julia_path()
     project_toml = julia_path / "Project.toml"
-    src_path = julia_path / "src"
 
     if not project_toml.exists():
         raise RuntimeError(f"Julia Project.toml not found at {project_toml}")
 
     try:
-        # Activate the Julia project
-        # Use forward slashes so Julia doesn't interpret backslashes as escapes
-        jl_project = str(julia_path).replace("\\", "/")
-        jl_src = str(src_path / "ESFEX.jl").replace("\\", "/")
-        jl.seval(f'using Pkg; Pkg.activate("{jl_project}")')
-
-        # Stack ESFEX's optional-solvers environment on LOAD_PATH so any
-        # commercial solver the user installed via `esfex add-solver` (Gurobi,
-        # CPLEX, …) is import-able on demand — without bundling it into the
-        # shipped project. Pushing a non-existent path is harmless (it simply
-        # resolves nothing until a solver is added).
-        solvers_env = str(get_solvers_env_path()).replace("\\", "/")
-        jl.seval(f'("{solvers_env}" in LOAD_PATH) || push!(LOAD_PATH, "{solvers_env}")')
+        _activate_julia_project(jl, julia_path)
 
         _warn_julia_version_mismatch(jl, julia_path)
 
-        # Load the ESFEX module. Only a missing/uninstalled package triggers a
-        # dependency repair; any other load error (syntax error, error thrown
-        # by ESFEX's own top-level code) is reported as-is and the Julia
-        # environment is left untouched.
-        logger.info("Loading ESFEX Julia module...")
-        try:
-            jl.seval(f'include("{jl_src}")')
-            jl.seval("using .ESFEX")
-        except Exception as load_error:
-            err_str = str(load_error)
-            if "invalid redefinition of constant" in err_str:
-                # Module already loaded in this Julia session — just use it
-                logger.info("ESFEX module already loaded, reusing existing.")
-                jl.seval("using .ESFEX")
-            elif _is_missing_package_error(err_str):
-                _repair_julia_dependencies(jl, julia_path, err_str)
-                try:
-                    jl.seval(f'include("{jl_src}")')
-                    jl.seval("using .ESFEX")
-                except Exception as retry_error:
-                    raise RuntimeError(
-                        "the ESFEX Julia module still fails to load after "
-                        "Pkg.instantiate(). A package used by the code but "
-                        "missing from Project.toml must be added to it; to "
-                        f"re-resolve the project set {RESOLVE_ENV_VAR}=1.\n"
-                        f"{retry_error}"
-                    ) from None
-            else:
-                raise RuntimeError(_source_load_error_message(err_str)) from None
+        _load_esfex_package(jl, julia_path)
 
         # Julia's @info/@warn go to the Python logger (console and log
         # file) instead of the bare process stderr
@@ -489,13 +517,13 @@ def _juliacall_main() -> Any:
     """Return juliacall's ``Main`` without loading the full ESFEX module.
 
     Solver management only needs the julia binary and depots juliacall
-    runs, so we avoid the cost of ``include(ESFEX.jl)``.
+    runs, so we avoid the cost of loading ESFEX.
     """
     try:
         from juliacall import Main as jl
     except ImportError as e:  # pragma: no cover - env-specific
         raise RuntimeError(
-            "juliacall is required to manage Julia solvers. "
+            "juliacall is required for Julia integration. "
             "Install with: pip install juliacall"
         ) from e
     return jl
@@ -680,55 +708,43 @@ def get_julia_version() -> Optional[str]:
         return None
 
 
-# ── Sysimage build ────────────────────────────────────────────────
+# ── Compiling ahead of a run ──────────────────────────────────────
 
 
-def precompile_esfex(force: bool = False) -> Optional[Path]:
-    """Build the Julia sysimage for faster startup.
+def precompile_esfex(force: bool = False) -> None:
+    """Compile the ESFEX Julia package ahead of the first run.
 
-    Uses PackageCompiler.jl to create a native sysimage containing
-    JuMP, HiGHS, and the ESFEX optimization pipeline pre-compiled.
+    Julia compiles the package when it is first loaded, and again when a
+    source file changed; this does it now, for the two copies Julia keeps
+    in its depot (``compiled/v<version>/ESFEX``): the one of the Julia
+    that juliacall runs, which the runs load, and the one of a plain
+    ``julia`` process, which the worker processes of Benders by day load.
+    A copy that is compiled already is left as it is.
 
     Args:
-        force: Rebuild even if a fresh sysimage already exists.
+        force: Compile again even when Julia holds a valid copy.
 
-    Returns:
-        Path to the built sysimage, or None on failure.
+    Raises:
+        RuntimeError: when the package does not compile or load (the
+            message names the failing file and line).
     """
-    julia_dir = get_julia_path()
-    sysimage = _find_sysimage()
-
-    if sysimage and not force and not _sysimage_is_stale(sysimage):
-        logger.info("Sysimage is up to date: %s", sysimage)
-        return sysimage
-
-    build_script = julia_dir / "build_sysimage.jl"
-    if not build_script.exists():
-        logger.error("build_sysimage.jl not found at %s", build_script)
-        return None
-
-    # Find Julia executable
-    julia_exe = shutil.which("julia")
-    if julia_exe is None:
-        logger.error("Julia executable not found in PATH")
-        return None
-
-    logger.info("Building Julia sysimage (this may take 5-10 minutes)...")
-
-    try:
-        result = subprocess.run(
-            [julia_exe, f"--project={julia_dir}", str(build_script)],
-            capture_output=False,
-            text=True,
-        )
-        if result.returncode != 0:
-            logger.error("Sysimage build failed (exit code %d)", result.returncode)
-            return None
-    except Exception as e:
-        logger.error("Sysimage build failed: %s", e)
-        return None
-
-    built = _find_sysimage()
-    if built:
-        logger.info("Sysimage built successfully: %s", built)
-    return built
+    julia_path = get_julia_path()
+    jl = _juliacall_main()
+    _activate_julia_project(jl, julia_path)
+    installed = (julia_path / "Manifest.toml").exists()
+    compile_now = f"Base.compilecache({_ESFEX_PKG})"
+    if force and installed:
+        try:
+            jl.seval(compile_now)
+        except Exception as e:
+            err_str = str(e)
+            if not (_uninstalled_dependencies(jl)
+                    or _is_missing_package_error(err_str)):
+                raise RuntimeError(_source_load_error_message(err_str)) from None
+            # A package is missing: the load below installs it and compiles
+    if not installed or _package_is_compiled(jl) is not True:
+        # Installs the dependencies when they are missing, and compiles
+        initialize_julia()
+    # The copy of a plain julia process: loaded there as a worker process
+    # loads it, which compiles it when it is missing or stale
+    _run_pkg_in_julia(jl, julia_path, compile_now if force else "import ESFEX")

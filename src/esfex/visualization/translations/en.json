@@ -1200,8 +1200,6 @@
     "csv_tab": "Tab",
     "include_metadata": "Include metadata in exports",
     "open_after_export": "Open folder after export",
-    "julia_sysimage": "Julia sysimage path:",
-    "julia_sysimage_tip": "Leave empty for auto-detection",
     "julia_precompile": "Pre-compile Julia on first run",
     "max_workers": "Max concurrent workers:",
     "cache_strategy": "Availability cache strategy:",
