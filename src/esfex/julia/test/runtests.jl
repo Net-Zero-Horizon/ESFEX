@@ -4287,6 +4287,9 @@ import Clarabel
                     batteries = [bat], demand = fill(50.0, H, 1),
                     temporal = TemporalConfig(H, 1, H, 0, H, H, 1, 1, 1),
                     cyclic_end_soc = false,
+                    # No operating reserve: the battery would keep energy
+                    # for the reserve it holds (battery_upward_reserve!)
+                    reserve_static_default_ratio = 0.0,
                     mode = "economic_dispatch", solver_name = "highs", verbose = false, kw...)
                 model, vars = create_power_system(input)
                 optimize!(model)
@@ -5074,7 +5077,7 @@ import Clarabel
             @test terms == Dict(:a => 80.0, :zone => 30.0, :c => 80.0)
         end
 
-        @testset "reserves are headroom, not energy" begin
+        @testset "reserves are headroom, not consumption" begin
             # Reserves used to enter the power balance as consumption: the model
             # generated the dynamic reserve as real energy (70 MW for a 50 MW load).
             H = 2
@@ -9806,6 +9809,108 @@ import Clarabel
             end
         end
 
+        @testset "a battery holds reserve within its stored energy" begin
+            # A battery held as reserve its free power, whatever it stored: an
+            # empty one "held" its whole rating. The reserve it adds by
+            # discharging now needs stored energy for `reserve_duration`
+            # hours at its node (1 hour without a value; 0, power alone).
+            # The 30 MW unit carries the 30 MW of load and is not reservable:
+            # nothing can charge the 20 MW battery, at 5 MWh (η 0.95) or at
+            # 50 MWh; 20 MW of static reserve are required.
+            rloss(vars, H) = [value(vars.reserve_static_loss[1, t]) for t in 1:H]
+            function held(cap, tau; H = 4, tres = 1)
+                kw = tau === nothing ? (;) : (; reserve_duration = Dict(1 => tau))
+                model, vars, _ = bat_dispatch([mkbat(cap = cap)], fill(30.0, H); gas_mw = 30.0,
+                    tres = tres, cyclic_end_soc = false,
+                    reserve_static_requirement = Dict(1 => 20.0),
+                    loss_of_reserve_static = 1.0e-3, loss_of_load_penalty = 1.0e3, kw...)
+                return model, vars
+            end
+            # 5 MWh sustain 5 × 0.95 = 4.75 MW for one hour, 2.375 MW for two
+            for (tau, mw) in ((nothing, 4.75), (1.0, 4.75), (2.0, 2.375))
+                model, vars = held(10.0, tau)
+                @test rloss(vars, 4) ≈ fill(20.0 - mw, 4) atol = 1e-6
+                # It neither spends its energy nor charges and discharges at
+                # once to count a charge it could cut
+                @test [value(vars.bat_soc[1, 1, t]) for t in 1:5] ≈ fill(5.0, 5) atol = 1e-6
+                @test sum(value(vars.bat_charge[1, 1, t]) for t in 1:4) ≈ 0.0 atol = 1e-6
+                @test length(vars.bat_reserve) == 4
+                @test constraint_by_name(model, "bat_reserve_energy_bi1_b1_t1") !== nothing
+            end
+            # The hour of reserve is an hour, whatever the step
+            model, vars = held(10.0, 1.0; tres = 2)
+            @test rloss(vars, 4) ≈ fill(15.25, 4) atol = 1e-6
+            # 0 hours: power alone, as before, and no variable or row for it
+            model, vars = held(10.0, 0.0)
+            @test rloss(vars, 4) ≈ zeros(4) atol = 1e-6
+            @test isempty(vars.bat_reserve)
+            @test constraint_by_name(model, "bat_reserve_energy_bi1_b1_t1") === nothing
+            # With 50 MWh the 20 MW are held for one hour and for two
+            for tau in (1.0, 2.0)
+                _, vars = held(100.0, tau)
+                @test rloss(vars, 4) ≈ zeros(4) atol = 1e-6
+            end
+            # The energy per MW of reserve
+            @test collect(ESFEX.battery_reserve_energy(1.0, 1.0, 0.9, 0.8)) ≈ [1.25, 0.9]
+            @test collect(ESFEX.battery_reserve_energy(1.0, 2.0, 0.9, 0.8)) ≈ [1.25, 0.9]
+            @test collect(ESFEX.battery_reserve_energy(3.0, 1.0, 0.9, 0.8)) ≈ [3.75, 0.9 + 2.5]
+            @test ESFEX.reserve_duration_at((; reserve_duration = Dict(2 => 4.0)), 2) == 4.0
+            @test ESFEX.reserve_duration_at((; reserve_duration = Dict(2 => 4.0)), 1) == 1.0
+            @test ESFEX.reserve_duration_at((; x = 1), 1) == 1.0
+
+            # A battery that discharges holds what its level after the step's
+            # discharge sustains: 20 MWh, 10 MW discharged (40 MW of load on
+            # the 30 MW unit) leave 9.474 MWh = 9 MW for an hour, of the 10
+            # MW its power leaves free
+            for (tau, short) in ((1.0, 1.0), (0.0, 0.0))
+                _, vars, _ = bat_dispatch([mkbat(cap = 40.0)], [40.0]; gas_mw = 30.0,
+                    cyclic_end_soc = false, reserve_static_requirement = Dict(1 => 10.0),
+                    reserve_duration = Dict(1 => tau),
+                    loss_of_reserve_static = 1.0e-3, loss_of_load_penalty = 1.0e3)
+                @test value(vars.bat_discharge[1, 1, 1]) ≈ 10.0 atol = 1e-6
+                @test rloss(vars, 1) ≈ [short] atol = 1e-6
+            end
+
+            # An empty battery that charges holds the charge it can cut: it
+            # needs no stored energy. 10 MW of the 40 MW unit are free to
+            # charge it, and 10 MW of reserve are held from the first step
+            empty = ESFEX.with_fields(mkbat(cap = 100.0); soc_initial = [0.0])
+            _, vars, _ = bat_dispatch([empty], fill(30.0, 4); gas_mw = 40.0,
+                cyclic_end_soc = false, reserve_static_requirement = Dict(1 => 10.0),
+                loss_of_reserve_static = 1.0, loss_of_load_penalty = 1.0e3)
+            @test rloss(vars, 4) ≈ zeros(4) atol = 1e-6
+            @test value(vars.bat_charge[1, 1, 1]) ≈ 10.0 atol = 1e-6
+            @test collect(value.(vars.bat_reserve[(1, 1, 1)])) ≈ [0.0, 10.0] atol = 1e-6
+            # For two hours in a one-hour step, the second hour has no charge
+            # to cut: 9.5 MWh arrive, c × (0.95 + 1 / 0.95) ≤ 9.5
+            _, vars, _ = bat_dispatch([empty], [30.0]; gas_mw = 40.0,
+                cyclic_end_soc = false, reserve_static_requirement = Dict(1 => 10.0),
+                reserve_duration = Dict(1 => 2.0),
+                loss_of_reserve_static = 1.0, loss_of_load_penalty = 1.0e3)
+            cut = 9.5 / (0.95 + 1 / 0.95)
+            @test collect(value.(vars.bat_reserve[(1, 1, 1)])) ≈ [0.0, cut] atol = 1e-6
+            @test rloss(vars, 1) ≈ [10.0 - cut] atol = 1e-6
+
+            # The master's day holds the same rule for the batteries in
+            # service: the 20 MW / 10 MWh battery, full all day (a day starts
+            # at the level that suits it), sustains 9.5 MW for an hour and
+            # 4.75 MW for two. Benders agrees.
+            for (tau, mw, nvar) in ((1.0, 9.5, 48), (2.0, 4.75, 48), (0.0, 20.0, 0))
+                inp = bat_master([mkbat(cap = 10.0)], fill(40.0, 24);
+                    reserve_static_requirement = Dict(1 => 20.0),
+                    reserve_static_default_ratio = 0.0, reserve_duration = Dict(1 => tau),
+                    loss_of_reserve_static = 1.0e-3, loss_of_load_penalty = 1.0e3,
+                    loss_model = "none")
+                model, _ = master1(inp)
+                @test sum(mvals(model, "op_y1_d1_rs_loss")) ≈ 24 * (20.0 - mw) atol = 1e-6
+                @test length(mvals(model, "bat_reserve")) == nvar
+                br = run_benders_decomposition(inp; max_iterations = 60, tolerance = 1e-7,
+                                               verbose_benders = false)
+                @test br.gap < 1e-6
+                @test br.objective ≈ objective_value(model) rtol = 1e-6
+            end
+        end
+
         @testset "battery fixed cost per MW-year, prorated to the window" begin
             m0, _, _ = bat_dispatch([mkbat()], fill(30.0, H24))
             m1, v1, i1 = bat_dispatch([mkbat(fixed = 1.0e-3)], fill(30.0, H24))
@@ -10160,6 +10265,7 @@ import Clarabel
             ch = variable_by_name(om, "op_y1_d1_bat_ch[1,1,13]")
             con = only(c for c in all_constraints(om, AffExpr, ESFEX.JuMP.MOI.LessThan{Float64})
                        if haskey(constraint_object(c).func.terms, ch) &&
+                          haskey(constraint_object(c).func.terms, ext) &&
                           length(constraint_object(c).func.terms) == 2)
             @test ESFEX.JuMP.normalized_coefficient(con, ext) ≈ -0.025
         end
@@ -13057,6 +13163,22 @@ import Clarabel
                 loss_of_reserve_static = 1.0e-3,
                 representative_days_per_year = 1, min_day_separation = 1,
                 loss_model = "none", verbose = false)
+            # The battery the master builds holds the 10 MW with energy
+            # behind them for `reserve_duration` hours: 10 × τ / 0.95 MWh,
+            # the 10 MWh of its shortest duration with 0 hours
+            for (tau, mwh, nvar) in ((1.0, 10.0 / 0.95, 48), (2.0, 20.0 / 0.95, 48), (0.0, 10.0, 0))
+                inp = ESFEX.with_fields(res_inp(TechnologyConfig[], [li(true)]);
+                                        reserve_duration = Dict(1 => tau))
+                model, mvars = master1(inp)
+                @test value(mvars.bat_tech_power_investment[1][1][1]) ≈ 10.0 atol = 1e-6
+                @test value(mvars.bat_tech_capacity_investment[1][1][1]) ≈ mwh atol = 1e-6
+                @test sum(mvals(model, "op_y1_d1_rs_loss")) ≈ 0.0 atol = 1e-6
+                @test length(mvals(model, "bat_tech_res")) == nvar
+                br = run_benders_decomposition(inp; max_iterations = 60, tolerance = 1e-7,
+                                               verbose_benders = false)
+                @test br.gap < 1e-6
+                @test br.objective ≈ objective_value(model) rtol = 1e-6
+            end
             # (technologies, battery technologies, MW built, reserve shortfall)
             cases = (
                 ([gt(1.0, true)], BatteryTechnologyConfig[], 10.0, 0.0),

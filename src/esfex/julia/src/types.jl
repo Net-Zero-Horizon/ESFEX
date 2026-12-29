@@ -1528,6 +1528,10 @@ struct PowerSystemInput
     # Reserve requirements per bus from config
     reserve_static_requirement::Dict{Int, Float64}
     reserve_dynamic_requirement::Dict{Int, Float64}
+    # Hours for which the reserve a battery holds at each node must have
+    # stored energy behind it (`reserve_duration`); a node without an entry,
+    # 1 hour; 0, no energy required (`battery_upward_reserve!`)
+    reserve_duration::Dict{Int, Float64}
 
     # Configurable parameters (previously hardcoded)
     soc_end_tolerance::Float64              # Battery end-of-horizon SOC tolerance (±fraction)
@@ -1675,6 +1679,7 @@ function PowerSystemInput(;
     # Reserve requirements per bus from config
     reserve_static_requirement::Dict{Int, Float64} = Dict{Int, Float64}(),
     reserve_dynamic_requirement::Dict{Int, Float64} = Dict{Int, Float64}(),
+    reserve_duration::Dict{Int, Float64} = Dict{Int, Float64}(),
     # Configurable parameters (previously hardcoded)
     soc_end_tolerance::Float64 = 0.05,
     cyclic_end_soc::Bool = true,
@@ -1755,6 +1760,7 @@ function PowerSystemInput(;
         co2_budget_violation_penalty,
         reserve_static_requirement,
         reserve_dynamic_requirement,
+        reserve_duration,
         soc_end_tolerance,
         cyclic_end_soc,
         bat_soc_end_min,
@@ -1956,6 +1962,15 @@ mutable struct PowerSystemVariables
     # Losses per line and hour of the DC power flow (`loss_value`), nothing for
     # a line without; nothing when the flow is lossless or not DC
     line_losses::Union{Vector{Union{Nothing, Vector{LossStep}}}, Nothing}
+
+    # The reserve a battery holds by discharging, with stored energy behind
+    # it (`battery_upward_reserve!`):
+    # (bat, bus) → the lowest state of charge allowed, one value for every
+    # step or one per step 1..hours+1 (`add_battery_constraints!`)
+    bat_soc_floor::Dict{Tuple{Int,Int}, Any}
+    # (bat, bus, step) → the discharge it can add and the charge it can cut,
+    # where a reserve rule asked for them
+    bat_reserve::Dict{Tuple{Int,Int,Int}, Tuple{VariableRef, VariableRef}}
 end
 
 # Constructor with optional fields defaulting to nothing
@@ -1992,7 +2007,9 @@ function PowerSystemVariables(
     gen_seg_output = Dict{Tuple{Int,Int}, Any}(),
     bat_seg_discharge = Dict{Tuple{Int,Int}, Any}(),
     acopf_vars = nothing,
-    line_losses = nothing
+    line_losses = nothing,
+    bat_soc_floor = Dict{Tuple{Int,Int}, Any}(),
+    bat_reserve = Dict{Tuple{Int,Int,Int}, Tuple{VariableRef, VariableRef}}()
 )
     return PowerSystemVariables(
         gen_output, gen_status, gen_startup, gen_shutdown,
@@ -2023,7 +2040,9 @@ function PowerSystemVariables(
         gen_seg_output,
         bat_seg_discharge,
         acopf_vars,
-        line_losses
+        line_losses,
+        bat_soc_floor,
+        bat_reserve
     )
 end
 
@@ -2998,6 +3017,7 @@ struct MasterProblemInput
     reserve_static_default_ratio::Float64   # Default static reserve as fraction of demand
     reserve_static_requirement::Dict{Int, Float64}  # Per-bus static reserve (MW)
     reserve_dynamic_requirement::Dict{Int, Float64}  # Per-bus dynamic reserve (MW)
+    reserve_duration::Dict{Int, Float64}    # Per-node hours of stored energy behind a battery's reserve (no entry: 1)
     dynamic_reserve_contribution::Float64   # Fraction of rated_power for dynamic reserve
     loss_of_reserve_static::Float64         # Penalty $/MW for unmet static reserve
     loss_of_reserve_dynamic::Float64        # Penalty $/MW for unmet dynamic reserve
@@ -3150,6 +3170,7 @@ function MasterProblemInput(;
     reserve_static_default_ratio::Float64 = 0.15,
     reserve_static_requirement::Dict{Int, Float64} = Dict{Int, Float64}(),
     reserve_dynamic_requirement::Dict{Int, Float64} = Dict{Int, Float64}(),
+    reserve_duration::Dict{Int, Float64} = Dict{Int, Float64}(),
     dynamic_reserve_contribution::Float64 = 0.5,
     loss_of_reserve_static::Float64 = 1.0e4,
     loss_of_reserve_dynamic::Float64 = 1.0e4,
@@ -3218,6 +3239,7 @@ function MasterProblemInput(;
         hours_per_year,
         reserve_static_default_ratio,
         reserve_static_requirement, reserve_dynamic_requirement,
+        reserve_duration,
         dynamic_reserve_contribution,
         loss_of_reserve_static, loss_of_reserve_dynamic,
         inertia_limit, loss_of_inertia_penalty,

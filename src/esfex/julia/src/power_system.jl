@@ -1948,6 +1948,8 @@ function add_battery_constraints!(model, vars::PowerSystemVariables, input;
 
                 soc_min_b = bat.soc_min[b]
                 soc_max_b = max(b <= length(bat.soc_max) ? bat.soc_max[b] : 1.0, soc_min_b)
+                # The level a reserve's energy counts from (battery_upward_reserve!)
+                vars.bat_soc_floor[(bi, b)] = soc_min_b * effective_capacity
                 # A period linked to the others starts at the level handed in.
                 # The rest close on themselves (below) at the level that
                 # suits each: soc_initial is the dispatch's
@@ -2072,6 +2074,8 @@ function add_battery_constraints!(model, vars::PowerSystemVariables, input;
                     soc_floor[t+1] = min(soc_min_b * capacity,
                         (1 - self_discharge) * soc_floor[t] + η_charge * charge_limit[t] * tres)
                 end
+                # The level a reserve's energy counts from (battery_upward_reserve!)
+                vars.bat_soc_floor[(bi, b)] = soc_floor
 
                 for t in 1:hours
                     limit_above!(model, vars.bat_charge[bi, b, t], charge_limit[t],
@@ -2652,9 +2656,11 @@ system, wherever it sits:
     Σ_{n∈S} (reserve_static[n,t] + reserve_dynamic[n,t]) ≤ Σ_{n∈S} headroom[n,t]
     Σ_{n∈S} reserve_dynamic[n,t] ≤ Σ_{n∈S} dynamic_capability[n,t]
 
-Reserve is headroom, not energy: static and dynamic reserve share it (a MW of
-headroom counts once). In unit commitment only committed generators hold
-headroom. Dynamic reserve is further limited to
+Reserve is headroom: static and dynamic reserve share it (a MW of headroom
+counts once). In unit commitment only committed generators hold headroom. A
+battery holds the charge it can cut and the discharge it can add within its
+power and its stored energy for `reserve_duration` hours
+(`battery_upward_reserve!`). Dynamic reserve is further limited to
 `dynamic_reserve_contribution` of the rated power that can respond.
 
 Each node's held reserve is the same share of its requirement across the
@@ -2796,15 +2802,14 @@ function add_reserve_constraints!(model, vars::PowerSystemVariables, input;
                             add_to_expression!(available_reserve, -1.0, vars.gen_output[g, b, t])
                         end
                     end
-                    # Battery contribution: discharge headroom + charge that can be cut.
-                    # A battery currently dispatching P_d has (P_d_max - P_d) more to
-                    # give; one currently charging P_c can release P_c by stopping.
+                    # Battery contribution: the charge that can be cut and the
+                    # discharge it can add, within its power and its stored
+                    # energy (battery_upward_reserve!)
                     for bi in bats_at_bus[b]
                         p = bat_power(bi, b, t)
                         p === nothing && continue
-                        add_to_expression!(available_reserve, p)
-                        add_to_expression!(available_reserve, -1.0, vars.bat_discharge[bi, b, t])
-                        add_to_expression!(available_reserve, 1.0, vars.bat_charge[bi, b, t])
+                        add_to_expression!(available_reserve,
+                            battery_upward_reserve!(model, vars, input, bi, b, t, p))
                     end
                     if extra_headroom !== nothing
                         extra = extra_headroom(b, t)
@@ -2897,6 +2902,101 @@ function system_node_groups(groups::AbstractVector, n_node::Integer)
     end
     rest = findall(!, seen)
     isempty(rest) || push!(out, rest)
+    return out
+end
+
+"""
+    reserve_duration_at(input, node) -> Float64
+
+Hours for which the reserve a battery holds at `node` must have stored energy
+behind it (`reserve_duration`): 1 for a node the input gives no value, or
+when the input has none; 0 asks for no energy.
+"""
+function reserve_duration_at(input, node::Int)::Float64
+    hasproperty(input, :reserve_duration) || return 1.0
+    return max(0.0, Float64(get(input.reserve_duration, node, 1.0)))
+end
+
+"""
+    battery_reserve_energy(τ, Δt, η_c, η_d) -> (per MW of discharge added, per MW of charge cut)
+
+The stored energy (MWh) a battery needs behind each MW of upward reserve it
+holds for `τ` hours in a step of `Δt` hours: `τ / η_d` for the discharge it
+adds; for the charge it cuts, the charge that does not arrive during the
+step, `η_c · min(τ, Δt)`, plus, for the hours past the step, the discharge
+that replaces it, `max(τ − Δt, 0) / η_d`.
+"""
+battery_reserve_energy(τ::Real, Δt::Real, η_c::Real, η_d::Real) =
+    (τ / η_d, η_c * min(τ, Δt) + max(τ - Δt, 0.0) / η_d)
+
+"""
+    battery_upward_reserve!(model, vars, input, bi, b, t, p) -> AffExpr
+
+The upward reserve battery `bi` at bus `b` can hold at step `t`, with `p` its
+discharge power then (`battery_reserve_power`): the charge it can cut, `c`,
+plus the discharge it can add, `r`,
+
+    c[t] + r[t]
+    c[t] ≤ charge[t]
+    r[t] + discharge[t] ≤ p
+    r[t] · τ / η_d + c[t] · (η_c · min(τ, Δt) + max(τ − Δt, 0) / η_d) ≤ soc[t+1] − floor[t+1]
+
+with `τ` the hours the reserve must be sustained at the battery's node
+(`reserve_duration_at`), `η_c` and `η_d` the charge and discharge
+efficiencies, `Δt` the step and `soc[t+1]` the state of charge the step's
+schedule ends at, above its lowest allowed level `floor` (`vars.bat_soc_floor`,
+written by `add_battery_constraints!`). The energy row is what the reserve
+takes from that level when it is called for `τ` hours: the discharge added,
+the charge that no longer arrives during the step and, past the step, where
+no charge is known to be cut, the discharge that replaces it
+(`battery_reserve_energy`). So with `τ ≤ Δt` a battery that only charges
+holds the whole charge it can cut whatever it stores, one that discharges
+holds what its level after the step's discharge sustains, and charging and
+discharging in the same step adds no reserve. With `τ = 0` the reserve is
+power alone, `p − discharge[t] + charge[t]`, and no variable is created.
+
+`r[t]` and `c[t]` (`bat_reserve[bi,b,t]`, `bat_reserve_cut[bi,b,t]`, kept in
+`vars.bat_reserve`) and their rows (`bat_reserve_power_…`,
+`bat_reserve_cut_…`, `bat_reserve_energy_…`) are written the first time a
+reserve rule asks for the step; the operating reserve and the generation N-1
+of a step read the same variables.
+"""
+function battery_upward_reserve!(model, vars::PowerSystemVariables, input,
+                                 bi::Int, b::Int, t::Int, p)::AffExpr
+    out = AffExpr(0.0)
+    tau = reserve_duration_at(input, input.network.bus_to_node[b])
+    if tau <= 0
+        add_to_expression!(out, p)
+        add_to_expression!(out, -1.0, vars.bat_discharge[bi, b, t])
+        add_to_expression!(out, 1.0, vars.bat_charge[bi, b, t])
+        return out
+    end
+    r, c = get!(vars.bat_reserve, (bi, b, t)) do
+        haskey(vars.bat_soc_floor, (bi, b)) ||
+            error("Battery $(bi) at bus $(b) holds reserve, but its lowest state of charge " *
+                  "is not known: `add_battery_constraints!` must run before the reserve rules.")
+        floor = vars.bat_soc_floor[(bi, b)]
+        floor_end = floor isa AbstractVector ? floor[t + 1] : floor
+        sfx = name_suffix(input)
+        bat = input.batteries[bi]
+        η_d = bat.discharge_efficiency[b] > 0 ? bat.discharge_efficiency[b] : 1.0
+        η_c = bat.charge_efficiency[b] > 0 ? bat.charge_efficiency[b] : 1.0
+        tres = input.temporal.resolution_hours > 0 ? input.temporal.resolution_hours : 1
+        tag = "bi$(bi)_b$(b)_t$(t)$(sfx)"
+        r = @variable(model, lower_bound = 0, base_name = "bat_reserve[$(bi),$(b),$(t)]$(sfx)")
+        c = @variable(model, lower_bound = 0,
+                      base_name = "bat_reserve_cut[$(bi),$(b),$(t)]$(sfx)")
+        @constraint(model, r + vars.bat_discharge[bi, b, t] <= p,
+                    base_name = "bat_reserve_power_$(tag)")
+        @constraint(model, c <= vars.bat_charge[bi, b, t],
+                    base_name = "bat_reserve_cut_$(tag)")
+        e_r, e_c = battery_reserve_energy(tau, tres, η_c, η_d)
+        @constraint(model, e_r * r + e_c * c <= vars.bat_soc[bi, b, t+1] - floor_end,
+                    base_name = "bat_reserve_energy_$(tag)")
+        (r, c)
+    end
+    add_to_expression!(out, 1.0, r)
+    add_to_expression!(out, 1.0, c)
     return out
 end
 
@@ -3481,9 +3581,7 @@ function _add_system_gen_n1!(model, vars::PowerSystemVariables, input::PowerSyst
             in_system(b) || continue
             p = bat_power(bi, b, t)
             p === nothing && continue
-            add_to_expression!(cover, p)
-            add_to_expression!(cover, -1.0, vars.bat_discharge[bi, b, t])
-            add_to_expression!(cover, 1.0, vars.bat_charge[bi, b, t])
+            add_to_expression!(cover, battery_upward_reserve!(model, vars, input, bi, b, t, p))
         end
         short = @variable(model, lower_bound = 0, base_name = "$(cname)_shortfall_t$(t)")
         need = pct ?

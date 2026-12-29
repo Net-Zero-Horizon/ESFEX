@@ -624,7 +624,12 @@ class TestMasterProblemSolve:
         jl.seval("using JuMP")
         jl.seval("global _bz_model")
         jl._bz_model = model
-        jl.seval("optimize!(_bz_model)")
+        # Solved as a run solves it (optimize_master!): with the master's
+        # method and the line limits a flow passes, which the model leaves
+        # out until then. A plain optimize! solves another problem, by
+        # HiGHS's dual simplex, which gives up on this case's costs (up to
+        # 2e9) once the batteries' reserve rows are in the model.
+        jl.seval("ESFEX.optimize_master!(_bz_model)")
         mono_status = str(jl.seval("termination_status(_bz_model)"))
         assert "OPTIMAL" in mono_status or "LOCALLY_SOLVED" in mono_status
         mono_obj = float(ESFEX.extract_master_solution(model, mvars, mono_in).objective)

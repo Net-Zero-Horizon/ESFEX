@@ -4471,7 +4471,9 @@ rules for the units they become (`add_reserve_constraints!`), as
   `d × cap`, `d = dynamic_reserve_contribution`.
 - `(:bat_tech, bt, a, d)`: a reservable battery technology. Headroom
   `a × P − discharge + charge` with `P` the discharge power built and `a` its
-  availability; dynamic capability `d × P`, `d = a × dynamic_reserve_contribution`.
+  availability, the discharge part within its stored energy
+  (`master_unit_headroom`); dynamic capability `d × P`,
+  `d = a × dynamic_reserve_contribution`.
 
 `a` and `d` are the coefficients of the capacity built (master investment
 expressions, Benders subproblem constants) in the system's reserve headroom
@@ -4497,7 +4499,8 @@ end
 
 """
     master_unit_headroom(input, start_hour, tech_output, tech_cap,
-                         bt_dis, bt_ch, bt_pow) -> Function
+                         bt_dis, bt_ch, bt_pow;
+                         model, bt_soc, bt_site_power, bt_site_energy, suffix) -> Function
 
 `extra_headroom` for `add_reserve_constraints!` in a master day: `(b, ts) ->
 (headroom, dynamic)` of the candidate units at bus `b`
@@ -4505,9 +4508,71 @@ end
 `tech_cap(t, b)` and `bt_pow(bt, b)` give the capacity built; `tech_output`,
 `bt_dis` and `bt_ch` are the day's dispatch variables (`nothing` without
 technologies / battery technologies).
+
+With `model` and the day's states of charge `bt_soc` (`add_battery_tech_day!`),
+a battery technology holds reserve as the dispatch's batteries do
+(`battery_upward_reserve!`): per site, the charge it can cut `c` plus the
+discharge it can add `r` (`bat_tech_res…[bt,node,step]`,
+`bat_tech_res_cut…[bt,node,step]`, written the first time a step asks for
+them) with
+
+    c ≤ charge
+    r + discharge ≤ a × P
+    r · τ / η_d + c · (η_c · min(τ, Δt) + max(τ − Δt, 0) / η_d) ≤ soc[ts] − soc_min × E
+
+`P = bt_site_power(bt, s)` and `E = bt_site_energy(bt, s)` the power and
+energy built at the site, `a` its availability, `soc[ts]` the level the
+step's schedule ends at and `τ` the longest `reserve_duration` of the site's
+nodes; a bus holds its share of both. A site with `τ = 0` holds
+`a × P − discharge + charge`.
 """
 function master_unit_headroom(input::MasterProblemInput, start_hour::Int, tech_output,
-                              tech_cap::Function, bt_dis, bt_ch, bt_pow::Function)
+                              tech_cap::Function, bt_dis, bt_ch, bt_pow::Function;
+                              model::Union{Model, Nothing} = nothing, bt_soc = nothing,
+                              bt_site_power::Union{Function, Nothing} = nothing,
+                              bt_site_energy::Union{Function, Nothing} = nothing,
+                              suffix::String = "")
+    energy_backed = model !== nothing && bt_soc !== nothing &&
+        bt_site_power !== nothing && bt_site_energy !== nothing
+    b2n = input.network.bus_to_node
+    tres = input.temporal_resolution_hours > 0 ? input.temporal_resolution_hours : 1
+    held = Dict{Tuple{Int,Int,Int}, Tuple{VariableRef, VariableRef}}()
+    # The reserve a battery technology holds at a bus and step within its
+    # stored energy: the bus's share of its site's; nothing where it needs
+    # no energy
+    site_reserve(bt::Int, b::Int, ts::Int) = begin
+        energy_backed || return nothing
+        sites = bt_dis.sites[bt]
+        s = sites.site_of_bus[b]
+        s == 0 && return nothing
+        site = sites.list[s]
+        btech = input.battery_technologies[bt]
+        tau = maximum(reserve_duration_at(input, b2n[bb]) for bb in site.buses)
+        η_d = site_value(site, btech.discharge_efficiency)
+        η_c = site_value(site, btech.charge_efficiency)
+        (tau > 0 && η_d > 0 && η_c > 0) || return nothing
+        r, c = get!(held, (bt, s, ts)) do
+            hour = start_hour + ts - 1
+            m = btech.availability
+            a = site_value(bb -> size(m, 1) == 0 ? 1.0 : m[mod1(hour, size(m, 1)), bb], site)
+            floor = site_value(site, btech.soc_min) * bt_site_energy(bt, s)
+            tag = "bt$(bt)_n$(site.node)_ts$(ts)$(suffix)"
+            r = @variable(model, lower_bound = 0,
+                          base_name = "bat_tech_res$(suffix)[$(bt),$(site.node),$(ts)]")
+            c = @variable(model, lower_bound = 0,
+                          base_name = "bat_tech_res_cut$(suffix)[$(bt),$(site.node),$(ts)]")
+            @constraint(model, r + site_var(bt_dis, bt, s, ts) <= a * bt_site_power(bt, s),
+                        base_name = "bt_reserve_power_$(tag)")
+            @constraint(model, c <= site_var(bt_ch, bt, s, ts),
+                        base_name = "bt_reserve_cut_$(tag)")
+            e_r, e_c = battery_reserve_energy(tau, tres, η_c, η_d)
+            @constraint(model, e_r * r + e_c * c <= site_var(bt_soc, bt, s, ts) - floor,
+                        base_name = "bt_reserve_energy_$(tag)")
+            (r, c)
+        end
+        share = sites.share_of_bus[b]
+        return AffExpr(0.0, r => share, c => share)
+    end
     return (b, ts) -> begin
         headroom = AffExpr(0.0)
         dynamic = AffExpr(0.0)
@@ -4522,9 +4587,14 @@ function master_unit_headroom(input::MasterProblemInput, start_hour::Int, tech_o
             else
                 bt_dis === nothing && continue
                 P = bt_pow(i, b)
-                add_to_expression!(headroom, P, a)
-                add_to_expression!(headroom, -1.0, bt_dis[i, b, ts])
-                add_to_expression!(headroom, 1.0, bt_ch[i, b, ts])
+                r = site_reserve(i, b, ts)
+                if r === nothing
+                    add_to_expression!(headroom, P, a)
+                    add_to_expression!(headroom, -1.0, bt_dis[i, b, ts])
+                    add_to_expression!(headroom, 1.0, bt_ch[i, b, ts])
+                else
+                    add_to_expression!(headroom, r)
+                end
                 add_to_expression!(dynamic, P, d)
             end
             any_unit = true
@@ -4842,6 +4912,7 @@ function add_day_operational_constraints!(
         reserve_static_requirement = input.reserve_static_requirement,
         reserve_static_default_ratio = input.reserve_static_default_ratio,
         reserve_dynamic_requirement = input.reserve_dynamic_requirement,
+        reserve_duration = input.reserve_duration,
         dynamic_reserve_contribution = input.dynamic_reserve_contribution,
         # Reserves are pooled per system (one per original system of a merged run)
         reserve_node_groups = system_node_groups(input.co2_budget_groups, n_nodes),
@@ -4895,7 +4966,11 @@ function add_day_operational_constraints!(
         battery_capacity_override=total_cap_bat_power,
         demand_scale=1.0,  # demand already scaled in demand_slice
         extra_headroom=master_unit_headroom(input, start_hour, tech_output,
-            tech_cap, bat_tech_discharge, bat_tech_charge, bt_pow))
+            tech_cap, bat_tech_discharge, bat_tech_charge, bt_pow;
+            model = model, bt_soc = bat_tech_soc,
+            bt_site_power = (bt, s) -> bat_tech_site_power(vars, input, bt, s, year_idx),
+            bt_site_energy = (bt, s) -> bat_tech_site_energy(vars, input, bt, s, year_idx),
+            suffix = "_y$(year_idx)_d$(day_idx)"))
     add_inertia_constraints!(model, ps_vars, day_input)
     # AC/DC and frequency converters as the dispatch models them, at their
     # rated power plus the converter capacity the master builds

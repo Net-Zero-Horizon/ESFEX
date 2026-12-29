@@ -124,6 +124,7 @@ class NodeForm(QWidget):
         self._reserve_duration = QSpinBox()
         self._reserve_duration.setRange(0, 24)
         self._reserve_duration.editingFinished.connect(self._on_changed)
+        self._reserve_duration.setToolTip(tr("node_form.reserve_duration_tooltip"))
         form.addRow(tr("node_form.reserve_duration"), self._reserve_duration)
 
         self._losses = QDoubleSpinBox()

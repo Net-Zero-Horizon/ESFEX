@@ -20,7 +20,7 @@ A node is a geographic aggregation: it owns one or more buses and holds the dema
 | | Centroid (geographic reference): Latitude / Longitude | degrees | Optional reference point (WGS84). **Place** picks it on the map; **View** centres the map on it. |
 | | Static Reserve | MW | Minimum spinning reserve requirement of this node. The requirements of all the nodes of a system are added up and held in the free capacity of any reservable generator or battery of that system (in unit commitment, only committed units count), not only the ones at this node. It is capacity kept free, not energy generated. |
 | | Dynamic Reserve | MW | Frequency-response reserve requirement. Held in the same free capacity as the static reserve (a MW counts once); each unit can give at most `dynamic_reserve_contribution` of its rated power. |
-| | Reserve Duration | h | Duration over which reserve capacity must be sustained. Integer, 0 to 24; default 1. |
+| | Reserve Duration | h | Hours for which the reserve a battery at the node holds by discharging must have stored energy behind it, in the dispatch and in the master. 0: its free power counts whatever it stores. Integer, 0 to 24; default 1. |
 | | Losses | frac | Distribution losses at this node (0.0 to 1.0). A value of 0.03 means 3% of generation is lost in local distribution. |
 | | Trans. Invest Cost | $/MW | Cost per MW of transmission built on a corridor at this node (`transference_invest_cost`): a corridor costs the higher of its two nodes' values. |
 | | Trans. Invest Max | MW | Most MW the master may add over the horizon to a corridor at this node (`transference_invest_max`): a corridor gains at most the smaller of its two nodes' values. 0 = no transmission investment. |

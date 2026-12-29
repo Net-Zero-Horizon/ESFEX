@@ -252,6 +252,7 @@
     "reserve_static": "Réserve statique (MW) :",
     "reserve_dynamic": "Réserve dynamique (MW) :",
     "reserve_duration": "Durée de réserve (h) :",
+    "reserve_duration_tooltip": "Heures pendant lesquelles la réserve qu'une batterie de ce nœud fournit en déchargeant doit être couverte par de l'énergie stockée, dans le dispatch et dans le plan. 0 : sa puissance libre compte quelle que soit son énergie.",
     "losses": "Pertes (frac) :",
     "invest_cost": "Coût d'invest. transport ($/MW) :",
     "invest_max": "Invest. transport max (MW) :",
