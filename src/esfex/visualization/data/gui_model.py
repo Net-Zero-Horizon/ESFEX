@@ -611,7 +611,7 @@ class GuiSystemSettings:
     # in the dispatch and in the master's days) and the master's capacity
     # reserve (capacity adequacy, reserve_margin)
     operating_reserve: bool = True
-    planning_reserve: bool = True
+    planning_reserve: bool = False
     sim_rooftop: bool = False
     # CO2 budget (merged from former GuiCO2Budget)
     co2_budget_enabled: bool = True

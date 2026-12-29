@@ -120,7 +120,7 @@ class PypsaImportOptions:
     min_annual_increment: float = 0.01
     max_annual_increment: float = 0.10
     max_annual_investment: Optional[float] = 20e9  # 9  None: no budget
-    reserve_margin: float = 1.15             # 10 at least 1.0
+    reserve_margin: Optional[float] = None   # 10 None: no adequacy rule, else at least 1.0
     max_curtailment_ratio: float = 0.05      # 11 1.0: no cap
     reserve_static_ratio: float = 0.15       # 12 0: no static reserve
     co2_cap: str = "network"                 # 13 network | off | value
@@ -187,7 +187,7 @@ class PypsaImportOptions:
                     "min_annual_increment", "max_annual_increment"):
             if not 0.0 <= float(getattr(self, key)) <= 1.0:
                 bad(key, "must be between 0 and 1")
-        if self.reserve_margin < 1.0:
+        if self.reserve_margin is not None and self.reserve_margin < 1.0:
             bad("reserve_margin", "must be at least 1.0")
         if not 0.0 < self.max_dod <= 1.0:
             bad("max_dod", "must be above 0 and at most 1")
@@ -1427,6 +1427,7 @@ class _Importer:
         s.max_annual_increment = float(o.max_annual_increment)
         s.max_annual_investment = (None if o.max_annual_investment is None
                                    else float(o.max_annual_investment))
+        s.planning_reserve = o.reserve_margin is not None
         p.max_curtailment_ratio = float(o.max_curtailment_ratio)
         s.co2_budget_enabled = self.co2_budget is not None
         s.co2_annual_budget = float(self.co2_budget or 0.0)
@@ -1451,7 +1452,9 @@ class _Importer:
             {"key": f"{sk}.min_annual_increment", "value": s.min_annual_increment},
             {"key": f"{sk}.max_annual_increment", "value": s.max_annual_increment},
             {"key": f"{sk}.max_annual_investment", "value": s.max_annual_investment},
-            {"key": f"{sk}.reserve_margin", "value": float(self.opt.reserve_margin)},
+            {"key": f"{sk}.planning_reserve", "value": s.planning_reserve},
+            *([{"key": f"{sk}.reserve_margin", "value": float(self.opt.reserve_margin)}]
+              if s.planning_reserve else []),
             {"key": f"{sk}.penalties.max_curtailment_ratio", "value": p.max_curtailment_ratio},
             {"key": f"{sk}.reserve_static_default_ratio",
              "value": float(self.opt.reserve_static_ratio)},
@@ -1516,7 +1519,9 @@ class _Importer:
             fuel_transport_distances=[[0.0] * nn for _ in range(nn)], fuels={},
             technologies=techs, battery_technologies=bat_techs,
             non_fuel_om_adder=bool(self.opt.non_fuel_om_adder),
-            reserve_margin=float(self.opt.reserve_margin),
+            planning_reserve=self.opt.reserve_margin is not None,
+            **({} if self.opt.reserve_margin is None
+               else {"reserve_margin": float(self.opt.reserve_margin)}),
             reserve_static_default_ratio=float(self.opt.reserve_static_ratio),
             dc_power_flow=DCPowerFlowConfig(loss_model=self.opt.losses),
             co2_budget=CO2BudgetConfig(enabled=self.co2_budget is not None,

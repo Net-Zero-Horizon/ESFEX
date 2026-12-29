@@ -233,9 +233,12 @@ def test_no_co2_limit_turns_the_budget_off(tmp_path):
 def test_the_settings_written_are_named(toy):
     n, rep, cfg, root = toy
     settings = {d["key"].split(".")[-1]: d["value"] for d in rep.settings}
-    assert {"target_re_penetration", "max_annual_investment", "reserve_margin",
+    assert {"target_re_penetration", "max_annual_investment", "planning_reserve",
             "max_curtailment_ratio", "reserve_static_default_ratio", "loss_model"} <= set(settings)
     assert settings["non_fuel_om_adder"] is False
+    # PyPSA has no adequacy rule: the project has none unless asked
+    assert settings["planning_reserve"] is False and "reserve_margin" not in settings
+    assert cfg["systems"]["Toy"]["planning_reserve"] is False
     assert rep.options == PypsaImportOptions().to_dict()
 
 
@@ -387,7 +390,7 @@ def test_options_reject_unknown_keys_and_values(tmp_path):
     f = tmp_path / "o.yaml"
     f.write_text("co2_price: 80\nlosses: none\n")
     opt = load_options(f)
-    assert opt.co2_price == 80 and opt.losses == "none" and opt.reserve_margin == 1.15
+    assert opt.co2_price == 80 and opt.losses == "none" and opt.reserve_margin is None
 
 
 def test_the_non_fuel_om_adder_is_the_users(tmp_path):
@@ -414,6 +417,7 @@ def test_costs_and_policies_are_written(tmp_path):
     assert sys_["discount_rate"] == 0.08 and sys_["target_re_penetration"] == 0
     assert sys_["max_annual_investment"] is None
     assert sys_["reserve_margin"] == 1.0 and sys_["reserve_static_default_ratio"] == 0
+    assert sys_["planning_reserve"] is True
     assert sys_["co2_budget"] == {**sys_["co2_budget"], "enabled": True, "annual_budget": 5e5}
     # The Studio keeps the loss model it does not edit
     assert sys_["dc_power_flow"]["loss_model"] == "none"
@@ -587,8 +591,12 @@ def test_the_window_starts_from_the_networks_options(qapp):
     assert dlg.options().to_dict() == ins["options"]
     dlg.losses.setCurrentIndex(dlg.losses.findData("none"))
     dlg.no_budget.setChecked(True)
+    assert dlg.no_margin.isChecked() and not dlg.margin.isEnabled()
     opt = dlg.options()
     assert opt.losses == "none" and opt.max_annual_investment is None
+    assert opt.reserve_margin is None
+    dlg.no_margin.setChecked(False)
+    assert dlg.margin.isEnabled() and dlg.options().reserve_margin == pytest.approx(1.15)
     text = report_text(import_pypsa("toy", network=_toy(), options=opt, dry_run=True))
     assert "loss_model = none" in text
 

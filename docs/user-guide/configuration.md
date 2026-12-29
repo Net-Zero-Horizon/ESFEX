@@ -161,7 +161,7 @@ master_problem:
   representative_days: 5             # days per year used to check operation
   min_day_separation: 5              # minimum days between representative (and critical) days
   critical_days: 3                   # lowest-renewable days modelled too (0 = none)
-  storage_firm_hours: null           # battery firm hours in the adequacy (null = from data)
+  storage_firm_hours: null           # battery firm hours in the adequacy rule (null = from data)
   investment_zones: 0                # zones of nodes whose candidates are decided together (0 = per node)
   use_tsam: false                    # TSAM clustering instead of representative days
   use_uc_in_dispatch: false          # unit commitment in development-mode dispatch
@@ -583,12 +583,12 @@ Any other key under `penalties` is reported as an unknown key when the configura
     life_extension: false                # true: the master may keep units past their life_time
     life_extension_cost_factor: 0.2
     operating_reserve: true              # false: the system requires no static or dynamic reserve
-    planning_reserve: true               # false: the master has no capacity adequacy rule (reserve_margin)
+    planning_reserve: false              # true: the master requires firm capacity for the peak × reserve_margin
 ```
 
 The uppercase names are legacy aliases written by older Studio versions; the lowercase field names (`target_re_penetration`, ...) work too.
 
-A system has two reserves, each with its switch, both on by default. `operating_reserve` is the static and dynamic reserve its nodes require (`reserve_static`, `reserve_dynamic` and, where the static one is 0, `reserve_static_default_ratio` × the node's demand), held in the dispatch and in the master's days. `planning_reserve` is the master's [capacity adequacy](master-problem.md#capacity-adequacy): firm capacity for each node's peak × `reserve_margin`. Switched off, a reserve leaves no row and no variable in the model. Which units hold operating reserve is declared per unit (`reservable`). A battery holds it within the energy it stores: the reserve it adds by discharging must be sustained for the hours of its node's `reserve_duration` (`nodes.reserve_duration`, per node, 1 hour by default), from the level the step's schedule leaves above the battery's minimum; the charge it can cut counts too. `reserve_duration: 0` at a node counts the free power of its batteries whatever they store.
+A system has two reserves, each with its switch. `operating_reserve`, on by default, is the static and dynamic reserve its nodes require (`reserve_static`, `reserve_dynamic` and, where the static one is 0, `reserve_static_default_ratio` × the node's demand), held in the dispatch and in the master's days. `planning_reserve`, off by default, is the master's [capacity adequacy](master-problem.md#capacity-adequacy): firm capacity for each node's peak × `reserve_margin`, for a plan that must meet an imposed margin. Switched off, a reserve leaves no row and no variable in the model. Which units hold operating reserve is declared per unit (`reservable`). A battery holds it within the energy it stores: the reserve it adds by discharging must be sustained for the hours of its node's `reserve_duration` (`nodes.reserve_duration`, per node, 1 hour by default), from the level the step's schedule leaves above the battery's minimum; the charge it can cut counts too. `reserve_duration: 0` at a node counts the free power of its batteries whatever they store.
 
 Two separate budgets, each per system:
 

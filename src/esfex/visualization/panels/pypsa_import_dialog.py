@@ -245,8 +245,15 @@ class PypsaImportDialog(QDialog):
         row.addWidget(self.budget, 1)
         row.addWidget(self.no_budget)
         f.addRow(tr(_T + "budget"), row)
-        self.margin = self._tip(_spin(1, 5, o.reserve_margin), "reserve_margin")
-        f.addRow(tr(_T + "reserve_margin"), self.margin)
+        self.no_margin = self._tip(QCheckBox(tr(_T + "no_margin")), "reserve_margin")
+        self.no_margin.setChecked(o.reserve_margin is None)
+        self.margin = self._tip(_spin(1, 5, o.reserve_margin or 1.15), "reserve_margin")
+        self.margin.setEnabled(not self.no_margin.isChecked())
+        self.no_margin.toggled.connect(lambda on: self.margin.setEnabled(not on))
+        row = QHBoxLayout()
+        row.addWidget(self.margin, 1)
+        row.addWidget(self.no_margin)
+        f.addRow(tr(_T + "reserve_margin"), row)
         self.curt_cap = self._tip(_spin(0, 1, o.max_curtailment_ratio), "max_curtailment_ratio")
         f.addRow(tr(_T + "max_curtailment_ratio"), self.curt_cap)
         self.static = self._tip(_spin(0, 1, o.reserve_static_ratio), "reserve_static")
@@ -380,7 +387,7 @@ class PypsaImportDialog(QDialog):
             "min_annual_increment": self.min_inc.value(),
             "max_annual_increment": self.max_inc.value(),
             "max_annual_investment": None if self.no_budget.isChecked() else self.budget.value(),
-            "reserve_margin": self.margin.value(),
+            "reserve_margin": None if self.no_margin.isChecked() else self.margin.value(),
             "max_curtailment_ratio": self.curt_cap.value(),
             "reserve_static_ratio": self.static.value(),
             "co2_cap": self.co2_cap.currentData(),

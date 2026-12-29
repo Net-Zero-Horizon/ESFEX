@@ -420,12 +420,25 @@ def test_electric_storage_is_a_battery_technology(two_nodes):
     assert bat["max_DoD"][b] == pytest.approx(0.9)
 
 
+def test_a_models_reserve_margin_switches_the_adequacy_rule_on(tmp_path):
+    sets, p = _two_nodes(battery=False)
+    for k, y in enumerate((2030, 2031, 2032)):
+        p.setdefault("ReserveMarginTagFuel", {})[(R, "ELA", y)] = 1
+        p.setdefault("ReserveMargin", {})[(R, y)] = 1.1 + 0.05 * k
+    for choice, margin in (("largest", 1.2), ("first", 1.1)):
+        rep, cfg, _ = _imported(tmp_path / choice, model=(sets, p), reserve_margin=choice)
+        s = cfg["systems"][R]
+        assert s["planning_reserve"] is True
+        assert s["reserve_margin"] == pytest.approx(margin)
+
+
 def test_policies_are_written(two_nodes, tmp_path):
     rep, cfg, _ = two_nodes
     s = cfg["systems"][R]
     assert s["penalties"]["CO2_cost"] == pytest.approx(30.0)
     assert s["discount_rate"] == pytest.approx(0.05)
-    assert s["reserve_margin"] == pytest.approx(1.0)
+    # The model has no reserve margin: the project has no adequacy rule
+    assert s["planning_reserve"] is False
     assert s["co2_budget"]["enabled"] is False
     assert _notes(rep, "approximated", "co2_price_path")
     sets, p = _two_nodes()

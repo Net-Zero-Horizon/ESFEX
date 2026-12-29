@@ -1213,7 +1213,7 @@ def _system_to_gui_state(sys: SystemConfig,
         life_extension_cost_factor=getattr(sys, 'life_extension_cost_factor', 0.20),
         inertia_limit_threshold=getattr(sys, 'inertia_limit_threshold', 0.1),
         operating_reserve=bool(getattr(sys, 'operating_reserve', True)),
-        planning_reserve=bool(getattr(sys, 'planning_reserve', True)),
+        planning_reserve=bool(getattr(sys, 'planning_reserve', False)),
         sim_rooftop=getattr(sys, 'sim_rooftop', False),
     )
 

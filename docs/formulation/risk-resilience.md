@@ -3,7 +3,7 @@
 The risk and resilience module provides risk measures (CVaR, min-max regret), climate-adjusted resource modeling under Shared Socioeconomic Pathways, natural hazard fragility functions, and resilience metrics. It enables planners to move beyond expected-cost minimization and quantify the robustness of capacity expansion plans against low-probability, high-consequence events. Notation follows the conventions in the [Formulation Overview](overview.md).
 
 !!! warning "What reaches the optimization"
-    Only the per-element `risk_coefficient` (Level 1, [Section 6.1](#61-hazard-aware-capacity-constraints)) enters the optimization, as a derating in the master problem's capacity adequacy constraint. The CVaR and min-max regret objectives, hazard scenarios, recovery dynamics, insurance cost and sectoral VOLL described below are computed by the Risk & Resilience Workbench (`models/hazard_assessment.py`) as analysis and post-processing; the `risk` configuration section is not read by the master problem or the dispatch.
+    Only the per-element `risk_coefficient` (Level 1, [Section 6.1](#61-hazard-aware-capacity-constraints)) enters the optimization, as a derating in the master problem's capacity adequacy constraint, which a system has only with `planning_reserve: true` (off by default). The CVaR and min-max regret objectives, hazard scenarios, recovery dynamics, insurance cost and sectoral VOLL described below are computed by the Risk & Resilience Workbench (`models/hazard_assessment.py`) as analysis and post-processing; the `risk` configuration section is not read by the master problem or the dispatch.
 
 The module references the following international standards:
 
@@ -19,7 +19,7 @@ The module references the following international standards:
 
 The module operates in three complementary modes:
 
-1. **Pre-optimization (risk-aware investment).** Hazard maps and fragility functions give a per-element risk coefficient that derates capacity in the master problem's capacity adequacy constraint (implemented). Turning hazard maps into discrete damage scenarios that enter the stochastic master problem as recourse blocks, with a risk measure in the objective, is **not implemented**.
+1. **Pre-optimization (risk-aware investment).** Hazard maps and fragility functions give a per-element risk coefficient that derates capacity in the master problem's capacity adequacy constraint (implemented; the constraint needs `planning_reserve: true`). Turning hazard maps into discrete damage scenarios that enter the stochastic master problem as recourse blocks, with a risk measure in the objective, is **not implemented**.
 
 2. **During-optimization (stochastic with CVaR).** Extending the two-stage stochastic program from [Stochastic Programming](stochastic-programming.md) with CVaR variables and constraints is **not implemented**; the stochastic master minimizes expected cost. The formulation in Section 2 is kept as the design reference.
 
@@ -620,7 +620,7 @@ The restoration times are the means of the normal restoration functions of Hazus
 - The table is data. `risk.restoration_days` (component type → damage state → days) replaces the values of the components and states it lists; the others keep the table's.
 - A restoration time is the outage of one element restored by its own crew. The time a region waits for crews after a widespread event is not in it.
 
-In the master problem's capacity adequacy constraint (CAP-1, `add_capacity_adequacy_constraints!`), each unit's capacity counts as
+In the master problem's capacity adequacy constraint (CAP-1, `add_capacity_adequacy_constraints!`; in the model only with `planning_reserve: true`), each unit's capacity counts as
 
 \[
 C^{eff}_{g,n,y} = C_{g,n,y} \cdot \rho_{g,n} \cdot \alpha^{cc}_{g,n} \cdot (1 - \delta_{g,n})^{age}

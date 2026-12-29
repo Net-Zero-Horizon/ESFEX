@@ -172,7 +172,7 @@ Reservoir level, spillage and pumping variables are added for reservoir units.
 | \(\rho^{target}\) | [0,1] | Target RE penetration (final year) | `input.target_re_penetration` |
 | \(\rho^{init}_\sigma\) | [0,1] | Initial RE penetration of system \(\sigma\) | `initial_re_penetration` / `system_node_ranges[σ].initial_re` |
 | \(\Delta\rho^{min}\), \(\Delta\rho^{max}\) | [0,1] | Minimum and maximum annual RE increment | `input.min_re_increment`, `input.max_re_increment` |
-| \(M_{res}\) | -- | Reserve margin multiplier | `input.reserve_margin` (default 1.15) |
+| \(M_{res}\) | -- | Reserve margin multiplier, with `planning_reserve` on | `input.reserve_margin` (default 1.15) |
 | \(\phi^{ext}\) | -- | Life-extension cost factor | `input.life_extension_cost_factor` |
 | \(c^{VOLL}\) | \$/MWh | Value of lost load penalty | `input.loss_of_load_penalty` |
 | \(c^{CU}\) | \$/MWh | Curtailment cost | `input.curtailment_cost` |
@@ -514,7 +514,7 @@ Each corridor without a cost of its own is charged once, at the higher of its tw
 
 **Julia function**: `add_capacity_adequacy_constraints!(model, vars, input)`
 
-The system's `planning_reserve` switches this rule (on by default). Off, the master has none of the rows and variables of this section: no CAP row, no shortfall \(s^{cap}_{y,n}\) and no import variable.
+The system's `planning_reserve` switches this rule (off by default). Off, the master has none of the rows and variables of this section: no CAP row, no shortfall \(s^{cap}_{y,n}\) and no import variable. The capacity then follows from the power balance of the representative and critical days and the value of lost load, and the risk coefficient \(\kappa^{risk}\), which appears only here, has no effect.
 
 Firm generation and storage capacity, plus net imports at the peak, must meet peak demand with a reserve margin at each node:
 

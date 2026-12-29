@@ -272,6 +272,8 @@ Investment variables are per technology and battery technology and per site, the
 
 ### Capacity Adequacy
 
+Only with the system's `planning_reserve: true` (off by default).
+
 | Label Pattern | Family | Description |
 |---------------|--------|-------------|
 | `cap_adequacy_y{y}_node{ni}` | CAP-1 | Firm capacity (firm share × risk coefficient: capacity credit for variable renewables, peak-period mean availability for other units; batteries at most min(power, usable energy / storage firm hours), CAP-5) + net peak imports + slack >= peak demand × reserve margin |
