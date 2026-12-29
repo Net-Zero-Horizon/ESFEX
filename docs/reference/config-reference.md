@@ -357,7 +357,7 @@ Units may also be written as top-level system keys named `unit_<n>` or `bat_<n>`
 | `nodes_connections` | list[float] | required | Flattened N×N node adjacency matrix; entry `(i, j)` is the transfer capacity in MW, `0` = no connection |
 | `reserve_static` | list[float] | `[]` | Static reserve requirement per node (MW). Empty → zeros |
 | `reserve_dynamic` | list[float] | `[]` | Dynamic reserve requirement per node (MW). Empty → zeros |
-| `reserve_duration` | list[int] | `[]` | Reserve duration per node (hours). Empty → ones |
+| `reserve_duration` | list[int] | `[]` | Hours per node for which the reserve a battery at the node holds by discharging must have stored energy behind it, in the dispatch and in the master: reserve × hours ÷ discharge efficiency within the energy the step's schedule leaves above the minimum. The charge a battery can cut counts as reserve too; with hours no longer than the step it needs no stored energy. `0`: the battery's free power counts whatever it stores. Empty → ones |
 | `losses` | list[float] | `[]` | Loss fraction per node. Empty → zeros |
 | `transference_invest_cost` | list[float] | `[]` | Transmission investment cost per node ($/MW). A corridor between two buses costs the higher of its two ends' values, charged once per MW. Empty → zeros |
 | `transference_invest_max` | list[float] | `[]` | Maximum transmission investment per node (MW), over the whole horizon: a corridor gains at most the smaller value of its two end nodes. Every bus of the node takes it, so it also lets the master raise the rating of a transformer between two of its buses that no line joins, at `transference_invest_cost` per MW. Empty → zeros |

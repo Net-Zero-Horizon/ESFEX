@@ -252,6 +252,7 @@
     "reserve_static": "Reserva estática (MW):",
     "reserve_dynamic": "Reserva dinâmica (MW):",
     "reserve_duration": "Duração da reserva (h):",
+    "reserve_duration_tooltip": "Horas durante as quais a reserva que uma bateria deste nó fornece a descarregar deve ter energia armazenada por trás, no despacho e no plano. 0: a sua potência livre conta seja qual for a sua energia.",
     "losses": "Perdas (frac):",
     "invest_cost": "Custo de invest. transm. ($/MW):",
     "invest_max": "Invest. transm. máx. (MW):",

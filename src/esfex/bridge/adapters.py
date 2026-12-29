@@ -793,6 +793,23 @@ def _build_reserve_requirement_dict(reserve_list) -> "Any":
     return requirement
 
 
+def _build_reserve_duration_dict(system) -> "Any":
+    """The nodes' ``reserve_duration`` of *system* (hours for which the
+    reserve a battery holds must have stored energy behind it) as a Julia
+    Dict{Int64, Float64} keyed by 1-indexed node id. Zeros stay: 0 asks for
+    no energy. A node the list does not reach has no entry, and the models
+    read 1 hour for it."""
+    jl = get_julia()
+    duration = jl_once(jl, "Dict{Int64, Float64}")()
+    for i, v in enumerate(getattr(system.nodes, "reserve_duration", None) or []):
+        try:
+            f = float(v)
+        except (TypeError, ValueError):
+            continue
+        duration[i + 1] = max(f, 0.0)
+    return duration
+
+
 # Per-bus fields of a virtual unit that hold capacity: summed when buses merge
 _PER_BUS_CAPACITY_FIELDS = ("rated_power", "MaxChargePower", "MaxDischargePower", "capacity")
 
@@ -2437,6 +2454,7 @@ class PowerSystemAdapter:
                 _operating_reserve(sys)[1]),
             reserve_dynamic_requirement=_build_reserve_requirement_dict(
                 _operating_reserve(sys)[2]),
+            reserve_duration=_build_reserve_duration_dict(sys),
             demand_shift_cost_rate=float(getattr(sys, 'demand_shift_cost_rate', 0.1)),
             dynamic_reserve_contribution=float(getattr(sys, 'dynamic_reserve_contribution', 0.5)),
             # Transmission loss model
@@ -3813,6 +3831,7 @@ class MasterProblemAdapter:
                 _operating_reserve(self.system_config)[1]),
             reserve_dynamic_requirement=_build_reserve_requirement_dict(
                 _operating_reserve(self.system_config)[2]),
+            reserve_duration=_build_reserve_duration_dict(self.system_config),
             dynamic_reserve_contribution=self.dynamic_reserve_contribution,
             loss_of_reserve_static=self.loss_of_reserve_static,
             loss_of_reserve_dynamic=self.loss_of_reserve_dynamic,

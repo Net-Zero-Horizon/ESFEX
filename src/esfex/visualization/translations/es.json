@@ -252,6 +252,7 @@
     "reserve_static": "Reserva Estática (MW):",
     "reserve_dynamic": "Reserva Dinámica (MW):",
     "reserve_duration": "Duración Reserva (h):",
+    "reserve_duration_tooltip": "Horas durante las que la reserva que una batería de este nodo aporta descargando debe tener energía almacenada detrás, en el despacho y en el plan. 0: su potencia libre cuenta sea cual sea su energía.",
     "losses": "Pérdidas (frac):",
     "invest_cost": "Costo Inv. Trans. ($/MW):",
     "invest_max": "Inv. Máx. Trans. (MW):",

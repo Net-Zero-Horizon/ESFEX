@@ -252,6 +252,7 @@
     "reserve_static": "静的予備力 (MW):",
     "reserve_dynamic": "動的予備力 (MW):",
     "reserve_duration": "予備力持続時間 (h):",
+    "reserve_duration_tooltip": "このノードの蓄電池が放電で提供する予備力について、蓄えたエネルギーで維持できなければならない時間（ディスパッチと計画の両方）。0：蓄電量にかかわらず空き出力を予備力として数えます。",
     "losses": "損失 (frac):",
     "invest_cost": "送電投資コスト ($/MW):",
     "invest_max": "送電投資最大 (MW):",

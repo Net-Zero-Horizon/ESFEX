@@ -455,7 +455,11 @@ class NodeConfig(BaseModel):
     )
     reserve_static: list[float] = Field(default_factory=list, description="Static reserve requirement per node (MW)")
     reserve_dynamic: list[float] = Field(default_factory=list, description="Dynamic reserve requirement per node (MW)")
-    reserve_duration: list[int] = Field(default_factory=list, description="Reserve duration per node (hours)")
+    reserve_duration: list[int] = Field(
+        default_factory=list,
+        description="Hours per node for which the reserve a battery at the node holds by "
+        "discharging must have stored energy behind it, in the dispatch and in the master. "
+        "0: the battery's free power counts whatever it stores. Empty: 1 hour at every node")
     losses: list[float] = Field(default_factory=list, description="Transmission losses per node (fraction)")
     transference_invest_cost: list[float] = Field(default_factory=list, description="Transmission investment cost per node ($/MW); a corridor costs the higher of its two ends")
     transference_invest_max: list[float] = Field(default_factory=list, description="Max transmission investment over the horizon (MW)")

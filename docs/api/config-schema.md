@@ -156,7 +156,7 @@ class NodeConfig(BaseModel):
     nodes_connections: list[float]                # flattened N×N adjacency (MW), required
     reserve_static: list[float] = []              # MW per node
     reserve_dynamic: list[float] = []             # MW per node
-    reserve_duration: list[int] = []              # hours per node
+    reserve_duration: list[int] = []              # hours of stored energy behind a battery's reserve, per node
     losses: list[float] = []                      # fraction per node
     transference_invest_cost: list[float] = []    # $/MW per node
     transference_invest_max: list[float] = []     # MW per node

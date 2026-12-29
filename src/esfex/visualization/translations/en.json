@@ -252,6 +252,7 @@
     "reserve_static": "Static Reserve (MW):",
     "reserve_dynamic": "Dynamic Reserve (MW):",
     "reserve_duration": "Reserve Duration (h):",
+    "reserve_duration_tooltip": "Hours for which the reserve a battery at this node holds by discharging must have stored energy behind it, in the dispatch and in the master. 0: its free power counts whatever it stores.",
     "losses": "Losses (frac):",
     "invest_cost": "Trans. Invest Cost ($/MW):",
     "invest_max": "Trans. Invest Max (MW):",

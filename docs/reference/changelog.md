@@ -163,6 +163,33 @@ Per-release notes are also published on the
 
 ### Changed
 
+- **A battery holds reserve within the energy it stores.** A reservable
+  battery counted as reserve all the discharge power it was not using plus
+  its charge, whatever it stored: an empty battery held its full power, in
+  the operating reserve and the generation N-1 of the dispatch and in the
+  master's days. `reserve_duration`, the hours per node a reserve must
+  last, was in the configuration, the Studio and the tutorials and reached
+  no model. The reserve a battery adds by discharging must now last the
+  hours of its node's `reserve_duration` (1 hour where the list is empty)
+  out of the level the step's schedule leaves above the battery's minimum,
+  through its discharge efficiency. The charge it can cut counts too, and
+  for a duration longer than the step it needs stored energy for the hours
+  past the step; charging and discharging in the same step adds no
+  reserve. The master holds its candidate batteries to the same rule, on
+  the energy it builds for them. `reserve_duration: 0` at a node counts
+  its batteries' free power whatever they store, as before, and adds
+  nothing to the model. In a 136-node case with 32 generators, 9 batteries
+  and 2-hour steps, the dispatch of one year reported all its static
+  reserve as held while, in its 203 steps with load shedding, at least
+  170 MW of the 434 MW held on average had no stored energy behind them
+  for one hour; with the rule none has, and the year reports 0.6 % of its
+  requirement as not held, in 31 steps. The 26-year plan's investment changes by 0.1 %. The
+  rule adds two variables and three rows per battery, bus and step: the
+  plan goes from 3.62 to 3.83 million rows and its two solves from 439 to
+  614 s of Gurobi's interior point, a dispatch window from 23,576 to
+  34,016 rows, and the dispatch of a year from 573 to 991 s and, for
+  another year, from 668 to 858 s.
+
 - **A critical day stands for the days of the year most like it.** A
   critical day of the master stood for one day of the year. The
   representative days are chosen to match the year's mean demand and
