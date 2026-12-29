@@ -10011,7 +10011,8 @@ import Clarabel
                 @test waiting(m) == left
             end
 
-            # The master: a battery in service and one it may build
+            # The master has every row from the start, of a battery in service
+            # and of one it may build
             o = [0.0]
             usd = 1.0e6
             li = BatteryTechnologyConfig("LiNew", [1.0e-4 * usd], [1.0e-5 * usd], [50.0], [200.0],
@@ -10019,22 +10020,11 @@ import Clarabel
                 false, "AC", o, [1.0], o, o, o, true, zeros(0, 1))
             inp = bat_master([mkbat(cap = 10.0)], spike; btechs = [li], money = usd,
                              reserve_static_requirement = Dict(1 => 25.0))
-            function plan(; on_demand)
-                m, _, _ = create_master_problem(inp; use_representative_days = true,
-                                                battery_reserve_on_demand = on_demand)
-                return m
-            end
-            solved(m) = (ESFEX.optimize_master!(m); @test string(termination_status(m)) == "OPTIMAL"; m)
-            full = plan(on_demand = false)
-            @test energy_rows(full) == 48
-            m = plan(on_demand = true)
-            @test waiting(m) == 24 && energy_rows(m) == 0
-            solved(full); solved(m)
-            @test objective_value(m) ≈ objective_value(full) rtol = 1e-7
-            @test sum(mvals(m, "bat_tech_cap_inv")) ≈ sum(mvals(full, "bat_tech_cap_inv")) rtol = 1e-5
-            b = plan(on_demand = true)
-            ESFEX.write_waiting_rows!(b); ESFEX.write_waiting_rows!(full)
-            @test waiting(b) == 0 && same_rows(rows_of(b), rows_of(full))
+            m, _, _ = create_master_problem(inp; use_representative_days = true)
+            @test !haskey(m.ext, :battery_reserves) && energy_rows(m) == 48
+            ESFEX.optimize_master!(m)
+            @test string(termination_status(m)) == "OPTIMAL"
+            @test m.ext[:line_limits].rounds == 0
         end
 
         @testset "battery fixed cost per MW-year, prorated to the window" begin

@@ -120,7 +120,6 @@ A master problem has the two DC-3 constraints of every branch at every step of e
 The result is the optimum of the model with every limit: the ones left out hold at the solution, and their duals are 0. A model without them is also a relaxation, so if it is infeasible the full one is too.
 
 - A candidate corridor (below 0.1 MW), a DC line and a branch at the steps where it is out of service keep their limits in the model from the start. Nothing else holds their flow, and the limit of a candidate corridor is what makes the master build it.
-- The same rounds write the stored energy behind the batteries' reserve ([Operational Dispatch](operational-dispatch.md#stored-energy-behind-the-reserve-on-demand)): a solution is checked against both before the model is solved again.
 - Each round is a whole solve: the solver takes the model again with the new rows. The solver log shows one solve per round, `solver.time_limit` applies to each, and the run's log has one line per round with the number of branches over their limit.
 - With quadratic line losses, each solve of the successive linearisation ([Quadratic Losses](#quadratic-losses)) is one of these: it writes the limits its own solution passes, and they stay in the model for the next solve.
 - With integer variables each round solves the MIP to the solver's `gap`.
