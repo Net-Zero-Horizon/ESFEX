@@ -311,7 +311,7 @@ again after a change (Benders, MGA, retirement by net present value) gives
 what a new one would. A MIP is solved in the same way, each solve to its gap.
 Every solve is one of the SCOPF's with its contingencies
 (`optimize_contingencies!`) and one of the master's with its line limits
-(`optimize_line_limits!`), and under `optimize_master!` or
+(`optimize_on_demand!`), and under `optimize_master!` or
 `optimize_dispatch!` one that stalls is retried (`solve_retrying!`).
 
 A solve without a solution is tried once more without the step limits; the
@@ -328,7 +328,7 @@ function optimize_line_losses!(model; kwargs...)
     function solve!()
         losses.solves += 1
         solve_retrying!(model, retry) do
-            optimize_line_limits!(model) do
+            optimize_on_demand!(model) do
                 optimize_contingencies!(() -> optimize_like_first!(model; kwargs...), model; kwargs...)
             end
         end

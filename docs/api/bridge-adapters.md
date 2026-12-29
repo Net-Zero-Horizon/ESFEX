@@ -393,7 +393,7 @@ The `{n}`, `{i}`, `{j}` indices and the per-bus arrays refer to the system's own
 def write_lp(self, filepath: str) -> None
 ```
 
-Export the master problem LP file for debugging or sensitivity analysis. Requires a built JuMP model, so it is not available with `solver_method="benders"`. The file holds every line limit: the ones the master leaves for its solve ([Line limits of the master, on demand](../formulation/dc-power-flow.md#line-limits-of-the-master-on-demand)) are written into the model first, and the solves after the export carry them.
+Export the master problem LP file for debugging or sensitivity analysis. Requires a built JuMP model, so it is not available with `solver_method="benders"`. The file holds every row: the line limits and the stored energy behind the batteries' reserve that the master leaves for its solve ([line limits](../formulation/dc-power-flow.md#line-limits-of-the-master-on-demand), [reserve](../formulation/operational-dispatch.md#stored-energy-behind-the-reserve-on-demand)) are written into the model first, and the solves after the export carry them.
 
 ---
 

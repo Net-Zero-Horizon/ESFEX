@@ -170,7 +170,7 @@ function workload_plan(; loss_model = "none")
     entry(representative_day_ratios, demand, years, offsets, 24, 8760; profiles = profiles,
           weights = Float64[])
     model, vars, _ = entry(create_master_problem, input; use_representative_days = true)
-    entry(write_waiting_line_limits!, model)
+    entry(write_waiting_rows!, model)
     entry(optimize_master!, model)
     entry(line_loss_totals, model)
     entry(has_values, model)

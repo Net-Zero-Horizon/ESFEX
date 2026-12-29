@@ -115,16 +115,17 @@ Implemented in `add_line_capacity_constraints!()`.
 
 #### Line limits of the master, on demand
 
-A master problem has the two DC-3 constraints of every branch at every step of each day of its years, and in many networks few of them hold a flow back. The monolithic master is built without the DC-3 constraints of the existing AC branches in service, whose flows Kirchhoff's voltage law sets from the injections. `optimize_line_limits!()` solves it, checks the flows of the solution against those limits, writes DC-3 for all the steps of every branch whose flow passes one (by more than \(10^{-4}\) MW plus \(10^{-6}\) of the limit) and solves again until no flow does. This is the method of PowerModels (`solve_opf_branch_power_cuts!`), with a branch's limits written for all its steps at once.
+A master problem has the two DC-3 constraints of every branch at every step of each day of its years, and in many networks few of them hold a flow back. The monolithic master is built without the DC-3 constraints of the existing AC branches in service, whose flows Kirchhoff's voltage law sets from the injections. `optimize_on_demand!()` solves it, checks the flows of the solution against those limits, writes DC-3 for all the steps of every branch whose flow passes one (by more than \(10^{-4}\) MW plus \(10^{-6}\) of the limit) and solves again until no flow does. This is the method of PowerModels (`solve_opf_branch_power_cuts!`), with a branch's limits written for all its steps at once.
 
 The result is the optimum of the model with every limit: the ones left out hold at the solution, and their duals are 0. A model without them is also a relaxation, so if it is infeasible the full one is too.
 
 - A candidate corridor (below 0.1 MW), a DC line and a branch at the steps where it is out of service keep their limits in the model from the start. Nothing else holds their flow, and the limit of a candidate corridor is what makes the master build it.
+- The same rounds write the stored energy behind the batteries' reserve ([Operational Dispatch](operational-dispatch.md#stored-energy-behind-the-reserve-on-demand)): a solution is checked against both before the model is solved again.
 - Each round is a whole solve: the solver takes the model again with the new rows. The solver log shows one solve per round, `solver.time_limit` applies to each, and the run's log has one line per round with the number of branches over their limit.
 - With quadratic line losses, each solve of the successive linearisation ([Quadratic Losses](#quadratic-losses)) is one of these: it writes the limits its own solution passes, and they stay in the model for the next solve.
 - With integer variables each round solves the MIP to the solver's `gap`.
 - Only the limits in use appear in the model by name. The `line_capacity` family of the binding report covers them; the others are not binding.
-- A model file holds every limit: `MasterProblemAdapter.write_lp()` writes the ones left out into the model before it writes the file, so a run with `ESFEX_MASTER_DEBUG_LP=1` solves its master with all of them.
+- A model file holds every limit: `MasterProblemAdapter.write_lp()` writes the ones left out (`write_waiting_rows!()`) into the model before it writes the file, so a run with `ESFEX_MASTER_DEBUG_LP=1` solves its master with all of them.
 - The dispatch and the Benders decomposition write every DC-3 constraint with the model.
 
 Implemented in `line_limits.jl`.

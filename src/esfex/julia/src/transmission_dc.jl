@@ -372,10 +372,13 @@ Write `model` to `path` (an `.lp` file) when the LP format holds it, and
 otherwise, for a model with cones (the SOC and QC relaxations), a PSD
 matrix (SDP) or nonlinear constraints (polar AC), to the same name with
 `.mof.json` (MathOptFormat, which holds every constraint JuMP builds and
-which `read_from_file` reads back). Returns the path written.
+which `read_from_file` reads back). Returns the path written. The file holds
+every row: those that wait for a solution to need them go into the model
+first (`write_waiting_rows!`).
 """
 function write_debug_model(model::JuMP.Model, path::AbstractString)
     out = String(path)
+    write_waiting_rows!(model)
     if !lp_format_holds(model)
         out = replace(out, r"\.lp$" => "") * ".mof.json"
     end
@@ -1120,7 +1123,7 @@ by scheduled outages. The master passes its investment-augmented capacities in
 In a model whose line limits are written on demand (`model.ext[:line_limits]`,
 the master problem), the limits of the branches Kirchhoff's voltage law ties
 (`line_limit_waits`) are kept there instead, for the solve to write those a
-flow passes (`optimize_line_limits!`).
+flow passes (`optimize_on_demand!`).
 """
 function add_line_capacity_constraints!(model, transmission::TransmissionDC,
                                         vars::PowerSystemVariables, input;

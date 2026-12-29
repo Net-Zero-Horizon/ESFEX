@@ -622,6 +622,18 @@ where \(u_{g,n,t}\) is the commitment status in unit commitment (an offline unit
 
 with \(\bar{P}^{\text{dis}}_{b,n} \, o_{b,t}\) its discharge limit (degraded rating × outage factor × availability, \(o_{b,t}\) as in BAT-1), \(E_{b,n,t+1}\) the state of charge the step's schedule ends at, \(F\) the lowest level allowed (BAT-4a) and \(\tau_n\) the hours the reserve must be sustained, the node's `reserve_duration` (1 hour when the configuration gives none). RES-0b is the energy the reserve takes from that level when it is called for \(\tau_n\) hours: the discharge added, the charge that no longer arrives during the step and, for the hours past the step, where no charge is known to be cut, the discharge that replaces it. With \(\tau_n \leq \Delta t\), a battery that only charges holds the whole charge it can cut whatever it stores (the energy of that charge is in \(E_{b,n,t+1}\)); one that discharges holds what its level after the step's discharge sustains; and charging and discharging in the same step adds no reserve. With `reserve_duration: 0` at the node there is neither variable: the battery holds \(\bar{P}^{\text{dis}}_{b,n} \, o_{b,t} - p^{\text{dis}}_{b,n,t} + p^{\text{ch}}_{b,n,t}\), its free power whatever it stores. \(\rho\) and \(\kappa\) (`bat_reserve[b,n,t]`, `bat_reserve_cut[b,n,t]`; rows `bat_reserve_power_*`, `bat_reserve_cut_*`, `bat_reserve_energy_*`) exist only for the batteries and steps a reserve rule reads: RES-3 here and the generation N-1 (N1-1), which read the same variables. In the master problem the battery's rating and energy are those in service that year (0 once retired, unless its life is extended).
 
+#### Stored energy behind the reserve, on demand
+
+RES-0a and RES-0b take two variables and three rows per battery, bus and step, and hold the reserve back in few steps. An economic dispatch window and the monolithic master are built without them: in RES-3 and N1-1 a battery counts its free power, \(\bar{P}^{\text{dis}}_{b,n} \, o_{b,t} - p^{\text{dis}}_{b,n,t} + p^{\text{ch}}_{b,n,t}\). After each solve `optimize_on_demand!()` computes the most reserve every battery can hold in the solution within RES-0a and RES-0b, and finds the RES-3 and N1-1 rows that need more than that (by more than \(10^{-4}\) MW plus \(10^{-6}\) of what they count). If there is any, the model gets RES-0a and RES-0b for all its batteries and steps, \(\rho + \kappa\) take the place of the free power in its rows, and it is solved once more.
+
+The result is the optimum of the model with every row: where they are left out, the batteries can hold the reserve the solution counts on, and a model without them is a relaxation.
+
+- In the master the check is part of the rounds of its [line limits](dc-power-flow.md#line-limits-of-the-master-on-demand), so a second solve they ask for has the batteries' energy too, and the run's log has a line when it is written. A dispatch window logs it at debug level.
+- Unit commitment, the AC formulations and the days of the Benders decomposition write every row with the model. In unit commitment a second MIP takes longer than the rows it leaves out.
+- A model file holds every row: `write_lp()` of the adapters writes the ones left out into the model before it writes the file.
+
+Implemented in `battery_reserve.jl`.
+
 #### RES-1: Static Reserve Requirement
 
 \[

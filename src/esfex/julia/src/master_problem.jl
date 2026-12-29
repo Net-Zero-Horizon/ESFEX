@@ -4503,8 +4503,10 @@ end
                          model, bt_soc, bt_site_power, bt_site_energy, suffix) -> Function
 
 `extra_headroom` for `add_reserve_constraints!` in a master day: `(b, ts) ->
-(headroom, dynamic)` of the candidate units at bus `b`
-(`master_unit_reserve_terms`), or `nothing` when none holds reserve.
+(headroom, dynamic, backed)` of the candidate units at bus `b`
+(`master_unit_reserve_terms`), or `nothing` when none holds reserve; `backed`
+are the battery sites whose stored energy the reserve row waits for
+(`battery_reserve.jl`).
 `tech_cap(t, b)` and `bt_pow(bt, b)` give the capacity built; `tech_output`,
 `bt_dis` and `bt_ch` are the day's dispatch variables (`nothing` without
 technologies / battery technologies).
@@ -4513,8 +4515,7 @@ With `model` and the day's states of charge `bt_soc` (`add_battery_tech_day!`),
 a battery technology holds reserve as the dispatch's batteries do
 (`battery_upward_reserve!`): per site, the charge it can cut `c` plus the
 discharge it can add `r` (`bat_tech_res…[bt,node,step]`,
-`bat_tech_res_cut…[bt,node,step]`, written the first time a step asks for
-them) with
+`bat_tech_res_cut…[bt,node,step]`, the site's `BackedReserve`) with
 
     c ≤ charge
     r + discharge ≤ a × P
@@ -4536,46 +4537,41 @@ function master_unit_headroom(input::MasterProblemInput, start_hour::Int, tech_o
         bt_site_power !== nothing && bt_site_energy !== nothing
     b2n = input.network.bus_to_node
     tres = input.temporal_resolution_hours > 0 ? input.temporal_resolution_hours : 1
-    held = Dict{Tuple{Int,Int,Int}, Tuple{VariableRef, VariableRef}}()
+    held = Dict{Tuple{Int,Int,Int}, BackedReserve}()
     # The reserve a battery technology holds at a bus and step within its
     # stored energy: the bus's share of its site's; nothing where it needs
     # no energy
-    site_reserve(bt::Int, b::Int, ts::Int) = begin
-        energy_backed || return nothing
+    site_reserve!(headroom, backed, bt::Int, b::Int, ts::Int) = begin
+        energy_backed || return false
         sites = bt_dis.sites[bt]
         s = sites.site_of_bus[b]
-        s == 0 && return nothing
+        s == 0 && return false
         site = sites.list[s]
         btech = input.battery_technologies[bt]
         tau = maximum(reserve_duration_at(input, b2n[bb]) for bb in site.buses)
         η_d = site_value(site, btech.discharge_efficiency)
         η_c = site_value(site, btech.charge_efficiency)
-        (tau > 0 && η_d > 0 && η_c > 0) || return nothing
-        r, c = get!(held, (bt, s, ts)) do
+        (tau > 0 && η_d > 0 && η_c > 0) || return false
+        unit = get!(held, (bt, s, ts)) do
             hour = start_hour + ts - 1
             m = btech.availability
             a = site_value(bb -> size(m, 1) == 0 ? 1.0 : m[mod1(hour, size(m, 1)), bb], site)
             floor = site_value(site, btech.soc_min) * bt_site_energy(bt, s)
             tag = "bt$(bt)_n$(site.node)_ts$(ts)$(suffix)"
-            r = @variable(model, lower_bound = 0,
-                          base_name = "bat_tech_res$(suffix)[$(bt),$(site.node),$(ts)]")
-            c = @variable(model, lower_bound = 0,
-                          base_name = "bat_tech_res_cut$(suffix)[$(bt),$(site.node),$(ts)]")
-            @constraint(model, r + site_var(bt_dis, bt, s, ts) <= a * bt_site_power(bt, s),
-                        base_name = "bt_reserve_power_$(tag)")
-            @constraint(model, c <= site_var(bt_ch, bt, s, ts),
-                        base_name = "bt_reserve_cut_$(tag)")
             e_r, e_c = battery_reserve_energy(tau, tres, η_c, η_d)
-            @constraint(model, e_r * r + e_c * c <= site_var(bt_soc, bt, s, ts) - floor,
-                        base_name = "bt_reserve_energy_$(tag)")
-            (r, c)
+            BackedReserve(a * bt_site_power(bt, s), 1.0 * site_var(bt_dis, bt, s, ts),
+                1.0 * site_var(bt_ch, bt, s, ts), site_var(bt_soc, bt, s, ts) - floor, e_r, e_c,
+                ("bat_tech_res$(suffix)[$(bt),$(site.node),$(ts)]",
+                 "bat_tech_res_cut$(suffix)[$(bt),$(site.node),$(ts)]",
+                 "bt_reserve_power_$(tag)", "bt_reserve_cut_$(tag)", "bt_reserve_energy_$(tag)"), nothing)
         end
-        share = sites.share_of_bus[b]
-        return AffExpr(0.0, r => share, c => share)
+        add_battery_reserve!(headroom, model, backed, unit, Float64(sites.share_of_bus[b]))
+        return true
     end
     return (b, ts) -> begin
         headroom = AffExpr(0.0)
         dynamic = AffExpr(0.0)
+        backed = Tuple{BackedReserve, Float64}[]
         any_unit = false
         for (kind, i, a, d) in master_unit_reserve_terms(input, start_hour, b, ts)
             if kind === :tech
@@ -4587,19 +4583,16 @@ function master_unit_headroom(input::MasterProblemInput, start_hour::Int, tech_o
             else
                 bt_dis === nothing && continue
                 P = bt_pow(i, b)
-                r = site_reserve(i, b, ts)
-                if r === nothing
+                if !site_reserve!(headroom, backed, i, b, ts)
                     add_to_expression!(headroom, P, a)
                     add_to_expression!(headroom, -1.0, bt_dis[i, b, ts])
                     add_to_expression!(headroom, 1.0, bt_ch[i, b, ts])
-                else
-                    add_to_expression!(headroom, r)
                 end
                 add_to_expression!(dynamic, P, d)
             end
             any_unit = true
         end
-        return any_unit ? (headroom, dynamic) : nothing
+        return any_unit ? (headroom, dynamic, backed) : nothing
     end
 end
 
@@ -6365,8 +6358,13 @@ Create the Master Problem optimization model.
 - `line_limits_on_demand::Bool`: leave out the limits of the branches
                         Kirchhoff's voltage law ties; each solve writes those
                         a flow passes and solves again
-                        (`optimize_line_limits!`, default). `false` writes
+                        (`optimize_on_demand!`, default). `false` writes
                         every limit with the model; the optimum is the same
+- `battery_reserve_on_demand::Bool`: count the batteries' reserve by their
+                        power, and within their stored energy once a solve
+                        lacks it (`battery_reserve.jl`, default). `false`
+                        writes the energy with the model; the optimum is the
+                        same
 
 # Returns
 - `model::Model`: JuMP model
@@ -6379,7 +6377,8 @@ function create_master_problem(
     custom_constraints = nothing,
     capacity_states::Bool = true,
     defer_budget::Bool = false,
-    line_limits_on_demand::Bool = true
+    line_limits_on_demand::Bool = true,
+    battery_reserve_on_demand::Bool = true
 )
     # Create model with optimizer
     model = solver_model(create_optimizer(
@@ -6392,6 +6391,7 @@ function create_master_problem(
     ); add_bridges = needs_bridges(input.solver_name))
     # The line limits wait for a flow to pass them (`add_line_capacity_constraints!`)
     line_limits_on_demand && (model.ext[:line_limits] = LineLimits())
+    battery_reserve_on_demand && (model.ext[:battery_reserves] = BatteryReserves())
     # What solves the master when the method of its solver options does not
     # decide it (`optimize_master!`)
     isempty(input.method_fallback) || (model.ext[:method_fallback] = input.method_fallback)

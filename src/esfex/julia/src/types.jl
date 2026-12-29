@@ -1838,6 +1838,30 @@ struct DCAngleNetwork
 end
 
 """
+    BackedReserve
+
+The upward reserve of one battery, or candidate battery site, at one step:
+
+    c ≤ charge
+    r + discharge ≤ power
+    e_r · r + e_c · c ≤ level
+
+with `r` the discharge it can add, `c` the charge it can cut and `level` the
+stored energy above its lowest allowed one. `held` is `(r, c)` once they are
+in the model.
+"""
+mutable struct BackedReserve
+    power::Union{Float64, AffExpr}
+    discharge::AffExpr
+    charge::AffExpr
+    level::AffExpr
+    e_r::Float64
+    e_c::Float64
+    names::NTuple{5, String}    # r, c, and the rows of the power, the cut and the energy
+    held::Union{Nothing, Tuple{VariableRef, VariableRef}}
+end
+
+"""
     PowerSystemVariables
 
 Container for all JuMP decision variables in the PowerSystem model.
@@ -1968,9 +1992,8 @@ mutable struct PowerSystemVariables
     # (bat, bus) → the lowest state of charge allowed, one value for every
     # step or one per step 1..hours+1 (`add_battery_constraints!`)
     bat_soc_floor::Dict{Tuple{Int,Int}, Any}
-    # (bat, bus, step) → the discharge it can add and the charge it can cut,
-    # where a reserve rule asked for them
-    bat_reserve::Dict{Tuple{Int,Int,Int}, Tuple{VariableRef, VariableRef}}
+    # (bat, bus, step) → its upward reserve, where a reserve rule asked for it
+    bat_reserve::Dict{Tuple{Int,Int,Int}, BackedReserve}
 end
 
 # Constructor with optional fields defaulting to nothing
@@ -2009,7 +2032,7 @@ function PowerSystemVariables(
     acopf_vars = nothing,
     line_losses = nothing,
     bat_soc_floor = Dict{Tuple{Int,Int}, Any}(),
-    bat_reserve = Dict{Tuple{Int,Int,Int}, Tuple{VariableRef, VariableRef}}()
+    bat_reserve = Dict{Tuple{Int,Int,Int}, BackedReserve}()
 )
     return PowerSystemVariables(
         gen_output, gen_status, gen_startup, gen_shutdown,

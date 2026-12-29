@@ -8,7 +8,7 @@ kept the solver busy for two thirds of its time. The master is solved without
 the limits of the branches Kirchhoff's voltage law ties, the flows of the
 solution are checked against them, the branches that pass one get their limits
 for all their steps, and the master is solved again until none does
-(`optimize_line_limits!`), as PowerModels' `solve_opf_branch_power_cuts!` and
+(`optimize_on_demand!`), as PowerModels' `solve_opf_branch_power_cuts!` and
 as the SCOPF's contingencies here (`optimize_contingencies!`).
 """
 
@@ -70,19 +70,19 @@ const LINE_LIMIT_TOL_MW = 1e-4
 const LINE_LIMIT_RTOL = 1e-6
 
 """
-    lines_over_limit(limits) -> (Vector{Int}, Float64)
+    lines_over_limit(limits, solved) -> (Vector{Int}, Float64)
 
-The branches whose flow in the solution passes a limit that waits, and the
-highest flow among them relative to its limit.
+The branches whose flow in the solution `solved` (`SolvedValues`) passes a
+limit that waits, and the highest flow among them relative to its limit.
 """
-function lines_over_limit(limits::LineLimits)
+function lines_over_limit(limits::LineLimits, solved)
     found = Int[]
     worst = 0.0
     for (ℓ, steps) in limits.steps
         over = false
         for s in steps
-            cap = (s.capacity isa AffExpr ? value(s.capacity) : s.capacity) * s.factor
-            f = abs(value(s.flow))
+            cap = solved(s.capacity) * s.factor
+            f = abs(solved(s.flow))
             f > cap * (1 + LINE_LIMIT_RTOL) + LINE_LIMIT_TOL_MW || continue
             over = true
             worst = max(worst, f / cap)
@@ -124,47 +124,71 @@ function add_line_limits!(model, limits::LineLimits, lines)
 end
 
 """
-    write_waiting_line_limits!(model)
+    write_waiting_rows!(model)
 
-Write every line limit that waits. The model is then the one with all its
-limits, as a file of it must be for whoever solves that file
-(`MasterProblemAdapter.write_lp`), and its next solve finds none to add.
+Write every line limit and every battery's reserve that waits. The model is
+then the one with all its rows, as a file of it must be for whoever solves
+that file (`write_lp` of the adapters), and its next solve finds none to add.
 """
-function write_waiting_line_limits!(model)
+function write_waiting_rows!(model)
     limits = get(model.ext, :line_limits, nothing)
     limits isa LineLimits && !isempty(limits.steps) &&
         add_line_limits!(model, limits, sort!(collect(keys(limits.steps))))
+    reserves = waiting_reserves(model)
+    reserves === nothing || write_battery_reserves!(model, reserves)
     return
 end
 
 """
-    optimize_line_limits!(solve!, model)
+    optimize_on_demand!(solve!, model)
 
-Run `solve!()`, then write the limits of the branches whose flow passes one
-that waits, for all their steps, and solve again until no flow does. The
-result is the optimum of the model with every limit: one left out holds at the
-solution, and its dual is 0. A model without waiting limits is solved once.
-Limits written stay for the next solve.
+Run `solve!()`, then write what waits and the solution does not respect, and
+solve again until it respects everything: the limits of the branches whose
+flow passes one, for all their steps (`lines_over_limit`), and the energy
+behind the batteries' reserve, once a row lacks it (`rows_short_of_energy`).
+The result is the optimum of the model with every row: one left out holds at
+the solution, and its dual is 0. A model where nothing waits is solved once.
+Rows written stay for the next solve.
 
-Every round is a whole solve: the solver starts again from the model
-(`detach_solver!`). A solve whose point is no answer (`has_dispatch`) says
-nothing about the flows and is returned as it is. With integers each round
-solves the MIP to its gap.
+Every round is a whole solve, and with integers each one solves the MIP to
+its gap. The master's solver starts again from the model
+(`detach_solver!`); a dispatch window's takes the few new rows and goes on
+from its last solution where its method can. A solve whose point is no answer
+(`has_dispatch`) says nothing about the rows and is returned as it is.
 """
-function optimize_line_limits!(solve!, model)
+function optimize_on_demand!(solve!, model)
     solve!()
     limits = get(model.ext, :line_limits, nothing)
-    limits isa LineLimits || return
-    while has_values(model) && has_dispatch(termination_status(model), primal_status(model))
-        found, worst = lines_over_limit(limits)     # read before the model changes
-        isempty(found) && break
-        limits.rounds += 1
-        add_line_limits!(model, limits, found)
-        @info "Line limits: solve $(limits.rounds), $(length(found)) branch(es) over their " *
-              "limit (up to $(round(100 * worst; digits = 1)) % of it); the model holds the " *
-              "limits of $(limits.written) of $(limits.written + length(limits.steps)) " *
-              "branches now and is solved again" _group = :line_limits
+    reserves = waiting_reserves(model)
+    limits === nothing && reserves === nothing && return
+    solves = 1
+    while (limits !== nothing && !isempty(limits.steps)) ||
+          (reserves !== nothing && !isempty(reserves.waiting))
+        has_values(model) && has_dispatch(termination_status(model), primal_status(model)) || break
+        solved = SolvedValues(model)        # read before the model changes
+        lines, worst = limits === nothing ? (Int[], 0.0) : lines_over_limit(limits, solved)
+        rows, short = reserves === nothing ? (0, 0.0) : rows_short_of_energy(reserves, solved)
+        isempty(lines) && rows == 0 && break
+        limits === nothing || detach_solver!(model)
+        if !isempty(lines)
+            limits.rounds += 1
+            add_line_limits!(model, limits, lines)
+            @info "Line limits: solve $(solves), $(length(lines)) branch(es) over their " *
+                  "limit (up to $(round(100 * worst; digits = 1)) % of it); the model holds the " *
+                  "limits of $(limits.written) of $(limits.written + length(limits.steps)) " *
+                  "branches now and is solved again" _group = :line_limits
+        end
+        if rows > 0
+            waiting = length(reserves.waiting)
+            write_battery_reserves!(model, reserves)
+            msg = "Battery reserve: solve $(solves), $(rows) of $(waiting) reserve row(s) without " *
+                  "the stored energy they need (up to $(round(short; digits = 1)) MW); the model " *
+                  "holds the batteries' energy now and is solved again"
+            # The master's are few and long; a year of dispatch has hundreds
+            limits === nothing ? (@debug msg) : (@info msg _group = :line_limits)
+        end
         solve!()
+        solves += 1
     end
     return
 end
