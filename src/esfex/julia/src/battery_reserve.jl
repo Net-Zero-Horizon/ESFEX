@@ -4,17 +4,17 @@ battery_reserve.jl - Stored energy behind a battery's reserve, on demand
 A reservable battery holds upward reserve within its power and within the
 energy it stores (`BackedReserve`). The energy takes two variables and three
 rows per battery, bus and step, a third of the rows of a dispatch window of a
-136-node network, and holds the reserve back in few steps. The model is built
-counting the power alone and solved; the solution is checked against the
-energy and, if it leaves a reserve row short, the variables and rows of every
-battery go into the model, which is solved once more (`optimize_on_demand!`).
+136-node network, and holds the reserve back in few steps. An economic
+dispatch window is built counting the power alone and solved; the solution is
+checked against the energy and, if it leaves a reserve row short, the
+variables and rows of every battery go into the model, which is solved once
+more (`optimize_on_demand!`).
 
-All of them go at once, not those of the short rows or days: with only the
-40 days of 208 that fell short written, the 26-year plan of that network fell
-short in another one, and the third solve cost more than the rows left out
-had saved.
-Unit commitment has every row from the start: three of its windows took 15.1 s
-on average with a second MIP and 12.3 s with all the rows.
+Unit commitment and the master have every row from the start, as a second
+solve costs more than the rows left out save: three windows of unit commitment
+took 15.1 s on average with a second MIP and 12.3 s with all the rows, and the
+26-year plan of that network takes 189 work units of Gurobi's interior point
+without them and 258 with them.
 """
 
 """
@@ -35,8 +35,7 @@ end
 
 The reserve rows of a model that wait for the energy of their batteries
 (`model.ext[:battery_reserves]`). A model without the entry (unit commitment,
-the AC formulations, the days of Benders) writes every battery's rows when it
-is built.
+the AC formulations, the master) writes every battery's rows when it is built.
 """
 struct BatteryReserves
     waiting::Vector{WaitingReserve}

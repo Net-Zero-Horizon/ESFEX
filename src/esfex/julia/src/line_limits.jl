@@ -143,9 +143,10 @@ end
     optimize_on_demand!(solve!, model)
 
 Run `solve!()`, then write what waits and the solution does not respect, and
-solve again until it respects everything: the limits of the branches whose
-flow passes one, for all their steps (`lines_over_limit`), and the energy
-behind the batteries' reserve, once a row lacks it (`rows_short_of_energy`).
+solve again until it respects everything: in a master, the limits of the
+branches whose flow passes one, for all their steps (`lines_over_limit`); in
+an economic dispatch, the energy behind the batteries' reserve, once a row
+lacks it (`rows_short_of_energy`).
 The result is the optimum of the model with every row: one left out holds at
 the solution, and its dual is 0. A model where nothing waits is solved once.
 Rows written stay for the next solve.
@@ -181,11 +182,9 @@ function optimize_on_demand!(solve!, model)
         if rows > 0
             waiting = length(reserves.waiting)
             write_battery_reserves!(model, reserves)
-            msg = "Battery reserve: solve $(solves), $(rows) of $(waiting) reserve row(s) without " *
-                  "the stored energy they need (up to $(round(short; digits = 1)) MW); the model " *
-                  "holds the batteries' energy now and is solved again"
-            # The master's are few and long; a year of dispatch has hundreds
-            limits === nothing ? (@debug msg) : (@info msg _group = :line_limits)
+            @debug "Battery reserve: solve $(solves), $(rows) of $(waiting) reserve row(s) without " *
+                   "the stored energy they need (up to $(round(short; digits = 1)) MW); the model " *
+                   "holds the batteries' energy now and is solved again"
         end
         solve!()
         solves += 1

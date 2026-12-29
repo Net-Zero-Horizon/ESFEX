@@ -2826,10 +2826,7 @@ function add_reserve_constraints!(model, vars::PowerSystemVariables, input;
                     end
                     if extra_headroom !== nothing
                         extra = extra_headroom(b, t)
-                        if extra !== nothing
-                            add_to_expression!(available_reserve, extra[1])
-                            append!(backed, extra[3])
-                        end
+                        extra === nothing || add_to_expression!(available_reserve, extra[1])
                     end
                 end
             end

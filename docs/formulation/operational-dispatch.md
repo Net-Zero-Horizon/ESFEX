@@ -624,13 +624,13 @@ with \(\bar{P}^{\text{dis}}_{b,n} \, o_{b,t}\) its discharge limit (degraded rat
 
 #### Stored energy behind the reserve, on demand
 
-RES-0a and RES-0b take two variables and three rows per battery, bus and step, and hold the reserve back in few steps. An economic dispatch window and the monolithic master are built without them: in RES-3 and N1-1 a battery counts its free power, \(\bar{P}^{\text{dis}}_{b,n} \, o_{b,t} - p^{\text{dis}}_{b,n,t} + p^{\text{ch}}_{b,n,t}\). After each solve `optimize_on_demand!()` computes the most reserve every battery can hold in the solution within RES-0a and RES-0b, and finds the RES-3 and N1-1 rows that need more than that (by more than \(10^{-4}\) MW plus \(10^{-6}\) of what they count). If there is any, the model gets RES-0a and RES-0b for all its batteries and steps, \(\rho + \kappa\) take the place of the free power in its rows, and it is solved once more.
+RES-0a and RES-0b take two variables and three rows per battery, bus and step, and hold the reserve back in few steps. An economic dispatch window is built without them: in RES-3 and N1-1 a battery counts its free power, \(\bar{P}^{\text{dis}}_{b,n} \, o_{b,t} - p^{\text{dis}}_{b,n,t} + p^{\text{ch}}_{b,n,t}\). After each solve `optimize_on_demand!()` computes the most reserve every battery can hold in the solution within RES-0a and RES-0b, and finds the RES-3 and N1-1 rows that need more than that (by more than \(10^{-4}\) MW plus \(10^{-6}\) of what they count). If there is any, the model gets RES-0a and RES-0b for all its batteries and steps, \(\rho + \kappa\) take the place of the free power in its rows, and it is solved once more.
 
 The result is the optimum of the model with every row: where they are left out, the batteries can hold the reserve the solution counts on, and a model without them is a relaxation.
 
-- In the master the check is part of the rounds of its [line limits](dc-power-flow.md#line-limits-of-the-master-on-demand), so a second solve they ask for has the batteries' energy too, and the run's log has a line when it is written. A dispatch window logs it at debug level.
-- Unit commitment, the AC formulations and the days of the Benders decomposition write every row with the model. In unit commitment a second MIP takes longer than the rows it leaves out.
-- A model file holds every row: `write_lp()` of the adapters writes the ones left out into the model before it writes the file.
+- A window solved twice says so in the log, at debug level.
+- Unit commitment, the AC formulations and the master problem write every row with the model. In unit commitment and in the master a second solve takes longer than the rows it leaves out save.
+- A model file holds every row: `PowerSystemAdapter.write_lp()` writes the ones left out into the model before it writes the file.
 
 Implemented in `battery_reserve.jl`.
 
