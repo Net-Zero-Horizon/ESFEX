@@ -281,6 +281,20 @@ def _warn_shared_settings(names: list[str], systems: list) -> None:
                        "which they set differently: " + ", ".join(kept))
 
 
+def _derated_by_risk(unit) -> bool:
+    """Whether *unit* has a risk coefficient below 1 at a node where it has
+    capacity or may be built: the Studio writes 0 at every other node."""
+    risk = unit.risk_coefficient or [1.0]
+    powers = [getattr(unit, key, None) or [0.0] for key in ("rated_power", "invest_max_power")]
+    nodes = max(map(len, [risk, *powers]))
+
+    def per_node(values, missing):      # one value holds at every node
+        return values * nodes if len(values) == 1 else values + [missing] * (nodes - len(values))
+
+    return any(r < 1.0 and max(p) > 0.0 for r, *p in
+               zip(per_node(risk, 1.0), *(per_node(p, 0.0) for p in powers)))
+
+
 def _warn_adequacy_off(systems: dict, master_cfg) -> None:
     """Say which settings the plan does not read because the capacity adequacy
     rule is off (``planning_reserve``, the default): a risk coefficient below
@@ -294,15 +308,15 @@ def _warn_adequacy_off(systems: dict, master_cfg) -> None:
             unread.append("reserve_margin")
         units = [u for block in (s.generators, s.batteries, s.technologies, s.battery_technologies)
                  for u in (block or {}).values()]
-        at_risk = sum(any(r < 1.0 for r in u.risk_coefficient or []) for u in units)
+        at_risk = sum(map(_derated_by_risk, units))
         if at_risk:
             unread.append(f"risk_coefficient ({at_risk} units below 1)")
         if getattr(master_cfg, "storage_firm_hours", None):
             unread.append("master_problem.storage_firm_hours")
         if unread:
-            logger.warning(f"{name}: the plan does not read {', '.join(unread)}: they belong to the "
-                           "capacity adequacy rule, which is off (planning_reserve: true "
-                           "requires it)")
+            logger.warning(f"{name}: the plan does not read {', '.join(unread)}: only the capacity "
+                           "adequacy rule does, and it is off (planning_reserve: true requires "
+                           "it)")
 
 
 def _check_fuel_link_units(links, systems: dict) -> None:
