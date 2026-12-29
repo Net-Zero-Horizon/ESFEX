@@ -1002,7 +1002,7 @@
     "mp_rep_days": "Dias representativos:",
     "mp_min_sep": "Separação mín. de dias:",
     "mp_critical_days": "Dias críticos:",
-    "mp_critical_days_tip": "Dias com a menor oferta renovável face à procura que o problema mestre modela além dos dias representativos (ou períodos TSAM), um dia do ano cada, os mesmos em todos os anos de planeamento. 0 = nenhum.",
+    "mp_critical_days_tip": "Dias com a menor oferta renovável face à procura que o problema mestre modela além dos dias representativos (ou períodos TSAM), cada um em representação dos dias do ano mais parecidos com ele, os mesmos em todos os anos de planeamento. 0 = nenhum.",
     "mp_storage_firm_hours": "Horas firmes do armazenamento:",
     "mp_storage_firm_hours_tip": "Horas que uma bateria deve sustentar a sua potência para contar como potência firme na restrição de adequação de capacidade: conta min(potência, energia útil / horas). Auto = o trecho mais longo sem sol nos dias críticos.",
     "mp_storage_firm_hours_auto": "Auto",

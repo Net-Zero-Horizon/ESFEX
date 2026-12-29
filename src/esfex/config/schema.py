@@ -2114,7 +2114,8 @@ class MasterProblemConfig(BaseModel):
         description="Critical days the master models besides the representative days "
         "(or TSAM periods): the days of the horizon with the largest net load (lowest "
         "renewable supply against demand), chosen once for every planning year, each "
-        "standing for one day of the year. 0 disables them.",
+        "standing for the days of the year most like it, itself included. 0 disables "
+        "them.",
     )
     storage_firm_hours: Optional[float] = Field(
         default=None, gt=0,

@@ -2799,11 +2799,11 @@ import Clarabel
 
         @testset "master: critical days of lowest renewable supply (round 33)" begin
             # Days matched to the year's mean energy never include a dark,
-            # windless day, on which the dispatch shed load (Cuba myopic,
-            # Oct-Dec nights) while every master saw no shortage. Each master
-            # now also models the days with the largest net load, one day of
-            # the year each, the representative days reweighted so the year
-            # keeps their demand and renewable energy.
+            # windless day, on which the dispatch shed load at night while
+            # every master saw no shortage. Each master also models the days
+            # with the largest net load, each standing for the days of the
+            # year most like it, the representative days reweighted so the
+            # year keeps their demand and renewable energy.
             a = [((d * 97) % 365) / 364 for d in 0:364]
             shape = [1.0 + 0.2 * sin(2π * (h - 8) / 24) for h in 0:23]
             sun = [max(sin(π * (h - 6) / 12), 0.0) for h in 0:23]    # dark 18-6 h
@@ -2826,8 +2826,16 @@ import Clarabel
             @test critical_day_plan(D, 1, 1, 5, 24, 8760)[2] == ESFEX.DEFAULT_STORAGE_FIRM_HOURS
 
             rep = representative_day_offsets(D, 1, 5, 5, 24, 8760; profiles = [pv, wind])
-            w = representative_day_weights(D, 1, rep, crit, 24, 8760; profiles = [pv, wind])
-            @test sum(w) ≈ 365 && w[6:7] == [1.0, 1.0]
+            w = representative_day_weights(D, 1, rep, crit, 24, 8760; profiles = [pv, wind],
+                                           capacities = [100.0, 50.0])
+            # No other day is like the dark one; the second critical day is
+            # the low end of the ordinary days and stands for 38 of them
+            near = nearest_modelled_day(D, 1, vcat(rep, crit), 24, 8760;
+                profiles = [pv, wind], capacities = [100.0, 50.0])
+            @test length(near) == 365 && near[dark] == 6
+            @test [near[o ÷ 24 + 1] for o in vcat(rep, crit)] == collect(1:7)
+            @test sum(w) ≈ 365 && w[6:7] == [1.0, 38.0]
+            @test w[6:7] == [count(==(k), near) for k in 6:7]
             alone = representative_day_ratios(D, 1, rep, 24, 8760; profiles = [pv, wind])
             both = representative_day_ratios(D, 1, vcat(rep, crit), 24, 8760;
                                              profiles = [pv, wind], weights = w)
@@ -2836,6 +2844,24 @@ import Clarabel
             @test maximum(abs.(both .- alone)) < 2e-3
             @test naive[2] < alone[2] - 1e-3      # equal shares: a darker year
             @test representative_day_weights(D, 1, rep, Int[], 24, 8760) == fill(73.0, 5)
+
+            # Ten dim days around the darkest one: the critical day stands
+            # for the ten, the representative days share the other 355
+            lev = ones(365); lev[100:109] .= 0.2; lev[105] = 0.1
+            dim = reduce(vcat, [l .* sun for l in lev])
+            flat = fill(100.0, 8760, 1)
+            near2 = nearest_modelled_day(flat, 1, [49 * 24, 104 * 24], 24, 8760;
+                profiles = [dim], capacities = [10.0])
+            @test findall(==(2), near2) == collect(100:109)
+            @test representative_day_weights(flat, 1, [49 * 24], [104 * 24], 24, 8760;
+                profiles = [dim], capacities = [10.0]) == [355.0, 10.0]
+            @test representative_day_weights(flat, 1, [49 * 24, 199 * 24], [104 * 24], 24,
+                8760; profiles = [dim], capacities = [10.0]) == [177.5, 177.5, 10.0]
+            # Of two modelled days alike, the first; nothing without days or data
+            @test nearest_modelled_day(flat, 1, [49 * 24, 49 * 24, 104 * 24], 24, 8760;
+                profiles = [dim])[[1, 50, 105]] == [1, 1, 3]
+            @test isempty(nearest_modelled_day(flat, 1, Int[], 24, 8760))
+            @test isempty(nearest_modelled_day(zeros(0, 1), 1, [0], 24, 8760))
 
             # The master models them (Julia picks the days itself here)
             bus = BusData(1, 1, 220.0, 50.0, "AC", "slack", "mixed", 1.0)

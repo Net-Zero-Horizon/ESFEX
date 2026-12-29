@@ -1,14 +1,14 @@
 """Masters model the critical days, and storage is firm only up to its energy.
 
-Cuba myopic (round 31): the dispatch shed 0.2-1.1 % of the demand at night
-and in the early morning, mostly October to December, on genuinely
-energy-short low-renewable days, while every master saw no shortage. Two
-causes (round 33):
+A myopic run (round 31): the dispatch shed 0.2-1.1 % of the demand at night
+and in the early morning, on genuinely energy-short low-renewable days,
+while every master saw no shortage. Two causes (round 33):
 
 - the representative days, chosen to match the year's mean energy, never
   include a dark, windless day: each master now also models the days with
-  the largest net load (``critical_days``), one day of the year each, the
-  representative days reweighted so the year keeps its energy;
+  the largest net load (``critical_days``), each standing for the days of
+  the year most like it, the representative days reweighted so the year
+  keeps its energy;
 - the capacity adequacy counted a battery at its full power whatever its
   duration: it now counts min(power, usable energy / H), H the longest
   stretch without solar on the critical days (``storage_firm_hours``).
@@ -105,7 +105,7 @@ def test_weights_keep_the_year_of_the_representative_days():
     weights = master_day_weights(demand, 1, rep, crit, profiles=[pv, wind])
     assert len(weights) == 7
     assert sum(weights) == pytest.approx(N_DAYS)
-    assert weights[5:] == [1.0, 1.0]       # one day of the year each
+    assert weights[5:] == [1.0, 1.0]       # no other day of this year is like them
     offsets = rep + crit
     for series in (total, pv, wind):
         alone = _mean_ratio(series, rep, [1.0] * 5)
@@ -121,6 +121,33 @@ def test_weights_keep_the_year_of_the_representative_days():
         _mean_ratio(pv, rep, prior), abs=2e-3)
     # No critical days: the representative days' own weights
     assert master_day_weights(demand, 1, rep, [], profiles=[pv]) == [N_DAYS / 5] * 5
+
+
+@pytest.mark.julia
+def test_a_critical_day_stands_for_the_days_most_like_it():
+    from esfex.bridge.adapters import master_day_weights, master_nearest_days
+
+    # Ten dim days (0-based 99-108) around the darkest one (104), the rest alike
+    hour = np.arange(DAY)
+    sun = np.clip(np.sin(np.pi * (hour - 6) / 12), 0.0, None)
+    level = np.ones(N_DAYS)
+    level[99:109], level[104] = 0.2, 0.1
+    pv = np.concatenate([lv * sun for lv in level])
+    demand = np.full((N_DAYS * DAY, 1), 100.0)
+    rep, crit = [49 * DAY, 199 * DAY], [104 * DAY]
+
+    nearest = master_nearest_days(demand, 1, rep + crit, profiles=[pv], capacities=[10.0])
+    assert len(nearest) == N_DAYS
+    assert [d for d, k in enumerate(nearest) if k == 2] == list(range(99, 109))
+    assert [nearest[o // DAY] for o in rep + crit] == [0, 1, 2]   # each its own nearest
+    weights = master_day_weights(demand, 1, rep, crit, profiles=[pv], capacities=[10.0])
+    assert weights == [177.5, 177.5, 10.0]
+    # At 6-hour steps the same days
+    agg = lambda x: x.reshape(-1, 6, *x.shape[1:]).mean(axis=1)  # noqa: E731
+    nearest6 = master_nearest_days(agg(demand), 1, [o // 6 for o in rep + crit],
+                                   resolution_hours=6, profiles=[agg(pv)], capacities=[10.0])
+    assert nearest6 == nearest
+    assert master_nearest_days(demand, 1, [], profiles=[pv]) == []
 
 
 def _orch(tmp_path, **mp):

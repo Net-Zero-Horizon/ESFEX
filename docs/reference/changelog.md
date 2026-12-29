@@ -163,6 +163,32 @@ Per-release notes are also published on the
 
 ### Changed
 
+- **A critical day stands for the days of the year most like it.** A
+  critical day of the master stood for one day of the year. The
+  representative days are chosen to match the year's mean demand and
+  renewable energy, so no modelled day that sheds load stood for the days
+  between them and the most critical ones, and the plan valued the year's
+  shortage at one day per critical day. Every day of the year is now
+  compared with all the modelled days, representative and critical, on the
+  steps of the two series the critical days are chosen on (demand over its
+  annual mean, renewable supply over its annual mean), and each critical
+  day stands for the days nearer to it than to any other modelled day,
+  itself included. A critical day unlike every other day of the year still
+  stands for one day. The representative days share the rest and are
+  corrected as before, so the year keeps their demand and renewable
+  energy. With TSAM those days leave their clusters and join the critical
+  day's period, so every weight stays a count of days. In a 136-node case
+  with 32 generators, 9 batteries and 2-hour steps, a 26-year plan without
+  the firm-capacity margin: the three critical days stand for 4, 2 and 1
+  days; the load shedding the plan sees in 2047 goes from 85 to 37 GWh and
+  the one the dispatch of that year gives from 350 to 13 GWh (2035: from
+  284 to 269 GWh); the overnight investment of the 26 years goes from 34.8
+  to 39.9 billion $. The plan models the same days, so its size does not
+  change. The log lists, with each critical day, the days it stands for.
+  New: `nearest_modelled_day` (Julia) and `master_nearest_days` (bridge);
+  `representative_day_weights` and `master_day_weights` take the
+  `capacities` behind the profiles, and `with_critical_days` the map
+  `nearest` of each day to its nearest modelled day.
 - **`esfex precompile` compiles the ESFEX Julia package; the system image
   is gone.** The command built a system image of JuMP, HiGHS, Graphs and
   three standard libraries with PackageCompiler. ESFEX's own module was
