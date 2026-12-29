@@ -4071,7 +4071,7 @@ import Clarabel
 
             # A file of the model holds every limit: they are written first
             whole, _, _ = create_master_problem(inp; use_representative_days = true)
-            ESFEX.write_waiting_line_limits!(whole)
+            ESFEX.write_waiting_rows!(whole)
             @test isempty(waiting(whole)) && rows(whole, 1) == rows(whole, 2) == rows(whole, 3) == 48
             ESFEX.optimize_master!(whole)
             @test whole.ext[:line_limits].rounds == 0
@@ -4134,7 +4134,7 @@ import Clarabel
             tol = ESFEX.LineLimits()
             tol.steps[1] = [ESFEX.WaitingLimit(y[1], 4.0, 1.0, 1, 1)]
             tol.steps[2] = [ESFEX.WaitingLimit(y[2], 8.0, 0.5, 1, 1)]
-            over, worst = ESFEX.lines_over_limit(tol)
+            over, worst = ESFEX.lines_over_limit(tol, ESFEX.SolvedValues(t))
             @test over == [2] && worst ≈ (4.0 + 2e-4) / 4.0
         end
 
@@ -9539,7 +9539,8 @@ import Clarabel
                           z, z, [1.0], [ramp], [ramp], [fixed], reservable, avail)
         end
         function bat_dispatch(bats, demand; H = size(demand, 1), tres = 1, gas_mw = 40.0,
-                              curves = Dict{Int, Dict{Int, Vector{CostSegment}}}(), kw...)
+                              curves = Dict{Int, Dict{Int, Vector{CostSegment}}}(),
+                              on_demand = true, kw...)
             gas = mkgen("Gas", "Non-renewable", "Gas", [gas_mw], [3.0e-5],
                         ones(H, 1); nb = 1, H = H)
             input = PowerSystemInput(;
@@ -9549,7 +9550,7 @@ import Clarabel
                 min_cycling_ratio = 0.0, soc_end_tolerance = 0.0,
                 loss_of_load_penalty = 0.01, bat_cost_curves = curves,
                 mode = "economic_dispatch", solver_name = "highs", verbose = false, kw...)
-            model, vars = create_power_system(input)
+            model, vars = create_power_system(input; battery_reserve_on_demand = on_demand)
             optimize!(model)
             @test string(termination_status(model)) == "OPTIMAL"
             return model, vars, input
@@ -9881,18 +9882,18 @@ import Clarabel
             empty = ESFEX.with_fields(mkbat(cap = 100.0); soc_initial = [0.0])
             _, vars, _ = bat_dispatch([empty], fill(30.0, 4); gas_mw = 40.0,
                 cyclic_end_soc = false, reserve_static_requirement = Dict(1 => 10.0),
-                loss_of_reserve_static = 1.0, loss_of_load_penalty = 1.0e3)
+                loss_of_reserve_static = 1.0, loss_of_load_penalty = 1.0e3, on_demand = false)
             @test rloss(vars, 4) ≈ zeros(4) atol = 1e-6
             @test value(vars.bat_charge[1, 1, 1]) ≈ 10.0 atol = 1e-6
-            @test collect(value.(vars.bat_reserve[(1, 1, 1)])) ≈ [0.0, 10.0] atol = 1e-6
+            @test collect(value.(vars.bat_reserve[(1, 1, 1)].held)) ≈ [0.0, 10.0] atol = 1e-6
             # For two hours in a one-hour step, the second hour has no charge
             # to cut: 9.5 MWh arrive, c × (0.95 + 1 / 0.95) ≤ 9.5
             _, vars, _ = bat_dispatch([empty], [30.0]; gas_mw = 40.0,
                 cyclic_end_soc = false, reserve_static_requirement = Dict(1 => 10.0),
                 reserve_duration = Dict(1 => 2.0),
-                loss_of_reserve_static = 1.0, loss_of_load_penalty = 1.0e3)
+                loss_of_reserve_static = 1.0, loss_of_load_penalty = 1.0e3, on_demand = false)
             cut = 9.5 / (0.95 + 1 / 0.95)
-            @test collect(value.(vars.bat_reserve[(1, 1, 1)])) ≈ [0.0, cut] atol = 1e-6
+            @test collect(value.(vars.bat_reserve[(1, 1, 1)].held)) ≈ [0.0, cut] atol = 1e-6
             @test rloss(vars, 1) ≈ [10.0 - cut] atol = 1e-6
 
             # The master's day holds the same rule for the batteries in
@@ -9913,6 +9914,127 @@ import Clarabel
                 @test br.gap < 1e-6
                 @test br.objective ≈ objective_value(model) rtol = 1e-6
             end
+        end
+
+        @testset "the energy behind a battery's reserve is written on demand" begin
+            # A model is built counting the power of its batteries, and the
+            # energy is written once a solution lacks it
+            waiting(m) = length(m.ext[:battery_reserves].waiting)
+            # Every row by name, with its terms by the names of their columns
+            function rows_of(m)
+                out = Dict{String, Any}()
+                for c in all_constraints(m; include_variable_in_set_constraints = false)
+                    o = constraint_object(c)
+                    out[name(c)] = (Dict(name(v) => a for (v, a) in o.func.terms if a != 0),
+                                    normalized_rhs(c))
+                end
+                return out
+            end
+            function same_rows(a, b)
+                keys(a) == keys(b) && all(keys(a)) do k
+                    (ta, ra), (tb, rb) = a[k], b[k]
+                    keys(ta) == keys(tb) && isapprox(ra, rb; atol = 1e-9) &&
+                        all(isapprox(ta[v], tb[v]; atol = 1e-9) for v in keys(ta))
+                end
+            end
+            energy_rows(m) = count(k -> occursin("reserve_energy", k), keys(rows_of(m)))
+
+            # Two batteries (5 MWh, and empty) and 24 h; the reserve and, with
+            # the last two, the generation N-1 (its cover reads the same
+            # battery reserve)
+            load = [25.0 + 10.0 * sin(t / 3) for t in 1:H24]
+            pair = [mkbat(cap = 10.0), ESFEX.with_fields(mkbat(cap = 60.0); name = "Li2",
+                                                         soc_initial = [0.0])]
+            base = (; gas_mw = 40.0, cyclic_end_soc = false, loss_of_reserve_static = 1.0,
+                    loss_of_load_penalty = 1.0e3)
+            n1 = (; n1_security_enabled = true, n1_generation_enabled = true,
+                  n1_scopf_enabled = false)
+            some = 0
+            for kw in ((; reserve_static_requirement = Dict(1 => 25.0)),
+                       (; reserve_static_requirement = Dict(1 => 25.0), reserve_duration = Dict(1 => 3.0)),
+                       (; reserve_static_requirement = Dict(1 => 25.0), n1...),
+                       (; reserve_static_default_ratio = 0.0, n1_generation_reserve_type = "percentage",
+                        n1_generation_reserve_percentage = 0.8, n1...))
+                m, v, inp = bat_dispatch(pair, load; base..., kw...)
+                f, w, _ = bat_dispatch(pair, load; base..., kw..., on_demand = false)
+                @test !haskey(f.ext, :battery_reserves) && energy_rows(f) == 48
+                @test objective_value(m) ≈ objective_value(f) rtol = 1e-7
+                lost(x) = sum(value, x.reserve_static_loss; init = 0.0)
+                @test lost(v) ≈ lost(w) atol = 1e-5
+                some += waiting(m) == 0 && energy_rows(m) == 48
+                # Built again: no energy in it, and all of it once asked for
+                b, _ = create_power_system(inp)
+                @test waiting(b) >= 24 && energy_rows(b) == 0
+                ESFEX.write_waiting_rows!(b)
+                @test waiting(b) == 0 && same_rows(rows_of(b), rows_of(f))
+                # A copy of the model waits as it does, over its own columns
+                b, _ = create_power_system(inp)
+                c, _ = ESFEX._copy_with_optimizer(b, inp, "test")
+                optimize!(c)
+                @test waiting(b) >= 24 && energy_rows(b) == 0
+                @test objective_value(c) ≈ objective_value(f) rtol = 1e-7
+            end
+            @test some == 4         # each of these solutions lacked energy
+
+            # Enough energy: solved once, and the rows still wait
+            m, _, _ = bat_dispatch([mkbat(cap = 200.0)], fill(30.0, 4); cyclic_end_soc = false,
+                                   reserve_static_requirement = Dict(1 => 10.0))
+            @test waiting(m) == 4 && energy_rows(m) == 0
+            # Unit commitment has every row from the start
+            m, _, _ = bat_dispatch([mkbat()], fill(30.0, 4); cyclic_end_soc = false,
+                                   mode = "unit_commitment",
+                                   reserve_static_requirement = Dict(1 => 10.0))
+            @test !haskey(m.ext, :battery_reserves) && energy_rows(m) == 4
+            # The file of a window holds them all
+            path = joinpath(mktempdir(), "window.lp")
+            b, _ = create_power_system(bat_dispatch(pair, load; base...,
+                reserve_static_requirement = Dict(1 => 25.0))[3])
+            ESFEX.write_debug_model(b, path)
+            @test occursin("bat_reserve_energy_bi2_b1_t24", read(path, String))
+
+            # By hand: a bus with half of a battery of 4 MWh (e_r = 1 / 0.8)
+            # holds half of what they sustain; with 50 MWh, half its power
+            for (level, held, left) in ((4.0, 0.5 * 4.0 / 1.25, 0), (50.0, 10.0, 1))
+                m = ESFEX.JuMP.Model(ESFEX.HiGHS.Optimizer)
+                ESFEX.JuMP.set_silent(m)
+                m.ext[:battery_reserves] = ESFEX.BatteryReserves()
+                res = ESFEX.JuMP.@variable(m, lower_bound = 0)
+                dis = ESFEX.JuMP.@variable(m, lower_bound = 0)
+                unit = ESFEX.BackedReserve(20.0, 1.0 * dis, AffExpr(0.0), AffExpr(level), 1.25,
+                                           0.8, ntuple(k -> "h$(k)", 5), nothing)
+                row, units = AffExpr(0.0), Tuple{ESFEX.BackedReserve, Float64}[]
+                ESFEX.add_battery_reserve!(row, m, units, unit, 0.5)
+                ESFEX.wait_for_energy!(m, ESFEX.JuMP.@constraint(m, res <= row), -1.0, units)
+                ESFEX.JuMP.@objective(m, Max, res - 0.01 * dis)
+                ESFEX.optimize_on_demand!(() -> optimize!(m), m)
+                @test value(res) ≈ held atol = 1e-7
+                @test waiting(m) == left
+            end
+
+            # The master: a battery in service and one it may build
+            o = [0.0]
+            usd = 1.0e6
+            li = BatteryTechnologyConfig("LiNew", [1.0e-4 * usd], [1.0e-5 * usd], [50.0], [200.0],
+                1.0, 8.0, [0.95], [0.95], o, [15.0], [0.5], [0.0], [1.0], o, o, [1.0e-7 * usd],
+                false, "AC", o, [1.0], o, o, o, true, zeros(0, 1))
+            inp = bat_master([mkbat(cap = 10.0)], spike; btechs = [li], money = usd,
+                             reserve_static_requirement = Dict(1 => 25.0))
+            function plan(; on_demand)
+                m, _, _ = create_master_problem(inp; use_representative_days = true,
+                                                battery_reserve_on_demand = on_demand)
+                return m
+            end
+            solved(m) = (ESFEX.optimize_master!(m); @test string(termination_status(m)) == "OPTIMAL"; m)
+            full = plan(on_demand = false)
+            @test energy_rows(full) == 48
+            m = plan(on_demand = true)
+            @test waiting(m) == 24 && energy_rows(m) == 0
+            solved(full); solved(m)
+            @test objective_value(m) ≈ objective_value(full) rtol = 1e-7
+            @test sum(mvals(m, "bat_tech_cap_inv")) ≈ sum(mvals(full, "bat_tech_cap_inv")) rtol = 1e-5
+            b = plan(on_demand = true)
+            ESFEX.write_waiting_rows!(b); ESFEX.write_waiting_rows!(full)
+            @test waiting(b) == 0 && same_rows(rows_of(b), rows_of(full))
         end
 
         @testset "battery fixed cost per MW-year, prorated to the window" begin

@@ -131,7 +131,7 @@ end
 # adds the SCOPF's limits and the master's line limits in each of its solves
 function optimize_synced!(model; kwargs...)
     sync_highs_threads!(model)
-    return optimize_line_limits!(model) do
+    return optimize_on_demand!(model) do
         optimize_contingencies!(model; kwargs...) do
             JuMP.optimize!(model; ignore_optimize_hook = true, kwargs...)
         end
@@ -189,6 +189,9 @@ include("user_constraints.jl")
 
 # Limits on one variable, as bounds where they hold no variable
 include("limit_bounds.jl")
+
+# Stored energy behind a battery's reserve, written where a solution lacks it
+include("battery_reserve.jl")
 
 # A model's solution read from its solver once, values kept by variable
 include("solved_values.jl")

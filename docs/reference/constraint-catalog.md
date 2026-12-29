@@ -98,7 +98,7 @@ The objective applies per-segment marginal costs: `cost += marginal_cost_k * bse
 | `reserve_dynamic_avail_s{k}_t{t}` | RES-2a | Dynamic reserve of system `k` at most `dynamic_reserve_contribution` × rated power of its reservable units (committed units in UC) and batteries; in the master also of the reservable capacity built |
 | `reserve_dynamic_req_{ni}_{t}` | RES-2b | Dynamic reserve requirement (per node with a requirement) |
 | `reserve_dynamic_held_{ni}_{t}` | RES-2b | Dynamic reserve held at node `ni` = the system's held share (`reserve_dynamic_share_s{k}_t{t}`) × its requirement |
-| `reserve_headroom_s{k}_t{t}` | RES-3 | Static + dynamic reserve of system `k` fit in the free capacity of its reservable generators and batteries (committed units in UC); in the master also of the reservable technologies and battery technologies built (RES-M1). Only for the systems and steps that require a reserve |
+| `reserve_headroom_s{k}_t{t}` | RES-3 | Static + dynamic reserve of system `k` fit in the free capacity of its reservable generators and batteries (committed units in UC); in the master also of the reservable technologies and battery technologies built (RES-M1). Only for the systems and steps that require a reserve. A battery enters by its free power until a solution lacks the energy, and then by `bat_reserve` + `bat_reserve_cut` ([on demand](../formulation/operational-dispatch.md#stored-energy-behind-the-reserve-on-demand)) |
 
 A node without a dynamic requirement has no dynamic reserve variable and no row of it.
 
