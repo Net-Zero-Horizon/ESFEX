@@ -687,15 +687,69 @@ function critical_day_plan(demand::Matrix{Float64}, num_years::Int, num_critical
 end
 
 """
+    nearest_modelled_day(demand, num_years, offsets, timesteps_per_day,
+                         timesteps_per_year; profiles=Vector{Float64}[],
+                         capacities=Float64[]) -> Vector{Int}
+
+For each day of the year, the position in `offsets` (first steps, 0-based
+within a year) of the modelled day most like it. A day's shape is its steps
+of the two series the critical days are chosen on (`critical_day_plan`): the
+horizon-mean system demand over its annual mean and the renewable supply
+index (`re_supply_index`, the profiles weighted by the capacity behind
+them); the distance between two days is the Euclidean one between their
+shapes. A modelled day is its own nearest; of two modelled days equally
+near, the first in `offsets`. Empty without modelled days or without data.
+"""
+function nearest_modelled_day(demand::Matrix{Float64}, num_years::Int,
+                              offsets::AbstractVector{<:Integer},
+                              timesteps_per_day::Int, timesteps_per_year::Int;
+                              profiles::AbstractVector = Vector{Float64}[],
+                              capacities::AbstractVector = Float64[])::Vector{Int}
+    tpd = max(timesteps_per_day, 1)
+    (size(demand, 1) > 0 && timesteps_per_year > 0 && !isempty(offsets)) || return Int[]
+    mean_year = horizon_mean_year(demand, num_years, timesteps_per_year)
+    D = min(size(mean_year, 1), timesteps_per_year) ÷ tpd
+    D >= 1 || return Int[]
+    L = D * tpd
+    total = vec(sum(mean_year; dims = 2))[1:L]
+    dbar = sum(total) / L
+    d_rel = dbar > 1e-12 ? total ./ dbar : zeros(L)
+    s, _, _ = re_supply_index(profiles, capacities, num_years, timesteps_per_year)
+    s_rel = isempty(s) ? zeros(L) : [s[mod1(t, length(s))] for t in 1:L]
+    shape(d) = vcat(@view(d_rel[(d - 1) * tpd .+ (1:tpd)]), @view(s_rel[(d - 1) * tpd .+ (1:tpd)]))
+    modelled = [clamp(Int(o) ÷ tpd + 1, 1, D) for o in offsets]
+    centres = [shape(d) for d in modelled]
+    nearest = Vector{Int}(undef, D)
+    for d in 1:D
+        x = shape(d)
+        best, best_dist = 1, Inf
+        for (k, c) in enumerate(centres)
+            dist = sum(abs2, x .- c)
+            if dist < best_dist
+                best, best_dist = k, dist
+            end
+        end
+        nearest[d] = best
+    end
+    for (k, d) in Iterators.reverse(collect(enumerate(modelled)))
+        nearest[d] = k                 # a modelled day is its own nearest
+    end
+    return nearest
+end
+
+"""
     representative_day_weights(demand, num_years, offsets, critical_offsets,
                                timesteps_per_day, timesteps_per_year;
-                               profiles=Vector{Float64}[], prior=Float64[])
-        -> Vector{Float64}
+                               profiles=Vector{Float64}[], prior=Float64[],
+                               capacities=Float64[]) -> Vector{Float64}
 
 Days of the year each modelled day stands for: the representative days (or
 TSAM periods) starting at `offsets`, then the critical days starting at
 `critical_offsets` (0-based steps within a year). Each critical day stands
-for itself (1 day). The representative days share the rest of the year:
+for the days of the year that are more like it than like any other modelled
+day (`nearest_modelled_day`, the profiles weighted by `capacities`), itself
+included: one day when no other day is nearest to it. The representative
+days share the rest of the year:
 their `prior` weights (cluster sizes; equal when empty), scaled to the days
 left, then corrected (least change, a ridge least-squares step with the
 weights' sum kept) so that the year the modelled days stand for has the
@@ -710,7 +764,8 @@ function representative_day_weights(demand::Matrix{Float64}, num_years::Int,
                                     critical_offsets::AbstractVector{<:Integer},
                                     timesteps_per_day::Int, timesteps_per_year::Int;
                                     profiles::AbstractVector = Vector{Float64}[],
-                                    prior::AbstractVector = Float64[])::Vector{Float64}
+                                    prior::AbstractVector = Float64[],
+                                    capacities::AbstractVector = Float64[])::Vector{Float64}
     tpd = max(timesteps_per_day, 1)
     D = timesteps_per_year ÷ tpd
     nr, nc = length(offsets), length(critical_offsets)
@@ -719,8 +774,13 @@ function representative_day_weights(demand::Matrix{Float64}, num_years::Int,
     sum(p0) > 0 || (p0 = ones(nr))
     p0 .*= D / sum(p0)                 # the representative days alone: the year
     nc >= 1 || return p0
-    nc < D || return vcat(fill(1e-9, nr), ones(nc))
-    p = p0 .* ((D - nc) / D)           # the year's days the critical ones leave
+    # The days of the year nearest to each critical day, itself included
+    nearest = nearest_modelled_day(demand, num_years, vcat(offsets, critical_offsets),
+                                   tpd, timesteps_per_year; profiles, capacities)
+    wc = [max(1.0, Float64(count(==(nr + j), nearest))) for j in 1:nc]
+    taken = sum(wc)
+    taken < D || return vcat(fill(1e-9, nr), wc)
+    p = p0 .* ((D - taken) / D)        # the year's days the critical ones leave
 
     # Relative day means (annual mean = 1) of each series with energy
     series = Vector{Float64}[vec(sum(horizon_mean_year(demand, num_years,
@@ -738,11 +798,11 @@ function representative_day_weights(demand::Matrix{Float64}, num_years::Int,
         push!(rows_r, [day_rel(sv, o, annual) for o in offsets])
         push!(rows_c, [day_rel(sv, o, annual) for o in critical_offsets])
     end
-    isempty(rows_r) && return vcat(p, ones(nc))
+    isempty(rows_r) && return vcat(p, wc)
     A = permutedims(reduce(hcat, rows_r))      # features × representative days
     C = permutedims(reduce(hcat, rows_c))      # features × critical days
     target = A * p0                            # the representative days' year
-    resid(wr) = (A * wr .+ C * ones(nc) .- target) ./ D
+    resid(wr) = (A * wr .+ C * wc .- target) ./ D
     # δ = p .* z with Σ δ = 0: min ‖resid(p + δ)‖² + λ‖z‖²
     M = (A .* p') ./ D
     r = -resid(p)
@@ -754,11 +814,11 @@ function representative_day_weights(demand::Matrix{Float64}, num_years::Int,
         zeros(nr)
     end
     wr = p .* (1 .+ max.(z, -0.8))
-    wr .*= (D - nc) / sum(wr)
+    wr .*= (D - taken) / sum(wr)
     if sum(abs2, resid(wr)) >= sum(abs2, resid(p))
         wr = p
     end
-    return vcat(wr, ones(nc))
+    return vcat(wr, wc)
 end
 
 """
@@ -795,8 +855,9 @@ function master_day_plan(input::MasterProblemInput)
     elseif isempty(crit)
         fill(tpy / tpd / max(length(rep), 1), length(rep))
     else
+        profiles, caps = master_re_profiles_with_capacity(input)
         representative_day_weights(input.base_demand, ny, rep, crit, tpd, tpy;
-            profiles = master_re_profiles(input))
+            profiles, capacities = caps)
     end
     return offsets, Float64.(weights), length(rep)
 end

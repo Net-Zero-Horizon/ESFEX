@@ -645,16 +645,28 @@ def master_critical_days(demand: np.ndarray, num_years: int, num_days: int,
 
 The critical days of a development run, chosen once (Julia `critical_day_plan`): the `num_days` days with the largest net load, the day mean of the horizon-mean system demand over its annual mean minus the renewable supply (the `profiles`, weighted by the MW behind each, `capacities`) over its annual mean, skipping `exclude` (the representative days or TSAM periods) and `min_separation` days apart; the most critical first, as 0-based steps within a year. Also returns the storage firm hours: the longest stretch without solar on those days.
 
+### master_nearest_days
+
+```python
+def master_nearest_days(demand: np.ndarray, num_years: int, offsets: list[int],
+                        resolution_hours: int = 1,
+                        profiles: list[np.ndarray] | None = None,
+                        capacities: list[float] | None = None) -> list[int]
+```
+
+For each day of the year, the position (0-based) in `offsets` of the modelled day most like it (Julia `nearest_modelled_day`): the Euclidean distance between the days' steps of the horizon-mean system demand over its annual mean and of the renewable supply (the `profiles`, weighted by the MW behind each, `capacities`) over its annual mean, the two series the critical days are chosen on. A modelled day is its own nearest. The runner uses it to give each critical day the days of the year it stands for, and with TSAM to move those days into the critical day's period (`with_critical_days`).
+
 ### master_day_weights
 
 ```python
 def master_day_weights(demand: np.ndarray, num_years: int, offsets: list[int],
                        critical_offsets: list[int], resolution_hours: int = 1,
                        profiles: list[np.ndarray] | None = None,
-                       prior: list[float] | None = None) -> list[float]
+                       prior: list[float] | None = None,
+                       capacities: list[float] | None = None) -> list[float]
 ```
 
-Days of the year each representative day (or TSAM period) and then each critical day stands for (Julia `representative_day_weights`): 1 per critical day; the representative days share the rest from `prior` (equal when `None`, the cluster sizes for TSAM), corrected so the year keeps the demand and renewable energy of the representative days alone.
+Days of the year each representative day (or TSAM period) and then each critical day stands for (Julia `representative_day_weights`): each critical day, the days of the year that are more like it than like any other modelled day, itself included (`master_nearest_days`, the `profiles` weighted by `capacities`); the representative days share the rest from `prior` (equal when `None`, the cluster sizes for TSAM), corrected so the year keeps the demand and renewable energy of the representative days alone.
 
 ### master_rep_day_ratios
 

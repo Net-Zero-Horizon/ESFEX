@@ -2972,16 +2972,41 @@ def master_critical_days(demand: np.ndarray, num_years: int, num_days: int,
     return [int(o) for o in offsets], float(hours)
 
 
+def master_nearest_days(demand: np.ndarray, num_years: int, offsets: List[int],
+                        resolution_hours: int = 1,
+                        profiles: Optional[List[np.ndarray]] = None,
+                        capacities: Optional[List[float]] = None) -> List[int]:
+    """For each day of the year, the position in *offsets* (first steps,
+    0-based within a year) of the modelled day most like it (Julia
+    ``nearest_modelled_day``): the Euclidean distance between the days'
+    steps of the horizon-mean system demand over its annual mean and of the
+    renewable supply index (*profiles* weighted by the MW behind each,
+    *capacities*), the two series the critical days are chosen on. A
+    modelled day is its own nearest. Positions are 0-based."""
+    ESFEX = get_esfex_module()
+    resolution_hours = max(1, int(resolution_hours))
+    nearest = ESFEX.nearest_modelled_day(
+        py_to_julia_matrix(np.asarray(demand, dtype=float)), int(num_years),
+        py_to_julia_int_vector([int(o) for o in offsets]),
+        24 // resolution_hours, HOURS_STD_YEAR // resolution_hours,
+        profiles=_julia_profiles(profiles),
+        capacities=py_to_julia_vector([float(c) for c in capacities or []]))
+    return [int(k) - 1 for k in nearest]
+
+
 def master_day_weights(demand: np.ndarray, num_years: int, offsets: List[int],
                        critical_offsets: List[int], resolution_hours: int = 1,
                        profiles: Optional[List[np.ndarray]] = None,
-                       prior: Optional[List[float]] = None) -> List[float]:
+                       prior: Optional[List[float]] = None,
+                       capacities: Optional[List[float]] = None) -> List[float]:
     """Days of the year each representative day (or TSAM period, *offsets*)
     and then each critical day stands for (Julia
-    ``representative_day_weights``): 1 per critical day; the representative
-    days share the rest, from their *prior* weights (equal when None),
-    corrected so the year keeps the demand and renewable energy of the
-    representative days alone."""
+    ``representative_day_weights``): each critical day, the days of the year
+    more like it than like any other modelled day, itself included
+    (``master_nearest_days``, *profiles* weighted by *capacities*); the
+    representative days share the rest, from their *prior* weights (equal
+    when None), corrected so the year keeps the demand and renewable energy
+    of the representative days alone."""
     ESFEX = get_esfex_module()
     resolution_hours = max(1, int(resolution_hours))
     weights = ESFEX.representative_day_weights(
@@ -2990,7 +3015,8 @@ def master_day_weights(demand: np.ndarray, num_years: int, offsets: List[int],
         py_to_julia_int_vector([int(o) for o in critical_offsets]),
         24 // resolution_hours, HOURS_STD_YEAR // resolution_hours,
         profiles=_julia_profiles(profiles),
-        prior=py_to_julia_vector([float(w) for w in prior or []]))
+        prior=py_to_julia_vector([float(w) for w in prior or []]),
+        capacities=py_to_julia_vector([float(c) for c in capacities or []]))
     return [float(w) for w in weights]
 
 

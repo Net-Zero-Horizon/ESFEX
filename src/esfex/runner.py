@@ -5981,17 +5981,23 @@ class Orchestrator:
         critical days, the days of the horizon with the largest net load
         (``master_critical_days``: horizon-mean demand against the renewable
         profiles weighted by the capacity behind each). Each critical day
-        stands for one day of the year. The representative days share the
-        rest, reweighted so the year keeps their demand and renewable energy
-        (``master_day_weights``); a critical day leaves its TSAM cluster
-        instead (``with_critical_days``), so every TSAM weight stays the
-        period's count of days in the year, the days the master's seasonal
-        storage runs through (the renewable profiles are then rescaled to
-        the year's energy). Also the storage firm hours of the adequacy
+        stands for the days of the year that are more like it than like any
+        other modelled day, itself included (``master_nearest_days``). The
+        representative days share the rest, reweighted so the year keeps
+        their demand and renewable energy (``master_day_weights``); with
+        TSAM those days leave their clusters instead
+        (``with_critical_days``), so every TSAM weight stays the period's
+        count of days in the year, the days the master's seasonal storage
+        runs through (the renewable profiles are then rescaled to the
+        year's energy). Also the storage firm hours of the adequacy
         constraint: ``master_problem.storage_firm_hours`` or the longest
         stretch without solar on the critical days. Logged with their
         dates."""
-        from esfex.bridge.adapters import master_critical_days, master_day_weights
+        from esfex.bridge.adapters import (
+            master_critical_days,
+            master_day_weights,
+            master_nearest_days,
+        )
         from esfex.models.tsam import with_critical_days
 
         master_cfg = getattr(self.config, 'master_problem', None)
@@ -6006,21 +6012,28 @@ class Orchestrator:
 
         profiles = self._master_re_profiles_with_capacity(resolution_hours)
         series = [s for _, _, s, _ in profiles]
+        capacities = [c for _, _, _, c in profiles]
         critical, firm_hours = master_critical_days(
             demand_agg, num_years, master_cfg.critical_days if master_cfg else 3,
             master_cfg.min_day_separation if master_cfg else 5, resolution_hours,
-            series, [c for _, _, _, c in profiles], exclude=base)
+            series, capacities, exclude=base)
         weights: list[float] = []
         if critical and tsam is not None:
-            tsam = with_critical_days(tsam, critical, 24 // max(1, resolution_hours))
+            nearest = master_nearest_days(demand_agg, num_years, base + critical,
+                                          resolution_hours, series, capacities)
+            tsam = with_critical_days(tsam, critical, 24 // max(1, resolution_hours),
+                                      nearest=nearest or None)
             weights = list(tsam.period_weights)
         elif critical:
             weights = master_day_weights(demand_agg, num_years, base, critical,
-                                         resolution_hours, series)
+                                         resolution_hours, series, capacities=capacities)
         if critical:
             logger.info("Critical days (lowest renewable supply against demand), the same "
-                        "for every planning year, one day of the year each: %s",
-                        self._rep_day_dates(critical, resolution_hours))
+                        "for every planning year, with the days of the year each stands "
+                        "for (itself and the days most like it): %s",
+                        ", ".join(
+                            f"{self._rep_day_dates([day], resolution_hours)} ({days:g})"
+                            for day, days in zip(critical, weights[len(base):])))
             self._log_rep_day_ratios(
                 "TSAM periods with critical days (before rescaling the renewable "
                 "profiles)" if use_tsam else "Representative and critical days",

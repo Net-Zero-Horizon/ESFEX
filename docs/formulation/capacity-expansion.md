@@ -183,7 +183,7 @@ Reservoir level, spillage and pumping variables are added for reservoir units.
 | \(\bar{\kappa}\) | [0,1] | Maximum curtailment ratio | `input.max_curtailment_ratio` (default 0.05) |
 | \(c^{CU,exc}\) | \$/MWh | Price of a MWh/yr of curtailment above the annual limit: max(10⁴, 100 × the dearer of the RE shortfall price and \(c^{CU}\)) (CURT-1) | `curtailment_excess_penalty` |
 | \(D_r\) | -- | Representative days selected per year: `representative_days_per_year`, or fewer when the minimum separation or the data leave no more (a warning says so) | `length(master_rep_day_offsets(input))` |
-| \(\omega_d\) | days | Days of the year modelled day \(d\) stands for: \((H_{year}/24)/D_r\) without critical days; 1 for a critical day, the rest shared by the representative days (§8.1b) | `rep_day_weights`, `master_day_plan` |
+| \(\omega_d\) | days | Days of the year modelled day \(d\) stands for: \((H_{year}/24)/D_r\) without critical days; for a critical day, the days of the year nearest to it, the rest shared by the representative days (§8.1b) | `rep_day_weights`, `master_day_plan` |
 
 ---
 
@@ -310,7 +310,7 @@ Operational costs come from the representative day subproblems, scaled to a year
 C^{op}_y = \Delta t \sum_{d \in \mathcal{D}_y} \omega_d \, C^{day}_{y,d} \tag{OBJ-4}
 \]
 
-where \(\Delta t\) is `temporal_resolution_hours` and \(\omega_d\) the days of the year day \(d\) stands for. Without critical days every representative day stands for \((H_{year}/24)/D_r\) days, with \(H_{year}\) the hours of the first year (`hours_per_year[1]`, always 8760: every modelled year has 8760 h, leap years included) and \(D_r\) the days actually selected (`rep_day_scaling`); dividing by `representative_days_per_year` when fewer could be selected underweighted every cost and energy of the year. A critical day stands for one day and the representative days share the rest (§8.1b). The cost for each representative day is (from `day_operational_cost`):
+where \(\Delta t\) is `temporal_resolution_hours` and \(\omega_d\) the days of the year day \(d\) stands for. Without critical days every representative day stands for \((H_{year}/24)/D_r\) days, with \(H_{year}\) the hours of the first year (`hours_per_year[1]`, always 8760: every modelled year has 8760 h, leap years included) and \(D_r\) the days actually selected (`rep_day_scaling`); dividing by `representative_days_per_year` when fewer could be selected underweighted every cost and energy of the year. A critical day stands for the days of the year nearest to it and the representative days share the rest (§8.1b). The cost for each representative day is (from `day_operational_cost`):
 
 \[
 \begin{aligned}
@@ -688,9 +688,9 @@ The runner chooses the days (`master_rep_day_offsets` in the bridge) and passes 
 
 ### 8.1b Critical Days
 
-**Julia functions**: `critical_day_plan(demand, num_years, num_critical, min_separation, timesteps_per_day, timesteps_per_year; profiles, capacities, exclude)`, `re_supply_index(...)`, `representative_day_weights(...)`, `master_day_plan(input)`
+**Julia functions**: `critical_day_plan(demand, num_years, num_critical, min_separation, timesteps_per_day, timesteps_per_year; profiles, capacities, exclude)`, `re_supply_index(...)`, `nearest_modelled_day(...)`, `representative_day_weights(...)`, `master_day_plan(input)`
 
-Days chosen to match the year's mean energy (RD-1) miss the days on which renewables cover the least of the demand, and with them the energy shortage of a dark, windless day: in the Cuba myopic run the dispatch shed 0.2 to 1.1 % of the yearly demand on such days (at night and early morning, mostly October to December) while every master planned none. Besides the representative days (or TSAM periods), every master (monolithic, TSAM, stochastic, MGA, each annual master of a myopic run) models `critical_days` critical days, chosen once from the same horizon-mean data, so the same days for every year:
+Days chosen to match the year's mean energy (RD-1) miss the days on which renewables cover the least of the demand, and with them the energy shortage of a dark, windless day: in one myopic run the dispatch shed 0.2 to 1.1 % of the yearly demand on such days (at night and early morning) while every master planned none. Besides the representative days (or TSAM periods), every master (monolithic, TSAM, stochastic, MGA, each annual master of a myopic run) models `critical_days` critical days, chosen once from the same horizon-mean data, so the same days for every year:
 
 \[
 \nu_d = \frac{1}{H}\sum_{t \in d} \Big( \frac{\bar{D}_t}{\langle \bar{D} \rangle} - \frac{\sum_p c_p \, \bar{a}_{p,t}}{\sum_p c_p \langle \bar{a}_p \rangle} \Big) \tag{CD-1}
@@ -698,13 +698,19 @@ Days chosen to match the year's mean energy (RD-1) miss the days on which renewa
 
 with \(\bar{D}_t\) the horizon-mean system demand, \(\bar{a}_{p,t}\) the horizon-mean renewable availability profiles of §8.1 and \(c_p\) the capacity behind each (MW: rated power of the existing renewable units plus `invest_max_power` of the renewable candidate technologies that use it; equal relative weights when there is none), \(\langle \cdot \rangle\) the annual mean. The renewable supply is thus weighted by the energy each profile can give and scaled to the annual demand; \(\nu_d\) is the share of the day's demand that renewables leave uncovered. The critical days are the days with the largest \(\nu_d\), skipping the representative days and at least `min_day_separation` days from each other (relaxed to distinct days when the year leaves too few), the most critical first.
 
-**Weights** (`representative_day_weights`). Each critical day stands for one day (\(\omega_c = 1\)). With TSAM the critical day leaves its cluster instead, so every weight stays a count of days (§8.5.2). The representative days start from their prior weights \(p^0\) (equal) summing to the year's days \(Y\), scaled to \(p = p^0 (Y - N_c)/Y\), then corrected by \(\delta = p \circ z\) with \(\sum \delta = 0\), \(z\) minimising
+**Weights** (`nearest_modelled_day`, `representative_day_weights`). Each critical day stands for the days of the year that are more like it than like any other modelled day, itself included. A day's shape is its steps of the two series of CD-1, \(\bar{D}_t / \langle \bar{D} \rangle\) and \(\sum_p c_p \bar{a}_{p,t} / \sum_p c_p \langle \bar{a}_p \rangle\); every day of the year is given to the modelled day, representative or critical, at the least Euclidean distance between shapes (a modelled day to itself), and
 
 \[
-\Big\| \frac{1}{Y}\Big( X_r (p + \delta) + X_c \mathbf{1} - X_r p^0 \Big) \Big\|^2 + 10^{-4} \|z\|^2 \tag{CD-2}
+\omega_c = \big| \{ d : \text{the modelled day nearest to } d \text{ is } c \} \big| \ \ge 1 \tag{CD-1b}
 \]
 
-where \(X_r, X_c\) hold each feature's day mean over its annual mean (system demand, each renewable profile) on the representative and critical days. The year the modelled days stand for then keeps the demand and renewable energy of the representative days alone: adding the critical days adds the shortage case without making the year darker. A weight stays at least a fifth of its prior, and the correction is dropped if it does not lower the mismatch. The runner logs the critical days' dates and the weighted mean of each profile on all modelled days over its annual mean.
+A critical day unlike every other day of the year stands for one day; one that is the scarce end of many similar days stands for all of them, so the shortage weighs in the plan as it does in the year. With TSAM those days leave their clusters and join the critical day's period, so every weight stays a count of days (§8.5.2). The representative days start from their prior weights \(p^0\) (equal) summing to the year's days \(Y\), scaled to \(p = p^0 (Y - \sum_c \omega_c)/Y\), then corrected by \(\delta = p \circ z\) with \(\sum \delta = 0\), \(z\) minimising
+
+\[
+\Big\| \frac{1}{Y}\Big( X_r (p + \delta) + X_c \, \omega_c - X_r p^0 \Big) \Big\|^2 + 10^{-4} \|z\|^2 \tag{CD-2}
+\]
+
+where \(X_r, X_c\) hold each feature's day mean over its annual mean (system demand, each renewable profile) on the representative and critical days. The year the modelled days stand for then keeps the demand and renewable energy of the representative days alone: adding the critical days adds the shortage case without making the year darker. A weight stays at least a fifth of its prior, and the correction is dropped if it does not lower the mismatch. The runner logs the critical days' dates, the days of the year each stands for and the weighted mean of each profile on all modelled days over its annual mean.
 
 On a critical day the master runs the same operation as on any other modelled day (storage cyclic over the day, reserves, curtailment, RE accounting, all scaled by \(\Delta t \, \omega_d\)). Benders models the same days with the same weights, each in a subproblem of its own.
 
@@ -914,7 +920,7 @@ with \(\omega_d = (H_{year}/24)/D_r\) for every day without critical days (§8.1
 ### 8.5 Time-Series Aggregation Method (TSAM)
 
 
-When `use_tsam = true`, the peak-demand-based day selection (Section 8.1) is replaced by data-driven clustering with seasonal storage (inter-period linking). As the representative days, the periods are chosen once, by clustering the horizon-mean demand and renewable availability, and every year (and every annual master of a myopic run) uses the same periods, weights and day map with its own demand and profiles. The critical days (§8.1b) are added as periods of weight 1: each leaves its cluster, whose weight drops by one day (`with_critical_days`).
+When `use_tsam = true`, the peak-demand-based day selection (Section 8.1) is replaced by data-driven clustering with seasonal storage (inter-period linking). As the representative days, the periods are chosen once, by clustering the horizon-mean demand and renewable availability, and every year (and every annual master of a myopic run) uses the same periods, weights and day map with its own demand and profiles. The critical days (§8.1b) are added as periods of their own: each leaves its cluster with the days of the year nearest to it (CD-1b), and the clusters' weights drop by the days that leave (`with_critical_days`).
 
 **Python function**: `compute_tsam_periods()` in `models/tsam.py`
 **Julia function**: `add_tsam_periods_validation!(model, vars, input, targets)`
@@ -937,7 +943,7 @@ Each representative period \(p\) has a weight equal to its cluster size, the num
 w_p = |\mathcal{C}_p| = \big|\{d : k(d) = p\}\big|, \qquad \sum_{p=1}^{K} w_p = 365 \tag{TSAM-W}
 \]
 
-with \(k(d)\) the period of day \(d\) (`TSAMResult.day_period`, passed to Julia as `tsam_day_period`). A critical day is a period of its own (\(w_c = 1\)) and leaves its cluster (\(w_p\) one less). Earlier versions corrected the TSAM weights with CD-2 into fractions; the seasonal storage (§8.5.3) needs them to be the day counts, and the renewable energy is matched by TSAM-R instead.
+with \(k(d)\) the period of day \(d\) (`TSAMResult.day_period`, passed to Julia as `tsam_day_period`). A critical day is a period of its own, with the days of the year nearest to it (\(w_c = \omega_c\), CD-1b), which leave their clusters (\(w_p\) that many less). Earlier versions corrected the TSAM weights with CD-2 into fractions; the seasonal storage (§8.5.3) needs them to be the day counts, and the renewable energy is matched by TSAM-R instead.
 
 The operational cost scaling becomes:
 
