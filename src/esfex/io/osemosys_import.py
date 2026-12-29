@@ -1893,22 +1893,21 @@ class _Importer:
         s.min_annual_increment = float(opt.min_annual_increment)
         s.max_annual_increment = float(opt.max_annual_increment)
         # Reserve margin (point 33)
-        self.margin = 1.0
+        self.margin = None
         for reg in regs:
             tagged = any(v > 0 for (rr, f), by in src.d.param("ReserveMarginTagFuel").items()
                          if rr == reg.name and f in reg.elec for v in by.values())
             if tagged:
                 rm = src.yearly("ReserveMargin", reg.name)
                 v = float(rm.max() if opt.reserve_margin == "largest" else rm[0])
-                self.margin = max(self.margin, v)
+                if v <= 0:
+                    continue
+                self.margin = max(self.margin or 1.0, v)
                 if np.any(np.abs(rm - rm[0]) > 1e-9):
                     r.approx("Model", "", "reserve_margin_path",
                              f"ReserveMargin goes {rm.min():.3g}-{rm.max():.3g}; ESFEX's is "
                              f"{v:.3g} in every year, over its own firm capacity.")
-        if self.margin == 1.0:
-            r.approx("Model", "", "reserve_margin",
-                     "The model has no reserve margin; ESFEX asks firm capacity to cover the peak "
-                     "demand (margin 1.0).")
+        s.planning_reserve = self.margin is not None
         # Activity limits (point 36)
         for reg in regs:
             for name in ("TotalTechnologyAnnualActivityUpperLimit",
@@ -1985,7 +1984,8 @@ class _Importer:
             fuel_transport_distances=[[0.0] * nn for _ in range(nn)], fuels={},
             technologies=techs, battery_technologies=bat_techs,
             non_fuel_om_adder=bool(self.opt.non_fuel_om_adder),
-            reserve_margin=float(self.margin),
+            planning_reserve=self.margin is not None,
+            **({} if self.margin is None else {"reserve_margin": float(self.margin)}),
             reserve_static_default_ratio=float(self.opt.reserve_static_ratio),
             dc_power_flow=DCPowerFlowConfig(
                 loss_model="quadratic" if self.opt.line_losses == "efficiency" else "none"),
@@ -2013,7 +2013,9 @@ class _Importer:
             {"key": f"{sk}.min_annual_increment", "value": s.min_annual_increment},
             {"key": f"{sk}.max_annual_increment", "value": s.max_annual_increment},
             {"key": f"{sk}.max_annual_investment", "value": s.max_annual_investment},
-            {"key": f"{sk}.reserve_margin", "value": float(self.margin)},
+            {"key": f"{sk}.planning_reserve", "value": s.planning_reserve},
+            *([{"key": f"{sk}.reserve_margin", "value": float(self.margin)}]
+              if s.planning_reserve else []),
             {"key": f"{sk}.penalties.max_curtailment_ratio", "value": p.max_curtailment_ratio},
             {"key": f"{sk}.reserve_static_default_ratio",
              "value": float(self.opt.reserve_static_ratio)},
@@ -2334,8 +2336,8 @@ def _frictions(ins: OsemosysInspection, report: OsemosysImportReport, limits: bo
             f"{r}: {p.get('co2_limit_strictest')}" for r, p in ins.policies.items())},
         {"point": 32, "key": "target_re_penetration", "why": "; ".join(
             f"{r}: {p['re_target_last_year']:g}" for r, p in ins.policies.items())},
-        {"point": 33, "key": "reserve_margin", "why": "ESFEX asks firm capacity for the "
-         "peak demand."},
+        {"point": 33, "key": "reserve_margin", "why": "ESFEX asks firm capacity for each "
+         "node's peak demand times the model's margin; without one it asks none."},
         {"point": 37, "key": "max_annual_investment", "why": "Budget, curtailment cap and static "
          "reserve are ESFEX's own policies."},
     ]

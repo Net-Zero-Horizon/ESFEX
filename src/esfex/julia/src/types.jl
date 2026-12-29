@@ -2864,8 +2864,8 @@ Input configuration for the Master Problem (capacity expansion planning).
   min(power, usable energy / hours) (`master_storage_firm_hours`); ≤ 0 =
   derived from the data (`critical_day_plan`)
 - `planning_reserve::Bool`: whether the master has the capacity adequacy
-  rule (`add_capacity_adequacy_constraints!`, with `reserve_margin`); `false`
-  = no adequacy row and no shortfall variable
+  rule (`add_capacity_adequacy_constraints!`, with `reserve_margin`); `false`,
+  the default = no adequacy row and no shortfall variable
 
 ## Life Extension
 - `extendable_generators::Vector{Bool}`, `extendable_batteries::Vector{Bool}`:
@@ -3214,7 +3214,7 @@ function MasterProblemInput(;
     years_before::Int = 0,
     budget_left_before::Vector{Float64} = Float64[],
     node_data::NodeData = NodeData(),
-    planning_reserve::Bool = true
+    planning_reserve::Bool = false
 )
     return MasterProblemInput(
         years, base_year,

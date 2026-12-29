@@ -144,10 +144,11 @@ Per-release notes are also published on the
 
 ### Added
 
-- **Each reserve of a system can be switched off.** Two settings of the
-  system, both on by default, in the YAML and in the Studio's system
-  settings: `operating_reserve` (Operating Reserve) and `planning_reserve`
-  (Planning Reserve). With `operating_reserve: false` no node of the system
+- **Each reserve of a system has its switch.** Two settings of the
+  system, in the YAML and in the Studio's system settings:
+  `operating_reserve` (Operating Reserve), on by default, and
+  `planning_reserve` (Planning Reserve), off by default (see Changed).
+  With `operating_reserve: false` no node of the system
   requires static or dynamic reserve, in the dispatch and in the master's
   days. With `planning_reserve: false` the master has no capacity adequacy
   rule (firm capacity for each node's peak × `reserve_margin`): no row and
@@ -162,6 +163,29 @@ Per-release notes are also published on the
   form has the box now, also with several generators selected.
 
 ### Changed
+
+- **The plan has no firm-capacity rule unless the system asks for it.** The
+  master required, in every plan, firm capacity for each node's peak
+  demand × `reserve_margin` (1.15 by default), on top of the capacity its
+  days need. The rule is now off by default; `planning_reserve: true`
+  requires it, for a plan that must meet an imposed margin. **A case that
+  relied on it gives another plan until it sets `planning_reserve: true`.**
+  The critical days now stand for the days of the year most like them (see
+  below), so the plan sees the year's shortage without the rule. In a
+  136-node case planned over 26 years, the plan with the rule at 1.15
+  invested 48.4 thousand M$ and without it 39.9. In the dispatch of a year
+  in which the annual budget no longer limited the plan, the rule took
+  load shedding from 11.7 to 9.5 GWh for 644 M$ more a year. In an earlier
+  year, limited by the budget, it took it from 258 to 137 GWh by
+  overrunning that budget by 7.8 thousand M$ over the horizon instead of
+  4.7; without a budget, the plan without the rule left 2 GWh. The units'
+  `risk_coefficient` enters the plan only through this rule: a run warns
+  when a configuration sets one below 1, `storage_firm_hours` or a
+  `reserve_margin` that the plan does not read.
+  An imported PyPSA network has the rule only with the import option
+  `reserve_margin` (now empty by default; the Studio's import dialog has a
+  **No margin** box), and an imported OSeMOSYS model only when it has a
+  reserve margin of its own.
 
 - **A battery holds reserve within the energy it stores.** A reservable
   battery counted as reserve all the discharge power it was not using plus

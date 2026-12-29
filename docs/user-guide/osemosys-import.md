@@ -95,7 +95,7 @@ The starting values follow the model where it gives one (its electricity fuels, 
 | 30 | `co2_cap`, `co2_cap_value`, `co2_violation_price` | `strictest`, `first`, `off`, `value`; `500` $/t | ESFEX has one yearly CO2 budget, and it is soft: what goes over it costs this price |
 | 31 | `co2_emission` | the emission named CO2 | ESFEX accounts for CO2 only |
 | 32 | `target_re_penetration`, `min_annual_increment`, `max_annual_increment` | the last year's `REMinProductionTarget` (else `0`, off), `0`, `1` | ESFEX's target rises in a straight line to it |
-| 33 | `reserve_margin` | `largest`, `first` | ESFEX asks firm capacity for the peak times the margin every year, `1.0` when the model has none |
+| 33 | `reserve_margin` | `largest`, `first` | With a `ReserveMargin` on a fuel tagged by `ReserveMarginTagFuel`, ESFEX's adequacy rule is on (`planning_reserve`) with that margin every year; without one it is off |
 | 34 | `investment_limits` | `constraints`, `off` | Yearly investment limits as custom constraints of the master |
 | 35 | `capacity_limits` | `model`, `off` | ESFEX limits a candidate's build over the horizon: the last year's `TotalAnnualMaxCapacity` less the existing capacity |
 | 37 | `max_annual_investment`, `max_curtailment_ratio`, `reserve_static_ratio`, `inertia` | `20e9` (`null`: no budget), `0.05`, `0.15`, `off` | ESFEX policies that OSeMOSYS does not have |
@@ -127,7 +127,7 @@ co2_violation_price: 10000   # the CO2 cap almost firm
 inertia: "off"
 ```
 
-What remains differs by construction: the imported project keeps ESFEX's adequacy (`reserve_margin` 1.0 still asks firm capacity and imports to cover each node's peak; the system's `planning_reserve: false` removes the rule), ESFEX runs every hour where OSeMOSYS runs timeslices, the master plans with representative and critical days, and costs are annuities at one rate instead of OSeMOSYS's depreciation and salvage value. On a two-node test model (three years, eight timeslices, gas, wind, solar, a line and a battery), solved by OSeMOSYS (its MathProg model, written out by GLPK and solved by HiGHS) and, imported with the options above, by ESFEX, the plans were close: in the third year 1153 MW of solar against 1165 MW and 639 MW of wind against 664 MW. ESFEX added 326 MW of gas turbines that OSeMOSYS does not build, as its adequacy asks firm capacity for each node's peak, and emitted 4 to 12 % more CO2.
+What remains differs by construction: ESFEX runs every hour where OSeMOSYS runs timeslices, the master plans with representative and critical days, and costs are annuities at one rate instead of OSeMOSYS's depreciation and salvage value. On a two-node test model (three years, eight timeslices, gas, wind, solar, a line and a battery), solved by OSeMOSYS (its MathProg model, written out by GLPK and solved by HiGHS) and, imported with the options above and ESFEX's adequacy rule on at 1.0, by ESFEX, the plans were close: in the third year 1153 MW of solar against 1165 MW and 639 MW of wind against 664 MW. ESFEX added 326 MW of gas turbines that OSeMOSYS does not build, as its adequacy asks firm capacity for each node's peak, and emitted 4 to 12 % more CO2.
 
 ## From the Command Line
 

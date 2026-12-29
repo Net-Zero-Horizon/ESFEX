@@ -281,6 +281,30 @@ def _warn_shared_settings(names: list[str], systems: list) -> None:
                        "which they set differently: " + ", ".join(kept))
 
 
+def _warn_adequacy_off(systems: dict, master_cfg) -> None:
+    """Say which settings the plan does not read because the capacity adequacy
+    rule is off (``planning_reserve``, the default): a risk coefficient below
+    1, the firm hours of the batteries, and a ``reserve_margin`` written in a
+    configuration that says nothing about the rule."""
+    for name, s in systems.items():
+        if s.planning_reserve:
+            continue
+        unread = []
+        if "reserve_margin" in s.model_fields_set and "planning_reserve" not in s.model_fields_set:
+            unread.append("reserve_margin")
+        units = [u for block in (s.generators, s.batteries, s.technologies, s.battery_technologies)
+                 for u in (block or {}).values()]
+        at_risk = sum(any(r < 1.0 for r in u.risk_coefficient or []) for u in units)
+        if at_risk:
+            unread.append(f"risk_coefficient ({at_risk} units below 1)")
+        if getattr(master_cfg, "storage_firm_hours", None):
+            unread.append("master_problem.storage_firm_hours")
+        if unread:
+            logger.warning(f"{name}: the plan does not read {', '.join(unread)}: they belong to the "
+                           "capacity adequacy rule, which is off (planning_reserve: true "
+                           "requires it)")
+
+
 def _check_fuel_link_units(links, systems: dict) -> None:
     """A fuel route between two systems carries units of its fuel: both must
     measure it in the same one."""
@@ -3371,6 +3395,7 @@ class Orchestrator:
                 config=self.config,
             )
         elif self.config.simulation_mode == "development":
+            _warn_adequacy_off(self.config.systems, self.config.master_problem)
             logger.info("Step 1: Solving Master Investment Problem for ALL years")
             self._pm.call_hook("pre_master_problem", config=self.config, years=years_range)
 
@@ -6042,7 +6067,7 @@ class Orchestrator:
         configured = master_cfg.storage_firm_hours if master_cfg else None
         if configured:
             firm_hours = float(configured)
-        if getattr(self.primary_system, "planning_reserve", True):
+        if getattr(self.primary_system, "planning_reserve", False):
             logger.info("Storage firm hours in the capacity adequacy: %.1f h (%s); a battery "
                         "counts min(power, usable energy / %.1f h)", firm_hours,
                         "configured" if configured else "longest stretch without solar on "

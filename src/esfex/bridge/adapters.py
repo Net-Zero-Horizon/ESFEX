@@ -3813,7 +3813,7 @@ class MasterProblemAdapter:
             sectoral_criticality=jl_sectoral_criticality,
             # Configurable parameters (previously hardcoded)
             reserve_margin=float(getattr(sys, 'reserve_margin', 1.15)),
-            planning_reserve=bool(getattr(sys, 'planning_reserve', True)),
+            planning_reserve=bool(getattr(sys, 'planning_reserve', False)),
             npv_annual_return_rate=float(getattr(sys, 'npv_annual_return_rate', 0.15)),
             base_lcoe=float(getattr(sys, 'base_lcoe', 93.0)),
             solver_name=self._solver.name,

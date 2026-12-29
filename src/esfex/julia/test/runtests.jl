@@ -2294,7 +2294,8 @@ import Clarabel
                 min_re_increment = 0.0, max_re_increment = 1.0,
                 representative_days_per_year = 1, min_day_separation = 1,
                 loss_of_load_penalty = 1.0e4, max_curtailment_ratio = 0.05,
-                reserve_static_default_ratio = 0.0, verbose = false, kw...)
+                reserve_static_default_ratio = 0.0, planning_reserve = true,
+                verbose = false, kw...)
             function diag(inp; kw...)
                 m, v, _ = create_master_problem(inp; use_representative_days = true)
                 ESFEX.set_silent(m)
@@ -8778,7 +8779,7 @@ import Clarabel
                 hours_per_year = fill(24, length(years)),
                 target_re_penetration = 0.0, initial_re_penetration = 0.0,
                 representative_days_per_year = 1, min_day_separation = 1,
-                loss_model = "none", verbose = false, kw...)
+                loss_model = "none", planning_reserve = true, verbose = false, kw...)
             m, v = master1(mk())
             @test sum(value(v.transfer_investment[y][(1, 2)]) for y in 1:3) ≈ 30.0 rtol = 1e-6
             @test constraint_by_name(m, "cumul_trans_1_2") !== nothing
@@ -9115,7 +9116,7 @@ import Clarabel
                     base_demand = hcat(zeros(H24), fill(50.0, H24)),
                     target_re_penetration = 0.0, initial_re_penetration = 0.0,
                     representative_days_per_year = 1, min_day_separation = 1,
-                    loss_model = "none", verbose = false)
+                    loss_model = "none", planning_reserve = true, verbose = false)
                 model, mvars = master1(inp)
                 res = extract_master_solution(model, mvars, inp)
                 return (short = sum(value, values(mvars.slack_capacity)),
@@ -9287,7 +9288,7 @@ import Clarabel
                 fill(100.0, 3), fill(400.0, 3), 4.0, 4.0, fill(0.95, 3), fill(0.95, 3), o3,
                 fill(15.0, 3), fill(0.5, 3), o3, ones(3), o3, o3, o3, false, "AC", o3,
                 ones(3))
-            binp = ESFEX.with_fields(sinp; battery_technologies = [li])
+            binp = ESFEX.with_fields(sinp; battery_technologies = [li], planning_reserve = true)
             bm, bv = master1(binp)
             @test length(bv.bat_tech_sites[1]) == 1
             @test length(bv.bat_tech_power_investment[1][1]) == 1
@@ -9553,16 +9554,17 @@ import Clarabel
             @test string(termination_status(model)) == "OPTIMAL"
             return model, vars, input
         end
-        # The same day as a master (one representative day = 365 days)
-        function bat_master(bats, demand; btechs = BatteryTechnologyConfig[], kw...)
-            gas = mkgen("Gas", "Non-renewable", "Gas", [40.0], [3.0e-5],
+        # The same day as a master (one representative day = 365 days). Its
+        # costs are in M$, or in $ with `money = 1.0e6`
+        function bat_master(bats, demand; btechs = BatteryTechnologyConfig[], money = 1.0, kw...)
+            gas = mkgen("Gas", "Non-renewable", "Gas", [40.0], [3.0e-5 * money],
                         ones(H24, 1); nb = 1, H = H24)
             return MasterProblemInput(;
                 years = [2025], network = net1, generators = [gas], batteries = bats,
                 battery_technologies = btechs, base_demand = reshape(demand, H24, 1),
                 target_re_penetration = 0.0, initial_re_penetration = 0.0,
                 representative_days_per_year = 1, min_day_separation = 1,
-                loss_of_load_penalty = 0.01, reserve_margin = 0.0, verbose = false, kw...)
+                loss_of_load_penalty = 0.01 * money, reserve_margin = 0.0, verbose = false, kw...)
         end
         # 30 MW of load and a 60 MW hour: the battery covers the spike
         spike = vcat(fill(30.0, 12), [60.0], fill(30.0, 11))
@@ -9595,7 +9597,8 @@ import Clarabel
                 representative_days_per_year = 1, min_day_separation = 1,
                 # 4 h: the 20 MW / 100 MWh battery is not energy-limited here
                 # (see "storage counts up to its energy")
-                reserve_margin = 1.2, storage_firm_hours = 4.0, verbose = false)
+                reserve_margin = 1.2, storage_firm_hours = 4.0,
+                planning_reserve = true, verbose = false)
             @test ESFEX.adequacy_peak_steps(inp, 1, 1) == [18, 19, 20]
             model = ESFEX.Model()
             vars = ESFEX.build_master_variables!(model, inp)
@@ -9624,8 +9627,8 @@ import Clarabel
                 target_re_penetration = 0.0, initial_re_penetration = 0.0,
                 representative_days_per_year = 1, min_day_separation = 1,
                 loss_of_load_penalty = 10.0, reserve_margin = 1.25, verbose = false)
-            @test inp.planning_reserve
-            off = ESFEX.with_fields(inp; planning_reserve = false)
+            @test !inp.planning_reserve             # the default
+            off, inp = inp, ESFEX.with_fields(inp; planning_reserve = true)
             built(v) = value(v.tech_investment[1][1][1])
 
             # The rule alone (no days)
@@ -9674,7 +9677,8 @@ import Clarabel
                 base_demand = fill(20.0, H24, 1),
                 target_re_penetration = 0.0, initial_re_penetration = 0.0,
                 representative_days_per_year = 1, min_day_separation = 1,
-                loss_of_load_penalty = 10.0, reserve_margin = 1.0, verbose = false)
+                loss_of_load_penalty = 10.0, reserve_margin = 1.0,
+                planning_reserve = true, verbose = false)
             @test ESFEX.master_storage_firm_hours(inp) == 12.0
             usable = 80.0 * 0.95
             model = ESFEX.Model()
@@ -10075,7 +10079,8 @@ import Clarabel
 
             # Firm capacity: the 40 MW gas and the battery's degraded power
             # (4 firm hours: not energy-limited)
-            inp = bat_master([aged], spike; reserve_margin = 1.0, storage_firm_hours = 4.0)
+            inp = bat_master([aged], spike; reserve_margin = 1.0, storage_firm_hours = 4.0,
+                             planning_reserve = true)
             am = ESFEX.Model()
             avars = ESFEX.build_master_variables!(am, inp)
             ESFEX.add_capacity_adequacy_constraints!(am, avars, inp)
@@ -10549,9 +10554,10 @@ import Clarabel
 
         @testset "battery technologies: fixed cost, ramp and availability (master, Benders)" begin
             o = [0.0]
-            function li(; fixed = 0.0, ramp = 0.0, avail = zeros(0, 1))
-                BatteryTechnologyConfig("LiNew", [1.0e-4], [1.0e-5], [50.0], [200.0], 1.0, 8.0,
-                    [0.95], [0.95], o, [15.0], [0.5], [0.0], [1.0], o, o, [1.0e-7], false,
+            function li(; fixed = 0.0, ramp = 0.0, avail = zeros(0, 1), money = 1.0)
+                BatteryTechnologyConfig("LiNew", [1.0e-4 * money], [1.0e-5 * money], [50.0],
+                    [200.0], 1.0, 8.0,
+                    [0.95], [0.95], o, [15.0], [0.5], [0.0], [1.0], o, o, [1.0e-7 * money], false,
                     "AC", o, [1.0], [ramp], [ramp], [fixed], true, avail)
             end
             built(m) = sum(mvals(m, "bat_tech_pow_inv"))
@@ -10574,10 +10580,15 @@ import Clarabel
                                           reserve_static_default_ratio = 0.0))
                 @test built(m) ≈ mw rtol = 1e-6
             end
-            # Benders reaches the monolithic optimum with every field set
-            for tech in (li(fixed = 1.0e-4), li(avail = avail), li(ramp = 0.25)),
+            # Benders reaches the monolithic optimum with every field set. The
+            # costs are in $, as in a run: in M$ they are the size of the
+            # solver's tolerances (1e-7, absolute), and the best plan stayed
+            # 3e-6 above the lower bound however many iterations it had
+            usd = 1.0e6
+            for tech in (li(fixed = 100.0, money = usd), li(avail = avail, money = usd),
+                         li(ramp = 0.25, money = usd)),
                     bats in (BatteryConfig[], [mkbat(ramp = 0.25, avail = avail)])
-                inp = bat_master(bats, spike; btechs = [tech],
+                inp = bat_master(bats, spike; btechs = [tech], money = usd,
                                  reserve_static_requirement = Dict(1 => 5.0))
                 model, _ = master1(inp)
                 br = run_benders_decomposition(inp; max_iterations = 60, tolerance = 1e-7,
@@ -12346,7 +12357,7 @@ import Clarabel
                     representative_days_per_year = 1, min_day_separation = 1,
                     hours_per_year = fill(24, ny), max_curtailment_ratio = 1.0,
                     curtailment_cost = 0.0, reserve_static_default_ratio = 0.0,
-                    verbose = false, kw...)
+                    planning_reserve = true, verbose = false, kw...)
             solve_master(inp; kw...) = begin
                 m, v, _ = create_master_problem(inp; use_representative_days = true, kw...)
                 ESFEX.set_silent(m)
@@ -12589,7 +12600,8 @@ import Clarabel
                 base_demand = repeat(hcat(zeros(H24), fill(50.0, H24)), ny, 1),
                 hours_per_year = fill(24, ny), target_re_penetration = 0.0,
                 initial_re_penetration = 0.0, representative_days_per_year = 1,
-                min_day_separation = 1, loss_model = "none", verbose = false, kw...)
+                min_day_separation = 1, loss_model = "none", planning_reserve = true,
+                verbose = false, kw...)
             built(res, ny) = [get(res.transfer_investment[y], (1, 2), 0.0) for y in 1:ny]
             solved(inp; kw...) = begin
                 m, v = master1(inp; kw...)
@@ -12962,7 +12974,7 @@ import Clarabel
             # 100 MW of gas for a 100 MW peak × 1.15: 15 MW short. The peak
             # period is every step of a flat day: 24 h × the default VOLL (10⁷ $/MWh) per MW.
             ainp = ESFEX.with_fields(inp3; base_demand = fill(100.0, 3H24, 1),
-                                     technologies = TechnologyConfig[])
+                                     technologies = TechnologyConfig[], planning_reserve = true)
             am, av = solve_master(ainp)
             @test value(av.slack_capacity[(1, 1)]) ≈ 15.0 rtol = 1e-6
             @test coefficient(objective_function(am), av.slack_capacity[(2, 1)]) ≈
@@ -13004,7 +13016,7 @@ import Clarabel
                 base_demand = repeat(dem, ny, 1), hours_per_year = fill(Hy, ny),
                 target_re_penetration = 0.0, initial_re_penetration = 0.0,
                 representative_days_per_year = days, min_day_separation = 1,
-                demand_growth = 0.05, loss_model = "none", verbose = false)
+                demand_growth = 0.05, loss_model = "none", planning_reserve = true, verbose = false)
             inv_pfx = ("tech_inv", "bat_tech_pow_inv", "bat_tech_cap_inv", "trans_inv")
             function inv_nonzeros(model)
                 cnt = Dict{String, Int}(name(v) => 0 for v in all_variables(model)

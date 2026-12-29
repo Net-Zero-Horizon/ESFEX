@@ -1,13 +1,13 @@
-"""Each reserve of a system can be switched off.
+"""Each reserve of a system has its switch.
 
 A system has two reserves: the operating reserve (the static and dynamic
 requirements of its nodes, in the dispatch and in the master's days) and the
 master's capacity reserve (capacity adequacy: firm capacity for each node's
-peak × ``reserve_margin``). The second could not be switched off, and the
-first only by setting every requirement to zero. The system has one switch
-for each, ``operating_reserve`` and ``planning_reserve``, both on by default,
-in the YAML and in the Studio. The master's side of ``planning_reserve`` is
-in the Julia tests ("capacity adequacy: off without the planning reserve").
+peak × ``reserve_margin``). The system has one switch for each,
+``operating_reserve``, on by default, and ``planning_reserve``, off by
+default, in the YAML and in the Studio. The master's side of
+``planning_reserve`` is in the Julia tests ("capacity adequacy: off without
+the planning reserve").
 """
 
 from __future__ import annotations
@@ -27,6 +27,7 @@ from test_runner import _make_esfex_config, _make_node_config, _make_system_conf
 
 FIXTURE = Path(__file__).parent / "fixtures" / "studio_export_island.yaml"
 SWITCHES = ("operating_reserve", "planning_reserve")
+DEFAULTS = {"operating_reserve": True, "planning_reserve": False}
 
 
 def _project(tmp_path: Path, **switches) -> Path:
@@ -38,22 +39,22 @@ def _project(tmp_path: Path, **switches) -> Path:
     return p
 
 
-def test_both_reserves_are_on_by_default(tmp_path):
+def test_only_the_operating_reserve_is_on_by_default(tmp_path):
     for key in SWITCHES:
-        assert SystemConfig.model_fields[key].default is True
+        assert SystemConfig.model_fields[key].default is DEFAULTS[key]
     island = load_config(_project(tmp_path)).systems["island"]
     assert island.operating_reserve is True
-    assert island.planning_reserve is True
+    assert island.planning_reserve is False
 
 
 @pytest.mark.parametrize("key", SWITCHES)
-def test_the_yaml_switches_one_reserve_off(tmp_path, key):
-    path = _project(tmp_path, **{key: False})
+def test_the_yaml_switches_one_reserve(tmp_path, key):
+    path = _project(tmp_path, **{key: not DEFAULTS[key]})
     assert find_unknown_keys(yaml.safe_load(path.read_text(encoding="utf-8"))) == []
     island = load_config(path).systems["island"]
-    assert getattr(island, key) is False
+    assert getattr(island, key) is not DEFAULTS[key]
     other = SWITCHES[1 - SWITCHES.index(key)]
-    assert getattr(island, other) is True
+    assert getattr(island, other) is DEFAULTS[other]
 
 
 def test_no_requirement_reaches_the_models_with_the_operating_reserve_off():
@@ -119,7 +120,8 @@ def test_master_input_carries_both_switches():
                                       base_year=2025, demand=np.ones((24, 1)))
         return master._create_input()
 
-    on = master_input()
+    assert master_input().planning_reserve is False       # the default
+    on = master_input(planning_reserve=True)
     assert on.planning_reserve is True
     assert on.reserve_static_default_ratio == 0.2
     assert dict(on.reserve_static_requirement) == {1: 10.0}
@@ -130,7 +132,7 @@ def test_master_input_carries_both_switches():
     assert no_plan.reserve_static_default_ratio == 0.2      # the other reserve stays
     assert dict(no_plan.reserve_static_requirement) == {1: 10.0}
 
-    no_operating = master_input(operating_reserve=False)
+    no_operating = master_input(operating_reserve=False, planning_reserve=True)
     assert no_operating.planning_reserve is True
     assert no_operating.reserve_static_default_ratio == 0.0
     assert len(no_operating.reserve_static_requirement) == 0
@@ -144,7 +146,7 @@ def test_merged_run_takes_the_switches_of_its_first_system(caplog):
         assert key in _BASE_SCALARS
     a = _make_system_config(num_nodes=1, name="A")
     b = _make_system_config(num_nodes=1, name="B").model_copy(update={
-        "operating_reserve": False, "planning_reserve": False})
+        "operating_reserve": False, "planning_reserve": True})
     with caplog.at_level(logging.WARNING, logger="esfex.runner"):
         _warn_shared_settings(["A", "B"], [a, b])
     msg = " ".join(r.getMessage() for r in caplog.records)
@@ -167,7 +169,9 @@ def test_studio_keeps_the_switches_on_save(tmp_path):
         assert find_unknown_keys(saved) == []
         return saved["systems"]["island"], load_config(out).systems["island"]
 
-    saved, again = resave("on.yaml")
+    saved, again = resave("default.yaml")
+    assert saved["operating_reserve"] is True and saved["planning_reserve"] is False
+    saved, again = resave("on.yaml", planning_reserve=True)
     assert saved["operating_reserve"] is True and saved["planning_reserve"] is True
     assert again.operating_reserve is True and again.planning_reserve is True
     saved, again = resave("off.yaml", operating_reserve=False, planning_reserve=False)
@@ -181,14 +185,14 @@ def test_system_form_edits_both_switches(qapp):
 
     model = GuiModel()
     settings = model.state.settings
-    assert settings.operating_reserve is True and settings.planning_reserve is True
+    assert settings.operating_reserve is True and settings.planning_reserve is False
     form = SystemForm(model)
     form.load_element()
-    assert form._operating_reserve.isChecked() and form._planning_reserve.isChecked()
+    assert form._operating_reserve.isChecked() and not form._planning_reserve.isChecked()
     form._operating_reserve.setChecked(False)   # toggled -> _on_changed
-    assert settings.operating_reserve is False and settings.planning_reserve is True
-    form._planning_reserve.setChecked(False)
-    assert settings.planning_reserve is False
+    assert settings.operating_reserve is False and settings.planning_reserve is False
+    form._planning_reserve.setChecked(True)
+    assert settings.planning_reserve is True
     # A project saved with a reserve off shows it off
     settings.operating_reserve, settings.planning_reserve = True, False
     form.load_element()
@@ -196,11 +200,11 @@ def test_system_form_edits_both_switches(qapp):
 
 
 @pytest.mark.julia
-def test_plan_builds_no_capacity_for_the_margin_with_the_planning_reserve_off(tmp_path):
+def test_plan_builds_capacity_for_the_margin_only_with_the_planning_reserve(tmp_path, caplog):
     """80 MW all year, 100 MW of cheap oil and a gas plant with dear fuel:
     the days need nothing new. A margin of 1.5 asks 120 MW of firm capacity,
-    so the master builds 20 MW of the gas plant; without the planning
-    reserve it builds none."""
+    so with the planning reserve the master builds 20 MW of the gas plant;
+    by default it builds none, and the run says the margin is not read."""
     import h5py
 
     from esfex.config.schema import MasterProblemConfig, PenaltiesConfig, TemporalConfig
@@ -232,5 +236,40 @@ def test_plan_builds_no_capacity_for_the_margin_with_the_planning_reserve_off(tm
             return float(f["detailed_results/year_2025_threshold_0"].attrs.get(
                 "investment_tech_investment_power_0_0", 0.0))
 
-    assert built("on") == pytest.approx(20.0, abs=1e-4)
-    assert built("off", planning_reserve=False) == pytest.approx(0.0, abs=1e-4)
+    def unread():
+        said = [r.getMessage() for r in caplog.records if "the plan does not read" in r.getMessage()]
+        caplog.clear()
+        return said
+
+    with caplog.at_level(logging.WARNING, logger="esfex.runner"):
+        assert built("on", planning_reserve=True) == pytest.approx(20.0, abs=1e-4)
+        assert unread() == []
+        assert built("default") == pytest.approx(0.0, abs=1e-4)
+        (said,) = unread()
+        assert "reserve_margin" in said and "planning_reserve: true" in said
+
+
+def test_the_run_names_the_settings_only_the_rule_reads(caplog):
+    from types import SimpleNamespace
+
+    from test_runner import _make_generator
+
+    from esfex.runner import _warn_adequacy_off
+
+    def said(master=None, **update):
+        gens = {"a": _make_generator("A", "Non-renewable", "Oil", [10.0], risk_coefficient=[0.8]),
+                "b": _make_generator("B", "Non-renewable", "Oil", [10.0])}
+        base = _make_system_config(num_nodes=1, name="S", generators=gens)
+        s = SystemConfig(**{**{k: getattr(base, k) for k in base.model_fields_set}, **update})
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger="esfex.runner"):
+            _warn_adequacy_off({"S": s}, master or SimpleNamespace(storage_firm_hours=None))
+        return " ".join(r.getMessage() for r in caplog.records)
+
+    assert "risk_coefficient (1 units below 1)" in said()
+    assert "reserve_margin" not in said()
+    assert "reserve_margin, risk_coefficient" in said(reserve_margin=1.2)
+    # Declared off: the margin is known not to be read
+    assert "reserve_margin" not in said(reserve_margin=1.2, planning_reserve=False)
+    assert "storage_firm_hours" in said(SimpleNamespace(storage_firm_hours=6.0))
+    assert said(reserve_margin=1.2, planning_reserve=True) == ""

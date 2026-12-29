@@ -52,7 +52,7 @@ All forms of electricity production: solar PV, wind turbines, diesel engines, ga
 | | Initial Age | years | Age of the unit at the start of the horizon. |
 | | In-Service Year | year | Calendar year the unit enters service, for a plant under construction ([Units under construction](../user-guide/configuration.md#units-under-construction)). **Not given**: Initial Age holds. |
 | | Degradation | fraction/yr | Annual capacity degradation, as a fraction per year: 0.005 means 0.5 %/yr. |
-| | Risk Coefficient | 0-1 | Geographic risk derating factor, normally computed by the Risk workflow. 1.0 = no derating. |
+| | Risk Coefficient | 0-1 | Geographic risk derating factor, normally computed by the Risk workflow. 1.0 = no derating. The plan reads it only with the system's Planning Reserve on. |
 | **Operating Parameters** | Units | - | Identical units the plant at this node is made of (`num_units`, default 1). Unit commitment commits a whole number of them, each of Rated Power / Units with its own Min Power, start-ups and Min Up / Min Down; the availability is the share of units available. Merging generators in the Grid Builder adds their units up. |
 | | Provides reserves | checkbox | Its headroom (the available capacity it does not generate) counts towards the static and dynamic reserve (`reservable`). A solar, wind or ocean unit, and hydro without a reservoir, hold no reserve whatever the box says; a new unit of those classes, hydro apart, starts unchecked. |
 | | Min Power | pu | Minimum stable output as a fraction of rated power (of one unit's rating when Units > 1). Applied with unit commitment. |
@@ -120,7 +120,7 @@ All forms of energy storage: lithium-ion, flow batteries, pumped hydro, compress
 | **Lifetime** | Life Time / Initial Age | years | Expected life and age at the start of the horizon. |
 | | In-Service Year | year | Calendar year the battery enters service. **Not given**: Initial Age holds. |
 | | Degradation | fraction/yr | Annual capacity degradation, as a fraction per year (0.01 = 1 %/yr). |
-| | Risk Coefficient | 0-1 | Geographic risk derating factor. 1.0 = no derating. |
+| | Risk Coefficient | 0-1 | Geographic risk derating factor. 1.0 = no derating. The plan reads it only with the system's Planning Reserve on. |
 | **Operating Parameters** | Ramp Up / Ramp Down | pu/h | How fast charge or discharge power may rise / fall, as a fraction of Max Charge / Max Discharge per hour. 0 = no limit. |
 | | Provides reserves | checkbox | Its headroom (unused discharge power plus the charging it can stop) counts towards the static and dynamic reserve. |
 | | Link across periods | checkbox | With [Inter-Period Storage Linking](global-settings.md), carry this battery's level through every day of the year in the master. Off: each TSAM period closes on itself, which makes the master smaller and faster. |

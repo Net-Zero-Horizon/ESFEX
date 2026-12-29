@@ -65,7 +65,7 @@ The starting values follow the network where it gives one (its discount rate, it
 | 7 | `corridor_cost` | `cheapest`, `mean`, `dearest` | PyPSA prices each branch, ESFEX each node; a corridor costs the higher of its two nodes |
 | 8 | `target_re_penetration`, `min_annual_increment`, `max_annual_increment` | `1.0`, `0.01`, `0.10` | PyPSA has no renewable target |
 | 9 | `max_annual_investment` | `20e9`, `null` (no budget) | PyPSA has no investment budget |
-| 10 | `reserve_margin` | `1.15` (at least `1.0`) | PyPSA has no adequacy constraint; the imported project keeps ESFEX's |
+| 10 | `reserve_margin` | `null` (no rule), or at least `1.0` | PyPSA has no adequacy constraint; a value switches on ESFEX's (`planning_reserve`) with that margin |
 | 11 | `max_curtailment_ratio` | `0.05` (`1.0`: no cap) | PyPSA has no curtailment cap |
 | 12 | `reserve_static_ratio` | `0.15` (`0`: none) | PyPSA has no static reserve |
 | 13 | `co2_cap`, `co2_cap_value`, `co2_violation_price` | `network`, `off`, `value`; `500` $/t | ESFEX's CO2 budget is soft: what goes over it costs this price |
@@ -106,7 +106,6 @@ co2_price: 0
 curtailment_cost: 0
 target_re_penetration: 0
 max_annual_investment: null
-reserve_margin: 1.0
 max_curtailment_ratio: 1.0
 reserve_static_ratio: 0
 co2_violation_price: 10000   # the CO2 cap almost firm
@@ -116,7 +115,7 @@ unit_commitment: "off"
 max_dod: 1.0
 ```
 
-What remains differs by construction: the imported project keeps ESFEX's adequacy (`reserve_margin` 1.0 still asks firm capacity and imports to cover each node's peak; the system's `planning_reserve: false` removes the rule), a battery builds one power for charging and discharging, and the master plans with representative and critical days. On a three-bus test network (one year at 3 h, solar, gas, a store battery, pumped hydro and a reservoir), ESFEX's plan, operated by PyPSA, cost 0.8 % more than PyPSA's optimum, which is the capital cost of the gas capacity ESFEX's adequacy added. Solar (1910 MW against 1905 MW) and battery energy (5000 MWh in both) matched.
+What remains differs by construction: a battery builds one power for charging and discharging, and the master plans with representative and critical days. On a three-bus test network (one year at 3 h, solar, gas, a store battery, pumped hydro and a reservoir), imported with ESFEX's adequacy rule on (`reserve_margin: 1.0`), ESFEX's plan, operated by PyPSA, cost 0.8 % more than PyPSA's optimum, which is the capital cost of the gas capacity ESFEX's adequacy added. Solar (1910 MW against 1905 MW) and battery energy (5000 MWh in both) matched.
 
 ## From the Command Line
 
@@ -137,7 +136,7 @@ An options file:
 # import options, not a configuration (docs-test: skip)
 co2_price: 80
 discount_rate: 0.07
-reserve_margin: 1.0
+reserve_margin: 1.1
 max_annual_investment: null
 losses: none
 carriers:

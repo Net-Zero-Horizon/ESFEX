@@ -150,7 +150,7 @@ def test_a_critical_day_stands_for_the_days_most_like_it():
     assert master_nearest_days(demand, 1, [], profiles=[pv]) == []
 
 
-def _orch(tmp_path, **mp):
+def _orch(tmp_path, planning_reserve=True, **mp):
     gas = _make_generator("Gas", "Non-renewable", "Gas", [100.0, 50.0])
     solar = _make_generator("Solar", "Renewable", "Sun", [50.0, 0.0])
     wind_new = TechnologyConfig(
@@ -158,7 +158,7 @@ def _orch(tmp_path, **mp):
         invest_max_power=[100.0, 100.0], eff_at_rated=[1.0, 1.0],
         degradation_rate=[0.0, 0.0], lifetime=25)
     sysc = _make_system_config(generators={"gas": gas, "solar": solar}).model_copy(
-        update={"technologies": {"wind_new": wind_new}})
+        update={"technologies": {"wind_new": wind_new}, "planning_reserve": planning_reserve})
     cfg = _make_esfex_config(sysc, master_problem=MasterProblemConfig(**mp))
     orch = _create_orchestrator(cfg, tmp_path=tmp_path)
     _, pv, wind = _year()
