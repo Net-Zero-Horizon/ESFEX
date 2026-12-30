@@ -24,7 +24,7 @@ src/esfex/julia/
     ├── master_problem.jl     # Capacity expansion (single, multi-system, stochastic)
     ├── master_fuel.jl        # Fuel balance, fuel infrastructure and electrolyzers in the master
     ├── master_diagnostics.jl # Binding constraints, duals and paid slacks of the master
-    ├── line_limits.jl        # Line limits of the master, written when a flow passes them
+    ├── line_limits.jl        # Line limits of the master: those a plan of two days expects, then those a flow passes
     ├── battery_reserve.jl    # Energy behind the batteries' reserve, written when a solution lacks it
     ├── benders.jl            # Benders decomposition of the master problem
     ├── mga.jl                # MGA / SPORES near-optimal alternatives

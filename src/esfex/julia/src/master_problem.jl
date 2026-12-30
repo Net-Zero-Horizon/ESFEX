@@ -6356,8 +6356,10 @@ Create the Master Problem optimization model.
                         stochastic master adds it once its scenarios'
                         operating costs exist)
 - `line_limits_on_demand::Bool`: leave out the limits of the branches
-                        Kirchhoff's voltage law ties; each solve writes those
-                        a flow passes and solves again
+                        Kirchhoff's voltage law ties; the first solve starts
+                        with those of the branches a plan of two days loads
+                        most (`expect_congestion!`), and each solve writes
+                        those a flow passes and solves again
                         (`optimize_on_demand!`, default). `false` writes
                         every limit with the model; the optimum is the same
 
@@ -6433,7 +6435,72 @@ function create_master_problem(
     # Build objective (now includes operational costs from representative days)
     build_master_objective!(model, vars, input)
 
+    use_representative_days && expect_congestion!(model, input; custom_constraints)
+
     return model, vars, targets
+end
+
+"""
+    expect_congestion!(model, input; custom_constraints=nothing)
+
+Have the first solve of the master `model` start with the line limits of the
+branches a plan of two days loads most (`congested_branches`). A plan of fewer
+than `EXPECTED_MIN_DAYS` days a year goes without: it is little larger than
+the one of two days.
+"""
+function expect_congestion!(model::Model, input::MasterProblemInput; custom_constraints = nothing)
+    limits = get(model.ext, :line_limits, nothing)
+    limits isa LineLimits || return
+    length(limits.suffixes) >= EXPECTED_MIN_DAYS * length(input.years) || return
+    limits.expected = () -> congested_branches(input; custom_constraints)
+    return
+end
+
+"""
+    congested_branches(input; custom_constraints=nothing) -> Vector{Int}
+
+The branches the plan of `input` is expected to load to their limits
+(`expected_branches`), from the same plan with two days a year, one
+representative and one critical, without line losses or line limits. Empty
+when that plan has no solution, or when it fails (a user's constraint hook
+that counts on the days of the whole plan): the rounds find the branches then.
+"""
+function congested_branches(input::MasterProblemInput; custom_constraints = nothing)::Vector{Int}
+    @info "Line limits: solving the plan with two days a year, for the branches it loads most" _group = :line_limits
+    t0 = time()
+    two_days = with_fields(input; representative_days_per_year = 1, critical_days = 1,
+        rep_day_offsets = Int[], critical_day_offsets = Int[], rep_day_weights = Float64[],
+        use_tsam = false, loss_model = "none", verbose = false)
+    # Its warnings are those of the plan itself
+    loads = try
+        Base.CoreLogging.with_logger(Base.CoreLogging.NullLogger()) do
+            model, _, _ = create_master_problem(two_days; custom_constraints)
+            limits = pop!(model.ext, :line_limits)      # one solve, without rounds
+            optimize_master!(model)
+            has_values(model) && has_dispatch(termination_status(model), primal_status(model)) ||
+                return nothing
+            branch_loads(limits, SolvedValues(model))
+        end
+    catch e
+        e isa InterruptException && rethrow()
+        @warn "Line limits: the plan with two days a year failed, the plan starts without " *
+              "line limits: $(sprint(showerror, e))"
+        return Int[]
+    end
+    # Its solver's memory, which Julia does not count, before the plan's own solve
+    GC.gc()
+    seconds = round(Int, time() - t0)
+    if loads === nothing
+        @info "Line limits: the plan with two days a year has no solution ($(seconds) s); the " *
+              "plan starts without line limits" _group = :line_limits
+        return Int[]
+    end
+    lines = expected_branches(loads)
+    over = count(>(1 + LINE_LIMIT_RTOL), first.(loads))
+    @info "Line limits: $(over) branch(es) over their limit in the plan with two days a year " *
+          "($(seconds) s); the model starts with the limits of the $(length(lines)) most " *
+          "loaded of $(length(loads))" _group = :line_limits
+    return lines
 end
 
 """
@@ -6916,6 +6983,7 @@ function create_stochastic_master_problem(input::StochasticMasterInput;
     # in the reported RE share
     model.ext[:master_scenarios] = input.scenarios
     define_re_share!(model, vars, base_input)
+    expect_congestion!(model, base_input; custom_constraints)
 
     return model, vars, targets, input.scenarios
 end
@@ -7747,6 +7815,7 @@ function solve_with_npv_iteration(
     benders_kwargs...
 )::NPVIterationResult
     optimal(st) = st in (MOI.OPTIMAL, MOI.LOCALLY_SOLVED)
+    limited = nothing       # the branches whose limits the last plan has
     # (plan or nothing when not optimal, termination status, curtailment
     # above the annual limits in MWh/yr)
     function solve_once(inp)
@@ -7758,7 +7827,9 @@ function solve_with_npv_iteration(
                    run.curtailment_excess_mwh
         end
         model, vars, _ = create_master_problem(inp; use_representative_days = use_representative_days)
+        limited === nothing || carry_line_limits!(model, limited)
         optimize_master!(model)
+        limited = model.ext[:line_limits].written
         st = termination_status(model)
         optimal(st) || return nothing, st, 0.0
         return extract_master_solution(model, vars, inp; unit_operation = true), st,

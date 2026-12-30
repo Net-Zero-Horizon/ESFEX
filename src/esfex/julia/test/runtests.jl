@@ -4056,7 +4056,7 @@ import Clarabel
             @test rows(model, 1) == rows(model, 2) == rows(model, 3) == 0
             ESFEX.optimize_master!(model)
             @test string(termination_status(model)) == "OPTIMAL"
-            @test limits.rounds == 1 && limits.written == 1 && waiting(model) == [1, 2]
+            @test limits.rounds == 1 && limits.written == [3] && waiting(model) == [1, 2]
             @test rows(model, 3) == 48 && rows(model, 1) == rows(model, 2) == 0
             @test value(variable_by_name(model, "pf_3_1_3_y1_d1[1]")) ≈ 50.0 atol = 1e-6
             @test value(variable_by_name(model, "pf_1_1_2_y1_d1[1]")) ≈ 25.0 atol = 1e-6
@@ -4136,6 +4136,116 @@ import Clarabel
             tol.steps[2] = [ESFEX.WaitingLimit(y[2], 8.0, 0.5, 1, 1)]
             over, worst = ESFEX.lines_over_limit(tol, ESFEX.SolvedValues(t))
             @test over == [2] && worst ≈ (4.0 + 2e-4) / 4.0
+        end
+
+        @testset "a plan of two days tells which lines get their limits first" begin
+            # The most loaded first, a load by the highest of its steps; the
+            # ones over their limit and the 15 after them
+            m = ESFEX.JuMP.Model(ESFEX.HiGHS.Optimizer)
+            ESFEX.JuMP.set_silent(m)
+            ESFEX.JuMP.@variable(m, y[1:2])
+            fix(y[1], -6.0); fix(y[2], 3.0)
+            optimize!(m)
+            lim = ESFEX.LineLimits()
+            lim.steps[4] = [ESFEX.WaitingLimit(y[2], 4.0, 1.0, 1, 1), ESFEX.WaitingLimit(y[1], 10.0, 0.5, 2, 1)]
+            lim.steps[2] = [ESFEX.WaitingLimit(y[2], AffExpr(12.0), 0.5, 1, 1)]
+            loads = ESFEX.branch_loads(lim, ESFEX.SolvedValues(m))
+            @test last.(loads) == [4, 2] && first.(loads) ≈ [1.2, 0.5]
+            many = [(1.5 - 0.1 * k, 100 - k) for k in 1:40]     # 4 over, the fifth at its limit
+            @test ESFEX.expected_branches(many) == [100 - k for k in 1:19]
+            @test ESFEX.expected_branches(loads) == [4, 2]
+
+            # A ring of 20 buses and a weak chord that carries more than its
+            # limit, with six days a year and with two
+            n, days = 20, 6
+            H = 24 * days
+            ring = [(b, mod1(b + 1, n), 300.0, 0.05) for b in 1:n]
+            function plan_input(; chord = 40.0, days = days, losses = "none", years = [2025])
+                gen, load = zeros(n), zeros(H * length(years), n)
+                gen[1] = 400.0
+                load[:, 11] .= [150.0 + 20.0 * sin(t / 5) + t / 20 for t in 1:H * length(years)]
+                w = lossy_window(vcat(ring, [(1, 11, chord, 0.05)]), gen, zeros(n), zeros(n);
+                                 H, losses, invest = 0.0, type = "AC")
+                return MasterProblemInput(
+                    years = years, network = w.network, generators = w.generators,
+                    batteries = BatteryConfig[], base_demand = load,
+                    hours_per_year = fill(H, length(years)),
+                    target_re_penetration = 0.0, initial_re_penetration = 0.0,
+                    representative_days_per_year = days, min_day_separation = 0,
+                    max_curtailment_ratio = 1.0, curtailment_cost = 20.0,
+                    loss_model = losses, verbose = false)
+            end
+            function run_plan(inp; kw...)
+                plan, _, _ = create_master_problem(inp; use_representative_days = true, kw...)
+                waits = get(plan.ext, :line_limits, nothing)
+                guesses = waits !== nothing && waits.expected !== nothing
+                ESFEX.optimize_master!(plan)
+                @test string(termination_status(plan)) == "OPTIMAL"
+                return plan, waits, guesses
+            end
+            inp = plan_input()
+            full, _, _ = run_plan(inp; line_limits_on_demand = false)
+            # Six days: the chord (branch 21) is written before the first
+            # solve with the next 15, and one solve is enough
+            @test first(ESFEX.congested_branches(inp)) == 21
+            m, lim, expected = run_plan(inp)
+            @test expected && lim.expected === nothing
+            @test lim.rounds == 0 && 21 in lim.written && length(lim.written) == 16
+            @test length(lim.steps) == 5
+            @test objective_value(m) ≈ objective_value(full) rtol = 1e-7
+            # Solved again, no other plan of two days
+            ESFEX.optimize_master!(m)
+            @test lim.rounds == 0 && length(lim.written) == 16
+            # With quadratic losses the plan of two days has none
+            l, lim, expected = run_plan(plan_input(losses = "quadratic"))
+            @test expected && lim.rounds == 0 && 21 in lim.written
+            # Four days: rounds alone, and the same optimum
+            four = plan_input(days = 4)
+            m, lim, expected = run_plan(four)
+            f, _, _ = run_plan(four; line_limits_on_demand = false)
+            @test !expected && lim.rounds >= 1 && 21 in lim.written
+            @test objective_value(m) ≈ objective_value(f) rtol = 1e-7
+            # A stochastic plan asks it of its base case
+            sc = [Scenario("a", 0.5, ScenarioMultipliers()), Scenario("b", 0.5, ScenarioMultipliers())]
+            s, _, _, _ = ESFEX.create_stochastic_master_problem(ESFEX.StochasticMasterInput(inp, sc, true))
+            @test s.ext[:line_limits].expected !== nothing
+            ESFEX.optimize_master!(s)
+            @test s.ext[:line_limits].rounds == 0 && 21 in s.ext[:line_limits].written
+            # Two days without solution guess nothing
+            # (constraint hooks of a user, which the two days get too), and
+            # a hook that fails there does not stop the plan
+            hooks = copy(ESFEX.CONSTRAINT_HOOKS)
+            days_seen = Int[]
+            ESFEX.register_constraint_hook!("no_plan", (model, vars, input, spec) -> begin
+                push!(days_seen, input.representative_days_per_year + input.critical_days)
+                x = ESFEX.JuMP.@variable(model, lower_bound = 1.0)
+                ESFEX.JuMP.@constraint(model, x <= 0.0)
+            end)
+            ESFEX.register_constraint_hook!("six_days", (model, vars, input, spec) ->
+                input.representative_days_per_year == 6 || error("six days expected"))
+            @test isempty(ESFEX.congested_branches(inp; custom_constraints = [Dict("type" => "no_plan")]))
+            @test days_seen == [2]
+            six, _, _ = create_master_problem(inp; use_representative_days = true,
+                                              custom_constraints = [Dict("type" => "six_days")])
+            @test_logs (:warn, r"six days expected") match_mode = :any ESFEX.optimize_master!(six)
+            @test six.ext[:line_limits].rounds >= 1 && 21 in six.ext[:line_limits].written
+            @test objective_value(six) ≈ objective_value(full) rtol = 1e-7
+            merge!(empty!(ESFEX.CONSTRAINT_HOOKS), hooks)
+            # A guess that misses a line costs a round, not the optimum
+            c, _, _ = create_master_problem(inp; use_representative_days = true)
+            c.ext[:line_limits].expected = () -> [3, 4, 999]
+            ESFEX.optimize_master!(c)
+            @test c.ext[:line_limits].rounds >= 1 && issubset([3, 4, 21], c.ext[:line_limits].written)
+            @test objective_value(c) ≈ objective_value(full) rtol = 1e-7
+
+            # The plan built again takes the limits of the plan before
+            again, _, _ = create_master_problem(inp; use_representative_days = true)
+            ESFEX.carry_line_limits!(again, c)
+            @test again.ext[:line_limits].expected === nothing
+            @test again.ext[:line_limits].written == c.ext[:line_limits].written
+            ESFEX.optimize_master!(again)
+            @test again.ext[:line_limits].rounds == 0
+            @test objective_value(again) ≈ objective_value(full) rtol = 1e-7
         end
 
         @testset "line losses: a stalled solve is retried, or the one before kept" begin

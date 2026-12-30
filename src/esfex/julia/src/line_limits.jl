@@ -10,6 +10,11 @@ solution are checked against them, the branches that pass one get their limits
 for all their steps, and the master is solved again until none does
 (`optimize_on_demand!`), as PowerModels' `solve_opf_branch_power_cuts!` and
 as the SCOPF's contingencies here (`optimize_contingencies!`).
+
+Every round is a whole solve of the plan, even for one small line. A plan of
+two days with the same years (`congested_branches`) loads the branches in
+nearly the same order as the plan of all its days, and tells before the first
+solve which ones to give their limits (`write_expected_limits!`).
 """
 
 """
@@ -36,11 +41,13 @@ A model without the entry writes every limit when it is built.
 mutable struct LineLimits
     steps::Dict{Int, Vector{WaitingLimit}}
     suffixes::Vector{String}    # name suffix of each day (`name_suffix`)
-    written::Int                # branches whose limits went into the model
+    written::Vector{Int}        # branches whose limits went into the model
     rounds::Int                 # solves that found a branch over its limit
+    # The branches to write before the first solve (`write_expected_limits!`)
+    expected::Union{Nothing, Function}
 end
 
-LineLimits() = LineLimits(Dict{Int, Vector{WaitingLimit}}(), String[], 0, 0)
+LineLimits() = LineLimits(Dict{Int, Vector{WaitingLimit}}(), String[], Int[], 0, nothing)
 
 """
     line_limit_waits(transmission, ℓ, factor) -> Bool
@@ -118,8 +125,80 @@ function add_line_limits!(model, limits::LineLimits, lines)
         for s in pop!(limits.steps, ℓ)
             write_line_limit!(model, s.flow, s.capacity, s.factor, ℓ, s.step, limits.suffixes[s.day])
         end
-        limits.written += 1
+        push!(limits.written, ℓ)
     end
+    return
+end
+
+# The branches that get their limits before the first solve: those over their
+# limit in the plan of two days and the most loaded ones after them. The level
+# of the loads depends on the days (the most loaded line of an hourly plan of
+# 15 days, at 134 % of its limit, is at 48 % of it in two days), their order
+# hardly does
+const EXPECTED_BRANCHES = 15
+
+# Fewest days a year for a plan of two days before the plan: of four, it is half
+const EXPECTED_MIN_DAYS = 5
+
+"""
+    branch_loads(limits, solved) -> Vector{Tuple{Float64, Int}}
+
+The highest flow of each branch whose limit waits, relative to its limit, in
+the solution `solved` (`SolvedValues`), the most loaded first.
+"""
+function branch_loads(limits::LineLimits, solved)
+    loads = [(maximum(abs(solved(s.flow)) / (solved(s.capacity) * s.factor) for s in steps), ℓ)
+             for (ℓ, steps) in limits.steps]
+    return sort!(loads; by = ((load, ℓ),) -> (-load, ℓ))
+end
+
+"""
+    expected_branches(loads) -> Vector{Int}
+
+The branches of `loads` (`branch_loads`) over their limit and the
+`EXPECTED_BRANCHES` most loaded after them.
+"""
+function expected_branches(loads)
+    over = count(>(1 + LINE_LIMIT_RTOL), first.(loads))
+    return last.(loads[1:min(over + EXPECTED_BRANCHES, end)])
+end
+
+"""
+    write_expected_limits!(model, limits)
+
+Before the first solve of `model`, write the limits of the branches its plan
+of two days loads most (`limits.expected`, set by `expect_congestion!`). It is
+only a guess: the solve still checks the flows of every branch that waits.
+"""
+function write_expected_limits!(model, limits::LineLimits)
+    expected, limits.expected = limits.expected, nothing
+    # Nothing to tell apart in a small network
+    (expected === nothing || length(limits.steps) <= EXPECTED_BRANCHES) && return
+    lines = filter(ℓ -> haskey(limits.steps, ℓ), expected())
+    isempty(lines) || add_line_limits!(model, limits, lines)
+    return
+end
+
+"""
+    carry_line_limits!(model, before)
+
+Start the master `model` with the line limits a solved master of the same
+network ended with, in place of a plan of two days: a round of the retirement
+by net present value builds the plan again without some units. `before` is that
+master or its branches with limits.
+"""
+function carry_line_limits!(model, before::Vector{Int})
+    limits = get(model.ext, :line_limits, nothing)
+    limits isa LineLimits || return
+    limits.expected = nothing
+    lines = filter(ℓ -> haskey(limits.steps, ℓ), before)
+    isempty(lines) || add_line_limits!(model, limits, lines)
+    return
+end
+
+function carry_line_limits!(model, before::Model)
+    solved = get(before.ext, :line_limits, nothing)
+    solved isa LineLimits && carry_line_limits!(model, solved.written)
     return
 end
 
@@ -142,11 +221,12 @@ end
 """
     optimize_on_demand!(solve!, model)
 
-Run `solve!()`, then write what waits and the solution does not respect, and
-solve again until it respects everything: in a master, the limits of the
-branches whose flow passes one, for all their steps (`lines_over_limit`); in
-an economic dispatch, the energy behind the batteries' reserve, once a row
-lacks it (`rows_short_of_energy`).
+Run `solve!()`, in a master with the limits of the branches expected to need
+them (`write_expected_limits!`), then write what waits and the solution does
+not respect, and solve again until it respects everything: in a master, the
+limits of the branches whose flow passes one, for all their steps
+(`lines_over_limit`); in an economic dispatch, the energy behind the
+batteries' reserve, once a row lacks it (`rows_short_of_energy`).
 The result is the optimum of the model with every row: one left out holds at
 the solution, and its dual is 0. A model where nothing waits is solved once.
 Rows written stay for the next solve.
@@ -158,8 +238,9 @@ from its last solution where its method can. A solve whose point is no answer
 (`has_dispatch`) says nothing about the rows and is returned as it is.
 """
 function optimize_on_demand!(solve!, model)
-    solve!()
     limits = get(model.ext, :line_limits, nothing)
+    limits === nothing || write_expected_limits!(model, limits)
+    solve!()
     reserves = waiting_reserves(model)
     limits === nothing && reserves === nothing && return
     solves = 1
@@ -176,7 +257,8 @@ function optimize_on_demand!(solve!, model)
             add_line_limits!(model, limits, lines)
             @info "Line limits: solve $(solves), $(length(lines)) branch(es) over their " *
                   "limit (up to $(round(100 * worst; digits = 1)) % of it); the model holds the " *
-                  "limits of $(limits.written) of $(limits.written + length(limits.steps)) " *
+                  "limits of $(length(limits.written)) of " *
+                  "$(length(limits.written) + length(limits.steps)) " *
                   "branches now and is solved again" _group = :line_limits
         end
         if rows > 0

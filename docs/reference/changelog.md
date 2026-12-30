@@ -11,6 +11,30 @@ Per-release notes are also published on the
 
 ### Performance
 
+- **The master starts with the line limits it is likely to need.** The
+  monolithic master is built without the limits of its existing AC branches,
+  and each solve that finds a branch over its limit is followed by another
+  whole solve, even for one line. A plan of five days a year or more is now
+  preceded by the same plan with two days a year (one representative, one
+  critical, without line losses). The branches over their limit there and
+  the 15 most loaded after them get their limits before the first solve.
+  The flows of every other branch are still checked, so the optimum is the
+  same and a branch the two days miss costs a round, as before. In a
+  26-year plan of a 136-node case with 266 branches, 3 of them passed
+  their limit after the first solve. The plan now starts with the limits of
+  16 and is solved once, with the same optimum (to 2 × 10⁻⁹ of the
+  objective). With HiGHS's interior point, the three solves run side by
+  side, that one takes 1,120 s, against 923 and 1,043 s for the two before;
+  the plan of two days takes 248 s. With Gurobi it takes 461 work units
+  instead of 626. A plan none of whose branches passes a limit takes longer,
+  by the plan of two days and the limits written. In a three-year plan of
+  another case, with 389 branches and quadratic line losses, the plan
+  starts with the limits of 41 branches, two more pass theirs, and the
+  first linearisation of the losses takes two solves instead of three; the
+  whole plan, with the eight solves that follow, takes about as long as
+  before (205 work units instead of 211, and 8 s for the two days). A round of the retirement by net present
+  value starts with the limits of the plan before it. See
+  [Line limits of the master, on demand](../formulation/dc-power-flow.md#line-limits-of-the-master-on-demand).
 - **The energy behind the batteries' reserve is written when a solution
   lacks it.** Holding a battery's reserve within the energy it stores
   takes two variables and three rows per battery, bus and step, a third

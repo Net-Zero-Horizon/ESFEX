@@ -4313,6 +4313,10 @@ class MasterProblemAdapter:
                 self.npv_retirements.append(u)
             try:
                 self.build_model(use_representative_days=self._use_rep_days)
+                if self._jl_model is not None and kept["_jl_model"] is not None:
+                    # The same network: the line limits of the plan before
+                    jl_once(get_julia(), "ESFEX.carry_line_limits!")(
+                        self._jl_model, kept["_jl_model"])
                 status = self._solve_once()
             except Exception as e:  # noqa: BLE001 — a failed re-solve is undone
                 status, self._last_status = 0, f"error: {e}"
