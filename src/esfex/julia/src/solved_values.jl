@@ -8,7 +8,8 @@ the numbers are read from the solver in one call and looked up by the
 variable's index.
 """
 
-using JuMP: Model, VariableRef, ConstraintRef, ScalarShape, backend, dual, index, owner_model
+using JuMP: Model, VariableRef, ConstraintRef, ScalarShape, backend, dual, index, optimizer_index,
+            owner_model, primal_status
 
 """
     SolvedValues(model)
@@ -29,9 +30,32 @@ end
 function SolvedValues(model::Model)
     solver = backend(model)
     indices = convert(Vector{MOI.VariableIndex}, MOI.get(solver, MOI.ListOfVariableIndices()))
-    read = convert(Vector{Float64}, MOI.get(solver, MOI.VariablePrimal(), indices))
-    return SolvedValues(model, _by_index(indices, read))
+    return SolvedValues(model, _by_index(indices, _primal_values(model, solver, indices)))
 end
+
+# The values of the variables `indices`. Gurobi.jl asks Gurobi for them one by
+# one, 12 ms for the 45,000 variables of a dispatch window; Gurobi gives them
+# all in one call, and that read takes 4 ms
+function _primal_values(model::Model, solver, indices::Vector{MOI.VariableIndex})
+    if solver isa MOI.Utilities.CachingOptimizer && primal_status(model) == MOI.FEASIBLE_POINT &&
+       nameof(parentmodule(typeof(solver.optimizer))) == :Gurobi     # itself, with no bridges over it
+        read = Base.invokelatest(_gurobi_values, solver.optimizer,
+                                 [optimizer_index(VariableRef(model, i)) for i in indices])
+        read === nothing || return read
+    end
+    return convert(Vector{Float64}, MOI.get(solver, MOI.VariablePrimal(), indices))
+end
+
+# `nothing` if Gurobi does not give them
+function _gurobi_values(solver, columns::Vector{MOI.VariableIndex})
+    gurobi = parentmodule(typeof(solver))
+    read = Vector{Float64}(undef, MOI.get(solver, MOI.NumberOfVariables()))
+    gurobi.GRBgetdblattrarray(solver, "X", 0, length(read), read) == 0 || return nothing
+    return _in_order(read, gurobi.c_column, solver, columns)
+end
+
+_in_order(read::Vector{Float64}, column::F, solver::S, columns) where {F, S} =
+    Float64[read[column(solver, x) + 1] for x in columns]
 
 # The solver's type is not known where it is asked: the numbers are laid out
 # by index behind this call, where their types are

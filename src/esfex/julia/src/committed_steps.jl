@@ -119,10 +119,10 @@ function _add_step_container!(cs::CommittedSteps, A)
         foreach(x -> _add_step_container!(cs, x), A isa AbstractDict ? values(A) : A)
         return
     end
-    pairs = Tuple{Int, VariableRef}[]
-    _each_indexed((t, v) -> push!(pairs, (t, v)), A)
-    isempty(pairs) && return
-    is_state = maximum(first, pairs) == cs.hours + 1
+    last_step = Ref(typemin(Int))
+    _each_indexed((t, _) -> (last_step[] = max(last_step[], t)), A)
+    last_step[] == typemin(Int) && return
+    is_state = last_step[] == cs.hours + 1
     ends = Dict{Any, VariableRef}()   # level after step `keep`, by series
     if is_state && cs.keep < cs.hours
         _each_indexed_with_key(A) do key, t, v
@@ -312,16 +312,21 @@ end replaced by the level after step `keep`, the constant by `keep / hours`.
 Its value is `committed_value(cs, ex)`; it lets a constraint cover the
 committed steps only (`add_operating_budget!`).
 """
-function committed_expression(cs::CommittedSteps, ex::GenericAffExpr)
-    out = AffExpr(ex.constant * cs.keep / cs.hours)
+committed_expression(cs::CommittedSteps, ex::GenericAffExpr) =
+    add_committed_expression!(AffExpr(0.0), cs, ex)
+
+# Add `factor` times `committed_expression(cs, ex)` to `out`
+function add_committed_expression!(out::AffExpr, cs::CommittedSteps, ex::GenericAffExpr,
+                                   factor::Float64 = 1.0)
+    add_to_expression!(out, factor * ex.constant * cs.keep / cs.hours)
     for (v, c) in ex.terms
         steps = get(cs.kept_steps, v, nothing)
         if steps !== nothing
-            foreach(s -> add_to_expression!(out, c, s), steps)
+            foreach(s -> add_to_expression!(out, factor * c, s), steps)
             continue
         end
         s = _committed_share(cs, v)
-        s == 0 || add_to_expression!(out, c * s, get(cs.end_level, v, v))
+        s == 0 || add_to_expression!(out, factor * c * s, get(cs.end_level, v, v))
     end
     return out
 end

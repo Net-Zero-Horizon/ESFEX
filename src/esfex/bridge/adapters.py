@@ -1446,6 +1446,11 @@ class PowerSystemAdapter:
     while using the Julia JuMP implementation.
     """
 
+    # Of the model as built and as last solved, once asked for:
+    # ((steps, primary energy), CommittedSteps) and SolvedValues
+    _committed: Optional[Tuple[Tuple, Any]] = None
+    _solution: Any = None
+
     def __init__(
         self,
         config: Union[ESFEXConfig, SystemConfig],
@@ -1684,6 +1689,7 @@ class PowerSystemAdapter:
         t0 = _time.perf_counter()
         self._jl_input = self._create_input()
         t_input = _time.perf_counter() - t0
+        self._committed = self._solution = None
 
         # Resolve declarative user constraints targeting the operational model.
         op_specs = resolve_custom_constraints(self.system_config)
@@ -2552,6 +2558,7 @@ class PowerSystemAdapter:
         # dual simplex; ESFEX.optimize_dispatch!). No fallback to another
         # solver.
         jl_once(jl, "using JuMP")
+        self._solution = None
         t0 = _time.perf_counter()
         jl_once(jl, "(m, label) -> ESFEX.optimize_dispatch!(m; label = label)")(
             self._jl_model, self._window_label())
@@ -2750,14 +2757,26 @@ class PowerSystemAdapter:
                          primary_energy: Optional["PrimaryEnergyAdapter"] = None):
         """The Julia ``CommittedSteps`` of the window's first *keep_steps*
         steps (primary-energy variables included), or None for the whole
-        window."""
+        window. The operating budget and the results ask for the same ones:
+        they are kept until the model is built again."""
         n_steps = int(self._jl_input.temporal.hours)
         if keep_steps is None or not 0 < int(keep_steps) < n_steps:
             return None
-        return get_esfex_module().committed_steps(
-            self._jl_vars, n_steps, int(keep_steps),
-            pe_vars=getattr(primary_energy, "_jl_vars", None),
-            pe_temporal=getattr(primary_energy, "_jl_temporal", None))
+        asked = (int(keep_steps), primary_energy)
+        if self._committed is None or self._committed[0] != asked:
+            self._committed = (asked, get_esfex_module().committed_steps(
+                self._jl_vars, n_steps, int(keep_steps),
+                pe_vars=getattr(primary_energy, "_jl_vars", None),
+                pe_temporal=getattr(primary_energy, "_jl_temporal", None)))
+        return self._committed[1]
+
+    def _solved_values(self):
+        """The Julia ``SolvedValues`` of the solved model, read from the
+        solver once per solve; None without a solution."""
+        if self._solution is None:
+            self._solution = jl_once(
+                get_julia(), "m -> has_values(m) ? ESFEX.SolvedValues(m) : nothing")(self._jl_model)
+        return self._solution
 
     def add_operating_budget(self, budget: float, keep_steps: Optional[int] = None,
                              primary_energy: Optional["PrimaryEnergyAdapter"] = None,
@@ -2810,8 +2829,11 @@ class PowerSystemAdapter:
         """Per system of :meth:`add_re_growth_cap`, in its order: the
         renewable energy of the committed steps and the part of it above
         what they may use (MWh). Empty without the cap."""
-        return [(float(e), float(o))
-                for e, o in get_esfex_module().window_re_cap_values(self._jl_model)]
+        solution = self._solved_values()
+        if solution is None:
+            return []
+        return [(float(e), float(o)) for e, o in get_esfex_module().window_re_cap_values(
+            self._jl_model, val=solution)]
 
     def re_growth_cap_profile(self) -> List[np.ndarray]:
         """Per system of :meth:`add_re_growth_cap`, in its order: the
@@ -2848,7 +2870,7 @@ class PowerSystemAdapter:
         # Extract solution using Julia function
         t0 = _time.perf_counter()
         jl_result = ESFEX.extract_solution(self._jl_model, self._jl_vars, self._jl_input,
-                                           committed=committed)
+                                           committed=committed, solution=self._solved_values())
         t_extract = _time.perf_counter() - t0
 
         # Convert to Python dictionary
