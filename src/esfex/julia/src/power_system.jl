@@ -4003,22 +4003,33 @@ function add_operating_budget!(model, budget::Real; committed = nothing,
     spend = AffExpr(0.0)
     for (sym, is_energy) in OPERATING_BUDGET_COSTS
         ex = get(ce, sym, nothing)
-        ex === nothing || add_to_expression!(spend, ex, is_energy ? tres : 1.0)
+        ex === nothing && continue
+        share = Float64(is_energy ? tres : 1.0)
+        committed === nothing ? add_to_expression!(spend, ex, share) :
+            add_committed_expression!(spend, committed, ex, share)
     end
     # The spending of every step, for the year's mid-term run
     # (`operating_spend_profile`)
-    model.ext[:operating_budget_spend] = spend
-    committed === nothing || (spend = committed_expression(committed, spend))
+    committed === nothing && (model.ext[:operating_budget_spend] = spend)
     # Named as a variable of step 1, so a committed valuation (CommittedSteps)
     # counts it in full: it is the excess of the committed steps
     excess = @variable(model, lower_bound = 0.0, base_name = "operating_budget_excess_t1")
     @constraint(model, spend - excess <= max(Float64(budget), 0.0),
         base_name = "operating_budget")
     price = max(Float64(penalty), 0.0)
-    set_objective_function(model, objective_function(model) + price * excess)
+    add_to_objective!(model, price, excess)
     ce[:operating_budget_excess] = 1.0 * excess
     ce[:operating_budget_penalty] = price * excess
     return excess
+end
+
+# Add `price` times the new variable `v` to the objective of `model`. A linear
+# objective gains the term where the model holds it: one of a dispatch window
+# has tens of thousands, and reading it and setting it again copies them all
+function add_to_objective!(model, price::Float64, v::VariableRef)
+    objective_function_type(model) == AffExpr ? set_objective_coefficient(model, v, price) :
+        set_objective_function(model, objective_function(model) + price * v)
+    return
 end
 
 """
@@ -4089,63 +4100,70 @@ function add_window_re_cap!(model, vars::PowerSystemVariables, input::PowerSyste
     steps = keep === nothing ? hours : clamp(Int(keep), 1, hours)
     tres = input.temporal.resolution_hours > 0 ? input.temporal.resolution_hours : 1
     b2n = input.network.bus_to_node
-    rows = NamedTuple{(:energy, :over, :steps), Tuple{AffExpr, VariableRef, Vector{AffExpr}}}[]
+    rows = NamedTuple{(:energy, :over, :steps, :tres),
+                      Tuple{AffExpr, VariableRef, Vector{Vector{VariableRef}}, Float64}}[]
     cost = AffExpr(0.0)
+    function price_over!(price, v)
+        add_to_expression!(cost, price, v)
+        add_to_objective!(model, price, v)
+    end
     for (k, cap) in enumerate(caps)
         inside = Set{Int}(Int(n) for n in cap[1])
         price = window_re_cap_penalty(input, inside)
-        # Renewable energy of the system at each step (MWh)
-        per_step = [AffExpr(0.0) for _ in 1:hours]
+        # The renewable output of the system at each step, and its energy (MWh)
+        output = [VariableRef[] for _ in 1:hours]
         for (g, gen) in enumerate(input.generators)
             is_renewable_unit(gen) || continue
             for b in vars.buses_of_gen[g]
                 b2n[b] in inside || continue
                 for t in 1:hours
-                    add_to_expression!(per_step[t], tres, vars.gen_output[g, b, t])
+                    push!(output[t], vars.gen_output[g, b, t])
                 end
             end
         end
-        energy = AffExpr(0.0)
-        for t in 1:steps
-            add_to_expression!(energy, per_step[t])
+        function energy_of(last_step)
+            ex = AffExpr(0.0)
+            for t in 1:last_step, v in output[t]
+                add_to_expression!(ex, tres, v)
+            end
+            return ex
         end
+        energy = energy_of(steps)
         # A slack is named as a variable of the first step of its row, so a
         # committed valuation (CommittedSteps) counts that of the committed
         # steps in full and leaves out that of the look-ahead
         over = @variable(model, lower_bound = 0.0, base_name = "re_growth_cap_over_s$(k)_t1")
         @constraint(model, energy - over <= max(Float64(cap[2]), 0.0),
             base_name = "re_growth_cap_s$(k)")
-        add_to_expression!(cost, price, over)
-        push!(rows, (energy = energy, over = over, steps = per_step))
+        price_over!(price, over)
+        push!(rows, (energy = energy, over = over, steps = output, tres = Float64(tres)))
         window = length(cap) >= 3 ? Float64(cap[3]) : Inf
         if steps < hours && isfinite(window)
             over_ahead = @variable(model, lower_bound = 0.0,
                 base_name = "re_growth_cap_over_s$(k)_t$(steps + 1)")
-            total = AffExpr(0.0)
-            for t in 1:hours
-                add_to_expression!(total, per_step[t])
-            end
             # What the committed steps are over is not counted twice
-            @constraint(model, total - over - over_ahead <= max(window, 0.0),
+            @constraint(model, energy_of(hours) - over - over_ahead <= max(window, 0.0),
                 base_name = "re_growth_cap_ahead_s$(k)")
-            add_to_expression!(cost, price, over_ahead)
+            price_over!(price, over_ahead)
         end
     end
-    set_objective_function(model, objective_function(model) + cost)
     model.ext[:cost_expressions][:re_growth_cap_cost] = cost
     model.ext[:re_growth_cap] = rows
     return rows
 end
 
 """
-    window_re_cap_values(model) -> Vector{Tuple{Float64, Float64}}
+    window_re_cap_values(model; val = value) -> Vector{Tuple{Float64, Float64}}
 
 Per system of `add_window_re_cap!`, in its order: the renewable energy of
 the steps the first row holds (the committed ones) and the part of it above
-their allowance (MWh), in the solved model. Empty without the rows.
+their allowance (MWh), in the solved model. Empty without the rows. `val`
+gives a variable's value (a [`SolvedValues`](@ref) has them all from one
+read).
 """
-window_re_cap_values(model) =
-    [(value(row.energy), value(row.over)) for row in get(model.ext, :re_growth_cap, ())]
+window_re_cap_values(model; val = value) =
+    [(val === value ? value(row.energy) : value(val, row.energy), val(row.over))
+     for row in get(model.ext, :re_growth_cap, ())]
 
 """
     window_re_cap_profile(model) -> Vector{Vector{Float64}}
@@ -4154,8 +4172,12 @@ Per system of `add_window_re_cap!`, in its order: the renewable energy of
 each step (MWh), in the solved model. The year's mid-term run gives the
 windows their part of the cap with it. Empty without the rows.
 """
-window_re_cap_profile(model) =
-    [Float64[value(e) for e in row.steps] for row in get(model.ext, :re_growth_cap, ())]
+function window_re_cap_profile(model)
+    rows = get(model.ext, :re_growth_cap, ())
+    isempty(rows) && return Vector{Float64}[]
+    val = SolvedValues(model)
+    return [Float64[row.tres * sum(val, step; init = 0.0) for step in row.steps] for row in rows]
+end
 
 """
     add_electrolyzer_dispatch_constraints!(model, vars::PowerSystemVariables, input::PowerSystemInput)
@@ -4641,7 +4663,8 @@ function recover_uc_duals_via_copy(
 end
 
 """
-    extract_solution(model, vars::PowerSystemVariables, input::PowerSystemInput) -> PowerSystemResult
+    extract_solution(model, vars::PowerSystemVariables, input::PowerSystemInput;
+                     committed = nothing, solution = nothing) -> PowerSystemResult
 
 Extract solution values from solved model.
 
@@ -4656,13 +4679,15 @@ energy/mass over the window: the rates summed over steps × `resolution_hours`.
 With `committed` (a [`CommittedSteps`](@ref) of a rolling-horizon window),
 the objective, the scalar totals and the cost breakdown cover only the
 window's first `committed.keep` steps; the arrays still span the window.
+`solution` is the [`SolvedValues`](@ref) of the solved model when the caller
+has read it already.
 """
 function extract_solution(model, vars::PowerSystemVariables, input::PowerSystemInput;
-                          committed = nothing)
+                          committed = nothing, solution = nothing)
     status = termination_status(model)
     solved = has_values(model)
     # Every variable's value, read from the solver once
-    val = solved ? SolvedValues(model) : value
+    val = !solved ? value : solution === nothing ? SolvedValues(model) : solution
     obj = !solved ? NaN :
         committed === nothing ? objective_value(model) - end_level_cost(model; val = val) :
         committed_objective(committed, model; val = val)

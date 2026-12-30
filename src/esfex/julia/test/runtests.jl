@@ -1643,6 +1643,24 @@ import Clarabel
             @test res.energy_prices ≈ [ESFEX.JuMP.dual(vars.balance_constraints[(1, t)]) / 2.0 for t in 1:H]' rtol = 1e-12
             @test res.gen_output[1, 1, :] == [value(vars.gen_output[1, 1, t]) for t in 1:H]
             @test res.objective === ESFEX.committed_value(cs, obj)
+            # ... or from the values the caller has read
+            same = extract_solution(model, vars, input; committed = cs, solution = vals)
+            @test all(isequal(getfield(same, f), getfield(res, f))
+                      for f in (:objective, :gen_output, :energy_prices, :load_shed, :total_generation))
+            @test ESFEX.window_re_cap_values(model; val = vals) == ESFEX.window_re_cap_values(model)
+
+            # A new variable's price joins the objective, linear or not
+            for squared in (0.0, 1.0)
+                m = ESFEX.JuMP.Model()
+                a = ESFEX.JuMP.@variable(m, a)
+                squared == 0 ? ESFEX.JuMP.@objective(m, Min, 2a + 1) :
+                               ESFEX.JuMP.@objective(m, Min, squared * a^2 + 2a + 1)
+                b = ESFEX.JuMP.@variable(m, b)
+                ESFEX.add_to_objective!(m, 3.0, b)
+                obj = objective_function(m)
+                @test (coefficient(obj, a), coefficient(obj, b), constant(obj)) == (2.0, 3.0, 1.0)
+                @test squared == 0 || coefficient(obj, a, a) == squared
+            end
 
             # A value kept by variable, as a dictionary keeps it
             m = ESFEX.ByVariable{Float64}()

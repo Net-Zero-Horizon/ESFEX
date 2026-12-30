@@ -35,6 +35,17 @@ Per-release notes are also published on the
   before (205 work units instead of 211, and 8 s for the two days). A round of the retirement by net present
   value starts with the limits of the plan before it. See
   [Line limits of the master, on demand](../formulation/dc-power-flow.md#line-limits-of-the-master-on-demand).
+- **A dispatch window does less work around its solve.** The share of each
+  variable in the window's committed steps was computed for the operating
+  budget and again for the results, and the operating budget and the growth
+  cap of the renewable share each read the whole objective and set it again
+  to add one or two terms. Now that share is computed once, a linear
+  objective gains the new terms where the model holds it, and the cap's
+  energy is valued with the solution already read. With Gurobi, a solution
+  is read in one call instead of one per variable. In a window of a
+  136-node case with 45,000 variables the operating budget takes 3.4 ms
+  instead of 6.9, the cap 3.8 ms instead of 10.2 and the results 16.5 ms
+  instead of 28.6, with the same results to the last digit.
 - **The energy behind the batteries' reserve is written when a solution
   lacks it.** Holding a battery's reserve within the energy it stores
   takes two variables and three rows per battery, bus and step, a third
