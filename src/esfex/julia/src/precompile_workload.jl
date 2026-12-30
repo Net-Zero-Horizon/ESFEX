@@ -177,11 +177,14 @@ function workload_plan(; loss_model = "none")
     entry(termination_status, model)
     entry(primal_status, model)
     entry(objective_value, model)
-    result = entry(extract_master_solution, model, vars, input)
+    solution = entry(SolvedValues, model)
+    result = entry(extract_master_solution, model, vars, input; solution = solution)
     entry(log_solution_summary, result, input)
-    entry(extract_master_solution, model, vars, input; unit_operation = true)
-    entry(master_diagnostics, model, vars, input; top_n = 20)
-    entry(extract_master_operation, model, input)
+    entry(extract_master_solution, model, vars, input; unit_operation = true, solution = solution)
+    entry(master_diagnostics, model, vars, input; top_n = 20, solution = solution)
+    # Every slack counts as paid, for what a plan with paid slacks asks
+    entry(master_paid_slacks, model, vars, input; tol = -1.0, solution = solution)
+    entry(extract_master_operation, model, input; solution = solution)
     return result
 end
 
@@ -199,7 +202,8 @@ function workload_dispatch(; loss_model = "none", mode = "economic_dispatch", ke
     entry(add_window_re_cap!, model, vars, input, [(system, 1.0e6)]; keep = nothing)
     entry(optimize_dispatch!, model; label = "example")
     entry(line_loss_totals, model)
-    entry(extract_solution, model, vars, input; committed = nothing)
+    entry(extract_solution, model, vars, input; committed = nothing,
+          solution = entry(SolvedValues, model))
     entry(operating_spend_profile, model, vars)
 
     model, vars = entry(create_power_system, input)
@@ -209,7 +213,9 @@ function workload_dispatch(; loss_model = "none", mode = "economic_dispatch", ke
     entry(add_window_re_cap!, model, vars, input, [(system, 1.0e6, 1.0e6)]; keep = keep)
     entry(optimize_dispatch!, model; label = "example")
     entry(line_loss_totals, model)
-    return entry(extract_solution, model, vars, input; committed = kept())
+    solution = entry(SolvedValues, model)
+    entry(window_re_cap_values, model; val = solution)
+    return entry(extract_solution, model, vars, input; committed = kept(), solution = solution)
 end
 
 """

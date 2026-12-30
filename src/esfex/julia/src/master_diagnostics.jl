@@ -20,7 +20,7 @@ budget, adequacy, CO2 budget) is measured per unit of its slack, so a
 binding row priced at its penalty shows the slack's penalty.
 """
 
-using JuMP: all_constraints, list_of_constraint_types, name, dual, has_duals
+using JuMP: list_of_constraint_types, name, dual, has_duals
 using JuMP: normalized_coefficient, objective_sense, coefficient
 using JuMP: has_values, result_count, VariableRef, objective_function
 
@@ -34,17 +34,18 @@ always tight, left out of the top rows and the digest), `slack` the base
 name of the row's own slack variable (`""` without one: the row's suffix
 after `prefix` names it), `row_unit` the units of `units`' denominator in
 one unit of the row (10⁶ for a row written in M\$ whose dual is reported in
-\$/\$: `BUDGET_ROW_UNIT`).
+\$/\$: `BUDGET_ROW_UNIT`). Mutable so that millions of rows refer to their
+family instead of each holding a copy of it.
 """
-struct ConstraintFamily
-    prefix::String
-    id::String
-    code::String
-    label::String
-    units::String
-    kind::String
-    slack::String
-    row_unit::Float64
+mutable struct ConstraintFamily
+    const prefix::String
+    const id::String
+    const code::String
+    const label::String
+    const units::String
+    const kind::String
+    const slack::String
+    const row_unit::Float64
 end
 
 CF(prefix, id, code, label, units, kind; slack = "", row_unit = 1.0) =
@@ -103,6 +104,19 @@ const CONSTRAINT_FAMILIES = sort!([
        "operation"),
     CF("bt_pow_cap", "storage_power", "OP-2a", "Storage power (hourly)", "\$/MW", "operation"),
     CF("bt_soc_cap", "storage_energy", "OP-2a", "Storage energy (hourly)", "\$/MWh", "operation"),
+    CF("bt_soc_min", "storage_energy", "OP-2a", "Storage energy (hourly)", "\$/MWh", "operation"),
+    CF("bat_reserve_power", "storage_reserve_power", "RES-0a", "Storage power behind the reserve",
+       "\$/MW", "operation"),
+    CF("bat_reserve_cut", "storage_reserve_power", "RES-0a", "Storage power behind the reserve",
+       "\$/MW", "operation"),
+    CF("bt_reserve_power", "storage_reserve_power", "RES-0a", "Storage power behind the reserve",
+       "\$/MW", "operation"),
+    CF("bt_reserve_cut", "storage_reserve_power", "RES-0a", "Storage power behind the reserve",
+       "\$/MW", "operation"),
+    CF("bat_reserve_energy", "storage_reserve_energy", "RES-0b",
+       "Stored energy behind the reserve", "\$/MWh", "operation"),
+    CF("bt_reserve_energy", "storage_reserve_energy", "RES-0b",
+       "Stored energy behind the reserve", "\$/MWh", "operation"),
     CF("max_load_shed", "load_shed_limit", "PB-1b", "Load shed at most the demand", "\$/MW",
        "operation"),
     CF("reserve_headroom", "reserve_headroom", "RES-3", "Reserve headroom", "\$/MW", "operation"),
@@ -219,6 +233,8 @@ const CONSTRAINT_FAMILIES = sort!([
     CF("flow_zero", "flow_zero", "DC-2z", "Branch flow fixed to 0", "\$/MW", "structural"),
     CF("res_dynamics", "reservoir_dynamics", "HYD-1", "Reservoir water balance", "\$/MWh",
        "structural"),
+    CF("res_cyclic", "reservoir_dynamics", "HYD-3", "Reservoir water balance", "\$/MWh",
+       "structural"),
     CF("hr_storage_balance", "fuel_tank_balance", "PE-4", "Fuel tank balance", "\$/unit",
        "structural"),
 ], by = f -> -length(f.prefix))
@@ -251,6 +267,7 @@ const BOUND_FAMILIES = sort!([
        "\$/MW", "build_limit"),
 ], by = f -> -length(f.prefix))
 
+const NO_FAMILIES = ConstraintFamily[]
 const UNNAMED_FAMILY = CF("", "unnamed", "", "Unnamed rows", "\$/unit", "structural")
 
 # Prefix tables keyed by the name's first token, for a cheap lookup per row
@@ -285,7 +302,7 @@ function constraint_family(nm::AbstractString, index::Dict{String, Vector{Constr
     end
     cut = findfirst('_', nm)
     tok = cut === nothing ? nm : SubString(nm, 1, cut - 1)
-    for f in get(index, tok, ConstraintFamily[])
+    for f in get(index, tok, NO_FAMILIES)
         startswith(nm, f.prefix) && return f
     end
     generic || return nothing
@@ -302,9 +319,26 @@ The year index a row's name is tagged with (`_y{y}` followed by `_`, `[` or
 the end), 0 without one.
 """
 function name_year(nm::AbstractString)::Int
-    m = match(r"_y(\d+)(?=_|\[|$)", nm)
-    return m === nothing ? 0 : parse(Int, m.captures[1])
+    u = codeunits(nm)
+    n = length(u)
+    for i in 1:(n - 2)
+        (u[i] == UInt8('_') && u[i + 1] == UInt8('y')) || continue
+        k, y = i + 2, 0
+        while k <= n && UInt8('0') <= u[k] <= UInt8('9')
+            y = 10y + (u[k] - UInt8('0'))
+            k += 1
+        end
+        k > i + 2 && (k > n || u[k] == UInt8('_') || u[k] == UInt8('[')) && return y
+    end
+    return 0
 end
+
+# The names of the rows, or of the variables whose bounds they are
+_row_names(solver, rows::Vector{<:MOI.ConstraintIndex}) =
+    convert(Vector{String}, MOI.get(solver, MOI.ConstraintName(), rows))
+# (a bound's index is its variable's)
+_row_names(solver, rows::Vector{<:MOI.ConstraintIndex{MOI.VariableIndex}}) = convert(
+    Vector{String}, MOI.get(solver, MOI.VariableName(), [MOI.VariableIndex(c.value) for c in rows]))
 
 mutable struct FamilyStats
     family::ConstraintFamily
@@ -370,7 +404,7 @@ set_sense(::Type) = 0
 
 """
     master_diagnostics(model, vars, input; top_n=20, per_family_top=5,
-                       tol=1e-6, dual_tol=1e-9) -> NamedTuple
+                       tol=1e-6, dual_tol=1e-9, solution=nothing) -> NamedTuple
 
 Binding constraints, duals and paid slacks of a solved master, per year
 index (`input.years[y]`; 0: rows with no year in their name in a master of
@@ -396,12 +430,14 @@ several years, a single-year master puts every row in its year):
   per kind and year, scaled to the year (MWh/yr); `unit_cost` and `cost` in
   the year's own \$ as the objective charges them.
 
-One pass over the rows; only aggregates and the named top rows are kept.
+One pass over the rows of each kind; only aggregates and the named top rows are kept. `solution` is the
+[`SolvedValues`](@ref) of the model when the caller has read it already.
 """
 function master_diagnostics(model::Model, vars::MasterProblemVariables,
                             input::MasterProblemInput;
                             top_n::Int = 20, per_family_top::Int = 5,
-                            tol::Float64 = 1e-6, dual_tol::Float64 = 1e-9)
+                            tol::Float64 = 1e-6, dual_tol::Float64 = 1e-9,
+                            solution = nothing)
     num_years = length(input.years)
     duals = has_duals(model)
     values_ok = has_values(model)
@@ -435,41 +471,57 @@ function master_diagnostics(model::Model, vars::MasterProblemVariables,
         return
     end
 
-    for (F, S) in list_of_constraint_types(model)
-        bound = F == VariableRef
-        (bound || F <: JuMP.GenericAffExpr || F <: JuMP.GenericQuadExpr) || continue
-        sense = set_sense(S)
-        # Variable bounds: only the upper bounds of investment variables
-        bound && sense != -1 && continue
-        for c in all_constraints(model, F, S)
-            # A bound's index is its variable's (MOI convention)
-            nm = bound ? name(VariableRef(model, MOI.VariableIndex(JuMP.index(c).value))) :
-                         name(c)
-            f = bound ? constraint_family(nm, BOUND_FAMILY_INDEX; generic = false) :
-                        constraint_family(nm, CONSTRAINT_FAMILY_INDEX; user_names)
-            f === nothing && continue
+    # What a row's own slack makes of its dual: per unit of the slack
+    function per_slack(c, f::ConstraintFamily, nm::String)
+        isempty(f.slack) && return 1.0
+        sv = get(slack_vars, f.slack * SubString(nm, ncodeunits(f.prefix) + 1), nothing)
+        sv === nothing && return 1.0
+        coef = normalized_coefficient(JuMP.constraint_ref_with_index(model, c), sv)
+        return coef == 0 ? 1.0 : abs(coef)
+    end
+    # The rows of one kind. The solver gives their numbers in one call each,
+    # and Julia knows here what kind they are: a plan of a whole horizon has
+    # millions of rows, and one asked for on its own costs several times more
+    function record_rows!(solver, rows::Vector{<:MOI.ConstraintIndex}, sense::Int)
+        bound = eltype(rows) <: MOI.ConstraintIndex{MOI.VariableIndex}
+        names = _row_names(solver, rows)
+        families = Union{Nothing, ConstraintFamily}[
+            bound ? constraint_family(nm, BOUND_FAMILY_INDEX; generic = false) :
+                    constraint_family(nm, CONSTRAINT_FAMILY_INDEX; user_names) for nm in names]
+        if bound
+            kept = [f !== nothing for f in families]
+            rows, names, families = rows[kept], names[kept], families[kept]
+        end
+        isempty(rows) && return
+        ds, at = _row_solution(solver, rows; duals = duals, values = values_ok && sense != 0)
+        duals || (ds = zeros(length(rows)))
+        for (k, c) in enumerate(rows)
+            nm, f, d = names[k], families[k]::ConstraintFamily, ds[k]
             y = year_of(nm)
-            d = duals ? dual(c) : 0.0
             # Cost of tightening by one unit (an equality: of raising it)
             t = sgn * (sense == -1 ? -d : d)
-            if duals && !isempty(f.slack)
-                sv = get(slack_vars, f.slack * SubString(nm, ncodeunits(f.prefix) + 1), nothing)
-                if sv !== nothing
-                    coef = normalized_coefficient(c, sv)
-                    coef != 0 && (t *= abs(coef))
-                end
-            end
+            duals && (t *= per_slack(c, f, nm))
             t /= df(y) * f.row_unit
             tight = false
             active = true
-            if values_ok && sense != 0
-                rhs = MOI.constant(MOI.get(model, MOI.ConstraintSet(), c))
-                gap = abs(JuMP.value(c) - rhs)
+            if !isempty(at)
+                rhs = MOI.constant(MOI.get(solver, MOI.ConstraintSet(), c))
+                gap = abs(at[k] - rhs)
                 tight = gap <= tol * max(1.0, abs(rhs))
                 active = complementary(abs(d), gap)
             end
             record!(f, y, nm, t, tight, active)
         end
+        return
+    end
+
+    for (F, S) in list_of_constraint_types(model)
+        bound = F == VariableRef
+        (bound || F <: JuMP.GenericAffExpr || F <: JuMP.GenericQuadExpr) || continue
+        # Variable bounds: only the upper bounds of investment variables
+        bound && set_sense(S) != -1 && continue
+        rows = MOI.get(model, MOI.ListOfConstraintIndices{JuMP.moi_function_type(F), S}())
+        record_rows!(backend(model), rows, set_sense(S))
     end
 
     binding = [(year = y, family = st.family.id, code = st.family.code,
@@ -494,7 +546,7 @@ function master_diagnostics(model::Model, vars::MasterProblemVariables,
 
     return (duals_available = duals, status = string(JuMP.termination_status(model)),
             binding = binding, top = top,
-            slacks = values_ok ? master_paid_slacks(model, vars, input; tol) :
+            slacks = values_ok ? master_paid_slacks(model, vars, input; tol, solution) :
                                  master_slack_row[])
 end
 
@@ -503,7 +555,7 @@ const master_slack_row = NamedTuple{
     Tuple{Int, String, String, String, Float64, String, Float64, Float64, Int}}
 
 """
-    master_paid_slacks(model, vars, input; tol=1e-6) -> Vector{NamedTuple}
+    master_paid_slacks(model, vars, input; tol=1e-6, solution=nothing) -> Vector{NamedTuple}
 
 The slack and penalty variables a solved master pays for (`master_diagnostics`):
 year index, name, family, label, value (`value_units`), the price per unit
@@ -511,8 +563,10 @@ and the cost in the year's own \$ as the objective charges them, and the
 number of variables the row sums (1 for an annual slack).
 """
 function master_paid_slacks(model::Model, vars::MasterProblemVariables,
-                            input::MasterProblemInput; tol::Float64 = 1e-6)
+                            input::MasterProblemInput; tol::Float64 = 1e-6,
+                            solution = nothing)
     num_years = length(input.years)
+    val = solution === nothing ? SolvedValues(model) : solution
     obj = objective_function(model)
     aff = obj isa JuMP.GenericQuadExpr ? obj.aff : obj
     df(y) = 1 <= y <= num_years ? (1.0 + input.discount_rate)^-(y - 1) : 1.0
@@ -528,10 +582,10 @@ function master_paid_slacks(model::Model, vars::MasterProblemVariables,
     # optimum (HiGHS's `ipm_optimality_tolerance`, Gurobi's `BarConvTol`), and
     # a slack the objective charges less for is not one the plan pays for
     resolution = 1e-8 * abs(JuMP.objective_value(model))
-    # Annual slacks: one row each, paid above `floor` (in the slack's unit)
+    # Annual slacks: one row each, paid above `floor` (in `units`)
     # `unit`: `units` in one unit of the slack (a slack in M$: 10⁶ $)
-    function annual!(v::VariableRef, y::Int, family, label, units; floor = tol, unit = 1.0)
-        x = JuMP.value(v)
+    function annual!(v::VariableRef, y::Int, family, label, units, unit = 1.0, floor = tol)
+        x = val(v)
         (x * unit > floor && paid(v, x) && coefficient(aff, v) * x > resolution) || return
         cost = coefficient(aff, v) * x / df(y)
         push!(out, (year = num_years == 1 ? 1 : y, name = name(v), family = family,
@@ -542,8 +596,7 @@ function master_paid_slacks(model::Model, vars::MasterProblemVariables,
     for (y, v) in vars.slack_budget
         # A budget is billions of dollars: less than a dollar over it is the
         # solver's tolerance, not an overrun
-        annual!(v, y, "budget", "Budget overrun", "\$"; floor = max(tol, 1.0),
-                unit = BUDGET_ROW_UNIT)
+        annual!(v, y, "budget", "Budget overrun", "\$", BUDGET_ROW_UNIT, max(tol, 1.0))
     end
     for ((y, _), v) in vars.slack_capacity
         annual!(v, y, "adequacy", "Capacity adequacy shortfall", "MW")
@@ -552,8 +605,7 @@ function master_paid_slacks(model::Model, vars::MasterProblemVariables,
         annual!(v, y, "re_target", "RE target shortfall", "MWh/yr")
     end
     for ((_, _, y), v) in get(model.ext, :re_cap_slack, Dict{Tuple{Int,Int,Int}, VariableRef}())
-        annual!(v, y, "re_growth_cap", "RE above the growth cap", "MWh/yr";
-                unit = RE_CAP_ROW_UNIT)
+        annual!(v, y, "re_growth_cap", "RE above the growth cap", "MWh/yr", RE_CAP_ROW_UNIT)
     end
     for e in get(model.ext, :curtailment_excess, CurtailmentExcess[])
         y = something(findfirst(==(e.year), input.years), 0)
@@ -570,7 +622,7 @@ function master_paid_slacks(model::Model, vars::MasterProblemVariables,
         labels[family] = (label, units)
         a = get!(() -> zeros(3), acc, (sc, y, family))
         for v in xs
-            x = JuMP.value(v)
+            x = val(v)
             (x > tol && paid(v, x)) || continue
             a[1] += x * scale
             a[2] += coefficient(aff, v) * x / df(y)
